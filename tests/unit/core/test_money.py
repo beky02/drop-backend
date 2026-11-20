@@ -42,3 +42,10 @@ def test_format_etb(santim: int, text: str) -> None:
 def test_format_etb_rejects_non_int(bad: object) -> None:
     with pytest.raises(TypeError):
         format_etb(bad)  # type: ignore[arg-type]
+
+
+def test_balance_cap_constants() -> None:
+    from app.core.money import BALANCE_CAP_SANTIM, BALANCE_HARD_CEILING_SANTIM
+
+    assert etb(1000) == BALANCE_CAP_SANTIM
+    assert etb(2000) == BALANCE_HARD_CEILING_SANTIM

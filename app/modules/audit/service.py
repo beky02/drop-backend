@@ -1,0 +1,118 @@
+"""Hash-chained `audit_log` writer (TDD §3.2, §8.2) and chain verifier.
+
+`write` runs inside the caller's transaction and must be the **last lock it takes** (after drop →
+registration → wallet → spend_counters). It serialises all audit writers with a transaction-level advisory
+lock, so two writers can never read the same head and fork the chain. That makes audit writes globally
+serial: fine for state transitions and admin actions, **never call it on the bid hot path**.
+
+Never put PII in `data` (full MSISDNs, names, tokens, telebirr payloads): rule 11. Use ids.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import uuid
+from collections.abc import Mapping
+from typing import Final
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.core.audit_hash import JsonValue, audit_hash, canonical_json
+from app.core.hashchain import iso_ms
+
+AUDIT_LOCK_KEY: Final = 0x4155_4449_5401  # pg_advisory_xact_lock key; distinct from the engine's lock 42
+
+_HEAD_SQL = text("SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1")
+_INSERT_SQL = text(
+    "INSERT INTO audit_log (actor_type, actor_id, action, entity, entity_id, data, ip, at, prev_hash, hash) "
+    "VALUES (:actor_type, :actor_id, :action, :entity, :entity_id, CAST(:data AS jsonb), CAST(:ip AS inet), "
+    ":at, :prev, :hash) RETURNING id"
+)
+
+
+def _s(value: uuid.UUID | None) -> str | None:
+    return None if value is None else str(value)
+
+
+async def write(
+    conn: AsyncConnection,
+    *,
+    actor_type: str,
+    actor_id: uuid.UUID | None,
+    action: str,
+    entity: str,
+    entity_id: uuid.UUID | None,
+    data: Mapping[str, JsonValue] | None = None,
+    ip: str | None = None,
+) -> int:
+    """Append one audit row chained to the current head. Returns its id."""
+    payload = dict(data or {})
+    if ip is not None:
+        ip = str(ipaddress.ip_address(ip))  # the canonical text Postgres' host(inet) returns on verify
+    await conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": AUDIT_LOCK_KEY})
+    head = (await conn.execute(_HEAD_SQL)).scalar_one_or_none()
+    prev = None if head is None else bytes(head).hex()
+    at = (await conn.execute(text("SELECT date_trunc('milliseconds', clock_timestamp())"))).scalar_one()
+    digest = audit_hash(
+        prev,
+        actor_type=actor_type,
+        actor_id=_s(actor_id),
+        action=action,
+        entity=entity,
+        entity_id=_s(entity_id),
+        data=payload,
+        ip=ip,
+        at_iso=iso_ms(at),
+    )
+    new_id = (
+        await conn.execute(
+            _INSERT_SQL,
+            {
+                "actor_type": actor_type,
+                "actor_id": actor_id,
+                "action": action,
+                "entity": entity,
+                "entity_id": entity_id,
+                "data": canonical_json(payload),
+                "ip": ip,
+                "at": at,
+                "prev": None if prev is None else bytes.fromhex(prev),
+                "hash": bytes.fromhex(digest),
+            },
+        )
+    ).scalar_one()
+    return int(new_id)
+
+
+async def verify_chain(conn: AsyncConnection) -> list[int]:
+    """Ids of audit rows whose link or hash does not verify (empty list = chain intact)."""
+    rows = await conn.execute(
+        text(
+            "SELECT id, actor_type, actor_id, action, entity, entity_id, data, host(ip), at, prev_hash, hash "
+            "FROM audit_log ORDER BY id"
+        )
+    )
+    bad: list[int] = []
+    expected_prev: str | None = None
+    for row in rows:
+        rid, actor_type, actor_id, action, entity, entity_id, data, ip, at, prev_b, hash_b = row
+        prev = None if prev_b is None else bytes(prev_b).hex()
+        try:
+            digest = audit_hash(
+                prev,
+                actor_type=actor_type,
+                actor_id=_s(actor_id),
+                action=action,
+                entity=entity,
+                entity_id=_s(entity_id),
+                data=data,
+                ip=ip,
+                at_iso=iso_ms(at),
+            )
+        except (TypeError, ValueError):
+            digest = None
+        if prev != expected_prev or digest != bytes(hash_b).hex():
+            bad.append(int(rid))
+        expected_prev = bytes(hash_b).hex()
+    return bad
