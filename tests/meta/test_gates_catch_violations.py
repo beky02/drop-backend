@@ -1,0 +1,145 @@
+"""Self-tests for the gates: prove they FAIL on violations (B01 acceptance criteria 3 and 4).
+
+A gate that silently passes everything is worse than no gate, so these stay in the suite permanently.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi import APIRouter
+
+from app.entrypoints.api import create_app
+from tools.contract_drift import check
+
+ROOT = Path(__file__).resolve().parents[2]
+LINT_IMPORTS = Path(sys.executable).parent / "lint-imports"
+
+
+# ---------------------------------------------------------------- criterion 3: contract drift
+def test_drift_check_rejects_unknown_route() -> None:
+    app = create_app()
+    extra = APIRouter(prefix="/v1")
+
+    @extra.get("/not-in-contract")
+    async def rogue() -> dict[str, str]:
+        return {}
+
+    app.include_router(extra)
+    report = check(app)
+    assert not report.ok
+    assert ("GET", "/not-in-contract") in report.not_in_contract
+
+
+def test_drift_check_rejects_wrong_method_on_contract_path() -> None:
+    app = create_app()
+    extra = APIRouter(prefix="/v1")
+
+    @extra.delete("/drops")  # contract has GET /drops only
+    async def rogue() -> None:
+        return None
+
+    app.include_router(extra)
+    assert ("DELETE", "/drops") in check(app).not_in_contract
+
+
+def test_drift_check_sees_hidden_routes() -> None:
+    app = create_app()
+
+    @app.get("/v1/secret", include_in_schema=False)
+    async def hidden() -> None:
+        return None
+
+    assert ("GET", "/secret") in check(app).not_in_contract
+
+
+def test_drift_check_rejects_non_infra_route_outside_v1() -> None:
+    app = create_app()
+
+    @app.get("/debug")
+    async def debug() -> None:
+        return None
+
+    report = check(app)
+    assert not report.ok
+    assert "/debug" in report.unexpected_outside_v1
+
+
+def test_drift_check_accepts_contract_route() -> None:
+    app = create_app()
+
+    @app.get("/v1/drops")
+    async def drops() -> list[str]:
+        return []
+
+    report = check(app)
+    assert report.ok
+    assert ("GET", "/drops") not in report.not_implemented
+
+
+# ---------------------------------------------------------------- criterion 4: import-linter
+def _lint_with(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """Run lint-imports on a copy of app/ plus `files` (path -> source). The real tree is untouched."""
+    shutil.copytree(ROOT / "app", tmp_path / "app", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(ROOT / ".importlinter", tmp_path / ".importlinter")
+    for rel, source in files.items():
+        (tmp_path / rel).write_text(source)
+    return subprocess.run(
+        [str(LINT_IMPORTS), "--no-cache"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(tmp_path)},
+        check=False,
+    )
+
+
+@pytest.mark.slow
+def test_import_linter_rejects_core_importing_shared(tmp_path: Path) -> None:
+    r = _lint_with(tmp_path, {"app/core/_bad.py": "import app.shared.config\n"})
+    assert r.returncode != 0, r.stdout
+    assert "app.core is pure: no app.* and no I/O libraries BROKEN" in r.stdout
+
+
+@pytest.mark.slow
+def test_import_linter_rejects_core_importing_io(tmp_path: Path) -> None:
+    r = _lint_with(tmp_path, {"app/core/_bad.py": "import sqlalchemy\n"})
+    assert r.returncode != 0, r.stdout
+    assert "app.core is pure: no app.* and no I/O libraries BROKEN" in r.stdout
+
+
+@pytest.mark.slow
+def test_import_linter_rejects_module_reaching_into_another(tmp_path: Path) -> None:
+    r = _lint_with(
+        tmp_path,
+        {
+            "app/modules/wallet/service.py": "X = 1\n",
+            "app/modules/bids/service.py": "from app.modules.wallet import service\n",
+        },
+    )
+    assert r.returncode != 0, r.stdout
+    assert "modules import each other only via interface / events BROKEN" in r.stdout
+
+
+@pytest.mark.slow
+def test_import_linter_allows_module_interface(tmp_path: Path) -> None:
+    r = _lint_with(
+        tmp_path,
+        {
+            "app/modules/wallet/service.py": "X = 1\n",
+            "app/modules/wallet/interface.py": "from app.modules.wallet.service import X\n",
+            "app/modules/bids/service.py": "from app.modules.wallet.interface import X\n",
+        },
+    )
+    assert r.returncode == 0, r.stdout
+
+
+@pytest.mark.slow
+def test_import_linter_rejects_entrypoints_import(tmp_path: Path) -> None:
+    r = _lint_with(tmp_path, {"app/modules/drops/service.py": "import app.entrypoints.api\n"})
+    assert r.returncode != 0, r.stdout
+    assert "nothing imports app.entrypoints BROKEN" in r.stdout
