@@ -61,3 +61,35 @@ def test_duplicate_order_rejected() -> None:
     # a bad JOIN that repeats an order would otherwise refund the same room twice
     with pytest.raises(ValueError, match="duplicate"):
         allocate_return([T("T1", 5_000), T("T1", 5_000)], Santim(8_000))
+
+
+def test_accepts_a_one_shot_iterator() -> None:
+    rows = iter([T("T2", 10_000), T("T1", 5_000)])
+    assert allocate_return(rows, Santim(12_000)) == [("T2", 10_000), ("T1", 2_000)]
+
+
+@pytest.mark.parametrize(
+    ("topup", "amount"),
+    [(T("T1", 5_000), 0.5), (T("T1", 5_000), True)],
+)
+def test_amount_must_be_int(topup: RefundableTopup, amount: object) -> None:
+    with pytest.raises(TypeError):
+        allocate_return([topup], amount)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        RefundableTopup("T1", 5000.0, Santim(0)),  # type: ignore[arg-type]
+        RefundableTopup("T1", Santim(5000), True),  # type: ignore[arg-type]
+    ],
+)
+def test_order_amounts_must_be_int(bad: RefundableTopup) -> None:
+    with pytest.raises(TypeError):
+        allocate_return([bad], Santim(1))
+
+
+@pytest.mark.parametrize("order_id", ["", 7, None])
+def test_order_id_must_be_non_empty_str(order_id: object) -> None:
+    with pytest.raises(ValueError, match="order_id"):
+        allocate_return([RefundableTopup(order_id, Santim(5_000), Santim(0))], Santim(1))  # type: ignore[arg-type]

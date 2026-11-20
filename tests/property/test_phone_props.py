@@ -8,7 +8,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from app.core.phone import mask_msisdn
+from app.core.phone import mask_msisdn, public_phone_mask
 from tests.property._settings import PROPERTY
 
 VALID = r"\+251[79][0-9]{8}"
@@ -40,3 +40,10 @@ def test_mask_rejects_and_never_echoes(text: str) -> None:
         return
     # the message is the same constant for every input, so nothing of the input can leak into logs
     assert _error(text) == FIXED_MESSAGE
+
+
+@PROPERTY
+@given(msisdns, st.one_of(st.booleans(), st.none(), st.integers(), st.text(max_size=6)))
+def test_public_mask_only_for_the_bool_true(msisdn: str, flag: object) -> None:
+    shown = public_phone_mask(msisdn, show_masked_phone=flag)  # type: ignore[arg-type]
+    assert (shown is not None) == (flag is True)

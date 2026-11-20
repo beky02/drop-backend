@@ -30,6 +30,7 @@ ALLOWED_MODULES = {
     "json",
     "re",
     "typing",
+    "unicodedata",  # NFC check for hash-chain handles (data compiled into Python)
 }
 # `decimal` is deliberately absent: money is integer santim (CLAUDE.md rule 1).
 BANNED_ATTR_CALLS = {"now", "utcnow", "today", "fromtimestamp", "utcfromtimestamp"}

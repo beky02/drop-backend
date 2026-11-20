@@ -32,7 +32,8 @@ def comment_value(name: str, key: str) -> str:
 
 
 def rows(name: str) -> list[dict[str, str]]:
-    body = [line for line in _lines(name) if not line.startswith("#")]
+    lines = _lines(name)
+    body = lines[1:] if lines and lines[0].startswith("#") else lines  # only line 1 is a comment
     return list(csv.DictReader(body))
 
 

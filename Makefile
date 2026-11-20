@@ -41,7 +41,7 @@ verify: ## full gate: everything in check + full mypy, integration/meta tests, a
 	$(UV) run --frozen ruff check .
 	$(UV) run --frozen ruff format --check .
 	$(UV) run --frozen mypy app tools tests migrations/env.py
-	$(UV) run --frozen pytest --cov --cov-report=term-missing --cov-fail-under=100  # coverage scope: [tool.coverage] = app/core
+	DROP_FAST_PROPERTIES=0 $(UV) run --frozen pytest --cov --cov-report=term-missing --cov-fail-under=100  # cov scope: app/core
 	$(MAKE) --no-print-directory openapi
 	$(UV) run --frozen lint-imports
 	$(UV) run --frozen bandit -q -c pyproject.toml -r app tools

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from app.core.clock import DEFAULT_PHASES, Phase
 from app.core.fees import DEFAULT_LADDER_SANTIM
-from app.core.hashchain import h0, hn, iso_ms
+from app.core.hashchain import h0, hn, is_canonical_handle, iso_ms
+from app.core.money import Santim
 
 DROP = "0192f3a0-0000-7000-8000-000000000001"
 START = "2026-12-01T17:00:00.000Z"
@@ -81,5 +83,95 @@ def test_seq_and_bid_number_ranges(seq: int, bid_number: int) -> None:
         hn(PREV, DROP, seq, "Abel_77", bid_number, AT)
 
 
+def test_canonical_strings_are_pinned() -> None:
+    """The exact bytes behind golden rows 0 and 1, so B11's verifier and the TS port have a spec."""
+    ladder, phases = (
+        "200,300,500,800,1000,1500,2000,2500,3000,4000",
+        "[[0,300],[1200,180],[2100,60],[2700,30]]",
+    )
+    genesis = f"{DROP}|{START}|{ladder}|{phases}"
+    assert (
+        h0(DROP, START, DEFAULT_LADDER_SANTIM, DEFAULT_PHASES) == hashlib.sha256(genesis.encode()).hexdigest()
+    )
+    first = f"{PREV}|{DROP}|1|Abel_77|1|{AT}"
+    assert hn(PREV, DROP, 1, "Abel_77", 1, AT) == hashlib.sha256(first.encode()).hexdigest()
+
+
 def test_unicode_handle_hashes_as_utf8() -> None:
-    assert len(hn(PREV, DROP, 1, "አበበ_7", 1, AT)) == 64
+    expected = hashlib.sha256(f"{PREV}|{DROP}|1|አበበ_7|1|{AT}".encode()).hexdigest()
+    assert hn(PREV, DROP, 1, "አበበ_7", 1, AT) == expected
+
+
+@pytest.mark.parametrize("handle", ["Abel_77", "Abel-77", "አበበ_7", "Ab\u00e9l", "a" * 64])
+def test_canonical_handles_accepted(handle: str) -> None:
+    assert is_canonical_handle(handle)
+
+
+@pytest.mark.parametrize(
+    "handle",
+    [
+        "Abe\u0301l",  # NFD: same glyphs as "Abél", different bytes
+        "Abel\n77",
+        "Abel\t77",
+        "Abel\x0077",
+        "\ufeffAbel",  # BOM
+        "Ab\u200bel",  # zero-width space
+        "Abel\u202e77",  # right-to-left override
+        " Abel",
+        "Abel ",
+        "Ab el",
+        "Ab\u00a0el",  # no-break space
+        "Ab\ue000el",  # private use
+        "a" * 65,
+    ],
+)
+def test_non_canonical_handles_rejected(handle: str) -> None:
+    assert not is_canonical_handle(handle)
+    with pytest.raises(ValueError, match="handle"):
+        hn(PREV, DROP, 1, handle, 1, AT)
+
+
+def test_non_str_handle_is_not_canonical() -> None:
+    assert not is_canonical_handle(77)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("seq", "bid_number"), [(True, 1), (1.5, 1), (1, True), (1, 1.0)])
+def test_seq_and_bid_number_must_be_int(seq: int, bid_number: int) -> None:
+    # str(True) == "True" and str(1.0) == "1.0" would hash differently from the int the verifier sees
+    with pytest.raises(TypeError):
+        hn(PREV, DROP, seq, "Abel_77", bid_number, AT)
+
+
+@pytest.mark.parametrize(
+    ("ladder", "phases", "error"),
+    [
+        ([], DEFAULT_PHASES, ValueError),
+        ([Santim(-1)], DEFAULT_PHASES, ValueError),
+        ([True, Santim(300)], DEFAULT_PHASES, TypeError),
+        ([200.0], DEFAULT_PHASES, TypeError),
+        (DEFAULT_LADDER_SANTIM, [], ValueError),
+        (DEFAULT_LADDER_SANTIM, [Phase(0, 300.0)], TypeError),  # type: ignore[arg-type]
+        (DEFAULT_LADDER_SANTIM, [Phase(True, 300)], TypeError),
+    ],
+)
+def test_h0_rules_must_be_canonical(
+    ladder: list[Santim], phases: list[Phase], error: type[Exception]
+) -> None:
+    with pytest.raises(error):
+        h0(DROP, START, ladder, phases)
+
+
+@pytest.mark.parametrize("value", [None, 7, b"x"])
+def test_non_str_fields_rejected(value: object) -> None:
+    with pytest.raises(ValueError, match="prev"):
+        hn(value, DROP, 1, "Abel_77", 1, AT)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="drop_id"):
+        hn(PREV, value, 1, "Abel_77", 1, AT)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="ISO"):
+        hn(PREV, DROP, 1, "Abel_77", 1, value)  # type: ignore[arg-type]
+
+
+def test_iso_ms_out_of_range_is_value_error() -> None:
+    edge = datetime.max.replace(tzinfo=timezone(timedelta(hours=-3)))
+    with pytest.raises(ValueError, match="out of range"):
+        iso_ms(edge)

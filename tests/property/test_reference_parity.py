@@ -15,6 +15,7 @@ from app.core.clock import (
     DEFAULT_MAX_DURATION_S,
     DEFAULT_PHASES,
     Phase,
+    hard_stop,
     new_deadline,
     phase_index,
     reset_seconds,
@@ -25,7 +26,16 @@ from app.core.limits import limit_check
 from app.core.money import Santim
 from app.core.refunds import InsufficientRefundable, RefundableTopup, allocate_return
 from tests.property._settings import PROPERTY
-from tests.property._strategies import any_phases, room, topups, valid_ladder_etb, valid_phases
+from tests.property._strategies import (
+    any_phases,
+    broken_ladder_etb,
+    canonical_handles,
+    room,
+    step_down_phases,
+    topups,
+    valid_ladder_etb,
+    valid_phases,
+)
 from tools import gen_golden as ref
 
 santim = st.integers(0, 1_000_000).map(Santim)
@@ -33,9 +43,6 @@ santim = st.integers(0, 1_000_000).map(Santim)
 _LO, _HI = datetime(2000, 1, 1), datetime(2100, 1, 1)  # noqa: DTZ001
 iso_times = st.datetimes(_LO, _HI, timezones=st.just(UTC)).map(iso_ms)
 drop_ids = st.uuids().map(str)
-handles = st.text(
-    st.characters(blacklist_categories=["Cs"], blacklist_characters="|"), min_size=1, max_size=30
-)
 
 
 def test_core_defaults_match_reference() -> None:
@@ -57,27 +64,32 @@ def test_parity_phase_index(elapsed: int, phases: list[Phase]) -> None:
     assert phase_index(elapsed, phases) == ref.phase_index(elapsed, phases)
 
 
+@st.composite
+def bid_moments(draw: st.DrawFn) -> tuple[int, int, int, int, list[Phase], int]:
+    """The valid domain of new_deadline: now < current_deadline <= hard_stop (else it raises)."""
+    started = draw(st.integers(0, 2_000_000_000_000))
+    paused = draw(st.integers(0, 10_000_000))
+    max_s = draw(st.integers(1, 20_000))
+    phases = list(draw(st.one_of(valid_phases(), step_down_phases(), any_phases())))
+    stop = hard_stop(started, paused, max_s)
+    cur = draw(st.integers(started - 1_000_000, stop))
+    now = draw(st.integers(cur - 2_000_000, cur - 1))
+    return started, paused, cur, now, phases, max_s
+
+
+@PROPERTY
+@given(bid_moments())
+def test_parity_new_deadline(case: tuple[int, int, int, int, list[Phase], int]) -> None:
+    assert new_deadline(*case) == ref.new_deadline(*case)
+
+
 @PROPERTY
 @given(
-    st.integers(0, 2_000_000_000_000),
-    st.integers(0, 10_000_000),
-    st.integers(-10_000_000, 30_000_000),
-    st.integers(-10_000_000, 30_000_000),
-    st.one_of(valid_phases(), any_phases()),
-    st.integers(1, 20_000),
-)
-def test_parity_new_deadline(
-    started: int, paused: int, cur_off: int, now_off: int, phases: list[Phase], max_s: int
-) -> None:
-    cur, now = started + cur_off, started + now_off
-    assert new_deadline(started, paused, cur, now, phases, max_s) == ref.new_deadline(
-        started, paused, cur, now, phases, max_s
+    st.one_of(
+        valid_ladder_etb(),
+        broken_ladder_etb(),
+        st.tuples(st.lists(st.integers(-5, 120), max_size=12), st.integers(-5, 80)),
     )
-
-
-@PROPERTY
-@given(
-    st.one_of(valid_ladder_etb(), st.tuples(st.lists(st.integers(-5, 120), max_size=12), st.integers(-5, 80)))
 )
 def test_parity_validate_ladder(case: tuple[list[int], int]) -> None:
     ladder, entry = case
@@ -107,7 +119,10 @@ def test_parity_allocate_return(ts: list[RefundableTopup], slack: int) -> None:
 
 @PROPERTY
 @given(
-    drop_ids, iso_times, st.lists(santim, min_size=1, max_size=10), st.one_of(valid_phases(), any_phases())
+    drop_ids,
+    iso_times,
+    st.lists(st.integers(1, 1_000_000).map(Santim), min_size=1, max_size=10),
+    st.one_of(valid_phases(), any_phases()),
 )
 def test_parity_h0(drop_id: str, start_at: str, ladder: list[Santim], phases: list[Phase]) -> None:
     assert h0(drop_id, start_at, ladder, phases) == ref.h0(
@@ -120,7 +135,7 @@ def test_parity_h0(drop_id: str, start_at: str, ladder: list[Santim], phases: li
     st.binary(min_size=32, max_size=32).map(bytes.hex),
     drop_ids,
     st.integers(1, 10_000_000),
-    handles,
+    canonical_handles(),
     st.integers(1, 10),
     iso_times,
 )

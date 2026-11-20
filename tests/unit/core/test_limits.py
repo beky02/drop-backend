@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta, timezone
+from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pytest
@@ -65,3 +66,20 @@ def test_fixed_offset_matches_tz_database() -> None:
     while day.year < 2036:
         assert tz.utcoffset(day) == timedelta(hours=3), day
         day += timedelta(days=1)
+
+
+@pytest.mark.parametrize("position", range(5))
+def test_negative_inputs_rejected(position: int) -> None:
+    args = [30_000, 0, 200_000, 0, 1_000]
+    args[position] = -1
+    with pytest.raises(ValueError, match=">= 0"):
+        _check(*args)
+
+
+@pytest.mark.parametrize("bad", [0.5, True, Decimal("1")])
+@pytest.mark.parametrize("position", range(5))
+def test_non_int_inputs_rejected(position: int, bad: object) -> None:
+    args: list[object] = [30_000, 0, 200_000, 0, 1_000]
+    args[position] = bad
+    with pytest.raises(TypeError):
+        limit_check(*args)  # type: ignore[arg-type]

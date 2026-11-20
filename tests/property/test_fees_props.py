@@ -10,7 +10,7 @@ from app.core.money import Santim, etb
 from tests.property._settings import PROPERTY
 from tests.property._strategies import valid_ladder_etb
 
-ladders = st.lists(st.integers(0, 10_000).map(Santim), min_size=1, max_size=MAX_BIDS)
+ladders = st.lists(st.integers(1, 10_000).map(Santim), min_size=1, max_size=MAX_BIDS)
 
 
 @PROPERTY

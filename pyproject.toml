@@ -92,6 +92,7 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-q --strict-markers -p no:cacheprovider"
+empty_parameter_set_mark = "fail_at_collect"  # an empty golden CSV must fail, not skip
 markers = [
     "slow: needs Docker/Testcontainers or subprocesses; run by make verify only",
 ]

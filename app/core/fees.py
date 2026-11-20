@@ -6,11 +6,13 @@ from collections.abc import Sequence
 from itertools import pairwise
 from typing import Final, Literal
 
-from app.core.money import Santim, etb
+from app.core.money import SANTIM_PER_ETB, Santim, etb, require_int
 
 MAX_BIDS: Final = 10
 
 DEFAULT_LADDER_SANTIM: Final[tuple[Santim, ...]] = tuple(etb(f) for f in (2, 3, 5, 8, 10, 15, 20, 25, 30, 40))
+# The design/golden default (ETB 10). Not a runtime fallback: `drops.entry_fee_santim` defaults to 0 in the
+# DB and every drop states its own fee (ADR-003).
 DEFAULT_ENTRY_FEE_SANTIM: Final = etb(10)
 
 LadderCheck = Literal[
@@ -25,27 +27,44 @@ LadderCheck = Literal[
 ]
 
 
+def require_ladder(ladder: Sequence[Santim]) -> None:
+    """A stored ladder: 1–10 integer fees, each > 0. (The full guardrails run when the drop is created.)"""
+    if not 1 <= len(ladder) <= MAX_BIDS:
+        raise ValueError(f"ladder must have 1..{MAX_BIDS} fees")
+    for fee in ladder:
+        if require_int(fee, "fee") <= 0:
+            raise ValueError("ladder fees must be > 0")
+
+
 def fee_for(bid_number: int, ladder: Sequence[Santim]) -> Santim:
-    """Fee of bid number `bid_number` (1-based)."""
-    if not 1 <= bid_number <= len(ladder):
+    """Fee of bid number `bid_number` (**1-based**). The bid path should use `next_fee(bids_used)`."""
+    require_ladder(ladder)
+    if not 1 <= require_int(bid_number, "bid_number") <= len(ladder):
         raise ValueError(f"bid_number must be 1..{len(ladder)}")
     return ladder[bid_number - 1]
 
 
 def next_fee(bids_used: int, ladder: Sequence[Santim]) -> Santim | None:
-    """Fee of the user's next bid, or None once every bid on the ladder is used."""
-    if not 0 <= bids_used <= len(ladder):
+    """Fee of the user's next bid, given how many they have used; None (→ NO_BIDS_LEFT) once all are used."""
+    require_ladder(ladder)
+    if not 0 <= require_int(bids_used, "bids_used") <= len(ladder):
         raise ValueError(f"bids_used must be 0..{len(ladder)}")
     return None if bids_used == len(ladder) else ladder[bids_used]
 
 
 def max_spend(entry: Santim, ladder: Sequence[Santim]) -> Santim:
     """The most one user can spend in a drop: entry fee + every bid on the ladder."""
+    require_ladder(ladder)
+    if require_int(entry, "entry") < 0:
+        raise ValueError("entry must be >= 0")
     return Santim(entry + sum(ladder))
 
 
 def validate_ladder(ladder_etb: Sequence[int], entry_etb: int) -> LadderCheck:
     """'OK' or the first guardrail broken, checked in this order (whole ETB, as in the golden CSV)."""
+    for f in ladder_etb:
+        require_int(f, "ladder_etb[]")
+    require_int(entry_etb, "entry_etb")
     if not 1 <= len(ladder_etb) <= MAX_BIDS:
         return "LADDER_LENGTH"
     if any(f <= 0 for f in ladder_etb):
@@ -62,3 +81,17 @@ def validate_ladder(ladder_etb: Sequence[int], entry_etb: int) -> LadderCheck:
     if entry_etb + sum(ladder_etb) > 200:
         return "TOTAL_ABOVE_200"
     return "OK"
+
+
+def validate_ladder_santim(ladder_santim: Sequence[Santim], entry_santim: Santim) -> LadderCheck:
+    """`validate_ladder` for the admin API, which sends santim (`AdminDropCreate`).
+
+    Non-whole-ETB amounts raise ValueError instead of being floored (flooring 5099 → ETB 50 would let a
+    ETB 50.99 fee and a > ETB 200 total through). Whether such fees are allowed at all is open (plan C4);
+    until it is decided, the admin path maps this ValueError to LADDER_INVALID.
+    """
+    values = [require_int(f, "ladder_santim[]") for f in ladder_santim]
+    entry = require_int(entry_santim, "entry_santim")
+    if any(v % SANTIM_PER_ETB for v in [*values, entry]):
+        raise ValueError("ladder fees and entry fee must be whole ETB (multiples of 100 santim)")
+    return validate_ladder([v // SANTIM_PER_ETB for v in values], entry // SANTIM_PER_ETB)

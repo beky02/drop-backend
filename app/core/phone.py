@@ -12,10 +12,11 @@ _MOBILE: Final = re.compile(r"\+251([79])[0-9]{6}([0-9]{2})")
 def mask_msisdn(msisdn: str) -> str:
     """`+251912345142` → `+251 9•• ••• •42` (first national digit and last two only).
 
-    Anything that isn't E.164 raises ValueError with a fixed message: it never falls back to showing the
-    input, and never puts the input into the exception (which could end up in a log).
+    For the owner's own number (`/me` `phoneMasked`). Anything shown to *other* users goes through
+    `public_phone_mask`, which applies the opt-in. Input that isn't E.164 raises ValueError with a fixed
+    message: it never falls back to showing the input and never puts it in the exception.
     """
-    m = _MOBILE.fullmatch(msisdn)
+    m = _MOBILE.fullmatch(msisdn) if type(msisdn) is str else None
     if m is None:
         raise ValueError("msisdn is not an E.164 Ethiopian mobile number")
     first, last_two = m.groups()
@@ -23,5 +24,15 @@ def mask_msisdn(msisdn: str) -> str:
 
 
 def public_phone_mask(msisdn: str, *, show_masked_phone: bool) -> str | None:
-    """What other users may see: the mask if the owner opted in, otherwise None ("number hidden")."""
-    return mask_msisdn(msisdn) if show_masked_phone else None
+    """What other users may see: the mask if the owner opted in, otherwise None ("number hidden").
+
+    Fails closed: only the bool `True` opts in (a cached `"false"` string or `1` does not), and a stored
+    number that isn't E.164 is shown as hidden rather than breaking the feed for every viewer (B04
+    normalises numbers at login).
+    """
+    if show_masked_phone is not True:
+        return None
+    try:
+        return mask_msisdn(msisdn)
+    except ValueError:
+        return None
