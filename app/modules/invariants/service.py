@@ -137,7 +137,8 @@ async def _bid_chain(conn: AsyncConnection) -> list[str]:
     """Drops whose bid hash chain doesn't verify: seq gaps, broken links, or a hash that doesn't recompute."""
     rows = await conn.execute(
         text(
-            "SELECT b.drop_id, b.seq, b.handle, b.bid_number, b.accepted_at, b.prev_hash, b.hash, d.genesis_hash "
+            "SELECT b.drop_id, b.seq, b.handle, b.bid_number, b.accepted_at, b.prev_hash, b.hash, "
+            "d.genesis_hash "
             "FROM bids b JOIN drops d ON d.id = b.drop_id ORDER BY b.drop_id, b.seq"
         )
     )

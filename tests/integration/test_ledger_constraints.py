@@ -18,7 +18,8 @@ from tests._db import insert_user
 pytestmark = pytest.mark.slow
 
 INSERT = text(
-    "INSERT INTO ledger_entries (id, user_id, type, amount_santim, balance_before_santim, balance_after_santim, "
+    "INSERT INTO ledger_entries (id, user_id, type, amount_santim, balance_before_santim, "
+    "balance_after_santim, "
     "ref_type, ref_id, idempotency_key) VALUES (:id, :u, :t, :a, :b, :af, :rt, :rid, :k)"
 )
 

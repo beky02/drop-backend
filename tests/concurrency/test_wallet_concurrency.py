@@ -36,7 +36,7 @@ async def test_200_concurrent_debits_exactly_100_succeed(clean_db: DbUrls) -> No
             await start.wait()
             try:
                 async with tx(engine) as conn:
-                    # ADMIN_ADJUSTMENT, not BID_DEBIT: a BID_DEBIT without a bid row is itself an invariant violation
+                    # not BID_DEBIT: a BID_DEBIT with no bid is itself an invariant violation
                     await debit(
                         conn, u, Santim(1), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, uuid7(), f"d-{i}"
                     )
@@ -67,7 +67,8 @@ async def test_200_concurrent_debits_exactly_100_succeed(clean_db: DbUrls) -> No
                 int(r[0])
                 for r in await conn.execute(
                     text(
-                        "SELECT balance_after_santim FROM ledger_entries WHERE user_id=:u AND amount_santim < 0 "
+                        "SELECT balance_after_santim FROM ledger_entries "
+                        "WHERE user_id=:u AND amount_santim < 0 "
                         "ORDER BY created_at"
                     ),
                     {"u": u},

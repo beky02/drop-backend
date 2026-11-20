@@ -27,7 +27,8 @@ async def _user(engine: AsyncEngine, daily: int | None = None, monthly: int | No
         if daily is not None or monthly is not None:
             await conn.execute(
                 text(
-                    "INSERT INTO user_limits (user_id, daily_limit_santim, monthly_limit_santim) VALUES (:u,:d,:m)"
+                    "INSERT INTO user_limits (user_id, daily_limit_santim, monthly_limit_santim) "
+                    "VALUES (:u,:d,:m)"
                 ),
                 {"u": u, "d": daily or 30_000, "m": monthly or 200_000},
             )
@@ -101,7 +102,8 @@ async def test_pending_raise_applies_only_after_effective_at(app_engine: AsyncEn
     async with tx(app_engine) as conn:
         await conn.execute(
             text(
-                "UPDATE user_limits SET pending_daily_limit_santim = 5000, pending_effective_at = :t WHERE user_id=:u"
+                "UPDATE user_limits SET pending_daily_limit_santim = 5000, pending_effective_at = :t "
+                "WHERE user_id=:u"
             ),
             {"t": NOW + timedelta(hours=24), "u": u},
         )

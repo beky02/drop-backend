@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.money import Santim
 from app.modules.wallet.interface import (
-    LedgerIdempotencyConflict,
+    LedgerIdempotencyError,
     LedgerType,
     RefType,
     credit,
@@ -189,7 +189,7 @@ async def test_same_key_different_booking_raises(app_engine: AsyncEngine, change
     amount = S(300) if change == "amount" else S(200)
     type_ = LedgerType.ENTRY_FEE_DEBIT if change == "type" else LedgerType.BID_DEBIT
     ref2 = uuid7() if change == "ref" else ref
-    with pytest.raises(LedgerIdempotencyConflict):
+    with pytest.raises(LedgerIdempotencyError):
         async with tx(app_engine) as conn:
             await debit(conn, u, amount, type_, RefType.BID, ref2, "k")
 

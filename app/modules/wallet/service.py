@@ -81,7 +81,7 @@ CAPPED_CREDIT_TYPES: Final = frozenset(
 IDEM_KEY_MAX_LEN: Final = 200
 
 
-class LedgerIdempotencyConflict(Exception):
+class LedgerIdempotencyError(Exception):
     """The idempotency key was already used for a different booking. A caller bug, never a user error."""
 
 
@@ -148,7 +148,7 @@ async def _replay(
         ref_type,
         ref_id,
     ):
-        raise LedgerIdempotencyConflict(
+        raise LedgerIdempotencyError(
             f"idempotency key already used for {entry.type} {entry.amount_santim} {entry.ref_type}"
         )
     return entry
