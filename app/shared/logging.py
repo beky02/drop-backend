@@ -8,58 +8,23 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping, MutableMapping
+from collections.abc import MutableMapping
 from typing import Any
 
 import structlog
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.shared.ids import uuid7
+from app.shared.redaction import REDACTED as REDACTED  # re-exported: tests and callers import it from here
+from app.shared.redaction import scrub_field
 
 REQUEST_ID_HEADER = "x-request-id"
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
-_SENSITIVE_KEYS = frozenset(
-    {
-        "authorization",
-        "access_token",
-        "accesstoken",
-        "refresh_token",
-        "refreshtoken",
-        "token",
-        "ticket",
-        "password",
-        "pin",
-        "secret",
-        "msisdn",
-        "phone",
-        "authcode",
-        "auth_code",
-        "private_key",
-        "cookie",
-    }
-)
-# Ethiopian MSISDNs: +2519XXXXXXXX / 2519XXXXXXXX / 09XXXXXXXX (and 7 for Safaricom ET).
-_MSISDN_RE = re.compile(r"(?<!\d)(?:\+?251|0)[79]\d{8}(?!\d)")
-REDACTED = "[REDACTED]"
-
-
-def _scrub(value: Any) -> Any:
-    if isinstance(value, str):
-        return _MSISDN_RE.sub(REDACTED, value)
-    if isinstance(value, Mapping):
-        return {k: (REDACTED if str(k).lower() in _SENSITIVE_KEYS else _scrub(v)) for k, v in value.items()}
-    if isinstance(value, list | tuple):
-        return type(value)(_scrub(v) for v in value)
-    return value
-
 
 def redact_pii(_: Any, __: str, event_dict: MutableMapping[str, Any]) -> MutableMapping[str, Any]:
     for key in list(event_dict):
-        if key.lower() in _SENSITIVE_KEYS:
-            event_dict[key] = REDACTED
-        else:
-            event_dict[key] = _scrub(event_dict[key])
+        event_dict[key] = scrub_field(key, event_dict[key])
     return event_dict
 
 
