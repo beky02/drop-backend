@@ -5,20 +5,75 @@ from __future__ import annotations
 from typing import Any
 
 from app.shared.config import Settings
+from app.shared.redaction import REDACTED, scrub
+
+# Auth headers plus the client-IP headers a load balancer adds (the SDK's own list misses some of these).
+_REDACTED_HEADERS = frozenset(
+    {
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "idempotency-key",
+        "x-forwarded-for",
+        "x-real-ip",
+        "forwarded",
+        "cf-connecting-ip",
+        "true-client-ip",
+    }
+)
+# Server / worker loggers whose INFO lines carry client IPs, WS tickets and job arguments.
+_NOISY_LOGGERS = ("uvicorn", "arq")
 
 
-def _scrub_sentry_event(event: Any, _hint: Any) -> Any:
-    # Rule 11: no tokens / phone numbers in error reports. Drop request bodies and auth headers.
-    request = event.get("request") if isinstance(event, dict) else None
+def _drop_frame_vars(node: Any) -> None:
+    """Remove captured local variables from every stack frame (exceptions and threads)."""
+    if isinstance(node, dict):
+        frames = node.get("frames")
+        if isinstance(frames, list):
+            for frame in frames:
+                if isinstance(frame, dict):
+                    frame.pop("vars", None)
+        for child in node.values():
+            _drop_frame_vars(child)
+    elif isinstance(node, list):
+        for child in node:
+            _drop_frame_vars(child)
+
+
+def scrub_sentry_event(event: Any, _hint: Any) -> Any:
+    """Sentry `before_send`: no phone numbers, tokens, request bodies or frame locals leave the process.
+
+    Rule 11. `init_sentry` also turns local-variable and request-body capture off; this hook is the
+    backstop, and runs the same redaction rules as the logs (`app.shared.redaction`).
+    """
+    if not isinstance(event, dict):
+        return event
+    request = event.get("request")
     if isinstance(request, dict):
         request.pop("data", None)
         request.pop("cookies", None)
         headers = request.get("headers")
         if isinstance(headers, dict):
             for h in list(headers):
-                if h.lower() in {"authorization", "cookie", "idempotency-key"}:
-                    headers[h] = "[REDACTED]"
-    return event
+                if h.lower() in _REDACTED_HEADERS:
+                    headers[h] = REDACTED
+    _drop_frame_vars(event)
+    return scrub(event)
+
+
+def scrub_sentry_breadcrumb(crumb: Any, _hint: Any) -> Any:
+    """Sentry `before_breadcrumb`: drop uvicorn/arq log lines, scrub the rest."""
+    if not isinstance(crumb, dict):
+        return crumb
+    category = crumb.get("category")
+    if isinstance(category, str) and category.split(".")[0] in _NOISY_LOGGERS:
+        return None
+    return scrub(crumb)
+
+
+def scrub_sentry_record(record: Any, _hint: Any) -> Any:
+    """`before_send_log` / `before_send_metric`: these channels skip `before_send` (off today)."""
+    return scrub(record)
 
 
 def init_sentry(settings: Settings, component: str) -> None:
@@ -30,9 +85,18 @@ def init_sentry(settings: Settings, component: str) -> None:
         dsn=settings.sentry_dsn,
         environment=settings.drop_env,
         server_name=component,
-        send_default_pii=False,
-        before_send=_scrub_sentry_event,
-        traces_sample_rate=0.0,  # traces go through OpenTelemetry
+        # send_default_pii is left unset: unset means off (sentry-sdk 2.75 deprecates passing it), and the
+        # SDK then keeps its default EventScrubber on as well. Moving to the new `data_collection` option
+        # would switch that EventScrubber off, leaving these hooks as the only scrubbers.
+        include_local_variables=False,  # frame locals hold msisdns, tokens, payloads
+        max_request_body_size="never",
+        before_send=scrub_sentry_event,
+        before_send_transaction=scrub_sentry_event,
+        before_breadcrumb=scrub_sentry_breadcrumb,
+        before_send_log=scrub_sentry_record,
+        before_send_metric=scrub_sentry_record,
+        # No traces_sample_rate: even 0.0 turns Sentry tracing on and lets a client's `sentry-trace: …-1`
+        # header force transactions through. Traces go through OpenTelemetry.
     )
 
 
