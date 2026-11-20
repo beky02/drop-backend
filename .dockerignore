@@ -1,0 +1,15 @@
+.git
+.venv
+.env
+**/*.pem
+tools/keys
+**/__pycache__
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.hypothesis
+build
+docs
+tests
+.claude
+.DS_Store
