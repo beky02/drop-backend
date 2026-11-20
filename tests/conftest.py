@@ -1,0 +1,36 @@
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+CONTRACTS = ROOT / "contracts"
+
+# Tests never read the developer's .env and never talk to real services.
+os.environ.setdefault("DROP_ENV", "test")
+os.environ.setdefault("TELEBIRR_MODE", "mock")
+os.environ.setdefault("SENTRY_DSN", "")
+os.environ.setdefault("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+
+# Docker Desktop (macOS): Testcontainers' Ryuk reaper must mount the socket path *inside* the VM,
+# not ~/.docker/run/docker.sock. Must be set before testcontainers is imported.
+if sys.platform == "darwin":
+    os.environ.setdefault("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/var/run/docker.sock")
+
+
+@pytest.fixture(scope="session")
+def contract() -> dict[str, Any]:
+    data: dict[str, Any] = yaml.safe_load((CONTRACTS / "openapi.yaml").read_text(encoding="utf-8"))
+    return data
+
+
+@pytest.fixture(scope="session")
+def ws_schema() -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((CONTRACTS / "ws-events.schema.json").read_text(encoding="utf-8"))
+    return data

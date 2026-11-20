@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.1.0
+  version: 0.1.1
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -773,6 +773,7 @@ components:
         - LADDER_INVALID
         - NEEDS_APPROVAL
         - CONSENT_REQUIRED
+        - INTERNAL
 
     Problem:
       type: object
@@ -786,6 +787,16 @@ components:
         shortfallSantim: { type: integer, description: Only for INSUFFICIENT_FUNDS }
         lateByMs: { type: integer, description: Only for TOO_LATE }
         breakUntil: { type: string, format: date-time, description: Only for ON_BREAK }
+        errors:
+          type: array
+          description: Only for VALIDATION — which fields failed (inputs are never echoed)
+          items:
+            type: object
+            required: [loc, msg, type]
+            properties:
+              loc: { type: array, items: { oneOf: [{ type: string }, { type: integer }] } }
+              msg: { type: string }
+              type: { type: string }
 
     Session:
       type: object

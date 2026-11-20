@@ -1,0 +1,75 @@
+[importlinter]
+root_packages =
+    app
+include_external_packages = True
+
+# KICKOFF §3 "Module rules". `make check` runs `lint-imports`.
+
+[importlinter:contract:core-is-pure]
+name = app.core is pure: no app.* and no I/O libraries
+type = forbidden
+source_modules =
+    app.core
+forbidden_modules =
+    app.shared
+    app.modules
+    app.adapters
+    app.entrypoints
+    sqlalchemy
+    asyncpg
+    redis
+    arq
+    fastapi
+    starlette
+    httpx
+    pydantic_settings
+    structlog
+    sentry_sdk
+    opentelemetry
+
+[importlinter:contract:modules-via-interface]
+name = modules import each other only via interface / events
+type = independence
+modules =
+    app.modules.*
+ignore_imports =
+    app.modules.** -> app.modules.*.interface
+    app.modules.** -> app.modules.*.events
+unmatched_ignore_imports_alerting = none
+
+[importlinter:contract:shared-below-modules]
+name = app.shared does not depend on modules
+type = forbidden
+source_modules =
+    app.shared
+forbidden_modules =
+    app.modules
+
+[importlinter:contract:adapters-via-ports]
+name = adapters are reached only through app.shared.ports (wired in entrypoints)
+type = forbidden
+source_modules =
+    app.core
+    app.shared
+    app.modules
+forbidden_modules =
+    app.adapters
+
+[importlinter:contract:adapters-no-modules]
+name = adapters do not depend on modules
+type = forbidden
+source_modules =
+    app.adapters
+forbidden_modules =
+    app.modules
+
+[importlinter:contract:nothing-imports-entrypoints]
+name = nothing imports app.entrypoints
+type = forbidden
+source_modules =
+    app.core
+    app.shared
+    app.modules
+    app.adapters
+forbidden_modules =
+    app.entrypoints

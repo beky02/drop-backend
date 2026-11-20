@@ -1,0 +1,106 @@
+[project]
+name = "drop-backend"
+version = "0.1.0"
+description = "DROP — live product drops as a telebirr mini-app (backend)"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
+    "redis>=5.2",
+    "arq>=0.26",
+    "pyjwt[crypto]>=2.10",
+    "cryptography>=43",
+    "structlog>=24.4",
+    "opentelemetry-sdk>=1.28",
+    "opentelemetry-exporter-otlp>=1.28",
+    "opentelemetry-instrumentation-fastapi>=0.49b0",
+    "opentelemetry-instrumentation-asyncpg>=0.49b0",
+    "sentry-sdk>=2.19",
+    "uuid-utils>=0.9",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "hypothesis>=6.120",
+    "testcontainers[postgres,redis]>=4.8",
+    "httpx>=0.28",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "import-linter>=2.1",
+    "bandit>=1.8",
+    "pip-audit>=2.7",
+    "pyyaml>=6.0",
+    "types-pyyaml>=6.0",
+    "jsonschema>=4.23",
+    "openapi-spec-validator>=0.7",
+    "websockets>=14",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+extend-exclude = ["migrations/versions"]
+
+[tool.ruff.format]
+exclude = ["tools/gen_golden.py"]  # reference implementation, kept byte-for-byte as given
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "N", "S", "C4", "SIM", "RUF", "ASYNC", "DTZ", "T20"]
+ignore = ["RUF001", "RUF002", "RUF003"]  # Amharic text and the "•" mask glyph are intentional
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S108", "S603", "S607"]
+"tools/gen_golden.py" = ["ALL"]  # reference implementation, kept as given (never imported by app)
+"tools/**" = ["T201"]
+
+# ---------------------------------------------------------------- mypy
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unreachable = true
+plugins = ["pydantic.mypy"]
+exclude = ["^build/", "^migrations/versions/"]
+
+[[tool.mypy.overrides]]
+module = ["testcontainers.*", "arq.*", "openapi_spec_validator.*", "jsonschema.*", "uuid_utils.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["tools.gen_golden"]
+ignore_errors = true  # untyped reference implementation; never imported by app code
+
+# ---------------------------------------------------------------- pytest
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-q --strict-markers -p no:cacheprovider"
+markers = [
+    "slow: needs Docker/Testcontainers or subprocesses; run by make verify only",
+]
+filterwarnings = [
+    "error::pytest.PytestUnraisableExceptionWarning",
+    # Third-party deprecations we can't fix here (tracked as B01 follow-ups in report.md):
+    "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+    "ignore:The @wait_container_is_ready decorator is deprecated:DeprecationWarning",
+]
+
+# ---------------------------------------------------------------- bandit
+[tool.bandit]
+exclude_dirs = ["tests", "build", ".venv"]

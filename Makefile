@@ -1,0 +1,77 @@
+# DROP backend — see KICKOFF.md §4 and CLAUDE.md "Commands".
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+UV ?= uv
+
+# Python files changed vs HEAD plus untracked ones (used by check-changed / check).
+CHANGED_PY = $(shell { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -E '\.py$$' | grep -vE '^migrations/versions/' | sort -u | while read -r f; do [ -f "$$f" ] && echo "$$f"; done)
+
+.PHONY: help install dev up down check check-changed verify golden openapi migrate seed invariants load fmt clean
+
+help: ## list targets
+	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
+
+install: ## uv sync (all deps incl. dev)
+	$(UV) sync --frozen
+
+dev: ## compose up (postgres, redis, telebirr-mock, sms-sink) + api, gateway, engine, worker with reload
+	./tools/dev.sh
+
+up: ## compose up infra only
+	docker compose up -d --wait postgres redis telebirr-mock sms-sink
+
+down: ## compose down (keeps volumes)
+	docker compose down
+
+check-changed: ## ruff + mypy on changed files only (< 3 s; run by the Claude Code hook)
+	@if [ -n "$(strip $(CHANGED_PY))" ]; then \
+		$(UV) run --frozen ruff check --force-exclude $(CHANGED_PY) && \
+		$(UV) run --frozen ruff format --check --force-exclude $(CHANGED_PY) && \
+		$(UV) run --frozen mypy $(CHANGED_PY); \
+	else echo "check-changed: no changed Python files"; fi
+
+check: ## fast gate (~5 s): ruff, mypy on changed, unit + golden + contract tests, import-linter
+	$(UV) run --frozen ruff check .
+	$(UV) run --frozen ruff format --check .
+	@if [ -n "$(strip $(CHANGED_PY))" ]; then $(UV) run --frozen mypy $(CHANGED_PY); fi
+	$(UV) run --frozen pytest -m "not slow"
+	$(UV) run --frozen lint-imports
+
+verify: ## full gate: everything in check + full mypy, integration/meta tests, contract drift, bandit, pip-audit
+	$(UV) run --frozen ruff check .
+	$(UV) run --frozen ruff format --check .
+	$(UV) run --frozen mypy app tools tests migrations/env.py
+	$(UV) run --frozen pytest
+	$(MAKE) --no-print-directory openapi
+	$(UV) run --frozen lint-imports
+	$(UV) run --frozen bandit -q -c pyproject.toml -r app tools
+	$(UV) run --frozen pip-audit --skip-editable --progress-spinner off --timeout 60
+
+golden: ## regenerate contracts/golden and fail if anything changed
+	$(UV) run --frozen python tools/gen_golden.py
+	@if [ -n "$$(git status --porcelain -- contracts/golden)" ]; then \
+		git status --short -- contracts/golden; \
+		echo "golden CSVs changed: commit them, bump contracts/CHANGELOG.md and tell drop-frontend"; exit 1; \
+	fi
+
+openapi: ## dump build/openapi.generated.json and diff routes vs contracts/openapi.yaml
+	$(UV) run --frozen python -m tools.contract_drift
+
+migrate: ## alembic upgrade head (DATABASE_MIGRATOR_URL)
+	$(UV) run --frozen alembic upgrade head
+
+seed: ## seed dev data
+	@echo "make seed: arrives with B03 (schema + seed script)"
+
+invariants: ## run ledger/projection invariants against the configured DB
+	@echo "make invariants: arrives with B03"
+
+load: ## load scenario against the local stack
+	@echo "TODO (B12): load scenarios in tools/load/ — 20k viewers, 200 bids/s on one drop"
+
+fmt: ## ruff format + autofix
+	$(UV) run --frozen ruff format .
+	$(UV) run --frozen ruff check --fix .
+
+clean: ## remove caches and build output
+	rm -rf build .mypy_cache .ruff_cache .pytest_cache .hypothesis

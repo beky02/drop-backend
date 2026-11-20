@@ -5,7 +5,7 @@ These CSVs are the contract shared by BOTH repos:
   - drop-frontend: packages/core-ts must reproduce clock_cases + fee_ladder_cases
     (so the countdown, phase badge and "next bid" hint match the server exactly).
 
-Run:  python tools/gen_golden.py   (writes contracts/golden/*.csv)
+Run:  python tools/gen_golden.py [--out DIR]   (default: writes contracts/golden/*.csv)
 Never edit the CSVs by hand. Change the rules here, regenerate, and bump contracts/CHANGELOG.md.
 
 All money is integer santim (1 ETB = 100 santim). All times are integer milliseconds.
@@ -234,6 +234,11 @@ def write(name: str, rows: list[dict], header_comment: str | None = None):
 
 
 if __name__ == "__main__":
+    import argparse
+
+    _ap = argparse.ArgumentParser(description="Generate contracts/golden/*.csv")
+    _ap.add_argument("--out", type=Path, default=OUT, help="output dir (default: contracts/golden)")
+    OUT = _ap.parse_args().out.resolve()
     write("clock_cases.csv", clock_cases(),
           "phases=[(0,300),(1200,180),(2100,60),(2700,30)] max_duration_s=10800; new=min(max(cur,now+reset),hard_stop)")
     write("phase_cases.csv", phase_cases(), "phase index and reset by elapsed ms (pauses already excluded)")
