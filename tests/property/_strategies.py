@@ -39,7 +39,9 @@ def valid_ladder_etb(draw: st.DrawFn) -> tuple[list[int], int]:
 @st.composite
 def topups(draw: st.DrawFn) -> list[RefundableTopup]:
     n = draw(st.integers(0, 8))
-    ids = draw(st.lists(st.text("0123456789abcdef", min_size=1, max_size=8), min_size=n, max_size=n, unique=True))
+    ids = draw(
+        st.lists(st.text("0123456789abcdef", min_size=1, max_size=8), min_size=n, max_size=n, unique=True)
+    )
     out = []
     for oid in ids:
         paid = draw(st.integers(0, 100_000))

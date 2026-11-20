@@ -18,7 +18,7 @@ L = DEFAULT_LADDER_SANTIM
 
 def test_defaults() -> None:
     assert [f // 100 for f in L] == [2, 3, 5, 8, 10, 15, 20, 25, 30, 40]
-    assert DEFAULT_ENTRY_FEE_SANTIM == etb(10)
+    assert etb(10) == DEFAULT_ENTRY_FEE_SANTIM
     assert MAX_BIDS == 10
     assert max_spend(DEFAULT_ENTRY_FEE_SANTIM, L) == etb(168)  # TDD §0 #1
     assert max_spend(Santim(0), L) == etb(158)  # free entry: PRD §4.2

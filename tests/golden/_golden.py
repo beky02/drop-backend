@@ -26,7 +26,7 @@ def header_comment(name: str) -> str:
 
 def comment_value(name: str, key: str) -> str:
     """`key=value` from the header comment, e.g. drop_id=… in hash_chain_cases.csv."""
-    m = re.search(rf"(?:^|\s){re.escape(key)}=(\S+)", header_comment(name))
+    m = re.search(rf"(?:^|\s){re.escape(key)}=([^\s;]+)", header_comment(name))
     assert m, f"{name}: {key}= not found in header comment"
     return m.group(1)
 

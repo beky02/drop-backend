@@ -52,7 +52,7 @@ def violations(source: str) -> list[str]:
             f = node.func
             if isinstance(f, ast.Attribute) and f.attr in BANNED_ATTR_CALLS:
                 found.append(f".{f.attr}() reads the wall clock or the host timezone")
-            elif isinstance(f, ast.Attribute) and f.attr == "astimezone" and not node.args and not node.keywords:
+            elif isinstance(f, ast.Attribute) and f.attr == "astimezone" and not (node.args or node.keywords):
                 found.append(".astimezone() with no argument uses the host timezone")
             elif isinstance(f, ast.Name) and f.id in BANNED_NAME_CALLS:
                 found.append(f"{f.id}() is I/O or dynamic code")
@@ -60,7 +60,8 @@ def violations(source: str) -> list[str]:
 
 
 def test_core_has_modules() -> None:
-    assert {p.stem for p in CORE.glob("*.py")} >= {"money", "clock", "fees", "limits", "refunds", "hashchain", "phone"}
+    expected = {"money", "clock", "fees", "limits", "refunds", "hashchain", "phone"}
+    assert {p.stem for p in CORE.glob("*.py")} >= expected
 
 
 @pytest.mark.parametrize("path", sorted(CORE.glob("*.py")), ids=lambda p: p.name)

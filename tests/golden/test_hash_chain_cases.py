@@ -24,7 +24,12 @@ def test_hash_chain_case(row: dict[str, str]) -> None:
         got = h0(DROP_ID, START_AT, DEFAULT_LADDER_SANTIM, DEFAULT_PHASES)
     else:
         got = hn(
-            row["prev_hash"], DROP_ID, int(row["seq"]), row["handle"], int(row["bid_number"]), row["accepted_at"]
+            row["prev_hash"],
+            DROP_ID,
+            int(row["seq"]),
+            row["handle"],
+            int(row["bid_number"]),
+            row["accepted_at"],
         )
         # iso_ms reproduces the golden timestamp format exactly
         assert iso_ms(datetime.fromisoformat(row["accepted_at"])) == row["accepted_at"]

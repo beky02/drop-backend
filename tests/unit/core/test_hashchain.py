@@ -53,7 +53,9 @@ def test_non_canonical_iso_rejected(bad_iso: str) -> None:
         hn(PREV, DROP, 1, "Abel_77", 1, bad_iso)
 
 
-@pytest.mark.parametrize("bad_drop", ["0192F3A0-0000-7000-8000-000000000001", "0192f3a0000070008000000000000001", ""])
+@pytest.mark.parametrize(
+    "bad_drop", ["0192F3A0-0000-7000-8000-000000000001", "0192f3a0000070008000000000000001", ""]
+)
 def test_non_canonical_drop_id_rejected(bad_drop: str) -> None:
     with pytest.raises(ValueError, match="drop_id"):
         h0(bad_drop, START, DEFAULT_LADDER_SANTIM, DEFAULT_PHASES)
@@ -75,7 +77,7 @@ def test_ambiguous_handle_rejected(bad_handle: str) -> None:
 
 @pytest.mark.parametrize(("seq", "bid_number"), [(0, 1), (-1, 1), (1, 0), (1, 11)])
 def test_seq_and_bid_number_ranges(seq: int, bid_number: int) -> None:
-    with pytest.raises(ValueError, match="seq|bid_number"):
+    with pytest.raises(ValueError, match=r"seq|bid_number"):
         hn(PREV, DROP, seq, "Abel_77", bid_number, AT)
 
 

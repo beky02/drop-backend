@@ -29,13 +29,17 @@ from tests.property._strategies import any_phases, room, topups, valid_ladder_et
 from tools import gen_golden as ref
 
 santim = st.integers(0, 1_000_000).map(Santim)
-iso_times = st.datetimes(datetime(2000, 1, 1), datetime(2100, 1, 1), timezones=st.just(UTC)).map(iso_ms)
+# Hypothesis wants naive bounds; the drawn values get UTC attached.
+_LO, _HI = datetime(2000, 1, 1), datetime(2100, 1, 1)  # noqa: DTZ001
+iso_times = st.datetimes(_LO, _HI, timezones=st.just(UTC)).map(iso_ms)
 drop_ids = st.uuids().map(str)
-handles = st.text(st.characters(blacklist_categories=["Cs"], blacklist_characters="|"), min_size=1, max_size=30)
+handles = st.text(
+    st.characters(blacklist_categories=["Cs"], blacklist_characters="|"), min_size=1, max_size=30
+)
 
 
 def test_core_defaults_match_reference() -> None:
-    assert DEFAULT_PHASES == tuple(Phase(*p) for p in ref.DEFAULT_PHASES)
+    assert tuple(Phase(*p) for p in ref.DEFAULT_PHASES) == DEFAULT_PHASES
     assert list(DEFAULT_LADDER_SANTIM) == [f * 100 for f in ref.DEFAULT_LADDER_ETB]
     assert DEFAULT_ENTRY_FEE_SANTIM == ref.DEFAULT_ENTRY_ETB * 100
     assert DEFAULT_MAX_DURATION_S == ref.MAX_DURATION_S
@@ -72,7 +76,9 @@ def test_parity_new_deadline(
 
 
 @PROPERTY
-@given(st.one_of(valid_ladder_etb(), st.tuples(st.lists(st.integers(-5, 120), max_size=12), st.integers(-5, 80))))
+@given(
+    st.one_of(valid_ladder_etb(), st.tuples(st.lists(st.integers(-5, 120), max_size=12), st.integers(-5, 80)))
+)
 def test_parity_validate_ladder(case: tuple[list[int], int]) -> None:
     ladder, entry = case
     assert validate_ladder(ladder, entry) == ref.validate_ladder(ladder, entry)
@@ -80,8 +86,12 @@ def test_parity_validate_ladder(case: tuple[list[int], int]) -> None:
 
 @PROPERTY
 @given(santim, santim, santim, santim, st.integers(0, 100_000).map(Santim))
-def test_parity_limit_check(daily: Santim, today: Santim, monthly: Santim, month: Santim, charge: Santim) -> None:
-    assert limit_check(daily, today, monthly, month, charge) == ref.limit_check(daily, today, monthly, month, charge)
+def test_parity_limit_check(
+    daily: Santim, today: Santim, monthly: Santim, month: Santim, charge: Santim
+) -> None:
+    assert limit_check(daily, today, monthly, month, charge) == ref.limit_check(
+        daily, today, monthly, month, charge
+    )
 
 
 @PROPERTY
@@ -92,13 +102,17 @@ def test_parity_allocate_return(ts: list[RefundableTopup], slack: int) -> None:
         got = ";".join(f"{o}:{a}" for o, a in allocate_return(ts, amount))
     except InsufficientRefundable:
         got = "INSUFFICIENT_REFUNDABLE"
-    assert got == ref.allocate_return([tuple(t) for t in ts], amount)
+    assert got == ref.allocate_return([(t.order_id, t.paid_santim, t.refunded_santim) for t in ts], amount)
 
 
 @PROPERTY
-@given(drop_ids, iso_times, st.lists(santim, min_size=1, max_size=10), st.one_of(valid_phases(), any_phases()))
+@given(
+    drop_ids, iso_times, st.lists(santim, min_size=1, max_size=10), st.one_of(valid_phases(), any_phases())
+)
 def test_parity_h0(drop_id: str, start_at: str, ladder: list[Santim], phases: list[Phase]) -> None:
-    assert h0(drop_id, start_at, ladder, phases) == ref.h0(drop_id, start_at, ladder, phases)
+    assert h0(drop_id, start_at, ladder, phases) == ref.h0(
+        drop_id, start_at, [int(f) for f in ladder], phases
+    )
 
 
 @PROPERTY
@@ -111,4 +125,6 @@ def test_parity_h0(drop_id: str, start_at: str, ladder: list[Santim], phases: li
     iso_times,
 )
 def test_parity_hn(prev: str, drop_id: str, seq: int, handle: str, bid_number: int, at: str) -> None:
-    assert hn(prev, drop_id, seq, handle, bid_number, at) == ref.hn(prev, drop_id, seq, handle, bid_number, at)
+    assert hn(prev, drop_id, seq, handle, bid_number, at) == ref.hn(
+        prev, drop_id, seq, handle, bid_number, at
+    )

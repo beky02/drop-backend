@@ -24,7 +24,7 @@ T0 = 1_764_608_400_000  # 2025-12-01T17:00:00Z, a non-zero start so offsets are 
 
 
 def test_default_phases() -> None:
-    assert P == (Phase(0, 300), Phase(1200, 180), Phase(2100, 60), Phase(2700, 30))
+    assert (Phase(0, 300), Phase(1200, 180), Phase(2100, 60), Phase(2700, 30)) == P
     assert DEFAULT_MAX_DURATION_S == 10_800
 
 
@@ -112,7 +112,9 @@ def test_to_ms_floors_microseconds() -> None:
 
 def test_to_ms_converts_offsets() -> None:
     addis = timezone(timedelta(hours=3))
-    assert to_ms(datetime(2026, 12, 1, 20, 0, tzinfo=addis)) == to_ms(datetime(2026, 12, 1, 17, 0, tzinfo=UTC))
+    assert to_ms(datetime(2026, 12, 1, 20, 0, tzinfo=addis)) == to_ms(
+        datetime(2026, 12, 1, 17, 0, tzinfo=UTC)
+    )
 
 
 def test_naive_datetimes_rejected() -> None:

@@ -11,7 +11,9 @@ def T(order_id: str, paid: int, refunded: int = 0) -> RefundableTopup:  # noqa: 
 
 
 def test_stops_once_amount_is_covered() -> None:
-    assert allocate_return([T("T3", 10_000), T("T2", 5_000), T("T1", 5_000)], Santim(5_000)) == [("T3", 5_000)]
+    assert allocate_return([T("T3", 10_000), T("T2", 5_000), T("T1", 5_000)], Santim(5_000)) == [
+        ("T3", 5_000)
+    ]
 
 
 def test_exact_fit_across_orders() -> None:
