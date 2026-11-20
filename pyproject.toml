@@ -42,6 +42,7 @@ dev = [
     "jsonschema>=4.23",
     "openapi-spec-validator>=0.7",
     "websockets>=14",
+    "pytest-cov>=6.0",
 ]
 
 [build-system]
@@ -100,6 +101,16 @@ filterwarnings = [
     "ignore:Using `httpx` with `starlette.testclient` is deprecated",
     "ignore:The @wait_container_is_ready decorator is deprecated:DeprecationWarning",
 ]
+
+# ---------------------------------------------------------------- coverage (B02: app/core must stay at 100%)
+[tool.coverage.run]
+branch = true
+source = ["app/core"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+exclude_also = ["if TYPE_CHECKING:"]
 
 # ---------------------------------------------------------------- bandit
 [tool.bandit]
