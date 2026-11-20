@@ -32,6 +32,31 @@ def test_garbage_is_ignored_then_ping_still_works(ws_schema: dict[str, Any]) -> 
     _validate(ws_schema, msg)
 
 
+@pytest.mark.parametrize("raw", ['{"type":"ping","t0":NaN}', '{"type":"ping","t0":Infinity}'])
+def test_non_finite_t0_is_not_echoed(ws_schema: dict[str, Any], raw: str) -> None:
+    with TestClient(gateway.create_app()) as client, client.websocket_connect("/v1/live") as ws:
+        ws.send_text(raw)
+        msg = ws.receive_json()
+    assert msg["t0"] == 0
+    _validate(ws_schema, msg)
+
+
+def test_gateway_routes_are_allowlisted() -> None:
+    """The gateway isn't covered by the REST drift check; pin its surface here (B08 extends it)."""
+    from starlette.routing import Route, WebSocketRoute
+
+    routes = {
+        (type(r).__name__, r.path, frozenset(getattr(r, "methods", None) or ()))
+        for r in gateway.create_app().routes
+        if isinstance(r, Route | WebSocketRoute)
+    }
+    assert routes == {
+        ("Route", "/healthz", frozenset({"GET", "HEAD"})),
+        ("WebSocketRoute", "/v1/live", frozenset()),
+    }
+    assert len(gateway.create_app().routes) == len(routes)
+
+
 def test_oversized_message_closes_socket() -> None:
     from starlette.websockets import WebSocketDisconnect
 

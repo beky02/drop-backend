@@ -787,6 +787,16 @@ components:
         shortfallSantim: { type: integer, description: Only for INSUFFICIENT_FUNDS }
         lateByMs: { type: integer, description: Only for TOO_LATE }
         breakUntil: { type: string, format: date-time, description: Only for ON_BREAK }
+        errors:
+          type: array
+          description: Only for VALIDATION — which fields failed (inputs are never echoed)
+          items:
+            type: object
+            required: [loc, msg, type]
+            properties:
+              loc: { type: array, items: { oneOf: [{ type: string }, { type: integer }] } }
+              msg: { type: string }
+              type: { type: string }
 
     Session:
       type: object

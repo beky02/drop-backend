@@ -66,7 +66,41 @@ def test_drift_check_rejects_non_infra_route_outside_v1() -> None:
 
     report = check(app)
     assert not report.ok
-    assert "/debug" in report.unexpected_outside_v1
+    assert "GET /debug" in report.unexpected_outside_v1
+
+
+def test_drift_check_rejects_explicit_head_options_under_v1() -> None:
+    app = create_app()
+    app.add_api_route("/v1/secret", lambda: None, methods=["OPTIONS", "HEAD"])
+    report = check(app)
+    assert {("HEAD", "/secret"), ("OPTIONS", "/secret")} <= set(report.not_in_contract)
+
+
+def test_drift_check_rejects_wrong_method_on_infra_path() -> None:
+    app = create_app()
+
+    @app.post("/healthz")
+    async def post_health() -> None:
+        return None
+
+    @app.delete("/openapi.json")
+    async def delete_openapi() -> None:
+        return None
+
+    report = check(app)
+    assert {"POST /healthz", "DELETE /openapi.json"} <= set(report.unexpected_outside_v1)
+
+
+def test_drift_check_rejects_websocket_on_api() -> None:
+    from fastapi import WebSocket
+
+    app = create_app()
+
+    @app.websocket("/v1/live")
+    async def ws(websocket: WebSocket) -> None:
+        return None
+
+    assert "APIWebSocketRoute /v1/live" in check(app).unexpected_outside_v1
 
 
 def test_drift_check_accepts_contract_route() -> None:

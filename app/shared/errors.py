@@ -1,7 +1,7 @@
 """`ProblemError` and handlers that render `application/problem+json`.
 
 Shape: `contracts/openapi.yaml#/components/schemas/Problem`. `ErrorCode` mirrors the contract enum
-exactly (tests/contract/test_error_codes_match_contract.py fails on drift).
+exactly (tests/contract/test_contract_valid.py::test_error_codes_match_contract fails on drift).
 """
 
 from __future__ import annotations

@@ -7,6 +7,7 @@ Tickets, sub/unsub, snapshots and fan-out arrive in B08.
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime
 from typing import Any
 
@@ -35,6 +36,13 @@ def pong(t0: float) -> dict[str, Any]:
     return {"type": "pong", "t0": t0, "serverTime": iso_ms(datetime.now(UTC))}
 
 
+def _client_t0(value: object) -> float:
+    """Echo the client's t0 only if it is a finite number (NaN/Infinity aren't valid JSON)."""
+    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
+        return value
+    return 0
+
+
 async def healthz(_: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
@@ -52,10 +60,7 @@ async def live(ws: WebSocket) -> None:
             except ValueError:
                 continue
             if isinstance(msg, dict) and msg.get("type") == "ping":
-                t0 = msg.get("t0", 0)
-                await ws.send_json(
-                    pong(t0 if isinstance(t0, int | float) and not isinstance(t0, bool) else 0)
-                )
+                await ws.send_json(pong(_client_t0(msg.get("t0", 0))))
             # sub / unsub: B08
     except WebSocketDisconnect:
         return

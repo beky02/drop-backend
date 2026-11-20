@@ -3,7 +3,7 @@
 Rules (docs/tasks/B01/spec.md):
 - Every route the app serves under `/v1` (path + method) must exist in the contract. The contract's
   server URL already ends in `/v1`, so `/v1/drops/{dropId}` matches contract path `/drops/{dropId}`.
-- Routes outside `/v1` are allowed only if listed in INFRA_PATHS.
+- Routes outside `/v1` are allowed only if their (method, path) is listed in INFRA_OPS.
 - Routes hidden from the schema (`include_in_schema=False`) and mounted sub-apps are still checked.
 - Contract operations not yet implemented are reported separately (tests xfail them).
 
@@ -27,8 +27,11 @@ from starlette.routing import Mount
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = ROOT / "contracts" / "openapi.yaml"
 API_PREFIX = "/v1"
-INFRA_PATHS: frozenset[str] = frozenset({"/healthz", "/docs", "/docs/oauth2-redirect", "/openapi.json"})
-HTTP_METHODS = frozenset({"get", "put", "post", "delete", "patch"})
+# Infra endpoints allowed outside /v1, as (METHOD, path). HEAD is allowed wherever GET is.
+INFRA_OPS: frozenset[tuple[str, str]] = frozenset(
+    {("GET", "/healthz"), ("GET", "/docs"), ("GET", "/docs/oauth2-redirect"), ("GET", "/openapi.json")}
+)
+HTTP_METHODS = frozenset({"get", "put", "post", "delete", "patch", "head", "options", "trace"})
 
 Operation = tuple[str, str]  # (METHOD, contract path)
 
@@ -58,8 +61,18 @@ def contract_operations(contract: dict[str, Any]) -> set[Operation]:
     return ops
 
 
+def _is_infra(method: str, path: str, methods: set[str]) -> bool:
+    if method == "HEAD" and "GET" in methods:
+        return ("GET", path) in INFRA_OPS
+    return (method, path) in INFRA_OPS
+
+
 def app_operations(app: FastAPI) -> tuple[set[Operation], list[str]]:
-    """(operations under /v1 with the prefix stripped, paths outside /v1 that aren't infra)."""
+    """(operations under /v1 with the prefix stripped, "METHOD path" served outside /v1 that isn't infra).
+
+    Every method is compared, HEAD/OPTIONS included: FastAPI's APIRoute adds none implicitly, so an
+    explicit one is a real endpoint and must be in the contract.
+    """
     ops: set[Operation] = set()
     outside: list[str] = []
     # iter_route_contexts flattens included routers (FastAPI keeps them lazily) and yields the
@@ -67,22 +80,19 @@ def app_operations(app: FastAPI) -> tuple[set[Operation], list[str]]:
     for ctx in iter_route_contexts(app.routes):
         route = ctx.original_route
         path = str(ctx.path or getattr(route, "path", "") or "")
-        if isinstance(route, APIRoute):
-            methods = (ctx.methods or set()) - {"HEAD", "OPTIONS"}
-        elif isinstance(route, APIWebSocketRoute | Mount):
+        if isinstance(route, APIWebSocketRoute | Mount):
             # The API process serves no websockets/sub-apps; the gateway is a separate process.
-            outside.append(path)
+            outside.append(f"{type(route).__name__} {path}")
             continue
-        else:
-            # Starlette routes FastAPI adds itself (docs, openapi.json).
-            if path not in INFRA_PATHS:
-                outside.append(path)
-            continue
-        if path == API_PREFIX or path.startswith(API_PREFIX + "/"):
+        methods = set(ctx.methods or set())
+        if isinstance(route, APIRoute) and (path == API_PREFIX or path.startswith(API_PREFIX + "/")):
             stripped = path[len(API_PREFIX) :] or "/"
             ops.update((m, stripped) for m in methods)
-        elif path not in INFRA_PATHS:
-            outside.append(path)
+            continue
+        # Anything else (incl. Starlette routes FastAPI adds for docs) must be an allowlisted infra op.
+        if not methods:
+            outside.append(f"{type(route).__name__} {path}")
+        outside.extend(f"{m} {path}" for m in sorted(methods) if not _is_infra(m, path, methods))
     return ops, sorted(outside)
 
 
@@ -110,8 +120,8 @@ def main() -> int:
     print(f"contract operations not implemented yet: {len(report.not_implemented)}")
     for method, path in report.not_in_contract:
         print(f"DRIFT: {method} {API_PREFIX}{path} is served but not in contracts/openapi.yaml")
-    for path in report.unexpected_outside_v1:
-        print(f"DRIFT: {path} is served outside {API_PREFIX} and is not an infra route")
+    for op in report.unexpected_outside_v1:
+        print(f"DRIFT: {op} is served outside {API_PREFIX} and is not an allowlisted infra route")
     if report.ok:
         print("contract drift: OK")
         return 0

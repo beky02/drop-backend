@@ -24,7 +24,7 @@ def test_implemented_routes_exist_in_contract() -> None:
 
 
 def test_no_unexpected_routes_outside_v1() -> None:
-    assert _REPORT.unexpected_outside_v1 == [], "non-/v1 routes must be listed in INFRA_PATHS"
+    assert _REPORT.unexpected_outside_v1 == [], "non-/v1 routes must be listed in INFRA_OPS"
 
 
 def test_contract_has_operations(contract: dict[str, Any]) -> None:

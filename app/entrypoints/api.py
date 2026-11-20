@@ -1,7 +1,7 @@
 """REST API process: `uvicorn app.entrypoints.api:app`.
 
 Every route under `/v1` must exist in `contracts/openapi.yaml` (tests/contract). Infra routes
-(`/healthz`) live outside `/v1` and are listed in `tools/contract_drift.INFRA_PATHS`.
+(`/healthz`) live outside `/v1` and are listed in `tools/contract_drift.INFRA_OPS`.
 """
 
 from __future__ import annotations
