@@ -34,14 +34,14 @@ check: ## fast gate (~5 s): ruff, mypy on changed, unit + golden + contract test
 	$(UV) run --frozen ruff check .
 	$(UV) run --frozen ruff format --check .
 	@if [ -n "$(strip $(CHANGED_PY))" ]; then $(UV) run --frozen mypy $(CHANGED_PY); fi
-	$(UV) run --frozen pytest -m "not slow"
+	DROP_FAST_PROPERTIES=1 $(UV) run --frozen pytest -m "not slow"  # properties at 100 examples; verify runs 500
 	$(UV) run --frozen lint-imports
 
-verify: ## full gate: everything in check + full mypy, integration/meta tests, contract drift, bandit, pip-audit
+verify: ## full gate: everything in check + full mypy, integration/meta tests, app/core 100% coverage, contract drift, bandit, pip-audit
 	$(UV) run --frozen ruff check .
 	$(UV) run --frozen ruff format --check .
 	$(UV) run --frozen mypy app tools tests migrations/env.py
-	$(UV) run --frozen pytest
+	$(UV) run --frozen pytest --cov --cov-report=term-missing --cov-fail-under=100  # coverage scope: [tool.coverage] = app/core
 	$(MAKE) --no-print-directory openapi
 	$(UV) run --frozen lint-imports
 	$(UV) run --frozen bandit -q -c pyproject.toml -r app tools

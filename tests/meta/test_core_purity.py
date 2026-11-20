@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.property._settings import MIN_EXAMPLES, PROPERTY
+from tests.property._settings import FAST, FAST_EXAMPLES, MIN_EXAMPLES, PROPERTY
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = ROOT / "app" / "core"
@@ -125,7 +125,8 @@ def test_purity_check_accepts_clean_core_code() -> None:
 # ---------------------------------------------------------------- criterion 2: ≥ 500 examples each
 def test_property_tests_use_at_least_500_examples() -> None:
     assert MIN_EXAMPLES >= 500
-    assert PROPERTY.max_examples >= MIN_EXAMPLES
+    # make check opts into a 100-example smoke run; everything else (make verify, CI) must use the full 500
+    assert PROPERTY.max_examples == (FAST_EXAMPLES if FAST else MIN_EXAMPLES)
     unsettled: list[str] = []
     count = 0
     for path in sorted(PROPERTY_TESTS.glob("test_*.py")):
