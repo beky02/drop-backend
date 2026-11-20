@@ -66,7 +66,7 @@ select = ["E", "F", "W", "I", "B", "UP", "N", "S", "C4", "SIM", "RUF", "ASYNC", 
 ignore = ["RUF001", "RUF002", "RUF003"]  # Amharic text and the "•" mask glyph are intentional
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106", "S108", "S603", "S607"]
+"tests/**" = ["S101", "S105", "S106", "S108", "S603", "S607", "S608"]
 "tools/gen_golden.py" = ["ALL"]  # reference implementation, kept as given (never imported by app)
 "tools/**" = ["T201"]
 

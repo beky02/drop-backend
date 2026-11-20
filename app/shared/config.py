@@ -23,6 +23,7 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://drop_app:drop@localhost:5432/drop"
     database_migrator_url: str = "postgresql+asyncpg://drop_migrator:drop@localhost:5432/drop"
+    database_readonly_url: str = "postgresql+asyncpg://drop_readonly:drop@localhost:5432/drop"
     redis_url: str = "redis://localhost:6379/0"
 
     jwt_private_key_path: Path | None = None

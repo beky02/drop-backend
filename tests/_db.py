@@ -1,0 +1,201 @@
+"""Testcontainers fixtures: one Postgres 16 + Redis 7 per test session (needs Docker).
+
+Imported by tests/conftest.py so integration and concurrency tests share one container.
+
+Databases in the container:
+- `drop`: roles from infra/postgres/init/01-roles.sql, migrated to head once per session. Tests that use
+  it get per-role engines and a clean slate (`TRUNCATE` as the owner after each test).
+- `drop_mig`: an empty DB owned by `drop_migrator`, for upgrade/downgrade tests that must start empty.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+
+from app.shared.db import create_engine
+from app.shared.ids import uuid7
+
+POSTGRES_IMAGE = "postgres:16-alpine"
+REDIS_IMAGE = "redis:7-alpine"
+ROOT = Path(__file__).resolve().parent.parent
+ROLE_PASSWORD = "drop"  # dev/test-only password from infra/postgres/init/01-roles.sql
+MIG_DB = "drop_mig"
+
+# Every table except the ones the migration seeds (feature_flags, deployment).
+DATA_TABLES = (
+    "claim_contact_attempts",
+    "prize_claims",
+    "awards",
+    "bid_attempts",
+    "bids",
+    "free_tokens",
+    "registrations",
+    "ledger_entries",
+    "wallets",
+    "idempotency_keys",
+    "payment_events",
+    "topup_orders",
+    "spend_counters",
+    "user_limits",
+    "drops",
+    "products",
+    "audit_log",
+    "outbox",
+    "users",
+)
+
+
+@pytest.fixture(scope="session")
+def pg_url() -> Iterator[str]:
+    from testcontainers.postgres import PostgresContainer
+
+    with PostgresContainer(
+        POSTGRES_IMAGE, username="drop", password="drop", dbname="drop", driver="asyncpg"
+    ) as pg:
+        yield pg.get_connection_url()
+
+
+@pytest.fixture(scope="session")
+def redis_url() -> Iterator[str]:
+    from testcontainers.redis import RedisContainer
+
+    with RedisContainer(REDIS_IMAGE) as r:
+        yield f"redis://{r.get_container_host_ip()}:{r.get_exposed_port(6379)}/0"
+
+
+def role_url(admin_url: str, role: str, database: str = "drop") -> str:
+    return (
+        make_url(admin_url)
+        .set(username=role, password=ROLE_PASSWORD, database=database)
+        .render_as_string(hide_password=False)
+    )
+
+
+def alembic_config(url: str) -> Config:
+    cfg = Config(str(ROOT / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT / "migrations"))
+    cfg.set_main_option("sqlalchemy.url", url)
+    return cfg
+
+
+def _run_admin_sql(admin_url: str, statements: list[str], database: str = "drop") -> None:
+    """Run statements as the container superuser (sync wrapper; session fixtures run outside the loop)."""
+    import asyncio
+
+    async def go() -> None:
+        engine = create_async_engine(make_url(admin_url).set(database=database), isolation_level="AUTOCOMMIT")
+        async with engine.connect() as conn:
+            for stmt in statements:
+                await conn.execute(text(stmt))
+        await engine.dispose()
+
+    asyncio.run(go())
+
+
+def _roles_sql() -> list[str]:
+    sql = (ROOT / "infra" / "postgres" / "init" / "01-roles.sql").read_text(encoding="utf-8")
+    body = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    return [s.strip() for s in body.split(";") if s.strip()]
+
+
+@dataclass(frozen=True)
+class DbUrls:
+    admin: str
+    migrator: str
+    app: str
+    readonly: str
+    mig_db_migrator: str
+    mig_db_admin: str
+
+
+@pytest.fixture(scope="session")
+def db_urls(pg_url: str) -> DbUrls:
+    """Roles created (exactly as in dev), `drop` migrated to head, `drop_mig` created empty."""
+    _run_admin_sql(
+        pg_url,
+        [
+            *_roles_sql(),
+            f"CREATE DATABASE {MIG_DB} OWNER drop_migrator",
+            f"GRANT CONNECT ON DATABASE {MIG_DB} TO drop_app, drop_readonly",
+        ],
+    )
+    urls = DbUrls(
+        admin=pg_url,
+        migrator=role_url(pg_url, "drop_migrator"),
+        app=role_url(pg_url, "drop_app"),
+        readonly=role_url(pg_url, "drop_readonly"),
+        mig_db_migrator=role_url(pg_url, "drop_migrator", MIG_DB),
+        mig_db_admin=make_url(pg_url).set(database=MIG_DB).render_as_string(hide_password=False),
+    )
+    command.upgrade(alembic_config(urls.migrator), "head")
+    return urls
+
+
+async def _truncate(migrator_url: str) -> None:
+    engine = create_async_engine(migrator_url)
+    async with engine.begin() as conn:
+        await conn.execute(text(f"TRUNCATE {', '.join(DATA_TABLES)} RESTART IDENTITY CASCADE"))
+        await conn.execute(text("UPDATE deployment SET env = 'test'"))
+    await engine.dispose()
+
+
+@pytest.fixture
+async def clean_db(db_urls: DbUrls) -> AsyncIterator[DbUrls]:
+    await _truncate(db_urls.migrator)
+    yield db_urls
+    await _truncate(db_urls.migrator)
+
+
+@pytest.fixture
+async def app_engine(clean_db: DbUrls) -> AsyncIterator[AsyncEngine]:
+    engine = create_engine(clean_db.app, pool_size=10, max_overflow=0)
+    yield engine
+    await engine.dispose()
+
+
+@pytest.fixture
+async def readonly_engine(clean_db: DbUrls) -> AsyncIterator[AsyncEngine]:
+    engine = create_engine(clean_db.readonly, pool_size=2, max_overflow=0)
+    yield engine
+    await engine.dispose()
+
+
+@pytest.fixture
+async def migrator_engine(clean_db: DbUrls) -> AsyncIterator[AsyncEngine]:
+    engine = create_engine(clean_db.migrator, pool_size=2, max_overflow=0)
+    yield engine
+    await engine.dispose()
+
+
+_user_counter = 0
+
+
+async def insert_user(conn: AsyncConnection, *, handle: str | None = None) -> str:
+    """A minimal ACTIVE user with a fake number. Returns the id as a string."""
+    global _user_counter
+    _user_counter += 1
+    n = _user_counter
+    user_id = str(uuid7())
+    await conn.execute(
+        text(
+            "INSERT INTO users (id, telebirr_open_id, msisdn, display_name, handle, kyc_level) "
+            "VALUES (:id, :oid, :msisdn, :name, :handle, 1)"
+        ),
+        {
+            "id": user_id,
+            "oid": f"test-open-id-{user_id}",
+            "msisdn": f"+2519{n % 100_000_000:08d}",
+            "name": f"Test User {n}",
+            "handle": handle or f"T_{user_id[-12:]}",
+        },
+    )
+    return user_id

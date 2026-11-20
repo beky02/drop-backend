@@ -1,0 +1,139 @@
+"""B03 criterion 2: the app role is INSERT-only on append-only tables (TDD §4, §8.2; CLAUDE.md rule 4)."""
+
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.shared.ids import uuid7
+from tests._db import insert_user
+
+pytestmark = pytest.mark.slow
+
+APPEND_ONLY = ("ledger_entries", "bids", "bid_attempts", "payment_events", "audit_log", "idempotency_keys")
+ALL_TABLES = (
+    "users", "user_limits", "spend_counters", "products", "drops", "wallets", "ledger_entries",
+    "registrations", "free_tokens", "bids", "bid_attempts", "idempotency_keys", "topup_orders",
+    "payment_events", "awards", "prize_claims", "claim_contact_attempts", "audit_log", "outbox",
+    "feature_flags", "deployment",
+)  # fmt: skip
+
+
+def _sqlstate(err: DBAPIError) -> str | None:
+    orig = err.orig
+    return getattr(orig, "sqlstate", None) or getattr(getattr(orig, "__cause__", None), "sqlstate", None)
+
+
+async def _insert_ledger_row(engine: AsyncEngine) -> str:
+    async with engine.begin() as conn:
+        user_id = await insert_user(conn)
+        await conn.execute(
+            text(
+                "INSERT INTO ledger_entries (id, user_id, type, amount_santim, balance_before_santim, "
+                "balance_after_santim, ref_type, ref_id, idempotency_key) "
+                "VALUES (:id, :u, 'TEST_CREDIT', 100, 0, 100, 'TEST', :ref, 'k1')"
+            ),
+            {"id": str(uuid7()), "u": user_id, "ref": str(uuid7())},
+        )
+    return user_id
+
+
+@pytest.mark.parametrize("op", ["UPDATE", "DELETE", "TRUNCATE"])
+@pytest.mark.parametrize("table", APPEND_ONLY)
+async def test_app_cannot_update_delete_or_truncate_append_only(
+    app_engine: AsyncEngine, table: str, op: str
+) -> None:
+    sql = {
+        "UPDATE": f"UPDATE {table} SET {'key' if table == 'idempotency_keys' else 'id'} = "
+        f"{'key' if table == 'idempotency_keys' else 'id'}",
+        "DELETE": f"DELETE FROM {table}",
+        "TRUNCATE": f"TRUNCATE {table}",
+    }[op]
+    with pytest.raises(DBAPIError) as info:
+        async with app_engine.begin() as conn:
+            await conn.execute(text(sql))
+    assert _sqlstate(info.value) == "42501"  # insufficient_privilege
+    assert "permission denied" in str(info.value)
+
+
+async def test_app_cannot_update_ledger_row_that_exists(app_engine: AsyncEngine) -> None:
+    await _insert_ledger_row(app_engine)
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with app_engine.begin() as conn:
+            await conn.execute(text("UPDATE ledger_entries SET amount_santim = 1000000"))
+
+
+async def test_app_can_insert_and_select_append_only(app_engine: AsyncEngine) -> None:
+    await _insert_ledger_row(app_engine)
+    async with app_engine.connect() as conn:
+        assert (await conn.execute(text("SELECT count(*) FROM ledger_entries"))).scalar_one() == 1
+
+
+@pytest.mark.parametrize("op", ["UPDATE", "DELETE"])
+async def test_append_only_trigger_blocks_owner_too(
+    app_engine: AsyncEngine, migrator_engine: AsyncEngine, op: str
+) -> None:
+    await _insert_ledger_row(app_engine)
+    sql = "UPDATE ledger_entries SET amount_santim = 100" if op == "UPDATE" else "DELETE FROM ledger_entries"
+    with pytest.raises(DBAPIError, match="append-only"):
+        async with migrator_engine.begin() as conn:
+            await conn.execute(text(sql))
+
+
+@pytest.mark.parametrize("table", ALL_TABLES)
+async def test_readonly_role_cannot_write(readonly_engine: AsyncEngine, table: str) -> None:
+    async with readonly_engine.connect() as conn:
+        await conn.execute(text(f"SELECT 1 FROM {table} LIMIT 1"))
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with readonly_engine.begin() as conn:
+            await conn.execute(text(f"DELETE FROM {table}"))
+
+
+async def test_app_cannot_change_flags_or_deployment(app_engine: AsyncEngine) -> None:
+    for sql in ("UPDATE feature_flags SET enabled = true", "UPDATE deployment SET env = 'dev'"):
+        with pytest.raises(DBAPIError, match="permission denied"):
+            async with app_engine.begin() as conn:
+                await conn.execute(text(sql))
+
+
+async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> None:
+    """A future migration that forgets grants (or grants too much) fails here."""
+    async with migrator_engine.connect() as conn:
+        tables = {
+            r[0]
+            for r in await conn.execute(
+                text(
+                    "SELECT tablename FROM pg_tables "
+                    "WHERE schemaname='public' AND tablename <> 'alembic_version'"
+                )
+            )
+        }
+        assert tables == set(ALL_TABLES)
+        rows = await conn.execute(
+            text(
+                "SELECT table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) "
+                "FROM information_schema.role_table_grants "
+                "WHERE grantee = 'drop_app' AND table_schema='public' "
+                "GROUP BY table_name"
+            )
+        )
+        app = {str(t): str(p) for t, p in rows}
+        ro_rows = await conn.execute(
+            text(
+                "SELECT table_name, string_agg(privilege_type, ',') "
+                "FROM information_schema.role_table_grants "
+                "WHERE grantee = 'drop_readonly' AND table_schema='public' GROUP BY table_name"
+            )
+        )
+        ro = {str(t): str(p) for t, p in ro_rows}
+    assert ro == dict.fromkeys(ALL_TABLES, "SELECT")
+    for t in APPEND_ONLY:
+        assert app[t] == "INSERT,SELECT", t
+    for t in ("registrations", "prize_claims"):
+        assert app[t] == "DELETE,INSERT,SELECT,UPDATE", t
+    for t in ("feature_flags", "deployment"):
+        assert app[t] == "SELECT", t
+    assert set(app) == set(ALL_TABLES)
+    assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())
