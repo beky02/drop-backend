@@ -108,3 +108,32 @@ properties); where the reference silently accepts nonsense, core raises `ValueEr
 - Resume maths `deadline = now + max(remaining_at_pause, reset_s)` capped at the hard stop (TDD §5.3) — B07; can be added to `clock.py` with golden rows via the generator.
 - Daily root hash `sha256("|".join(sorted(final_hashes)))` — B11.
 - `drops.paused_total_ms` naming — B03 (C2).
+
+## 9. Review addendum (after implementation)
+
+The four reviewers (ledger-money, concurrency-clock, security-privacy, contract-keeper) found no blockers.
+What changed in B02 because of them is in `report.md`. This section corrects the plan and adds the doc
+conflicts they found, so the record stays in one place.
+
+**Corrections to §1–§6**
+- The helper is `elapsed_since_start_ms`, not `elapsed_ms` (§2). §1 cites `MyTicket`; the schemas are
+  `MyDropState` and the WS `you` event.
+- `next_phase_at` now also takes `max_duration_s` (it never points past the safety stop), and core gained
+  `start_deadline`, `validate_ladder_santim`, `is_canonical_handle`, `require_int`, `require_ladder`,
+  `require_phases`.
+- C2: the WS field is `snapshot.pausedTotalMs` / `resumed.pausedTotalMs` (there is no `paused.pausedTotalMs`).
+- C3: the PRD's ETB 200 ceiling is §4.2; the "ETB 158" statements are PRD §1.1, §4.1, §7.2, §11.3.
+- C4: the admin schema is `AdminDropCreate`; the admin drop task is B05. Until C4 is decided,
+  `validate_ladder_santim` raises on non-whole-ETB amounts (B05 maps that to `LADDER_INVALID`).
+- C5: TDD §5.2 has a third form, `sha256(drops.last_bid_hash || canonical(...))` (raw bytea). Core follows
+  golden: `|`-joined, lowercase hex.
+- §8: TDD §5.3's resume rule is **not** capped at the hard stop (see C8). The plan wrongly said it was.
+
+**New conflicts and open questions**
+
+| # | Conflict / gap | Where | What B02 does | Needs |
+|---|---|---|---|---|
+| C6 | Do free-token bids go through the spend limits? | TDD §5.2 runs the limit check in the balance branch only. `limit_check(charge=0)` is still "OK" at exactly the limit but "LIMIT_REACHED_DAILY" over a just-lowered limit | Documents "spent **before** this charge"; leaves the token rule to B06 | B06 decision. Recommendation: token bids skip `limit_check` (no ETB moves); a token bid that falls back to balance is checked with the real fee |
+| C7 | Guardrail reasons have no place on the wire | `validate_ladder` returns 7 reason codes; `ErrorCode` has only `LADDER_INVALID`; `Problem` has no reason field (`errors` is VALIDATION-only); B05 spec says "422 LADDER_INVALID with reason" | Nothing (no contract change in B02) | B05: additive contract change (e.g. `Problem.reason`), patch bump + frontend note |
+| C8 | Resume can push the deadline past the hard stop | TDD §5.3 `deadline = now + max(remaining_at_pause, reset_s)` is uncapped. Then the next bid's `min(…, hard_stop)` *shortens* the clock (now refused: `new_deadline` raises when `current_deadline > hard_stop`) | Guard in `new_deadline`; resume maths not in B02 | B07: cap resume at the new hard stop; add golden rows via the generator |
+| C9 | The public log can't reproduce the chain on its own; h0 omits two published rules | `log.csv` / `PublicBid` have no `bidNumber` (hashed in every `hn`) or `prevHash`; `bids` has no handle snapshot, so a handle rename breaks old chains; h0 covers ladder + phases but not `entry_fee_santim` or `max_duration_s`; the golden header doesn't list row 0's ladder/phases | Pins the canonical strings in a test; rejects non-canonical handles | B03/B06: handle snapshot on `bids`. B11: add `bidNumber`/`prevHash` to the log contract. Product: should h0 commit to entry fee and safety stop? (generator change + golden regen + frontend/verifier notice) |
