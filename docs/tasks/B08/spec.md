@@ -1,0 +1,21 @@
+# B08 — WebSocket gateway
+
+**Depends on:** B07  
+**Read first:** CLAUDE.md, docs/tdd.md (sections named below), contracts/
+
+## Goal
+Live updates for players and spectators that match `contracts/ws-events.schema.json`.
+
+## Scope (TDD §6 + v1.1 additions)
+- `POST /live/ticket` (auth optional → spectator), one-time 60 s tickets in Redis.
+- `entrypoints/gateway.py`: `sub`/`unsub`/`ping`; on `sub` send `snapshot` (built from DB/cache), subscribe Redis `drop:{id}` and `user:{id}`; forward `bid`, `phase.soon`, `paused`, `resumed`, `closed`, `cancelled`, `registered`, `you`.
+- Phone masking from `users.show_masked_phone` at event build time (never send full MSISDN).
+- Coalescing: max 5 `bid` events/s per socket under load, always latest deadline/leader.
+- `pong {t0, serverTime}`.
+- Every outgoing message validated against the schema in tests (and optionally in dev mode at runtime).
+
+## Acceptance criteria
+1. Contract tests: every message type produced in tests validates against the schema.
+2. Spectator receives public events but no `you`.
+3. 5,000 simulated sockets on one drop with 50 bids/s → p95 commit→client < 1 s (report numbers).
+4. Opted-out bidder appears with `phoneMask: null`.

@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(make *)",
+      "Bash(uv *)",
+      "Bash(pytest *)",
+      "Bash(alembic *)",
+      "Bash(docker compose *)",
+      "Bash(git *)",
+      "Bash(gh pr *)",
+      "Bash(python tools/*)"
+    ],
+    "deny": [
+      "Bash(git push --force*)",
+      "Read(./.env)",
+      "Read(./**/*.pem)",
+      "Bash(curl *prod*)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "make check-changed >/dev/null 2>&1 || echo 'make check-changed failed \u2014 run make check'"
+          }
+        ]
+      }
+    ]
+  }
+}

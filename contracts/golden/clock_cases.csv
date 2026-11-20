@@ -1,0 +1,13 @@
+# phases=[(0,300),(1200,180),(2100,60),(2700,30)] max_duration_s=10800; new=min(max(cur,now+reset),hard_stop)
+case,started_at_ms,paused_total_ms,current_deadline_ms,now_ms,expected_reset_s,expected_new_deadline_ms,note
+warmup_first_bid,0,0,300000,10000,300,310000,phase 1 reset 5:00
+warmup_late,0,0,1250000,1199999,300,1499999,still phase 1 at 19:59.999
+heating_boundary,0,0,1400000,1200000,180,1400000,phase 2 starts exactly at 20:00; current deadline later so kept
+heating_reset,0,0,1210000,1205000,180,1385000,phase 2 reset 3:00
+never_shorten,0,0,1500000,1210000,180,1500000,phase 2 reset 3:00 would be earlier than current; keep current
+hot_reset,0,0,2130000,2120000,60,2180000,phase 3 reset 1:00
+final_reset,0,0,2710000,2705000,30,2735000,phase 4 reset 0:30
+final_late,0,0,7000000,6999000,30,7029000,phase 4 later in drop
+paused_shifts_phase,0,300000,1450000,1400000,300,1700000,5 min paused: elapsed 18:20 -> phase 1
+hard_stop_caps,0,0,10790000,10785000,30,10800000,near 3h safety stop: capped at 10_800_000
+hard_stop_with_pause,0,600000,11390000,11385000,30,11400000,pause extends hard stop by 10 min

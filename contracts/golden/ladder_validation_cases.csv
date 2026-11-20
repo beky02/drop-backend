@@ -1,0 +1,15 @@
+# guardrails: 1-10 bids, fee 1..50 ETB, non-decreasing, step<=1.7x, entry 0..50, entry+ladder<=200 ETB
+case,ladder_etb,entry_etb,expected
+default,2 3 5 8 10 15 20 25 30 40,10,OK
+free_entry,2 3 5 8 10 15 20 25 30 40,0,OK
+doubling_proposal,1 5 10 20 40 80 160 320 640 1280,0,FEE_ABOVE_50
+demo_ladder,1 5 10 25 50 100 250 500 1000 3000,0,FEE_ABOVE_50
+step_too_big,2 4,10,STEP_ABOVE_1_7X
+three_to_five_ok,3 5,0,OK
+step_1_8x,10 18,0,STEP_ABOVE_1_7X
+decreasing,5 3,0,NOT_NON_DECREASING
+total_201,20 30 40 50 50,11,TOTAL_ABOVE_200
+total_200,20 30 40 50 50,10,OK
+entry_too_high,2 3,60,ENTRY_OUT_OF_RANGE
+eleven_bids,1 1 1 1 1 1 1 1 1 1 1,0,LADDER_LENGTH
+zero_fee,0 1,0,FEE_NOT_POSITIVE

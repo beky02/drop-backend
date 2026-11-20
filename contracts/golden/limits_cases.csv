@@ -1,0 +1,8 @@
+# daily checked before monthly; entry fees count
+case,daily_limit_santim,today_spent_santim,monthly_limit_santim,month_spent_santim,charge_santim,expected
+fresh,30000,0,200000,0,200,OK
+exactly_daily,30000,29000,200000,50000,1000,OK
+over_daily_by_1,30000,29001,200000,50000,1000,LIMIT_REACHED_DAILY
+monthly_hits_first,30000,1000,200000,199500,1000,LIMIT_REACHED_MONTHLY
+entry_counts,30000,29500,200000,0,1000,LIMIT_REACHED_DAILY
+near_80pct_ok,30000,24000,200000,0,500,OK

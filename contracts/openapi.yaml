@@ -1,0 +1,1077 @@
+openapi: 3.1.0
+info:
+  title: DROP API
+  version: 0.1.0
+  description: |
+    Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
+    This file is the source of truth. FastAPI routes must match it; CI fails on drift
+    (see docs/tasks/B01/spec.md). The frontend generates its types from a copy of this file.
+
+    Conventions
+    - Money is integer **santim** (1 ETB = 100 santim). Fields end in `Santim`.
+    - Times are RFC 3339 UTC strings with milliseconds; durations are integer seconds or ms (suffix says which).
+    - Every state-changing POST/DELETE requires the `Idempotency-Key` header (UUID v4 from the client).
+    - Errors use `application/problem+json` with a stable `code` (see `ErrorCode`).
+servers:
+  - url: https://api.drop.et/v1
+  - url: http://localhost:8000/v1
+security:
+  - bearer: []
+tags:
+  - name: auth
+  - name: me
+  - name: drops
+  - name: bids
+  - name: wallet
+  - name: awards
+  - name: live
+  - name: support
+  - name: public
+  - name: webhooks
+  - name: admin
+
+paths:
+  /auth/telebirr:
+    post:
+      tags: [auth]
+      summary: Exchange a telebirr mini-app auth code for a DROP session
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [authCode]
+              properties:
+                authCode: { type: string }
+      responses:
+        "200":
+          description: Session issued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Problem" }
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Rotate the refresh token and get a new access token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        "200":
+          description: New session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Problem" }
+
+  /me:
+    get:
+      tags: [me]
+      summary: Profile, limits, today's spend, preferences, break status
+      responses:
+        "200":
+          description: Me
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Me" }
+
+  /me/consent:
+    post:
+      tags: [me]
+      summary: Accept rules, 18+ and privacy (A1)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [version, isAdult]
+              properties:
+                version: { type: string, example: "2026-11-19" }
+                isAdult: { type: boolean, const: true }
+      responses:
+        "204": { description: Recorded }
+
+  /me/preferences:
+    patch:
+      tags: [me]
+      summary: Update settings (F2)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PreferencesPatch" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Preferences" }
+
+  /me/limits:
+    put:
+      tags: [me]
+      summary: Change daily/monthly limits (lower = immediate, raise = after 24 h)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dailyLimitSantim: { type: integer, minimum: 0 }
+                monthlyLimitSantim: { type: integer, minimum: 0 }
+      responses:
+        "200":
+          description: Current and pending limits
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Limits" }
+
+  /me/break:
+    post:
+      tags: [me]
+      summary: Take a break or self-exclude (F5)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [duration]
+              properties:
+                duration: { type: string, enum: ["24h", "7d", "30d", "6m"] }
+      responses:
+        "200":
+          description: Break set
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [breakUntil]
+                properties:
+                  breakUntil: { type: string, format: date-time }
+
+  /drops:
+    get:
+      tags: [drops]
+      summary: Lists for Home tabs (A2)
+      security: []
+      parameters:
+        - name: status
+          in: query
+          required: true
+          schema: { type: string, enum: [live, upcoming, results] }
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Page of drops
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/DropSummary" }
+                  nextCursor: { type: [string, "null"] }
+
+  /drops/{dropId}:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    get:
+      tags: [drops]
+      summary: Drop detail with product, ladder, phases and rules (A3)
+      security: []
+      responses:
+        "200":
+          description: Drop
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DropDetail" }
+        "404": { $ref: "#/components/responses/Problem" }
+
+  /drops/{dropId}/registrations:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    post:
+      tags: [drops]
+      summary: Join the drop and pay the entry fee from DROP balance (A4)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "201":
+          description: Joined
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JoinResult" }
+        "200":
+          description: Already joined (idempotent replay or ALREADY_JOINED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/JoinResult" }
+        "409":
+          description: JOIN_CLOSED | INSUFFICIENT_FUNDS (with shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY | ON_BREAK | EXCLUDED | FLAG_OFF
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+    delete:
+      tags: [drops]
+      summary: Leave before start (only if no entry fee was paid)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204": { description: Left }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /drops/{dropId}/me:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    get:
+      tags: [drops]
+      summary: My state in this drop
+      responses:
+        "200":
+          description: State
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MyDropState" }
+
+  /drops/{dropId}/bids:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    post:
+      tags: [bids]
+      summary: Place a bid (one tap; client locks the button until this answers)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BidRequest" }
+      responses:
+        "201":
+          description: Accepted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/BidAccepted" }
+        "409":
+          description: Rejected; never charged. code = NOT_LIVE | TOO_LATE | NOT_REGISTERED | ALREADY_LEADING | NO_BIDS_LEFT | INSUFFICIENT_FUNDS | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY | ON_BREAK | EXCLUDED | FEE_CHANGED | FLAG_OFF
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/Problem" }
+    get:
+      tags: [bids, public]
+      summary: Public bid log (paged by sequence)
+      security: []
+      parameters:
+        - name: afterSeq
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: Bids
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/PublicBid" }
+
+  /drops/{dropId}/result:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    get:
+      tags: [drops]
+      summary: Result (D1-D4)
+      security: []
+      responses:
+        "200":
+          description: Result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DropResult" }
+
+  /drops/{dropId}/share:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    get:
+      tags: [drops]
+      summary: Deep link and share text in the user's locale
+      responses:
+        "200":
+          description: Share
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url, text]
+                properties:
+                  url: { type: string, format: uri }
+                  text: { type: string }
+
+  /wallet:
+    get:
+      tags: [wallet]
+      summary: Balance, free tokens, today's spend (F1)
+      responses:
+        "200":
+          description: Wallet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Wallet" }
+
+  /wallet/ledger:
+    get:
+      tags: [wallet]
+      summary: History in plain language
+      parameters:
+        - name: cursor
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: Entries (newest first)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: "#/components/schemas/LedgerEntry" }
+                  nextCursor: { type: [string, "null"] }
+
+  /wallet/topups:
+    post:
+      tags: [wallet]
+      summary: Create a telebirr top-up order (B2/B3)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amountSantim]
+              properties:
+                amountSantim: { type: integer, minimum: 100 }
+      responses:
+        "201":
+          description: Order created; pass `telebirrPayload` to the JS bridge
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TopupOrder" }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /wallet/topups/{orderId}:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [wallet]
+      summary: Poll top-up status after the payment sheet closes (B4/G4)
+      responses:
+        "200":
+          description: Order
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TopupOrder" }
+
+  /wallet/returns:
+    post:
+      tags: [wallet]
+      summary: Return unused balance to telebirr (refunds newest top-ups first)
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amountSantim]
+              properties:
+                amountSantim: { type: integer, minimum: 100 }
+      responses:
+        "202":
+          description: Accepted; processed within 24 h
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [returnId, status]
+                properties:
+                  returnId: { type: string, format: uuid }
+                  status: { type: string, enum: [PENDING, DONE, FAILED] }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /awards/{dropId}:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    get:
+      tags: [awards]
+      summary: Prize claim status for the winner (E3/G7)
+      responses:
+        "200":
+          description: Claim
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Claim" }
+        "403": { $ref: "#/components/responses/Problem" }
+
+  /awards/{dropId}/claim:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    post:
+      tags: [awards]
+      summary: Confirm details (E1); name comes from telebirr KYC and cannot be changed
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [contactPhone]
+              properties:
+                contactPhone: { type: string, pattern: "^\\+2519\\d{8}$|^\\+2517\\d{8}$" }
+      responses:
+        "200":
+          description: Claim
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Claim" }
+
+  /awards/{dropId}/callback:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    post:
+      tags: [awards]
+      summary: "\"Call me again\" (G7)"
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "200":
+          description: Claim
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Claim" }
+
+  /support/cases:
+    post:
+      tags: [support]
+      summary: Report a problem (F6), optionally with bid receipt ids
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [category, message]
+              properties:
+                category: { type: string, enum: [BID, PAYMENT, PRIZE, ACCOUNT, OTHER] }
+                dropId: { type: string, format: uuid }
+                bidIds: { type: array, items: { type: string, format: uuid } }
+                message: { type: string, maxLength: 2000 }
+      responses:
+        "201":
+          description: Case created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [caseId]
+                properties:
+                  caseId: { type: string }
+
+  /live/ticket:
+    post:
+      tags: [live]
+      summary: One-time WebSocket ticket (60 s). Connect to wss://…/v1/live?ticket=…
+      description: Spectators may connect without a session by calling with no Authorization header.
+      security: [{ bearer: [] }, {}]
+      responses:
+        "200":
+          description: Ticket
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ticket, url, expiresAt]
+                properties:
+                  ticket: { type: string }
+                  url: { type: string }
+                  expiresAt: { type: string, format: date-time }
+
+  /public/drops/{dropId}/log.csv:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    get:
+      tags: [public]
+      summary: Full bid log with hash chain (handle, seq, acceptedAt, hash)
+      security: []
+      responses:
+        "200":
+          description: CSV
+          content:
+            text/csv:
+              schema: { type: string }
+
+  /public/hash/daily/{date}:
+    get:
+      tags: [public]
+      summary: Daily root hash over all drops closed that day (Addis time)
+      security: []
+      parameters:
+        - name: date
+          in: path
+          required: true
+          schema: { type: string, format: date }
+      responses:
+        "200":
+          description: Root
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [date, rootHash, drops]
+                properties:
+                  date: { type: string, format: date }
+                  rootHash: { type: string }
+                  drops:
+                    type: array
+                    items:
+                      type: object
+                      required: [dropId, finalHash]
+                      properties:
+                        dropId: { type: string, format: uuid }
+                        finalHash: { type: string }
+
+  /webhooks/telebirr/payment:
+    post:
+      tags: [webhooks]
+      summary: telebirr payment notify (signature verified, stored raw, idempotent)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200": { description: "Processed (only after commit)" }
+        "400": { description: "Bad signature (stored, not processed)" }
+
+  /webhooks/telebirr/refund:
+    post:
+      tags: [webhooks]
+      summary: telebirr refund notify
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        "200": { description: Processed }
+        "400": { description: Bad signature }
+
+  # ---------------------------------------------------------------- admin (RBAC, 2FA, VPN)
+  /admin/drops:
+    post:
+      tags: [admin]
+      summary: Create a drop (validates ladder and phases against guardrails)
+      security: [{ adminBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminDropCreate" }
+      responses:
+        "201":
+          description: Created (DRAFT)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DropDetail" }
+        "422": { $ref: "#/components/responses/Problem" }
+    get:
+      tags: [admin]
+      summary: All drops with ops fields
+      security: [{ adminBearer: [] }]
+      responses:
+        "200":
+          description: Drops
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AdminDropRow" }
+
+  /admin/drops/{dropId}/{action}:
+    parameters:
+      - { $ref: "#/components/parameters/DropId" }
+      - name: action
+        in: path
+        required: true
+        schema: { type: string, enum: [publish, pause, resume, cancel] }
+    post:
+      tags: [admin]
+      summary: Lifecycle command. pause/resume/cancel need a second approver.
+      security: [{ adminBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 5 }
+                approvalId: { type: string, description: Second approver's approval id }
+      responses:
+        "202": { description: Accepted (awaiting approval) }
+        "200": { description: Applied }
+        "409": { $ref: "#/components/responses/Problem" }
+
+  /admin/claims:
+    get:
+      tags: [admin]
+      summary: Call queue (waiting, callback requested, unreachable)
+      security: [{ adminBearer: [] }]
+      responses:
+        "200":
+          description: Claims
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AdminClaimRow" }
+
+  /admin/claims/{dropId}/attempts:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    post:
+      tags: [admin]
+      summary: Log a call attempt
+      security: [{ adminBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [outcome]
+              properties:
+                outcome: { type: string, enum: [REACHED, NO_ANSWER, BUSY, WRONG_NUMBER] }
+                note: { type: string }
+      responses:
+        "200":
+          description: Updated claim
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Claim" }
+
+  /admin/claims/{dropId}:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    patch:
+      tags: [admin]
+      summary: Agreed slot, out for delivery, delivered (photo + ID check)
+      security: [{ adminBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: { type: string, enum: [DELIVERY_AGREED, OUT_FOR_DELIVERY, DELIVERED, FORFEITED] }
+                agreedSlot:
+                  type: object
+                  properties:
+                    at: { type: string, format: date-time }
+                    place: { type: string }
+                proof:
+                  type: object
+                  properties:
+                    photoUrl: { type: string }
+                    idChecked: { type: boolean }
+      responses:
+        "200":
+          description: Updated claim
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Claim" }
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+    adminBearer: { type: http, scheme: bearer, bearerFormat: JWT }
+
+  parameters:
+    DropId:
+      name: dropId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    Problem:
+      description: Error
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+
+  schemas:
+    ErrorCode:
+      type: string
+      enum:
+        - UNAUTHENTICATED
+        - FORBIDDEN
+        - NOT_FOUND
+        - VALIDATION
+        - RATE_LIMITED
+        - FLAG_OFF
+        - NOT_LIVE
+        - TOO_LATE
+        - NOT_REGISTERED
+        - ALREADY_LEADING
+        - NO_BIDS_LEFT
+        - INSUFFICIENT_FUNDS
+        - LIMIT_REACHED_DAILY
+        - LIMIT_REACHED_MONTHLY
+        - ON_BREAK
+        - EXCLUDED
+        - FEE_CHANGED
+        - JOIN_CLOSED
+        - ALREADY_JOINED
+        - CANNOT_LEAVE_PAID
+        - BALANCE_CAP
+        - INSUFFICIENT_REFUNDABLE
+        - LADDER_INVALID
+        - NEEDS_APPROVAL
+        - CONSENT_REQUIRED
+
+    Problem:
+      type: object
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, example: "https://drop.et/problems/too-late" }
+        title: { type: string }
+        status: { type: integer }
+        code: { $ref: "#/components/schemas/ErrorCode" }
+        detail: { type: string }
+        shortfallSantim: { type: integer, description: Only for INSUFFICIENT_FUNDS }
+        lateByMs: { type: integer, description: Only for TOO_LATE }
+        breakUntil: { type: string, format: date-time, description: Only for ON_BREAK }
+
+    Session:
+      type: object
+      required: [accessToken, refreshToken, expiresIn, consentRequired]
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        expiresIn: { type: integer, description: seconds }
+        consentRequired: { type: boolean }
+
+    Preferences:
+      type: object
+      required: [locale, showMaskedPhone, remindersEnabled, smsReminders, newDropAlerts]
+      properties:
+        locale: { type: string, enum: [am, en, om] }
+        showMaskedPhone: { type: boolean, description: Opt-in; default false }
+        remindersEnabled: { type: boolean }
+        smsReminders: { type: boolean }
+        newDropAlerts: { type: boolean }
+
+    PreferencesPatch:
+      type: object
+      minProperties: 1
+      properties:
+        locale: { type: string, enum: [am, en, om] }
+        showMaskedPhone: { type: boolean }
+        remindersEnabled: { type: boolean }
+        smsReminders: { type: boolean }
+        newDropAlerts: { type: boolean }
+
+    Limits:
+      type: object
+      required: [dailyLimitSantim, monthlyLimitSantim, todaySpentSantim, monthSpentSantim]
+      properties:
+        dailyLimitSantim: { type: integer }
+        monthlyLimitSantim: { type: integer }
+        todaySpentSantim: { type: integer }
+        monthSpentSantim: { type: integer }
+        pendingDailyLimitSantim: { type: [integer, "null"] }
+        pendingMonthlyLimitSantim: { type: [integer, "null"] }
+        pendingEffectiveAt: { type: [string, "null"], format: date-time }
+
+    Me:
+      type: object
+      required: [userId, handle, phoneMasked, kycLevel, consentVersion, preferences, limits, breakUntil, freeTokens]
+      properties:
+        userId: { type: string, format: uuid }
+        handle: { type: string, example: Selam_42 }
+        displayName: { type: string, description: "KYC name, private" }
+        phoneMasked: { type: string, example: "+251 9•• ••• •42" }
+        kycLevel: { type: integer }
+        consentVersion: { type: [string, "null"] }
+        preferences: { $ref: "#/components/schemas/Preferences" }
+        limits: { $ref: "#/components/schemas/Limits" }
+        breakUntil: { type: [string, "null"], format: date-time }
+        excludedUntil: { type: [string, "null"], format: date-time }
+        freeTokens: { type: integer }
+
+    Phase:
+      type: object
+      required: [fromS, resetS]
+      properties:
+        fromS: { type: integer, description: Seconds since start (pauses excluded) }
+        resetS: { type: integer }
+
+    Product:
+      type: object
+      required: [id, name, images, condition]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        images: { type: array, items: { type: string, format: uri } }
+        specs: { type: object, additionalProperties: { type: string } }
+        condition: { type: string, enum: [NEW, USED, REFURBISHED] }
+        warranty: { type: [string, "null"] }
+        referencePriceSantim: { type: [integer, "null"] }
+        referenceSource: { type: [string, "null"], example: "Avg of 3 Addis retailers, 12 Nov" }
+        retailerReference: { type: [string, "null"] }
+        deliveryTerms: { type: string }
+
+    DropStatus:
+      type: string
+      enum: [SCHEDULED, POSTPONED, LIVE, PAUSED, CLOSED, AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED]
+
+    DropSummary:
+      type: object
+      required: [id, status, startAt, product, entryFeeSantim, registeredCount]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/DropStatus" }
+        startAt: { type: string, format: date-time }
+        deadlineAt: { type: [string, "null"], format: date-time }
+        product:
+          type: object
+          required: [name, image]
+          properties:
+            name: { type: string }
+            image: { type: string, format: uri }
+        entryFeeSantim: { type: integer }
+        registeredCount: { type: integer }
+        bidCount: { type: integer }
+        winnerHandle: { type: [string, "null"] }
+        isRegistered: { type: boolean, description: Only when authenticated }
+
+    DropDetail:
+      allOf:
+        - $ref: "#/components/schemas/DropSummary"
+        - type: object
+          required: [product, ladderSantim, phases, maxDurationS, maxSpendSantim, registrationClosesAt]
+          properties:
+            product: { $ref: "#/components/schemas/Product" }
+            ladderSantim: { type: array, items: { type: integer }, minItems: 1, maxItems: 10 }
+            phases: { type: array, items: { $ref: "#/components/schemas/Phase" } }
+            maxDurationS: { type: integer }
+            maxSpendSantim: { type: integer, description: entry + sum(ladder) }
+            registrationClosesAt: { type: string, format: date-time }
+
+    JoinResult:
+      type: object
+      required: [dropId, entryFeeSantim, balanceAfterSantim, registeredAt]
+      properties:
+        dropId: { type: string, format: uuid }
+        entryFeeSantim: { type: integer }
+        balanceAfterSantim: { type: integer }
+        registeredAt: { type: string, format: date-time }
+
+    MyDropState:
+      type: object
+      required: [isRegistered, entryPaidSantim, bidsUsed, spentSantim, nextBidNumber, nextFeeSantim, isLeader]
+      properties:
+        isRegistered: { type: boolean }
+        entryPaidSantim: { type: integer }
+        bidsUsed: { type: integer, minimum: 0, maximum: 10 }
+        spentSantim: { type: integer, description: entry + bids }
+        nextBidNumber: { type: [integer, "null"] }
+        nextFeeSantim: { type: [integer, "null"] }
+        isLeader: { type: boolean }
+
+    BidRequest:
+      type: object
+      required: [expectedBidNumber, useFreeToken]
+      properties:
+        expectedBidNumber: { type: integer, minimum: 1, maximum: 10, description: Must equal the bid number the UI showed; else FEE_CHANGED }
+        useFreeToken: { type: boolean }
+
+    BidAccepted:
+      type: object
+      required: [bidId, seq, bidNumber, feeSantim, paidWith, acceptedAt, deadlineAt, balanceAfterSantim]
+      properties:
+        bidId: { type: string, format: uuid }
+        seq: { type: integer }
+        bidNumber: { type: integer }
+        feeSantim: { type: integer }
+        paidWith: { type: string, enum: [BALANCE, FREE_TOKEN] }
+        acceptedAt: { type: string, format: date-time }
+        deadlineAt: { type: string, format: date-time }
+        balanceAfterSantim: { type: integer }
+
+    PublicBid:
+      type: object
+      required: [seq, handle, acceptedAt]
+      properties:
+        seq: { type: integer }
+        handle: { type: string }
+        phoneMask: { type: [string, "null"], description: Only if the bidder opted in }
+        acceptedAt: { type: string, format: date-time }
+        hash: { type: string }
+
+    DropResult:
+      type: object
+      required: [dropId, status, totalBids]
+      properties:
+        dropId: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/DropStatus" }
+        winnerHandle: { type: [string, "null"] }
+        closedAt: { type: [string, "null"], format: date-time }
+        totalBids: { type: integer }
+        finalHash: { type: [string, "null"] }
+        cancelReason: { type: [string, "null"] }
+        refundedSantim: { type: [integer, "null"], description: "For the caller, when cancelled/postponed" }
+        mine:
+          type: [object, "null"]
+          properties:
+            won: { type: boolean }
+            bidsUsed: { type: integer }
+            spentSantim: { type: integer }
+
+    Wallet:
+      type: object
+      required: [balanceSantim, balanceCapSantim, freeTokens, todaySpentSantim, dailyLimitSantim]
+      properties:
+        balanceSantim: { type: integer }
+        balanceCapSantim: { type: integer, example: 100000 }
+        freeTokens: { type: integer }
+        todaySpentSantim: { type: integer }
+        dailyLimitSantim: { type: integer }
+        refundableSantim: { type: integer }
+
+    LedgerEntry:
+      type: object
+      required: [id, type, amountSantim, balanceAfterSantim, createdAt, label]
+      properties:
+        id: { type: string, format: uuid }
+        type:
+          type: string
+          enum: [TOPUP_CREDIT, ENTRY_FEE_DEBIT, ENTRY_FEE_REFUND, BID_DEBIT, DROP_CANCEL_REFUND, DISPUTE_REFUND,
+                 RETURN_TO_TELEBIRR_DEBIT, RETURN_REVERSAL, ADMIN_ADJUSTMENT, TEST_CREDIT]
+        amountSantim: { type: integer, description: Signed }
+        balanceAfterSantim: { type: integer }
+        createdAt: { type: string, format: date-time }
+        label: { type: string, description: "Localised plain-language label, e.g. \"Bid #3 · Galaxy A17\"" }
+        dropId: { type: [string, "null"], format: uuid }
+
+    TopupOrder:
+      type: object
+      required: [id, amountSantim, status]
+      properties:
+        id: { type: string, format: uuid }
+        amountSantim: { type: integer }
+        status: { type: string, enum: [PENDING, PAID, FAILED, EXPIRED] }
+        telebirrPayload:
+          type: [object, "null"]
+          additionalProperties: true
+          description: Opaque payload for the telebirr JS bridge (only on create)
+        balanceAfterSantim: { type: [integer, "null"] }
+
+    Claim:
+      type: object
+      required: [dropId, status, recipientName, contactPhone, attempts, claimDeadline]
+      properties:
+        dropId: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [UNCLAIMED, DETAILS_CONFIRMED, CALLING, UNREACHABLE, CALLBACK_REQUESTED,
+                 DELIVERY_AGREED, OUT_FOR_DELIVERY, DELIVERED, FORFEITED]
+        recipientName: { type: string, description: From telebirr KYC; read-only }
+        contactPhone: { type: string }
+        attempts: { type: integer }
+        lastAttemptAt: { type: [string, "null"], format: date-time }
+        agreedSlot:
+          type: [object, "null"]
+          properties:
+            at: { type: string, format: date-time }
+            place: { type: string }
+        deliveredAt: { type: [string, "null"], format: date-time }
+        claimDeadline: { type: string, format: date-time }
+        supportNumber: { type: string }
+
+    AdminDropCreate:
+      type: object
+      required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases, maxDurationS, minRegistrations]
+      properties:
+        productId: { type: string, format: uuid }
+        startAt: { type: string, format: date-time }
+        registrationOpensAt: { type: string, format: date-time }
+        ladderSantim: { type: array, items: { type: integer }, minItems: 1, maxItems: 10 }
+        entryFeeSantim: { type: integer, minimum: 0, maximum: 5000 }
+        phases: { type: array, items: { $ref: "#/components/schemas/Phase" } }
+        maxDurationS: { type: integer, default: 10800 }
+        minRegistrations: { type: integer, minimum: 1 }
+
+    AdminDropRow:
+      type: object
+      required: [id, status, productName, startAt, registeredCount, bidCount, feesCollectedSantim, productCostSantim]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/DropStatus" }
+        productName: { type: string }
+        startAt: { type: string, format: date-time }
+        registeredCount: { type: integer }
+        minRegistrations: { type: integer }
+        bidCount: { type: integer }
+        feesCollectedSantim: { type: integer }
+        productCostSantim: { type: integer }
+        fundingRatio: { type: number }
+
+    AdminClaimRow:
+      type: object
+      required: [dropId, productName, winnerHandle, recipientName, contactPhone, status, attempts, claimDeadline]
+      properties:
+        dropId: { type: string, format: uuid }
+        productName: { type: string }
+        winnerHandle: { type: string }
+        recipientName: { type: string }
+        contactPhone: { type: string }
+        status: { type: string }
+        attempts: { type: integer }
+        lastAttemptAt: { type: [string, "null"], format: date-time }
+        claimDeadline: { type: string, format: date-time }

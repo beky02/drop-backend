@@ -1,0 +1,7 @@
+# return-to-telebirr = refund newest top-ups first
+case,topups_newest_first,amount_santim,expected
+single_full,T2:10000:0,10000,T2:10000
+newest_first_split,T2:10000:0;T1:5000:0,13000,T2:10000;T1:3000
+skip_fully_refunded,T3:5000:5000;T2:10000:0,4000,T2:4000
+partial_already,T2:10000:6000;T1:5000:0,6000,T2:4000;T1:2000
+not_enough,T1:5000:0,6000,INSUFFICIENT_REFUNDABLE

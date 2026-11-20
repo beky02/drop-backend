@@ -1,0 +1,29 @@
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# Secrets — never commit
+.env
+*.pem
+*.key
+tools/keys/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.hypothesis/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+
+# Build output
+build/
+
+# Claude Code local settings
+.claude/settings.local.json

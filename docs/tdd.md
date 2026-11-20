@@ -1,0 +1,836 @@
+# DROP — Technical Design Document v1.0
+
+Nov 18, 2026 · @Bereket · Companion to *DROP — PRD v2.0*
+
+**Version 1.1 · 19 Nov 2026.** Updated after the design review of *DROP — telebirr mini-app screens* (Claude Design, 49 screens × 2 languages). See §0 for what changed.
+
+**Version 1.2 · 19 Nov 2026.** Two decisions:
+
+1. **Two separate repositories.** `drop-backend` (Python, FastAPI) owns the API, the WebSocket gateway, the engine, the workers and the `contracts/` folder. `drop-frontend` (Next.js) holds the telebirr mini-app and the admin console.
+2. **Backend framework: FastAPI** (replaces NestJS everywhere in this doc). The bid path is limited by the PostgreSQL row lock, not by the framework, so raw speed doesn't decide the choice. FastAPI wins because Kelal Sport already uses it, so the ledger, outbox, module-boundary checks and the `/task` workflow can be reused. FastAPI also generates the OpenAPI contract that the frontend builds its typed client from.
+
+The mini-app is built as a **Next.js static export** (`output: 'export'`) and served as flat files to the telebirr WebView. That rules out dynamic route segments without `generateStaticParams`, cookies, rewrites, Server Actions and default image optimisation. So routes use query parameters (`/drop?id=…`), and all data is fetched on the client. Sections 1.3 and 12 below are updated; each repo's kickoff pack (`KICKOFF.md`) has its own repository structure.
+
+## 0. Changes in v1.1 (design review)
+
+| # | Design decision | Tech impact | Sections |
+| --- | --- | --- | --- |
+| 1 | **Entry fee to join a drop** (ETB 10, paid from DROP balance, non-refundable unless the drop is cancelled or postponed). Max cost per drop = entry + 10 bids = **ETB 168**. | `drops.entry_fee_santim` (configurable, can be 0); the join is now a money transaction; new ledger types; postpone and cancel refund entry fees; entry fees count toward daily and monthly limits. | 3, 4, 5.5, 7 |
+| 2 | **Tap-to-bid, locked until the server answers** (replaces press-and-hold). | One idempotency key per tap; button states drive the UI; `expectedBidNumber` kept. | 9 |
+| 3 | **Practice drop** (A5): bots, no money, no prize, same rules. | Runs **only on the client** (`packages/practice`), reuses the clock maths from `packages/core`; a lint rule stops server code from importing it. | 9, 12 |
+| 4 | **Prize claim by phone call** (E1 confirm details → E2 "we'll call you" → E3 status; G7 "couldn't reach you" after 2 attempts). | `prize_claims` + `claim_contact_attempts`; admin call queue; a "call me again" request. | 4, 7 |
+| 5 | **Settings**: language, drop reminders, SMS reminders, "show my number to bidders". | User preference columns; locale is used for SMS too. | 4, 7 |
+| 6 | **Masked phone in the live feed** ("+251 9•• ••• •42") or "Verified telebirr user · number hidden". | **Opt-in, default OFF** (the design mock defaults to ON, so change that). The mask is computed on the server; the full number never goes to other clients. | 6, 8 |
+| 7 | **Spectators**: "Joining closed → Watch live" (G5). | Anyone can subscribe to a drop channel; bids are rejected with `NOT_REGISTERED`. | 6 |
+| 8 | **Live bar shows today's spend vs the daily limit** (C11 at ≥ 80%). | The private `you` event carries `todaySpent` and `dailyLimit`. | 6 |
+| 9 | **Edge states G1–G7** (loading, empty + "turn on drop alerts", offline, payment failed, joining closed, on a break, unreachable). | New `newDropAlerts` preference; break end time in `/me`; error codes mapped to screens. | 7, 9 |
+| 10 | **Share** button on drop detail. | Deep link into the mini-app drop page. | 7 |
+
+**Gaps found in the design** (to fix in Claude Design before build):
+
+- The Wallet (F1) has no **"Return unused balance to telebirr"** action, which the PRD requires.
+- E1 lets the winner **edit their name**. The name must stay locked to the telebirr KYC name (it is checked against ID at handover); allow a different *contact phone* only.
+- "Show my number" defaults to **ON**; it must default to **OFF**.
+- Masking is inconsistent (Settings shows the last 3 digits, the feed shows the last 2). Use the last 2 everywhere.
+- PRD v2.0 says *joining is free*; the design charges ETB 10. This doc supports both (`entry_fee_santim` = 0 or 1000). Confirm the business decision and update the PRD.
+
+## 1. Architecture overview
+
+### 1.1 Design rules
+
+1. **PostgreSQL is the only source of truth** for money, bids, clocks and winners. Redis is used only for fan-out and caching.
+2. **The database clock decides.** Every deadline comparison uses `clock_timestamp()` inside the transaction, never an app server's clock.
+3. **One serialized write path per drop.** Every bid and the close take the same row lock on the drop.
+4. **Commit first, broadcast second**, via a transactional outbox.
+5. **Everything that moves ETB is idempotent and append-only.**
+6. **Feature flags are enforced in the backend**, and default to off.
+
+### 1.2 Components
+
+```
+ telebirr super-app
+  └─ DROP mini-app (H5, Preact/React + Vite)
+        │ HTTPS (REST)          │ WSS (live)
+        ▼                       ▼
+  ┌──────────────────────────────────────────┐
+  │  API service (NestJS)    Realtime gateway (NestJS + ws)  │
+  │   auth, drops, bids,      subscribes Redis channels,     │
+  │   wallet, admin           pushes to clients              │
+  │         │                         ▲                      │
+  │         ▼                         │                      │
+  │  PostgreSQL 16 (primary + sync replica)                  │
+  │   drops, bids, ledger, outbox ──► Outbox relay ──► Redis│
+  │         ▲                                                │
+  │  Drop engine worker (scheduler, closer, sweeper)          │
+  │  Payments worker (telebirr orders, notify, reconcile)     │
+  │  Notifier (telebirr push, SMS gateway)                    │
+  └──────────────────────────────────────────┘
+  Admin console (Next.js, VPN/IP-allowlisted, 2FA)
+```
+
+The API service and the realtime gateway are one codebase deployed as two processes, so each can scale separately.
+
+### 1.3 Stack
+
+| Layer | Choice (v1.2) | Why |
+| --- | --- | --- |
+| Mini-app | Next.js (App Router, `output: 'export'`), React, TypeScript, Tailwind | Static files for the telebirr WebView; client-side data |
+| Admin | Next.js (normal server build, behind VPN) | Internal tables and forms; can use server features |
+| API client | `openapi-typescript` + `openapi-fetch` + TanStack Query, generated from the backend's OpenAPI | Typed client with a tiny runtime |
+| Backend | Python 3.12, FastAPI, Pydantic v2, uvicorn | Same stack as Kelal Sport; OpenAPI generated from code |
+| DB access | SQLAlchemy 2.0 Core (async) on asyncpg; raw SQL in the bid and join paths; Alembic migrations | Full control of `FOR UPDATE` locking |
+| Realtime | Starlette WebSocket in a separate `gateway` process; Redis pub/sub fan-out | Scales separately from the REST API |
+| Jobs | Engine = its own asyncio process (Postgres only); `arq` (Redis) for non-critical jobs | Clock-critical logic never depends on Redis |
+| Tests | pytest, pytest-asyncio, Hypothesis (property tests), Testcontainers (Postgres + Redis) | Real DB in tests; property tests for invariants |
+| Quality | uv, Ruff, mypy (strict), import-linter (module boundaries) | One fast `make check` |
+| Observability | OpenTelemetry → Grafana/Tempo/Loki, Sentry | Traces of the bid path |
+
+### 1.4 Hosting
+
+Everything runs **in Ethiopia** (data localisation, Proc. 1321/2024): Ethio Telecom cloud or a local data centre. Launch footprint: 2× API, 2× gateway, 1× engine (plus a hot standby), Postgres primary plus a synchronous replica, 1× Redis plus a replica, and object storage for images. Everything sits behind a load balancer with TLS 1.2+ and a WAF.
+
+## 2. Telebirr integration
+
+> Exact endpoint names, field names and signing details must come from Ethio Telecom's developer portal (`developer.ethiotelecom.et`) and the onboarding pack for **mini-app** merchants. The flow below is the shape to build to; isolate it behind a `TelebirrAdapter` interface with a **mock implementation** so development isn't blocked on onboarding.
+
+### 2.1 Login (no OTP, no password)
+
+1. When the mini-app opens, it calls the telebirr JS bridge to request user authorization, which returns a short-lived **auth code**.
+2. The client sends `POST /v1/auth/telebirr {authCode}`.
+3. The backend exchanges the code server-to-server (using the app secret / fabric token) for the user's **telebirr open id**, MSISDN, name and, where available, KYC level and date of birth.
+4. The backend upserts the `users` row keyed on `telebirr_open_id` and issues a **DROP session**: a 15-min access JWT plus a 7-day refresh token, stored as an httpOnly cookie where the WebView supports it, otherwise in memory.
+5. On first login, the consent screen (18+, rules, privacy) must be accepted before any write API is allowed.
+
+### 2.2 Top-up
+
+1. `POST /v1/wallet/topups {amount, idempotencyKey}` creates a `topup_orders` row (PENDING) and calls telebirr **create order** (merchant app id, short code, amount, `merch_order_id` = our order id, `notify_url`), signed with our RSA private key.
+2. Telebirr returns the payload the mini-app needs to open the **payment sheet** through the JS bridge.
+3. The user enters their PIN inside telebirr; DROP never sees it.
+4. Telebirr calls `POST /v1/webhooks/telebirr/payment` (the **notify** callback). We **verify the signature** with telebirr's public key, store the raw body in `payment_events`, and in one transaction mark the order PAID and credit the ledger, idempotent on `merch_order_id`.
+5. The client never decides success. After the sheet closes, it polls `GET /v1/wallet/topups/:id` and refreshes the balance.
+6. **Reconciliation job:** every 5 min, query telebirr for orders that have been PENDING for more than 2 min; daily, reconcile against the settlement report. Any mismatch raises an alert and opens a finance case.
+
+### 2.3 Return unused balance
+
+To avoid needing a disbursement licence, "return to telebirr" is implemented as **refunds of the user's original top-up orders**, newest first, up to the requested amount (telebirr refund API). Example: a balance of ETB 130 from top-ups of 100 + 50 gives refund(100), then a partial refund(30) on the 50 order. If the refund API is unavailable for an order older than telebirr's refund window, a finance case is opened for manual settlement.
+
+### 2.4 Push and SMS
+
+Use telebirr mini-app notifications if offered to merchants; otherwise SMS through an approved Ethio Telecom SMS gateway (short code). Every outbound message is logged, and opt-in is respected.
+
+## 3. Domain model and state machines
+
+### 3.1 Entities
+
+`User` ─< `Registration` >─ `Drop` ─< `Bid`; `Drop` ─ `Product`; `User` ─ `Wallet` ─< `LedgerEntry`; `User` ─< `FreeToken`; `Drop` ─ `Award` ─ `Fulfilment`; `User` ─ `Limits` / `Exclusion`; `TopupOrder` ─< `PaymentEvent`; `Outbox`; `AuditLog`.
+
+### 3.2 Drop lifecycle
+
+```
+DRAFT ──publish──► SCHEDULED (registration open)
+   SCHEDULED ──T-30m funding gate fails──► POSTPONED ──reschedule──► SCHEDULED
+   SCHEDULED ──start_at──► LIVE
+   LIVE ──pause (2 approvals)──► PAUSED ──resume──► LIVE
+   LIVE ──deadline reached / safety stop──► CLOSED
+   CLOSED ──has winner──► AWARDED ──claimed & delivered──► FULFILLED
+   CLOSED ──no bids──► NO_WINNER
+   AWARDED ──not claimed in 14 days──► FORFEITED
+   SCHEDULED | LIVE | PAUSED ──cancel (2 approvals)──► CANCELLED (auto refund)
+```
+
+Transitions happen only in the drop engine or through admin commands, each in one transaction that writes an `audit_log` row and an outbox event.
+
+*v1.1:* moving to `POSTPONED` or `CANCELLED` refunds every entry fee (`ENTRY_FEE_REFUND`) and marks registrations `REFUNDED`. After a postponement, users join again for the new time. `CANCELLED` also refunds every bid fee. Spectators can watch any `LIVE` drop without registering.
+
+### 3.3 Bid outcome
+
+A bid request is either **ACCEPTED** (row in `bids`, ledger debit or token use, clock reset) or **REJECTED** with a reason code. Both are recorded in `bid_attempts`; nothing partial is ever stored.
+
+Reason codes: `NOT_LIVE`, `TOO_LATE`, `NOT_REGISTERED`, `ALREADY_LEADING`, `NO_BIDS_LEFT`, `INSUFFICIENT_FUNDS`, `LIMIT_REACHED`, `EXCLUDED`, `FEE_CHANGED`, `RATE_LIMITED`, `DUPLICATE`, `FLAG_OFF`.
+
+Join reason codes (v1.1): `JOIN_CLOSED` (G5), `INSUFFICIENT_FUNDS` with `shortfallSantim` (A4b), `LIMIT_REACHED`, `ON_BREAK` (G6), `EXCLUDED`, `FLAG_OFF`, `ALREADY_JOINED` (idempotent: returns the existing registration with 200).
+
+### 3.4 Wallet ledger entry types
+
+`TOPUP_CREDIT`, `BID_DEBIT`, `DROP_CANCEL_REFUND`, `DISPUTE_REFUND`, `RETURN_TO_TELEBIRR_DEBIT`, `RETURN_REVERSAL`, `ADMIN_ADJUSTMENT`, `TEST_CREDIT` (test environment only).
+
+v1.1 adds `ENTRY_FEE_DEBIT` and `ENTRY_FEE_REFUND`. Both count in `spend_counters`, so the daily and monthly limits cover entry fees as well as bids. The per-drop guardrail becomes **entry fee + ladder total ≤ ETB 200** (the default is 10 + 158 = 168).
+
+## 4. Database schema
+
+Conventions: UUIDv7 primary keys (time-ordered), `timestamptz` in UTC, money as **integer santim** (`BIGINT`, 1 ETB = 100 santim), and enums as `text` + `CHECK`. All money tables are append-only; the app role has no `UPDATE`/`DELETE` on them.
+
+```sql
+-- Users & identity
+CREATE TABLE users (
+  id uuid PRIMARY KEY,
+  telebirr_open_id text UNIQUE NOT NULL,
+  msisdn text NOT NULL,
+  display_name text NOT NULL,           -- from KYC, private
+  handle text UNIQUE NOT NULL,           -- public pseudonym e.g. Abel_77
+  kyc_level smallint NOT NULL,
+  dob date,
+  status text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','SUSPENDED','CLOSED')),
+  consent_version text, consent_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE user_limits (
+  user_id uuid PRIMARY KEY REFERENCES users,
+  daily_limit_santim bigint NOT NULL DEFAULT 30000,
+  monthly_limit_santim bigint NOT NULL DEFAULT 200000,
+  pending_daily_limit_santim bigint, pending_monthly_limit_santim bigint,
+  pending_effective_at timestamptz,          -- raises wait 24h
+  break_until timestamptz,                   -- take-a-break / self-exclusion
+  excluded_until timestamptz
+);
+
+CREATE TABLE spend_counters (                  -- locked in the bid tx
+  user_id uuid REFERENCES users,
+  period text NOT NULL,                      -- 'D:2026-11-18' or 'M:2026-11' (Addis local)
+  spent_santim bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, period)
+);
+
+-- Products & drops
+CREATE TABLE products (
+  id uuid PRIMARY KEY, name text NOT NULL, specs jsonb NOT NULL,
+  condition text NOT NULL, cost_santim bigint NOT NULL,
+  reference_price_santim bigint, reference_evidence jsonb NOT NULL, -- quotes, dates, files
+  stock int NOT NULL CHECK (stock >= 0), created_at timestamptz DEFAULT now()
+);
+
+CREATE TABLE drops (
+  id uuid PRIMARY KEY,
+  product_id uuid NOT NULL REFERENCES products,
+  status text NOT NULL CHECK (status IN ('DRAFT','SCHEDULED','POSTPONED','LIVE','PAUSED',
+          'CLOSED','AWARDED','NO_WINNER','FULFILLED','FORFEITED','CANCELLED')),
+  registration_opens_at timestamptz NOT NULL,
+  start_at timestamptz NOT NULL,
+  fee_ladder_santim bigint[] NOT NULL,       -- e.g. {200,300,500,800,1000,1500,2000,2500,3000,4000}
+  phases jsonb NOT NULL,                     -- [{"from_s":0,"reset_s":300},{"from_s":1200,"reset_s":180},...]
+  max_duration_s int NOT NULL DEFAULT 10800,
+  min_registrations int NOT NULL,
+  started_at timestamptz, deadline_at timestamptz,
+  paused_at timestamptz, paused_total_s int NOT NULL DEFAULT 0,
+  last_seq bigint NOT NULL DEFAULT 0,
+  leader_user_id uuid REFERENCES users,
+  last_bid_hash bytea,                       -- head of fairness hash chain
+  closed_at timestamptz,
+  version int NOT NULL DEFAULT 0,
+  CHECK (array_length(fee_ladder_santim,1) BETWEEN 1 AND 10)
+);
+CREATE INDEX ON drops (status, start_at);
+CREATE INDEX ON drops (status, deadline_at) WHERE status = 'LIVE';
+
+CREATE TABLE registrations (
+  drop_id uuid REFERENCES drops, user_id uuid REFERENCES users,
+  registered_at timestamptz NOT NULL DEFAULT now(),
+  bids_used smallint NOT NULL DEFAULT 0 CHECK (bids_used BETWEEN 0 AND 10),
+  spent_santim bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (drop_id, user_id)
+);
+
+-- Bids (accepted only) and attempts (everything)
+CREATE TABLE bids (
+  id uuid PRIMARY KEY,
+  drop_id uuid NOT NULL REFERENCES drops,
+  seq bigint NOT NULL,
+  user_id uuid NOT NULL REFERENCES users,
+  bid_number smallint NOT NULL CHECK (bid_number BETWEEN 1 AND 10),
+  fee_santim bigint NOT NULL,
+  paid_with text NOT NULL CHECK (paid_with IN ('BALANCE','FREE_TOKEN')),
+  ledger_entry_id uuid REFERENCES ledger_entries,
+  free_token_id uuid REFERENCES free_tokens,
+  accepted_at timestamptz NOT NULL,          -- clock_timestamp() in tx
+  deadline_after timestamptz NOT NULL,
+  prev_hash bytea NOT NULL, hash bytea NOT NULL,
+  UNIQUE (drop_id, seq),
+  UNIQUE (drop_id, user_id, bid_number),
+  CHECK ((paid_with='BALANCE') = (ledger_entry_id IS NOT NULL))
+);
+
+CREATE TABLE bid_attempts (
+  id uuid PRIMARY KEY, drop_id uuid, user_id uuid,
+  idempotency_key text NOT NULL, expected_bid_number smallint,
+  outcome text NOT NULL, reason text, bid_id uuid,
+  received_at timestamptz NOT NULL, decided_at timestamptz NOT NULL,
+  client_meta jsonb,
+  UNIQUE (user_id, idempotency_key)
+);
+
+-- Wallet
+CREATE TABLE wallets (
+  user_id uuid PRIMARY KEY REFERENCES users,
+  balance_santim bigint NOT NULL DEFAULT 0 CHECK (balance_santim >= 0 AND balance_santim <= 100000),
+  version int NOT NULL DEFAULT 0
+);
+
+CREATE TABLE ledger_entries (
+  id uuid PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES users,
+  type text NOT NULL,
+  amount_santim bigint NOT NULL,             -- signed
+  balance_before_santim bigint NOT NULL,
+  balance_after_santim bigint NOT NULL,
+  ref_type text NOT NULL, ref_id uuid NOT NULL,   -- TOPUP_ORDER | BID | DROP | DISPUTE | RETURN
+  idempotency_key text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  UNIQUE (user_id, idempotency_key),
+  CHECK (balance_after_santim = balance_before_santim + amount_santim)
+);
+
+CREATE TABLE free_tokens (
+  id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users,
+  granted_at timestamptz NOT NULL, expires_at timestamptz NOT NULL,
+  used_bid_id uuid, used_at timestamptz, voided_reason text
+);
+CREATE INDEX ON free_tokens (user_id) WHERE used_at IS NULL AND voided_reason IS NULL;
+
+-- Telebirr
+CREATE TABLE topup_orders (
+  id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users,
+  amount_santim bigint NOT NULL CHECK (amount_santim > 0),
+  status text NOT NULL CHECK (status IN ('PENDING','PAID','FAILED','EXPIRED')),
+  telebirr_trade_no text UNIQUE, refunded_santim bigint NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(), paid_at timestamptz
+);
+
+CREATE TABLE payment_events (
+  id uuid PRIMARY KEY, source text NOT NULL, raw_body jsonb NOT NULL,
+  signature_valid boolean NOT NULL, merch_order_id uuid,
+  received_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Awards, fulfilment, audit, outbox
+CREATE TABLE awards (
+  drop_id uuid PRIMARY KEY REFERENCES drops,
+  winner_user_id uuid NOT NULL REFERENCES users,
+  winning_bid_id uuid NOT NULL REFERENCES bids,
+  closed_at timestamptz NOT NULL,
+  claim_deadline timestamptz NOT NULL,
+  fulfilment_status text NOT NULL DEFAULT 'UNCLAIMED',
+  delivery jsonb, proof jsonb
+);
+
+CREATE TABLE audit_log (
+  id bigserial PRIMARY KEY, actor_type text, actor_id uuid, action text,
+  entity text, entity_id uuid, data jsonb, ip inet,
+  at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  prev_hash bytea, hash bytea NOT NULL
+);
+
+CREATE TABLE outbox (
+  id bigserial PRIMARY KEY, topic text NOT NULL, payload jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(), published_at timestamptz
+);
+
+CREATE TABLE feature_flags (
+  key text PRIMARY KEY, enabled boolean NOT NULL DEFAULT false,
+  clearance_ref text, approved_by uuid[], changed_at timestamptz
+);
+```
+
+**Invariants checked nightly** (alert on any violation): the sum of each user's ledger equals their wallet balance; `registrations.bids_used` equals the count of their bids; `awards.winning_bid_id` is the bid with `max(seq)` in that drop; every `BID_DEBIT` has exactly one bid; and the hash chain verifies.
+
+*Notes:* `ledger_entries`, `bids`, `bid_attempts`, `payment_events` and `audit_log` are insert-only for the app role. `wallets`, `registrations`, `spend_counters` and `drops` are **projections** updated in the same transaction as their source rows. In migrations, create `ledger_entries` and `free_tokens` before `bids`.
+
+### 4.1 Schema additions (v1.1)
+
+```sql
+ALTER TABLE drops ADD COLUMN entry_fee_santim bigint NOT NULL DEFAULT 0
+  CHECK (entry_fee_santim BETWEEN 0 AND 5000);           -- ETB 0–50; default config 1000 = ETB 10
+
+ALTER TABLE registrations
+  ADD COLUMN entry_fee_santim bigint NOT NULL DEFAULT 0,
+  ADD COLUMN entry_ledger_entry_id uuid REFERENCES ledger_entries,
+  ADD COLUMN status text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','REFUNDED')),
+  ADD CONSTRAINT entry_paid CHECK ((entry_fee_santim = 0) = (entry_ledger_entry_id IS NULL));
+
+ALTER TABLE users
+  ADD COLUMN locale text NOT NULL DEFAULT 'am' CHECK (locale IN ('am','en','om')),
+  ADD COLUMN show_masked_phone boolean NOT NULL DEFAULT false,   -- opt-in
+  ADD COLUMN reminders_enabled boolean NOT NULL DEFAULT true,
+  ADD COLUMN sms_reminders boolean NOT NULL DEFAULT false,
+  ADD COLUMN new_drop_alerts boolean NOT NULL DEFAULT false;
+
+ALTER TABLE products ADD COLUMN retailer_reference text;      -- "Sold in Addis at …"
+
+CREATE TABLE prize_claims (
+  drop_id uuid PRIMARY KEY REFERENCES awards(drop_id),
+  recipient_name text NOT NULL,          -- copied from telebirr KYC, not editable
+  contact_phone text NOT NULL,           -- may differ from the telebirr MSISDN
+  status text NOT NULL CHECK (status IN ('DETAILS_CONFIRMED','CALLING','UNREACHABLE',
+        'CALLBACK_REQUESTED','DELIVERY_AGREED','OUT_FOR_DELIVERY','DELIVERED','FORFEITED')),
+  agreed_slot jsonb,                     -- time + place agreed on the call
+  delivered_at timestamptz, proof jsonb, -- photo, ID check, agent
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE claim_contact_attempts (
+  id uuid PRIMARY KEY,
+  drop_id uuid NOT NULL REFERENCES prize_claims,
+  agent_id uuid NOT NULL,
+  attempted_at timestamptz NOT NULL DEFAULT now(),
+  outcome text NOT NULL CHECK (outcome IN ('REACHED','NO_ANSWER','BUSY','WRONG_NUMBER')),
+  note text
+);
+```
+
+Claim rule: after **2 attempts with no answer** (at least 2 h apart), the status becomes `UNREACHABLE` and the winner sees G7 and gets an SMS. "Call me again" sets `CALLBACK_REQUESTED`. The 14-day claim deadline still applies, and every status change goes to `audit_log`.
+
+## 5. Auction engine
+
+### 5.1 Clock maths
+
+```ts
+// elapsed time excludes paused time
+elapsed_s   = (now - started_at) - paused_total_s
+reset_s     = phases.findLast(p => elapsed_s >= p.from_s).reset_s
+hard_stop   = started_at + paused_total_s + max_duration_s
+
+// on an accepted bid:
+new_deadline = min( max(current_deadline, now + reset_s), hard_stop )
+```
+
+`max(current_deadline, …)` guarantees that **a bid never shortens the clock**, even right after a phase change. `min(…, hard_stop)` enforces the safety stop. `now` is always `clock_timestamp()` inside the transaction.
+
+### 5.2 Bid transaction (the hot path)
+
+`POST /v1/drops/:id/bids {expectedBidNumber, useFreeToken, idempotencyKey}`
+
+Lock order is always **drop → registration → wallet → spend\_counters**. This prevents deadlocks.
+
+```sql
+BEGIN;  -- READ COMMITTED is enough: every row we decide on is locked
+-- 0. idempotency: if bid_attempts(user_id, key) exists → return stored outcome
+SELECT * FROM drops WHERE id = $drop FOR UPDATE;               -- serialises the drop
+  -- check: status = 'LIVE'                         else NOT_LIVE
+  -- check: clock_timestamp() < deadline_at         else TOO_LATE
+  -- check: leader_user_id <> $user                 else ALREADY_LEADING
+SELECT * FROM registrations WHERE drop_id=$drop AND user_id=$user FOR UPDATE;
+  -- exists                                         else NOT_REGISTERED
+  -- bid_no := bids_used + 1 ; bid_no <= 10         else NO_BIDS_LEFT
+  -- bid_no = $expectedBidNumber                    else FEE_CHANGED (UI showed a stale fee)
+  -- fee := fee_ladder_santim[bid_no]
+-- limits / exclusion check (user_limits)           else EXCLUDED / LIMIT_REACHED
+IF use free token:
+  UPDATE free_tokens SET used_at=clock_timestamp(), used_bid_id=$bidId
+   WHERE id = (SELECT id FROM free_tokens WHERE user_id=$user AND used_at IS NULL
+               AND voided_reason IS NULL AND expires_at > now()
+               ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+   RETURNING id;                                    -- none → fall back to balance
+ELSE:
+  SELECT balance_santim FROM wallets WHERE user_id=$user FOR UPDATE;  -- >= fee else INSUFFICIENT_FUNDS
+  INSERT INTO spend_counters ... ON CONFLICT DO UPDATE ... RETURNING spent_santim;  -- <= limits else LIMIT_REACHED
+  INSERT INTO ledger_entries (type='BID_DEBIT', amount=-fee, before, after, ref=bid) ...;
+  UPDATE wallets SET balance_santim = balance_santim - fee, version = version + 1 ...;
+-- accept
+seq := drops.last_seq + 1
+hash := sha256(drops.last_bid_hash || canonical(drop_id, seq, user_handle, bid_no, accepted_at))
+INSERT INTO bids (... seq, accepted_at = clock_timestamp(), deadline_after = new_deadline, prev_hash, hash);
+UPDATE registrations SET bids_used = bid_no, spent_santim = spent_santim + fee ...;
+UPDATE drops SET last_seq = seq, leader_user_id = $user, deadline_at = new_deadline,
+                 last_bid_hash = hash, version = version + 1 WHERE id = $drop;
+INSERT INTO bid_attempts (... outcome='ACCEPTED', bid_id ...);
+INSERT INTO outbox (topic='drop.'||$drop, payload = bid.accepted event);
+COMMIT;
+```
+
+Rejections write a `bid_attempts` row (in its own small transaction) and return `409` with the reason code. Keep this transaction under **5 ms**: no network calls, no logging I/O inside it. A single hot drop row in PostgreSQL handles several hundred of these transactions per second, well above the launch target (§10).
+
+**Before the transaction** (cheap rejections that never touch the lock): JWT valid, flag `PAID_BIDDING_ENABLED` (or `FREE_TOKENS_ENABLED` for token bids), Redis rate limit (one bid per user per drop per 700 ms), drop is LIVE in cache.
+
+### 5.3 Drop engine (scheduler, closer, sweeper)
+
+One active engine process; a standby takes over through a Postgres **advisory lock** (`pg_try_advisory_lock(42)`). Every action is **idempotent and re-checks state under `FOR UPDATE`**, so two engines running at once is still safe.
+
+- **Funding gate (T−30 min):** count registrations. If below `min_registrations`, move to `POSTPONED` and notify. No money has moved, so nothing needs refunding.
+- **Start (`start_at`):** `SCHEDULED → LIVE`, `started_at = clock_timestamp()`, `deadline_at = started_at + phases[0].reset_s`, outbox `drop.started`.
+- **Closer:** keeps an in-memory timer per LIVE drop, set to `deadline_at + 50 ms`, updated from outbox events. When it fires:
+
+```sql
+BEGIN;
+SELECT * FROM drops WHERE id=$d FOR UPDATE;
+IF status='LIVE' AND clock_timestamp() >= deadline_at THEN
+   UPDATE drops SET status='CLOSED', closed_at=deadline_at;
+   IF last_seq = 0 THEN status → 'NO_WINNER'
+   ELSE INSERT INTO awards (winner = leader_user_id, winning_bid = bid with seq=last_seq,
+                             claim_deadline = closed_at + 14 days); status → 'AWARDED'
+   INSERT outbox drop.closed + drop.result; INSERT audit_log;
+ELSE  -- a bid extended the clock in the meantime
+   reschedule timer to new deadline_at
+COMMIT;
+```
+
+Because bids lock the same row and check `clock_timestamp() < deadline_at`, **a bid and the closer can never both succeed**. Whichever gets the lock first decides.
+
+- **Sweeper (every 1 s):** `SELECT id FROM drops WHERE status='LIVE' AND deadline_at <= clock_timestamp()` closes any drop the closer missed, for example after a crash. This is the restart-recovery path: on boot the engine runs the sweeper first, then rebuilds its timers.
+- **Pause/resume (admin, two approvals):** pause sets `paused_at` and status `PAUSED` (bids are rejected). Resume adds `now − paused_at` to `paused_total_s` and sets `deadline_at = now + max(remaining_at_pause, current reset_s)`, so nobody loses time.
+- **Cancel:** in one transaction, `CANCELLED` plus a `DROP_CANCEL_REFUND` ledger entry for every `BID_DEBIT` of that drop, and free tokens restored with a 30-day expiry. Refunds are idempotent per (drop, bid).
+
+### 5.4 Outbox relay
+
+A tiny loop: `SELECT … FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED` → `PUBLISH` to Redis channel `drop:{id}` (and `user:{id}` for private events) → set `published_at`. Delivery is at-least-once, and clients dedupe on `seq`.
+
+### 5.5 Join transaction (v1.1, entry fee)
+
+`POST /v1/drops/:id/registrations` with an `Idempotency-Key` header.
+
+```sql
+BEGIN;
+SELECT * FROM drops WHERE id=$d FOR SHARE;    -- conflicts with the engine's FOR UPDATE at start
+  -- status = 'SCHEDULED' AND clock_timestamp() < start_at        else JOIN_CLOSED
+  -- flag check; user_limits break / exclusion                    else ON_BREAK / EXCLUDED
+INSERT INTO registrations (drop_id, user_id) VALUES ($d, $u)
+  ON CONFLICT DO NOTHING RETURNING *;          -- none → ALREADY_JOINED (200, return existing)
+IF drops.entry_fee_santim > 0:
+  SELECT balance_santim FROM wallets WHERE user_id=$u FOR UPDATE;   -- < fee → INSUFFICIENT_FUNDS + shortfall
+  upsert spend_counters (day, month) … RETURNING spent;              -- over limit → LIMIT_REACHED
+  INSERT INTO ledger_entries (type='ENTRY_FEE_DEBIT', amount=-fee, ref=registration);
+  UPDATE wallets SET balance_santim = balance_santim - fee;
+  UPDATE registrations SET entry_fee_santim = fee, entry_ledger_entry_id = <ledger id>;
+INSERT INTO outbox (topic='drop.'||$d, payload = {type:'registered', registeredCount});
+COMMIT;
+```
+
+The lock order is the same as for bids: drop → registration → wallet → spend counters.
+
+**Leaving:** `DELETE …/registrations` is allowed only before the start **and only when no entry fee was paid** ("entry fee is non-refundable once paid").
+
+**Low balance (A4b):** the client opens top-up for the shortfall (rounded up to a preset), and after the top-up is confirmed it calls join again with the **same** idempotency key, so the user can never be charged twice. If registration has closed in the meantime, the money stays in the balance and the user sees G5.
+
+## 6. Real-time protocol
+
+**Endpoint:** `wss://api.drop.et/v1/live?token=<short-lived ws ticket>`. The ticket comes from `POST /v1/live/ticket`, expires after 60 s and can be used once.
+
+### 6.1 Client → server
+
+| Message | Payload | Notes |
+| --- | --- | --- |
+| `sub` | `{dropId}` | Join the drop channel; the server replies with a `snapshot` |
+| `ping` | `{t0}` | Every 5 s; used for time sync |
+
+Bids are **not** sent over the socket. They go through `POST /bids`, so idempotency, auth and status codes stay simple and testable.
+
+### 6.2 Server → client
+
+| Event | Payload (all include `dropId`, `seq`, `serverTime`) |
+| --- | --- |
+| `snapshot` | status, deadline, phase, nextPhaseAt, resetSeconds, bidCount, leaderHandle, last 20 bids, registeredCount, **you** {bidsUsed, spent, nextFee, balance, tokens, isLeader} |
+| `bid` | seq, handle, at, deadline, leaderHandle, bidCount, phase |
+| `phase.soon` | nextPhase, at, newResetSeconds |
+| `paused` / `resumed` | deadline |
+| `closed` | closedAt, winnerHandle, totalBids, finalHash |
+| `you` (private channel) | bidsUsed, spent, nextFee, balance, tokens, isLeader, limitWarnings |
+| `pong` | `{t0, serverTime}` |
+
+**Gap handling:** if the client sees `seq` jump by more than 1, it requests `sub` again and gets a fresh snapshot. The server is always right.
+
+**Fan-out control:** under heavy load the gateway may coalesce `bid` events per drop to at most 5 per second per socket. It always sends the latest deadline and leader, and the full list is available in the bid log.
+
+**v1.1 payload additions**
+
+- `snapshot`: `entryFee`, `ladder` (array), `maxSpend` (entry + ladder), `registeredCount`, `isRegistered` (false = spectator; the UI shows *Watch live* without a bid bar).
+- Each bid in `snapshot`/`bid`: `handle`, `seq`, `at`, and `phoneMask` **only if that bidder opted in**, otherwise `null` (the UI shows "Verified telebirr user · number hidden").
+- `you`: adds `entryPaid`, `todaySpent`, `dailyLimit`, `monthSpent`, `monthlyLimit`, `breakUntil`. The client shows the C11 near-limit line at ≥ 80% and the C9c lock at 100%.
+- `registered` event (before start): `registeredCount`, used on Home, Detail and the Waiting room.
+
+### 6.3 Time sync
+
+The client keeps `offset = serverTime − (t0 + rtt/2)` from the lowest-RTT pong of the last 5 and renders `remaining = deadline − (Date.now() + offset)`. This keeps the displayed clock within about ±150 ms of the server on typical mobile networks. The UI shows `0:00` and greys out the button at `remaining <= 0` and does not hide the server's decision: a bid sent at 0.2 s may still be rejected as `TOO_LATE`, and the UI explains why.
+
+## 7. API specification (v1)
+
+All JSON. Errors use `{code, message, details}`. Every POST that changes state needs an `Idempotency-Key` header.
+
+### 7.1 User
+
+| Method & path | Purpose |
+| --- | --- |
+| `POST /v1/auth/telebirr` | Exchange the telebirr auth code for a session |
+| `POST /v1/auth/refresh` | Refresh the session |
+| `POST /v1/me/consent` | Accept rules and terms (version) |
+| `GET /v1/me` | Profile, handle, KYC level, limits, tokens |
+| `GET /v1/drops?status=live\|upcoming\|results` | Lists for the Home tabs |
+| `GET /v1/drops/:id` | Detail: product, ladder, phases, rules, counts |
+| `POST /v1/drops/:id/registrations` | Join (free) |
+| `DELETE /v1/drops/:id/registrations` | Leave (only before start) |
+| `GET /v1/drops/:id/me` | My state in this drop (bids used, spent, next fee) |
+| `POST /v1/drops/:id/bids` | `{expectedBidNumber, useFreeToken}` → `201 {bidId, seq, receiptAt, deadline}` or `409 {code}` |
+| `GET /v1/drops/:id/bids?afterSeq=` | Public bid log (paged) |
+| `GET /v1/drops/:id/result` | Winner handle, totals, final hash |
+| `GET /v1/wallet` | Balance, tokens, limits usage |
+| `GET /v1/wallet/ledger` | History (plain-language labels) |
+| `POST /v1/wallet/topups` | `{amount}` → telebirr order payload |
+| `GET /v1/wallet/topups/:id` | Poll status |
+| `POST /v1/wallet/returns` | Return unused balance to telebirr |
+| `PUT /v1/me/limits` | Lower immediately; raises are queued for 24 h |
+| `POST /v1/me/break` | `{duration: 24h\|7d\|30d\|6m}` |
+| `POST /v1/awards/:dropId/claim` | Delivery or pickup details |
+| `POST /v1/support/cases` | Dispute or problem report (with bid receipt ids) |
+| `POST /v1/live/ticket` | WebSocket ticket |
+
+**v1.1 endpoint changes**
+
+| Method & path | Change |
+| --- | --- |
+| `POST /v1/drops/:id/registrations` | Now charges the entry fee (§5.5). `201 {registration, balanceAfter}`, or `409 {code, shortfallSantim?}` |
+| `DELETE /v1/drops/:id/registrations` | Only when the entry fee is 0 and the drop hasn't started |
+| `GET /v1/me` | Adds `breakUntil`, `limits`, `todaySpent`, `preferences` |
+| `PATCH /v1/me/preferences` | `{locale, showMaskedPhone, remindersEnabled, smsReminders, newDropAlerts}` |
+| `POST /v1/awards/:dropId/claim` | `{contactPhone}`; the name comes from KYC → `DETAILS_CONFIRMED` (E1 → E2) |
+| `GET /v1/awards/:dropId` | Claim status, attempts count, agreed slot (E3, G7) |
+| `POST /v1/awards/:dropId/callback` | "Call me again" → `CALLBACK_REQUESTED` |
+| `GET /v1/drops/:id/share` | `{url, text}`: a deep link into the mini-app drop page, plus share text in the user's locale |
+| `GET /admin/v1/claims` | Call queue: winners waiting, callbacks, unreachable |
+| `POST /admin/v1/claims/:dropId/attempts` | Log a call (`REACHED`, `NO_ANSWER`, `BUSY`, `WRONG_NUMBER`) |
+| `PATCH /admin/v1/claims/:dropId` | Agreed slot, out for delivery, delivered (photo + ID check) |
+
+The **practice drop has no API**: it runs entirely in the mini-app.
+
+### 7.2 Webhooks
+
+`POST /v1/webhooks/telebirr/payment` and `POST /v1/webhooks/telebirr/refund`: signature verification, raw storage, idempotent processing, and a 200 response only after commit.
+
+### 7.3 Admin (RBAC, 2FA, IP allowlist)
+
+`/admin/v1/products` CRUD · `/admin/v1/drops` (create, validate ladder and phases, publish) · `/admin/v1/drops/:id/{pause,resume,cancel}` (second approver required) · `/admin/v1/awards` (verify, ship, proof) · `/admin/v1/users` (search, suspend) · `/admin/v1/ledger` (read; adjustments need a second approver) · `/admin/v1/flags` (two approvals plus a clearance reference) · `/admin/v1/reports/{drop,finance,compliance}` · `/admin/v1/audit`.
+
+### 7.4 Public transparency
+
+`GET /public/v1/drops/:id/log.csv` (handle, seq, server time, hash) and `GET /public/v1/hash/daily/:date` (the daily root hash).
+
+## 8. Fairness log, security and fraud controls
+
+### 8.1 Verifiable bid log
+
+- Each drop has its own hash chain: `hash_n = SHA-256(hash_{n-1} ‖ dropId ‖ seq ‖ handle ‖ bidNumber ‖ acceptedAt)`, where `hash_0 = SHA-256(dropId ‖ start_at ‖ ladder ‖ phases)`.
+- When a drop closes, the final hash is shown on the result screen and in the public log.
+- Every day at 00:05, a root hash over all final hashes of the day's drops is published on the Fairness page (and optionally sent to Ethio Telecom by email), so it can't be rewritten later.
+- An open-source verifier script lets anyone recompute the chain from the CSV.
+
+### 8.2 Security
+
+- TLS everywhere; HSTS; strict CORS limited to the mini-app origin; CSP.
+- The telebirr private key and app secret are kept in a secrets manager or HSM, never in env files or git; keys are rotated yearly.
+- JWTs are signed with ES256, 15-min access tokens, refresh tokens rotate and can be revoked.
+- All admin access is over VPN or an IP allowlist with TOTP 2FA; every admin action is in a hash-chained `audit_log`.
+- The database app role has `INSERT`-only on append-only tables. A separate migration role exists, and only the read-only role can reach reporting replicas.
+- Inputs are validated on the server with class-validator / zod; amounts are never trusted from the client (the fee is always looked up server-side).
+- Backups: point-in-time recovery, daily snapshots kept in-country, and a quarterly restore drill.
+- A third-party penetration test before any paid flag is turned on.
+
+**Phone privacy (v1.1).** Other users never receive a full MSISDN. `phoneMask` (`+251 9•• ••• •NN`, last 2 digits) is built on the server and only sent when `show_masked_phone = true` (opt-in, off by default, consent logged). The owner sees their own full number only on E1 and E2. Contact phones in `prize_claims` are visible to the Ops and Support roles only and are deleted 90 days after delivery.
+
+### 8.3 Fraud and abuse
+
+| Threat | Control |
+| --- | --- |
+| Multiple accounts to get more than 10 bids | One account per telebirr KYC identity; device fingerprint plus MSISDN clustering; manual review queue |
+| Staff or insider bidding | Staff MSISDN/ID blocklist; monthly audit of winners against the staff and supplier list |
+| Bots and scripted bidding | Rate limits, ws-ticket binding, signals such as press-and-hold duration and interaction cadence, anomaly scoring; suspension + refund review |
+| Collusion (friends taking turns) | Allowed within the rules (each person is capped at 10 bids); monitor clusters for multi-accounting |
+| Payment replay / fake callbacks | Signature check, `merch_order_id` idempotency, reconciliation with telebirr |
+| Abuse of the support refund process | Refund only against receipt ids; disputes need logs |
+
+## 9. Frontend architecture (mini-app)
+
+- **Shell:** Vite + Preact/React + TypeScript, served as static files from an in-country CDN or Nginx and whitelisted with telebirr.
+- **Routes ↔ design frames:**
+
+  | Route | Frames |
+  | --- | --- |
+  | `/welcome` | A1 |
+  | `/` (Home, tabs Live/Upcoming/Results) | A2, G1, G2 |
+  | `/drop/:id` | A3, G5 |
+  | `/drop/:id` join sheet | A4, A4b |
+  | `/practice` | A5a–c |
+  | `/drop/:id/wait` | B1 |
+  | top-up sheet + telebirr hand-off | B2–B4, G4 |
+  | `/drop/:id/live` | C1–C11, F7 |
+  | `/drop/:id/result` | D1–D4 |
+  | `/claim/:dropId` | E1–E3, G7 |
+  | `/wallet` | F1 |
+  | `/settings`, `/settings/how`, `/settings/fairness`, `/settings/limits`, `/settings/help` | F2–F6, G6 |
+- **Bottom nav:** Drops · Wallet · Settings (the active item is an indigo pill). Every inner page has a back button.
+- **Design tokens (from the Claude Design system):**
+  - indigo `#1B1A3A` (text, nav), indigo-2 `#2C2B57`, mint `#22DDB0` (primary action), link `#067A5C`
+  - paper `#F5F6FA`, surface `#EEF1F6`, line `#E3E5EE`, text-2 `#55557A`, tag `#FFE55C` (one use only)
+  - phases: warm-up `#1FB66B`, heating `#F2C230`, hot `#F27A1A`, final `#D62F33`
+  - status: leading `#1FB66B` on `#E3F7EC`, outbid `#F5A524` on `#FFF3DC`, offline `#8C8BA8`
+  - type: Inter + Noto Sans Ethiopic. Clock 56–64 px / 800 / tabular figures; body 15/24; Amharic minimum 13 px (12 px only for timestamps)
+  - shape: radius 14–16 (cards 16–20, sheets 24); touch targets ≥ 48 px
+  - These live in `packages/ui/tokens.ts` as CSS variables plus a Tailwind preset.
+- **Bid button:** one tap → the button locks (`sending`, spinner, `aria-busy`) until the `201`/`409` arrives. A new idempotency key is created per tap; a retry after a timeout reuses it. States: `ready` ("Bid · ETB 2"), `back` (outbid: "Bid back · ETB 10"), `sending`, `leading` (disabled), `topup` (indigo, quick chips 50/100/200), `allused`, `daily` (lock icon + "See my limits"), `off` (reconnecting), `ended`, `practice`. The price is always on the button. Haptics: 1 short pulse when a bid is placed, 2 when outbid.
+- **Live room layout:** a scrolling top part (product row, leader row, last 5 bids with masked phone or "number hidden") and a **pinned bottom bar** with the clock capsule, 4-segment phase bar, status line, bids left, spent `ETB x / 168` with a progress bar, today-vs-limit line at ≥ 80%, the button and a hint line ("Next bid ETB 10 · then ETB 15"). Phase banner (3 s), "too late" toast and "bid placed" toast sit above the bar.
+- **Practice drop:** `packages/practice` runs a local engine (same `packages/core` clock maths, phases shortened to 1:00) with labelled bots (`Bot_1`…, "Practice bot") and a purple "Practice drop · no money, no prize" banner. It never calls the bid API. An ESLint `no-restricted-imports` rule bans it from `apps/api`, `apps/engine` and `apps/gateway`, so a bot can never reach a real drop.
+- **State:** TanStack Query for REST; `useLiveDrop(dropId)` in `packages/live` owns the socket, snapshot, sequence-gap recovery and time sync. Server state always wins.
+- **Edge states:** one `States` component for G1–G7, driven by API error codes: network → G3; `JOIN_CLOSED` → G5; `ON_BREAK` → G6 with a countdown to `breakUntil`; telebirr `FAILED` → G4; claim `UNREACHABLE` → G7.
+- **i18n:** ICU messages, Amharic default, English (Afaan Oromo later). The language toggle in Settings saves `locale` on the server so SMS uses the same language.
+- **Budget and resilience:** under 300 KB gzipped first load; product images as WebP; subsetted Ethiopic font; reconnect backoff 0.5 → 8 s; the bid button is disabled when the socket has been stale for more than 3 s.
+- **Accessibility:** `role=timer` on the clock with `aria-live=off` (announce only phase changes, outbid and result via `aria-live=assertive`); reduced-motion mode with no confetti and no pulse.
+
+## 10. Observability, performance and testing
+
+### 10.1 Launch targets
+
+| Metric | Target |
+| --- | --- |
+| Concurrent viewers per drop | 20,000 |
+| Burst bid rate per drop | 200 bids/s |
+| Bid API p95 (server) | ≤ 150 ms |
+| Bid acknowledgement p95 (client, 4G) | ≤ 500 ms |
+| Event fan-out p95 (commit → client) | ≤ 1 s |
+| Close latency (deadline → `closed` event) | ≤ 1 s |
+| Availability during live drops | 99.9% |
+
+### 10.2 Observability
+
+- OpenTelemetry traces across API → DB → outbox → gateway, with RED metrics per endpoint.
+- Drop dashboards: bids/s, rejection codes, lock wait time on the `drops` row, deadline drift (close time − deadline), connected sockets, outbox lag.
+- Alerts: outbox lag > 2 s, close drift > 1 s, nightly invariant violation, payment reconciliation mismatch, error rate > 1%.
+
+### 10.3 Testing strategy
+
+| Level | What |
+| --- | --- |
+| Unit | Fee ladder, phase/reset maths, limit maths, hash chain, refund allocation across top-ups |
+| Property-based (fast-check) | For random bid sequences: winner = last seq, bids per user ≤ 10, spend per user ≤ ladder total, the deadline never decreases |
+| Integration (Testcontainers Postgres + Redis) | Bid transaction rejection codes; bid vs closer race; cancel → refunds; idempotent retries |
+| Concurrency | 500 virtual users hammering one drop (k6), checking the invariants after each run |
+| Chaos | Kill the engine mid-drop, fail over Postgres, cut Redis; the drop must still close correctly and on time (the sweeper takes over) |
+| Payments | Telebirr sandbox: success, failure, duplicate notify, late notify, forged signature, refund |
+| E2E (Playwright, mobile viewport) | Join → top-up (mock) → bid → outbid → win → claim |
+| Usability | 20-person moderated test (Addis and a regional town) before the pilot |
+| Security | SAST and dependency scanning in CI; external penetration test before paid flags |
+
+## 11. Environments, feature flags and milestones
+
+### 11.1 Environments
+
+`local` (mock telebirr, test credits) → `staging` (telebirr testbed/UAT app, synthetic users) → `production` (in-country). Production data never leaves production; staging uses generated data only. `TEST_CREDIT` ledger entries are **rejected by a DB check in production**.
+
+### 11.2 Feature flags
+
+Stored in `feature_flags`, cached for 5 s, and checked on the server before every guarded action. Turning on `TOPUP_ENABLED`, `PAID_BIDDING_ENABLED` or `PRIZE_FULFILLMENT_ENABLED` requires two admin approvals plus a `clearance_ref`; each change is written to `audit_log` and announced on the ops channel.
+
+### 11.3 Milestones (solo founder + 1–2 contractors, estimate)
+
+| # | Weeks | Deliverable |
+| --- | --- | --- |
+| M1 | 1–2 | Monorepo (§12), CI with `make check` / `make verify`, schema + migrations, `packages/core` with golden tests, telebirr mock, auth, ledger, admin skeleton |
+| M2 | 3–5 | Join transaction (entry fee), bid transaction, drop engine (scheduler, closer, sweeper), outbox, WebSocket gateway, invariant + concurrency tests |
+| M3 | 6–8 | Mini-app from the design: tokens and UI kit, A1–A4b, B1–B4, **Live room C1–C11**, D1–D4, F1–F7, G1–G7, practice drop A5 |
+| M4 | 9–10 | Telebirr testbed (auth, top-up, notify, refund-based return), reconciliation, SMS reminders |
+| M5 | 11–12 | Admin: products, scheduler with guardrails, live monitor, **claims call desk** (E/G7 flow), reports, flags |
+| M6 | 13–14 | Hardening: load and chaos tests, security review, Amharic copy review, 20-person usability test, fairness page + verifier |
+| Pilot | 15+ | Practice + free-token pilot → capped paid pilot after written clearance |
+
+### 11.4 Open questions for Ethio Telecom
+
+1. The exact mini-app auth and payment JS bridge APIs, and whether a pre-authorization or hold is available.
+2. The refund API window and partial-refund support.
+3. Merchant push notifications to mini-app users, and SMS short-code options.
+4. Hosting requirements (Ethio Telecom cloud?) and the domain whitelisting process.
+5. What HowLow's onboarding required (regulator letter, limits, reporting) so DROP can match it.
+
+## 12. Repository structure
+
+> **Superseded in v1.2.** The single-monorepo layout below is replaced by two repos, `drop-backend` and `drop-frontend`; see each repo's `KICKOFF.md`. The boundary rules, commands and `/task` workflow still apply, now in each repo.
+
+One monorepo (pnpm workspaces + Turborepo), set up the same way as the Kelal Sport backend: contracts first, docs in the repo, strict module boundaries, two check commands, and a `/task` workflow for Claude Code.
+
+```
+drop/
+├─ CLAUDE.md                 # project rules for Claude Code (short; links to docs/)
+├─ Makefile                  # make check (fast, ~5 s) · make verify (full gate)
+├─ package.json · pnpm-workspace.yaml · turbo.json · .nvmrc (Node 22)
+├─ .claude/
+│  ├─ commands/task.md       # /task <ID> [auto]: plan → implement → verify → report
+│  ├─ agents/                # reviewers: ledger-money, concurrency-clock, security-privacy, ui-design-match
+│  ├─ hooks/                 # after edit: make check on touched packages; block edits to applied migrations
+│  └─ settings.json          # permissions (no prod secrets, no network except registries)
+├─ docs/
+│  ├─ prd.md · tdd.md · design-review.md      # exported from the Claude Docs
+│  ├─ design/                # screen PNGs per frame id (A1…G7), tokens.json, copy/am.json, copy/en.json
+│  ├─ decisions/             # ADR-001 NestJS · ADR-002 DB clock decides · ADR-003 entry fee · ADR-004 practice is client-only
+│  └─ tasks/<ID>/            # spec.md · plan.md · report.md (written by /task)
+├─ contracts/
+│  ├─ openapi.yaml           # REST contract — source of truth for api + api-client
+│  ├─ ws-events.schema.json  # snapshot, bid, phase.soon, paused/resumed, closed, you, registered
+│  └─ golden/                # clock_cases.csv · fee_ladder_cases.csv · limits_cases.csv · refund_alloc_cases.csv · hash_chain_cases.csv
+├─ apps/
+│  ├─ api/                   # NestJS REST + webhooks
+│  │  └─ src/modules/<module>/  controller.ts · service.ts · repo.ts · dto.ts · events.ts · index.ts (public interface) · *.spec.ts · README.md
+│  │     modules: auth · users · preferences · limits · drops · registrations · bids · wallet · topups · awards · claims · notifications · flags · audit · admin · public-log
+│  ├─ gateway/               # NestJS + ws: tickets, subscriptions, fan-out from Redis, coalescing
+│  ├─ engine/                # drop engine: scheduler, funding gate, start, closer, sweeper, outbox relay
+│  ├─ workers/               # telebirr reconcile · SMS/push sender · nightly invariants · daily hash publish · claim reminders
+│  ├─ miniapp/               # Vite + Preact H5 for telebirr (routes = design frames, §9)
+│  └─ admin/                 # Next.js back office (products, scheduler, live monitor, claims call desk, reports, flags)
+├─ packages/
+│  ├─ core/                  # PURE domain, no I/O: clock & phases, fee ladder + guardrails, limits, hash chain, money (santim)
+│  ├─ db/                    # SQL migrations (append-only), Kysely types, seed data, test helpers (Testcontainers)
+│  ├─ telebirr/              # TelebirrAdapter interface · real client (RSA signing, notify verify) · mock server
+│  ├─ api-client/            # generated from contracts/openapi.yaml (CI fails on drift)
+│  ├─ live/                  # useLiveDrop: socket, snapshot, seq-gap recovery, time sync
+│  ├─ ui/                    # tokens.ts (from Claude Design) + BidButton, Clock, PhaseBar, StatusLine, Sheet, Toast, Chip, Tabs, Card, BottomNav, States
+│  ├─ practice/              # client-only practice engine + bots (banned from server apps by lint)
+│  ├─ i18n/                  # am (default), en; om later — ICU messages generated from docs/design/copy
+│  └─ config/                # eslint (boundary rules), tsconfig, tailwind preset, vitest
+├─ infra/
+│  ├─ docker-compose.yml     # postgres 16, redis 7, telebirr-mock, mailhog-style SMS sink
+│  ├─ deploy/                # in-country deployment (Ansible or k8s manifests), nginx, TLS
+│  └─ observability/         # Grafana dashboards, alert rules, OTel collector config
+└─ tools/
+   ├─ verify-hash-chain/     # open-source verifier for the public bid log
+   └─ load/                  # k6: 20k viewers + 200 bids/s on one drop; chaos scripts
+```
+
+### 12.1 Boundary rules (enforced in `make check`)
+
+- `packages/core` has no imports from Node I/O, `db`, `telebirr` or any app. Same inputs → same outputs.
+- A module may import another module **only through its `index.ts`** and listen to its `events.ts`; no reaching into another module's repo or tables.
+- Money moves only through `wallet` (ledger) inside one DB transaction; no other module writes `wallets` or `ledger_entries`.
+- `packages/practice` may not be imported by `apps/api`, `apps/gateway`, `apps/engine` or `apps/workers`.
+- Apps never import other apps. `packages/api-client` is generated, never hand-edited.
+- Every REST route must exist in `contracts/openapi.yaml`, and every WebSocket payload must validate against `ws-events.schema.json`.
+
+### 12.2 Commands
+
+| Command | Runs |
+| --- | --- |
+| `make dev` | docker-compose up + api, gateway, engine, miniapp, admin in watch mode, with the telebirr mock |
+| `make check` | Lint + typecheck on changed packages, unit tests, `core` golden CSVs, boundary rules (\~5 s) |
+| `make verify` | Everything: full typecheck, all tests including Testcontainers integration and concurrency tests, contract drift (OpenAPI ↔ routes ↔ client), WS schema tests, invariant checks on a seeded DB, dependency and secret scans |
+| `make e2e` | Playwright on a 360 × 800 viewport: join → top-up (mock) → bid → outbid → win → claim, plus the practice drop |
+| `make load` | k6 scenarios against a local or staging stack |
+
+### 12.3 Claude Code workflow (`/task <ID>`)
+
+1. **Plan:** reads `docs/tasks/<ID>/spec.md`, the relevant PRD and TDD sections, the contract and the design frames; writes `plan.md` mapping every acceptance criterion to a test, listing doc conflicts and files to change. Stops for approval (unless `auto`).
+2. **Implement:** tests first for `core` and money paths, then code; contract changes go in `contracts/` first.
+3. **Verify:** `make verify` must pass. UI tasks also attach screenshots compared with the design frame. The `ledger-money` and `concurrency-clock` reviewers run on any change touching wallet, registrations, bids or engine.
+4. **Report:** `report.md` with what changed, test evidence and follow-ups; one PR per task.
+
+### 12.4 First tasks (backlog seed)
+
+| ID | Task |
+| --- | --- |
+| B1 | Repo skeleton, CI, docker-compose, `make check` / `make verify` |
+| B2 | `packages/core`: clock and phases, fee ladder and guardrails, limits, hash chain + golden CSVs |
+| B3 | Schema v1.1 migrations, ledger service, nightly invariant job |
+| B4 | Telebirr adapter interface + mock; auth via telebirr auth code; sessions |
+| B5 | Join transaction with entry fee (§5.5) + low-balance path |
+| B6 | Bid transaction (§5.2) + concurrency tests |
+| B7 | Drop engine: scheduler, funding gate (refunds), start, closer, sweeper, outbox relay |
+| B8 | WebSocket gateway, snapshot and `you` events, phone masking |
+| B9 | Top-up, notify webhook, reconciliation, refund-based return to telebirr |
+| B10 | Awards and claims (call desk API), notifications |
+| F1 | `packages/ui` tokens + components from the design system boards |
+| F2 | Home, Detail, Join sheets (A1–A4b), Waiting + Top-up (B1–B4) |
+| F3 | Live room C1–C11 + F7 on `packages/live` |
+| F4 | Results D1–D4, Claim E1–E3, Wallet / Settings F1–F6, States G1–G7 |
+| F5 | Practice drop (A5) on `packages/practice` |
+| A1 | Admin: products, scheduler with guardrails, live monitor, claims desk, reports, flags |

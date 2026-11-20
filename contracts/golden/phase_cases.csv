@@ -1,0 +1,11 @@
+# phase index and reset by elapsed ms (pauses already excluded)
+elapsed_ms,expected_phase_index,expected_reset_s
+0,0,300
+59999,0,300
+1199999,0,300
+1200000,1,180
+2099999,1,180
+2100000,2,60
+2699999,2,60
+2700000,3,30
+10000000,3,30

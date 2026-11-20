@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://drop.et/contracts/ws-events.schema.json",
+  "title": "DROP live WebSocket messages",
+  "description": "wss://<api>/v1/live?ticket=<one-time ticket>. Client sends ClientMessage; server sends ServerMessage. Every server message carries dropId (except pong), seq (the drop's last bid sequence at send time) and serverTime. Clients dedupe on seq and request a fresh snapshot (send sub again) when seq jumps by more than 1. Bids are NOT sent over the socket; use POST /drops/{id}/bids.",
+  "oneOf": [
+    { "$ref": "#/$defs/ClientMessage" },
+    { "$ref": "#/$defs/ServerMessage" }
+  ],
+  "$defs": {
+    "isoTime": { "type": "string", "format": "date-time" },
+    "uuid": { "type": "string", "format": "uuid" },
+    "phase": {
+      "type": "object",
+      "required": ["fromS", "resetS"],
+      "properties": { "fromS": { "type": "integer" }, "resetS": { "type": "integer" } },
+      "additionalProperties": false
+    },
+    "bidRow": {
+      "type": "object",
+      "required": ["seq", "handle", "at"],
+      "properties": {
+        "seq": { "type": "integer" },
+        "handle": { "type": "string" },
+        "phoneMask": { "type": ["string", "null"], "description": "Only if the bidder opted in; null = show 'Verified telebirr user · number hidden'" },
+        "at": { "$ref": "#/$defs/isoTime" }
+      },
+      "additionalProperties": false
+    },
+    "base": {
+      "type": "object",
+      "required": ["type", "dropId", "seq", "serverTime"],
+      "properties": {
+        "dropId": { "$ref": "#/$defs/uuid" },
+        "seq": { "type": "integer", "minimum": 0 },
+        "serverTime": { "$ref": "#/$defs/isoTime" }
+      }
+    },
+
+    "ClientMessage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["type", "dropId"],
+          "properties": { "type": { "const": "sub" }, "dropId": { "$ref": "#/$defs/uuid" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "dropId"],
+          "properties": { "type": { "const": "unsub" }, "dropId": { "$ref": "#/$defs/uuid" } },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["type", "t0"],
+          "properties": { "type": { "const": "ping" }, "t0": { "type": "number", "description": "client Date.now() ms" } },
+          "additionalProperties": false
+        }
+      ]
+    },
+
+    "ServerMessage": {
+      "oneOf": [
+        { "$ref": "#/$defs/snapshot" },
+        { "$ref": "#/$defs/registered" },
+        { "$ref": "#/$defs/started" },
+        { "$ref": "#/$defs/bid" },
+        { "$ref": "#/$defs/phaseSoon" },
+        { "$ref": "#/$defs/paused" },
+        { "$ref": "#/$defs/resumed" },
+        { "$ref": "#/$defs/closed" },
+        { "$ref": "#/$defs/cancelled" },
+        { "$ref": "#/$defs/you" },
+        { "$ref": "#/$defs/pong" }
+      ]
+    },
+
+    "snapshot": {
+      "allOf": [{ "$ref": "#/$defs/base" }],
+      "type": "object",
+      "required": ["type", "status", "startAt", "deadlineAt", "phaseIndex", "resetS", "nextPhaseAt", "phases", "ladderSantim", "entryFeeSantim", "maxSpendSantim", "bidCount", "registeredCount", "leaderHandle", "recentBids", "isRegistered"],
+      "properties": {
+        "type": { "const": "snapshot" },
+        "status": { "enum": ["SCHEDULED", "POSTPONED", "LIVE", "PAUSED", "CLOSED", "AWARDED", "NO_WINNER", "CANCELLED"] },
+        "startAt": { "$ref": "#/$defs/isoTime" },
+        "startedAt": { "type": ["string", "null"], "format": "date-time" },
+        "pausedTotalMs": { "type": "integer" },
+        "deadlineAt": { "type": ["string", "null"], "format": "date-time" },
+        "phaseIndex": { "type": ["integer", "null"] },
+        "resetS": { "type": ["integer", "null"] },
+        "nextPhaseAt": { "type": ["string", "null"], "format": "date-time" },
+        "phases": { "type": "array", "items": { "$ref": "#/$defs/phase" } },
+        "ladderSantim": { "type": "array", "items": { "type": "integer" } },
+        "entryFeeSantim": { "type": "integer" },
+        "maxSpendSantim": { "type": "integer" },
+        "bidCount": { "type": "integer" },
+        "registeredCount": { "type": "integer" },
+        "leaderHandle": { "type": ["string", "null"] },
+        "leaderPhoneMask": { "type": ["string", "null"] },
+        "recentBids": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/bidRow" } },
+        "isRegistered": { "type": "boolean", "description": "false = spectator: hide the bid bar, show 'Watch live'" }
+      }
+    },
+    "registered": {
+      "allOf": [{ "$ref": "#/$defs/base" }],
+      "type": "object",
+      "required": ["type", "registeredCount"],
+      "properties": { "type": { "const": "registered" }, "registeredCount": { "type": "integer" } }
+    },
+    "started": {
+      "allOf": [{ "$ref": "#/$defs/base" }],
+      "type": "object",
+      "required": ["type", "startedAt", "deadlineAt", "resetS"],
+      "properties": {
+        "type": { "const": "started" },
+        "startedAt": { "$ref": "#/$defs/isoTime" },
+        "deadlineAt": { "$ref": "#/$defs/isoTime" },
+        "resetS": { "type": "integer" }
+      }
+    },
+    "bid": {
+      "allOf": [{ "$ref": "#/$defs/base" }],
+      "type": "object",
+      "required": ["type", "bid", "deadlineAt", "leaderHandle", "bidCount", "phaseIndex", "resetS"],
+      "properties": {
+        "type": { "const": "bid" },
+        "bid": { "$ref": "#/$defs/bidRow" },
+        "deadlineAt": { "$ref": "#/$defs/isoTime" },
+        "leaderHandle": { "type": "string" },
+        "bidCount": { "type": "integer" },
+        "phaseIndex": { "type": "integer" },
+        "resetS": { "type": "integer" }
+      }
+    },
+    "phaseSoon": {
+      "allOf": [{ "$ref": "#/$defs/base" }],
+      "type": "object",
+      "required": ["type", "nextPhaseIndex", "at", "newResetS"],
+      "properties": {
+        "type": { "const": "phase.soon" },
+        "nextPhaseIndex": { "type": "integer" },
+        "at": { "$ref": "#/$defs/isoTime" },
+        "newResetS": { "type": "integer" }
+      }
+    },
+    "paused": {
+      "allOf": [{ "$ref": "#/$defs/base" }],
+      "type": "object",
+      "required": ["type", "reason"],
+      "properties": { "type": { "const": "paused" }, "reason": { "type": "string" } }
+    },
+    "resumed": {
+      "allOf": [{ "$ref": "#/$defs/base" }],
+      "type": "object",
+      "required": ["type", "deadlineAt", "pausedTotalMs"],
+      "properties": {
+        "type": { "const": "resumed" },
+        "deadlineAt": { "$ref": "#/$defs/isoTime" },
+        "pausedTotalMs": { "type": "integer" }
+      }
+    },
+    "closed": {
+      "allOf": [{ "$ref": "#/$defs/base" }],
+      "type": "object",
+      "required": ["type", "closedAt", "winnerHandle", "totalBids", "finalHash"],
+      "properties": {
+        "type": { "const": "closed" },
+        "closedAt": { "$ref": "#/$defs/isoTime" },
+        "winnerHandle": { "type": ["string", "null"], "description": "null = NO_WINNER (D4)" },
+        "totalBids": { "type": "integer" },
+        "finalHash": { "type": "string" }
+      }
+    },
+    "cancelled": {
+      "allOf": [{ "$ref": "#/$defs/base" }],
+      "type": "object",
+      "required": ["type", "reason"],
+      "properties": { "type": { "const": "cancelled" }, "reason": { "type": "string" } }
+    },
+    "you": {
+      "allOf": [{ "$ref": "#/$defs/base" }],
+      "type": "object",
+      "description": "Private: sent only on the user's own channel",
+      "required": ["type", "isRegistered", "entryPaidSantim", "bidsUsed", "spentSantim", "nextBidNumber", "nextFeeSantim", "balanceSantim", "freeTokens", "isLeader", "todaySpentSantim", "dailyLimitSantim", "monthSpentSantim", "monthlyLimitSantim", "breakUntil"],
+      "properties": {
+        "type": { "const": "you" },
+        "isRegistered": { "type": "boolean" },
+        "entryPaidSantim": { "type": "integer" },
+        "bidsUsed": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "spentSantim": { "type": "integer" },
+        "nextBidNumber": { "type": ["integer", "null"] },
+        "nextFeeSantim": { "type": ["integer", "null"] },
+        "balanceSantim": { "type": "integer" },
+        "freeTokens": { "type": "integer" },
+        "isLeader": { "type": "boolean" },
+        "todaySpentSantim": { "type": "integer" },
+        "dailyLimitSantim": { "type": "integer" },
+        "monthSpentSantim": { "type": "integer" },
+        "monthlyLimitSantim": { "type": "integer" },
+        "breakUntil": { "type": ["string", "null"], "format": "date-time" }
+      }
+    },
+    "pong": {
+      "type": "object",
+      "required": ["type", "t0", "serverTime"],
+      "properties": {
+        "type": { "const": "pong" },
+        "t0": { "type": "number" },
+        "serverTime": { "$ref": "#/$defs/isoTime" }
+      },
+      "additionalProperties": false
+    }
+  }
+}
