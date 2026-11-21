@@ -50,6 +50,9 @@ log = get_logger("engine")
 
 LEADER_LOCK_KEY: Final = 42  # TDD §5.3 `pg_try_advisory_lock(42)` (the audit and grant locks use other keys)
 _HORIZON_MARGIN_S: Final = 0.5  # arm timers for what is due before the next tick, plus this
+# A "not due yet" answer re-arms at least this far ahead: if this process's estimate of the DB clock runs
+# ahead of it, an early timer waits a little instead of spinning on the row until the DB clock catches up.
+_REARM_FLOOR_MS: Final = 10
 
 
 class Leader:
@@ -66,6 +69,7 @@ class Leader:
         self._offset_ms = 0.0  # DB clock − this process's clock, measured every tick
         self.ticks = 0
         self.outcomes: list[Outcome] = []  # the latest outcomes (bounded), for tests and logs
+        self._stopping = False  # set by `drain`: nothing is armed or launched after it
 
     # ------------------------------------------------------------------ the tick (the sweeper)
     async def tick(self) -> None:
@@ -84,7 +88,9 @@ class Leader:
 
     def at_db_ms(self, action: Action, drop_id: uuid.UUID, fire_db_ms: int) -> None:
         """Run `action` for `drop_id` when the DB clock reaches `fire_db_ms` (at once if it has)."""
-        delay_s = (fire_db_ms - (time.time() * 1000 + self._offset_ms)) / 1000
+        if self._stopping:
+            return
+        delay_s = (fire_db_ms - self._db_now_ms()) / 1000
         key = (action, drop_id)
         if delay_s <= 0:
             self._cancel_timer(key)
@@ -98,6 +104,10 @@ class Leader:
         handle = asyncio.get_running_loop().call_later(delay_s, self._fire, action, drop_id)
         self._timers[key] = (fire_db_ms, handle)
 
+    def _db_now_ms(self) -> float:
+        """This process's estimate of the DB clock (for arming timers only; decisions read the DB)."""
+        return time.time() * 1000 + self._offset_ms
+
     def _cancel_timer(self, key: tuple[Action, uuid.UUID]) -> None:
         armed = self._timers.pop(key, None)
         if armed is not None:
@@ -109,6 +119,8 @@ class Leader:
 
     # ------------------------------------------------------------------ actions
     def launch(self, action: Action, drop_id: uuid.UUID) -> None:
+        if self._stopping:
+            return
         if drop_id in self._running:
             self._queued.setdefault(drop_id, set()).add(action)
             return
@@ -138,12 +150,14 @@ class Leader:
         elif outcome.result == "NOT_DUE" and outcome.next_due is not None:
             delay_ms = self._settings.engine_close_delay_ms if outcome.action == "close" else 0
             horizon_ms = (self._settings.engine_tick_s + _HORIZON_MARGIN_S) * 1000
-            fire = to_ms(outcome.next_due) + delay_ms
-            if fire - (time.time() * 1000 + self._offset_ms) <= horizon_ms:
+            now = self._db_now_ms()
+            fire = max(to_ms(outcome.next_due) + delay_ms, int(now) + _REARM_FLOOR_MS)
+            if fire - now <= horizon_ms:
                 self.at_db_ms(outcome.action, outcome.drop_id, fire)  # else the next ticks pick it up
 
     async def drain(self) -> None:
         """Stop arming and wait for the running actions (a clean step-down or shutdown)."""
+        self._stopping = True
         for _, handle in self._timers.values():
             handle.cancel()
         self._timers.clear()

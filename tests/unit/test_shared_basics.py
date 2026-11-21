@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 
 import pytest
@@ -13,7 +14,9 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
+from app.core.clock import from_ms
 from app.entrypoints import engine
+from app.modules.lifecycle.interface import Outcome
 from app.shared.config import Settings
 from app.shared.db import create_engine
 from app.shared.ids import uuid7
@@ -301,6 +304,28 @@ async def test_engine_leader_loops_survive_an_unreachable_db_and_stop() -> None:
     await asyncio.wait_for(task, timeout=5)
     await db.dispose()
     assert leader.ticks == 0  # every tick failed (no DB), and the loop went on until stopped
+
+
+async def test_engine_rearm_floor_and_nothing_armed_after_drain() -> None:
+    """B07: a "not due" answer whose time this process thinks has passed (its estimate of the DB clock runs
+    ahead) re-arms at least 10 ms ahead instead of launching at once and spinning on the row; after `drain`
+    nothing is armed or launched."""
+    settings = Settings(_env_file=None, drop_env="test")
+    db = create_engine("postgresql+asyncpg://nobody:x@127.0.0.1:1/none", pool_size=1, max_overflow=0)
+    leader = engine.Leader(db, settings, uuid.uuid4())
+    drop = uuid.uuid4()
+    now_ms = int(time.time() * 1000)  # offset 0 until a tick: this process's clock is the DB estimate
+    leader._record(Outcome("close", drop, "NOT_DUE", "deadline moved", next_due=from_ms(now_ms - 500)))
+    fire_ms, handle = leader._timers[("close", drop)]
+    assert fire_ms >= now_ms + 10
+    assert not leader._running
+    await leader.drain()
+    assert handle.cancelled()
+    leader.at_db_ms("close", drop, now_ms - 1)  # already due: would launch at once
+    leader.launch("start", drop)
+    assert not leader._timers
+    assert not leader._running
+    await db.dispose()
 
 
 @pytest.mark.parametrize(
