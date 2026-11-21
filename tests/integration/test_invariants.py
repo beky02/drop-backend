@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
 
@@ -11,10 +12,19 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.money import Santim
 from app.modules.invariants.interface import SQL_CHECKS, Violation, check_all
+from app.modules.lifecycle.interface import CommandContext, apply_command, lock, write_command_audit
 from app.modules.wallet.interface import LedgerType, RefType, credit, get_balance
-from app.shared.db import snapshot, tx
+from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, db_now_ms, snapshot, tx
 from app.shared.ids import uuid7
-from tests._db import DbUrls, admin_truncate, insert_paid_topup_order
+from tests._db import (
+    ADMIN_A,
+    ADMIN_B,
+    DbUrls,
+    admin_truncate,
+    approved_adjustment,
+    insert_paid_topup_order,
+    insert_user,
+)
 from tools.seed import SeedSummary, seed
 
 pytestmark = pytest.mark.slow
@@ -52,6 +62,7 @@ async def _tamper(
             "registrations": ("registrations_write_guard",),
             "drops": ("drops_terms_frozen", "drops_status_guard"),  # B07: the status guard (0005)
             "free_tokens": ("free_tokens_restore_link",),  # B07
+            "admin_approvals": ("admin_approvals_write_guard",),  # B07
         }
         for trig in guards.get(table, ()):
             await conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trig}"))
@@ -302,6 +313,7 @@ def test_every_sql_check_has_a_detection_test() -> None:
         "postpone_refund_missing",
         "refund_without_cancel",
         "restored_token_link",
+        "admin_adjustment_unapproved",
     }
     assert set(SQL_CHECKS) == tested
 
@@ -586,3 +598,82 @@ async def test_detects_restored_token_for_a_paid_bid(
         {"id": uuid7(), "u": bid.user_id, "b": bid.id},
     )
     assert set(await _kinds(readonly_engine)) == {"restored_token_link"}
+
+
+# ------------------------------------------------------------------ B07 reviews
+async def _cancel(app_engine: AsyncEngine, drop_id: uuid.UUID) -> None:
+    """Cancel a drop the way the second admin's approval does (refunds, tokens, audit), without the API."""
+    async with tx(app_engine, lock_timeout_ms=LIFECYCLE_LOCK_TIMEOUT_MS) as conn:
+        drop = await lock(conn, drop_id)
+        now = await db_now_ms(conn)
+        ctx = CommandContext(uuid.uuid4(), ADMIN_A, ADMIN_B, "the supplier could not deliver", "approved")
+        result = await apply_command(conn, "cancel", drop, now, ctx)
+        await write_command_audit(conn, drop_id, ctx, result)
+
+
+async def test_detects_spend_refund_naming_another_ref(
+    seeded: SeedSummary, app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """Money review: a refund mirrors its debit's ref too, so it names the same bid or drop."""
+    await _cancel(app_engine, seeded.drops["live"])
+    assert await _kinds(readonly_engine) == {}
+    await _tamper(
+        migrator_engine,
+        "ledger_entries",
+        "UPDATE ledger_entries SET ref_id = gen_random_uuid() WHERE id = (SELECT r.id FROM ledger_entries r "
+        "JOIN bids b ON b.ledger_entry_id = r.reverses_entry_id WHERE r.type = 'DROP_CANCEL_REFUND' "
+        "AND b.drop_id = :d LIMIT 1)",
+        {"d": seeded.drops["live"]},
+    )
+    assert set(await _kinds(readonly_engine)) == {"reversal_mismatch"}
+
+
+async def test_detects_entry_fee_refund_for_a_running_drop_naming_a_cancelled_one(
+    seeded: SeedSummary, app_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """Money review: `refund_without_cancel` finds the drop through the refunded debit, not the refund's own
+    ref, so a refund of a SCHEDULED drop's entry fee that names a cancelled drop is still caught."""
+    await _cancel(app_engine, seeded.drops["live"])
+    async with tx(app_engine) as conn:
+        debit = (
+            await conn.execute(
+                text(
+                    "SELECT l.id, l.user_id, l.amount_santim FROM registrations r "
+                    "JOIN ledger_entries l ON l.id = r.entry_ledger_entry_id WHERE r.drop_id = :d LIMIT 1"
+                ),
+                {"d": seeded.drops["scheduled"]},
+            )
+        ).one()
+        await credit(
+            conn,
+            debit.user_id,
+            Santim(-int(debit.amount_santim)),
+            LedgerType.ENTRY_FEE_REFUND,
+            RefType.REGISTRATION,
+            seeded.drops["live"],  # the cancelled drop
+            f"refund:{debit.id}",
+            reverses=debit.id,
+        )
+    assert set(await _kinds(readonly_engine)) == {
+        "refund_without_cancel",
+        "reversal_mismatch",
+        "entry_fee_orphan",
+    }
+
+
+async def test_detects_admin_adjustment_without_a_matching_approval(
+    seeded: SeedSummary, app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """Money review: rows from before migration 0005, or written with its trigger off, are caught nightly."""
+    async with tx(app_engine) as conn:
+        user = uuid.UUID(await insert_user(conn))
+        approval = await approved_adjustment(conn, user, 500)
+        await credit(conn, user, Santim(500), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, approval, "adj:1")
+    assert await _kinds(readonly_engine) == {}
+    await _tamper(
+        migrator_engine,
+        "admin_approvals",
+        "UPDATE admin_approvals SET amount_santim = 900 WHERE id = :id",
+        {"id": approval},
+    )
+    assert set(await _kinds(readonly_engine)) == {"admin_adjustment_unapproved"}

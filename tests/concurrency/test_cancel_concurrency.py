@@ -4,6 +4,8 @@
   charge nothing. Whatever the interleaving, the money comes back exactly.
 - A cancel, a postpone and another cancel over the same users, at once: each locks the users' wallets in
   user-id order, so they queue instead of deadlocking.
+- Two engines run the funding gate on one drop at once (money review): one postpones it and refunds each entry
+  fee once; the other finds it no longer waiting for its gate.
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
@@ -162,3 +165,38 @@ async def test_overlapping_cancels_and_postpones_no_deadlock(rig: ApiRig) -> Non
     assert await _balances(rig.engine, users) == dict.fromkeys(users, FUNDS)
     async with snapshot(rig.engine) as conn:
         assert await check_all(conn) == []
+
+
+async def test_two_engines_gating_one_drop_refund_once(rig: ApiRig, clean_db: DbUrls) -> None:
+    bidders = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 3, balance_santim=FUNDS)
+    users = [b.user_id for b in bidders]
+    other = create_engine(clean_db.app, pool_size=4, max_overflow=0)  # the second engine's own pool
+    try:
+        for _ in range(5):
+            drop = await _drop_with(
+                rig, bidders, live=False, min_registrations=10, start_in=timedelta(minutes=5)
+            )  # T-30 has passed: the gate is due, and 3 of 10 is too few
+            outcomes = await asyncio.gather(
+                run_action(rig.engine, "gate", drop), run_action(other, "gate", drop)
+            )
+            assert sorted((o.result, o.detail) for o in outcomes) == [
+                ("DONE", "POSTPONED"),
+                ("NOTHING", "not waiting for its funding gate"),
+            ]
+            async with rig.engine.connect() as conn:
+                refunds = (
+                    await conn.execute(
+                        text(
+                            "SELECT count(*) FROM ledger_entries r "
+                            "JOIN ledger_entries o ON o.id = r.reverses_entry_id "
+                            "WHERE r.type = 'ENTRY_FEE_REFUND' AND o.ref_id = :d"
+                        ),
+                        {"d": drop},
+                    )
+                ).scalar_one()
+            assert refunds == len(bidders)  # one per entry fee
+        assert await _balances(rig.engine, users) == dict.fromkeys(users, FUNDS)
+        async with snapshot(rig.engine) as conn:
+            assert await check_all(conn) == []
+    finally:
+        await other.dispose()

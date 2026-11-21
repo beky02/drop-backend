@@ -63,18 +63,22 @@ async def uncharge(conn: AsyncConnection, user_id: uuid.UUID, day: str, month: s
     )
 
 
-async def give_back(conn: AsyncConnection, user_id: uuid.UUID, day: str, month: str, amount: int) -> int:
-    """B07 plan D4: a refund takes its charge back off the day and month it was charged to, under the row
-    locks (day row first, the PK order `charge` uses too). Floored at 0: a refund never fails on
-    bookkeeping. Returns how many of the two rows were there."""
+async def give_back(
+    conn: AsyncConnection, user_id: uuid.UUID, day: str, month: str, amount: int
+) -> list[tuple[str, int]]:
+    """B07 plan D4: a refund takes its charge back off the day and month it was charged to (the caller holds
+    the user's wallet lock, so nothing else changes these rows). Floored at 0: a refund never fails on
+    bookkeeping. Returns each row found with its value before, so the caller can tell a clipped give-back."""
     rows = await conn.execute(
         text(
-            "UPDATE spend_counters SET spent_santim = greatest(spent_santim - :a, 0) "
-            "WHERE user_id = :u AND period IN (:d, :m)"
+            "WITH old AS (SELECT period, spent_santim FROM spend_counters "
+            "WHERE user_id = :u AND period IN (:d, :m)) "
+            "UPDATE spend_counters s SET spent_santim = greatest(s.spent_santim - :a, 0) FROM old "
+            "WHERE s.user_id = :u AND s.period = old.period RETURNING s.period, old.spent_santim AS before"
         ),
         {"a": amount, "u": user_id, "d": day, "m": month},
     )
-    return int(rows.rowcount)
+    return [(str(r.period), int(r.before)) for r in rows]
 
 
 async def read_for_bid(conn: AsyncConnection, user_id: uuid.UUID) -> Any:

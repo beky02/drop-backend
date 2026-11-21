@@ -124,8 +124,11 @@ async def give_back_counters(
         raise ValueError("amount must be > 0 santim")
     require_aware(charged_at)
     found = await repo.give_back(conn, user_id, addis_day_key(charged_at), addis_month_key(charged_at), value)
-    if found != 2:  # a charge always creates both rows; ids and counts only (rule 11)
-        log.warning("limits.give_back_missing_counter", user_id=str(user_id), rows=found)
+    if len(found) != 2:  # a charge always creates both rows; ids and counts only (rule 11)
+        log.warning("limits.give_back_missing_counter", user_id=str(user_id), rows=len(found))
+    clipped = sorted(period for period, before in found if before < value)
+    if clipped:  # the counter held less than the refund: floored at 0 (someone else changed it)
+        log.warning("limits.give_back_clipped", user_id=str(user_id), periods=clipped)
 
 
 # ---------------------------------------------------------------- B04: settings, breaks, play gate

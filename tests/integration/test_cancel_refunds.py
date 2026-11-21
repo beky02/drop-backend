@@ -12,13 +12,15 @@ import random
 import time
 import uuid
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from app.core.limits import addis_day_key, addis_month_key
 from app.modules.drops.interface import mark_cancelled
 from app.modules.invariants.interface import check_all
 from app.modules.lifecycle.interface import run_action
@@ -340,6 +342,58 @@ async def test_refund_gives_limit_room_back(rig: ApiRig) -> None:
     me = (await rig.client.get("/v1/me", headers={"Authorization": f"Bearer {a.token}"})).json()
     assert me["limits"]["todaySpentSantim"] == 0
     await _join(rig, a, other)  # room again
+
+
+async def test_refund_comes_off_the_day_the_fee_was_charged(rig: ApiRig, clean_db: DbUrls) -> None:
+    """Money review: the room comes back on the Addis day and month of the charge (`registered_at`), not
+    today's. A fee charged yesterday must not come off today's counter: that would be a daily-limit bypass."""
+    drop = await _scheduled(rig.engine)
+    (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1, balance_santim=FUNDS)
+    await _join(rig, a, drop)
+    # the join was "yesterday": its time and its counter rows move back a day (superuser, guards off), and
+    # today the user spent 700 on something else
+    superuser = create_async_engine(clean_db.admin)
+    async with superuser.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
+        charged_at = (
+            await conn.execute(
+                text(
+                    "UPDATE registrations SET registered_at = registered_at - interval '1 day' "
+                    "WHERE drop_id = :d AND user_id = :u RETURNING registered_at"
+                ),
+                {"d": drop, "u": a.user_id},
+            )
+        ).scalar_one()
+        today = charged_at + timedelta(days=1)
+        for key_of in (addis_day_key, addis_month_key):
+            if key_of(today) != key_of(charged_at):
+                await conn.execute(
+                    text("UPDATE spend_counters SET period = :p WHERE user_id = :u AND period = :c"),
+                    {"p": key_of(charged_at), "u": a.user_id, "c": key_of(today)},
+                )
+            await conn.execute(
+                text(
+                    "INSERT INTO spend_counters (user_id, period, spent_santim) VALUES (:u, :c, 700) "
+                    "ON CONFLICT (user_id, period) "
+                    "DO UPDATE SET spent_santim = spend_counters.spent_santim + 700"
+                ),
+                {"u": a.user_id, "c": key_of(today)},
+            )
+    await superuser.dispose()
+    before = await _counter_rows(rig.engine, a.user_id)
+    await rig.two_admins(drop, "cancel")
+    after = await _counter_rows(rig.engine, a.user_id)
+    assert after[addis_day_key(charged_at)] == before[addis_day_key(charged_at)] - ENTRY == 0
+    assert after[addis_day_key(today)] == before[addis_day_key(today)] == 700  # today's spend untouched
+    assert after[addis_month_key(charged_at)] == before[addis_month_key(charged_at)] - ENTRY
+
+
+async def _counter_rows(engine: AsyncEngine, user: uuid.UUID) -> dict[str, int]:
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            text("SELECT period, spent_santim FROM spend_counters WHERE user_id = :u"), {"u": user}
+        )
+        return {r.period: int(r.spent_santim) for r in rows}
 
 
 async def test_cancel_with_paid_flags_off_still_refunds(rig: ApiRig, clean_db: DbUrls) -> None:

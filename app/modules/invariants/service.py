@@ -118,12 +118,15 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         WHERE r.entry_ledger_entry_id IS NOT NULL AND (r.status = 'REFUNDED') <> (f.id IS NOT NULL)
         """,
     ),
-    # a refund gives back exactly its debit, to the same user, from a matching debit type
+    # a refund gives back exactly its debit, to the same user, from a matching debit type; a spend refund
+    # (B07) also carries its debit's ref, so it names the same drop or bid
     "reversal_mismatch": (
         "error",
         """
         SELECT r.id::text FROM ledger_entries r JOIN ledger_entries o ON o.id = r.reverses_entry_id
         WHERE r.user_id <> o.user_id OR r.amount_santim <> -o.amount_santim
+           OR (r.type IN ('ENTRY_FEE_REFUND', 'DROP_CANCEL_REFUND')
+               AND (r.ref_type <> o.ref_type OR r.ref_id <> o.ref_id))
            OR NOT ((r.type = 'ENTRY_FEE_REFUND' AND o.type = 'ENTRY_FEE_DEBIT')
                 OR (r.type = 'DROP_CANCEL_REFUND' AND o.type = 'BID_DEBIT')
                 OR (r.type = 'DISPUTE_REFUND' AND o.type IN ('BID_DEBIT','ENTRY_FEE_DEBIT'))
@@ -254,9 +257,23 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         LEFT JOIN drops d ON d.id = b.drop_id
         WHERE r.type = 'DROP_CANCEL_REFUND' AND d.status IS DISTINCT FROM 'CANCELLED'
         UNION ALL
-        SELECT r.id::text FROM ledger_entries r LEFT JOIN drops d ON d.id = r.ref_id
+        SELECT r.id::text FROM ledger_entries r
+        JOIN ledger_entries o ON o.id = r.reverses_entry_id
+        LEFT JOIN drops d ON d.id = o.ref_id
         WHERE r.type = 'ENTRY_FEE_REFUND' AND d.status IS DISTINCT FROM 'CANCELLED'
           AND d.status IS DISTINCT FROM 'POSTPONED'
+        """,
+    ),
+    # B07 (ADR-009 amendment): every ADMIN_ADJUSTMENT has its two-admin approval for the same user and signed
+    # amount (catches rows from before migration 0005 or written with its trigger off)
+    "admin_adjustment_unapproved": (
+        "error",
+        """
+        SELECT l.id::text FROM ledger_entries l
+        LEFT JOIN admin_approvals a ON a.id = l.ref_id AND a.kind = 'ADMIN_ADJUSTMENT'
+        WHERE l.type = 'ADMIN_ADJUSTMENT'
+          AND (a.id IS NULL OR a.status <> 'APPROVED' OR a.user_id <> l.user_id
+               OR a.amount_santim <> l.amount_santim OR a.approved_by = a.requested_by)
         """,
     ),
     # B07: a restored token replaces its owner's token bid in a cancelled drop, and is not used up front
