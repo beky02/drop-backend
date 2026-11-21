@@ -360,9 +360,9 @@ paths:
       tags: [drops]
       summary: Lists for Home tabs (A2)
       description: >-
-        live = LIVE, PAUSED (oldest start first); upcoming = SCHEDULED, POSTPONED (soonest start first);
-        results = CLOSED, AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED (newest start first). DRAFT drops are
-        never listed. Pages of 20; pass `nextCursor` back as `cursor` with the same `status`. The bearer token is
+        live = LIVE, PAUSED (oldest start first); upcoming = SCHEDULED (soonest start first); results = CLOSED,
+        AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED (newest start first: every final status,
+        so a postponed drop never stays among the upcoming ones). DRAFT drops are never listed. Pages of 20; pass `nextCursor` back as `cursor` with the same `status`. The bearer token is
         optional: with a valid one, every item carries `isRegistered`.
       security: [{}, { bearer: [] }]
       parameters:
@@ -1445,7 +1445,11 @@ components:
         spentSantim: { type: integer, description: entry fee + bid fees paid from the balance (token bids cost nothing) }
         nextBidNumber: { type: [integer, "null"] }
         nextFeeSantim: { type: [integer, "null"] }
-        isLeader: { type: boolean }
+        isLeader:
+          type: boolean
+          description: >-
+            LIVE or PAUSED: you made the last bid. AWARDED, FULFILLED, FORFEITED: you won. Always false on a CANCELLED
+            drop (nobody wins it).
 
     BidRequest:
       type: object
@@ -1575,7 +1579,9 @@ components:
         fromS strictly increasing and before maxDurationS, resetS at least 30 and never increasing. maxDurationS
         (the safety stop) is between the first resetS and 10800. Schedule (→ 422 VALIDATION): startAt at least
         30 minutes in the future and registrationOpensAt at least 30 minutes before startAt (the funding gate counts
-        registrations at T−30 min); both between 2000 and 2099 UTC. Times are stored to the millisecond.
+        registrations at T−30 min); both between 2000 and 2099 UTC. Their `errors[].type`:
+        `guardrail.start_not_in_future`, `guardrail.start_too_soon`, `guardrail.registration_not_before_start`,
+        `guardrail.registration_after_funding_gate`. publish checks them again. Times are stored to the millisecond.
         The product must exist and have at least one image.
       required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases, maxDurationS, minRegistrations]
       additionalProperties: false

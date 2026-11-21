@@ -12,23 +12,38 @@ Minor bump (README rule: breaking while < 1.0). B07 implements the drop engine (
   `AdminDropRow`. **Frontend (admin):** show pending requests from `AdminDropRow.pendingApprovals` with an Approve
   button that re-sends the command with `approvalId` and the approver's own `reason` (their audit note).
 - 409 `NEEDS_APPROVAL`: approving your own request, or approving the cancel of a drop you created or published (PRD §8:
-  nobody both schedules a drop and approves its cancellation).
+  nobody both schedules a drop and approves its cancellation). **Frontend (admin):** say that another admin must
+  approve it; hide the Approve button on your own requests.
 - 409 `INVALID_STATE` also for: a request while one for the same command on that drop is pending; an expired or used
   approval; pausing or cancelling a LIVE drop whose deadline has passed (it is being closed and its last bidder wins);
   resuming a drop that isn't PAUSED; cancelling a POSTPONED, DRAFT or finished drop.
 - 422 `VALIDATION` for an `approvalId` that is malformed, unknown, or for another drop or command. `approvalId` is
   now `format: uuid` (it was a string of up to 64 characters), on every action: a malformed one answers 422, also on
-  `publish`, which otherwise ignores it. The route declares 503 `INTERNAL` + `Retry-After` (a lock wait): retry with
-  the same Idempotency-Key.
+  `publish`, which otherwise ignores it. **Frontend (admin):** send the `approvalId` exactly as the 202 gave it.
+- The route declares 503 `INTERNAL` + `Retry-After` (a lock wait). **Frontend (admin):** wait `Retry-After` seconds
+  and retry with the same Idempotency-Key.
 - **The requester's `reason` of a pause or cancel is public**: users see it in WS `paused` / `cancelled` and in
-  `DropResult.cancelReason`. It is still refused if it holds personal data.
+  `DropResult.cancelReason`. It is still refused if it holds personal data. **Frontend (admin):** label the field as
+  shown to users.
 - `publish` needs `startAt` at least **30 minutes** away (409 `INVALID_STATE`), and `POST /admin/drops` needs `startAt`
   at least 30 minutes ahead and `registrationOpensAt` at least 30 minutes before `startAt` (422 `VALIDATION`,
   `errors[].type` `guardrail.start_too_soon` / `guardrail.registration_after_funding_gate`). The funding gate counts
-  registrations at T−30 min. **Frontend (admin):** validate both in the scheduler form.
+  registrations at T−30 min. `publish` checks the schedule again, so a DRAFT made before 0.5.0 whose
+  `registrationOpensAt` is later than `startAt` − 30 min answers 422 `guardrail.registration_after_funding_gate` (loc
+  `["drop", "registrationOpensAt"]`): create a new draft. **Frontend (admin):** validate both in the scheduler form.
 - `AdminDropRow.pendingApprovals` (required array, usually empty) and the new `AdminApproval` schema.
 
 **Breaking for the mini-app**
+- **Dedupe only `bid` messages on `seq`.** Every lifecycle message (`started`, `phase.soon`, `paused`, `resumed`,
+  `closed`, `cancelled`, `postponed`) carries the seq of the last bid before it, the same seq as that bid, so the old
+  blanket rule "clients dedupe on seq" would throw away a `closed`, `paused` or `cancelled` after any bid, a second
+  `paused`, and a re-sent `phase.soon`. Delivery is at least once and, around an engine handover, not strictly in
+  order. **Frontend:** dedupe and gap-check `bid` on seq only; apply every lifecycle message; send `sub` again when
+  a message's seq is ahead of the last bid you applied or a lifecycle message disagrees with what you hold.
+- **POSTPONED drops are listed under `results`** (with the other final statuses), no longer under `upcoming`, where
+  their passed start would sort them first for good. **Frontend:** show a Postponed badge in Results.
+- `MyDropState.isLeader` is **false on a CANCELLED drop** (it stayed true for the last bidder). **Frontend:** never
+  show "you're leading" on a cancelled drop.
 - WS gains **`postponed`** (`{type, dropId, seq, serverTime}`): the funding gate found too few registrations, every
   entry fee was refunded and the drop won't start (a new date is a new drop). **Frontend:** handle it in exhaustive
   switches; in the waiting room show "postponed, your entry fee is back" and refetch `GET /drops/{id}/me`.

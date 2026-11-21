@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://drop.et/contracts/ws-events.schema.json",
   "title": "DROP live WebSocket messages",
-  "description": "wss://<api>/v1/live?ticket=<one-time ticket>. Client sends ClientMessage; server sends ServerMessage. Every server message carries dropId (except pong), seq (the drop's last bid sequence at send time) and serverTime. Clients dedupe on seq and request a fresh snapshot (send sub again) when seq jumps by more than 1. Bids are NOT sent over the socket; use POST /drops/{id}/bids.",
+  "description": "wss://<api>/v1/live?ticket=<one-time ticket>. Client sends ClientMessage; server sends ServerMessage. Every server message carries dropId (except pong), seq (the drop's last bid sequence at send time) and serverTime. Delivery is at least once, and around an engine handover not strictly in order. Dedupe only bid messages on seq (skip a bid whose seq you already applied), and request a fresh snapshot (send sub again) when a bid's seq jumps by more than 1 or another message's seq is ahead of the last bid you applied. Never dedupe other messages on seq: a lifecycle message (started, phase.soon, paused, resumed, closed, cancelled, postponed) carries the seq of the last bid before it, the same seq as that bid; apply every one, and send sub again whenever one disagrees with what you hold (the snapshot always wins). registered and you have their own rules below. Bids are NOT sent over the socket; use POST /drops/{id}/bids.",
   "oneOf": [
     { "$ref": "#/$defs/ClientMessage" },
     { "$ref": "#/$defs/ServerMessage" }
