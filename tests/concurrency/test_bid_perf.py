@@ -25,7 +25,7 @@ import os
 import random
 import time
 import uuid
-from collections import Counter, deque
+from collections import Counter
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -41,7 +41,7 @@ from app.modules.invariants.interface import check_all
 from app.shared.db import create_engine, snapshot
 from app.shared.idempotency import request_hash
 from tests._api import ApiRig, start_api, stop_api
-from tests._bidders import live_drop, make_bidders, post_bid
+from tests._bidders import Bidder, live_drop, make_bidders, post_bid
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
 
@@ -105,11 +105,13 @@ async def test_bid_tx_p95_under_5ms_at_200_per_s(
     metrics.add_observer(timings.append)
     used: Counter[uuid.UUID] = Counter()
     statuses: Counter[str] = Counter()
-    idle = deque(bidders)  # never two bids in flight for one user, however long the queue gets
+    idle: asyncio.Queue[Bidder] = asyncio.Queue()  # never two bids in flight for one user
+    for b in bidders:
+        idle.put_nowait(b)
     rng = random.Random(5)  # noqa: S311 - arrival times, not security
 
     async def one() -> None:
-        bidder = idle.popleft()
+        bidder = await idle.get()  # at saturation an arrival waits for a free bidder (recorded as tx time)
         n = used[bidder.user_id] + 1
         body = {"expectedBidNumber": n, "useFreeToken": False}
         cmd = BidCommand(
@@ -124,7 +126,7 @@ async def test_bid_tx_p95_under_5ms_at_200_per_s(
         statuses[str(result.status_code) if result.status_code == 201 else result.body["code"]] += 1
         used[bidder.user_id] += 1
         if used[bidder.user_id] < len(DEFAULT_LADDER_SANTIM):
-            idle.append(bidder)
+            idle.put_nowait(bidder)
 
     baseline = await _round_trip_ms(engine)
     tasks: list[asyncio.Task[None]] = []

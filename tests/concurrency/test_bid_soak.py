@@ -20,12 +20,14 @@ most ~30 transactions at once. It proves the invariants under real interleaving,
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import random
 import time
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -43,6 +45,7 @@ from tests._keys import KeySet
 
 pytestmark = pytest.mark.slow
 
+BUILD = Path(__file__).resolve().parents[2] / "build"
 USERS = 500
 SECONDS = float(os.environ.get("DROP_SOAK_S", "60"))
 ENTRY = 1000
@@ -76,7 +79,7 @@ async def _user_loop(
         await asyncio.sleep(rng.uniform(0.2, 2.0))
         if time.monotonic() >= until:
             return
-        shown = used + 1
+        shown = min(used + 1, 10)  # after the 10th bid the UI still shows #10: the answer is NO_BIDS_LEFT
         if rng.random() < 0.1:
             shown = max(1, min(10, shown + rng.choice((-1, 1))))  # a stale fee on the button
         resp = await post_bid(
@@ -141,6 +144,13 @@ async def test_500_users_random_bids_60s_invariants_hold(rig: ApiRig, readonly_e
     )
     codes = Counter(code for _, code, _ in out)
     print("\nsoak outcomes:", dict(codes), "requests:", len(out))  # noqa: T201 - numbers for the report
+    BUILD.mkdir(exist_ok=True)
+    (BUILD / "bid_soak.json").write_text(
+        json.dumps(
+            {"seconds": SECONDS, "users": USERS, "requests": len(out), "outcomes": dict(codes)}, indent=1
+        ),
+        encoding="utf-8",
+    )
 
     assert not [s for s, _, _ in out if s >= 500], codes  # no 5xx
     async with snapshot(readonly_engine) as conn:
