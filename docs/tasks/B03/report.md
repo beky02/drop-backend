@@ -129,7 +129,10 @@ All four reviewers ran: ledger-money, concurrency-clock, security-privacy and co
 
 ## Decisions waiting on you
 
-1. **Feature flags enforced inside the DB** (money review #8). Rule 9 says no ETB may move while the paid flags are off, even through direct API calls. Today only callers check the flags, and the TDD reads them before the transaction, so a flag switched off mid-request can race. The proposal is a `BEFORE INSERT` trigger on `ledger_entries`:
+1. **Decided 21 Nov 2026: yes, in B04** (`docs/decisions/ADR-009-flags-enforced-in-db.md`, added to
+   `docs/tasks/B04/spec.md` as scope + criterion 7). ADR-009 refines the proposal: new `topup_orders` are
+   gated rather than `TOPUP_CREDIT`, so a top-up paid before a flag flip is still credited.
+   Original finding: **Feature flags enforced inside the DB** (money review #8). Rule 9 says no ETB may move while the paid flags are off, even through direct API calls. Today only callers check the flags, and the TDD reads them before the transaction, so a flag switched off mid-request can race. The proposal is a `BEFORE INSERT` trigger on `ledger_entries`:
    - `BID_DEBIT` and `ENTRY_FEE_DEBIT` require `PAID_BIDDING_ENABLED`.
    - `TOPUP_CREDIT` requires `TOPUP_ENABLED`.
    - Refunds stay allowed.
@@ -149,7 +152,7 @@ All four reviewers ran: ledger-money, concurrency-clock, security-privacy and co
   - Enforce `break_until` / `excluded_until` in join and bid; `charge_counters` only checks amounts.
   - Decide whether `user_limits` is locked `FOR SHARE`; it's read without a lock now (concurrency N1).
   - Call `assert_deployment_env` at api startup.
-  - Decision 1 above.
+  - ADR-009: paid flags enforced in the DB (migration `0002`, criterion 7 in the B04 spec).
 - **B05/B06:**
   - Use `spend()` and `db_now_ms()`.
   - Map SQLSTATE 55P03 (lock_timeout) to a retryable Problem, which needs a contract change.

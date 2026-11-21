@@ -14,6 +14,11 @@ Users can "log in from telebirr" locally (mock), accept consent, and manage sett
 - `modules/users`: upsert on `telebirr_open_id`; unique `handle` generation (`Name_NN`).
 - `/me`, `/me/consent`, `/me/preferences`, `/me/limits` (lower now, raise after 24 h), `/me/break`.
 - Free tokens: daily grant job (1/day, max 3 held, 30-day expiry) behind `FREE_TOKENS_ENABLED`.
+- *Added 21 Nov 2026 (B03 decision 1):* **paid flags enforced in the database**, per
+  `docs/decisions/ADR-009-flags-enforced-in-db.md`. New migration `0002_…` with `BEFORE INSERT` triggers:
+  `BID_DEBIT` / `ENTRY_FEE_DEBIT` need `PAID_BIDDING_ENABLED`, new `topup_orders` need `TOPUP_ENABLED`;
+  refunds, reversals, returns, admin adjustments and `TOPUP_CREDIT` are never gated. Map the trigger's
+  SQLSTATE to `FLAG_OFF`. Dev/seed/tests switch flags ON as the migrator (dev-only helper).
 
 ## Acceptance criteria
 1. Mock auth code → session; `/me` returns masked phone and defaults (`locale=am`, `showMaskedPhone=false`).
@@ -22,3 +27,6 @@ Users can "log in from telebirr" locally (mock), accept consent, and manage sett
 4. Break `24h` → `breakUntil` set; join/bid endpoints later return `ON_BREAK` (assert in B05/B06).
 5. Refresh token reuse revokes the family.
 6. No PII in logs (test captures logs during auth flow and greps for msisdn).
+7. With `PAID_BIDDING_ENABLED` / `TOPUP_ENABLED` OFF, direct app-role inserts of `BID_DEBIT`,
+   `ENTRY_FEE_DEBIT` and new `topup_orders` fail (mapped to `FLAG_OFF`), while refunds, returns and the
+   `TOPUP_CREDIT` of an existing order still succeed (ADR-009).
