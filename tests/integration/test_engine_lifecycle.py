@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.clock import Phase, from_ms, start_deadline, to_ms
 from app.core.hashchain import h0, iso_ms
+from app.core.money import Santim
 from app.modules.audit.interface import verify_chain
 from app.modules.invariants.interface import check_all
 from app.modules.lifecycle.interface import check_funding, close_due, run_action, start_drop
@@ -270,7 +271,9 @@ async def test_start_at_start_at(rig: ApiRig, ws_schema: Any) -> None:
     phases = tuple(Phase(int(p["from_s"]), int(p["reset_s"])) for p in row.phases)
     assert row.status == "LIVE" and row.started_at >= row.start_at
     assert row.deadline_at == from_ms(start_deadline(to_ms(row.started_at), phases, row.max_duration_s))
-    expected_h0 = h0(str(drop), iso_ms(row.start_at), tuple(int(f) for f in row.fee_ladder_santim), phases)
+    expected_h0 = h0(
+        str(drop), iso_ms(row.start_at), tuple(Santim(int(f)) for f in row.fee_ladder_santim), phases
+    )
     assert bytes(row.genesis_hash).hex() == expected_h0  # B06 hand-off: the start sets genesis_hash
     (event,) = await _events(rig.engine, f"drop.{drop}")
     assert event == {
