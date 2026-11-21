@@ -1,5 +1,12 @@
 # Contract changelog
 
+## 0.1.3 — 2026-11-21
+- Additive: `ErrorCode` gains `AGE_RESTRICTED` (403 on `POST /auth/telebirr`): the telebirr KYC date of birth is under 18, or there is none and the KYC level is below 2. No account is created. **Frontend:** handle the new value in exhaustive switches; show the "18+ only" screen. `FORBIDDEN` on the same endpoint means the account is suspended or closed.
+- Additive: `POST /auth/telebirr` documents `502` (`INTERNAL`, telebirr unreachable; retry with a fresh auth code). `401`/`403`/`422` responses are now declared on `/me`, `/me/consent`, `/me/preferences`, `/me/limits`, `/me/break`.
+- Docs (conventions in `info.description`): the consent gate (403 `CONSENT_REQUIRED` on every authenticated write except `POST /me/consent` until the current version is accepted); Idempotency-Key replay (same key + same request → stored response; different request → 422 `VALIDATION`); sessions (refresh token in the JSON body, single-use; reusing one revokes the session, including live access tokens). **Frontend:** run refreshes single-flight and never retry a refresh with the same token, or the user is logged out.
+- `PUT /me/limits`: request now `minProperties: 1`, `additionalProperties: false`, and `maximum` 30000 / 200000 (the defaults are the maximums). Description states the pending-raise rules (one shared `pendingEffectiveAt`).
+- `POST /me/consent`: `version` must be the server's current version (else 422). `POST /me/break`: `6m` is the 6-month self-exclusion; a break never shortens an existing one.
+
 ## 0.1.2 — 2026-11-21
 - Docs only (no schema change): `Wallet.balanceCapSantim` caps **new money** only. Refund and reversal credits (`ENTRY_FEE_REFUND`, `DROP_CANCEL_REFUND`, `DISPUTE_REFUND`, `RETURN_REVERSAL`) may push `balanceSantim` above it, up to ETB 2,000 (B03 plan K1). **Frontend:** don't assume `balanceSantim <= balanceCapSantim`; clamp progress bars and treat negative top-up room as 0.
 
