@@ -11,6 +11,7 @@ side effects. Tests pass `resources=` to inject their own.
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -32,18 +33,29 @@ from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
 
 API_PREFIX = "/v1"
-NO_STORE_PREFIXES = (API_PREFIX + "/auth", API_PREFIX + "/me")  # tokens and KYC data: never cached
+# tokens, KYC data and admin views: never cached
+NO_STORE_PREFIXES = (API_PREFIX + "/auth", API_PREFIX + "/me", API_PREFIX + "/admin")
+_PER_USER_DROP_PATH = re.compile(r"^/v1/drops/[^/]+/(me|share)$")  # B05 plan D12
+
+
+def _no_store(scope: Scope) -> bool:
+    path = str(scope.get("path", ""))
+    if path.startswith(NO_STORE_PREFIXES) or _PER_USER_DROP_PATH.match(path):
+        return True
+    # a /drops* response to a request with a token carries `isRegistered` (per user)
+    if path == API_PREFIX + "/drops" or path.startswith(API_PREFIX + "/drops/"):
+        return any(k.lower() == b"authorization" for k, _ in scope.get("headers", []))
+    return False
 
 
 class NoStoreMiddleware:
-    """`Cache-Control: no-store` on session and profile responses (security review L7), replays included."""
+    """`Cache-Control: no-store` on per-user responses (security review L7; B05 D12), replays included."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = str(scope.get("path", ""))
-        if scope["type"] != "http" or not path.startswith(NO_STORE_PREFIXES):
+        if scope["type"] != "http" or not _no_store(scope):
             await self.app(scope, receive, send)
             return
 
@@ -62,6 +74,17 @@ class AppResources:
     telebirr: TelebirrPort
     jwt_keys: JwtKeys
     owned: bool = False  # True when built here: closed at shutdown
+    admin_keys: JwtKeys | None = None  # the admin identity proxy's public key (ADR-010); None → admin 401
+
+
+def load_admin_keys(settings: Settings, jwt_keys: JwtKeys) -> JwtKeys | None:
+    """The admin token key, never the user-token key (a user-key holder must not be able to mint admins)."""
+    if settings.admin_jwt_public_key_path is None:
+        return None
+    admin = load_jwt_keys(None, settings.admin_jwt_public_key_path)
+    if admin.kid == jwt_keys.kid:
+        raise RuntimeError("ADMIN_JWT_PUBLIC_KEY_PATH is the user-token key: admin tokens need their own key")
+    return admin
 
 
 async def build_resources(settings: Settings) -> AppResources:
@@ -70,11 +93,12 @@ async def build_resources(settings: Settings) -> AppResources:
         async with engine.connect() as conn:
             await assert_deployment_env(conn, settings.drop_env)
         jwt_keys = load_jwt_keys(settings.jwt_private_key_path, settings.jwt_public_key_path)
+        admin_keys = load_admin_keys(settings, jwt_keys)
         telebirr = build_telebirr(settings)
     except BaseException:
         await engine.dispose()
         raise
-    return AppResources(engine, telebirr, jwt_keys, owned=True)
+    return AppResources(engine, telebirr, jwt_keys, owned=True, admin_keys=admin_keys)
 
 
 def build_v1_router() -> APIRouter:
@@ -94,6 +118,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         res = resources or await build_resources(settings)
         app.state.engine, app.state.telebirr, app.state.jwt_keys = res.engine, res.telebirr, res.jwt_keys
+        app.state.admin_keys = res.admin_keys
         try:
             yield
         finally:

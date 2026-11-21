@@ -43,6 +43,17 @@ class Settings(BaseSettings):
     refresh_token_ttl_s: int = Field(default=7 * 24 * 3600, ge=3600, le=30 * 24 * 3600)  # 7 d, sliding
     session_max_age_s: int = Field(default=30 * 24 * 3600, ge=3600, le=90 * 24 * 3600)  # absolute, per login
 
+    # Admin tokens (B05, ADR-010): issued by the admin identity proxy (VPN/IP allowlist + TOTP 2FA), only
+    # verified here, with a key that is never the user-token key. None → every /admin route answers 401.
+    admin_jwt_public_key_path: Path | None = None
+    admin_jwt_issuer: str = "drop-admin-idp"
+    admin_jwt_audience: str = "drop-admin"
+    admin_token_max_ttl_s: int = Field(default=3600, ge=60, le=12 * 3600)  # longest iat→exp accepted
+
+    # Share deep link (GET /drops/{id}/share). The telebirr mini-app link format is open (docs/telebirr.md
+    # Q8), so it's a template; `{drop_id}` is replaced. TDD v1.2: static export, so the id is a query param.
+    share_url_template: str = "http://localhost:3000/drop?id={drop_id}"
+
     # The rules/terms version users must accept (A1). Bumping it makes everyone accept again.
     consent_version: str = "2026-11-19"
 
@@ -74,12 +85,19 @@ class Settings(BaseSettings):
         "jwt_public_key_path",
         "telebirr_private_key_path",
         "telebirr_public_key_path",
+        "admin_jwt_public_key_path",
     )
 
     @model_validator(mode="after")
     def _production_guards(self) -> Settings:
         if self.refresh_token_ttl_s > self.session_max_age_s:
             raise ValueError("REFRESH_TOKEN_TTL_S must not exceed SESSION_MAX_AGE_S")
+        if self.share_url_template.count("{drop_id}") != 1 or not self.share_url_template.startswith(
+            ("http://", "https://")
+        ):
+            raise ValueError("SHARE_URL_TEMPLATE must be an http(s) URL with exactly one {drop_id}")
+        if self.admin_jwt_audience == self.jwt_audience:
+            raise ValueError("ADMIN_JWT_AUDIENCE must differ from JWT_AUDIENCE")
         if self.drop_env == "staging":
             # staging talks to the telebirr testbed: mock mode (any `test-<msisdn>` logs in) must be explicit
             if self.telebirr_mode == "mock" and "telebirr_mode" not in self.model_fields_set:
@@ -113,6 +131,16 @@ class Settings(BaseSettings):
                 # the auth-code exchange answer (open id, MSISDN, name) is unsigned: TLS is its only integrity
                 if not getattr(self, name).startswith("https://"):
                     raise ValueError(f"{name.upper()} must be https in production")
+        # B05: admin tokens and share links (after the older guards, so their errors come first)
+        if self.drop_env in ("staging", "production"):
+            if self.admin_jwt_public_key_path is None:
+                raise ValueError(f"ADMIN_JWT_PUBLIC_KEY_PATH must be set in {self.drop_env}")
+            if self.admin_jwt_public_key_path == self.jwt_public_key_path:
+                raise ValueError("ADMIN_JWT_PUBLIC_KEY_PATH must not be the user-token key")
+            if "share_url_template" not in self.model_fields_set or not self.share_url_template.startswith(
+                "https://"
+            ):
+                raise ValueError(f"SHARE_URL_TEMPLATE must be set explicitly to https in {self.drop_env}")
         if not self.consent_version:
             raise ValueError("CONSENT_VERSION must not be empty")
         return self

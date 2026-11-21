@@ -64,8 +64,10 @@ def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
         "JWT_PUBLIC_KEY_PATH",
         "TELEBIRR_PRIVATE_KEY_PATH",
         "TELEBIRR_PUBLIC_KEY_PATH",
+        "ADMIN_JWT_PUBLIC_KEY_PATH",
     ):
         monkeypatch.setenv(name, f"/run/secrets/{name.lower()}.pem")
+    monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://miniapp.drop.et/drop?id={drop_id}")
     monkeypatch.setenv("TELEBIRR_APP_ID", "app-123")
     monkeypatch.setenv("TELEBIRR_SHORT_CODE", "123456")
     monkeypatch.setenv("TELEBIRR_NOTIFY_URL", "https://api.drop.et/v1/webhooks/telebirr/payment")
@@ -83,7 +85,13 @@ def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.parametrize(
     "name",
-    ["JWT_PRIVATE_KEY_PATH", "JWT_PUBLIC_KEY_PATH", "TELEBIRR_PRIVATE_KEY_PATH", "TELEBIRR_PUBLIC_KEY_PATH"],
+    [
+        "JWT_PRIVATE_KEY_PATH",
+        "JWT_PUBLIC_KEY_PATH",
+        "TELEBIRR_PRIVATE_KEY_PATH",
+        "TELEBIRR_PUBLIC_KEY_PATH",
+        "ADMIN_JWT_PUBLIC_KEY_PATH",
+    ],
 )
 def test_production_refuses_missing_or_dev_keys(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     _production_env(monkeypatch)
@@ -126,6 +134,14 @@ def test_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValidationError, match="TELEBIRR_MODE must be set explicitly in staging"):
         Settings(_env_file=None)
     monkeypatch.setenv("TELEBIRR_MODE", "mock")  # an explicit choice is allowed
+    with pytest.raises(ValidationError, match="ADMIN_JWT_PUBLIC_KEY_PATH must be set in staging"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("ADMIN_JWT_PUBLIC_KEY_PATH", "/run/secrets/admin_idp.pub")
+    with pytest.raises(
+        ValidationError, match="SHARE_URL_TEMPLATE must be set explicitly to https in staging"
+    ):
+        Settings(_env_file=None)
+    monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://staging.miniapp.drop.et/drop?id={drop_id}")
     assert Settings(_env_file=None).telebirr_mode == "mock"
     monkeypatch.setenv("JWT_PRIVATE_KEY_PATH", "./tools/keys/dev_es256.pem")
     with pytest.raises(ValidationError, match="must not point at tools/keys/ in staging"):
@@ -151,6 +167,40 @@ def test_refresh_ttl_within_session_age(monkeypatch: pytest.MonkeyPatch) -> None
 def test_consent_version_required(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CONSENT_VERSION", "")
     with pytest.raises(ValidationError, match="CONSENT_VERSION"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(
+    ("env", "value", "match"),
+    [
+        ("SHARE_URL_TEMPLATE", "https://x/drop", "exactly one {drop_id}"),
+        ("SHARE_URL_TEMPLATE", "https://x/{drop_id}/{drop_id}", "exactly one {drop_id}"),
+        ("SHARE_URL_TEMPLATE", "javascript:{drop_id}", "http\\(s\\) URL"),
+        ("ADMIN_JWT_AUDIENCE", "drop-miniapp", "must differ from JWT_AUDIENCE"),
+        ("ADMIN_TOKEN_MAX_TTL_S", "86400", "ADMIN_TOKEN_MAX_TTL_S|less than or equal"),
+    ],
+)
+def test_admin_and_share_settings_guards(
+    monkeypatch: pytest.MonkeyPatch, env: str, value: str, match: str
+) -> None:
+    monkeypatch.setenv(env, value)
+    with pytest.raises(ValidationError, match=match):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("env", ["production", "staging"])
+def test_admin_key_must_not_be_the_user_key(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
+    _production_env(monkeypatch)
+    monkeypatch.setenv("DROP_ENV", env)
+    monkeypatch.setenv("ADMIN_JWT_PUBLIC_KEY_PATH", "/run/secrets/jwt_public_key_path.pem")
+    with pytest.raises(ValidationError, match="must not be the user-token key"):
+        Settings(_env_file=None)
+
+
+def test_production_refuses_plain_http_share_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    _production_env(monkeypatch)
+    monkeypatch.setenv("SHARE_URL_TEMPLATE", "http://miniapp.drop.et/drop?id={drop_id}")
+    with pytest.raises(ValidationError, match="SHARE_URL_TEMPLATE"):
         Settings(_env_file=None)
 
 

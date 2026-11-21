@@ -13,6 +13,11 @@ nothing. `store` uses `ON CONFLICT DO NOTHING`: if the same key was used concurr
 different row (e.g. preferences and limits), the loser gets 422 and its transaction rolls back (never a 500).
 
 The key must be a UUID in the standard hyphenated form (contract `IdempotencyKey`); it is stored lower-case.
+
+Scopes (B05 plan D8): `"user"` (default) stores in `idempotency_keys` (keyed by user id); `"admin"` stores
+in `admin_idempotency_keys` (keyed by the admin token's `sub`; admins aren't `users` rows). A route with no
+row of its own to lock (admin create) calls `lock_key` first: a transaction advisory lock on (scope, owner,
+key) in its own two-int lock space, so a same-key retry waits and then replays instead of losing with 422.
 """
 
 from __future__ import annotations
@@ -21,7 +26,7 @@ import hashlib
 import json
 import uuid
 from dataclasses import dataclass
-from typing import Annotated, Any
+from typing import Annotated, Any, Final, Literal
 
 from fastapi import Header
 from sqlalchemy import text
@@ -31,6 +36,34 @@ from app.shared.errors import ErrorCode, ProblemError
 
 UUID_PATTERN = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", pattern=UUID_PATTERN)]
+
+
+Scope = Literal["user", "admin"]
+
+# Two-int advisory lock space (never collides with the single-bigint audit lock or the engine's lock 42).
+IDEMPOTENCY_LOCK_NS: Final = 0x4944  # "ID"
+
+_SELECT: Final = {
+    "user": text(
+        "SELECT request_hash, response_json, status_code FROM idempotency_keys "
+        "WHERE user_id = :u AND key = :k"
+    ),
+    "admin": text(
+        "SELECT request_hash, response_json, status_code FROM admin_idempotency_keys "
+        "WHERE admin_id = :u AND key = :k"
+    ),
+}
+_INSERT: Final = {
+    "user": text(
+        "INSERT INTO idempotency_keys (user_id, key, request_hash, response_json, status_code) "
+        "VALUES (:u, :k, :h, CAST(:b AS jsonb), :s) ON CONFLICT (user_id, key) DO NOTHING RETURNING 1"
+    ),
+    "admin": text(
+        "INSERT INTO admin_idempotency_keys (admin_id, key, request_hash, response_json, status_code) "
+        "VALUES (:u, :k, :h, CAST(:b AS jsonb), :s) ON CONFLICT (admin_id, key) DO NOTHING RETURNING 1"
+    ),
+}
+_LOCK: Final = text("SELECT pg_advisory_xact_lock(:ns, hashtext(:k))")
 
 
 def _reused() -> ProblemError:
@@ -54,18 +87,16 @@ def request_hash(method: str, route: str, body: Any) -> bytes:
     return hashlib.sha256(canonical.encode("utf-8")).digest()
 
 
+async def lock_key(conn: AsyncConnection, owner_id: uuid.UUID, key: str, *, scope: Scope = "user") -> None:
+    """Serialise requests that share (scope, owner, key) until commit. Hash collisions only make two unrelated
+    keys wait for each other. Take it first, before any row lock."""
+    await conn.execute(_LOCK, {"ns": IDEMPOTENCY_LOCK_NS, "k": f"{scope}:{owner_id}:{key.lower()}"})
+
+
 async def replay(
-    conn: AsyncConnection, user_id: uuid.UUID, key: str, req_hash: bytes
+    conn: AsyncConnection, user_id: uuid.UUID, key: str, req_hash: bytes, *, scope: Scope = "user"
 ) -> StoredResponse | None:
-    row = (
-        await conn.execute(
-            text(
-                "SELECT request_hash, response_json, status_code FROM idempotency_keys "
-                "WHERE user_id = :u AND key = :k"
-            ),
-            {"u": user_id, "k": key.lower()},
-        )
-    ).first()
+    row = (await conn.execute(_SELECT[scope], {"u": user_id, "k": key.lower()})).first()
     if row is None:
         return None
     stored_hash, body, status = row
@@ -75,13 +106,17 @@ async def replay(
 
 
 async def store(
-    conn: AsyncConnection, user_id: uuid.UUID, key: str, req_hash: bytes, status_code: int, body: Any
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    key: str,
+    req_hash: bytes,
+    status_code: int,
+    body: Any,
+    *,
+    scope: Scope = "user",
 ) -> None:
     stored = await conn.execute(
-        text(
-            "INSERT INTO idempotency_keys (user_id, key, request_hash, response_json, status_code) "
-            "VALUES (:u, :k, :h, CAST(:b AS jsonb), :s) ON CONFLICT (user_id, key) DO NOTHING RETURNING 1"
-        ),
+        _INSERT[scope],
         {
             "u": user_id,
             "k": key.lower(),

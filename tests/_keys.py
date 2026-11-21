@@ -39,6 +39,14 @@ class KeySet:
         return self.dir / "dev_es256.pub"
 
     @property
+    def admin_private(self) -> Path:
+        return self.dir / "admin_dev_es256.pem"
+
+    @property
+    def admin_public(self) -> Path:
+        return self.dir / "admin_dev_es256.pub"
+
+    @property
     def merchant_private_path(self) -> Path:
         return self.dir / "merchant_dev_private.pem"
 

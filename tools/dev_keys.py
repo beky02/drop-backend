@@ -5,6 +5,8 @@
   create-order and refund requests; the mock server verifies them).
 - `telebirr_mock_private.pem` / `telebirr_mock_public.pem`: RSA pair for *telebirr's* side (the mock server
   signs notifies; we verify them).
+- `admin_dev_es256.pem` / `admin_dev_es256.pub`: ES256 pair standing in for the admin identity proxy (B05,
+  ADR-010). `tools/admin_token.py` signs dev admin tokens with it; the API only gets the public half.
 
 Never used outside dev/test: production settings refuse any key path under `tools/keys/`
 (`app.shared.config`). Real keys come from the secrets manager (TDD §8.2).
@@ -47,6 +49,7 @@ def ensure_keys(directory: Path = KEYS_DIR) -> list[Path]:
         ("dev_es256.pem", "dev_es256.pub", "ec"),
         ("merchant_dev_private.pem", "merchant_dev_public.pem", "rsa"),
         ("telebirr_mock_private.pem", "telebirr_mock_public.pem", "rsa"),
+        ("admin_dev_es256.pem", "admin_dev_es256.pub", "ec"),
     ]
     written: list[Path] = []
     for private_name, public_name, kind in pairs:
