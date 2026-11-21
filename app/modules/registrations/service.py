@@ -217,6 +217,63 @@ async def my_state(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID
     )
 
 
+@dataclass(frozen=True, slots=True)
+class MemberForBid:
+    """The registration as the bid transaction sees it under `FOR UPDATE` (B06). A REFUNDED registration
+    (postponed/cancelled drop) is not a member: `registered` is False."""
+
+    registered: bool
+    bids_used: int
+    spent_santim: Santim  # bid fees paid from the balance (entry excluded)
+    entry_fee_santim: Santim
+
+
+async def lock_for_bid(
+    conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID
+) -> tuple[MemberForBid, datetime]:
+    """`FOR UPDATE` on the registration, the second lock of a bid (drop → registration → token/wallet →
+    spend_counters), **and the DB clock** (ms), read in the same statement under the caller's drop lock: the
+    bid's one `now` (ADR-002), without a round trip of its own. Not registered → `registered=False`."""
+    row = await repo.lock_for_bid(conn, drop_id, user_id)
+    if row.status != ACTIVE:  # no row (status NULL) or REFUNDED
+        return MemberForBid(False, 0, Santim(0), Santim(0)), row.now
+    member = MemberForBid(
+        True, int(row.bids_used), Santim(int(row.spent_santim)), Santim(int(row.entry_fee_santim))
+    )
+    return member, row.now
+
+
+async def record_bid(
+    conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, bid_number: int, balance_fee: Santim
+) -> None:
+    """After an accepted bid, in its transaction: `bids_used = bid_number`, and `spent_santim += balance_fee`
+    (0 for a token bid: `registration_spent_mismatch` counts BALANCE bids only, B06 plan D4)."""
+    if not await repo.record_bid(conn, drop_id, user_id, bid_number, int(balance_fee)):
+        raise RuntimeError("registration changed under its own lock (caller bug)")
+
+
+async def member_state(
+    conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, ladder: tuple[Santim, ...]
+) -> MyState:
+    """`my_state` without re-reading the drop (B06 `you` events): the caller passes the frozen ladder and
+    sets `is_leader` itself."""
+    row = await repo.get(conn, drop_id, user_id)
+    if row is None or row.status != ACTIVE:
+        return MyState(False, Santim(0), 0, Santim(0), None, None, False)
+    used = int(row.bids_used)
+    fee = next_fee(used, ladder)
+    entry = int(row.entry_fee_santim)
+    return MyState(
+        is_registered=True,
+        entry_paid_santim=Santim(entry),
+        bids_used=used,
+        spent_santim=Santim(entry + int(row.spent_santim)),
+        next_bid_number=None if fee is None else used + 1,
+        next_fee_santim=fee,
+        is_leader=False,
+    )
+
+
 async def counts(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
     """ACTIVE registrations per drop (missing → 0)."""
     found = await repo.counts(conn, drop_ids) if drop_ids else {}

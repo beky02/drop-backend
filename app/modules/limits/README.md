@@ -5,11 +5,13 @@ Daily/monthly spend limits (Africa/Addis_Ababa), raise-after-24h, breaks; spend 
 **Task:** B03 (counters) / B04 (settings API, breaks, play gate) · **Status:** done. Import
 `app.modules.limits.interface` only.
 
-- `charge_counters(conn, user_id, amount, now) -> SpendSnapshot`. Runs inside the caller's transaction, after the wallet lock.
-  - Locks the `D:YYYY-MM-DD` and `M:YYYY-MM` rows, in that order.
-  - Applies `core.limits.limit_check` to the pre-charge values, then adds `amount`.
-  - Raises `LIMIT_REACHED_DAILY` / `LIMIT_REACHED_MONTHLY` (409). The rolled-back transaction leaves nothing behind.
+- `charge_counters(conn, user_id, amount, now, *, limits=None) -> SpendSnapshot`. Runs inside the caller's transaction, after the wallet lock. `wallet.spend` is the only caller.
+  - B06: one statement creates or locks the `D:YYYY-MM-DD` and `M:YYYY-MM` rows (in that order) **and** adds `amount`.
+  - Then `core.limits.limit_check` judges the pre-charge values (after − amount).
+  - On a breach it gives the charge back (same transaction, same locks), then raises `LIMIT_REACHED_DAILY` / `LIMIT_REACHED_MONTHLY` (409): nothing is charged even if the caller catches it and commits (rows it created stay at 0; a rolled-back caller leaves none).
+  - `limits`: effective limits the caller already read (the bid path); else they are read here.
   - `now` must be `db_now(conn)`.
+- **B06:** `read_for_bid(conn, user_id) -> BidLimits` reads every `user_limits` column once, unlocked, inside the bid transaction after the registration lock. `BidLimits.check_play(now)` is the play gate at the bid's `now`; `BidLimits.effective(now)` gives the limits for `charge_counters`. `spent_now(conn, user_id, now)` gives today's and this month's spend, for a token bid's `you`.
 - `effective_limits(conn, user_id, now)`: `user_limits` (defaults ETB 300/day and ETB 2,000/month if there is no row). A pending raise counts once `pending_effective_at <= now` (`core.limits.settle`).
 - **B04:**
   - `PUT /me/limits` (consent-gated, Idempotency-Key) → `change_limits`, which runs `core.limits.apply_limit_change`.
@@ -19,7 +21,7 @@ Daily/monthly spend limits (Africa/Addis_Ababa), raise-after-24h, breaks; spend 
     - Audited.
   - `POST /me/break {24h|7d|30d|6m}` → `take_break`. `break_until = max(current, now + duration)`, where `6m` = 6 calendar months in Addis time (plan D6). Audited.
   - `limits_view(conn, user_id, now)`: what `/me` and `PUT` return. Live limits (a matured raise folded in, not written), the pending raise, today's and this month's spend, and `breakUntil` / `excludedUntil` while in the future.
-  - `assert_can_play(conn, user_id, now)`: **the B05/B06 join/bid hook**. 409 `EXCLUDED` (checked first), then 409 `ON_BREAK` with `breakUntil`.
+  - `assert_can_play(conn, user_id, now)`: **the B05 join hook**. 409 `EXCLUDED` (checked first), then 409 `ON_BREAK` with `breakUntil`. Bids use `read_for_bid` + `check_play` (the same rule).
   - `restricted_user_ids(conn, ids, now)`: who is on a break or excluded (free-token grant; B10 marketing).
 - **Audit:** a write that changes nothing (the same limits again, a shorter break) writes no row and takes no global audit lock (security review M3). `limits.changed` carries the previous state and whether a matured raise was folded in.
 - **Locking (plan D9, settled by B04 decision 4):** settings writers lock `user_limits FOR UPDATE` (the row is created first) and nothing else, plus audit last. `assert_can_play`, `charge_counters` and the views read `user_limits` without a lock, and **join/bid never lock it**, so the CLAUDE.md lock order is unchanged.

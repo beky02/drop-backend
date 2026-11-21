@@ -2,6 +2,26 @@
 
 from __future__ import annotations
 
-from app.modules.registrations.service import admin_stats, counts, entry_key, registered_among
+from app.modules.registrations.service import (
+    MemberForBid,
+    MyState,
+    admin_stats,
+    counts,
+    entry_key,
+    lock_for_bid,
+    member_state,
+    record_bid,
+    registered_among,
+)
 
-__all__ = ["admin_stats", "counts", "entry_key", "registered_among"]
+__all__ = [
+    "MemberForBid",
+    "MyState",
+    "admin_stats",
+    "counts",
+    "entry_key",
+    "lock_for_bid",
+    "member_state",
+    "record_bid",
+    "registered_among",
+]

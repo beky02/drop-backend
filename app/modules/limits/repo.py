@@ -34,33 +34,47 @@ async def read_limits(
     )
 
 
-async def lock_counters(conn: AsyncConnection, user_id: uuid.UUID, day: str, month: str) -> dict[str, int]:
-    """Create the day and month rows if missing, then lock both (`ORDER BY period`: D:… before M:…)."""
-    await conn.execute(
-        text(
-            "INSERT INTO spend_counters (user_id, period) VALUES (:u, :d), (:u, :m) "
-            "ON CONFLICT (user_id, period) DO NOTHING"
-        ),
-        {"u": user_id, "d": day, "m": month},
-    )
+async def charge(
+    conn: AsyncConnection, user_id: uuid.UUID, day: str, month: str, amount: int
+) -> dict[str, int]:
+    """B06: create-or-lock the day and month rows **and** add `amount`, in one statement (the day row before
+    the month row, in VALUES order). Returns the counters after the charge. The caller checks the limits on
+    the values before it and, on a breach, gives the charge back (`uncharge`) before raising."""
     rows = await conn.execute(
         text(
-            "SELECT period, spent_santim FROM spend_counters WHERE user_id = :u AND period IN (:d, :m) "
-            "ORDER BY period FOR UPDATE"
+            "INSERT INTO spend_counters (user_id, period, spent_santim) VALUES (:u, :d, :a), (:u, :m, :a) "
+            "ON CONFLICT (user_id, period) DO UPDATE SET spent_santim = spend_counters.spent_santim + :a "
+            "RETURNING period, spent_santim"
         ),
-        {"u": user_id, "d": day, "m": month},
+        {"u": user_id, "d": day, "m": month, "a": amount},
     )
     return {str(p): int(s) for p, s in rows}
 
 
-async def add_spent(conn: AsyncConnection, user_id: uuid.UUID, day: str, month: str, amount: int) -> None:
+async def uncharge(conn: AsyncConnection, user_id: uuid.UUID, day: str, month: str, amount: int) -> None:
+    """Give back a charge `charge` just made in this transaction (the limits refused it), under the same row
+    locks. Rows it created stay, at 0."""
     await conn.execute(
         text(
-            "UPDATE spend_counters SET spent_santim = spent_santim + :a "
+            "UPDATE spend_counters SET spent_santim = spent_santim - :a "
             "WHERE user_id = :u AND period IN (:d, :m)"
         ),
         {"a": amount, "u": user_id, "d": day, "m": month},
     )
+
+
+async def read_for_bid(conn: AsyncConnection, user_id: uuid.UUID) -> Any:
+    """B06: every `user_limits` column the bid path needs (limits and restrictions), in one read, no lock."""
+    return (
+        await conn.execute(
+            text(
+                "SELECT daily_limit_santim, monthly_limit_santim, pending_daily_limit_santim, "
+                "pending_monthly_limit_santim, pending_effective_at, break_until, excluded_until "
+                "FROM user_limits WHERE user_id = :u"
+            ),
+            {"u": user_id},
+        )
+    ).first()
 
 
 async def lock_user_limits(conn: AsyncConnection, user_id: uuid.UUID) -> Any:

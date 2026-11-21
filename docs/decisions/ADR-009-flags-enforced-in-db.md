@@ -50,3 +50,11 @@ positive one and mint money that `RETURN_TO_TELEBIRR_DEBIT` then pays out.
 - Until that migration exists, no code inserts `ADMIN_ADJUSTMENT`. Nothing in B04 does, and nothing may.
 - Rejected: a separate DB role (it would still trust whatever admin path holds it) and leaving the guard to
   the API (rule 9 wants the database to refuse).
+
+## Amendment: FREE_TOKEN bids are gated in the DB too (21 Nov 2026, B06 plan D5)
+Migration 0004 adds `bids_free_token_flag`: `BEFORE INSERT ON bids WHEN (NEW.paid_with = 'FREE_TOKEN')`
+runs `require_feature_flag('FREE_TOKENS_ENABLED')`. Tokens don't move ETB, but a flag switched OFF should stop
+token bids at once, as it stops paid ones, whatever the 5 s pre-check cache says. The bid path also reads the
+flag uncached inside its transaction before using a token, so a token request is refused (`FLAG_OFF`) rather
+than silently paid from the balance. BALANCE bids need no trigger of their own: each needs a `BID_DEBIT`, which
+the 0002 trigger already gates. `PRIZE_FULFILLMENT_ENABLED` stays app-enforced.

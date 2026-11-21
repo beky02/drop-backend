@@ -13,9 +13,13 @@ import httpx
 import pytest
 import structlog
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.shared.logging import configure_logging, get_logger
-from tests._api import MSISDN, ApiRig
+from tests._api import MSISDN, ApiRig, start_api, stop_api
+from tests._bidders import grant_tokens, live_drop, make_bidders, post_bid
+from tests._db import DbUrls, set_test_flags
+from tests._keys import KeySet
 
 pytestmark = pytest.mark.slow
 
@@ -136,6 +140,69 @@ async def test_b05_flows_log_no_pii(api: ApiRig, capsys: pytest.CaptureFixture[s
         poor["accessToken"],
         bad_admin["Authorization"].removeprefix("Bearer "),
         "911 234 567",
+    ]
+    for secret in secrets:
+        assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
+    structlog.reset_defaults()
+
+
+async def test_b06_flows_log_no_pii(
+    app_engine: AsyncEngine,
+    clean_db: DbUrls,
+    telebirr_keys: KeySet,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B06: accepted, rejected and replayed bids, token bids, the rate limits (429) and a Redis outage
+    warning: no MSISDN, name, token, client IP or rate-limit key in the logs."""
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    rig, lifespan = await start_api(
+        app_engine,
+        telebirr_keys,
+        clean_db,
+        "redis://127.0.0.1:1/0",  # unreachable: the limiter warns once and falls back
+        flush_redis=False,
+        rate_limit_login_ip_count=2,
+        rate_limit_me_writes_count=1,
+        telebirr_max_in_flight=1,
+    )
+    try:
+        configure_logging("DEBUG", json=True)
+        capsys.readouterr()
+        log = get_logger("test")
+        log.debug("flow_start")
+        c = rig.client
+        drop = await live_drop(rig.engine, entry_fee_santim=1000)
+        a, b = await make_bidders(
+            rig.engine, rig.jwt_keys, rig.settings, drop, 2, entry_fee_santim=1000, show_masked_phone=True
+        )
+        await grant_tokens(rig.engine, b.user_id, 1)
+        key = uuid.uuid4()
+        await post_bid(c, a, drop, 1, key=key)
+        await post_bid(c, a, drop, 1, key=key)  # replay
+        await post_bid(c, a, drop, 2)  # 429 (700 ms) — no IP or key may be logged
+        await post_bid(c, b, drop, 1, use_free_token=True)
+        await post_bid(c, b, drop, 5)  # FEE_CHANGED
+        forwarded = {"X-Forwarded-For": "203.0.113.77"}
+        for n in range(3):  # the third is 429 for this client IP
+            await c.post("/v1/auth/telebirr", json={"authCode": f"test-25191100050{n}"}, headers=forwarded)
+        await c.patch("/v1/me/preferences", json={"smsReminders": True}, headers=a.headers())
+        await c.patch("/v1/me/preferences", json={"smsReminders": False}, headers=a.headers())  # 429
+        log.debug("flow_end")
+        async with rig.engine.connect() as conn:
+            people = list(await conn.execute(text("SELECT msisdn, display_name FROM users")))
+    finally:
+        await stop_api(rig, lifespan)
+    out = capsys.readouterr().out
+    assert '"event": "flow_end"' in out
+    assert "ratelimit.redis_unavailable" in out  # the outage is logged (once), without keys
+    secrets = [
+        *(spelling for p in people for spelling in _msisdn_spellings(p.msisdn.removeprefix("+"))),
+        *(p.display_name for p in people),
+        a.token,
+        b.token,
+        "203.0.113.77",
+        "rl:",  # a rate-limit key
     ]
     for secret in secrets:
         assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"

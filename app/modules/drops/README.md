@@ -37,3 +37,10 @@ acquisition cost is never in a public response.
 
 Statuses and the `drops` CHECKs come from migrations 0001/0003. `start_at` never changes after publish: a
 postponed drop is rescheduled as a **new** drop (plan D14, B07).
+
+**Bid locks** (B06, called by `modules/bids`):
+- `lock_for_bid`: `FOR UPDATE` (TDD §5.2: every bid and the close serialise on this row); 404 for missing/DRAFT.
+  Returns `DropForBid` (status, times, ladder, phases, safety stop, `paused_total_ms`, chain head, genesis).
+- `record_bid(conn, drop, seq=…, leader=…, deadline=…, last_hash=…, genesis=…)`: the projection after an
+  accepted bid, guarded by `last_seq = seq - 1` and LIVE; fills `genesis_hash` once if the start didn't (B06
+  plan D6; B07's start sets it).

@@ -18,6 +18,22 @@ Live updates for players and spectators that match `contracts/ws-events.schema.j
   sending. `registeredCount` can lag when joins commit together (each counts what was committed before it), so
   prefer the count from a fresh snapshot, or recount when coalescing.
 
+- From B06 (21 Nov 2026):
+  - `bid` outbox payloads (topic `drop.<id>`) are complete except `serverTime`: `{type, dropId, seq, bid: {seq,
+    handle, phoneMask, at}, deadlineAt, leaderHandle, bidCount, phaseIndex, resetS}`. **`phoneMask` is already
+    computed** at bid time from the bidder's opt-in (null = hidden): forward it as is; the gateway never needs a
+    phone number.
+  - `you` payloads arrive ready on `user:<id>` (topic `user.<id>`): the bidder's commits with the bid, the
+    previous leader's comes from a small transaction right after. Add `serverTime`. They carry the bid's `seq`
+    and can arrive out of order when bids commit close together: **apply a `you` only if its `seq` isn't older
+    than the last one applied**, and say so to the frontend.
+  - Build the snapshot's `you` with `app.modules.bids.interface.you_payload`.
+  - The gateway reads client IPs the way the API does (ADR-011): uvicorn's `ProxyHeadersMiddleware` inside the
+    app with `TRUSTED_PROXY_IPS`, and `--no-proxy-headers` (`tools/dev.sh` still starts the gateway with
+    uvicorn's default) and `--no-access-log`.
+  - Join/leave are limited per user (20/min), so N accounts can still cause N × 20 `registered` events a
+    minute on one drop: coalesce `registered` per drop (latest count) before fanning out.
+
 ## Acceptance criteria
 1. Contract tests: every message type produced in tests validates against the schema.
 2. Spectator receives public events but no `you`.

@@ -1,5 +1,61 @@
 # Contract changelog
 
+## 0.4.0 — 2026-11-21
+Minor bump (README rule: breaking while < 1.0). B06 implements bids and rate limits. **Frontend:** regenerate
+types, then check every item marked **Frontend**.
+
+**Breaking for the mini-app**
+- **429 `RATE_LIMITED` + `Retry-After`** can now come from `POST /auth/telebirr`, `POST /auth/refresh`, every
+  `/me/*` write, and `POST`/`DELETE /drops/{dropId}/registrations`, as well as bids. Nothing was changed or
+  stored. **Frontend:** wait `Retry-After` seconds and retry with the same Idempotency-Key; never show it as a
+  failure of the action itself.
+- **Refresh after this API's 429 or 503** (problem+json with `Retry-After`): the token was not used, so retry
+  it **once with the same token** after that delay. This is the one exception to "never retry a refresh with
+  the same token". Any other failure (a timeout, a gateway error without a problem body) still means logging
+  in again. `/auth/refresh` now declares 503. **Frontend:** handle both in the single-flight refresher.
+- `POST /auth/telebirr` may answer **503 `INTERNAL` + `Retry-After`**: too many telebirr exchanges in flight (the
+  code was not sent) or a lock wait after the exchange (the code was used). **Frontend:** retry once with the
+  same code; on a 401 get a fresh code from the bridge.
+- **Bid idempotency differs from the global rule:** a bid's first decision is final. A retry with the same key
+  returns the stored 201 **or 409** (same status and body), even if things changed since. **Frontend:** a new
+  key per tap (TDD §9); reuse a key only to retry a request whose answer was lost. 401/403/404/422/429/503 are
+  never stored.
+- `BidRequest` is exact (`additionalProperties: false`), as the global convention already said. Integers must
+  be sent without a fraction (`1`, not `1.0`) on every route. **Frontend:** nothing to change if bodies come
+  from the generated types.
+- **WS `you` (description only, no schema change):** `seq` is the bid the state follows (the same seq as that
+  `bid` event). **Frontend:** never dedupe a `you` against public events; apply a `you` only if its `seq`
+  isn't older than the last `you` applied; the outbid user's `you` is best effort, so also derive "not
+  leading" from `bid.leaderHandle`. `spentSantim` = entry + bid fees paid from the balance.
+
+**Additive / declared**
+- `POST /drops/{dropId}/bids` now declares 401, 403 (`CONSENT_REQUIRED | FORBIDDEN`), 404 (`NOT_FOUND`), 422,
+  429 and 503. The 409 description gives the decision order (`NOT_LIVE`, `TOO_LATE` + `lateByMs`,
+  `ALREADY_LEADING`, `NOT_REGISTERED`, `NO_BIDS_LEFT`, `FEE_CHANGED`, `EXCLUDED`, `ON_BREAK` + `breakUntil`,
+  `INSUFFICIENT_FUNDS` + `shortfallSantim`, `LIMIT_REACHED_DAILY`/`_MONTHLY`; `FLAG_OFF` is checked first and
+  again at payment). `ON_BREAK` was already in the list. **Frontend:** `FEE_CHANGED` → refetch
+  `GET /drops/{dropId}/me` and show the new fee.
+- `components.headers.RetryAfter`, `components.responses.RateLimited` (every limited route) and `Busy` (the
+  bid route's 503; login and refresh describe their 503 inline).
+- `Problem.lateByMs` declares `minimum: 0`, `shortfallSantim` `minimum: 1`.
+- Conventions: a "Rate limits" paragraph. Bids: one per user per drop every 700 ms (a same-key retry isn't
+  limited by it) plus a per-user cap across drops; login per client IP; refresh per session (unknown tokens per
+  client IP; a reused token is never limited); `/me` writes and join/leave per user. Values are server
+  settings.
+
+**Clarified**
+- Free tokens: `useFreeToken: true` uses the token that expires first; with none usable the bid is paid from the
+  balance at the same fee. A token bid moves no money: it doesn't count toward the spend limits, isn't in
+  `spentSantim`, and `balanceAfterSantim` is the unchanged balance. `feeSantim` is still the ladder fee.
+- `MyDropState.spentSantim` = entry fee + bid fees paid from the balance.
+- **Admin:** `AdminDropRow.feesCollectedSantim` counts bid fees paid from the balance only (token bids move no
+  money).
+- Bids: with `useFreeToken: true` and no usable token (or the only one held by another of your bids), the
+  balance fallback needs paid bidding (else `FLAG_OFF`). While a flag is off, `FLAG_OFF` may answer before
+  `NOT_FOUND`. Bid Idempotency-Keys are their own namespace (not compared with other routes' keys).
+- `BidAccepted`: `bidId` is the receipt id; `acceptedAt` is the database time of the decision; `deadlineAt` is
+  the drop's deadline after the bid.
+
 ## 0.3.0 — 2026-11-21
 Minor bump (README rule: breaking while < 1.0). B05 implements drops, registrations and admin create/publish.
 **Frontend:** regenerate types, then check every item marked **Frontend**. The mini-app is affected (Home and

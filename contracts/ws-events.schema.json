@@ -182,7 +182,7 @@
     "you": {
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
-      "description": "Private: sent only on the user's own channel",
+      "description": "Private: sent only on the user's own channel. seq is the bid sequence this state follows (the same seq as that bid event), so never dedupe a you against public events; apply a you only if its seq is not older than the last you applied (two bids committing close together can send them out of order). The outbid user's you is best effort: also derive \"not leading\" from bid.leaderHandle. spentSantim = entry fee + bid fees paid from the balance (token bids cost nothing); freeTokens = usable tokens.",
       "required": ["type", "isRegistered", "entryPaidSantim", "bidsUsed", "spentSantim", "nextBidNumber", "nextFeeSantim", "balanceSantim", "freeTokens", "isLeader", "todaySpentSantim", "dailyLimitSantim", "monthSpentSantim", "monthlyLimitSantim", "breakUntil"],
       "properties": {
         "type": { "const": "you" },

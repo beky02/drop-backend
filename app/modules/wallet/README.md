@@ -15,6 +15,11 @@ Rules:
 - **Bids and entry fees use `spend()`**: debit + `limits.charge_counters` inside one savepoint. A rejection
   (INSUFFICIENT_FUNDS, LIMIT_REACHED_*) undoes both before it propagates, so a caller that catches it and
   commits (to store a rejected attempt) never charges the user. A replay skips the counters.
+- **B06 options, for the bid path only** (they keep round trips out of the locked transaction):
+  `limits=` (effective limits already read), `savepoint=False` (only for a caller whose transaction rolls back
+  on any error raised here: without the savepoint a LIMIT_REACHED_* leaves the debit in the transaction until
+  it rolls back), `fresh_key=True` (the key holds an id made in this transaction, `bid:<uuid7>`: no replay
+  lookup; a collision fails on UNIQUE `(user_id, idempotency_key)`, never a second charge).
 - `debit()` is for flows without spend limits (returns, admin adjustments); `credit()` for money in.
 - Lock order: drop → registration → **wallet** (`FOR UPDATE` here) → spend_counters → audit.
 - `amount` is a positive `int` santim; the sign comes from the function. Types are checked per direction,

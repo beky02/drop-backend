@@ -20,6 +20,24 @@ Prove the system meets TDD §10 targets and is safe to pilot.
   - From B05 (ADR-010): `/v1/admin/*` reachable only through the admin ingress. The public LB serves an
     allowlist of public prefixes matched on the normalised path, and refuses encoded `/` and `.`. The API also
     refuses percent-encoded admin paths. Consider a separate listener or mTLS for the admin app.
+- From B06 (21 Nov 2026):
+  - **Criterion 5 gap** (`docs/tasks/B06/report.md`): on the development laptop (Docker Desktop, ~0.35 ms per
+    statement) the bid transaction holds the drop row ~4–5 ms and the p95 < 5 ms target (lock wait included)
+    is missed at 200 bids/s. Measure on the target hardware first (`tests/concurrency/test_bid_perf.py`,
+    `DROP_PERF_RATE`/`DROP_PERF_S`). If it still misses: run the API on several processes, then consider a
+    PL/pgSQL locked section (one round trip; needs golden-CSV parity tests for the clock and hash-chain logic
+    it would duplicate) or raw asyncpg on the hot path.
+  - `TRUSTED_PROXY_IPS` = the load balancer only (replaces "uvicorn `--forwarded-allow-ips`": uvicorn runs with
+    `--no-proxy-headers` and the app reads the header, ADR-011). Tune the ADR-011 limits under load; during a
+    Redis outage each process limits on its own (N processes → N× a limit).
+  - Wire `app.modules.bids.interface.add_observer` to OpenTelemetry (lock wait, hold, tx time, rejections per
+    code).
+  - The rate-limit items ADR-011 defers: failure-counted login limits per IP, a per-IP share of the telebirr
+    in-flight cap, answering NOT_REGISTERED without the drop lock, a single half-open Redis probe.
+  - Money hardening (B06 money review L4): a `BEFORE INSERT` trigger on `bids` checking the debit/token link
+    (BALANCE: a BID_DEBIT of the same user, `ref_id = NEW.id`, amount `-fee`; FREE_TOKEN: the bidder's token,
+    `used_bid_id = NEW.id`; the fee = `ladder[bid_number]`), if the hot-path budget allows it. The nightly
+    invariants (`bid_debit_link`, `bid_fee_wrong`, `free_token_link`) detect it today.
 - Observability: OTel traces on bid path, Grafana dashboards + alerts from TDD §10.2.
 - Runbooks in `docs/runbooks/` (engine failover, payment mismatch, cancel a drop, restore backup).
 

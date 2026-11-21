@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.3.0
+  version: 0.4.0
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -15,12 +15,15 @@ info:
       malformed → 422 `VALIDATION`.
     - Errors use `application/problem+json` with a stable `code` (see `ErrorCode`).
     - Request bodies are exact: unknown fields, `null` values and wrong JSON types (e.g. `"100"` for an
-      integer, `1` for a boolean) are refused with 422 `VALIDATION`. Field names are camelCase only.
+      integer, `1` for a boolean, `1.0` for an integer) are refused with 422 `VALIDATION`. Integers are sent
+      without a fraction. Field names are camelCase only.
     - Idempotency-Key: a retry with the same key and the same request returns the stored response (same
       status and body) and changes nothing. The same key with a different request (body, method or path)
       returns 422 `VALIDATION`. Keys are scoped to the authenticated user. Only successes are stored, and
       the session and consent checks run first: a replay after the session was revoked or the rules
-      changed gets that 401/403, and a request that failed is simply re-evaluated.
+      changed gets that 401/403, and a request that failed is simply re-evaluated. **Exception: bids**
+      (`POST /drops/{dropId}/bids`): a bid's first decision is final, so a retry with the same key returns the
+      stored 201 *or* 409; see that operation.
     - Consent gate: until the current rules version is accepted (`POST /me/consent`), every authenticated
       state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
       `CONSENT_REQUIRED`. Reads still work. `Session.consentRequired` and `Me.consentRequired` say when to
@@ -33,12 +36,22 @@ info:
       new one each time. Presenting an already-used refresh token revokes the whole session (every token from
       that login, including current access tokens) and returns 401. Clients must run at most one refresh at a
       time (single-flight) and never retry a refresh with the same token. If a refresh response is lost (or
-      any refresh returns 401), start over with `POST /auth/telebirr` and a fresh telebirr auth code.
+      any refresh returns 401), start over with `POST /auth/telebirr` and a fresh telebirr auth code. The one
+      exception: a refresh answered by this API with a problem+json **429 `RATE_LIMITED` or 503 `INTERNAL`
+      carrying `Retry-After` did not use the token**, so retry it once with the same token after that delay. Any
+      other failure (a timeout, a gateway error without a problem body) may have used it: log in again.
     - Any authenticated endpoint returns 401 `UNAUTHENTICATED` for a missing, expired or revoked token, and
       403 `FORBIDDEN` when the account is suspended or closed. Sessions also end 30 days after login.
     - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy.
       Nothing was changed: retry after that delay with the same Idempotency-Key. Other unexpected errors are
       500 `INTERNAL`.
+    - Rate limits: over a limit → 429 `RATE_LIMITED` with `Retry-After` (whole seconds, at least 1). Nothing
+      was changed or stored: retry after that delay with the same Idempotency-Key. Limited routes: bids (per
+      user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
+      limited by the per-drop rule), `POST /auth/telebirr` (per client IP), `POST /auth/refresh` (per session;
+      unknown tokens per client IP; a reused token is never limited, so reuse detection always answers),
+      `/me/*` writes (per user) and joining/leaving a drop (per user). Values are server
+      settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except anonymous `GET /drops` and `GET /drops/{dropId}`
       (requests without an Authorization header). Those two also send `Vary: Authorization`: with a token they
       carry the per-user `isRegistered`.
@@ -101,8 +114,19 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (missing, empty or too long authCode, or an unknown field)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503":
+          description: >-
+            INTERNAL: the server is briefly busy, e.g. too many telebirr exchanges in flight (the auth code was not
+            sent) or a lock wait timed out after the exchange (the code was used). Retry once after `Retry-After`
+            with the same code; if that answers 401, get a fresh code from the telebirr bridge and log in again.
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -138,6 +162,24 @@ paths:
           description: >-
             UNAUTHENTICATED (unknown, expired or revoked refresh token, or the account is no longer active; a
             reused token revokes the session). Log in again with POST /auth/telebirr.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429":
+          description: >-
+            RATE_LIMITED (per client IP or per session). The refresh token was **not used**: retry once with the
+            same token after `Retry-After`.
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503":
+          description: >-
+            INTERNAL: briefly busy (a lock wait timed out); the transaction rolled back and the token was **not
+            used**: retry once with the same token after `Retry-After`.
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -193,6 +235,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (version is not the current one, isAdult missing, or Idempotency-Key reused)
           content:
@@ -221,6 +264,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (empty body, unknown field, or Idempotency-Key reused)
           content:
@@ -261,6 +305,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (empty body, value out of range, or Idempotency-Key reused)
           content:
@@ -302,6 +347,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (unknown duration, or Idempotency-Key reused)
           content:
@@ -434,6 +480,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (dropId is not a UUID, missing or malformed Idempotency-Key, or the key was used for a different request)
           content:
@@ -461,6 +508,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (dropId is not a UUID, missing or malformed Idempotency-Key, or the key was used for a different request)
           content:
@@ -500,6 +548,20 @@ paths:
     post:
       tags: [bids]
       summary: Place a bid (one tap; client locks the button until this answers)
+      description: >-
+        The server looks up the fee (`ladderSantim[expectedBidNumber - 1]`); the client never sends an amount.
+        Every check runs on the database clock under the drop's lock, so a bid and the close can never both
+        win: a bid accepted before the deadline resets the clock, and anything after it is TOO_LATE.
+        **Idempotency (bids differ from the global rule):** the first decision for a key is final. A retry with
+        the same key returns the stored answer, 201 or 409, with the same status and body, even if things have
+        changed since (e.g. a 409 INSUFFICIENT_FUNDS stays 409 after a top-up). Use a new key per tap, and reuse
+        it only to retry a request whose answer you didn't get. 401, 403, 404, 422, 429 and 503 are never
+        stored: a retry is evaluated again. Bid keys are their own namespace: a key used on another route isn't
+        compared with a bid's. **Free tokens:** `useFreeToken: true` uses the token that expires first. If none
+        is usable (or the only one is held by another of your bids at that moment), the bid is paid from the
+        balance instead (at the same fee), which needs paid bidding on (else 409 FLAG_OFF). A token bid
+        moves no money: it doesn't count toward the spend limits, `spentSantim` doesn't include it, and
+        `balanceAfterSantim` is the unchanged balance.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -508,16 +570,46 @@ paths:
             schema: { $ref: "#/components/schemas/BidRequest" }
       responses:
         "201":
-          description: Accepted
+          description: >-
+            Accepted. A retry with the same Idempotency-Key returns this stored response again (status 201, same
+            body).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/BidAccepted" }
-        "409":
-          description: Rejected; never charged. code = NOT_LIVE | TOO_LATE | NOT_REGISTERED | ALREADY_LEADING | NO_BIDS_LEFT | INSUFFICIENT_FUNDS | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY | ON_BREAK | EXCLUDED | FEE_CHANGED | FLAG_OFF
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "429": { $ref: "#/components/responses/Problem" }
+        "404":
+          description: NOT_FOUND (no such drop, or not published yet)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: >-
+            Rejected; never charged. Checked in this order, and the first that applies is the code: NOT_LIVE (not
+            LIVE: not started, paused or over) | TOO_LATE (with lateByMs: how long after the deadline the server
+            decided) | ALREADY_LEADING | NOT_REGISTERED (spectator, or the registration was refunded) |
+            NO_BIDS_LEFT | FEE_CHANGED (expectedBidNumber isn't the next bid number: the UI showed a stale fee;
+            refresh `GET /drops/{dropId}/me`) | EXCLUDED | ON_BREAK (with breakUntil) | INSUFFICIENT_FUNDS (with
+            shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY. FLAG_OFF (paid bidding, or free
+            tokens for `useFreeToken: true`, is switched off) is checked before all of these and again when the
+            fee is paid; while a flag is off it may answer even for a drop that doesn't exist. A retry with the
+            same Idempotency-Key returns this stored response again.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >-
+            VALIDATION (dropId is not a UUID, a body that isn't exactly BidRequest, missing or malformed
+            Idempotency-Key, or the key was used for a different request: another body or another drop)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
     get:
       tags: [bids, public]
       summary: Public bid log (paged by sequence)
@@ -1065,9 +1157,32 @@ components:
         format: uuid
         pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 
+  headers:
+    RetryAfter:
+      description: Whole seconds to wait before retrying (at least 1)
+      schema: { type: integer, minimum: 1 }
+
   responses:
     Problem:
       description: Error
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    RateLimited:
+      description: >-
+        RATE_LIMITED: too many requests for this user, session, drop or client IP. Nothing was changed or stored;
+        retry the same request after `Retry-After` (with the same Idempotency-Key where the route takes one).
+      headers:
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    Busy:
+      description: >-
+        INTERNAL: the server is briefly busy (e.g. a lock wait timed out). Nothing was changed; retry after
+        `Retry-After` with the same Idempotency-Key.
+      headers:
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
@@ -1114,8 +1229,8 @@ components:
         status: { type: integer }
         code: { $ref: "#/components/schemas/ErrorCode" }
         detail: { type: string }
-        shortfallSantim: { type: integer, description: Only for INSUFFICIENT_FUNDS }
-        lateByMs: { type: integer, description: Only for TOO_LATE }
+        shortfallSantim: { type: integer, minimum: 1, description: Only for INSUFFICIENT_FUNDS }
+        lateByMs: { type: integer, minimum: 0, description: "Only for TOO_LATE: how long after the deadline the server decided" }
         breakUntil: { type: string, format: date-time, description: Only for ON_BREAK }
         reason:
           type: string
@@ -1291,7 +1406,7 @@ components:
         isRegistered: { type: boolean }
         entryPaidSantim: { type: integer }
         bidsUsed: { type: integer, minimum: 0, maximum: 10 }
-        spentSantim: { type: integer, description: entry + bids }
+        spentSantim: { type: integer, description: entry fee + bid fees paid from the balance (token bids cost nothing) }
         nextBidNumber: { type: [integer, "null"] }
         nextFeeSantim: { type: [integer, "null"] }
         isLeader: { type: boolean }
@@ -1299,22 +1414,25 @@ components:
     BidRequest:
       type: object
       required: [expectedBidNumber, useFreeToken]
+      additionalProperties: false
       properties:
         expectedBidNumber: { type: integer, minimum: 1, maximum: 10, description: Must equal the bid number the UI showed; else FEE_CHANGED }
-        useFreeToken: { type: boolean }
+        useFreeToken:
+          type: boolean
+          description: Use a free token if one is usable; otherwise the bid is paid from the balance
 
     BidAccepted:
       type: object
       required: [bidId, seq, bidNumber, feeSantim, paidWith, acceptedAt, deadlineAt, balanceAfterSantim]
       properties:
-        bidId: { type: string, format: uuid }
-        seq: { type: integer }
-        bidNumber: { type: integer }
-        feeSantim: { type: integer }
+        bidId: { type: string, format: uuid, description: The bid receipt id (quote it in support cases) }
+        seq: { type: integer, minimum: 1 }
+        bidNumber: { type: integer, minimum: 1, maximum: 10 }
+        feeSantim: { type: integer, description: The ladder fee of this bid number (also for a token bid) }
         paidWith: { type: string, enum: [BALANCE, FREE_TOKEN] }
-        acceptedAt: { type: string, format: date-time }
-        deadlineAt: { type: string, format: date-time }
-        balanceAfterSantim: { type: integer }
+        acceptedAt: { type: string, format: date-time, description: Server (database) time the bid was decided }
+        deadlineAt: { type: string, format: date-time, description: The drop's deadline after this bid }
+        balanceAfterSantim: { type: integer, description: After the fee; unchanged for a token bid }
 
     PublicBid:
       type: object
@@ -1448,7 +1566,8 @@ components:
         feesCollectedSantim:
           type: integer
           description: >-
-            Entry fees + bid fees of ACTIVE registrations. Gross of dispute refunds (none exist before B11);
+            Entry fees + bid fees paid from the balance, of ACTIVE registrations (free-token bids move no money and
+            aren't counted). Gross of dispute refunds (none exist before B11);
             refunded (postponed/cancelled) registrations are not counted.
         productCostSantim: { type: integer }
         fundingRatio:

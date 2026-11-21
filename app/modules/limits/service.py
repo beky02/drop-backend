@@ -1,10 +1,11 @@
 """Spend limits (TDD §3.4, §4 `spend_counters`, §5.2, §5.5). Entry fees and bid fees both count.
 
 `charge_counters` runs inside the caller's transaction, after the wallet lock (lock order drop →
-registration → wallet → **spend_counters**). It locks the day and month rows, applies
-`core.limits.limit_check` to the counters **before** the charge, and then adds the charge. On rejection it
-raises `ProblemError(LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY, 409)`; the caller's transaction rolls back,
-so nothing it wrote survives (including counter rows it created).
+registration → wallet → **spend_counters**). One statement locks (creating if missing) the day and month rows
+and adds the charge (B06: one round trip under the drop lock); `core.limits.limit_check` then judges the
+counters **before** the charge. On rejection it gives the charge back and raises `ProblemError(
+LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY, 409)`: nothing is charged even if the caller commits, and a
+rolled-back caller leaves no rows at all. The happy path is one round trip.
 
 Effective limits: `user_limits` (defaults if the user has no row). A pending raise counts once
 `pending_effective_at <= now` (raises wait 24 h; lowering is written straight to the live columns by B04).
@@ -68,26 +69,38 @@ def _s(value: int | None) -> Santim | None:
 
 
 async def charge_counters(
-    conn: AsyncConnection, user_id: uuid.UUID, amount: Santim, now: datetime
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    amount: Santim,
+    now: datetime,
+    *,
+    limits: EffectiveLimits | None = None,
 ) -> SpendSnapshot:
     """Charge `amount` (> 0) to today's and this month's counters, or raise LIMIT_REACHED_*.
 
-    `now` must be the database clock (`db_now(conn)`), read in this transaction.
+    `now` must be the database clock (`db_now(conn)`), read in this transaction. `limits` (B06): the effective
+    limits the caller already read (`BidLimits.effective(now)`), else they are read here.
+
+    One statement locks (creating if missing) both rows and adds the charge; `core.limits.limit_check` then
+    judges the counters **before** it. On a breach the charge is given back (same transaction, same locks)
+    before the error is raised, so nothing is charged even if the caller catches it and commits (rows the
+    charge created stay, at 0).
     """
     value = require_int(amount, "amount")
     if value <= 0:
         raise ValueError("amount must be > 0 santim")
     require_aware(now)
-    limits = await effective_limits(conn, user_id, now)
+    if limits is None:
+        limits = await effective_limits(conn, user_id, now)
     day, month = addis_day_key(now), addis_month_key(now)
-    counters = await repo.lock_counters(conn, user_id, day, month)
-    today, this_month = Santim(counters[day]), Santim(counters[month])
+    after = await repo.charge(conn, user_id, day, month, value)
+    today, this_month = Santim(after[day] - value), Santim(after[month] - value)
     verdict = limit_check(
         limits.daily_limit_santim, today, limits.monthly_limit_santim, this_month, Santim(value)
     )
-    if verdict != "OK":
+    if verdict != "OK":  # give it back first: a caller that catches this and commits is never charged
+        await repo.uncharge(conn, user_id, day, month, value)
         raise ProblemError(ErrorCode(verdict), 409)
-    await repo.add_spent(conn, user_id, day, month, value)
     return SpendSnapshot(
         today_spent_santim=Santim(today + value),
         daily_limit_santim=limits.daily_limit_santim,
@@ -127,6 +140,14 @@ def _state(row: Any) -> LimitState:
         _s(row.pending_monthly_limit_santim),
         row.pending_effective_at,
     )
+
+
+async def spent_now(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> tuple[Santim, Santim]:
+    """Today's and this month's spend at `now` (Addis periods), without a lock (B06: a token bid's `you`)."""
+    require_aware(now)
+    day, month = addis_day_key(now), addis_month_key(now)
+    counters = await repo.read_counters(conn, user_id, day, month)
+    return Santim(counters.get(day, 0)), Santim(counters.get(month, 0))
 
 
 async def limits_view(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> LimitsView:
@@ -227,16 +248,53 @@ async def take_break(
     return until, LimitsAudit("limits.break_started", user_id, data)
 
 
-async def assert_can_play(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> None:
-    """Join / bid gate (B05/B06): 409 `EXCLUDED`, or 409 `ON_BREAK` with `breakUntil`. Reads without a lock
-    (plan D9: whether join/bid lock `user_limits FOR SHARE` is decided in B05/B06)."""
-    require_aware(now)
-    break_until, excluded_until = await repo.read_restrictions(conn, user_id)
+def _check_play(break_until: datetime | None, excluded_until: datetime | None, now: datetime) -> None:
     if _active(excluded_until, now) is not None:
         raise ProblemError(ErrorCode.EXCLUDED, 409)
     active_break = _active(break_until, now)
     if active_break is not None:
         raise ProblemError(ErrorCode.ON_BREAK, 409, breakUntil=iso_ms(active_break))
+
+
+async def assert_can_play(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> None:
+    """Join gate (B05): 409 `EXCLUDED`, or 409 `ON_BREAK` with `breakUntil`. Reads without a lock (B04
+    decision 4: join and bid never lock `user_limits`). The bid path reads once with `read_for_bid`."""
+    require_aware(now)
+    break_until, excluded_until = await repo.read_restrictions(conn, user_id)
+    _check_play(break_until, excluded_until, now)
+
+
+@dataclass(frozen=True, slots=True)
+class BidLimits:
+    """A user's `user_limits` row as the bid path reads it: once and without a lock (B04 decision 4), inside
+    the bid transaction after the registration lock, for both the play gate and the spend counters (B06)."""
+
+    state: LimitState
+    break_until: datetime | None
+    excluded_until: datetime | None
+
+    def check_play(self, now: datetime) -> None:
+        """409 `EXCLUDED`, then 409 `ON_BREAK` + `breakUntil`, at `now` (the DB clock after the drop lock)."""
+        require_aware(now)
+        _check_play(self.break_until, self.excluded_until, now)
+
+    def effective(self, now: datetime) -> EffectiveLimits:
+        live = settle(self.state, now)
+        return EffectiveLimits(live.daily, live.monthly)
+
+
+async def read_for_bid(conn: AsyncConnection, user_id: uuid.UUID) -> BidLimits:
+    row = await repo.read_for_bid(conn, user_id)
+    if row is None:
+        return BidLimits(LimitState(DEFAULT_DAILY_LIMIT_SANTIM, DEFAULT_MONTHLY_LIMIT_SANTIM), None, None)
+    state = LimitState(
+        Santim(int(row.daily_limit_santim)),
+        Santim(int(row.monthly_limit_santim)),
+        _s(row.pending_daily_limit_santim),
+        _s(row.pending_monthly_limit_santim),
+        row.pending_effective_at,
+    )
+    return BidLimits(state, row.break_until, row.excluded_until)
 
 
 async def restricted_user_ids(
