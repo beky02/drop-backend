@@ -12,7 +12,7 @@ Rules (CLAUDE.md 2, 3):
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Final
@@ -40,7 +40,14 @@ LOCK_TIMEOUT_SQLSTATE: Final = "55P03"  # lock_not_available: `lock_timeout` exp
 _engine: AsyncEngine | None = None
 
 
-def create_engine(url: str, *, pool_size: int = 10, max_overflow: int = 10) -> AsyncEngine:
+def create_engine(
+    url: str,
+    *,
+    pool_size: int = 10,
+    max_overflow: int = 10,
+    server_settings: Mapping[str, str] | None = None,
+) -> AsyncEngine:
+    """`server_settings`: GUCs sent when each connection starts (asyncpg), e.g. the engine's lock session."""
     return create_async_engine(
         url,
         pool_size=pool_size,
@@ -48,6 +55,7 @@ def create_engine(url: str, *, pool_size: int = 10, max_overflow: int = 10) -> A
         pool_pre_ping=True,
         isolation_level="READ COMMITTED",
         hide_parameters=True,  # rule 11: bound values (MSISDNs, names) never appear in error messages or logs
+        connect_args={"server_settings": dict(server_settings)} if server_settings else {},
     )
 
 

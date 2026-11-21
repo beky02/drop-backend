@@ -2,9 +2,12 @@
 
 - **One leader.** A dedicated connection takes `pg_try_advisory_lock(42)`; a standby retries every
   `ENGINE_STANDBY_POLL_S` until it gets it. The lock belongs to the session: it is released when the
-  process or that connection dies. Every tick checks the connection; if it is gone the engine steps
-  down. Until it notices, another engine may already act: safe, because every action re-checks its
-  state under the drop's `FOR UPDATE`.
+  process or that connection dies. The session asks Postgres to end it when the leader's host is gone
+  (TCP keepalives and a user timeout) or the leader stops checking in (`ENGINE_LOCK_IDLE_TIMEOUT_S`), so
+  a frozen or unplugged leader can't keep the lock for hours. Every tick checks the connection, with a
+  time limit; if it is gone or hangs, the engine steps down. Until it notices, another engine may already
+  act: safe, because every action re-checks its state under the drop's `FOR UPDATE`. A standby that sees
+  work overdue logs `engine_work_overdue` with the lock holder's pid.
 - **Tick = the sweeper** (every `ENGINE_TICK_S`, first thing after taking the lead: "on boot, sweep
   first"). One read (`lifecycle.due_work`, on the DB clock) lists what is due before the next tick:
   funding gates, starts, closes and `phase.soon`. Due now → run at once; later → a one-shot timer (a
@@ -35,13 +38,13 @@ from typing import Final
 
 from redis.asyncio import Redis
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.clock import to_ms
 from app.modules.lifecycle.interface import Action, Outcome, due_work, run_action
 from app.modules.outbox.interface import Publisher, RedisPublisher, run_relay
 from app.shared.config import Settings, get_settings
-from app.shared.db import assert_deployment_env, create_engine
+from app.shared.db import assert_deployment_env, create_engine, db_now_ms
 from app.shared.errors import safe_error_fields
 from app.shared.logging import configure_logging, get_logger
 from app.shared.observability import init_sentry, init_tracing
@@ -53,6 +56,13 @@ _HORIZON_MARGIN_S: Final = 0.5  # arm timers for what is due before the next tic
 # A "not due yet" answer re-arms at least this far ahead: if this process's estimate of the DB clock runs
 # ahead of it, an early timer waits a little instead of spinning on the row until the DB clock catches up.
 _REARM_FLOOR_MS: Final = 10
+_ALIVE_TIMEOUT_MIN_S: Final = 2.0  # a lock check slower than this (or 2 ticks) counts as a lost lock
+_STALL_GRACE: Final = timedelta(seconds=10)  # on standby, work overdue by more than this is worth a warning
+_STALL_WARN_EVERY_S: Final = 30.0
+_LOCK_HOLDER: Final = text(
+    "SELECT l.pid, a.usename FROM pg_locks l LEFT JOIN pg_stat_activity a ON a.pid = l.pid "
+    "WHERE l.locktype = 'advisory' AND l.classid = 0 AND l.objid = :k AND l.objsubid = 1 AND l.granted"
+)
 
 
 class Leader:
@@ -66,7 +76,9 @@ class Leader:
         self._running: dict[uuid.UUID, asyncio.Task[None]] = {}  # drop → its action task
         self._queued: dict[uuid.UUID, set[Action]] = {}  # actions that came due while one ran for the drop
         self._timers: dict[tuple[Action, uuid.UUID], tuple[int, asyncio.TimerHandle]] = {}
-        self._offset_ms = 0.0  # DB clock − this process's clock, measured every tick
+        # DB clock − the event loop's monotonic clock (the one `call_later` uses), measured every tick; until
+        # then the wall clock stands in
+        self._offset_ms = (time.time() - time.monotonic()) * 1000
         self.ticks = 0
         self.outcomes: list[Outcome] = []  # the latest outcomes (bounded), for tests and logs
         self._stopping = False  # set by `drain`: nothing is armed or launched after it
@@ -74,13 +86,15 @@ class Leader:
     # ------------------------------------------------------------------ the tick (the sweeper)
     async def tick(self) -> None:
         horizon = timedelta(seconds=self._settings.engine_tick_s + _HORIZON_MARGIN_S)
-        sent = time.time()
+        loop = asyncio.get_running_loop()
         async with self._engine.connect() as conn:
             work = await due_work(conn, horizon)
-        received = time.time()
-        self._offset_ms = (
-            to_ms(work.now) - (sent + received) * 500
-        )  # DB time at the midpoint of the round trip
+            # one warm round trip (the transaction is open, the statement prepared), on the monotonic clock:
+            # the DB time at its midpoint. A wall-clock jump can't move a timer.
+            sent = loop.time()
+            db_now = await db_now_ms(conn)
+            received = loop.time()
+        self._offset_ms = to_ms(db_now) - (sent + received) * 500
         self.ticks += 1
         for due in work.items:
             delay_ms = self._settings.engine_close_delay_ms if due.action == "close" else 0
@@ -106,7 +120,7 @@ class Leader:
 
     def _db_now_ms(self) -> float:
         """This process's estimate of the DB clock (for arming timers only; decisions read the DB)."""
-        return time.time() * 1000 + self._offset_ms
+        return asyncio.get_running_loop().time() * 1000 + self._offset_ms
 
     def _cancel_timer(self, key: tuple[Action, uuid.UUID]) -> None:
         armed = self._timers.pop(key, None)
@@ -220,16 +234,18 @@ async def run(stop: asyncio.Event, settings: Settings, *, engine_id: uuid.UUID |
     engine = create_engine(
         settings.database_url, pool_size=settings.engine_max_concurrency + 2, max_overflow=2
     )
-    lock_engine = create_engine(settings.database_url, pool_size=1, max_overflow=0)
+    lock_engine = create_lock_engine(settings)
     redis = Redis.from_url(settings.redis_url, socket_timeout=settings.relay_redis_timeout_ms / 1000)
     publisher = RedisPublisher(redis, settings.relay_redis_timeout_ms / 1000)
     log.info("engine_started", engine_id=str(engine_id))
     try:
         async with engine.connect() as conn:
             await assert_deployment_env(conn, settings.drop_env)
+        last_warned = float("-inf")
         while not stop.is_set():
             try:
-                await _lead_once(lock_engine, engine, publisher, settings, stop, engine_id)
+                if not await _lead_once(lock_engine, engine, publisher, settings, stop, engine_id):
+                    last_warned = await _warn_if_work_overdue(engine, last_warned)
             except Exception as exc:  # the lock connection broke: back to standby
                 log.warning("engine_standby_error", **safe_error_fields(exc))
             with contextlib.suppress(TimeoutError):
@@ -241,6 +257,41 @@ async def run(stop: asyncio.Event, settings: Settings, *, engine_id: uuid.UUID |
         log.info("engine_stopped", engine_id=str(engine_id))
 
 
+def lock_session_settings(settings: Settings) -> dict[str, str]:
+    """Server settings of the leader-lock session. Postgres ends the session, and so frees lock 42, when the
+    leader's host is gone without a FIN or RST (keepalives: about 11 s; unacknowledged data: 10 s) or when the
+    leader stops checking in (every tick runs a statement; idle longer than `ENGINE_LOCK_IDLE_TIMEOUT_S`)."""
+    return {
+        "tcp_keepalives_idle": "5",
+        "tcp_keepalives_interval": "2",
+        "tcp_keepalives_count": "3",
+        "tcp_user_timeout": "10000",
+        "idle_session_timeout": str(int(settings.engine_lock_idle_timeout_s * 1000)),
+    }
+
+
+def create_lock_engine(settings: Settings) -> AsyncEngine:
+    """One connection for the leader lock, with `lock_session_settings` (direct, session mode)."""
+    return create_engine(
+        settings.database_url, pool_size=1, max_overflow=0, server_settings=lock_session_settings(settings)
+    )
+
+
+def alive_timeout_s(settings: Settings) -> float:
+    return max(_ALIVE_TIMEOUT_MIN_S, 2 * settings.engine_tick_s)
+
+
+async def lock_alive(lock_conn: AsyncConnection, timeout_s: float) -> bool:
+    """The leader lock's session answers within `timeout_s` (while it does, it holds the lock)."""
+    try:
+        async with asyncio.timeout(timeout_s):
+            await lock_conn.execute(text("SELECT 1"))
+            await lock_conn.commit()
+    except Exception:  # gone or hanging: stop acting (Postgres frees the lock when it ends the session)
+        return False
+    return True
+
+
 async def _lead_once(
     lock_engine: AsyncEngine,
     engine: AsyncEngine,
@@ -248,31 +299,57 @@ async def _lead_once(
     settings: Settings,
     stop: asyncio.Event,
     engine_id: uuid.UUID,
-) -> None:
+) -> bool:
+    """Lead while the lock is ours; False at once when another session holds it."""
+    timeout_s = alive_timeout_s(settings)
     async with lock_engine.connect() as lock_conn:
         got = (
             await lock_conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": LEADER_LOCK_KEY})
         ).scalar()
         await lock_conn.commit()
         if not got:
-            return  # another engine leads: stay on standby
+            return False  # another session holds it: stay on standby
         log.info("engine_leader_acquired", engine_id=str(engine_id))
 
         async def alive() -> bool:
-            try:
-                await lock_conn.execute(text("SELECT 1"))
-                await lock_conn.commit()
-            except Exception:  # the connection (and with it the session lock) is gone
-                return False
-            return True
+            return await lock_alive(lock_conn, timeout_s)
 
         try:
             await leader_loops(engine, publisher, settings, stop, engine_id=engine_id, lock_alive=alive)
         finally:
+            released = False
             with contextlib.suppress(Exception):
-                await lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LEADER_LOCK_KEY})
-                await lock_conn.commit()
-            log.info("engine_leader_released", engine_id=str(engine_id))
+                async with asyncio.timeout(timeout_s):
+                    await lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LEADER_LOCK_KEY})
+                    await lock_conn.commit()
+                    released = True
+            if not released:  # a hanging session: drop it, and Postgres frees the lock when it ends
+                with contextlib.suppress(Exception):
+                    await lock_conn.invalidate()
+            log.info("engine_leader_released", engine_id=str(engine_id), unlocked=released)
+    return True
+
+
+async def _warn_if_work_overdue(engine: AsyncEngine, last_warned: float) -> float:
+    """On standby: work overdue by more than `_STALL_GRACE` means the session holding lock 42 isn't doing it
+    (a hung leader, an action failing every tick, or another role holding the key). Warn at most every
+    `_STALL_WARN_EVERY_S`, with the holder's pid and role (no personal data); returns when it last warned."""
+    if time.monotonic() - last_warned < _STALL_WARN_EVERY_S:
+        return last_warned
+    async with engine.connect() as conn:
+        work = await due_work(conn, timedelta(0))
+        late = [work.now - d.at for d in work.items if work.now - d.at > _STALL_GRACE]
+        if not late:
+            return last_warned
+        holder = (await conn.execute(_LOCK_HOLDER, {"k": LEADER_LOCK_KEY})).first()
+    log.warning(
+        "engine_work_overdue",
+        overdue=len(late),
+        oldest_overdue_ms=int(max(late).total_seconds() * 1000),
+        holder_pid=None if holder is None else int(holder.pid),
+        holder_role=None if holder is None else holder.usename,
+    )
+    return time.monotonic()
 
 
 async def main() -> None:

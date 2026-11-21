@@ -88,6 +88,8 @@ class Settings(BaseSettings):
     engine_tick_s: float = Field(default=1.0, ge=0.05, le=10.0)
     engine_close_delay_ms: int = Field(default=50, ge=0, le=1000)
     engine_standby_poll_s: float = Field(default=1.0, ge=0.05, le=60.0)
+    # Postgres ends the leader-lock session after this long without a statement (a hung leader frees lock 42)
+    engine_lock_idle_timeout_s: float = Field(default=30.0, ge=1.0, le=600.0)
     engine_max_concurrency: int = Field(default=8, ge=1, le=64)  # actions at once (one pool conn each)
     relay_batch: int = Field(default=500, ge=1, le=5000)  # outbox rows per relay transaction (TDD §5.4)
     relay_idle_ms: int = Field(default=50, ge=1, le=5000)  # relay poll interval when the outbox is empty
@@ -129,6 +131,8 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _production_guards(self) -> Settings:
+        if self.engine_lock_idle_timeout_s < 3 * self.engine_tick_s:
+            raise ValueError("ENGINE_LOCK_IDLE_TIMEOUT_S must be at least 3 ticks (ENGINE_TICK_S)")
         if self.refresh_token_ttl_s > self.session_max_age_s:
             raise ValueError("REFRESH_TOKEN_TTL_S must not exceed SESSION_MAX_AGE_S")
         if self.share_url_template.count("{drop_id}") != 1 or not self.share_url_template.startswith(

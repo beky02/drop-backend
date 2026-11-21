@@ -314,7 +314,8 @@ async def test_engine_rearm_floor_and_nothing_armed_after_drain() -> None:
     db = create_engine("postgresql+asyncpg://nobody:x@127.0.0.1:1/none", pool_size=1, max_overflow=0)
     leader = engine.Leader(db, settings, uuid.uuid4())
     drop = uuid.uuid4()
-    now_ms = int(time.time() * 1000)  # offset 0 until a tick: this process's clock is the DB estimate
+    now_ms = int(leader._db_now_ms())  # before a tick: the wall clock stands in for the DB clock
+    assert abs(now_ms - time.time() * 1000) < 1000
     leader._record(Outcome("close", drop, "NOT_DUE", "deadline moved", next_due=from_ms(now_ms - 500)))
     fire_ms, handle = leader._timers[("close", drop)]
     assert fire_ms >= now_ms + 10
@@ -326,6 +327,36 @@ async def test_engine_rearm_floor_and_nothing_armed_after_drain() -> None:
     assert not leader._timers
     assert not leader._running
     await db.dispose()
+
+
+class _HangingConn:
+    async def execute(self, *_: object) -> None:
+        await asyncio.sleep(3600)
+
+    async def commit(self) -> None:  # pragma: no cover - never reached
+        raise AssertionError
+
+
+async def test_engine_lock_check_that_hangs_counts_as_lost() -> None:
+    """B07 review: a lock session that stops answering (a partitioned network) is a lost lock, in time."""
+    started = time.monotonic()
+    assert await engine.lock_alive(_HangingConn(), 0.1) is False  # type: ignore[arg-type]
+    assert time.monotonic() - started < 1
+
+
+def test_engine_lock_session_settings() -> None:
+    settings = Settings(_env_file=None, drop_env="test", engine_lock_idle_timeout_s=12.5)
+    assert engine.lock_session_settings(settings) == {
+        "tcp_keepalives_idle": "5",
+        "tcp_keepalives_interval": "2",
+        "tcp_keepalives_count": "3",
+        "tcp_user_timeout": "10000",
+        "idle_session_timeout": "12500",
+    }
+    assert engine.alive_timeout_s(settings) == 2.0
+    assert engine.alive_timeout_s(Settings(_env_file=None, drop_env="test", engine_tick_s=5)) == 10.0
+    with pytest.raises(ValidationError, match="ENGINE_LOCK_IDLE_TIMEOUT_S"):
+        Settings(_env_file=None, drop_env="test", engine_tick_s=5, engine_lock_idle_timeout_s=10)
 
 
 @pytest.mark.parametrize(
