@@ -27,7 +27,8 @@ approval" and `NEEDS_APPROVAL`, without saying how they fit. The ADR-009 amendme
      approval `FOR UPDATE`, the checks, PENDING → APPROVED, the command (and, for a cancel, every refund), the
      audit row naming both → **200 `AdminDropRow`**. Any refusal rolls it all back and leaves the request PENDING.
   3. `NEEDS_APPROVAL` (409) answers an admin approving their own request, or approving the cancel of a drop they
-     created or published (found in the hash-chained audit log). The scheduler may request a cancel.
+     created (found in the hash-chained audit log; plan D29: PRD §8's "schedule" is the scheduler form, i.e.
+     creating the drop). The creator may request a cancel, and the publisher may approve one.
   4. `INVALID_STATE` (409): the command doesn't apply (any more), you already have a request pending for it,
      the approval expired, was used or was set aside. 422: an `approvalId` that isn't a UUID, doesn't exist, or
      is for another drop or command.
@@ -44,10 +45,9 @@ approval" and `NEEDS_APPROVAL`, without saying how they fit. The ADR-009 amendme
 - Roles: ADMIN and OPS request and approve drop commands.
 
 ## Consequences
-- With two admins, the one who scheduled a drop requests its cancel and the other approves. **But when one
-  admin created the drop and the other published it, neither may approve its cancel**: a third ADMIN/OPS
-  account is needed (D9 bars both acts). Keep at least three, or have one admin both create and publish.
-  Relaxing D9 to the creator only (or the publisher only) is a product call.
+- Two admins can always cancel a drop: its creator requests, the other approves, whoever published it. (D9
+  first barred the publisher too, which left no way to cancel a drop when two admins split creating and
+  publishing; D29 narrowed it to the creator.)
 - A reason is public or permanent, so every reason goes through one check (`redaction.public_text_problem`, in
   the API, `approvals` and the cancel writer): NFKC, then no digit runs of 7+ whatever separates them, emails
   (also "(at)"), links, or control and format characters.

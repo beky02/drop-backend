@@ -8,7 +8,7 @@
 - **Contract 0.4.0 → 0.5.0** (committed before the code; CHANGELOG with **Frontend** notes):
   - `POST /admin/drops/{dropId}/{pause|resume|cancel}`: the two-admin flow. The first command answers **202
     `AdminApproval`** (PENDING, 15 min); another admin repeats it with `approvalId` → 200 `AdminDropRow`. 409
-    `NEEDS_APPROVAL` (own request; the cancel of a drop you created or published), 409 `INVALID_STATE` (wrong
+    `NEEDS_APPROVAL` (own request; the cancel of a drop you created), 409 `INVALID_STATE` (wrong
     state, deadline passed, your request already pending, expired, used or set aside), 422, 503 +
     `Retry-After`. `approvalId` is `format: uuid`. The requester's pause/cancel reason is public.
   - `AdminApproval` schema; `AdminDropRow.pendingApprovals` (required).
@@ -96,12 +96,13 @@ timers (the concurrency review flagged the second one too).
 
 All four reviewer agents ran on the full diff (`main...task/B07`). None found a HIGH issue in the money,
 locking or security code; the contract review found one HIGH in the WS rules. Every finding was fixed or is a
-named follow-up. The decisions this took are in `plan.md` §7 (D20–D29), open to veto.
+named follow-up. The decisions this took are in `plan.md` §7 (D20–D29), decided on 21 Nov (the user left the
+open calls to me).
 
 | Reviewer | Finding | Severity | Outcome |
 |---|---|---|---|
 | contract-keeper | "Clients dedupe on seq" would drop lifecycle messages, which carry the last bid's seq | HIGH | **Fixed** (D20): only `bid` is deduped and gap-checked; lifecycle messages are always applied. Schema, CHANGELOG (**Frontend**), B08 hand-off, ADR-012 |
-| contract-keeper | POSTPONED stays first in `upcoming` forever | MEDIUM | **Fixed** (D21, product call): listed under `results` |
+| contract-keeper | POSTPONED stays first in `upcoming` forever | MEDIUM | **Fixed** (D21): listed under `results` |
 | contract-keeper | `isLeader` true on a cancelled drop | LOW | **Fixed** (D22), tested |
 | contract-keeper | **Frontend** markers missing; publish's 422 for old drafts; `errors[].type` strings; `AdminApproval` times not checked as ms UTC | LOW | **Fixed** (CHANGELOG, contract descriptions, `DATE_FIELDS`) |
 | security-privacy | One admin, or a stolen token, holds a command's only pending slot | MEDIUM | **Fixed** (D23): one pending request per admin; the others are set aside (`SUPERSEDED`) when one applies |
@@ -110,7 +111,7 @@ named follow-up. The decisions this took are in `plan.md` §7 (D20–D29), open 
 | security-privacy | Relay warning hides the error type | LOW | **Fixed**: `exc_type` (never the message), tested |
 | security-privacy | Production accepts an open or default `REDIS_URL` | LOW | **Fixed** (D27): explicit, with credentials; TLS recommended |
 | security-privacy | Any role can hold lock 42 silently; a hung leader keeps it | LOW | **Fixed** (D25): `engine_work_overdue` with the holder's pid; `idle_session_timeout` |
-| security-privacy | D9 untested with a creator and a publisher who differ; two admins then can't cancel | LOW | **Test added**; the trap documented (ADR-013, D29: product call) |
+| security-privacy | D9 untested with a creator and a publisher who differ; two admins then can't cancel | LOW | **Fixed** (D29): only the creator is barred, so two admins can always cancel; both directions tested |
 | concurrency-clock | Lock 42 outlives an unplugged or frozen leader (no keepalive) | MEDIUM | **Fixed** (D25): keepalives, `tcp_user_timeout`, `idle_session_timeout`, a time limit on the lock check; the idle case tested end to end |
 | concurrency-clock | Timers late by the extra round trips; a wall-clock jump can spin re-arms | LOW | **Fixed**: offset from one warm round trip on the monotonic clock; a 10 ms re-arm floor (unit-tested) |
 | concurrency-clock | Actions can still run after a step-down | LOW | **Fixed**: nothing is armed or launched after `drain` (unit-tested) |
@@ -162,8 +163,8 @@ the admin's public reason only; contract drift none; golden files byte-identical
 - **drop-frontend (CLAUDE.md rule 8):** sync contract **0.5.0** and the new generated
   `contracts/golden/resume_cases.csv`; every item marked **Frontend** in the CHANGELOG (the seq rule, `postponed`,
   POSTPONED under `results`, `isLeader`, the admin console's 202 / Approve flow and reason rules).
-- **Product calls:** D21 (where POSTPONED is listed), D29 (D9 with two admins: keep three ADMIN/OPS accounts, or
-  relax D9), D3 (the 30-minute lead), D17 (a very late start still starts).
+- **Decided, open calls** (21 Nov, left to me): D21 keeps POSTPONED under `results`; D29 bars only the creator
+  from approving a cancel; D3 (the 30-minute lead) and D17 (a very late start still starts) stay as approved.
 - **B08:** forward the lifecycle messages adding `serverTime`; never dedupe them on seq; a PAUSED snapshot freezes
   the phase (spec hand-off).
 - **B10:** result and refund notices from `drop.closed`, `drop.postponed`, `drop.cancelled`, read from the outbox
@@ -176,5 +177,5 @@ the admin's public reason only; contract drift none; golden files byte-identical
   690 ms); purging published outbox rows; a "deadlines never decrease" trigger; Redis TLS; the failover
   runbook.
 - **Ops:** one leader and one standby, each with a direct TCP connection to Postgres (keepalives need it); at
-  least three ADMIN/OPS accounts.
+  least two ADMIN/OPS accounts (every pause, resume and cancel needs two).
 - Still open from B06: the 5 ms bid-transaction criterion (an xfail with its numbers in every `make verify`).
