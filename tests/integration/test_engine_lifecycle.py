@@ -228,6 +228,26 @@ async def test_funding_gate_passes_once(rig: ApiRig) -> None:
     assert [r.action for r in await _audit(rig.engine, drop)] == ["drop.funding_gate"]
 
 
+async def test_funding_gate_once_with_two_engines(rig: ApiRig, clean_db: DbUrls) -> None:
+    """Concurrency review: two acting engines run the gate once (`funding_checked_at` under the drop lock)."""
+    drop = await _drop(
+        rig.engine,
+        start_in=timedelta(minutes=30, seconds=1),
+        entry_fee_santim=0,
+        min_registrations=2,
+    )
+    await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2)
+
+    async def checked() -> bool:
+        return (await _row(rig.engine, drop)).funding_checked_at is not None
+
+    async with running_engine(clean_db), running_engine(clean_db):  # two engines, both acting
+        await wait_until(checked, within=10, what="the funding gate")
+        await asyncio.sleep(1.0)  # both kept ticking
+    assert (await _row(rig.engine, drop)).status == "SCHEDULED"
+    assert [r.action for r in await _audit(rig.engine, drop)] == ["drop.funding_gate"]
+
+
 async def test_gate_not_before_t_minus_30(rig: ApiRig) -> None:
     drop = await _drop(rig.engine, start_in=timedelta(minutes=31), min_registrations=5)
     outcome = await run_action(rig.engine, "gate", drop)

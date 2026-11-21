@@ -133,11 +133,15 @@ async def test_cancel_vs_bids(rig: ApiRig) -> None:
 
 
 async def test_overlapping_cancels_and_postpones_no_deadlock(rig: ApiRig) -> None:
+    """Also racing them (concurrency review): the same users bid in a fourth drop and join a fifth, each
+    holding one wallet at a time, so the refunds' user-id order can't form a cycle with them."""
     bidders = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 20, balance_santim=FUNDS)
     users = [b.user_id for b in bidders]
     one = await _drop_with(rig, bidders, live=True)
     two = await _drop_with(rig, list(reversed(bidders)), live=False)  # joined in the other order
     three = await _drop_with(rig, bidders[::-1], live=True)
+    four = await _drop_with(rig, bidders, live=True)  # stays LIVE: bids race the refunds
+    five = await _drop_with(rig, [], live=False)  # stays SCHEDULED: joins race the refunds
     for i, b in enumerate(bidders):  # bids in both live drops
         assert (await post_bid(rig.client, b, one, 1)).status_code == 201
         assert (await post_bid(rig.client, bidders[-1 - i], three, 1)).status_code == 201
@@ -150,10 +154,19 @@ async def test_overlapping_cancels_and_postpones_no_deadlock(rig: ApiRig) -> Non
             ),
             {"d": two},
         )
-    results = await asyncio.gather(
-        _cancel(rig.engine, one), run_action(rig.engine, "gate", two), _cancel(rig.engine, three)
+    racing = [post_bid(rig.client, b, four, 1) for b in bidders] + [
+        rig.client.post(f"/v1/drops/{five}/registrations", headers=b.headers()) for b in bidders
+    ]
+    lifecycle, raced = await asyncio.gather(
+        asyncio.gather(
+            _cancel(rig.engine, one), run_action(rig.engine, "gate", two), _cancel(rig.engine, three)
+        ),
+        asyncio.gather(*racing),
     )
-    assert results[1].detail == "POSTPONED"
+    assert lifecycle[1].detail == "POSTPONED"
+    codes = [r.status_code for r in raced]
+    assert set(codes) <= {201, 503}, codes  # 503: a lock wait ran out (no deadlock, nothing written)
+    assert codes.count(201) >= len(bidders)  # most got through while the refunds ran
     async with rig.engine.connect() as conn:
         statuses = [
             r.status
@@ -162,7 +175,18 @@ async def test_overlapping_cancels_and_postpones_no_deadlock(rig: ApiRig) -> Non
             )
         ]
     assert sorted(statuses) == ["CANCELLED", "CANCELLED", "POSTPONED"]
-    assert await _balances(rig.engine, users) == dict.fromkeys(users, FUNDS)
+    async with rig.engine.connect() as conn:  # what the users still spend: drop four's and five's fees only
+        spent = {
+            r.user_id: int(r.spent)
+            for r in await conn.execute(
+                text(
+                    "SELECT user_id, -sum(amount_santim) AS spent FROM ledger_entries WHERE ref_id = ANY(:d) "
+                    "OR ref_id IN (SELECT id FROM bids WHERE drop_id = :four) GROUP BY user_id"
+                ),
+                {"d": [four, five], "four": four},
+            )
+        }
+    assert await _balances(rig.engine, users) == {u: FUNDS - spent.get(u, 0) for u in users}
     async with snapshot(rig.engine) as conn:
         assert await check_all(conn) == []
 

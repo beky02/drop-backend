@@ -1,9 +1,11 @@
 """B07 criterion 1: close latency (deadline → `closed` in the outbox) p95 < 1 s over 100 test drops.
 
-The engine runs in-process (real ticks, timers and relay). Latency per drop = the `created_at` of its `closed`
-outbox row (the close transaction's `clock_timestamp()`) − its `deadline_at`. Half the drops get bids first,
-through the API, so the closes include awards; the bids leave the deadlines where they are (1 s reset, far
-earlier than the deadline). Numbers go to `build/close_latency.json` for the report.
+The engine runs in-process (real ticks, timers and relay). Latency per drop = the `at` of its `drop.closed`
+audit row − its `deadline_at`. The audit row is the close transaction's last write, taken after the global
+audit lock, so the number includes that lock's queue (a burst) and stops just short of the commit; the
+`closed` outbox row is written earlier in the same transaction (concurrency review). Half the drops get bids
+first, through the API, so the closes include awards; the bids leave the deadlines where they are (1 s reset,
+far earlier than the deadline). Numbers go to `build/close_latency.json` for the report.
 """
 
 from __future__ import annotations
@@ -83,16 +85,18 @@ async def _latencies(engine: AsyncEngine, drops: list[uuid.UUID]) -> list[int]:
         rows = list(
             await conn.execute(
                 text(
-                    "SELECT d.id, o.created_at, d.deadline_at, d.closed_at FROM drops d "
+                    "SELECT d.id, a.at, d.deadline_at, d.closed_at FROM drops d "
                     "JOIN outbox o ON o.topic = 'drop.' || d.id AND o.payload->>'type' = 'closed' "
+                    "JOIN audit_log a ON a.entity = 'drop' AND a.entity_id = d.id "
+                    "AND a.action = 'drop.closed' "
                     "WHERE d.id = ANY(:d)"
                 ),
                 {"d": drops},
             )
         )
-    assert len(rows) == len(drops) == len({r.id for r in rows})  # one `closed` event per drop
+    assert len(rows) == len(drops) == len({r.id for r in rows})  # one `closed` event and close audit per drop
     assert all(r.closed_at == r.deadline_at for r in rows)  # TDD §5.3
-    return sorted(to_ms(r.created_at) - to_ms(r.deadline_at) for r in rows)
+    return sorted(to_ms(r.at) - to_ms(r.deadline_at) for r in rows)
 
 
 async def _check_closed(engine: AsyncEngine, drops: list[uuid.UUID], with_bids: set[uuid.UUID]) -> None:
