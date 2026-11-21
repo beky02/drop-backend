@@ -21,6 +21,7 @@ from app.shared.config import Settings
 from app.shared.db import create_engine
 from app.shared.ids import uuid7
 from app.shared.logging import REDACTED, RequestIdMiddleware, configure_logging, get_logger
+from app.shared.redaction import public_text_problem
 
 
 # ---------------------------------------------------------------- ids
@@ -54,6 +55,9 @@ def test_production_requires_explicit_db_urls(monkeypatch: pytest.MonkeyPatch) -
         Settings(_env_file=None)
     for name in ("DATABASE_URL", "DATABASE_MIGRATOR_URL", "DATABASE_READONLY_URL"):
         monkeypatch.setenv(name, "postgresql+asyncpg://u:s3cret@db.internal:5432/drop")
+    monkeypatch.setenv(
+        "REDIS_URL", "rediss://:s3cret@redis.internal:6380/0"
+    )  # B07: explicit, with credentials
     _production_keys(monkeypatch)
     assert Settings(_env_file=None).drop_env == "production"
     monkeypatch.setenv(
@@ -87,6 +91,9 @@ def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SMS_MODE", "gateway")
     for name in ("DATABASE_URL", "DATABASE_MIGRATOR_URL", "DATABASE_READONLY_URL"):
         monkeypatch.setenv(name, "postgresql+asyncpg://u:s3cret@db.internal:5432/drop")
+    monkeypatch.setenv(
+        "REDIS_URL", "rediss://:s3cret@redis.internal:6380/0"
+    )  # B07: explicit, with credentials
     _production_keys(monkeypatch)
 
 
@@ -392,4 +399,56 @@ def test_rate_limit_key_secret_required_outside_dev(monkeypatch: pytest.MonkeyPa
     _production_env(monkeypatch)
     monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", value)
     with pytest.raises(ValidationError, match="RATE_LIMIT_KEY_SECRET"):
+        Settings(_env_file=None)
+
+
+# ---------------------------------------------------------------- public text (B07 security review)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "call 0911,234,567",
+        "call 0911*234*567",
+        "call 0911    234    567",
+        "call +251 (0) 911 223 344",
+        "call \uff10\uff19\uff11\uff11\uff12\uff13\uff14\uff15\uff16\uff17",  # full-width digits (NFKC)
+        "mail abebe\uff20gmail.com",  # full-width @
+        "mail abebe@gmail.com",
+        "mail abebe (at) gmail dot com",
+        "mail abebe [AT] gmail",
+        "see https://t.me/someone",
+        "see WWW.example.com",
+        "pause \u202edesrever",  # bidi override (Cf)
+        "zero\u200bwidth",  # zero-width space (Cf)
+        "pause now\x00please",  # NUL (Cc): Postgres would refuse it with a 500
+        "tab\there",
+    ],
+)
+def test_public_text_refuses_contacts_and_control_characters(text: str) -> None:
+    assert public_text_problem(text) is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the supplier could not deliver",
+        "postponed: ETB 1,000 short of the target",
+        "resume at 18:00 Addis time",
+        "room 12 at 3 pm, then 45 more minutes",
+        "\u12a0\u1245\u122b\u1262\u12cd \u121d\u122d\u1271\u1295 \u12a0\u120b\u12f0\u1228\u1230\u121d",
+        "two lines\nare fine",
+    ],
+)
+def test_public_text_allows_ordinary_reasons(text: str) -> None:
+    assert public_text_problem(text) is None
+
+
+def test_production_requires_an_explicit_redis_url_with_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B07 security review: the relay publishes private user events (balance, spend)."""
+    _production_env(monkeypatch)
+    assert Settings(_env_file=None).redis_url.startswith("rediss://")
+    monkeypatch.delenv("REDIS_URL")
+    with pytest.raises(ValidationError, match="REDIS_URL must be set explicitly"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("REDIS_URL", "redis://redis.internal:6379/0")
+    with pytest.raises(ValidationError, match="REDIS_URL must carry credentials"):
         Settings(_env_file=None)

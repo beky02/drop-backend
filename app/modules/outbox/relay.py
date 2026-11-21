@@ -79,6 +79,7 @@ class RelayResult:
     claimed: int
     published: int
     failed: bool
+    error: Exception | None = None  # the failed publish's error (logged with safe fields only)
 
 
 async def relay_once(
@@ -87,6 +88,7 @@ async def relay_once(
     """Publish up to `batch` unpublished rows in id order and mark the ones that went out."""
     published: list[int] = []
     failed = False
+    error: Exception | None = None
     started = time.monotonic()
     async with tx(engine) as conn:
         rows = list((await conn.execute(_CLAIM, {"n": batch})).all())
@@ -99,15 +101,16 @@ async def relay_once(
                 continue
             try:
                 await publisher.publish(channel, row.payload)
-            except Exception:  # any publish failure: keep the rest for the next try
+            except Exception as exc:  # any publish failure: keep the rest for the next try
                 failed = True
+                error = exc
                 break
             published.append(int(row.id))
             if time.monotonic() - started > budget_s:
                 break
         if published:
             await conn.execute(_MARK, {"ids": published})
-    return RelayResult(len(rows), len(published), failed)
+    return RelayResult(len(rows), len(published), failed, error)
 
 
 async def run_relay(
@@ -130,8 +133,9 @@ async def run_relay(
             await _wait(stop, retry_s)
             continue
         if result.failed:
-            if not down:
-                log.warning("relay_redis_unavailable")
+            if not down:  # the error type tells an outage from an auth, ACL or TLS problem (one row or all)
+                fields = safe_error_fields(result.error) if result.error is not None else {}
+                log.warning("relay_redis_unavailable", **fields)
                 down = True
             await _wait(stop, retry_s)
             continue

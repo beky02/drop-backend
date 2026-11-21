@@ -10,6 +10,7 @@ import ipaddress
 from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar, Final, Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -158,6 +159,14 @@ class Settings(BaseSettings):
                 url = getattr(self, name)
                 if name not in self.model_fields_set or ":drop@" in url or "@localhost" in url:
                     raise ValueError(f"{name.upper()} must be set explicitly in production (no dev default)")
+            # B07: the relay publishes private `user:<id>` events (balance, spend): no open Redis
+            redis = urlsplit(self.redis_url)
+            if "redis_url" not in self.model_fields_set or redis.hostname in (None, "localhost", "127.0.0.1"):
+                raise ValueError("REDIS_URL must be set explicitly in production (no dev default)")
+            if not redis.password:
+                raise ValueError(
+                    "REDIS_URL must carry credentials in production (the relay sends private events)"
+                )
             for name in self._KEY_PATHS:
                 path = getattr(self, name)
                 if path is None or _is_dev_key(path):

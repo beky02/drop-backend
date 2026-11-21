@@ -38,6 +38,7 @@ from app.modules.drops import repo
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
 from app.shared.outbox import DROPS_TOPIC, enqueue
+from app.shared.redaction import public_text_problem
 
 Bucket = Literal["live", "upcoming", "results"]
 BUCKETS: Final[dict[str, tuple[tuple[str, ...], bool]]] = {  # statuses, descending
@@ -639,7 +640,11 @@ async def mark_resumed(
 
 
 async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str, now: datetime) -> None:
-    """→ CANCELLED; refused (a caller bug) for a LIVE drop whose deadline has passed at `now` (plan D10)."""
+    """→ CANCELLED; refused (a caller bug) for a LIVE drop whose deadline has passed at `now` (plan D10).
+    The reason is public (`DropResult.cancelReason`): nothing personal."""
+    problem = public_text_problem(reason)
+    if problem is not None:
+        raise ValueError(f"a cancel reason must not contain {problem}")
     _changed(await repo.mark_cancelled(conn, drop_id, reason, now), "CANCELLED")
 
 

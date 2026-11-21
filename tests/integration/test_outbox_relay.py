@@ -142,6 +142,9 @@ async def test_redis_down_rows_wait_then_catch_up(app_engine: AsyncEngine) -> No
         await asyncio.wait_for(task, timeout=5)
     events = [e["event"] for e in logs]
     assert events.count("relay_redis_unavailable") == 1 and "relay_redis_back" in events  # one warning
+    (down,) = [e for e in logs if e["event"] == "relay_redis_unavailable"]
+    assert down["exc_type"] == "ConnectionError"  # an outage, told apart from an auth or ACL error
+    assert "redis is down" not in str(down)  # the type, never the message (rule 11)
     assert all(
         "payload" not in e and "message" not in e for e in logs
     )  # rule 11: nothing of the events logged

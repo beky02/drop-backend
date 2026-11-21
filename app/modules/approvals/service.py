@@ -32,6 +32,7 @@ from app.modules.approvals import repo
 from app.shared.db import sqlstate_of
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
+from app.shared.redaction import public_text_problem
 
 Kind = Literal["DROP_PAUSE", "DROP_RESUME", "DROP_CANCEL", "ADMIN_ADJUSTMENT"]
 Command = Literal["pause", "resume", "cancel"]
@@ -88,8 +89,12 @@ def _approval(row: Any) -> Approval:
 
 
 def _check_reason(reason: str, name: str) -> None:
+    """5-500 characters, nothing personal (the API checks this too; this covers every other caller)."""
     if not isinstance(reason, str) or not 5 <= len(reason) <= 500:
         raise ValueError(f"{name} must be 5-500 characters")
+    problem = public_text_problem(reason)
+    if problem is not None:
+        raise ValueError(f"{name} must not contain {problem}")
 
 
 def _check_ttl(ttl: timedelta) -> None:

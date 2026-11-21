@@ -8,22 +8,18 @@ list lengths are capped only so a request stays small.
 
 from __future__ import annotations
 
-import re
 import uuid
-from typing import Any, Final, Self
+from typing import Any, Self
 
 from pydantic import Field, field_validator, model_validator
 
 from app.core.clock import Phase
 from app.modules.approvals.interface import Approval
 from app.modules.drops.interface import DraftSpec, DropView
-from app.shared.redaction import scrub
+from app.shared.redaction import public_text_problem
 from app.shared.schemas import ApiDateTime, ApiInput, ApiModel, ApiUuid, UtcMs
 
 MAX_LIST_ITEMS = 50
-# Security review L3: the redaction regex knows the usual phone spellings only. The reason is permanent
-# (hash-chained audit), so refuse any run of 7+ digits with light separators (any script's digits) and emails.
-_DIGIT_RUN: Final = re.compile(r"\d(?:[\s\-./_()+]{0,3}\d){6,}")
 
 
 class PhaseIn(ApiInput):
@@ -61,10 +57,13 @@ class AdminActionIn(ApiInput):
     @field_validator("reason")
     @classmethod
     def _no_personal_data(cls, reason: str) -> str:
-        # it goes into the hash-chained audit log, which can never be erased (rule 11)
-        if scrub({"reason": reason}) != {"reason": reason} or _DIGIT_RUN.search(reason) or "@" in reason:
+        # it goes into the hash-chained audit log, which can never be erased (rule 11), and a pause or cancel
+        # reason is shown to users (B07)
+        problem = public_text_problem(reason)
+        if problem is not None:
             raise ValueError(
-                "the reason must not contain phone numbers, long digit runs, emails or other personal data"
+                f"the reason must not contain {problem}: no phone numbers, long digit runs, emails, links or "
+                "other personal data"
             )
         return reason
 

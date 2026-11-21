@@ -247,6 +247,34 @@ async def test_cancel_not_approved_by_its_scheduler(rig: ApiRig) -> None:
     assert (await _row(rig.engine, drop)).cancel_reason == "the product failed its check"
 
 
+async def test_cancel_not_approved_by_its_creator_or_its_publisher(rig: ApiRig) -> None:
+    """Security review: D9 covers both acts when two admins split them. With only those two admins, a cancel
+    can't be approved at all (a third admin approves; ADR-013)."""
+    created = await rig.client.post(
+        "/v1/admin/drops",
+        json=await rig.drop_body(entry_fee_santim=0),
+        headers=rig.admin_headers(sub=ADMIN_A),
+    )
+    assert created.status_code == 201, created.text
+    drop = created.json()["id"]
+    published = await rig.client.post(
+        f"/v1/admin/drops/{drop}/publish",
+        json={"reason": "scheduled by B"},
+        headers=rig.admin_headers(sub=ADMIN_B),
+    )
+    assert published.status_code == 200, published.text
+    asked = await rig.command(drop, "cancel", reason="the product failed its check", sub=ADMIN_A)
+    assert asked.status_code == 202  # the creator may ask
+    for scheduler in (ADMIN_A, ADMIN_B):  # A also made the request; B published it
+        _problem(
+            await rig.command(drop, "cancel", approval_id=asked.json()["approvalId"], sub=scheduler),
+            409,
+            "NEEDS_APPROVAL",
+        )
+    done = await rig.command(drop, "cancel", approval_id=asked.json()["approvalId"], sub=ADMIN_C)
+    assert (done.status_code, done.json()["status"]) == (200, "CANCELLED")
+
+
 async def test_scheduler_may_request_a_cancel(rig: ApiRig) -> None:
     drop = await rig.scheduled_drop(entry_fee_santim=0)
     asked = await rig.command(drop, "cancel", reason="I scheduled it by mistake", sub=DEV_ADMIN_ID)
@@ -291,9 +319,6 @@ async def test_used_approval_409(rig: ApiRig) -> None:
         await rig.command(drop, "pause", approval_id=asked["approvalId"], sub=ADMIN_C), 409, "INVALID_STATE"
     )
     assert "already used" in body["detail"]
-
-
-ADMIN_C = uuid.UUID("00000000-0000-4000-8000-0000000000ac")
 
 
 async def test_second_request_while_one_is_pending_409(rig: ApiRig) -> None:
@@ -415,7 +440,24 @@ async def test_roles_403(rig: ApiRig, role: str) -> None:
     _problem(await rig.command(drop, "pause", sub=ADMIN_A, role=role), 403, "FORBIDDEN")
 
 
-@pytest.mark.parametrize("reason", ["call +251 911 223 344", "mail ops@example.com", "id 1234567"])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "call +251 911 223 344",
+        "mail ops@example.com",
+        "id 1234567",
+        "call 0911,234,567",  # B07 security review: separators the B05 rule missed
+        "call 0911*234*567",
+        "call 0911    234    567",
+        "call ０９１１２３４５６７",  # full-width digits
+        "mail ops＠example.com",  # full-width @
+        "mail ops (at) example dot com",
+        "see https://t.me/someone",
+        "see www.example.com",
+        "pause \u202edesrever",  # a bidi override
+        "pause now\x00please",  # NUL: a 422, not a database error
+    ],
+)
 async def test_reason_with_personal_data_422(rig: ApiRig, reason: str) -> None:
     drop = await live_drop(rig.engine)
     _problem(await rig.command(drop, "pause", reason=reason, sub=ADMIN_A), 422, "VALIDATION")

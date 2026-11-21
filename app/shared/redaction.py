@@ -17,6 +17,7 @@ It is a safety net, not a licence: don't put these values in logs or exceptions 
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from typing import Any, Final
 
@@ -145,6 +146,32 @@ def scrub(value: Any) -> Any:
     if isinstance(value, bytes | bytearray):
         return scrub_text(bytes(value).decode("utf-8", errors="replace"))
     return scrub_text(repr(value))  # dataclasses, exceptions, …: what the renderer would print
+
+
+# B07 security review: text that is public (a pause / cancel reason) or kept for good (the hash-chained
+# audit log). After NFKC (full-width digits and "＠" count), 7+ digits with up to 3 non-letters between each
+# one are a phone number in any spelling (commas, stars, runs of spaces); "(at)" and links count as contacts.
+_DIGITS_WITH_GAPS: Final = re.compile(r"\d(?:[\W_]{0,3}\d){6,}")
+_SPELLED_AT: Final = re.compile(r"[(\[{]\s*at\s*[)\]}]", re.IGNORECASE)
+_LINK: Final = re.compile(r"://|\bwww\.", re.IGNORECASE)
+
+
+def public_text_problem(value: str) -> str | None:
+    """What makes `value` unfit for a public or permanent record, or None: control or format characters
+    (NUL, bidi overrides; a newline is fine), a phone number or another long run of digits, an email (also
+    spelled "(at)"), a link, or anything `scrub` would redact."""
+    text = unicodedata.normalize("NFKC", value)
+    if any(unicodedata.category(c) in ("Cc", "Cf") and c != "\n" for c in text):
+        return "control or formatting characters"
+    if _DIGITS_WITH_GAPS.search(re.sub(r"\s+", " ", text)):
+        return "a phone number or another long run of digits"
+    if "@" in text or _SPELLED_AT.search(text):
+        return "an email address"
+    if _LINK.search(text):
+        return "a link"
+    if scrub({"v": text}) != {"v": text}:
+        return "personal data"
+    return None
 
 
 def scrub_field(key: object, value: Any) -> Any:
