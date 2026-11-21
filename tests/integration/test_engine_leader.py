@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, MutableMapping
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from typing import Any
 
 import pytest
 import structlog
@@ -79,7 +80,7 @@ async def test_one_leader_one_standby_then_takeover(
                         status = (
                             await conn.execute(text("SELECT status FROM drops WHERE id = :d"), {"d": drop})
                         ).scalar_one()
-                    return status == "NO_WINNER"
+                    return bool(status == "NO_WINNER")
 
                 await wait_until(closed, within=10, what="the new leader to close a drop")
             finally:
@@ -87,7 +88,7 @@ async def test_one_leader_one_standby_then_takeover(
                 await asyncio.wait_for(task_b, timeout=30)
 
 
-async def _acquired_by(logs: list[dict[str, object]], engine_id: uuid.UUID) -> bool:
+async def _acquired_by(logs: list[MutableMapping[str, Any]], engine_id: uuid.UUID) -> bool:
     return any(e["event"] == "engine_leader_acquired" and e["engine_id"] == str(engine_id) for e in logs)
 
 

@@ -69,7 +69,7 @@ def test_channels() -> None:
 
 async def test_relay_publishes_in_id_order_to_channels(app_engine: AsyncEngine, redis_url: str) -> None:
     drop, user = uuid.uuid4(), uuid.uuid4()
-    events = [
+    events: list[tuple[str, dict[str, Any]]] = [
         (drop_topic(drop), {"type": "started", "dropId": str(drop), "seq": 0}),
         (user_topic(user), {"type": "you", "dropId": str(drop), "seq": 0, "balanceSantim": 500}),
         (DROPS_TOPIC, {"type": "drop.closed", "dropId": str(drop), "status": "NO_WINNER"}),
@@ -83,7 +83,7 @@ async def test_relay_publishes_in_id_order_to_channels(app_engine: AsyncEngine, 
     ids = await _enqueue(app_engine, *events)
     result = await relay_once(app_engine, RedisPublisher(redis, 1.0), batch=500)
     assert (result.claimed, result.published, result.failed) == (4, 4, False)
-    received = []
+    received: list[tuple[str, Any]] = []
     while len(received) < 4:
         message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=2)
         assert message is not None, received
@@ -193,6 +193,6 @@ async def test_redis_down_never_delays_closes(app_engine: AsyncEngine, clean_db:
         lags = [to_ms(r.created_at) - to_ms(r.deadline_at) for r in rows]
         unpublished = (
             await conn.execute(text("SELECT count(*) FROM outbox WHERE published_at IS NULL"))
-        ).scalar()
+        ).scalar_one()
     assert len(lags) == 5 and max(lags) < 1000, lags
     assert unpublished >= 5  # the events wait for Redis; the closes didn't
