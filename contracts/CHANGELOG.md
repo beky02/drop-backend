@@ -26,8 +26,10 @@ Minor bump (README rule: breaking while < 1.0). B07 implements the drop engine (
 - The route declares 503 `INTERNAL` + `Retry-After` (a lock wait). **Frontend (admin):** wait `Retry-After` seconds
   and retry with the same Idempotency-Key.
 - **The requester's `reason` of a pause or cancel is public**: users see it in WS `paused` / `cancelled` and in
-  `DropResult.cancelReason`. It is still refused if it holds personal data. **Frontend (admin):** label the field as
-  shown to users.
+  `DropResult.cancelReason`. It is still refused if it holds personal data, now more strictly, on every action (422
+  `VALIDATION`): 7 or more digits whatever separates them (commas, stars, runs of spaces; full-width digits count),
+  emails also spelled "(at)", links (`://`, `www.`), and control or format characters (NUL, bidi overrides; a
+  newline is fine). **Frontend (admin):** label the field as shown to users.
 - `publish` needs `startAt` at least **30 minutes** away (409 `INVALID_STATE`), and `POST /admin/drops` needs `startAt`
   at least 30 minutes ahead and `registrationOpensAt` at least 30 minutes before `startAt` (422 `VALIDATION`,
   `errors[].type` `guardrail.start_too_soon` / `guardrail.registration_after_funding_gate`). The funding gate counts

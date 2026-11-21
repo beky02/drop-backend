@@ -1035,7 +1035,8 @@ paths:
         The requester's `reason` of a pause or a cancel is shown to users (WS `paused` / `cancelled`,
         `DropResult.cancelReason`); the approver's `reason` is their note in the audit log. Every `reason` goes into
         the hash-chained audit log, which can't be erased: it must not contain phone numbers, runs of 7 or more
-        digits, emails or other personal data (422).
+        digits (whatever separates them, after Unicode NFKC), emails (also spelled "(at)"), links, control or
+        format characters, or other personal data (422).
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
