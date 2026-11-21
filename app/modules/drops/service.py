@@ -451,3 +451,183 @@ def share(drop: DropView, locale: str, url_template: str) -> tuple[str, str]:
     fee = FREE_TEXT[lang] if drop.entry_fee_santim == 0 else format_etb(drop.entry_fee_santim)
     text = SHARE_TEXT[lang].format(product=drop.product.name, when=when, fee=fee)
     return url_template.replace("{drop_id}", str(drop.id)), text
+
+
+# ------------------------------------------------------------------ B07: lifecycle (engine, admin commands)
+@dataclass(frozen=True, slots=True)
+class DropForLifecycle:
+    """The drop row as an engine or admin lifecycle transaction sees it under `FOR UPDATE` (B07). Clock
+    columns are ms-aligned (0001 CHECKs), so `core.clock.to_ms` is exact."""
+
+    id: uuid.UUID
+    status: str
+    registration_opens_at: datetime
+    start_at: datetime
+    ladder: tuple[Santim, ...]
+    phases: tuple[Phase, ...]
+    max_duration_s: int
+    min_registrations: int
+    entry_fee_santim: Santim
+    started_at: datetime | None
+    deadline_at: datetime | None
+    paused_at: datetime | None
+    paused_total_ms: int
+    last_seq: int
+    leader_user_id: uuid.UUID | None
+    last_bid_hash: bytes | None
+    genesis_hash: bytes | None
+    closed_at: datetime | None
+    funding_checked_at: datetime | None
+    phase_soon_index: int
+
+
+def _phases(raw: object) -> tuple[Phase, ...]:
+    return tuple(Phase(int(p["from_s"]), int(p["reset_s"])) for p in _json(raw))
+
+
+async def lock_for_lifecycle(conn: AsyncConnection, drop_id: uuid.UUID) -> DropForLifecycle | None:
+    """`FOR UPDATE` on the drop (TDD §5.3: transitions serialise with bids on this row), or None if there is
+    no such drop. Read the DB clock **after** this returns."""
+    row = await repo.lock_for_lifecycle(conn, drop_id)
+    if row is None:
+        return None
+    return DropForLifecycle(
+        id=row.id,
+        status=row.status,
+        registration_opens_at=row.registration_opens_at,
+        start_at=row.start_at,
+        ladder=tuple(Santim(int(f)) for f in row.fee_ladder_santim),
+        phases=_phases(row.phases),
+        max_duration_s=int(row.max_duration_s),
+        min_registrations=int(row.min_registrations),
+        entry_fee_santim=Santim(int(row.entry_fee_santim)),
+        started_at=row.started_at,
+        deadline_at=row.deadline_at,
+        paused_at=row.paused_at,
+        paused_total_ms=int(row.paused_total_ms),
+        last_seq=int(row.last_seq),
+        leader_user_id=row.leader_user_id,
+        last_bid_hash=None if row.last_bid_hash is None else bytes(row.last_bid_hash),
+        genesis_hash=None if row.genesis_hash is None else bytes(row.genesis_hash),
+        closed_at=row.closed_at,
+        funding_checked_at=row.funding_checked_at,
+        phase_soon_index=int(row.phase_soon_index),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class CommandPeek:
+    """An unlocked look at a drop for an admin's pause / resume / cancel request, with the DB clock."""
+
+    status: str
+    deadline_at: datetime | None
+    now: datetime
+
+
+async def peek_for_command(conn: AsyncConnection, drop_id: uuid.UUID) -> CommandPeek:
+    """No lock (a request changes nothing; the approval re-checks under the lock). 404 for a missing drop."""
+    row = await repo.peek_command(conn, drop_id)
+    if row is None:
+        raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
+    return CommandPeek(row.status, row.deadline_at, row.now)
+
+
+@dataclass(frozen=True, slots=True)
+class DueDrop:
+    """A SCHEDULED or LIVE drop as the engine's sweep sees it (no lock; every action re-checks under one)."""
+
+    id: uuid.UUID
+    status: str
+    start_at: datetime
+    funding_checked_at: datetime | None
+    started_at: datetime | None
+    deadline_at: datetime | None
+    paused_total_ms: int
+    phases: tuple[Phase, ...]
+    max_duration_s: int
+    phase_soon_index: int
+
+
+async def due_work(conn: AsyncConnection, scheduled_until: datetime) -> list[DueDrop]:
+    """Every LIVE drop, and every SCHEDULED drop with `start_at <= scheduled_until` (the caller adds the
+    funding gate's lead to its horizon). Unlocked."""
+    return [
+        DueDrop(
+            id=r.id,
+            status=r.status,
+            start_at=r.start_at,
+            funding_checked_at=r.funding_checked_at,
+            started_at=r.started_at,
+            deadline_at=r.deadline_at,
+            paused_total_ms=int(r.paused_total_ms),
+            phases=_phases(r.phases),
+            max_duration_s=int(r.max_duration_s),
+            phase_soon_index=int(r.phase_soon_index),
+        )
+        for r in await repo.due_work(conn, scheduled_until)
+    ]
+
+
+def _changed(ok: bool, what: str) -> None:
+    if not ok:  # the caller holds the row lock and checked the status: a miss is a caller bug
+        raise RuntimeError(f"drop row did not take {what} under its own lock (caller bug)")
+
+
+async def mark_gate_checked(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> None:
+    _changed(await repo.mark_gate_checked(conn, drop_id, now), "the funding check")
+
+
+async def mark_postponed(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> None:
+    _changed(await repo.mark_postponed(conn, drop_id, now), "POSTPONED")
+
+
+async def mark_live(
+    conn: AsyncConnection, drop_id: uuid.UUID, started: datetime, deadline: datetime, genesis: bytes
+) -> None:
+    """SCHEDULED → LIVE with the start, the first deadline and the genesis hash (kept if a bid filled it)."""
+    _changed(await repo.mark_live(conn, drop_id, started, deadline, genesis), "LIVE")
+
+
+async def mark_closed(conn: AsyncConnection, drop_id: uuid.UUID, status: str, now: datetime) -> datetime:
+    """LIVE → AWARDED / NO_WINNER with `closed_at = deadline_at` (TDD §5.3; only if `deadline_at <= now`).
+    Returns `closed_at`."""
+    if status not in ("AWARDED", "NO_WINNER"):
+        raise ValueError("a close goes to AWARDED or NO_WINNER")
+    closed_at = await repo.mark_closed(conn, drop_id, status, now)
+    if closed_at is None:  # the caller holds the row lock and saw it due: a miss is a caller bug
+        raise RuntimeError(f"drop row did not take {status} under its own lock (caller bug)")
+    return closed_at
+
+
+async def mark_phase_announced(conn: AsyncConnection, drop_id: uuid.UUID, index: int) -> None:
+    _changed(await repo.mark_phase_announced(conn, drop_id, index), "the phase announcement")
+
+
+async def mark_paused(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> None:
+    _changed(await repo.mark_paused(conn, drop_id, now), "PAUSED")
+
+
+async def mark_resumed(
+    conn: AsyncConnection,
+    drop_id: uuid.UUID,
+    *,
+    paused_total_ms: int,
+    deadline: datetime,
+    phase_soon_index: int,
+) -> None:
+    ok = await repo.mark_resumed(
+        conn, drop_id, paused_total_ms=paused_total_ms, deadline=deadline, phase_soon_index=phase_soon_index
+    )
+    _changed(ok, "LIVE (resume)")
+
+
+async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str) -> None:
+    _changed(await repo.mark_cancelled(conn, drop_id, reason), "CANCELLED")
+
+
+async def admin_view(conn: AsyncConnection, drop_id: uuid.UUID) -> DropView:
+    """Any drop, DRAFT included (admin responses), or 404."""
+    row = await repo.get_any(conn, drop_id)
+    if row is None:
+        raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
+    return _view(row)

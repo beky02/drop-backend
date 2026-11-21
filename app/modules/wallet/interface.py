@@ -8,6 +8,7 @@ from app.modules.wallet.service import (
     DEBIT_TYPES,
     REF_FOR_TYPE,
     REVERSAL_TYPES,
+    SPEND_REFUNDS,
     SPEND_TYPES,
     LedgerEntry,
     LedgerIdempotencyError,
@@ -17,6 +18,7 @@ from app.modules.wallet.service import (
     credit,
     debit,
     get_balance,
+    refund_spend,
     spend,
 )
 
@@ -26,6 +28,7 @@ __all__ = [
     "DEBIT_TYPES",
     "REF_FOR_TYPE",
     "REVERSAL_TYPES",
+    "SPEND_REFUNDS",
     "SPEND_TYPES",
     "LedgerEntry",
     "LedgerIdempotencyError",
@@ -35,5 +38,6 @@ __all__ = [
     "credit",
     "debit",
     "get_balance",
+    "refund_spend",
     "spend",
 ]

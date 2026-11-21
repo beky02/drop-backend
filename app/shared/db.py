@@ -24,6 +24,11 @@ from starlette.requests import HTTPConnection
 from app.shared.config import get_settings
 
 LOCK_TIMEOUT = "2s"  # a stuck lock surfaces as an error instead of a pile-up of waiting requests
+LOCK_TIMEOUT_MS: Final = 2000
+# B07 (B05 concurrency review L3): the engine's start / postpone / close and the admin pause / resume /
+# cancel wait longer than a join (2 s): a join stuck on a wallet wait while holding `FOR SHARE` can't time
+# them out.
+LIFECYCLE_LOCK_TIMEOUT_MS: Final = 5000
 
 # ADR-009: raised by the `require_feature_flag()` trigger (migration 0002) when a paid insert meets an OFF
 # flag. Callers map it to `FLAG_OFF`; `app.shared.errors` maps any that slip through. The kill switch relies
@@ -62,10 +67,15 @@ async def dispose_engine() -> None:
 
 
 @asynccontextmanager
-async def tx(engine: AsyncEngine | None = None) -> AsyncIterator[AsyncConnection]:
-    """A READ COMMITTED transaction: commits on normal exit, rolls back on any exception."""
+async def tx(
+    engine: AsyncEngine | None = None, *, lock_timeout_ms: int = LOCK_TIMEOUT_MS
+) -> AsyncIterator[AsyncConnection]:
+    """A READ COMMITTED transaction: commits on normal exit, rolls back on any exception. `lock_timeout_ms`
+    bounds every lock wait in it (2 s by default; `LIFECYCLE_LOCK_TIMEOUT_MS` for drop lifecycle changes)."""
+    if type(lock_timeout_ms) is not int or not 1 <= lock_timeout_ms <= 60_000:
+        raise ValueError("lock_timeout_ms must be an int between 1 and 60000")
     async with (engine or get_engine()).begin() as conn:
-        await conn.execute(text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
+        await conn.execute(text(f"SET LOCAL lock_timeout = '{lock_timeout_ms}ms'"))
         yield conn
 
 

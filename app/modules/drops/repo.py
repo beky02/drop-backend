@@ -190,3 +190,120 @@ async def record_bid(
         "g": genesis,
     }
     return (await conn.execute(_RECORD_BID, params)).rowcount == 1
+
+
+# ------------------------------------------------------------------ B07: lifecycle (engine, admin commands)
+# The lifecycle lock (TDD §5.3): FOR UPDATE, like a bid, so a transition and a bid never both decide. Read
+# the DB clock in the next statement: a column of this one could be evaluated before the lock wait ends.
+_LOCK_LIFECYCLE: Final = text(
+    "SELECT id, status, registration_opens_at, start_at, fee_ladder_santim, phases, max_duration_s, "
+    "min_registrations, entry_fee_santim, started_at, deadline_at, paused_at, paused_total_ms, last_seq, "
+    "leader_user_id, last_bid_hash, genesis_hash, closed_at, funding_checked_at, phase_soon_index "
+    "FROM drops WHERE id = :id FOR UPDATE"
+)
+# Unlocked, with the DB clock: for an admin's request (the approval re-checks everything under the lock).
+_PEEK_COMMAND: Final = text(
+    "SELECT status, deadline_at, date_trunc('milliseconds', clock_timestamp()) AS now "
+    "FROM drops WHERE id = :id"
+)
+# The sweep (ADR-012): every LIVE drop (deadlines, phase.soon) and the SCHEDULED ones whose gate or start
+# falls before `:limit`. Both halves use a partial index.
+_DUE_WORK: Final = text(
+    "SELECT id, status, start_at, funding_checked_at, started_at, deadline_at, paused_total_ms, phases, "
+    "max_duration_s, phase_soon_index FROM drops WHERE status = 'LIVE' "
+    "UNION ALL "
+    "SELECT id, status, start_at, funding_checked_at, started_at, deadline_at, paused_total_ms, phases, "
+    "max_duration_s, phase_soon_index FROM drops WHERE status = 'SCHEDULED' AND start_at <= :limit"
+)
+# Each writer names the status it leaves: the caller holds the row lock, so a miss is a caller bug.
+_MARK_GATE_CHECKED: Final = text(
+    "UPDATE drops SET funding_checked_at = :now, version = version + 1 "
+    "WHERE id = :id AND status = 'SCHEDULED' AND funding_checked_at IS NULL"
+)
+_MARK_POSTPONED: Final = text(
+    "UPDATE drops SET status = 'POSTPONED', funding_checked_at = coalesce(funding_checked_at, :now), "
+    "version = version + 1 WHERE id = :id AND status = 'SCHEDULED'"
+)
+_MARK_LIVE: Final = text(
+    "UPDATE drops SET status = 'LIVE', started_at = :started, deadline_at = :deadline, "
+    "genesis_hash = coalesce(genesis_hash, :g), phase_soon_index = 0, version = version + 1 "
+    "WHERE id = :id AND status = 'SCHEDULED'"
+)
+_MARK_CLOSED: Final = text(
+    "UPDATE drops SET status = :status, closed_at = deadline_at, version = version + 1 "
+    "WHERE id = :id AND status = 'LIVE' AND deadline_at <= :now RETURNING closed_at"
+)
+_MARK_PHASE_ANNOUNCED: Final = text(
+    "UPDATE drops SET phase_soon_index = :i, version = version + 1 "
+    "WHERE id = :id AND status = 'LIVE' AND phase_soon_index < :i"
+)
+_MARK_PAUSED: Final = text(
+    "UPDATE drops SET status = 'PAUSED', paused_at = :now, version = version + 1 "
+    "WHERE id = :id AND status = 'LIVE' AND deadline_at > :now"
+)
+_MARK_RESUMED: Final = text(
+    "UPDATE drops SET status = 'LIVE', paused_at = NULL, paused_total_ms = :total, deadline_at = :deadline, "
+    "phase_soon_index = :i, version = version + 1 WHERE id = :id AND status = 'PAUSED'"
+)
+_MARK_CANCELLED: Final = text(
+    "UPDATE drops SET status = 'CANCELLED', cancel_reason = :reason, version = version + 1 "
+    "WHERE id = :id AND status IN ('SCHEDULED', 'LIVE', 'PAUSED')"
+)
+
+
+async def lock_for_lifecycle(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_LOCK_LIFECYCLE, {"id": drop_id})).first()
+
+
+async def peek_command(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_PEEK_COMMAND, {"id": drop_id})).first()
+
+
+async def due_work(conn: AsyncConnection, limit: datetime) -> list[Row[Any]]:
+    return list((await conn.execute(_DUE_WORK, {"limit": limit})).all())
+
+
+async def mark_gate_checked(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> bool:
+    return (await conn.execute(_MARK_GATE_CHECKED, {"id": drop_id, "now": now})).rowcount == 1
+
+
+async def mark_postponed(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> bool:
+    return (await conn.execute(_MARK_POSTPONED, {"id": drop_id, "now": now})).rowcount == 1
+
+
+async def mark_live(
+    conn: AsyncConnection, drop_id: uuid.UUID, started: datetime, deadline: datetime, genesis: bytes
+) -> bool:
+    params = {"id": drop_id, "started": started, "deadline": deadline, "g": genesis}
+    return (await conn.execute(_MARK_LIVE, params)).rowcount == 1
+
+
+async def mark_closed(
+    conn: AsyncConnection, drop_id: uuid.UUID, status: str, now: datetime
+) -> datetime | None:
+    row = (await conn.execute(_MARK_CLOSED, {"id": drop_id, "status": status, "now": now})).first()
+    return None if row is None else row.closed_at
+
+
+async def mark_phase_announced(conn: AsyncConnection, drop_id: uuid.UUID, index: int) -> bool:
+    return (await conn.execute(_MARK_PHASE_ANNOUNCED, {"id": drop_id, "i": index})).rowcount == 1
+
+
+async def mark_paused(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> bool:
+    return (await conn.execute(_MARK_PAUSED, {"id": drop_id, "now": now})).rowcount == 1
+
+
+async def mark_resumed(
+    conn: AsyncConnection,
+    drop_id: uuid.UUID,
+    *,
+    paused_total_ms: int,
+    deadline: datetime,
+    phase_soon_index: int,
+) -> bool:
+    params = {"id": drop_id, "total": paused_total_ms, "deadline": deadline, "i": phase_soon_index}
+    return (await conn.execute(_MARK_RESUMED, params)).rowcount == 1
+
+
+async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str) -> bool:
+    return (await conn.execute(_MARK_CANCELLED, {"id": drop_id, "reason": reason})).rowcount == 1

@@ -2,6 +2,6 @@
 
 from __future__ import annotations
 
-from app.modules.audit.service import AUDIT_LOCK_KEY, verify_chain, write
+from app.modules.audit.service import AUDIT_LOCK_KEY, actors_of, verify_chain, write
 
-__all__ = ["AUDIT_LOCK_KEY", "verify_chain", "write"]
+__all__ = ["AUDIT_LOCK_KEY", "actors_of", "verify_chain", "write"]

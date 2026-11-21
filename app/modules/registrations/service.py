@@ -290,3 +290,41 @@ async def admin_stats(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> dict[
     """(ACTIVE registrations, entry + bid fees collected) per drop (missing → (0, 0))."""
     found = await repo.stats(conn, drop_ids) if drop_ids else {}
     return {d: found.get(d, (0, 0)) for d in drop_ids}
+
+
+# ------------------------------------------------------------------ B07: postpone / cancel refunds
+@dataclass(frozen=True, slots=True)
+class RegistrationForRefund:
+    """An ACTIVE registration locked for a postpone or cancel. `registered_at` is when its entry fee was
+    charged to the spend limits (the join's `now`), so a refund gives the room back in that day and month."""
+
+    user_id: uuid.UUID
+    registered_at: datetime
+    entry_fee_santim: Santim
+    entry_ledger_entry_id: uuid.UUID | None
+
+
+async def lock_for_refund(conn: AsyncConnection, drop_id: uuid.UUID) -> list[RegistrationForRefund]:
+    """The drop's ACTIVE registrations `FOR UPDATE`, in user-id order (lock order drop → registration →
+    wallet → spend_counters, and every refunding transaction takes users in the same order)."""
+    return [
+        RegistrationForRefund(
+            user_id=r.user_id,
+            registered_at=r.registered_at,
+            entry_fee_santim=Santim(int(r.entry_fee_santim)),
+            entry_ledger_entry_id=r.entry_ledger_entry_id,
+        )
+        for r in await repo.lock_for_refund(conn, drop_id)
+    ]
+
+
+async def mark_refunded(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """ACTIVE → REFUNDED (final). For a paid registration, book its `ENTRY_FEE_REFUND` first (0003 guard).
+    `bids_used` and `spent_santim` stay as they are: they never go down."""
+    if not await repo.mark_refunded(conn, drop_id, user_id):
+        raise RuntimeError("registration to refund is missing or not ACTIVE (caller bug)")
+
+
+async def count_active(conn: AsyncConnection, drop_id: uuid.UUID) -> int:
+    """ACTIVE registrations of one drop (the funding gate counts these)."""
+    return await repo.count_active(conn, drop_id)

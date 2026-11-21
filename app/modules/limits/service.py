@@ -36,6 +36,9 @@ from app.core.limits import (
 from app.core.money import Santim, require_int
 from app.modules.limits import repo
 from app.shared.errors import ErrorCode, ProblemError
+from app.shared.logging import get_logger
+
+log = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,6 +110,22 @@ async def charge_counters(
         month_spent_santim=Santim(this_month + value),
         monthly_limit_santim=limits.monthly_limit_santim,
     )
+
+
+async def give_back_counters(
+    conn: AsyncConnection, user_id: uuid.UUID, amount: Santim, charged_at: datetime
+) -> None:
+    """B07 plan D4 (B03 K7): a refunded bid or entry fee gives its spend-limit room back, on the Addis day
+    and month it was charged to (`charged_at` = the `now` the charge used: a bid's `accepted_at`, a
+    registration's `registered_at`). Runs after the wallet lock, like `charge_counters`. Only
+    `wallet.refund_spend` calls it."""
+    value = require_int(amount, "amount")
+    if value <= 0:
+        raise ValueError("amount must be > 0 santim")
+    require_aware(charged_at)
+    found = await repo.give_back(conn, user_id, addis_day_key(charged_at), addis_month_key(charged_at), value)
+    if found != 2:  # a charge always creates both rows; ids and counts only (rule 11)
+        log.warning("limits.give_back_missing_counter", user_id=str(user_id), rows=found)
 
 
 # ---------------------------------------------------------------- B04: settings, breaks, play gate

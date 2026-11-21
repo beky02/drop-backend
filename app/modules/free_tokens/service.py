@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.clock import require_aware
+from app.core.lifecycle import RESTORED_TOKEN_VALIDITY_MS
 from app.core.limits import addis_date
 from app.modules.flags.interface import FlagKey, is_enabled
 from app.modules.limits.interface import restricted_user_ids
@@ -24,6 +25,7 @@ from app.modules.users.interface import active_consented_user_ids
 from app.shared.ids import uuid7
 
 TOKEN_VALIDITY: Final = timedelta(days=30)
+RESTORED_TOKEN_VALIDITY: Final = timedelta(milliseconds=RESTORED_TOKEN_VALIDITY_MS)  # TDD §5.3: 30 days
 MAX_HELD: Final = 3
 GRANT_BATCH: Final = 1000
 
@@ -45,6 +47,12 @@ _USE_ONE_SQL: Final = text(
     "UPDATE free_tokens SET used_at = :now, used_bid_id = :bid "
     "WHERE id = (SELECT id FROM free_tokens WHERE user_id = :u AND used_at IS NULL AND voided_reason IS NULL "
     "AND expires_at > :now ORDER BY expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id"
+)
+# B07 (plan D5): the token given back for a FREE_TOKEN bid of a cancelled drop. One per bid (UNIQUE
+# `restores_bid_id`); the 0005 trigger checks it is the bidder's token bid in a CANCELLED drop.
+_RESTORE_SQL: Final = text(
+    "INSERT INTO free_tokens (id, user_id, granted_at, expires_at, restores_bid_id) "
+    "VALUES (:id, :u, :now, :exp, :bid) ON CONFLICT (restores_bid_id) DO NOTHING RETURNING id"
 )
 _HELD_BY_SQL: Final = text(
     "SELECT user_id, count(*) FROM free_tokens WHERE user_id = ANY(:ids) "
@@ -78,6 +86,20 @@ async def use_one(
     Check `FREE_TOKENS_ENABLED` (uncached) before calling. `now` = the DB clock read after the drop lock."""
     require_aware(now)
     row = (await conn.execute(_USE_ONE_SQL, {"u": user_id, "bid": bid_id, "now": now})).first()
+    return None if row is None else uuid.UUID(str(row.id))
+
+
+async def restore_for_bid(
+    conn: AsyncConnection, user_id: uuid.UUID, bid_id: uuid.UUID, now: datetime
+) -> uuid.UUID | None:
+    """Give back the token a cancelled drop's FREE_TOKEN bid used (TDD §5.3, B07 plan D5): a new token,
+    valid 30 days from `now` (the DB clock), with no `grant_day` (so it never blocks the daily grant). It
+    ignores the 3-held cap and `FREE_TOKENS_ENABLED`: it gives back what the user had, like a refund, and
+    while the flag is OFF it simply can't be used. Returns the new token id, or None if this bid's token was
+    already given back."""
+    require_aware(now)
+    params = {"id": uuid7(), "u": user_id, "now": now, "exp": now + RESTORED_TOKEN_VALIDITY, "bid": bid_id}
+    row = (await conn.execute(_RESTORE_SQL, params)).first()
     return None if row is None else uuid.UUID(str(row.id))
 
 

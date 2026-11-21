@@ -83,6 +83,17 @@ class Settings(BaseSettings):
     log_json: bool = True
 
     engine_heartbeat_s: float = 5.0
+    # B07 drop engine (ADR-012). The tick is the sweeper: it runs what is due and arms one-shot timers for
+    # what is due before the next tick (closes at deadline + ENGINE_CLOSE_DELAY_MS, TDD §5.3).
+    engine_tick_s: float = Field(default=1.0, ge=0.05, le=10.0)
+    engine_close_delay_ms: int = Field(default=50, ge=0, le=1000)
+    engine_standby_poll_s: float = Field(default=1.0, ge=0.05, le=60.0)
+    engine_max_concurrency: int = Field(default=8, ge=1, le=64)  # actions at once (one pool conn each)
+    relay_batch: int = Field(default=500, ge=1, le=5000)  # outbox rows per relay transaction (TDD §5.4)
+    relay_idle_ms: int = Field(default=50, ge=1, le=5000)  # relay poll interval when the outbox is empty
+    relay_redis_timeout_ms: int = Field(default=1000, ge=10, le=30_000)
+    # B07 two-admin approvals (ADR-013): a pause / resume / cancel request waits this long for a second admin
+    admin_approval_ttl_s: int = Field(default=900, ge=60, le=24 * 3600)
 
     # B06 rate limits (ADR-011; B04 decision 2). Counts per window; the bid interval is per user per drop.
     rate_limit_bid_interval_ms: int = Field(default=700, ge=1, le=60_000)

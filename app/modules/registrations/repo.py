@@ -117,3 +117,23 @@ async def record_bid(
 ) -> bool:
     params = {"d": drop_id, "u": user_id, "n": bid_number, "prev": bid_number - 1, "fee": balance_fee}
     return (await conn.execute(_RECORD_BID, params)).rowcount == 1
+
+
+# B07: postpone / cancel refunds. ACTIVE registrations of the drop, locked in user-id order under the caller's
+# drop lock: every refunding transaction then locks wallets in the same order (no deadlock between two).
+_LOCK_FOR_REFUND: Final = text(
+    "SELECT user_id, registered_at, entry_fee_santim, entry_ledger_entry_id FROM registrations "
+    "WHERE drop_id = :d AND status = 'ACTIVE' ORDER BY user_id FOR UPDATE"
+)
+# 0003 guard: a paid row becomes REFUNDED only after its ENTRY_FEE_REFUND is booked (refund first).
+_MARK_REFUNDED: Final = text(
+    "UPDATE registrations SET status = 'REFUNDED' WHERE drop_id = :d AND user_id = :u AND status = 'ACTIVE'"
+)
+
+
+async def lock_for_refund(conn: AsyncConnection, drop_id: uuid.UUID) -> list[Row[Any]]:
+    return list((await conn.execute(_LOCK_FOR_REFUND, {"d": drop_id})).all())
+
+
+async def mark_refunded(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    return (await conn.execute(_MARK_REFUNDED, {"d": drop_id, "u": user_id})).rowcount == 1

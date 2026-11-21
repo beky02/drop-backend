@@ -29,7 +29,12 @@ from typing import Any, Final
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.money import BALANCE_CAP_SANTIM, BALANCE_HARD_CEILING_SANTIM, Santim, require_int
-from app.modules.limits.interface import EffectiveLimits, SpendSnapshot, charge_counters
+from app.modules.limits.interface import (
+    EffectiveLimits,
+    SpendSnapshot,
+    charge_counters,
+    give_back_counters,
+)
 from app.modules.wallet import repo
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
@@ -469,6 +474,41 @@ async def credit(
         idem_key=idem_key,
         reverses=reverses,
     )
+
+
+# Refunds of a spend: the debit types `spend()` books, and the refund type that gives each back (B07).
+SPEND_REFUNDS: Final[dict[LedgerType, LedgerType]] = {
+    LedgerType.ENTRY_FEE_REFUND: LedgerType.ENTRY_FEE_DEBIT,
+    LedgerType.DROP_CANCEL_REFUND: LedgerType.BID_DEBIT,
+}
+
+
+async def refund_spend(
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    amount: Santim,
+    type_: LedgerType,
+    ref_type: RefType,
+    ref_id: uuid.UUID,
+    idem_key: str,
+    *,
+    reverses: uuid.UUID,
+    charged_at: datetime,
+) -> LedgerEntry:
+    """Give back a bid or entry fee (B07: cancel, postpone): the refund credit naming its debit
+    (`reverses=`, same user, exact amount: checked here and by the 0002 trigger) **and** the spend-limit room
+    that debit used (plan D4: `limits.give_back_counters` on the day and month of `charged_at`, the `now` the
+    charge used). A replay (this debit was already refunded under this key) books nothing and gives nothing
+    back twice. Refunds may pass the ETB 1,000 cap (plan K1) and are never flag-gated (ADR-009).
+
+    No savepoint: call it in a transaction that rolls back on any error raised here (the lifecycle's cancel
+    and postpone are all or nothing)."""
+    if LedgerType(type_) not in SPEND_REFUNDS:
+        raise ValueError(f"{type_} is not the refund of a spend")
+    entry = await credit(conn, user_id, amount, type_, ref_type, ref_id, idem_key, reverses=reverses)
+    if not entry.replayed:
+        await give_back_counters(conn, user_id, Santim(int(amount)), charged_at)
+    return entry
 
 
 async def get_balance(conn: AsyncConnection, user_id: uuid.UUID) -> Santim:

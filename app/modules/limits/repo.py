@@ -63,6 +63,20 @@ async def uncharge(conn: AsyncConnection, user_id: uuid.UUID, day: str, month: s
     )
 
 
+async def give_back(conn: AsyncConnection, user_id: uuid.UUID, day: str, month: str, amount: int) -> int:
+    """B07 plan D4: a refund takes its charge back off the day and month it was charged to, under the row
+    locks (day row first, the PK order `charge` uses too). Floored at 0: a refund never fails on
+    bookkeeping. Returns how many of the two rows were there."""
+    rows = await conn.execute(
+        text(
+            "UPDATE spend_counters SET spent_santim = greatest(spent_santim - :a, 0) "
+            "WHERE user_id = :u AND period IN (:d, :m)"
+        ),
+        {"a": amount, "u": user_id, "d": day, "m": month},
+    )
+    return int(rows.rowcount)
+
+
 async def read_for_bid(conn: AsyncConnection, user_id: uuid.UUID) -> Any:
     """B06: every `user_limits` column the bid path needs (limits and restrictions), in one read, no lock."""
     return (
