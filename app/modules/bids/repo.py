@@ -21,9 +21,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 # The constraint behind "this key was already decided" (0001: UNIQUE (user_id, idempotency_key)).
 ATTEMPT_KEY_CONSTRAINT: Final = "bid_attempts_user_id_idempotency_key_key"
 
-# Always one row: the DB clock (the bid's `received_at`) and the stored answer for this key, if any.
+# Always one row: the DB clock (the bid's `received_at`, ms like every clock column the bid writes) and the
+# stored answer for this key, if any.
 _FIND: Final = text(
-    "SELECT clock_timestamp() AS now, a.request_hash, a.status_code, a.response_json "
+    "SELECT date_trunc('milliseconds', clock_timestamp()) AS now, a.request_hash, a.status_code, "
+    "a.response_json "
     "FROM (SELECT 1) AS one LEFT JOIN bid_attempts a ON a.user_id = :u AND a.idempotency_key = :k"
 )
 _GET: Final = text(
@@ -45,7 +47,8 @@ _INSERT_REJECTED: Final = text(
     "INSERT INTO bid_attempts (id, drop_id, user_id, idempotency_key, expected_bid_number, outcome, reason,"
     " received_at, decided_at, client_meta, request_hash, status_code, response_json) "
     "SELECT :attempt, :d, :u, :k, :n, 'REJECTED', :reason, coalesce(:received, t.now), coalesce(:at, t.now),"
-    " CAST(:meta AS jsonb), :rh, :status, CAST(:body AS jsonb) FROM (SELECT clock_timestamp() AS now) AS t "
+    " CAST(:meta AS jsonb), :rh, :status, CAST(:body AS jsonb)"
+    " FROM (SELECT date_trunc('milliseconds', clock_timestamp()) AS now) AS t "
     "ON CONFLICT (user_id, idempotency_key) DO NOTHING RETURNING id"
 )
 
