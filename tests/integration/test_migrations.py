@@ -82,8 +82,12 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "closed_at",
         "version",
         "entry_fee_santim",  # §4.1
-        "genesis_hash",
-    },  # plan K8
+        "genesis_hash",  # plan K8
+        # B07 (migration 0005): engine state and the public cancel reason
+        "funding_checked_at",
+        "phase_soon_index",
+        "cancel_reason",
+    },
     "registrations": {
         "drop_id",
         "user_id",
@@ -151,6 +155,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "used_at",
         "voided_reason",
         "grant_day",  # B04 (migration 0002): daily grant key
+        "restores_bid_id",  # B07 (migration 0005): the cancelled token bid it gives back
     },
     "topup_orders": {
         "id",
@@ -212,6 +217,22 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "response_json",
         "status_code",
         "created_at",
+    },
+    # B07 (migration 0005): two-admin approvals (drop commands, ADMIN_ADJUSTMENT)
+    "admin_approvals": {
+        "id",
+        "kind",
+        "drop_id",
+        "user_id",
+        "amount_santim",
+        "reason",
+        "requested_by",
+        "requested_at",
+        "expires_at",
+        "status",
+        "approved_by",
+        "approved_at",
+        "approval_note",
     },
 }
 

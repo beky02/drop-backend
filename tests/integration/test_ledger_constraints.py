@@ -71,8 +71,10 @@ async def test_valid_row_passes(app_engine: AsyncEngine) -> None:
     ],
 )
 async def test_bad_rows_rejected(app_engine: AsyncEngine, values: dict[str, object]) -> None:
-    # the 0002 reversal guard (a check_violation too) fires before the CHECKs for a refund without a debit
-    with pytest.raises(DBAPIError, match=r"violates check constraint|must give back exactly one debit"):
+    # the 0002 reversal guard (a check_violation too) fires before the CHECKs for a refund without a debit,
+    # and the 0005 approval guard (B07) before them for an ADMIN_ADJUSTMENT
+    refused = r"violates check constraint|must give back exactly one debit|needs an approval by two"
+    with pytest.raises(DBAPIError, match=refused):
         await _try(app_engine, **values)
 
 

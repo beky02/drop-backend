@@ -37,7 +37,7 @@ from tests._bidders import (
     snapshot_counts,
 )
 from tests._db import DbUrls, set_test_flags
-from tests._drops import insert_drop, insert_product
+from tests._drops import insert_drop, insert_product, move_status
 from tests._keys import KeySet
 
 pytestmark = pytest.mark.slow
@@ -270,9 +270,15 @@ async def test_leader_bidding_again_already_leading(rig: ApiRig) -> None:
 # ------------------------------------------------------------------ every reject code
 @pytest.mark.parametrize("status", ["SCHEDULED", "PAUSED", "CLOSED", "AWARDED", "NO_WINNER", "CANCELLED"])
 async def test_not_live(rig: ApiRig, status: str) -> None:
-    drop = await live_drop(rig.engine)
+    if status == "SCHEDULED":  # a LIVE drop never goes back to SCHEDULED (B07 status guard): make one
+        async with tx(rig.engine) as conn:
+            drop, _ = await insert_drop(conn, await insert_product(conn), entry_fee_santim=0)
+    else:
+        drop = await live_drop(rig.engine)
     (a,) = await _bidders(rig, drop, 1)
-    await _set_drop(rig, drop, "UPDATE drops SET status = :s WHERE id = :d", s=status)
+    if status != "SCHEDULED":
+        async with tx(rig.engine) as conn:
+            await move_status(conn, drop, status)
     before = await snapshot_counts(rig.engine, without=("attempts",))
     _problem(await post_bid(rig.client, a, drop, 1), "NOT_LIVE")
     assert await snapshot_counts(rig.engine, without=("attempts",)) == before

@@ -26,7 +26,7 @@ from app.modules.wallet.interface import (
 from app.shared.db import create_engine, db_now, tx
 from app.shared.errors import ProblemError
 from app.shared.ids import uuid7
-from tests._db import DbUrls, insert_paid_topup_order, insert_user
+from tests._db import DbUrls, approved_adjustment, insert_paid_topup_order, insert_user
 
 pytestmark = pytest.mark.slow
 
@@ -432,9 +432,10 @@ async def test_idem_key_length(app_engine: AsyncEngine, key: str) -> None:
 
 async def test_admin_adjustment_both_directions(app_engine: AsyncEngine) -> None:
     u = await _user(app_engine)
-    async with tx(app_engine) as conn:
-        await credit(conn, u, S(500), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, uuid7(), "a1")
-        e = await debit(conn, u, S(200), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, uuid7(), "a2")
+    async with tx(app_engine) as conn:  # B07: each adjustment needs its own two-admin approval
+        plus, minus = await approved_adjustment(conn, u, 500), await approved_adjustment(conn, u, -200)
+        await credit(conn, u, S(500), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, plus, "a1")
+        e = await debit(conn, u, S(200), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, minus, "a2")
     assert e.amount_santim == -200 and e.balance_after_santim == 300
 
 

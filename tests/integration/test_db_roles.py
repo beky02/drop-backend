@@ -22,6 +22,7 @@ ALL_TABLES = (
     "registrations", "free_tokens", "bids", "bid_attempts", "idempotency_keys", "topup_orders",
     "payment_events", "awards", "prize_claims", "claim_contact_attempts", "audit_log", "outbox",
     "feature_flags", "deployment", "auth_sessions", "refresh_tokens", "admin_idempotency_keys",
+    "admin_approvals",
 )  # fmt: skip
 
 
@@ -141,6 +142,7 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
         assert app[t] == "SELECT", t
     for t in ("auth_sessions", "refresh_tokens"):  # B04: rotation/revocation are UPDATEs; no DELETE
         assert app[t] == "INSERT,SELECT,UPDATE", t
+    assert app["admin_approvals"] == "INSERT,SELECT,UPDATE"  # B07: PENDING → APPROVED / EXPIRED; no DELETE
     assert set(app) == set(ALL_TABLES)
     assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())
 

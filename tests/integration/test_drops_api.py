@@ -13,7 +13,7 @@ from app.core.clock import DEFAULT_PHASES
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.shared.db import tx
 from tests._api import ApiRig
-from tests._drops import IMAGE, insert_drop, insert_product
+from tests._drops import IMAGE, insert_drop, insert_product, move_status
 
 pytestmark = pytest.mark.slow
 
@@ -21,16 +21,14 @@ pytestmark = pytest.mark.slow
 async def _set_status(
     api: ApiRig, drop_id: uuid.UUID | str, status: str, leader: uuid.UUID | None = None
 ) -> None:
-    """Move a drop where the engine (B07) would: LIVE gets a start and a deadline."""
+    """Move a drop where the engine would, through real transitions (B07 status guard): anything past
+    SCHEDULED gets a start and a deadline on the way through LIVE."""
     async with tx(api.engine) as conn:
+        if status != "SCHEDULED":
+            await move_status(conn, uuid.UUID(str(drop_id)), status)
         await conn.execute(
-            text(
-                "UPDATE drops SET status = :s, leader_user_id = :leader, "
-                "started_at = CASE WHEN :s = 'SCHEDULED' THEN NULL ELSE start_at END, "
-                "deadline_at = CASE WHEN :s = 'SCHEDULED' THEN NULL "
-                "ELSE start_at + interval '300 seconds' END WHERE id = :id"
-            ),
-            {"s": status, "id": drop_id, "leader": leader},
+            text("UPDATE drops SET leader_user_id = :leader WHERE id = :id"),
+            {"id": drop_id, "leader": leader},
         )
 
 

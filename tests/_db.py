@@ -33,6 +33,7 @@ MIG_DB = "drop_mig"
 
 # Every table except the ones the migration seeds (feature_flags, deployment).
 DATA_TABLES = (
+    "admin_approvals",
     "admin_idempotency_keys",
     "refresh_tokens",
     "auth_sessions",
@@ -248,3 +249,31 @@ async def insert_user(conn: AsyncConnection, *, handle: str | None = None) -> st
         },
     )
     return user_id
+
+
+ADMIN_A = uuid.UUID("0190c5a0-0000-7000-8000-00000000000a")
+ADMIN_B = uuid.UUID("0190c5a0-0000-7000-8000-00000000000b")
+
+
+async def approved_adjustment(conn: AsyncConnection, user_id: object, amount_santim: int) -> uuid.UUID:
+    """An APPROVED `ADMIN_ADJUSTMENT` approval (admin A requests, admin B approves) for `amount_santim`
+    (signed). B07's ledger trigger refuses an adjustment without one: book it with this `ref_id`."""
+    approval_id = uuid.uuid4()
+    await conn.execute(
+        text(
+            "INSERT INTO admin_approvals (id, kind, user_id, amount_santim, reason, requested_by, "
+            "requested_at, expires_at) VALUES (:id, 'ADMIN_ADJUSTMENT', :u, :a, 'test adjustment', :ra, "
+            "date_trunc('milliseconds', clock_timestamp()), "
+            "date_trunc('milliseconds', clock_timestamp()) + interval '15 minutes')"
+        ),
+        {"id": approval_id, "u": user_id, "a": amount_santim, "ra": ADMIN_A},
+    )
+    await conn.execute(
+        text(
+            "UPDATE admin_approvals SET status = 'APPROVED', approved_by = :rb, "
+            "approved_at = date_trunc('milliseconds', clock_timestamp()), approval_note = 'approved by test' "
+            "WHERE id = :id"
+        ),
+        {"id": approval_id, "rb": ADMIN_B},
+    )
+    return approval_id

@@ -17,7 +17,7 @@ from app.modules.wallet.interface import LedgerEntry, LedgerType, RefType, credi
 from app.shared.db import FLAG_OFF_SQLSTATE, create_engine, db_now, sqlstate_of, tx
 from app.shared.errors import ProblemError, install_problem_handlers
 from app.shared.ids import uuid7
-from tests._db import DbUrls, insert_user, set_test_flags
+from tests._db import DbUrls, approved_adjustment, insert_user, set_test_flags
 
 pytestmark = pytest.mark.slow
 
@@ -162,8 +162,11 @@ async def test_returns_and_admin_adjustments_succeed_when_off(app_engine: AsyncE
     user_id = await _user(app_engine, balance=5000)
     async with tx(app_engine) as conn:
         await debit(conn, user_id, S(300), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, uuid7(), "r2")
-        await debit(conn, user_id, S(50), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, uuid7(), "adj-")
-        await credit(conn, user_id, S(25), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, uuid7(), "adj+")
+        # B07: an adjustment needs a two-admin approval (migration 0005), never a flag
+        minus = await approved_adjustment(conn, user_id, -50)
+        plus = await approved_adjustment(conn, user_id, 25)
+        await debit(conn, user_id, S(50), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, minus, "adj-")
+        await credit(conn, user_id, S(25), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, plus, "adj+")
     assert (
         await _count(app_engine, "SELECT balance_santim FROM wallets WHERE user_id = :u", u=user_id) == 4675
     )

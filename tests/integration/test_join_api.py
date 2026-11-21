@@ -23,6 +23,7 @@ from app.modules.invariants.interface import check_all
 from app.shared.db import snapshot, tx
 from tests._api import ApiRig
 from tests._db import DbUrls
+from tests._drops import move_status
 
 pytestmark = pytest.mark.slow
 
@@ -205,7 +206,7 @@ async def test_join_drop_not_scheduled_join_closed(api: ApiRig, status: str) -> 
     session = await api.consented_session()
     drop = await api.scheduled_drop(entry_fee_santim=0)
     async with tx(api.engine) as conn:
-        await conn.execute(text("UPDATE drops SET status = :s WHERE id = :id"), {"s": status, "id": drop})
+        await move_status(conn, drop, status)  # through real transitions (B07 status guard)
     resp = await _join(api, session, drop)
     assert (resp.status_code, resp.json()["code"]) == (409, "JOIN_CLOSED")
 

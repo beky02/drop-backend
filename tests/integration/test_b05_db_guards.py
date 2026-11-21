@@ -236,7 +236,9 @@ async def test_published_drop_terms_are_frozen(app_engine: AsyncEngine, change: 
         published, _ = await insert_drop(conn, product, status="SCHEDULED")
         await conn.execute(text(f"UPDATE drops SET {change} WHERE id = :d"), {"d": draft})
     err = await _refused(app_engine, f"UPDATE drops SET {change} WHERE id = :d", {"d": published})
-    assert "keeps its terms" in str(err)
+    # B07: back to DRAFT isn't a lifecycle transition either; that guard (0005) fires first (by trigger name)
+    expected = "not a lifecycle transition" if change.startswith("status") else "keeps its terms"
+    assert expected in str(err)
 
 
 async def test_published_drop_status_and_times_stay_writable(app_engine: AsyncEngine) -> None:

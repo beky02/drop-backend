@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.fees import DEFAULT_LADDER_SANTIM
+from app.core.lifecycle import ALLOWED_TRANSITIONS
 from app.shared.db import db_now_ms
 from app.shared.ids import uuid7
 
@@ -92,3 +93,38 @@ async def insert_drop(
         },
     )
     return did, start_at
+
+
+def status_path(start: str, target: str) -> list[str]:
+    """The shortest walk of lifecycle transitions from `start` to `target` (B07: migration 0005 refuses any
+    other status change), excluding `start`. Raises if `target` can't be reached."""
+    paths: dict[str, list[str]] = {start: []}
+    queue = [start]
+    while queue:
+        current = queue.pop(0)
+        if current == target:
+            return paths[current]
+        for nxt in sorted(ALLOWED_TRANSITIONS[current]):
+            if nxt not in paths:
+                paths[nxt] = [*paths[current], nxt]
+                queue.append(nxt)
+    raise ValueError(f"{target} can't be reached from {start}")
+
+
+async def move_status(conn: AsyncConnection, drop_id: uuid.UUID, target: str) -> None:
+    """Walk a drop to `target` through real transitions (test setup for states the API can't reach yet). A
+    drop entering LIVE without a start gets `started_at = start_at` and a 5-minute deadline."""
+    current = (
+        await conn.execute(text("SELECT status FROM drops WHERE id = :d FOR UPDATE"), {"d": drop_id})
+    ).scalar_one()
+    for status in status_path(str(current), target):
+        await conn.execute(
+            text(
+                "UPDATE drops SET status = :s, "
+                "started_at = CASE WHEN :s = 'LIVE' THEN coalesce(started_at, start_at) ELSE started_at END, "
+                "deadline_at = CASE WHEN :s = 'LIVE' "
+                "THEN coalesce(deadline_at, start_at + interval '300 seconds') ELSE deadline_at END "
+                "WHERE id = :d"
+            ),
+            {"s": status, "d": drop_id},
+        )
