@@ -1,0 +1,211 @@
+"""Users: telebirr upsert with handle generation and the 18+ gate, profile, consent, preferences.
+
+All functions run inside the caller's transaction and take `now` from the DB clock. Audit rows are not
+written here: the services return what to audit and the router writes it **last** (the audit lock is global;
+modules/audit README).
+"""
+
+from __future__ import annotations
+
+import secrets
+import unicodedata
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Final
+
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.core.eligibility import age_gate
+from app.core.handles import handle_base, make_handle, suffix_range
+from app.core.limits import addis_date
+from app.core.phone import mask_msisdn, normalize_msisdn
+from app.modules.users import repo
+from app.shared.errors import ErrorCode, ProblemError
+from app.shared.ids import uuid7
+from app.shared.ports import TelebirrIdentity
+
+MAX_HANDLE_ATTEMPTS: Final = 25
+DISPLAY_NAME_MAX: Final = 200
+ACTIVE: Final = "ACTIVE"
+
+
+@dataclass(frozen=True, slots=True)
+class UserRecord:
+    id: uuid.UUID
+    handle: str
+    consent_version: str | None
+    created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AuthState:
+    status: str
+    consent_version: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Preferences:
+    locale: str
+    show_masked_phone: bool
+    reminders_enabled: bool
+    sms_reminders: bool
+    new_drop_alerts: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Profile:
+    user_id: uuid.UUID
+    handle: str
+    display_name: str = field(repr=False)
+    phone_masked: str
+    kyc_level: int
+    status: str
+    consent_version: str | None
+    preferences: Preferences
+
+
+@dataclass(frozen=True, slots=True)
+class AuditEvent:
+    """An audit row for the router to write last (`audit.write(**event.as_kwargs())`)."""
+
+    action: str
+    entity_id: uuid.UUID
+    data: Mapping[str, Any]
+    entity: str = "user"
+
+
+def _clean_name(name: str) -> str:
+    return unicodedata.normalize("NFC", " ".join(name.split()))[:DISPLAY_NAME_MAX]
+
+
+async def upsert_from_telebirr(
+    conn: AsyncConnection,
+    identity: TelebirrIdentity,
+    now: datetime,
+    *,
+    randbelow: Callable[[int], int] = secrets.randbelow,
+) -> UserRecord:
+    """Create or refresh the user behind a telebirr identity (keyed on the open id). Raises before writing:
+
+    - 401 `UNAUTHENTICATED` if telebirr's MSISDN isn't an Ethiopian mobile number;
+    - 403 `AGE_RESTRICTED` per `core.eligibility.age_gate` (no row is created for a refused newcomer);
+    - 403 `FORBIDDEN` for a SUSPENDED or CLOSED account.
+
+    New users get a handle `Name_NN` (random NN; the range widens after collisions). KYC fields are
+    refreshed on every login; the handle never changes.
+    """
+    try:
+        msisdn = normalize_msisdn(identity.msisdn)
+    except ValueError:
+        raise ProblemError(ErrorCode.UNAUTHENTICATED, 401, "telebirr returned an unusable identity") from None
+    if age_gate(identity.dob, identity.kyc_level, addis_date(now)) != "OK":
+        raise ProblemError(ErrorCode.AGE_RESTRICTED, 403, "DROP is for adults (18+) only")
+    name = _clean_name(identity.name)
+
+    existing = await repo.find_by_open_id_for_update(conn, identity.open_id)
+    if existing is None:
+        base = handle_base(name)
+        for attempt in range(MAX_HANDLE_ATTEMPTS):
+            low, high = suffix_range(attempt)
+            handle = make_handle(base, low + randbelow(high - low + 1))
+            user_id = uuid7()
+            inserted = await repo.insert_user(
+                conn,
+                user_id=user_id,
+                open_id=identity.open_id,
+                handle=handle,
+                msisdn=msisdn,
+                display_name=name,
+                kyc_level=identity.kyc_level,
+                dob=identity.dob,
+            )
+            if inserted:
+                return UserRecord(user_id, handle, None, created=True)
+            existing = await repo.find_by_open_id_for_update(conn, identity.open_id)
+            if existing is not None:  # a concurrent first login won; fall through to the update path
+                break
+        else:  # pragma: no cover - 25 collisions across 2-6 digit ranges
+            raise RuntimeError("could not allocate a unique handle")
+    if existing.status != ACTIVE:
+        raise ProblemError(ErrorCode.FORBIDDEN, 403, "account is not active")
+    await repo.update_kyc(
+        conn, existing.id, msisdn=msisdn, display_name=name, kyc_level=identity.kyc_level, dob=identity.dob
+    )
+    return UserRecord(existing.id, existing.handle, existing.consent_version, created=False)
+
+
+async def auth_state(conn: AsyncConnection, user_id: uuid.UUID) -> AuthState | None:
+    row = await repo.auth_state(conn, user_id)
+    return None if row is None else AuthState(row.status, row.consent_version)
+
+
+def _profile(row: Any) -> Profile:
+    return Profile(
+        user_id=row.id,
+        handle=row.handle,
+        display_name=row.display_name,
+        phone_masked=mask_msisdn(row.msisdn),
+        kyc_level=int(row.kyc_level),
+        status=row.status,
+        consent_version=row.consent_version,
+        preferences=Preferences(
+            row.locale, row.show_masked_phone, row.reminders_enabled, row.sms_reminders, row.new_drop_alerts
+        ),
+    )
+
+
+async def get_profile(conn: AsyncConnection, user_id: uuid.UUID) -> Profile:
+    return _profile(await repo.profile(conn, user_id))
+
+
+async def lock_user(conn: AsyncConnection, user_id: uuid.UUID) -> Profile:
+    """`users FOR UPDATE`: serialises a user's own consent / preference writes (and their idempotency)."""
+    return _profile(await repo.profile(conn, user_id, for_update=True))
+
+
+async def record_consent(conn: AsyncConnection, current: Profile, version: str) -> AuditEvent | None:
+    """Accept `version` (already checked against the server's current one). No-op if already accepted."""
+    if current.consent_version == version:
+        return None
+    await repo.set_consent(conn, current.user_id, version)
+    return AuditEvent("user.consent_accepted", current.user_id, {"version": version, "isAdult": True})
+
+
+async def update_preferences(
+    conn: AsyncConnection, current: Profile, changes: Mapping[str, object]
+) -> tuple[Preferences, AuditEvent | None]:
+    """Apply `changes` (preference column → value). `show_masked_phone` changes are audited (TDD §8.2)."""
+    await repo.set_preferences(conn, current.user_id, changes)
+    merged = _merge(current.preferences, changes)
+    event = None
+    if (
+        "show_masked_phone" in changes
+        and changes["show_masked_phone"] != current.preferences.show_masked_phone
+    ):
+        event = AuditEvent(
+            "user.show_masked_phone_changed",
+            current.user_id,
+            {"showMaskedPhone": bool(changes["show_masked_phone"])},
+        )
+    return merged, event
+
+
+def _merge(prefs: Preferences, changes: Mapping[str, object]) -> Preferences:
+    values: dict[str, Any] = {
+        "locale": prefs.locale,
+        "show_masked_phone": prefs.show_masked_phone,
+        "reminders_enabled": prefs.reminders_enabled,
+        "sms_reminders": prefs.sms_reminders,
+        "new_drop_alerts": prefs.new_drop_alerts,
+    }
+    values.update(changes)
+    return Preferences(**values)
+
+
+async def active_consented_user_ids(
+    conn: AsyncConnection, *, after: uuid.UUID | None = None, limit: int = 1000
+) -> list[uuid.UUID]:
+    """ACTIVE users who accepted the rules (any version), by id after `after` — for batch jobs."""
+    return await repo.active_consented_ids(conn, after=after, limit=limit)

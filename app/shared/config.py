@@ -12,6 +12,7 @@ from typing import Final, Literal
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from starlette.requests import HTTPConnection
 
 Env = Literal["dev", "test", "staging", "production"]
 
@@ -100,3 +101,11 @@ class Settings(BaseSettings):
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings()
+
+
+def settings_of(conn: HTTPConnection) -> Settings:
+    """The settings the running app was built with (`app.state.settings`), for FastAPI dependencies."""
+    settings = getattr(conn.app.state, "settings", None)
+    if not isinstance(settings, Settings):
+        raise RuntimeError("app.state.settings is not set (use app.entrypoints.api.create_app)")
+    return settings

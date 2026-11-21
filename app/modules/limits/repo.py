@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -60,3 +61,87 @@ async def add_spent(conn: AsyncConnection, user_id: uuid.UUID, day: str, month: 
         ),
         {"a": amount, "u": user_id, "d": day, "m": month},
     )
+
+
+async def lock_user_limits(conn: AsyncConnection, user_id: uuid.UUID) -> Any:
+    """Create the user's `user_limits` row (defaults) if missing, then `SELECT … FOR UPDATE` it.
+
+    The only row lock B04's limit / break writers take (plan D9), so they can't deadlock with join/bid.
+    """
+    await conn.execute(
+        text("INSERT INTO user_limits (user_id) VALUES (:u) ON CONFLICT (user_id) DO NOTHING"), {"u": user_id}
+    )
+    return (
+        await conn.execute(
+            text(
+                "SELECT daily_limit_santim, monthly_limit_santim, pending_daily_limit_santim, "
+                "pending_monthly_limit_santim, pending_effective_at, break_until, excluded_until "
+                "FROM user_limits WHERE user_id = :u FOR UPDATE"
+            ),
+            {"u": user_id},
+        )
+    ).one()
+
+
+async def write_limits(
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    *,
+    daily: int,
+    monthly: int,
+    pending_daily: int | None,
+    pending_monthly: int | None,
+    pending_effective_at: datetime | None,
+) -> None:
+    await conn.execute(
+        text(
+            "UPDATE user_limits SET daily_limit_santim = :d, monthly_limit_santim = :m, "
+            "pending_daily_limit_santim = :pd, pending_monthly_limit_santim = :pm, "
+            "pending_effective_at = :at "
+            "WHERE user_id = :u"
+        ),
+        {
+            "d": daily,
+            "m": monthly,
+            "pd": pending_daily,
+            "pm": pending_monthly,
+            "at": pending_effective_at,
+            "u": user_id,
+        },
+    )
+
+
+async def write_break(conn: AsyncConnection, user_id: uuid.UUID, break_until: datetime) -> None:
+    await conn.execute(
+        text("UPDATE user_limits SET break_until = :b WHERE user_id = :u"), {"b": break_until, "u": user_id}
+    )
+
+
+async def read_restrictions(
+    conn: AsyncConnection, user_id: uuid.UUID
+) -> tuple[datetime | None, datetime | None]:
+    row = (
+        await conn.execute(
+            text("SELECT break_until, excluded_until FROM user_limits WHERE user_id = :u"), {"u": user_id}
+        )
+    ).first()
+    return (None, None) if row is None else (row.break_until, row.excluded_until)
+
+
+async def read_counters(conn: AsyncConnection, user_id: uuid.UUID, day: str, month: str) -> dict[str, int]:
+    rows = await conn.execute(
+        text("SELECT period, spent_santim FROM spend_counters WHERE user_id = :u AND period IN (:d, :m)"),
+        {"u": user_id, "d": day, "m": month},
+    )
+    return {str(p): int(s) for p, s in rows}
+
+
+async def restricted_among(conn: AsyncConnection, user_ids: list[uuid.UUID], now: datetime) -> set[uuid.UUID]:
+    rows = await conn.execute(
+        text(
+            "SELECT user_id FROM user_limits WHERE user_id = ANY(:ids) "
+            "AND (break_until > :now OR excluded_until > :now)"
+        ),
+        {"ids": user_ids, "now": now},
+    )
+    return {uuid.UUID(str(r[0])) for r in rows}

@@ -1,0 +1,67 @@
+"""Bodies for `/me`, `/me/consent`, `/me/preferences` (contract `Me`, `Preferences`, `PreferencesPatch`)."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Literal, Self
+
+from pydantic import Field, model_validator
+
+from app.modules.limits.interface import LimitsOut
+from app.modules.users.service import Preferences
+from app.shared.schemas import ApiInput, ApiModel, UtcMs
+
+Locale = Literal["am", "en", "om"]
+
+
+class ConsentIn(ApiInput):
+    version: str = Field(min_length=1, max_length=64)
+    is_adult: Literal[True]
+
+
+class PreferencesPatch(ApiInput):
+    locale: Locale | None = None
+    show_masked_phone: bool | None = None
+    reminders_enabled: bool | None = None
+    sms_reminders: bool | None = None
+    new_drop_alerts: bool | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_and_no_nulls(self) -> Self:
+        if not self.model_fields_set:
+            raise ValueError("send at least one preference")
+        if any(getattr(self, name) is None for name in self.model_fields_set):
+            raise ValueError("preferences can't be null")
+        return self
+
+
+class PreferencesOut(ApiModel):
+    locale: Locale
+    show_masked_phone: bool
+    reminders_enabled: bool
+    sms_reminders: bool
+    new_drop_alerts: bool
+
+    @classmethod
+    def of(cls, prefs: Preferences) -> PreferencesOut:
+        return cls(
+            locale=prefs.locale,  # CHECKed in the DB; validated again here
+            show_masked_phone=prefs.show_masked_phone,
+            reminders_enabled=prefs.reminders_enabled,
+            sms_reminders=prefs.sms_reminders,
+            new_drop_alerts=prefs.new_drop_alerts,
+        )
+
+
+class MeOut(ApiModel):
+    user_id: uuid.UUID
+    handle: str
+    display_name: str
+    phone_masked: str
+    kyc_level: int
+    consent_version: str | None
+    preferences: PreferencesOut
+    limits: LimitsOut
+    break_until: UtcMs | None
+    excluded_until: UtcMs | None
+    free_tokens: int

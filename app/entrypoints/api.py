@@ -2,29 +2,81 @@
 
 Every route under `/v1` must exist in `contracts/openapi.yaml` (tests/contract). Infra routes
 (`/healthz`) live outside `/v1` and are listed in `tools/contract_drift.INFRA_OPS`.
+
+Startup (lifespan) builds the process resources: the app-role engine, the JWT keys and the telebirr adapter
+(by `TELEBIRR_MODE`). It also refuses to serve a database whose `deployment.env` differs from `DROP_ENV`
+(B03 follow-up). Nothing is loaded at import time, so importing this module (contract drift, tests) has no
+side effects. Tests pass `resources=` to inject their own.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, FastAPI
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
+from fastapi import APIRouter, FastAPI
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.adapters.telebirr import build_telebirr
+from app.modules.auth.interface import JwtKeys, load_jwt_keys
+from app.modules.auth.router import router as auth_router
+from app.modules.limits.router import router as limits_router
+from app.modules.users.router import router as users_router
 from app.shared.config import Settings, get_settings
+from app.shared.db import assert_deployment_env, create_engine
 from app.shared.errors import install_problem_handlers
 from app.shared.logging import RequestIdMiddleware, configure_logging
 from app.shared.observability import init_sentry, init_tracing
+from app.shared.ports import TelebirrPort
 
 API_PREFIX = "/v1"
 
 
+@dataclass
+class AppResources:
+    engine: AsyncEngine
+    telebirr: TelebirrPort
+    jwt_keys: JwtKeys
+    owned: bool = False  # True when built here: closed at shutdown
+
+
+async def build_resources(settings: Settings) -> AppResources:
+    engine = create_engine(settings.database_url)
+    try:
+        async with engine.connect() as conn:
+            await assert_deployment_env(conn, settings.drop_env)
+        jwt_keys = load_jwt_keys(settings.jwt_private_key_path, settings.jwt_public_key_path)
+        telebirr = build_telebirr(settings)
+    except BaseException:
+        await engine.dispose()
+        raise
+    return AppResources(engine, telebirr, jwt_keys, owned=True)
+
+
 def build_v1_router() -> APIRouter:
-    """Module routers are included here as tasks implement them (B04 onwards)."""
-    return APIRouter(prefix=API_PREFIX)
+    router = APIRouter(prefix=API_PREFIX)
+    router.include_router(auth_router)
+    router.include_router(users_router)
+    router.include_router(limits_router)
+    return router
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, *, resources: AppResources | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_json)
     init_sentry(settings, "api")
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        res = resources or await build_resources(settings)
+        app.state.engine, app.state.telebirr, app.state.jwt_keys = res.engine, res.telebirr, res.jwt_keys
+        try:
+            yield
+        finally:
+            if res.owned:
+                await res.telebirr.aclose()
+                await res.engine.dispose()
 
     app = FastAPI(
         title="DROP API",
@@ -32,7 +84,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         docs_url="/docs" if settings.drop_env != "production" else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.drop_env != "production" else None,
+        lifespan=lifespan,
     )
+    app.state.settings = settings
     install_problem_handlers(app)
     app.add_middleware(RequestIdMiddleware)
 

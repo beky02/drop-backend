@@ -37,6 +37,7 @@ def ws_schema() -> dict[str, Any]:
 
 
 # Testcontainers + per-role DB fixtures, shared by tests/integration and tests/concurrency (one container).
+from tests._api import api  # noqa: E402
 from tests._db import (  # noqa: E402
     app_engine,
     clean_db,
@@ -50,6 +51,7 @@ from tests._db import (  # noqa: E402
 from tests._keys import telebirr_keys  # noqa: E402
 
 __all__ = [
+    "api",
     "app_engine",
     "clean_db",
     "db_urls",
