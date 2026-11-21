@@ -317,11 +317,18 @@ async def test_create_far_times_422_not_500(api: ApiRig, start: str) -> None:
     assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
 
 
-@pytest.mark.parametrize("action", ["pause", "resume", "cancel", "explode"])
-async def test_other_commands_not_available_yet(api: ApiRig, action: str) -> None:
+async def test_unknown_command_422(api: ApiRig) -> None:
+    """B07 implements pause / resume / cancel (`test_admin_lifecycle_api.py`); anything else is still 422."""
+    drop = await api.create_drop()
+    resp = await _command(api, drop["id"], action="explode")
+    assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
+
+
+@pytest.mark.parametrize("action", ["pause", "resume", "cancel"])
+async def test_commands_on_a_draft_409(api: ApiRig, action: str) -> None:
     drop = await api.create_drop()
     resp = await _command(api, drop["id"], action=action)
-    assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
+    assert (resp.status_code, resp.json()["code"]) == (409, "INVALID_STATE")
 
 
 async def test_publish_unknown_drop_404(api: ApiRig) -> None:

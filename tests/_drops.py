@@ -70,6 +70,8 @@ async def insert_drop(
     ladder: tuple[int, ...] = DEFAULT_LADDER_SANTIM,
     phases: tuple[tuple[int, int], ...] = DEFAULT_PHASES,
     start_at: datetime | None = None,
+    min_registrations: int = 2,
+    max_duration_s: int = 10800,
 ) -> tuple[uuid.UUID, datetime]:
     """A drop on the DB clock: `start_at = now + start_in` (or `start_at`). Returns (id, start_at)."""
     did = uuid7()
@@ -79,7 +81,7 @@ async def insert_drop(
         text(
             "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, "
             "phases, max_duration_s, min_registrations, entry_fee_santim) "
-            "VALUES (:id, :p, :s, :opens, :start, :ladder, CAST(:phases AS jsonb), 10800, 2, :fee)"
+            "VALUES (:id, :p, :s, :opens, :start, :ladder, CAST(:phases AS jsonb), :max_s, :min_reg, :fee)"
         ),
         {
             "id": did,
@@ -90,6 +92,8 @@ async def insert_drop(
             "ladder": list(ladder),
             "phases": phases_json(phases),
             "fee": entry_fee_santim,
+            "max_s": max_duration_s,
+            "min_reg": min_registrations,
         },
     )
     return did, start_at

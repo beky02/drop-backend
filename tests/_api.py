@@ -37,7 +37,7 @@ from app.modules.flags.interface import clear_cache as clear_flag_cache
 from app.modules.wallet.interface import LedgerType, RefType, credit
 from app.shared.config import Settings
 from app.shared.db import db_now_ms, tx
-from tests._db import DbUrls
+from tests._db import ADMIN_A, ADMIN_B, DbUrls
 from tests._drops import insert_product
 from tests._keys import APP_ID, KeySet, MockTelebirrRig, mock_telebirr
 from tools.admin_token import DEV_ADMIN_ID, load_signing_key, mint_admin_token
@@ -182,6 +182,47 @@ class ApiRig:
         drop = await self.create_drop(await self.drop_body(**body_kwargs))
         await self.publish(drop["id"])
         return uuid.UUID(drop["id"])
+
+    # ------------------------------------------------------------------ B07: two-admin commands
+    async def command(
+        self,
+        drop_id: str | uuid.UUID,
+        action: str,
+        *,
+        reason: str = "paused by the test ops desk",
+        approval_id: str | uuid.UUID | None = None,
+        sub: uuid.UUID = ADMIN_A,
+        role: str = "OPS",
+        key: uuid.UUID | None = None,
+    ) -> httpx.Response:
+        body: dict[str, Any] = {"reason": reason}
+        if approval_id is not None:
+            body["approvalId"] = str(approval_id)
+        return await self.client.post(
+            f"/v1/admin/drops/{drop_id}/{action}",
+            json=body,
+            headers=self.admin_headers(role, key=key, sub=sub),
+        )
+
+    async def two_admins(
+        self,
+        drop_id: str | uuid.UUID,
+        action: str,
+        *,
+        reason: str = "two admins agree on this",
+        requester: uuid.UUID = ADMIN_A,
+        approver: uuid.UUID = ADMIN_B,
+    ) -> dict[str, Any]:
+        """Request (admin A, 202) then approve (admin B, 200) a pause / resume / cancel."""
+        asked = await self.command(drop_id, action, reason=reason, sub=requester)
+        assert asked.status_code == 202, asked.text
+        done = await self.command(
+            drop_id, action, reason="approved by the second admin", approval_id=asked.json()["approvalId"],
+            sub=approver,
+        )  # fmt: skip
+        assert done.status_code == 200, done.text
+        out: dict[str, Any] = done.json()
+        return out
 
 
 async def start_api(

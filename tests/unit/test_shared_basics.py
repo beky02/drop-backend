@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 
 import pytest
 import structlog
@@ -14,6 +15,7 @@ from starlette.testclient import TestClient
 
 from app.entrypoints import engine
 from app.shared.config import Settings
+from app.shared.db import create_engine
 from app.shared.ids import uuid7
 from app.shared.logging import REDACTED, RequestIdMiddleware, configure_logging, get_logger
 
@@ -285,13 +287,20 @@ def test_pii_is_redacted(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 # ---------------------------------------------------------------- engine
-async def test_engine_heartbeats_until_stopped() -> None:
+async def test_engine_leader_loops_survive_an_unreachable_db_and_stop() -> None:
+    """B07: a tick that can't reach the DB is logged and retried; the loop keeps beating and stops cleanly."""
+    settings = Settings(_env_file=None, drop_env="test", engine_tick_s=0.05, engine_heartbeat_s=0.05)
+    db = create_engine("postgresql+asyncpg://nobody:x@127.0.0.1:1/none", pool_size=1, max_overflow=0)
     stop = asyncio.Event()
-    task = asyncio.create_task(engine.run(stop, heartbeat_s=0.01))
-    await asyncio.sleep(0.05)
+    leader = engine.Leader(db, settings, uuid.uuid4())
+    task = asyncio.create_task(
+        engine.leader_loops(db, None, settings, stop, engine_id=uuid.uuid4(), leader=leader)
+    )
+    await asyncio.sleep(0.3)
     stop.set()
-    beats = await asyncio.wait_for(task, timeout=1)
-    assert beats >= 2
+    await asyncio.wait_for(task, timeout=5)
+    await db.dispose()
+    assert leader.ticks == 0  # every tick failed (no DB), and the loop went on until stopped
 
 
 @pytest.mark.parametrize(

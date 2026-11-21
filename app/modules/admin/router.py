@@ -1,40 +1,72 @@
-"""`/v1/admin/drops` (create, list) and `/v1/admin/drops/{dropId}/{action}` (publish; the rest is B07).
+"""`/v1/admin/drops` (create, list) and `/v1/admin/drops/{dropId}/{action}` (publish, and B07's two-admin
+pause / resume / cancel).
 
 Reached only through the admin ingress (VPN/IP allowlist, admin identity proxy with TOTP 2FA; ADR-010). Every
 route checks the admin token and the role (PRD §8):
 
 | Route | Roles |
 |---|---|
-| create, publish | ADMIN, OPS |
+| create, publish, pause, resume, cancel | ADMIN, OPS |
 | list | ADMIN, OPS, FINANCE, COMPLIANCE |
 
 Writes: Idempotency-Key in the admin scope, serialised per key (`lock_key`), stored with the response, and an
 audit row written **last** (it takes the global audit lock).
+
+Pause / resume / cancel (ADR-013): without `approvalId` the command is a request → 202 `AdminApproval`;
+another admin sends the same command with that `approvalId` → it is approved and applied in one transaction
+(drop `FOR UPDATE` → approval `FOR UPDATE` → the change, its refunds and events → the audit row) → 200.
 """
 
 from __future__ import annotations
 
+import uuid
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.hashchain import iso_ms
-from app.modules.admin.schemas import AdminActionIn, AdminDropCreateIn, AdminDropRowOut, admin_row
+from app.modules.admin.schemas import (
+    AdminActionIn,
+    AdminDropCreateIn,
+    AdminDropRowOut,
+    admin_row,
+    approval_out,
+)
+from app.modules.approvals.interface import (
+    check_approval,
+    lock_for_approval,
+    mark_approved,
+    pending_for_drops,
+    request_command,
+)
+from app.modules.audit.interface import actors_of
 from app.modules.audit.interface import write as audit_write
 from app.modules.auth.interface import AdminPrincipal, AdminRole, require_admin_roles
 from app.modules.drops.interface import (
     DropDetailOut,
     DropView,
+    admin_view,
     create_draft,
     detail_out,
     list_all,
     lock_for_publish,
+    peek_for_command,
     publish,
     to_json,
 )
+from app.modules.lifecycle.interface import (
+    CommandContext,
+    apply_command,
+    command_problem,
+    write_command_audit,
+)
+from app.modules.lifecycle.interface import lock as lock_drop
 from app.modules.registrations.interface import admin_stats
-from app.shared.db import db_now_ms, engine_of, snapshot, tx
+from app.shared.config import settings_of
+from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, db_now_ms, engine_of, snapshot, tx
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.idempotency import IdempotencyKey, lock_key, replay, request_hash, store
 from app.shared.schemas import DropIdPath
@@ -47,6 +79,8 @@ ViewerAdmin = Annotated[
     Depends(require_admin_roles(AdminRole.ADMIN, AdminRole.OPS, AdminRole.FINANCE, AdminRole.COMPLIANCE)),
 ]
 Action = Literal["publish", "pause", "resume", "cancel"]
+# PRD §8: "nobody can both schedule a drop and approve its cancellation" (B07 plan D9)
+SCHEDULING_ACTIONS = ("drop.created", "drop.published")
 
 
 def _created_audit(view: DropView) -> dict[str, Any]:
@@ -61,6 +95,12 @@ def _created_audit(view: DropView) -> dict[str, Any]:
         "maxDurationS": view.max_duration_s,
         "minRegistrations": view.min_registrations,
     }
+
+
+async def _row(conn: AsyncConnection, view: DropView, now: datetime) -> dict[str, Any]:
+    stats = (await admin_stats(conn, [view.id]))[view.id]
+    pending = (await pending_for_drops(conn, [view.id], now))[view.id]
+    return admin_row(view, *stats, pending)
 
 
 @router.post("/drops", status_code=201, response_model=DropDetailOut)
@@ -92,8 +132,10 @@ async def create_drop(
 async def list_drops(request: Request, admin: ViewerAdmin) -> JSONResponse:
     async with snapshot(engine_of(request)) as conn:
         views = await list_all(conn)
-        stats = await admin_stats(conn, [v.id for v in views])
-    return JSONResponse([admin_row(v, *stats[v.id]) for v in views])
+        ids = [v.id for v in views]
+        stats = await admin_stats(conn, ids)
+        pending = await pending_for_drops(conn, ids, await db_now_ms(conn))
+    return JSONResponse([admin_row(v, *stats[v.id], pending[v.id]) for v in views])
 
 
 @router.post("/drops/{dropId}/{action}", response_model=AdminDropRowOut)
@@ -105,24 +147,35 @@ async def drop_command(
     key: IdempotencyKey,
     admin: SchedulerAdmin,
 ) -> JSONResponse:
-    if action != "publish":
-        raise ProblemError(
-            ErrorCode.VALIDATION,
-            422,
-            f"{action} is not available yet (B07)",
-            errors=[{"loc": ["path", "action"], "msg": "not available yet", "type": "not_implemented"}],
-        )
     req_hash = request_hash(
-        "POST", f"/admin/drops/{drop_id}/publish", body.model_dump(mode="json", by_alias=True)
+        "POST", f"/admin/drops/{drop_id}/{action}", body.model_dump(mode="json", by_alias=True)
     )
+    if action == "publish":
+        return await _publish(request, drop_id, body, key, admin, req_hash)
+    if body.approval_id is None:
+        return await _request(request, drop_id, action, body, key, admin, req_hash)
+    return await _approve(
+        request, drop_id, action, body, key, admin, req_hash, _approval_id(body.approval_id)
+    )
+
+
+async def _publish(
+    request: Request,
+    drop_id: uuid.UUID,
+    body: AdminActionIn,
+    key: str,
+    admin: AdminPrincipal,
+    req_hash: bytes,
+) -> JSONResponse:
     async with tx(engine_of(request)) as conn:
         await lock_key(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)
         locked = await lock_for_publish(conn, drop_id)  # drops FOR UPDATE (rule 3)
-        view = await publish(conn, locked, await db_now_ms(conn))  # the DB clock after the lock
-        out = admin_row(view, *(await admin_stats(conn, [view.id]))[view.id])
+        now = await db_now_ms(conn)  # the DB clock after the lock
+        view = await publish(conn, locked, now)
+        out = await _row(conn, view, now)
         await store(conn, admin.admin_id, key, req_hash, 200, out, scope="admin")
         await audit_write(
             conn,
@@ -133,4 +186,102 @@ async def drop_command(
             entity_id=view.id,
             data={"reason": body.reason, "startAt": iso_ms(view.start_at)},
         )
+    return JSONResponse(out)
+
+
+async def _request(
+    request: Request,
+    drop_id: uuid.UUID,
+    action: str,
+    body: AdminActionIn,
+    key: str,
+    admin: AdminPrincipal,
+    req_hash: bytes,
+) -> JSONResponse:
+    """The first admin: a PENDING approval record; nothing about the drop changes yet."""
+    ttl = timedelta(seconds=settings_of(request).admin_approval_ttl_s)
+    async with tx(engine_of(request)) as conn:
+        await lock_key(conn, admin.admin_id, key, scope="admin")
+        stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
+        if stored is not None:
+            return JSONResponse(stored.body, status_code=stored.status_code)
+        peek = await peek_for_command(conn, drop_id)  # unlocked; the approval re-checks under the lock
+        problem = command_problem(action, peek.status, peek.now, peek.deadline_at)
+        if problem is not None:
+            raise problem
+        approval = await request_command(
+            conn, action, drop_id, reason=body.reason, requested_by=admin.admin_id, now=peek.now, ttl=ttl
+        )
+        out = approval_out(approval)
+        await store(conn, admin.admin_id, key, req_hash, 202, out, scope="admin")
+        await audit_write(
+            conn,
+            actor_type="ADMIN",
+            actor_id=admin.admin_id,
+            action="approval.requested",
+            entity="drop",
+            entity_id=drop_id,
+            data={
+                "command": action,
+                "approvalId": str(approval.id),
+                "reason": body.reason,
+                "expiresAt": iso_ms(approval.expires_at),
+            },
+        )
+    return JSONResponse(out, status_code=202)
+
+
+def _approval_id(raw: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        detail = "approvalId must be a UUID"
+        raise ProblemError(
+            ErrorCode.VALIDATION,
+            422,
+            detail,
+            errors=[{"loc": ["body", "approvalId"], "msg": detail, "type": "uuid"}],
+        ) from None
+
+
+async def _approve(
+    request: Request,
+    drop_id: uuid.UUID,
+    action: str,
+    body: AdminActionIn,
+    key: str,
+    admin: AdminPrincipal,
+    req_hash: bytes,
+    approval_id: uuid.UUID,
+) -> JSONResponse:
+    """The second admin: approve and apply, in one transaction (plan D8). Any refusal rolls it all back and
+    leaves the request PENDING."""
+    async with tx(engine_of(request), lock_timeout_ms=LIFECYCLE_LOCK_TIMEOUT_MS) as conn:
+        await lock_key(conn, admin.admin_id, key, scope="admin")
+        stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
+        if stored is not None:
+            return JSONResponse(stored.body, status_code=stored.status_code)
+        drop = await lock_drop(conn, drop_id)  # drops FOR UPDATE first (rule 3), then the approval
+        now = await db_now_ms(conn)
+        approval = check_approval(
+            await lock_for_approval(conn, approval_id),
+            command=action,
+            drop_id=drop_id,
+            approver=admin.admin_id,
+            now=now,
+        )
+        if action == "cancel" and admin.admin_id in await actors_of(
+            conn, "drop", drop_id, SCHEDULING_ACTIONS
+        ):
+            raise ProblemError(
+                ErrorCode.NEEDS_APPROVAL,
+                409,
+                "you created or published this drop: another admin must approve its cancellation",
+            )
+        await mark_approved(conn, approval, approver=admin.admin_id, note=body.reason, now=now)
+        ctx = CommandContext(approval.id, approval.requested_by, admin.admin_id, approval.reason, body.reason)
+        result = await apply_command(conn, action, drop, now, ctx)
+        out = await _row(conn, await admin_view(conn, drop_id), now)
+        await store(conn, admin.admin_id, key, req_hash, 200, out, scope="admin")
+        await write_command_audit(conn, drop_id, ctx, result)  # last: the global audit lock
     return JSONResponse(out)

@@ -1,4 +1,5 @@
-"""Admin bodies: `AdminDropCreate`, the lifecycle command body, `AdminDropRow` (openapi 0.3.0).
+"""Admin bodies: `AdminDropCreate`, the lifecycle command body, `AdminDropRow`, `AdminApproval`
+(openapi 0.5.0).
 
 Request bodies are exact (`ApiInput`). The ladder and entry fee are only typed here: their ranges are
 guardrails (→ 422 `LADDER_INVALID` + `reason`), checked by `modules/drops` with `core.fees` (plan D2). The
@@ -14,6 +15,7 @@ from typing import Any, Final, Self
 from pydantic import Field, field_validator, model_validator
 
 from app.core.clock import Phase
+from app.modules.approvals.interface import Approval
 from app.modules.drops.interface import DraftSpec, DropView
 from app.shared.redaction import scrub
 from app.shared.schemas import ApiDateTime, ApiInput, ApiModel, ApiUuid, UtcMs
@@ -73,6 +75,45 @@ class AdminActionIn(ApiInput):
         return self
 
 
+class AdminApprovalOut(ApiModel):
+    """`AdminApproval` (B07): a pause / resume / cancel request and its approval."""
+
+    approval_id: uuid.UUID
+    drop_id: uuid.UUID
+    action: str
+    status: str
+    requested_by: uuid.UUID
+    requested_at: UtcMs
+    expires_at: UtcMs
+    reason: str
+    approved_by: uuid.UUID | None
+    approved_at: UtcMs | None
+
+
+def approval_model(approval: Approval) -> AdminApprovalOut:
+    """`AdminApproval` for a drop command's approval record."""
+    if approval.drop_id is None or approval.command is None:
+        raise ValueError("not a drop command approval")
+    return AdminApprovalOut(
+        approval_id=approval.id,
+        drop_id=approval.drop_id,
+        action=approval.command,
+        status=approval.status,
+        requested_by=approval.requested_by,
+        requested_at=approval.requested_at,
+        expires_at=approval.expires_at,
+        reason=approval.reason,
+        approved_by=approval.approved_by,
+        approved_at=approval.approved_at,
+    )
+
+
+def approval_out(approval: Approval) -> dict[str, Any]:
+    """`AdminApproval` JSON (the 202 of a pause / resume / cancel request)."""
+    body: dict[str, Any] = approval_model(approval).model_dump(mode="json", by_alias=True)
+    return body
+
+
 class AdminDropRowOut(ApiModel):
     id: uuid.UUID
     status: str
@@ -84,6 +125,7 @@ class AdminDropRowOut(ApiModel):
     fees_collected_santim: int
     product_cost_santim: int
     funding_ratio: float | None = None
+    pending_approvals: list[AdminApprovalOut]
 
 
 def funding_ratio_x10000(fees_santim: int, cost_santim: int) -> int:
@@ -91,9 +133,12 @@ def funding_ratio_x10000(fees_santim: int, cost_santim: int) -> int:
     return (fees_santim * 20_000 + cost_santim) // (2 * cost_santim)
 
 
-def admin_row(view: DropView, registered_count: int, fees_santim: int) -> dict[str, Any]:
+def admin_row(
+    view: DropView, registered_count: int, fees_santim: int, pending: list[Approval]
+) -> dict[str, Any]:
     """`AdminDropRow` JSON. `fundingRatio` = fees / product cost rounded half-up to 4 places, from integers (a
-    display ratio that never feeds money); omitted when the cost is 0. Fees are gross of dispute refunds."""
+    display ratio that never feeds money); omitted when the cost is 0. Fees are gross of dispute refunds.
+    `pendingApprovals` (B07): the drop's live pause / resume / cancel requests."""
     cost = int(view.product.cost_santim)
     row = AdminDropRowOut(
         id=view.id,
@@ -106,6 +151,7 @@ def admin_row(view: DropView, registered_count: int, fees_santim: int) -> dict[s
         fees_collected_santim=fees_santim,
         product_cost_santim=cost,
         funding_ratio=None if cost == 0 else funding_ratio_x10000(fees_santim, cost) / 10_000,
+        pending_approvals=[approval_model(a) for a in pending],
     )
     body: dict[str, Any] = row.model_dump(mode="json", by_alias=True, exclude_none=True)
     return body

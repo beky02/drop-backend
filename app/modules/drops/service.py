@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.clock import Phase, from_ms, to_ms
 from app.core.fees import max_spend, validate_ladder_santim
 from app.core.hashchain import iso_ms
+from app.core.lifecycle import FUNDING_GATE_LEAD_MS
 from app.core.limits import ADDIS_ABABA
 from app.core.money import Santim, format_etb
 from app.core.schedule import validate_phases, validate_schedule
@@ -354,10 +355,20 @@ def _check_schedule(opens: datetime, start: datetime, now: datetime, where: str)
         raise _validation(
             "the start time must be in the future", ((where, "startAt"), "not in the future", code)
         )
+    if code == "START_TOO_SOON":  # B07 plan D3: the funding gate runs at T−30 min
+        raise _validation(
+            "the start must be at least 30 minutes away (the funding gate runs 30 minutes before it)",
+            ((where, "startAt"), "at least 30 minutes ahead", code),
+        )
     if code == "REGISTRATION_NOT_BEFORE_START":
         raise _validation(
             "registration must open before the start",
             ((where, "registrationOpensAt"), "must be before startAt", code),
+        )
+    if code == "REGISTRATION_AFTER_FUNDING_GATE":
+        raise _validation(
+            "registration must open at least 30 minutes before the start (the funding gate counts it then)",
+            ((where, "registrationOpensAt"), "at least 30 minutes before startAt", code),
         )
 
 
@@ -414,6 +425,10 @@ async def publish(conn: AsyncConnection, drop: DropView, now: datetime) -> DropV
         raise _invalid_state(f"the drop is {drop.status}; only a DRAFT can be published")
     if to_ms(drop.start_at) <= to_ms(now):
         raise _invalid_state("the start time has passed")
+    if to_ms(drop.start_at) - to_ms(now) < FUNDING_GATE_LEAD_MS:  # B07 plan D3
+        raise _invalid_state(
+            "publish at least 30 minutes before the start: the funding gate runs at T-30 min"
+        )
     if not drop.product.images:
         raise _invalid_state("the product has no image")
     _check_ladder(drop.ladder, drop.entry_fee_santim)
