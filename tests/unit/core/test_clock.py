@@ -17,6 +17,7 @@ from app.core.clock import (
     require_aware,
     require_phases,
     reset_seconds,
+    resume_deadline,
     start_deadline,
     to_ms,
 )
@@ -191,3 +192,56 @@ def test_naive_datetimes_rejected() -> None:
         to_ms(naive)
     with pytest.raises(ValueError, match="timezone-aware"):
         require_aware(naive)
+
+
+# ------------------------------------------------------------------ resume (B07; TDD §5.3 capped, B02 C8)
+def test_resume_adds_the_pause_and_gives_at_least_a_reset() -> None:
+    # paused at live 10:00 with 10 s left; resumed 5 min later: a full 5:00, the pause counted
+    assert resume_deadline(T0, 0, T0 + 600_000, T0 + 610_000, T0 + 900_000, P, 10_800) == (
+        300_000,
+        T0 + 1_200_000,
+    )
+
+
+def test_resume_keeps_more_time_than_the_reset() -> None:
+    # heating (3:00) but 4:10 left from a warm-up bid: the 4:10 is kept
+    assert resume_deadline(T0, 0, T0 + 1_300_000, T0 + 1_550_000, T0 + 1_600_000, P, 10_800) == (
+        300_000,
+        T0 + 1_850_000,
+    )
+
+
+def test_resume_uses_the_phase_of_the_pause() -> None:
+    """Paused 1 s before heating: wall time is past 20:00 at the resume, live time isn't."""
+    total, deadline = resume_deadline(T0, 0, T0 + 1_199_000, T0 + 1_210_000, T0 + 1_499_000, P, 10_800)
+    assert (total, deadline) == (300_000, T0 + 1_799_000)
+    assert phase_index(T0 + 1_499_000 - T0 - total, P) == 0  # still warm-up after the resume
+
+
+def test_resume_is_capped_at_the_new_hard_stop() -> None:
+    # 10 s of live time left before the safety stop, paused 10 s: deadline = the stop, which moved by 10 s
+    total, deadline = resume_deadline(T0, 0, T0 + 10_790_000, T0 + 10_795_000, T0 + 10_800_000, P, 10_800)
+    assert (total, deadline) == (10_000, T0 + 10_810_000)
+    assert deadline == hard_stop(T0, total, 10_800)
+    # and the next bid can't shorten it (new_deadline refuses a deadline past the stop, B02 C8)
+    assert new_deadline(T0, total, deadline, deadline - 1, P, 10_800) == (30, deadline)
+
+
+def test_resume_in_the_same_ms() -> None:
+    assert resume_deadline(T0, 0, T0 + 600_000, T0 + 610_000, T0 + 600_000, P, 10_800) == (0, T0 + 900_000)
+
+
+def test_resume_never_gives_less_than_what_was_left() -> None:
+    # paused with the deadline already in the past (a bug upstream): still at least a reset
+    assert resume_deadline(T0, 0, T0 + 600_000, T0 + 590_000, T0 + 600_000, P, 10_800) == (0, T0 + 900_000)
+
+
+def test_resume_preconditions() -> None:
+    with pytest.raises(ValueError, match="paused_at"):
+        resume_deadline(T0, 0, T0 + 600_000, T0 + 610_000, T0 + 599_999, P, 10_800)  # resumed before paused
+    with pytest.raises(ValueError, match="started_at"):
+        resume_deadline(T0, 0, T0 - 1, T0 + 610_000, T0, P, 10_800)  # paused before the start
+    with pytest.raises(ValueError, match="hard stop"):
+        resume_deadline(T0, 0, T0 + 600_000, T0 + 10_800_001, T0 + 700_000, P, 10_800)
+    with pytest.raises(TypeError):
+        resume_deadline(T0, 0, T0 + 600_000, T0 + 610_000, 1.5, P, 10_800)  # type: ignore[arg-type]

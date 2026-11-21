@@ -19,6 +19,7 @@ from app.core.clock import (
     new_deadline,
     phase_index,
     reset_seconds,
+    resume_deadline,
 )
 from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM, validate_ladder
 from app.core.hashchain import h0, hn, iso_ms
@@ -81,6 +82,26 @@ def bid_moments(draw: st.DrawFn) -> tuple[int, int, int, int, list[Phase], int]:
 @given(bid_moments())
 def test_parity_new_deadline(case: tuple[int, int, int, int, list[Phase], int]) -> None:
     assert new_deadline(*case) == ref.new_deadline(*case)
+
+
+@st.composite
+def resume_moments(draw: st.DrawFn) -> tuple[int, int, int, int, int, list[Phase], int]:
+    """The valid domain of resume_deadline (B07): started_at <= paused_at <= now, deadline <= hard stop."""
+    started = draw(st.integers(0, 2_000_000_000_000))
+    paused = draw(st.integers(0, 10_000_000))
+    max_s = draw(st.integers(1, 20_000))
+    phases = list(draw(st.one_of(valid_phases(), step_down_phases(), any_phases())))
+    stop = hard_stop(started, paused, max_s)
+    paused_at = draw(st.integers(started, stop + 1_000_000))
+    deadline = draw(st.integers(started - 1_000_000, stop))
+    now = draw(st.integers(paused_at, paused_at + 20_000_000))
+    return started, paused, paused_at, deadline, now, phases, max_s
+
+
+@PROPERTY
+@given(resume_moments())
+def test_parity_resume_deadline(case: tuple[int, int, int, int, int, list[Phase], int]) -> None:
+    assert resume_deadline(*case) == ref.resume_deadline(*case)
 
 
 @PROPERTY

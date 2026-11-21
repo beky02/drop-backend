@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.core.clock import DEFAULT_MAX_DURATION_S, DEFAULT_PHASES, Phase
+from app.core.lifecycle import FUNDING_GATE_LEAD_MS as GATE
 from app.core.schedule import (
     MAX_DURATION_S,
     MAX_PHASES,
@@ -91,12 +92,18 @@ HOUR = 3_600_000
     [
         (NOW - HOUR, NOW + HOUR, "OK"),  # already open
         (NOW + HOUR, NOW + 2 * HOUR, "OK"),  # opens later
-        (NOW + 2 * HOUR - 1, NOW + 2 * HOUR, "OK"),  # a 1 ms window is still a window
+        (NOW + 2 * HOUR - GATE, NOW + 2 * HOUR, "OK"),  # B07: opens exactly at the funding gate
+        (NOW - HOUR, NOW + GATE, "OK"),  # B07: exactly 30 min ahead
         (NOW - 2 * HOUR, NOW, "START_NOT_IN_FUTURE"),  # starting right now is too late
         (NOW - 2 * HOUR, NOW - 1, "START_NOT_IN_FUTURE"),
+        (NOW - HOUR, NOW + GATE - 1, "START_TOO_SOON"),  # B07: the funding gate would run at once
+        (NOW - HOUR, NOW + 1, "START_TOO_SOON"),
         (NOW + HOUR, NOW + HOUR, "REGISTRATION_NOT_BEFORE_START"),
         (NOW + 2 * HOUR, NOW + HOUR, "REGISTRATION_NOT_BEFORE_START"),
+        (NOW + 2 * HOUR - GATE + 1, NOW + 2 * HOUR, "REGISTRATION_AFTER_FUNDING_GATE"),  # B07
+        (NOW + 2 * HOUR - 1, NOW + 2 * HOUR, "REGISTRATION_AFTER_FUNDING_GATE"),  # a 1 ms window: too late
         (NOW + 2 * HOUR, NOW, "START_NOT_IN_FUTURE"),  # both broken: the start wins
+        (NOW + 2 * HOUR, NOW + 1, "START_TOO_SOON"),  # the start rules come before the registration rules
     ],
 )
 def test_validate_schedule(opens: int, start: int, expected: str) -> None:
