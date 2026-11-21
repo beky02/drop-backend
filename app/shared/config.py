@@ -57,6 +57,10 @@ class Settings(BaseSettings):
                 raise ValueError("TELEBIRR_MODE must be 'real' in production")
             if self.sms_mode != "gateway":
                 raise ValueError("SMS_MODE must be 'gateway' in production")
+            for name in ("database_url", "database_migrator_url", "database_readonly_url"):
+                url = getattr(self, name)
+                if name not in self.model_fields_set or ":drop@" in url or "@localhost" in url:
+                    raise ValueError(f"{name.upper()} must be set explicitly in production (no dev default)")
         return self
 
 

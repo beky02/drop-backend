@@ -140,19 +140,23 @@ def db_urls(pg_url: str) -> DbUrls:
     return urls
 
 
-async def _truncate(migrator_url: str) -> None:
-    engine = create_async_engine(migrator_url)
+async def admin_truncate(admin_url: str) -> None:
+    """Wipe test data as the container superuser. `session_replication_role = replica` skips the
+    append-only TRUNCATE triggers, which stop even the owner (on purpose)."""
+    engine = create_async_engine(admin_url)
     async with engine.begin() as conn:
+        await conn.execute(text("SET LOCAL session_replication_role = replica"))
         await conn.execute(text(f"TRUNCATE {', '.join(DATA_TABLES)} RESTART IDENTITY CASCADE"))
-        await conn.execute(text("UPDATE deployment SET env = 'test'"))
+        await conn.execute(text("DELETE FROM deployment"))
+        await conn.execute(text("INSERT INTO deployment (env) VALUES ('test')"))
     await engine.dispose()
 
 
 @pytest.fixture
 async def clean_db(db_urls: DbUrls) -> AsyncIterator[DbUrls]:
-    await _truncate(db_urls.migrator)
+    await admin_truncate(db_urls.admin)
     yield db_urls
-    await _truncate(db_urls.migrator)
+    await admin_truncate(db_urls.admin)
 
 
 @pytest.fixture

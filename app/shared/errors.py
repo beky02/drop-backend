@@ -64,7 +64,7 @@ class ProblemError(Exception):
 
     `extra` holds the contract's extension members in camelCase, e.g.
     `ProblemError("TOO_LATE", 409, lateByMs=400)` or
-    `ProblemError("INSUFFICIENT_FUNDS", 402, shortfallSantim=150)`.
+    `ProblemError("INSUFFICIENT_FUNDS", 409, shortfallSantim=150)` (409 per the contract, B03 plan K2).
     """
 
     def __init__(

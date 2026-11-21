@@ -69,6 +69,25 @@ async def snapshot(engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
             yield conn
 
 
+class DeploymentEnvMismatchError(RuntimeError):
+    """The database's `deployment.env` (TEST_CREDIT guard) disagrees with this process's DROP_ENV."""
+
+
+async def assert_deployment_env(conn: AsyncConnection, expected: str) -> None:
+    """Refuse to run against a DB recorded for another environment (e.g. prod restored from staging)."""
+    env = (await conn.execute(text("SELECT env FROM deployment"))).scalar_one_or_none()
+    if env != expected:
+        raise DeploymentEnvMismatchError(f"database deployment.env={env!r} but DROP_ENV={expected!r}")
+
+
+async def db_now_ms(conn: AsyncConnection) -> datetime:
+    """`db_now` floored to the millisecond: use it for every clock column (they are CHECKed ms-aligned)."""
+    value = (await conn.execute(text("SELECT date_trunc('milliseconds', clock_timestamp())"))).scalar_one()
+    if not isinstance(value, datetime) or value.tzinfo is None:  # pragma: no cover - asyncpg contract
+        raise TypeError("clock_timestamp() did not return an aware datetime")
+    return value
+
+
 async def db_now(conn: AsyncConnection) -> datetime:
     """The database clock (`clock_timestamp()`, advances within a transaction). Aware UTC datetime."""
     value = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()

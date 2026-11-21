@@ -57,8 +57,8 @@ golden: ## regenerate contracts/golden and fail if anything changed
 openapi: ## dump build/openapi.generated.json and diff routes vs contracts/openapi.yaml
 	$(UV) run --frozen python -m tools.contract_drift
 
-migrate: ## alembic upgrade head (DATABASE_MIGRATOR_URL)
-	$(UV) run --frozen alembic upgrade head
+migrate: ## alembic upgrade head (DATABASE_MIGRATOR_URL; DROP_ENV must be set, dev loads it from .env)
+	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen alembic upgrade head
 
 seed: ## seed dev data (DATABASE_URL; refuses unless DROP_ENV is dev or test)
 	$(UV) run --frozen python -m tools.seed

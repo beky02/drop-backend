@@ -36,10 +36,9 @@ from app.core.fees import next_fee
 from app.core.hashchain import h0, hn, iso_ms
 from app.core.money import Santim
 from app.modules.audit.interface import write as audit_write
-from app.modules.limits.interface import charge_counters
-from app.modules.wallet.interface import LedgerType, RefType, credit, debit
+from app.modules.wallet.interface import LedgerType, RefType, credit, spend
 from app.shared.config import get_settings
-from app.shared.db import create_engine, db_now, tx
+from app.shared.db import create_engine, db_now_ms, tx
 from app.shared.ids import uuid7
 
 ALLOWED_ENVS = frozenset({"dev", "test"})
@@ -81,7 +80,7 @@ async def _users(conn: AsyncConnection) -> list[uuid.UUID]:
             {
                 "id": uid,
                 "oid": f"seed-open-id-{n:02d}",
-                "msisdn": f"+2519000000{n:02d}",  # fake numbers, never real subscribers
+                "msisdn": f"+2519000000{n:02d}",  # fake: +251 900 0000NN, a range documented as test-only
                 "name": f"Seed User {n:02d}",
                 "handle": f"Seed_{n:02d}",
             },
@@ -168,11 +167,17 @@ async def _register(
 ) -> None:
     ledger_id = None
     if fee > 0:
-        entry = await debit(
-            conn, user_id, fee, LedgerType.ENTRY_FEE_DEBIT, RefType.REGISTRATION, drop_id, f"entry:{drop_id}"
+        paid = await spend(
+            conn,
+            user_id,
+            fee,
+            LedgerType.ENTRY_FEE_DEBIT,
+            RefType.REGISTRATION,
+            drop_id,
+            f"entry:{drop_id}",
+            now,
         )
-        await charge_counters(conn, user_id, fee, now)
-        ledger_id = entry.id
+        ledger_id = paid.entry.id
     await conn.execute(
         text(
             "INSERT INTO registrations (drop_id, user_id, entry_fee_santim, entry_ledger_entry_id) "
@@ -208,8 +213,10 @@ async def _bids(
         if fee is None:  # pragma: no cover - seed never exceeds 10 bids per user
             raise RuntimeError("seed bidder out of bids")
         bid_id = uuid7()
-        entry = await debit(conn, user_id, fee, LedgerType.BID_DEBIT, RefType.BID, bid_id, f"bid:{bid_id}")
-        await charge_counters(conn, user_id, fee, accepted)
+        paid = await spend(
+            conn, user_id, fee, LedgerType.BID_DEBIT, RefType.BID, bid_id, f"bid:{bid_id}", accepted
+        )
+        entry = paid.entry
         digest = hn(prev_hex, str(drop_id), seq, handle, bids_used + 1, iso_ms(accepted))
         await conn.execute(
             text(
@@ -257,12 +264,15 @@ async def seed(engine: AsyncEngine, *, env: str) -> SeedSummary:
     if env not in ALLOWED_ENVS:
         raise RuntimeError(f"seed refuses to run with DROP_ENV={env!r} (allowed: dev, test)")
     async with tx(engine) as conn:
+        db_env = (await conn.execute(text("SELECT env FROM deployment"))).scalar_one_or_none()
+        if db_env not in ALLOWED_ENVS:
+            raise RuntimeError(f"seed refuses to run on a database recorded as env={db_env!r}")
         exists = (
             await conn.execute(text("SELECT 1 FROM users WHERE telebirr_open_id = :o"), {"o": MARKER_OPEN_ID})
         ).first()
         if exists is not None:
             return SeedSummary(created=False)
-        now = _ms(await db_now(conn))
+        now = await db_now_ms(conn)
         summary = SeedSummary(created=True)
         users = await _users(conn)
         summary.users = users

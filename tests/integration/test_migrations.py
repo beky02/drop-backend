@@ -130,6 +130,8 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "ref_id",
         "idempotency_key",
         "created_at",
+        "wallet_version",
+        "reverses_entry_id",
     },
     "free_tokens": {"id", "user_id", "granted_at", "expires_at", "used_bid_id", "used_at", "voided_reason"},
     "topup_orders": {
@@ -252,3 +254,33 @@ def test_upgrade_downgrade_upgrade_roundtrip(db_urls: DbUrls) -> None:
         assert _columns(db_urls.mig_db_migrator) == EXPECTED_COLUMNS
     finally:
         command.downgrade(cfg, "base")
+
+
+@pytest.mark.parametrize("env", [None, "", "prod", "Production"])
+def test_upgrade_refuses_without_explicit_drop_env(
+    db_urls: DbUrls, monkeypatch: pytest.MonkeyPatch, env: str | None
+) -> None:
+    """Security review B1: a migration that forgot DROP_ENV must not record 'dev' (TEST_CREDIT allowed)."""
+    if env is None:
+        monkeypatch.delenv("DROP_ENV", raising=False)
+    else:
+        monkeypatch.setenv("DROP_ENV", env)
+    cfg = alembic_config(db_urls.mig_db_migrator)
+    with pytest.raises(RuntimeError, match="DROP_ENV"):
+        command.upgrade(cfg, "head")
+    assert _columns(db_urls.mig_db_migrator) == {}
+
+
+def test_upgrade_records_production(db_urls: DbUrls, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DROP_ENV", "production")
+    cfg = alembic_config(db_urls.mig_db_migrator)
+    command.upgrade(cfg, "head")
+    try:
+        assert asyncio.run(_query(db_urls.mig_db_migrator, "SELECT env FROM deployment")) == [("production",)]
+    finally:
+        command.downgrade(cfg, "base")
+
+
+def test_offline_sql_mode_is_refused(db_urls: DbUrls) -> None:
+    with pytest.raises(RuntimeError, match="online"):
+        command.upgrade(alembic_config(db_urls.mig_db_migrator), "head", sql=True)

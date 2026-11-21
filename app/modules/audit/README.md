@@ -9,3 +9,8 @@ Hash-chained `audit_log` writer (TDD §8.2). **Task:** B03 · **Status:** done.
 - Hash: `core.audit_hash.audit_hash` (canonical JSON, `at` in ms). `data` is JSON without floats and must
   never hold PII (rule 11): ids, codes and santim amounts only.
 - `audit_log` is append-only (grants + trigger).
+- `write()` rejects `data` that `app.shared.redaction.scrub` would change (phone numbers, sensitive keys).
+- Write audit as the **last statement before commit**: the global advisory lock is held until commit.
+- Known limits (security review N2/N3): the hash is unkeyed SHA-256 and the app role can INSERT directly,
+  so a compromised app role could append well-formed rows; and any session can hold the advisory key and
+  stall writers until `lock_timeout`. A keyed HMAC or a SECURITY DEFINER writer would close both (follow-up).

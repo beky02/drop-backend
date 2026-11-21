@@ -13,12 +13,11 @@ Statements are executed one by one: asyncpg prepares each statement, so it can't
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
-
-from app.shared.config import get_settings
+from alembic import context, op
 
 revision: str = "0001_initial"
 down_revision: str | None = None
@@ -74,6 +73,7 @@ DEBIT_TYPES = "'BID_DEBIT','ENTRY_FEE_DEBIT','RETURN_TO_TELEBIRR_DEBIT'"
 CREDIT_TYPES = (
     "'TOPUP_CREDIT','ENTRY_FEE_REFUND','DROP_CANCEL_REFUND','DISPUTE_REFUND','RETURN_REVERSAL','TEST_CREDIT'"
 )
+REVERSAL_TYPES = "'ENTRY_FEE_REFUND','DROP_CANCEL_REFUND','DISPUTE_REFUND','RETURN_REVERSAL'"
 
 
 def _ms(col: str) -> str:
@@ -82,6 +82,12 @@ def _ms(col: str) -> str:
 
 
 TABLES: tuple[str, ...] = (
+    # TDD §3.4 guardrail backstop: entry fee + ladder total <= ETB 200 (core.fees validates first)
+    """
+    CREATE FUNCTION ladder_total(fees bigint[]) RETURNS bigint
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp
+    AS $$ SELECT coalesce(sum(f), 0)::bigint FROM unnest(fees) AS f $$
+    """,
     # ------------------------------------------------------------------ users & identity
     """
     CREATE TABLE users (
@@ -165,7 +171,11 @@ TABLES: tuple[str, ...] = (
       CHECK (array_length(fee_ladder_santim, 1) BETWEEN 1 AND 10),
       CHECK (array_position(fee_ladder_santim, NULL) IS NULL),
       CHECK (0 < ALL (fee_ladder_santim)),
-      CHECK (jsonb_typeof(phases) = 'array')
+      CHECK (entry_fee_santim + public.ladder_total(fee_ladder_santim) <= 20000),
+      CHECK (jsonb_typeof(phases) = 'array'),
+      -- core.clock.hard_stop: the safety stop always wins (deadline never past it)
+      CHECK (deadline_at IS NULL OR started_at IS NULL OR deadline_at <= started_at
+             + make_interval(secs => max_duration_s) + paused_total_ms * interval '1 millisecond')
     )
     """,
     "CREATE INDEX drops_status_start_at_idx ON drops (status, start_at)",
@@ -187,17 +197,30 @@ TABLES: tuple[str, ...] = (
       type text NOT NULL CHECK (type IN ({DEBIT_TYPES},{CREDIT_TYPES},'ADMIN_ADJUSTMENT')),
       amount_santim bigint NOT NULL,
       balance_before_santim bigint NOT NULL CHECK (balance_before_santim >= 0),
-      balance_after_santim bigint NOT NULL CHECK (balance_after_santim >= 0),
-      ref_type text NOT NULL CHECK (ref_type IN ('TOPUP_ORDER','BID','DROP','REGISTRATION','DISPUTE',
-              'RETURN','ADMIN','TEST')),
+      balance_after_santim bigint NOT NULL CHECK (balance_after_santim BETWEEN 0 AND 200000),
+      ref_type text NOT NULL,
       ref_id uuid NOT NULL,
+      -- the debit a refund/reversal gives back; UNIQUE = each debit is reversed at most once
+      reverses_entry_id uuid UNIQUE REFERENCES ledger_entries,
       idempotency_key text NOT NULL CHECK (length(idempotency_key) BETWEEN 1 AND 200),
+      -- wallets.version after this entry: orders a user's ledger without trusting the wall clock
+      wallet_version int NOT NULL CHECK (wallet_version >= 1),
       created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
       UNIQUE (user_id, idempotency_key),
+      UNIQUE (user_id, wallet_version),
       CHECK (balance_after_santim = balance_before_santim + amount_santim),
       CHECK (CASE WHEN type IN ({DEBIT_TYPES}) THEN amount_santim < 0
                   WHEN type = 'ADMIN_ADJUSTMENT' THEN amount_santim <> 0
-                  ELSE amount_santim > 0 END)
+                  ELSE amount_santim > 0 END),
+      CHECK ((reverses_entry_id IS NOT NULL) = (type IN ({REVERSAL_TYPES}))),
+      CHECK (ref_type = CASE type
+               WHEN 'BID_DEBIT' THEN 'BID' WHEN 'DROP_CANCEL_REFUND' THEN 'BID'
+               WHEN 'ENTRY_FEE_DEBIT' THEN 'REGISTRATION' WHEN 'ENTRY_FEE_REFUND' THEN 'REGISTRATION'
+               WHEN 'TOPUP_CREDIT' THEN 'TOPUP_ORDER'
+               WHEN 'RETURN_TO_TELEBIRR_DEBIT' THEN 'RETURN' WHEN 'RETURN_REVERSAL' THEN 'RETURN'
+               WHEN 'DISPUTE_REFUND' THEN 'DISPUTE'
+               WHEN 'ADMIN_ADJUSTMENT' THEN 'ADMIN'
+               WHEN 'TEST_CREDIT' THEN 'TEST' END)
     )
     """,
     "CREATE INDEX ledger_entries_user_created_idx ON ledger_entries (user_id, created_at DESC)",
@@ -205,10 +228,10 @@ TABLES: tuple[str, ...] = (
     CREATE TABLE registrations (
       drop_id uuid NOT NULL REFERENCES drops,
       user_id uuid NOT NULL REFERENCES users,
-      registered_at timestamptz NOT NULL DEFAULT now(),
+      registered_at timestamptz NOT NULL DEFAULT clock_timestamp(),
       bids_used smallint NOT NULL DEFAULT 0 CHECK (bids_used BETWEEN 0 AND 10),
       spent_santim bigint NOT NULL DEFAULT 0 CHECK (spent_santim >= 0),
-      entry_fee_santim bigint NOT NULL DEFAULT 0 CHECK (entry_fee_santim >= 0),
+      entry_fee_santim bigint NOT NULL DEFAULT 0 CHECK (entry_fee_santim BETWEEN 0 AND 5000),
       entry_ledger_entry_id uuid UNIQUE REFERENCES ledger_entries,
       status text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','REFUNDED')),
       PRIMARY KEY (drop_id, user_id),
@@ -413,6 +436,20 @@ FUNCTIONS: tuple[str, ...] = (
       RETURN NEW;
     END $$
     """,
+    # TDD §5.5: leaving is allowed only when no entry fee was paid (and, by extension, no bid was made).
+    """
+    CREATE FUNCTION forbid_paid_registration_delete() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+    BEGIN
+      IF OLD.entry_ledger_entry_id IS NOT NULL OR OLD.bids_used > 0 THEN
+        RAISE EXCEPTION 'registration with a paid entry fee or bids cannot be deleted'
+          USING ERRCODE = 'restrict_violation';
+      END IF;
+      RETURN OLD;
+    END $$
+    """,
+    "CREATE TRIGGER registrations_paid_delete_guard BEFORE DELETE ON registrations "
+    "FOR EACH ROW EXECUTE FUNCTION forbid_paid_registration_delete()",
     "CREATE TRIGGER ledger_entries_test_credit_guard BEFORE INSERT ON ledger_entries "
     "FOR EACH ROW WHEN (NEW.type = 'TEST_CREDIT') EXECUTE FUNCTION reject_test_credit_outside_test()",
 )
@@ -431,13 +468,43 @@ def _grants() -> list[str]:
         "FOR EACH ROW EXECUTE FUNCTION forbid_mutation()"
         for t in APPEND_ONLY
     ]
+    # Row triggers don't fire on TRUNCATE: stop the owner wiping append-only tables too.
+    out += [
+        f"CREATE TRIGGER {t}_no_truncate BEFORE TRUNCATE ON {t} "
+        "FOR EACH STATEMENT EXECUTE FUNCTION forbid_mutation()"
+        for t in APPEND_ONLY
+    ]
+    out += [
+        "REVOKE EXECUTE ON FUNCTION forbid_mutation() FROM PUBLIC",
+        "REVOKE EXECUTE ON FUNCTION reject_test_credit_outside_test() FROM PUBLIC",
+        "REVOKE EXECUTE ON FUNCTION forbid_paid_registration_delete() FROM PUBLIC",
+        # No role but the owner may create objects in public (CVE-2018-1058 pattern) or temp tables that
+        # shadow real ones on a pooled connection. PG16 defaults already drop CREATE; be explicit anyway.
+        "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+        "DO $$ BEGIN EXECUTE format('REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database()); END $$",
+    ]
     return out
 
 
+ENVS = ("dev", "test", "staging", "production")
+
+
+def _deployment_env() -> str:
+    """The env recorded for the TEST_CREDIT guard. Read from the process env only, never from `.env` or a
+    default: a migration run that forgot DROP_ENV must not record 'dev' on a production database."""
+    if context.is_offline_mode():
+        raise RuntimeError("0001_initial must run online: the deployment env can't be decided in --sql mode")
+    env = os.environ.get("DROP_ENV")
+    if env not in ENVS:
+        raise RuntimeError(f"set DROP_ENV to one of {ENVS} to migrate (got {env!r})")
+    return env
+
+
 def upgrade() -> None:
+    env = _deployment_env()
     for stmt in (*TABLES, *FUNCTIONS, *_grants()):
         op.execute(stmt)
-    op.execute(sa.text("INSERT INTO deployment (env) VALUES (:env)").bindparams(env=get_settings().drop_env))
+    op.execute(sa.text("INSERT INTO deployment (env) VALUES (:env)").bindparams(env=env))
     op.execute(
         "INSERT INTO feature_flags (key, enabled) VALUES "
         "('TOPUP_ENABLED', false), ('PAID_BIDDING_ENABLED', false), "
@@ -446,7 +513,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Restore the database default this migration revoked (CREATE on public stays revoked: PG16 default).
+    op.execute("DO $$ BEGIN EXECUTE format('GRANT TEMPORARY ON DATABASE %I TO PUBLIC', current_database()); END $$")
     for t in reversed(ALL_TABLES):
         op.execute(f"DROP TABLE IF EXISTS {t} CASCADE")
     op.execute("DROP FUNCTION IF EXISTS reject_test_credit_outside_test()")
     op.execute("DROP FUNCTION IF EXISTS forbid_mutation()")
+    op.execute("DROP FUNCTION IF EXISTS forbid_paid_registration_delete()")
+    op.execute("DROP FUNCTION IF EXISTS ladder_total(bigint[])")

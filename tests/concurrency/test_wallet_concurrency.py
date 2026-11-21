@@ -23,7 +23,7 @@ START_SANTIM = 100
 
 
 async def test_200_concurrent_debits_exactly_100_succeed(clean_db: DbUrls) -> None:
-    engine = create_engine(clean_db.app, pool_size=50, max_overflow=0)
+    engine = create_engine(clean_db.app, pool_size=20, max_overflow=0)  # queue depth well under lock_timeout
     readonly = create_engine(clean_db.readonly, pool_size=1, max_overflow=0)
     try:
         async with tx(engine) as conn:
@@ -69,7 +69,7 @@ async def test_200_concurrent_debits_exactly_100_succeed(clean_db: DbUrls) -> No
                     text(
                         "SELECT balance_after_santim FROM ledger_entries "
                         "WHERE user_id=:u AND amount_santim < 0 "
-                        "ORDER BY created_at"
+                        "ORDER BY wallet_version"
                     ),
                     {"u": u},
                 )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text
@@ -20,7 +21,7 @@ pytestmark = pytest.mark.slow
 INSERT = text(
     "INSERT INTO ledger_entries (id, user_id, type, amount_santim, balance_before_santim, "
     "balance_after_santim, "
-    "ref_type, ref_id, idempotency_key) VALUES (:id, :u, :t, :a, :b, :af, :rt, :rid, :k)"
+    "ref_type, ref_id, idempotency_key, wallet_version) VALUES (:id, :u, :t, :a, :b, :af, :rt, :rid, :k, 1)"
 )
 
 
@@ -57,6 +58,10 @@ async def test_valid_row_passes(app_engine: AsyncEngine) -> None:
         {"af": 101},  # after != before + amount
         {"t": "BID_DEBIT", "a": -100, "b": 0, "af": -100},  # negative balance
         {"k": ""},
+        {"t": "BID_DEBIT", "a": -100, "b": 100, "af": 0},  # BID_DEBIT must reference a BID
+        {"t": "DROP_CANCEL_REFUND", "rt": "BID"},  # a refund must name the debit it reverses
+        {"rt": "DROP"},  # no such ref type any more
+        {"b": 199_950, "af": 200_050},  # above the hard ceiling
     ],
 )
 async def test_bad_rows_rejected(app_engine: AsyncEngine, values: dict[str, object]) -> None:
@@ -120,3 +125,33 @@ async def test_session_guc_cannot_bypass_guard(app_engine: AsyncEngine, migrator
         async with tx(app_engine) as conn:
             await conn.execute(text("SET LOCAL drop.env = 'dev'"))
             await credit(conn, u, Santim(100), LedgerType.TEST_CREDIT, RefType.TEST, uuid7(), "k")
+
+
+async def test_deadline_never_past_hard_stop(app_engine: AsyncEngine) -> None:
+    """DB backstop for core.clock.hard_stop (concurrency review S4)."""
+    async with tx(app_engine) as conn:
+        pid = uuid7()
+        await conn.execute(
+            text(
+                "INSERT INTO products (id, name, specs, condition, cost_santim, reference_evidence, stock) "
+                "VALUES (:id, 'p', '{}', 'NEW', 1, '{}', 1)"
+            ),
+            {"id": pid},
+        )
+    sql = text(
+        "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, "
+        "phases, max_duration_s, min_registrations, started_at, deadline_at, paused_total_ms) "
+        "VALUES (:id, :p, 'LIVE', "
+        "'2026-12-01T10:00:00Z', '2026-12-01T12:00:00Z', '{200}', '[]', 3600, 0, '2026-12-01T12:00:00Z', "
+        ":deadline, 1500)"
+    )
+    async with tx(app_engine) as conn:  # exactly at the stop (1 h + 1.5 s of pauses) is fine
+        await conn.execute(
+            sql, {"id": uuid7(), "p": pid, "deadline": datetime(2026, 12, 1, 13, 0, 1, 500_000, tzinfo=UTC)}
+        )
+    with pytest.raises(DBAPIError, match="violates check constraint"):
+        async with tx(app_engine) as conn:
+            await conn.execute(
+                sql,
+                {"id": uuid7(), "p": pid, "deadline": datetime(2026, 12, 1, 13, 0, 1, 501_000, tzinfo=UTC)},
+            )

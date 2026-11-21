@@ -104,3 +104,27 @@ async def test_pii_free_data_only_json(app_engine: AsyncEngine) -> None:
                 entity_id=None,
                 data={"amount": 1.5},  # type: ignore[dict-item]
             )
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"msisdn": "+251912345678"},
+        {"note": "call +251 91 234 5678"},
+        {"contactPhone": "0911234567"},
+        {"token": "abc"},
+    ],
+)
+async def test_refuses_pii_in_data(app_engine: AsyncEngine, data: dict[str, str]) -> None:
+    """Security review S4: an audit row is permanent; PII must never get in."""
+    async with tx(app_engine) as conn:
+        with pytest.raises(ValueError, match="PII"):
+            await write(
+                conn,
+                actor_type="ADMIN",
+                actor_id=None,
+                action="claim.update",
+                entity="claim",
+                entity_id=None,
+                data=data,
+            )

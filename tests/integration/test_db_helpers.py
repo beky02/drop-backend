@@ -8,7 +8,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.shared import db
-from app.shared.db import db_now, snapshot, tx
+from app.shared.db import DeploymentEnvMismatchError, assert_deployment_env, db_now, db_now_ms, snapshot, tx
 from tests._db import DbUrls, insert_user
 
 pytestmark = pytest.mark.slow
@@ -48,13 +48,15 @@ async def test_db_now_is_clock_timestamp_not_now(app_engine: AsyncEngine) -> Non
     assert a.tzinfo is not None and b > a and a >= tx_start
 
 
-async def test_snapshot_is_repeatable_read_and_read_only(readonly_engine: AsyncEngine) -> None:
+async def test_snapshot_is_repeatable_read_and_read_only(
+    readonly_engine: AsyncEngine, app_engine: AsyncEngine
+) -> None:
     async with snapshot(readonly_engine) as conn:
         assert (await conn.execute(text("SHOW transaction_isolation"))).scalar_one() == "repeatable read"
         assert (await conn.execute(text("SHOW transaction_read_only"))).scalar_one() == "on"
-    with pytest.raises(DBAPIError, match="read-only"):
-        async with snapshot(readonly_engine) as conn:
-            await conn.execute(text("CREATE TEMP TABLE t (x int)"))
+    with pytest.raises(DBAPIError, match="read-only"):  # even a role that may write can't, inside snapshot()
+        async with snapshot(app_engine) as conn:
+            await insert_user(conn)
 
 
 async def test_default_engine_from_settings(monkeypatch: pytest.MonkeyPatch, clean_db: DbUrls) -> None:
@@ -70,3 +72,16 @@ async def test_default_engine_from_settings(monkeypatch: pytest.MonkeyPatch, cle
     finally:
         await db.dispose_engine()
         get_settings.cache_clear()
+
+
+async def test_db_now_ms_is_millisecond_aligned(app_engine: AsyncEngine) -> None:
+    async with tx(app_engine) as conn:
+        for _ in range(5):
+            assert (await db_now_ms(conn)).microsecond % 1000 == 0
+
+
+async def test_assert_deployment_env(app_engine: AsyncEngine) -> None:
+    async with tx(app_engine) as conn:
+        await assert_deployment_env(conn, "test")
+        with pytest.raises(DeploymentEnvMismatchError, match="production"):
+            await assert_deployment_env(conn, "production")

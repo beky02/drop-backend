@@ -20,6 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.audit_hash import JsonValue, audit_hash, canonical_json
 from app.core.hashchain import iso_ms
+from app.shared.db import db_now_ms
+from app.shared.redaction import scrub
 
 AUDIT_LOCK_KEY: Final = 0x4155_4449_5401  # pg_advisory_xact_lock key; distinct from the engine's lock 42
 
@@ -48,12 +50,15 @@ async def write(
 ) -> int:
     """Append one audit row chained to the current head. Returns its id."""
     payload = dict(data or {})
+    if scrub(payload) != payload:
+        # the row is permanent and hash-chained: PII here could never be erased (rule 11)
+        raise ValueError("audit data must not hold PII (phone numbers, tokens, sensitive keys)")
     if ip is not None:
         ip = str(ipaddress.ip_address(ip))  # the canonical text Postgres' host(inet) returns on verify
     await conn.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": AUDIT_LOCK_KEY})
     head = (await conn.execute(_HEAD_SQL)).scalar_one_or_none()
     prev = None if head is None else bytes(head).hex()
-    at = (await conn.execute(text("SELECT date_trunc('milliseconds', clock_timestamp())"))).scalar_one()
+    at = await db_now_ms(conn)
     digest = audit_hash(
         prev,
         actor_type=actor_type,

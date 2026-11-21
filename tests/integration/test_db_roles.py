@@ -32,8 +32,8 @@ async def _insert_ledger_row(engine: AsyncEngine) -> str:
         await conn.execute(
             text(
                 "INSERT INTO ledger_entries (id, user_id, type, amount_santim, balance_before_santim, "
-                "balance_after_santim, ref_type, ref_id, idempotency_key) "
-                "VALUES (:id, :u, 'TEST_CREDIT', 100, 0, 100, 'TEST', :ref, 'k1')"
+                "balance_after_santim, ref_type, ref_id, idempotency_key, wallet_version) "
+                "VALUES (:id, :u, 'TEST_CREDIT', 100, 0, 100, 'TEST', :ref, 'k1', 1)"
             ),
             {"id": str(uuid7()), "u": user_id, "ref": str(uuid7())},
         )
@@ -137,3 +137,47 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
         assert app[t] == "SELECT", t
     assert set(app) == set(ALL_TABLES)
     assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())
+
+
+@pytest.mark.parametrize("which", ["app", "readonly"])
+async def test_roles_cannot_create_temp_tables(
+    app_engine: AsyncEngine, readonly_engine: AsyncEngine, which: str
+) -> None:
+    """A temp table named like a real one would shadow it on a pooled connection (security review S1)."""
+    engine = app_engine if which == "app" else readonly_engine
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with engine.connect() as conn:
+            await conn.execute(text("CREATE TEMP TABLE feature_flags (key text, enabled boolean)"))
+
+
+async def test_no_role_can_create_in_public(migrator_engine: AsyncEngine) -> None:
+    async with migrator_engine.connect() as conn:
+        for role in ("drop_app", "drop_readonly"):
+            sql = text("SELECT has_schema_privilege(:r, 'public', 'CREATE')")
+            assert (await conn.execute(sql, {"r": role})).scalar_one() is False
+
+
+@pytest.mark.parametrize("table", APPEND_ONLY)
+async def test_owner_cannot_truncate_append_only(migrator_engine: AsyncEngine, table: str) -> None:
+    with pytest.raises(DBAPIError, match="append-only"):
+        async with migrator_engine.begin() as conn:
+            await conn.execute(text(f"TRUNCATE {table} CASCADE"))
+
+
+async def test_paid_registration_cannot_be_deleted(app_engine: AsyncEngine) -> None:
+    """TDD §5.5: leaving is allowed only when no entry fee was paid (money review #6)."""
+    from tools.seed import seed
+
+    summary = await seed(app_engine, env="test")
+    with pytest.raises(DBAPIError, match="cannot be deleted"):
+        async with app_engine.begin() as conn:
+            await conn.execute(
+                text("DELETE FROM registrations WHERE drop_id = :d"), {"d": summary.drops["scheduled"]}
+            )
+    async with app_engine.begin() as conn:  # an unpaid registration with no bids can be left
+        params = {"d": summary.drops["scheduled"], "u": summary.users[2]}
+        await conn.execute(text("INSERT INTO registrations (drop_id, user_id) VALUES (:d, :u)"), params)
+        gone = await conn.execute(
+            text("DELETE FROM registrations WHERE drop_id = :d AND user_id = :u"), params
+        )
+    assert gone.rowcount == 1

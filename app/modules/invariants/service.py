@@ -45,15 +45,21 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         WHERE coalesce(w.balance_santim, 0) <> coalesce(l.s, 0)
         """,
     ),
-    # every entry starts where the previous one ended (first one at 0): no missing or edited rows
+    # entries are numbered 1..n by wallet_version (n = wallets.version) and each starts where the previous one
+    # ended (the first at 0): no missing, inserted or edited rows. Ordered by version, not the wall clock.
     "ledger_chain_gap": (
         "error",
         """
         SELECT DISTINCT user_id::text FROM (
-          SELECT user_id, balance_before_santim AS b,
-                 lag(balance_after_santim) OVER (PARTITION BY user_id ORDER BY created_at, id) AS prev
-          FROM ledger_entries) x
-        WHERE b <> coalesce(prev, 0)
+          SELECT user_id, wallet_version AS v, balance_before_santim AS b,
+                 lag(balance_after_santim) OVER w AS prev, row_number() OVER w AS rn
+          FROM ledger_entries WINDOW w AS (PARTITION BY user_id ORDER BY wallet_version)) x
+        WHERE b <> coalesce(prev, 0) OR v <> rn
+        UNION
+        SELECT coalesce(w.user_id, l.user_id)::text FROM wallets w
+        FULL JOIN (SELECT user_id, max(wallet_version) AS v FROM ledger_entries GROUP BY user_id) l
+          ON l.user_id = w.user_id
+        WHERE coalesce(w.version, 0) <> coalesce(l.v, 0)
         """,
     ),
     # TDD: registrations.bids_used equals the count of their bids
@@ -97,6 +103,52 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         WHERE l.type <> 'BID_DEBIT'
         """,
     ),
+    # every ENTRY_FEE_DEBIT belongs to exactly one registration (a paid registration can't vanish), and a
+    # registration is REFUNDED exactly when its entry fee has an ENTRY_FEE_REFUND
+    "entry_fee_orphan": (
+        "error",
+        """
+        SELECT l.id::text FROM ledger_entries l
+        LEFT JOIN registrations r ON r.entry_ledger_entry_id = l.id
+        WHERE l.type = 'ENTRY_FEE_DEBIT' AND r.drop_id IS NULL
+        UNION ALL
+        SELECT r.drop_id::text || ':' || r.user_id::text FROM registrations r
+        LEFT JOIN ledger_entries f ON f.reverses_entry_id = r.entry_ledger_entry_id
+                                  AND f.type = 'ENTRY_FEE_REFUND'
+        WHERE r.entry_ledger_entry_id IS NOT NULL AND (r.status = 'REFUNDED') <> (f.id IS NOT NULL)
+        """,
+    ),
+    # a refund gives back exactly its debit, to the same user, from a matching debit type
+    "reversal_mismatch": (
+        "error",
+        """
+        SELECT r.id::text FROM ledger_entries r JOIN ledger_entries o ON o.id = r.reverses_entry_id
+        WHERE r.user_id <> o.user_id OR r.amount_santim <> -o.amount_santim
+           OR NOT ((r.type = 'ENTRY_FEE_REFUND' AND o.type = 'ENTRY_FEE_DEBIT')
+                OR (r.type = 'DROP_CANCEL_REFUND' AND o.type = 'BID_DEBIT')
+                OR (r.type = 'DISPUTE_REFUND' AND o.type IN ('BID_DEBIT','ENTRY_FEE_DEBIT'))
+                OR (r.type = 'RETURN_REVERSAL' AND o.type = 'RETURN_TO_TELEBIRR_DEBIT'))
+        """,
+    ),
+    # a paid bid's fee is the ladder fee for its bid number (no overcharging)
+    "bid_fee_wrong": (
+        "error",
+        """
+        SELECT b.id::text FROM bids b JOIN drops d ON d.id = b.drop_id
+        WHERE b.fee_santim IS DISTINCT FROM d.fee_ladder_santim[b.bid_number]
+        """,
+    ),
+    # registrations.spent_santim = the sum of that user's BALANCE bid fees in the drop (entry fee excluded;
+    # the contract's spentSantim is entry_fee_santim + spent_santim)
+    "registration_spent_mismatch": (
+        "error",
+        """
+        SELECT r.drop_id::text || ':' || r.user_id::text FROM registrations r
+        LEFT JOIN (SELECT drop_id, user_id, sum(fee_santim) AS s FROM bids WHERE paid_with = 'BALANCE'
+                   GROUP BY drop_id, user_id) b ON b.drop_id = r.drop_id AND b.user_id = r.user_id
+        WHERE r.spent_santim <> coalesce(b.s, 0)
+        """,
+    ),
     "entry_fee_link": (
         "error",
         """
@@ -115,7 +167,7 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
                            ORDER BY seq DESC LIMIT 1) t ON true
         WHERE d.last_seq <> coalesce(t.seq, 0)
            OR d.last_bid_hash IS DISTINCT FROM t.hash
-           OR (t.seq IS NOT NULL AND d.leader_user_id IS DISTINCT FROM t.user_id)
+           OR d.leader_user_id IS DISTINCT FROM t.user_id
         """,
     ),
     # refunds may legitimately pass the ETB 1,000 cap (plan K1); worth a look, not an alert
@@ -133,10 +185,12 @@ def _violation(kind: str, severity: Severity, ids: Sequence[str]) -> Violation |
 
 
 async def _bid_chain(conn: AsyncConnection) -> list[str]:
-    """Drops whose bid hash chain doesn't verify: seq gaps, broken links, or a hash that doesn't recompute."""
+    """Drops whose bid chain doesn't verify: seq gaps, broken links, a hash that doesn't recompute, or a
+    `deadline_after` that goes down (a bid never shortens the clock)."""
     rows = await conn.execute(
         text(
-            "SELECT b.drop_id, b.seq, b.handle, b.bid_number, b.accepted_at, b.prev_hash, b.hash, "
+            "SELECT b.drop_id, b.seq, b.handle, b.bid_number, b.accepted_at, b.deadline_after, "
+            "b.prev_hash, b.hash, "
             "d.genesis_hash "
             "FROM bids b JOIN drops d ON d.id = b.drop_id ORDER BY b.drop_id, b.seq"
         )
@@ -145,12 +199,16 @@ async def _bid_chain(conn: AsyncConnection) -> list[str]:
     current: str | None = None
     expected_seq = 1
     prev_hash: bytes | None = None
-    for drop_id, seq, handle, bid_number, accepted_at, prev_b, hash_b, genesis in rows:
+    prev_deadline = None
+    for drop_id, seq, handle, bid_number, accepted_at, deadline_after, prev_b, hash_b, genesis in rows:
         did = str(drop_id)
         if did != current:
             current, expected_seq, prev_hash = did, 1, None if genesis is None else bytes(genesis)
+            prev_deadline = None
         prev_b, hash_b = bytes(prev_b), bytes(hash_b)
         link_ok = seq == expected_seq and (prev_hash is None or prev_b == prev_hash)
+        link_ok = link_ok and (prev_deadline is None or deadline_after >= prev_deadline)
+        prev_deadline = deadline_after
         try:
             hash_ok = (
                 hn(prev_b.hex(), did, int(seq), handle, int(bid_number), iso_ms(accepted_at)) == hash_b.hex()

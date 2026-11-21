@@ -32,7 +32,7 @@ def _app() -> FastAPI:
 
     @app.get("/short")
     async def short() -> None:
-        raise ProblemError(ErrorCode.INSUFFICIENT_FUNDS, 402, "Top up to continue", shortfallSantim=150)
+        raise ProblemError(ErrorCode.INSUFFICIENT_FUNDS, 409, "Top up to continue", shortfallSantim=150)
 
     @app.post("/validate")
     async def validate(body: _Body) -> dict[str, int]:
