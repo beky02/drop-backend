@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.eligibility import age_gate
 from app.core.handles import handle_base, make_handle, suffix_range
 from app.core.limits import addis_date
-from app.core.phone import mask_msisdn, normalize_msisdn
+from app.core.phone import mask_msisdn, normalize_msisdn, public_phone_mask
 from app.modules.users import repo
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
@@ -224,3 +224,19 @@ async def handles_of(conn: AsyncConnection, user_ids: Iterable[uuid.UUID | None]
 async def locale_of(conn: AsyncConnection, user_id: uuid.UUID) -> str:
     """The user's locale (`am` if the row is gone). Reads no PII."""
     return await repo.locale(conn, user_id) or "am"
+
+
+@dataclass(frozen=True, slots=True)
+class BidIdentity:
+    """What other users see of a bidder (B06): the public handle and, only if they opted in, the masked
+    number (`+251 9•• ••• •NN`), else None ("number hidden"). Handles never change once created."""
+
+    handle: str
+    phone_mask: str | None
+
+
+async def bid_identity(conn: AsyncConnection, user_id: uuid.UUID) -> BidIdentity:
+    row = await repo.bid_identity(conn, user_id)
+    if row is None:
+        raise LookupError("no such user")
+    return BidIdentity(row.handle, public_phone_mask(row.msisdn, show_masked_phone=row.show_masked_phone))

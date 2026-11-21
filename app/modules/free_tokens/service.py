@@ -35,6 +35,13 @@ _COUNT_USABLE_SQL: Final = text(
 _GRANTED_ON_SQL: Final = text(
     "SELECT user_id FROM free_tokens WHERE user_id = ANY(:ids) AND grant_day = :day"
 )
+# B06 (TDD §5.2): take the usable token that expires first, skipping one a concurrent bid holds. The caller
+# checks FREE_TOKENS_ENABLED first; the 0004 trigger refuses the FREE_TOKEN bid if it went OFF since.
+_USE_ONE_SQL: Final = text(
+    "UPDATE free_tokens SET used_at = :now, used_bid_id = :bid "
+    "WHERE id = (SELECT id FROM free_tokens WHERE user_id = :u AND used_at IS NULL AND voided_reason IS NULL "
+    "AND expires_at > :now ORDER BY expires_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id"
+)
 _HELD_BY_SQL: Final = text(
     "SELECT user_id, count(*) FROM free_tokens WHERE user_id = ANY(:ids) "
     "AND used_at IS NULL AND voided_reason IS NULL AND expires_at > :now GROUP BY user_id"
@@ -51,6 +58,18 @@ async def count_usable(conn: AsyncConnection, user_id: uuid.UUID, now: datetime)
     require_aware(now)
     value = (await conn.execute(_COUNT_USABLE_SQL, {"u": user_id, "now": now})).scalar_one()
     return int(value)
+
+
+async def use_one(
+    conn: AsyncConnection, user_id: uuid.UUID, bid_id: uuid.UUID, now: datetime
+) -> uuid.UUID | None:
+    """Mark the user's usable token that expires first as used by `bid_id` (B06, inside the bid transaction,
+    after the registration lock: lock order drop → registration → free token). None when there is no usable
+    token (or the only one is held by a concurrent bid: `SKIP LOCKED`): the caller then pays from the balance.
+    Check `FREE_TOKENS_ENABLED` (uncached) before calling. `now` = the DB clock read after the drop lock."""
+    require_aware(now)
+    row = (await conn.execute(_USE_ONE_SQL, {"u": user_id, "bid": bid_id, "now": now})).first()
+    return None if row is None else uuid.UUID(str(row.id))
 
 
 async def grant_daily_batch(

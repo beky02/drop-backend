@@ -2,6 +2,13 @@
 
 from __future__ import annotations
 
-from app.modules.flags.service import FlagKey, is_enabled, require
+from app.modules.flags.service import (
+    CACHE_TTL_S,
+    FlagKey,
+    clear_cache,
+    is_enabled,
+    is_enabled_cached,
+    require,
+)
 
-__all__ = ["FlagKey", "is_enabled", "require"]
+__all__ = ["CACHE_TTL_S", "FlagKey", "clear_cache", "is_enabled", "is_enabled_cached", "require"]

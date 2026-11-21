@@ -2,7 +2,8 @@
 
 `/me` and `/me/consent` need a session but not consent (the consent screen calls them). Preferences are a
 write, so they are consent-gated (plan D3). Writes lock the `users` row, replay a stored response for a
-repeated Idempotency-Key, store the new one, and write audit last.
+repeated Idempotency-Key, store the new one, and write audit last. Writes are rate limited per user (one
+`/me/*` bucket, B06) before any transaction.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from app.shared.config import settings_of
 from app.shared.db import db_now_ms, engine_of, snapshot, tx
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.idempotency import IdempotencyKey, replay, request_hash, store
+from app.shared.ratelimit import enforce, limits_of
 
 router = APIRouter(tags=["me"])
 
@@ -53,6 +55,7 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
 async def post_consent(
     request: Request, body: ConsentIn, key: IdempotencyKey, user: CurrentUserDep
 ) -> Response:
+    await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
     req_hash = request_hash("POST", "/me/consent", body.model_dump(mode="json", by_alias=True))
     async with tx(engine_of(request)) as conn:
         current = await service.lock_user(conn, user.user_id)
@@ -80,6 +83,7 @@ async def post_consent(
 async def patch_preferences(
     request: Request, body: PreferencesPatch, key: IdempotencyKey, user: ConsentedUserDep
 ) -> PreferencesOut | JSONResponse:
+    await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
     req_hash = request_hash(
         "PATCH", "/me/preferences", body.model_dump(mode="json", by_alias=True, exclude_unset=True)
     )

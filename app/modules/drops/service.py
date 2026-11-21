@@ -106,6 +106,26 @@ class DropForJoin:
 
 
 @dataclass(frozen=True, slots=True)
+class DropForBid:
+    """The drop row as the bid transaction sees it under `FOR UPDATE` (B06). Times are ms-aligned (0001
+    CHECKs), so `core.clock.to_ms` is exact."""
+
+    id: uuid.UUID
+    status: str
+    start_at: datetime
+    ladder: tuple[Santim, ...]
+    phases: tuple[Phase, ...]
+    max_duration_s: int
+    started_at: datetime | None
+    deadline_at: datetime | None
+    paused_total_ms: int
+    last_seq: int
+    leader_user_id: uuid.UUID | None
+    last_bid_hash: bytes | None
+    genesis_hash: bytes | None
+
+
+@dataclass(frozen=True, slots=True)
 class DraftSpec:
     product_id: uuid.UUID
     registration_opens_at: datetime
@@ -243,6 +263,48 @@ async def lock_for_registration(conn: AsyncConnection, drop_id: uuid.UUID) -> Dr
         entry_fee_santim=Santim(int(row.entry_fee_santim)),
         last_seq=int(row.last_seq),
     )
+
+
+async def lock_for_bid(conn: AsyncConnection, drop_id: uuid.UUID) -> DropForBid:
+    """`FOR UPDATE` on the drop (TDD §5.2: the first lock of a bid), or 404 `NOT_FOUND` for a missing or DRAFT
+    drop. Read the DB clock **after** this returns."""
+    row = await repo.lock_for_bid(conn, drop_id)
+    if row is None or row.status == "DRAFT":
+        raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
+    phases = tuple(Phase(int(p["from_s"]), int(p["reset_s"])) for p in _json(row.phases))
+    return DropForBid(
+        id=row.id,
+        status=row.status,
+        start_at=row.start_at,
+        ladder=tuple(Santim(int(f)) for f in row.fee_ladder_santim),
+        phases=phases,
+        max_duration_s=int(row.max_duration_s),
+        started_at=row.started_at,
+        deadline_at=row.deadline_at,
+        paused_total_ms=int(row.paused_total_ms),
+        last_seq=int(row.last_seq),
+        leader_user_id=row.leader_user_id,
+        last_bid_hash=None if row.last_bid_hash is None else bytes(row.last_bid_hash),
+        genesis_hash=None if row.genesis_hash is None else bytes(row.genesis_hash),
+    )
+
+
+async def record_bid(
+    conn: AsyncConnection,
+    drop: DropForBid,
+    *,
+    seq: int,
+    leader: uuid.UUID,
+    deadline: datetime,
+    last_hash: bytes,
+    genesis: bytes,
+) -> None:
+    """The drop's projection after an accepted bid, in the bid's transaction (TDD §5.2): `last_seq`, leader,
+    deadline, chain head, `version + 1`; `genesis_hash` filled if the start didn't set it."""
+    if not await repo.record_bid(
+        conn, drop.id, seq=seq, leader=leader, deadline=deadline, last_hash=last_hash, genesis=genesis
+    ):
+        raise RuntimeError("drop row changed under its own lock (caller bug)")
 
 
 # ------------------------------------------------------------------ admin

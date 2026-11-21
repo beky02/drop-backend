@@ -1,6 +1,7 @@
 """`PUT /me/limits` and `POST /me/break` (consent-gated, Idempotency-Key, `user_limits FOR UPDATE`).
 
 Order inside the transaction: lock `user_limits` → replay check → change → store the response → audit last.
+Before it, the per-user `/me/*` write limit (B06).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from app.modules.limits import service
 from app.modules.limits.schemas import BreakIn, BreakOut, LimitsIn, LimitsOut
 from app.shared.db import db_now_ms, engine_of, tx
 from app.shared.idempotency import IdempotencyKey, replay, request_hash, store
+from app.shared.ratelimit import enforce, limits_of
 
 router = APIRouter(tags=["me"])
 
@@ -29,6 +31,7 @@ def _replayed(status: int, body: Any) -> JSONResponse:
 async def put_limits(
     request: Request, body: LimitsIn, key: IdempotencyKey, user: ConsentedUserDep
 ) -> LimitsOut | JSONResponse:
+    await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
     req_hash = request_hash(
         "PUT", "/me/limits", body.model_dump(mode="json", by_alias=True, exclude_unset=True)
     )
@@ -65,6 +68,7 @@ async def put_limits(
 async def post_break(
     request: Request, body: BreakIn, key: IdempotencyKey, user: ConsentedUserDep
 ) -> BreakOut | JSONResponse:
+    await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
     req_hash = request_hash("POST", "/me/break", body.model_dump(mode="json", by_alias=True))
     async with tx(engine_of(request)) as conn:
         await service.lock_limits(conn, user.user_id)

@@ -9,6 +9,15 @@ from app.modules.free_tokens.service import (
     GrantBatch,
     count_usable,
     grant_daily_batch,
+    use_one,
 )
 
-__all__ = ["GRANT_BATCH", "MAX_HELD", "TOKEN_VALIDITY", "GrantBatch", "count_usable", "grant_daily_batch"]
+__all__ = [
+    "GRANT_BATCH",
+    "MAX_HELD",
+    "TOKEN_VALIDITY",
+    "GrantBatch",
+    "count_usable",
+    "grant_daily_batch",
+    "use_one",
+]

@@ -2,6 +2,7 @@
 
 Writes are consent-gated (`ConsentedUserDep`) and need an Idempotency-Key. The request hash uses the
 **concrete** path, so one key sent for two drops is "a different request" (422), never a replay of the other.
+Join and leave share one per-user rate limit (B06; B05 security review M2), checked before any transaction.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from app.modules.registrations import service
 from app.modules.registrations.schemas import JoinResultOut, MyDropStateOut
 from app.shared.db import engine_of, snapshot, tx
 from app.shared.idempotency import IdempotencyKey, request_hash
+from app.shared.ratelimit import enforce, limits_of
 from app.shared.schemas import DropIdPath
 
 router = APIRouter(tags=["drops"])
@@ -28,6 +30,7 @@ router = APIRouter(tags=["drops"])
 async def join(
     request: Request, drop_id: DropIdPath, key: IdempotencyKey, user: ConsentedUserDep
 ) -> JSONResponse:
+    await enforce(request, limits_of(request).registrations, str(user.user_id))  # B06: before any tx
     req_hash = request_hash("POST", f"/drops/{drop_id}/registrations", None)
     async with tx(engine_of(request)) as conn:
         result = await service.join(conn, user.user_id, drop_id, key, req_hash)
@@ -38,6 +41,7 @@ async def join(
 async def leave(
     request: Request, drop_id: DropIdPath, key: IdempotencyKey, user: ConsentedUserDep
 ) -> Response:
+    await enforce(request, limits_of(request).registrations, str(user.user_id))  # B06: before any tx
     req_hash = request_hash("DELETE", f"/drops/{drop_id}/registrations", None)
     async with tx(engine_of(request)) as conn:
         result = await service.leave(conn, user.user_id, drop_id, key, req_hash)

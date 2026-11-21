@@ -7,6 +7,10 @@ Idempotency-Key.
 B05: the app also gets the dev admin public key; `admin_headers(role)` signs admin tokens with its private
 half (as the admin identity proxy would), and `create_drop` / `publish` / `scheduled_drop` go through the
 admin API. Times are on the DB clock.
+
+B06: the app gets the session's Testcontainers Redis for its rate limiter. Each rig flushes it first (limits
+never leak between tests) and clears the 5 s flag cache, so a flag switched by a test is seen at once.
+`overrides` set any setting (e.g. low limits for the rate-limit tests).
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from typing import Any
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.clock import DEFAULT_PHASES
@@ -28,6 +33,7 @@ from app.core.hashchain import iso_ms
 from app.core.money import Santim
 from app.entrypoints.api import AppResources, create_app
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
+from app.modules.flags.interface import clear_cache as clear_flag_cache
 from app.modules.wallet.interface import LedgerType, RefType, credit
 from app.shared.config import Settings
 from app.shared.db import db_now_ms, tx
@@ -66,6 +72,7 @@ class ApiRig:
     jwt_keys: JwtKeys
     engine: AsyncEngine
     admin_signer: ec.EllipticCurvePrivateKey | None = field(default=None, repr=False)
+    redis: Redis | None = None
 
     async def login(self, msisdn: str = MSISDN, suffix: str = "") -> dict[str, Any]:
         resp = await self.client.post("/v1/auth/telebirr", json={"authCode": f"test-{msisdn}{suffix}"})
@@ -177,25 +184,48 @@ class ApiRig:
         return uuid.UUID(drop["id"])
 
 
-async def start_api(engine: AsyncEngine, keys: KeySet, urls: DbUrls, **overrides: Any) -> tuple[ApiRig, Any]:
+async def start_api(
+    engine: AsyncEngine,
+    keys: KeySet,
+    urls: DbUrls,
+    redis_url: str | None = None,
+    *,
+    client: tuple[str, int] = ("127.0.0.1", 123),
+    **overrides: Any,
+) -> tuple[ApiRig, Any]:
     settings = api_settings(keys, urls, **overrides)
     rig = mock_telebirr(keys)
     jwt_keys = load_jwt_keys(keys.jwt_private, keys.jwt_public)
     admin_keys = load_jwt_keys(None, keys.admin_public)
-    app = create_app(settings, resources=AppResources(engine, rig.adapter, jwt_keys, admin_keys=admin_keys))
+    redis: Redis | None = None
+    if redis_url is not None:
+        redis = Redis.from_url(redis_url, socket_timeout=1, socket_connect_timeout=1)
+        await redis.flushdb()
+    clear_flag_cache()
+    resources = AppResources(engine, rig.adapter, jwt_keys, admin_keys=admin_keys, redis=redis)
+    app = create_app(settings, resources=resources)
     lifespan = app.router.lifespan_context(app)
     await lifespan.__aenter__()
-    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api")
+    transport = httpx.ASGITransport(app=app, client=client)
+    http = httpx.AsyncClient(transport=transport, base_url="http://api")
     signer = load_signing_key(keys.admin_private)
-    return ApiRig(client, rig, settings, jwt_keys, engine, admin_signer=signer), lifespan
+    return ApiRig(http, rig, settings, jwt_keys, engine, admin_signer=signer, redis=redis), lifespan
+
+
+async def stop_api(rig: ApiRig, lifespan: Any) -> None:
+    await rig.client.aclose()
+    await rig.telebirr.adapter.aclose()
+    await lifespan.__aexit__(None, None, None)
+    if rig.redis is not None:
+        await rig.redis.aclose()
 
 
 @pytest.fixture
-async def api(app_engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet) -> AsyncIterator[ApiRig]:
-    rig, lifespan = await start_api(app_engine, telebirr_keys, clean_db)
+async def api(
+    app_engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str
+) -> AsyncIterator[ApiRig]:
+    rig, lifespan = await start_api(app_engine, telebirr_keys, clean_db, redis_url)
     try:
         yield rig
     finally:
-        await rig.client.aclose()
-        await rig.telebirr.adapter.aclose()
-        await lifespan.__aexit__(None, None, None)
+        await stop_api(rig, lifespan)

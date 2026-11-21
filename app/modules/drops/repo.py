@@ -62,6 +62,20 @@ _PEEK: Final = text(
     "FROM drops WHERE id = :id"
 )
 _PRODUCT: Final = text("SELECT id, images FROM products WHERE id = :id FOR SHARE")  # held until commit
+# The bid lock (TDD §5.2, B06): FOR UPDATE serialises every bid and the close on this row.
+_LOCK_BID: Final = text(
+    "SELECT id, status, start_at, fee_ladder_santim, phases, max_duration_s, started_at, deadline_at, "
+    "paused_total_ms, last_seq, leader_user_id, last_bid_hash, genesis_hash "
+    "FROM drops WHERE id = :id FOR UPDATE"
+)
+# The bid's projection update. `last_seq = :prev` and LIVE: the caller holds the row, so this guards against a
+# caller bug, not a race. The genesis hash is filled once (the first bid computes it from the frozen terms
+# when the start didn't set it: B06 plan D6).
+_RECORD_BID: Final = text(
+    "UPDATE drops SET last_seq = :seq, leader_user_id = :u, deadline_at = :dl, last_bid_hash = :h, "
+    "genesis_hash = coalesce(genesis_hash, :g), version = version + 1 "
+    "WHERE id = :id AND last_seq = :prev AND status = 'LIVE'"
+)
 _INSERT: Final = text(
     "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, phases, "
     "max_duration_s, min_registrations, entry_fee_santim) VALUES (:id, :product_id, 'DRAFT', :opens, :start, "
@@ -150,3 +164,29 @@ async def mark_scheduled(conn: AsyncConnection, drop_id: uuid.UUID) -> None:
     result = await conn.execute(_PUBLISH, {"id": drop_id})
     if result.rowcount != 1:  # pragma: no cover - the caller checked DRAFT under FOR UPDATE
         raise RuntimeError("publish: drop is no longer DRAFT")
+
+
+async def lock_for_bid(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_LOCK_BID, {"id": drop_id})).first()
+
+
+async def record_bid(
+    conn: AsyncConnection,
+    drop_id: uuid.UUID,
+    *,
+    seq: int,
+    leader: uuid.UUID,
+    deadline: datetime,
+    last_hash: bytes,
+    genesis: bytes,
+) -> bool:
+    params = {
+        "id": drop_id,
+        "seq": seq,
+        "prev": seq - 1,
+        "u": leader,
+        "dl": deadline,
+        "h": last_hash,
+        "g": genesis,
+    }
+    return (await conn.execute(_RECORD_BID, params)).rowcount == 1

@@ -143,6 +143,7 @@ async def active_consented_ids(
 
 _HANDLES_SQL: Final = text("SELECT id, handle FROM users WHERE id = ANY(:ids)")
 _LOCALE_SQL: Final = text("SELECT locale FROM users WHERE id = :id")
+_BID_IDENTITY_SQL: Final = text("SELECT handle, msisdn, show_masked_phone FROM users WHERE id = :id")
 
 
 async def handles(conn: AsyncConnection, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
@@ -152,3 +153,8 @@ async def handles(conn: AsyncConnection, user_ids: list[uuid.UUID]) -> dict[uuid
 
 async def locale(conn: AsyncConnection, user_id: uuid.UUID) -> str | None:
     return (await conn.execute(_LOCALE_SQL, {"id": user_id})).scalar_one_or_none()
+
+
+async def bid_identity(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | None:
+    """Handle, number and opt-in for the public bid feed (B06). The MSISDN never leaves this module."""
+    return (await conn.execute(_BID_IDENTITY_SQL, {"id": user_id})).first()

@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Final
@@ -61,10 +63,18 @@ def _issue(
 
 
 async def login(
-    engine: AsyncEngine, telebirr: TelebirrPort, keys: JwtKeys, settings: Settings, auth_code: str
+    engine: AsyncEngine,
+    telebirr: TelebirrPort,
+    keys: JwtKeys,
+    settings: Settings,
+    auth_code: str,
+    *,
+    exchange_slot: Callable[[], AbstractAsyncContextManager[None]] | None = None,
 ) -> IssuedSession:
+    """`exchange_slot` (B06): a per-process cap around the telebirr call only (503 before it when full)."""
     try:
-        identity = await telebirr.exchange_auth_code(auth_code)
+        async with exchange_slot() if exchange_slot is not None else nullcontext():
+            identity = await telebirr.exchange_auth_code(auth_code)
     except TelebirrAuthError:
         log.info("auth.login_refused", code="UNAUTHENTICATED")
         raise ProblemError(ErrorCode.UNAUTHENTICATED, 401, "telebirr did not accept the auth code") from None
@@ -91,6 +101,13 @@ async def login(
         raise
     log.info("auth.login", user_id=str(user.id), session_id=str(session_id), new_user=user.created)
     return _issue(keys, settings, user.id, session_id, refresh, user.consent_version)
+
+
+async def session_of_refresh_token(engine: AsyncEngine, token: str) -> uuid.UUID | None:
+    """The session a refresh token belongs to, read without a lock and without using the token (B06: the
+    per-session rate limit runs before `refresh`). None for an unknown token."""
+    async with engine.connect() as conn:
+        return await repo.session_id_for_token(conn, refresh_token_hash(token))
 
 
 async def refresh(engine: AsyncEngine, keys: JwtKeys, settings: Settings, token: str) -> IssuedSession:

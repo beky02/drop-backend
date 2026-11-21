@@ -3,10 +3,12 @@
 Every route under `/v1` must exist in `contracts/openapi.yaml` (tests/contract). Infra routes
 (`/healthz`) live outside `/v1` and are listed in `tools/contract_drift.INFRA_OPS`.
 
-Startup (lifespan) builds the process resources: the app-role engine, the JWT keys and the telebirr adapter
-(by `TELEBIRR_MODE`). It also refuses to serve a database whose `deployment.env` differs from `DROP_ENV`
-(B03 follow-up). Nothing is loaded at import time, so importing this module (contract drift, tests) has no
-side effects. Tests pass `resources=` to inject their own.
+Startup (lifespan) builds the process resources: the app-role engine, the JWT keys, the telebirr adapter
+(by `TELEBIRR_MODE`) and the Redis client behind the rate limiter (B06; the limiter falls back to
+per-process windows whenever Redis is unreachable, so startup never waits for it). It also refuses to serve
+a database whose `deployment.env` differs from `DROP_ENV` (B03 follow-up). Nothing is loaded at import time,
+so importing this module (contract drift, tests) has no side effects. Tests pass `resources=` to inject
+their own.
 """
 
 from __future__ import annotations
@@ -17,13 +19,16 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from fastapi import APIRouter, FastAPI
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.adapters.telebirr import build_telebirr
 from app.modules.admin.router import router as admin_router
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
 from app.modules.auth.router import router as auth_router
+from app.modules.bids.router import router as bids_router
 from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
 from app.modules.registrations.router import router as registrations_router
@@ -34,6 +39,7 @@ from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers,
 from app.shared.logging import RequestIdMiddleware, configure_logging
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
+from app.shared.ratelimit import InFlightCap, RateLimiter, limits_from_settings
 
 API_PREFIX = "/v1"
 ADMIN_PREFIX = API_PREFIX + "/admin"
@@ -111,6 +117,7 @@ class AppResources:
     jwt_keys: JwtKeys
     owned: bool = False  # True when built here: closed at shutdown
     admin_keys: JwtKeys | None = None  # the admin identity proxy's public key (ADR-010); None → admin 401
+    redis: Redis | None = None  # the rate limiter's store (B06); None → per-process windows only
 
 
 def load_admin_keys(settings: Settings, jwt_keys: JwtKeys) -> JwtKeys | None:
@@ -134,7 +141,16 @@ async def build_resources(settings: Settings) -> AppResources:
     except BaseException:
         await engine.dispose()
         raise
-    return AppResources(engine, telebirr, jwt_keys, owned=True, admin_keys=admin_keys)
+    return AppResources(
+        engine, telebirr, jwt_keys, owned=True, admin_keys=admin_keys, redis=build_redis(settings)
+    )
+
+
+def build_redis(settings: Settings) -> Redis:
+    """The limiter's client. Connecting is lazy; every call is bounded by `REDIS_OP_TIMEOUT_MS`."""
+    timeout = settings.redis_op_timeout_ms / 1000
+    client: Redis = Redis.from_url(settings.redis_url, socket_timeout=timeout, socket_connect_timeout=timeout)
+    return client
 
 
 def build_v1_router() -> APIRouter:
@@ -144,6 +160,7 @@ def build_v1_router() -> APIRouter:
     router.include_router(limits_router)
     router.include_router(drops_router)
     router.include_router(registrations_router)
+    router.include_router(bids_router)
     router.include_router(admin_router)
     return router
 
@@ -158,12 +175,16 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
         res = resources or await build_resources(settings)
         app.state.engine, app.state.telebirr, app.state.jwt_keys = res.engine, res.telebirr, res.jwt_keys
         app.state.admin_keys = res.admin_keys
+        app.state.limiter = RateLimiter(res.redis, op_timeout_s=settings.redis_op_timeout_ms / 1000)
+        app.state.telebirr_in_flight = InFlightCap(settings.telebirr_max_in_flight)
         try:
             yield
         finally:
             if res.owned:
                 await res.telebirr.aclose()
                 await res.engine.dispose()
+                if res.redis is not None:
+                    await res.redis.aclose()
 
     app = FastAPI(
         title="DROP API",
@@ -174,10 +195,15 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
         lifespan=lifespan,
     )
     app.state.settings = settings
+    app.state.limits = limits_from_settings(settings)
     install_problem_handlers(app)
     app.add_middleware(NoStoreMiddleware)
     app.add_middleware(AdminPathGuard)
     app.add_middleware(RequestIdMiddleware)
+    # Outermost (ADR-011): the client address for per-IP limits comes from X-Forwarded-For only when the peer
+    # is one of TRUSTED_PROXY_IPS (the right-most untrusted hop). uvicorn runs with --no-proxy-headers, so
+    # this is the only place the header is read.
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxy_ips)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:

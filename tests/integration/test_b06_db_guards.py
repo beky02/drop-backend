@@ -43,8 +43,8 @@ async def _attempt(conn: AsyncConnection, user: str, **cols: object) -> None:
     await conn.execute(
         text(
             "INSERT INTO bid_attempts (id, drop_id, user_id, idempotency_key, outcome, reason, received_at, "
-            "decided_at, request_hash, status_code, response_json) VALUES (:id, :d, :u, :k, :outcome, :reason, "
-            "clock_timestamp(), clock_timestamp(), :h, :s, CAST(:b AS jsonb))"
+            "decided_at, request_hash, status_code, response_json) VALUES (:id, :d, :u, :k, :outcome, "
+            ":reason, clock_timestamp(), clock_timestamp(), :h, :s, CAST(:b AS jsonb))"
         ),
         values,
     )
@@ -115,8 +115,8 @@ async def _token_bid(conn: AsyncConnection) -> None:
     await conn.execute(
         text(
             "INSERT INTO bids (id, drop_id, seq, user_id, handle, bid_number, fee_santim, paid_with, "
-            "free_token_id, accepted_at, deadline_after, prev_hash, hash) VALUES (:id, :d, 1, :u, 'Tok_1', 1, "
-            "200, 'FREE_TOKEN', :t, :now, :dl, :h, :h)"
+            "free_token_id, accepted_at, deadline_after, prev_hash, hash) VALUES (:id, :d, 1, :u, 'Tok_1', "
+            "1, 200, 'FREE_TOKEN', :t, :now, :dl, :h, :h)"
         ),
         {
             "id": uuid7(),

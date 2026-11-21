@@ -32,6 +32,16 @@ _SET_ENTRY: Final = text(
     "WHERE drop_id = :d AND user_id = :u AND entry_ledger_entry_id IS NULL"
 )
 _DELETE: Final = text("DELETE FROM registrations WHERE drop_id = :d AND user_id = :u")
+# B06: the bid path. `bids_used = :n` only from `:n - 1` (counters only grow: 0003 guard); a token bid adds no
+# money to `spent_santim` (balance fee 0).
+_LOCK_FOR_BID: Final = text(
+    "SELECT bids_used, spent_santim, entry_fee_santim, status FROM registrations "
+    "WHERE drop_id = :d AND user_id = :u FOR UPDATE"
+)
+_RECORD_BID: Final = text(
+    "UPDATE registrations SET bids_used = :n, spent_santim = spent_santim + :fee "
+    "WHERE drop_id = :d AND user_id = :u AND bids_used = :prev AND status = 'ACTIVE'"
+)
 _COUNT_ACTIVE: Final = text("SELECT count(*) FROM registrations WHERE drop_id = :d AND status = 'ACTIVE'")
 _COUNTS: Final = text(
     "SELECT drop_id, count(*) AS n FROM registrations WHERE drop_id = ANY(:ids) AND status = 'ACTIVE' "
@@ -91,3 +101,14 @@ async def registered_among(
 async def stats(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int]]:
     rows = await conn.execute(_STATS, {"ids": drop_ids})
     return {r.drop_id: (int(r.n), int(r.fees)) for r in rows}
+
+
+async def lock_for_bid(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_LOCK_FOR_BID, {"d": drop_id, "u": user_id})).first()
+
+
+async def record_bid(
+    conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, bid_number: int, balance_fee: int
+) -> bool:
+    params = {"d": drop_id, "u": user_id, "n": bid_number, "prev": bid_number - 1, "fee": balance_fee}
+    return (await conn.execute(_RECORD_BID, params)).rowcount == 1
