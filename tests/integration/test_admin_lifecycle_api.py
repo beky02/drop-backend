@@ -240,37 +240,50 @@ async def test_cancel_not_approved_by_its_scheduler(rig: ApiRig) -> None:
         409,
         "NEEDS_APPROVAL",
     )
-    assert "created or published" in body["detail"]
+    assert "you created this drop" in body["detail"]
     assert (await _approval(rig.engine, asked.json()["approvalId"])).status == "PENDING"
     done = await rig.command(drop, "cancel", approval_id=asked.json()["approvalId"], sub=ADMIN_B)
     assert done.status_code == 200 and done.json()["status"] == "CANCELLED"
     assert (await _row(rig.engine, drop)).cancel_reason == "the product failed its check"
 
 
-async def test_cancel_not_approved_by_its_creator_or_its_publisher(rig: ApiRig) -> None:
-    """Security review: D9 covers both acts when two admins split them. With only those two admins, a cancel
-    can't be approved at all (a third admin approves; ADR-013)."""
+async def _created_by_a_published_by_b(rig: ApiRig) -> str:
     created = await rig.client.post(
         "/v1/admin/drops",
         json=await rig.drop_body(entry_fee_santim=0),
         headers=rig.admin_headers(sub=ADMIN_A),
     )
     assert created.status_code == 201, created.text
-    drop = created.json()["id"]
+    drop = str(created.json()["id"])
     published = await rig.client.post(
         f"/v1/admin/drops/{drop}/publish",
         json={"reason": "scheduled by B"},
         headers=rig.admin_headers(sub=ADMIN_B),
     )
     assert published.status_code == 200, published.text
+    return drop
+
+
+async def test_two_admins_who_split_create_and_publish_can_cancel(rig: ApiRig) -> None:
+    """Plan D29: the creator scheduled the drop and may not approve its cancel; the publisher may. So two
+    admins can always cancel one: the creator requests, the other approves (no third admin needed)."""
+    drop = await _created_by_a_published_by_b(rig)
     asked = await rig.command(drop, "cancel", reason="the product failed its check", sub=ADMIN_A)
     assert asked.status_code == 202  # the creator may ask
-    for scheduler in (ADMIN_A, ADMIN_B):  # A also made the request; B published it
-        _problem(
-            await rig.command(drop, "cancel", approval_id=asked.json()["approvalId"], sub=scheduler),
-            409,
-            "NEEDS_APPROVAL",
-        )
+    done = await rig.command(drop, "cancel", approval_id=asked.json()["approvalId"], sub=ADMIN_B)
+    assert (done.status_code, done.json()["status"]) == (200, "CANCELLED")
+
+
+async def test_cancel_not_approved_by_its_creator_when_the_publisher_asks(rig: ApiRig) -> None:
+    drop = await _created_by_a_published_by_b(rig)
+    asked = await rig.command(drop, "cancel", reason="the product failed its check", sub=ADMIN_B)
+    assert asked.status_code == 202
+    body = _problem(
+        await rig.command(drop, "cancel", approval_id=asked.json()["approvalId"], sub=ADMIN_A),
+        409,
+        "NEEDS_APPROVAL",
+    )
+    assert "you created this drop" in body["detail"]
     done = await rig.command(drop, "cancel", approval_id=asked.json()["approvalId"], sub=ADMIN_C)
     assert (done.status_code, done.json()["status"]) == (200, "CANCELLED")
 

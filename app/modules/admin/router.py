@@ -79,8 +79,11 @@ ViewerAdmin = Annotated[
     Depends(require_admin_roles(AdminRole.ADMIN, AdminRole.OPS, AdminRole.FINANCE, AdminRole.COMPLIANCE)),
 ]
 Action = Literal["publish", "pause", "resume", "cancel"]
-# PRD §8: "nobody can both schedule a drop and approve its cancellation" (B07 plan D9)
-SCHEDULING_ACTIONS = ("drop.created", "drop.published")
+# PRD §8: "nobody can both schedule a drop and approve its cancellation" (B07 plan D9, D29). Scheduling is the
+# scheduler form (PRD §8 "Drop scheduler"): creating the drop. Its publisher may approve, so two admins can
+# always cancel a drop (the creator requests, the other approves); barring the publisher too left no way to
+# cancel it when two admins split creating and publishing.
+SCHEDULING_ACTIONS = ("drop.created",)
 
 
 def _created_audit(view: DropView) -> dict[str, Any]:
@@ -262,7 +265,7 @@ async def _approve(
             raise ProblemError(
                 ErrorCode.NEEDS_APPROVAL,
                 409,
-                "you created or published this drop: another admin must approve its cancellation",
+                "you created this drop: another admin must approve its cancellation",
             )
         await mark_approved(conn, approval, approver=admin.admin_id, note=body.reason, now=now)
         ctx = CommandContext(approval.id, approval.requested_by, admin.admin_id, approval.reason, body.reason)

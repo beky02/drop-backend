@@ -99,8 +99,8 @@ _ACTORS_SQL = text(
 async def actors_of(
     conn: AsyncConnection, entity: str, entity_id: uuid.UUID, actions: tuple[str, ...]
 ) -> set[uuid.UUID]:
-    """Who did `actions` to this entity (B07 plan D9: who created or published a drop, so that admin can't
-    approve its cancellation). Reads the hash-chained log, which nobody can rewrite."""
+    """Who did `actions` to this entity (B07 plan D9, D29: who created a drop, so that admin can't approve its
+    cancellation). Reads the hash-chained log, which nobody can rewrite."""
     rows = await conn.execute(_ACTORS_SQL, {"e": entity, "id": entity_id, "actions": list(actions)})
     return {uuid.UUID(str(r.actor_id)) for r in rows}
 

@@ -12,7 +12,7 @@
 
 Every function runs in the caller's transaction and never commits. Lock order: the drop row first (the
 caller), then the approval row. Rules for who may approve: never the requester (`NEEDS_APPROVAL`); for a
-cancel, never an admin who created or published the drop (the caller checks that with the audit log, D9).
+cancel, never the admin who created the drop (the caller checks that with the audit log, D9 and D29).
 """
 
 from __future__ import annotations
