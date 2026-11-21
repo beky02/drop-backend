@@ -11,6 +11,8 @@ Admins can create and publish drops within guardrails; users can browse and join
 - `modules/admin`: `POST /admin/drops` (validates with `core.fees.validate_ladder` → 422 `LADDER_INVALID` with reason), `GET /admin/drops`, `POST /admin/drops/{id}/publish`. Admin auth: separate JWT audience + role claim; 2FA/IP allowlist documented, enforced at proxy.
 - `modules/registrations`: `POST/DELETE /drops/{id}/registrations` implementing TDD §5.5 exactly (FOR SHARE on drop, idempotent, entry debit via wallet interface, counters via limits interface, outbox `registered`). Problem extras: `shortfallSantim`, `breakUntil`.
 - Flag: if `entry_fee_santim > 0` and `PAID_BIDDING_ENABLED` is off → `FLAG_OFF`.
+- Play gate: join calls `limits.assert_can_play` (409 `EXCLUDED` first, then `ON_BREAK` with `breakUntil`) in its transaction. Join takes **no lock on `user_limits`** (B04 decision 4): the lock order stays as in CLAUDE.md. A limit lowered while a join is in flight applies to the next charge.
+- New write routes use `ConsentedUserDep` (`tests/meta/test_write_routes_gated.py` enforces it).
 
 ## Acceptance criteria
 1. Guardrail cases from `ladder_validation_cases.csv` produce the same accept/reject via the admin API.

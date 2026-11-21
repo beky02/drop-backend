@@ -134,30 +134,26 @@ All four reviewers ran.
   - `TelebirrUnavailable` from the real adapter instead of `NotImplementedError`.
 - **Test files:** `test_refresh_concurrency.py` and `test_first_login_race.py` became `tests/concurrency/test_auth_concurrency.py`. New: `test_money_guards.py`, `test_review_fixes.py`, `tests/property/test_limits_breaks_props.py`.
 
-## Decisions waiting on you
+## Decisions (settled 21 Nov 2026)
 
-1. **ADMIN_ADJUSTMENT can mint money with the flags off** (money review MEDIUM). ADR-009 never gates it, and nothing creates one yet, but the app role can insert a positive one. Options:
-   - a separate admin DB role for ADMIN_ADJUSTMENT inserts.
-   - a trigger requiring a linked second-approver row (TDD §7.3).
-   - leave it to the admin task.
+You asked me to choose what's best for the project. Each decision is written where the task that does the work will read it.
 
-   I recommend the approval-row trigger in the admin task, plus a note in ADR-009 now.
-2. **Rate limits on `/auth/*` and `/me/*` writes** (plan D5; security M4 says the deferral is fine for merging, not for public exposure). Proposal:
-   - add an acceptance criterion to `docs/tasks/B06/spec.md`: a generous per-IP limit plus a cap on in-flight telebirr exchanges before the exchange, per-session refresh limits, and per-user `/me` write limits.
-   - make it a B12 launch blocker, together with `--forwarded-allow-ips` for the load balancer.
-
-   I didn't edit B06's spec without your go-ahead.
-3. **Synchronous audit under bursts** (concurrency #4). Every new user's consent waits on the global audit lock. 503 + Retry-After now makes overflow safe, but moving consent (and reuse) audits to an outbox and an async chain writer would remove the contention. Decide when B07 builds the outbox relay.
-4. **Plan D9, still open for B05/B06:** whether join and bid read `user_limits FOR SHARE`. If yes, the limits writers should audit outside their locked transaction.
+| # | Decision | Why | Recorded in |
+|---|---|---|---|
+| 1 | **`ADMIN_ADJUSTMENT` needs a two-admin approval, enforced in the DB.** B07 adds the trigger in the migration that creates approval records: same user and amount, two different admins, one entry per approval. Until then no code inserts one. | It fails closed in the database like the other money guards (rule 9). A separate DB role would still trust whatever admin path holds it. Nothing creates an adjustment before B07, so there's no gap in the meantime. | ADR-009 amendment; B07 spec (scope, criterion 6); B12 launch blockers |
+| 2 | **Rate limits on `/auth/*` and `/me/*` writes: yes, built in B06 with its Redis limiter.** A generous per-IP limit plus a per-process cap on telebirr exchanges in flight for login, per session for refresh, per user for `/me` writes. Redis down falls back to a per-process limit. **B12 launch blocker**, together with `--forwarded-allow-ips` and an ingress body-size limit. | Security M4: fine to merge without them, not to go public. Per-IP limits alone would block carrier-NAT bursts, hence generous ones plus the in-flight cap. | B06 spec (scope, criterion 6); B12 spec (scope, criterion 4) |
+| 3 | **Audit stays synchronous; no outbox-based audit in B07.** B12's load test adds a signup burst (50 new users/s for 5 min during a live drop). If the audit lock is the bottleneck, the gap plan moves consent and reuse audits to the outbox. | The audit row commits with the change it records. The lock is held only from the audit insert to commit. Consent happens once per user per version. Overflow is already a safe 503 + `Retry-After`. An outbox writer would add a second chain writer and a window in which a committed change has no audit row. | B07 spec; B12 spec (scope, criterion 4) |
+| 4 | **Join and bid don't lock `user_limits` (plan D9).** The CLAUDE.md / TDD §5.2 lock order stays as it is. | A lowered limit can already be below today's spend, so a charge in flight when the limit drops is the same as one that committed just before it. The only visible effect is that the `PUT` response can miss that one charge, and the next `/me` shows it. A share lock would write to the row on every bid, add a lock to the hot path and tie drop locks to the global audit lock (concurrency review #6). | B05 and B06 specs; `app/modules/limits/README.md` |
 
 ## Follow-ups
 
 - **B05/B06:**
   - Call `limits.assert_can_play` in join and bid, and assert `ON_BREAK` at the endpoints.
   - Consider parity triggers: `require_feature_flag('PAID_BIDDING_ENABLED')` on `bids WHERE paid_with='BALANCE'` and on `registrations WHERE entry_fee_santim > 0`.
-  - The shared Redis rate limiter (decision 2).
+  - The shared Redis rate limiter, also covering `/auth/*` and `/me/*` writes (decision 2, now B06 criterion 6).
+  - No lock on `user_limits` in join/bid (decision 4).
   - Add new write routes to `ConsentedUserDep`; the meta test enforces it.
-- **B07:** free-token restores (`grant_day` NULL) must respect the 3-held cap under the grant lock; outbox-based audit (decision 3).
+- **B07:** free-token restores (`grant_day` NULL) must respect the 3-held cap under the grant lock; the `ADMIN_ADJUSTMENT` approval trigger (decision 1, now B07 criterion 6). Audit stays synchronous (decision 3).
 - **B08:**
   - The gateway needs only `load_jwt_keys(None, public)`.
   - Give WS tickets their own `typ`.

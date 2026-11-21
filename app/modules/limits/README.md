@@ -22,6 +22,9 @@ Daily/monthly spend limits (Africa/Addis_Ababa), raise-after-24h, breaks; spend 
   - `assert_can_play(conn, user_id, now)`: **the B05/B06 join/bid hook**. 409 `EXCLUDED` (checked first), then 409 `ON_BREAK` with `breakUntil`.
   - `restricted_user_ids(conn, ids, now)`: who is on a break or excluded (free-token grant; B10 marketing).
 - **Audit:** a write that changes nothing (the same limits again, a shorter break) writes no row and takes no global audit lock (security review M3). `limits.changed` carries the previous state and whether a matured raise was folded in.
-- **Locking (plan D9):** settings writers lock `user_limits FOR UPDATE` (the row is created first) and nothing else, plus audit last. `assert_can_play` and the views read without a lock. Whether join/bid take `user_limits FOR SHARE` is decided in B05/B06; if they do, move the writers' audit out of the locked transaction (concurrency review #6).
+- **Locking (plan D9, settled by B04 decision 4):** settings writers lock `user_limits FOR UPDATE` (the row is created first) and nothing else, plus audit last. `assert_can_play`, `charge_counters` and the views read `user_limits` without a lock, and **join/bid never lock it**, so the CLAUDE.md lock order is unchanged.
+  - A limit lowered while a charge is in flight applies to the next charge.
+  - That's safe because a lowered limit may already be below today's spend.
+  - The only visible effect is that the `PUT` response can miss that one charge; the next `/me` shows it.
 - `excluded_until` is for ops-imposed exclusions. No B04 endpoint sets it.
 - Not decided yet (plan K7, B07): whether refunds give counter room back. `charge_counters` only adds.
