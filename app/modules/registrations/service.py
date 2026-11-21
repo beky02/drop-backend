@@ -5,6 +5,9 @@ return the response to send. Any rejection is a `ProblemError` that rolls the tr
 join writes nothing (no registration row, no ledger entry, no counters, no outbox event, no stored key).
 
 Join, in TDD §5.5 order:
+0. `lock_key` on (user, Idempotency-Key): a same-key retry waits here for the first one and then replays its
+   stored response. Without it two retries can both miss the replay, and the second loses `store` with 422
+   (concurrency review M1). It is the first lock taken; only requests with the same user and key share it;
 1. replay a stored success for this key;
 1b. an unlocked pre-check (`drops.peek_registration`, the DB clock in the same statement): a window that is
    already closed answers `JOIN_CLOSED` without touching the drop lock. A closed window never reopens, so this
@@ -17,9 +20,8 @@ Join, in TDD §5.5 order:
 4. a paid entry needs `PAID_BIDDING_ENABLED` (409 `FLAG_OFF`; the ADR-009 trigger is the backstop);
 5. `limits.assert_can_play`: 409 `EXCLUDED`, then `ON_BREAK` + `breakUntil`. No lock on `user_limits`
    (B04 decision 4);
-6. `INSERT … ON CONFLICT DO NOTHING`. Existing row: a concurrent retry with the same key has committed by now
-   (the insert waited for it), so replay again; else a REFUNDED row is closed (plan D14); else 200
-   `ALREADY_JOINED` with the existing registration;
+6. `INSERT … ON CONFLICT DO NOTHING`. Existing row: a REFUNDED row is closed (plan D14); else 200
+   `ALREADY_JOINED` with the existing registration (stored under this key);
 7. fee > 0: `wallet.spend(ENTRY_FEE_DEBIT, REGISTRATION, drop_id, "entry:<drop_id>")` (wallet lock, then the
    spend counters: entry fees count toward the limits) and link the entry;
 8. outbox `registered` with the ACTIVE count; store 201.
@@ -49,7 +51,7 @@ from app.modules.registrations import repo
 from app.modules.wallet.interface import LedgerType, RefType, get_balance, spend
 from app.shared.db import db_now_ms
 from app.shared.errors import ErrorCode, ProblemError
-from app.shared.idempotency import StoredResponse, replay, store
+from app.shared.idempotency import StoredResponse, lock_key, replay, store
 from app.shared.outbox import drop_topic, enqueue
 
 ACTIVE: Final = "ACTIVE"
@@ -109,6 +111,7 @@ async def _registered_event(conn: AsyncConnection, drop: DropForJoin) -> None:
 async def join(
     conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, key: str, req_hash: bytes
 ) -> StoredResponse:
+    await lock_key(conn, user_id, key)  # same-key retries run one after another (before any row lock)
     stored = await replay(conn, user_id, key, req_hash)
     if stored is not None:
         return stored
@@ -156,9 +159,6 @@ async def join(
 async def _already_joined(
     conn: AsyncConnection, user_id: uuid.UUID, drop: DropForJoin, key: str, req_hash: bytes
 ) -> StoredResponse:
-    stored = await replay(conn, user_id, key, req_hash)  # a same-key retry that we just waited for
-    if stored is not None:
-        return stored
     row = await repo.get(conn, drop.id, user_id)
     if row is None:  # the conflicting row was left (deleted) between the INSERT and this read
         raise ProblemError(ErrorCode.INTERNAL, 503, "busy, retry shortly", retry_after=1)
@@ -175,6 +175,7 @@ async def leave(
     conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, key: str, req_hash: bytes
 ) -> StoredResponse:
     """`DELETE …/registrations`: only while open and only unpaid (TDD §5.5; plan D11)."""
+    await lock_key(conn, user_id, key)
     stored = await replay(conn, user_id, key, req_hash)
     if stored is not None:
         return stored

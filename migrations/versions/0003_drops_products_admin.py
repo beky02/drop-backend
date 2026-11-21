@@ -8,12 +8,16 @@ Create Date: 2026-11-21
   most 10, no NULLs), `warranty`, `delivery_terms`, `reference_source`. `condition` is one of
   NEW/USED/REFURBISHED and `specs` is a flat object of strings (`Product.specs`).
 - `drops`: `start_at` and `registration_opens_at` are millisecond-aligned (core compares and hashes in ms),
-  and registration opens before the start (plan D4).
+  and registration opens before the start (plan D4). Once published (status no longer DRAFT), a drop's terms
+  never change: product, entry fee, ladder, phases, safety stop; and it never goes back to DRAFT (money
+  review M1: PRD §4.2 "never changed after the first registration"). Times stay writable for the engine/tests;
+  a reschedule is a new drop (plan D14).
 - `registrations`: a BEFORE INSERT OR UPDATE guard. The key and `registered_at` never change; the entry fee
   and its ledger link are set once (0/NULL → a value) and never rewritten or cleared, and the link must point
   at an `ENTRY_FEE_DEBIT` of this user for this drop and amount (what `modules/invariants` checks nightly, now
-  refused at write time); `bids_used` and `spent_santim` never go down; `REFUNDED` is final. Raises
-  `check_violation` (a caller bug, not a user error).
+  refused at write time), and the fee must be the drop's entry fee; a new row starts ACTIVE with no bids;
+  `bids_used` and `spent_santim` never go down; a paid row becomes `REFUNDED` only once its entry fee has a
+  refund, and `REFUNDED` is final. Raises `check_violation` (a caller bug, not a user error).
 - `admin_idempotency_keys`: Idempotency-Key replay for `/admin/*` (plan D8). `idempotency_keys.user_id`
   references `users`, and admins aren't users. Append-only like `idempotency_keys`.
 
@@ -60,6 +64,24 @@ UPGRADE: tuple[str, ...] = (
     "CHECK (registration_opens_at = date_trunc('milliseconds', registration_opens_at))",
     "ALTER TABLE drops ADD CONSTRAINT drops_registration_before_start "
     "CHECK (registration_opens_at < start_at)",
+    """
+    CREATE FUNCTION guard_drop_terms() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+    BEGIN
+      IF OLD.status <> 'DRAFT' AND (
+           NEW.status = 'DRAFT' OR NEW.product_id <> OLD.product_id
+           OR NEW.entry_fee_santim <> OLD.entry_fee_santim OR NEW.fee_ladder_santim <> OLD.fee_ladder_santim
+           OR NEW.phases <> OLD.phases OR NEW.max_duration_s <> OLD.max_duration_s)
+      THEN
+        RAISE EXCEPTION 'a published drop keeps its terms (product, entry fee, ladder, phases, safety stop)'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      RETURN NEW;
+    END $$
+    """,
+    "REVOKE EXECUTE ON FUNCTION guard_drop_terms() FROM PUBLIC",
+    "CREATE TRIGGER drops_terms_frozen BEFORE UPDATE ON drops FOR EACH ROW "
+    "EXECUTE FUNCTION guard_drop_terms()",
     # ------------------------------------------------------------------ registrations
     """
     CREATE FUNCTION guard_registration_write() RETURNS trigger
@@ -76,15 +98,28 @@ UPGRADE: tuple[str, ...] = (
         RAISE EXCEPTION 'registration rewrite refused (key, entry fee link, counters or final status)'
           USING ERRCODE = 'check_violation';
       END IF;
+      IF TG_OP = 'INSERT' AND (NEW.status <> 'ACTIVE' OR NEW.bids_used <> 0 OR NEW.spent_santim <> 0) THEN
+        RAISE EXCEPTION 'a new registration starts ACTIVE with no bids' USING ERRCODE = 'check_violation';
+      END IF;
+      IF TG_OP = 'UPDATE' AND OLD.status = 'ACTIVE' AND NEW.status = 'REFUNDED'
+         AND NEW.entry_ledger_entry_id IS NOT NULL AND NOT EXISTS (
+           SELECT 1 FROM public.ledger_entries r WHERE r.reverses_entry_id = NEW.entry_ledger_entry_id)
+      THEN
+        RAISE EXCEPTION 'a paid registration becomes REFUNDED only after its entry fee refund'
+          USING ERRCODE = 'check_violation';
+      END IF;
+      -- only when the link is being set (an unpaid row on a paid drop is the join's first step)
       IF NEW.entry_ledger_entry_id IS NOT NULL
          AND (TG_OP = 'INSERT' OR OLD.entry_ledger_entry_id IS NULL)
-         AND NOT EXISTS (
-           SELECT 1 FROM public.ledger_entries l
-           WHERE l.id = NEW.entry_ledger_entry_id AND l.type = 'ENTRY_FEE_DEBIT' AND l.user_id = NEW.user_id
-             AND l.ref_type = 'REGISTRATION' AND l.ref_id = NEW.drop_id
-             AND l.amount_santim = -NEW.entry_fee_santim)
+         AND (NOT EXISTS (
+                SELECT 1 FROM public.ledger_entries l
+                WHERE l.id = NEW.entry_ledger_entry_id AND l.type = 'ENTRY_FEE_DEBIT'
+                  AND l.user_id = NEW.user_id AND l.ref_type = 'REGISTRATION' AND l.ref_id = NEW.drop_id
+                  AND l.amount_santim = -NEW.entry_fee_santim)
+              OR NEW.entry_fee_santim IS DISTINCT FROM (
+                SELECT d.entry_fee_santim FROM public.drops d WHERE d.id = NEW.drop_id))
       THEN
-        RAISE EXCEPTION 'entry fee must link to this user''s ENTRY_FEE_DEBIT for this drop and amount'
+        RAISE EXCEPTION 'entry fee must be the drop''s, linked to this user''s ENTRY_FEE_DEBIT for it'
           USING ERRCODE = 'check_violation';
       END IF;
       RETURN NEW;
@@ -123,6 +158,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     op.execute("DROP TABLE IF EXISTS admin_idempotency_keys")
     op.execute("DROP TRIGGER IF EXISTS registrations_write_guard ON registrations")
+    op.execute("DROP TRIGGER IF EXISTS drops_terms_frozen ON drops")
+    op.execute("DROP FUNCTION IF EXISTS guard_drop_terms()")
     op.execute("DROP FUNCTION IF EXISTS guard_registration_write()")
     op.execute("ALTER TABLE drops DROP CONSTRAINT IF EXISTS drops_registration_before_start")
     op.execute("ALTER TABLE drops DROP CONSTRAINT IF EXISTS drops_registration_opens_at_ms")

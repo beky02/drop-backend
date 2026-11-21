@@ -1,7 +1,10 @@
 """Migration 0003 guards (B05 plan §2.2), exercised as the app role.
 
 - `registrations_write_guard`: the key never changes, the entry fee link is set once and must point at this
-  user's ENTRY_FEE_DEBIT for this drop and amount, counters only grow, REFUNDED is final.
+  user's ENTRY_FEE_DEBIT for this drop and amount, at the drop's own price; a new row starts ACTIVE with no
+  bids; counters only grow; a paid row becomes REFUNDED only after its refund, and REFUNDED is final.
+- `drops_terms_frozen`: once published, a drop's product, entry fee, ladder, phases and safety stop never
+  change, and it never goes back to DRAFT.
 - `products`: condition, images and specs CHECKs.
 - `drops`: ms-aligned start and registration times, registration opens before the start.
 """
@@ -127,14 +130,14 @@ async def test_entry_link_must_be_own_debit_for_this_drop(
             "WHERE drop_id = :d AND user_id = :u",
             {"l": entry, "d": paid_setup["drop_b"], "u": paid_setup["alice"]},
         )
-        assert "must link to this user" in str(err)
+        assert "linked to this user" in str(err)
     err = await _refused(  # and an INSERT with a borrowed link is refused too
         app_engine,
         "INSERT INTO registrations (drop_id, user_id, entry_fee_santim, entry_ledger_entry_id) "
         "VALUES (:d, :u, 1000, :l)",
         {"d": paid_setup["drop_b"], "u": paid_setup["bob"], "l": paid_setup["alice_entry"]},
     )
-    assert "must link to this user" in str(err)
+    assert "linked to this user" in str(err)
 
 
 async def test_counters_only_grow_and_refunded_is_final(
@@ -154,14 +157,100 @@ async def test_counters_only_grow_and_refunded_is_final(
         "UPDATE registrations SET spent_santim = 0 WHERE drop_id = :d AND user_id = :u",
     ):
         assert "rewrite refused" in str(await _refused(app_engine, sql, key))
-    async with tx(app_engine) as conn:
-        await conn.execute(
-            text("UPDATE registrations SET status = 'REFUNDED' WHERE drop_id = :d AND user_id = :u"), key
-        )
+    to_refunded = "UPDATE registrations SET status = 'REFUNDED' WHERE drop_id = :d AND user_id = :u"
+    err = await _refused(app_engine, to_refunded, key)  # paid, but the entry fee wasn't refunded yet
+    assert "only after its entry fee refund" in str(err)
+    async with tx(app_engine) as conn:  # what B07's postpone/cancel does: refund first, then mark
+        entry = paid_setup["alice_entry"]
+        assert isinstance(entry, uuid.UUID)
+        await credit(conn, uuid.UUID(str(paid_setup["alice"])), Santim(1000), LedgerType.ENTRY_FEE_REFUND,
+                     RefType.REGISTRATION, paid_setup["drop_a"], f"refund:{entry}", reverses=entry)  # type: ignore[arg-type]  # fmt: skip
+        await conn.execute(text(to_refunded), key)
     err = await _refused(
         app_engine, "UPDATE registrations SET status = 'ACTIVE' WHERE drop_id = :d AND user_id = :u", key
     )
     assert "rewrite refused" in str(err)
+
+
+@pytest.mark.parametrize(
+    ("columns", "values"),
+    [("status", "'REFUNDED'"), ("bids_used", "1"), ("spent_santim", "200")],
+)
+async def test_new_registration_starts_active_with_no_bids(
+    app_engine: AsyncEngine, paid_setup: dict[str, object], columns: str, values: str
+) -> None:
+    err = await _refused(
+        app_engine,
+        f"INSERT INTO registrations (drop_id, user_id, {columns}) VALUES (:d, :u, {values})",
+        {"d": paid_setup["drop_b"], "u": paid_setup["alice"]},
+    )
+    assert "starts ACTIVE with no bids" in str(err)
+
+
+async def test_entry_link_amount_and_drop_price_must_match(
+    app_engine: AsyncEngine, paid_setup: dict[str, object]
+) -> None:
+    """Money review L7 and M1: alice's own debit for drop B, but for another amount than she claims, or at a
+    price that isn't drop B's."""
+    drop_b, alice = paid_setup["drop_b"], str(paid_setup["alice"])
+    async with tx(app_engine) as conn:
+        await conn.execute(
+            text("INSERT INTO registrations (drop_id, user_id) VALUES (:d, :u)"), {"d": drop_b, "u": alice}
+        )
+        assert isinstance(drop_b, uuid.UUID)
+        now = await db_now_ms(conn)
+        fee = Santim(500)
+        cheap = await spend(
+            conn,
+            uuid.UUID(alice),
+            fee,
+            LedgerType.ENTRY_FEE_DEBIT,
+            RefType.REGISTRATION,
+            drop_b,
+            f"entry:{drop_b}",
+            now,
+        )
+    link = (
+        "UPDATE registrations SET entry_fee_santim = :fee, entry_ledger_entry_id = :l "
+        "WHERE drop_id = :d AND user_id = :u"
+    )
+    for claimed in (1000, 500):  # 1000: the debit was 500; 500: matches the debit, but drop B costs 1000
+        err = await _refused(app_engine, link, {"fee": claimed, "l": cheap.entry.id, "d": drop_b, "u": alice})
+        assert "entry fee must be the drop's" in str(err), claimed
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "entry_fee_santim = 2000",
+        "fee_ladder_santim = '{200,300}'",
+        'phases = \'[{"from_s": 0, "reset_s": 60}]\'',
+        "max_duration_s = 3600",
+        "status = 'DRAFT'",
+    ],
+)
+async def test_published_drop_terms_are_frozen(app_engine: AsyncEngine, change: str) -> None:
+    async with tx(app_engine) as conn:
+        product = await insert_product(conn)
+        draft, _ = await insert_drop(conn, product, status="DRAFT")
+        published, _ = await insert_drop(conn, product, status="SCHEDULED")
+        await conn.execute(text(f"UPDATE drops SET {change} WHERE id = :d"), {"d": draft})
+    err = await _refused(app_engine, f"UPDATE drops SET {change} WHERE id = :d", {"d": published})
+    assert "keeps its terms" in str(err)
+
+
+async def test_published_drop_status_and_times_stay_writable(app_engine: AsyncEngine) -> None:
+    """The engine (B07) moves status, deadlines and counters; the times are left writable on purpose."""
+    async with tx(app_engine) as conn:
+        product = await insert_product(conn)
+        drop, _ = await insert_drop(conn, product, status="SCHEDULED")
+        await conn.execute(
+            text(
+                "UPDATE drops SET status = 'LIVE', started_at = start_at, "
+                "deadline_at = start_at + interval '5 min', min_registrations = 3 WHERE id = :d"
+            ),
+            {"d": drop},
+        )
 
 
 @pytest.mark.parametrize(

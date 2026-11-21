@@ -86,9 +86,14 @@ class AdminDropRowOut(ApiModel):
     funding_ratio: float | None = None
 
 
+def funding_ratio_x10000(fees_santim: int, cost_santim: int) -> int:
+    """round_half_up(fees / cost × 10 000) in integers (money review L5: 1.09995 → 1.1, not 1.0999)."""
+    return (fees_santim * 20_000 + cost_santim) // (2 * cost_santim)
+
+
 def admin_row(view: DropView, registered_count: int, fees_santim: int) -> dict[str, Any]:
-    """`AdminDropRow` JSON. `fundingRatio` = fees / product cost to 4 places, from integers (a display ratio
-    that never feeds money); omitted when the cost is 0."""
+    """`AdminDropRow` JSON. `fundingRatio` = fees / product cost rounded half-up to 4 places, from integers (a
+    display ratio that never feeds money); omitted when the cost is 0. Fees are gross of dispute refunds."""
     cost = int(view.product.cost_santim)
     row = AdminDropRowOut(
         id=view.id,
@@ -100,7 +105,7 @@ def admin_row(view: DropView, registered_count: int, fees_santim: int) -> dict[s
         bid_count=view.last_seq,
         fees_collected_santim=fees_santim,
         product_cost_santim=cost,
-        funding_ratio=None if cost == 0 else (fees_santim * 10_000 // cost) / 10_000,
+        funding_ratio=None if cost == 0 else funding_ratio_x10000(fees_santim, cost) / 10_000,
     )
     body: dict[str, Any] = row.model_dump(mode="json", by_alias=True, exclude_none=True)
     return body

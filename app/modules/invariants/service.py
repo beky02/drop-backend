@@ -149,6 +149,15 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         WHERE r.spent_santim <> coalesce(b.s, 0)
         """,
     ),
+    # B05 (money review M1): an ACTIVE registration paid the drop's entry fee, no more, no less (an unpaid
+    # registration on a paid drop shows up here too)
+    "entry_fee_wrong": (
+        "error",
+        """
+        SELECT r.drop_id::text || ':' || r.user_id::text FROM registrations r JOIN drops d ON d.id = r.drop_id
+        WHERE r.status = 'ACTIVE' AND r.entry_fee_santim <> d.entry_fee_santim
+        """,
+    ),
     "entry_fee_link": (
         "error",
         """
