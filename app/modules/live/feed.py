@@ -176,6 +176,7 @@ class RedisFeed:
                 self._handler_call("on_up")
                 for message in early:
                     self._dispatch(message)
+                    await asyncio.sleep(0)  # see `_read`
                 await self._read(pubsub)
             except asyncio.CancelledError:
                 raise
@@ -239,6 +240,10 @@ class RedisFeed:
                 continue
             last_rx, ping_sent = now, None
             self._dispatch(message)
+            # Yield after every message. Messages already buffered come out of `get_message` without
+            # yielding, so a burst would fill every socket's queue before any socket's sender ran, and the hub
+            # would close healthy clients as slow. With a yield, only a client that reads slowly fills up.
+            await asyncio.sleep(0)
 
     def _dispatch(self, message: dict[str, Any]) -> None:
         kind = message.get("type")
