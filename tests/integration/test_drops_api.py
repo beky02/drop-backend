@@ -98,7 +98,27 @@ async def test_list_order_and_pagination_cursor(api: ApiRig) -> None:
     assert [d["id"] for d in results] == [str(d) for d in reversed(drops[:12])]  # newest start first
 
 
-@pytest.mark.parametrize("cursor", ["!!!", "eyJiIjoibGl2ZSJ9", "a" * 201])
+def _cursor(payload: dict[str, object]) -> str:
+    import base64
+    import json
+
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+@pytest.mark.parametrize(
+    "cursor",
+    [
+        "!!!",
+        "eyJiIjoibGl2ZSJ9",
+        "a" * 201,
+        _cursor({"b": "upcoming", "s": 100_000_000_000_000_000, "i": str(uuid.uuid4())}),  # overflow (L2)
+        _cursor({"b": "upcoming", "s": -1, "i": str(uuid.uuid4())}),
+        _cursor({"b": "upcoming", "s": True, "i": str(uuid.uuid4())}),
+        _cursor({"b": "upcoming", "s": 1, "i": "nope"}),
+        _cursor(["upcoming"]),  # type: ignore[arg-type]
+    ],
+)
 async def test_list_bad_cursor_422(api: ApiRig, cursor: str) -> None:
     resp = await _list(api, "upcoming", cursor=cursor)
     assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
@@ -182,11 +202,13 @@ async def test_is_registered_only_with_token(api: ApiRig) -> None:
     assert (await _list(api, "upcoming", api.bearer(before_consent))).status_code == 200
 
 
-async def test_bad_token_401_on_public_reads(api: ApiRig) -> None:
+@pytest.mark.parametrize("header", ["Bearer not-a-token", "Basic dXNlcjpwYXNz", "Bearer", "Bearer ", "token"])
+async def test_bad_token_401_on_public_reads(api: ApiRig, header: str) -> None:
+    """Plan D9, security review L4: any Authorization header that isn't a valid bearer token is a 401."""
     drop = await api.scheduled_drop(entry_fee_santim=0)
-    bad = {"Authorization": "Bearer not-a-token"}
+    bad = {"Authorization": header}
     for resp in (await _list(api, "upcoming", bad), await api.client.get(f"/v1/drops/{drop}", headers=bad)):
-        assert (resp.status_code, resp.json()["code"]) == (401, "UNAUTHENTICATED")
+        assert (resp.status_code, resp.json()["code"]) == (401, "UNAUTHENTICATED"), header
     for path in (f"/v1/drops/{drop}/me", f"/v1/drops/{drop}/share"):
         assert (await api.client.get(path)).status_code == 401
 
@@ -268,6 +290,23 @@ async def test_cache_headers(api: ApiRig) -> None:
     session = await api.consented_session()
     anonymous = await _list(api, "upcoming")
     assert anonymous.headers.get("cache-control") is None
+    assert anonymous.headers["vary"] == "Authorization"
+    anonymous_detail = await api.client.get(f"/v1/drops/{drop}")
+    assert (
+        anonymous_detail.headers.get("cache-control") is None
+        and anonymous_detail.headers["vary"] == "Authorization"
+    )
+    assert (await api.client.get("/healthz")).headers.get("cache-control") is None
+    for resp in (
+        await api.client.get(f"/v1/drops/{uuid.uuid4()}"),  # anonymous 404: still a public read
+        await api.client.get("/v1/drops/x/y"),  # not a public read path → no-store (fails closed)
+    ):
+        assert resp.headers.get("cache-control") == ("no-store" if "/y" in str(resp.url) else None)
+    for resp in (
+        await api.client.get(f"/v1/drops/{uuid.uuid4()}", headers=api.bearer(session)),
+        await api.client.post(f"/v1/drops/{drop}/registrations", headers=api.write_headers(session)),
+    ):
+        assert resp.headers["cache-control"] == "no-store"
     for resp in (
         await _list(api, "upcoming", api.bearer(session)),
         await api.client.get(f"/v1/drops/{drop}", headers=api.bearer(session)),

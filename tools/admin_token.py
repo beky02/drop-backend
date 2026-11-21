@@ -60,7 +60,7 @@ def mint_admin_token(
         "jti": str(uuid7()),
         **extra,
     }
-    return jwt.encode(claims, key, algorithm="ES256", headers=headers or {"typ": "JWT"})
+    return jwt.encode(claims, key, algorithm="ES256", headers=headers or {"typ": "at+jwt"})
 
 
 def main() -> None:

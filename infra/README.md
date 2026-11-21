@@ -9,7 +9,7 @@ The admin console and the mini-app share the API process. They don't share an in
 
 | Ingress | Serves | Rules |
 |---|---|---|
-| Public LB (mini-app) | `/v1/*` except `/v1/admin/*` | `/v1/admin/*` → 404 at the LB, so admin routes are never reachable from the internet. |
+| Public LB (mini-app) | an **allowlist** of public prefixes (`/v1/auth`, `/v1/me`, `/v1/drops`, `/v1/wallet`, …), deny by default | Match on the **normalised** path. Refuse encoded `/` and `.` (`%2F`, `%2E`) and `//`. `/v1/admin` is never on the list. A denylist of `/v1/admin/*` on the raw path is not enough: `/v1/%61dmin/drops` decodes to an admin path (security review M1). |
 | Admin ingress | `/v1/admin/*` only | VPN or an IP allowlist (TDD §8.2), then the **admin identity proxy**. |
 
 The admin identity proxy:
@@ -24,3 +24,14 @@ old key. Today the API accepts one admin key, so the switch is a deploy of the n
 as the proxy switch. Accepting a list of keys is a follow-up.
 
 If the proxy is down, admins can't get tokens and every `/v1/admin/*` call is 401. The mini-app is unaffected.
+
+Defence in depth in the API (B05):
+- `AdminPathGuard` answers 404 to any admin path that arrives percent-encoded, so the decoded path and the raw
+  path the ingress matched are always the same string.
+- Admin tokens must have `typ: at+jwt` (`ADMIN_JWT_TYP`). Configure the proxy to issue RFC 9068 access tokens:
+  an ID token (`typ: JWT`) for the console is refused even with the right audience and key.
+- Staging and production cap `ADMIN_TOKEN_MAX_TTL_S` at 3600.
+- Not yet: the client IP in admin audit rows. It needs the trusted-proxy settings from B12 to be trustworthy.
+
+A separate listener or app for the admin router (or mTLS from the admin ingress) would remove the shared-port
+risk entirely; that's a B12 decision.

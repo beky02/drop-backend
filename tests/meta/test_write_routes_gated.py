@@ -8,7 +8,7 @@ Walks the real app's routes, so a route added later without `ConsentedUserDep` (
 from __future__ import annotations
 
 from fastapi.dependencies.models import Dependant
-from fastapi.routing import APIRoute, iter_route_contexts
+from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 
 from app.entrypoints.api import create_app
 from app.modules.auth.interface import admin_principal, consented_user, current_user
@@ -95,8 +95,21 @@ def test_every_admin_route_checks_the_admin_token_and_a_role() -> None:
         assert current_user not in calls, (m, p)
 
 
+def _every_route() -> list[tuple[str, set[object]]]:
+    """Every HTTP and WebSocket route anywhere in the app, not only under /v1 (security review L6)."""
+    out = []
+    for ctx in iter_route_contexts(create_app().routes):
+        route, path = ctx.original_route, str(ctx.path or "")
+        if isinstance(route, APIRoute | APIWebSocketRoute):
+            out.append((path, _calls(route.dependant)))
+    return out
+
+
 def test_admin_routes_live_only_under_admin() -> None:
-    """The admin ingress rule (`/v1/admin/*` only on the admin ingress) relies on this."""
-    for m, p, calls in _routes(writes_only=False):
+    """The admin ingress rule (`/v1/admin/*` only on the admin ingress) relies on this: an admin dependency
+    only under /v1/admin, and nothing that looks like an admin route without one."""
+    for path, calls in _every_route():
         if admin_principal in calls:
-            assert p.startswith("/v1/admin/"), (m, p)
+            assert path.startswith("/v1/admin/"), path
+        if "/admin" in path.lower():
+            assert path.startswith("/v1/admin/") and admin_principal in calls, path

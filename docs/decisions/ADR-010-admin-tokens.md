@@ -10,7 +10,8 @@
   path, and the API refuses to start if the two keys are the same.
 - Claims: `iss` = `ADMIN_JWT_ISSUER` (`drop-admin-idp`), `aud` = `ADMIN_JWT_AUDIENCE` (`drop-admin`, strict,
   never the mini-app audience), `sub` = the admin's id (a UUID), `role` ∈ ADMIN, OPS, FINANCE, SUPPORT,
-  COMPLIANCE (PRD §8), plus `iat`, `exp`, `jti`. At most `ADMIN_TOKEN_MAX_TTL_S` (1 h) between `iat` and `exp`,
+  COMPLIANCE (PRD §8), plus `iat`, `exp`, `jti`. Header `typ` = `ADMIN_JWT_TYP` (`at+jwt`, RFC 9068), so an
+  ID token the proxy issues to the console never passes. At most `ADMIN_TOKEN_MAX_TTL_S` (1 h) between `iat` and `exp`,
   and no `iat` in the future. The algorithm is pinned to ES256; `kid` is not pinned (one key; rotation = a list
   later).
 - Each admin route declares the roles it allows (`require_admin_roles`); anything else is 403 `FORBIDDEN`.
@@ -32,8 +33,9 @@
 ## Consequences
 - Before staging, ops must run the proxy and give the API its public key. See `infra/README.md` "Admin
   ingress".
-- The public load balancer must not route `/v1/admin/*`; only the admin ingress does. The API checks the
-  token anyway, so a routing mistake fails closed (401).
+- The public load balancer serves an allowlist of public prefixes on the normalised path; only the admin
+  ingress routes `/v1/admin/*`. The API refuses percent-encoded admin paths (404) and checks the token anyway, so
+  a routing mistake fails closed (401).
 - An admin who is removed keeps a valid token until it expires (≤ 1 h). A deny list or an `admins` table with
   a status is a follow-up if that's too long.
 - B07's two-person rules (pause/resume/cancel, `ADMIN_ADJUSTMENT`) identify admins by `sub`.

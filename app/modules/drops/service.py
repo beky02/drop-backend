@@ -47,6 +47,7 @@ BUCKETS: Final[dict[str, tuple[tuple[str, ...], bool]]] = {  # statuses, descend
 WINNER_STATUSES: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})
 PAGE_SIZE: Final = 20
 CURSOR_MAX_LEN: Final = 200
+_CURSOR_MS_MAX: Final = 4_102_444_800_000  # 2100-01-01: a start time in a cursor is never later
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,8 +183,10 @@ def decode_cursor(bucket: str, cursor: str) -> tuple[datetime, uuid.UUID]:
         data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
         if not isinstance(data, dict) or data.get("b") != bucket or type(data.get("s")) is not int:
             raise ValueError("cursor fields")
+        if not 0 <= data["s"] <= _CURSOR_MS_MAX:  # security review L2: no OverflowError → 500
+            raise ValueError("cursor time out of range")
         return from_ms(data["s"]), uuid.UUID(str(data["i"]))
-    except (ValueError, TypeError, KeyError, binascii.Error, UnicodeDecodeError):
+    except (ValueError, TypeError, KeyError, OverflowError, binascii.Error, UnicodeDecodeError):
         raise bad from None
 
 

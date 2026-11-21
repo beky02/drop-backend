@@ -197,6 +197,18 @@ def test_admin_key_must_not_be_the_user_key(monkeypatch: pytest.MonkeyPatch, env
         Settings(_env_file=None)
 
 
+@pytest.mark.parametrize("env", ["production", "staging"])
+def test_admin_token_lifetime_capped_at_1h_outside_dev(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
+    """Security review L7 / ADR-010: dev may test longer admin tokens; staging and production may not."""
+    _production_env(monkeypatch)
+    monkeypatch.setenv("DROP_ENV", env)
+    monkeypatch.setenv("ADMIN_TOKEN_MAX_TTL_S", "7200")
+    with pytest.raises(ValidationError, match="ADMIN_TOKEN_MAX_TTL_S must be at most 3600"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("DROP_ENV", "dev")
+    assert Settings(_env_file=None).admin_token_max_ttl_s == 7200
+
+
 def test_production_refuses_plain_http_share_links(monkeypatch: pytest.MonkeyPatch) -> None:
     _production_env(monkeypatch)
     monkeypatch.setenv("SHARE_URL_TEMPLATE", "http://miniapp.drop.et/drop?id={drop_id}")

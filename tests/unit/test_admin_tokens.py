@@ -117,6 +117,15 @@ def test_every_claim_is_required(
         _verify(admin_keys, jwt.encode(claims, admin_signer, algorithm="ES256"))
 
 
+@pytest.mark.parametrize("header", [{"typ": "JWT"}, {"typ": "at+JWT"}, {}])
+def test_token_type_is_pinned(
+    admin_keys: JwtKeys, admin_signer: ec.EllipticCurvePrivateKey, header: dict[str, str]
+) -> None:
+    """Security review L1: an IdP's ID token (typ JWT) with the right key and audience still doesn't pass."""
+    with pytest.raises(InvalidTokenError):
+        _verify(admin_keys, mint_admin_token(admin_signer, role="ADMIN", headers=header or {"kid": "k"}))
+
+
 def test_algorithm_is_pinned(admin_keys: JwtKeys, admin_signer: ec.EllipticCurvePrivateKey) -> None:
     claims = jwt.decode(mint_admin_token(admin_signer, role="ADMIN"), options={"verify_signature": False})
     unsigned = jwt.encode(claims, "", algorithm="none")

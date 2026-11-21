@@ -8,18 +8,20 @@
 - `ApiUuid` / `ApiDateTime` (B05): inputs that arrive as JSON strings. Strict mode refuses a string for a
   UUID or datetime field, and lax mode would accept more than the contract (unhyphenated UUIDs, epoch numbers,
   naive times). These accept exactly the contract's `format: uuid` (hyphenated) and RFC 3339 `date-time` with
-  a zone (`Z` or `±hh:mm`).
+  a zone (`Z` or `±hh:mm`). Datetimes must fall in 2000–2099 UTC (a far-future offset time would otherwise
+  overflow later, a 500: security review L2).
 """
 
 from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Final
 
 from fastapi import Path
 from pydantic import (
+    AfterValidator,
     AwareDatetime,
     BaseModel,
     BeforeValidator,
@@ -61,10 +63,23 @@ ApiUuid = Annotated[
     Strict(False),
     WithJsonSchema({"type": "string", "format": "uuid"}),
 ]
+
+
+def _bounded_utc(value: datetime) -> datetime:
+    try:
+        utc = value.astimezone(UTC)
+    except OverflowError:
+        raise ValueError("date-time out of range") from None
+    if not 2000 <= utc.year <= 2099:
+        raise ValueError("date-time must be between 2000 and 2099")
+    return utc
+
+
 ApiDateTime = Annotated[
     AwareDatetime,
     BeforeValidator(_rfc3339_text),
     Strict(False),
+    AfterValidator(_bounded_utc),
     WithJsonSchema({"type": "string", "format": "date-time"}),
 ]
 

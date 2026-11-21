@@ -91,8 +91,9 @@ async def optional_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
 ) -> CurrentUser | None:
     """For public reads that add per-user fields (B05 plan D9): no Authorization header → None (anonymous);
-    a header that doesn't verify → 401, so a stale session is never shown as "not joined"."""
-    if credentials is None:
+    any Authorization header that isn't a valid bearer token (`Basic …`, an empty `Bearer`, a stale token) →
+    401, so a stale session is never shown as "not joined" (security review L4)."""
+    if "authorization" not in request.headers:
         return None
     return await current_user(request, credentials)
 

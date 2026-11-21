@@ -7,8 +7,9 @@ list lengths are capped only so a request stays small.
 
 from __future__ import annotations
 
+import re
 import uuid
-from typing import Any, Self
+from typing import Any, Final, Self
 
 from pydantic import Field, field_validator, model_validator
 
@@ -18,6 +19,9 @@ from app.shared.redaction import scrub
 from app.shared.schemas import ApiDateTime, ApiInput, ApiModel, ApiUuid, UtcMs
 
 MAX_LIST_ITEMS = 50
+# Security review L3: the redaction regex knows the usual phone spellings only. The reason is permanent
+# (hash-chained audit), so refuse any run of 7+ digits with light separators (any script's digits) and emails.
+_DIGIT_RUN: Final = re.compile(r"\d(?:[\s\-./_()+]{0,3}\d){6,}")
 
 
 class PhaseIn(ApiInput):
@@ -56,8 +60,10 @@ class AdminActionIn(ApiInput):
     @classmethod
     def _no_personal_data(cls, reason: str) -> str:
         # it goes into the hash-chained audit log, which can never be erased (rule 11)
-        if scrub({"reason": reason}) != {"reason": reason}:
-            raise ValueError("the reason must not contain phone numbers or other personal data")
+        if scrub({"reason": reason}) != {"reason": reason} or _DIGIT_RUN.search(reason) or "@" in reason:
+            raise ValueError(
+                "the reason must not contain phone numbers, long digit runs, emails or other personal data"
+            )
         return reason
 
     @model_validator(mode="after")

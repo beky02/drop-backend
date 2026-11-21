@@ -30,45 +30,78 @@ from app.modules.registrations.router import router as registrations_router
 from app.modules.users.router import router as users_router
 from app.shared.config import Settings, get_settings
 from app.shared.db import assert_deployment_env, create_engine
-from app.shared.errors import install_problem_handlers
+from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers, problem_response
 from app.shared.logging import RequestIdMiddleware, configure_logging
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
 
 API_PREFIX = "/v1"
-# tokens, KYC data and admin views: never cached
-NO_STORE_PREFIXES = (API_PREFIX + "/auth", API_PREFIX + "/me", API_PREFIX + "/admin")
-_PER_USER_DROP_PATH = re.compile(r"^/v1/drops/[^/]+/(me|share)$")  # B05 plan D12
+ADMIN_PREFIX = API_PREFIX + "/admin"
+# Cache-Control (B05 plan D12, security review L5): every response is `no-store` unless it is an anonymous
+# public drop read or the health check. Fails closed: a path we don't recognise (e.g. behind a root_path
+# prefix) is never cached. Drop reads also say `Vary: Authorization` (with a token they carry isRegistered).
+_PUBLIC_DROP_READ = re.compile(r"/v1/drops(/[^/]+)?$")
+_HEALTH = re.compile(r"/healthz$")
 
 
-def _no_store(scope: Scope) -> bool:
+def _cache_headers(scope: Scope) -> list[tuple[bytes, bytes]]:
     path = str(scope.get("path", ""))
-    if path.startswith(NO_STORE_PREFIXES) or _PER_USER_DROP_PATH.match(path):
-        return True
-    # a /drops* response to a request with a token carries `isRegistered` (per user)
-    if path == API_PREFIX + "/drops" or path.startswith(API_PREFIX + "/drops/"):
-        return any(k.lower() == b"authorization" for k, _ in scope.get("headers", []))
-    return False
+    if _HEALTH.search(path):
+        return []
+    public_read = scope.get("method") in ("GET", "HEAD") and _PUBLIC_DROP_READ.search(path) is not None
+    has_token = any(k.lower() == b"authorization" for k, _ in scope.get("headers", []))
+    vary = [(b"vary", b"Authorization")] if public_read else []
+    if public_read and not has_token:
+        return vary
+    return [(b"cache-control", b"no-store"), *vary]
 
 
-class NoStoreMiddleware:
-    """`Cache-Control: no-store` on per-user responses (security review L7; B05 D12), replays included."""
+class AdminPathGuard:
+    """Admin routes answer only to their plain spelling (security review M1).
+
+    uvicorn percent-decodes the path before routing, so `/v1/%61dmin/drops` or `/v1/admin%2Fdrops` would reach
+    the admin router while an ingress that matches the raw path sees something else. Any request whose decoded
+    path is under `/v1/admin` must have a raw path identical to it (no percent-encoding at all), else 404.
+    """
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or not _no_store(scope):
+        if scope["type"] in ("http", "websocket"):
+            path = str(scope.get("path", ""))
+            if path.lower().startswith(ADMIN_PREFIX):
+                raw = scope.get("raw_path")
+                if not path.startswith(ADMIN_PREFIX) or (raw is not None and bytes(raw) != path.encode()):
+                    if scope["type"] == "http":
+                        await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
+
+
+class NoStoreMiddleware:
+    """`Cache-Control: no-store` on every per-user response (security review L7 in B04; B05 D12, L5)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        extra = _cache_headers(scope)
+        if not extra:
+            await self.app(scope, receive, send)
+            return
+        replaced = {k for k, _ in extra}
 
-        async def send_no_store(message: Message) -> None:
+        async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
-                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() != b"cache-control"]
-                message["headers"] = [*headers, (b"cache-control", b"no-store")]
+                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() not in replaced]
+                message["headers"] = [*headers, *extra]
             await send(message)
 
-        await self.app(scope, receive, send_no_store)
+        await self.app(scope, receive, send_with_headers)
 
 
 @dataclass
@@ -143,6 +176,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
     app.state.settings = settings
     install_problem_handlers(app)
     app.add_middleware(NoStoreMiddleware)
+    app.add_middleware(AdminPathGuard)
     app.add_middleware(RequestIdMiddleware)
 
     @app.get("/healthz", include_in_schema=False)

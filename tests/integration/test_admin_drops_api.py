@@ -283,12 +283,38 @@ async def test_publish_product_lost_its_image_409(api: ApiRig) -> None:
     assert (resp.status_code, resp.json()["code"]) == (409, "INVALID_STATE")
 
 
-@pytest.mark.parametrize("reason", ["call +251 911 234 567 first", "ok", "x" * 501])
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "call +251 911 234 567 first",
+        "call 0911  234567 first",  # two spaces: past the log redaction regex (security review L3)
+        "number 0911/234/567",
+        "ping 0911_234_567",
+        "call ٠٩١١٢٣٤٥٦٧ now",  # Arabic-Indic digits
+        "ask abebe@example.et",
+        "ok",
+        "x" * 501,
+    ],
+)
 async def test_publish_bad_reason_422(api: ApiRig, reason: str) -> None:
     drop = await api.create_drop()
     resp = await _command(api, drop["id"], reason=reason)
     assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
     assert reason not in resp.text  # inputs are never echoed
+
+
+async def test_publish_ordinary_reason_with_a_date_is_fine(api: ApiRig) -> None:
+    drop = await api.create_drop()
+    assert (await _command(api, drop["id"], reason="moved from 1 Dec, 2 bids rule ok")).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "start", ["9999-12-31T23:59:59-23:59", "1999-12-31T23:59:59Z", "2100-01-01T00:00:00Z"]
+)
+async def test_create_far_times_422_not_500(api: ApiRig, start: str) -> None:
+    """Security review L2: an offset time that overflows in UTC conversion is a 422, never a 500."""
+    resp = await _create(api, {**await api.drop_body(), "startAt": start})
+    assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
 
 
 @pytest.mark.parametrize("action", ["pause", "resume", "cancel", "explode"])

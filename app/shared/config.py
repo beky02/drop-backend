@@ -48,7 +48,8 @@ class Settings(BaseSettings):
     admin_jwt_public_key_path: Path | None = None
     admin_jwt_issuer: str = "drop-admin-idp"
     admin_jwt_audience: str = "drop-admin"
-    admin_token_max_ttl_s: int = Field(default=3600, ge=60, le=12 * 3600)  # longest iat→exp accepted
+    admin_token_max_ttl_s: int = Field(default=3600, ge=60, le=12 * 3600)  # longest iat→exp (1 h outside dev)
+    admin_jwt_typ: str = "at+jwt"  # RFC 9068 access tokens only: an IdP's ID token (typ JWT) never passes
 
     # Share deep link (GET /drops/{id}/share). The telebirr mini-app link format is open (docs/telebirr.md
     # Q8), so it's a template; `{drop_id}` is replaced. TDD v1.2: static export, so the id is a query param.
@@ -137,6 +138,8 @@ class Settings(BaseSettings):
                 raise ValueError(f"ADMIN_JWT_PUBLIC_KEY_PATH must be set in {self.drop_env}")
             if self.admin_jwt_public_key_path == self.jwt_public_key_path:
                 raise ValueError("ADMIN_JWT_PUBLIC_KEY_PATH must not be the user-token key")
+            if self.admin_token_max_ttl_s > 3600:  # ADR-010: admin tokens live at most 1 h
+                raise ValueError(f"ADMIN_TOKEN_MAX_TTL_S must be at most 3600 in {self.drop_env}")
             if "share_url_template" not in self.model_fields_set or not self.share_url_template.startswith(
                 "https://"
             ):

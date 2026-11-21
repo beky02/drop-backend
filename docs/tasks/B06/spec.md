@@ -16,6 +16,9 @@ The hot path from TDD §5.2: correct under heavy concurrency, never double-charg
   - `POST /auth/telebirr`: a generous per-IP limit (carrier NAT puts many users behind one IP), plus a per-process cap on telebirr exchanges in flight, checked before the exchange (over the cap → 503 + `Retry-After`).
   - `POST /auth/refresh`: per session.
   - `/me/*` writes: per user.
+  - `POST`/`DELETE /drops/{id}/registrations` (from B05, security review M2): per user. A leave/join loop on a
+    free drop moves no money, but each cycle commits two `registered` events that B08 fans out to every socket
+    on the drop. **Launch blocker** (B12).
   - Limits come from settings. The client IP is read only from the trusted proxy's forwarded header. If Redis is down, each process falls back to its own in-memory limit: never unlimited, never a 500.
 
 ## Acceptance criteria

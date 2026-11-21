@@ -58,6 +58,8 @@ async def test_no_or_bad_admin_token_401(api: ApiRig, route: str) -> None:
         "user_audience": mint_admin_token(api.admin_signer, role="ADMIN", audience="drop-miniapp"),
         "signed_with_user_key": mint_admin_token(user_key, role="ADMIN"),
         "unknown_role": mint_admin_token(api.admin_signer, role="ROOT"),
+        "id_token_typ": mint_admin_token(api.admin_signer, role="ADMIN", headers={"typ": "JWT"}),
+        "no_typ": mint_admin_token(api.admin_signer, role="ADMIN", headers={"kid": "x"}),
     }
     for name, token in bad_tokens.items():
         headers = {"Idempotency-Key": str(uuid.uuid4())} if token is None else _bearer(token)
@@ -74,6 +76,18 @@ async def test_role_matrix(api: ApiRig, route: str, role: str) -> None:
         assert resp.status_code in (200, 201), resp.text
     else:
         assert (resp.status_code, resp.json()["code"]) == (403, "FORBIDDEN")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/v1/%61dmin/drops", "/v1/admin%2Fdrops", "/v1/adm%69n/drops", "/v1/ADMIN/drops", "/v1/Admin/drops"],
+)
+async def test_encoded_or_odd_admin_paths_404(api: ApiRig, path: str) -> None:
+    """Security review M1: an admin path that isn't spelled plainly never reaches the admin router."""
+    plain = await api.client.get("/v1/admin/drops", headers=api.admin_headers("ADMIN"))
+    assert plain.status_code == 200
+    resp = await api.client.get(path, headers=api.admin_headers("ADMIN"))
+    assert (resp.status_code, resp.json()["code"]) == (404, "NOT_FOUND"), path
 
 
 async def test_admin_token_is_not_a_user_token(api: ApiRig) -> None:

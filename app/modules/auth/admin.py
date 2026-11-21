@@ -5,8 +5,10 @@ identity proxy, which does TOTP 2FA and issues a short ES256 JWT signed with **i
 (`ADMIN_JWT_PUBLIC_KEY_PATH`; staging and production refuse the user-token key, and `build_resources` checks
 the two keys differ). Dev and test mint them with `tools/admin_token.py`.
 
-Verification pins the algorithm (ES256 only), the issuer and the audience (strict: `drop-admin`, never the
-mini-app audience, so a user token can't pass and an admin token can't be used as a user token). It requires
+Verification pins the algorithm (ES256 only), the token type (`typ` header = `ADMIN_JWT_TYP`, `at+jwt`: an
+IdP's ID token for the console, `typ: JWT`, never passes; security review L1), the issuer and the audience
+(strict: `drop-admin`, never the mini-app audience, so a user token can't pass and an admin token can't be
+used as a user token). It requires
 `sub` (a UUID: the admin's id in `audit_log` and in admin idempotency keys), `role`, `iat`, `exp` and `jti`,
 and refuses a lifetime (`exp - iat`) over `ADMIN_TOKEN_MAX_TTL_S` or an `iat` in the future. The `kid` header
 is not pinned: there is one admin key, and the proxy names its keys its own way (rotation = a key list later).
@@ -54,12 +56,20 @@ class AdminPrincipal:
 
 
 def verify_admin_token(
-    keys: JwtKeys, token: str, *, issuer: str, audience: str, max_ttl_s: int, now: int | None = None
+    keys: JwtKeys,
+    token: str,
+    *,
+    issuer: str,
+    audience: str,
+    max_ttl_s: int,
+    token_type: str = "at+jwt",  # noqa: S107 - a JWT type, not a secret
+    now: int | None = None,
 ) -> AdminPrincipal:
     """The admin behind a valid token, or `InvalidTokenError` (fixed message; never echoes the token)."""
     try:
-        if jwt.get_unverified_header(token).get("alg") != ALGORITHM:
-            raise InvalidTokenError("wrong algorithm")
+        header = jwt.get_unverified_header(token)
+        if header.get("alg") != ALGORITHM or header.get("typ") != token_type:
+            raise InvalidTokenError("wrong algorithm or token type")
         claims = jwt.decode(
             token,
             keys.public,
@@ -109,6 +119,7 @@ async def admin_principal(
             issuer=settings.admin_jwt_issuer,
             audience=settings.admin_jwt_audience,
             max_ttl_s=settings.admin_token_max_ttl_s,
+            token_type=settings.admin_jwt_typ,
         )
     except InvalidTokenError:
         raise _unauthenticated() from None
