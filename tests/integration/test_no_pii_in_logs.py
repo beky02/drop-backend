@@ -207,3 +207,95 @@ async def test_b06_flows_log_no_pii(
     for secret in secrets:
         assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
     structlog.reset_defaults()
+
+
+async def test_b07_flows_log_no_pii(
+    app_engine: AsyncEngine,
+    clean_db: DbUrls,
+    telebirr_keys: KeySet,
+    redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """B07: the engine (gate with refunds, start, close, phase.soon, a failing relay), and the two-admin
+    commands with their reasons and refunds: no MSISDN, name, token or event payload in the logs."""
+    from datetime import timedelta
+
+    from tests._db import ADMIN_A, ADMIN_B
+    from tests._drops import insert_drop, insert_product
+    from tests._engine import running_engine, wait_until
+
+    class DownPublisher:
+        async def publish(self, channel: str, message: str) -> None:
+            raise ConnectionError("redis is down")
+
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    rig, lifespan = await start_api(app_engine, telebirr_keys, clean_db, redis_url)
+    try:
+        configure_logging("DEBUG", json=True)
+        capsys.readouterr()
+        log = get_logger("test")
+        log.debug("flow_start")
+        # the engine: one drop postponed (refunds), one started and closed with a winner
+        async with rig.engine.begin() as conn:
+            product = await insert_product(conn)
+            postponed, _ = await insert_drop(
+                conn, product, start_in=timedelta(minutes=5), min_registrations=9
+            )
+            played, _ = await insert_drop(
+                conn,
+                product,
+                start_in=timedelta(seconds=1),
+                phases=((0, 2),),
+                entry_fee_santim=0,
+                min_registrations=0,
+            )
+        await make_bidders(rig.engine, rig.jwt_keys, rig.settings, postponed, 2, entry_fee_santim=1000)
+        a, b = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, played, 2, show_masked_phone=True)
+        async with running_engine(clean_db, publisher=DownPublisher()):
+
+            async def live() -> bool:
+                async with rig.engine.connect() as conn:
+                    s = (
+                        await conn.execute(text("SELECT status FROM drops WHERE id = :d"), {"d": played})
+                    ).scalar()
+                return bool(s == "LIVE")
+
+            await wait_until(live, within=10, what="the start")
+            await post_bid(rig.client, a, played, 1)
+            await post_bid(rig.client, b, played, 1)
+
+            async def done() -> bool:
+                async with rig.engine.connect() as conn:
+                    s = (
+                        await conn.execute(text("SELECT status FROM drops WHERE id = :d"), {"d": played})
+                    ).scalar()
+                return bool(s == "AWARDED")
+
+            await wait_until(done, within=15, what="the close")
+        # the commands: a pause request refused for personal data, then a cancel with refunds
+        cancelled = await live_drop(rig.engine, entry_fee_santim=1000)
+        await make_bidders(rig.engine, rig.jwt_keys, rig.settings, cancelled, 2, entry_fee_santim=1000)
+        await rig.command(cancelled, "pause", reason="call +251 911 223 344 now", sub=ADMIN_A)
+        await rig.two_admins(
+            cancelled, "cancel", reason="the supplier cancelled", requester=ADMIN_A, approver=ADMIN_B
+        )
+        log.debug("flow_end")
+        async with rig.engine.connect() as conn:
+            people = list(await conn.execute(text("SELECT msisdn, display_name FROM users")))
+    finally:
+        await stop_api(rig, lifespan)
+    out = capsys.readouterr().out
+    assert '"event": "flow_end"' in out
+    assert "relay_redis_unavailable" in out and "engine_action_done" in out
+    secrets = [
+        *(spelling for p in people for spelling in _msisdn_spellings(p.msisdn.removeprefix("+"))),
+        *(p.display_name for p in people),
+        a.token,
+        b.token,
+        "911 223 344",  # the refused reason
+        a.handle,  # event payloads (handles) never reach the logs
+        b.handle,
+    ]
+    for secret in secrets:
+        assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
+    structlog.reset_defaults()
