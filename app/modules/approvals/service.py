@@ -3,7 +3,9 @@
 - **Drop commands** (pause, resume, cancel): admin A's request is a PENDING row (`request_command`);
   admin B approves it with `lock_for_approval` + `check_approval` + `mark_approved`, in the transaction that
   applies the command, so the approval and the change commit together (a failed apply leaves the request
-  PENDING). One PENDING request per drop and command; a request expires after `ADMIN_APPROVAL_TTL_S`.
+  PENDING). One PENDING request per drop, command and requester, so nobody can hold the slot for everyone;
+  applying one sets the others for that command aside (SUPERSEDED). A request expires after
+  `ADMIN_APPROVAL_TTL_S` (at most 24 h, also a DB CHECK).
 - **Ledger adjustments** (`ADMIN_ADJUSTMENT`): `request_adjustment` + `approve_adjustment` make the APPROVED
   row that migration 0005's ledger trigger requires (same user and signed amount, another admin, one entry
   per approval). No route uses them yet (no adjustment API in the contract; plan D18).
@@ -41,6 +43,8 @@ KIND_OF_COMMAND: Final[dict[str, Kind]] = {
 COMMAND_OF_KIND: Final[dict[str, str]] = {k: c for c, k in KIND_OF_COMMAND.items()}
 ADJUSTMENT_CAP_SANTIM: Final = 100_000  # PRD §8: manual adjustments never above ETB 1,000 (DB CHECK too)
 _CHECK_VIOLATION: Final = "23514"
+MIN_TTL: Final = timedelta(seconds=60)
+MAX_TTL: Final = timedelta(hours=24)  # migration 0005 CHECKs it too
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +92,11 @@ def _check_reason(reason: str, name: str) -> None:
         raise ValueError(f"{name} must be 5-500 characters")
 
 
+def _check_ttl(ttl: timedelta) -> None:
+    if not isinstance(ttl, timedelta) or not MIN_TTL <= ttl <= MAX_TTL:
+        raise ValueError("an approval request is open for 60 s to 24 h")
+
+
 async def request_command(
     conn: AsyncConnection,
     command: str,
@@ -99,9 +108,11 @@ async def request_command(
     ttl: timedelta,
 ) -> Approval:
     """A PENDING pause / resume / cancel request (the caller checked the drop's state, unlocked). A request
-    whose time ran out is marked EXPIRED first; a live one → 409 `INVALID_STATE`."""
+    whose time ran out is marked EXPIRED first; the same admin's live one → 409 `INVALID_STATE`. Other admins
+    may have their own."""
     kind = KIND_OF_COMMAND[command]
     _check_reason(reason, "reason")
+    _check_ttl(ttl)
     require_aware(now)
     await repo.expire_stale(conn, drop_id, kind, now)
     row = await repo.insert_command(
@@ -116,7 +127,9 @@ async def request_command(
     )
     if row is None:
         raise ProblemError(
-            ErrorCode.INVALID_STATE, 409, f"a {command} request for this drop is already waiting for approval"
+            ErrorCode.INVALID_STATE,
+            409,
+            f"your {command} request for this drop is already waiting for approval",
         )
     return _approval(row)
 
@@ -137,6 +150,7 @@ async def request_adjustment(
     if value == 0 or abs(value) > ADJUSTMENT_CAP_SANTIM:
         raise ValueError(f"an adjustment is 1..{ADJUSTMENT_CAP_SANTIM} santim either way")
     _check_reason(reason, "reason")
+    _check_ttl(ttl)
     require_aware(now)
     row = await repo.insert_adjustment(
         conn,
@@ -181,6 +195,10 @@ def check_approval(
         raise _bad_approval_id(f"no {command} request with this approvalId for this drop")
     if approval.status == "APPROVED":
         raise ProblemError(ErrorCode.INVALID_STATE, 409, "this approval was already used")
+    if approval.status == "SUPERSEDED":
+        raise ProblemError(
+            ErrorCode.INVALID_STATE, 409, f"another admin's {command} request for this drop was applied"
+        )
     if approval.status == "EXPIRED" or to_ms(approval.expires_at) <= to_ms(now):
         raise ProblemError(ErrorCode.INVALID_STATE, 409, "this request has expired; request it again")
     if approval.requested_by == approver:
@@ -206,6 +224,8 @@ async def mark_approved(
         raise
     if row is None:  # pragma: no cover - the caller holds the row lock and saw it PENDING
         raise RuntimeError("approval changed under its own lock (caller bug)")
+    if approval.drop_id is not None:  # the other admins' requests for this command can't apply later
+        await repo.supersede_others(conn, approval.id, approval.drop_id, approval.kind)
     return _approval(row)
 
 

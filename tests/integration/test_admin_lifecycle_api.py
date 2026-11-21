@@ -293,14 +293,49 @@ async def test_used_approval_409(rig: ApiRig) -> None:
     assert "already used" in body["detail"]
 
 
+ADMIN_C = uuid.UUID("00000000-0000-4000-8000-0000000000ac")
+
+
 async def test_second_request_while_one_is_pending_409(rig: ApiRig) -> None:
     drop = await live_drop(rig.engine)
     assert (await rig.command(drop, "pause", sub=ADMIN_A)).status_code == 202
-    body = _problem(await rig.command(drop, "pause", sub=ADMIN_B), 409, "INVALID_STATE")
+    body = _problem(await rig.command(drop, "pause", sub=ADMIN_A), 409, "INVALID_STATE")
     assert "already waiting" in body["detail"]
     assert (
-        await rig.command(drop, "cancel", sub=ADMIN_B)
+        await rig.command(drop, "cancel", sub=ADMIN_A)
     ).status_code == 202  # another command is its own slot
+
+
+async def test_each_admin_has_their_own_request_and_one_apply_sets_the_others_aside(rig: ApiRig) -> None:
+    """Security review: one admin (or a stolen admin token) can't hold a command for everyone. Each admin has
+    one pending request per command and drop; once one is applied, the others can't apply a stale intent."""
+    drop = await live_drop(rig.engine)
+    squatted = await rig.command(drop, "pause", reason="holding this pause slot", sub=ADMIN_C)
+    assert squatted.status_code == 202
+    mine = await rig.command(drop, "pause", reason="supplier asked us to wait", sub=ADMIN_A)
+    assert mine.status_code == 202  # A's own request, not blocked by C's
+    rows = (await rig.client.get("/v1/admin/drops", headers=rig.admin_headers("OPS"))).json()
+    (row,) = [r for r in rows if r["id"] == str(drop)]
+    assert {a["requestedBy"] for a in row["pendingApprovals"]} == {str(ADMIN_A), str(ADMIN_C)}
+    done = await rig.command(drop, "pause", approval_id=mine.json()["approvalId"], sub=ADMIN_B)
+    assert (done.status_code, done.json()["status"]) == (200, "PAUSED")
+    assert done.json()["pendingApprovals"] == []  # C's request was set aside
+    await rig.two_admins(drop, "resume")
+    stale = _problem(
+        await rig.command(drop, "pause", approval_id=squatted.json()["approvalId"], sub=ADMIN_B),
+        409,
+        "INVALID_STATE",
+    )
+    assert "was applied" in stale["detail"]
+    async with rig.engine.connect() as conn:
+        status = (
+            await conn.execute(
+                text("SELECT status FROM admin_approvals WHERE id = :id"),
+                {"id": squatted.json()["approvalId"]},
+            )
+        ).scalar_one()
+        live = (await conn.execute(text("SELECT status FROM drops WHERE id = :d"), {"d": drop})).scalar_one()
+    assert (status, live) == ("SUPERSEDED", "LIVE")
 
 
 @pytest.mark.parametrize(

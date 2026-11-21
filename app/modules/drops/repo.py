@@ -245,9 +245,12 @@ _MARK_RESUMED: Final = text(
     "UPDATE drops SET status = 'LIVE', paused_at = NULL, paused_total_ms = :total, deadline_at = :deadline, "
     "phase_soon_index = :i, version = version + 1 WHERE id = :id AND status = 'PAUSED'"
 )
+# A LIVE drop past its deadline is being closed (plan D10): its last bidder wins, and a late cancel can't take
+# that away.
 _MARK_CANCELLED: Final = text(
     "UPDATE drops SET status = 'CANCELLED', cancel_reason = :reason, version = version + 1 "
-    "WHERE id = :id AND status IN ('SCHEDULED', 'LIVE', 'PAUSED')"
+    "WHERE id = :id AND status IN ('SCHEDULED', 'LIVE', 'PAUSED') "
+    "AND (status <> 'LIVE' OR deadline_at > :now)"
 )
 
 
@@ -305,5 +308,5 @@ async def mark_resumed(
     return (await conn.execute(_MARK_RESUMED, params)).rowcount == 1
 
 
-async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str) -> bool:
-    return (await conn.execute(_MARK_CANCELLED, {"id": drop_id, "reason": reason})).rowcount == 1
+async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str, now: datetime) -> bool:
+    return (await conn.execute(_MARK_CANCELLED, {"id": drop_id, "reason": reason, "now": now})).rowcount == 1

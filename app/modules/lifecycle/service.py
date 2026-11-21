@@ -607,7 +607,7 @@ async def _cancel(
 ) -> CommandResult:
     """CANCELLED, then every entry fee and bid fee refunded and every used token given back (TDD §5.3, PRD
     §4.6), in this transaction. `bids_used` / `spent_santim` stay (they never go down)."""
-    await mark_cancelled(conn, drop.id, ctx.reason)
+    await mark_cancelled(conn, drop.id, ctx.reason, now)
     refunds = await _refund_drop(conn, drop.id, now, with_bids=True)
     payload: dict[str, JsonValue] = {
         "type": "cancelled",

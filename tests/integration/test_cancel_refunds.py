@@ -19,9 +19,10 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.modules.drops.interface import mark_cancelled
 from app.modules.invariants.interface import check_all
 from app.modules.lifecycle.interface import run_action
-from app.shared.db import create_engine, snapshot, tx
+from app.shared.db import create_engine, db_now_ms, snapshot, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, grant_tokens, make_bidders, post_bid, snapshot_counts
 from tests._db import ADMIN_A, ADMIN_B, DbUrls, set_test_flags
@@ -377,3 +378,6 @@ async def test_cancel_after_the_deadline_is_refused(rig: ApiRig) -> None:
     refused = await rig.command(drop, "cancel", approval_id=asked.json()["approvalId"], sub=ADMIN_B)
     assert (refused.status_code, refused.json()["code"]) == (409, "INVALID_STATE")
     assert await _scalar(rig.engine, _REFUNDS, d=drop) == 0
+    with pytest.raises(RuntimeError, match="CANCELLED"):  # the writer refuses it too, not only the route
+        async with tx(rig.engine) as conn:
+            await mark_cancelled(conn, drop, "a late cancel attempt", await db_now_ms(conn))

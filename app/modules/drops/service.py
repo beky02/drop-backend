@@ -43,8 +43,8 @@ Bucket = Literal["live", "upcoming", "results"]
 BUCKETS: Final[dict[str, tuple[tuple[str, ...], bool]]] = {  # statuses, descending
     "live": (("LIVE", "PAUSED"), False),
     "upcoming": (("SCHEDULED",), False),
-    # B07: POSTPONED is final, so it is listed with the other final statuses (in `upcoming` it would sort first,
-    # its start passed, and stay there for good)
+    # B07: POSTPONED is final, so it is listed with the other final statuses (in `upcoming` it would sort
+    # first, its start passed, and stay there for good)
     "results": (("CLOSED", "AWARDED", "NO_WINNER", "FULFILLED", "FORFEITED", "CANCELLED", "POSTPONED"), True),
 }
 WINNER_STATUSES: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})
@@ -638,8 +638,9 @@ async def mark_resumed(
     _changed(ok, "LIVE (resume)")
 
 
-async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str) -> None:
-    _changed(await repo.mark_cancelled(conn, drop_id, reason), "CANCELLED")
+async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str, now: datetime) -> None:
+    """→ CANCELLED; refused (a caller bug) for a LIVE drop whose deadline has passed at `now` (plan D10)."""
+    _changed(await repo.mark_cancelled(conn, drop_id, reason, now), "CANCELLED")
 
 
 async def admin_view(conn: AsyncConnection, drop_id: uuid.UUID) -> DropView:

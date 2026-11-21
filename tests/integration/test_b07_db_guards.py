@@ -2,8 +2,12 @@
 
 - Criterion 6 (ADR-009 amendment): an `ADMIN_ADJUSTMENT` needs an APPROVED adjustment approval by two
   different admins for the same user and signed amount, and each approval backs at most one entry.
-- `admin_approvals`: inserted PENDING; PENDING → APPROVED (another admin, before `expires_at`) or → EXPIRED
-  (after it); nothing else changes; no DELETE; the kind decides the columns; adjustments at most ETB 1,000.
+- `admin_approvals`: inserted PENDING, stamped with the DB clock, open for at most 24 h; PENDING → APPROVED
+  (another admin, before `expires_at`, stamped with the DB clock), → EXPIRED (after it) or → SUPERSEDED
+  (another request for the command was approved); nothing else changes; no DELETE; the kind decides the
+  columns; adjustments at most ETB 1,000, booked before the approval expires; one PENDING request per drop,
+  command and requester.
+- `drops.cancel_reason` is final once set.
 - `drops_status_guard`: only the lifecycle transitions (`core.lifecycle.ALLOWED_TRANSITIONS`).
 - `free_tokens.restores_bid_id`: a restored token replaces its owner's FREE_TOKEN bid in a CANCELLED drop,
   once.
@@ -11,6 +15,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 import uuid
 from datetime import timedelta
@@ -513,3 +518,160 @@ async def test_restore_refused_for_the_wrong_bid(
 
     err = await _refused(app_engine, restore)
     assert "restored token" in str(err)
+
+
+# ------------------------------------------------------------------ review hardening (0005)
+NOW_MS = "date_trunc('milliseconds', clock_timestamp())"
+ADMIN_C = uuid.UUID("00000000-0000-4000-8000-0000000000ac")
+
+
+async def _insert_adjustment_request(
+    conn: AsyncConnection, user: uuid.UUID, *, requested_at: str = NOW_MS, expires_at: str
+) -> uuid.UUID:
+    approval_id = uuid.uuid4()
+    await conn.execute(
+        text(
+            "INSERT INTO admin_approvals (id, kind, user_id, amount_santim, reason, requested_by, "
+            "requested_at, "
+            f"expires_at) VALUES (:id, 'ADMIN_ADJUSTMENT', :u, 500, 'ledger correction', :a, {requested_at}, "
+            f"{expires_at})"
+        ),
+        {"id": approval_id, "u": user, "a": ADMIN_A},
+    )
+    return approval_id
+
+
+@pytest.mark.parametrize(
+    ("requested_at", "expires_at", "message"),
+    [
+        (
+            f"{NOW_MS} - interval '2 minutes'",
+            f"{NOW_MS} + interval '10 minutes'",
+            "stamped with the DB clock",
+        ),
+        (f"{NOW_MS} + interval '1 minute'", f"{NOW_MS} + interval '10 minutes'", "stamped with the DB clock"),
+        (NOW_MS, f"{NOW_MS} + interval '25 hours'", "check constraint"),
+    ],
+    ids=["backdated", "future", "longer_than_24h"],
+)
+async def test_request_is_stamped_now_and_open_at_most_24h(
+    app_engine: AsyncEngine, requested_at: str, expires_at: str, message: str
+) -> None:
+    async def insert(conn: AsyncConnection) -> None:
+        user = uuid.UUID(await insert_user(conn))
+        await _insert_adjustment_request(conn, user, requested_at=requested_at, expires_at=expires_at)
+
+    assert message in str(await _refused(app_engine, insert))
+
+
+@pytest.mark.parametrize(
+    "approved_at",
+    [f"{NOW_MS} - interval '2 minutes'", f"{NOW_MS} + interval '1 minute'"],
+    ids=["past", "future"],
+)
+async def test_approval_is_stamped_now(app_engine: AsyncEngine, approved_at: str) -> None:
+    async with tx(app_engine) as conn:
+        approval = await _request_row(conn)
+    err = await _refused(
+        app_engine,
+        lambda c: c.execute(
+            text(
+                f"UPDATE admin_approvals SET status = 'APPROVED', approved_by = :b, approved_at = "
+                f"{approved_at}, "
+                "approval_note = 'checked the case' WHERE id = :id"
+            ),
+            {"id": approval, "b": ADMIN_B},
+        ),
+    )
+    assert "stamped with the DB clock" in str(err)
+
+
+async def _pause_request(conn: AsyncConnection, drop: uuid.UUID, by: uuid.UUID) -> uuid.UUID:
+    approval_id = uuid.uuid4()
+    await conn.execute(
+        text(
+            "INSERT INTO admin_approvals (id, kind, drop_id, reason, requested_by, requested_at, expires_at) "
+            f"VALUES (:id, 'DROP_PAUSE', :d, 'pause request', :by, {NOW_MS}, {NOW_MS} + interval '15 "
+            f"minutes')"
+        ),
+        {"id": approval_id, "d": drop, "by": by},
+    )
+    return approval_id
+
+
+async def test_one_pending_request_per_admin_and_set_aside_only_after_another_was_approved(
+    app_engine: AsyncEngine,
+) -> None:
+    """Security review: one admin can't hold a command's slot for everyone; a request is set aside
+    (SUPERSEDED) only once another request for that command on the drop was approved, and then it is final."""
+    async with tx(app_engine) as conn:
+        drop, _ = await insert_drop(conn, await insert_product(conn), status="LIVE")
+        mine, theirs = await _pause_request(conn, drop, ADMIN_A), await _pause_request(conn, drop, ADMIN_C)
+    await _refused(app_engine, lambda c: _pause_request(c, drop, ADMIN_A), UNIQUE_VIOLATION)
+
+    def set_aside(c: AsyncConnection) -> Any:
+        return c.execute(
+            text("UPDATE admin_approvals SET status = 'SUPERSEDED' WHERE id = :id"), {"id": mine}
+        )
+
+    assert "set aside only" in str(await _refused(app_engine, set_aside))
+    async with tx(app_engine) as conn:
+        await conn.execute(
+            text(
+                f"UPDATE admin_approvals SET status = 'APPROVED', approved_by = :b, approved_at = {NOW_MS}, "
+                "approval_note = 'approved pause' WHERE id = :id"
+            ),
+            {"id": theirs, "b": ADMIN_B},
+        )
+        await set_aside(conn)
+    await _refused(
+        app_engine,
+        lambda c: c.execute(
+            text("UPDATE admin_approvals SET status = 'PENDING' WHERE id = :id"), {"id": mine}
+        ),
+    )
+
+
+async def test_adjustment_booked_after_its_approval_expired_refused(app_engine: AsyncEngine) -> None:
+    """Money review: an approval is good until its `expires_at`, for booking too (not just for approving)."""
+    async with tx(app_engine) as conn:
+        user = await _funded_user(conn)
+        approval = await _insert_adjustment_request(conn, user, expires_at=f"{NOW_MS} + interval '1 second'")
+        await conn.execute(
+            text(
+                f"UPDATE admin_approvals SET status = 'APPROVED', approved_by = :b, approved_at = {NOW_MS}, "
+                "approval_note = 'checked the case' WHERE id = :id"
+            ),
+            {"id": approval, "b": ADMIN_B},
+        )
+    for _ in range(50):  # until the DB clock passes expires_at (about 1 s)
+        async with app_engine.connect() as conn:
+            if (
+                await conn.execute(
+                    text("SELECT clock_timestamp() >= expires_at FROM admin_approvals WHERE id = :id"),
+                    {"id": approval},
+                )
+            ).scalar_one():
+                break
+        await asyncio.sleep(0.05)
+    err = await _refused(app_engine, lambda c: _raw_adjustment(c, user, 500, approval))
+    assert "booked before it expires" in str(err)
+
+
+async def test_cancel_reason_is_final(app_engine: AsyncEngine) -> None:
+    async with tx(app_engine) as conn:
+        drop, _ = await insert_drop(conn, await insert_product(conn), status="LIVE")
+        await conn.execute(
+            text(
+                "UPDATE drops SET status = 'CANCELLED', cancel_reason = 'the supplier failed us' WHERE id = "
+                ":d"
+            ),
+            {"d": drop},
+        )
+    err = await _refused(
+        app_engine,
+        lambda c: c.execute(
+            text("UPDATE drops SET cancel_reason = 'a rewritten reason' WHERE id = :d"), {"d": drop}
+        ),
+    )
+    assert "final once set" in str(err)

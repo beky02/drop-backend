@@ -247,9 +247,10 @@ async def _approve(
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)
         drop = await lock_drop(conn, drop_id)  # drops FOR UPDATE first (rule 3), then the approval
-        now = await db_now_ms(conn)
+        locked = await lock_for_approval(conn, approval_id)
+        now = await db_now_ms(conn)  # after both locks (rule 2): a wait on either can't make it stale
         approval = check_approval(
-            await lock_for_approval(conn, approval_id),
+            locked,
             command=action,
             drop_id=drop_id,
             approver=admin.admin_id,
