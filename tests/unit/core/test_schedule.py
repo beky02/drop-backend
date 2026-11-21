@@ -1,4 +1,4 @@
-"""`app.core.schedule`: phase, safety-stop and schedule guardrails for admin drop creation (B05 plan D6, D4)."""
+"""`app.core.schedule`: phase, safety-stop and schedule guardrails for admin drop creation (B05 D4, D6)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from app.core.schedule import (
 )
 
 
-def P(*pairs: tuple[int, int]) -> tuple[Phase, ...]:
+def P(*pairs: tuple[int, int]) -> tuple[Phase, ...]:  # noqa: N802 - reads like a literal
     return tuple(Phase(f, r) for f, r in pairs)
 
 
@@ -48,7 +48,8 @@ def test_default_phases_are_valid() -> None:
         (P((0, 300), (3600, 30)), 3600, ("PHASE_AFTER_SAFETY_STOP", 1)),
         (P((0, 300)), 0, ("MAX_DURATION_OUT_OF_RANGE", None)),
         (P((0, 300)), 10_801, ("MAX_DURATION_OUT_OF_RANGE", None)),
-        (P((0, 300)), 299, ("MAX_DURATION_OUT_OF_RANGE", None)),  # the first reset must fit in the safety stop
+        # the first reset must fit in the safety stop
+        (P((0, 300)), 299, ("MAX_DURATION_OUT_OF_RANGE", None)),
     ],
 )
 def test_validate_phases(
@@ -119,6 +120,6 @@ def test_registration_open(opens: int, start: int, now: int, expected: bool) -> 
 def test_schedule_times_must_be_ints(bad: object) -> None:
     for args in ((bad, NOW + HOUR, NOW), (NOW, bad, NOW), (NOW, NOW + HOUR, bad)):
         with pytest.raises(TypeError):
-            validate_schedule(*args)  # type: ignore[arg-type]
+            validate_schedule(*args)
         with pytest.raises(TypeError):
-            registration_open(*args)  # type: ignore[arg-type]
+            registration_open(*args)

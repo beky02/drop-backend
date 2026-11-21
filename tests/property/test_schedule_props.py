@@ -1,11 +1,19 @@
-"""Properties of the phase guardrails (B05 plan D6): what passes is safe for the clock maths in `core.clock`."""
+"""Properties of the phase guardrails (B05 plan D6): what passes is safe for the clock maths in core."""
 
 from __future__ import annotations
 
 from hypothesis import event, given
 from hypothesis import strategies as st
 
-from app.core.clock import MS_PER_S, Phase, hard_stop, new_deadline, phase_index, require_phases, start_deadline
+from app.core.clock import (
+    MS_PER_S,
+    Phase,
+    hard_stop,
+    new_deadline,
+    phase_index,
+    require_phases,
+    start_deadline,
+)
 from app.core.schedule import MAX_DURATION_S, MAX_PHASES, MIN_RESET_S, validate_phases
 from tests.property._settings import PROPERTY
 from tests.property._strategies import any_phases, step_down_phases, valid_phases
