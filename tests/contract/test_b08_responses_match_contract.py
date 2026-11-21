@@ -15,12 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from tests._api import ApiRig, start_api, stop_api
 from tests._db import DbUrls
 from tests._keys import KeySet
-from tests.contract.test_b05_responses_match_contract import (
-    _dates_have_ms,
-    _listed_codes,
-    _response_schema,
-    _validator,
-)
+from tests.contract.test_b04_responses_match_contract import _response_schema
+from tests.contract.test_b05_responses_match_contract import _dates_have_ms, _listed_codes, _validator
 
 pytestmark = pytest.mark.slow
 PATH = "/live/ticket"
