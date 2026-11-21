@@ -1,6 +1,6 @@
 # app/core — pure domain rules
 
-The auction maths, written in **B02** (later tasks add modules: B04 `phone`/`handles`/`eligibility`/`breaks`, B05 `schedule`). Every function is pure: same inputs → same outputs, no I/O, no
+The auction maths, written in **B02** (later tasks add modules: B04 `phone`/`handles`/`eligibility`/`breaks`, B05 `schedule`, B06 `bidding`). Every function is pure: same inputs → same outputs, no I/O, no
 database, no FastAPI, and no clock reads. The frontend ports `clock` and `fees` and tests them against the
 same `contracts/golden/*.csv` files.
 
@@ -18,6 +18,7 @@ same `contracts/golden/*.csv` files.
 | `eligibility.py` | 18+ only (PRD §7.2, B04 D1) | `age_on`, `is_adult`, `age_gate(dob, kyc_level, today)` → `OK` / `UNDERAGE` / `NEEDS_LEVEL_2` |
 | `breaks.py` | Take a break / self-exclusion (B04 D6) | `break_end(now, "24h"\|"7d"\|"30d"\|"6m")`, `extend_break` (never shortens), `add_months_addis` |
 | `schedule.py` | Drop schedule guardrails for admin create/publish (B05 D4, D6); epoch **ms** | `validate_phases` → `("OK", None)` or the first broken rule + phase index (reset ≥ `MIN_RESET_S` = 30 s, 1–`MAX_PHASES` = 8 phases, step-down, safety stop ≤ `MAX_DURATION_S` = 10800 s), `validate_schedule` (start in the future, registration opens before it), `registration_open` (join window `[opens, start)`) |
+| `bidding.py` | The bid decision order of TDD §5.2 (B06); epoch **ms** | `check_drop` → `OK` / `NOT_LIVE` / `TOO_LATE` / `ALREADY_LEADING`, `check_member` → `BidSlot(bid_number, fee)` or `NOT_REGISTERED` / `NO_BIDS_LEFT` / `FEE_CHANGED`, `late_by_ms` (`Problem.lateByMs`), `FINAL_STATUSES` / `is_final` (statuses that never become LIVE again: the only ones answered without the lock) |
 
 ## Rules
 
