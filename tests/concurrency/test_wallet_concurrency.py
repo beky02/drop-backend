@@ -14,7 +14,7 @@ from app.modules.wallet.interface import LedgerType, RefType, credit, debit
 from app.shared.db import create_engine, snapshot, tx
 from app.shared.errors import ProblemError
 from app.shared.ids import uuid7
-from tests._db import DbUrls, insert_user
+from tests._db import DbUrls, approved_adjustment, insert_user
 
 pytestmark = pytest.mark.slow
 
@@ -29,6 +29,8 @@ async def test_200_concurrent_debits_exactly_100_succeed(clean_db: DbUrls) -> No
         async with tx(engine) as conn:
             u = uuid.UUID(await insert_user(conn))
             await credit(conn, u, Santim(START_SANTIM), LedgerType.TEST_CREDIT, RefType.TEST, uuid7(), "seed")
+            # B07: an ADMIN_ADJUSTMENT needs its own two-admin approval (one ledger entry per approval)
+            approvals = [await approved_adjustment(conn, u, -1) for _ in range(N_DEBITS)]
 
         start = asyncio.Event()
 
@@ -38,7 +40,7 @@ async def test_200_concurrent_debits_exactly_100_succeed(clean_db: DbUrls) -> No
                 async with tx(engine) as conn:
                     # not BID_DEBIT: a BID_DEBIT with no bid is itself an invariant violation
                     await debit(
-                        conn, u, Santim(1), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, uuid7(), f"d-{i}"
+                        conn, u, Santim(1), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, approvals[i], f"d-{i}"
                     )
                 return "OK"
             except ProblemError as e:
