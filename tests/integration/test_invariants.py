@@ -39,6 +39,7 @@ async def _tamper(
     """Corrupt data as the owner, disabling the guard trigger where needed (on purpose).
 
     B04: `wallets` has the 0002 `wallets_follow_ledger` guard, so a projection is only corrupted like this.
+    B05: `registrations` has the 0003 `registrations_write_guard` (entry fee link set once, counters grow).
     """
     async with migrator.begin() as conn:
         guards = {
@@ -46,6 +47,8 @@ async def _tamper(
             "bids": "bids_append_only",
             "audit_log": "audit_log_append_only",
             "wallets": "wallets_follow_ledger",
+            "registrations": "registrations_write_guard",
+            "drops": "drops_terms_frozen",
         }
         trig = guards.get(table)
         if trig:
@@ -231,7 +234,8 @@ async def test_detects_entry_fee_mismatch(
         "UPDATE registrations SET entry_fee_santim = 500 WHERE drop_id = :d AND user_id = :u",
         {"d": seeded.drops["scheduled"], "u": seeded.users[0]},
     )
-    assert set(await _kinds(readonly_engine)) == {"entry_fee_link"}
+    # the ledger link breaks, and the registration no longer paid the drop's price (B05)
+    assert set(await _kinds(readonly_engine)) == {"entry_fee_link", "entry_fee_wrong"}
 
 
 async def test_balance_above_cap_is_a_warning(
@@ -286,8 +290,22 @@ def test_every_sql_check_has_a_detection_test() -> None:
         "reversal_mismatch",
         "bid_fee_wrong",
         "registration_spent_mismatch",
+        "entry_fee_wrong",
     }
     assert set(SQL_CHECKS) == tested
+
+
+async def test_detects_entry_fee_different_from_the_drops(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """B05 money review M1: the drop's price changed after people paid (the 0003 freeze was bypassed)."""
+    await _tamper(
+        migrator_engine,
+        "drops",
+        "UPDATE drops SET entry_fee_santim = entry_fee_santim + 1000 WHERE id = :d",
+        {"d": seeded.drops["scheduled"]},
+    )
+    assert set(await _kinds(readonly_engine)) == {"entry_fee_wrong"}
 
 
 async def test_detects_bid_without_registration(

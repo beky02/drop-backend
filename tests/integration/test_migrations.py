@@ -56,6 +56,11 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "stock",
         "created_at",
         "retailer_reference",
+        # B05 (migration 0003)
+        "images",
+        "warranty",
+        "delivery_terms",
+        "reference_source",
     },
     "drops": {
         "id",
@@ -195,6 +200,15 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
     # B04 (migration 0002)
     "auth_sessions": {"id", "user_id", "created_at", "revoked_at", "revoke_reason"},
     "refresh_tokens": {"id", "session_id", "token_hash", "issued_at", "expires_at", "used_at"},
+    # B05 (migration 0003)
+    "admin_idempotency_keys": {
+        "admin_id",
+        "key",
+        "request_hash",
+        "response_json",
+        "status_code",
+        "created_at",
+    },
 }
 
 LEFTOVERS_SQL = """

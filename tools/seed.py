@@ -101,13 +101,16 @@ async def _product(conn: AsyncConnection, name: str, cost: int) -> uuid.UUID:
     await conn.execute(
         text(
             "INSERT INTO products (id, name, specs, condition, cost_santim, reference_price_santim, "
-            "reference_evidence, retailer_reference, stock) "
+            "reference_evidence, retailer_reference, stock, images, warranty, delivery_terms, "
+            "reference_source) "
             "VALUES (:id, :n, CAST(:specs AS jsonb), 'NEW', :c, "
-            ":ref, CAST(:ev AS jsonb), 'Seed retailer, Addis', 1)"
+            ":ref, CAST(:ev AS jsonb), 'Seed retailer, Addis', 1, :images, '12 months', "
+            "'Free delivery in Addis Ababa; pickup elsewhere', 'Seed: avg of 3 Addis retailers')"
         ),
         {
             "id": pid,
             "n": name,
+            "images": [f"https://cdn.drop.example/seed/{pid}.webp"],
             "specs": json.dumps({"storage": "128 GB"}),
             "c": cost,
             "ref": cost + cost // 5,

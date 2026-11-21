@@ -105,6 +105,7 @@
     "registered": {
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
+      "description": "Before the start. seq is the drop's bid sequence (0 until the first bid), so do NOT dedupe registered events on seq: every one carries a fresh count. registeredCount may lag or arrive out of order when joins commit at the same moment; show the latest one received and trust the snapshot (and GET /drops/{id}) for the exact number.",
       "required": ["type", "registeredCount"],
       "properties": { "type": { "const": "registered" }, "registeredCount": { "type": "integer" } }
     },

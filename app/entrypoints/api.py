@@ -11,6 +11,7 @@ side effects. Tests pass `resources=` to inject their own.
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -20,40 +21,87 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.adapters.telebirr import build_telebirr
+from app.modules.admin.router import router as admin_router
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
 from app.modules.auth.router import router as auth_router
+from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
+from app.modules.registrations.router import router as registrations_router
 from app.modules.users.router import router as users_router
 from app.shared.config import Settings, get_settings
 from app.shared.db import assert_deployment_env, create_engine
-from app.shared.errors import install_problem_handlers
+from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers, problem_response
 from app.shared.logging import RequestIdMiddleware, configure_logging
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
 
 API_PREFIX = "/v1"
-NO_STORE_PREFIXES = (API_PREFIX + "/auth", API_PREFIX + "/me")  # tokens and KYC data: never cached
+ADMIN_PREFIX = API_PREFIX + "/admin"
+# Cache-Control (B05 plan D12, security review L5): every response is `no-store` unless it is an anonymous
+# public drop read or the health check. Fails closed: a path we don't recognise (e.g. behind a root_path
+# prefix) is never cached. Drop reads also say `Vary: Authorization` (with a token they carry isRegistered).
+_PUBLIC_DROP_READ = re.compile(r"/v1/drops(/[^/]+)?$")
+_HEALTH = re.compile(r"/healthz$")
 
 
-class NoStoreMiddleware:
-    """`Cache-Control: no-store` on session and profile responses (security review L7), replays included."""
+def _cache_headers(scope: Scope) -> list[tuple[bytes, bytes]]:
+    path = str(scope.get("path", ""))
+    if _HEALTH.search(path):
+        return []
+    public_read = scope.get("method") in ("GET", "HEAD") and _PUBLIC_DROP_READ.search(path) is not None
+    has_token = any(k.lower() == b"authorization" for k, _ in scope.get("headers", []))
+    vary = [(b"vary", b"Authorization")] if public_read else []
+    if public_read and not has_token:
+        return vary
+    return [(b"cache-control", b"no-store"), *vary]
+
+
+class AdminPathGuard:
+    """Admin routes answer only to their plain spelling (security review M1).
+
+    uvicorn percent-decodes the path before routing, so `/v1/%61dmin/drops` or `/v1/admin%2Fdrops` would reach
+    the admin router while an ingress that matches the raw path sees something else. Any request whose decoded
+    path is under `/v1/admin` must have a raw path identical to it (no percent-encoding at all), else 404.
+    """
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = str(scope.get("path", ""))
-        if scope["type"] != "http" or not path.startswith(NO_STORE_PREFIXES):
+        if scope["type"] in ("http", "websocket"):
+            path = str(scope.get("path", ""))
+            if path.lower().startswith(ADMIN_PREFIX):
+                raw = scope.get("raw_path")
+                if not path.startswith(ADMIN_PREFIX) or (raw is not None and bytes(raw) != path.encode()):
+                    if scope["type"] == "http":
+                        await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+                    return
+        await self.app(scope, receive, send)
+
+
+class NoStoreMiddleware:
+    """`Cache-Control: no-store` on every per-user response (security review L7 in B04; B05 D12, L5)."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        extra = _cache_headers(scope)
+        if not extra:
+            await self.app(scope, receive, send)
+            return
+        replaced = {k for k, _ in extra}
 
-        async def send_no_store(message: Message) -> None:
+        async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
-                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() != b"cache-control"]
-                message["headers"] = [*headers, (b"cache-control", b"no-store")]
+                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() not in replaced]
+                message["headers"] = [*headers, *extra]
             await send(message)
 
-        await self.app(scope, receive, send_no_store)
+        await self.app(scope, receive, send_with_headers)
 
 
 @dataclass
@@ -62,6 +110,17 @@ class AppResources:
     telebirr: TelebirrPort
     jwt_keys: JwtKeys
     owned: bool = False  # True when built here: closed at shutdown
+    admin_keys: JwtKeys | None = None  # the admin identity proxy's public key (ADR-010); None → admin 401
+
+
+def load_admin_keys(settings: Settings, jwt_keys: JwtKeys) -> JwtKeys | None:
+    """The admin token key, never the user-token key (a user-key holder must not be able to mint admins)."""
+    if settings.admin_jwt_public_key_path is None:
+        return None
+    admin = load_jwt_keys(None, settings.admin_jwt_public_key_path)
+    if admin.kid == jwt_keys.kid:
+        raise RuntimeError("ADMIN_JWT_PUBLIC_KEY_PATH is the user-token key: admin tokens need their own key")
+    return admin
 
 
 async def build_resources(settings: Settings) -> AppResources:
@@ -70,11 +129,12 @@ async def build_resources(settings: Settings) -> AppResources:
         async with engine.connect() as conn:
             await assert_deployment_env(conn, settings.drop_env)
         jwt_keys = load_jwt_keys(settings.jwt_private_key_path, settings.jwt_public_key_path)
+        admin_keys = load_admin_keys(settings, jwt_keys)
         telebirr = build_telebirr(settings)
     except BaseException:
         await engine.dispose()
         raise
-    return AppResources(engine, telebirr, jwt_keys, owned=True)
+    return AppResources(engine, telebirr, jwt_keys, owned=True, admin_keys=admin_keys)
 
 
 def build_v1_router() -> APIRouter:
@@ -82,6 +142,9 @@ def build_v1_router() -> APIRouter:
     router.include_router(auth_router)
     router.include_router(users_router)
     router.include_router(limits_router)
+    router.include_router(drops_router)
+    router.include_router(registrations_router)
+    router.include_router(admin_router)
     return router
 
 
@@ -94,6 +157,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         res = resources or await build_resources(settings)
         app.state.engine, app.state.telebirr, app.state.jwt_keys = res.engine, res.telebirr, res.jwt_keys
+        app.state.admin_keys = res.admin_keys
         try:
             yield
         finally:
@@ -103,7 +167,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
 
     app = FastAPI(
         title="DROP API",
-        version="0.2.0",
+        version="0.3.0",
         docs_url="/docs" if settings.drop_env != "production" else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.drop_env != "production" else None,
@@ -112,6 +176,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
     app.state.settings = settings
     install_problem_handlers(app)
     app.add_middleware(NoStoreMiddleware)
+    app.add_middleware(AdminPathGuard)
     app.add_middleware(RequestIdMiddleware)
 
     @app.get("/healthz", include_in_schema=False)

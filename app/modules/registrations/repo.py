@@ -1,0 +1,93 @@
+"""SQL for `registrations` (modules/registrations owns the table). Fixed statements only (bandit B608).
+
+Lock order (CLAUDE.md rule 3): the caller holds the drop row (`FOR SHARE`) before any statement here; the
+INSERT takes the registration row; `wallet.spend` then locks the wallet and the spend counters.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any, Final
+
+from sqlalchemy import Row, text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+# `registered_at` is the decision time (the DB clock read after the drop lock), not the INSERT's own clock, so
+# "registered before the start" holds exactly: every row has registered_at < drops.start_at.
+_INSERT: Final = text(
+    "INSERT INTO registrations (drop_id, user_id, registered_at) VALUES (:d, :u, :at) "
+    "ON CONFLICT (drop_id, user_id) DO NOTHING RETURNING registered_at"
+)
+_GET: Final = text(
+    "SELECT drop_id, user_id, registered_at, bids_used, spent_santim, entry_fee_santim, "
+    "entry_ledger_entry_id, status FROM registrations WHERE drop_id = :d AND user_id = :u"
+)
+_GET_FOR_UPDATE: Final = text(
+    "SELECT drop_id, user_id, registered_at, bids_used, spent_santim, entry_fee_santim, "
+    "entry_ledger_entry_id, status FROM registrations WHERE drop_id = :d AND user_id = :u FOR UPDATE"
+)
+_SET_ENTRY: Final = text(
+    "UPDATE registrations SET entry_fee_santim = :fee, entry_ledger_entry_id = :entry "
+    "WHERE drop_id = :d AND user_id = :u AND entry_ledger_entry_id IS NULL"
+)
+_DELETE: Final = text("DELETE FROM registrations WHERE drop_id = :d AND user_id = :u")
+_COUNT_ACTIVE: Final = text("SELECT count(*) FROM registrations WHERE drop_id = :d AND status = 'ACTIVE'")
+_COUNTS: Final = text(
+    "SELECT drop_id, count(*) AS n FROM registrations WHERE drop_id = ANY(:ids) AND status = 'ACTIVE' "
+    "GROUP BY drop_id"
+)
+_REGISTERED_AMONG: Final = text(
+    "SELECT drop_id FROM registrations WHERE user_id = :u AND drop_id = ANY(:ids) AND status = 'ACTIVE'"
+)
+# Fees collected per drop from the projections (entry fee + bid fees of ACTIVE registrations); the ledger is
+# the source of truth and `modules/invariants` checks the projections against it nightly.
+_STATS: Final = text(
+    "SELECT drop_id, count(*) AS n, coalesce(sum(entry_fee_santim + spent_santim), 0) AS fees "
+    "FROM registrations WHERE drop_id = ANY(:ids) AND status = 'ACTIVE' GROUP BY drop_id"
+)
+
+
+async def insert(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, at: datetime) -> bool:
+    """True if this call created the registration; False if one already exists (TDD §5.5 ON CONFLICT)."""
+    return (await conn.execute(_INSERT, {"d": drop_id, "u": user_id, "at": at})).first() is not None
+
+
+async def get(
+    conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, *, for_update: bool = False
+) -> Row[Any] | None:
+    stmt = _GET_FOR_UPDATE if for_update else _GET
+    return (await conn.execute(stmt, {"d": drop_id, "u": user_id})).first()
+
+
+async def set_entry(
+    conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, fee: int, entry_id: uuid.UUID
+) -> None:
+    result = await conn.execute(_SET_ENTRY, {"d": drop_id, "u": user_id, "fee": fee, "entry": entry_id})
+    if result.rowcount != 1:  # pragma: no cover - the row was inserted unpaid in this transaction
+        raise RuntimeError("registration to pay is missing or already paid")
+
+
+async def delete(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    await conn.execute(_DELETE, {"d": drop_id, "u": user_id})
+
+
+async def count_active(conn: AsyncConnection, drop_id: uuid.UUID) -> int:
+    return int((await conn.execute(_COUNT_ACTIVE, {"d": drop_id})).scalar_one())
+
+
+async def counts(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    rows = await conn.execute(_COUNTS, {"ids": drop_ids})
+    return {r.drop_id: int(r.n) for r in rows}
+
+
+async def registered_among(
+    conn: AsyncConnection, user_id: uuid.UUID, drop_ids: list[uuid.UUID]
+) -> set[uuid.UUID]:
+    rows = await conn.execute(_REGISTERED_AMONG, {"u": user_id, "ids": drop_ids})
+    return {r.drop_id for r in rows}
+
+
+async def stats(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int]]:
+    rows = await conn.execute(_STATS, {"ids": drop_ids})
+    return {r.drop_id: (int(r.n), int(r.fees)) for r in rows}

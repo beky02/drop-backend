@@ -7,6 +7,7 @@ then searched for the MSISDN in every usual spelling, the KYC name, the auth cod
 from __future__ import annotations
 
 import re
+import uuid
 
 import httpx
 import pytest
@@ -85,4 +86,57 @@ async def test_auth_flow_logs_contain_no_pii(api: ApiRig, capsys: pytest.Capture
     for secret in secrets:
         assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
     assert not re.search(r"(?<!\d)9\d{8}(?!\d)", out.replace(str(me["userId"]), ""))  # any 9-digit mobile
+    structlog.reset_defaults()
+
+
+@pytest.mark.usefixtures("paid_flags_on")
+async def test_b05_flows_log_no_pii(api: ApiRig, capsys: pytest.CaptureFixture[str]) -> None:
+    """B05: join (paid, short, replayed), leave, my state, share, the lists, admin create/publish/list, a
+    refused admin token and a phone number in a publish reason: nothing personal reaches the logs."""
+    configure_logging("DEBUG", json=True)
+    capsys.readouterr()
+    log = get_logger("test")
+    log.debug("flow_start")
+    c = api.client
+    session = await api.consented_session()
+    await api.fund(session, 5000)
+    poor = await api.consented_session("251911000400")
+    paid = await api.scheduled_drop(entry_fee_santim=1000)
+    free = await api.scheduled_drop(entry_fee_santim=0)
+    key = uuid.uuid4()
+    for _ in range(2):
+        await c.post(f"/v1/drops/{paid}/registrations", headers=api.write_headers(session, key))
+    await c.post(f"/v1/drops/{paid}/registrations", headers=api.write_headers(poor))  # INSUFFICIENT_FUNDS
+    await c.post(f"/v1/drops/{free}/registrations", headers=api.write_headers(session))
+    await c.delete(f"/v1/drops/{free}/registrations", headers=api.write_headers(session))
+    await c.delete(f"/v1/drops/{paid}/registrations", headers=api.write_headers(session))  # CANNOT_LEAVE_PAID
+    await c.get(f"/v1/drops/{paid}/me", headers=api.bearer(session))
+    await c.get(f"/v1/drops/{paid}/share", headers=api.bearer(session))
+    await c.get("/v1/drops", params={"status": "upcoming"}, headers=api.bearer(session))
+    await c.get(f"/v1/drops/{paid}", headers=api.bearer(session))
+    await c.get("/v1/admin/drops", headers=api.admin_headers("FINANCE"))
+    phone_reason = "call +251 911 234 567 before"
+    draft = await api.create_drop()
+    await c.post(
+        f"/v1/admin/drops/{draft['id']}/publish", json={"reason": phone_reason}, headers=api.admin_headers()
+    )
+    bad_admin = api.admin_headers("ROOT")
+    await c.get("/v1/admin/drops", headers=bad_admin)
+    log.debug("flow_end")
+
+    async with api.engine.connect() as conn:
+        names = [r[0] for r in await conn.execute(text("SELECT display_name FROM users"))]
+    out = capsys.readouterr().out
+    assert '"event": "flow_end"' in out
+    secrets = [
+        *_msisdn_spellings(MSISDN),
+        *_msisdn_spellings("251911000400"),
+        *names,
+        session["accessToken"],
+        poor["accessToken"],
+        bad_admin["Authorization"].removeprefix("Bearer "),
+        "911 234 567",
+    ]
+    for secret in secrets:
+        assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
     structlog.reset_defaults()

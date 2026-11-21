@@ -18,6 +18,29 @@ Drops start, close and recover on time without humans; pauses and cancellations 
 - `ADMIN_ADJUSTMENT` guard (B04 decision 1, ADR-009 amendment): the migration that adds approval records also adds a `BEFORE INSERT` trigger on `ledger_entries`. An `ADMIN_ADJUSTMENT` needs an approved record from two different admins naming the same user and amount; each approval backs at most one entry.
 - Audit stays synchronous (B04 decision 3): no outbox-based audit writer here.
 
+- From B05 (decided 21 Nov 2026, B05 plan D14 and D10):
+  - **Rescheduling a POSTPONED drop creates a new drop** (new id, its own registrations and genesis hash).
+    The postponed drop stays POSTPONED, so joins answer `JOIN_CLOSED`. The `registrations` PK
+    `(drop_id, user_id)` and the entry-fee ledger key `entry:<drop_id>` allow one round per drop, and a
+    REFUNDED registration is final (migration 0003 guard). Don't move a drop back to SCHEDULED.
+  - Lifecycle commands on a drop in the wrong state answer 409 `INVALID_STATE` (contract 0.3.0), like publish.
+    `/admin/drops/{dropId}/{pause|resume|cancel}` answer 422 until this task implements them.
+  - The start takes `FOR UPDATE` on the drop. Joins take `FOR SHARE` only while the window is open: late joins
+    are turned away by an unlocked pre-check, so they never queue on the row at `start_at`.
+  - A publish less than 30 min before `start_at` meets the funding gate at once. Decide whether the gate
+    applies then, or whether publish should require a lead time.
+  - Lock waits (B05 concurrency review L3). While registration is open, a stream of joins holding `FOR SHARE`
+    can keep a waiting `FOR UPDATE` (cancel, postpone) waiting. A join can also hold its share lock for up to
+    `lock_timeout` (2 s) while it waits on the user's wallet. Give start, cancel and postpone a longer
+    `lock_timeout` than the join's, and retry on SQLSTATE 55P03.
+  - DB guards from migration 0003 that bind this task:
+    - A paid registration may become `REFUNDED` only after its `ENTRY_FEE_REFUND` is booked: refund first, then
+      mark the row. `REFUNDED` is final.
+    - `bids_used` and `spent_santim` never go down. A cancel refunds bid fees through the ledger and leaves those
+      counters as they are.
+    - A published drop's product, entry fee, ladder, phases and safety stop are frozen, and it never goes back
+      to DRAFT. Status, times and deadlines stay writable.
+
 ## Acceptance criteria
 1. Close latency (deadline → `closed` in outbox) p95 < 1 s over 100 test drops.
 2. Kill the engine mid-drop; restart → overdue drop closed by sweeper with `closed_at = deadline_at`.

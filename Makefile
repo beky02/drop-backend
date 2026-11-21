@@ -6,7 +6,7 @@ UV ?= uv
 # Python files changed vs HEAD plus untracked ones (used by check-changed / check).
 CHANGED_PY = $(shell { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -E '\.py$$' | grep -vE '^migrations/versions/' | sort -u | while read -r f; do [ -f "$$f" ] && echo "$$f"; done)
 
-.PHONY: help install dev up down keys flags-on flags-off check check-changed verify golden openapi migrate seed invariants load fmt clean
+.PHONY: help install dev up down keys admin-token flags-on flags-off check check-changed verify golden openapi migrate seed invariants load fmt clean
 
 help: ## list targets
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -20,8 +20,12 @@ dev: ## compose up (postgres, redis, telebirr-mock, sms-sink) + api, gateway, en
 up: keys ## compose up infra only
 	DROP_UID=$$(id -u) DROP_GID=$$(id -g) docker compose up -d --wait postgres redis telebirr-mock sms-sink
 
-keys: ## generate dev-only JWT, merchant and telebirr-mock keys into tools/keys/ (gitignored; idempotent)
+keys: ## generate dev-only JWT, admin, merchant and telebirr-mock keys into tools/keys/ (gitignored; idempotent)
 	$(UV) run --frozen python -m tools.dev_keys
+
+ROLE ?= OPS
+admin-token: keys ## dev/test only: print an admin token (ROLE=ADMIN|OPS|FINANCE|SUPPORT|COMPLIANCE, default OPS)
+	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.admin_token --role $(ROLE)
 
 flags-on: ## dev/test only: switch all four feature flags ON as the migrator (ADR-009)
 	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.dev_flags on

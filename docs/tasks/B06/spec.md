@@ -11,11 +11,16 @@ The hot path from TDD §5.2: correct under heavy concurrency, never double-charg
 - Reject codes per contract; rejections recorded in `bid_attempts` in their own small tx; `TOO_LATE` includes `lateByMs`.
 - Hash chain: `bids.hash = core.hashchain.hn(...)`; `drops.last_bid_hash` updated.
 - Outbox `bid` event (+ private `you` for bidder and the previous leader).
+- From B05 (migration 0003): `registrations.bids_used` and `spent_santim` may only grow (the bid path only adds
+  to them), and a published drop's ladder is frozen, so `fee_ladder_santim[bid_no]` can't change under a drop.
 - Play gate: bid calls `limits.assert_can_play` in its transaction and takes **no lock on `user_limits`** (B04 decision 4).
 - Rate limits beyond bids (B04 decision 2), on the same Redis limiter. Contract first: 429 `RATE_LIMITED` with `Retry-After` on these routes, plus a CHANGELOG entry.
   - `POST /auth/telebirr`: a generous per-IP limit (carrier NAT puts many users behind one IP), plus a per-process cap on telebirr exchanges in flight, checked before the exchange (over the cap → 503 + `Retry-After`).
   - `POST /auth/refresh`: per session.
   - `/me/*` writes: per user.
+  - `POST`/`DELETE /drops/{id}/registrations` (from B05, security review M2): per user. A leave/join loop on a
+    free drop moves no money, but each cycle commits two `registered` events that B08 fans out to every socket
+    on the drop. **Launch blocker** (B12).
   - Limits come from settings. The client IP is read only from the trusted proxy's forwarded header. If Redis is down, each process falls back to its own in-memory limit: never unlimited, never a 500.
 
 ## Acceptance criteria

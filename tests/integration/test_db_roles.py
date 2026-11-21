@@ -12,12 +12,16 @@ from tests._db import insert_user
 
 pytestmark = pytest.mark.slow
 
-APPEND_ONLY = ("ledger_entries", "bids", "bid_attempts", "payment_events", "audit_log", "idempotency_keys")
+APPEND_ONLY = (
+    "ledger_entries", "bids", "bid_attempts", "payment_events", "audit_log", "idempotency_keys",
+    "admin_idempotency_keys",
+)  # fmt: skip
+KEYED = ("idempotency_keys", "admin_idempotency_keys")  # no `id` column
 ALL_TABLES = (
     "users", "user_limits", "spend_counters", "products", "drops", "wallets", "ledger_entries",
     "registrations", "free_tokens", "bids", "bid_attempts", "idempotency_keys", "topup_orders",
     "payment_events", "awards", "prize_claims", "claim_contact_attempts", "audit_log", "outbox",
-    "feature_flags", "deployment", "auth_sessions", "refresh_tokens",
+    "feature_flags", "deployment", "auth_sessions", "refresh_tokens", "admin_idempotency_keys",
 )  # fmt: skip
 
 
@@ -46,8 +50,8 @@ async def test_app_cannot_update_delete_or_truncate_append_only(
     app_engine: AsyncEngine, table: str, op: str
 ) -> None:
     sql = {
-        "UPDATE": f"UPDATE {table} SET {'key' if table == 'idempotency_keys' else 'id'} = "
-        f"{'key' if table == 'idempotency_keys' else 'id'}",
+        "UPDATE": f"UPDATE {table} SET {'key' if table in KEYED else 'id'} = "
+        f"{'key' if table in KEYED else 'id'}",
         "DELETE": f"DELETE FROM {table}",
         "TRUNCATE": f"TRUNCATE {table}",
     }[op]

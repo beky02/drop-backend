@@ -3,24 +3,38 @@
 `api` fixture → `ApiRig`: an `httpx.AsyncClient` on the app (lifespan run with injected resources), the mock
 rig (server + adapter + notify sink) and helpers to log in, accept consent and call writes with a fresh
 Idempotency-Key.
+
+B05: the app also gets the dev admin public key; `admin_headers(role)` signs admin tokens with its private
+half (as the admin identity proxy would), and `create_drop` / `publish` / `scheduled_drop` go through the
+admin API. Times are on the DB clock.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core.clock import DEFAULT_PHASES
+from app.core.fees import DEFAULT_LADDER_SANTIM
+from app.core.hashchain import iso_ms
+from app.core.money import Santim
 from app.entrypoints.api import AppResources, create_app
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
+from app.modules.wallet.interface import LedgerType, RefType, credit
 from app.shared.config import Settings
+from app.shared.db import db_now_ms, tx
 from tests._db import DbUrls
+from tests._drops import insert_product
 from tests._keys import APP_ID, KeySet, MockTelebirrRig, mock_telebirr
+from tools.admin_token import DEV_ADMIN_ID, load_signing_key, mint_admin_token
 
 CONSENT_VERSION = "2026-11-19"
 MSISDN = "251912345642"
@@ -32,6 +46,7 @@ def api_settings(keys: KeySet, urls: DbUrls, **overrides: Any) -> Settings:
         "database_url": urls.app,
         "jwt_private_key_path": keys.jwt_private,
         "jwt_public_key_path": keys.jwt_public,
+        "admin_jwt_public_key_path": keys.admin_public,
         "telebirr_mode": "mock",
         "telebirr_app_id": APP_ID,
         "telebirr_private_key_path": keys.merchant_private_path,
@@ -50,6 +65,7 @@ class ApiRig:
     settings: Settings
     jwt_keys: JwtKeys
     engine: AsyncEngine
+    admin_signer: ec.EllipticCurvePrivateKey | None = field(default=None, repr=False)
 
     async def login(self, msisdn: str = MSISDN, suffix: str = "") -> dict[str, Any]:
         resp = await self.client.post("/v1/auth/telebirr", json={"authCode": f"test-{msisdn}{suffix}"})
@@ -83,16 +99,95 @@ class ApiRig:
         body: dict[str, Any] = resp.json()
         return body
 
+    # ------------------------------------------------------------------ B05 helpers
+    async def user_id(self, session: dict[str, Any]) -> uuid.UUID:
+        return uuid.UUID((await self.me(session))["userId"])
+
+    async def fund(self, session: dict[str, Any], amount_santim: int) -> uuid.UUID:
+        """TEST_CREDIT the user's wallet (allowed in the test env). Returns the user id."""
+        user_id = await self.user_id(session)
+        async with tx(self.engine) as conn:
+            ref = uuid.uuid4()
+            await credit(
+                conn, user_id, Santim(amount_santim), LedgerType.TEST_CREDIT, RefType.TEST, ref, f"fund:{ref}"
+            )
+        return user_id
+
+    async def db_now(self) -> datetime:
+        async with self.engine.connect() as conn:
+            return await db_now_ms(conn)
+
+    def admin_headers(
+        self, role: str = "OPS", key: uuid.UUID | None = None, sub: uuid.UUID = DEV_ADMIN_ID, **claims: Any
+    ) -> dict[str, str]:
+        assert self.admin_signer is not None
+        token = mint_admin_token(self.admin_signer, role=role, sub=sub, **claims)
+        return {"Authorization": f"Bearer {token}", "Idempotency-Key": str(key or uuid.uuid4())}
+
+    async def product(self, **kwargs: Any) -> uuid.UUID:
+        async with tx(self.engine) as conn:
+            return await insert_product(conn, **kwargs)
+
+    async def drop_body(
+        self,
+        product_id: uuid.UUID | None = None,
+        *,
+        entry_fee_santim: int = 1000,
+        ladder: tuple[int, ...] = DEFAULT_LADDER_SANTIM,
+        start_in: timedelta = timedelta(hours=2),
+        opens_before_start: timedelta = timedelta(days=1),
+        **overrides: Any,
+    ) -> dict[str, Any]:
+        """A valid `AdminDropCreate` body on the DB clock (overrides use the contract's camelCase names)."""
+        start = await self.db_now() + start_in
+        body: dict[str, Any] = {
+            "productId": str(product_id or await self.product()),
+            "startAt": iso_ms(start),
+            "registrationOpensAt": iso_ms(start - opens_before_start),
+            "ladderSantim": list(ladder),
+            "entryFeeSantim": entry_fee_santim,
+            "phases": [{"fromS": p.from_s, "resetS": p.reset_s} for p in DEFAULT_PHASES],
+            "maxDurationS": 10_800,
+            "minRegistrations": 2,
+        }
+        return {**body, **overrides}
+
+    async def create_drop(self, body: dict[str, Any] | None = None, role: str = "OPS") -> dict[str, Any]:
+        resp = await self.client.post(
+            "/v1/admin/drops", json=body or await self.drop_body(), headers=self.admin_headers(role)
+        )
+        assert resp.status_code == 201, resp.text
+        out: dict[str, Any] = resp.json()
+        return out
+
+    async def publish(self, drop_id: str | uuid.UUID, role: str = "OPS") -> dict[str, Any]:
+        resp = await self.client.post(
+            f"/v1/admin/drops/{drop_id}/publish",
+            json={"reason": "scheduled by test"},
+            headers=self.admin_headers(role),
+        )
+        assert resp.status_code == 200, resp.text
+        out: dict[str, Any] = resp.json()
+        return out
+
+    async def scheduled_drop(self, **body_kwargs: Any) -> uuid.UUID:
+        """Create + publish through the admin API: a SCHEDULED drop, registration open by default."""
+        drop = await self.create_drop(await self.drop_body(**body_kwargs))
+        await self.publish(drop["id"])
+        return uuid.UUID(drop["id"])
+
 
 async def start_api(engine: AsyncEngine, keys: KeySet, urls: DbUrls, **overrides: Any) -> tuple[ApiRig, Any]:
     settings = api_settings(keys, urls, **overrides)
     rig = mock_telebirr(keys)
     jwt_keys = load_jwt_keys(keys.jwt_private, keys.jwt_public)
-    app = create_app(settings, resources=AppResources(engine, rig.adapter, jwt_keys))
+    admin_keys = load_jwt_keys(None, keys.admin_public)
+    app = create_app(settings, resources=AppResources(engine, rig.adapter, jwt_keys, admin_keys=admin_keys))
     lifespan = app.router.lifespan_context(app)
     await lifespan.__aenter__()
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api")
-    return ApiRig(client, rig, settings, jwt_keys, engine), lifespan
+    signer = load_signing_key(keys.admin_private)
+    return ApiRig(client, rig, settings, jwt_keys, engine, admin_signer=signer), lifespan
 
 
 @pytest.fixture

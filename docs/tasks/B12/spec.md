@@ -16,6 +16,10 @@ Prove the system meets TDD §10 targets and is safe to pilot.
   - uvicorn `--forwarded-allow-ips` set to the load balancer only.
   - A request-body size limit at the ingress.
   - B07's `ADMIN_ADJUSTMENT` approval trigger in place.
+  - From B05: the join/leave rate limit (B06), and the admin ingress rule below.
+  - From B05 (ADR-010): `/v1/admin/*` reachable only through the admin ingress. The public LB serves an
+    allowlist of public prefixes matched on the normalised path, and refuses encoded `/` and `.`. The API also
+    refuses percent-encoded admin paths. Consider a separate listener or mTLS for the admin app.
 - Observability: OTel traces on bid path, Grafana dashboards + alerts from TDD §10.2.
 - Runbooks in `docs/runbooks/` (engine failover, payment mismatch, cancel a drop, restore backup).
 

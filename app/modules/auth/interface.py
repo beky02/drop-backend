@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+from app.modules.auth.admin import (
+    AdminPrincipal,
+    AdminRole,
+    admin_principal,
+    require_admin_roles,
+    verify_admin_token,
+)
 from app.modules.auth.deps import (
     ConsentedUserDep,
     CurrentUser,
     CurrentUserDep,
+    OptionalUserDep,
     bearer_scheme,
     consented_user,
     current_user,
+    optional_user,
 )
 from app.modules.auth.tokens import (
     AccessClaims,
@@ -20,14 +29,21 @@ from app.modules.auth.tokens import (
 
 __all__ = [
     "AccessClaims",
+    "AdminPrincipal",
+    "AdminRole",
     "ConsentedUserDep",
     "CurrentUser",
     "CurrentUserDep",
     "InvalidTokenError",
     "JwtKeys",
+    "OptionalUserDep",
+    "admin_principal",
     "bearer_scheme",
     "consented_user",
     "current_user",
     "load_jwt_keys",
+    "optional_user",
+    "require_admin_roles",
     "verify_access_token",
+    "verify_admin_token",
 ]

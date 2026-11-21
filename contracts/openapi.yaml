@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.2.0
+  version: 0.3.0
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -39,7 +39,16 @@ info:
     - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy.
       Nothing was changed: retry after that delay with the same Idempotency-Key. Other unexpected errors are
       500 `INTERNAL`.
-    - `/auth/*` and `/me*` responses carry `Cache-Control: no-store`.
+    - `Cache-Control: no-store` on every response except anonymous `GET /drops` and `GET /drops/{dropId}`
+      (requests without an Authorization header). Those two also send `Vary: Authorization`: with a token they
+      carry the per-user `isRegistered`.
+    - Admin endpoints (`/admin/*`) use `adminBearer`: an ES256 JWT issued by the admin identity proxy (VPN or IP
+      allowlist + TOTP 2FA, enforced there), never by this API, and never valid as a user token or vice versa.
+      Header `typ: at+jwt`; audience `drop-admin`; a `role` claim of ADMIN, OPS, FINANCE, SUPPORT or COMPLIANCE;
+      at most 1 h between `iat` and `exp`. Missing, invalid or expired → 401 `UNAUTHENTICATED`; a role the route
+      doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`). Roles: create and
+      publish = ADMIN, OPS; list = ADMIN, OPS, FINANCE, COMPLIANCE; SUPPORT has no drop routes. An admin path
+      that arrives percent-encoded (`/v1/%61dmin/…`) answers 404.
 servers:
   - url: https://api.drop.et/v1
   - url: http://localhost:8000/v1
@@ -303,7 +312,12 @@ paths:
     get:
       tags: [drops]
       summary: Lists for Home tabs (A2)
-      security: []
+      description: >-
+        live = LIVE, PAUSED (oldest start first); upcoming = SCHEDULED, POSTPONED (soonest start first);
+        results = CLOSED, AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED (newest start first). DRAFT drops are
+        never listed. Pages of 20; pass `nextCursor` back as `cursor` with the same `status`. The bearer token is
+        optional: with a valid one, every item carries `isRegistered`.
+      security: [{}, { bearer: [] }]
       parameters:
         - name: status
           in: query
@@ -311,7 +325,7 @@ paths:
           schema: { type: string, enum: [live, upcoming, results] }
         - name: cursor
           in: query
-          schema: { type: string }
+          schema: { type: string, maxLength: 200 }
       responses:
         "200":
           description: Page of drops
@@ -319,46 +333,109 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, nextCursor]
                 properties:
                   items:
                     type: array
                     items: { $ref: "#/components/schemas/DropSummary" }
                   nextCursor: { type: [string, "null"] }
+        "401":
+          description: UNAUTHENTICATED (a bearer token was sent but is invalid, expired or revoked; omit it or refresh)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403":
+          description: FORBIDDEN (a token was sent for a suspended or closed account)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (unknown status, or a cursor that is malformed or from another status)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /drops/{dropId}:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     get:
       tags: [drops]
       summary: Drop detail with product, ladder, phases and rules (A3)
-      security: []
+      description: The bearer token is optional; with a valid one the body carries `isRegistered`.
+      security: [{}, { bearer: [] }]
       responses:
         "200":
           description: Drop
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DropDetail" }
-        "404": { $ref: "#/components/responses/Problem" }
+        "401":
+          description: UNAUTHENTICATED (a bearer token was sent but is invalid, expired or revoked)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403":
+          description: FORBIDDEN (a token was sent for a suspended or closed account)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such drop, or not published yet)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (dropId is not a UUID)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /drops/{dropId}/registrations:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     post:
       tags: [drops]
       summary: Join the drop and pay the entry fee from DROP balance (A4)
+      description: >-
+        Open from `registrationOpensAt` until `registrationClosesAt` (the start) while the drop is SCHEDULED. The
+        entry fee is charged once and counts toward the daily and monthly limits. After a 409 INSUFFICIENT_FUNDS,
+        top up and call again with the **same** Idempotency-Key (A4b): failures are not stored, so the retry is
+        evaluated again and the user can never be charged twice.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       responses:
         "201":
-          description: Joined
+          description: >-
+            Joined. A retry with the same Idempotency-Key returns this stored response again (status 201, same
+            body).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/JoinResult" }
         "200":
-          description: Already joined (idempotent replay or ALREADY_JOINED)
+          description: >-
+            ALREADY_JOINED: the user was already registered (a different Idempotency-Key). Nothing is charged; the
+            body describes the existing registration and `balanceAfterSantim` is the current balance.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/JoinResult" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such drop, or not published yet)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "409":
-          description: JOIN_CLOSED | INSUFFICIENT_FUNDS (with shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY | ON_BREAK | EXCLUDED | FLAG_OFF
+          description: >-
+            JOIN_CLOSED (not SCHEDULED, already started, or registration not open yet) | INSUFFICIENT_FUNDS (with
+            shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY | ON_BREAK (with breakUntil) | EXCLUDED |
+            FLAG_OFF (paid entry while paid bidding is off). Nothing was charged or stored.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (dropId is not a UUID, missing or malformed Idempotency-Key, or the key was used for a different request)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -367,8 +444,28 @@ paths:
       summary: Leave before start (only if no entry fee was paid)
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       responses:
-        "204": { description: Left }
-        "409": { $ref: "#/components/responses/Problem" }
+        "204": { description: Left (also when the user was not registered) }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such drop, or not published yet)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: JOIN_CLOSED (the drop is no longer open for registration) | CANNOT_LEAVE_PAID (an entry fee was paid)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (dropId is not a UUID, missing or malformed Idempotency-Key, or the key was used for a different request)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /drops/{dropId}/me:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
@@ -381,6 +478,22 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MyDropState" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such drop, or not published yet)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (dropId is not a UUID)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /drops/{dropId}/bids:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
@@ -447,6 +560,10 @@ paths:
     get:
       tags: [drops]
       summary: Deep link and share text in the user's locale
+      description: >-
+        `url` opens the drop page in the mini-app (the deep link format is configurable until telebirr confirms
+        it). `text` is in the user's locale (`om` falls back to English for now) and names the product, the start
+        time (Addis) and the entry fee.
       responses:
         "200":
           description: Share
@@ -458,6 +575,22 @@ paths:
                 properties:
                   url: { type: string, format: uri }
                   text: { type: string }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such drop, or not published yet)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (dropId is not a UUID)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /wallet:
     get:
@@ -728,6 +861,7 @@ paths:
     post:
       tags: [admin]
       summary: Create a drop (validates ladder and phases against guardrails)
+      description: Roles ADMIN, OPS. The drop starts as DRAFT; users see it only after publish.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -737,14 +871,28 @@ paths:
             schema: { $ref: "#/components/schemas/AdminDropCreate" }
       responses:
         "201":
-          description: Created (DRAFT)
+          description: Created (DRAFT). A retry with the same Idempotency-Key returns this stored response.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DropDetail" }
-        "422": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (the admin role may not create drops)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >-
+            LADDER_INVALID (with `reason`: the first fee-ladder or entry-fee guardrail broken, same order as
+            `ladder_validation_cases.csv`) | VALIDATION (a phase or schedule rule, an unknown product or one with no
+            image, a malformed body, or Idempotency-Key reuse; `errors[].loc` names the field)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
     get:
       tags: [admin]
       summary: All drops with ops fields
+      description: Roles ADMIN, OPS, FINANCE, COMPLIANCE. Newest start first.
       security: [{ adminBearer: [] }]
       responses:
         "200":
@@ -754,6 +902,12 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/AdminDropRow" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (the admin role may not list drops)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /admin/drops/{dropId}/{action}:
     parameters:
@@ -765,6 +919,12 @@ paths:
     post:
       tags: [admin]
       summary: Lifecycle command. pause/resume/cancel need a second approver.
+      description: >-
+        publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is in the future and the product has an
+        image (else 409 INVALID_STATE); the guardrails are checked again. Once published, a drop's product, entry
+        fee, ladder, phases and safety stop never change. pause, resume and cancel arrive in B07 (422 until then).
+        The `reason` goes into the hash-chained audit log, which can't be erased: it must not contain phone
+        numbers, runs of 7 or more digits, emails or other personal data (422).
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -774,13 +934,42 @@ paths:
             schema:
               type: object
               required: [reason]
+              additionalProperties: false
               properties:
-                reason: { type: string, minLength: 5 }
-                approvalId: { type: string, description: Second approver's approval id }
+                reason: { type: string, minLength: 5, maxLength: 500 }
+                approvalId: { type: string, maxLength: 64, description: Second approver's approval id }
       responses:
         "202": { description: Accepted (awaiting approval) }
-        "200": { description: Applied }
-        "409": { $ref: "#/components/responses/Problem" }
+        "200":
+          description: Applied. A retry with the same Idempotency-Key returns this stored response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminDropRow" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (the admin role may not run this command)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such drop)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: >-
+            INVALID_STATE (the drop's status, its start time or its product doesn't allow this command, e.g. not a
+            DRAFT, the start has passed, or the product has no image; `detail` says why)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >-
+            LADDER_INVALID (with `reason`) | VALIDATION (unknown or not yet available action, a reason that is too
+            short or holds personal data, a phase or schedule rule, or Idempotency-Key reuse)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /admin/claims:
     get:
@@ -855,7 +1044,11 @@ paths:
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
-    adminBearer: { type: http, scheme: bearer, bearerFormat: JWT }
+    adminBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: ES256 JWT from the admin identity proxy (audience drop-admin, role claim); see info.description.
 
   parameters:
     DropId:
@@ -909,6 +1102,7 @@ components:
         - NEEDS_APPROVAL
         - CONSENT_REQUIRED
         - AGE_RESTRICTED
+        - INVALID_STATE
         - INTERNAL
 
     Problem:
@@ -923,6 +1117,15 @@ components:
         shortfallSantim: { type: integer, description: Only for INSUFFICIENT_FUNDS }
         lateByMs: { type: integer, description: Only for TOO_LATE }
         breakUntil: { type: string, format: date-time, description: Only for ON_BREAK }
+        reason:
+          type: string
+          description: >-
+            Only for LADDER_INVALID (always present with it). NOT_WHOLE_ETB is checked first: a fee or entry fee
+            that isn't a multiple of 100 santim. Then the first guardrail the ladder or entry fee breaks, in the
+            order of golden/ladder_validation_cases.csv (whole ETB): LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50,
+            NOT_NON_DECREASING / STEP_ABOVE_1_7X (pair by pair), ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200.
+          enum: [LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50, NOT_NON_DECREASING, STEP_ABOVE_1_7X,
+                 ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200, NOT_WHOLE_ETB]
         errors:
           type: array
           description: Only for VALIDATION — which fields failed (inputs are never echoed)
@@ -1009,17 +1212,19 @@ components:
     Phase:
       type: object
       required: [fromS, resetS]
+      additionalProperties: false
       properties:
         fromS: { type: integer, description: Seconds since start (pauses excluded) }
         resetS: { type: integer }
 
     Product:
       type: object
-      required: [id, name, images, condition]
+      required: [id, name, image, images, condition]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
-        images: { type: array, items: { type: string, format: uri } }
+        image: { type: string, format: uri, description: "The main image (= images[0])" }
+        images: { type: array, minItems: 1, items: { type: string, format: uri } }
         specs: { type: object, additionalProperties: { type: string } }
         condition: { type: string, enum: [NEW, USED, REFURBISHED] }
         warranty: { type: [string, "null"] }
@@ -1030,15 +1235,20 @@ components:
 
     DropStatus:
       type: string
-      enum: [SCHEDULED, POSTPONED, LIVE, PAUSED, CLOSED, AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED]
+      description: DRAFT appears only in /admin/* responses; user endpoints never return a DRAFT drop.
+      enum: [DRAFT, SCHEDULED, POSTPONED, LIVE, PAUSED, CLOSED, AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED]
 
     DropSummary:
       type: object
-      required: [id, status, startAt, product, entryFeeSantim, registeredCount]
+      required: [id, status, startAt, registrationOpensAt, product, entryFeeSantim, registeredCount]
       properties:
         id: { type: string, format: uuid }
         status: { $ref: "#/components/schemas/DropStatus" }
         startAt: { type: string, format: date-time }
+        registrationOpensAt:
+          type: string
+          format: date-time
+          description: Joining opens here; before it the drop is visible but join answers 409 JOIN_CLOSED
         deadlineAt: { type: [string, "null"], format: date-time }
         product:
           type: object
@@ -1050,7 +1260,7 @@ components:
         registeredCount: { type: integer }
         bidCount: { type: integer }
         winnerHandle: { type: [string, "null"] }
-        isRegistered: { type: boolean, description: Only when authenticated }
+        isRegistered: { type: boolean, description: Only when the request carried a valid bearer token }
 
     DropDetail:
       allOf:
@@ -1063,7 +1273,7 @@ components:
             phases: { type: array, items: { $ref: "#/components/schemas/Phase" } }
             maxDurationS: { type: integer }
             maxSpendSantim: { type: integer, description: entry + sum(ladder) }
-            registrationClosesAt: { type: string, format: date-time }
+            registrationClosesAt: { type: string, format: date-time, description: The start time }
 
     JoinResult:
       type: object
@@ -1204,16 +1414,25 @@ components:
 
     AdminDropCreate:
       type: object
+      description: >-
+        Ladder and entry fee: checked by the guardrails, not by this schema (→ 422 LADDER_INVALID with `reason`):
+        1–10 fees, each a whole ETB amount of ETB 1–50, never decreasing, each step at most 1.7× the previous, entry
+        fee ETB 0–50, entry + ladder at most ETB 200. Phases (→ 422 VALIDATION): 1–8 phases, the first at fromS 0,
+        fromS strictly increasing and before maxDurationS, resetS at least 30 and never increasing. maxDurationS
+        (the safety stop) is between the first resetS and 10800. Schedule (→ 422 VALIDATION): startAt in the future,
+        registrationOpensAt before startAt; both between 2000 and 2099 UTC. Times are stored to the millisecond.
+        The product must exist and have at least one image.
       required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases, maxDurationS, minRegistrations]
+      additionalProperties: false
       properties:
         productId: { type: string, format: uuid }
         startAt: { type: string, format: date-time }
         registrationOpensAt: { type: string, format: date-time }
-        ladderSantim: { type: array, items: { type: integer }, minItems: 1, maxItems: 10 }
-        entryFeeSantim: { type: integer, minimum: 0, maximum: 5000 }
-        phases: { type: array, items: { $ref: "#/components/schemas/Phase" } }
-        maxDurationS: { type: integer, default: 10800 }
-        minRegistrations: { type: integer, minimum: 1 }
+        ladderSantim: { type: array, items: { type: integer }, maxItems: 50 }
+        entryFeeSantim: { type: integer }
+        phases: { type: array, items: { $ref: "#/components/schemas/Phase" }, maxItems: 50 }
+        maxDurationS: { type: integer, example: 10800 }
+        minRegistrations: { type: integer, minimum: 1, maximum: 1000000 }
 
     AdminDropRow:
       type: object
@@ -1226,9 +1445,15 @@ components:
         registeredCount: { type: integer }
         minRegistrations: { type: integer }
         bidCount: { type: integer }
-        feesCollectedSantim: { type: integer }
+        feesCollectedSantim:
+          type: integer
+          description: >-
+            Entry fees + bid fees of ACTIVE registrations. Gross of dispute refunds (none exist before B11);
+            refunded (postponed/cancelled) registrations are not counted.
         productCostSantim: { type: integer }
-        fundingRatio: { type: number }
+        fundingRatio:
+          type: number
+          description: feesCollectedSantim / productCostSantim, rounded half-up to 4 places; omitted when the cost is 0
 
     AdminClaimRow:
       type: object

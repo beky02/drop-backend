@@ -1,0 +1,391 @@
+"""Drops: public reads, admin create/publish with guardrails, the join lock, share text (B05).
+
+All functions run inside the caller's transaction and never commit.
+
+- **Public reads** hide DRAFT drops. Buckets (contract `GET /drops`): live = LIVE, PAUSED; upcoming =
+  SCHEDULED, POSTPONED; results = the finished statuses. Keyset pages of `PAGE_SIZE`, ordered by `start_at`
+  (ascending for live/upcoming, descending for results), ties by id. The cursor is opaque base64url JSON.
+- **Create** (`create_draft`): ladder guardrails (`core.fees.validate_ladder_santim` → 422 `LADDER_INVALID`
+  with `reason`), then phases (`core.schedule.validate_phases`), the product (exists, has an image) and the
+  schedule on the DB clock (→ 422 `VALIDATION` with `errors[].loc`). Times are floored to the millisecond.
+- **Publish**: `FOR UPDATE` on the drop, then DRAFT → SCHEDULED only while `start_at` is in the future and the
+  product has an image (else 409 `INVALID_STATE`); the guardrails run again. Enqueues `drop.published` on the
+  `drops` topic (workers only, B10 new-drop alerts).
+- **Join lock**: `lock_for_registration` = `FOR SHARE` (TDD §5.5).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import json
+import uuid
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final, Literal
+
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.core.clock import Phase, from_ms, to_ms
+from app.core.fees import max_spend, validate_ladder_santim
+from app.core.hashchain import iso_ms
+from app.core.limits import ADDIS_ABABA
+from app.core.money import Santim, format_etb
+from app.core.schedule import validate_phases, validate_schedule
+from app.modules.drops import repo
+from app.shared.errors import ErrorCode, ProblemError
+from app.shared.ids import uuid7
+from app.shared.outbox import DROPS_TOPIC, enqueue
+
+Bucket = Literal["live", "upcoming", "results"]
+BUCKETS: Final[dict[str, tuple[tuple[str, ...], bool]]] = {  # statuses, descending
+    "live": (("LIVE", "PAUSED"), False),
+    "upcoming": (("SCHEDULED", "POSTPONED"), False),
+    "results": (("CLOSED", "AWARDED", "NO_WINNER", "FULFILLED", "FORFEITED", "CANCELLED"), True),
+}
+WINNER_STATUSES: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})
+PAGE_SIZE: Final = 20
+CURSOR_MAX_LEN: Final = 200
+_CURSOR_MS_MAX: Final = 4_102_444_800_000  # 2100-01-01: a start time in a cursor is never later
+
+
+@dataclass(frozen=True, slots=True)
+class ProductView:
+    id: uuid.UUID
+    name: str
+    images: tuple[str, ...]
+    specs: Mapping[str, str]
+    condition: str
+    warranty: str | None
+    reference_price_santim: Santim | None
+    reference_source: str | None
+    retailer_reference: str | None
+    delivery_terms: str | None
+    cost_santim: Santim
+
+
+@dataclass(frozen=True, slots=True)
+class DropView:
+    id: uuid.UUID
+    status: str
+    registration_opens_at: datetime
+    start_at: datetime
+    ladder: tuple[Santim, ...]
+    phases: tuple[Phase, ...]
+    max_duration_s: int
+    min_registrations: int
+    entry_fee_santim: Santim
+    started_at: datetime | None
+    deadline_at: datetime | None
+    last_seq: int
+    leader_user_id: uuid.UUID | None
+    closed_at: datetime | None
+    product: ProductView
+
+    @property
+    def max_spend_santim(self) -> Santim:
+        return max_spend(self.entry_fee_santim, self.ladder)
+
+    @property
+    def winner_user_id(self) -> uuid.UUID | None:
+        """The winner once the drop is awarded (the last bidder; `awards` rows arrive with B07)."""
+        return self.leader_user_id if self.status in WINNER_STATUSES else None
+
+
+@dataclass(frozen=True, slots=True)
+class DropForJoin:
+    """The drop row as the join/leave transaction sees it under `FOR SHARE`."""
+
+    id: uuid.UUID
+    status: str
+    registration_opens_at: datetime
+    start_at: datetime
+    entry_fee_santim: Santim
+    last_seq: int
+
+
+@dataclass(frozen=True, slots=True)
+class DraftSpec:
+    product_id: uuid.UUID
+    registration_opens_at: datetime
+    start_at: datetime
+    ladder_santim: tuple[int, ...]
+    entry_fee_santim: int
+    phases: tuple[Phase, ...]
+    max_duration_s: int
+    min_registrations: int
+
+
+def _json(value: object) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _view(row: Any) -> DropView:
+    phases = tuple(Phase(int(p["from_s"]), int(p["reset_s"])) for p in _json(row.phases))
+    specs = _json(row.p_specs)
+    product = ProductView(
+        id=row.product_id,
+        name=row.p_name,
+        images=tuple(row.p_images),
+        specs={str(k): str(v) for k, v in specs.items()},
+        condition=row.p_condition,
+        warranty=row.p_warranty,
+        reference_price_santim=None if row.p_reference_price is None else Santim(int(row.p_reference_price)),
+        reference_source=row.p_reference_source,
+        retailer_reference=row.p_retailer_reference,
+        delivery_terms=row.p_delivery_terms,
+        cost_santim=Santim(int(row.p_cost)),
+    )
+    return DropView(
+        id=row.id,
+        status=row.status,
+        registration_opens_at=row.registration_opens_at,
+        start_at=row.start_at,
+        ladder=tuple(Santim(int(f)) for f in row.fee_ladder_santim),
+        phases=phases,
+        max_duration_s=int(row.max_duration_s),
+        min_registrations=int(row.min_registrations),
+        entry_fee_santim=Santim(int(row.entry_fee_santim)),
+        started_at=row.started_at,
+        deadline_at=row.deadline_at,
+        last_seq=int(row.last_seq),
+        leader_user_id=row.leader_user_id,
+        closed_at=row.closed_at,
+        product=product,
+    )
+
+
+def _validation(detail: str, *errors: tuple[Sequence[str | int], str, str]) -> ProblemError:
+    return ProblemError(
+        ErrorCode.VALIDATION,
+        422,
+        detail,
+        errors=[
+            {"loc": list(loc), "msg": msg, "type": f"guardrail.{kind.lower()}"} for loc, msg, kind in errors
+        ],
+    )
+
+
+# ------------------------------------------------------------------ public reads
+def encode_cursor(bucket: str, view: DropView) -> str:
+    raw = json.dumps({"b": bucket, "s": to_ms(view.start_at), "i": str(view.id)}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode()).rstrip(b"=").decode("ascii")
+
+
+def decode_cursor(bucket: str, cursor: str) -> tuple[datetime, uuid.UUID]:
+    bad = _validation(
+        "cursor is malformed or from another status", (("query", "cursor"), "bad cursor", "cursor")
+    )
+    if len(cursor) > CURSOR_MAX_LEN:
+        raise bad
+    try:
+        data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        if not isinstance(data, dict) or data.get("b") != bucket or type(data.get("s")) is not int:
+            raise ValueError("cursor fields")
+        if not 0 <= data["s"] <= _CURSOR_MS_MAX:  # security review L2: no OverflowError → 500
+            raise ValueError("cursor time out of range")
+        return from_ms(data["s"]), uuid.UUID(str(data["i"]))
+    except (ValueError, TypeError, KeyError, OverflowError, binascii.Error, UnicodeDecodeError):
+        raise bad from None
+
+
+async def list_public(
+    conn: AsyncConnection, bucket: Bucket, cursor: str | None
+) -> tuple[list[DropView], str | None]:
+    statuses, descending = BUCKETS[bucket]
+    after = None if cursor is None else decode_cursor(bucket, cursor)
+    rows = await repo.list_public(conn, statuses, descending=descending, after=after, limit=PAGE_SIZE + 1)
+    views = [_view(r) for r in rows[:PAGE_SIZE]]
+    next_cursor = encode_cursor(bucket, views[-1]) if len(rows) > PAGE_SIZE else None
+    return views, next_cursor
+
+
+async def get_public(conn: AsyncConnection, drop_id: uuid.UUID) -> DropView:
+    """A published drop, or 404 `NOT_FOUND` (missing and DRAFT look the same to users)."""
+    row = await repo.get_public(conn, drop_id)
+    if row is None:
+        raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
+    return _view(row)
+
+
+@dataclass(frozen=True, slots=True)
+class JoinWindow:
+    """An unlocked look at a drop's registration window, with the DB clock (`now`)."""
+
+    status: str
+    registration_opens_at: datetime
+    start_at: datetime
+    now: datetime
+
+
+async def peek_registration(conn: AsyncConnection, drop_id: uuid.UUID) -> JoinWindow:
+    """No lock: for cheap rejections before `lock_for_registration` (like TDD §5.2's pre-checks). A closed
+    window never reopens (time only moves forward and a drop never goes back to SCHEDULED: plan D14), so a
+    rejection from this read is final. Only acceptance needs the lock. 404 for a missing or DRAFT drop."""
+    row = await repo.peek(conn, drop_id)
+    if row is None or row.status == "DRAFT":
+        raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
+    return JoinWindow(row.status, row.registration_opens_at, row.start_at, row.now)
+
+
+async def lock_for_registration(conn: AsyncConnection, drop_id: uuid.UUID) -> DropForJoin:
+    """`FOR SHARE` on the drop (TDD §5.5), or 404 `NOT_FOUND` for a missing or DRAFT drop. Read the DB clock
+    **after** this returns."""
+    row = await repo.lock_for_share(conn, drop_id)
+    if row is None or row.status == "DRAFT":
+        raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
+    return DropForJoin(
+        id=row.id,
+        status=row.status,
+        registration_opens_at=row.registration_opens_at,
+        start_at=row.start_at,
+        entry_fee_santim=Santim(int(row.entry_fee_santim)),
+        last_seq=int(row.last_seq),
+    )
+
+
+# ------------------------------------------------------------------ admin
+def _check_ladder(ladder: Sequence[int], entry: int) -> None:
+    try:
+        code: str = validate_ladder_santim([Santim(f) for f in ladder], Santim(entry))
+    except ValueError:  # not whole ETB (plan D3)
+        code = "NOT_WHOLE_ETB"
+    if code != "OK":
+        raise ProblemError(ErrorCode.LADDER_INVALID, 422, "the fee ladder breaks a guardrail", reason=code)
+
+
+_PHASE_FIELD: Final = {
+    "RESET_BELOW_30S": "resetS",
+    "RESET_INCREASES": "resetS",
+    "PHASES_NOT_INCREASING": "fromS",
+    "FIRST_PHASE_NOT_AT_0": "fromS",
+    "PHASE_AFTER_SAFETY_STOP": "fromS",
+}
+_PHASE_MSG: Final = {
+    "MAX_DURATION_OUT_OF_RANGE": "the safety stop must be between the first reset and 10800 s",
+    "PHASES_LENGTH": "give 1 to 8 phases",
+    "FIRST_PHASE_NOT_AT_0": "the first phase must start at 0 s",
+    "RESET_BELOW_30S": "a reset must be at least 30 s",
+    "PHASES_NOT_INCREASING": "phase start times must increase",
+    "RESET_INCREASES": "a later phase can't have a longer reset",
+    "PHASE_AFTER_SAFETY_STOP": "a phase must start before the safety stop",
+}
+
+
+def _check_phases(phases: Sequence[Phase], max_duration_s: int, where: str) -> None:
+    code, index = validate_phases(phases, max_duration_s)
+    if code == "OK":
+        return
+    if code == "MAX_DURATION_OUT_OF_RANGE":
+        loc: list[str | int] = [where, "maxDurationS"]
+    elif index is None:
+        loc = [where, "phases"]
+    else:
+        loc = [where, "phases", index, _PHASE_FIELD[code]]
+    raise _validation("the phases break a guardrail", (loc, _PHASE_MSG[code], code))
+
+
+def _check_schedule(opens: datetime, start: datetime, now: datetime, where: str) -> None:
+    code = validate_schedule(to_ms(opens), to_ms(start), to_ms(now))
+    if code == "START_NOT_IN_FUTURE":
+        raise _validation(
+            "the start time must be in the future", ((where, "startAt"), "not in the future", code)
+        )
+    if code == "REGISTRATION_NOT_BEFORE_START":
+        raise _validation(
+            "registration must open before the start",
+            ((where, "registrationOpensAt"), "must be before startAt", code),
+        )
+
+
+async def _check_product(conn: AsyncConnection, product_id: uuid.UUID) -> None:
+    images = await repo.product_images(conn, product_id)
+    if images is None:
+        raise _validation("unknown product", (("body", "productId"), "no such product", "PRODUCT_UNKNOWN"))
+    if not images:
+        raise _validation(
+            "the product has no image", (("body", "productId"), "add an image first", "PRODUCT_NO_IMAGE")
+        )
+
+
+async def create_draft(conn: AsyncConnection, spec: DraftSpec, now: datetime) -> DropView:
+    """Validate and insert a DRAFT drop. `now` is the DB clock (`db_now_ms`)."""
+    _check_ladder(spec.ladder_santim, spec.entry_fee_santim)
+    _check_phases(spec.phases, spec.max_duration_s, "body")
+    await _check_product(conn, spec.product_id)
+    opens, start = from_ms(to_ms(spec.registration_opens_at)), from_ms(to_ms(spec.start_at))
+    _check_schedule(opens, start, now, "body")
+    drop_id = uuid7()
+    await repo.insert_draft(
+        conn,
+        drop_id=drop_id,
+        product_id=spec.product_id,
+        registration_opens_at=opens,
+        start_at=start,
+        ladder=list(spec.ladder_santim),
+        phases=[(p.from_s, p.reset_s) for p in spec.phases],
+        max_duration_s=spec.max_duration_s,
+        min_registrations=spec.min_registrations,
+        entry_fee_santim=spec.entry_fee_santim,
+    )
+    row = await repo.get_any(conn, drop_id)
+    if row is None:  # pragma: no cover - inserted above in this transaction
+        raise RuntimeError("draft vanished")
+    return _view(row)
+
+
+def _invalid_state(detail: str) -> ProblemError:
+    return ProblemError(ErrorCode.INVALID_STATE, 409, detail)
+
+
+async def lock_for_publish(conn: AsyncConnection, drop_id: uuid.UUID) -> DropView:
+    row = await repo.lock_for_update(conn, drop_id)
+    if row is None:
+        raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
+    return _view(row)
+
+
+async def publish(conn: AsyncConnection, drop: DropView, now: datetime) -> DropView:
+    """DRAFT → SCHEDULED. `drop` comes from `lock_for_publish` (FOR UPDATE) and `now` is read after it."""
+    if drop.status != "DRAFT":
+        raise _invalid_state(f"the drop is {drop.status}; only a DRAFT can be published")
+    if to_ms(drop.start_at) <= to_ms(now):
+        raise _invalid_state("the start time has passed")
+    if not drop.product.images:
+        raise _invalid_state("the product has no image")
+    _check_ladder(drop.ladder, drop.entry_fee_santim)
+    _check_phases(drop.phases, drop.max_duration_s, "drop")
+    _check_schedule(drop.registration_opens_at, drop.start_at, now, "drop")
+    await repo.mark_scheduled(conn, drop.id)
+    await enqueue(
+        conn,
+        DROPS_TOPIC,
+        {"type": "drop.published", "dropId": str(drop.id), "startAt": iso_ms(drop.start_at)},
+    )
+    row = await repo.get_any(conn, drop.id)
+    if row is None:  # pragma: no cover - locked above
+        raise RuntimeError("drop vanished")
+    return _view(row)
+
+
+async def list_all(conn: AsyncConnection) -> list[DropView]:
+    return [_view(r) for r in await repo.list_all(conn)]
+
+
+# ------------------------------------------------------------------ share
+SHARE_TEXT: Final[dict[str, str]] = {
+    # Drafts for the M6 copy review (TDD §11.3). `om` falls back to English until there is Oromo copy (§9).
+    "en": "Join me on DROP: {product} goes live {when} (Addis time). Entry {fee}. The last bidder wins it!",
+    "am": "DROP ላይ ይቀላቀሉኝ፦ {product} {when} (በአዲስ አበባ ሰዓት) ይጀምራል። መግቢያ {fee}። የመጨረሻው ተጫራች ያሸንፋል!",
+}
+FREE_TEXT: Final[dict[str, str]] = {"en": "free", "am": "ነጻ"}
+
+
+def share(drop: DropView, locale: str, url_template: str) -> tuple[str, str]:
+    """(url, text) for `GET /drops/{id}/share`."""
+    lang = locale if locale in SHARE_TEXT else "en"
+    when = drop.start_at.astimezone(ADDIS_ABABA).strftime("%d/%m %H:%M")
+    fee = FREE_TEXT[lang] if drop.entry_fee_santim == 0 else format_etb(drop.entry_fee_santim)
+    text = SHARE_TEXT[lang].format(product=drop.product.name, when=when, fee=fee)
+    return url_template.replace("{drop_id}", str(drop.id)), text

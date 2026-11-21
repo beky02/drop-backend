@@ -6,6 +6,8 @@
 - The user must exist. SUSPENDED or CLOSED → 403 `FORBIDDEN`.
 - Costs one small read (session + user), on its own pooled connection outside any route transaction.
 
+`optional_user` (B05): None without an Authorization header, else exactly `current_user`.
+
 `consented_user` adds: the user accepted the **current** `CONSENT_VERSION`, else 403 `CONSENT_REQUIRED`.
 Every state-changing route except `POST /me/consent` and `/auth/*` must depend on it
 (`tests/meta/test_write_routes_gated.py` enforces this for every route under /v1).
@@ -84,5 +86,18 @@ async def consented_user(
     return user
 
 
+async def optional_user(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+) -> CurrentUser | None:
+    """For public reads that add per-user fields (B05 plan D9): no Authorization header → None (anonymous);
+    any Authorization header that isn't a valid bearer token (`Basic …`, an empty `Bearer`, a stale token) →
+    401, so a stale session is never shown as "not joined" (security review L4)."""
+    if "authorization" not in request.headers:
+        return None
+    return await current_user(request, credentials)
+
+
 CurrentUserDep = Annotated[CurrentUser, Depends(current_user)]
+OptionalUserDep = Annotated[CurrentUser | None, Depends(optional_user)]
 ConsentedUserDep = Annotated[CurrentUser, Depends(consented_user)]
