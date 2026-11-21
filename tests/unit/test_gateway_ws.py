@@ -1,21 +1,59 @@
+"""The gateway process's surface (B01, B08) through Starlette's TestClient, with fake resources: tickets,
+ping/pong (time sync), oversized and too many messages, routes, readiness, the proxy-header middleware and the
+dev script's flags. The hub's logic has its own tests (`tests/unit/live/test_hub.py`)."""
+
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
+from starlette.websockets import WebSocketDisconnect
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.entrypoints import gateway
+from app.modules.live.tickets import TicketClaims
+from tests.unit.live.fakes import DROP, FakeFeed, FakeSource, settings, spectator
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class FakeTickets:
+    def __init__(self, tickets: dict[str, TicketClaims]) -> None:
+        self.tickets = dict(tickets)
+
+    async def redeem(self, ticket: str) -> TicketClaims | None:
+        return self.tickets.pop(ticket, None)
+
+
+class Rig:
+    def __init__(self, **overrides: Any) -> None:
+        self.feed = FakeFeed()
+        self.source = FakeSource()
+        self.tickets = FakeTickets({f"t{i}": spectator() for i in range(10)})
+        resources = gateway.GatewayResources(self.tickets, self.feed, self.source)
+        self.app = gateway.create_app(settings(**overrides), resources=resources)
+
+
+@pytest.fixture
+def rig() -> Iterator[tuple[Rig, TestClient]]:
+    r = Rig()
+    with TestClient(r.app) as client:
+        yield r, client
 
 
 def _validate(ws_schema: dict[str, Any], msg: dict[str, Any]) -> None:
     Draft202012Validator(ws_schema, format_checker=FormatChecker()).validate(msg)
 
 
-def test_ping_returns_pong(ws_schema: dict[str, Any]) -> None:
-    with TestClient(gateway.create_app()) as client, client.websocket_connect("/v1/live") as ws:
+def test_ping_returns_pong(rig: tuple[Rig, TestClient], ws_schema: dict[str, Any]) -> None:
+    _, client = rig
+    with client.websocket_connect("/v1/live?ticket=t0") as ws:
         ws.send_json({"type": "ping", "t0": 1764608400123})
         msg = ws.receive_json()
     assert msg["type"] == "pong"
@@ -23,48 +61,130 @@ def test_ping_returns_pong(ws_schema: dict[str, Any]) -> None:
     _validate(ws_schema, msg)
 
 
-def test_garbage_is_ignored_then_ping_still_works(ws_schema: dict[str, Any]) -> None:
-    with TestClient(gateway.create_app()) as client, client.websocket_connect("/v1/live") as ws:
+def test_garbage_is_ignored_then_ping_still_works(
+    rig: tuple[Rig, TestClient], ws_schema: dict[str, Any]
+) -> None:
+    _, client = rig
+    with client.websocket_connect("/v1/live?ticket=t0") as ws:
         ws.send_text("not json")
+        ws.send_json({"type": "sub", "dropId": "not-a-uuid"})
+        ws.send_json({"type": "sub", "dropId": str(DROP), "extra": 1})
+        ws.send_bytes(b"\x00\x01")
         ws.send_json({"type": "ping", "t0": "evil"})
         msg = ws.receive_json()
-    assert msg["t0"] == 0
+    assert msg["type"] == "pong" and msg["t0"] == 0
     _validate(ws_schema, msg)
 
 
 @pytest.mark.parametrize("raw", ['{"type":"ping","t0":NaN}', '{"type":"ping","t0":Infinity}'])
-def test_non_finite_t0_is_not_echoed(ws_schema: dict[str, Any], raw: str) -> None:
-    with TestClient(gateway.create_app()) as client, client.websocket_connect("/v1/live") as ws:
+def test_non_finite_t0_is_not_echoed(
+    rig: tuple[Rig, TestClient], ws_schema: dict[str, Any], raw: str
+) -> None:
+    _, client = rig
+    with client.websocket_connect("/v1/live?ticket=t0") as ws:
         ws.send_text(raw)
         msg = ws.receive_json()
     assert msg["t0"] == 0
     _validate(ws_schema, msg)
 
 
-def test_gateway_routes_are_allowlisted() -> None:
-    """The gateway isn't covered by the REST drift check; pin its surface here (B08 extends it)."""
-    from starlette.routing import Route, WebSocketRoute
-
-    routes = {
-        (type(r).__name__, r.path, frozenset(getattr(r, "methods", None) or ()))
-        for r in gateway.create_app().routes
-        if isinstance(r, Route | WebSocketRoute)
-    }
-    assert routes == {
-        ("Route", "/healthz", frozenset({"GET", "HEAD"})),
-        ("WebSocketRoute", "/v1/live", frozenset()),
-    }
-    assert len(gateway.create_app().routes) == len(routes)
+def test_sub_gets_a_snapshot(rig: tuple[Rig, TestClient], ws_schema: dict[str, Any]) -> None:
+    _, client = rig
+    with client.websocket_connect("/v1/live?ticket=t0") as ws:
+        ws.send_json({"type": "sub", "dropId": str(DROP)})
+        msg = ws.receive_json()
+    assert (msg["type"], msg["dropId"], msg["isRegistered"]) == ("snapshot", str(DROP), False)
+    _validate(ws_schema, msg)
 
 
-def test_oversized_message_closes_socket() -> None:
-    from starlette.websockets import WebSocketDisconnect
+@pytest.mark.parametrize("url", ["/v1/live", "/v1/live?ticket=", "/v1/live?ticket=unknown"])
+def test_no_valid_ticket_closes_4401(rig: tuple[Rig, TestClient], url: str) -> None:
+    _, client = rig
+    with client.websocket_connect(url) as ws, pytest.raises(WebSocketDisconnect) as exc:
+        ws.receive_json()
+    assert exc.value.code == 4401
 
-    with TestClient(gateway.create_app()) as client, client.websocket_connect("/v1/live") as ws:
+
+def test_a_ticket_works_once(rig: tuple[Rig, TestClient]) -> None:
+    _, client = rig
+    with client.websocket_connect("/v1/live?ticket=t1") as ws:
+        ws.send_json({"type": "ping", "t0": 1})
+        assert ws.receive_json()["type"] == "pong"
+    with client.websocket_connect("/v1/live?ticket=t1") as ws, pytest.raises(WebSocketDisconnect) as exc:
+        ws.receive_json()
+    assert exc.value.code == 4401
+
+
+def test_oversized_message_closes_1009(rig: tuple[Rig, TestClient]) -> None:
+    _, client = rig
+    with client.websocket_connect("/v1/live?ticket=t0") as ws:
         ws.send_text("x" * (gateway.MAX_MESSAGE_BYTES + 1))
         with pytest.raises(WebSocketDisconnect) as exc:
             ws.receive_json()
     assert exc.value.code == 1009
+
+
+def test_too_many_messages_closes_1008() -> None:
+    r = Rig(gateway_client_msg_limit=3)
+    with TestClient(r.app) as client, client.websocket_connect("/v1/live?ticket=t0") as ws:
+        for t0 in range(4):
+            ws.send_json({"type": "ping", "t0": t0})
+        got = [ws.receive_json()["t0"] for _ in range(3)]
+        with pytest.raises(WebSocketDisconnect) as exc:
+            ws.receive_json()
+    assert got == [0, 1, 2] and exc.value.code == 1008
+
+
+def test_feed_down_refuses_new_sockets_and_readyz_503(rig: tuple[Rig, TestClient]) -> None:
+    r, client = rig
+    assert client.get("/readyz").status_code == 200
+    r.feed.up = False
+    assert client.get("/readyz").status_code == 503
+    with client.websocket_connect("/v1/live?ticket=t0") as ws, pytest.raises(WebSocketDisconnect) as exc:
+        ws.receive_json()
+    assert exc.value.code == 1013
+    assert client.get("/healthz").json() == {"status": "ok"}  # liveness stays up
+
+
+def test_gateway_routes_are_allowlisted() -> None:
+    """The gateway isn't covered by the REST drift check; pin its surface here."""
+    from starlette.routing import Route, WebSocketRoute
+
+    app = Rig().app
+    routes = {
+        (type(r).__name__, r.path, frozenset(getattr(r, "methods", None) or ()))
+        for r in app.routes
+        if isinstance(r, Route | WebSocketRoute)
+    }
+    assert routes == {
+        ("Route", "/healthz", frozenset({"GET", "HEAD"})),
+        ("Route", "/readyz", frozenset({"GET", "HEAD"})),
+        ("WebSocketRoute", "/v1/live", frozenset()),
+    }
+    assert len(app.routes) == len(routes)
+
+
+def test_gateway_has_the_proxy_headers_middleware() -> None:
+    """ADR-011: the client address is read only through TRUSTED_PROXY_IPS, as in the API (B06 hand-off)."""
+    app = Rig().app
+    classes: list[object] = [m.cls for m in app.user_middleware]
+    assert classes[0] is ProxyHeadersMiddleware  # outermost
+    assert app.user_middleware[0].kwargs == {"trusted_hosts": "127.0.0.1"}
+
+
+def test_dev_script_runs_the_gateway_with_the_safe_flags() -> None:
+    """Plan D18: no proxy headers (the app reads them), no access log (it would print `?ticket=`), no
+    per-message deflate (CPU per socket), and frames capped at the protocol's 4096 bytes."""
+    (line,) = [
+        ln for ln in (ROOT / "tools" / "dev.sh").read_text().splitlines() if "app.entrypoints.gateway" in ln
+    ]
+    for flag in (
+        "--no-proxy-headers",
+        "--no-access-log",
+        "--ws-per-message-deflate false",
+        "--ws-max-size 4096",
+    ):
+        assert flag in line, flag
 
 
 @pytest.mark.parametrize(
@@ -77,3 +197,4 @@ def test_oversized_message_closes_socket() -> None:
 )
 def test_iso_ms_format(ts: datetime, expected: str) -> None:
     assert gateway.iso_ms(ts) == expected
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", gateway.iso_ms(ts))

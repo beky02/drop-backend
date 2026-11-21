@@ -20,7 +20,7 @@ trap cleanup INT TERM EXIT
 export LOG_JSON="${LOG_JSON:-false}"
 
 uv run --frozen uvicorn app.entrypoints.api:app --no-proxy-headers --reload --reload-dir app --port 8000 & pids+=($!)
-uv run --frozen uvicorn app.entrypoints.gateway:app --reload --reload-dir app --port 8001 & pids+=($!)
+uv run --frozen uvicorn app.entrypoints.gateway:app --no-proxy-headers --no-access-log --ws-per-message-deflate false --ws-max-size 4096 --reload --reload-dir app --port 8001 & pids+=($!)
 uv run --frozen watchfiles --filter python "python -m app.entrypoints.engine" app & pids+=($!)
 uv run --frozen arq app.entrypoints.worker.WorkerSettings --watch app & pids+=($!)
 
