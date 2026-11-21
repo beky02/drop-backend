@@ -21,6 +21,7 @@ Daily/monthly spend limits (Africa/Addis_Ababa), raise-after-24h, breaks; spend 
   - `limits_view(conn, user_id, now)`: what `/me` and `PUT` return. Live limits (a matured raise folded in, not written), the pending raise, today's and this month's spend, and `breakUntil` / `excludedUntil` while in the future.
   - `assert_can_play(conn, user_id, now)`: **the B05/B06 join/bid hook**. 409 `EXCLUDED` (checked first), then 409 `ON_BREAK` with `breakUntil`.
   - `restricted_user_ids(conn, ids, now)`: who is on a break or excluded (free-token grant; B10 marketing).
-- **Locking (plan D9):** settings writers lock `user_limits FOR UPDATE` (the row is created first) and nothing else, plus audit last. `assert_can_play` and the views read without a lock. Whether join/bid take `user_limits FOR SHARE` is decided in B05/B06.
+- **Audit:** a write that changes nothing (the same limits again, a shorter break) writes no row and takes no global audit lock (security review M3). `limits.changed` carries the previous state and whether a matured raise was folded in.
+- **Locking (plan D9):** settings writers lock `user_limits FOR UPDATE` (the row is created first) and nothing else, plus audit last. `assert_can_play` and the views read without a lock. Whether join/bid take `user_limits FOR SHARE` is decided in B05/B06; if they do, move the writers' audit out of the locked transaction (concurrency review #6).
 - `excluded_until` is for ops-imposed exclusions. No B04 endpoint sets it.
 - Not decided yet (plan K7, B07): whether refunds give counter room back. `charge_counters` only adds.

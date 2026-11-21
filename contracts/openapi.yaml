@@ -35,7 +35,11 @@ info:
       time (single-flight) and never retry a refresh with the same token. If a refresh response is lost (or
       any refresh returns 401), start over with `POST /auth/telebirr` and a fresh telebirr auth code.
     - Any authenticated endpoint returns 401 `UNAUTHENTICATED` for a missing, expired or revoked token, and
-      403 `FORBIDDEN` when the account is suspended or closed.
+      403 `FORBIDDEN` when the account is suspended or closed. Sessions also end 30 days after login.
+    - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy.
+      Nothing was changed: retry after that delay with the same Idempotency-Key. Other unexpected errors are
+      500 `INTERNAL`.
+    - `/auth/*` and `/me*` responses carry `Cache-Control: no-store`.
 servers:
   - url: https://api.drop.et/v1
   - url: http://localhost:8000/v1

@@ -18,4 +18,4 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
 | `POST /me/consent` | session | `version` must equal `CONSENT_VERSION` (else 422). Writes `consent_version`/`consent_at`. Audited once per version. 204 |
 | `PATCH /me/preferences` | consent | Subset update (strict types, no nulls, ≥ 1 field). `showMaskedPhone` changes are audited (TDD §8.2 "consent logged") |
 
-Writes run in one tx: lock the `users` row → Idempotency-Key replay → change → store the response → audit last.
+Writes run in one tx: lock the `users` row (`FOR NO KEY UPDATE`, so join/bid inserts that reference the user are never blocked) → Idempotency-Key replay → change → store the response → audit last.
