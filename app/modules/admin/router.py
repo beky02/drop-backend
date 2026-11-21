@@ -154,9 +154,7 @@ async def drop_command(
         return await _publish(request, drop_id, body, key, admin, req_hash)
     if body.approval_id is None:
         return await _request(request, drop_id, action, body, key, admin, req_hash)
-    return await _approve(
-        request, drop_id, action, body, key, admin, req_hash, _approval_id(body.approval_id)
-    )
+    return await _approve(request, drop_id, action, body, key, admin, req_hash, body.approval_id)
 
 
 async def _publish(
@@ -229,19 +227,6 @@ async def _request(
             },
         )
     return JSONResponse(out, status_code=202)
-
-
-def _approval_id(raw: str) -> uuid.UUID:
-    try:
-        return uuid.UUID(raw)
-    except ValueError:
-        detail = "approvalId must be a UUID"
-        raise ProblemError(
-            ErrorCode.VALIDATION,
-            422,
-            detail,
-            errors=[{"loc": ["body", "approvalId"], "msg": detail, "type": "uuid"}],
-        ) from None
 
 
 async def _approve(

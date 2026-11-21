@@ -16,8 +16,10 @@ Minor bump (README rule: breaking while < 1.0). B07 implements the drop engine (
 - 409 `INVALID_STATE` also for: a request while one for the same command on that drop is pending; an expired or used
   approval; pausing or cancelling a LIVE drop whose deadline has passed (it is being closed and its last bidder wins);
   resuming a drop that isn't PAUSED; cancelling a POSTPONED, DRAFT or finished drop.
-- 422 `VALIDATION` for an `approvalId` that is malformed, unknown, or for another drop or command. The route declares
-  503 `INTERNAL` + `Retry-After` (a lock wait): retry with the same Idempotency-Key.
+- 422 `VALIDATION` for an `approvalId` that is malformed, unknown, or for another drop or command. `approvalId` is
+  now `format: uuid` (it was a string of up to 64 characters), on every action: a malformed one answers 422, also on
+  `publish`, which otherwise ignores it. The route declares 503 `INTERNAL` + `Retry-After` (a lock wait): retry with
+  the same Idempotency-Key.
 - **The requester's `reason` of a pause or cancel is public**: users see it in WS `paused` / `cancelled` and in
   `DropResult.cancelReason`. It is still refused if it holds personal data.
 - `publish` needs `startAt` at least **30 minutes** away (409 `INVALID_STATE`), and `POST /admin/drops` needs `startAt`

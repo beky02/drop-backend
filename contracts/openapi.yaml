@@ -1048,10 +1048,10 @@ paths:
                 reason: { type: string, minLength: 5, maxLength: 500 }
                 approvalId:
                   type: string
-                  maxLength: 64
+                  format: uuid
                   description: >-
                     pause, resume and cancel only: the `approvalId` of another admin's pending request for this drop
-                    and command, to approve and apply it. Omit it to request the command.
+                    and command, to approve and apply it. Omit it to request the command. A UUID (else 422).
       responses:
         "202":
           description: >-

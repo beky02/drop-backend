@@ -56,7 +56,7 @@ class AdminDropCreateIn(ApiInput):
 
 class AdminActionIn(ApiInput):
     reason: str = Field(min_length=5, max_length=500)
-    approval_id: str | None = Field(default=None, max_length=64)
+    approval_id: ApiUuid | None = None  # B07: the approval to give (pause / resume / cancel); a UUID
 
     @field_validator("reason")
     @classmethod
