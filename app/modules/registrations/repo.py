@@ -7,14 +7,17 @@ INSERT takes the registration row; `wallet.spend` then locks the wallet and the 
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any, Final
 
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+# `registered_at` is the decision time (the DB clock read after the drop lock), not the INSERT's own clock, so
+# "registered before the start" holds exactly: every row has registered_at < drops.start_at.
 _INSERT: Final = text(
-    "INSERT INTO registrations (drop_id, user_id) VALUES (:d, :u) ON CONFLICT (drop_id, user_id) DO NOTHING "
-    "RETURNING registered_at"
+    "INSERT INTO registrations (drop_id, user_id, registered_at) VALUES (:d, :u, :at) "
+    "ON CONFLICT (drop_id, user_id) DO NOTHING RETURNING registered_at"
 )
 _GET: Final = text(
     "SELECT drop_id, user_id, registered_at, bids_used, spent_santim, entry_fee_santim, "
@@ -45,9 +48,9 @@ _STATS: Final = text(
 )
 
 
-async def insert(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+async def insert(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, at: datetime) -> bool:
     """True if this call created the registration; False if one already exists (TDD §5.5 ON CONFLICT)."""
-    return (await conn.execute(_INSERT, {"d": drop_id, "u": user_id})).first() is not None
+    return (await conn.execute(_INSERT, {"d": drop_id, "u": user_id, "at": at})).first() is not None
 
 
 async def get(

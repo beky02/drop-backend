@@ -54,6 +54,12 @@ _LOCK_SHARE: Final = text(
     "SELECT id, status, registration_opens_at, start_at, entry_fee_santim, last_seq "
     "FROM drops WHERE id = :id FOR SHARE"
 )
+# Unlocked pre-check for join/leave (no lock, so a burst of late joins never queues on the drop row at the
+# start): status and window with the DB clock in the same statement.
+_PEEK: Final = text(
+    "SELECT status, registration_opens_at, start_at, date_trunc('milliseconds', clock_timestamp()) AS now "
+    "FROM drops WHERE id = :id"
+)
 _PRODUCT: Final = text("SELECT id, images FROM products WHERE id = :id")
 _INSERT: Final = text(
     "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, phases, "
@@ -79,6 +85,10 @@ async def lock_for_update(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any]
 
 async def lock_for_share(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
     return (await conn.execute(_LOCK_SHARE, {"id": drop_id})).first()
+
+
+async def peek(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_PEEK, {"id": drop_id})).first()
 
 
 async def list_public(

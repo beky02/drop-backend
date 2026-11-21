@@ -7,11 +7,13 @@ from app.modules.drops.service import (
     DraftSpec,
     DropForJoin,
     DropView,
+    JoinWindow,
     create_draft,
     get_public,
     list_all,
     lock_for_publish,
     lock_for_registration,
+    peek_registration,
     publish,
 )
 
@@ -20,12 +22,14 @@ __all__ = [
     "DropDetailOut",
     "DropForJoin",
     "DropView",
+    "JoinWindow",
     "create_draft",
     "detail_out",
     "get_public",
     "list_all",
     "lock_for_publish",
     "lock_for_registration",
+    "peek_registration",
     "publish",
     "to_json",
 ]

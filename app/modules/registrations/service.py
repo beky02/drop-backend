@@ -6,6 +6,10 @@ join writes nothing (no registration row, no ledger entry, no counters, no outbo
 
 Join, in TDD §5.5 order:
 1. replay a stored success for this key;
+1b. an unlocked pre-check (`drops.peek_registration`, the DB clock in the same statement): a window that is
+   already closed answers `JOIN_CLOSED` without touching the drop lock. A closed window never reopens, so this
+   is final; without it, a burst of late join attempts at `start_at` keeps share-locking the drop row and
+   starves the engine's start (`FOR UPDATE`), as the B05 race test showed;
 2. `drops.lock_for_registration` (`FOR SHARE`; conflicts with the engine's `FOR UPDATE` at start), then read
    the DB clock **after** the lock;
 3. open: SCHEDULED and `registration_opens_at <= now < start_at` (`core.schedule.registration_open`), else
@@ -38,7 +42,7 @@ from app.core.fees import next_fee
 from app.core.hashchain import iso_ms
 from app.core.money import Santim
 from app.core.schedule import registration_open
-from app.modules.drops.interface import DropForJoin, get_public, lock_for_registration
+from app.modules.drops.interface import DropForJoin, get_public, lock_for_registration, peek_registration
 from app.modules.flags.interface import FlagKey, is_enabled
 from app.modules.limits.interface import assert_can_play
 from app.modules.registrations import repo
@@ -77,12 +81,20 @@ def _join_result(drop_id: uuid.UUID, fee: int, balance: int, registered_at: date
     }
 
 
-def _closed(drop: DropForJoin, now: datetime) -> ProblemError:
-    if drop.status == "SCHEDULED" and to_ms(now) < to_ms(drop.registration_opens_at):
-        detail = f"registration opens at {iso_ms(drop.registration_opens_at)}"
+def _is_open(status: str, opens_at: datetime, start_at: datetime, now: datetime) -> bool:
+    return status == "SCHEDULED" and registration_open(to_ms(opens_at), to_ms(start_at), to_ms(now))
+
+
+def _closed(status: str, opens_at: datetime, now: datetime) -> ProblemError:
+    if status == "SCHEDULED" and to_ms(now) < to_ms(opens_at):
+        detail = f"registration opens at {iso_ms(opens_at)}"
     else:
         detail = "registration for this drop is closed"
     return ProblemError(ErrorCode.JOIN_CLOSED, 409, detail)
+
+
+def _closed_for_leave() -> ProblemError:
+    return ProblemError(ErrorCode.JOIN_CLOSED, 409, "registration for this drop is closed")
 
 
 async def _registered_event(conn: AsyncConnection, drop: DropForJoin) -> None:
@@ -100,17 +112,18 @@ async def join(
     stored = await replay(conn, user_id, key, req_hash)
     if stored is not None:
         return stored
+    peek = await peek_registration(conn, drop_id)  # no lock: final if closed
+    if not _is_open(peek.status, peek.registration_opens_at, peek.start_at, peek.now):
+        raise _closed(peek.status, peek.registration_opens_at, peek.now)
     drop = await lock_for_registration(conn, drop_id)
-    now = await db_now_ms(conn)  # after the lock (ADR-002)
-    if drop.status != "SCHEDULED" or not registration_open(
-        to_ms(drop.registration_opens_at), to_ms(drop.start_at), to_ms(now)
-    ):
-        raise _closed(drop, now)
+    now = await db_now_ms(conn)  # after the lock (ADR-002); this check is the one that decides
+    if not _is_open(drop.status, drop.registration_opens_at, drop.start_at, now):
+        raise _closed(drop.status, drop.registration_opens_at, now)
     if drop.entry_fee_santim > 0 and not await is_enabled(conn, FlagKey.PAID_BIDDING_ENABLED):
         raise ProblemError(ErrorCode.FLAG_OFF, 409, "paid entry is switched off")
     await assert_can_play(conn, user_id, now)
 
-    if not await repo.insert(conn, drop_id, user_id):
+    if not await repo.insert(conn, drop_id, user_id, now):
         return await _already_joined(conn, user_id, drop, key, req_hash)
 
     fee = drop.entry_fee_santim
@@ -165,10 +178,13 @@ async def leave(
     stored = await replay(conn, user_id, key, req_hash)
     if stored is not None:
         return stored
+    peek = await peek_registration(conn, drop_id)  # no lock: final if closed
+    if peek.status != "SCHEDULED" or to_ms(peek.now) >= to_ms(peek.start_at):
+        raise _closed_for_leave()
     drop = await lock_for_registration(conn, drop_id)
     now = await db_now_ms(conn)
     if drop.status != "SCHEDULED" or to_ms(now) >= to_ms(drop.start_at):
-        raise ProblemError(ErrorCode.JOIN_CLOSED, 409, "registration for this drop is closed")
+        raise _closed_for_leave()
     row = await repo.get(conn, drop_id, user_id, for_update=True)
     if row is not None:
         if row.entry_ledger_entry_id is not None or int(row.bids_used) > 0:

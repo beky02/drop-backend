@@ -206,6 +206,26 @@ async def get_public(conn: AsyncConnection, drop_id: uuid.UUID) -> DropView:
     return _view(row)
 
 
+@dataclass(frozen=True, slots=True)
+class JoinWindow:
+    """An unlocked look at a drop's registration window, with the DB clock (`now`)."""
+
+    status: str
+    registration_opens_at: datetime
+    start_at: datetime
+    now: datetime
+
+
+async def peek_registration(conn: AsyncConnection, drop_id: uuid.UUID) -> JoinWindow:
+    """No lock: for cheap rejections before `lock_for_registration` (like TDD §5.2's pre-checks). A closed
+    window never reopens (time only moves forward and a drop never goes back to SCHEDULED: plan D14), so a
+    rejection from this read is final. Only acceptance needs the lock. 404 for a missing or DRAFT drop."""
+    row = await repo.peek(conn, drop_id)
+    if row is None or row.status == "DRAFT":
+        raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
+    return JoinWindow(row.status, row.registration_opens_at, row.start_at, row.now)
+
+
 async def lock_for_registration(conn: AsyncConnection, drop_id: uuid.UUID) -> DropForJoin:
     """`FOR SHARE` on the drop (TDD §5.5), or 404 `NOT_FOUND` for a missing or DRAFT drop. Read the DB clock
     **after** this returns."""
