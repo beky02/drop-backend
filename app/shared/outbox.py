@@ -7,10 +7,12 @@ exists exactly when the change that caused it committed.
 Topics map to Redis channels in the relay:
 - `drop.<drop_id>` → channel `drop:<drop_id>`: public live events (`ws-events.schema.json`). The gateway
   (B08) adds `serverTime` when it sends; payloads carry what only the transaction knows.
-- `drops` → channel `drops`: drop lifecycle for workers (B10 new-drop alerts). Never forwarded to sockets.
+- `drops` → channel `drops`: drop lifecycle for workers, never forwarded to sockets: `drop.published` (B05,
+  B10 new-drop alerts) and B07's `drop.closed`, `drop.postponed`, `drop.cancelled`.
 - `user.<user_id>` → channel `user:<user_id>` (B06): private events for one user's sockets only (`you`).
 
-Payloads are JSON without floats (the same rule as audit data) and must never hold PII (rule 11).
+The relay publishes each stored payload unchanged (ADR-012). Payloads are JSON without floats (the same rule
+as audit data) and must never hold PII (rule 11).
 """
 
 from __future__ import annotations
