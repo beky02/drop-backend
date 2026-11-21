@@ -15,15 +15,16 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
    `NOT_LIVE` without the lock. Only final statuses (`core.bidding.FINAL_STATUSES`) are cached: they never
    change.
 4. The 5 s flag cache: `PAID_BIDDING_ENABLED`, or `FREE_TOKENS_ENABLED` for a token bid → `FLAG_OFF`.
-5. On a pooled connection: `users.bid_identity` (handle, phone mask if opted in), `limits.read_for_bid`
-   (limits + restrictions, unlocked: B04 decision 4), `free_tokens.count_usable_now` (for the bidder's `you`).
+5. On a pooled connection: `users.bid_identity` (handle, phone mask if opted in) and
+   `free_tokens.count_usable_now` (for the bidder's `you`).
 
-**The locked transaction** (`tx()`, `lock_timeout` 2 s). Nine round trips while the drop row is held:
+**The locked transaction** (`tx()`, `lock_timeout` 2 s). Ten round trips while the drop row is held:
 1. The stored answer for (user, key), with the DB clock as `received_at` → replay it, or 422 for another body.
 2. `drops.lock_for_bid` (`FOR UPDATE`); 404 for missing/DRAFT.
 3. `registrations.lock_for_bid` (`FOR UPDATE`) + the DB clock in the same statement: the bid's one `now`.
    Nobody else can hold that registration while the drop is locked, so it never waits.
-4. `core.bidding.check_drop`, `check_member`, then `BidLimits.check_play(now)`.
+4. `core.bidding.check_drop`, `check_member`, then `limits.read_for_bid` (one unlocked read of `user_limits`,
+   B04 decision 4) and `BidLimits.check_play(now)`.
 5. Token bid: `FREE_TOKENS_ENABLED` uncached, `free_tokens.use_one` (`SKIP LOCKED`, earliest expiry). None
    usable → balance.
 6. Balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>", now, limits=…, savepoint=False,
@@ -45,8 +46,9 @@ are never recorded (plan D2). **A key's first decision is final** (plan D1): a r
 and the loser returns the winner's answer (an accepted loser's transaction rolls back on the unique violation:
 never a second charge).
 
-**After commit:** the previous leader's `you` (`you.you_payload`, one small transaction; a failure is logged and
-never fails the bid), then `metrics.emit(BidTimings)` (tx time, lock wait, hold).
+**After commit:** `metrics.emit(BidTimings)` (tx time, lock wait, hold; replays too, after their read-only
+transaction), then, once the response is on its way (a Starlette background task), the previous leader's `you`
+(`you.you_payload`, one small transaction; a failure is logged and never fails the bid).
 
 `interface`: `you_payload` (B08 builds the snapshot's `you` with it), `BidTimings`, `add_observer` /
 `remove_observer` (B12: OpenTelemetry).

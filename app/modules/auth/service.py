@@ -103,11 +103,11 @@ async def login(
     return _issue(keys, settings, user.id, session_id, refresh, user.consent_version)
 
 
-async def session_of_refresh_token(engine: AsyncEngine, token: str) -> uuid.UUID | None:
-    """The session a refresh token belongs to, read without a lock and without using the token (B06: the
-    per-session rate limit runs before `refresh`). None for an unknown token."""
+async def refresh_token_state(engine: AsyncEngine, token: str) -> tuple[uuid.UUID, bool] | None:
+    """(session id, usable) of a refresh token, read without a lock and without using it (B06: which rate
+    limit applies before `refresh`). None for an unknown token. Usable = not used yet and the session live."""
     async with engine.connect() as conn:
-        return await repo.session_id_for_token(conn, refresh_token_hash(token))
+        return await repo.token_state(conn, refresh_token_hash(token))
 
 
 async def refresh(engine: AsyncEngine, keys: JwtKeys, settings: Settings, token: str) -> IssuedSession:

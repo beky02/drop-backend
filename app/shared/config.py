@@ -6,6 +6,7 @@ and default to OFF there. Keeping one source of truth avoids an env var silently
 
 from __future__ import annotations
 
+import ipaddress
 from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar, Final, Literal
@@ -15,6 +16,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.requests import HTTPConnection
 
 Env = Literal["dev", "test", "staging", "production"]
+
+DEV_RATE_LIMIT_KEY: Final = "dev-only-rate-limit-key"
 
 # Dev-only keys live here (`make keys`); production refuses any key path inside it.
 DEV_KEYS_DIR: Final = Path(__file__).resolve().parents[2] / "tools" / "keys"
@@ -101,6 +104,9 @@ class Settings(BaseSettings):
     # ProxyHeadersMiddleware takes them. Must be set explicitly in staging/production: with the default, a
     # load balancer at another address would put every user in one per-IP bucket.
     trusted_proxy_ips: str = "127.0.0.1"
+    # Keys the rate-limit subject hashes (no IP or id can be read back from Redis). Shared by every API
+    # process; must be set (not this dev value) in staging/production. Rotating it only resets the windows.
+    rate_limit_key_secret: str = DEV_RATE_LIMIT_KEY
 
     _KEY_PATHS: ClassVar[tuple[str, ...]] = (
         "jwt_private_key_path",
@@ -175,6 +181,21 @@ class Settings(BaseSettings):
                 )
             if "*" in self.trusted_proxy_ips:
                 raise ValueError(f"TRUSTED_PROXY_IPS must not be '*' in {self.drop_env}")
+            for entry in (e.strip() for e in self.trusted_proxy_ips.split(",")):
+                try:
+                    net = ipaddress.ip_network(entry, strict=False)
+                except ValueError:
+                    raise ValueError(
+                        f"TRUSTED_PROXY_IPS entries must be IPs or CIDRs in {self.drop_env}"
+                    ) from None
+                if net.prefixlen < (8 if net.version == 4 else 32):  # e.g. 0.0.0.0/0 would trust every hop
+                    raise ValueError(f"TRUSTED_PROXY_IPS has a network that is too wide in {self.drop_env}")
+            if (
+                "rate_limit_key_secret" not in self.model_fields_set
+                or self.rate_limit_key_secret == DEV_RATE_LIMIT_KEY
+                or len(self.rate_limit_key_secret) < 32
+            ):
+                raise ValueError(f"RATE_LIMIT_KEY_SECRET must be set (32+ characters) in {self.drop_env}")
         return self
 
 

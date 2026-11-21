@@ -373,7 +373,9 @@ async def test_limit_reached_monthly(rig: ApiRig) -> None:
             {"u": a.user_id},
         )
     await _spent_today(rig, a.user_id, 900, monthly=True)
+    before = await snapshot_counts(rig.engine, without=("attempts",))
     _problem(await post_bid(rig.client, a, drop, 1), "LIMIT_REACHED_MONTHLY")
+    assert await snapshot_counts(rig.engine, without=("attempts",)) == before
 
 
 async def _restrict(rig: ApiRig, user: uuid.UUID, **cols: Any) -> None:
@@ -611,6 +613,29 @@ async def test_free_token_bid(rig: ApiRig) -> None:
     assert unused.used_at is None  # the later-expiring token is still there
     async with snapshot(rig.engine) as conn:
         assert await check_all(conn) == []
+
+
+async def test_token_fallback_needs_paid_bidding_flag_off(rig: ApiRig, clean_db: DbUrls) -> None:
+    """Tokens ON, paid bidding OFF, no usable token: FLAG_OFF (not INSUFFICIENT_FUNDS); nothing written."""
+    drop = await live_drop(rig.engine)
+    (a,) = await _bidders(rig, drop, 1, balance_santim=0)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=False)
+    clear_flag_cache()
+    before = await snapshot_counts(rig.engine, without=("attempts",))
+    _problem(await post_bid(rig.client, a, drop, 1, use_free_token=True), "FLAG_OFF")
+    assert await snapshot_counts(rig.engine, without=("attempts",)) == before
+    await grant_tokens(rig.engine, a.user_id)  # with a token it still works: tokens move no money
+    assert (await post_bid(rig.client, a, drop, 1, use_free_token=True)).json()["paidWith"] == "FREE_TOKEN"
+
+
+async def test_flag_off_is_checked_before_the_status_cache(rig: ApiRig, clean_db: DbUrls) -> None:
+    drop = await live_drop(rig.engine)
+    (a,) = await _bidders(rig, drop, 1)
+    await _set_drop(rig, drop, "UPDATE drops SET status = 'CLOSED', closed_at = deadline_at WHERE id = :d")
+    _problem(await post_bid(rig.client, a, drop, 1), "NOT_LIVE")  # now cached as final
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=False)
+    clear_flag_cache()
+    _problem(await post_bid(rig.client, a, drop, 1), "FLAG_OFF")
 
 
 async def test_token_requested_none_usable_falls_back_to_balance(rig: ApiRig) -> None:

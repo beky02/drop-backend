@@ -36,5 +36,6 @@ telebirr auth-code login, ES256 access tokens, refresh rotation with reuse detec
 
 **B06 rate limits** (ADR-011): `POST /auth/telebirr` per client IP, then a per-process cap on telebirr exchanges
 in flight (`service.login(..., exchange_slot=)`: 503 + `Retry-After` before the call). `POST /auth/refresh` per
-client IP, then per session via `service.session_of_refresh_token` (an unlocked lookup), so a 429 never uses
-the token. The client IP comes from `TRUSTED_PROXY_IPS` (uvicorn's `ProxyHeadersMiddleware` in `create_app`).
+the token's state (`service.refresh_token_state`, an unlocked lookup, so a 429 never uses the token): an unknown
+token per client IP, an unused token of a live session per session, a used token never (reuse detection must
+always fire: security review M1). The client IP comes from `TRUSTED_PROXY_IPS` (uvicorn's `ProxyHeadersMiddleware` in `create_app`).

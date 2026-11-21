@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -18,7 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.core.limits import addis_day_key
+from app.core.limits import addis_day_key, addis_month_key
 from app.modules.bids import repo as bids_repo
 from app.modules.invariants.interface import check_all
 from app.shared.db import LOCK_TIMEOUT_SQLSTATE, create_engine, db_now_ms, snapshot, sqlstate_of, tx
@@ -91,16 +92,17 @@ async def _locked(side: AsyncEngine, sql: str, params: dict[str, Any]) -> bool:
 
 # ------------------------------------------------------------------ lock order
 async def test_bids_take_locks_in_order(rig: ApiRig, side: AsyncEngine) -> None:
-    """drop → registration → wallet → spend_counters (CLAUDE.md rule 3). Hold each in turn: the bid waits on
-    it while already holding every earlier lock, and none after it."""
+    """drop → registration → wallet → spend_counters, day before month (CLAUDE.md rule 3). Hold each in turn:
+    the bid waits on it while already holding every earlier lock, and none after it."""
     drop = await live_drop(rig.engine)
     (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1)
     async with tx(rig.engine) as conn:  # the counter rows exist, so the bid's upsert locks them
         now = await db_now_ms(conn)
-        await conn.execute(
-            text("INSERT INTO spend_counters (user_id, period, spent_santim) VALUES (:u, :p, 0)"),
-            {"u": a.user_id, "p": addis_day_key(now)},
-        )
+        for period in (addis_day_key(now), addis_month_key(now)):
+            await conn.execute(
+                text("INSERT INTO spend_counters (user_id, period, spent_santim) VALUES (:u, :p, 0)"),
+                {"u": a.user_id, "p": period},
+            )
     rows = {
         "drop": ("SELECT 1 FROM drops WHERE id = :d", {"d": drop}),
         "registration": (
@@ -108,10 +110,8 @@ async def test_bids_take_locks_in_order(rig: ApiRig, side: AsyncEngine) -> None:
             {"d": drop, "u": a.user_id},
         ),
         "wallet": ("SELECT 1 FROM wallets WHERE user_id = :u", {"u": a.user_id}),
-        "counters": (
-            "SELECT 1 FROM spend_counters WHERE user_id = :u AND period LIKE 'D:%'",
-            {"u": a.user_id},
-        ),
+        "day": ("SELECT 1 FROM spend_counters WHERE user_id = :u AND period LIKE 'D:%'", {"u": a.user_id}),
+        "month": ("SELECT 1 FROM spend_counters WHERE user_id = :u AND period LIKE 'M:%'", {"u": a.user_id}),
     }
     order = list(rows)
     bid_number = 1
@@ -210,7 +210,25 @@ async def test_same_key_after_being_outbid_still_one_bid(rig: ApiRig, side: Asyn
         mine = (
             await conn.execute(text("SELECT count(*) FROM bids WHERE user_id = :u"), {"u": a.user_id})
         ).scalar_one()
-    assert mine == 1
+        debits = (
+            await conn.execute(
+                text("SELECT count(*) FROM ledger_entries WHERE type = 'BID_DEBIT' AND user_id = :u"),
+                {"u": a.user_id},
+            )
+        ).scalar_one()
+        wallet = (
+            await conn.execute(
+                text("SELECT balance_santim FROM wallets WHERE user_id = :u"), {"u": a.user_id}
+            )
+        ).scalar_one()
+        spent = (
+            await conn.execute(
+                text("SELECT max(spent_santim) FROM spend_counters WHERE user_id = :u"), {"u": a.user_id}
+            )
+        ).scalar_one()
+    assert (mine, debits, wallet, spent) == (1, 1, 50_000 - 200, 200)  # charged once, for one bid
+    async with snapshot(rig.engine) as conn:
+        assert await check_all(conn) == []
 
 
 async def test_same_key_two_drops_concurrent_one_bid(rig: ApiRig, side: AsyncEngine) -> None:
@@ -234,6 +252,9 @@ async def test_same_key_two_drops_concurrent_one_bid(rig: ApiRig, side: AsyncEng
 
 
 async def test_two_token_bids_one_token(rig: ApiRig, side: AsyncEngine) -> None:
+    """Two token bids at once with one token: one uses it, the other pays from the balance (never both the
+    token, never neither). This shows the outcome, not `SKIP LOCKED` itself: a plain `FOR UPDATE` would end
+    the same way after a wait."""
     d1, d2 = await live_drop(rig.engine), await live_drop(rig.engine)
     (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, d1, 1)
     async with tx(rig.engine) as conn:
@@ -277,3 +298,37 @@ async def test_rejection_recorded_after_drop_lock_released(
     resp = await post_bid(rig.client, spectator, drop, 1)
     assert resp.json()["code"] == "NOT_REGISTERED"
     assert seen == [False]  # the drop row was free while the attempt was written
+
+
+# ------------------------------------------------------------------ the clock is read under the drop lock
+async def test_bid_waiting_on_drop_lock_past_deadline_is_too_late(rig: ApiRig, side: AsyncEngine) -> None:
+    """ADR-002 pinned (concurrency review M1): a bid that waits on the drop row across the deadline is decided
+    on the clock read after the lock (TOO_LATE), never on one read before it (it would be accepted)."""
+    drop = await live_drop(rig.engine, deadline_in=timedelta(milliseconds=800))
+    (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1)
+    async with side.connect() as holder:
+        await holder.begin()
+        await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        task = asyncio.create_task(post_bid(rig.client, a, drop, 1))
+        await _wait_for_waiters(side, 1)
+        await asyncio.sleep(1.1)  # past the deadline while the bid waits; the holder does not close
+        await holder.rollback()
+    resp = await task
+    assert resp.status_code == 409 and resp.json()["code"] == "TOO_LATE", resp.text
+    assert resp.json()["lateByMs"] >= 100
+
+
+async def test_break_committed_during_the_lock_wait_is_seen(rig: ApiRig, side: AsyncEngine) -> None:
+    """Money/concurrency review M2: `user_limits` is read under the drop lock, so a break committed while the
+    bid waited for the row stops it (ON_BREAK), as the spec asks."""
+    drop = await live_drop(rig.engine)
+    (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1)
+    async with side.connect() as holder:
+        await holder.begin()
+        await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        task = asyncio.create_task(post_bid(rig.client, a, drop, 1))
+        await _wait_for_waiters(side, 1)
+        resp = await rig.client.post("/v1/me/break", json={"duration": "24h"}, headers=a.headers())
+        assert resp.status_code == 200, resp.text
+        await holder.rollback()
+    assert (await task).json()["code"] == "ON_BREAK"

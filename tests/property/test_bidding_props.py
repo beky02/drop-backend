@@ -53,6 +53,7 @@ ladders = st.one_of(
     ladder=ladders,
     max_s=st.integers(60, 10_800),
     users=st.lists(st.booleans(), min_size=1, max_size=8),
+    paused_ms=st.integers(0, 3_600_000),
     taps=st.lists(
         st.tuples(st.integers(0, 7), st.integers(0, 400_000), st.integers(-2, 2)), min_size=1, max_size=120
     ),
@@ -63,13 +64,16 @@ def test_random_bid_streams_keep_the_invariants(
     ladder: tuple[Santim, ...],
     max_s: int,
     users: list[bool],
+    paused_ms: int,
     taps: list[tuple[int, int, int]],
 ) -> None:
     started = 1_800_000_000_000
-    drop = Drop(started, phases, max_s, ladder, start_deadline(started, phases, max_s))
-    stop = hard_stop(started, 0, max_s)
+    # a pause before the first bid (B07 resumes add to paused_total_ms): the clock and the stop move with it
+    drop = Drop(started, phases, max_s, ladder, start_deadline(started, phases, max_s) + paused_ms)
+    stop = hard_stop(started, paused_ms, max_s)
     members = {i: Member(registered) for i, registered in enumerate(users)}
-    now = started
+    now = started + paused_ms
+    drop.deadline = min(drop.deadline, stop)
     for user_index, gap, wrong_by in taps:
         user = user_index % len(users)
         now += gap
@@ -94,7 +98,7 @@ def test_random_bid_streams_keep_the_invariants(
         assert member.registered and drop.leader != user and now < before
         assert slot.bid_number == member.bids_used + 1 <= len(ladder)
         assert slot.fee_santim == ladder[slot.bid_number - 1]
-        _, after = new_deadline(started, 0, before, now, phases, max_s)
+        _, after = new_deadline(started, paused_ms, before, now, phases, max_s)
         assert before <= after <= stop  # never shorter, never past the safety stop
         drop.deadline, drop.leader = after, user
         drop.accepted.append((user, now))

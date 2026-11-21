@@ -266,9 +266,8 @@ async def assert_can_play(conn: AsyncConnection, user_id: uuid.UUID, now: dateti
 
 @dataclass(frozen=True, slots=True)
 class BidLimits:
-    """A user's `user_limits` row as the bid path reads it, once and without a lock, **before** the drop lock
-    (B06): it keeps a round trip out of the locked transaction. Unlocked anyway (B04 decision 4), so a change
-    committed between this read and the bid is the same race as one committed just after it."""
+    """A user's `user_limits` row as the bid path reads it: once and without a lock (B04 decision 4), inside
+    the bid transaction after the registration lock, for both the play gate and the spend counters (B06)."""
 
     state: LimitState
     break_until: datetime | None

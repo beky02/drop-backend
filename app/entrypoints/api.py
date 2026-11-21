@@ -175,7 +175,11 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
         res = resources or await build_resources(settings)
         app.state.engine, app.state.telebirr, app.state.jwt_keys = res.engine, res.telebirr, res.jwt_keys
         app.state.admin_keys = res.admin_keys
-        app.state.limiter = RateLimiter(res.redis, op_timeout_s=settings.redis_op_timeout_ms / 1000)
+        app.state.limiter = RateLimiter(
+            res.redis,
+            op_timeout_s=settings.redis_op_timeout_ms / 1000,
+            key_secret=settings.rate_limit_key_secret.encode("utf-8"),
+        )
         app.state.telebirr_in_flight = InFlightCap(settings.telebirr_max_in_flight)
         try:
             yield

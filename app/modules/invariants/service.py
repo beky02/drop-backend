@@ -179,6 +179,20 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
            OR d.leader_user_id IS DISTINCT FROM t.user_id
         """,
     ),
+    # B06 (money review L5): a used token belongs to a FREE_TOKEN bid of its owner, and a token bid's token is
+    # the bidder's and names that bid
+    "free_token_link": (
+        "error",
+        """
+        SELECT t.id::text FROM free_tokens t LEFT JOIN bids b ON b.id = t.used_bid_id
+        WHERE t.used_bid_id IS NOT NULL
+          AND (b.id IS NULL OR b.user_id <> t.user_id OR b.paid_with <> 'FREE_TOKEN'
+               OR b.free_token_id IS DISTINCT FROM t.id)
+        UNION ALL
+        SELECT b.id::text FROM bids b JOIN free_tokens t ON t.id = b.free_token_id
+        WHERE t.user_id <> b.user_id OR t.used_bid_id IS DISTINCT FROM b.id
+        """,
+    ),
     # refunds may legitimately pass the ETB 1,000 cap (plan K1); worth a look, not an alert
     "balance_above_cap": (
         "warning",
@@ -194,8 +208,10 @@ def _violation(kind: str, severity: Severity, ids: Sequence[str]) -> Violation |
 
 
 async def _bid_chain(conn: AsyncConnection) -> list[str]:
-    """Drops whose bid chain doesn't verify: seq gaps, broken links, a hash that doesn't recompute, or a
-    `deadline_after` that goes down (a bid never shortens the clock)."""
+    """Drops whose bid chain doesn't verify: seq gaps, broken links, a hash that doesn't recompute, a
+    `deadline_after` that goes down (a bid never shortens the clock), or (B06 concurrency review M1) an
+    `accepted_at` that goes down or isn't before the deadline the previous bid left (ADR-002: the clock is
+    read under the drop lock, so accepted bids are in time order and each was in time)."""
     rows = await conn.execute(
         text(
             "SELECT b.drop_id, b.seq, b.handle, b.bid_number, b.accepted_at, b.deadline_after, "
@@ -209,15 +225,18 @@ async def _bid_chain(conn: AsyncConnection) -> list[str]:
     expected_seq = 1
     prev_hash: bytes | None = None
     prev_deadline = None
+    prev_accepted = None
     for drop_id, seq, handle, bid_number, accepted_at, deadline_after, prev_b, hash_b, genesis in rows:
         did = str(drop_id)
         if did != current:
             current, expected_seq, prev_hash = did, 1, None if genesis is None else bytes(genesis)
-            prev_deadline = None
+            prev_deadline = prev_accepted = None
         prev_b, hash_b = bytes(prev_b), bytes(hash_b)
         link_ok = seq == expected_seq and (prev_hash is None or prev_b == prev_hash)
         link_ok = link_ok and (prev_deadline is None or deadline_after >= prev_deadline)
-        prev_deadline = deadline_after
+        link_ok = link_ok and (prev_deadline is None or accepted_at < prev_deadline)
+        link_ok = link_ok and (prev_accepted is None or accepted_at >= prev_accepted)
+        prev_deadline, prev_accepted = deadline_after, accepted_at
         try:
             hash_ok = (
                 hn(prev_b.hex(), did, int(seq), handle, int(bid_number), iso_ms(accepted_at)) == hash_b.hex()

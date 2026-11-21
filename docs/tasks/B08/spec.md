@@ -28,6 +28,11 @@ Live updates for players and spectators that match `contracts/ws-events.schema.j
     and can arrive out of order when bids commit close together: **apply a `you` only if its `seq` isn't older
     than the last one applied**, and say so to the frontend.
   - Build the snapshot's `you` with `app.modules.bids.interface.you_payload`.
+  - The gateway reads client IPs the way the API does (ADR-011): uvicorn's `ProxyHeadersMiddleware` inside the
+    app with `TRUSTED_PROXY_IPS`, and `--no-proxy-headers` (`tools/dev.sh` still starts the gateway with
+    uvicorn's default) and `--no-access-log`.
+  - Join/leave are limited per user (20/min), so N accounts can still cause N × 20 `registered` events a
+    minute on one drop: coalesce `registered` per drop (latest count) before fanning out.
 
 ## Acceptance criteria
 1. Contract tests: every message type produced in tests validates against the schema.

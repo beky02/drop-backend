@@ -207,8 +207,9 @@ async def test_bids_at_t_minus_5ms_race_the_closer(rig: ApiRig, side: AsyncEngin
         responses, closed_at_t = await asyncio.gather(burst(), closer())
         await _check_round(rig, drop, t, responses)
         n_accepted = sum(r.status_code == 201 for r in responses)
-        assert not (closed_at_t and n_accepted), "closed at T and yet a bid was accepted"
-        outcomes.append("closed_at_T" if closed_at_t else "extended")
+        # the closer closed at T exactly when no bid got in before it: never both, never neither
+        assert closed_at_t == (n_accepted == 0), (closed_at_t, n_accepted)
+        outcomes.append("extended" if n_accepted else "closed_at_T")
         async with rig.engine.connect() as conn:
             first = (
                 await conn.execute(

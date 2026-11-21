@@ -153,8 +153,8 @@ async def test_b06_flows_log_no_pii(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """B06: accepted, rejected and replayed bids, token bids, the rate limits (429), the login in-flight cap
-    (503) and a Redis outage warning: no MSISDN, name, token, client IP or rate-limit key in the logs."""
+    """B06: accepted, rejected and replayed bids, token bids, the rate limits (429) and a Redis outage
+    warning: no MSISDN, name, token, client IP or rate-limit key in the logs."""
     await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
     rig, lifespan = await start_api(
         app_engine,

@@ -201,5 +201,6 @@ async def test_500_users_random_bids_60s_invariants_hold(rig: ApiRig, readonly_e
             "SELECT (payload->>'seq')::int AS seq FROM outbox WHERE topic = :topic "
             "AND payload->>'type' = 'bid' ORDER BY id"
         )
-        assert sorted(e.seq for e in events) == list(range(1, len(bids) + 1))
+        # in seq order: each event is written under the drop lock
+        assert [e.seq for e in events] == list(range(1, len(bids) + 1))
     assert len(bids) > 500, codes  # the load really happened

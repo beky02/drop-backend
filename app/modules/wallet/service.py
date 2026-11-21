@@ -7,8 +7,9 @@ All run **inside the caller's transaction** (`async with tx() as conn`) and neve
 3. check never-negative (`INSUFFICIENT_FUNDS` + `shortfallSantim`) or the cap (`BALANCE_CAP`);
 4. insert one ledger row with before/after and `wallet_version`, and update the `wallets` projection.
 
-**Bids and entry fees go through `spend()`**: debit + `limits.charge_counters` in one savepoint. A rejection
-(INSUFFICIENT_FUNDS, LIMIT_REACHED_*) rolls the savepoint back, so a caller that catches it and commits
+**Bids and entry fees go through `spend()`**: wallet lock and balance check, then `limits.charge_counters`,
+then the ledger row (B06 order), in one savepoint. Every rejection (INSUFFICIENT_FUNDS, LIMIT_REACHED_*) is
+raised before anything is written, and the savepoint covers the rest, so a caller that catches it and commits
 (e.g. a rejected `bid_attempts` row) never charges the user; a replay skips the counters, so a retry never
 counts twice. Plain `debit()` is for flows without spend limits (returns, admin adjustments).
 
@@ -259,7 +260,18 @@ async def debit(
     return await _debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key)
 
 
-async def _debit(
+@dataclass(frozen=True, slots=True)
+class _DebitPlan:
+    """A debit checked under the wallet lock and not booked yet."""
+
+    value: int
+    type_: LedgerType
+    ref_type: RefType
+    current: int
+    version: int
+
+
+async def _plan_debit(
     conn: AsyncConnection,
     user_id: uuid.UUID,
     amount: Santim,
@@ -269,7 +281,8 @@ async def _debit(
     idem_key: str,
     *,
     fresh_key: bool = False,
-) -> LedgerEntry:
+) -> _DebitPlan | LedgerEntry:
+    """Lock the wallet, return the stored entry on a replay, else check the balance (INSUFFICIENT_FUNDS)."""
     value, type_, ref_type = _validate(amount, type_, ref_type, DEBIT_TYPES, idem_key)
     locked = await repo.lock_wallet(conn, user_id)
     if locked is not None and not fresh_key:
@@ -281,17 +294,38 @@ async def _debit(
     current, version = locked or (0, 0)
     if current < value:
         raise ProblemError(ErrorCode.INSUFFICIENT_FUNDS, 409, shortfallSantim=value - current)
+    return _DebitPlan(value, type_, ref_type, current, version)
+
+
+async def _book_debit(
+    conn: AsyncConnection, user_id: uuid.UUID, plan: _DebitPlan, ref_id: uuid.UUID, idem_key: str
+) -> LedgerEntry:
     return await _book(
         conn,
         user_id=user_id,
-        type_=type_,
-        signed_amount=-value,
-        before=current,
-        version=version,
-        ref_type=ref_type,
+        type_=plan.type_,
+        signed_amount=-plan.value,
+        before=plan.current,
+        version=plan.version,
+        ref_type=plan.ref_type,
         ref_id=ref_id,
         idem_key=idem_key,
     )
+
+
+async def _debit(
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    amount: Santim,
+    type_: LedgerType,
+    ref_type: RefType,
+    ref_id: uuid.UUID,
+    idem_key: str,
+) -> LedgerEntry:
+    plan = await _plan_debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key)
+    if isinstance(plan, LedgerEntry):
+        return plan
+    return await _book_debit(conn, user_id, plan, ref_id, idem_key)
 
 
 async def spend(
@@ -316,15 +350,21 @@ async def spend(
 
     The bid path (B06) keeps round trips out of its locked transaction with three options:
     - `limits`: the effective limits it already read (`limits.read_for_bid(...).effective(now)`);
-    - `savepoint=False`: no savepoint. **Only** for a caller whose transaction rolls back on any error this
-      raises (the bid transaction never catches one and commits), because without the savepoint a
-      LIMIT_REACHED_* leaves the debit and the counter charge in the transaction until it rolls back;
-    - `fresh_key=True`: the key holds an id generated in this transaction (`bid:<uuid7>`), so it can't have
-      been booked: no replay lookup. If it somehow had been, the insert fails on UNIQUE
-      `(user_id, idempotency_key)` (an error, never a second charge).
+    - `savepoint=False`: no savepoint (two round trips). Every refusal (INSUFFICIENT_FUNDS, LIMIT_REACHED_*)
+      is raised before anything is written (the counters are charged, and given back on a breach, before the
+      ledger row), so no ProblemError leaves a partial booking. A database error aborts the PostgreSQL
+      transaction, so it can't be committed either. Still meant for the bid transaction, which rolls back on
+      any error;
+    - `fresh_key=True`: only for `BID_DEBIT` with the key `bid:<ref_id>`, where `ref_id` was made in this
+      transaction (a uuid7), so it can't have been booked: no replay lookup. If it somehow had been, the
+      insert fails on UNIQUE `(user_id, idempotency_key)` (an error, never a second charge).
     """
     if LedgerType(type_) not in SPEND_TYPES:
         raise ValueError(f"{type_} is not a spend type (use debit())")
+    if fresh_key and (LedgerType(type_) is not LedgerType.BID_DEBIT or idem_key != f"bid:{ref_id}"):
+        raise ValueError(
+            "fresh_key is only for BID_DEBIT keyed bid:<ref_id> (an id made in this transaction)"
+        )
     if not savepoint:
         return await _spend(conn, user_id, amount, type_, ref_type, ref_id, idem_key, now, limits, fresh_key)
     async with conn.begin_nested():
@@ -343,10 +383,13 @@ async def _spend(
     limits: EffectiveLimits | None,
     fresh_key: bool,
 ) -> SpendResult:
-    entry = await _debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key, fresh_key=fresh_key)
-    if entry.replayed:
-        return SpendResult(entry, None)
+    plan = await _plan_debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key, fresh_key=fresh_key)
+    if isinstance(plan, LedgerEntry):  # a replay: booked (and counted) the first time
+        return SpendResult(plan, None)
+    # B06: the counters before the ledger row, so every refusal (INSUFFICIENT_FUNDS above, LIMIT_REACHED_*
+    # here, which gives its charge back) is raised before anything is written
     snapshot = await charge_counters(conn, user_id, Santim(int(amount)), now, limits=limits)
+    entry = await _book_debit(conn, user_id, plan, ref_id, idem_key)
     return SpendResult(entry, snapshot)
 
 

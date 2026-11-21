@@ -12,12 +12,15 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from app.shared.config import Settings
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ratelimit import (
+    SWEEP_EVERY_S,
     Decision,
     InFlightCap,
     MemoryWindows,
     Policy,
     RateLimiter,
+    _key,
     limits_from_settings,
+    rate_subject,
     retry_after_s,
 )
 
@@ -86,12 +89,47 @@ def test_memory_is_bounded() -> None:
     mem = MemoryWindows(max_keys=5, clock=clock)
     for i in range(5):
         mem.hit(f"k{i}", BID)
-    clock.advance(1)  # all expired
+    clock.advance(SWEEP_EVERY_S)  # all expired, and a sweep is due
     mem.hit("new", BID)
     assert len(mem) == 1  # swept
     for i in range(10):
         mem.hit(f"live{i}", THREE_PER_10S)
     assert len(mem) == 5  # oldest dropped, never more than the bound
+
+
+def test_full_sweep_runs_at_most_once_per_second() -> None:
+    """Security review L1: when full, a new subject drops the oldest window (O(1)); expired ones are swept at
+    most once per `SWEEP_EVERY_S`, so a flood of subjects can't make every request O(n)."""
+    clock = FakeClock()
+    mem = MemoryWindows(max_keys=3, clock=clock)
+    clock.advance(SWEEP_EVERY_S)
+    mem.hit("a", BID)  # a sweep runs here (nothing expired)
+    mem.hit("b", THREE_PER_10S)
+    mem.hit("c", THREE_PER_10S)
+    clock.advance(0.8)  # "a" (700 ms) expired, but the next sweep isn't due
+    mem.hit("d", THREE_PER_10S)
+    assert len(mem) == 3  # "a" dropped as the oldest, not by a sweep
+
+
+def test_subject_hash_is_keyed() -> None:
+    """Security review L4: without the secret, a key can't be matched to an IP by enumerating addresses."""
+    assert _key(BID, "203.0.113.7", b"one") != _key(BID, "203.0.113.7", b"two")
+    assert _key(BID, "203.0.113.7", b"one") == _key(BID, "203.0.113.7", b"one")
+    assert "203.0.113.7" not in _key(BID, "203.0.113.7", b"one")
+
+
+@pytest.mark.parametrize(
+    ("host", "subject"),
+    [
+        ("203.0.113.7", "203.0.113.7"),
+        ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
+        ("2001:db8:1:2:ffff::1", "2001:db8:1:2::/64"),  # same /64 → same bucket
+        ("::ffff:203.0.113.7", "203.0.113.7"),
+        ("unknown", "unknown"),
+    ],
+)
+def test_rate_subject_keys_ipv6_by_64(host: str, subject: str) -> None:
+    assert rate_subject(host) == subject
 
 
 # ------------------------------------------------------------------ limiter + fallback

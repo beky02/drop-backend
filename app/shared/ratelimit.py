@@ -7,7 +7,9 @@
 - **Redis down or slow** (`op_timeout_s`, 100 ms by default): this process's in-memory windows answer instead,
   with the same limits, for `circuit_s` (1 s); then Redis is tried again. Never unlimited, never a 500. With N
   API processes the fallback allows up to N× the limit. One warning per outage, without keys.
-- **Keys** are `rl:<policy>:<blake2b(subject)>`: no raw IP or id in Redis or in logs.
+- **Keys** are `rl:<policy>:<keyed blake2b(subject)>` (`RATE_LIMIT_KEY_SECRET`): no IP or id can be read
+  back from Redis, and nothing about them is logged. IPv6 clients are keyed by their /64 (one subscriber's
+  prefix), IPv4-mapped addresses by the IPv4 address.
 
 Call `enforce(request, policy, subject)` in a route **after authentication and before any transaction**: a 429
 (`RATE_LIMITED`, `Retry-After` in whole seconds, at least 1) means nothing was changed or stored.
@@ -20,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import ipaddress
 import math
 import time
 from collections import OrderedDict
@@ -39,6 +42,7 @@ from app.shared.logging import get_logger
 log = get_logger(__name__)
 
 MEMORY_MAX_KEYS: Final = 100_000
+SWEEP_EVERY_S: Final = 1.0  # a full sweep of expired windows at most this often (security review L1)
 
 # INCR the window; the first hit sets its expiry. A key that somehow has no TTL gets one
 # (never limited forever).
@@ -92,6 +96,7 @@ class MemoryWindows:
     full, the oldest are dropped (a dropped window only makes a limit looser for that one subject)."""
 
     def __init__(self, max_keys: int = MEMORY_MAX_KEYS, clock: Callable[[], float] = time.monotonic) -> None:
+        self._last_sweep = clock()
         # key → (count, reset_at, the token of the hit that opened the window)
         self._windows: OrderedDict[str, tuple[int, float, str | None]] = OrderedDict()
         self._max_keys = max_keys
@@ -116,14 +121,18 @@ class MemoryWindows:
         return _decide(count + 1, policy.limit, remaining_ms)
 
     def _sweep(self, now: float) -> None:
-        for k in [k for k, (_, reset_at, _) in self._windows.items() if reset_at <= now]:
-            del self._windows[k]
+        """O(1) per hit when full: drop the oldest window; the full O(n) sweep of expired ones runs at most
+        once per `SWEEP_EVERY_S`, so a flood of new subjects can't block the event loop on every request."""
+        if now - self._last_sweep >= SWEEP_EVERY_S:
+            self._last_sweep = now
+            for k in [k for k, (_, reset_at, _) in self._windows.items() if reset_at <= now]:
+                del self._windows[k]
         while len(self._windows) > self._max_keys:
             self._windows.popitem(last=False)
 
 
-def _key(policy: Policy, subject: str) -> str:
-    digest = hashlib.blake2b(subject.encode("utf-8"), digest_size=16).hexdigest()
+def _key(policy: Policy, subject: str, secret: bytes) -> str:
+    digest = hashlib.blake2b(subject.encode("utf-8"), digest_size=16, key=secret).hexdigest()
     return f"rl:{policy.name}:{digest}"
 
 
@@ -136,7 +145,11 @@ class RateLimiter:
         circuit_s: float = 1.0,
         memory: MemoryWindows | None = None,
         clock: Callable[[], float] = time.monotonic,
+        key_secret: bytes = b"",
     ) -> None:
+        if len(key_secret) > 64:  # blake2b's key limit
+            key_secret = hashlib.sha256(key_secret).digest()
+        self._key_secret = key_secret
         self._redis = redis
         self._op_timeout_s = op_timeout_s
         self._circuit_s = circuit_s
@@ -152,7 +165,7 @@ class RateLimiter:
         return self._redis is None or self._clock() < self._skip_redis_until
 
     async def hit(self, policy: Policy, subject: str, *, token: str | None = None) -> Decision:
-        key = _key(policy, subject)
+        key = _key(policy, subject, self._key_secret)
         if not self.using_fallback:
             try:
                 async with asyncio.timeout(self._op_timeout_s):
@@ -269,9 +282,24 @@ def limits_of(conn: HTTPConnection) -> Limits:
     return limits
 
 
+def rate_subject(host: str) -> str:
+    """The per-IP limit subject: an IPv4 address, or the /64 of an IPv6 one (security review M4: a subscriber
+    gets a /64, so per-address keys would give unlimited buckets); IPv4-mapped IPv6 → the IPv4 address."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{ip}/64", strict=False))
+    return str(ip)
+
+
 def client_ip(conn: HTTPConnection) -> str:
-    """The client address as the trusted-proxy middleware left it (TRUSTED_PROXY_IPS; ADR-011)."""
-    return conn.client.host if conn.client is not None else "unknown"
+    """The client's rate-limit subject, from the address the trusted-proxy middleware left (TRUSTED_PROXY_IPS;
+    ADR-011)."""
+    return rate_subject(conn.client.host) if conn.client is not None else "unknown"
 
 
 async def enforce(conn: HTTPConnection, policy: Policy, subject: str, *, token: str | None = None) -> None:

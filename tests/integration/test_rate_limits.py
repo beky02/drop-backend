@@ -117,20 +117,41 @@ async def test_login_ip_over_limit(make_rig: Rig) -> None:
         await _over(rig, lambda: _login(rig, 2), lambda: _login(rig, 3))
 
 
-async def test_refresh_ip_over_limit_and_the_token_still_works(make_rig: Rig) -> None:
+async def test_refresh_unknown_tokens_limited_per_ip_valid_ones_not(make_rig: Rig) -> None:
+    """Security review M3: only unknown tokens (guessing) share a per-IP bucket, so one client behind a shared
+    carrier-NAT address can't lock everyone else out of refreshing."""
     async with make_rig(rate_limit_refresh_ip_count=LOW) as rig:
-        tokens = [(await _login(rig, n)).json()["refreshToken"] for n in range(3)]
+        token = (await _login(rig, 1)).json()["refreshToken"]
         refresh = rig.client.post
-        assert (await refresh("/v1/auth/refresh", json={"refreshToken": tokens[0]})).status_code == 200
+        assert (await refresh("/v1/auth/refresh", json={"refreshToken": "guess-1"})).status_code == 401
+        before = await snapshot_counts(rig.engine)
         await _over(
             rig,
-            lambda: refresh("/v1/auth/refresh", json={"refreshToken": tokens[1]}),
-            lambda: refresh("/v1/auth/refresh", json={"refreshToken": tokens[2]}),
+            lambda: refresh("/v1/auth/refresh", json={"refreshToken": "guess-2"}),
+            lambda: refresh("/v1/auth/refresh", json={"refreshToken": "guess-3"}),
         )
+        assert await snapshot_counts(rig.engine) == before
+        ok = await refresh("/v1/auth/refresh", json={"refreshToken": token})  # same IP, a real session
+        assert ok.status_code == 200, ok.text
+
+
+async def test_reuse_still_revokes_when_the_session_bucket_is_full(make_rig: Rig) -> None:
+    """Security review M1: someone holding a stolen chain can't keep the session bucket full to turn the
+    victim's reuse into a 429: a used token is never rate limited, so the session is revoked."""
+    async with make_rig(rate_limit_refresh_session_count=1) as rig:
+        stolen = (await _login(rig, 1)).json()["refreshToken"]
+        rotated = await rig.client.post("/v1/auth/refresh", json={"refreshToken": stolen})
+        assert rotated.status_code == 200  # the attacker's rotation fills the session bucket
+        newest = rotated.json()["refreshToken"]
+        _limited(await rig.client.post("/v1/auth/refresh", json={"refreshToken": newest}))  # bucket full
+        reuse = await rig.client.post("/v1/auth/refresh", json={"refreshToken": stolen})  # the victim's app
+        assert reuse.status_code == 401
+        async with rig.engine.connect() as conn:
+            revoked = (await conn.execute(text("SELECT revoke_reason FROM auth_sessions"))).scalar_one()
+        assert revoked == "REUSE_DETECTED"
         assert rig.redis is not None
-        await rig.redis.flushdb()  # the window ends
-        again = await refresh("/v1/auth/refresh", json={"refreshToken": tokens[2]})
-        assert again.status_code == 200, again.text  # the 429 didn't use the token (contract 0.4.0)
+        await rig.redis.flushdb()
+        assert (await rig.client.post("/v1/auth/refresh", json={"refreshToken": newest})).status_code == 401
 
 
 async def test_refresh_session_over_limit_and_the_token_still_works(make_rig: Rig) -> None:

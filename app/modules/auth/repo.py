@@ -67,6 +67,20 @@ async def session_id_for_token(conn: AsyncConnection, token_hash: bytes) -> uuid
     return None if value is None else uuid.UUID(str(value))
 
 
+async def token_state(conn: AsyncConnection, token_hash: bytes) -> tuple[uuid.UUID, bool] | None:
+    """B06: (session id, usable) of a refresh token, no lock. Usable = unused, session not revoked."""
+    row = (
+        await conn.execute(
+            text(
+                "SELECT t.session_id, t.used_at IS NULL AND s.revoked_at IS NULL AS usable "
+                "FROM refresh_tokens t JOIN auth_sessions s ON s.id = t.session_id WHERE t.token_hash = :h"
+            ),
+            {"h": token_hash},
+        )
+    ).first()
+    return None if row is None else (uuid.UUID(str(row.session_id)), bool(row.usable))
+
+
 async def lock_session(conn: AsyncConnection, session_id: uuid.UUID) -> SessionRow:
     row = (
         await conn.execute(

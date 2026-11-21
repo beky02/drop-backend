@@ -18,7 +18,8 @@ nightly"). **Task:** B03.
 | `bid_debit_link` | error | every `BID_DEBIT` has exactly one bid with matching user, fee and ref (TDD) |
 | `entry_fee_link` | error | a paid registration points at its own `ENTRY_FEE_DEBIT` of the same amount |
 | `drop_head_mismatch` | error | `drops.last_seq`, `last_bid_hash`, `leader_user_id` = the last bid |
-| `bid_hash_chain` | error | seqs 1..n, each `prev_hash` = previous `hash` (seq 1 = `genesis_hash` when set), each `hash` recomputes with `core.hashchain.hn` (TDD) |
+| `bid_hash_chain` | error | seqs 1..n, each `prev_hash` = previous `hash` (seq 1 = `genesis_hash` when set), each `hash` recomputes with `core.hashchain.hn` (TDD) ; `deadline_after` never decreases; B06: `accepted_at` never decreases and is before the previous bid's `deadline_after` |
+| `free_token_link` | error | B06: a used token belongs to a FREE_TOKEN bid of its owner that names it, and a token bid's token is the bidder's |
 | `audit_hash_chain` | error | `audit_log` chain verifies (`audit.verify_chain`) |
 | `balance_above_cap` | warning | balance > ETB 1,000 (refunds may do this, plan K1) |
 

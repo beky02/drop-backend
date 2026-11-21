@@ -11,7 +11,7 @@ Daily/monthly spend limits (Africa/Addis_Ababa), raise-after-24h, breaks; spend 
   - On a breach it gives the charge back (same transaction, same locks), then raises `LIMIT_REACHED_DAILY` / `LIMIT_REACHED_MONTHLY` (409): nothing is charged even if the caller catches it and commits (rows it created stay at 0; a rolled-back caller leaves none).
   - `limits`: effective limits the caller already read (the bid path); else they are read here.
   - `now` must be `db_now(conn)`.
-- **B06:** `read_for_bid(conn, user_id) -> BidLimits` reads every `user_limits` column once, unlocked and **before** the drop lock. `BidLimits.check_play(now)` is the play gate at the bid's `now`; `BidLimits.effective(now)` gives the limits for `charge_counters`. `spent_now(conn, user_id, now)` gives today's and this month's spend, for a token bid's `you`.
+- **B06:** `read_for_bid(conn, user_id) -> BidLimits` reads every `user_limits` column once, unlocked, inside the bid transaction after the registration lock. `BidLimits.check_play(now)` is the play gate at the bid's `now`; `BidLimits.effective(now)` gives the limits for `charge_counters`. `spent_now(conn, user_id, now)` gives today's and this month's spend, for a token bid's `you`.
 - `effective_limits(conn, user_id, now)`: `user_limits` (defaults ETB 300/day and ETB 2,000/month if there is no row). A pending raise counts once `pending_effective_at <= now` (`core.limits.settle`).
 - **B04:**
   - `PUT /me/limits` (consent-gated, Idempotency-Key) → `change_limits`, which runs `core.limits.apply_limit_change`.

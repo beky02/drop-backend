@@ -8,7 +8,7 @@ sent for two drops is "a different request" (422), never a replay of the other.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, BackgroundTasks, Request
 from fastapi.responses import JSONResponse
 
 from app.modules.auth.interface import ConsentedUserDep
@@ -38,6 +38,7 @@ async def place_bid(
         use_free_token=body.use_free_token,
         request_hash=request_hash("POST", f"/drops/{drop_id}/bids", body.model_dump(by_alias=True)),
     )
-    result = await service.place_bid(engine_of(request), cmd)
+    after = BackgroundTasks()  # the previous leader's `you`, once the response is sent
+    result = await service.place_bid(engine_of(request), cmd, defer=after.add_task)
     media = "application/json" if result.status_code < 400 else PROBLEM_MEDIA_TYPE
-    return JSONResponse(result.body, status_code=result.status_code, media_type=media)
+    return JSONResponse(result.body, status_code=result.status_code, media_type=media, background=after)

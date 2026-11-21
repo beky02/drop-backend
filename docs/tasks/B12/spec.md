@@ -32,6 +32,12 @@ Prove the system meets TDD §10 targets and is safe to pilot.
     Redis outage each process limits on its own (N processes → N× a limit).
   - Wire `app.modules.bids.interface.add_observer` to OpenTelemetry (lock wait, hold, tx time, rejections per
     code).
+  - The rate-limit items ADR-011 defers: failure-counted login limits per IP, a per-IP share of the telebirr
+    in-flight cap, answering NOT_REGISTERED without the drop lock, a single half-open Redis probe.
+  - Money hardening (B06 money review L4): a `BEFORE INSERT` trigger on `bids` checking the debit/token link
+    (BALANCE: a BID_DEBIT of the same user, `ref_id = NEW.id`, amount `-fee`; FREE_TOKEN: the bidder's token,
+    `used_bid_id = NEW.id`; the fee = `ladder[bid_number]`), if the hot-path budget allows it. The nightly
+    invariants (`bid_debit_link`, `bid_fee_wrong`, `free_token_link`) detect it today.
 - Observability: OTel traces on bid path, Grafana dashboards + alerts from TDD §10.2.
 - Runbooks in `docs/runbooks/` (engine failover, payment mismatch, cancel a drop, restore backup).
 

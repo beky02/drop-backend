@@ -73,6 +73,7 @@ def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEBIRR_NOTIFY_URL", "https://api.drop.et/v1/webhooks/telebirr/payment")
     monkeypatch.setenv("TELEBIRR_BASE_URL", "https://telebirr.example.et")
     monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2")  # B06: the load balancer
+    monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", "k" * 40)  # B06: keys the rate-limit hashes
 
 
 def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,6 +147,9 @@ def test_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValidationError, match="TRUSTED_PROXY_IPS must be set explicitly in staging"):
         Settings(_env_file=None)
     monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2")
+    with pytest.raises(ValidationError, match="RATE_LIMIT_KEY_SECRET must be set"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", "k" * 40)
     assert Settings(_env_file=None).telebirr_mode == "mock"
     monkeypatch.setenv("JWT_PRIVATE_KEY_PATH", "./tools/keys/dev_es256.pem")
     with pytest.raises(ValidationError, match="must not point at tools/keys/ in staging"):
@@ -288,3 +292,39 @@ async def test_engine_heartbeats_until_stopped() -> None:
     stop.set()
     beats = await asyncio.wait_for(task, timeout=1)
     assert beats >= 2
+
+
+@pytest.mark.parametrize(
+    ("value", "match"),
+    [
+        ("*", "must not be"),
+        ("0.0.0.0/0", "too wide"),
+        ("10.0.0.0/7", "too wide"),
+        ("::/0", "too wide"),
+        ("10.0.0.0/33", "IPs or CIDRs"),
+        ("lb.internal", "IPs or CIDRs"),
+        ("10.0.0.2, nonsense", "IPs or CIDRs"),
+    ],
+)
+def test_trusted_proxy_ips_must_be_narrow_networks_outside_dev(
+    monkeypatch: pytest.MonkeyPatch, value: str, match: str
+) -> None:
+    """B06 security review L2: a too-wide or unparsable entry would trust every hop or silently trust none."""
+    _production_env(monkeypatch)
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", value)
+    with pytest.raises(ValidationError, match=match):
+        Settings(_env_file=None)
+
+
+def test_trusted_proxy_ips_accepts_lb_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
+    _production_env(monkeypatch)
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2, 10.0.1.0/24, fd00::/48")
+    assert Settings(_env_file=None).trusted_proxy_ips.startswith("10.0.0.2")
+
+
+@pytest.mark.parametrize("value", ["dev-only-rate-limit-key", "short"])
+def test_rate_limit_key_secret_required_outside_dev(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    _production_env(monkeypatch)
+    monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", value)
+    with pytest.raises(ValidationError, match="RATE_LIMIT_KEY_SECRET"):
+        Settings(_env_file=None)

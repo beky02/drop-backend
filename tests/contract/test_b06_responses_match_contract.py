@@ -182,6 +182,7 @@ async def test_rate_limited_bodies_match_contract(
     low = {
         "rate_limit_login_ip_count": 1,
         "rate_limit_refresh_ip_count": 1,
+        "rate_limit_refresh_session_count": 1,
         "rate_limit_me_writes_count": 1,
         "rate_limit_registrations_count": 1,
     }
@@ -194,7 +195,12 @@ async def test_rate_limited_bodies_match_contract(
         r1 = await rig.client.post("/v1/auth/refresh", json={"refreshToken": token})
         check(contract, "POST", "/auth/refresh", r1, seen)
         r2 = await rig.client.post("/v1/auth/refresh", json={"refreshToken": r1.json()["refreshToken"]})
-        check(contract, "POST", "/auth/refresh", r2, seen)
+        check(contract, "POST", "/auth/refresh", r2, seen)  # 429 per session
+        assert r2.status_code == 429
+        for _ in range(2):  # unknown tokens share the per-IP bucket: 401, then 429
+            guess = await rig.client.post("/v1/auth/refresh", json={"refreshToken": "not-a-token"})
+            check(contract, "POST", "/auth/refresh", guess, seen)
+        assert guess.status_code == 429
         for route in ("/me/consent", "/me/preferences", "/me/limits", "/me/break"):
             (user,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1)
             await _me(rig, user, "/me/preferences" if route != "/me/preferences" else "/me/limits")
@@ -270,3 +276,37 @@ async def test_bid_request_schema_matches_code(
             resp = await rig.client.post(f"/v1/drops/{drop}/bids", json=body, headers=a.headers())
             refused = resp.status_code == 422 and resp.json()["code"] == "VALIDATION"
             assert allowed != refused, (body, allowed, resp.status_code, resp.text)
+
+
+async def test_bid_503_monthly_and_stored_409_match_contract(
+    make_rig: Callable[..., Any], contract: dict[str, Any], clean_db: DbUrls
+) -> None:
+    """Contract review L8: the bid 503 (a lock wait past `lock_timeout`: never recorded, `Retry-After`),
+    LIMIT_REACHED_MONTHLY, and a stored 409 replayed with the same body."""
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
+    seen: set[str] = set()
+    async with make_rig(rate_limit_bid_interval_ms=1, rate_limit_bid_user_count=10_000) as rig:
+        drop = await live_drop(rig.engine)
+        a, m = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2)
+        async with rig.engine.connect() as holder:  # longer than the 2 s lock_timeout
+            await holder.begin()
+            await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+            busy = await post_bid(rig.client, a, drop, 1)
+            await holder.rollback()
+        _check_bid(contract, busy, seen)
+        assert busy.status_code == 503 and busy.json()["code"] == "INTERNAL"
+        async with rig.engine.connect() as conn:
+            stored = (await conn.execute(text("SELECT count(*) FROM bid_attempts"))).scalar_one()
+        assert stored == 0  # a 503 is never a decision
+        async with tx(rig.engine) as conn:
+            await conn.execute(
+                text("INSERT INTO user_limits (user_id, monthly_limit_santim) VALUES (:u, 100)"),
+                {"u": m.user_id},
+            )
+        key = uuid.uuid4()
+        first = await post_bid(rig.client, m, drop, 1, key=key)
+        _check_bid(contract, first, seen)
+        again = await post_bid(rig.client, m, drop, 1, key=key)  # the stored 409
+        _check_bid(contract, again, seen)
+        assert again.json() == first.json() and first.json()["code"] == "LIMIT_REACHED_MONTHLY"
+    assert {f"POST {BIDS} 503", f"POST {BIDS} 409 LIMIT_REACHED_MONTHLY"} <= seen, sorted(seen)

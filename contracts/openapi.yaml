@@ -15,7 +15,8 @@ info:
       malformed → 422 `VALIDATION`.
     - Errors use `application/problem+json` with a stable `code` (see `ErrorCode`).
     - Request bodies are exact: unknown fields, `null` values and wrong JSON types (e.g. `"100"` for an
-      integer, `1` for a boolean) are refused with 422 `VALIDATION`. Field names are camelCase only.
+      integer, `1` for a boolean, `1.0` for an integer) are refused with 422 `VALIDATION`. Integers are sent
+      without a fraction. Field names are camelCase only.
     - Idempotency-Key: a retry with the same key and the same request returns the stored response (same
       status and body) and changes nothing. The same key with a different request (body, method or path)
       returns 422 `VALIDATION`. Keys are scoped to the authenticated user. Only successes are stored, and
@@ -36,8 +37,9 @@ info:
       that login, including current access tokens) and returns 401. Clients must run at most one refresh at a
       time (single-flight) and never retry a refresh with the same token. If a refresh response is lost (or
       any refresh returns 401), start over with `POST /auth/telebirr` and a fresh telebirr auth code. The one
-      exception: a refresh answered **429 or 503 did not use the token**, so retry it once with the same token
-      after `Retry-After`.
+      exception: a refresh answered by this API with a problem+json **429 `RATE_LIMITED` or 503 `INTERNAL`
+      carrying `Retry-After` did not use the token**, so retry it once with the same token after that delay. Any
+      other failure (a timeout, a gateway error without a problem body) may have used it: log in again.
     - Any authenticated endpoint returns 401 `UNAUTHENTICATED` for a missing, expired or revoked token, and
       403 `FORBIDDEN` when the account is suspended or closed. Sessions also end 30 days after login.
     - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy.
@@ -46,8 +48,9 @@ info:
     - Rate limits: over a limit → 429 `RATE_LIMITED` with `Retry-After` (whole seconds, at least 1). Nothing
       was changed or stored: retry after that delay with the same Idempotency-Key. Limited routes: bids (per
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
-      limited by the per-drop rule), `POST /auth/telebirr` and `POST /auth/refresh` (per client IP; refresh
-      also per session), `/me/*` writes (per user) and joining/leaving a drop (per user). Values are server
+      limited by the per-drop rule), `POST /auth/telebirr` (per client IP), `POST /auth/refresh` (per session;
+      unknown tokens per client IP; a reused token is never limited, so reuse detection always answers),
+      `/me/*` writes (per user) and joining/leaving a drop (per user). Values are server
       settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except anonymous `GET /drops` and `GET /drops/{dropId}`
       (requests without an Authorization header). Those two also send `Vary: Authorization`: with a token they
@@ -119,8 +122,9 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "503":
           description: >-
-            INTERNAL (too many telebirr exchanges in flight on this server; the auth code was not sent to
-            telebirr). Retry after `Retry-After` with the same code, or a fresh one if it expired.
+            INTERNAL: the server is briefly busy, e.g. too many telebirr exchanges in flight (the auth code was not
+            sent) or a lock wait timed out after the exchange (the code was used). Retry once after `Retry-After`
+            with the same code; if that answers 401, get a fresh code from the telebirr bridge and log in again.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -161,7 +165,24 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "429": { $ref: "#/components/responses/RateLimited" }
+        "429":
+          description: >-
+            RATE_LIMITED (per client IP or per session). The refresh token was **not used**: retry once with the
+            same token after `Retry-After`.
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503":
+          description: >-
+            INTERNAL: briefly busy (a lock wait timed out); the transaction rolled back and the token was **not
+            used**: retry once with the same token after `Retry-After`.
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "422":
           description: VALIDATION (missing, empty or too long refreshToken, or an unknown field)
           content:
@@ -535,8 +556,10 @@ paths:
         the same key returns the stored answer, 201 or 409, with the same status and body, even if things have
         changed since (e.g. a 409 INSUFFICIENT_FUNDS stays 409 after a top-up). Use a new key per tap, and reuse
         it only to retry a request whose answer you didn't get. 401, 403, 404, 422, 429 and 503 are never
-        stored: a retry is evaluated again. **Free tokens:** `useFreeToken: true` uses the token that expires
-        first. If none is usable, the bid is paid from the balance instead (at the same fee). A token bid
+        stored: a retry is evaluated again. Bid keys are their own namespace: a key used on another route isn't
+        compared with a bid's. **Free tokens:** `useFreeToken: true` uses the token that expires first. If none
+        is usable (or the only one is held by another of your bids at that moment), the bid is paid from the
+        balance instead (at the same fee), which needs paid bidding on (else 409 FLAG_OFF). A token bid
         moves no money: it doesn't count toward the spend limits, `spentSantim` doesn't include it, and
         `balanceAfterSantim` is the unchanged balance.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
@@ -573,7 +596,8 @@ paths:
             refresh `GET /drops/{dropId}/me`) | EXCLUDED | ON_BREAK (with breakUntil) | INSUFFICIENT_FUNDS (with
             shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY. FLAG_OFF (paid bidding, or free
             tokens for `useFreeToken: true`, is switched off) is checked before all of these and again when the
-            fee is paid. A retry with the same Idempotency-Key returns this stored response again.
+            fee is paid; while a flag is off it may answer even for a drop that doesn't exist. A retry with the
+            same Idempotency-Key returns this stored response again.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1147,7 +1171,7 @@ components:
     RateLimited:
       description: >-
         RATE_LIMITED: too many requests for this user, session, drop or client IP. Nothing was changed or stored;
-        retry after `Retry-After` with the same Idempotency-Key.
+        retry the same request after `Retry-After` (with the same Idempotency-Key where the route takes one).
       headers:
         Retry-After: { $ref: "#/components/headers/RetryAfter" }
       content:
@@ -1205,8 +1229,8 @@ components:
         status: { type: integer }
         code: { $ref: "#/components/schemas/ErrorCode" }
         detail: { type: string }
-        shortfallSantim: { type: integer, description: Only for INSUFFICIENT_FUNDS }
-        lateByMs: { type: integer, description: Only for TOO_LATE }
+        shortfallSantim: { type: integer, minimum: 1, description: Only for INSUFFICIENT_FUNDS }
+        lateByMs: { type: integer, minimum: 0, description: "Only for TOO_LATE: how long after the deadline the server decided" }
         breakUntil: { type: string, format: date-time, description: Only for ON_BREAK }
         reason:
           type: string
@@ -1542,7 +1566,8 @@ components:
         feesCollectedSantim:
           type: integer
           description: >-
-            Entry fees + bid fees of ACTIVE registrations. Gross of dispute refunds (none exist before B11);
+            Entry fees + bid fees paid from the balance, of ACTIVE registrations (free-token bids move no money and
+            aren't counted). Gross of dispute refunds (none exist before B11);
             refunded (postponed/cancelled) registrations are not counted.
         productCostSantim: { type: integer }
         fundingRatio:

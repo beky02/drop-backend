@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
@@ -291,6 +292,7 @@ def test_every_sql_check_has_a_detection_test() -> None:
         "bid_fee_wrong",
         "registration_spent_mismatch",
         "entry_fee_wrong",
+        "free_token_link",
     }
     assert set(SQL_CHECKS) == tested
 
@@ -416,3 +418,70 @@ async def test_invariants_cli_exit_codes(
     assert await run(clean_db.readonly) == 0
     await _tamper(migrator_engine, "wallets", "UPDATE wallets SET balance_santim = balance_santim + 1")
     assert await run(clean_db.readonly) == 1
+
+
+async def test_detects_free_token_used_by_someone_elses_or_a_balance_bid(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """B06 money review L5: a token marked used by a BALANCE bid (or another user's bid)."""
+    async with migrator_engine.begin() as conn:
+        bid = (
+            await conn.execute(
+                text("SELECT id, accepted_at FROM bids WHERE drop_id = :d AND seq = 1"),
+                {"d": seeded.drops["live"]},
+            )
+        ).one()
+        await conn.execute(
+            text(
+                "INSERT INTO free_tokens (id, user_id, granted_at, expires_at, used_bid_id, used_at) "
+                "VALUES (gen_random_uuid(), :u, :g, :e, :b, :t)"
+            ),
+            {
+                "u": seeded.users[5],
+                "b": bid.id,
+                "t": bid.accepted_at,
+                "g": bid.accepted_at - timedelta(days=1),
+                "e": bid.accepted_at + timedelta(days=30),
+            },
+        )
+    assert set(await _kinds(readonly_engine)) == {"free_token_link"}
+
+
+async def test_detects_bid_accepted_out_of_time_order(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """B06 concurrency review M1: a consistent chain (hashes recomputed) whose seq 2 was accepted before
+    seq 1, as a bid that read the clock before waiting on the drop lock would be."""
+    from app.core.hashchain import hn, iso_ms
+
+    drop = seeded.drops["live"]
+    async with migrator_engine.begin() as conn:
+        await conn.execute(text("ALTER TABLE bids DISABLE TRIGGER bids_append_only"))
+        rows = list(
+            await conn.execute(
+                text(
+                    "SELECT b.id, b.seq, b.handle, b.bid_number, b.accepted_at, d.genesis_hash FROM bids b "
+                    "JOIN drops d ON d.id = b.drop_id WHERE b.drop_id = :d ORDER BY b.seq"
+                ),
+                {"d": drop},
+            )
+        )
+        prev = bytes(rows[0].genesis_hash).hex()
+        for row in rows:
+            at = row.accepted_at
+            if row.seq == 2:
+                at = rows[0].accepted_at - timedelta(seconds=1)
+            digest = hn(prev, str(drop), row.seq, row.handle, row.bid_number, iso_ms(at))
+            await conn.execute(
+                text("UPDATE bids SET accepted_at = :at, prev_hash = :p, hash = :h WHERE id = :id"),
+                {"at": at, "p": bytes.fromhex(prev), "h": bytes.fromhex(digest), "id": row.id},
+            )
+            prev = digest
+        await conn.execute(text("ALTER TABLE bids ENABLE TRIGGER bids_append_only"))
+    await _tamper(
+        migrator_engine,
+        "drops",
+        "UPDATE drops SET last_bid_hash = :h WHERE id = :d",
+        {"h": bytes.fromhex(prev), "d": drop},
+    )
+    assert set(await _kinds(readonly_engine)) == {"bid_hash_chain"}
