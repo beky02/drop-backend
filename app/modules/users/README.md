@@ -1,8 +1,21 @@
 # modules/users
 
-Users upserted on telebirr open id; unique handles (Name_NN).
+Owns `users`, **including the preference columns** (plan D4: `modules/preferences` is folded in here).
+**Task:** B04 · **Status:** done. Import `app.modules.users.interface` only.
 
-**Task:** B04 · **Status:** stub (B01).
+- `upsert_from_telebirr(conn, identity, now)`. It is keyed on `telebirr_open_id`, and it refuses **before writing anything**:
+  - 401 `UNAUTHENTICATED`: the MSISDN isn't an Ethiopian mobile number. It is stored E.164 via `core.phone.normalize_msisdn`.
+  - 403 `AGE_RESTRICTED`: `core.eligibility.age_gate` fails. A DOB under 18, or no DOB and KYC < 2, on the Addis date of the DB clock. No row is created for a refused newcomer.
+  - 403 `FORBIDDEN`: the account is SUSPENDED or CLOSED.
 
-Layout when implemented: `router.py schemas.py service.py repo.py events.py interface.py tests/`.
-Other modules may import only `app.modules.users.interface` and `app.modules.users.events`.
+  New users get the handle `Name_NN`, with the base from the **first word** of the KYC name (`core.handles`) and a random NN. Insert uses `ON CONFLICT DO NOTHING`. If the open id now exists, a concurrent first login won and its row is used; otherwise the handle collided, so it retries with a wider number. KYC fields are refreshed on every login; the handle never changes.
+- `auth_state(conn, user_id)` → status + consent version. Used by `auth.current_user` and refresh.
+- `active_consented_user_ids(conn, after=, limit=)`: for batch jobs (free tokens).
+
+| Route | Gate | What |
+|---|---|---|
+| `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` + `free_tokens.count_usable`, in one REPEATABLE READ snapshot |
+| `POST /me/consent` | session | `version` must equal `CONSENT_VERSION` (else 422). Writes `consent_version`/`consent_at`. Audited once per version. 204 |
+| `PATCH /me/preferences` | consent | Subset update (strict types, no nulls, ≥ 1 field). `showMaskedPhone` changes are audited (TDD §8.2 "consent logged") |
+
+Writes run in one tx: lock the `users` row (`FOR NO KEY UPDATE`, so join/bid inserts that reference the user are never blocked) → Idempotency-Key replay → change → store the response → audit last.

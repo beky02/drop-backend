@@ -15,13 +15,22 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from starlette.requests import HTTPConnection
 
 from app.shared.config import get_settings
 
 LOCK_TIMEOUT = "2s"  # a stuck lock surfaces as an error instead of a pile-up of waiting requests
+
+# ADR-009: raised by the `require_feature_flag()` trigger (migration 0002) when a paid insert meets an OFF
+# flag. Callers map it to `FLAG_OFF`; `app.shared.errors` maps any that slip through. The kill switch relies
+# on READ COMMITTED (`tx()`): each statement sees the latest committed flag. A REPEATABLE READ money
+# transaction would see the flag as of its first statement, so never move money inside `snapshot()`.
+FLAG_OFF_SQLSTATE: Final = "DRF01"
+LOCK_TIMEOUT_SQLSTATE: Final = "55P03"  # lock_not_available: `lock_timeout` expired → 503 + Retry-After
 
 _engine: AsyncEngine | None = None
 
@@ -33,6 +42,7 @@ def create_engine(url: str, *, pool_size: int = 10, max_overflow: int = 10) -> A
         max_overflow=max_overflow,
         pool_pre_ping=True,
         isolation_level="READ COMMITTED",
+        hide_parameters=True,  # rule 11: bound values (MSISDNs, names) never appear in error messages or logs
     )
 
 
@@ -67,6 +77,36 @@ async def snapshot(engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
         async with conn.begin():
             await conn.execute(text("SET TRANSACTION READ ONLY"))
             yield conn
+
+
+def engine_of(conn: HTTPConnection) -> AsyncEngine:
+    """The app role engine the API process built at startup (`app.state.engine`; tests inject their own)."""
+    engine = getattr(conn.app.state, "engine", None)
+    if not isinstance(engine, AsyncEngine):
+        raise RuntimeError("app.state.engine is not set (create_app lifespan not run?)")
+    return engine
+
+
+def _driver_attr(exc: BaseException, name: str) -> str | None:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        value = getattr(current, name, None)
+        if isinstance(value, str):
+            return value
+        current = getattr(current, "orig", None) or current.__cause__
+    return None
+
+
+def sqlstate_of(exc: BaseException) -> str | None:
+    """The PostgreSQL SQLSTATE behind a SQLAlchemy/asyncpg error, if any (walks `.orig` and `__cause__`)."""
+    return _driver_attr(exc, "sqlstate")
+
+
+def constraint_of(exc: BaseException) -> str | None:
+    """The constraint name of an integrity error (safe to log: a schema name, never row data)."""
+    return _driver_attr(exc, "constraint_name")
 
 
 class DeploymentEnvMismatchError(RuntimeError):

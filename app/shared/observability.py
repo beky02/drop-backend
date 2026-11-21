@@ -58,7 +58,19 @@ def scrub_sentry_event(event: Any, _hint: Any) -> Any:
                 if h.lower() in _REDACTED_HEADERS:
                     headers[h] = REDACTED
     _drop_frame_vars(event)
+    _drop_exception_messages(event)
     return scrub(event)
+
+
+def _drop_exception_messages(event: dict[str, Any]) -> None:
+    """Exception messages can hold row data or inputs (names, DOBs) the phone redaction can't spot: keep
+    the type and the stack, drop the text (rule 11)."""
+    exception = event.get("exception")
+    values = exception.get("values") if isinstance(exception, dict) else None
+    if isinstance(values, list):
+        for value in values:
+            if isinstance(value, dict) and "value" in value:
+                value["value"] = REDACTED
 
 
 def scrub_sentry_breadcrumb(crumb: Any, _hint: Any) -> Any:

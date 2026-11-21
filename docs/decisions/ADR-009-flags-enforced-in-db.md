@@ -37,3 +37,16 @@ Rules for the trigger functions: `SET search_path = pg_catalog, pg_temp`, schema
   returns still succeed.
 - `FREE_TOKENS_ENABLED` and `PRIZE_FULFILLMENT_ENABLED` don't move ETB and stay app-enforced. B04 may add
   the same kind of trigger on `free_tokens` / `bids` (`paid_with = 'FREE_TOKEN'`) if it wants parity.
+
+## Amendment: `ADMIN_ADJUSTMENT` needs an approval (21 Nov 2026)
+Settles decision 1 in `docs/tasks/B04/report.md` (money review MEDIUM). `ADMIN_ADJUSTMENT` stays outside the
+flags (corrections must work with the flags off), but with only the B04 guards the app role could insert a
+positive one and mint money that `RETURN_TO_TELEBIRR_DEBIT` then pays out.
+
+- **B07**, in the migration that adds approval records, adds a `BEFORE INSERT` trigger on `ledger_entries`:
+  an `ADMIN_ADJUSTMENT` needs an approved record signed by two different admins that names the same user and
+  amount, and each approval backs at most one entry. Same rules as the other trigger functions (pinned
+  `search_path`, schema-qualified names, fail closed).
+- Until that migration exists, no code inserts `ADMIN_ADJUSTMENT`. Nothing in B04 does, and nothing may.
+- Rejected: a separate DB role (it would still trust whatever admin path holds it) and leaving the guard to
+  the API (rule 9 wants the database to refuse).

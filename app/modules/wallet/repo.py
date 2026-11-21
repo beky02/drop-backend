@@ -7,7 +7,11 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.shared.db import FLAG_OFF_SQLSTATE, sqlstate_of
+from app.shared.errors import ErrorCode, ProblemError
 
 _FIND_ENTRY_SQL = text(
     "SELECT id, user_id, type, amount_santim, balance_before_santim, balance_after_santim, "
@@ -74,8 +78,9 @@ async def insert_entry(
     wallet_version: int,
     reverses_entry_id: uuid.UUID | None,
 ) -> datetime:
-    created_at = (
-        await conn.execute(
+    """Insert one ledger row. A paid debit refused by the ADR-009 flag trigger raises 409 `FLAG_OFF`."""
+    try:
+        result = await conn.execute(
             text(
                 "INSERT INTO ledger_entries (id, user_id, type, amount_santim, balance_before_santim, "
                 "balance_after_santim, ref_type, ref_id, idempotency_key, wallet_version, reverses_entry_id) "
@@ -95,7 +100,11 @@ async def insert_entry(
                 "rev": reverses_entry_id,
             },
         )
-    ).scalar_one()
+    except DBAPIError as exc:
+        if sqlstate_of(exc) == FLAG_OFF_SQLSTATE:
+            raise ProblemError(ErrorCode.FLAG_OFF, 409) from None
+        raise
+    created_at = result.scalar_one()
     if not isinstance(created_at, datetime):  # pragma: no cover - asyncpg contract
         raise TypeError("created_at is not a datetime")
     return created_at

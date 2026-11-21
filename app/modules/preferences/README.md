@@ -1,8 +1,6 @@
 # modules/preferences
 
-Locale, reminders, SMS reminders, new-drop alerts, show masked phone (opt-in, default off).
-
-**Task:** B04 · **Status:** stub (B01).
-
-Layout when implemented: `router.py schemas.py service.py repo.py events.py interface.py tests/`.
-Other modules may import only `app.modules.preferences.interface` and `app.modules.preferences.events`.
+**Folded into `modules/users` in B04 (plan D4).** The preference columns (`locale`, `show_masked_phone`,
+`reminders_enabled`, `sms_reminders`, `new_drop_alerts`) live on `users`. TDD §12.1 forbids one module
+writing another's table, so `modules/users` owns them and serves `PATCH /me/preferences`. This package stays
+empty so the module list in KICKOFF still resolves.

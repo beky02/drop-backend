@@ -23,6 +23,7 @@ dependencies = [
     "opentelemetry-instrumentation-asyncpg>=0.49b0",
     "sentry-sdk>=2.19",
     "uuid-utils>=0.9",
+    "httpx>=0.28",  # B04: telebirr adapters and the dev mock server make outbound HTTP calls
 ]
 
 [dependency-groups]
@@ -31,7 +32,6 @@ dev = [
     "pytest-asyncio>=0.24",
     "hypothesis>=6.120",
     "testcontainers[postgres,redis]>=4.8",
-    "httpx>=0.28",
     "ruff>=0.8",
     "mypy>=1.13",
     "import-linter>=2.1",

@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 
 [ -f .env ] || { cp .env.example .env; echo "created .env from .env.example"; }
 
-docker compose up -d --wait postgres redis telebirr-mock sms-sink
+uv run --frozen python -m tools.dev_keys  # dev-only JWT / merchant / telebirr-mock keys (idempotent)
+DROP_UID="$(id -u)" DROP_GID="$(id -g)" docker compose up -d --wait postgres redis telebirr-mock sms-sink
 
 pids=()
 cleanup() {

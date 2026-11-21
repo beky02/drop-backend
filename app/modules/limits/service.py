@@ -15,18 +15,26 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core.breaks import BreakDuration, extend_break
 from app.core.clock import require_aware
-from app.core.limits import addis_day_key, addis_month_key, limit_check
+from app.core.hashchain import iso_ms
+from app.core.limits import (
+    DEFAULT_DAILY_LIMIT_SANTIM,
+    DEFAULT_MONTHLY_LIMIT_SANTIM,
+    LimitState,
+    addis_day_key,
+    addis_month_key,
+    apply_limit_change,
+    limit_check,
+    settle,
+)
 from app.core.money import Santim, require_int
 from app.modules.limits import repo
 from app.shared.errors import ErrorCode, ProblemError
-
-DEFAULT_DAILY_LIMIT_SANTIM: Final = Santim(30_000)  # TDD §4 user_limits defaults
-DEFAULT_MONTHLY_LIMIT_SANTIM: Final = Santim(200_000)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +59,12 @@ async def effective_limits(conn: AsyncConnection, user_id: uuid.UUID, now: datet
     if row is None:
         return EffectiveLimits(DEFAULT_DAILY_LIMIT_SANTIM, DEFAULT_MONTHLY_LIMIT_SANTIM)
     daily, monthly, p_daily, p_monthly, effective_at = row
-    if effective_at is not None and effective_at <= now:
-        daily = daily if p_daily is None else p_daily
-        monthly = monthly if p_monthly is None else p_monthly
-    return EffectiveLimits(Santim(daily), Santim(monthly))
+    live = settle(LimitState(Santim(daily), Santim(monthly), _s(p_daily), _s(p_monthly), effective_at), now)
+    return EffectiveLimits(live.daily, live.monthly)
+
+
+def _s(value: int | None) -> Santim | None:
+    return None if value is None else Santim(value)
 
 
 async def charge_counters(
@@ -84,3 +94,155 @@ async def charge_counters(
         month_spent_santim=Santim(this_month + value),
         monthly_limit_santim=limits.monthly_limit_santim,
     )
+
+
+# ---------------------------------------------------------------- B04: settings, breaks, play gate
+@dataclass(frozen=True, slots=True)
+class LimitsView:
+    """What `/me` and `PUT /me/limits` show: live limits (a matured raise folded in), pending raise, spend."""
+
+    limits: LimitState
+    today_spent_santim: Santim
+    month_spent_santim: Santim
+    break_until: datetime | None  # only while it is in the future
+    excluded_until: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class LimitsAudit:
+    action: str
+    user_id: uuid.UUID
+    data: dict[str, Any]
+
+
+def _active(until: datetime | None, now: datetime) -> datetime | None:
+    return until if until is not None and until > now else None
+
+
+def _state(row: Any) -> LimitState:
+    return LimitState(
+        Santim(int(row.daily_limit_santim)),
+        Santim(int(row.monthly_limit_santim)),
+        _s(row.pending_daily_limit_santim),
+        _s(row.pending_monthly_limit_santim),
+        row.pending_effective_at,
+    )
+
+
+async def limits_view(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> LimitsView:
+    """Read-only. `now` is the DB clock. Users without a `user_limits` row see the defaults."""
+    require_aware(now)
+    row = await repo.read_limits(conn, user_id)
+    if row is None:
+        state = LimitState(DEFAULT_DAILY_LIMIT_SANTIM, DEFAULT_MONTHLY_LIMIT_SANTIM)
+    else:
+        daily, monthly, p_daily, p_monthly, effective_at = row
+        state = settle(
+            LimitState(Santim(daily), Santim(monthly), _s(p_daily), _s(p_monthly), effective_at), now
+        )
+    day, month = addis_day_key(now), addis_month_key(now)
+    counters = await repo.read_counters(conn, user_id, day, month)
+    break_until, excluded_until = await repo.read_restrictions(conn, user_id)
+    return LimitsView(
+        limits=state,
+        today_spent_santim=Santim(counters.get(day, 0)),
+        month_spent_santim=Santim(counters.get(month, 0)),
+        break_until=_active(break_until, now),
+        excluded_until=_active(excluded_until, now),
+    )
+
+
+async def lock_limits(conn: AsyncConnection, user_id: uuid.UUID) -> None:
+    """`user_limits FOR UPDATE` (row created with defaults if missing), before any settings write."""
+    await repo.lock_user_limits(conn, user_id)
+
+
+async def change_limits(
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    now: datetime,
+    *,
+    daily: Santim | None = None,
+    monthly: Santim | None = None,
+) -> tuple[LimitState, LimitsAudit | None]:
+    """Lower now, raise after 24 h (`core.limits.apply_limit_change`). Locks `user_limits` itself.
+
+    Returns no audit (and writes nothing) when the stored row doesn't change: a repeated request must not take
+    the global audit lock (security review M3). The audit row holds the previous and the new state.
+    """
+    row = await repo.lock_user_limits(conn, user_id)
+    old = _state(row)
+    new = apply_limit_change(old, now, daily=daily, monthly=monthly)
+    if new == old:
+        return new, None
+    await repo.write_limits(
+        conn,
+        user_id,
+        daily=new.daily,
+        monthly=new.monthly,
+        pending_daily=new.pending_daily,
+        pending_monthly=new.pending_monthly,
+        pending_effective_at=new.pending_effective_at,
+    )
+    data: dict[str, Any] = {
+        "requestedDailyLimitSantim": None if daily is None else int(daily),
+        "requestedMonthlyLimitSantim": None if monthly is None else int(monthly),
+        "dailyLimitSantim": int(new.daily),
+        "monthlyLimitSantim": int(new.monthly),
+        "pendingDailyLimitSantim": None if new.pending_daily is None else int(new.pending_daily),
+        "pendingMonthlyLimitSantim": None if new.pending_monthly is None else int(new.pending_monthly),
+        "pendingEffectiveAt": None if new.pending_effective_at is None else iso_ms(new.pending_effective_at),
+        "previous": _audit_state(old),
+        "maturedRaiseApplied": settle(old, now) != old,
+    }
+    return new, LimitsAudit("limits.changed", user_id, data)
+
+
+def _audit_state(state: LimitState) -> dict[str, Any]:
+    return {
+        "dailyLimitSantim": int(state.daily),
+        "monthlyLimitSantim": int(state.monthly),
+        "pendingDailyLimitSantim": None if state.pending_daily is None else int(state.pending_daily),
+        "pendingMonthlyLimitSantim": None if state.pending_monthly is None else int(state.pending_monthly),
+        "pendingEffectiveAt": None
+        if state.pending_effective_at is None
+        else iso_ms(state.pending_effective_at),
+    }
+
+
+async def take_break(
+    conn: AsyncConnection, user_id: uuid.UUID, now: datetime, duration: BreakDuration
+) -> tuple[datetime, LimitsAudit | None]:
+    """`break_until = max(current, now + duration)` (never shortens). Locks `user_limits` itself.
+
+    A request that doesn't extend the current break changes nothing and returns no audit (review M3).
+    """
+    row = await repo.lock_user_limits(conn, user_id)
+    until = extend_break(row.break_until, now, duration)
+    if until == row.break_until:
+        return until, None
+    await repo.write_break(conn, user_id, until)
+    previous = None if row.break_until is None else iso_ms(row.break_until)
+    data: dict[str, Any] = {"duration": duration, "breakUntil": iso_ms(until), "previousBreakUntil": previous}
+    return until, LimitsAudit("limits.break_started", user_id, data)
+
+
+async def assert_can_play(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> None:
+    """Join / bid gate (B05/B06): 409 `EXCLUDED`, or 409 `ON_BREAK` with `breakUntil`. Reads without a lock
+    (plan D9: whether join/bid lock `user_limits FOR SHARE` is decided in B05/B06)."""
+    require_aware(now)
+    break_until, excluded_until = await repo.read_restrictions(conn, user_id)
+    if _active(excluded_until, now) is not None:
+        raise ProblemError(ErrorCode.EXCLUDED, 409)
+    active_break = _active(break_until, now)
+    if active_break is not None:
+        raise ProblemError(ErrorCode.ON_BREAK, 409, breakUntil=iso_ms(active_break))
+
+
+async def restricted_user_ids(
+    conn: AsyncConnection, user_ids: list[uuid.UUID], now: datetime
+) -> set[uuid.UUID]:
+    """Which of `user_ids` are on a break or excluded at `now` (no incentives then: free-token grant, B10
+    marketing)."""
+    require_aware(now)
+    return await repo.restricted_among(conn, user_ids, now) if user_ids else set()

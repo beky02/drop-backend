@@ -38,6 +38,8 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 - `make check-changed` — ruff + mypy on changed files only (runs automatically after edits via the hook)
 - `make golden` — regenerate `contracts/golden/` and fail if git diff is non-empty
 - `make openapi` — dump FastAPI's schema to `build/openapi.generated.json` and diff with the contract
+- `make keys` — generate the dev-only JWT / merchant / telebirr-mock keys into `tools/keys/` (gitignored; `make dev` runs it)
+- `make flags-on` / `make flags-off` — dev/test only: switch feature flags as the migrator (ADR-009: paid inserts are refused in the DB while OFF; `make seed` turns the paid flags ON itself)
 
 ## Conventions
 Python 3.12 · FastAPI · Pydantic v2 · SQLAlchemy 2.0 Core async (asyncpg) · Alembic · uv · Ruff · mypy strict · pytest + pytest-asyncio + Hypothesis + Testcontainers. Type everything. Small functions. Errors are `ProblemError(code=…)` mapped to `application/problem+json`. UUIDv7 ids. Times in UTC; "today"/"this month" for limits use Africa/Addis_Ababa.

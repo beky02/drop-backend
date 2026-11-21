@@ -5,6 +5,10 @@ Creates 6 users with fake numbers, 2 products and 3 drops:
 - LIVE, started 3 min ago, 6 bids by 4 users (deadline in the future);
 - AWARDED two days ago, 3 bids, award to the last bidder.
 
+ADR-009: the database refuses ENTRY_FEE_DEBIT / BID_DEBIT while PAID_BIDDING_ENABLED is OFF, so `make seed`
+first switches the paid flags ON as the migrator (`tools.dev_flags`, dev/test only). Tests switch them with
+the `paid_flags_on` fixture instead.
+
 Money moves only through `modules/wallet` (TEST_CREDIT, ENTRY_FEE_DEBIT, BID_DEBIT) and limits through
 `charge_counters`. The bid path arrives in B06, so bids are inserted here directly, but with the same rules:
 fee from `core.fees.next_fee`, deadlines from `core.clock`, hash chain from `core.hashchain`, projections
@@ -40,6 +44,7 @@ from app.modules.wallet.interface import LedgerType, RefType, credit, spend
 from app.shared.config import get_settings
 from app.shared.db import create_engine, db_now_ms, tx
 from app.shared.ids import uuid7
+from tools.dev_flags import set_flags
 
 ALLOWED_ENVS = frozenset({"dev", "test"})
 LADDER: tuple[Santim, ...] = tuple(
@@ -317,11 +322,18 @@ async def _main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.parse_args()
     settings = get_settings()
+    migrator = create_engine(settings.database_migrator_url, pool_size=1, max_overflow=0)
+    try:
+        # only what seeding needs: wallets are funded with TEST_CREDIT, so TOPUP_ENABLED stays as it is
+        await set_flags(migrator, {"PAID_BIDDING_ENABLED": True}, env=settings.drop_env)
+    finally:
+        await migrator.dispose()
     engine = create_engine(settings.database_url, pool_size=1, max_overflow=0)
     try:
         result = await seed(engine, env=settings.drop_env)
     finally:
         await engine.dispose()
+    print("PAID_BIDDING_ENABLED is ON for dev (make flags-off to switch it off)")
     if result.created:
         print(f"seeded {len(result.users)} users, {len(result.drops)} drops, {result.bids} bids")
     else:

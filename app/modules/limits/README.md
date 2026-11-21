@@ -1,15 +1,30 @@
 # modules/limits
 
-Daily/monthly spend limits (Africa/Addis_Ababa), raise-after-24h, breaks; spend counters.
-**Task:** B03 (counters) / B04 (settings API, breaks, exclusion) · **Status:** counters done.
+Daily/monthly spend limits (Africa/Addis_Ababa), raise-after-24h, breaks; spend counters. Owns
+`user_limits` and `spend_counters`.
+**Task:** B03 (counters) / B04 (settings API, breaks, play gate) · **Status:** done. Import
+`app.modules.limits.interface` only.
 
-Import `app.modules.limits.interface` only.
-
-- `charge_counters(conn, user_id, amount, now) -> SpendSnapshot`: inside the caller's transaction, after the
-  wallet lock. Locks the `D:YYYY-MM-DD` and `M:YYYY-MM` rows (in that order), applies
-  `core.limits.limit_check` to the pre-charge values, then adds `amount`. Raises
-  `LIMIT_REACHED_DAILY` / `LIMIT_REACHED_MONTHLY` (409); the rolled-back transaction leaves nothing behind.
-  `now` must be `db_now(conn)`.
-- `effective_limits(conn, user_id, now)`: `user_limits` (defaults ETB 300/day, ETB 2,000/month if no row);
-  a pending raise counts once `pending_effective_at <= now`.
+- `charge_counters(conn, user_id, amount, now) -> SpendSnapshot`. Runs inside the caller's transaction, after the wallet lock.
+  - Locks the `D:YYYY-MM-DD` and `M:YYYY-MM` rows, in that order.
+  - Applies `core.limits.limit_check` to the pre-charge values, then adds `amount`.
+  - Raises `LIMIT_REACHED_DAILY` / `LIMIT_REACHED_MONTHLY` (409). The rolled-back transaction leaves nothing behind.
+  - `now` must be `db_now(conn)`.
+- `effective_limits(conn, user_id, now)`: `user_limits` (defaults ETB 300/day and ETB 2,000/month if there is no row). A pending raise counts once `pending_effective_at <= now` (`core.limits.settle`).
+- **B04:**
+  - `PUT /me/limits` (consent-gated, Idempotency-Key) → `change_limits`, which runs `core.limits.apply_limit_change`.
+    - Lower or equal: now, and it cancels that dimension's pending raise.
+    - Higher: pending for 24 h. One shared `pending_effective_at`, so a new raise restarts it, unless the new value is ≤ the raise already pending.
+    - The maximums are the defaults (plan D2).
+    - Audited.
+  - `POST /me/break {24h|7d|30d|6m}` → `take_break`. `break_until = max(current, now + duration)`, where `6m` = 6 calendar months in Addis time (plan D6). Audited.
+  - `limits_view(conn, user_id, now)`: what `/me` and `PUT` return. Live limits (a matured raise folded in, not written), the pending raise, today's and this month's spend, and `breakUntil` / `excludedUntil` while in the future.
+  - `assert_can_play(conn, user_id, now)`: **the B05/B06 join/bid hook**. 409 `EXCLUDED` (checked first), then 409 `ON_BREAK` with `breakUntil`.
+  - `restricted_user_ids(conn, ids, now)`: who is on a break or excluded (free-token grant; B10 marketing).
+- **Audit:** a write that changes nothing (the same limits again, a shorter break) writes no row and takes no global audit lock (security review M3). `limits.changed` carries the previous state and whether a matured raise was folded in.
+- **Locking (plan D9, settled by B04 decision 4):** settings writers lock `user_limits FOR UPDATE` (the row is created first) and nothing else, plus audit last. `assert_can_play`, `charge_counters` and the views read `user_limits` without a lock, and **join/bid never lock it**, so the CLAUDE.md lock order is unchanged.
+  - A limit lowered while a charge is in flight applies to the next charge.
+  - That's safe because a lowered limit may already be below today's spend.
+  - The only visible effect is that the `PUT` response can miss that one charge; the next `/me` shows it.
+- `excluded_until` is for ops-imposed exclusions. No B04 endpoint sets it.
 - Not decided yet (plan K7, B07): whether refunds give counter room back. `charge_counters` only adds.

@@ -1,0 +1,141 @@
+"""SQL for `users` (modules/users owns the table, preference columns included — plan D4)."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from datetime import date
+from typing import Any, Final
+
+from sqlalchemy import Row, text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+PREFERENCE_COLUMNS: Final = (
+    "locale",
+    "show_masked_phone",
+    "reminders_enabled",
+    "sms_reminders",
+    "new_drop_alerts",
+)
+# Fixed statements only (no SQL built from strings; bandit B608). User-row locks are `FOR NO KEY UPDATE`:
+# they serialise a user's own consent/preference writes and logins, but don't block the foreign-key checks
+# that every insert into wallets / ledger_entries / registrations / bids … makes on the user row (a plain
+# FOR UPDATE would stall a B05/B06 join or bid of the same user while it holds the drop lock).
+_PROFILE_SQL: Final = text(
+    "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
+    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts FROM users WHERE id = :id"
+)
+_PROFILE_FOR_UPDATE_SQL: Final = text(
+    "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
+    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts FROM users WHERE id = :id "
+    "FOR NO KEY UPDATE"
+)
+# NULL = "not sent": every preference column is NOT NULL, and the API refuses null values.
+_SET_PREFERENCES_SQL: Final = text(
+    "UPDATE users SET locale = COALESCE(:locale, locale), "
+    "show_masked_phone = COALESCE(:show_masked_phone, show_masked_phone), "
+    "reminders_enabled = COALESCE(:reminders_enabled, reminders_enabled), "
+    "sms_reminders = COALESCE(:sms_reminders, sms_reminders), "
+    "new_drop_alerts = COALESCE(:new_drop_alerts, new_drop_alerts) WHERE id = :id"
+)
+
+
+async def find_by_open_id_for_update(conn: AsyncConnection, open_id: str) -> Row[Any] | None:
+    return (
+        await conn.execute(
+            text(
+                "SELECT id, handle, status, consent_version FROM users WHERE telebirr_open_id = :o "
+                "FOR NO KEY UPDATE"
+            ),
+            {"o": open_id},
+        )
+    ).first()
+
+
+async def insert_user(
+    conn: AsyncConnection,
+    *,
+    user_id: uuid.UUID,
+    open_id: str,
+    msisdn: str,
+    display_name: str,
+    handle: str,
+    kyc_level: int,
+    dob: date | None,
+) -> bool:
+    """True if inserted; False on a unique conflict (open id taken by a concurrent login, or handle taken)."""
+    inserted = (
+        await conn.execute(
+            text(
+                "INSERT INTO users (id, telebirr_open_id, msisdn, display_name, handle, kyc_level, dob) "
+                "VALUES (:id, :o, :m, :n, :h, :k, :d) ON CONFLICT DO NOTHING RETURNING id"
+            ),
+            {
+                "id": user_id,
+                "o": open_id,
+                "m": msisdn,
+                "n": display_name,
+                "h": handle,
+                "k": kyc_level,
+                "d": dob,
+            },
+        )
+    ).first()
+    return inserted is not None
+
+
+async def update_kyc(
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    *,
+    msisdn: str,
+    display_name: str,
+    kyc_level: int,
+    dob: date | None,
+) -> None:
+    await conn.execute(
+        text("UPDATE users SET msisdn = :m, display_name = :n, kyc_level = :k, dob = :d WHERE id = :id"),
+        {"m": msisdn, "n": display_name, "k": kyc_level, "d": dob, "id": user_id},
+    )
+
+
+async def auth_state(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | None:
+    return (
+        await conn.execute(text("SELECT status, consent_version FROM users WHERE id = :id"), {"id": user_id})
+    ).first()
+
+
+async def profile(conn: AsyncConnection, user_id: uuid.UUID, *, for_update: bool = False) -> Row[Any]:
+    sql = _PROFILE_FOR_UPDATE_SQL if for_update else _PROFILE_SQL
+    return (await conn.execute(sql, {"id": user_id})).one()
+
+
+async def set_consent(conn: AsyncConnection, user_id: uuid.UUID, version: str) -> None:
+    await conn.execute(
+        text(
+            "UPDATE users SET consent_version = :v, "
+            "consent_at = date_trunc('milliseconds', clock_timestamp()) WHERE id = :id"
+        ),
+        {"v": version, "id": user_id},
+    )
+
+
+async def set_preferences(conn: AsyncConnection, user_id: uuid.UUID, changes: Mapping[str, object]) -> None:
+    unknown = set(changes) - set(PREFERENCE_COLUMNS)
+    if unknown or not changes or any(v is None for v in changes.values()):
+        raise ValueError("unknown, empty or null preference change")
+    params = dict.fromkeys(PREFERENCE_COLUMNS) | dict(changes)
+    await conn.execute(_SET_PREFERENCES_SQL, {**params, "id": user_id})
+
+
+async def active_consented_ids(
+    conn: AsyncConnection, *, consent_version: str, after: uuid.UUID | None, limit: int
+) -> list[uuid.UUID]:
+    rows = await conn.execute(
+        text(
+            "SELECT id FROM users WHERE status = 'ACTIVE' AND consent_version = :v "
+            "AND (CAST(:after AS uuid) IS NULL OR id > CAST(:after AS uuid)) ORDER BY id LIMIT :limit"
+        ),
+        {"v": consent_version, "after": after, "limit": limit},
+    )
+    return [uuid.UUID(str(r[0])) for r in rows]
