@@ -193,6 +193,84 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         WHERE t.user_id <> b.user_id OR t.used_bid_id IS DISTINCT FROM b.id
         """,
     ),
+    # B07: a drop that ended with bids has exactly one award, nothing else has one (TDD §5.3); a NO_WINNER
+    # drop had no bids
+    "award_missing": (
+        "error",
+        """
+        SELECT d.id::text FROM drops d LEFT JOIN awards a ON a.drop_id = d.id
+        WHERE (d.status IN ('AWARDED','FULFILLED','FORFEITED')) <> (a.drop_id IS NOT NULL)
+           OR (d.status = 'NO_WINNER' AND d.last_seq <> 0)
+        """,
+    ),
+    # B07: a drop that ended closed exactly at its deadline (TDD §5.3: closed_at = deadline_at), and the award
+    # says the same
+    "close_time_wrong": (
+        "error",
+        """
+        SELECT d.id::text FROM drops d LEFT JOIN awards a ON a.drop_id = d.id
+        WHERE d.status IN ('AWARDED','NO_WINNER','FULFILLED','FORFEITED')
+          AND (d.closed_at IS NULL OR d.closed_at IS DISTINCT FROM d.deadline_at
+               OR (a.drop_id IS NOT NULL AND a.closed_at <> d.closed_at))
+        """,
+    ),
+    # B07: a CANCELLED drop gave everything back: every BID_DEBIT of its bids has its DROP_CANCEL_REFUND,
+    # every registration is REFUNDED (entry_fee_orphan checks that each paid one has its ENTRY_FEE_REFUND),
+    # every token bid has its token back
+    "cancel_refund_missing": (
+        "error",
+        """
+        SELECT b.drop_id::text FROM bids b JOIN drops d ON d.id = b.drop_id
+        LEFT JOIN ledger_entries r
+          ON r.reverses_entry_id = b.ledger_entry_id AND r.type = 'DROP_CANCEL_REFUND'
+        WHERE d.status = 'CANCELLED' AND b.paid_with = 'BALANCE' AND r.id IS NULL
+        UNION
+        SELECT g.drop_id::text FROM registrations g JOIN drops d ON d.id = g.drop_id
+        WHERE d.status = 'CANCELLED' AND g.status <> 'REFUNDED'
+        UNION
+        SELECT b.drop_id::text FROM bids b JOIN drops d ON d.id = b.drop_id
+        LEFT JOIN free_tokens t ON t.restores_bid_id = b.id
+        WHERE d.status = 'CANCELLED' AND b.paid_with = 'FREE_TOKEN' AND t.id IS NULL
+        """,
+    ),
+    # B07: a POSTPONED drop gave every entry fee back (and never started: no bids)
+    "postpone_refund_missing": (
+        "error",
+        """
+        SELECT g.drop_id::text FROM registrations g JOIN drops d ON d.id = g.drop_id
+        WHERE d.status = 'POSTPONED' AND g.status <> 'REFUNDED'
+        UNION
+        SELECT d.id::text FROM drops d WHERE d.status = 'POSTPONED' AND d.last_seq <> 0
+        """,
+    ),
+    # B07: refunds of a spend only for a drop that was cancelled (bid and entry fees) or postponed (entry
+    # fees); a dispute is a DISPUTE_REFUND (B11)
+    "refund_without_cancel": (
+        "error",
+        """
+        SELECT r.id::text FROM ledger_entries r
+        JOIN ledger_entries o ON o.id = r.reverses_entry_id
+        LEFT JOIN bids b ON b.ledger_entry_id = o.id
+        LEFT JOIN drops d ON d.id = b.drop_id
+        WHERE r.type = 'DROP_CANCEL_REFUND' AND d.status IS DISTINCT FROM 'CANCELLED'
+        UNION ALL
+        SELECT r.id::text FROM ledger_entries r LEFT JOIN drops d ON d.id = r.ref_id
+        WHERE r.type = 'ENTRY_FEE_REFUND' AND d.status IS DISTINCT FROM 'CANCELLED'
+          AND d.status IS DISTINCT FROM 'POSTPONED'
+        """,
+    ),
+    # B07: a restored token replaces its owner's token bid in a cancelled drop, and is not used up front
+    "restored_token_link": (
+        "error",
+        """
+        SELECT t.id::text FROM free_tokens t
+        LEFT JOIN bids b ON b.id = t.restores_bid_id
+        LEFT JOIN drops d ON d.id = b.drop_id
+        WHERE t.restores_bid_id IS NOT NULL
+          AND (b.id IS NULL OR b.user_id <> t.user_id OR b.paid_with <> 'FREE_TOKEN'
+               OR d.status IS DISTINCT FROM 'CANCELLED' OR t.grant_day IS NOT NULL)
+        """,
+    ),
     # refunds may legitimately pass the ETB 1,000 cap (plan K1); worth a look, not an alert
     "balance_above_cap": (
         "warning",

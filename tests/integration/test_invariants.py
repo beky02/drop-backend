@@ -13,6 +13,7 @@ from app.core.money import Santim
 from app.modules.invariants.interface import SQL_CHECKS, Violation, check_all
 from app.modules.wallet.interface import LedgerType, RefType, credit, get_balance
 from app.shared.db import snapshot, tx
+from app.shared.ids import uuid7
 from tests._db import DbUrls, admin_truncate, insert_paid_topup_order
 from tools.seed import SeedSummary, seed
 
@@ -43,19 +44,19 @@ async def _tamper(
     B05: `registrations` has the 0003 `registrations_write_guard` (entry fee link set once, counters grow).
     """
     async with migrator.begin() as conn:
-        guards = {
-            "ledger_entries": "ledger_entries_append_only",
-            "bids": "bids_append_only",
-            "audit_log": "audit_log_append_only",
-            "wallets": "wallets_follow_ledger",
-            "registrations": "registrations_write_guard",
-            "drops": "drops_terms_frozen",
+        guards: dict[str, tuple[str, ...]] = {
+            "ledger_entries": ("ledger_entries_append_only",),
+            "bids": ("bids_append_only",),
+            "audit_log": ("audit_log_append_only",),
+            "wallets": ("wallets_follow_ledger",),
+            "registrations": ("registrations_write_guard",),
+            "drops": ("drops_terms_frozen", "drops_status_guard"),  # B07: the status guard (0005)
+            "free_tokens": ("free_tokens_restore_link",),  # B07
         }
-        trig = guards.get(table)
-        if trig:
+        for trig in guards.get(table, ()):
             await conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trig}"))
         await conn.execute(text(sql), params or {})
-        if trig:
+        for trig in guards.get(table, ()):
             await conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER {trig}"))
 
 
@@ -242,7 +243,8 @@ async def test_detects_entry_fee_mismatch(
 async def test_balance_above_cap_is_a_warning(
     seeded: SeedSummary, app_engine: AsyncEngine, readonly_engine: AsyncEngine
 ) -> None:
-    """A legitimate refund on a full wallet (plan K1), booked through the wallet API."""
+    """A legitimate refund on a full wallet (plan K1), booked through the wallet API. B07: a dispute refund
+    (a DROP_CANCEL_REFUND is legitimate only for a cancelled drop: `refund_without_cancel`)."""
     u = seeded.users[4]
     async with tx(app_engine) as conn:
         bid = (
@@ -260,9 +262,9 @@ async def test_balance_above_cap_is_a_warning(
             conn,
             u,
             Santim(int(bid[1])),
-            LedgerType.DROP_CANCEL_REFUND,
-            RefType.BID,
-            bid[2],
+            LedgerType.DISPUTE_REFUND,
+            RefType.DISPUTE,
+            uuid7(),
             f"refund:{bid[0]}",
             reverses=bid[0],
         )
@@ -293,6 +295,13 @@ def test_every_sql_check_has_a_detection_test() -> None:
         "registration_spent_mismatch",
         "entry_fee_wrong",
         "free_token_link",
+        # B07
+        "award_missing",
+        "close_time_wrong",
+        "cancel_refund_missing",
+        "postpone_refund_missing",
+        "refund_without_cancel",
+        "restored_token_link",
     }
     assert set(SQL_CHECKS) == tested
 
@@ -366,14 +375,14 @@ async def test_detects_reversal_of_someone_elses_debit(
                     {"u": u},
                 )
             ).one()
-        bid_id, entry_id, fee = rows[u0]
-        refund = await credit(
+        _, entry_id, fee = rows[u0]
+        refund = await credit(  # B07: a dispute refund (the drop isn't cancelled: refund_without_cancel)
             conn,
             u0,
             Santim(int(fee)),
-            LedgerType.DROP_CANCEL_REFUND,
-            RefType.BID,
-            bid_id,
+            LedgerType.DISPUTE_REFUND,
+            RefType.DISPUTE,
+            uuid7(),
             "refund:x",
             reverses=entry_id,
         )
@@ -485,3 +494,95 @@ async def test_detects_bid_accepted_out_of_time_order(
         {"h": bytes.fromhex(prev), "d": drop},
     )
     assert set(await _kinds(readonly_engine)) == {"bid_hash_chain"}
+
+
+# ------------------------------------------------------------------ B07: the engine's invariants
+async def test_detects_awarded_drop_without_award(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    await _tamper(
+        migrator_engine, "awards", "DELETE FROM awards WHERE drop_id = :d", {"d": seeded.drops["awarded"]}
+    )
+    assert set(await _kinds(readonly_engine)) == {"award_missing"}
+
+
+async def test_detects_close_time_off_the_deadline(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    await _tamper(
+        migrator_engine,
+        "drops",
+        "UPDATE drops SET closed_at = closed_at + interval '1 second' WHERE id = :d",
+        {"d": seeded.drops["awarded"]},
+    )
+    assert set(await _kinds(readonly_engine)) == {"close_time_wrong"}
+
+
+async def test_detects_cancel_without_refunds(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    await _tamper(
+        migrator_engine,
+        "drops",
+        "UPDATE drops SET status = 'CANCELLED', cancel_reason = 'tampered cancel' WHERE id = :d",
+        {"d": seeded.drops["live"]},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"cancel_refund_missing"} and found["cancel_refund_missing"].sample_ids == (
+        str(seeded.drops["live"]),
+    )
+
+
+async def test_detects_postpone_without_refunds(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    await _tamper(
+        migrator_engine,
+        "drops",
+        "UPDATE drops SET status = 'POSTPONED' WHERE id = :d",
+        {"d": seeded.drops["scheduled"]},
+    )
+    assert set(await _kinds(readonly_engine)) == {"postpone_refund_missing"}
+
+
+async def test_detects_cancel_refund_of_a_running_drop(
+    seeded: SeedSummary, app_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """A correctly mirrored DROP_CANCEL_REFUND, but the drop was never cancelled: money handed out."""
+    async with tx(app_engine) as conn:
+        bid = (
+            await conn.execute(
+                text("SELECT id, ledger_entry_id, fee_santim, user_id FROM bids WHERE drop_id = :d LIMIT 1"),
+                {"d": seeded.drops["live"]},
+            )
+        ).one()
+        await credit(
+            conn,
+            bid.user_id,
+            Santim(int(bid.fee_santim)),
+            LedgerType.DROP_CANCEL_REFUND,
+            RefType.BID,
+            bid.id,
+            f"refund:{bid.ledger_entry_id}",
+            reverses=bid.ledger_entry_id,
+        )
+    assert set(await _kinds(readonly_engine)) == {"refund_without_cancel"}
+
+
+async def test_detects_restored_token_for_a_paid_bid(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    async with migrator_engine.connect() as conn:
+        bid = (
+            await conn.execute(
+                text("SELECT id, user_id FROM bids WHERE drop_id = :d LIMIT 1"), {"d": seeded.drops["live"]}
+            )
+        ).one()
+    await _tamper(
+        migrator_engine,
+        "free_tokens",
+        "INSERT INTO free_tokens (id, user_id, granted_at, expires_at, restores_bid_id) "
+        "VALUES (:id, :u, clock_timestamp(), clock_timestamp() + interval '30 days', :b)",
+        {"id": uuid7(), "u": bid.user_id, "b": bid.id},
+    )
+    assert set(await _kinds(readonly_engine)) == {"restored_token_link"}
