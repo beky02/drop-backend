@@ -1,8 +1,58 @@
 # modules/bids
 
-Bid transaction (TDD §5.2), idempotent attempts, rate limit.
+The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. Owns `bids` and `bid_attempts`
+(both append-only). **Task:** B06 · **Status:** done. Import `app.modules.bids.interface` only.
 
-**Task:** B06 · **Status:** stub (B01).
+| Route | What |
+|---|---|
+| `POST /drops/{dropId}/bids` | `{expectedBidNumber, useFreeToken}` (exact) + `Idempotency-Key` → 201 `BidAccepted`, or 409 with the first failing code: `NOT_LIVE`, `TOO_LATE` + `lateByMs`, `ALREADY_LEADING`, `NOT_REGISTERED`, `NO_BIDS_LEFT`, `FEE_CHANGED`, `EXCLUDED`, `ON_BREAK` + `breakUntil`, `INSUFFICIENT_FUNDS` + `shortfallSantim`, `LIMIT_REACHED_DAILY`/`_MONTHLY`. `FLAG_OFF` comes first (pre-check) or at payment. 401/403 (consent), 404, 422, 429, 503. |
 
-Layout when implemented: `router.py schemas.py service.py repo.py events.py interface.py tests/`.
-Other modules may import only `app.modules.bids.interface` and `app.modules.bids.events`.
+**Before any transaction** (`router.py`, then `service.place_bid`):
+1. `ConsentedUserDep`; the body and the key (422).
+2. Rate limits (ADR-011): 10 bids/s per user across drops, then 1 per 700 ms per user per drop. A retry with the
+   same key passes the per-drop rule. 429 writes nothing.
+3. `status_cache.FINAL_SEEN`: a drop this process saw CLOSED or later (from a decision under the lock) →
+   `NOT_LIVE` without the lock. Only final statuses (`core.bidding.FINAL_STATUSES`) are cached: they never
+   change.
+4. The 5 s flag cache: `PAID_BIDDING_ENABLED`, or `FREE_TOKENS_ENABLED` for a token bid → `FLAG_OFF`.
+5. On a pooled connection: `users.bid_identity` (handle, phone mask if opted in), `limits.read_for_bid`
+   (limits + restrictions, unlocked: B04 decision 4), `free_tokens.count_usable_now` (for the bidder's `you`).
+
+**The locked transaction** (`tx()`, `lock_timeout` 2 s). Nine round trips while the drop row is held:
+1. The stored answer for (user, key), with the DB clock as `received_at` → replay it, or 422 for another body.
+2. `drops.lock_for_bid` (`FOR UPDATE`); 404 for missing/DRAFT.
+3. `registrations.lock_for_bid` (`FOR UPDATE`) + the DB clock in the same statement: the bid's one `now`.
+   Nobody else can hold that registration while the drop is locked, so it never waits.
+4. `core.bidding.check_drop`, `check_member`, then `BidLimits.check_play(now)`.
+5. Token bid: `FREE_TOKENS_ENABLED` uncached, `free_tokens.use_one` (`SKIP LOCKED`, earliest expiry). None
+   usable → balance.
+6. Balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>", now, limits=…, savepoint=False,
+   fresh_key=True)`. Wallet lock, ledger row, wallet, then both counters in one statement. A DRF01 (flag
+   switched off since the pre-check) → `FLAG_OFF`.
+7. `core.clock.new_deadline` + `phase_index`, `core.hashchain.hn` (prev = `last_bid_hash` or `genesis_hash`, or
+   `h0` of the frozen terms when the start didn't set it; then stored: plan D6).
+8. `registrations.record_bid` (`bids_used`; `spent_santim` += the fee for BALANCE only: plan D4),
+   `drops.record_bid` (seq, leader, deadline, chain head).
+9. One statement: the `bids` row, the outbox `bid` event (`drop.<id>`) and the bidder's `you` (`user.<id>`), and
+   the ACCEPTED attempt with its 201 body. COMMIT.
+
+No network calls, logging or audit rows inside it.
+
+**Rejections** roll the whole transaction back, then a separate small transaction records the REJECTED attempt
+with its 409 body (`ON CONFLICT DO NOTHING`; on a conflict the stored answer is returned). 401/403/404/422/429/503
+are never recorded (plan D2). **A key's first decision is final** (plan D1): a retry returns the stored 201 or
+409. Concurrent same-key requests need no lock of their own: the UNIQUE `(user_id, idempotency_key)` decides,
+and the loser returns the winner's answer (an accepted loser's transaction rolls back on the unique violation:
+never a second charge).
+
+**After commit:** the previous leader's `you` (`you.you_payload`, one small transaction; a failure is logged and
+never fails the bid), then `metrics.emit(BidTimings)` (tx time, lock wait, hold).
+
+`interface`: `you_payload` (B08 builds the snapshot's `you` with it), `BidTimings`, `add_observer` /
+`remove_observer` (B12: OpenTelemetry).
+
+`you` events carry the bid's `seq`. Two bids committing close together can write them out of order, so a client
+applies a `you` only if its `seq` isn't older than the last one it applied (B08 note).
+
+Performance (criterion 5, see `docs/tasks/B06/report.md`): about 4–5 ms of drop-row hold time on this laptop,
+which is just under 200 bids/s. The p95 < 5 ms target (lock wait included) is not met here; B12 has the gap plan.

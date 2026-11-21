@@ -34,3 +34,13 @@ debit.
 
 `interface`: `counts`, `registered_among`, `admin_stats` (ACTIVE count and entry + bid fees per drop) and
 `entry_key`.
+
+**Bids** (B06, called by `modules/bids`):
+- `lock_for_bid(conn, drop_id, user_id) -> (MemberForBid, now)`: the registration `FOR UPDATE` and the DB clock
+  in one statement, under the caller's drop lock (nobody else can hold the row then, so it never waits). A
+  missing or REFUNDED registration → `registered=False`.
+- `record_bid(conn, drop_id, user_id, bid_number, balance_fee)`: `bids_used = bid_number` (only from
+  `bid_number - 1`), `spent_santim += balance_fee` (0 for a token bid: the `registration_spent_mismatch`
+  invariant counts BALANCE bids only).
+- `member_state(conn, drop_id, user_id, ladder)`: `my_state` without re-reading the drop (the `you` events).
+- Join and leave share one per-user rate limit (ADR-011), checked before the transaction.

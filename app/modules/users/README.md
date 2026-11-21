@@ -19,3 +19,7 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
 | `PATCH /me/preferences` | consent | Subset update (strict types, no nulls, ≥ 1 field). `showMaskedPhone` changes are audited (TDD §8.2 "consent logged") |
 
 Writes run in one tx: lock the `users` row (`FOR NO KEY UPDATE`, so join/bid inserts that reference the user are never blocked) → Idempotency-Key replay → change → store the response → audit last.
+
+**B06:** `bid_identity(conn, user_id) -> BidIdentity(handle, phone_mask)`: what other users see of a bidder.
+`phone_mask` (`+251 9•• ••• •NN`) only if `show_masked_phone` is on, else None; the MSISDN never leaves this
+module. `/me/*` writes share one per-user rate limit (ADR-011).

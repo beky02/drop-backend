@@ -33,3 +33,8 @@ telebirr auth-code login, ES256 access tokens, refresh rotation with reuse detec
 - `OptionalUserDep` (B05): no Authorization header → `None`; a header that doesn't verify → 401. For public
   reads that add per-user fields (`isRegistered`).
 - Not here yet: rate limits on `/auth/*` (plan D5, with B06's limiter), logout / "sign out other sessions", accepting a previous JWT key during rotation.
+
+**B06 rate limits** (ADR-011): `POST /auth/telebirr` per client IP, then a per-process cap on telebirr exchanges
+in flight (`service.login(..., exchange_slot=)`: 503 + `Retry-After` before the call). `POST /auth/refresh` per
+client IP, then per session via `service.session_of_refresh_token` (an unlocked lookup), so a 429 never uses
+the token. The client IP comes from `TRUSTED_PROXY_IPS` (uvicorn's `ProxyHeadersMiddleware` in `create_app`).

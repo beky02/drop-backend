@@ -35,3 +35,13 @@ Defence in depth in the API (B05):
 
 A separate listener or app for the admin router (or mTLS from the admin ingress) would remove the shared-port
 risk entirely; that's a B12 decision.
+
+## Client IP and rate limits (B06, ADR-011)
+
+- The API reads `X-Forwarded-For` itself (uvicorn's `ProxyHeadersMiddleware` inside the app), only from peers in
+  `TRUSTED_PROXY_IPS`, and uses the right-most address that isn't a trusted proxy. Set it to the load balancer's
+  address(es) in staging and production (the app refuses to start without it there, and refuses `*`).
+- uvicorn runs with `--no-proxy-headers` (Dockerfile, `tools/dev.sh`), so the header is read in one place only.
+- Rate limits live in Redis (`REDIS_URL`) with a per-process fallback when Redis is unreachable; the values are
+  `RATE_LIMIT_*` settings (`app/shared/config.py`). A Redis outage is logged once per process
+  (`ratelimit.redis_unavailable`).

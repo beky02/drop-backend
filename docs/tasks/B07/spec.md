@@ -41,6 +41,21 @@ Drops start, close and recover on time without humans; pauses and cancellations 
     - A published drop's product, entry fee, ladder, phases and safety stop are frozen, and it never goes back
       to DRAFT. Status, times and deadlines stay writable.
 
+- From B06 (21 Nov 2026):
+  - **Set `drops.genesis_hash` at the start** (`core.hashchain.h0` of the drop id, `start_at`, ladder and
+    phases). Until a start does, the first bid computes the same value and stores it (B06 plan D6).
+  - **The closer replaces `tests/_closer.py`** (the stub B06's race test uses). Rerun
+    `tests/concurrency/test_bid_vs_closer.py` against the engine's closer; keep `closed_at = deadline_at` and
+    the re-check of `clock_timestamp() >= deadline_at` under `FOR UPDATE`.
+  - **The relay** publishes topic `user.<id>` to channel `user:<id>` (private `you` events), next to
+    `drop.<id>` → `drop:<id>` and `drops`.
+  - The bid path caches drops it has seen in a final status (CLOSED, AWARDED, NO_WINNER, FULFILLED, FORFEITED,
+    CANCELLED) and answers `NOT_LIVE` for them without the lock. **No transition may leave a final status
+    for LIVE** (pause/resume only between LIVE and PAUSED; a reschedule is a new drop).
+  - A cancel refunds every `BID_DEBIT` (`DROP_CANCEL_REFUND`, `reverses=`). Token bids have no debit; restore
+    their token (`free_tokens.used_bid_id` names the bid).
+  - `registrations.spent_santim` counts BALANCE bid fees only; `bids_used` and `spent_santim` never go down.
+
 ## Acceptance criteria
 1. Close latency (deadline → `closed` in outbox) p95 < 1 s over 100 test drops.
 2. Kill the engine mid-drop; restart → overdue drop closed by sweeper with `closed_at = deadline_at`.

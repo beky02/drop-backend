@@ -12,3 +12,8 @@ Owns `free_tokens`. Import `app.modules.free_tokens.interface` only.
 - `count_usable(conn, user_id, now)`: unused, not voided, not expired (`/me.freeTokens`, later `/wallet`).
 - Worker: `grant_free_tokens` runs hourly at :05 and at startup, so new users get today's token within the hour and a missed run catches up.
 - Later tokens (B07 restores) leave `grant_day` NULL, so they don't block the daily grant.
+- **B06:** `use_one(conn, user_id, bid_id, now)` marks the usable token that expires first as used by the bid
+  (`FOR UPDATE SKIP LOCKED`, after the registration lock). None → the bid pays from the balance. The caller
+  checks `FREE_TOKENS_ENABLED` uncached first; migration 0004's trigger refuses a FREE_TOKEN bid while the flag
+  is OFF (ADR-009 amendment). `count_usable_now(conn, user_id)` counts on the DB clock (the bidder's `you`).
+  A token bid books no ledger entry and doesn't count toward the spend limits.
