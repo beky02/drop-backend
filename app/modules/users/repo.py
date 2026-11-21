@@ -17,8 +17,23 @@ PREFERENCE_COLUMNS: Final = (
     "sms_reminders",
     "new_drop_alerts",
 )
-_PROFILE_COLUMNS: Final = (
-    "id, handle, display_name, msisdn, kyc_level, status, consent_version, " + ", ".join(PREFERENCE_COLUMNS)
+# Fixed statements only (no SQL built from strings; bandit B608).
+_PROFILE_SQL: Final = text(
+    "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
+    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts FROM users WHERE id = :id"
+)
+_PROFILE_FOR_UPDATE_SQL: Final = text(
+    "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
+    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts FROM users WHERE id = :id "
+    "FOR UPDATE"
+)
+# NULL = "not sent": every preference column is NOT NULL, and the API refuses null values.
+_SET_PREFERENCES_SQL: Final = text(
+    "UPDATE users SET locale = COALESCE(:locale, locale), "
+    "show_masked_phone = COALESCE(:show_masked_phone, show_masked_phone), "
+    "reminders_enabled = COALESCE(:reminders_enabled, reminders_enabled), "
+    "sms_reminders = COALESCE(:sms_reminders, sms_reminders), "
+    "new_drop_alerts = COALESCE(:new_drop_alerts, new_drop_alerts) WHERE id = :id"
 )
 
 
@@ -87,9 +102,8 @@ async def auth_state(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | No
 
 
 async def profile(conn: AsyncConnection, user_id: uuid.UUID, *, for_update: bool = False) -> Row[Any]:
-    lock = " FOR UPDATE" if for_update else ""
-    sql = f"SELECT {_PROFILE_COLUMNS} FROM users WHERE id = :id{lock}"  # noqa: S608 - constant columns only
-    return (await conn.execute(text(sql), {"id": user_id})).one()
+    sql = _PROFILE_FOR_UPDATE_SQL if for_update else _PROFILE_SQL
+    return (await conn.execute(sql, {"id": user_id})).one()
 
 
 async def set_consent(conn: AsyncConnection, user_id: uuid.UUID, version: str) -> None:
@@ -104,10 +118,10 @@ async def set_consent(conn: AsyncConnection, user_id: uuid.UUID, version: str) -
 
 async def set_preferences(conn: AsyncConnection, user_id: uuid.UUID, changes: Mapping[str, object]) -> None:
     unknown = set(changes) - set(PREFERENCE_COLUMNS)
-    if unknown or not changes:
-        raise ValueError("unknown or empty preference change")
-    assignments = ", ".join(f"{column} = :{column}" for column in changes)  # whitelisted column names only
-    await conn.execute(text(f"UPDATE users SET {assignments} WHERE id = :id"), {**changes, "id": user_id})  # noqa: S608
+    if unknown or not changes or any(v is None for v in changes.values()):
+        raise ValueError("unknown, empty or null preference change")
+    params = dict.fromkeys(PREFERENCE_COLUMNS) | dict(changes)
+    await conn.execute(_SET_PREFERENCES_SQL, {**params, "id": user_id})
 
 
 async def active_consented_ids(

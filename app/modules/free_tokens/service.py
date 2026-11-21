@@ -27,7 +27,15 @@ TOKEN_VALIDITY: Final = timedelta(days=30)
 MAX_HELD: Final = 3
 GRANT_BATCH: Final = 1000
 
-_USABLE = "used_at IS NULL AND voided_reason IS NULL AND expires_at > :now"
+# Usable = unused, not voided, not expired. Fixed statements only (bandit B608).
+_COUNT_USABLE_SQL: Final = text(
+    "SELECT count(*) FROM free_tokens WHERE user_id = :u "
+    "AND used_at IS NULL AND voided_reason IS NULL AND expires_at > :now"
+)
+_HELD_BY_SQL: Final = text(
+    "SELECT user_id, count(*) FROM free_tokens WHERE user_id = ANY(:ids) "
+    "AND used_at IS NULL AND voided_reason IS NULL AND expires_at > :now GROUP BY user_id"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,12 +46,7 @@ class GrantBatch:
 
 async def count_usable(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> int:
     require_aware(now)
-    value = (
-        await conn.execute(
-            text(f"SELECT count(*) FROM free_tokens WHERE user_id = :u AND {_USABLE}"),  # noqa: S608 - constant
-            {"u": user_id, "now": now},
-        )
-    ).scalar_one()
+    value = (await conn.execute(_COUNT_USABLE_SQL, {"u": user_id, "now": now})).scalar_one()
     return int(value)
 
 
@@ -64,13 +67,7 @@ async def grant_daily_batch(
     day = addis_date(now)
     held = {
         uuid.UUID(str(u)): int(n)
-        for u, n in await conn.execute(
-            text(
-                f"SELECT user_id, count(*) FROM free_tokens WHERE user_id = ANY(:ids) AND {_USABLE} "  # noqa: S608
-                "GROUP BY user_id"
-            ),
-            {"ids": candidates, "now": now},
-        )
+        for u, n in await conn.execute(_HELD_BY_SQL, {"ids": candidates, "now": now})
     }
     rows = [
         {"id": uuid7(), "u": u, "at": now, "exp": now + TOKEN_VALIDITY, "day": day}
