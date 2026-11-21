@@ -153,5 +153,7 @@ def admin_row(
         funding_ratio=None if cost == 0 else funding_ratio_x10000(fees_santim, cost) / 10_000,
         pending_approvals=[approval_model(a) for a in pending],
     )
-    body: dict[str, Any] = row.model_dump(mode="json", by_alias=True, exclude_none=True)
+    body: dict[str, Any] = row.model_dump(mode="json", by_alias=True)
+    if body["fundingRatio"] is None:  # omitted when the cost is 0; nested nulls (approvedBy …) stay
+        del body["fundingRatio"]
     return body
