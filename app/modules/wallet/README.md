@@ -5,7 +5,7 @@ The **only** writer of `wallets` and `ledger_entries` (CLAUDE.md boundaries). **
 Import `app.modules.wallet.interface` only.
 
 ```python
-async with tx() as conn:                       # caller owns the transaction; wallet never commits
+async with tx() as conn:  # caller owns the transaction; wallet never commits
     now = await db_now(conn)
     paid = await spend(conn, user_id, fee, LedgerType.BID_DEBIT, RefType.BID, bid_id, f"bid:{bid_id}", now)
     # paid.entry (LedgerEntry), paid.limits (SpendSnapshot for the `you` event; None on a replay)
