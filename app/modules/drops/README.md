@@ -5,7 +5,7 @@ and the drop locks join/leave take. **Task:** B05 · **Status:** done. Import `a
 
 | Route | What |
 |---|---|
-| `GET /drops?status=live\|upcoming\|results&cursor=` | Pages of 20 (keyset on `start_at, id`; opaque cursor tied to the status). live = LIVE, PAUSED; upcoming = SCHEDULED, POSTPONED (soonest first); results = finished (newest first). Optional bearer → `isRegistered`; a bad token → 401. |
+| `GET /drops?status=live\|upcoming\|results&cursor=` | Pages of 20 (keyset on `start_at, id`; opaque cursor tied to the status). live = LIVE, PAUSED; upcoming = SCHEDULED (soonest first); results = every final status, POSTPONED included since B07 (newest first). Optional bearer → `isRegistered`; a bad token → 401. |
 | `GET /drops/{dropId}` | `DropDetail`: product, ladder, phases, `maxSpendSantim` (`core.fees.max_spend`), `registrationOpensAt`, `registrationClosesAt` (= start). DRAFT and unknown → 404. |
 | `GET /drops/{dropId}/share` | `{url, text}`: `SHARE_URL_TEMPLATE` with the id; text in the user's locale (am, en; `om` → en for now). The copy is a draft for the M6 review. |
 

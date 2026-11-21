@@ -200,7 +200,7 @@ async def my_state(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID
     """`GET /drops/{id}/me`. A REFUNDED registration (postponed/cancelled) counts as not registered."""
     drop = await get_public(conn, drop_id)
     row = await repo.get(conn, drop_id, user_id)
-    is_leader = drop.leader_user_id == user_id
+    is_leader = drop.leader_user_id == user_id and drop.status != "CANCELLED"  # nobody wins a cancelled drop
     if row is None or row.status != ACTIVE:
         return MyState(False, Santim(0), 0, Santim(0), None, None, is_leader)
     used = int(row.bids_used)

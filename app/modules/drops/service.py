@@ -42,8 +42,10 @@ from app.shared.outbox import DROPS_TOPIC, enqueue
 Bucket = Literal["live", "upcoming", "results"]
 BUCKETS: Final[dict[str, tuple[tuple[str, ...], bool]]] = {  # statuses, descending
     "live": (("LIVE", "PAUSED"), False),
-    "upcoming": (("SCHEDULED", "POSTPONED"), False),
-    "results": (("CLOSED", "AWARDED", "NO_WINNER", "FULFILLED", "FORFEITED", "CANCELLED"), True),
+    "upcoming": (("SCHEDULED",), False),
+    # B07: POSTPONED is final, so it is listed with the other final statuses (in `upcoming` it would sort first,
+    # its start passed, and stay there for good)
+    "results": (("CLOSED", "AWARDED", "NO_WINNER", "FULFILLED", "FORFEITED", "CANCELLED", "POSTPONED"), True),
 }
 WINNER_STATUSES: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})
 PAGE_SIZE: Final = 20

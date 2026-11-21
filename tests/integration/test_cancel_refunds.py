@@ -251,6 +251,14 @@ async def test_cancel_live_drop_50_bidders_refunds_everything(rig: ApiRig) -> No
     )
     assert (again.status_code, again.json()) == (200, done.json())
     assert await snapshot_counts(rig.engine, without=("attempts",)) == before
+    # the last bidder's own view: refunded, so not registered, and nobody leads a cancelled drop (0.5.0)
+    async with rig.engine.connect() as conn:
+        last = (
+            await conn.execute(text("SELECT leader_user_id FROM drops WHERE id = :d"), {"d": drop})
+        ).scalar_one()
+    (last_bidder,) = [b for b in bidders if b.user_id == last]
+    mine = (await rig.client.get(f"/v1/drops/{drop}/me", headers=last_bidder.headers())).json()
+    assert (mine["isRegistered"], mine["isLeader"]) == (False, False)
     BUILD.mkdir(exist_ok=True)
     (BUILD / "cancel_50.json").write_text(
         json.dumps(

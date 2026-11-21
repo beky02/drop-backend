@@ -69,9 +69,10 @@ async def test_list_buckets(api: ApiRig) -> None:
         assert resp.json()["nextCursor"] is None
         return [d["id"] for d in resp.json()["items"]]
 
-    assert set(await ids("upcoming")) == {str(upcoming), str(postponed)}
+    assert set(await ids("upcoming")) == {str(upcoming)}
     assert set(await ids("live")) == {str(live), str(paused)}
-    assert set(await ids("results")) == {str(awarded), str(cancelled)}
+    # B07: POSTPONED is final, listed with the other final statuses
+    assert set(await ids("results")) == {str(awarded), str(cancelled), str(postponed)}
     every = set(await ids("upcoming")) | set(await ids("live")) | set(await ids("results"))
     assert draft["id"] not in every
     results = (await _list(api, "results")).json()["items"]

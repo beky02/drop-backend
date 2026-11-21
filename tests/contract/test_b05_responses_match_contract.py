@@ -36,6 +36,9 @@ DATE_FIELDS = {
     "deadlineAt",
     "registeredAt",
     "breakUntil",
+    "requestedAt",  # B07 AdminApproval
+    "expiresAt",
+    "approvedAt",
 }
 
 

@@ -38,7 +38,8 @@ Live updates for players and spectators that match `contracts/ws-events.schema.j
   - The relay (`modules/outbox`, in the engine process) publishes each outbox row's payload **unchanged**:
     `drop.<id>` → `drop:<id>`, `user.<id>` → `user:<id>`, `drops` → `drops`. Add `serverTime` and forward.
     Delivery is at least once (a crash between PUBLISH and COMMIT republishes; an engine handover may briefly run
-    two relays, which split rows with `SKIP LOCKED`): dedupe on `seq` where the schema says so.
+    two relays, which split rows with `SKIP LOCKED`). Never dedupe lifecycle messages on `seq`: they carry the
+    seq of the last bid before them (contract 0.5.0); only `bid` messages are deduped and gap-checked on it.
   - New messages on `drop:<id>`: `started {seq 0, startedAt, deadlineAt, resetS}`, `phase.soon {nextPhaseIndex,
     at, newResetS}` (once per boundary, 60 s ahead; again after a resume moved it), `paused {reason}`, `resumed
     {deadlineAt, pausedTotalMs}`, `closed {closedAt, winnerHandle, totalBids, finalHash}` (`finalHash` = genesis

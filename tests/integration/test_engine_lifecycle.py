@@ -192,8 +192,10 @@ async def test_funding_gate_postpones_and_refunds(rig: ApiRig, clean_db: DbUrls,
         f"/v1/drops/{drop}/registrations", headers=(await _session_headers(rig))
     )  # a new date is a new drop: this one stays closed
     assert (resp.status_code, resp.json()["code"]) == (409, "JOIN_CLOSED")
-    listed = await rig.client.get("/v1/drops", params={"status": "upcoming"})
-    assert {d["id"]: d["status"] for d in listed.json()["items"]}[str(drop)] == "POSTPONED"
+    upcoming = await rig.client.get("/v1/drops", params={"status": "upcoming"})
+    assert str(drop) not in {d["id"] for d in upcoming.json()["items"]}  # final: listed under results (0.5.0)
+    results = await rig.client.get("/v1/drops", params={"status": "results"})
+    assert {d["id"]: d["status"] for d in results.json()["items"]}[str(drop)] == "POSTPONED"
     await _invariants_clean(rig.engine)
 
 

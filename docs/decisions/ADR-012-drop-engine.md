@@ -47,7 +47,8 @@ deadline (p95). Criteria 2 and 3 want a killed engine replaced and two engines t
   deadline (`build/close_latency.json`, B07 report).
 - The engine needs a direct, session-mode DB connection for the advisory lock: a transaction-mode pooler would
   hand the lock's session to someone else (`infra/README.md`).
-- Delivery is at least once and across two relays not strictly in id order; clients dedupe on `seq` and
-  resync on gaps (WS schema). Workers that must not miss a `drops` event read the outbox table (B10).
+- Delivery is at least once and across two relays not strictly in id order. Clients dedupe `bid` messages on
+  `seq` and resync on gaps; lifecycle messages carry the last bid's seq and are never deduped on it (WS schema,
+  contract 0.5.0). Workers that must not miss a `drops` event read the outbox table (B10).
 - Rejected: a timer heap fed from the outbox (ordering pitfalls, no gain); a 50 ms sweep (the TDD's design is
   timers plus a 1 s safety net, and the latency target is met).
