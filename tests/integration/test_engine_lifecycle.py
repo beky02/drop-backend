@@ -9,6 +9,7 @@ Bids go through the real API.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -418,3 +419,93 @@ async def test_check_funding_on_a_live_drop_does_nothing(rig: ApiRig) -> None:
     async with tx(rig.engine) as conn:
         outcome = await check_funding(conn, drop)
     assert outcome.result == "NOTHING"
+
+
+# ------------------------------------------------------------------ phase.soon (PRD §4.3)
+async def _phase_soons(engine: AsyncEngine, drop: uuid.UUID) -> list[Any]:
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "SELECT payload, created_at FROM outbox WHERE topic = :t AND payload->>'type' = 'phase.soon' "
+                "ORDER BY id"
+            ),
+            {"t": f"drop.{drop}"},
+        )
+        return list(rows)
+
+
+async def test_phase_soon_60s_before_boundary(rig: ApiRig, clean_db: DbUrls, ws_schema: Any) -> None:
+    # live 18:59 (started 1139 s ago): heating starts at 20:00, 61 s from now; due 60 s before it
+    drop = await live_drop(rig.engine, started_ago=timedelta(seconds=1139), deadline_in=timedelta(minutes=5))
+    boundary = to_ms((await _row(rig.engine, drop)).started_at) + 1_200_000
+    async with running_engine(clean_db):
+
+        async def announced() -> bool:
+            return len(await _phase_soons(rig.engine, drop)) == 1
+
+        await wait_until(announced, within=10, what="phase.soon")
+    ((payload, created_at),) = await _phase_soons(rig.engine, drop)
+    payload = payload if isinstance(payload, dict) else json.loads(payload)
+    assert payload == {
+        "type": "phase.soon",
+        "dropId": str(drop),
+        "seq": 0,
+        "nextPhaseIndex": 1,
+        "at": iso_ms(from_ms(boundary)),
+        "newResetS": 180,
+    }
+    _ws_valid(ws_schema, payload, "phase.soon")
+    lead = boundary - to_ms(created_at)
+    assert 60_000 - 1_500 <= lead <= 60_000, lead  # 60 s ahead, within a tick
+    assert (await _row(rig.engine, drop)).phase_soon_index == 1
+
+
+async def test_phase_soon_once_per_boundary(rig: ApiRig, clean_db: DbUrls) -> None:
+    drop = await live_drop(rig.engine, started_ago=timedelta(seconds=1150), deadline_in=timedelta(minutes=5))
+    async with running_engine(clean_db), running_engine(clean_db):  # two engines, both acting
+        await wait_until(lambda: _announced(rig.engine, drop), within=10, what="phase.soon")
+        await asyncio.sleep(1.0)  # both kept ticking
+    assert len(await _phase_soons(rig.engine, drop)) == 1
+
+
+async def _announced(engine: AsyncEngine, drop: uuid.UUID) -> bool:
+    return len(await _phase_soons(engine, drop)) >= 1
+
+
+async def test_phase_soon_again_after_a_resume_moves_the_boundary(rig: ApiRig) -> None:
+    drop = await live_drop(rig.engine, started_ago=timedelta(seconds=1170), deadline_in=timedelta(minutes=5))
+    assert (await run_action(rig.engine, "phase_soon", drop)).result == "DONE"  # 30 s before 20:00
+    await rig.two_admins(drop, "pause")
+    async with tx(rig.engine) as conn:  # paused for 5 minutes
+        await conn.execute(
+            text(
+                "UPDATE drops SET started_at = started_at - interval '5 minutes', "
+                "paused_at = paused_at - interval '5 minutes', deadline_at = deadline_at - interval '5 "
+                "minutes' "
+                "WHERE id = :d"
+            ),
+            {"d": drop},
+        )
+    assert (await run_action(rig.engine, "phase_soon", drop)).result == "NOTHING"  # nothing while paused
+    await rig.two_admins(drop, "resume")
+    row = await _row(rig.engine, drop)
+    assert row.phase_soon_index == 0  # lowered by the resume: the boundary moved
+    assert (await run_action(rig.engine, "phase_soon", drop)).result == "DONE"
+    first, second = await _phase_soons(rig.engine, drop)
+    at = [p["at"] if isinstance(p, dict) else json.loads(p)["at"] for p, _ in (first, second)]
+    moved = to_ms(row.started_at) + row.paused_total_ms + 1_200_000
+    assert at[1] == iso_ms(from_ms(moved)) and at[1] > at[0]
+
+
+async def test_no_phase_soon_past_the_safety_stop(rig: ApiRig) -> None:
+    async with tx(rig.engine) as conn:
+        drop, _ = await insert_drop(
+            conn,
+            await insert_product(conn),
+            start_in=timedelta(seconds=-1),
+            max_duration_s=1000,
+            min_registrations=0,
+        )
+    await start_drop_now(rig.engine, drop)
+    outcome = await run_action(rig.engine, "phase_soon", drop)
+    assert outcome.result == "NOTHING"  # 20:00 is after the 16:40 safety stop: never announced
