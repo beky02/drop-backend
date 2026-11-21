@@ -19,6 +19,7 @@ from app.modules.auth.deps import (
     current_user,
     optional_user,
 )
+from app.modules.auth.sessions import live_sessions
 from app.modules.auth.tokens import (
     AccessClaims,
     InvalidTokenError,
@@ -41,6 +42,7 @@ __all__ = [
     "bearer_scheme",
     "consented_user",
     "current_user",
+    "live_sessions",
     "load_jwt_keys",
     "optional_user",
     "require_admin_roles",

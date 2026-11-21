@@ -239,6 +239,8 @@ def test_default_limits() -> None:
     assert limits.refresh_session == Policy("refresh_session", 10, 60_000)
     assert limits.me_writes == Policy("me_writes", 30, 60_000)
     assert limits.registrations == Policy("registrations", 20, 60_000)
+    assert limits.ticket_user == Policy("ticket_user", 30, 60_000)  # B08
+    assert limits.ticket_ip == Policy("ticket_ip", 600, 60_000)
 
 
 @pytest.mark.parametrize(

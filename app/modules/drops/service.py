@@ -654,3 +654,54 @@ async def admin_view(conn: AsyncConnection, drop_id: uuid.UUID) -> DropView:
     if row is None:
         raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
     return _view(row)
+
+
+# ------------------------------------------------------------------ B08: the live gateway
+@dataclass(frozen=True, slots=True)
+class LiveDrop:
+    """A published drop as the live snapshot shows it (B08), read without a lock, with the DB clock (`now`) of
+    the same statement. Clock columns are ms-aligned (0001 CHECKs), so `core.clock.to_ms` is exact."""
+
+    id: uuid.UUID
+    status: str
+    start_at: datetime
+    ladder: tuple[Santim, ...]
+    phases: tuple[Phase, ...]
+    max_duration_s: int
+    entry_fee_santim: Santim
+    started_at: datetime | None
+    deadline_at: datetime | None
+    paused_at: datetime | None
+    paused_total_ms: int
+    last_seq: int
+    leader_user_id: uuid.UUID | None
+    closed_at: datetime | None
+    now: datetime
+
+    @property
+    def max_spend_santim(self) -> Santim:
+        return max_spend(self.entry_fee_santim, self.ladder)
+
+
+async def live_view(conn: AsyncConnection, drop_id: uuid.UUID) -> LiveDrop | None:
+    """The drop for a live snapshot, or None when REST would answer 404 (missing, DRAFT, no product image)."""
+    row = await repo.live_view(conn, drop_id)
+    if row is None:
+        return None
+    return LiveDrop(
+        id=row.id,
+        status=row.status,
+        start_at=row.start_at,
+        ladder=tuple(Santim(int(f)) for f in row.fee_ladder_santim),
+        phases=_phases(row.phases),
+        max_duration_s=int(row.max_duration_s),
+        entry_fee_santim=Santim(int(row.entry_fee_santim)),
+        started_at=row.started_at,
+        deadline_at=row.deadline_at,
+        paused_at=row.paused_at,
+        paused_total_ms=int(row.paused_total_ms),
+        last_seq=int(row.last_seq),
+        leader_user_id=row.leader_user_id,
+        closed_at=row.closed_at,
+        now=row.now,
+    )

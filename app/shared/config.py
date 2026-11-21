@@ -122,6 +122,32 @@ class Settings(BaseSettings):
     # process; must be set (not this dev value) in staging/production. Rotating it only resets the windows.
     rate_limit_key_secret: str = DEV_RATE_LIMIT_KEY
 
+    # B08 live gateway (ADR-014). `POST /live/ticket` runs in the API, everything else in the gateway process.
+    live_ws_url: str = "ws://localhost:8001/v1/live"  # handed out by POST /live/ticket, `?ticket=…` appended
+    live_ticket_ttl_s: int = Field(default=60, ge=10, le=300)  # TDD §6: usable once, within 60 s
+    rate_limit_ticket_user_count: int = Field(default=30, ge=1)
+    rate_limit_ticket_user_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_ticket_ip_count: int = Field(default=600, ge=1)  # spectators: carrier NAT shares one IP
+    rate_limit_ticket_ip_window_s: int = Field(default=60, ge=1, le=3600)
+    # The gateway only reads, with the read-only role, on the PRIMARY: a lagging replica would show a snapshot
+    # older than the events after it (plan D14). Production must set it explicitly.
+    gateway_database_url: str = "postgresql+asyncpg://drop_readonly:drop@localhost:5432/drop"
+    gateway_bid_interval_ms: int = Field(default=200, ge=1, le=5000)  # at most 5 bid messages/s per drop
+    gateway_registered_interval_ms: int = Field(default=1000, ge=1, le=60_000)
+    gateway_feed_grace_ms: int = Field(default=2000, ge=0, le=60_000)  # back within it → resync; else 1013
+    gateway_session_recheck_s: float = Field(default=60.0, ge=0.1, le=3600)
+    gateway_clock_sync_s: float = Field(default=10.0, ge=0.1, le=600)
+    gateway_max_sockets: int = Field(default=20_000, ge=1)  # per process
+    gateway_max_sockets_per_user: int = Field(default=5, ge=1, le=100)  # per process; the oldest is closed
+    gateway_max_subscriptions: int = Field(default=10, ge=1, le=100)  # per socket
+    gateway_client_msg_limit: int = Field(default=30, ge=1)  # client messages per window, per socket
+    gateway_client_msg_window_s: float = Field(default=10.0, ge=0.1, le=600)
+    gateway_send_queue_max: int = Field(default=256, ge=8, le=100_000)  # per socket; full → 1013
+    gateway_read_concurrency: int = Field(default=8, ge=1, le=64)  # snapshot, `you` and recount reads at once
+    # Validate every outgoing message against ws-events.schema.json (plan D15). None → on in dev and test.
+    # jsonschema is a dev dependency, so staging and production refuse it.
+    gateway_validate_outgoing: bool | None = None
+
     _KEY_PATHS: ClassVar[tuple[str, ...]] = (
         "jwt_private_key_path",
         "jwt_public_key_path",
@@ -220,7 +246,26 @@ class Settings(BaseSettings):
                 or len(self.rate_limit_key_secret) < 32
             ):
                 raise ValueError(f"RATE_LIMIT_KEY_SECRET must be set (32+ characters) in {self.drop_env}")
+        # B08: the live gateway (ADR-014)
+        if self.drop_env in ("staging", "production"):
+            if "live_ws_url" not in self.model_fields_set or not self.live_ws_url.startswith("wss://"):
+                raise ValueError(f"LIVE_WS_URL must be set explicitly to wss:// in {self.drop_env}")
+            if self.gateway_validate_outgoing:
+                raise ValueError(
+                    f"GATEWAY_VALIDATE_OUTGOING must be off in {self.drop_env} (jsonschema isn't installed)"
+                )
+        if self.drop_env == "production":
+            url = self.gateway_database_url
+            if "gateway_database_url" not in self.model_fields_set or ":drop@" in url or "@localhost" in url:
+                raise ValueError("GATEWAY_DATABASE_URL must be set explicitly in production (no dev default)")
         return self
+
+    @property
+    def validate_outgoing(self) -> bool:
+        """Whether the gateway validates every outgoing message (plan D15): on in dev and test by default."""
+        if self.gateway_validate_outgoing is not None:
+            return self.gateway_validate_outgoing
+        return self.drop_env in ("dev", "test")
 
 
 @lru_cache(maxsize=1)

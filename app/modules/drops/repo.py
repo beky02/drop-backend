@@ -254,6 +254,19 @@ _MARK_CANCELLED: Final = text(
 )
 
 
+# B08: the live snapshot, unlocked, inside the gateway's REPEATABLE READ snapshot, with the DB clock of this
+# statement. Public drops only, by the REST rule (no DRAFT; a product with an image).
+_LIVE_VIEW: Final = text(
+    "SELECT d.id, d.status, d.start_at, d.fee_ladder_santim, d.phases, d.max_duration_s, d.entry_fee_santim, "
+    "d.started_at, d.deadline_at, d.paused_at, d.paused_total_ms, d.last_seq, d.leader_user_id, d.closed_at, "
+    f"date_trunc('milliseconds', clock_timestamp()) AS now{_FROM}WHERE d.id = :id AND {_PUBLIC}"
+)
+
+
+async def live_view(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_LIVE_VIEW, {"id": drop_id})).first()
+
+
 async def lock_for_lifecycle(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
     return (await conn.execute(_LOCK_LIFECYCLE, {"id": drop_id})).first()
 
