@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.4.0
+  version: 0.5.0
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -60,8 +60,9 @@ info:
       Header `typ: at+jwt`; audience `drop-admin`; a `role` claim of ADMIN, OPS, FINANCE, SUPPORT or COMPLIANCE;
       at most 1 h between `iat` and `exp`. Missing, invalid or expired → 401 `UNAUTHENTICATED`; a role the route
       doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`). Roles: create and
-      publish = ADMIN, OPS; list = ADMIN, OPS, FINANCE, COMPLIANCE; SUPPORT has no drop routes. An admin path
-      that arrives percent-encoded (`/v1/%61dmin/…`) answers 404.
+      publish = ADMIN, OPS; pause, resume and cancel = ADMIN, OPS, always two different admins (one requests, another
+      approves); list = ADMIN, OPS, FINANCE, COMPLIANCE; SUPPORT has no drop routes. An admin path that arrives
+      percent-encoded (`/v1/%61dmin/…`) answers 404.
 servers:
   - url: https://api.drop.et/v1
   - url: http://localhost:8000/v1
@@ -1012,11 +1013,27 @@ paths:
       tags: [admin]
       summary: Lifecycle command. pause/resume/cancel need a second approver.
       description: >-
-        publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is in the future and the product has an
-        image (else 409 INVALID_STATE); the guardrails are checked again. Once published, a drop's product, entry
-        fee, ladder, phases and safety stop never change. pause, resume and cancel arrive in B07 (422 until then).
-        The `reason` goes into the hash-chained audit log, which can't be erased: it must not contain phone
-        numbers, runs of 7 or more digits, emails or other personal data (422).
+        publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is at least 30 minutes away (the funding
+        gate runs at T−30 min) and the product has an image (else 409 INVALID_STATE); the guardrails are checked
+        again. Once published, a drop's product, entry fee, ladder, phases and safety stop never change. publish
+        ignores `approvalId`.
+        **pause, resume and cancel** (roles ADMIN, OPS) need two different admins. The first sends the command
+        without `approvalId` → 202 with a PENDING `AdminApproval`; nothing changes yet, and the request expires at
+        its `expiresAt`. Another admin sends the same command for the same drop with that `approvalId` → the command
+        is applied (200 `AdminDropRow`). Approving your own request, or the cancel of a drop you created or
+        published, answers 409 NEEDS_APPROVAL. While one request for a command on a drop is pending, another answers
+        409 INVALID_STATE.
+        pause: a LIVE drop before its deadline → PAUSED; bids answer NOT_LIVE, and the clock, the phases and the
+        safety stop stop counting. resume: PAUSED → LIVE; the paused time is excluded from the phases and the safety
+        stop, and the deadline becomes now + the longer of the time that was left at the pause and the current
+        reset, capped at the safety stop. cancel: a SCHEDULED, PAUSED, or LIVE (before its deadline) drop →
+        CANCELLED; every entry fee and bid fee paid in it is refunded at once, and every free token used in it is
+        given back as a new token valid for 30 days. A LIVE drop whose deadline has passed is being closed: it can't
+        be paused or cancelled (409 INVALID_STATE), and its last bidder wins.
+        The requester's `reason` of a pause or a cancel is shown to users (WS `paused` / `cancelled`,
+        `DropResult.cancelReason`); the approver's `reason` is their note in the audit log. Every `reason` goes into
+        the hash-chained audit log, which can't be erased: it must not contain phone numbers, runs of 7 or more
+        digits, emails or other personal data (422).
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -1029,9 +1046,20 @@ paths:
               additionalProperties: false
               properties:
                 reason: { type: string, minLength: 5, maxLength: 500 }
-                approvalId: { type: string, maxLength: 64, description: Second approver's approval id }
+                approvalId:
+                  type: string
+                  maxLength: 64
+                  description: >-
+                    pause, resume and cancel only: the `approvalId` of another admin's pending request for this drop
+                    and command, to approve and apply it. Omit it to request the command.
       responses:
-        "202": { description: Accepted (awaiting approval) }
+        "202":
+          description: >-
+            Requested (pause, resume or cancel without `approvalId`): waiting for a second admin. A retry with the
+            same Idempotency-Key returns this stored response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminApproval" }
         "200":
           description: Applied. A retry with the same Idempotency-Key returns this stored response.
           content:
@@ -1050,18 +1078,23 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "409":
           description: >-
-            INVALID_STATE (the drop's status, its start time or its product doesn't allow this command, e.g. not a
-            DRAFT, the start has passed, or the product has no image; `detail` says why)
+            INVALID_STATE (the drop's status, its start time, its deadline or its product doesn't allow this command,
+            e.g. not a DRAFT, the start is less than 30 minutes away, the deadline has passed or the product has no
+            image; or a request for this command is already pending; or the approval has expired or was already
+            used; `detail` says why) | NEEDS_APPROVAL (another admin must approve it: you made this request, or you
+            created or published the drop you are cancelling)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
           description: >-
-            LADDER_INVALID (with `reason`) | VALIDATION (unknown or not yet available action, a reason that is too
-            short or holds personal data, a phase or schedule rule, or Idempotency-Key reuse)
+            LADDER_INVALID (with `reason`) | VALIDATION (unknown action, a reason that is too short or holds personal
+            data, a phase or schedule rule, an `approvalId` that is malformed, unknown, or for another drop or command,
+            or Idempotency-Key reuse)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /admin/claims:
     get:
@@ -1350,7 +1383,10 @@ components:
 
     DropStatus:
       type: string
-      description: DRAFT appears only in /admin/* responses; user endpoints never return a DRAFT drop.
+      description: >-
+        DRAFT appears only in /admin/* responses; user endpoints never return a DRAFT drop. POSTPONED is final (the
+        funding gate found too few registrations and refunded every entry fee; a new date is a new drop). A drop
+        that ends goes straight to AWARDED (it had bids) or NO_WINNER, so CLOSED is reserved and not produced today.
       enum: [DRAFT, SCHEDULED, POSTPONED, LIVE, PAUSED, CLOSED, AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED]
 
     DropSummary:
@@ -1454,7 +1490,7 @@ components:
         closedAt: { type: [string, "null"], format: date-time }
         totalBids: { type: integer }
         finalHash: { type: [string, "null"] }
-        cancelReason: { type: [string, "null"] }
+        cancelReason: { type: [string, "null"], description: "The admin's public reason, when cancelled" }
         refundedSantim: { type: [integer, "null"], description: "For the caller, when cancelled/postponed" }
         mine:
           type: [object, "null"]
@@ -1537,8 +1573,9 @@ components:
         1–10 fees, each a whole ETB amount of ETB 1–50, never decreasing, each step at most 1.7× the previous, entry
         fee ETB 0–50, entry + ladder at most ETB 200. Phases (→ 422 VALIDATION): 1–8 phases, the first at fromS 0,
         fromS strictly increasing and before maxDurationS, resetS at least 30 and never increasing. maxDurationS
-        (the safety stop) is between the first resetS and 10800. Schedule (→ 422 VALIDATION): startAt in the future,
-        registrationOpensAt before startAt; both between 2000 and 2099 UTC. Times are stored to the millisecond.
+        (the safety stop) is between the first resetS and 10800. Schedule (→ 422 VALIDATION): startAt at least
+        30 minutes in the future and registrationOpensAt at least 30 minutes before startAt (the funding gate counts
+        registrations at T−30 min); both between 2000 and 2099 UTC. Times are stored to the millisecond.
         The product must exist and have at least one image.
       required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases, maxDurationS, minRegistrations]
       additionalProperties: false
@@ -1554,7 +1591,8 @@ components:
 
     AdminDropRow:
       type: object
-      required: [id, status, productName, startAt, registeredCount, bidCount, feesCollectedSantim, productCostSantim]
+      required: [id, status, productName, startAt, registeredCount, bidCount, feesCollectedSantim, productCostSantim,
+                 pendingApprovals]
       properties:
         id: { type: string, format: uuid }
         status: { $ref: "#/components/schemas/DropStatus" }
@@ -1573,6 +1611,35 @@ components:
         fundingRatio:
           type: number
           description: feesCollectedSantim / productCostSantim, rounded half-up to 4 places; omitted when the cost is 0
+        pendingApprovals:
+          type: array
+          description: >-
+            pause, resume and cancel requests for this drop that wait for a second admin (expired ones are left out),
+            oldest first
+          items: { $ref: "#/components/schemas/AdminApproval" }
+
+    AdminApproval:
+      type: object
+      description: >-
+        A pause, resume or cancel request and its approval. Another admin approves it by sending the same command
+        with `approvalId`. `requestedBy` and `approvedBy` are admin ids (the admin token's `sub`). 202 responses
+        and `AdminDropRow.pendingApprovals` carry PENDING requests.
+      required: [approvalId, dropId, action, status, requestedBy, requestedAt, expiresAt, reason, approvedBy,
+                 approvedAt]
+      properties:
+        approvalId: { type: string, format: uuid }
+        dropId: { type: string, format: uuid }
+        action: { type: string, enum: [pause, resume, cancel] }
+        status:
+          type: string
+          enum: [PENDING, APPROVED, EXPIRED]
+          description: APPROVED means the command was applied; a request past `expiresAt` can no longer be approved
+        requestedBy: { type: string, format: uuid }
+        requestedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        reason: { type: string, description: "The requester's reason (shown to users for pause and cancel)" }
+        approvedBy: { type: [string, "null"], format: uuid }
+        approvedAt: { type: [string, "null"], format: date-time }
 
     AdminClaimRow:
       type: object

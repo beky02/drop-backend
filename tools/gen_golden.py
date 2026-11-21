@@ -72,6 +72,39 @@ def clock_cases():
     return rows
 
 
+def resume_deadline(started_at: int, paused_total_ms: int, paused_at: int, deadline_at: int, now: int,
+                    phases=DEFAULT_PHASES, max_duration_s: int = MAX_DURATION_S) -> tuple[int, int]:
+    """B07 (TDD §5.3, capped at the hard stop: B02 C8). A drop paused at `paused_at` resumes at `now`.
+    Returns (paused_total_ms after, deadline after). The reset is the one of the phase the drop was paused in
+    (paused time is excluded, so the phase stands still). All ms."""
+    total = paused_total_ms + (now - paused_at)
+    remaining = max(deadline_at - paused_at, 0)
+    r = reset_seconds(paused_at - started_at - paused_total_ms, phases)
+    hard_stop = started_at + total + max_duration_s * 1000
+    return total, min(now + max(remaining, r * 1000), hard_stop)
+
+
+def resume_cases():
+    S = 0  # started_at
+    rows = []
+
+    def add(name, paused_total, paused_at, deadline, now, note):
+        total, nd = resume_deadline(S, paused_total, paused_at, deadline, now)
+        rows.append(dict(case=name, started_at_ms=S, paused_total_ms=paused_total, paused_at_ms=paused_at,
+                         deadline_at_ms=deadline, now_ms=now, expected_paused_total_ms=total,
+                         expected_deadline_ms=nd, note=note))
+
+    add("short_left_full_reset", 0, 600_000, 610_000, 900_000, "10 s left in warm-up: resume gives a full 5:00")
+    add("long_left_kept", 0, 1_300_000, 1_550_000, 1_600_000, "heating (3:00) with 4:10 left from a warm-up bid: keep 4:10")
+    add("phase_frozen_at_pause", 0, 1_199_000, 1_210_000, 1_499_000, "paused 1 s before heating: the warm-up reset applies")
+    add("second_pause_adds_up", 300_000, 1_400_000, 1_450_000, 1_700_000, "5 min already paused, 18:20 live at the pause: warm-up 5:00")
+    add("deadline_passed_while_paused", 0, 2_750_000, 2_760_000, 2_900_000, "final phase, 10 s left; the old deadline passed while paused")
+    add("same_ms_resume", 0, 600_000, 610_000, 600_000, "resumed in the same ms: nothing paused, still a full reset")
+    add("capped_at_hard_stop", 0, 10_790_000, 10_795_000, 10_800_000, "10 s of live time before the safety stop: capped")
+    add("capped_after_earlier_pauses", 600_000, 11_380_000, 11_390_000, 11_500_000, "pauses push the stop: capped at it")
+    return rows
+
+
 def phase_index(elapsed_ms: int, phases=DEFAULT_PHASES) -> int:
     idx = 0
     for i, (from_s, _) in enumerate(phases):
@@ -242,6 +275,9 @@ if __name__ == "__main__":
     write("clock_cases.csv", clock_cases(),
           "phases=[(0,300),(1200,180),(2100,60),(2700,30)] max_duration_s=10800; new=min(max(cur,now+reset),hard_stop)")
     write("phase_cases.csv", phase_cases(), "phase index and reset by elapsed ms (pauses already excluded)")
+    write("resume_cases.csv", resume_cases(),
+          "phases=[(0,300),(1200,180),(2100,60),(2700,30)] max_duration_s=10800; "
+          "total=paused_total+(now-paused_at); new=min(now+max(deadline-paused_at,reset_at_pause),hard_stop(total))")
     write("fee_ladder_cases.csv", fee_ladder_cases(), "default ladder ETB 2,3,5,8,10,15,20,25,30,40; entry ETB 10")
     write("ladder_validation_cases.csv", ladder_validation_cases(),
           "guardrails: 1-10 bids, fee 1..50 ETB, non-decreasing, step<=1.7x, entry 0..50, entry+ladder<=200 ETB")

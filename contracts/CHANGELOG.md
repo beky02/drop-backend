@@ -1,5 +1,48 @@
 # Contract changelog
 
+## 0.5.0 — 2026-11-21
+Minor bump (README rule: breaking while < 1.0). B07 implements the drop engine (funding gate, start, close,
+`phase.soon`) and the two-admin pause, resume and cancel. **Frontend:** regenerate types, then check every item marked
+**Frontend**.
+
+**Breaking for the admin console**
+- `POST /admin/drops/{dropId}/{pause|resume|cancel}` now work (they answered 422). Roles ADMIN, OPS. **Two different
+  admins:** the first command (no `approvalId`) answers **202 with an `AdminApproval`** (PENDING, `expiresAt` 15 min
+  later); another admin sends the same command for the same drop with that `approvalId` → applied, 200
+  `AdminDropRow`. **Frontend (admin):** show pending requests from `AdminDropRow.pendingApprovals` with an Approve
+  button that re-sends the command with `approvalId` and the approver's own `reason` (their audit note).
+- 409 `NEEDS_APPROVAL`: approving your own request, or approving the cancel of a drop you created or published (PRD §8:
+  nobody both schedules a drop and approves its cancellation).
+- 409 `INVALID_STATE` also for: a request while one for the same command on that drop is pending; an expired or used
+  approval; pausing or cancelling a LIVE drop whose deadline has passed (it is being closed and its last bidder wins);
+  resuming a drop that isn't PAUSED; cancelling a POSTPONED, DRAFT or finished drop.
+- 422 `VALIDATION` for an `approvalId` that is malformed, unknown, or for another drop or command. The route declares
+  503 `INTERNAL` + `Retry-After` (a lock wait): retry with the same Idempotency-Key.
+- **The requester's `reason` of a pause or cancel is public**: users see it in WS `paused` / `cancelled` and in
+  `DropResult.cancelReason`. It is still refused if it holds personal data.
+- `publish` needs `startAt` at least **30 minutes** away (409 `INVALID_STATE`), and `POST /admin/drops` needs `startAt`
+  at least 30 minutes ahead and `registrationOpensAt` at least 30 minutes before `startAt` (422 `VALIDATION`,
+  `errors[].type` `guardrail.start_too_soon` / `guardrail.registration_after_funding_gate`). The funding gate counts
+  registrations at T−30 min. **Frontend (admin):** validate both in the scheduler form.
+- `AdminDropRow.pendingApprovals` (required array, usually empty) and the new `AdminApproval` schema.
+
+**Breaking for the mini-app**
+- WS gains **`postponed`** (`{type, dropId, seq, serverTime}`): the funding gate found too few registrations, every
+  entry fee was refunded and the drop won't start (a new date is a new drop). **Frontend:** handle it in exhaustive
+  switches; in the waiting room show "postponed, your entry fee is back" and refetch `GET /drops/{id}/me`.
+
+**Clarified**
+- `DropStatus`: POSTPONED is final. A drop that ends goes straight to AWARDED (it had bids) or NO_WINNER; CLOSED is
+  reserved and not produced today.
+- WS `closed.finalHash` is the head of the hash chain: the last bid's hash, or the genesis hash when there were no
+  bids. `phase.soon` is sent once per boundary, 60 s ahead, and again if a pause moved the boundary. `resumed`:
+  `deadlineAt` = now + the longer of the time left at the pause and the current reset, capped at the safety stop;
+  phases and the safety stop count live time (`now − startedAt − pausedTotalMs`). `paused` / `cancelled` carry the
+  admin's public reason; on `cancelled` every entry and bid fee is back and used free tokens are given back as new
+  30-day tokens. **Frontend:** on `cancelled` / `postponed`, refetch `GET /drops/{id}/me` (no per-user `you` follows).
+- Golden: new **`contracts/golden/resume_cases.csv`** (the resume rule above, from `tools/gen_golden.py`). The mini-app
+  doesn't compute resumes; sync the file anyway so both repos hold the same set.
+
 ## 0.4.0 — 2026-11-21
 Minor bump (README rule: breaking while < 1.0). B06 implements bids and rate limits. **Frontend:** regenerate
 types, then check every item marked **Frontend**.
