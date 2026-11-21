@@ -52,8 +52,8 @@ deadline (p95). Criteria 2 and 3 want a killed engine replaced and two engines t
 
 ## Consequences
 - Close latency on this laptop, measured at the `drop.closed` audit row (after the global audit lock, just
-  before the commit): p95 65 ms over 100 drops with spread deadlines, 102 ms with 100 drops on one deadline
-  (`build/close_latency.json`, B07 report).
+  before the commit): p95 65–74 ms over 100 drops with spread deadlines, 102–133 ms with 100 drops on one
+  deadline (`build/close_latency.json`, B07 report).
 - The engine needs a direct, session-mode DB connection for the advisory lock: a transaction-mode pooler would
   hand the lock's session to someone else (`infra/README.md`).
 - Delivery is at least once and across two relays not strictly in id order. Clients dedupe `bid` messages on
