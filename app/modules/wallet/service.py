@@ -251,8 +251,23 @@ async def debit(
 ) -> LedgerEntry:
     """Take `amount` (> 0) santim from the wallet. `INSUFFICIENT_FUNDS` (409, `shortfallSantim`) if short.
 
-    For BID_DEBIT / ENTRY_FEE_DEBIT use `spend()`, which also charges the spend limits safely.
+    BID_DEBIT / ENTRY_FEE_DEBIT are refused here (ValueError): book them with `spend()`, which also charges
+    the spend limits and runs in a savepoint (so a FLAG_OFF / LIMIT_REACHED leaves the caller's tx usable).
     """
+    if LedgerType(type_) in SPEND_TYPES:
+        raise ValueError(f"{type_} must be booked with spend(), which charges the spend limits")
+    return await _debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key)
+
+
+async def _debit(
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    amount: Santim,
+    type_: LedgerType,
+    ref_type: RefType,
+    ref_id: uuid.UUID,
+    idem_key: str,
+) -> LedgerEntry:
     value, type_, ref_type = _validate(amount, type_, ref_type, DEBIT_TYPES, idem_key)
     locked = await repo.lock_wallet(conn, user_id)
     if locked is not None:
@@ -296,7 +311,7 @@ async def spend(
     if LedgerType(type_) not in SPEND_TYPES:
         raise ValueError(f"{type_} is not a spend type (use debit())")
     async with conn.begin_nested():
-        entry = await debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key)
+        entry = await _debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key)
         if entry.replayed:
             return SpendResult(entry, None)
         snapshot = await charge_counters(conn, user_id, Santim(int(amount)), now)

@@ -12,8 +12,7 @@ from app.core.money import Santim
 from app.modules.invariants.interface import SQL_CHECKS, Violation, check_all
 from app.modules.wallet.interface import LedgerType, RefType, credit, get_balance
 from app.shared.db import snapshot, tx
-from app.shared.ids import uuid7
-from tests._db import DbUrls, admin_truncate
+from tests._db import DbUrls, admin_truncate, insert_paid_topup_order
 from tools.seed import SeedSummary, seed
 
 pytestmark = pytest.mark.slow
@@ -37,9 +36,18 @@ async def _kinds(engine: AsyncEngine) -> dict[str, Violation]:
 async def _tamper(
     migrator: AsyncEngine, table: str, sql: str, params: dict[str, object] | None = None
 ) -> None:
-    """Corrupt data as the owner, disabling the append-only trigger where needed (on purpose)."""
+    """Corrupt data as the owner, disabling the guard trigger where needed (on purpose).
+
+    B04: `wallets` has the 0002 `wallets_follow_ledger` guard, so a projection is only corrupted like this.
+    """
     async with migrator.begin() as conn:
-        trig = f"{table}_append_only" if table in ("ledger_entries", "bids", "audit_log") else None
+        guards = {
+            "ledger_entries": "ledger_entries_append_only",
+            "bids": "bids_append_only",
+            "audit_log": "audit_log_append_only",
+            "wallets": "wallets_follow_ledger",
+        }
+        trig = guards.get(table)
         if trig:
             await conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trig}"))
         await conn.execute(text(sql), params or {})
@@ -186,10 +194,12 @@ async def test_detects_ledger_before_after_gap(
                 {"u": u},
             )
         ).scalar_one()
+        await conn.execute(text("ALTER TABLE wallets DISABLE TRIGGER wallets_follow_ledger"))  # B04 guard
         await conn.execute(
             text("UPDATE wallets SET balance_santim = balance_santim - :a WHERE user_id=:u"),
             {"a": amount, "u": u},
         )
+        await conn.execute(text("ALTER TABLE wallets ENABLE TRIGGER wallets_follow_ledger"))
         await conn.execute(text("ALTER TABLE ledger_entries ENABLE TRIGGER ledger_entries_append_only"))
     try:
         found = await _kinds(readonly_engine)
@@ -239,7 +249,8 @@ async def test_balance_above_cap_is_a_warning(
             )
         ).one()
         room = 100_000 - await get_balance(conn, u)
-        await credit(conn, u, Santim(room), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, uuid7(), "top")
+        order = await insert_paid_topup_order(conn, u, room)
+        await credit(conn, u, Santim(room), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, order, "top")
         await credit(
             conn,
             u,

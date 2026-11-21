@@ -26,6 +26,7 @@ router = APIRouter(tags=["me"])
 
 @router.get("/me", response_model=MeOut)
 async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
+    current_version = settings_of(request).consent_version
     async with snapshot(engine_of(request)) as conn:
         now = await db_now_ms(conn)
         profile = await service.get_profile(conn, user.user_id)
@@ -38,6 +39,8 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         phone_masked=profile.phone_masked,
         kyc_level=profile.kyc_level,
         consent_version=profile.consent_version,
+        consent_required=profile.consent_version != current_version,
+        current_consent_version=current_version,
         preferences=PreferencesOut.of(profile.preferences),
         limits=LimitsOut.of(view),
         break_until=view.break_until,

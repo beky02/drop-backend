@@ -32,6 +32,9 @@ _COUNT_USABLE_SQL: Final = text(
     "SELECT count(*) FROM free_tokens WHERE user_id = :u "
     "AND used_at IS NULL AND voided_reason IS NULL AND expires_at > :now"
 )
+_GRANTED_ON_SQL: Final = text(
+    "SELECT user_id FROM free_tokens WHERE user_id = ANY(:ids) AND grant_day = :day"
+)
 _HELD_BY_SQL: Final = text(
     "SELECT user_id, count(*) FROM free_tokens WHERE user_id = ANY(:ids) "
     "AND used_at IS NULL AND voided_reason IS NULL AND expires_at > :now GROUP BY user_id"
@@ -51,16 +54,25 @@ async def count_usable(conn: AsyncConnection, user_id: uuid.UUID, now: datetime)
 
 
 async def grant_daily_batch(
-    conn: AsyncConnection, now: datetime, *, after: uuid.UUID | None = None, limit: int = GRANT_BATCH
+    conn: AsyncConnection,
+    now: datetime,
+    *,
+    consent_version: str,
+    after: uuid.UUID | None = None,
+    limit: int = GRANT_BATCH,
 ) -> GrantBatch:
     """Grant today's token to the next `limit` eligible users after `after` (by id). `now` = DB clock (ms).
 
-    Returns 0 granted (and no cursor) while `FREE_TOKENS_ENABLED` is OFF.
+    Eligible = ACTIVE, accepted `consent_version` (the current one), not on a break or excluded, fewer than
+    3 usable tokens and no grant yet for today. Returns 0 granted (and no cursor) while
+    `FREE_TOKENS_ENABLED` is OFF. Callers run one batch at a time (the worker job holds an advisory lock).
     """
     require_aware(now)
     if not await is_enabled(conn, FlagKey.FREE_TOKENS_ENABLED):
         return GrantBatch(0, None)
-    candidates = await active_consented_user_ids(conn, after=after, limit=limit)
+    candidates = await active_consented_user_ids(
+        conn, consent_version=consent_version, after=after, limit=limit
+    )
     if not candidates:
         return GrantBatch(0, None)
     blocked = await restricted_user_ids(conn, candidates, now)
@@ -69,10 +81,13 @@ async def grant_daily_batch(
         uuid.UUID(str(u)): int(n)
         for u, n in await conn.execute(_HELD_BY_SQL, {"ids": candidates, "now": now})
     }
+    granted_today = {
+        uuid.UUID(str(r[0])) for r in await conn.execute(_GRANTED_ON_SQL, {"ids": candidates, "day": day})
+    }
     rows = [
         {"id": uuid7(), "u": u, "at": now, "exp": now + TOKEN_VALIDITY, "day": day}
         for u in candidates
-        if u not in blocked and held.get(u, 0) < MAX_HELD
+        if u not in blocked and u not in granted_today and held.get(u, 0) < MAX_HELD
     ]
     granted = 0
     for row in rows:  # one statement per row keeps ON CONFLICT accounting exact; ≤ 1000 per batch

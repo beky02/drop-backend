@@ -60,6 +60,8 @@ class MeOut(ApiModel):
     phone_masked: str
     kyc_level: int
     consent_version: str | None
+    consent_required: bool
+    current_consent_version: str
     preferences: PreferencesOut
     limits: LimitsOut
     break_until: UtcMs | None

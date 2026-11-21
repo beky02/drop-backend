@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 
 from arq import cron
 from arq.connections import RedisSettings
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.modules.free_tokens.interface import grant_daily_batch
@@ -38,28 +39,47 @@ async def nightly_invariants(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> 
     return report(violations)
 
 
-async def run_free_token_grant(engine: AsyncEngine) -> int:
+FREE_TOKEN_GRANT_LOCK = 4_204_001  # pg advisory lock key: one grant run at a time across workers
+
+
+async def run_free_token_grant(engine: AsyncEngine, consent_version: str) -> int:
     """Grant today's free token to every eligible user, in keyset batches (one transaction each).
 
-    `now` is read once from the DB clock, so every batch grants for the same Addis day. Idempotent per day.
+    `now` is read once from the DB clock, so every batch grants for the same Addis day; idempotent per day.
+    A session advisory lock keeps runs from overlapping (a long startup run and the hourly tick could
+    otherwise both count a user's tokens before either granted, and pass the 3-held cap). Needs two pool
+    connections: one holds the lock, one runs the batches.
     """
-    async with engine.connect() as conn:
-        now = await db_now_ms(conn)
-    total, after = 0, None
-    while True:
-        async with tx(engine) as conn:
-            batch = await grant_daily_batch(conn, now, after=after)
-        total += batch.granted
-        if batch.last_user_id is None:
-            return total
-        after = batch.last_user_id
+    async with engine.connect() as lock_conn:
+        locked = (
+            await lock_conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": FREE_TOKEN_GRANT_LOCK})
+        ).scalar_one()
+        await lock_conn.commit()
+        if not locked:
+            log.info("free_tokens_grant_skipped", reason="another run holds the lock")
+            return 0
+        try:
+            now = await db_now_ms(lock_conn)
+            await lock_conn.commit()
+            total, after = 0, None
+            while True:
+                async with tx(engine) as conn:
+                    batch = await grant_daily_batch(conn, now, consent_version=consent_version, after=after)
+                total += batch.granted
+                if batch.last_user_id is None:
+                    return total
+                after = batch.last_user_id
+        finally:
+            await lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": FREE_TOKEN_GRANT_LOCK})
+            await lock_conn.commit()
 
 
 async def grant_free_tokens(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
     """Hourly (and at startup): PRD §7.3 daily free token, behind FREE_TOKENS_ENABLED, as the app role."""
-    engine = create_engine(get_settings().database_url, pool_size=1, max_overflow=0)
+    settings = get_settings()
+    engine = create_engine(settings.database_url, pool_size=2, max_overflow=0)
     try:
-        granted = await run_free_token_grant(engine)
+        granted = await run_free_token_grant(engine, settings.consent_version)
     finally:
         await engine.dispose()
     log.info("free_tokens_granted", granted=granted)

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.1.3
+  version: 0.2.0
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -10,20 +10,32 @@ info:
     Conventions
     - Money is integer **santim** (1 ETB = 100 santim). Fields end in `Santim`.
     - Times are RFC 3339 UTC strings with milliseconds; durations are integer seconds or ms (suffix says which).
-    - Every state-changing POST/DELETE requires the `Idempotency-Key` header (UUID v4 from the client).
+    - Every state-changing POST/PUT/PATCH/DELETE (except `/auth/*` and webhooks) requires the
+      `Idempotency-Key` header: a UUID in the standard hyphenated form (v4 from the client). Missing or
+      malformed → 422 `VALIDATION`.
     - Errors use `application/problem+json` with a stable `code` (see `ErrorCode`).
+    - Request bodies are exact: unknown fields, `null` values and wrong JSON types (e.g. `"100"` for an
+      integer, `1` for a boolean) are refused with 422 `VALIDATION`. Field names are camelCase only.
     - Idempotency-Key: a retry with the same key and the same request returns the stored response (same
       status and body) and changes nothing. The same key with a different request (body, method or path)
-      returns 422 `VALIDATION`. Keys are scoped to the authenticated user.
+      returns 422 `VALIDATION`. Keys are scoped to the authenticated user. Only successes are stored, and
+      the session and consent checks run first: a replay after the session was revoked or the rules
+      changed gets that 401/403, and a request that failed is simply re-evaluated.
     - Consent gate: until the current rules version is accepted (`POST /me/consent`), every authenticated
-      state-changing endpoint except `POST /me/consent` returns 403 `CONSENT_REQUIRED`. Reads still work.
-      `Session.consentRequired` and `Me.consentVersion` tell the client when to show the consent screen.
+      state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
+      `CONSENT_REQUIRED`. Reads still work. `Session.consentRequired` and `Me.consentRequired` say when to
+      show the consent screen; `Me.currentConsentVersion` is the version `POST /me/consent` expects. The
+      mini-app ships the rules text for one version: if `currentConsentVersion` differs from its bundled
+      version, it must reload (the server bumps the version only after the frontend with the new rules is
+      live).
     - Sessions: the access token (ES256 JWT) lasts `expiresIn` seconds (900). The refresh token travels in the
       JSON body (no cookies: the mini-app is a static export) and is single-use: `POST /auth/refresh` returns a
       new one each time. Presenting an already-used refresh token revokes the whole session (every token from
       that login, including current access tokens) and returns 401. Clients must run at most one refresh at a
-      time (single-flight) and never retry a refresh with the same token.
-    - Any authenticated endpoint returns 401 `UNAUTHENTICATED` for a missing, expired or revoked token.
+      time (single-flight) and never retry a refresh with the same token. If a refresh response is lost (or
+      any refresh returns 401), start over with `POST /auth/telebirr` and a fresh telebirr auth code.
+    - Any authenticated endpoint returns 401 `UNAUTHENTICATED` for a missing, expired or revoked token, and
+      403 `FORBIDDEN` when the account is suspended or closed.
 servers:
   - url: https://api.drop.et/v1
   - url: http://localhost:8000/v1
@@ -55,8 +67,9 @@ paths:
             schema:
               type: object
               required: [authCode]
+              additionalProperties: false
               properties:
-                authCode: { type: string }
+                authCode: { type: string, minLength: 1, maxLength: 512 }
       responses:
         "200":
           description: Session issued
@@ -64,7 +77,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Session" }
         "401":
-          description: UNAUTHENTICATED (invalid or expired auth code, or telebirr returned an unusable identity)
+          description: UNAUTHENTICATED (telebirr refused the auth code, or its phone number is not an Ethiopian mobile)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -75,8 +88,14 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (missing, empty or too long authCode, or an unknown field)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "502":
-          description: INTERNAL (telebirr could not be reached; safe to retry with a fresh auth code)
+          description: >-
+            INTERNAL (telebirr could not be reached or answered something unusable; retry with a fresh auth code)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -93,8 +112,9 @@ paths:
             schema:
               type: object
               required: [refreshToken]
+              additionalProperties: false
               properties:
-                refreshToken: { type: string }
+                refreshToken: { type: string, minLength: 1, maxLength: 512 }
       responses:
         "200":
           description: New session
@@ -102,7 +122,14 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Session" }
         "401":
-          description: UNAUTHENTICATED (unknown, expired or revoked refresh token; a reused token revokes the session)
+          description: >-
+            UNAUTHENTICATED (unknown, expired or revoked refresh token, or the account is no longer active; a
+            reused token revokes the session). Log in again with POST /auth/telebirr.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (missing, empty or too long refreshToken, or an unknown field)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -136,15 +163,23 @@ paths:
             schema:
               type: object
               required: [version, isAdult]
+              additionalProperties: false
               properties:
                 version:
                   type: string
+                  minLength: 1
+                  maxLength: 64
                   example: "2026-11-19"
-                  description: The rules version shown to the user; must be the server's current version
+                  description: The rules version shown to the user; must equal `Me.currentConsentVersion`
                 isAdult: { type: boolean, const: true }
       responses:
         "204": { description: Recorded (also when this version was already accepted) }
         "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "422":
           description: VALIDATION (version is not the current one, isAdult missing, or Idempotency-Key reused)
           content:
@@ -237,6 +272,7 @@ paths:
               required: [duration]
               properties:
                 duration: { type: string, enum: ["24h", "7d", "30d", "6m"] }
+              additionalProperties: false
       responses:
         "200":
           description: Break set
@@ -827,7 +863,10 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      schema: { type: string, format: uuid }
+      schema:
+        type: string
+        format: uuid
+        pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 
   responses:
     Problem:
@@ -913,6 +952,7 @@ components:
     PreferencesPatch:
       type: object
       minProperties: 1
+      additionalProperties: false
       properties:
         locale: { type: string, enum: [am, en, om] }
         showMaskedPhone: { type: boolean }
@@ -922,7 +962,8 @@ components:
 
     Limits:
       type: object
-      required: [dailyLimitSantim, monthlyLimitSantim, todaySpentSantim, monthSpentSantim]
+      required: [dailyLimitSantim, monthlyLimitSantim, todaySpentSantim, monthSpentSantim,
+                 pendingDailyLimitSantim, pendingMonthlyLimitSantim, pendingEffectiveAt]
       properties:
         dailyLimitSantim: { type: integer }
         monthlyLimitSantim: { type: integer }
@@ -934,18 +975,31 @@ components:
 
     Me:
       type: object
-      required: [userId, handle, phoneMasked, kycLevel, consentVersion, preferences, limits, breakUntil, freeTokens]
+      required: [userId, handle, displayName, phoneMasked, kycLevel, consentVersion, consentRequired,
+                 currentConsentVersion, preferences, limits, breakUntil, excludedUntil, freeTokens]
       properties:
         userId: { type: string, format: uuid }
         handle: { type: string, example: Selam_42 }
-        displayName: { type: string, description: "KYC name, private" }
+        displayName: { type: string, description: "KYC name, private (only ever sent to its owner)" }
         phoneMasked: { type: string, example: "+251 9•• ••• •42" }
         kycLevel: { type: integer }
-        consentVersion: { type: [string, "null"] }
+        consentVersion: { type: [string, "null"], description: The rules version this user accepted }
+        consentRequired: { type: boolean, description: True while consentVersion != currentConsentVersion }
+        currentConsentVersion: { type: string, description: The version POST /me/consent expects }
         preferences: { $ref: "#/components/schemas/Preferences" }
         limits: { $ref: "#/components/schemas/Limits" }
-        breakUntil: { type: [string, "null"], format: date-time }
-        excludedUntil: { type: [string, "null"], format: date-time }
+        breakUntil:
+          type: [string, "null"]
+          format: date-time
+          description: >-
+            End of a break or of the 6-month self-exclusion (both from POST /me/break), while in the future.
+            Join and bid answer 409 ON_BREAK until then.
+        excludedUntil:
+          type: [string, "null"]
+          format: date-time
+          description: >-
+            End of an exclusion set by DROP operations (never by POST /me/break), while in the future. Join and
+            bid answer 409 EXCLUDED until then.
         freeTokens: { type: integer }
 
     Phase:

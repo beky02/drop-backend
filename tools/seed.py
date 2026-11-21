@@ -44,7 +44,7 @@ from app.modules.wallet.interface import LedgerType, RefType, credit, spend
 from app.shared.config import get_settings
 from app.shared.db import create_engine, db_now_ms, tx
 from app.shared.ids import uuid7
-from tools.dev_flags import PAID_FLAGS, set_flags
+from tools.dev_flags import set_flags
 
 ALLOWED_ENVS = frozenset({"dev", "test"})
 LADDER: tuple[Santim, ...] = tuple(
@@ -324,7 +324,8 @@ async def _main() -> None:
     settings = get_settings()
     migrator = create_engine(settings.database_migrator_url, pool_size=1, max_overflow=0)
     try:
-        await set_flags(migrator, dict.fromkeys(PAID_FLAGS, True), env=settings.drop_env)
+        # only what seeding needs: wallets are funded with TEST_CREDIT, so TOPUP_ENABLED stays as it is
+        await set_flags(migrator, {"PAID_BIDDING_ENABLED": True}, env=settings.drop_env)
     finally:
         await migrator.dispose()
     engine = create_engine(settings.database_url, pool_size=1, max_overflow=0)
@@ -332,7 +333,7 @@ async def _main() -> None:
         result = await seed(engine, env=settings.drop_env)
     finally:
         await engine.dispose()
-    print(f"paid flags ON for dev: {', '.join(PAID_FLAGS)}")
+    print("PAID_BIDDING_ENABLED is ON for dev (make flags-off to switch it off)")
     if result.created:
         print(f"seeded {len(result.users)} users, {len(result.drops)} drops, {result.bids} bids")
     else:

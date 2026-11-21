@@ -14,7 +14,7 @@ from app.core.money import Santim
 from app.modules.wallet.interface import LedgerType, RefType, credit
 from app.shared.db import tx
 from app.shared.ids import uuid7
-from tests._db import DbUrls, insert_user
+from tests._db import DbUrls, insert_paid_topup_order, insert_user
 
 pytestmark = pytest.mark.slow
 
@@ -37,11 +37,11 @@ async def _try(engine: AsyncEngine, **values: object) -> None:
     row = {
         "id": uuid7(),
         "u": u,
-        "t": "TOPUP_CREDIT",
+        "t": "TEST_CREDIT",  # B04: a TOPUP_CREDIT must point at a PAID order (0002), so use TEST_CREDIT
         "a": 100,
         "b": 0,
         "af": 100,
-        "rt": "TOPUP_ORDER",
+        "rt": "TEST",
         "rid": uuid7(),
         "k": "k",
     } | values
@@ -57,7 +57,7 @@ async def test_valid_row_passes(app_engine: AsyncEngine) -> None:
     "values",
     [
         {"t": "BID_DEBIT", "a": 100, "af": 100},  # debit with positive amount
-        {"t": "TOPUP_CREDIT", "a": -100, "b": 100, "af": 0},  # credit with negative amount
+        {"t": "TEST_CREDIT", "a": -100, "b": 100, "af": 0},  # credit with negative amount
         {"t": "ADMIN_ADJUSTMENT", "a": 0, "af": 0},
         {"t": "BONUS", "a": 100},  # unknown type
         {"rt": "SOMETHING"},  # unknown ref type
@@ -71,15 +71,16 @@ async def test_valid_row_passes(app_engine: AsyncEngine) -> None:
     ],
 )
 async def test_bad_rows_rejected(app_engine: AsyncEngine, values: dict[str, object]) -> None:
-    with pytest.raises(DBAPIError, match="violates check constraint"):
+    # the 0002 reversal guard (a check_violation too) fires before the CHECKs for a refund without a debit
+    with pytest.raises(DBAPIError, match=r"violates check constraint|must give back exactly one debit"):
         await _try(app_engine, **values)
 
 
 async def test_wallet_balance_never_negative_or_above_ceiling(app_engine: AsyncEngine) -> None:
     async with tx(app_engine) as conn:
         u = await insert_user(conn)
-    for bad in (-1, 200_001):
-        with pytest.raises(DBAPIError, match="violates check constraint"):
+    for bad in (-1, 200_001):  # the 0002 wallet guard refuses any non-zero start before the CHECK runs
+        with pytest.raises(DBAPIError, match=r"violates check constraint|a wallet starts at balance 0"):
             async with tx(app_engine) as conn:
                 await conn.execute(
                     text("INSERT INTO wallets (user_id, balance_santim) VALUES (:u, :b)"), {"u": u, "b": bad}
@@ -102,7 +103,8 @@ async def test_test_credit_rejected_outside_test_envs(
             async with tx(app_engine) as conn:
                 await credit(conn, u, Santim(100), LedgerType.TEST_CREDIT, RefType.TEST, uuid7(), "k")
         async with tx(app_engine) as conn:  # real money types still work
-            await credit(conn, u, Santim(100), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, uuid7(), "k2")
+            order = await insert_paid_topup_order(conn, u, 100)
+            await credit(conn, u, Santim(100), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, order, "k2")
     finally:
         async with migrator_engine.begin() as conn:
             await conn.execute(text("DELETE FROM deployment"))

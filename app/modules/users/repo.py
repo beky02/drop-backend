@@ -125,13 +125,13 @@ async def set_preferences(conn: AsyncConnection, user_id: uuid.UUID, changes: Ma
 
 
 async def active_consented_ids(
-    conn: AsyncConnection, *, after: uuid.UUID | None, limit: int
+    conn: AsyncConnection, *, consent_version: str, after: uuid.UUID | None, limit: int
 ) -> list[uuid.UUID]:
     rows = await conn.execute(
         text(
-            "SELECT id FROM users WHERE status = 'ACTIVE' AND consent_at IS NOT NULL "
+            "SELECT id FROM users WHERE status = 'ACTIVE' AND consent_version = :v "
             "AND (CAST(:after AS uuid) IS NULL OR id > CAST(:after AS uuid)) ORDER BY id LIMIT :limit"
         ),
-        {"after": after, "limit": limit},
+        {"v": consent_version, "after": after, "limit": limit},
     )
     return [uuid.UUID(str(r[0])) for r in rows]

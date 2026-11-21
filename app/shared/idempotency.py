@@ -9,7 +9,10 @@ Usage inside one `tx()`:
 3. Do the work, then `store(...)` the response in the same transaction.
 
 Only successes are stored: a rejected request (4xx) is re-evaluated on retry, which is safe because it wrote
-nothing.
+nothing. `store` uses `ON CONFLICT DO NOTHING`: if the same key was used concurrently on a route that locks a
+different row (e.g. preferences and limits), the loser gets 422 and its transaction rolls back (never a 500).
+
+The key must be a UUID in the standard hyphenated form (contract `IdempotencyKey`); it is stored lower-case.
 """
 
 from __future__ import annotations
@@ -26,7 +29,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.shared.errors import ErrorCode, ProblemError
 
-IdempotencyKey = Annotated[uuid.UUID, Header(alias="Idempotency-Key")]
+UUID_PATTERN = r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", pattern=UUID_PATTERN)]
+
+
+def _reused() -> ProblemError:
+    return ProblemError(ErrorCode.VALIDATION, 422, "Idempotency-Key was already used for a different request")
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +55,7 @@ def request_hash(method: str, route: str, body: Any) -> bytes:
 
 
 async def replay(
-    conn: AsyncConnection, user_id: uuid.UUID, key: uuid.UUID, req_hash: bytes
+    conn: AsyncConnection, user_id: uuid.UUID, key: str, req_hash: bytes
 ) -> StoredResponse | None:
     row = (
         await conn.execute(
@@ -55,32 +63,32 @@ async def replay(
                 "SELECT request_hash, response_json, status_code FROM idempotency_keys "
                 "WHERE user_id = :u AND key = :k"
             ),
-            {"u": user_id, "k": str(key)},
+            {"u": user_id, "k": key.lower()},
         )
     ).first()
     if row is None:
         return None
     stored_hash, body, status = row
     if bytes(stored_hash) != req_hash:
-        raise ProblemError(
-            ErrorCode.VALIDATION, 422, "Idempotency-Key was already used for a different request"
-        )
+        raise _reused()
     return StoredResponse(int(status), json.loads(body) if isinstance(body, str) else body)
 
 
 async def store(
-    conn: AsyncConnection, user_id: uuid.UUID, key: uuid.UUID, req_hash: bytes, status_code: int, body: Any
+    conn: AsyncConnection, user_id: uuid.UUID, key: str, req_hash: bytes, status_code: int, body: Any
 ) -> None:
-    await conn.execute(
+    stored = await conn.execute(
         text(
             "INSERT INTO idempotency_keys (user_id, key, request_hash, response_json, status_code) "
-            "VALUES (:u, :k, :h, CAST(:b AS jsonb), :s)"
+            "VALUES (:u, :k, :h, CAST(:b AS jsonb), :s) ON CONFLICT (user_id, key) DO NOTHING RETURNING 1"
         ),
         {
             "u": user_id,
-            "k": str(key),
+            "k": key.lower(),
             "h": req_hash,
             "b": json.dumps(body, ensure_ascii=False),
             "s": status_code,
         },
     )
+    if stored.first() is None:  # used concurrently on a route that locks another row; this request loses
+        raise _reused()

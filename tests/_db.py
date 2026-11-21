@@ -10,6 +10,7 @@ Databases in the container:
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -207,6 +208,20 @@ async def paid_flags_on(clean_db: DbUrls) -> DbUrls:
     """PAID_BIDDING_ENABLED and TOPUP_ENABLED ON for tests that debit or create top-up orders."""
     await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, TOPUP_ENABLED=True)
     return clean_db
+
+
+async def insert_paid_topup_order(conn: AsyncConnection, user_id: object, amount_santim: int) -> uuid.UUID:
+    """A PAID top-up order (inserting needs TOPUP_ENABLED ON): what a TOPUP_CREDIT must point at (0002)."""
+    order_id = uuid7()
+    await conn.execute(
+        text("INSERT INTO topup_orders (id, user_id, amount_santim, status) VALUES (:id, :u, :a, 'PENDING')"),
+        {"id": order_id, "u": user_id, "a": amount_santim},
+    )
+    await conn.execute(
+        text("UPDATE topup_orders SET status = 'PAID', paid_at = clock_timestamp() WHERE id = :id"),
+        {"id": order_id},
+    )
+    return order_id
 
 
 _user_counter = 0

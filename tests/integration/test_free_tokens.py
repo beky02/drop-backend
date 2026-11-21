@@ -9,11 +9,12 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.entrypoints.worker import WorkerSettings, grant_free_tokens, run_free_token_grant
+from app.entrypoints.worker import FREE_TOKEN_GRANT_LOCK, WorkerSettings, grant_free_tokens
+from app.entrypoints.worker import run_free_token_grant as _run
 from app.modules.free_tokens.interface import TOKEN_VALIDITY, count_usable, grant_daily_batch
 from app.shared.db import db_now_ms, tx
 from app.shared.ids import uuid7
-from tests._api import ApiRig
+from tests._api import CONSENT_VERSION, ApiRig
 from tests._db import DbUrls, insert_user, set_test_flags
 
 pytestmark = pytest.mark.slow
@@ -23,14 +24,18 @@ async def _consented_user(engine: AsyncEngine, **limits: str) -> uuid.UUID:
     async with tx(engine) as conn:
         user_id = uuid.UUID(await insert_user(conn))
         await conn.execute(
-            text("UPDATE users SET consent_version = 'v', consent_at = clock_timestamp() WHERE id = :u"),
-            {"u": user_id},
+            text("UPDATE users SET consent_version = :v, consent_at = clock_timestamp() WHERE id = :u"),
+            {"u": user_id, "v": CONSENT_VERSION},
         )
         if limits:
             sets = ", ".join(f"{k} = clock_timestamp() + interval '{v}'" for k, v in limits.items())
             await conn.execute(text(f"INSERT INTO user_limits (user_id) VALUES (:u)"), {"u": user_id})  # noqa: F541
             await conn.execute(text(f"UPDATE user_limits SET {sets} WHERE user_id = :u"), {"u": user_id})
     return user_id
+
+
+async def run_free_token_grant(engine: AsyncEngine) -> int:
+    return await _run(engine, CONSENT_VERSION)
 
 
 async def _tokens(engine: AsyncEngine, user_id: uuid.UUID) -> int:
@@ -64,10 +69,11 @@ async def test_batches_cover_everyone(app_engine: AsyncEngine, clean_db: DbUrls)
         await _consented_user(app_engine)
     async with tx(app_engine) as conn:
         now = await db_now_ms(conn)
-        first = await grant_daily_batch(conn, now, limit=2)
-        second = await grant_daily_batch(conn, now, after=first.last_user_id, limit=2)
-        third = await grant_daily_batch(conn, now, after=second.last_user_id, limit=2)
-        done = await grant_daily_batch(conn, now, after=third.last_user_id, limit=2)
+        v = CONSENT_VERSION
+        first = await grant_daily_batch(conn, now, consent_version=v, limit=2)
+        second = await grant_daily_batch(conn, now, consent_version=v, after=first.last_user_id, limit=2)
+        third = await grant_daily_batch(conn, now, consent_version=v, after=second.last_user_id, limit=2)
+        done = await grant_daily_batch(conn, now, consent_version=v, after=third.last_user_id, limit=2)
     assert [first.granted, second.granted, third.granted, done.granted] == [2, 2, 1, 0]
     assert done.last_user_id is None
 
@@ -106,7 +112,7 @@ async def test_cap_of_three_and_expired_or_used_dont_count(app_engine: AsyncEngi
     assert await _tokens(app_engine, user_id) == 3
 
 
-@pytest.mark.parametrize("who", ["unconsented", "on_break", "excluded", "suspended"])
+@pytest.mark.parametrize("who", ["unconsented", "old_version", "on_break", "excluded", "suspended"])
 async def test_not_granted_to_ineligible(app_engine: AsyncEngine, clean_db: DbUrls, who: str) -> None:
     await set_test_flags(clean_db, FREE_TOKENS_ENABLED=True)
     if who == "on_break":
@@ -115,7 +121,11 @@ async def test_not_granted_to_ineligible(app_engine: AsyncEngine, clean_db: DbUr
         user_id = await _consented_user(app_engine, excluded_until="1 day")
     else:
         user_id = await _consented_user(app_engine)
-        column = "consent_at = NULL" if who == "unconsented" else "status = 'SUSPENDED'"
+        column = {
+            "unconsented": "consent_at = NULL, consent_version = NULL",
+            "old_version": "consent_version = '2025-01-01'",  # must re-accept before getting tokens again
+            "suspended": "status = 'SUSPENDED'",
+        }[who]
         async with app_engine.begin() as conn:
             await conn.execute(text(f"UPDATE users SET {column} WHERE id = :u"), {"u": user_id})
     assert await run_free_token_grant(app_engine) == 0
@@ -146,3 +156,19 @@ async def test_worker_job_and_schedule(
     assert len(jobs) == 1
     job = jobs[0]
     assert (job.minute, job.second, job.run_at_startup, job.unique) == ({5}, {0}, True, True)
+
+
+async def test_overlapping_runs_are_refused(app_engine: AsyncEngine, clean_db: DbUrls) -> None:
+    """Concurrency review: a run while another holds the grant lock does nothing (no cap race)."""
+    await set_test_flags(clean_db, FREE_TOKENS_ENABLED=True)
+    user_id = await _consented_user(app_engine)
+    async with app_engine.connect() as other:
+        assert (
+            await other.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": FREE_TOKEN_GRANT_LOCK})
+        ).scalar_one()
+        await other.commit()
+        assert await run_free_token_grant(app_engine) == 0
+        await other.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": FREE_TOKEN_GRANT_LOCK})
+        await other.commit()
+    assert await run_free_token_grant(app_engine) == 1
+    assert await _tokens(app_engine, user_id) == 1

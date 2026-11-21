@@ -205,7 +205,10 @@ def _merge(prefs: Preferences, changes: Mapping[str, object]) -> Preferences:
 
 
 async def active_consented_user_ids(
-    conn: AsyncConnection, *, after: uuid.UUID | None = None, limit: int = 1000
+    conn: AsyncConnection, *, consent_version: str, after: uuid.UUID | None = None, limit: int = 1000
 ) -> list[uuid.UUID]:
-    """ACTIVE users who accepted the rules (any version), by id after `after` — for batch jobs."""
-    return await repo.active_consented_ids(conn, after=after, limit=limit)
+    """ACTIVE users who accepted `consent_version` (the current one), by id after `after`, for batch jobs.
+
+    Users who haven't re-accepted after a version bump are left out, like the write gate does.
+    """
+    return await repo.active_consented_ids(conn, consent_version=consent_version, after=after, limit=limit)
