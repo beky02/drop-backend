@@ -1,46 +1,68 @@
 # Contract changelog
 
 ## 0.3.0 — 2026-11-21
-Minor bump (README rule: breaking while < 1.0): admin error codes change and two enums gain values. B05
-implements drops, registrations and admin create/publish. **Frontend:** regenerate types, then check the items
-marked **Frontend**.
+Minor bump (README rule: breaking while < 1.0). B05 implements drops, registrations and admin create/publish.
+**Frontend:** regenerate types, then check every item marked **Frontend**. The mini-app is affected (Home and
+drop detail, exhaustive switches), not only the admin console.
 
-- Additive: `ErrorCode.INVALID_STATE` (409 on admin lifecycle commands when the drop's status or start time
-  doesn't allow them, e.g. publishing twice). **Frontend:** handle the new value in exhaustive switches (admin
-  console only in practice).
-- Additive: `Problem.reason`, only with `LADDER_INVALID`: the first broken guardrail (`LADDER_LENGTH`,
-  `FEE_NOT_POSITIVE`, `FEE_ABOVE_50`, `NOT_NON_DECREASING`, `STEP_ABOVE_1_7X`, `ENTRY_OUT_OF_RANGE`,
-  `TOTAL_ABOVE_200`, or `NOT_WHOLE_ETB` for a fee that isn't a multiple of 100 santim). **Frontend (admin):** show
-  it next to the ladder.
-- Additive: `DropStatus.DRAFT`. Only `/admin/*` responses carry it; user endpoints never return a DRAFT drop.
-  **Frontend:** handle the new value in exhaustive switches.
-- Additive: `DropSummary.registrationOpensAt` (required). Before it the drop is listed but join answers 409
+**Breaking for the mini-app**
+- `GET /drops` and `GET /drops/{dropId}` now take an **optional** bearer token (`security: [{}, {bearer: []}]`;
+  they were `security: []`). Without an Authorization header nothing changes. With one, the items carry
+  `isRegistered`, but any Authorization header that isn't a valid bearer token (expired access token, `Basic`,
+  an empty `Bearer`) → **401 `UNAUTHENTICATED`**, and a suspended or closed account → **403 `FORBIDDEN`**.
+  **Frontend:** on Home, after a 401, refresh once and retry, or retry without the header. Never treat it as
+  "no drops".
+- `DropStatus` gains `DRAFT`. User endpoints never return it, but `DropStatus` is shared by `DropSummary` and
+  `DropResult`. **Frontend:** exhaustive switches must handle it.
+- `ErrorCode` gains `INVALID_STATE` (409 on admin lifecycle commands: not a DRAFT, start passed, product has no
+  image). **Frontend:** exhaustive switches must handle it.
+- WS `registered` (no schema change, a documented rule): `seq` is the bid sequence, 0 before the start.
+  **Do not dedupe `registered` events on `seq`**; take the latest `registeredCount`. It may lag or arrive out of
+  order when joins commit at the same moment; the snapshot and `GET /drops/{id}` are exact.
+
+**Breaking for the admin console**
+- `AdminDropCreate` is exact (`additionalProperties: false`, also on `Phase`). The ladder and entry-fee ranges
+  left the schema: every guardrail now answers 422 `LADDER_INVALID` with `reason` (an 11-fee ladder or an
+  ETB 60 entry fee used to be `VALIDATION`). Phase and schedule rules are listed in the schema description and
+  answer 422 `VALIDATION` with `errors[].loc` / `type: guardrail.<rule>`. `startAt` and `registrationOpensAt`
+  must be in 2000–2099 UTC. `minRegistrations` ≤ 1,000,000; `maxDurationS` has no default (it was required
+  anyway).
+- `/admin/drops/{dropId}/{action}`: the body is exact; `reason` is 5–500 characters with no phone numbers,
+  runs of 7+ digits, emails or other personal data (it goes into the hash-chained audit log); `approvalId` ≤ 64.
+  `publish` returns 200 with `AdminDropRow`. Only `publish` is implemented; `pause`, `resume` and `cancel` answer
+  422 until B07. A product with no image → 409 `INVALID_STATE` (create answers 422 `VALIDATION` for the same
+  thing, on `productId`).
+- `adminBearer` tokens need header `typ: at+jwt` (RFC 9068 access tokens; an ID token is refused).
+- Roles: create and publish = ADMIN, OPS. List = ADMIN, OPS, FINANCE, COMPLIANCE. SUPPORT has no drop routes
+  (403).
+
+**Additive**
+- `Problem.reason`, always present with `LADDER_INVALID`: `NOT_WHOLE_ETB` (checked first: a fee that isn't a
+  multiple of 100 santim), then the first broken guardrail in golden-CSV order (`LADDER_LENGTH`,
+  `FEE_NOT_POSITIVE`, `FEE_ABOVE_50`, `NOT_NON_DECREASING` / `STEP_ABOVE_1_7X`, `ENTRY_OUT_OF_RANGE`,
+  `TOTAL_ABOVE_200`). **Frontend (admin):** show it next to the ladder.
+- `DropSummary.registrationOpensAt` (required). Before it the drop is listed but join answers 409
   `JOIN_CLOSED`. **Frontend:** show "registration opens at …" from this field instead of calling join (G5 is for
   closed registration only).
-- Additive: `Product.image` (required, = `images[0]`); `Product.images` has at least one item. This makes
-  `DropDetail` (`allOf` `DropSummary`) consistent: the detail's product carries `image` too.
-- **Breaking (admin):** `AdminDropCreate` is exact (`additionalProperties: false`, also on `Phase`). The ladder
-  and entry-fee ranges left the schema: every guardrail now answers 422 `LADDER_INVALID` with `reason` (an
-  11-fee ladder or an ETB 60 entry fee used to be `VALIDATION`). Phase and schedule rules are listed in the
-  schema description and answer 422 `VALIDATION` with `errors[].loc`. `minRegistrations` ≤ 1,000,000;
-  `maxDurationS` has no default (it was required anyway).
-- **Breaking (admin):** `/admin/drops/{dropId}/{action}` body is exact; `reason` is 5–500 characters with no
-  phone numbers or personal data (it goes into the audit log). `publish` returns 200 with `AdminDropRow`. Only
-  `publish` is implemented; `pause`, `resume` and `cancel` answer 422 until B07.
-- Clarified: join's 200 means `ALREADY_JOINED` only (a different Idempotency-Key; body = the existing
-  registration, `balanceAfterSantim` = current balance). A same-key retry returns the stored response with its
-  original status (201), as the global convention says. **Frontend:** treat 200 and 201 alike.
-- Clarified: `DELETE …/registrations` answers 204 also when the user wasn't registered; 409 `JOIN_CLOSED` once
+- `Product.image` (required, = `images[0]`); `Product.images` has at least one item. This makes `DropDetail`
+  (`allOf` `DropSummary`) consistent: the detail's product carries `image` too.
+- `AdminDropRow.feesCollectedSantim` = entry + bid fees of ACTIVE registrations, gross of dispute refunds (none
+  before B11). `fundingRatio` = fees / cost rounded half-up to 4 places, omitted when the cost is 0.
+- `GET /drops` pages are 20 items; `nextCursor` is always present (null on the last page); `cursor` ≤ 200
+  characters; a cursor from another `status` → 422.
+
+**Clarified**
+- Join's 200 means `ALREADY_JOINED` only (a different Idempotency-Key; body = the existing registration,
+  `balanceAfterSantim` = current balance). A same-key retry returns the stored response with its original status
+  (201), as the global convention says. **Frontend:** treat 200 and 201 alike.
+- `DELETE …/registrations` answers 204 also when the user wasn't registered; 409 `JOIN_CLOSED` once
   registration has closed, `CANNOT_LEAVE_PAID` after a paid entry.
-- `/drops` and `/drops/{dropId}`: the bearer token is optional (`security: [{}, {bearer: []}]`). With a valid
-  one, `isRegistered` is set; a token that is sent but invalid → 401 (**Frontend:** refresh or drop the
-  header, never ignore it). `/drops` pages are 20 items; `nextCursor` is now always present (null on the last
-  page); a cursor from another `status` → 422.
+- Once published, a drop's product, entry fee, ladder, phases and safety stop never change.
 - Responses now declared: 401/403/404/422 on the drops, registrations, `/drops/{id}/me` and share operations;
   401/403/422 on admin create, 401/403 on admin list, 401/403/404/409/422 on admin commands.
-- Conventions: `Cache-Control: no-store` also on `/drops/{id}/me`, `/drops/{id}/share`, `/admin/*`, and any
-  `/drops*` response to a request with a bearer token. `adminBearer` is described (ES256 JWT from the admin
-  identity proxy, audience `drop-admin`, `role` claim, at most 1 h lifetime).
+- Conventions: `Cache-Control: no-store` on every response except anonymous `GET /drops` and
+  `GET /drops/{dropId}`, which send `Vary: Authorization`. An admin path that arrives percent-encoded answers
+  404.
 
 ## 0.2.0 — 2026-11-21
 Minor bump (README rule: breaking while < 1.0). The B04 endpoints are new to the implementation, but the

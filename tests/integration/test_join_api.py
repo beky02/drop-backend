@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -453,7 +454,7 @@ async def test_join_and_leave_before_consent_403(api: ApiRig) -> None:
 
 
 @pytest.mark.usefixtures("paid_flags_on")
-async def test_join_writes_registered_event(api: ApiRig) -> None:
+async def test_join_writes_registered_event(api: ApiRig, ws_schema: dict[str, Any]) -> None:
     a, b = await api.consented_session(), await api.consented_session("251911000002")
     for s in (a, b):
         await api.fund(s, 5000)
@@ -465,6 +466,11 @@ async def test_join_writes_registered_event(api: ApiRig) -> None:
         {"type": "registered", "dropId": str(drop), "seq": 0, "registeredCount": 1},
         {"type": "registered", "dropId": str(drop), "seq": 0, "registeredCount": 2},
     ]
+    # what the gateway (B08) sends: the payload plus serverTime, a valid WS `registered` message
+    validator = Draft202012Validator(ws_schema, format_checker=Draft202012Validator.FORMAT_CHECKER)
+    for event in events:
+        message = {**event, "serverTime": "2026-12-01T17:00:12.345Z"}
+        assert not list(validator.iter_errors(message)), message
 
 
 @pytest.mark.usefixtures("paid_flags_on")

@@ -39,13 +39,16 @@ info:
     - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy.
       Nothing was changed: retry after that delay with the same Idempotency-Key. Other unexpected errors are
       500 `INTERNAL`.
-    - `Cache-Control: no-store` on `/auth/*`, `/me*`, `/drops/{dropId}/me`, `/drops/{dropId}/share`, `/admin/*`,
-      and on any `/drops*` response to a request that carried a bearer token (it holds `isRegistered`).
+    - `Cache-Control: no-store` on every response except anonymous `GET /drops` and `GET /drops/{dropId}`
+      (requests without an Authorization header). Those two also send `Vary: Authorization`: with a token they
+      carry the per-user `isRegistered`.
     - Admin endpoints (`/admin/*`) use `adminBearer`: an ES256 JWT issued by the admin identity proxy (VPN or IP
       allowlist + TOTP 2FA, enforced there), never by this API, and never valid as a user token or vice versa.
-      Audience `drop-admin`; a `role` claim of ADMIN, OPS, FINANCE, SUPPORT or COMPLIANCE; at most 1 h between
-      `iat` and `exp`. Missing, invalid or expired → 401 `UNAUTHENTICATED`; a role the route doesn't allow → 403
-      `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`).
+      Header `typ: at+jwt`; audience `drop-admin`; a `role` claim of ADMIN, OPS, FINANCE, SUPPORT or COMPLIANCE;
+      at most 1 h between `iat` and `exp`. Missing, invalid or expired → 401 `UNAUTHENTICATED`; a role the route
+      doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`). Roles: create and
+      publish = ADMIN, OPS; list = ADMIN, OPS, FINANCE, COMPLIANCE; SUPPORT has no drop routes. An admin path
+      that arrives percent-encoded (`/v1/%61dmin/…`) answers 404.
 servers:
   - url: https://api.drop.et/v1
   - url: http://localhost:8000/v1
@@ -918,8 +921,10 @@ paths:
       summary: Lifecycle command. pause/resume/cancel need a second approver.
       description: >-
         publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is in the future and the product has an
-        image; the guardrails are checked again. pause, resume and cancel arrive in B07 (422 until then). The
-        `reason` goes into the hash-chained audit log, so it must not contain phone numbers or other personal data.
+        image (else 409 INVALID_STATE); the guardrails are checked again. Once published, a drop's product, entry
+        fee, ladder, phases and safety stop never change. pause, resume and cancel arrive in B07 (422 until then).
+        The `reason` goes into the hash-chained audit log, which can't be erased: it must not contain phone
+        numbers, runs of 7 or more digits, emails or other personal data (422).
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -952,7 +957,9 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "409":
-          description: INVALID_STATE (the drop's status or start time doesn't allow this command; `detail` says why)
+          description: >-
+            INVALID_STATE (the drop's status, its start time or its product doesn't allow this command, e.g. not a
+            DRAFT, the start has passed, or the product has no image; `detail` says why)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1113,9 +1120,10 @@ components:
         reason:
           type: string
           description: >-
-            Only for LADDER_INVALID: the first guardrail the ladder or entry fee breaks (checked in this order,
-            whole ETB; see golden/ladder_validation_cases.csv). NOT_WHOLE_ETB = a fee that isn't a multiple of 100
-            santim.
+            Only for LADDER_INVALID (always present with it). NOT_WHOLE_ETB is checked first: a fee or entry fee
+            that isn't a multiple of 100 santim. Then the first guardrail the ladder or entry fee breaks, in the
+            order of golden/ladder_validation_cases.csv (whole ETB): LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50,
+            NOT_NON_DECREASING / STEP_ABOVE_1_7X (pair by pair), ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200.
           enum: [LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50, NOT_NON_DECREASING, STEP_ABOVE_1_7X,
                  ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200, NOT_WHOLE_ETB]
         errors:
@@ -1412,8 +1420,8 @@ components:
         fee ETB 0–50, entry + ladder at most ETB 200. Phases (→ 422 VALIDATION): 1–8 phases, the first at fromS 0,
         fromS strictly increasing and before maxDurationS, resetS at least 30 and never increasing. maxDurationS
         (the safety stop) is between the first resetS and 10800. Schedule (→ 422 VALIDATION): startAt in the future,
-        registrationOpensAt before startAt. Times are stored to the millisecond. The product must exist and have
-        at least one image.
+        registrationOpensAt before startAt; both between 2000 and 2099 UTC. Times are stored to the millisecond.
+        The product must exist and have at least one image.
       required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases, maxDurationS, minRegistrations]
       additionalProperties: false
       properties:
@@ -1437,9 +1445,15 @@ components:
         registeredCount: { type: integer }
         minRegistrations: { type: integer }
         bidCount: { type: integer }
-        feesCollectedSantim: { type: integer }
+        feesCollectedSantim:
+          type: integer
+          description: >-
+            Entry fees + bid fees of ACTIVE registrations. Gross of dispute refunds (none exist before B11);
+            refunded (postponed/cancelled) registrations are not counted.
         productCostSantim: { type: integer }
-        fundingRatio: { type: number }
+        fundingRatio:
+          type: number
+          description: feesCollectedSantim / productCostSantim, rounded half-up to 4 places; omitted when the cost is 0
 
     AdminClaimRow:
       type: object

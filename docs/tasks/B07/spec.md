@@ -29,6 +29,17 @@ Drops start, close and recover on time without humans; pauses and cancellations 
     are turned away by an unlocked pre-check, so they never queue on the row at `start_at`.
   - A publish less than 30 min before `start_at` meets the funding gate at once. Decide whether the gate
     applies then, or whether publish should require a lead time.
+  - Lock waits (B05 concurrency review L3). While registration is open, a stream of joins holding `FOR SHARE`
+    can keep a waiting `FOR UPDATE` (cancel, postpone) waiting. A join can also hold its share lock for up to
+    `lock_timeout` (2 s) while it waits on the user's wallet. Give start, cancel and postpone a longer
+    `lock_timeout` than the join's, and retry on SQLSTATE 55P03.
+  - DB guards from migration 0003 that bind this task:
+    - A paid registration may become `REFUNDED` only after its `ENTRY_FEE_REFUND` is booked: refund first, then
+      mark the row. `REFUNDED` is final.
+    - `bids_used` and `spent_santim` never go down. A cancel refunds bid fees through the ledger and leaves those
+      counters as they are.
+    - A published drop's product, entry fee, ladder, phases and safety stop are frozen, and it never goes back
+      to DRAFT. Status, times and deadlines stay writable.
 
 ## Acceptance criteria
 1. Close latency (deadline → `closed` in outbox) p95 < 1 s over 100 test drops.

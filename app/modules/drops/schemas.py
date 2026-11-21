@@ -69,6 +69,14 @@ class ShareOut(ApiModel):
     text: str
 
 
+def _image(view: DropView) -> str:
+    """`Product.image` is a required URI. Create and publish refuse a product with no image and public reads
+    hide one, so getting here is a programming error: never an empty string on the wire."""
+    if not view.product.images:
+        raise RuntimeError("drop response for a product with no image")
+    return view.product.images[0]
+
+
 def _summary_fields(
     view: DropView, registered_count: int, winner_handles: Mapping[uuid.UUID, str], is_registered: bool | None
 ) -> dict[str, Any]:
@@ -93,10 +101,9 @@ def summary_out(
     winner_handles: Mapping[uuid.UUID, str],
     is_registered: bool | None = None,
 ) -> DropSummaryOut:
-    image = view.product.images[0] if view.product.images else ""
     return DropSummaryOut(
         **_summary_fields(view, registered_count, winner_handles, is_registered),
-        product=ProductSummaryOut(name=view.product.name, image=image),
+        product=ProductSummaryOut(name=view.product.name, image=_image(view)),
     )
 
 
@@ -110,7 +117,7 @@ def detail_out(
     product = ProductOut(
         id=p.id,
         name=p.name,
-        image=p.images[0] if p.images else "",
+        image=_image(view),
         images=list(p.images),
         specs=dict(p.specs),
         condition=p.condition,

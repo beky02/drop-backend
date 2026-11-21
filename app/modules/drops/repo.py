@@ -27,7 +27,8 @@ _PUBLIC: Final = "d.status <> 'DRAFT' AND cardinality(p.images) > 0"
 
 _GET_PUBLIC: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id AND {_PUBLIC}")
 _GET_ANY: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id")
-_LOCK_UPDATE: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id FOR UPDATE OF d")
+# publish: the drop FOR UPDATE (rule 3) and its product FOR SHARE, so the image checked can't vanish mid-tx
+_LOCK_UPDATE: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id FOR UPDATE OF d FOR SHARE OF p")
 _LIST: Final = {
     ("asc", False): text(
         f"SELECT {_COLS}{_FROM}WHERE d.status = ANY(:statuses) AND {_PUBLIC} "
@@ -60,7 +61,7 @@ _PEEK: Final = text(
     "SELECT status, registration_opens_at, start_at, date_trunc('milliseconds', clock_timestamp()) AS now "
     "FROM drops WHERE id = :id"
 )
-_PRODUCT: Final = text("SELECT id, images FROM products WHERE id = :id")
+_PRODUCT: Final = text("SELECT id, images FROM products WHERE id = :id FOR SHARE")  # held until commit
 _INSERT: Final = text(
     "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, phases, "
     "max_duration_s, min_registrations, entry_fee_santim) VALUES (:id, :product_id, 'DRAFT', :opens, :start, "

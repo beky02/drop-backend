@@ -2,6 +2,9 @@
 
 - Every response these flows produce (successes, replays, 401/403/404/409/422) validates against the schema
   the contract declares for that status, and every date-time has milliseconds and a `Z`.
+- Beyond the schema: problem bodies are `application/problem+json`, their `code` is one the operation lists
+  for that status, `LADDER_INVALID` always carries `reason`, and every `format: uri` value is an http(s) URL
+  (jsonschema checks `uri` only with an extra package, so it's done here).
 - The contract's admin request schemas and the code accept and refuse the same bodies. Phase and schedule
   rules are guardrails the schema can't express (they are in its description), so those aren't compared.
 """
@@ -18,7 +21,9 @@ import pytest
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
+from sqlalchemy import text
 
+from app.shared.errors import ErrorCode
 from tests._api import ApiRig
 from tests.contract.test_b04_responses_match_contract import _operation, _response_schema
 
@@ -54,6 +59,31 @@ def _validator(contract: dict[str, Any], schema: dict[str, Any]) -> Draft202012V
     )
 
 
+URI_FIELDS = {"image", "url"}
+URL = re.compile(r"^https?://\S+$")
+CODES = {c.value for c in ErrorCode}
+
+
+def _uris_are_urls(body: Any) -> None:
+    if isinstance(body, dict):
+        for key, value in body.items():
+            if key in URI_FIELDS:
+                assert isinstance(value, str) and URL.match(value), (key, value)
+            if key == "images":
+                assert value and all(isinstance(v, str) and URL.match(v) for v in value), value
+            _uris_are_urls(value)
+    elif isinstance(body, list):
+        for item in body:
+            _uris_are_urls(item)
+
+
+def _listed_codes(contract: dict[str, Any], method: str, path: str, status: int) -> set[str]:
+    """The ErrorCodes an operation's response description names for this status (empty = not listed)."""
+    response = _operation(contract, method, path)["responses"][str(status)]
+    words = set(re.findall(r"\b[A-Z][A-Z_]{3,}\b", str(response.get("description", ""))))
+    return words & CODES
+
+
 def _dates_have_ms(body: Any) -> None:
     if isinstance(body, dict):
         for key, value in body.items():
@@ -75,6 +105,15 @@ def check(contract: dict[str, Any], method: str, path: str, resp: httpx.Response
     errors = sorted(_validator(contract, schema).iter_errors(body), key=str)
     assert not errors, f"{method} {path} {resp.status_code}: {[e.message for e in errors]} in {body}"
     _dates_have_ms(body)
+    _uris_are_urls(body)
+    if resp.status_code >= 400:
+        assert resp.headers["content-type"].startswith("application/problem+json"), resp.headers
+        listed = _listed_codes(contract, method, path, resp.status_code)
+        assert not listed or body["code"] in listed, (
+            f"{method} {path} {resp.status_code}: {body['code']} not in {listed}"
+        )
+        seen.add(f"{method} {path} {resp.status_code} {body['code']}")
+        assert ("reason" in body) == (body["code"] == "LADDER_INVALID"), body
 
 
 @pytest.mark.usefixtures("paid_flags_on")
@@ -166,6 +205,32 @@ async def test_b05_bodies_match_contract(api: ApiRig, contract: dict[str, Any]) 
     breaker = await api.consented_session("251911000302")
     await c.post("/v1/me/break", json={"duration": "24h"}, headers=api.write_headers(breaker))
     check(contract, "POST", reg, await join(breaker, free), seen)  # 409 ON_BREAK + breakUntil
+    check(contract, "DELETE", reg, await c.delete(f"/v1/drops/{free}/registrations"), seen)  # 401
+    check(contract, "DELETE", reg, await leave(unconsented, free), seen)  # 403 CONSENT_REQUIRED
+    no_key = await c.delete(f"/v1/drops/{free}/registrations", headers=api.bearer(session))
+    check(contract, "DELETE", reg, no_key, seen)  # 422
+    suspended = await api.consented_session("251911000303")
+    async with api.engine.begin() as conn:
+        await conn.execute(text("UPDATE users SET status = 'SUSPENDED' WHERE msisdn = '+251911000303'"))
+    for path in ("/drops", "/drops/{dropId}", "/drops/{dropId}/me", "/drops/{dropId}/share"):
+        concrete = path.replace("{dropId}", str(drop))
+        params = {"status": "upcoming"} if path == "/drops" else None
+        check(
+            contract,
+            "GET",
+            path,
+            await c.get("/v1" + concrete, params=params, headers=api.bearer(suspended)),
+            seen,
+        )
+    check(contract, "POST", reg, await join(suspended, free), seen)  # 403 FORBIDDEN
+    for path in ("/drops/{dropId}/me", "/drops/{dropId}/share"):
+        check(
+            contract,
+            "GET",
+            path,
+            await c.get("/v1" + path.replace("{dropId}", "nope"), headers=api.bearer(session)),
+            seen,
+        )
     for path in ("/drops/{dropId}/me", "/drops/{dropId}/share"):
         concrete = path.replace("{dropId}", str(drop))
         check(contract, "GET", path, await c.get("/v1" + concrete, headers=api.bearer(session)), seen)
@@ -180,8 +245,19 @@ async def test_b05_bodies_match_contract(api: ApiRig, contract: dict[str, Any]) 
         *(f"GET /drops {n}" for n in (200, 401, 422)),
         *(f"GET /drops/{{dropId}} {n}" for n in (200, 401, 404, 422)),
         *(f"POST {reg} {n}" for n in (200, 201, 401, 403, 404, 409, 422)),
-        *(f"DELETE {reg} {n}" for n in (204, 404, 409)),
-        *(f"GET /drops/{{dropId}}/{leaf} {n}" for leaf in ("me", "share") for n in (200, 401, 404)),
+        *(f"DELETE {reg} {n}" for n in (204, 401, 403, 404, 409, 422)),
+        *(f"GET /drops {n}" for n in (403,)),
+        *(f"GET /drops/{{dropId}} {n}" for n in (403,)),
+        *(f"GET /drops/{{dropId}}/{leaf} {n}" for leaf in ("me", "share") for n in (200, 401, 403, 404, 422)),
+        f"POST {reg} 409 INSUFFICIENT_FUNDS",
+        f"POST {reg} 409 JOIN_CLOSED",
+        f"POST {reg} 409 ON_BREAK",
+        f"POST {reg} 403 CONSENT_REQUIRED",
+        f"POST {reg} 403 FORBIDDEN",
+        f"DELETE {reg} 409 CANNOT_LEAVE_PAID",
+        "POST /admin/drops 422 LADDER_INVALID",
+        "POST /admin/drops 422 VALIDATION",
+        f"POST {action} 409 INVALID_STATE",
     }
     assert expected <= seen, expected - seen
 
