@@ -81,6 +81,11 @@ kill is the point). Numbers are from this laptop (macOS, Docker Desktop).
 | pip-audit | no known vulnerabilities (no dependency added) |
 | `make golden` | the eight files regenerate with no diff |
 
+After the D29 change (only the cancel-approval rule), `make verify` ran again: 1,943 passed and 19 xfailed. B06's
+two bid timing guards failed while the machine was loaded (load average about 6): drop-row hold p95 15.017 ms
+against 15 ms, and HTTP p95 243 ms. Rerun alone right after, both passed: hold p95 8.2 ms at 174 bids/s, HTTP p95
+52 ms.
+
 The first `make verify` (before the reviews) had two failures, both fixed:
 - `test_wallet_concurrency` booked `ADMIN_ADJUSTMENT` debits without approvals, which the new 0005 guard refuses (as
   criterion 6 requires). Its teardown deadlock came from 199 tasks still running after `gather` raised. Each debit
