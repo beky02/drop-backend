@@ -168,7 +168,9 @@ class FakeSource:
         self._gate: asyncio.Event | None = None
 
     def hold(self) -> None:
-        self._gate = asyncio.Event()
+        """Reads started from now on wait for `release()` (holding twice keeps the same gate)."""
+        if self._gate is None:
+            self._gate = asyncio.Event()
 
     def release(self) -> None:
         if self._gate is not None:
