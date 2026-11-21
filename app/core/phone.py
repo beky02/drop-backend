@@ -7,6 +7,20 @@ from typing import Final
 
 # E.164 Ethiopian mobile: +251, then 9 national digits starting 9 (Ethio Telecom) or 7 (Safaricom).
 _MOBILE: Final = re.compile(r"\+251([79])[0-9]{6}([0-9]{2})")
+# What telebirr may hand us: 251…, +251…, 00251…, 0… or the bare 9 national digits. ASCII digits only.
+_RAW_MOBILE: Final = re.compile(r"(?:\+251|00251|251|0)?([79][0-9]{8})")
+
+
+def normalize_msisdn(raw: str) -> str:
+    """telebirr's MSISDN → E.164 `+2519XXXXXXXX` / `+2517XXXXXXXX` (B04 login stores only this form).
+
+    Surrounding whitespace is ignored; anything else that isn't an Ethiopian mobile number raises ValueError
+    with a fixed message (the input is never echoed: it is PII).
+    """
+    m = _RAW_MOBILE.fullmatch(raw.strip()) if type(raw) is str else None
+    if m is None:
+        raise ValueError("msisdn is not an Ethiopian mobile number")
+    return "+251" + m.group(1)
 
 
 def mask_msisdn(msisdn: str) -> str:

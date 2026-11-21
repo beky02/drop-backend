@@ -15,18 +15,22 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.clock import require_aware
-from app.core.limits import addis_day_key, addis_month_key, limit_check
+from app.core.limits import (
+    DEFAULT_DAILY_LIMIT_SANTIM,
+    DEFAULT_MONTHLY_LIMIT_SANTIM,
+    LimitState,
+    addis_day_key,
+    addis_month_key,
+    limit_check,
+    settle,
+)
 from app.core.money import Santim, require_int
 from app.modules.limits import repo
 from app.shared.errors import ErrorCode, ProblemError
-
-DEFAULT_DAILY_LIMIT_SANTIM: Final = Santim(30_000)  # TDD §4 user_limits defaults
-DEFAULT_MONTHLY_LIMIT_SANTIM: Final = Santim(200_000)
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +55,12 @@ async def effective_limits(conn: AsyncConnection, user_id: uuid.UUID, now: datet
     if row is None:
         return EffectiveLimits(DEFAULT_DAILY_LIMIT_SANTIM, DEFAULT_MONTHLY_LIMIT_SANTIM)
     daily, monthly, p_daily, p_monthly, effective_at = row
-    if effective_at is not None and effective_at <= now:
-        daily = daily if p_daily is None else p_daily
-        monthly = monthly if p_monthly is None else p_monthly
-    return EffectiveLimits(Santim(daily), Santim(monthly))
+    live = settle(LimitState(Santim(daily), Santim(monthly), _s(p_daily), _s(p_monthly), effective_at), now)
+    return EffectiveLimits(live.daily, live.monthly)
+
+
+def _s(value: int | None) -> Santim | None:
+    return None if value is None else Santim(value)
 
 
 async def charge_counters(
