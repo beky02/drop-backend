@@ -21,9 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.adapters.telebirr import build_telebirr
+from app.modules.admin.router import router as admin_router
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
 from app.modules.auth.router import router as auth_router
+from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
+from app.modules.registrations.router import router as registrations_router
 from app.modules.users.router import router as users_router
 from app.shared.config import Settings, get_settings
 from app.shared.db import assert_deployment_env, create_engine
@@ -106,6 +109,9 @@ def build_v1_router() -> APIRouter:
     router.include_router(auth_router)
     router.include_router(users_router)
     router.include_router(limits_router)
+    router.include_router(drops_router)
+    router.include_router(registrations_router)
+    router.include_router(admin_router)
     return router
 
 

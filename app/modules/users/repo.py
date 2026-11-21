@@ -139,3 +139,16 @@ async def active_consented_ids(
         {"v": consent_version, "after": after, "limit": limit},
     )
     return [uuid.UUID(str(r[0])) for r in rows]
+
+
+_HANDLES_SQL: Final = text("SELECT id, handle FROM users WHERE id = ANY(:ids)")
+_LOCALE_SQL: Final = text("SELECT locale FROM users WHERE id = :id")
+
+
+async def handles(conn: AsyncConnection, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
+    rows = await conn.execute(_HANDLES_SQL, {"ids": user_ids})
+    return {r.id: r.handle for r in rows}
+
+
+async def locale(conn: AsyncConnection, user_id: uuid.UUID) -> str | None:
+    return (await conn.execute(_LOCALE_SQL, {"id": user_id})).scalar_one_or_none()

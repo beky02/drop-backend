@@ -80,6 +80,8 @@ class ProblemError(Exception):
         code: ErrorCode | str,
         status: int,
         detail: str | None = None,
+        *,
+        retry_after: int | None = None,
         **extra: Any,
     ) -> None:
         self.code = ErrorCode(code)  # ValueError for codes not in the contract
@@ -91,6 +93,7 @@ class ProblemError(Exception):
         self.status = status
         self.detail = detail
         self.extra = extra
+        self.retry_after = retry_after  # seconds; sent as `Retry-After` (contract: 503 convention)
         super().__init__(f"{self.code} ({status})")
 
     def body(self) -> dict[str, Any]:
@@ -122,7 +125,8 @@ _HTTP_STATUS_TO_CODE: dict[int, ErrorCode] = {
 async def _handle_problem(_: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, ProblemError):  # registered only for ProblemError
         raise exc
-    return problem_response(exc)
+    headers = None if exc.retry_after is None else {"Retry-After": str(exc.retry_after)}
+    return problem_response(exc, headers=headers)
 
 
 async def _handle_validation(_: Request, exc: Exception) -> JSONResponse:

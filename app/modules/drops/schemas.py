@@ -1,0 +1,141 @@
+"""Contract schemas `DropSummary`, `DropDetail`, `Product`, `Phase` and the share body (openapi 0.3.0).
+
+`to_json` drops the members the contract makes optional and non-nullable when there is no value:
+`isRegistered` (only with a valid token) and `product.deliveryTerms`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Mapping
+from typing import Any
+
+from app.modules.drops.service import DropView
+from app.shared.schemas import ApiModel, UtcMs
+
+
+class PhaseOut(ApiModel):
+    from_s: int
+    reset_s: int
+
+
+class ProductSummaryOut(ApiModel):
+    name: str
+    image: str
+
+
+class ProductOut(ProductSummaryOut):
+    id: uuid.UUID
+    images: list[str]
+    specs: dict[str, str]
+    condition: str
+    warranty: str | None
+    reference_price_santim: int | None
+    reference_source: str | None
+    retailer_reference: str | None
+    delivery_terms: str | None
+
+
+class DropSummaryOut(ApiModel):
+    id: uuid.UUID
+    status: str
+    start_at: UtcMs
+    registration_opens_at: UtcMs
+    deadline_at: UtcMs | None
+    product: ProductSummaryOut
+    entry_fee_santim: int
+    registered_count: int
+    bid_count: int
+    winner_handle: str | None
+    is_registered: bool | None = None
+
+
+class DropDetailOut(DropSummaryOut):
+    product: ProductOut
+    ladder_santim: list[int]
+    phases: list[PhaseOut]
+    max_duration_s: int
+    max_spend_santim: int
+    registration_closes_at: UtcMs
+
+
+class DropPageOut(ApiModel):
+    items: list[DropSummaryOut]
+    next_cursor: str | None
+
+
+class ShareOut(ApiModel):
+    url: str
+    text: str
+
+
+def _summary_fields(
+    view: DropView, registered_count: int, winner_handles: Mapping[uuid.UUID, str], is_registered: bool | None
+) -> dict[str, Any]:
+    winner = view.winner_user_id
+    return {
+        "id": view.id,
+        "status": view.status,
+        "start_at": view.start_at,
+        "registration_opens_at": view.registration_opens_at,
+        "deadline_at": view.deadline_at,
+        "entry_fee_santim": view.entry_fee_santim,
+        "registered_count": registered_count,
+        "bid_count": view.last_seq,
+        "winner_handle": None if winner is None else winner_handles.get(winner),
+        "is_registered": is_registered,
+    }
+
+
+def summary_out(
+    view: DropView,
+    registered_count: int,
+    winner_handles: Mapping[uuid.UUID, str],
+    is_registered: bool | None = None,
+) -> DropSummaryOut:
+    image = view.product.images[0] if view.product.images else ""
+    return DropSummaryOut(
+        **_summary_fields(view, registered_count, winner_handles, is_registered),
+        product=ProductSummaryOut(name=view.product.name, image=image),
+    )
+
+
+def detail_out(
+    view: DropView,
+    registered_count: int,
+    winner_handles: Mapping[uuid.UUID, str],
+    is_registered: bool | None = None,
+) -> DropDetailOut:
+    p = view.product
+    product = ProductOut(
+        id=p.id,
+        name=p.name,
+        image=p.images[0] if p.images else "",
+        images=list(p.images),
+        specs=dict(p.specs),
+        condition=p.condition,
+        warranty=p.warranty,
+        reference_price_santim=p.reference_price_santim,
+        reference_source=p.reference_source,
+        retailer_reference=p.retailer_reference,
+        delivery_terms=p.delivery_terms,
+    )
+    return DropDetailOut(
+        **_summary_fields(view, registered_count, winner_handles, is_registered),
+        product=product,
+        ladder_santim=list(view.ladder),
+        phases=[PhaseOut(from_s=ph.from_s, reset_s=ph.reset_s) for ph in view.phases],
+        max_duration_s=view.max_duration_s,
+        max_spend_santim=view.max_spend_santim,
+        registration_closes_at=view.start_at,
+    )
+
+
+def to_json(model: DropSummaryOut) -> dict[str, Any]:
+    body: dict[str, Any] = model.model_dump(mode="json", by_alias=True)
+    if body.get("isRegistered") is None:
+        body.pop("isRegistered", None)
+    product = body.get("product")
+    if isinstance(product, dict) and "deliveryTerms" in product and product["deliveryTerms"] is None:
+        product.pop("deliveryTerms")
+    return body

@@ -10,7 +10,7 @@ from __future__ import annotations
 import secrets
 import unicodedata
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
@@ -213,3 +213,14 @@ async def active_consented_user_ids(
     Users who haven't re-accepted after a version bump are left out, like the write gate does.
     """
     return await repo.active_consented_ids(conn, consent_version=consent_version, after=after, limit=limit)
+
+
+async def handles_of(conn: AsyncConnection, user_ids: Iterable[uuid.UUID | None]) -> dict[uuid.UUID, str]:
+    """Public handles by user id (B05: winner handles). Reads no PII."""
+    ids = sorted({u for u in user_ids if u is not None})
+    return await repo.handles(conn, ids) if ids else {}
+
+
+async def locale_of(conn: AsyncConnection, user_id: uuid.UUID) -> str:
+    """The user's locale (`am` if the row is gone). Reads no PII."""
+    return await repo.locale(conn, user_id) or "am"

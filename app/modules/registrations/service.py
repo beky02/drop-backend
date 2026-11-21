@@ -1,0 +1,218 @@
+"""Join and leave (TDD §5.5), my state in a drop, registration counts (B05).
+
+`join` / `leave` run the whole request inside the caller's `tx()`, Idempotency-Key replay included, and
+return the response to send. Any rejection is a `ProblemError` that rolls the transaction back, so a failed
+join writes nothing (no registration row, no ledger entry, no counters, no outbox event, no stored key).
+
+Join, in TDD §5.5 order:
+1. replay a stored success for this key;
+2. `drops.lock_for_registration` (`FOR SHARE`; conflicts with the engine's `FOR UPDATE` at start), then read
+   the DB clock **after** the lock;
+3. open: SCHEDULED and `registration_opens_at <= now < start_at` (`core.schedule.registration_open`), else
+   409 `JOIN_CLOSED`;
+4. a paid entry needs `PAID_BIDDING_ENABLED` (409 `FLAG_OFF`; the ADR-009 trigger is the backstop);
+5. `limits.assert_can_play`: 409 `EXCLUDED`, then `ON_BREAK` + `breakUntil`. No lock on `user_limits`
+   (B04 decision 4);
+6. `INSERT … ON CONFLICT DO NOTHING`. Existing row: a concurrent retry with the same key has committed by now
+   (the insert waited for it), so replay again; else a REFUNDED row is closed (plan D14); else 200
+   `ALREADY_JOINED` with the existing registration;
+7. fee > 0: `wallet.spend(ENTRY_FEE_DEBIT, REGISTRATION, drop_id, "entry:<drop_id>")` (wallet lock, then the
+   spend counters: entry fees count toward the limits) and link the entry;
+8. outbox `registered` with the ACTIVE count; store 201.
+
+No audit row: the global audit lock would serialise every join; the ledger entry and the registration are the
+record.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final
+
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.core.clock import to_ms
+from app.core.fees import next_fee
+from app.core.hashchain import iso_ms
+from app.core.money import Santim
+from app.core.schedule import registration_open
+from app.modules.drops.interface import DropForJoin, get_public, lock_for_registration
+from app.modules.flags.interface import FlagKey, is_enabled
+from app.modules.limits.interface import assert_can_play
+from app.modules.registrations import repo
+from app.modules.wallet.interface import LedgerType, RefType, get_balance, spend
+from app.shared.db import db_now_ms
+from app.shared.errors import ErrorCode, ProblemError
+from app.shared.idempotency import StoredResponse, replay, store
+from app.shared.outbox import drop_topic, enqueue
+
+ACTIVE: Final = "ACTIVE"
+REFUNDED: Final = "REFUNDED"
+
+
+@dataclass(frozen=True, slots=True)
+class MyState:
+    is_registered: bool
+    entry_paid_santim: Santim
+    bids_used: int
+    spent_santim: Santim
+    next_bid_number: int | None
+    next_fee_santim: Santim | None
+    is_leader: bool
+
+
+def entry_key(drop_id: uuid.UUID) -> str:
+    """The ledger idempotency key of an entry fee: one per user per drop (wallet README; plan D14)."""
+    return f"entry:{drop_id}"
+
+
+def _join_result(drop_id: uuid.UUID, fee: int, balance: int, registered_at: datetime) -> dict[str, Any]:
+    return {
+        "dropId": str(drop_id),
+        "entryFeeSantim": int(fee),
+        "balanceAfterSantim": int(balance),
+        "registeredAt": iso_ms(registered_at),
+    }
+
+
+def _closed(drop: DropForJoin, now: datetime) -> ProblemError:
+    if drop.status == "SCHEDULED" and to_ms(now) < to_ms(drop.registration_opens_at):
+        detail = f"registration opens at {iso_ms(drop.registration_opens_at)}"
+    else:
+        detail = "registration for this drop is closed"
+    return ProblemError(ErrorCode.JOIN_CLOSED, 409, detail)
+
+
+async def _registered_event(conn: AsyncConnection, drop: DropForJoin) -> None:
+    count = await repo.count_active(conn, drop.id)
+    await enqueue(
+        conn,
+        drop_topic(drop.id),
+        {"type": "registered", "dropId": str(drop.id), "seq": drop.last_seq, "registeredCount": count},
+    )
+
+
+async def join(
+    conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, key: str, req_hash: bytes
+) -> StoredResponse:
+    stored = await replay(conn, user_id, key, req_hash)
+    if stored is not None:
+        return stored
+    drop = await lock_for_registration(conn, drop_id)
+    now = await db_now_ms(conn)  # after the lock (ADR-002)
+    if drop.status != "SCHEDULED" or not registration_open(
+        to_ms(drop.registration_opens_at), to_ms(drop.start_at), to_ms(now)
+    ):
+        raise _closed(drop, now)
+    if drop.entry_fee_santim > 0 and not await is_enabled(conn, FlagKey.PAID_BIDDING_ENABLED):
+        raise ProblemError(ErrorCode.FLAG_OFF, 409, "paid entry is switched off")
+    await assert_can_play(conn, user_id, now)
+
+    if not await repo.insert(conn, drop_id, user_id):
+        return await _already_joined(conn, user_id, drop, key, req_hash)
+
+    fee = drop.entry_fee_santim
+    if fee > 0:
+        paid = await spend(
+            conn,
+            user_id,
+            fee,
+            LedgerType.ENTRY_FEE_DEBIT,
+            RefType.REGISTRATION,
+            drop_id,
+            entry_key(drop_id),
+            now,
+        )
+        if paid.entry.replayed:  # a paid registration can't be deleted, so this means corrupted data
+            raise RuntimeError("entry fee already booked for a registration that no longer exists")
+        await repo.set_entry(conn, drop_id, user_id, fee, paid.entry.id)
+        balance = int(paid.entry.balance_after_santim)
+    else:
+        balance = int(await get_balance(conn, user_id))
+    await _registered_event(conn, drop)
+    row = await repo.get(conn, drop_id, user_id)
+    if row is None:  # pragma: no cover - inserted above in this transaction
+        raise RuntimeError("registration vanished")
+    body = _join_result(drop_id, fee, balance, row.registered_at)
+    await store(conn, user_id, key, req_hash, 201, body)
+    return StoredResponse(201, body)
+
+
+async def _already_joined(
+    conn: AsyncConnection, user_id: uuid.UUID, drop: DropForJoin, key: str, req_hash: bytes
+) -> StoredResponse:
+    stored = await replay(conn, user_id, key, req_hash)  # a same-key retry that we just waited for
+    if stored is not None:
+        return stored
+    row = await repo.get(conn, drop.id, user_id)
+    if row is None:  # the conflicting row was left (deleted) between the INSERT and this read
+        raise ProblemError(ErrorCode.INTERNAL, 503, "busy, retry shortly", retry_after=1)
+    if row.status == REFUNDED:  # plan D14: a refunded registration (postponed/cancelled) never comes back
+        raise ProblemError(ErrorCode.JOIN_CLOSED, 409, "registration for this drop is closed")
+    body = _join_result(
+        drop.id, int(row.entry_fee_santim), int(await get_balance(conn, user_id)), row.registered_at
+    )
+    await store(conn, user_id, key, req_hash, 200, body)
+    return StoredResponse(200, body)
+
+
+async def leave(
+    conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, key: str, req_hash: bytes
+) -> StoredResponse:
+    """`DELETE …/registrations`: only while open and only unpaid (TDD §5.5; plan D11)."""
+    stored = await replay(conn, user_id, key, req_hash)
+    if stored is not None:
+        return stored
+    drop = await lock_for_registration(conn, drop_id)
+    now = await db_now_ms(conn)
+    if drop.status != "SCHEDULED" or to_ms(now) >= to_ms(drop.start_at):
+        raise ProblemError(ErrorCode.JOIN_CLOSED, 409, "registration for this drop is closed")
+    row = await repo.get(conn, drop_id, user_id, for_update=True)
+    if row is not None:
+        if row.entry_ledger_entry_id is not None or int(row.bids_used) > 0:
+            raise ProblemError(ErrorCode.CANNOT_LEAVE_PAID, 409, "the entry fee is non-refundable once paid")
+        await repo.delete(conn, drop_id, user_id)
+        await _registered_event(conn, drop)
+    await store(conn, user_id, key, req_hash, 204, None)
+    return StoredResponse(204, None)
+
+
+async def my_state(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID) -> MyState:
+    """`GET /drops/{id}/me`. A REFUNDED registration (postponed/cancelled) counts as not registered."""
+    drop = await get_public(conn, drop_id)
+    row = await repo.get(conn, drop_id, user_id)
+    is_leader = drop.leader_user_id == user_id
+    if row is None or row.status != ACTIVE:
+        return MyState(False, Santim(0), 0, Santim(0), None, None, is_leader)
+    used = int(row.bids_used)
+    fee = next_fee(used, drop.ladder)
+    entry = int(row.entry_fee_santim)
+    return MyState(
+        is_registered=True,
+        entry_paid_santim=Santim(entry),
+        bids_used=used,
+        spent_santim=Santim(entry + int(row.spent_santim)),
+        next_bid_number=None if fee is None else used + 1,
+        next_fee_santim=fee,
+        is_leader=is_leader,
+    )
+
+
+async def counts(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    """ACTIVE registrations per drop (missing → 0)."""
+    found = await repo.counts(conn, drop_ids) if drop_ids else {}
+    return {d: found.get(d, 0) for d in drop_ids}
+
+
+async def registered_among(
+    conn: AsyncConnection, user_id: uuid.UUID, drop_ids: list[uuid.UUID]
+) -> set[uuid.UUID]:
+    return await repo.registered_among(conn, user_id, drop_ids) if drop_ids else set()
+
+
+async def admin_stats(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int]]:
+    """(ACTIVE registrations, entry + bid fees collected) per drop (missing → (0, 0))."""
+    found = await repo.stats(conn, drop_ids) if drop_ids else {}
+    return {d: found.get(d, (0, 0)) for d in drop_ids}

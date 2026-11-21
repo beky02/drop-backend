@@ -11,6 +11,8 @@ from app.modules.users.service import (
     active_consented_user_ids,
     auth_state,
     get_profile,
+    handles_of,
+    locale_of,
     upsert_from_telebirr,
 )
 
@@ -23,5 +25,7 @@ __all__ = [
     "active_consented_user_ids",
     "auth_state",
     "get_profile",
+    "handles_of",
+    "locale_of",
     "upsert_from_telebirr",
 ]
