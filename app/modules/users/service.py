@@ -161,7 +161,8 @@ async def get_profile(conn: AsyncConnection, user_id: uuid.UUID) -> Profile:
 
 
 async def lock_user(conn: AsyncConnection, user_id: uuid.UUID) -> Profile:
-    """`users FOR UPDATE`: serialises a user's own consent / preference writes (and their idempotency)."""
+    """`users FOR NO KEY UPDATE`: serialises a user's own consent / preference writes (and their idempotency)
+    without blocking foreign-key checks from join/bid inserts."""
     return _profile(await repo.profile(conn, user_id, for_update=True))
 
 

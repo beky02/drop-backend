@@ -164,10 +164,17 @@ async def change_limits(
     *,
     daily: Santim | None = None,
     monthly: Santim | None = None,
-) -> tuple[LimitState, LimitsAudit]:
-    """Lower now, raise after 24 h (`core.limits.apply_limit_change`). Locks `user_limits` itself."""
+) -> tuple[LimitState, LimitsAudit | None]:
+    """Lower now, raise after 24 h (`core.limits.apply_limit_change`). Locks `user_limits` itself.
+
+    Returns no audit (and writes nothing) when the stored row doesn't change: a repeated request must not take
+    the global audit lock (security review M3). The audit row holds the previous and the new state.
+    """
     row = await repo.lock_user_limits(conn, user_id)
-    new = apply_limit_change(_state(row), now, daily=daily, monthly=monthly)
+    old = _state(row)
+    new = apply_limit_change(old, now, daily=daily, monthly=monthly)
+    if new == old:
+        return new, None
     await repo.write_limits(
         conn,
         user_id,
@@ -185,19 +192,39 @@ async def change_limits(
         "pendingDailyLimitSantim": None if new.pending_daily is None else int(new.pending_daily),
         "pendingMonthlyLimitSantim": None if new.pending_monthly is None else int(new.pending_monthly),
         "pendingEffectiveAt": None if new.pending_effective_at is None else iso_ms(new.pending_effective_at),
+        "previous": _audit_state(old),
+        "maturedRaiseApplied": settle(old, now) != old,
     }
     return new, LimitsAudit("limits.changed", user_id, data)
 
 
+def _audit_state(state: LimitState) -> dict[str, Any]:
+    return {
+        "dailyLimitSantim": int(state.daily),
+        "monthlyLimitSantim": int(state.monthly),
+        "pendingDailyLimitSantim": None if state.pending_daily is None else int(state.pending_daily),
+        "pendingMonthlyLimitSantim": None if state.pending_monthly is None else int(state.pending_monthly),
+        "pendingEffectiveAt": None
+        if state.pending_effective_at is None
+        else iso_ms(state.pending_effective_at),
+    }
+
+
 async def take_break(
     conn: AsyncConnection, user_id: uuid.UUID, now: datetime, duration: BreakDuration
-) -> tuple[datetime, LimitsAudit]:
-    """`break_until = max(current, now + duration)` (never shortens). Locks `user_limits` itself."""
+) -> tuple[datetime, LimitsAudit | None]:
+    """`break_until = max(current, now + duration)` (never shortens). Locks `user_limits` itself.
+
+    A request that doesn't extend the current break changes nothing and returns no audit (review M3).
+    """
     row = await repo.lock_user_limits(conn, user_id)
     until = extend_break(row.break_until, now, duration)
+    if until == row.break_until:
+        return until, None
     await repo.write_break(conn, user_id, until)
-    audit = LimitsAudit("limits.break_started", user_id, {"duration": duration, "breakUntil": iso_ms(until)})
-    return until, audit
+    previous = None if row.break_until is None else iso_ms(row.break_until)
+    data: dict[str, Any] = {"duration": duration, "breakUntil": iso_ms(until), "previousBreakUntil": previous}
+    return until, LimitsAudit("limits.break_started", user_id, data)
 
 
 async def assert_can_play(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> None:

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from fastapi import APIRouter, FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.adapters.telebirr import build_telebirr
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
@@ -31,6 +32,28 @@ from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
 
 API_PREFIX = "/v1"
+NO_STORE_PREFIXES = (API_PREFIX + "/auth", API_PREFIX + "/me")  # tokens and KYC data: never cached
+
+
+class NoStoreMiddleware:
+    """`Cache-Control: no-store` on session and profile responses (security review L7), replays included."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = str(scope.get("path", ""))
+        if scope["type"] != "http" or not path.startswith(NO_STORE_PREFIXES):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_no_store(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() != b"cache-control"]
+                message["headers"] = [*headers, (b"cache-control", b"no-store")]
+            await send(message)
+
+        await self.app(scope, receive, send_no_store)
 
 
 @dataclass
@@ -88,6 +111,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
     )
     app.state.settings = settings
     install_problem_handlers(app)
+    app.add_middleware(NoStoreMiddleware)
     app.add_middleware(RequestIdMiddleware)
 
     @app.get("/healthz", include_in_schema=False)

@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from tests._api import MSISDN, ApiRig
+from tests._api import CONSENT_VERSION, MSISDN, ApiRig
 
 pytestmark = pytest.mark.slow
 
@@ -42,6 +42,7 @@ async def test_mock_auth_code_gives_session_and_me_defaults(api: ApiRig) -> None
     }
     assert (me["breakUntil"], me["excludedUntil"], me["freeTokens"]) == (None, None, 0)
     assert me["consentVersion"] is None and me["kycLevel"] == 2
+    assert (me["consentRequired"], me["currentConsentVersion"]) == (True, CONSENT_VERSION)
     assert me["handle"].split("_")[0] == me["displayName"].split()[0]
     assert MSISDN not in str(me)  # never the full number, not even to the owner on /me
 
@@ -191,3 +192,51 @@ async def test_refresh_tokens_stored_hashed_only(api: ApiRig) -> None:
         hashes = [bytes(r[0]) for r in await conn.execute(text("SELECT token_hash FROM refresh_tokens"))]
     assert len(hashes) == 1 and len(hashes[0]) == 32
     assert a["refreshToken"].encode() not in hashes[0]
+
+
+async def test_auth_and_me_responses_are_not_cacheable(api: ApiRig) -> None:
+    resp = await api.client.post("/v1/auth/telebirr", json={"authCode": f"test-{MSISDN}"})
+    assert resp.headers["cache-control"] == "no-store"
+    me = await api.client.get("/v1/me", headers=api.bearer(resp.json()))
+    assert me.headers["cache-control"] == "no-store"
+    assert (await api.client.get("/healthz")).headers.get("cache-control") is None
+
+
+async def test_session_has_an_absolute_lifetime(api: ApiRig) -> None:
+    a = await api.login()
+    async with api.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE auth_sessions SET created_at = clock_timestamp() - interval '31 days'")
+        )
+    assert (await _refresh(api, a["refreshToken"]))[0] == 401
+    assert await _count(api.engine, "SELECT count(*) FROM auth_sessions WHERE revoked_at IS NOT NULL") == 0
+
+
+async def test_reuse_revocation_survives_a_busy_audit_lock(api: ApiRig) -> None:
+    """Concurrency review #2: the revocation commits first; a stuck audit write can't roll it back."""
+    from app.modules.audit.interface import AUDIT_LOCK_KEY
+
+    a = await api.login()
+    _, b = await _refresh(api, a["refreshToken"])
+    async with api.engine.connect() as holder:
+        await holder.execute(text("SELECT pg_advisory_lock(:k)"), {"k": AUDIT_LOCK_KEY})
+        await holder.commit()
+        try:
+            status, _ = await _refresh(api, a["refreshToken"])  # the audit write times out after 2 s
+        finally:
+            await holder.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": AUDIT_LOCK_KEY})
+            await holder.commit()
+    assert status == 401
+    assert (await _refresh(api, str(b["refreshToken"])))[0] == 401  # the family is still revoked
+    assert (
+        await _count(api.engine, "SELECT count(*) FROM auth_sessions WHERE revoke_reason = 'REUSE_DETECTED'")
+        == 1
+    )
+
+
+@pytest.mark.parametrize(
+    "body", [{"auth_code": f"test-{MSISDN}"}, {"authCode": f"test-{MSISDN}", "auth_code": "x"}]
+)
+async def test_snake_case_fields_are_unknown(api: ApiRig, body: dict[str, object]) -> None:
+    resp = await api.client.post("/v1/auth/telebirr", json=body)
+    assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")

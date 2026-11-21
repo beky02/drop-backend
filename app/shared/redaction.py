@@ -25,7 +25,23 @@ REDACTED: Final = "[REDACTED]"
 # A key is sensitive if, after camelCase / `-` / `.` / space normalisation to snake_case, it is one of
 # these, or one of its `_`-separated parts is in _SENSITIVE_PARTS.
 _SENSITIVE_KEYS: Final = frozenset(
-    {"auth_code", "authcode", "api_key", "apikey", "access_key", "secret_key", "private_key", "privatekey"}
+    {
+        "auth_code",
+        "authcode",
+        "api_key",
+        "apikey",
+        "access_key",
+        "secret_key",
+        "private_key",
+        "privatekey",
+        # KYC data (B04): never logged on purpose; this is the safety net
+        "display_name",
+        "kyc_name",
+        "full_name",
+        "dob",
+        "date_of_birth",
+        "open_id",
+    }
 )
 _SENSITIVE_PARTS: Final = frozenset(
     {
@@ -66,6 +82,7 @@ _NOT_SENSITIVE: Final = frozenset(
         "free_token_id",
         "use_free_token",
         "next_page_token",
+        "session_id",  # an auth_sessions id (opaque, server-side): needed to correlate reuse alerts
     }
 )
 # Never rewrite the SDK's own random ids: a scrubbed `event_id` breaks the envelope.

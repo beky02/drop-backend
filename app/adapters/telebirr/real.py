@@ -2,7 +2,8 @@
 
 The shape is final; the endpoints and field names are not. They come from the developer portal and the
 mini-app merchant onboarding pack (`docs/telebirr.md` open questions Q1–Q4). Until then the network methods
-raise `NotImplementedError` with the question to answer, and production can't start in mock mode
+raise `TelebirrUnavailable` naming the question to answer (a clean 502, not a crash), and production can't
+start in mock mode
 (`app.shared.config`). Signing and notify verification are real (RSA-PSS SHA-256, `signing.py`) and tested.
 
 TODO(docs/telebirr.md Q1): fabric token + auth-code exchange endpoint and response fields.
@@ -28,6 +29,7 @@ from app.shared.ports import (
     RefundRequest,
     RefundResult,
     TelebirrIdentity,
+    TelebirrUnavailable,
 )
 
 
@@ -53,16 +55,16 @@ class RealTelebirr:
         await self._client.aclose()
 
     async def exchange_auth_code(self, auth_code: str) -> TelebirrIdentity:
-        raise NotImplementedError("telebirr auth-code exchange: answer docs/telebirr.md Q1 first")
+        raise TelebirrUnavailable("not implemented yet: answer docs/telebirr.md Q1 first")
 
     async def create_order(self, request: CreateOrderRequest) -> OrderPayload:
-        raise NotImplementedError("telebirr create order: answer docs/telebirr.md Q2 first")
+        raise TelebirrUnavailable("not implemented yet: answer docs/telebirr.md Q2 first")
 
     async def query_order(self, merch_order_id: uuid.UUID) -> OrderStatus:
-        raise NotImplementedError("telebirr query order: answer docs/telebirr.md Q2 first")
+        raise TelebirrUnavailable("not implemented yet: answer docs/telebirr.md Q2 first")
 
     async def refund(self, request: RefundRequest) -> RefundResult:
-        raise NotImplementedError("telebirr refund: answer docs/telebirr.md Q4 first")
+        raise TelebirrUnavailable("not implemented yet: answer docs/telebirr.md Q4 first")
 
     def verify_notify(self, body: bytes) -> NotifyEvent:
         return verify_notify_body(body, self._public_key, self._app_id)  # TODO(docs/telebirr.md Q3)

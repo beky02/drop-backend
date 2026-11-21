@@ -1,7 +1,8 @@
 """SQL for `auth_sessions` and `refresh_tokens` (migration 0002). Only modules/auth touches them.
 
 Lock order for a refresh: the session row first, then the token row (`lock_session` → `lock_token`), so
-two refreshes in one family serialise on the session and can't deadlock.
+two refreshes in one family serialise on the session and can't deadlock. Both use `FOR NO KEY UPDATE`, which
+doesn't block other transactions' foreign-key checks on these rows.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 class SessionRow:
     id: uuid.UUID
     user_id: uuid.UUID
+    created_at: datetime
     revoked_at: datetime | None
 
 
@@ -68,11 +70,15 @@ async def session_id_for_token(conn: AsyncConnection, token_hash: bytes) -> uuid
 async def lock_session(conn: AsyncConnection, session_id: uuid.UUID) -> SessionRow:
     row = (
         await conn.execute(
-            text("SELECT id, user_id, revoked_at FROM auth_sessions WHERE id = :id FOR UPDATE"),
+            # NO KEY UPDATE: serialises refreshes of this family without blocking FK checks on the row
+            text(
+                "SELECT id, user_id, created_at, revoked_at FROM auth_sessions "
+                "WHERE id = :id FOR NO KEY UPDATE"
+            ),
             {"id": session_id},
         )
     ).one()
-    return SessionRow(row.id, row.user_id, row.revoked_at)
+    return SessionRow(row.id, row.user_id, row.created_at, row.revoked_at)
 
 
 async def lock_token(conn: AsyncConnection, token_hash: bytes) -> TokenRow:
@@ -80,7 +86,7 @@ async def lock_token(conn: AsyncConnection, token_hash: bytes) -> TokenRow:
         await conn.execute(
             text(
                 "SELECT id, session_id, expires_at, used_at FROM refresh_tokens "
-                "WHERE token_hash = :h FOR UPDATE"
+                "WHERE token_hash = :h FOR NO KEY UPDATE"
             ),
             {"h": token_hash},
         )

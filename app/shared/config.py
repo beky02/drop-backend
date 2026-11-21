@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Final, Literal
+from typing import ClassVar, Final, Literal
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.requests import HTTPConnection
 
@@ -39,8 +39,9 @@ class Settings(BaseSettings):
     jwt_public_key_path: Path | None = None
     jwt_issuer: str = "drop-api"
     jwt_audience: str = "drop-miniapp"
-    access_token_ttl_s: int = 900  # TDD §2.1: 15 min
-    refresh_token_ttl_s: int = 7 * 24 * 3600  # TDD §2.1: 7 days (sliding, per token)
+    access_token_ttl_s: int = Field(default=900, ge=60, le=3600)  # TDD §2.1: 15 min
+    refresh_token_ttl_s: int = Field(default=7 * 24 * 3600, ge=3600, le=30 * 24 * 3600)  # 7 d, sliding
+    session_max_age_s: int = Field(default=30 * 24 * 3600, ge=3600, le=90 * 24 * 3600)  # absolute, per login
 
     # The rules/terms version users must accept (A1). Bumping it makes everyone accept again.
     consent_version: str = "2026-11-19"
@@ -68,8 +69,25 @@ class Settings(BaseSettings):
 
     engine_heartbeat_s: float = 5.0
 
+    _KEY_PATHS: ClassVar[tuple[str, ...]] = (
+        "jwt_private_key_path",
+        "jwt_public_key_path",
+        "telebirr_private_key_path",
+        "telebirr_public_key_path",
+    )
+
     @model_validator(mode="after")
     def _production_guards(self) -> Settings:
+        if self.refresh_token_ttl_s > self.session_max_age_s:
+            raise ValueError("REFRESH_TOKEN_TTL_S must not exceed SESSION_MAX_AGE_S")
+        if self.drop_env == "staging":
+            # staging talks to the telebirr testbed: mock mode (any `test-<msisdn>` logs in) must be explicit
+            if self.telebirr_mode == "mock" and "telebirr_mode" not in self.model_fields_set:
+                raise ValueError("TELEBIRR_MODE must be set explicitly in staging (mock lets anyone log in)")
+            for name in self._KEY_PATHS:
+                path = getattr(self, name)
+                if path is not None and _is_dev_key(path):
+                    raise ValueError(f"{name.upper()} must not point at tools/keys/ in staging")
         if self.drop_env == "production":
             if self.telebirr_mode != "real":
                 raise ValueError("TELEBIRR_MODE must be 'real' in production")
@@ -79,20 +97,22 @@ class Settings(BaseSettings):
                 url = getattr(self, name)
                 if name not in self.model_fields_set or ":drop@" in url or "@localhost" in url:
                     raise ValueError(f"{name.upper()} must be set explicitly in production (no dev default)")
-            for name in (
-                "jwt_private_key_path",
-                "jwt_public_key_path",
-                "telebirr_private_key_path",
-                "telebirr_public_key_path",
-            ):
+            for name in self._KEY_PATHS:
                 path = getattr(self, name)
                 if path is None or _is_dev_key(path):
                     raise ValueError(f"{name.upper()} must point at a production key (not tools/keys/)")
-            for name in ("telebirr_app_id", "telebirr_short_code", "telebirr_notify_url"):
+            for name in (
+                "telebirr_app_id",
+                "telebirr_short_code",
+                "telebirr_notify_url",
+                "telebirr_base_url",
+            ):
                 if name not in self.model_fields_set or not getattr(self, name):
                     raise ValueError(f"{name.upper()} must be set explicitly in production")
-            if not self.telebirr_notify_url.startswith("https://"):
-                raise ValueError("TELEBIRR_NOTIFY_URL must be https in production")
+            for name in ("telebirr_notify_url", "telebirr_base_url"):
+                # the auth-code exchange answer (open id, MSISDN, name) is unsigned: TLS is its only integrity
+                if not getattr(self, name).startswith("https://"):
+                    raise ValueError(f"{name.upper()} must be https in production")
         if not self.consent_version:
             raise ValueError("CONSENT_VERSION must not be empty")
         return self

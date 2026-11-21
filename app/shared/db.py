@@ -26,8 +26,11 @@ from app.shared.config import get_settings
 LOCK_TIMEOUT = "2s"  # a stuck lock surfaces as an error instead of a pile-up of waiting requests
 
 # ADR-009: raised by the `require_feature_flag()` trigger (migration 0002) when a paid insert meets an OFF
-# flag. Callers map it to `FLAG_OFF`; `app.shared.errors` maps any that slip through.
+# flag. Callers map it to `FLAG_OFF`; `app.shared.errors` maps any that slip through. The kill switch relies
+# on READ COMMITTED (`tx()`): each statement sees the latest committed flag. A REPEATABLE READ money
+# transaction would see the flag as of its first statement, so never move money inside `snapshot()`.
 FLAG_OFF_SQLSTATE: Final = "DRF01"
+LOCK_TIMEOUT_SQLSTATE: Final = "55P03"  # lock_not_available: `lock_timeout` expired → 503 + Retry-After
 
 _engine: AsyncEngine | None = None
 
@@ -84,17 +87,26 @@ def engine_of(conn: HTTPConnection) -> AsyncEngine:
     return engine
 
 
-def sqlstate_of(exc: BaseException) -> str | None:
-    """The PostgreSQL SQLSTATE behind a SQLAlchemy/asyncpg error, if any (walks `.orig` and `__cause__`)."""
+def _driver_attr(exc: BaseException, name: str) -> str | None:
     seen: set[int] = set()
     current: BaseException | None = exc
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        state = getattr(current, "sqlstate", None)
-        if isinstance(state, str):
-            return state
+        value = getattr(current, name, None)
+        if isinstance(value, str):
+            return value
         current = getattr(current, "orig", None) or current.__cause__
     return None
+
+
+def sqlstate_of(exc: BaseException) -> str | None:
+    """The PostgreSQL SQLSTATE behind a SQLAlchemy/asyncpg error, if any (walks `.orig` and `__cause__`)."""
+    return _driver_attr(exc, "sqlstate")
+
+
+def constraint_of(exc: BaseException) -> str | None:
+    """The constraint name of an integrity error (safe to log: a schema name, never row data)."""
+    return _driver_attr(exc, "constraint_name")
 
 
 class DeploymentEnvMismatchError(RuntimeError):

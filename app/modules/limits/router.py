@@ -48,15 +48,16 @@ async def put_limits(
         )
         out = LimitsOut.of(await service.limits_view(conn, user.user_id, now))
         await store(conn, user.user_id, key, req_hash, 200, out.model_dump(mode="json", by_alias=True))
-        await audit_write(
-            conn,
-            actor_type="USER",
-            actor_id=user.user_id,
-            action=audit.action,
-            entity="user_limits",
-            entity_id=user.user_id,
-            data=audit.data,
-        )
+        if audit is not None:  # nothing changed → no audit row, no global audit lock
+            await audit_write(
+                conn,
+                actor_type="USER",
+                actor_id=user.user_id,
+                action=audit.action,
+                entity="user_limits",
+                entity_id=user.user_id,
+                data=audit.data,
+            )
     return out
 
 
@@ -74,13 +75,14 @@ async def post_break(
         until, audit = await service.take_break(conn, user.user_id, now, body.duration)
         out = BreakOut(break_until=until)
         await store(conn, user.user_id, key, req_hash, 200, out.model_dump(mode="json", by_alias=True))
-        await audit_write(
-            conn,
-            actor_type="USER",
-            actor_id=user.user_id,
-            action=audit.action,
-            entity="user_limits",
-            entity_id=user.user_id,
-            data=audit.data,
-        )
+        if audit is not None:  # nothing changed → no audit row, no global audit lock
+            await audit_write(
+                conn,
+                actor_type="USER",
+                actor_id=user.user_id,
+                action=audit.action,
+                entity="user_limits",
+                entity_id=user.user_id,
+                data=audit.data,
+            )
     return out

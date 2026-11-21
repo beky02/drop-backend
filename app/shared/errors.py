@@ -6,16 +6,20 @@ exactly (tests/contract/test_contract_valid.py::test_error_codes_match_contract 
 
 from __future__ import annotations
 
+import traceback
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
+import sentry_sdk
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.shared.db import FLAG_OFF_SQLSTATE, sqlstate_of
+from app.shared.db import FLAG_OFF_SQLSTATE, LOCK_TIMEOUT_SQLSTATE, constraint_of, sqlstate_of
 from app.shared.logging import get_logger
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
@@ -141,16 +145,70 @@ async def _handle_http(_: Request, exc: Exception) -> JSONResponse:
     return problem_response(ProblemError(code, status, detail), headers=getattr(exc, "headers", None))
 
 
+def safe_error_fields(exc: BaseException) -> dict[str, Any]:
+    """What may be logged about an unexpected error (rule 11): its type, SQLSTATE, constraint and where it
+    happened. Never its message: driver errors carry row data ("Failing row contains (…)", "Key (…)=(…)")
+    and validation errors carry inputs, which the phone-number redaction can't recognise as PII."""
+    frames = traceback.extract_tb(exc.__traceback__)[-12:]
+    return {
+        "exc_type": type(exc).__name__,
+        "sqlstate": sqlstate_of(exc),
+        "constraint": constraint_of(exc),
+        "frames": [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in frames],
+    }
+
+
+def _internal(exc: BaseException) -> JSONResponse:
+    log.error("unhandled_exception", **safe_error_fields(exc))
+    sentry_sdk.capture_exception(exc)  # a no-op without a DSN; messages are dropped by scrub_sentry_event
+    return problem_response(ProblemError(ErrorCode.INTERNAL, 500))
+
+
 async def _handle_db(request: Request, exc: Exception) -> JSONResponse:
-    """ADR-009 safety net: a flag-trigger refusal that no caller mapped is still `FLAG_OFF`, never a 500."""
-    if isinstance(exc, DBAPIError) and sqlstate_of(exc) == FLAG_OFF_SQLSTATE:
+    """DB errors no caller mapped: ADR-009 flag refusal → 409 `FLAG_OFF`; a `lock_timeout` → 503 with
+    `Retry-After` (safe to retry with the same Idempotency-Key: the transaction rolled back); else 500."""
+    state = sqlstate_of(exc) if isinstance(exc, DBAPIError) else None
+    if state == FLAG_OFF_SQLSTATE:
         return problem_response(ProblemError(ErrorCode.FLAG_OFF, 409))
-    return await _handle_unexpected(request, exc)
+    if state == LOCK_TIMEOUT_SQLSTATE:
+        log.warning("db_busy", **safe_error_fields(exc))
+        busy = ProblemError(ErrorCode.INTERNAL, 503, "busy, retry shortly")
+        return problem_response(busy, headers={"Retry-After": "1"})
+    return _internal(exc)
 
 
 async def _handle_unexpected(_: Request, exc: Exception) -> JSONResponse:
-    log.error("unhandled_exception", exc_type=type(exc).__name__, exc_info=exc)
-    return problem_response(ProblemError(ErrorCode.INTERNAL, 500))
+    return _internal(exc)
+
+
+class UnhandledErrorMiddleware:
+    """Turns any exception that escaped the handlers into a 500 problem response **without re-raising**.
+
+    Starlette's `ServerErrorMiddleware` re-raises after answering, and uvicorn then logs the exception and its
+    message through stdlib logging, outside our redaction. Here only `safe_error_fields` are logged.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def tracking_send(message: Message) -> None:
+            nonlocal started
+            if message["type"] == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking_send)
+        except Exception as exc:
+            response = _internal(exc)
+            if not started:
+                await response(scope, receive, send)
 
 
 def install_problem_handlers(app: FastAPI) -> None:
@@ -159,3 +217,4 @@ def install_problem_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _handle_http)
     app.add_exception_handler(DBAPIError, _handle_db)
     app.add_exception_handler(Exception, _handle_unexpected)
+    app.add_middleware(UnhandledErrorMiddleware)

@@ -88,8 +88,10 @@ class MockTelebirr:
 
     async def exchange_auth_code(self, auth_code: str) -> TelebirrIdentity:
         status, data = await self._post(AUTH_PATH, {"authCode": auth_code})
-        if status in (400, 401):
+        if status == 401:
             raise TelebirrAuthError("auth code rejected")
+        # 400 = telebirr refused *our* request (bad merchant signature or format): an ops problem, not a bad
+        # code, so it surfaces as 502 and a warning, not as a 401 the user can't fix.
         if status != 200:
             raise TelebirrError("unexpected status from auth exchange")
         try:

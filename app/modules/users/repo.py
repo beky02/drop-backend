@@ -17,7 +17,10 @@ PREFERENCE_COLUMNS: Final = (
     "sms_reminders",
     "new_drop_alerts",
 )
-# Fixed statements only (no SQL built from strings; bandit B608).
+# Fixed statements only (no SQL built from strings; bandit B608). User-row locks are `FOR NO KEY UPDATE`:
+# they serialise a user's own consent/preference writes and logins, but don't block the foreign-key checks
+# that every insert into wallets / ledger_entries / registrations / bids … makes on the user row (a plain
+# FOR UPDATE would stall a B05/B06 join or bid of the same user while it holds the drop lock).
 _PROFILE_SQL: Final = text(
     "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
     "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts FROM users WHERE id = :id"
@@ -25,7 +28,7 @@ _PROFILE_SQL: Final = text(
 _PROFILE_FOR_UPDATE_SQL: Final = text(
     "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
     "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts FROM users WHERE id = :id "
-    "FOR UPDATE"
+    "FOR NO KEY UPDATE"
 )
 # NULL = "not sent": every preference column is NOT NULL, and the API refuses null values.
 _SET_PREFERENCES_SQL: Final = text(
@@ -41,7 +44,8 @@ async def find_by_open_id_for_update(conn: AsyncConnection, open_id: str) -> Row
     return (
         await conn.execute(
             text(
-                "SELECT id, handle, status, consent_version FROM users WHERE telebirr_open_id = :o FOR UPDATE"
+                "SELECT id, handle, status, consent_version FROM users WHERE telebirr_open_id = :o "
+                "FOR NO KEY UPDATE"
             ),
             {"o": open_id},
         )

@@ -1,8 +1,9 @@
 """DROP access tokens (ES256 JWT, TDD §8.2) and opaque refresh tokens.
 
-Access token: header `{alg: ES256, kid, typ: JWT}`; claims `iss aud sub sid iat exp jti`. Verification
-pins the algorithm (`ES256` only: no `none`, no HS256-with-the-public-key confusion), the `kid`, the issuer
-and the audience (an admin token, B05, has another audience), and requires every claim. Expiry uses the app
+Access token: header `{alg: ES256, kid, typ: at+jwt}`; claims `iss aud sub sid iat exp jti`. Verification
+pins the algorithm (`ES256` only: no `none`, no HS256-with-the-public-key confusion), the `kid`, the token
+type, the issuer and the audience (strict: a single string; an admin token, B05, has another audience), and
+requires every claim. Key rotation (accepting the previous key too) is a follow-up. Expiry uses the app
 server's clock with 5 s leeway. Token lifetimes are not auction logic, so rule 2 (DB clock) doesn't apply.
 
 Refresh token: 32 random bytes, base64url. Only its sha256 is stored (`refresh_tokens.token_hash`).
@@ -26,6 +27,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from app.shared.ids import uuid7
 
 ALGORITHM: Final = "ES256"
+TOKEN_TYPE: Final = "at+jwt"  # noqa: S105 - not a secret. RFC 9068: tells an access token apart from later token kinds (B05 admin, B08)
 LEEWAY_S: Final = 5
 REQUIRED_CLAIMS: Final = ("iss", "aud", "sub", "sid", "iat", "exp", "jti")
 REFRESH_TOKEN_BYTES: Final = 32
@@ -86,14 +88,14 @@ def issue_access_token(
         "exp": now + ttl_s,
         "jti": str(uuid7()),
     }
-    return jwt.encode(claims, keys.private, algorithm=ALGORITHM, headers={"kid": keys.kid, "typ": "JWT"})
+    return jwt.encode(claims, keys.private, algorithm=ALGORITHM, headers={"kid": keys.kid, "typ": TOKEN_TYPE})
 
 
 def verify_access_token(keys: JwtKeys, token: str, *, issuer: str, audience: str) -> AccessClaims:
     try:
         header = jwt.get_unverified_header(token)
-        if header.get("alg") != ALGORITHM or header.get("kid") != keys.kid:
-            raise InvalidTokenError("wrong algorithm or key id")
+        if header.get("alg") != ALGORITHM or header.get("kid") != keys.kid or header.get("typ") != TOKEN_TYPE:
+            raise InvalidTokenError("wrong algorithm, key id or token type")
         claims = jwt.decode(
             token,
             keys.public,
@@ -101,7 +103,7 @@ def verify_access_token(keys: JwtKeys, token: str, *, issuer: str, audience: str
             audience=audience,
             issuer=issuer,
             leeway=LEEWAY_S,
-            options={"require": list(REQUIRED_CLAIMS)},
+            options={"require": list(REQUIRED_CLAIMS), "strict_aud": True},
         )
         return AccessClaims(
             user_id=uuid.UUID(str(claims["sub"])),

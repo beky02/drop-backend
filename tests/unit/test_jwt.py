@@ -46,12 +46,14 @@ def test_roundtrip(keys: JwtKeys) -> None:
     claims = verify_access_token(keys, token, issuer=ISS, audience=AUD)
     assert (claims.user_id, claims.session_id) == (user, session)
     header = jwt.get_unverified_header(token)
-    assert (header["alg"], header["kid"], header["typ"]) == ("ES256", keys.kid, "JWT")
+    assert (header["alg"], header["kid"], header["typ"]) == ("ES256", keys.kid, "at+jwt")
 
 
 def _forge(keys: JwtKeys, payload: dict[str, object], header: dict[str, object] | None = None) -> str:
     assert keys.private is not None
-    return jwt.encode(payload, keys.private, algorithm="ES256", headers=header or {"kid": keys.kid})
+    return jwt.encode(
+        payload, keys.private, algorithm="ES256", headers=header or {"kid": keys.kid, "typ": "at+jwt"}
+    )
 
 
 def _claims(**override: object) -> dict[str, object]:
@@ -151,3 +153,17 @@ def test_refresh_tokens_are_random_and_hashed() -> None:
     assert len(tokens) == 100 and all(len(t) == 43 for t in tokens)
     token = tokens.pop()
     assert len(refresh_token_hash(token)) == 32 and refresh_token_hash(token) == refresh_token_hash(token)
+
+
+@pytest.mark.parametrize("typ", ["JWT", None, "admin+jwt"])
+def test_rejects_other_token_types(keys: JwtKeys, typ: str | None) -> None:
+    """Security review L9: a future admin token or ticket signed with the same key is not an access token."""
+    header: dict[str, object] = {"kid": keys.kid} if typ is None else {"kid": keys.kid, "typ": typ}
+    with pytest.raises(InvalidTokenError):
+        verify_access_token(keys, _forge(keys, _claims(), header), issuer=ISS, audience=AUD)
+
+
+def test_rejects_list_audience(keys: JwtKeys) -> None:
+    """strict_aud: an audience list that merely contains ours is refused."""
+    with pytest.raises(InvalidTokenError):
+        verify_access_token(keys, _forge(keys, _claims(aud=[AUD, "drop-admin"])), issuer=ISS, audience=AUD)

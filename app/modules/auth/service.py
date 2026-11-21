@@ -23,7 +23,7 @@ from app.modules.auth.tokens import JwtKeys, issue_access_token, new_refresh_tok
 from app.modules.users.interface import auth_state, upsert_from_telebirr
 from app.shared.config import Settings
 from app.shared.db import db_now_ms, tx
-from app.shared.errors import ErrorCode, ProblemError
+from app.shared.errors import ErrorCode, ProblemError, safe_error_fields
 from app.shared.ids import uuid7
 from app.shared.logging import get_logger
 from app.shared.ports import TelebirrAuthError, TelebirrError, TelebirrPort
@@ -98,29 +98,24 @@ async def refresh(engine: AsyncEngine, keys: JwtKeys, settings: Settings, token:
     issued: tuple[uuid.UUID, uuid.UUID, str, str | None] | None = None
     outcome = "UNKNOWN_TOKEN"
     session_id: uuid.UUID | None = None
+    reused_by: uuid.UUID | None = None
     async with tx(engine) as conn:
-        now = await db_now_ms(conn)
         session_id = await repo.session_id_for_token(conn, token_hash)
         if session_id is not None:
             session = await repo.lock_session(conn, session_id)  # lock order: session, then token
             current = await repo.lock_token(conn, token_hash)
+            now = await db_now_ms(conn)  # after the locks: a wait can't stretch a token's life
             state = await auth_state(conn, session.user_id)
             if session.revoked_at is not None:
                 outcome = "SESSION_REVOKED"
             elif current.used_at is not None:
                 outcome = REUSE_DETECTED
                 await repo.revoke_session(conn, session_id, REUSE_DETECTED, now)
-                await audit_write(  # last statement before commit (global audit lock)
-                    conn,
-                    actor_type="USER",
-                    actor_id=session.user_id,
-                    action="auth.refresh_reuse_detected",
-                    entity="auth_session",
-                    entity_id=session_id,
-                    data={"reason": REUSE_DETECTED},
-                )
+                reused_by = session.user_id
             elif current.expires_at <= now:
                 outcome = "EXPIRED"
+            elif session.created_at + timedelta(seconds=settings.session_max_age_s) <= now:
+                outcome = "SESSION_TOO_OLD"  # absolute lifetime: log in again with telebirr
             elif state is None or state.status != "ACTIVE":
                 outcome = "USER_INACTIVE"
             else:
@@ -135,7 +130,10 @@ async def refresh(engine: AsyncEngine, keys: JwtKeys, settings: Settings, token:
                     expires_at=now + timedelta(seconds=settings.refresh_token_ttl_s),
                 )
                 issued = (session.user_id, session_id, new, state.consent_version)
-    # committed: a reuse revocation sticks even though the caller gets 401
+    # committed: a reuse revocation sticks even though the caller gets 401. Its audit row goes in a separate
+    # transaction, so a busy global audit lock can never roll the revocation back (concurrency review #2).
+    if reused_by is not None and session_id is not None:
+        await _audit_reuse(engine, reused_by, session_id)
     if issued is None:
         level = log.warning if outcome == REUSE_DETECTED else log.info
         level(
@@ -147,3 +145,19 @@ async def refresh(engine: AsyncEngine, keys: JwtKeys, settings: Settings, token:
     user_id, sid, new_token, consent = issued
     log.info("auth.refresh", user_id=str(user_id), session_id=str(sid))
     return _issue(keys, settings, user_id, sid, new_token, consent)
+
+
+async def _audit_reuse(engine: AsyncEngine, user_id: uuid.UUID, session_id: uuid.UUID) -> None:
+    try:
+        async with tx(engine) as conn:
+            await audit_write(
+                conn,
+                actor_type="USER",
+                actor_id=user_id,
+                action="auth.refresh_reuse_detected",
+                entity="auth_session",
+                entity_id=session_id,
+                data={"reason": REUSE_DETECTED},
+            )
+    except Exception as exc:  # the revocation is what matters; never turn it into a 500
+        log.error("auth.reuse_audit_failed", session_id=str(session_id), **safe_error_fields(exc))

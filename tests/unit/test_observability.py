@@ -160,7 +160,8 @@ def test_sdk_ids_and_useful_fields_survive() -> None:
     assert out["release"] == event["release"]
     assert out["contexts"]["trace"] == event["contexts"]["trace"]
     assert out["exception"]["values"][0]["type"] == "ValueError"
-    assert out["exception"]["values"][0]["value"] == f"contact phone {REDACTED} is not E.164"
+    # B04 security review M1: exception messages may hold names/DOBs the phone redaction can't spot
+    assert out["exception"]["values"][0]["value"] == REDACTED
     assert out["contexts"]["drop"] == event["contexts"]["drop"]  # ids and longer digit runs untouched
     assert out["tags"] == {"component": "api"}
 

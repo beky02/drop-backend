@@ -16,6 +16,7 @@ from app.shared.ports import (
     RefundRequest,
     SmsPort,
     TelebirrPort,
+    TelebirrUnavailable,
 )
 from tests._keys import KeySet
 
@@ -52,7 +53,7 @@ async def test_real_network_methods_point_at_open_questions(telebirr_keys: KeySe
         (port.refund(RefundRequest(uuid.uuid4(), uuid.uuid4(), 100, "r")), "Q4"),
     ]
     for call, question in calls:
-        with pytest.raises(NotImplementedError, match=f"docs/telebirr.md {question}"):
+        with pytest.raises(TelebirrUnavailable, match=f"docs/telebirr.md {question}"):
             await call
     await port.aclose()
 

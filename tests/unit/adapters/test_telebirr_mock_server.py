@@ -208,11 +208,12 @@ async def test_malformed_answers_are_telebirr_errors(telebirr_keys: KeySet, cont
         await rig.adapter.exchange_auth_code("test-251912345642")
 
 
-@pytest.mark.parametrize("status", [403, 418])
+@pytest.mark.parametrize("status", [400, 403, 418])
 async def test_unexpected_status_codes(telebirr_keys: KeySet, status: int) -> None:
     rig = mock_telebirr(telebirr_keys, transport=_Status(status))
-    with pytest.raises(TelebirrError):
+    with pytest.raises(TelebirrError) as err:
         await rig.adapter.exchange_auth_code("test-251912345642")
+    assert not isinstance(err.value, TelebirrAuthError)  # 400 = our request was refused: ops, not the user
     with pytest.raises(TelebirrError):
         await rig.adapter.create_order(CreateOrderRequest(uuid.uuid4(), 100, "t", "http://n"))
     with pytest.raises(TelebirrError):
