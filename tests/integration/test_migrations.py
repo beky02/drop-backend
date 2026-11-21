@@ -122,6 +122,10 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "received_at",
         "decided_at",
         "client_meta",
+        # B06 (migration 0004): the stored answer
+        "request_hash",
+        "status_code",
+        "response_json",
     },
     "wallets": {"user_id", "balance_santim", "version"},
     "ledger_entries": {
