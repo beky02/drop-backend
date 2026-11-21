@@ -9,9 +9,10 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-_ENTRY_COLS = (
-    "id, user_id, type, amount_santim, balance_before_santim, balance_after_santim, "
-    "ref_type, ref_id, idempotency_key, created_at"
+_FIND_ENTRY_SQL = text(
+    "SELECT id, user_id, type, amount_santim, balance_before_santim, balance_after_santim, "
+    "ref_type, ref_id, idempotency_key, created_at FROM ledger_entries "
+    "WHERE user_id = :u AND idempotency_key = :k"
 )
 
 
@@ -41,7 +42,7 @@ async def read_balance(conn: AsyncConnection, user_id: uuid.UUID) -> int:
 async def find_entry(conn: AsyncConnection, user_id: uuid.UUID, idem_key: str) -> dict[str, Any] | None:
     row = (
         await conn.execute(
-            text(f"SELECT {_ENTRY_COLS} FROM ledger_entries WHERE user_id = :u AND idempotency_key = :k"),  # noqa: S608
+            _FIND_ENTRY_SQL,
             {"u": user_id, "k": idem_key},
         )
     ).first()

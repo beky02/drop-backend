@@ -17,7 +17,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.hashchain import hn, iso_ms
-from app.core.money import BALANCE_CAP_SANTIM
 from app.modules.audit.interface import verify_chain
 from app.shared.logging import get_logger
 
@@ -122,7 +121,7 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
     # refunds may legitimately pass the ETB 1,000 cap (plan K1); worth a look, not an alert
     "balance_above_cap": (
         "warning",
-        f"SELECT user_id::text FROM wallets WHERE balance_santim > {int(BALANCE_CAP_SANTIM)}",  # noqa: S608
+        "SELECT user_id::text FROM wallets WHERE balance_santim > 100000",  # = BALANCE_CAP_SANTIM (tested)
     ),
 }
 

@@ -101,8 +101,11 @@ async def test_credit_beyond_cap_rejected_nothing_written(app_engine: AsyncEngin
     """Criterion 4."""
     u = await _user(app_engine)
     await _topup(app_engine, u, 99_000)
-    for type_, ref in ((LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER), (LedgerType.TEST_CREDIT, RefType.TEST),
-                       (LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN)):  # fmt: skip
+    for type_, ref in (
+        (LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER),
+        (LedgerType.TEST_CREDIT, RefType.TEST),
+        (LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN),
+    ):
         with pytest.raises(ProblemError) as info:
             async with tx(app_engine) as conn:
                 await credit(conn, u, S(1001), type_, ref, uuid7(), f"over-{type_}")
@@ -129,9 +132,14 @@ async def test_credit_exactly_to_cap_ok(app_engine: AsyncEngine) -> None:
 
 
 @pytest.mark.parametrize(
-    "type_", [LedgerType.DROP_CANCEL_REFUND, LedgerType.ENTRY_FEE_REFUND, LedgerType.DISPUTE_REFUND,
-              LedgerType.RETURN_REVERSAL],
-)  # fmt: skip
+    "type_",
+    [
+        LedgerType.DROP_CANCEL_REFUND,
+        LedgerType.ENTRY_FEE_REFUND,
+        LedgerType.DISPUTE_REFUND,
+        LedgerType.RETURN_REVERSAL,
+    ],
+)
 async def test_refunds_may_exceed_cap_up_to_hard_ceiling(app_engine: AsyncEngine, type_: LedgerType) -> None:
     """Plan K1: a refund owed to the user is never blocked by the ETB 1,000 cap."""
     u = await _user(app_engine)

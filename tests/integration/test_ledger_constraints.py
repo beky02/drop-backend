@@ -27,8 +27,17 @@ INSERT = text(
 async def _try(engine: AsyncEngine, **values: object) -> None:
     async with tx(engine) as conn:
         u = await insert_user(conn)
-    row = {"id": uuid7(), "u": u, "t": "TOPUP_CREDIT", "a": 100, "b": 0, "af": 100, "rt": "TOPUP_ORDER",
-           "rid": uuid7(), "k": "k"} | values  # fmt: skip
+    row = {
+        "id": uuid7(),
+        "u": u,
+        "t": "TOPUP_CREDIT",
+        "a": 100,
+        "b": 0,
+        "af": 100,
+        "rt": "TOPUP_ORDER",
+        "rid": uuid7(),
+        "k": "k",
+    } | values
     async with tx(engine) as conn:
         await conn.execute(INSERT, row)
 
@@ -61,8 +70,9 @@ async def test_wallet_balance_never_negative_or_above_ceiling(app_engine: AsyncE
     for bad in (-1, 200_001):
         with pytest.raises(DBAPIError, match="violates check constraint"):
             async with tx(app_engine) as conn:
-                await conn.execute(text("INSERT INTO wallets (user_id, balance_santim) VALUES (:u, :b)"),
-                                   {"u": u, "b": bad})  # fmt: skip
+                await conn.execute(
+                    text("INSERT INTO wallets (user_id, balance_santim) VALUES (:u, :b)"), {"u": u, "b": bad}
+                )
 
 
 @pytest.mark.parametrize("env", ["production", None])

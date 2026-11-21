@@ -1,0 +1,273 @@
+"""B03 criterion 5: zero violations on a seeded DB, and each kind of corruption is detected."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from app.modules.invariants.interface import SQL_CHECKS, Violation, check_all
+from app.shared.db import snapshot
+from tools.seed import SeedSummary, seed
+
+pytestmark = pytest.mark.slow
+
+
+@pytest.fixture
+async def seeded(app_engine: AsyncEngine) -> AsyncIterator[SeedSummary]:
+    yield await seed(app_engine, env="test")
+
+
+async def _kinds(engine: AsyncEngine) -> dict[str, Violation]:
+    async with snapshot(engine) as conn:
+        return {v.kind: v for v in await check_all(conn)}
+
+
+async def _tamper(
+    migrator: AsyncEngine, table: str, sql: str, params: dict[str, object] | None = None
+) -> None:
+    """Corrupt data as the owner, disabling the append-only trigger where needed (on purpose)."""
+    async with migrator.begin() as conn:
+        trig = f"{table}_append_only" if table in ("ledger_entries", "bids", "audit_log") else None
+        if trig:
+            await conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trig}"))
+        await conn.execute(text(sql), params or {})
+        if trig:
+            await conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER {trig}"))
+
+
+async def test_seeded_db_has_zero_violations(seeded: SeedSummary, readonly_engine: AsyncEngine) -> None:
+    assert seeded.created and seeded.bids == 9
+    assert await _kinds(readonly_engine) == {}
+
+
+async def test_seed_is_idempotent(seeded: SeedSummary, app_engine: AsyncEngine) -> None:
+    again = await seed(app_engine, env="test")
+    assert not again.created
+    async with app_engine.connect() as conn:
+        assert (await conn.execute(text("SELECT count(*) FROM users"))).scalar_one() == 6
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+async def test_seed_refuses_outside_dev_test(app_engine: AsyncEngine, env: str) -> None:
+    with pytest.raises(RuntimeError, match="refuses"):
+        await seed(app_engine, env=env)
+
+
+async def test_seed_moves_money_through_the_ledger(seeded: SeedSummary, readonly_engine: AsyncEngine) -> None:
+    async with readonly_engine.connect() as conn:
+        rows = await conn.execute(text("SELECT type, count(*) FROM ledger_entries GROUP BY type"))
+        types = {str(t): int(n) for t, n in rows}
+        drops = {str(s): int(n) for s, n in await conn.execute(text("SELECT status, last_seq FROM drops"))}
+    assert types == {"TEST_CREDIT": 6, "ENTRY_FEE_DEBIT": 2, "BID_DEBIT": 9}
+    assert drops == {"SCHEDULED": 0, "LIVE": 6, "AWARDED": 3}
+
+
+async def test_detects_corrupted_wallet_balance(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    u = seeded.users[0]
+    await _tamper(
+        migrator_engine,
+        "wallets",
+        "UPDATE wallets SET balance_santim = balance_santim + 1 WHERE user_id=:u",
+        {"u": u},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"wallet_ledger_mismatch"}
+    assert (
+        found["wallet_ledger_mismatch"].sample_ids == (str(u),) and found["wallet_ledger_mismatch"].count == 1
+    )
+
+
+async def test_detects_bids_used_mismatch(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    await _tamper(
+        migrator_engine,
+        "registrations",
+        "UPDATE registrations SET bids_used = bids_used + 1 WHERE drop_id = :d AND user_id = :u",
+        {"d": seeded.drops["live"], "u": seeded.users[0]},
+    )
+    assert set(await _kinds(readonly_engine)) == {"bids_used_mismatch"}
+
+
+async def test_detects_wrong_award_winner(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    d = seeded.drops["awarded"]
+    await _tamper(
+        migrator_engine,
+        "awards",
+        "UPDATE awards SET winning_bid_id = (SELECT id FROM bids "
+        "WHERE drop_id = :d AND seq = 1) WHERE drop_id = :d",
+        {"d": d},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"award_winner_wrong"} and found["award_winner_wrong"].sample_ids == (str(d),)
+
+
+async def test_detects_bid_debit_without_bid(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    await _tamper(
+        migrator_engine,
+        "ledger_entries",
+        "UPDATE ledger_entries SET ref_id = gen_random_uuid() "
+        "WHERE id = (SELECT ledger_entry_id FROM bids WHERE seq = 1 LIMIT 1)",
+    )
+    assert set(await _kinds(readonly_engine)) == {"bid_debit_link"}
+
+
+async def test_detects_broken_bid_hash_chain(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    d = seeded.drops["live"]
+    # rewrite history: bid 3's time changes, its stored hash doesn't → recompute fails
+    await _tamper(
+        migrator_engine,
+        "bids",
+        "UPDATE bids SET accepted_at = accepted_at + interval '1 ms' WHERE drop_id = :d AND seq = 3",
+        {"d": d},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"bid_hash_chain"} and found["bid_hash_chain"].sample_ids == (str(d),)
+
+
+async def test_detects_bid_removed_from_chain(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    d = seeded.drops["live"]
+    await _tamper(
+        migrator_engine, "bids", "UPDATE bids SET seq = seq + 100 WHERE drop_id = :d AND seq = 6", {"d": d}
+    )
+    found = await _kinds(readonly_engine)
+    assert {"bid_hash_chain", "drop_head_mismatch"} <= set(found)
+
+
+async def test_detects_broken_audit_chain(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    await _tamper(
+        migrator_engine, "audit_log", """UPDATE audit_log SET data = '{"status":"X"}' WHERE id = 1"""
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"audit_hash_chain"} and found["audit_hash_chain"].sample_ids == ("1",)
+
+
+async def test_detects_ledger_before_after_gap(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """Deleting one entry and fixing the wallet to match still breaks the before/after chain."""
+    u = seeded.users[0]
+    async with migrator_engine.begin() as conn:
+        await conn.execute(text("ALTER TABLE ledger_entries DISABLE TRIGGER ledger_entries_append_only"))
+        await conn.execute(
+            text("ALTER TABLE registrations DROP CONSTRAINT registrations_entry_ledger_entry_id_fkey")
+        )
+        await conn.execute(text("ALTER TABLE bids DROP CONSTRAINT bids_ledger_entry_id_fkey"))
+        amount = (
+            await conn.execute(
+                text(
+                    "DELETE FROM ledger_entries WHERE user_id=:u AND type='ENTRY_FEE_DEBIT' "
+                    "RETURNING amount_santim"
+                ),
+                {"u": u},
+            )
+        ).scalar_one()
+        await conn.execute(
+            text("UPDATE wallets SET balance_santim = balance_santim - :a WHERE user_id=:u"),
+            {"a": amount, "u": u},
+        )
+        await conn.execute(text("ALTER TABLE ledger_entries ENABLE TRIGGER ledger_entries_append_only"))
+    try:
+        found = await _kinds(readonly_engine)
+        assert "ledger_chain_gap" in found and found["ledger_chain_gap"].sample_ids == (str(u),)
+        assert "wallet_ledger_mismatch" not in found  # the sum check alone would have missed this
+    finally:
+        async with migrator_engine.begin() as conn:
+            await conn.execute(text("TRUNCATE registrations, bids, awards CASCADE"))
+            await conn.execute(
+                text(
+                    "ALTER TABLE registrations ADD CONSTRAINT registrations_entry_ledger_entry_id_fkey "
+                    "FOREIGN KEY (entry_ledger_entry_id) REFERENCES ledger_entries"
+                )
+            )
+            await conn.execute(
+                text(
+                    "ALTER TABLE bids ADD CONSTRAINT bids_ledger_entry_id_fkey "
+                    "FOREIGN KEY (ledger_entry_id) REFERENCES ledger_entries"
+                )
+            )
+
+
+async def test_detects_entry_fee_mismatch(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    await _tamper(
+        migrator_engine,
+        "registrations",
+        "UPDATE registrations SET entry_fee_santim = 500 WHERE drop_id = :d AND user_id = :u",
+        {"d": seeded.drops["scheduled"], "u": seeded.users[0]},
+    )
+    assert set(await _kinds(readonly_engine)) == {"entry_fee_link"}
+
+
+async def test_balance_above_cap_is_a_warning(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    u = seeded.users[5]
+    async with migrator_engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO ledger_entries (id, user_id, type, amount_santim, balance_before_santim, "
+                "balance_after_santim, ref_type, ref_id, idempotency_key) SELECT gen_random_uuid(), :u, "
+                "'DROP_CANCEL_REFUND', 60000, balance_santim, balance_santim + 60000, 'DROP', "
+                "gen_random_uuid(), 'r' "
+                "FROM wallets WHERE user_id = :u"
+            ),
+            {"u": u},
+        )
+        await conn.execute(
+            text("UPDATE wallets SET balance_santim = balance_santim + 60000 WHERE user_id=:u"), {"u": u}
+        )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"balance_above_cap"} and found["balance_above_cap"].severity == "warning"
+
+
+def test_cap_literal_matches_core() -> None:
+    from app.core.money import BALANCE_CAP_SANTIM
+
+    assert f"balance_santim > {int(BALANCE_CAP_SANTIM)}" in SQL_CHECKS["balance_above_cap"][1]
+
+
+def test_every_sql_check_has_a_detection_test() -> None:
+    tested = {
+        "wallet_ledger_mismatch",
+        "ledger_chain_gap",
+        "bids_used_mismatch",
+        "award_winner_wrong",
+        "bid_debit_link",
+        "entry_fee_link",
+        "drop_head_mismatch",
+        "balance_above_cap",
+        "bid_without_registration",
+    }
+    assert set(SQL_CHECKS) == tested
+
+
+async def test_detects_bid_without_registration(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    d = seeded.drops["live"]
+    async with migrator_engine.begin() as conn:
+        await conn.execute(text("ALTER TABLE bids DISABLE TRIGGER bids_append_only"))
+        await conn.execute(
+            text("UPDATE bids SET user_id = :u5 WHERE drop_id = :d AND seq = 1"),
+            {"u5": seeded.users[5], "d": d},
+        )
+        await conn.execute(text("ALTER TABLE bids ENABLE TRIGGER bids_append_only"))
+    found = await _kinds(readonly_engine)
+    assert "bid_without_registration" in found
