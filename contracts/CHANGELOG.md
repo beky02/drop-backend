@@ -11,9 +11,10 @@ Minor bump (README rule: breaking while < 1.0). B07 implements the drop engine (
   later); another admin sends the same command for the same drop with that `approvalId` → applied, 200
   `AdminDropRow`. **Frontend (admin):** show pending requests from `AdminDropRow.pendingApprovals` with an Approve
   button that re-sends the command with `approvalId` and the approver's own `reason` (their audit note).
-- 409 `NEEDS_APPROVAL`: approving your own request, or approving the cancel of a drop you created or published (PRD §8:
-  nobody both schedules a drop and approves its cancellation). **Frontend (admin):** say that another admin must
-  approve it; hide the Approve button on your own requests.
+- 409 `NEEDS_APPROVAL`: approving your own request, or approving the cancel of a drop you created (PRD §8: nobody
+  both schedules a drop, in the scheduler form, and approves its cancellation). Whoever published it may approve, so
+  two admins can always cancel a drop: its creator requests, the other approves. **Frontend (admin):** say that
+  another admin must approve it; hide the Approve button on your own requests and on cancels of drops you created.
 - 409 `INVALID_STATE` also for: a second request from the same admin while their first for that command and drop is
   pending (other admins may request it too, so nobody can hold a command for everyone; once one request is applied,
   the others for that command are set aside as `SUPERSEDED`); an expired, used or set-aside approval; pausing or

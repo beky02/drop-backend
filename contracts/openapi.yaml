@@ -1020,8 +1020,9 @@ paths:
         **pause, resume and cancel** (roles ADMIN, OPS) need two different admins. The first sends the command
         without `approvalId` → 202 with a PENDING `AdminApproval`; nothing changes yet, and the request expires at
         its `expiresAt`. Another admin sends the same command for the same drop with that `approvalId` → the command
-        is applied (200 `AdminDropRow`). Approving your own request, or the cancel of a drop you created or
-        published, answers 409 NEEDS_APPROVAL. Each admin may have one pending request per command and drop (a
+        is applied (200 `AdminDropRow`). Approving your own request, or the cancel of a drop you created (scheduled; PRD
+        §8), answers 409 NEEDS_APPROVAL. The admin who published it may approve its cancel, so two admins can
+        always cancel a drop: its creator requests, the other approves. Each admin may have one pending request per command and drop (a
         second one answers 409 INVALID_STATE); other admins may make their own, so nobody can hold a command for
         everyone. Once one request is applied, the other requests for that command on the drop are set aside
         (SUPERSEDED): approving one answers 409 INVALID_STATE.
@@ -1085,8 +1086,8 @@ paths:
             e.g. not a DRAFT, the start is less than 30 minutes away, the deadline has passed or the product has no
             image; or you already have a request for this command pending; or the approval has expired, was
             already used, or was set aside because another request for the command was applied; `detail` says why)
-            | NEEDS_APPROVAL (another admin must approve it: you made this request, or you created or published the
-            drop you are cancelling)
+            | NEEDS_APPROVAL (another admin must approve it: you made this request, or you created the drop you are
+            cancelling)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
