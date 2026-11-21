@@ -4,23 +4,26 @@
 limited the request):
 1. the per-process final-status cache: a drop this process saw CLOSED (or later) → `NOT_LIVE` (plan D9);
 2. the 5 s flag cache: `PAID_BIDDING_ENABLED`, or `FREE_TOKENS_ENABLED` for `useFreeToken: true` → `FLAG_OFF`;
-3. the bidder's handle and phone mask (`users.bid_identity`): handles never change, so this read stays out of
+3. the bidder's handle and phone mask (`users.bid_identity`; handles never change) and `user_limits`
+   (`limits.read_for_bid`: limits and restrictions, unlocked as B04 decision 4 says), so neither read sits in
    the locked transaction.
 
 **The locked transaction** (READ COMMITTED, `lock_timeout` 2 s), TDD §5.2 order:
 0. the stored answer for this Idempotency-Key, if any (and the DB clock as `received_at`);
-1. `drops.lock_for_bid` (`FOR UPDATE`; 404 for a missing/DRAFT drop), then `now` = the DB clock, once, for
-   every check, `accepted_at` and the new deadline (ADR-002);
-2. `core.bidding.check_drop`: NOT_LIVE → TOO_LATE (+ `lateByMs`) → ALREADY_LEADING;
-3. `registrations.lock_for_bid` (`FOR UPDATE`); `core.bidding.check_member`: NOT_REGISTERED → NO_BIDS_LEFT →
-   FEE_CHANGED; the fee is the frozen ladder's;
-4. `limits.assert_can_play`: EXCLUDED → ON_BREAK (no lock on `user_limits`: B04 decision 4);
-5. a token bid: `FREE_TOKENS_ENABLED` (uncached) then `free_tokens.use_one` (`SKIP LOCKED`); none usable →
+1. `drops.lock_for_bid` (`FOR UPDATE`; 404 for a missing/DRAFT drop);
+2. `registrations.lock_for_bid` (`FOR UPDATE`) and, in the same statement, `now` = the DB clock: once, under
+   the drop lock, for every check, `accepted_at` and the new deadline (ADR-002);
+3. `core.bidding.check_drop`: NOT_LIVE → TOO_LATE (+ `lateByMs`) → ALREADY_LEADING;
+4. `core.bidding.check_member`: NOT_REGISTERED → NO_BIDS_LEFT → FEE_CHANGED; the fee is the frozen ladder's;
+5. the play gate at `now`, from the pre-read limits: EXCLUDED → ON_BREAK;
+6. a token bid: `FREE_TOKENS_ENABLED` (uncached) then `free_tokens.use_one` (`SKIP LOCKED`); none usable →
    the balance;
-6. the balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>")`: wallet lock, then the spend counters
-   (INSUFFICIENT_FUNDS + `shortfallSantim`, LIMIT_REACHED_*; SQLSTATE DRF01 → FLAG_OFF);
-7. `core.clock.new_deadline`, `core.hashchain.hn`; the registration and drop projections; the bid and its
-   ACCEPTED attempt in one statement; the outbox `bid` event; COMMIT.
+7. the balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>")` with the pre-read limits, no savepoint
+   (this transaction rolls back on any error) and no replay lookup (a fresh key): wallet lock, ledger row,
+   wallet, then the spend counters in one statement (INSUFFICIENT_FUNDS + `shortfallSantim`, LIMIT_REACHED_*;
+   SQLSTATE DRF01 → FLAG_OFF);
+8. `core.clock.new_deadline`, `core.hashchain.hn`; the registration and drop projections; the bid, its outbox
+   `bid` event and its ACCEPTED attempt in one statement; COMMIT. Nine round trips while the drop is held.
 
 No network call, no logging and no audit row inside it. **A rejection** rolls the whole transaction back
 (nothing is charged), then a separate small transaction records the REJECTED attempt with its 409 body.
@@ -28,8 +31,9 @@ No network call, no logging and no audit row inside it. **A rejection** rolls th
 request → 422. Concurrent same-key requests need no lock of their own: `UNIQUE (user_id, idempotency_key)`
 decides, and the loser returns the winner's stored answer.
 
-**After commit** (plan D7): the private `you` events for the bidder and the previous leader, in one small
-transaction; a failure there is logged and never fails the bid. Then the timings go to `metrics`.
+**The private `you` events** (plan D7): the bidder's is built from what the transaction knows and committed in
+the bid's statement; the previous leader's in one small transaction after the commit (a failure there is
+logged and never fails the bid). The timings go to `metrics` after the transaction.
 """
 
 from __future__ import annotations
@@ -43,18 +47,20 @@ from typing import Any, Final
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.core.audit_hash import JsonValue
 from app.core.bidding import BidSlot, check_drop, check_member, late_by_ms
 from app.core.clock import elapsed_since_start_ms, from_ms, new_deadline, phase_index, to_ms
 from app.core.hashchain import h0, hn, iso_ms
 from app.core.money import Santim
 from app.modules.bids import metrics, repo
 from app.modules.bids.status_cache import FINAL_SEEN
-from app.modules.bids.you import you_payload
+from app.modules.bids.you import bidder_you, you_payload
 from app.modules.drops.interface import DropForBid, lock_for_bid
 from app.modules.drops.interface import record_bid as record_drop_bid
 from app.modules.flags.interface import FlagKey, is_enabled, is_enabled_cached
-from app.modules.free_tokens.interface import use_one
-from app.modules.limits.interface import assert_can_play
+from app.modules.free_tokens.interface import count_usable_now, use_one
+from app.modules.limits.interface import BidLimits, read_for_bid, spent_now
+from app.modules.registrations.interface import MemberForBid
 from app.modules.registrations.interface import lock_for_bid as lock_member
 from app.modules.registrations.interface import record_bid as record_member_bid
 from app.modules.users.interface import BidIdentity, bid_identity
@@ -64,7 +70,7 @@ from app.shared.errors import ErrorCode, ProblemError, safe_error_fields
 from app.shared.idempotency import StoredResponse
 from app.shared.ids import uuid7
 from app.shared.logging import get_logger
-from app.shared.outbox import drop_topic, enqueue, user_topic
+from app.shared.outbox import checked, drop_topic, enqueue, user_topic
 
 log = get_logger(__name__)
 
@@ -197,6 +203,9 @@ async def _accept(
     conn: AsyncConnection,
     cmd: BidCommand,
     identity: BidIdentity,
+    limits: BidLimits,
+    tokens_before: int,
+    member: MemberForBid,
     drop: DropForBid,
     slot: BidSlot,
     now: datetime,
@@ -220,16 +229,25 @@ async def _accept(
             bid_id,
             f"bid:{bid_id}",
             now,
+            limits=limits.effective(now),  # settled at `now`: a matured raise counts
+            savepoint=False,  # any error rolls this whole transaction back
+            fresh_key=True,  # bid_id is a uuid7 made just above
         )
         if paid.entry.replayed:  # pragma: no cover - bid ids are fresh uuid7s
             raise RuntimeError("bid ledger key already booked")
+        if paid.limits is None:  # pragma: no cover - only a replay has no snapshot, and the key is fresh
+            raise RuntimeError("spend returned no limits snapshot")
         ledger_id, balance_fee, balance_after = (
             paid.entry.id,
             slot.fee_santim,
             int(paid.entry.balance_after_santim),
         )
-    else:
+        snap = paid.limits
+        today, month = snap.today_spent_santim, snap.month_spent_santim
+    else:  # a token moves no money: balance and spend counters as they are
         balance_after = int(await get_balance(conn, cmd.user_id))
+        today, month = await spent_now(conn, cmd.user_id, now)
+    effective = limits.effective(now)
 
     if drop.started_at is None or drop.deadline_at is None:  # pragma: no cover - check_drop refused it
         raise RuntimeError("a LIVE drop without started_at/deadline_at")
@@ -258,6 +276,32 @@ async def _accept(
     await record_drop_bid(
         conn, drop, seq=seq, leader=cmd.user_id, deadline=deadline, last_hash=digest, genesis=genesis
     )
+    event: dict[str, JsonValue] = {
+        "type": "bid",
+        "dropId": str(drop.id),
+        "seq": seq,
+        "bid": {"seq": seq, "handle": identity.handle, "phoneMask": identity.phone_mask, "at": at_iso},
+        "deadlineAt": iso_ms(deadline),
+        "leaderHandle": identity.handle,
+        "bidCount": seq,
+        "phaseIndex": phase,
+        "resetS": reset_s,
+    }
+    you = bidder_you(
+        drop_id=drop.id,
+        seq=seq,
+        ladder=drop.ladder,
+        entry_fee_santim=member.entry_fee_santim,
+        bids_used=slot.bid_number,
+        bid_fees_santim=Santim(member.spent_santim + balance_fee),
+        balance_santim=balance_after,
+        free_tokens=tokens_before - (0 if token_id is None else 1),
+        today_spent_santim=today,
+        daily_limit_santim=effective.daily_limit_santim,
+        month_spent_santim=month,
+        monthly_limit_santim=effective.monthly_limit_santim,
+    )
+    topic, mine = drop_topic(drop.id), user_topic(cmd.user_id)
     await repo.insert_accepted(
         conn,
         attempt_id=uuid7(),
@@ -280,47 +324,35 @@ async def _accept(
         use_free_token=cmd.use_free_token,
         request_hash=cmd.request_hash,
         body=body,
-    )
-    await enqueue(
-        conn,
-        drop_topic(drop.id),
-        {
-            "type": "bid",
-            "dropId": str(drop.id),
-            "seq": seq,
-            "bid": {"seq": seq, "handle": identity.handle, "phoneMask": identity.phone_mask, "at": at_iso},
-            "deadlineAt": iso_ms(deadline),
-            "leaderHandle": identity.handle,
-            "bidCount": seq,
-            "phaseIndex": phase,
-            "resetS": reset_s,
-        },
+        event_topic=topic,
+        event_json=checked(topic, event),
+        you_topic=mine,
+        you_json=checked(mine, you),
     )
     return _Accepted(body, drop, seq, drop.leader_user_id)
 
 
-async def _you_events(engine: AsyncEngine, cmd: BidCommand, accepted: _Accepted) -> None:
-    """Plan D7: after the commit, in one small transaction; losing them is harmless (the public `bid` event
-    and a snapshot carry the same facts), so a failure is logged and never fails the bid."""
-    users = [cmd.user_id]
-    if accepted.previous_leader is not None and accepted.previous_leader != cmd.user_id:
-        users.append(accepted.previous_leader)
+async def _previous_leader_you(engine: AsyncEngine, cmd: BidCommand, accepted: _Accepted) -> None:
+    """Plan D7: the outbid user's `you` (the bidder's committed with the bid), after the commit in one small
+    transaction. Losing it is harmless (the public `bid` event names the new leader, and a snapshot is exact),
+    so a failure is logged and never fails the bid."""
+    previous = accepted.previous_leader
+    if previous is None or previous == cmd.user_id:
+        return
     try:
         async with tx(engine) as conn:
-            now = await db_now_ms(conn)
-            for user_id in users:
-                payload = await you_payload(
-                    conn,
-                    drop_id=accepted.drop.id,
-                    user_id=user_id,
-                    ladder=accepted.drop.ladder,
-                    leader_user_id=cmd.user_id,
-                    seq=accepted.seq,
-                    now=now,
-                )
-                await enqueue(conn, user_topic(user_id), payload)
+            payload = await you_payload(
+                conn,
+                drop_id=accepted.drop.id,
+                user_id=previous,
+                ladder=accepted.drop.ladder,
+                leader_user_id=cmd.user_id,
+                seq=accepted.seq,
+                now=await db_now_ms(conn),
+            )
+            await enqueue(conn, user_topic(previous), payload)
     except Exception as exc:
-        log.warning("bids.you_events_failed", drop_id=str(cmd.drop_id), **safe_error_fields(exc))
+        log.warning("bids.you_event_failed", drop_id=str(cmd.drop_id), **safe_error_fields(exc))
 
 
 # ---------------------------------------------------------------- the request
@@ -338,6 +370,8 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand) -> StoredResponse:
         )
     async with engine.connect() as conn:
         identity = await bid_identity(conn, cmd.user_id)
+        limits = await read_for_bid(conn, cmd.user_id)
+        tokens_before = await count_usable_now(conn, cmd.user_id)  # for the bidder's `you` only
 
     received_at: datetime | None = None
     now: datetime | None = None
@@ -368,7 +402,9 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand) -> StoredResponse:
             drop = await lock_for_bid(conn, cmd.drop_id)
             t_locked = time.perf_counter()
             lock_wait = t_locked - t_lock
-            now = await db_now_ms(conn)  # after the lock: the one `now` of this bid (ADR-002)
+            member, now = await lock_member(
+                conn, drop.id, cmd.user_id
+            )  # `now`: under the drop lock (ADR-002)
             now_ms = to_ms(now)
             deadline_ms = None if drop.deadline_at is None else to_ms(drop.deadline_at)
             verdict = check_drop(
@@ -380,12 +416,13 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand) -> StoredResponse:
                 raise _Rejected(_problem(ErrorCode.TOO_LATE, lateByMs=late_by_ms(now_ms, deadline_ms)))
             if verdict != "OK":
                 raise _Rejected(_problem(ErrorCode(verdict)))
-            member = await lock_member(conn, drop.id, cmd.user_id)
             slot = check_member(member.registered, member.bids_used, drop.ladder, cmd.expected_bid_number)
             if not isinstance(slot, BidSlot):
                 raise _Rejected(_problem(ErrorCode(slot)))
-            await assert_can_play(conn, cmd.user_id, now)  # 409 EXCLUDED / ON_BREAK
-            accepted = await _accept(conn, cmd, identity, drop, slot, now, received_at)
+            limits.check_play(now)  # 409 EXCLUDED / ON_BREAK
+            accepted = await _accept(
+                conn, cmd, identity, limits, tokens_before, member, drop, slot, now, received_at
+            )
     except _Rejected as rejected:
         timings("REJECTED", rejected.problem.code.value)
         return await _record_rejection(engine, cmd, rejected.problem, received_at=received_at, decided_at=now)
@@ -405,5 +442,5 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand) -> StoredResponse:
             return await _replay_committed(engine, cmd)
         raise
     timings("ACCEPTED", None)
-    await _you_events(engine, cmd, accepted)
+    await _previous_leader_you(engine, cmd, accepted)
     return StoredResponse(201, accepted.body)

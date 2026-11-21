@@ -41,13 +41,20 @@ def user_topic(user_id: uuid.UUID) -> str:
     return f"user.{user_id}"
 
 
-async def enqueue(conn: AsyncConnection, topic: str, payload: Mapping[str, JsonValue]) -> int:
-    """Append one event to the outbox in the caller's transaction. Returns the outbox id."""
+def checked(topic: str, payload: Mapping[str, JsonValue]) -> str:
+    """The payload as the outbox stores it (JSON text), after the checks `enqueue` makes. For a caller that
+    inserts the outbox row inside one of its own statements (B06: the bid, to save a round trip under the
+    drop lock): `INSERT INTO outbox (topic, payload) VALUES (:topic, CAST(:payload AS jsonb))`."""
     if not _TOPIC.match(topic):
         raise ValueError(f"unknown outbox topic {topic!r}")
     body = dict(payload)
     require_json(body, "payload")
     if not isinstance(body.get("type"), str):
         raise ValueError("an outbox payload needs a string `type`")
-    row = await conn.execute(_INSERT, {"t": topic, "p": json.dumps(body, ensure_ascii=False)})
+    return json.dumps(body, ensure_ascii=False)
+
+
+async def enqueue(conn: AsyncConnection, topic: str, payload: Mapping[str, JsonValue]) -> int:
+    """Append one event to the outbox in the caller's transaction. Returns the outbox id."""
+    row = await conn.execute(_INSERT, {"t": topic, "p": checked(topic, payload)})
     return int(row.scalar_one())

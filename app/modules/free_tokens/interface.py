@@ -8,6 +8,7 @@ from app.modules.free_tokens.service import (
     TOKEN_VALIDITY,
     GrantBatch,
     count_usable,
+    count_usable_now,
     grant_daily_batch,
     use_one,
 )
@@ -18,6 +19,7 @@ __all__ = [
     "TOKEN_VALIDITY",
     "GrantBatch",
     "count_usable",
+    "count_usable_now",
     "grant_daily_batch",
     "use_one",
 ]

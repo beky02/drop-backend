@@ -1,8 +1,11 @@
 """The private `you` event (TDD §6.2 + v1.1; `ws-events.schema.json#/$defs/you`), without `serverTime`.
 
-Read without locks through the owning modules' interfaces. B06 writes it to the outbox (topic `user.<id>`)
-for the bidder and the previous leader, in a small transaction right after the bid commits (plan D7). B08
-builds the snapshot's `you` with the same function and adds `serverTime` when sending.
+Two builders, both for the outbox topic `user.<id>` (plan D7):
+- `bidder_you`: the bidder's, from what the bid transaction already knows (no reads), written in the bid's own
+  statement, so it commits with the bid;
+- `you_payload`: anyone's, read without locks through the owning modules' interfaces. The previous leader's
+  is built with it in a small transaction right after the bid commits; B08 builds the snapshot's `you` with
+  it. B08 adds `serverTime` when sending.
 
 `seq` is the bid sequence the event describes. Two bids committing close together can write their `you` events
 out of order, so a client applies a `you` only if its `seq` is not older than the last one it applied.
@@ -16,12 +19,51 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core.fees import next_fee
 from app.core.hashchain import iso_ms
 from app.core.money import Santim
 from app.modules.free_tokens.interface import count_usable
 from app.modules.limits.interface import limits_view
 from app.modules.registrations.interface import member_state
 from app.modules.wallet.interface import get_balance
+
+
+def bidder_you(
+    *,
+    drop_id: uuid.UUID,
+    seq: int,
+    ladder: tuple[Santim, ...],
+    entry_fee_santim: Santim,
+    bids_used: int,
+    bid_fees_santim: Santim,
+    balance_santim: int,
+    free_tokens: int,
+    today_spent_santim: Santim,
+    daily_limit_santim: Santim,
+    month_spent_santim: Santim,
+    monthly_limit_santim: Santim,
+) -> dict[str, Any]:
+    """The bidder's `you` right after an accepted bid: the leader, no break (the play gate just passed)."""
+    fee = next_fee(bids_used, ladder)
+    return {
+        "type": "you",
+        "dropId": str(drop_id),
+        "seq": seq,
+        "isRegistered": True,
+        "entryPaidSantim": int(entry_fee_santim),
+        "bidsUsed": bids_used,
+        "spentSantim": int(entry_fee_santim) + int(bid_fees_santim),
+        "nextBidNumber": None if fee is None else bids_used + 1,
+        "nextFeeSantim": None if fee is None else int(fee),
+        "balanceSantim": int(balance_santim),
+        "freeTokens": max(0, free_tokens),
+        "isLeader": True,
+        "todaySpentSantim": int(today_spent_santim),
+        "dailyLimitSantim": int(daily_limit_santim),
+        "monthSpentSantim": int(month_spent_santim),
+        "monthlyLimitSantim": int(monthly_limit_santim),
+        "breakUntil": None,
+    }
 
 
 async def you_payload(

@@ -28,7 +28,7 @@ from typing import Any, Final
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.money import BALANCE_CAP_SANTIM, BALANCE_HARD_CEILING_SANTIM, Santim, require_int
-from app.modules.limits.interface import SpendSnapshot, charge_counters
+from app.modules.limits.interface import EffectiveLimits, SpendSnapshot, charge_counters
 from app.modules.wallet import repo
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
@@ -267,10 +267,12 @@ async def _debit(
     ref_type: RefType,
     ref_id: uuid.UUID,
     idem_key: str,
+    *,
+    fresh_key: bool = False,
 ) -> LedgerEntry:
     value, type_, ref_type = _validate(amount, type_, ref_type, DEBIT_TYPES, idem_key)
     locked = await repo.lock_wallet(conn, user_id)
-    if locked is not None:
+    if locked is not None and not fresh_key:
         replay = await _replay(
             conn, user_id, idem_key, type_=type_, signed_amount=-value, ref_type=ref_type, ref_id=ref_id
         )
@@ -301,20 +303,50 @@ async def spend(
     ref_id: uuid.UUID,
     idem_key: str,
     now: datetime,
+    *,
+    limits: EffectiveLimits | None = None,
+    savepoint: bool = True,
+    fresh_key: bool = False,
 ) -> SpendResult:
     """Debit a bid or entry fee **and** charge the spend limits, atomically (one savepoint).
 
     `now` must be `db_now(conn)` read in this transaction. On INSUFFICIENT_FUNDS or LIMIT_REACHED_* the
     savepoint is rolled back before the error propagates, so nothing of this call survives even if the
     caller commits. A replay returns the stored entry and does not charge the counters again.
+
+    The bid path (B06) keeps round trips out of its locked transaction with three options:
+    - `limits`: the effective limits it already read (`limits.read_for_bid(...).effective(now)`);
+    - `savepoint=False`: no savepoint. **Only** for a caller whose transaction rolls back on any error this
+      raises (the bid transaction never catches one and commits), because without the savepoint a
+      LIMIT_REACHED_* leaves the debit and the counter charge in the transaction until it rolls back;
+    - `fresh_key=True`: the key holds an id generated in this transaction (`bid:<uuid7>`), so it can't have
+      been booked: no replay lookup. If it somehow had been, the insert fails on UNIQUE
+      `(user_id, idempotency_key)` (an error, never a second charge).
     """
     if LedgerType(type_) not in SPEND_TYPES:
         raise ValueError(f"{type_} is not a spend type (use debit())")
+    if not savepoint:
+        return await _spend(conn, user_id, amount, type_, ref_type, ref_id, idem_key, now, limits, fresh_key)
     async with conn.begin_nested():
-        entry = await _debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key)
-        if entry.replayed:
-            return SpendResult(entry, None)
-        snapshot = await charge_counters(conn, user_id, Santim(int(amount)), now)
+        return await _spend(conn, user_id, amount, type_, ref_type, ref_id, idem_key, now, limits, fresh_key)
+
+
+async def _spend(
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    amount: Santim,
+    type_: LedgerType,
+    ref_type: RefType,
+    ref_id: uuid.UUID,
+    idem_key: str,
+    now: datetime,
+    limits: EffectiveLimits | None,
+    fresh_key: bool,
+) -> SpendResult:
+    entry = await _debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key, fresh_key=fresh_key)
+    if entry.replayed:
+        return SpendResult(entry, None)
+    snapshot = await charge_counters(conn, user_id, Santim(int(amount)), now, limits=limits)
     return SpendResult(entry, snapshot)
 
 

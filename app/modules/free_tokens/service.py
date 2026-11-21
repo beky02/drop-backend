@@ -32,6 +32,10 @@ _COUNT_USABLE_SQL: Final = text(
     "SELECT count(*) FROM free_tokens WHERE user_id = :u "
     "AND used_at IS NULL AND voided_reason IS NULL AND expires_at > :now"
 )
+_COUNT_USABLE_NOW_SQL: Final = text(
+    "SELECT count(*) FROM free_tokens WHERE user_id = :u "
+    "AND used_at IS NULL AND voided_reason IS NULL AND expires_at > clock_timestamp()"
+)
 _GRANTED_ON_SQL: Final = text(
     "SELECT user_id FROM free_tokens WHERE user_id = ANY(:ids) AND grant_day = :day"
 )
@@ -58,6 +62,11 @@ async def count_usable(conn: AsyncConnection, user_id: uuid.UUID, now: datetime)
     require_aware(now)
     value = (await conn.execute(_COUNT_USABLE_SQL, {"u": user_id, "now": now})).scalar_one()
     return int(value)
+
+
+async def count_usable_now(conn: AsyncConnection, user_id: uuid.UUID) -> int:
+    """`count_usable` on the DB clock of this statement (B06: read before the bid, for its `you` event)."""
+    return int((await conn.execute(_COUNT_USABLE_NOW_SQL, {"u": user_id})).scalar_one())
 
 
 async def use_one(

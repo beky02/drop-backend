@@ -32,8 +32,12 @@ _GET: Final = text(
     "SELECT request_hash, status_code, response_json FROM bid_attempts "
     "WHERE user_id = :u AND idempotency_key = :k"
 )
+# The bid, its outbox events (the public `bid`, then the bidder's private `you`; topics and payloads from
+# `app.shared.outbox.checked`) and its ACCEPTED attempt, in one statement: one round trip under the drop lock.
 _INSERT_ACCEPTED: Final = text(
-    "WITH b AS ("
+    "WITH o AS (INSERT INTO outbox (topic, payload) VALUES (:otopic, CAST(:opayload AS jsonb)),"
+    " (:ytopic, CAST(:ypayload AS jsonb))), "
+    "b AS ("
     " INSERT INTO bids (id, drop_id, seq, user_id, handle, bid_number, fee_santim, paid_with,"
     " ledger_entry_id, free_token_id, accepted_at, deadline_after, prev_hash, hash) VALUES (:bid, :d, :seq,"
     " :u, :handle, :n, :fee, :paid_with, :ledger, :token, :at, :dl, :prev, :hash) RETURNING id) "
@@ -103,10 +107,18 @@ async def insert_accepted(
     use_free_token: bool,
     request_hash: bytes,
     body: Any,
+    event_topic: str,
+    event_json: str,
+    you_topic: str,
+    you_json: str,
 ) -> None:
     await conn.execute(
         _INSERT_ACCEPTED,
         {
+            "otopic": event_topic,
+            "opayload": event_json,
+            "ytopic": you_topic,
+            "ypayload": you_json,
             "attempt": attempt_id,
             "bid": bid_id,
             "d": drop_id,
