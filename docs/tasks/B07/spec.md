@@ -18,6 +18,18 @@ Drops start, close and recover on time without humans; pauses and cancellations 
 - `ADMIN_ADJUSTMENT` guard (B04 decision 1, ADR-009 amendment): the migration that adds approval records also adds a `BEFORE INSERT` trigger on `ledger_entries`. An `ADMIN_ADJUSTMENT` needs an approved record from two different admins naming the same user and amount; each approval backs at most one entry.
 - Audit stays synchronous (B04 decision 3): no outbox-based audit writer here.
 
+- From B05 (decided 21 Nov 2026, B05 plan D14 and D10):
+  - **Rescheduling a POSTPONED drop creates a new drop** (new id, its own registrations and genesis hash).
+    The postponed drop stays POSTPONED, so joins answer `JOIN_CLOSED`. The `registrations` PK
+    `(drop_id, user_id)` and the entry-fee ledger key `entry:<drop_id>` allow one round per drop, and a
+    REFUNDED registration is final (migration 0003 guard). Don't move a drop back to SCHEDULED.
+  - Lifecycle commands on a drop in the wrong state answer 409 `INVALID_STATE` (contract 0.3.0), like publish.
+    `/admin/drops/{dropId}/{pause|resume|cancel}` answer 422 until this task implements them.
+  - The start takes `FOR UPDATE` on the drop. Joins take `FOR SHARE` only while the window is open: late joins
+    are turned away by an unlocked pre-check, so they never queue on the row at `start_at`.
+  - A publish less than 30 min before `start_at` meets the funding gate at once. Decide whether the gate
+    applies then, or whether publish should require a lead time.
+
 ## Acceptance criteria
 1. Close latency (deadline → `closed` in outbox) p95 < 1 s over 100 test drops.
 2. Kill the engine mid-drop; restart → overdue drop closed by sweeper with `closed_at = deadline_at`.

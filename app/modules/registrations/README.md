@@ -1,8 +1,36 @@
 # modules/registrations
 
-Join transaction with entry fee (TDD §5.5).
+Owns `registrations`. Join with the entry fee (TDD §5.5), leave, my state in a drop, counts.
+**Task:** B05 · **Status:** done. Import `app.modules.registrations.interface` only.
 
-**Task:** B05 · **Status:** stub (B01).
+| Route | What |
+|---|---|
+| `POST /drops/{dropId}/registrations` | Join. 201 `JoinResult`; a same-key retry replays the stored 201; another key on an existing registration → 200 (`ALREADY_JOINED`, current balance). 409 `JOIN_CLOSED` / `INSUFFICIENT_FUNDS` + `shortfallSantim` / `LIMIT_REACHED_*` / `EXCLUDED` / `ON_BREAK` + `breakUntil` / `FLAG_OFF`. |
+| `DELETE /drops/{dropId}/registrations` | Leave while open and unpaid → 204 (also when not registered). Paid or with bids → 409 `CANNOT_LEAVE_PAID`; registration closed → 409 `JOIN_CLOSED`. |
+| `GET /drops/{dropId}/me` | `MyDropState`. `spentSantim` = entry + bid fees; `nextFeeSantim` from `core.fees.next_fee`. A REFUNDED registration counts as not registered. |
 
-Layout when implemented: `router.py schemas.py service.py repo.py events.py interface.py tests/`.
-Other modules may import only `app.modules.registrations.interface` and `app.modules.registrations.events`.
+**Join, in one transaction** (`service.join`). Any rejection rolls everything back: no registration, ledger
+entry, counters, outbox event or stored key.
+1. Idempotency-Key replay. The request hash uses the concrete path, so one key on two drops → 422.
+2. Unlocked pre-check (`drops.peek_registration`): already closed → `JOIN_CLOSED` with no lock.
+3. `drops.lock_for_registration` (`FOR SHARE`), then the DB clock. Open = SCHEDULED and
+   `registration_opens_at <= now < start_at` (`core.schedule.registration_open`); this check decides.
+4. Paid entry with `PAID_BIDDING_ENABLED` OFF → `FLAG_OFF`. The ADR-009 trigger is the backstop for a stale read.
+5. `limits.assert_can_play`: `EXCLUDED`, then `ON_BREAK`. **No lock on `user_limits`** (B04 decision 4).
+6. `INSERT … ON CONFLICT DO NOTHING`, with `registered_at` = the decision time (so every row has
+   `registered_at < start_at`). On a conflict: replay again (a same-key retry we just waited for), a REFUNDED row
+   → `JOIN_CLOSED` (plan D14), else 200.
+7. Fee > 0: `wallet.spend(ENTRY_FEE_DEBIT, REGISTRATION, drop_id, "entry:<drop_id>", now)`. That locks the wallet
+   and then the day/month spend counters, so entry fees count toward the limits. Then link the entry
+   (`entry_fee_santim`, `entry_ledger_entry_id`).
+8. Outbox `registered` on `drop.<id>`: `{type, dropId, seq, registeredCount}`. The gateway adds `serverTime`
+   (B08). Counts can lag when joins commit at the same moment; REST and the snapshot are exact.
+9. Store the response.
+
+Lock order: drop (share) → registration → wallet → spend_counters (CLAUDE.md rule 3). No audit row: the global
+audit lock would serialise joins, and the ledger entry plus the registration are the record. The DB guard
+(0003 `registrations_write_guard`) makes the entry fee link write-once and refuses a link to anyone else's
+debit.
+
+`interface`: `counts`, `registered_among`, `admin_stats` (ACTIVE count and entry + bid fees per drop) and
+`entry_key`.

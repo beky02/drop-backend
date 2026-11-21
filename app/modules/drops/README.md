@@ -1,8 +1,39 @@
 # modules/drops
 
-Public drop list/detail, admin create with guardrails, publish.
+Owns `drops` and `products`. Public drop list and detail, share links, admin create (guardrails) and publish,
+and the drop locks join/leave take. **Task:** B05 · **Status:** done. Import `app.modules.drops.interface` only.
 
-**Task:** B05 · **Status:** stub (B01).
+| Route | What |
+|---|---|
+| `GET /drops?status=live\|upcoming\|results&cursor=` | Pages of 20 (keyset on `start_at, id`; opaque cursor tied to the status). live = LIVE, PAUSED; upcoming = SCHEDULED, POSTPONED (soonest first); results = finished (newest first). Optional bearer → `isRegistered`; a bad token → 401. |
+| `GET /drops/{dropId}` | `DropDetail`: product, ladder, phases, `maxSpendSantim` (`core.fees.max_spend`), `registrationOpensAt`, `registrationClosesAt` (= start). DRAFT and unknown → 404. |
+| `GET /drops/{dropId}/share` | `{url, text}`: `SHARE_URL_TEMPLATE` with the id; text in the user's locale (am, en; `om` → en for now). The copy is a draft for the M6 review. |
 
-Layout when implemented: `router.py schemas.py service.py repo.py events.py interface.py tests/`.
-Other modules may import only `app.modules.drops.interface` and `app.modules.drops.events`.
+Reads run in a REPEATABLE READ, READ ONLY snapshot, so a page's drops and their counts agree. They never return
+a DRAFT, or a drop whose product has no image (only a pre-0003 dev row can have none). The product's
+acquisition cost is never in a public response.
+
+**Admin** (called by `modules/admin`):
+- `create_draft(conn, DraftSpec, now)` checks, in this order:
+  - the ladder and entry fee (`core.fees.validate_ladder_santim`): 422 `LADDER_INVALID` + `reason`, with
+    `NOT_WHOLE_ETB` for non-multiples of 100 santim (plan D3);
+  - the phases (`core.schedule.validate_phases`);
+  - the product (exists, has an image);
+  - the schedule on the DB clock (`core.schedule.validate_schedule`).
+
+  Everything after the ladder answers 422 `VALIDATION` with `errors[].loc` (`["body", "phases", 1, "resetS"]`) and
+  `type` `guardrail.<rule>`. Times are floored to the millisecond (0003 CHECKs). The drop is inserted as DRAFT.
+- `lock_for_publish` (`FOR UPDATE`), then `publish(conn, drop, now)`: DRAFT → SCHEDULED, only while `start_at > now`
+  and the product has an image (else 409 `INVALID_STATE`). The guardrails run again, and the outbox gets
+  `drop.published` on the `drops` topic (workers only: B10 new-drop alerts, never a socket).
+- `list_all` for the admin table.
+
+**Join locks** (called by `modules/registrations`):
+- `peek_registration`: an **unlocked** read of status and window, with the DB clock in the same statement. A
+  closed window never reopens, so a rejection here is final, and late joins never queue on the drop row at the
+  start (B05 race test).
+- `lock_for_registration`: `FOR SHARE` (TDD §5.5). It conflicts with the engine's `FOR UPDATE` at start. Read
+  the DB clock after it.
+
+Statuses and the `drops` CHECKs come from migrations 0001/0003. `start_at` never changes after publish: a
+postponed drop is rescheduled as a **new** drop (plan D14, B07).

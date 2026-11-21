@@ -38,7 +38,8 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 - `make check-changed` — ruff + mypy on changed files only (runs automatically after edits via the hook)
 - `make golden` — regenerate `contracts/golden/` and fail if git diff is non-empty
 - `make openapi` — dump FastAPI's schema to `build/openapi.generated.json` and diff with the contract
-- `make keys` — generate the dev-only JWT / merchant / telebirr-mock keys into `tools/keys/` (gitignored; `make dev` runs it)
+- `make keys` — generate the dev-only JWT / admin / merchant / telebirr-mock keys into `tools/keys/` (gitignored; `make dev` runs it)
+- `make admin-token ROLE=OPS` — dev/test only: print an admin token signed with the dev admin key (ADR-010; real admin tokens come from the admin identity proxy)
 - `make flags-on` / `make flags-off` — dev/test only: switch feature flags as the migrator (ADR-009: paid inserts are refused in the DB while OFF; `make seed` turns the paid flags ON itself)
 
 ## Conventions

@@ -10,7 +10,7 @@ telebirr auth-code login, ES256 access tokens, refresh rotation with reuse detec
 
 - **Access token:** ES256 JWT, 15 min. Header `kid` = sha256(SPKI)[:16] and `typ: at+jwt`. Claims `iss aud sub sid iat exp jti`.
   - `verify_access_token` pins `ES256`, the `kid`, the `typ`, the issuer and the audience (strict: a single string), and requires every claim.
-  - Admin tokens (B05) use another audience.
+  - Admin tokens (B05) use another audience and another key: see below.
   - Expiry uses the app clock (5 s leeway): token lifetimes are not auction logic.
 - **Refresh token:** 32 random bytes, base64url, sliding 7 days per token, and the session ends 30 days after login (`SESSION_MAX_AGE_S`). Only its sha256 is stored. Reuse is strict, with no grace window: clients must refresh single-flight (contract note).
 - **Reuse:** the revocation commits on its own; the audit row is written in a second transaction, so a busy audit lock can't undo it. `now` is read after the session and token locks (`FOR NO KEY UPDATE`).
@@ -21,4 +21,15 @@ telebirr auth-code login, ES256 access tokens, refresh rotation with reuse detec
 - Keys: `JWT_PRIVATE_KEY_PATH` / `JWT_PUBLIC_KEY_PATH`. In dev: `make keys`. Production refuses `tools/keys/`. The gateway (B08) needs only the public key: `load_jwt_keys(None, public)`.
 - Logs carry user/session ids and outcome codes only. Never the auth code, tokens, MSISDN or name (`tests/integration/test_no_pii_in_logs.py`).
 - Tables: `auth_sessions`, `refresh_tokens` (migration 0002). Lock order for a refresh: session, then token.
+- **Admin tokens (B05, ADR-010)** — `admin.py`:
+  - Issued by the admin identity proxy, never by the API. `verify_admin_token` pins ES256, `iss`, the strict
+    `drop-admin` audience and requires `sub` (UUID), `role`, `iat`, `exp`, `jti`. It refuses a lifetime over
+    `ADMIN_TOKEN_MAX_TTL_S` (1 h) or an `iat` in the future.
+  - `admin_principal` → `AdminPrincipal(admin_id, role)` or 401. No admin key configured → 401 (fails closed).
+  - `require_admin_roles(*roles)` → 403 `FORBIDDEN` for other roles. Every `/v1/admin` route uses it
+    (`tests/meta/test_write_routes_gated.py`).
+  - Key: `ADMIN_JWT_PUBLIC_KEY_PATH`, never the user-token key (checked at startup). Dev: `make keys`, then
+    `make admin-token ROLE=OPS`.
+- `OptionalUserDep` (B05): no Authorization header → `None`; a header that doesn't verify → 401. For public
+  reads that add per-user fields (`isRegistered`).
 - Not here yet: rate limits on `/auth/*` (plan D5, with B06's limiter), logout / "sign out other sessions", accepting a previous JWT key during rotation.

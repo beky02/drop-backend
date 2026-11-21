@@ -14,6 +14,10 @@ Live updates for players and spectators that match `contracts/ws-events.schema.j
 - `pong {t0, serverTime}`.
 - Every outgoing message validated against the schema in tests (and optionally in dev mode at runtime).
 
+- From B05: the `registered` outbox payload is `{type, dropId, seq, registeredCount}`. Add `serverTime` when
+  sending. `registeredCount` can lag when joins commit together (each counts what was committed before it), so
+  prefer the count from a fresh snapshot, or recount when coalescing.
+
 ## Acceptance criteria
 1. Contract tests: every message type produced in tests validates against the schema.
 2. Spectator receives public events but no `you`.
