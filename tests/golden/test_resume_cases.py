@@ -1,4 +1,4 @@
-"""contracts/golden/resume_cases.csv: the deadline and pause total when a paused drop resumes (TDD §5.3, B07)."""
+"""contracts/golden/resume_cases.csv: deadline and pause total when a paused drop resumes (TDD §5.3, B07)."""
 
 from __future__ import annotations
 

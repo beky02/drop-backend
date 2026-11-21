@@ -1,13 +1,13 @@
 # app/core — pure domain rules
 
-The auction maths, written in **B02** (later tasks add modules: B04 `phone`/`handles`/`eligibility`/`breaks`, B05 `schedule`, B06 `bidding`). Every function is pure: same inputs → same outputs, no I/O, no
+The auction maths, written in **B02** (later tasks add modules: B04 `phone`/`handles`/`eligibility`/`breaks`, B05 `schedule`, B06 `bidding`, B07 `lifecycle`). Every function is pure: same inputs → same outputs, no I/O, no
 database, no FastAPI, and no clock reads. The frontend ports `clock` and `fees` and tests them against the
 same `contracts/golden/*.csv` files.
 
 | Module | What | Main functions |
 |---|---|---|
 | `money.py` | Integer santim (1 ETB = 100) | `Santim`, `etb(n)`, `format_etb(santim)` → `"ETB 1,250"`, `require_int`, `BALANCE_CAP_SANTIM` (ETB 1,000), `BALANCE_HARD_CEILING_SANTIM` (ETB 2,000) |
-| `clock.py` | Step-down clock (TDD §5.1); epoch **ms** | `Phase`, `DEFAULT_PHASES`, `elapsed_since_start_ms`, `reset_seconds`, `phase_index`, `hard_stop`, `start_deadline`, `new_deadline`, `next_phase_at`, `to_ms` / `from_ms` |
+| `clock.py` | Step-down clock (TDD §5.1); epoch **ms** | `Phase`, `DEFAULT_PHASES`, `elapsed_since_start_ms`, `reset_seconds`, `phase_index`, `hard_stop`, `start_deadline`, `new_deadline`, `resume_deadline` (B07: TDD §5.3 capped at the new hard stop; golden `resume_cases.csv`), `next_phase_at`, `to_ms` / `from_ms` |
 | `fees.py` | Fee ladder + guardrails (PRD §4.2) | `next_fee` (bid path), `fee_for`, `max_spend`, `validate_ladder` → `"OK"` or the first broken guardrail, `validate_ladder_santim` (admin API) |
 | `limits.py` | Daily/monthly limits, Addis day keys, limit changes (B04) | `limit_check`, `addis_day_key` → `D:2026-11-18`, `addis_month_key` → `M:2026-11`, `LimitState`, `settle`, `apply_limit_change` (lower now, raise after `RAISE_DELAY` = 24 h; maximums = defaults) |
 | `refunds.py` | Return to telebirr, newest top-up first (ADR-007) | `allocate_return`, `InsufficientRefundable` |
@@ -17,8 +17,9 @@ same `contracts/golden/*.csv` files.
 | `handles.py` | Public pseudonyms (B04) | `handle_base(kyc_name)` → `Selam` (first word only), `make_handle(base, n)` → `Selam_42`, `suffix_range(attempt)` |
 | `eligibility.py` | 18+ only (PRD §7.2, B04 D1) | `age_on`, `is_adult`, `age_gate(dob, kyc_level, today)` → `OK` / `UNDERAGE` / `NEEDS_LEVEL_2` |
 | `breaks.py` | Take a break / self-exclusion (B04 D6) | `break_end(now, "24h"\|"7d"\|"30d"\|"6m")`, `extend_break` (never shortens), `add_months_addis` |
-| `schedule.py` | Drop schedule guardrails for admin create/publish (B05 D4, D6); epoch **ms** | `validate_phases` → `("OK", None)` or the first broken rule + phase index (reset ≥ `MIN_RESET_S` = 30 s, 1–`MAX_PHASES` = 8 phases, step-down, safety stop ≤ `MAX_DURATION_S` = 10800 s), `validate_schedule` (start in the future, registration opens before it), `registration_open` (join window `[opens, start)`) |
+| `schedule.py` | Drop schedule guardrails for admin create/publish (B05 D4, D6); epoch **ms** | `validate_phases` → `("OK", None)` or the first broken rule + phase index (reset ≥ `MIN_RESET_S` = 30 s, 1–`MAX_PHASES` = 8 phases, step-down, safety stop ≤ `MAX_DURATION_S` = 10800 s), `validate_schedule` (start in the future and, B07, at least 30 min away; registration opens before it and, B07, at or before the funding gate at T−30 min), `registration_open` (join window `[opens, start)`) |
 | `bidding.py` | The bid decision order of TDD §5.2 (B06); epoch **ms** | `check_drop` → `OK` / `NOT_LIVE` / `TOO_LATE` / `ALREADY_LEADING`, `check_member` → `BidSlot(bid_number, fee)` or `NOT_REGISTERED` / `NO_BIDS_LEFT` / `FEE_CHANGED`, `late_by_ms` (`Problem.lateByMs`), `FINAL_STATUSES` / `is_final` (statuses that never become LIVE again: the only ones answered without the lock) |
+| `lifecycle.py` | Drop lifecycle rules of TDD §3.2 / §5.3 (B07); epoch **ms** | `ALLOWED_TRANSITIONS` / `can_transition` (mirrors migration 0005's status guard; no POSTPONED → SCHEDULED), `gate_due` (T−30 min) / `gate_outcome` (`PASS` / `POSTPONE`), `start_due`, `close_check` (`CLOSE` / `NOT_DUE` / `NOT_LIVE`), `command_check` (pause / resume / cancel: `OK` or why not), `phase_soon` / `phase_soon_due_at` (once per boundary, 60 s ahead, never past the safety stop), `claim_deadline_ms` (14 days) |
 
 ## Rules
 

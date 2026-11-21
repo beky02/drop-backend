@@ -169,6 +169,12 @@ def test_command_check_rejects_unknown_commands() -> None:
         command_check("publish", "DRAFT", T0, None)
 
 
+@pytest.mark.parametrize("command", ["pause", "cancel"])
+def test_command_check_needs_a_deadline_when_live(command: str) -> None:
+    with pytest.raises(ValueError, match="deadline"):
+        command_check(command, "LIVE", T0, None)
+
+
 def test_command_ok_means_the_transition_is_allowed() -> None:
     target = {"pause": "PAUSED", "resume": "LIVE", "cancel": "CANCELLED"}
     for command, status in itertools.product(target, EXPECTED):
@@ -199,7 +205,8 @@ def test_phase_soon_once_per_boundary() -> None:
 def test_phase_soon_counts_live_time_only() -> None:
     paused = 300_000  # 5 min paused: the 20:00 boundary is at wall time 25:00
     assert phase_soon(T0, paused, BOUNDARY - MIN, P, MAX_S, 0) is None
-    assert phase_soon(T0, paused, BOUNDARY + paused - MIN, P, MAX_S, 0) == PhaseSoon(1, BOUNDARY + paused, 180)
+    moved = BOUNDARY + paused
+    assert phase_soon(T0, paused, moved - MIN, P, MAX_S, 0) == PhaseSoon(1, moved, 180)
 
 
 def test_no_phase_soon_in_the_last_phase_or_past_the_safety_stop() -> None:

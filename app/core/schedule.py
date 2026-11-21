@@ -22,6 +22,7 @@ from itertools import pairwise
 from typing import Final, Literal
 
 from app.core.clock import Phase
+from app.core.lifecycle import FUNDING_GATE_LEAD_MS
 from app.core.money import require_int
 
 MIN_RESET_S: Final = 30
@@ -38,7 +39,13 @@ PhaseCheck = Literal[
     "RESET_INCREASES",
     "PHASE_AFTER_SAFETY_STOP",
 ]
-ScheduleCheck = Literal["OK", "START_NOT_IN_FUTURE", "REGISTRATION_NOT_BEFORE_START"]
+ScheduleCheck = Literal[
+    "OK",
+    "START_NOT_IN_FUTURE",
+    "START_TOO_SOON",
+    "REGISTRATION_NOT_BEFORE_START",
+    "REGISTRATION_AFTER_FUNDING_GATE",
+]
 
 
 def validate_phases(phases: Sequence[Phase], max_duration_s: int) -> tuple[PhaseCheck, int | None]:
@@ -69,12 +76,18 @@ def validate_phases(phases: Sequence[Phase], max_duration_s: int) -> tuple[Phase
 
 
 def validate_schedule(registration_opens_at: int, start_at: int, now: int) -> ScheduleCheck:
-    """A new or published drop starts in the future, and registration opens before it starts."""
+    """A new or published drop starts in the future, registration opens before it starts, and the funding gate
+    (T−30 min, B07 plan D3) has a full window: the start is at least 30 min away and registration opens at or
+    before T−30 min. Start rules first, then registration rules; the first failure wins."""
     require_int(registration_opens_at, "registration_opens_at")
     if require_int(start_at, "start_at") <= require_int(now, "now"):
         return "START_NOT_IN_FUTURE"
+    if start_at - now < FUNDING_GATE_LEAD_MS:
+        return "START_TOO_SOON"
     if registration_opens_at >= start_at:
         return "REGISTRATION_NOT_BEFORE_START"
+    if registration_opens_at > start_at - FUNDING_GATE_LEAD_MS:
+        return "REGISTRATION_AFTER_FUNDING_GATE"
     return "OK"
 
 

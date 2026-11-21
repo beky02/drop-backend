@@ -10,8 +10,8 @@ Rules for callers (B06 bid, B07 engine, B08 gateway):
   `to_ms` is exact on read and SQL and Python agree on `now < deadline`. In SQL, convert with
   `floor(extract(epoch FROM ts) * 1000)::bigint`; a plain `::bigint` cast *rounds*, `to_ms` *floors*.
 - **Pauses.** `paused_total_ms` counts completed pauses only. While a drop is PAUSED, pass
-  `now = paused_at` so the phase and next-phase time stay frozen. Resume maths (TDD §5.3) is not here yet
-  (B07), and must be capped at the hard stop (plan §9, C8).
+  `now = paused_at` so the phase and next-phase time stay frozen. A resume (B07) adds the pause to the total
+  and sets the deadline with `resume_deadline` (TDD §5.3, capped at the hard stop: B02 plan C8).
 """
 
 from __future__ import annotations
@@ -115,6 +115,40 @@ def new_deadline(
     if now >= current_deadline:
         raise ValueError("bid at or after the deadline is TOO_LATE; reject it before calling new_deadline")
     return reset_s, min(max(current_deadline, now + reset_s * MS_PER_S), stop)
+
+
+def resume_deadline(
+    started_at: int,
+    paused_total_ms: int,
+    paused_at: int,
+    deadline_at: int,
+    now: int,
+    phases: Sequence[Phase],
+    max_duration_s: int,
+) -> tuple[int, int]:
+    """(paused_total_ms, deadline) when a drop paused at `paused_at` resumes at `now` (TDD §5.3, B07).
+
+    - the total grows by the whole pause, `now - paused_at`: phases and the hard stop count live time only;
+    - the reset is the one of the phase the drop was paused in (live time stood still, so it is also the phase
+      at `now` with the new total);
+    - deadline = min(now + max(time left at the pause, reset), the new hard stop): nobody loses time, and the
+      safety stop still wins (B02 plan C8: uncapped, the next bid would shorten the clock).
+
+    The result is never earlier than `deadline_at`, and leaves at least the time that was left at the pause.
+    Preconditions (ValueError): `started_at <= paused_at <= now`, and `deadline_at` within the hard stop.
+    """
+    require_int(deadline_at, "deadline_at")
+    if require_int(paused_at, "paused_at") < require_int(started_at, "started_at"):
+        raise ValueError("paused_at is before started_at")
+    if require_int(now, "now") < paused_at:
+        raise ValueError("now is before paused_at")
+    if deadline_at > hard_stop(started_at, paused_total_ms, max_duration_s):
+        raise ValueError("deadline_at is after the hard stop")
+    total = paused_total_ms + (now - paused_at)
+    live_at_pause = elapsed_since_start_ms(started_at, paused_total_ms, paused_at)
+    reset_ms = reset_seconds(live_at_pause, phases) * MS_PER_S
+    left_ms = max(deadline_at - paused_at, 0)
+    return total, min(now + max(left_ms, reset_ms), hard_stop(started_at, total, max_duration_s))
 
 
 def next_phase_at(

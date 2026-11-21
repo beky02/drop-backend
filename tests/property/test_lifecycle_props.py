@@ -55,7 +55,8 @@ def test_resume_never_loses_time(case: tuple[int, int, int, int, int, tuple[Phas
     assert new - now >= left_at_pause  # nobody loses time (TDD §5.3)
     assert new >= deadline  # a resume never brings the deadline forward
     # the phase stood still: live time at the resume = live time at the pause
-    assert phase_index(now - started - total, phases) == phase_index(paused_at - started - paused_total, phases)
+    at_pause = phase_index(paused_at - started - paused_total, phases)
+    assert phase_index(now - started - total, phases) == at_pause
     reset = reset_seconds(paused_at - started - paused_total, phases) * MS_PER_S
     capped = new == hard_stop(started, total, max_s)
     event("capped at the hard stop" if capped else "kept the time left" if left_at_pause > reset else "reset")
@@ -105,13 +106,15 @@ def test_phase_soon_announces_each_boundary_once_and_60s_ahead(
 @PROPERTY
 @given(st.lists(st.sampled_from(sorted(STATUSES)), min_size=1, max_size=12))
 def test_status_walks_follow_the_graph(steps: list[str]) -> None:
-    """Whatever an engine or admin tries, applying only allowed moves never takes a final status (or POSTPONED)
-    anywhere, and LIVE is only ever entered from SCHEDULED or PAUSED."""
+    """Whatever an engine or admin tries, applying only allowed moves keeps a final status final (the B06 bid
+    path caches them), never moves POSTPONED, and enters LIVE only from SCHEDULED or PAUSED."""
     status = "DRAFT"
     for target in steps:
         if not can_transition(status, target):
             continue
-        assert status not in FINAL_STATUSES | {"POSTPONED"}
+        assert status != "POSTPONED"
+        if status in FINAL_STATUSES:
+            assert target in FINAL_STATUSES  # CLOSED → AWARDED / NO_WINNER, AWARDED → FULFILLED / FORFEITED
         if target == "LIVE":
             assert status in ("SCHEDULED", "PAUSED")
         status = target
