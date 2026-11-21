@@ -12,8 +12,10 @@ from typing import Any
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.shared.db import FLAG_OFF_SQLSTATE, sqlstate_of
 from app.shared.logging import get_logger
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
@@ -139,6 +141,13 @@ async def _handle_http(_: Request, exc: Exception) -> JSONResponse:
     return problem_response(ProblemError(code, status, detail), headers=getattr(exc, "headers", None))
 
 
+async def _handle_db(request: Request, exc: Exception) -> JSONResponse:
+    """ADR-009 safety net: a flag-trigger refusal that no caller mapped is still `FLAG_OFF`, never a 500."""
+    if isinstance(exc, DBAPIError) and sqlstate_of(exc) == FLAG_OFF_SQLSTATE:
+        return problem_response(ProblemError(ErrorCode.FLAG_OFF, 409))
+    return await _handle_unexpected(request, exc)
+
+
 async def _handle_unexpected(_: Request, exc: Exception) -> JSONResponse:
     log.error("unhandled_exception", exc_type=type(exc).__name__, exc_info=exc)
     return problem_response(ProblemError(ErrorCode.INTERNAL, 500))
@@ -148,4 +157,5 @@ def install_problem_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ProblemError, _handle_problem)
     app.add_exception_handler(RequestValidationError, _handle_validation)
     app.add_exception_handler(StarletteHTTPException, _handle_http)
+    app.add_exception_handler(DBAPIError, _handle_db)
     app.add_exception_handler(Exception, _handle_unexpected)

@@ -32,6 +32,8 @@ MIG_DB = "drop_mig"
 
 # Every table except the ones the migration seeds (feature_flags, deployment).
 DATA_TABLES = (
+    "refresh_tokens",
+    "auth_sessions",
     "claim_contact_attempts",
     "prize_claims",
     "awards",
@@ -149,6 +151,15 @@ async def admin_truncate(admin_url: str) -> None:
         await conn.execute(text(f"TRUNCATE {', '.join(DATA_TABLES)} RESTART IDENTITY CASCADE"))
         await conn.execute(text("DELETE FROM deployment"))
         await conn.execute(text("INSERT INTO deployment (env) VALUES ('test')"))
+        # ADR-009: every test starts with all four flags OFF (the production default), rows present.
+        await conn.execute(text("DELETE FROM feature_flags"))
+        await conn.execute(
+            text(
+                "INSERT INTO feature_flags (key, enabled) VALUES ('TOPUP_ENABLED', false), "
+                "('PAID_BIDDING_ENABLED', false), ('FREE_TOKENS_ENABLED', false), "
+                "('PRIZE_FULFILLMENT_ENABLED', false)"
+            )
+        )
     await engine.dispose()
 
 
@@ -178,6 +189,24 @@ async def migrator_engine(clean_db: DbUrls) -> AsyncIterator[AsyncEngine]:
     engine = create_engine(clean_db.migrator, pool_size=2, max_overflow=0)
     yield engine
     await engine.dispose()
+
+
+async def set_test_flags(urls: DbUrls, **flags: bool) -> None:
+    """Switch flags as the migrator through the same dev-only helper dev and seed use (ADR-009)."""
+    from tools.dev_flags import set_flags
+
+    engine = create_engine(urls.migrator, pool_size=1, max_overflow=0)
+    try:
+        await set_flags(engine, flags, env="test")
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+async def paid_flags_on(clean_db: DbUrls) -> DbUrls:
+    """PAID_BIDDING_ENABLED and TOPUP_ENABLED ON for tests that debit or create top-up orders."""
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, TOPUP_ENABLED=True)
+    return clean_db
 
 
 _user_counter = 0

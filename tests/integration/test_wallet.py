@@ -29,6 +29,12 @@ from tests._db import DbUrls, insert_user
 
 pytestmark = pytest.mark.slow
 
+
+@pytest.fixture(autouse=True)
+def _paid_flags(paid_flags_on: DbUrls) -> None:
+    """ADR-009: these tests move ETB (BID_DEBIT / ENTRY_FEE_DEBIT), so the paid flags are switched ON."""
+
+
 S = Santim
 
 

@@ -6,7 +6,7 @@ UV ?= uv
 # Python files changed vs HEAD plus untracked ones (used by check-changed / check).
 CHANGED_PY = $(shell { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -E '\.py$$' | grep -vE '^migrations/versions/' | sort -u | while read -r f; do [ -f "$$f" ] && echo "$$f"; done)
 
-.PHONY: help install dev up down check check-changed verify golden openapi migrate seed invariants load fmt clean
+.PHONY: help install dev up down keys flags-on flags-off check check-changed verify golden openapi migrate seed invariants load fmt clean
 
 help: ## list targets
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -17,8 +17,17 @@ install: ## uv sync (all deps incl. dev)
 dev: ## compose up (postgres, redis, telebirr-mock, sms-sink) + api, gateway, engine, worker with reload
 	./tools/dev.sh
 
-up: ## compose up infra only
+up: keys ## compose up infra only
 	docker compose up -d --wait postgres redis telebirr-mock sms-sink
+
+keys: ## generate dev-only JWT, merchant and telebirr-mock keys into tools/keys/ (gitignored; idempotent)
+	$(UV) run --frozen python -m tools.dev_keys
+
+flags-on: ## dev/test only: switch all four feature flags ON as the migrator (ADR-009)
+	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.dev_flags on
+
+flags-off: ## dev/test only: switch all four feature flags OFF as the migrator
+	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.dev_flags off
 
 down: ## compose down (keeps volumes)
 	docker compose down
@@ -60,7 +69,7 @@ openapi: ## dump build/openapi.generated.json and diff routes vs contracts/opena
 migrate: ## alembic upgrade head (DATABASE_MIGRATOR_URL; DROP_ENV must be set, dev loads it from .env)
 	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen alembic upgrade head
 
-seed: ## seed dev data (DATABASE_URL; refuses unless DROP_ENV is dev or test)
+seed: ## seed dev data (switches paid flags ON as the migrator first; refuses unless DROP_ENV is dev or test)
 	$(UV) run --frozen python -m tools.seed
 
 invariants: ## run ledger/projection/hash-chain invariants against DATABASE_READONLY_URL (exit 1 on violation)

@@ -133,7 +133,16 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "wallet_version",
         "reverses_entry_id",
     },
-    "free_tokens": {"id", "user_id", "granted_at", "expires_at", "used_bid_id", "used_at", "voided_reason"},
+    "free_tokens": {
+        "id",
+        "user_id",
+        "granted_at",
+        "expires_at",
+        "used_bid_id",
+        "used_at",
+        "voided_reason",
+        "grant_day",  # B04 (migration 0002): daily grant key
+    },
     "topup_orders": {
         "id",
         "user_id",
@@ -183,6 +192,9 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
     "feature_flags": {"key", "enabled", "clearance_ref", "approved_by", "changed_at"},
     "idempotency_keys": {"user_id", "key", "request_hash", "response_json", "status_code", "created_at"},
     "deployment": {"singleton", "env"},
+    # B04 (migration 0002)
+    "auth_sessions": {"id", "user_id", "created_at", "revoked_at", "revoke_reason"},
+    "refresh_tokens": {"id", "session_id", "token_hash", "issued_at", "expires_at", "used_at"},
 }
 
 LEFTOVERS_SQL = """

@@ -14,9 +14,15 @@ from app.core.money import Santim
 from app.modules.wallet.interface import LedgerType, RefType, credit
 from app.shared.db import tx
 from app.shared.ids import uuid7
-from tests._db import insert_user
+from tests._db import DbUrls, insert_user
 
 pytestmark = pytest.mark.slow
+
+
+@pytest.fixture(autouse=True)
+def _paid_flags(paid_flags_on: DbUrls) -> None:
+    """ADR-009: these tests move ETB (BID_DEBIT / ENTRY_FEE_DEBIT), so the paid flags are switched ON."""
+
 
 INSERT = text(
     "INSERT INTO ledger_entries (id, user_id, type, amount_santim, balance_before_santim, "

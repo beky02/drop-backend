@@ -17,7 +17,7 @@ ALL_TABLES = (
     "users", "user_limits", "spend_counters", "products", "drops", "wallets", "ledger_entries",
     "registrations", "free_tokens", "bids", "bid_attempts", "idempotency_keys", "topup_orders",
     "payment_events", "awards", "prize_claims", "claim_contact_attempts", "audit_log", "outbox",
-    "feature_flags", "deployment",
+    "feature_flags", "deployment", "auth_sessions", "refresh_tokens",
 )  # fmt: skip
 
 
@@ -135,6 +135,8 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
         assert app[t] == "DELETE,INSERT,SELECT,UPDATE", t
     for t in ("feature_flags", "deployment"):
         assert app[t] == "SELECT", t
+    for t in ("auth_sessions", "refresh_tokens"):  # B04: rotation/revocation are UPDATEs; no DELETE
+        assert app[t] == "INSERT,SELECT,UPDATE", t
     assert set(app) == set(ALL_TABLES)
     assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())
 
@@ -164,6 +166,7 @@ async def test_owner_cannot_truncate_append_only(migrator_engine: AsyncEngine, t
             await conn.execute(text(f"TRUNCATE {table} CASCADE"))
 
 
+@pytest.mark.usefixtures("paid_flags_on")  # the seed pays entry fees (ADR-009)
 async def test_paid_registration_cannot_be_deleted(app_engine: AsyncEngine) -> None:
     """TDD §5.5: leaving is allowed only when no entry fee was paid (money review #6)."""
     from tools.seed import seed

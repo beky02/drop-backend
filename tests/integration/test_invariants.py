@@ -19,6 +19,11 @@ from tools.seed import SeedSummary, seed
 pytestmark = pytest.mark.slow
 
 
+@pytest.fixture(autouse=True)
+def _paid_flags(paid_flags_on: DbUrls) -> None:
+    """ADR-009: these tests move ETB (BID_DEBIT / ENTRY_FEE_DEBIT), so the paid flags are switched ON."""
+
+
 @pytest.fixture
 async def seeded(app_engine: AsyncEngine) -> AsyncIterator[SeedSummary]:
     yield await seed(app_engine, env="test")

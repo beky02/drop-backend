@@ -42,9 +42,19 @@ from tests._db import (  # noqa: E402
     clean_db,
     db_urls,
     migrator_engine,
+    paid_flags_on,
     pg_url,
     readonly_engine,
     redis_url,
 )
 
-__all__ = ["app_engine", "clean_db", "db_urls", "migrator_engine", "pg_url", "readonly_engine", "redis_url"]
+__all__ = [
+    "app_engine",
+    "clean_db",
+    "db_urls",
+    "migrator_engine",
+    "paid_flags_on",
+    "pg_url",
+    "readonly_engine",
+    "redis_url",
+]

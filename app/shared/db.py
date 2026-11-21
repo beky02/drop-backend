@@ -15,13 +15,19 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from starlette.requests import HTTPConnection
 
 from app.shared.config import get_settings
 
 LOCK_TIMEOUT = "2s"  # a stuck lock surfaces as an error instead of a pile-up of waiting requests
+
+# ADR-009: raised by the `require_feature_flag()` trigger (migration 0002) when a paid insert meets an OFF
+# flag. Callers map it to `FLAG_OFF`; `app.shared.errors` maps any that slip through.
+FLAG_OFF_SQLSTATE: Final = "DRF01"
 
 _engine: AsyncEngine | None = None
 
@@ -33,6 +39,7 @@ def create_engine(url: str, *, pool_size: int = 10, max_overflow: int = 10) -> A
         max_overflow=max_overflow,
         pool_pre_ping=True,
         isolation_level="READ COMMITTED",
+        hide_parameters=True,  # rule 11: bound values (MSISDNs, names) never appear in error messages or logs
     )
 
 
@@ -67,6 +74,27 @@ async def snapshot(engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
         async with conn.begin():
             await conn.execute(text("SET TRANSACTION READ ONLY"))
             yield conn
+
+
+def engine_of(conn: HTTPConnection) -> AsyncEngine:
+    """The app role engine the API process built at startup (`app.state.engine`; tests inject their own)."""
+    engine = getattr(conn.app.state, "engine", None)
+    if not isinstance(engine, AsyncEngine):
+        raise RuntimeError("app.state.engine is not set (create_app lifespan not run?)")
+    return engine
+
+
+def sqlstate_of(exc: BaseException) -> str | None:
+    """The PostgreSQL SQLSTATE behind a SQLAlchemy/asyncpg error, if any (walks `.orig` and `__cause__`)."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        state = getattr(current, "sqlstate", None)
+        if isinstance(state, str):
+            return state
+        current = getattr(current, "orig", None) or current.__cause__
+    return None
 
 
 class DeploymentEnvMismatchError(RuntimeError):
