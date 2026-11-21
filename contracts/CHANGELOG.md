@@ -14,9 +14,12 @@ Minor bump (README rule: breaking while < 1.0). B07 implements the drop engine (
 - 409 `NEEDS_APPROVAL`: approving your own request, or approving the cancel of a drop you created or published (PRD §8:
   nobody both schedules a drop and approves its cancellation). **Frontend (admin):** say that another admin must
   approve it; hide the Approve button on your own requests.
-- 409 `INVALID_STATE` also for: a request while one for the same command on that drop is pending; an expired or used
-  approval; pausing or cancelling a LIVE drop whose deadline has passed (it is being closed and its last bidder wins);
-  resuming a drop that isn't PAUSED; cancelling a POSTPONED, DRAFT or finished drop.
+- 409 `INVALID_STATE` also for: a second request from the same admin while their first for that command and drop is
+  pending (other admins may request it too, so nobody can hold a command for everyone; once one request is applied,
+  the others for that command are set aside as `SUPERSEDED`); an expired, used or set-aside approval; pausing or
+  cancelling a LIVE drop whose deadline has passed (it is being closed and its last bidder wins); resuming a drop that
+  isn't PAUSED; cancelling a POSTPONED, DRAFT or finished drop. **Frontend (admin):** list every pending request, each
+  with its own Approve button.
 - 422 `VALIDATION` for an `approvalId` that is malformed, unknown, or for another drop or command. `approvalId` is
   now `format: uuid` (it was a string of up to 64 characters), on every action: a malformed one answers 422, also on
   `publish`, which otherwise ignores it. **Frontend (admin):** send the `approvalId` exactly as the 202 gave it.

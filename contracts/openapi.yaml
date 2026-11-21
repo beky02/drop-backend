@@ -1021,8 +1021,10 @@ paths:
         without `approvalId` → 202 with a PENDING `AdminApproval`; nothing changes yet, and the request expires at
         its `expiresAt`. Another admin sends the same command for the same drop with that `approvalId` → the command
         is applied (200 `AdminDropRow`). Approving your own request, or the cancel of a drop you created or
-        published, answers 409 NEEDS_APPROVAL. While one request for a command on a drop is pending, another answers
-        409 INVALID_STATE.
+        published, answers 409 NEEDS_APPROVAL. Each admin may have one pending request per command and drop (a
+        second one answers 409 INVALID_STATE); other admins may make their own, so nobody can hold a command for
+        everyone. Once one request is applied, the other requests for that command on the drop are set aside
+        (SUPERSEDED): approving one answers 409 INVALID_STATE.
         pause: a LIVE drop before its deadline → PAUSED; bids answer NOT_LIVE, and the clock, the phases and the
         safety stop stop counting. resume: PAUSED → LIVE; the paused time is excluded from the phases and the safety
         stop, and the deadline becomes now + the longer of the time that was left at the pause and the current
@@ -1080,9 +1082,10 @@ paths:
           description: >-
             INVALID_STATE (the drop's status, its start time, its deadline or its product doesn't allow this command,
             e.g. not a DRAFT, the start is less than 30 minutes away, the deadline has passed or the product has no
-            image; or a request for this command is already pending; or the approval has expired or was already
-            used; `detail` says why) | NEEDS_APPROVAL (another admin must approve it: you made this request, or you
-            created or published the drop you are cancelling)
+            image; or you already have a request for this command pending; or the approval has expired, was
+            already used, or was set aside because another request for the command was applied; `detail` says why)
+            | NEEDS_APPROVAL (another admin must approve it: you made this request, or you created or published the
+            drop you are cancelling)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1638,8 +1641,11 @@ components:
         action: { type: string, enum: [pause, resume, cancel] }
         status:
           type: string
-          enum: [PENDING, APPROVED, EXPIRED]
-          description: APPROVED means the command was applied; a request past `expiresAt` can no longer be approved
+          enum: [PENDING, APPROVED, EXPIRED, SUPERSEDED]
+          description: >-
+            APPROVED means the command was applied; a request past `expiresAt` can no longer be approved;
+            SUPERSEDED: another admin's request for the same command on the drop was applied. Requests are open for
+            at most 24 h.
         requestedBy: { type: string, format: uuid }
         requestedAt: { type: string, format: date-time }
         expiresAt: { type: string, format: date-time }
