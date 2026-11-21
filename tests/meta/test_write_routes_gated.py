@@ -11,7 +11,7 @@ from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 
 from app.entrypoints.api import create_app
-from app.modules.auth.interface import admin_principal, consented_user, current_user
+from app.modules.auth.interface import admin_principal, consented_user, current_user, optional_user
 
 # Writes that are allowed before consent: the consent itself and the session endpoints.
 EXEMPT = {("POST", "/v1/me/consent"), ("POST", "/v1/auth/telebirr"), ("POST", "/v1/auth/refresh")}
@@ -61,15 +61,25 @@ def test_b04_writes_are_gated_and_exemptions_exist() -> None:
     assert set(by_route) >= EXEMPT
 
 
+# B08: the WebSocket ticket takes an optional session (no header → a spectator ticket; a header that doesn't
+# verify → 401). The contract exempts it from the consent gate and the Idempotency-Key rule.
+OPTIONAL_SESSION = {("POST", "/v1/live/ticket")}
+
+
 def test_writes_without_any_session_are_only_the_auth_ones() -> None:
     """A write with neither a user session nor an admin token would skip auth (webhooks in B09 must be
-    listed)."""
+    listed). The ticket route is the one write with an optional session, and it must use `optional_user`."""
+    by_route = {(m, p): calls for m, p, calls in _write_routes()}
     anonymous = {
         (m, p)
-        for m, p, calls in _write_routes()
+        for (m, p), calls in by_route.items()
         if current_user not in calls and admin_principal not in calls
     }
-    assert anonymous == {("POST", "/v1/auth/telebirr"), ("POST", "/v1/auth/refresh")}
+    assert anonymous == {("POST", "/v1/auth/telebirr"), ("POST", "/v1/auth/refresh"), *OPTIONAL_SESSION}
+    for route in OPTIONAL_SESSION:
+        assert optional_user in by_route[route], route
+        assert consented_user not in by_route[route], route  # the contract: no consent needed for a ticket
+    assert not any(optional_user in calls for r, calls in by_route.items() if r not in OPTIONAL_SESSION)
 
 
 def test_b05_user_writes_are_consent_gated() -> None:
