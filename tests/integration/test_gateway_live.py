@@ -234,8 +234,9 @@ async def test_opted_out_bidder_has_phone_mask_null(stack: Stack) -> None:
     assert {r["handle"]: r["phoneMask"] for r in snap["recentBids"]}[b.handle] == b_mask
     assert all(r["phoneMask"] is None for r in snap["recentBids"] if r["handle"] != b.handle)
     assert (snap["leaderHandle"], snap["leaderPhoneMask"]) == (a.handle, None)  # Alice leads, opted out
-    await _opt(stack, b, False)  # opting out hides Bob's earlier bids from new snapshots too (D10) ...
-    await asyncio.sleep(stack.gw.settings.gateway_snapshot_cache_ms / 1000 + 0.1)  # ... within the cache's age
+    # opting out hides Bob's earlier bids from new snapshots too (D10), within the snapshot cache's age
+    await _opt(stack, b, False)
+    await asyncio.sleep(stack.gw.settings.gateway_snapshot_cache_ms / 1000 + 0.1)
     again = await (await stack.gw.client()).sub(drop)
     assert all(r["phoneMask"] is None for r in again["recentBids"])
     for msisdn in [await _msisdn(stack, u.user_id) for u in (a, b, *extra)]:
