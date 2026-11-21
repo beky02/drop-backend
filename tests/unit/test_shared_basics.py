@@ -72,6 +72,7 @@ def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEBIRR_SHORT_CODE", "123456")
     monkeypatch.setenv("TELEBIRR_NOTIFY_URL", "https://api.drop.et/v1/webhooks/telebirr/payment")
     monkeypatch.setenv("TELEBIRR_BASE_URL", "https://telebirr.example.et")
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2")  # B06: the load balancer
 
 
 def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,6 +143,9 @@ def test_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     ):
         Settings(_env_file=None)
     monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://staging.miniapp.drop.et/drop?id={drop_id}")
+    with pytest.raises(ValidationError, match="TRUSTED_PROXY_IPS must be set explicitly in staging"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2")
     assert Settings(_env_file=None).telebirr_mode == "mock"
     monkeypatch.setenv("JWT_PRIVATE_KEY_PATH", "./tools/keys/dev_es256.pem")
     with pytest.raises(ValidationError, match="must not point at tools/keys/ in staging"):

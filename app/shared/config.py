@@ -81,6 +81,27 @@ class Settings(BaseSettings):
 
     engine_heartbeat_s: float = 5.0
 
+    # B06 rate limits (ADR-011; B04 decision 2). Counts per window; the bid interval is per user per drop.
+    rate_limit_bid_interval_ms: int = Field(default=700, ge=1, le=60_000)
+    rate_limit_bid_user_count: int = Field(default=10, ge=1)  # any drop: stops spraying unknown drop ids
+    rate_limit_bid_user_window_s: int = Field(default=1, ge=1, le=3600)
+    rate_limit_login_ip_count: int = Field(default=600, ge=1)  # generous: carrier NAT shares one IP
+    rate_limit_login_ip_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_refresh_ip_count: int = Field(default=600, ge=1)
+    rate_limit_refresh_ip_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_refresh_session_count: int = Field(default=10, ge=1)
+    rate_limit_refresh_session_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_me_writes_count: int = Field(default=30, ge=1)  # /me/* writes, one bucket per user
+    rate_limit_me_writes_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_registrations_count: int = Field(default=20, ge=1)  # join + leave, one bucket per user
+    rate_limit_registrations_window_s: int = Field(default=60, ge=1, le=3600)
+    telebirr_max_in_flight: int = Field(default=64, ge=1, le=10_000)  # per process; over it → 503
+    redis_op_timeout_ms: int = Field(default=100, ge=5, le=5000)  # slower than this → in-memory fallback
+    # Peers whose X-Forwarded-For is trusted (the load balancer): comma-separated IPs/CIDRs, as uvicorn's
+    # ProxyHeadersMiddleware takes them. Must be set explicitly in staging/production: with the default, a
+    # load balancer at another address would put every user in one per-IP bucket.
+    trusted_proxy_ips: str = "127.0.0.1"
+
     _KEY_PATHS: ClassVar[tuple[str, ...]] = (
         "jwt_private_key_path",
         "jwt_public_key_path",
@@ -146,6 +167,14 @@ class Settings(BaseSettings):
                 raise ValueError(f"SHARE_URL_TEMPLATE must be set explicitly to https in {self.drop_env}")
         if not self.consent_version:
             raise ValueError("CONSENT_VERSION must not be empty")
+        # B06: the trusted proxy decides the per-IP rate-limit key (ADR-011)
+        if self.drop_env in ("staging", "production"):
+            if "trusted_proxy_ips" not in self.model_fields_set or not self.trusted_proxy_ips.strip():
+                raise ValueError(
+                    f"TRUSTED_PROXY_IPS must be set explicitly in {self.drop_env} (the LB's address)"
+                )
+            if "*" in self.trusted_proxy_ips:
+                raise ValueError(f"TRUSTED_PROXY_IPS must not be '*' in {self.drop_env}")
         return self
 
 

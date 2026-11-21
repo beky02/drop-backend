@@ -8,6 +8,7 @@ Topics map to Redis channels in the relay:
 - `drop.<drop_id>` → channel `drop:<drop_id>`: public live events (`ws-events.schema.json`). The gateway
   (B08) adds `serverTime` when it sends; payloads carry what only the transaction knows.
 - `drops` → channel `drops`: drop lifecycle for workers (B10 new-drop alerts). Never forwarded to sockets.
+- `user.<user_id>` → channel `user:<user_id>` (B06): private events for one user's sockets only (`you`).
 
 Payloads are JSON without floats (the same rule as audit data) and must never hold PII (rule 11).
 """
@@ -26,12 +27,18 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.audit_hash import JsonValue, require_json
 
 DROPS_TOPIC: Final = "drops"
-_TOPIC = re.compile(r"^(drops|drop\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")
+_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_TOPIC = re.compile(rf"^(drops|drop\.{_UUID}|user\.{_UUID})$")
 _INSERT = text("INSERT INTO outbox (topic, payload) VALUES (:t, CAST(:p AS jsonb)) RETURNING id")
 
 
 def drop_topic(drop_id: uuid.UUID) -> str:
     return f"drop.{drop_id}"
+
+
+def user_topic(user_id: uuid.UUID) -> str:
+    """Private to one user (B06 `you` events): the gateway sends it only on that user's own sockets."""
+    return f"user.{user_id}"
 
 
 async def enqueue(conn: AsyncConnection, topic: str, payload: Mapping[str, JsonValue]) -> int:
