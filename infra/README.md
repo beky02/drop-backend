@@ -45,3 +45,19 @@ risk entirely; that's a B12 decision.
 - Rate limits live in Redis (`REDIS_URL`) with a per-process fallback when Redis is unreachable; the values are
   `RATE_LIMIT_*` settings (`app/shared/config.py`). A Redis outage is logged once per process
   (`ratelimit.redis_unavailable`).
+
+## Drop engine (B07, ADR-012)
+
+- Run **one active engine and one standby** (`python -m app.entrypoints.engine`, `DATABASE_URL` = the app role).
+  They elect a leader with the session-level advisory lock `pg_try_advisory_lock(42)`; the standby retries every
+  `ENGINE_STANDBY_POLL_S` (1 s) and takes over when the leader's session ends (a crash, a kill, a lost
+  connection). The engine refuses a database whose `deployment.env` isn't its `DROP_ENV`.
+- **Connect it directly to Postgres, or through a session-mode pool.** A transaction-mode pooler (pgbouncer
+  `pool_mode = transaction`) would hand the lock's server session to other clients: two leaders, or a lock that
+  never goes. Each engine holds `ENGINE_MAX_CONCURRENCY + 2` (+ 2 overflow) connections plus one for the lock.
+- Closes, starts and funding gates need Postgres only. The outbox relay needs Redis (`REDIS_URL`); while Redis is
+  down events wait in the outbox (one `relay_redis_unavailable` warning) and closes stay on time.
+- The engine logs `engine_leader_acquired` / `engine_leader_lock_lost` / `engine_leader_released` with its
+  `engine_id`; every transition it writes is audited with that id (`audit_log.data.engineId`), so a failover is
+  visible in both. Alert on `engine_action_busy` (lock timeouts) and on close drift (`drop.closed` audit
+  `driftMs`; TDD §10.2: alert above 1 s). B12 adds the dashboards and the failover runbook.

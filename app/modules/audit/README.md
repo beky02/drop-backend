@@ -14,3 +14,8 @@ Hash-chained `audit_log` writer (TDD §8.2). **Task:** B03 · **Status:** done.
 - Known limits (security review N2/N3): the hash is unkeyed SHA-256 and the app role can INSERT directly,
   so a compromised app role could append well-formed rows; and any session can hold the advisory key and
   stall writers until `lock_timeout`. A keyed HMAC or a SECURITY DEFINER writer would close both (follow-up).
+- `actors_of(conn, entity, entity_id, actions)` (B07): who did those actions to an entity, e.g. who created or
+  published a drop (that admin can't approve its cancellation: ADR-013).
+- B07 transitions audit as `ENGINE` (no actor id; `data.engineId` names the process) or `ADMIN` (the approving
+  admin; `data.requestedBy` and `data.approvalId`). Actions: `drop.funding_gate`, `drop.postponed`, `drop.started`,
+  `drop.closed`, `approval.requested`, `drop.paused`, `drop.resumed`, `drop.cancelled`.

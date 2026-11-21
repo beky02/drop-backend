@@ -17,3 +17,7 @@ Owns `free_tokens`. Import `app.modules.free_tokens.interface` only.
   checks `FREE_TOKENS_ENABLED` uncached first; migration 0004's trigger refuses a FREE_TOKEN bid while the flag
   is OFF (ADR-009 amendment). `count_usable_now(conn, user_id)` counts on the DB clock (the bidder's `you`).
   A token bid books no ledger entry and doesn't count toward the spend limits.
+- **B07:** `restore_for_bid(conn, user_id, bid_id, now)` gives back the token a cancelled drop's FREE_TOKEN bid
+  used: a new token valid 30 days (`grant_day` NULL), once per bid (`restores_bid_id` unique; migration 0005 checks
+  it is the bidder's token bid in a CANCELLED drop). It ignores the 3-held cap and `FREE_TOKENS_ENABLED` (plan
+  D5): it gives back what the user had; while the flag is OFF it simply can't be used.

@@ -44,3 +44,18 @@ postponed drop is rescheduled as a **new** drop (plan D14, B07).
 - `record_bid(conn, drop, seq=…, leader=…, deadline=…, last_hash=…, genesis=…)`: the projection after an
   accepted bid, guarded by `last_seq = seq - 1` and LIVE; fills `genesis_hash` once if the start didn't (B06
   plan D6; B07's start sets it).
+
+**Lifecycle** (B07, called by `modules/lifecycle`):
+- `lock_for_lifecycle` (`FOR UPDATE`, the whole row; read the DB clock after it) and the guarded writers
+  `mark_gate_checked`, `mark_postponed`, `mark_live`, `mark_closed` (`closed_at = deadline_at`, only if due),
+  `mark_phase_announced`, `mark_paused`, `mark_resumed`, `mark_cancelled`. Each names the status it leaves; the
+  caller holds the lock, so a miss is a bug (RuntimeError).
+- `due_work(conn, scheduled_until)`: every LIVE drop and the SCHEDULED ones starting by then (the engine's sweep),
+  unlocked.
+- `peek_for_command`: status and deadline with the DB clock, unlocked (an admin's request; the approval re-checks
+  under the lock). `admin_view`: any drop for admin responses.
+- Publish (B07 plan D3) needs `start_at` at least 30 minutes away (409 `INVALID_STATE`); create needs the same
+  (422 `guardrail.start_too_soon`) and `registrationOpensAt ≤ startAt − 30 min` (422
+  `guardrail.registration_after_funding_gate`): the funding gate counts registrations at T−30 min.
+- Migration 0005: `funding_checked_at`, `phase_soon_index`, `cancel_reason` (only on a CANCELLED drop), and
+  `drops_status_guard`: only the TDD §3.2 transitions (no POSTPONED → SCHEDULED; finals never go back to LIVE).

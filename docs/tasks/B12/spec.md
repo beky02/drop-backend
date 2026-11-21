@@ -38,6 +38,23 @@ Prove the system meets TDD §10 targets and is safe to pilot.
     (BALANCE: a BID_DEBIT of the same user, `ref_id = NEW.id`, amount `-fee`; FREE_TOKEN: the bidder's token,
     `used_bid_id = NEW.id`; the fee = `ladder[bid_number]`), if the hot-path budget allows it. The nightly
     invariants (`bid_debit_link`, `bid_fee_wrong`, `free_token_link`) detect it today.
+- From B07 (21 Nov 2026):
+  - Close latency here: p95 70 ms over 100 drops (spread deadlines), 146 ms for 100 drops sharing one deadline
+    (`build/close_latency.json`). Measure on the target hardware, and the close drift alert (TDD §10.2) from
+    `drop.closed` audit `driftMs`.
+  - A cancel or postpone runs in one transaction (TDD §5.3): 50 bidders / 189 refunds took ~0.7 s for the whole
+    approve request here. It locks every refunded wallet until commit; at launch size measure it, and if needed
+    batch it (CANCELLED first, refunds per user batch, idempotent per debit).
+  - Chaos: kill the engine (`tests/concurrency/test_engine_failover.py` does it with SIGKILL), fail over
+    Postgres (the leader's lock session dies: it steps down; the standby takes over), restart Redis (events wait,
+    closes don't). The engine must connect without a transaction-mode pooler (`infra/README.md`).
+  - Purge published outbox rows (a worker job), and OpenTelemetry on the engine (actions, BUSY, drift, relay lag).
+  - A refund can't push a balance past the ETB 2,000 hard ceiling (DB CHECK): if one would, the whole cancel or
+    postpone fails. Very unlikely (top-up cap + monthly limit); decide whether to handle it.
+  - Money hardening to consider next to the bid ↔ debit trigger: a `BEFORE INSERT` trigger refusing a
+    `DROP_CANCEL_REFUND` / `ENTRY_FEE_REFUND` outside a cancelled / postponed drop (the B07 invariant
+    `refund_without_cancel` detects it nightly; a trigger needs the older wallet tests' synthetic refs replaced).
+
 - Observability: OTel traces on bid path, Grafana dashboards + alerts from TDD §10.2.
 - Runbooks in `docs/runbooks/` (engine failover, payment mismatch, cancel a drop, restore backup).
 

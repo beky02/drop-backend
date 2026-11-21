@@ -34,6 +34,22 @@ Live updates for players and spectators that match `contracts/ws-events.schema.j
   - Join/leave are limited per user (20/min), so N accounts can still cause N × 20 `registered` events a
     minute on one drop: coalesce `registered` per drop (latest count) before fanning out.
 
+- From B07 (21 Nov 2026):
+  - The relay (`modules/outbox`, in the engine process) publishes each outbox row's payload **unchanged**:
+    `drop.<id>` → `drop:<id>`, `user.<id>` → `user:<id>`, `drops` → `drops`. Add `serverTime` and forward.
+    Delivery is at least once (a crash between PUBLISH and COMMIT republishes; an engine handover may briefly run
+    two relays, which split rows with `SKIP LOCKED`): dedupe on `seq` where the schema says so.
+  - New messages on `drop:<id>`: `started {seq 0, startedAt, deadlineAt, resetS}`, `phase.soon {nextPhaseIndex,
+    at, newResetS}` (once per boundary, 60 s ahead; again after a resume moved it), `paused {reason}`, `resumed
+    {deadlineAt, pausedTotalMs}`, `closed {closedAt, winnerHandle, totalBids, finalHash}` (`finalHash` = genesis
+    when there were no bids), `cancelled {reason}` and the new `postponed` (contract 0.5.0). `reason` is the
+    admin's public reason.
+  - No per-user `you` follows a cancel or a postpone: the client refetches `GET /drops/{id}/me` on `cancelled` /
+    `postponed`. Consider sending a fresh `you` to each registered socket of that drop (the balance changed).
+  - Snapshot of a PAUSED drop: compute the phase with `now = paused_at` (`core.clock` rule); `pausedTotalMs` =
+    `drops.paused_total_ms`. A POSTPONED / CANCELLED drop has no live clock. CLOSED is never stored: a finished
+    drop is AWARDED or NO_WINNER.
+
 ## Acceptance criteria
 1. Contract tests: every message type produced in tests validates against the schema.
 2. Spectator receives public events but no `you`.

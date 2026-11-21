@@ -18,6 +18,17 @@ Anyone can verify there was no tampering; ops and regulators get their reports.
   can't lower `spent_santim`. When disputes can book refunds, compute fees collected net from the ledger (debits
   minus the reversals that point at them), for the admin row and for the reports here.
 
+- From B07 (21 Nov 2026):
+  - `GET /drops/{id}/result` (D1–D4) is still not implemented: `cancelReason` = `drops.cancel_reason` (public,
+    the cancel request's reason), `refundedSantim` (for the caller) = their `ENTRY_FEE_REFUND` +
+    `DROP_CANCEL_REFUND` rows for the drop, `finalHash` = `last_bid_hash`, or `genesis_hash` for NO_WINNER
+    (the daily root includes NO_WINNER drops' genesis hashes).
+  - The ledger adjustment API (TDD §7.3 `/admin/v1/ledger`, PRD §8) builds on `modules/approvals`
+    (`request_adjustment`, `approve_adjustment`, then book `ADMIN_ADJUSTMENT` with `ref_id` = the approval id in the
+    approving transaction). Migration 0005 refuses anything else. (A1 if the console work lands there.)
+  - Dispute refunds stay `DISPUTE_REFUND`: the `refund_without_cancel` invariant flags a `DROP_CANCEL_REFUND` or
+    `ENTRY_FEE_REFUND` outside a cancelled / postponed drop.
+
 ## Acceptance criteria
 1. Verifier passes on a real closed drop and fails if any row is edited.
 2. Daily root reproducible from the per-drop final hashes.

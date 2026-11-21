@@ -42,3 +42,11 @@ Rules:
 - Every `BID_DEBIT` must have exactly one bid; `modules/invariants` checks this and the rest nightly.
 - `registrations.spent_santim` holds **bid fees only**; the contract's `spentSantim` is
   `entry_fee_santim + spent_santim`.
+- **B07 refunds of a spend:** `refund_spend(conn, user, amount, ENTRY_FEE_REFUND | DROP_CANCEL_REFUND, ref_type,
+  ref_id, "refund:<debit id>", reverses=<debit id>, charged_at=…)` books the reversal (`credit(..., reverses=)`:
+  same user, exact amount, matching type, once) **and** gives the spend-limit room back on the day and month of
+  `charged_at` (plan D4; `limits.give_back_counters`). A replay books nothing and gives nothing back twice. No
+  savepoint: for transactions that roll back on any error (cancel, postpone).
+- **B07 `ADMIN_ADJUSTMENT`:** needs an APPROVED approval (`modules/approvals`) for the same user and signed amount,
+  approved by another admin, as `ref_id` (`ref_type ADMIN`); one entry per approval (migration 0005 trigger and
+  unique index). Still never flag-gated.

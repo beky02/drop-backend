@@ -21,6 +21,12 @@ nightly"). **Task:** B03.
 | `bid_hash_chain` | error | seqs 1..n, each `prev_hash` = previous `hash` (seq 1 = `genesis_hash` when set), each `hash` recomputes with `core.hashchain.hn` (TDD) ; `deadline_after` never decreases; B06: `accepted_at` never decreases and is before the previous bid's `deadline_after` |
 | `free_token_link` | error | B06: a used token belongs to a FREE_TOKEN bid of its owner that names it, and a token bid's token is the bidder's |
 | `audit_hash_chain` | error | `audit_log` chain verifies (`audit.verify_chain`) |
+| `award_missing` | error | B07: AWARDED / FULFILLED / FORFEITED drops have their award, nothing else has one; NO_WINNER had no bids |
+| `close_time_wrong` | error | B07: a finished drop has `closed_at = deadline_at` (and its award agrees) |
+| `cancel_refund_missing` | error | B07: a CANCELLED drop refunded every BID_DEBIT, REFUNDED every registration, gave back every token bid's token |
+| `postpone_refund_missing` | error | B07: a POSTPONED drop REFUNDED every registration and has no bids |
+| `refund_without_cancel` | error | B07: a DROP_CANCEL_REFUND only for a CANCELLED drop, an ENTRY_FEE_REFUND only for a CANCELLED or POSTPONED one |
+| `restored_token_link` | error | B07: a restored token replaces its owner's FREE_TOKEN bid in a CANCELLED drop |
 | `balance_above_cap` | warning | balance > ETB 1,000 (refunds may do this, plan K1) |
 
 Violations hold internal ids and counts only, never PII. Imports: `app.core`, `audit.interface`.

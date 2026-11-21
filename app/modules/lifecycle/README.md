@@ -1,0 +1,25 @@
+# modules/lifecycle
+
+The drop lifecycle of TDD §3.2 / §5.3: funding gate, postpone, start, close, `phase.soon`, and the approved
+pause / resume / cancel. **Task:** B07 · **Status:** done. No tables of its own: it orchestrates the owners
+(drops, registrations, bids, wallet, free_tokens, awards, audit) through their interfaces. Import
+`app.modules.lifecycle.interface` only. Used by the engine process (`app/entrypoints/engine.py`, ADR-012) and the
+admin commands (`modules/admin`, ADR-013).
+
+Every transition is one transaction: `drops … FOR UPDATE` → the DB clock **after** the lock → re-check with
+`core.lifecycle` → writes in the lock order drop → registration → wallet → spend_counters (users in id order) →
+new free_tokens rows → outbox → audit (last). No network calls. Two engines at once are safe: whoever gets the row
+first decides; the other finds nothing to do.
+
+| Function | When | What |
+|---|---|---|
+| `check_funding` | SCHEDULED, gate not run, `now ≥ start_at − 30 min` | ACTIVE registrations ≥ `min_registrations` → `funding_checked_at` (once). Else POSTPONED: every paid entry refunded (`wallet.refund_spend(ENTRY_FEE_REFUND, …)`, limit room back: plan D4), registrations REFUNDED, `postponed` + `drop.postponed`. Audited either way. |
+| `start_drop` | SCHEDULED, `now ≥ start_at` | A gate that never ran runs first (may postpone). LIVE, `started_at = now`, `deadline_at = core.clock.start_deadline`, `genesis_hash` = `h0` (kept if a bid filled it), `phase_soon_index = 0`; `started`; audit with `lateByMs`. |
+| `close_in` / `close_due` | LIVE, `now ≥ deadline_at` | TDD §5.3: `closed_at = deadline_at`; no bids → NO_WINNER (final hash = genesis); else the `seq = last_seq` bid wins: `awards` row (`claim_deadline` + 14 d), AWARDED (final hash = `last_bid_hash`). CLOSED is never stored (plan D7). `closed {closedAt, winnerHandle, totalBids, finalHash}` + `drop.closed`; audit with `driftMs`. Not due → returns the deadline it saw (the timer re-arms). |
+| `announce_phase` | LIVE | `core.lifecycle.phase_soon`: the next boundary before the safety stop, ≤ 60 s away, not announced (`phase_soon_index`) → `phase.soon {nextPhaseIndex, at, newResetS}`. No audit. |
+| `due_work` | the engine's tick | Unlocked: what is due before `now + horizon` (starts, gates, closes, announcements) with DB due times. |
+| `run_action` | the engine | One action in its own transaction, 5 s `lock_timeout`; a 55P03 → `BUSY` (retried next tick). |
+| `lock`, `command_problem`, `apply_command`, `write_command_audit` | admin (approved) | Pause: LIVE before the deadline → PAUSED, `paused {reason}`. Resume: PAUSED → LIVE with `core.clock.resume_deadline` (the pause excluded, capped at the new safety stop), `phase_soon_index` = the current phase, `resumed {deadlineAt, pausedTotalMs}`. Cancel: SCHEDULED, PAUSED, or LIVE before the deadline → CANCELLED (`cancel_reason`), every entry fee and BALANCE bid fee refunded (`ENTRY_FEE_REFUND`, `DROP_CANCEL_REFUND` naming their debits), a new 30-day token per FREE_TOKEN bid, registrations REFUNDED (`bids_used` / `spent_santim` kept), `cancelled {reason}` + `drop.cancelled`. Past the deadline → 409 `INVALID_STATE` (the closer awards it: plan D10). The audit row (both admins, the approval) is written by the caller, last. |
+
+Events never hold PII; handles only in `closed.winnerHandle` (the hashed snapshot). No per-user `you` on cancel or
+postpone: clients refetch `/drops/{id}/me` on `cancelled` / `postponed`.

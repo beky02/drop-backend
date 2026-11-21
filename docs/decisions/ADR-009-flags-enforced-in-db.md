@@ -38,7 +38,7 @@ Rules for the trigger functions: `SET search_path = pg_catalog, pg_temp`, schema
 - `FREE_TOKENS_ENABLED` and `PRIZE_FULFILLMENT_ENABLED` don't move ETB and stay app-enforced. B04 may add
   the same kind of trigger on `free_tokens` / `bids` (`paid_with = 'FREE_TOKEN'`) if it wants parity.
 
-## Amendment: `ADMIN_ADJUSTMENT` needs an approval (21 Nov 2026)
+## Amendment: `ADMIN_ADJUSTMENT` needs an approval (21 Nov 2026) · implemented in B07 (migration 0005, ADR-013)
 Settles decision 1 in `docs/tasks/B04/report.md` (money review MEDIUM). `ADMIN_ADJUSTMENT` stays outside the
 flags (corrections must work with the flags off), but with only the B04 guards the app role could insert a
 positive one and mint money that `RETURN_TO_TELEBIRR_DEBIT` then pays out.

@@ -29,4 +29,7 @@ Daily/monthly spend limits (Africa/Addis_Ababa), raise-after-24h, breaks; spend 
   - That's safe because a lowered limit may already be below today's spend.
   - The only visible effect is that the `PUT` response can miss that one charge; the next `/me` shows it.
 - `excluded_until` is for ops-imposed exclusions. No B04 endpoint sets it.
-- Not decided yet (plan K7, B07): whether refunds give counter room back. `charge_counters` only adds.
+- **Refunds give the room back** (B03 K7, settled by B07 plan D4): `give_back_counters(conn, user_id, amount,
+  charged_at)` takes a refunded charge back off the Addis day and month it was charged to (`charged_at` = the
+  `now` the charge used: a bid's `accepted_at`, a registration's `registered_at`), floored at 0, after the wallet
+  lock. Only `wallet.refund_spend` calls it (cancel, postpone). `/me` today's spend goes down after a refund.
