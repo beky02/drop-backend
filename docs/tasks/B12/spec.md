@@ -63,3 +63,12 @@ Prove the system meets TDD §10 targets and is safe to pilot.
 2. Every chaos scenario ends with zero invariant violations.
 3. Runbooks reviewed by Bereket.
 4. The B04 launch blockers are closed. The signup burst gives no 5xx other than 503 + `Retry-After`, and the drop's bid p95 stays within target. If the audit lock is the bottleneck, the gap plan moves consent and reuse audits to the outbox.
+
+- From the B07 reviews (21 Nov 2026):
+  - Alert on `engine_work_overdue` (a standby sees work overdue > 10 s: a hung leader, or an action failing every
+    tick) and on repeated `engine_action_failed` for one drop. Known case: a postpone or cancel whose refund would
+    push a balance past the ETB 2,000 hard ceiling fails every tick (a cancel answers 409 `BALANCE_CAP` to the
+    approving admin); the drop stays SCHEDULED with its fees held until someone acts.
+  - Optional: a 0005-style trigger that `deadline_at` never decreases (today the code and `core.clock` keep it so;
+    test helpers that backdate times would need the migrator role).
+  - Redis TLS (`rediss://`) for the private `user:<id>` events if Redis is reachable beyond the app's network.

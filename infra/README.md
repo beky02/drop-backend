@@ -55,8 +55,20 @@ risk entirely; that's a B12 decision.
 - **Connect it directly to Postgres, or through a session-mode pool.** A transaction-mode pooler (pgbouncer
   `pool_mode = transaction`) would hand the lock's server session to other clients: two leaders, or a lock that
   never goes. Each engine holds `ENGINE_MAX_CONCURRENCY + 2` (+ 2 overflow) connections plus one for the lock.
+- **The lock session ends itself when its leader is gone** (review): it starts with TCP keepalives (5 s idle, 2 s
+  interval, 3 probes), `tcp_user_timeout` 10 s and `idle_session_timeout` = `ENGINE_LOCK_IDLE_TIMEOUT_S` (30 s;
+  every tick runs a statement on it). So Postgres frees lock 42 within about 10-15 s when the leader's host drops
+  off the network, and within that timeout when the leader process hangs; the standby takes over. The keepalive
+  settings need a TCP connection to Postgres itself (not a Unix socket, not a proxy that answers for it).
+- A standby that sees work overdue by more than 10 s logs `engine_work_overdue` (every 30 s at most) with the pid
+  and role of the session holding lock 42: alert on it. Any role can take an advisory lock, so a stray session on
+  key 42 blocks every engine; `SELECT pg_terminate_backend(<pid>)` ends it.
 - Closes, starts and funding gates need Postgres only. The outbox relay needs Redis (`REDIS_URL`); while Redis is
-  down events wait in the outbox (one `relay_redis_unavailable` warning) and closes stay on time.
+  down events wait in the outbox (one `relay_redis_unavailable` warning, with the error type: an outage, or an
+  auth / ACL / TLS problem) and closes stay on time.
+- **Redis carries private events** (`user:<id>`: balance, spend, limits). Production refuses a `REDIS_URL` that
+  isn't set explicitly or has no credentials; use TLS (`rediss://`) too unless Redis is on a private network only
+  the API, gateway and engine reach.
 - The engine logs `engine_leader_acquired` / `engine_leader_lock_lost` / `engine_leader_released` with its
   `engine_id`; every transition it writes is audited with that id (`audit_log.data.engineId`), so a failover is
   visible in both. Alert on `engine_action_busy` (lock timeouts) and on close drift (`drop.closed` audit

@@ -33,3 +33,6 @@ Daily/monthly spend limits (Africa/Addis_Ababa), raise-after-24h, breaks; spend 
   charged_at)` takes a refunded charge back off the Addis day and month it was charged to (`charged_at` = the
   `now` the charge used: a bid's `accepted_at`, a registration's `registered_at`), floored at 0, after the wallet
   lock. Only `wallet.refund_spend` calls it (cancel, postpone). `/me` today's spend goes down after a refund.
+
+- `give_back_counters` logs `limits.give_back_clipped` (user id and periods) when a counter held less than the
+  refund and was floored at 0 (money review).

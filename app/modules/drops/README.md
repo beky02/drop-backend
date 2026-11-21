@@ -59,3 +59,7 @@ postponed drop is rescheduled as a **new** drop (plan D14, B07).
   `guardrail.registration_after_funding_gate`): the funding gate counts registrations at T−30 min.
 - Migration 0005: `funding_checked_at`, `phase_soon_index`, `cancel_reason` (only on a CANCELLED drop), and
   `drops_status_guard`: only the TDD §3.2 transitions (no POSTPONED → SCHEDULED; finals never go back to LIVE).
+
+- B07 review: `mark_cancelled(conn, drop_id, reason, now)` refuses a LIVE drop whose deadline has passed (the
+  writer, not only the command check) and a reason with personal data; `cancel_reason` is final once set
+  (`drops_cancel_reason_frozen`, 0005). POSTPONED drops are listed under `results`.

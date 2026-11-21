@@ -1,6 +1,7 @@
 # B07 — Drop engine — plan
 
-**Branch:** `task/B07` (from `main` e232bc4) · **Status:** approved 21 Nov 2026 as written (recommended option for D1–D19).
+**Branch:** `task/B07` (from `main` e232bc4) · **Status:** approved 21 Nov 2026 as written (recommended option for D1–D19);
+review-driven changes after approval in §7 (D20–D29), each open to veto.
 **Sources:** `spec.md`; TDD §0, §1.1–1.3, §3.2–3.4, §4 (`drops`, `awards`, `free_tokens`, `outbox`, `audit_log`),
 §4.1, §5.1, §5.3, §5.4, §6.2, §7.3, §8.1, §10.1–10.3, §11.2; PRD §4.3, §4.5, §4.6, §5.4, §7.2, §8, §9; CLAUDE.md
 rules 1–11; ADR-002, -003, -006, -008, -009 (both amendments), -010, -011; B02 plan C8, B03 plan K7, B04 report
@@ -446,3 +447,22 @@ the 30-day restored token, lock 42, and the 5 s lifecycle `lock_timeout`.
   runbook; an optional spend-counter invariant (counters = net spend per period).
 - **A1 / B11:** the ledger adjustment API on `approvals` (D18).
 - **Ops:** one engine leader plus a standby, each with a direct (session-mode) DB connection.
+
+## 7. After approval: changes from the four reviews (21 Nov 2026)
+
+The reviewer agents (`ledger-money`, `concurrency-clock`, `security-privacy`, `contract-keeper`) found no HIGH
+issue in the money, locking or security code, and one HIGH in the contract (D20). These decisions were made
+while addressing their findings. None was in the approved plan, so each is listed here to be vetoed.
+
+| # | Topic | Finding | Decision |
+|---|---|---|---|
+| D20 | WS `seq` dedupe | contract HIGH: the schema's blanket "clients dedupe on seq" would throw away `closed`, `paused`, `cancelled` and a re-sent `phase.soon`: every lifecycle message carries the last bid's seq. TDD §5.4 says "clients dedupe on `seq`". | Contract 0.5.0: only `bid` messages are deduped and gap-checked on seq; lifecycle messages are always applied (re-`sub` when one disagrees with the client's state). TDD §5.4's sentence is read as being about bids, as B05 and B06 already did for `registered` and `you`. |
+| D21 | Where POSTPONED is listed | contract MEDIUM: POSTPONED is final (D2), but `upcoming` listed it, so postponed drops (start passed) sort first there forever. | `results` lists it with the other final statuses. **Product call**; the alternative is to keep it in `upcoming` until its start time. |
+| D22 | `isLeader` on a cancelled drop | contract LOW: it stayed true for the last bidder. | Always false on a CANCELLED drop. |
+| D23 | One pending request per drop and command (D8) | security MEDIUM: one admin, or a stolen admin token, can hold the pause or cancel of a drop for everyone, with no way to withdraw it. | One PENDING request per drop, command and **requester**. Applying one sets the others for that command aside (`SUPERSEDED`), so none of them applies a stale intent later. |
+| D24 | Personal data in reasons | security LOW: bypasses of the B05 rule (commas, stars, wide spaces, full-width digits or `＠`, "(at)", links, bidi or NUL characters); the reason is now public. | One check (`redaction.public_text_problem`: NFKC first) in the API, in `approvals` and in the cancel writer. A NUL is a 422 now, not a 500. |
+| D25 | A leader that disappears without closing its connection | concurrency MEDIUM, security LOW: no keepalive, so the session (and lock 42) could outlive a frozen or unplugged leader for about 2 h. | The lock session starts with TCP keepalives, `tcp_user_timeout` 10 s and `idle_session_timeout` = the new `ENGINE_LOCK_IDLE_TIMEOUT_S` (30 s; at least 3 ticks). The lock check has a time limit. A hanging unlock drops the session. A standby logs `engine_work_overdue` with the lock holder's pid. Timers use the monotonic clock. |
+| D26 | Approval times and lifetimes | money and security LOW | `requested_at` and `approved_at` must be the DB clock (within a minute); a request is open for at most 24 h (DB CHECK and the service). An `ADMIN_ADJUSTMENT` is booked before its approval expires. `cancel_reason` is final once set. A nightly `admin_adjustment_unapproved` invariant. |
+| D27 | Redis in production | security LOW: the relay now publishes private `user:<id>` events. | Production refuses a `REDIS_URL` that isn't set explicitly or has no credentials. TLS is recommended (infra README), not enforced. |
+| D28 | Migration 0005 edited after it was first written | — | 0005 is unmerged and has only run in throwaway Testcontainers databases, so it was changed in place rather than adding a 0006. CLAUDE.md's rule covers applied migrations. A local dev database that already ran the old 0005 needs `alembic downgrade 0004_bids` and then `upgrade head`. |
+| D29 | D9 with only two admins | security LOW: when one admin creates a drop and the other publishes it, neither may approve its cancel. | Kept as approved (both acts are barred). Documented in ADR-013: keep at least three ADMIN/OPS accounts, or have one admin create and publish. Relaxing D9 to one act is a **product call**. |
