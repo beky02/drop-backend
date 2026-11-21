@@ -144,6 +144,9 @@ class Settings(BaseSettings):
     gateway_client_msg_window_s: float = Field(default=10.0, ge=0.1, le=600)
     gateway_send_queue_max: int = Field(default=256, ge=8, le=100_000)  # per socket; full → 1013
     gateway_read_concurrency: int = Field(default=8, ge=1, le=64)  # snapshot, `you` and recount reads at once
+    # A cached snapshot serves new sockets only this long after its read began: an opt-out of the phone mask
+    # sends no event, so this bounds how long a hidden number can still show in new snapshots (plan D10).
+    gateway_snapshot_cache_ms: int = Field(default=1000, ge=0, le=10_000)
     # Validate every outgoing message against ws-events.schema.json (plan D15). None → on in dev and test.
     # jsonschema is a dev dependency, so staging and production refuse it.
     gateway_validate_outgoing: bool | None = None

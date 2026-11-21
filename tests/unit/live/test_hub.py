@@ -160,6 +160,23 @@ async def test_snapshot_cache_is_never_older_than_the_socket(rig: Rig) -> None:
     assert c.transport.of("snapshot")[0]["seq"] == 1
 
 
+async def test_a_cached_snapshot_expires() -> None:
+    """An opt-out of the phone mask sends no event: the cache's age bounds how long new sockets can still be
+    served a snapshot read before it (plan D10)."""
+    r = Rig(gateway_snapshot_cache_ms=50)
+    a, b = await r.client(), await r.client()
+    await a.sub()
+    await b.sub()
+    assert r.source.snapshot_reads == 1  # fresh: shared
+    await asyncio.sleep(0.08)
+    c = await r.client()
+    await c.sub()
+    assert r.source.snapshot_reads == 2  # too old: read again
+    for x in r.clients:
+        x.leave()
+    await r.hub.aclose()
+
+
 async def test_a_connect_storm_costs_one_read(rig: Rig) -> None:
     clients = [await rig.client() for _ in range(30)]
     rig.source.hold()

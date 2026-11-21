@@ -111,6 +111,7 @@ class DropState:
     epoch: int = 0
     cache: PublicSnapshot | None = None
     cache_epoch: int = -1
+    cache_read_at: float = 0.0  # monotonic ms when the cached snapshot's read began
     inflight: tuple[int, asyncio.Future[PublicSnapshot | None]] | None = None
     bid_timer: asyncio.TimerHandle | None = None
     registered_timer: asyncio.TimerHandle | None = None
@@ -383,7 +384,16 @@ class Hub:
         return out.seq < snap.seq  # lifecycle: a bid committed after it, so the snapshot shows its effect
 
     async def _snapshot(self, state: DropState, attach_epoch: int) -> PublicSnapshot | None:
-        if state.cache is not None and state.cache_epoch >= attach_epoch:
+        """A snapshot whose read began at or after `attach_epoch`: the cached one (if no message arrived since
+        its read began, and it is younger than `GATEWAY_SNAPSHOT_CACHE_MS`: an opt-out sends no event, so the
+        age bounds how long a hidden number can still show), one in flight, or a new read."""
+        started = self._mono()
+        max_age = self._settings.gateway_snapshot_cache_ms
+        if (
+            state.cache is not None
+            and state.cache_epoch >= attach_epoch
+            and started - state.cache_read_at <= max_age
+        ):
             return state.cache
         if state.inflight is not None and state.inflight[0] >= attach_epoch:
             return await asyncio.shield(state.inflight[1])
@@ -398,7 +408,7 @@ class Hub:
                 return
             result = task.result()
             if result is not None and epoch >= state.cache_epoch:
-                state.cache, state.cache_epoch = result, epoch
+                state.cache, state.cache_epoch, state.cache_read_at = result, epoch, started
 
         read.add_done_callback(done)
         return await asyncio.shield(read)
