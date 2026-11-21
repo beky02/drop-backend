@@ -1,8 +1,16 @@
 # modules/audit
 
-Hash-chained audit_log writer.
+Hash-chained `audit_log` writer (TDD §8.2). **Task:** B03 · **Status:** done.
 
-**Task:** B03 · **Status:** stub (B01).
-
-Layout when implemented: `router.py schemas.py service.py repo.py events.py interface.py tests/`.
-Other modules may import only `app.modules.audit.interface` and `app.modules.audit.events`.
+- `write(conn, *, actor_type, actor_id, action, entity, entity_id, data=None, ip=None) -> id`: inside the
+  caller's transaction, as its **last** lock. A transaction-level advisory lock (`AUDIT_LOCK_KEY`) serialises
+  writers, so the chain never forks. Never call it on the bid hot path.
+- `verify_chain(conn) -> list[int]`: ids whose link or hash fails (`modules/invariants` runs it nightly).
+- Hash: `core.audit_hash.audit_hash` (canonical JSON, `at` in ms). `data` is JSON without floats and must
+  never hold PII (rule 11): ids, codes and santim amounts only.
+- `audit_log` is append-only (grants + trigger).
+- `write()` rejects `data` that `app.shared.redaction.scrub` would change (phone numbers, sensitive keys).
+- Write audit as the **last statement before commit**: the global advisory lock is held until commit.
+- Known limits (security review N2/N3): the hash is unkeyed SHA-256 and the app role can INSERT directly,
+  so a compromised app role could append well-formed rows; and any session can hold the advisory key and
+  stall writers until `lock_timeout`. A keyed HMAC or a SECURITY DEFINER writer would close both (follow-up).

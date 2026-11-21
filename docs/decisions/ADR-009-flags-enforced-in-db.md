@@ -1,0 +1,39 @@
+# Paid feature flags are enforced inside the database
+
+**Status:** accepted · 21 Nov 2026 · settles decision 1 in `docs/tasks/B03/report.md` · implemented in **B04**
+
+## Decision
+A new migration (B04, `0002_…`; 0001 is not edited) adds `BEFORE INSERT` triggers that read
+`public.feature_flags` and refuse money movement while the matching flag is OFF:
+
+| Insert | Requires |
+|---|---|
+| `ledger_entries` with type `BID_DEBIT` or `ENTRY_FEE_DEBIT` | `PAID_BIDDING_ENABLED` |
+| `topup_orders` (new order) | `TOPUP_ENABLED` |
+
+Never gated: refunds and reversals (`ENTRY_FEE_REFUND`, `DROP_CANCEL_REFUND`, `DISPUTE_REFUND`,
+`RETURN_REVERSAL`), `RETURN_TO_TELEBIRR_DEBIT`, `ADMIN_ADJUSTMENT`, and `TOPUP_CREDIT` itself. Users must
+always be able to get money back, and an order paid at telebirr while the flag was ON must still be credited
+when its notify arrives after the flag was turned OFF. `TEST_CREDIT` keeps its own environment guard.
+
+Rules for the trigger functions: `SET search_path = pg_catalog, pg_temp`, schema-qualified table names,
+**fail closed** (a missing flag row counts as OFF), a dedicated SQLSTATE that the app maps to `FLAG_OFF`.
+
+## Why
+- Rule 9: "with paid flags off, no ETB can move, even via direct API calls". Checking the flags only in
+  callers relies on every future code path remembering to check.
+- TDD §5.2 reads the flag before the transaction, and §11.2 caches flags for 5 s. A flag switched OFF
+  mid-request (the kill switch) could still let a debit through. The trigger reads the committed flag
+  inside the money transaction itself.
+- The app role has only SELECT on `feature_flags` (B03 grants), so it can't turn a flag on to get past the
+  trigger.
+
+## Consequences
+- The app keeps its cached pre-transaction check for cheap rejections and the right UX; the database is
+  the authority. A trigger rejection must surface as `FLAG_OFF`, not a 500.
+- One primary-key lookup per paid ledger insert on the bid hot path (well inside the 5 ms budget).
+- Dev, seed and tests switch flags ON explicitly as the migrator (a dev-only helper that refuses in
+  production). Tests must also cover the flags-OFF path: direct app-role inserts fail, while refunds and
+  returns still succeed.
+- `FREE_TOKENS_ENABLED` and `PRIZE_FULFILLMENT_ENABLED` don't move ETB and stay app-enforced. B04 may add
+  the same kind of trigger on `free_tokens` / `bids` (`paid_with = 'FREE_TOKEN'`) if it wants parity.

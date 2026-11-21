@@ -1,0 +1,96 @@
+"""Database access: one async engine per process, `tx()` for write transactions, `db_now()` for time.
+
+Rules (CLAUDE.md 2, 3):
+- Every auction/money decision runs inside `async with tx() as conn:` (READ COMMITTED; every row a decision
+  depends on is locked with `SELECT … FOR UPDATE`, lock order drop → registration → wallet →
+  spend_counters → audit).
+- Time for those decisions comes from `await db_now(conn)` (`clock_timestamp()`), never `datetime.now()`.
+- No network calls inside a transaction. Services take `conn` and never commit; the `tx()` owner does.
+- `snapshot()` is a REPEATABLE READ, READ ONLY transaction for cross-table checks (invariants, reports):
+  every query in it sees the same committed state.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+
+from app.shared.config import get_settings
+
+LOCK_TIMEOUT = "2s"  # a stuck lock surfaces as an error instead of a pile-up of waiting requests
+
+_engine: AsyncEngine | None = None
+
+
+def create_engine(url: str, *, pool_size: int = 10, max_overflow: int = 10) -> AsyncEngine:
+    return create_async_engine(
+        url,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_pre_ping=True,
+        isolation_level="READ COMMITTED",
+    )
+
+
+def get_engine() -> AsyncEngine:
+    """The process-wide engine for the app role (`DATABASE_URL`), created on first use."""
+    global _engine
+    if _engine is None:
+        _engine = create_engine(get_settings().database_url)
+    return _engine
+
+
+async def dispose_engine() -> None:
+    global _engine
+    if _engine is not None:
+        await _engine.dispose()
+        _engine = None
+
+
+@asynccontextmanager
+async def tx(engine: AsyncEngine | None = None) -> AsyncIterator[AsyncConnection]:
+    """A READ COMMITTED transaction: commits on normal exit, rolls back on any exception."""
+    async with (engine or get_engine()).begin() as conn:
+        await conn.execute(text(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'"))
+        yield conn
+
+
+@asynccontextmanager
+async def snapshot(engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
+    """A REPEATABLE READ, READ ONLY transaction: one consistent view across all queries."""
+    async with engine.connect() as conn:
+        conn = await conn.execution_options(isolation_level="REPEATABLE READ")
+        async with conn.begin():
+            await conn.execute(text("SET TRANSACTION READ ONLY"))
+            yield conn
+
+
+class DeploymentEnvMismatchError(RuntimeError):
+    """The database's `deployment.env` (TEST_CREDIT guard) disagrees with this process's DROP_ENV."""
+
+
+async def assert_deployment_env(conn: AsyncConnection, expected: str) -> None:
+    """Refuse to run against a DB recorded for another environment (e.g. prod restored from staging)."""
+    env = (await conn.execute(text("SELECT env FROM deployment"))).scalar_one_or_none()
+    if env != expected:
+        raise DeploymentEnvMismatchError(f"database deployment.env={env!r} but DROP_ENV={expected!r}")
+
+
+async def db_now_ms(conn: AsyncConnection) -> datetime:
+    """`db_now` floored to the millisecond: use it for every clock column (they are CHECKed ms-aligned)."""
+    value = (await conn.execute(text("SELECT date_trunc('milliseconds', clock_timestamp())"))).scalar_one()
+    if not isinstance(value, datetime) or value.tzinfo is None:  # pragma: no cover - asyncpg contract
+        raise TypeError("clock_timestamp() did not return an aware datetime")
+    return value
+
+
+async def db_now(conn: AsyncConnection) -> datetime:
+    """The database clock (`clock_timestamp()`, advances within a transaction). Aware UTC datetime."""
+    value = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
+    if not isinstance(value, datetime) or value.tzinfo is None:  # pragma: no cover - asyncpg contract
+        raise TypeError("clock_timestamp() did not return an aware datetime")
+    return value

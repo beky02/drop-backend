@@ -23,6 +23,7 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+asyncpg://drop_app:drop@localhost:5432/drop"
     database_migrator_url: str = "postgresql+asyncpg://drop_migrator:drop@localhost:5432/drop"
+    database_readonly_url: str = "postgresql+asyncpg://drop_readonly:drop@localhost:5432/drop"
     redis_url: str = "redis://localhost:6379/0"
 
     jwt_private_key_path: Path | None = None
@@ -56,6 +57,10 @@ class Settings(BaseSettings):
                 raise ValueError("TELEBIRR_MODE must be 'real' in production")
             if self.sms_mode != "gateway":
                 raise ValueError("SMS_MODE must be 'gateway' in production")
+            for name in ("database_url", "database_migrator_url", "database_readonly_url"):
+                url = getattr(self, name)
+                if name not in self.model_fields_set or ":drop@" in url or "@localhost" in url:
+                    raise ValueError(f"{name.upper()} must be set explicitly in production (no dev default)")
         return self
 
 

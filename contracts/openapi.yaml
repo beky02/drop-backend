@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.1.1
+  version: 0.1.2
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -989,7 +989,13 @@ components:
       required: [balanceSantim, balanceCapSantim, freeTokens, todaySpentSantim, dailyLimitSantim]
       properties:
         balanceSantim: { type: integer }
-        balanceCapSantim: { type: integer, example: 100000 }
+        balanceCapSantim:
+          type: integer
+          example: 100000
+          description: >-
+            Cap on new money (top-ups, admin credits). Refunds and reversals of money the user already had
+            may push balanceSantim above it (hard ceiling 200000), so never assume balanceSantim <= cap:
+            clamp progress bars and treat a negative "cap - balance" top-up room as 0.
         freeTokens: { type: integer }
         todaySpentSantim: { type: integer }
         dailyLimitSantim: { type: integer }

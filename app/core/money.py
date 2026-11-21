@@ -34,3 +34,10 @@ def format_etb(santim: Santim) -> str:
     sign = "-" if value < 0 else ""
     cents = f".{frac:02d}" if frac else ""
     return f"{sign}ETB {whole:,}{cents}"
+
+
+# PRD §6: "Maximum DROP balance: ETB 1,000". New money (top-ups, test credits, admin credits) may not push a
+# balance above it. Refunds and reversals may, up to the hard ceiling (B03 plan K1); the DB CHECK on
+# `wallets.balance_santim` enforces the ceiling as a backstop.
+BALANCE_CAP_SANTIM: Final = Santim(100_000)
+BALANCE_HARD_CEILING_SANTIM: Final = Santim(200_000)

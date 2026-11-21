@@ -41,6 +41,22 @@ def test_settings_read_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert Settings(_env_file=None).redis_url == "redis://example:6380/2"
 
 
+def test_production_requires_explicit_db_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DROP_ENV", "production")
+    monkeypatch.setenv("TELEBIRR_MODE", "real")
+    monkeypatch.setenv("SMS_MODE", "gateway")
+    with pytest.raises(ValidationError, match="DATABASE_URL"):
+        Settings(_env_file=None)
+    for name in ("DATABASE_URL", "DATABASE_MIGRATOR_URL", "DATABASE_READONLY_URL"):
+        monkeypatch.setenv(name, "postgresql+asyncpg://u:s3cret@db.internal:5432/drop")
+    assert Settings(_env_file=None).drop_env == "production"
+    monkeypatch.setenv(
+        "DATABASE_READONLY_URL", "postgresql+asyncpg://drop_readonly:drop@db.internal:5432/drop"
+    )
+    with pytest.raises(ValidationError, match="DATABASE_READONLY_URL"):
+        Settings(_env_file=None)
+
+
 def test_production_refuses_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DROP_ENV", "production")
     monkeypatch.setenv("TELEBIRR_MODE", "mock")

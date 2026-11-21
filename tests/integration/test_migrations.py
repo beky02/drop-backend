@@ -1,0 +1,286 @@
+"""B03 criterion 1: `alembic upgrade head` on an empty DB, and `downgrade base` leaves nothing behind."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from alembic import command
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from tests._db import DbUrls, alembic_config
+
+pytestmark = pytest.mark.slow
+
+EXPECTED_COLUMNS: dict[str, set[str]] = {
+    # TDD §4
+    "users": {
+        "id",
+        "telebirr_open_id",
+        "msisdn",
+        "display_name",
+        "handle",
+        "kyc_level",
+        "dob",
+        "status",
+        "consent_version",
+        "consent_at",
+        "created_at",
+        # §4.1
+        "locale",
+        "show_masked_phone",
+        "reminders_enabled",
+        "sms_reminders",
+        "new_drop_alerts",
+    },
+    "user_limits": {
+        "user_id",
+        "daily_limit_santim",
+        "monthly_limit_santim",
+        "pending_daily_limit_santim",
+        "pending_monthly_limit_santim",
+        "pending_effective_at",
+        "break_until",
+        "excluded_until",
+    },
+    "spend_counters": {"user_id", "period", "spent_santim"},
+    "products": {
+        "id",
+        "name",
+        "specs",
+        "condition",
+        "cost_santim",
+        "reference_price_santim",
+        "reference_evidence",
+        "stock",
+        "created_at",
+        "retailer_reference",
+    },
+    "drops": {
+        "id",
+        "product_id",
+        "status",
+        "registration_opens_at",
+        "start_at",
+        "fee_ladder_santim",
+        "phases",
+        "max_duration_s",
+        "min_registrations",
+        "started_at",
+        "deadline_at",
+        "paused_at",
+        "paused_total_ms",  # ADR-008
+        "last_seq",
+        "leader_user_id",
+        "last_bid_hash",
+        "closed_at",
+        "version",
+        "entry_fee_santim",  # §4.1
+        "genesis_hash",
+    },  # plan K8
+    "registrations": {
+        "drop_id",
+        "user_id",
+        "registered_at",
+        "bids_used",
+        "spent_santim",
+        "entry_fee_santim",
+        "entry_ledger_entry_id",
+        "status",
+    },
+    "bids": {
+        "id",
+        "drop_id",
+        "seq",
+        "user_id",
+        "bid_number",
+        "fee_santim",
+        "paid_with",
+        "ledger_entry_id",
+        "free_token_id",
+        "accepted_at",
+        "deadline_after",
+        "prev_hash",
+        "hash",
+        "handle",
+    },  # B02 C9
+    "bid_attempts": {
+        "id",
+        "drop_id",
+        "user_id",
+        "idempotency_key",
+        "expected_bid_number",
+        "outcome",
+        "reason",
+        "bid_id",
+        "received_at",
+        "decided_at",
+        "client_meta",
+    },
+    "wallets": {"user_id", "balance_santim", "version"},
+    "ledger_entries": {
+        "id",
+        "user_id",
+        "type",
+        "amount_santim",
+        "balance_before_santim",
+        "balance_after_santim",
+        "ref_type",
+        "ref_id",
+        "idempotency_key",
+        "created_at",
+        "wallet_version",
+        "reverses_entry_id",
+    },
+    "free_tokens": {"id", "user_id", "granted_at", "expires_at", "used_bid_id", "used_at", "voided_reason"},
+    "topup_orders": {
+        "id",
+        "user_id",
+        "amount_santim",
+        "status",
+        "telebirr_trade_no",
+        "refunded_santim",
+        "created_at",
+        "paid_at",
+    },
+    "payment_events": {"id", "source", "raw_body", "signature_valid", "merch_order_id", "received_at"},
+    "awards": {
+        "drop_id",
+        "winner_user_id",
+        "winning_bid_id",
+        "closed_at",
+        "claim_deadline",
+        "fulfilment_status",
+        "delivery",
+        "proof",
+    },
+    "prize_claims": {
+        "drop_id",
+        "recipient_name",
+        "contact_phone",
+        "status",
+        "agreed_slot",
+        "delivered_at",
+        "proof",
+        "updated_at",
+    },
+    "claim_contact_attempts": {"id", "drop_id", "agent_id", "attempted_at", "outcome", "note"},
+    "audit_log": {
+        "id",
+        "actor_type",
+        "actor_id",
+        "action",
+        "entity",
+        "entity_id",
+        "data",
+        "ip",
+        "at",
+        "prev_hash",
+        "hash",
+    },
+    "outbox": {"id", "topic", "payload", "created_at", "published_at"},
+    "feature_flags": {"key", "enabled", "clearance_ref", "approved_by", "changed_at"},
+    "idempotency_keys": {"user_id", "key", "request_hash", "response_json", "status_code", "created_at"},
+    "deployment": {"singleton", "env"},
+}
+
+LEFTOVERS_SQL = """
+SELECT
+  (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r','S','i','v','m','p')
+      AND c.relname <> 'alembic_version' AND c.relname <> 'alembic_version_pkc') AS rels,
+  (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public') AS funcs,
+  (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND NOT t.tgisinternal) AS trigs
+"""
+
+
+async def _query(url: str, sql: str) -> list[tuple[object, ...]]:
+    engine = create_async_engine(url)
+    async with engine.connect() as conn:
+        rows = [tuple(r) for r in (await conn.execute(text(sql))).all()]
+    await engine.dispose()
+    return rows
+
+
+def _columns(url: str) -> dict[str, set[str]]:
+    rows = asyncio.run(
+        _query(
+            url, "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema='public'"
+        )
+    )
+    out: dict[str, set[str]] = {}
+    for table, column in rows:
+        out.setdefault(str(table), set()).add(str(column))
+    out.pop("alembic_version", None)
+    return out
+
+
+def test_upgrade_head_on_empty_db_and_schema_matches_tdd(db_urls: DbUrls) -> None:
+    cfg = alembic_config(db_urls.mig_db_migrator)
+    assert _columns(db_urls.mig_db_migrator) == {}
+    command.upgrade(cfg, "head")
+    try:
+        assert _columns(db_urls.mig_db_migrator) == EXPECTED_COLUMNS
+        flags = asyncio.run(
+            _query(db_urls.mig_db_migrator, "SELECT key, enabled FROM feature_flags ORDER BY key")
+        )
+        assert flags == [
+            ("FREE_TOKENS_ENABLED", False),
+            ("PAID_BIDDING_ENABLED", False),
+            ("PRIZE_FULFILLMENT_ENABLED", False),
+            ("TOPUP_ENABLED", False),
+        ]
+        assert asyncio.run(_query(db_urls.mig_db_migrator, "SELECT env FROM deployment")) == [("test",)]
+    finally:
+        command.downgrade(cfg, "base")
+
+
+def test_downgrade_base_leaves_no_objects(db_urls: DbUrls) -> None:
+    cfg = alembic_config(db_urls.mig_db_migrator)
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "base")
+    assert asyncio.run(_query(db_urls.mig_db_migrator, LEFTOVERS_SQL)) == [(0, 0, 0)]
+
+
+def test_upgrade_downgrade_upgrade_roundtrip(db_urls: DbUrls) -> None:
+    cfg = alembic_config(db_urls.mig_db_migrator)
+    command.upgrade(cfg, "head")
+    command.downgrade(cfg, "base")
+    command.upgrade(cfg, "head")
+    try:
+        assert _columns(db_urls.mig_db_migrator) == EXPECTED_COLUMNS
+    finally:
+        command.downgrade(cfg, "base")
+
+
+@pytest.mark.parametrize("env", [None, "", "prod", "Production"])
+def test_upgrade_refuses_without_explicit_drop_env(
+    db_urls: DbUrls, monkeypatch: pytest.MonkeyPatch, env: str | None
+) -> None:
+    """Security review B1: a migration that forgot DROP_ENV must not record 'dev' (TEST_CREDIT allowed)."""
+    if env is None:
+        monkeypatch.delenv("DROP_ENV", raising=False)
+    else:
+        monkeypatch.setenv("DROP_ENV", env)
+    cfg = alembic_config(db_urls.mig_db_migrator)
+    with pytest.raises(RuntimeError, match="DROP_ENV"):
+        command.upgrade(cfg, "head")
+    assert _columns(db_urls.mig_db_migrator) == {}
+
+
+def test_upgrade_records_production(db_urls: DbUrls, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DROP_ENV", "production")
+    cfg = alembic_config(db_urls.mig_db_migrator)
+    command.upgrade(cfg, "head")
+    try:
+        assert asyncio.run(_query(db_urls.mig_db_migrator, "SELECT env FROM deployment")) == [("production",)]
+    finally:
+        command.downgrade(cfg, "base")
+
+
+def test_offline_sql_mode_is_refused(db_urls: DbUrls) -> None:
+    with pytest.raises(RuntimeError, match="online"):
+        command.upgrade(alembic_config(db_urls.mig_db_migrator), "head", sql=True)

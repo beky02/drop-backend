@@ -1,8 +1,39 @@
 # modules/wallet
 
-The only writer of wallets and ledger_entries. Debit/credit with before/after, cap, never negative.
+The **only** writer of `wallets` and `ledger_entries` (CLAUDE.md boundaries). **Task:** B03 · **Status:** done.
 
-**Task:** B03 · **Status:** stub (B01).
+Import `app.modules.wallet.interface` only.
 
-Layout when implemented: `router.py schemas.py service.py repo.py events.py interface.py tests/`.
-Other modules may import only `app.modules.wallet.interface` and `app.modules.wallet.events`.
+```python
+async with tx() as conn:                       # caller owns the transaction; wallet never commits
+    now = await db_now(conn)
+    paid = await spend(conn, user_id, fee, LedgerType.BID_DEBIT, RefType.BID, bid_id, f"bid:{bid_id}", now)
+    # paid.entry (LedgerEntry), paid.limits (SpendSnapshot for the `you` event; None on a replay)
+```
+
+Rules:
+- **Bids and entry fees use `spend()`**: debit + `limits.charge_counters` inside one savepoint. A rejection
+  (INSUFFICIENT_FUNDS, LIMIT_REACHED_*) undoes both before it propagates, so a caller that catches it and
+  commits (to store a rejected attempt) never charges the user. A replay skips the counters.
+- `debit()` is for flows without spend limits (returns, admin adjustments); `credit()` for money in.
+- Lock order: drop → registration → **wallet** (`FOR UPDATE` here) → spend_counters → audit.
+- `amount` is a positive `int` santim; the sign comes from the function. Types are checked per direction,
+  and each type must carry its ref (`REF_FOR_TYPE`, also a DB CHECK): `BID_DEBIT`/`DROP_CANCEL_REFUND` →
+  bid id, `ENTRY_FEE_*` → `REGISTRATION` + drop id (plan K3), `TOPUP_CREDIT` → order id, `RETURN_*` →
+  return id, `DISPUTE_REFUND` → dispute id, `ADMIN_ADJUSTMENT` → `ADMIN`, `TEST_CREDIT` → `TEST`.
+- Never negative: `INSUFFICIENT_FUNDS` (409) with `shortfallSantim`.
+- Cap (plan K1): `TOPUP_CREDIT`, `TEST_CREDIT` and credit `ADMIN_ADJUSTMENT` may not take a balance above
+  ETB 1,000 (`BALANCE_CAP`, 409). Refunds and reversals may, up to the ETB 2,000 hard ceiling (DB CHECK).
+- **Refunds name the debit they give back**: `credit(..., reverses=<ledger id>)` for `ENTRY_FEE_REFUND`,
+  `DROP_CANCEL_REFUND`, `DISPUTE_REFUND`, `RETURN_REVERSAL`: same user, exact amount, matching debit type,
+  at most once (`UNIQUE reverses_entry_id`).
+- Idempotent on `(user_id, idem_key)`: a replay returns the stored entry with `replayed=True` and writes
+  nothing; the same key for a different booking raises `LedgerIdempotencyError` (a caller bug → 500).
+  **Derive keys on the server** (`bid:<bid_id>`, `entry:<drop_id>`, `refund:<entry_id>`), never pass a
+  client's raw Idempotency-Key: the namespace is shared by every type.
+- Each entry carries `wallet_version` (1, 2, 3 … per user = `wallets.version` after it): the ledger order,
+  independent of the wall clock.
+- `TEST_CREDIT` is rejected by a DB trigger unless `deployment.env` is dev/test/staging (plan K6).
+- Every `BID_DEBIT` must have exactly one bid; `modules/invariants` checks this and the rest nightly.
+- `registrations.spent_santim` holds **bid fees only**; the contract's `spentSantim` is
+  `entry_fee_santim + spent_santim`.

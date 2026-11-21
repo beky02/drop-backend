@@ -1,0 +1,263 @@
+"""Ledger, projection and hash-chain invariants (TDD §4 "Invariants checked nightly", plus B03 additions).
+
+Read-only. Run it inside `snapshot(engine)` (REPEATABLE READ, READ ONLY), ideally as `drop_readonly`, so
+every check sees one consistent state even while bids are being accepted.
+
+Violations carry kinds, counts and internal ids only (uuids of users, drops, bids, ledger rows): never
+MSISDNs, names or payloads (rule 11).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Final, Literal
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.core.hashchain import hn, iso_ms
+from app.modules.audit.interface import verify_chain
+from app.shared.logging import get_logger
+
+Severity = Literal["error", "warning"]
+SAMPLE_SIZE: Final = 10
+
+log = get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class Violation:
+    kind: str
+    severity: Severity
+    count: int
+    sample_ids: tuple[str, ...]
+
+
+# kind → (severity, SQL returning one text id per offending entity)
+SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
+    # TDD: the sum of each user's ledger equals their wallet balance
+    "wallet_ledger_mismatch": (
+        "error",
+        """
+        WITH l AS (SELECT user_id, sum(amount_santim) AS s FROM ledger_entries GROUP BY user_id)
+        SELECT coalesce(w.user_id, l.user_id)::text FROM wallets w FULL JOIN l ON l.user_id = w.user_id
+        WHERE coalesce(w.balance_santim, 0) <> coalesce(l.s, 0)
+        """,
+    ),
+    # entries are numbered 1..n by wallet_version (n = wallets.version) and each starts where the previous one
+    # ended (the first at 0): no missing, inserted or edited rows. Ordered by version, not the wall clock.
+    "ledger_chain_gap": (
+        "error",
+        """
+        SELECT DISTINCT user_id::text FROM (
+          SELECT user_id, wallet_version AS v, balance_before_santim AS b,
+                 lag(balance_after_santim) OVER w AS prev, row_number() OVER w AS rn
+          FROM ledger_entries WINDOW w AS (PARTITION BY user_id ORDER BY wallet_version)) x
+        WHERE b <> coalesce(prev, 0) OR v <> rn
+        UNION
+        SELECT coalesce(w.user_id, l.user_id)::text FROM wallets w
+        FULL JOIN (SELECT user_id, max(wallet_version) AS v FROM ledger_entries GROUP BY user_id) l
+          ON l.user_id = w.user_id
+        WHERE coalesce(w.version, 0) <> coalesce(l.v, 0)
+        """,
+    ),
+    # TDD: registrations.bids_used equals the count of their bids
+    "bids_used_mismatch": (
+        "error",
+        """
+        SELECT r.drop_id::text || ':' || r.user_id::text FROM registrations r
+        LEFT JOIN (SELECT drop_id, user_id, count(*) AS c FROM bids GROUP BY drop_id, user_id) b
+          ON b.drop_id = r.drop_id AND b.user_id = r.user_id
+        WHERE r.bids_used <> coalesce(b.c, 0)
+        """,
+    ),
+    "bid_without_registration": (
+        "error",
+        """
+        SELECT b.id::text FROM bids b
+        LEFT JOIN registrations r ON r.drop_id = b.drop_id AND r.user_id = b.user_id
+        WHERE r.drop_id IS NULL
+        """,
+    ),
+    # TDD: awards.winning_bid_id is the bid with max(seq) in that drop (and its bidder is the winner)
+    "award_winner_wrong": (
+        "error",
+        """
+        SELECT a.drop_id::text FROM awards a
+        LEFT JOIN LATERAL (SELECT id, user_id FROM bids b WHERE b.drop_id = a.drop_id
+                           ORDER BY seq DESC LIMIT 1) w ON true
+        WHERE w.id IS DISTINCT FROM a.winning_bid_id OR w.user_id IS DISTINCT FROM a.winner_user_id
+        """,
+    ),
+    # TDD: every BID_DEBIT has exactly one bid (UNIQUE(bids.ledger_entry_id) gives "at most one")
+    "bid_debit_link": (
+        "error",
+        """
+        SELECT l.id::text FROM ledger_entries l LEFT JOIN bids b ON b.ledger_entry_id = l.id
+        WHERE l.type = 'BID_DEBIT'
+          AND (b.id IS NULL OR b.user_id <> l.user_id OR l.amount_santim <> -b.fee_santim
+               OR l.ref_type <> 'BID' OR l.ref_id <> b.id)
+        UNION ALL
+        SELECT b.id::text FROM bids b JOIN ledger_entries l ON l.id = b.ledger_entry_id
+        WHERE l.type <> 'BID_DEBIT'
+        """,
+    ),
+    # every ENTRY_FEE_DEBIT belongs to exactly one registration (a paid registration can't vanish), and a
+    # registration is REFUNDED exactly when its entry fee has an ENTRY_FEE_REFUND
+    "entry_fee_orphan": (
+        "error",
+        """
+        SELECT l.id::text FROM ledger_entries l
+        LEFT JOIN registrations r ON r.entry_ledger_entry_id = l.id
+        WHERE l.type = 'ENTRY_FEE_DEBIT' AND r.drop_id IS NULL
+        UNION ALL
+        SELECT r.drop_id::text || ':' || r.user_id::text FROM registrations r
+        LEFT JOIN ledger_entries f ON f.reverses_entry_id = r.entry_ledger_entry_id
+                                  AND f.type = 'ENTRY_FEE_REFUND'
+        WHERE r.entry_ledger_entry_id IS NOT NULL AND (r.status = 'REFUNDED') <> (f.id IS NOT NULL)
+        """,
+    ),
+    # a refund gives back exactly its debit, to the same user, from a matching debit type
+    "reversal_mismatch": (
+        "error",
+        """
+        SELECT r.id::text FROM ledger_entries r JOIN ledger_entries o ON o.id = r.reverses_entry_id
+        WHERE r.user_id <> o.user_id OR r.amount_santim <> -o.amount_santim
+           OR NOT ((r.type = 'ENTRY_FEE_REFUND' AND o.type = 'ENTRY_FEE_DEBIT')
+                OR (r.type = 'DROP_CANCEL_REFUND' AND o.type = 'BID_DEBIT')
+                OR (r.type = 'DISPUTE_REFUND' AND o.type IN ('BID_DEBIT','ENTRY_FEE_DEBIT'))
+                OR (r.type = 'RETURN_REVERSAL' AND o.type = 'RETURN_TO_TELEBIRR_DEBIT'))
+        """,
+    ),
+    # a paid bid's fee is the ladder fee for its bid number (no overcharging)
+    "bid_fee_wrong": (
+        "error",
+        """
+        SELECT b.id::text FROM bids b JOIN drops d ON d.id = b.drop_id
+        WHERE b.fee_santim IS DISTINCT FROM d.fee_ladder_santim[b.bid_number]
+        """,
+    ),
+    # registrations.spent_santim = the sum of that user's BALANCE bid fees in the drop (entry fee excluded;
+    # the contract's spentSantim is entry_fee_santim + spent_santim)
+    "registration_spent_mismatch": (
+        "error",
+        """
+        SELECT r.drop_id::text || ':' || r.user_id::text FROM registrations r
+        LEFT JOIN (SELECT drop_id, user_id, sum(fee_santim) AS s FROM bids WHERE paid_with = 'BALANCE'
+                   GROUP BY drop_id, user_id) b ON b.drop_id = r.drop_id AND b.user_id = r.user_id
+        WHERE r.spent_santim <> coalesce(b.s, 0)
+        """,
+    ),
+    "entry_fee_link": (
+        "error",
+        """
+        SELECT r.drop_id::text || ':' || r.user_id::text FROM registrations r
+        JOIN ledger_entries l ON l.id = r.entry_ledger_entry_id
+        WHERE l.type <> 'ENTRY_FEE_DEBIT' OR l.user_id <> r.user_id
+           OR l.amount_santim <> -r.entry_fee_santim OR l.ref_type <> 'REGISTRATION' OR l.ref_id <> r.drop_id
+        """,
+    ),
+    # the drops projection points at its last bid
+    "drop_head_mismatch": (
+        "error",
+        """
+        SELECT d.id::text FROM drops d
+        LEFT JOIN LATERAL (SELECT seq, hash, user_id FROM bids b WHERE b.drop_id = d.id
+                           ORDER BY seq DESC LIMIT 1) t ON true
+        WHERE d.last_seq <> coalesce(t.seq, 0)
+           OR d.last_bid_hash IS DISTINCT FROM t.hash
+           OR d.leader_user_id IS DISTINCT FROM t.user_id
+        """,
+    ),
+    # refunds may legitimately pass the ETB 1,000 cap (plan K1); worth a look, not an alert
+    "balance_above_cap": (
+        "warning",
+        "SELECT user_id::text FROM wallets WHERE balance_santim > 100000",  # = BALANCE_CAP_SANTIM (tested)
+    ),
+}
+
+
+def _violation(kind: str, severity: Severity, ids: Sequence[str]) -> Violation | None:
+    if not ids:
+        return None
+    return Violation(kind, severity, len(ids), tuple(sorted(ids)[:SAMPLE_SIZE]))
+
+
+async def _bid_chain(conn: AsyncConnection) -> list[str]:
+    """Drops whose bid chain doesn't verify: seq gaps, broken links, a hash that doesn't recompute, or a
+    `deadline_after` that goes down (a bid never shortens the clock)."""
+    rows = await conn.execute(
+        text(
+            "SELECT b.drop_id, b.seq, b.handle, b.bid_number, b.accepted_at, b.deadline_after, "
+            "b.prev_hash, b.hash, "
+            "d.genesis_hash "
+            "FROM bids b JOIN drops d ON d.id = b.drop_id ORDER BY b.drop_id, b.seq"
+        )
+    )
+    bad: set[str] = set()
+    current: str | None = None
+    expected_seq = 1
+    prev_hash: bytes | None = None
+    prev_deadline = None
+    for drop_id, seq, handle, bid_number, accepted_at, deadline_after, prev_b, hash_b, genesis in rows:
+        did = str(drop_id)
+        if did != current:
+            current, expected_seq, prev_hash = did, 1, None if genesis is None else bytes(genesis)
+            prev_deadline = None
+        prev_b, hash_b = bytes(prev_b), bytes(hash_b)
+        link_ok = seq == expected_seq and (prev_hash is None or prev_b == prev_hash)
+        link_ok = link_ok and (prev_deadline is None or deadline_after >= prev_deadline)
+        prev_deadline = deadline_after
+        try:
+            hash_ok = (
+                hn(prev_b.hex(), did, int(seq), handle, int(bid_number), iso_ms(accepted_at)) == hash_b.hex()
+            )
+        except (TypeError, ValueError):
+            hash_ok = False
+        if not (link_ok and hash_ok):
+            bad.add(did)
+        expected_seq, prev_hash = int(seq) + 1, hash_b
+    return sorted(bad)
+
+
+async def check_all(conn: AsyncConnection) -> list[Violation]:
+    """Run every invariant. Empty list = healthy."""
+    out: list[Violation] = []
+    for kind, (severity, sql) in SQL_CHECKS.items():
+        ids = [str(r[0]) for r in await conn.execute(text(sql))]
+        v = _violation(kind, severity, ids)
+        if v is not None:
+            out.append(v)
+    for kind, ids in (
+        ("bid_hash_chain", await _bid_chain(conn)),
+        ("audit_hash_chain", [str(i) for i in await verify_chain(conn)]),
+    ):
+        v = _violation(kind, "error", ids)
+        if v is not None:
+            out.append(v)
+    return out
+
+
+def _sentry_alert(message: str) -> None:
+    import sentry_sdk
+
+    sentry_sdk.capture_message(message, level="error")  # no-op when Sentry isn't initialised
+
+
+def report(violations: Sequence[Violation], alert: Callable[[str], None] = _sentry_alert) -> int:
+    """Log every violation and send one alert if any is an error. Returns the number of error kinds."""
+    errors = [v for v in violations if v.severity == "error"]
+    for v in violations:
+        (log.error if v.severity == "error" else log.warning)(
+            "invariant_violation",
+            kind=v.kind,
+            severity=v.severity,
+            count=v.count,
+            sample_ids=list(v.sample_ids),
+        )
+    if errors:
+        alert("invariant violations: " + ", ".join(f"{v.kind}={v.count}" for v in errors))
+    else:
+        log.info("invariants_ok", warnings=len(violations))
+    return len(errors)

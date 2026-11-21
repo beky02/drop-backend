@@ -6,12 +6,13 @@ same `contracts/golden/*.csv` files.
 
 | Module | What | Main functions |
 |---|---|---|
-| `money.py` | Integer santim (1 ETB = 100) | `Santim`, `etb(n)`, `format_etb(santim)` → `"ETB 1,250"`, `require_int` |
+| `money.py` | Integer santim (1 ETB = 100) | `Santim`, `etb(n)`, `format_etb(santim)` → `"ETB 1,250"`, `require_int`, `BALANCE_CAP_SANTIM` (ETB 1,000), `BALANCE_HARD_CEILING_SANTIM` (ETB 2,000) |
 | `clock.py` | Step-down clock (TDD §5.1); epoch **ms** | `Phase`, `DEFAULT_PHASES`, `elapsed_since_start_ms`, `reset_seconds`, `phase_index`, `hard_stop`, `start_deadline`, `new_deadline`, `next_phase_at`, `to_ms` / `from_ms` |
 | `fees.py` | Fee ladder + guardrails (PRD §4.2) | `next_fee` (bid path), `fee_for`, `max_spend`, `validate_ladder` → `"OK"` or the first broken guardrail, `validate_ladder_santim` (admin API) |
 | `limits.py` | Daily/monthly limits, Addis day keys | `limit_check`, `addis_day_key` → `D:2026-11-18`, `addis_month_key` → `M:2026-11` |
 | `refunds.py` | Return to telebirr, newest top-up first (ADR-007) | `allocate_return`, `InsufficientRefundable` |
 | `hashchain.py` | Fairness hash chain (TDD §8.1) | `h0`, `hn`, `iso_ms` → `2026-12-01T17:00:12.345Z`, `is_canonical_handle` |
+| `audit_hash.py` | `audit_log` hash chain (B03, backend-only, no golden) | `audit_hash`, `canonical_json`, `require_json` |
 | `phone.py` | Phone privacy (TDD §8.2) | `mask_msisdn` → `+251 9•• ••• •42` (own number), `public_phone_mask(msisdn, show_masked_phone=…)` (everyone else) |
 
 ## Rules

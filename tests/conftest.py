@@ -34,3 +34,17 @@ def contract() -> dict[str, Any]:
 def ws_schema() -> dict[str, Any]:
     data: dict[str, Any] = json.loads((CONTRACTS / "ws-events.schema.json").read_text(encoding="utf-8"))
     return data
+
+
+# Testcontainers + per-role DB fixtures, shared by tests/integration and tests/concurrency (one container).
+from tests._db import (  # noqa: E402
+    app_engine,
+    clean_db,
+    db_urls,
+    migrator_engine,
+    pg_url,
+    readonly_engine,
+    redis_url,
+)
+
+__all__ = ["app_engine", "clean_db", "db_urls", "migrator_engine", "pg_url", "readonly_engine", "redis_url"]

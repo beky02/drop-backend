@@ -57,14 +57,14 @@ golden: ## regenerate contracts/golden and fail if anything changed
 openapi: ## dump build/openapi.generated.json and diff routes vs contracts/openapi.yaml
 	$(UV) run --frozen python -m tools.contract_drift
 
-migrate: ## alembic upgrade head (DATABASE_MIGRATOR_URL)
-	$(UV) run --frozen alembic upgrade head
+migrate: ## alembic upgrade head (DATABASE_MIGRATOR_URL; DROP_ENV must be set, dev loads it from .env)
+	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen alembic upgrade head
 
-seed: ## seed dev data
-	@echo "make seed: arrives with B03 (schema + seed script)"
+seed: ## seed dev data (DATABASE_URL; refuses unless DROP_ENV is dev or test)
+	$(UV) run --frozen python -m tools.seed
 
-invariants: ## run ledger/projection invariants against the configured DB
-	@echo "make invariants: arrives with B03"
+invariants: ## run ledger/projection/hash-chain invariants against DATABASE_READONLY_URL (exit 1 on violation)
+	$(UV) run --frozen python -m tools.invariants
 
 load: ## load scenario against the local stack
 	@echo "TODO (B12): load scenarios in tools/load/ — 20k viewers, 200 bids/s on one drop"

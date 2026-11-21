@@ -1,0 +1,25 @@
+# modules/invariants
+
+Read-only checks that the ledger, its projections and the hash chains agree (TDD §4 "Invariants checked
+nightly"). **Task:** B03.
+
+- `check_all(conn) -> list[Violation]`: run it inside `app.shared.db.snapshot(engine)` as `drop_readonly`.
+- `report(violations)`: one structured log line per violation, plus one Sentry alert if any is an error.
+- Run nightly by the worker (`nightly_invariants`, 02:00 Addis) and on demand with `make invariants`
+  (exit 1 on any error).
+
+| Kind | Severity | Rule |
+|---|---|---|
+| `wallet_ledger_mismatch` | error | sum of a user's ledger = `wallets.balance_santim` (TDD) |
+| `ledger_chain_gap` | error | each entry's `balance_before` = the previous entry's `balance_after` (first = 0) |
+| `bids_used_mismatch` | error | `registrations.bids_used` = count of their bids (TDD) |
+| `bid_without_registration` | error | every bid has a registration |
+| `award_winner_wrong` | error | `awards.winning_bid_id` / `winner_user_id` = the max(seq) bid (TDD) |
+| `bid_debit_link` | error | every `BID_DEBIT` has exactly one bid with matching user, fee and ref (TDD) |
+| `entry_fee_link` | error | a paid registration points at its own `ENTRY_FEE_DEBIT` of the same amount |
+| `drop_head_mismatch` | error | `drops.last_seq`, `last_bid_hash`, `leader_user_id` = the last bid |
+| `bid_hash_chain` | error | seqs 1..n, each `prev_hash` = previous `hash` (seq 1 = `genesis_hash` when set), each `hash` recomputes with `core.hashchain.hn` (TDD) |
+| `audit_hash_chain` | error | `audit_log` chain verifies (`audit.verify_chain`) |
+| `balance_above_cap` | warning | balance > ETB 1,000 (refunds may do this, plan K1) |
+
+Violations hold internal ids and counts only, never PII. Imports: `app.core`, `audit.interface`.
