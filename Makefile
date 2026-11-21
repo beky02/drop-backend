@@ -18,7 +18,7 @@ dev: ## compose up (postgres, redis, telebirr-mock, sms-sink) + api, gateway, en
 	./tools/dev.sh
 
 up: keys ## compose up infra only
-	docker compose up -d --wait postgres redis telebirr-mock sms-sink
+	DROP_UID=$$(id -u) DROP_GID=$$(id -g) docker compose up -d --wait postgres redis telebirr-mock sms-sink
 
 keys: ## generate dev-only JWT, merchant and telebirr-mock keys into tools/keys/ (gitignored; idempotent)
 	$(UV) run --frozen python -m tools.dev_keys

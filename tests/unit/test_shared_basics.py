@@ -49,11 +49,70 @@ def test_production_requires_explicit_db_urls(monkeypatch: pytest.MonkeyPatch) -
         Settings(_env_file=None)
     for name in ("DATABASE_URL", "DATABASE_MIGRATOR_URL", "DATABASE_READONLY_URL"):
         monkeypatch.setenv(name, "postgresql+asyncpg://u:s3cret@db.internal:5432/drop")
+    _production_keys(monkeypatch)
     assert Settings(_env_file=None).drop_env == "production"
     monkeypatch.setenv(
         "DATABASE_READONLY_URL", "postgresql+asyncpg://drop_readonly:drop@db.internal:5432/drop"
     )
     with pytest.raises(ValidationError, match="DATABASE_READONLY_URL"):
+        Settings(_env_file=None)
+
+
+def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "JWT_PRIVATE_KEY_PATH",
+        "JWT_PUBLIC_KEY_PATH",
+        "TELEBIRR_PRIVATE_KEY_PATH",
+        "TELEBIRR_PUBLIC_KEY_PATH",
+    ):
+        monkeypatch.setenv(name, f"/run/secrets/{name.lower()}.pem")
+    monkeypatch.setenv("TELEBIRR_APP_ID", "app-123")
+    monkeypatch.setenv("TELEBIRR_SHORT_CODE", "123456")
+    monkeypatch.setenv("TELEBIRR_NOTIFY_URL", "https://api.drop.et/v1/webhooks/telebirr/payment")
+
+
+def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DROP_ENV", "production")
+    monkeypatch.setenv("TELEBIRR_MODE", "real")
+    monkeypatch.setenv("SMS_MODE", "gateway")
+    for name in ("DATABASE_URL", "DATABASE_MIGRATOR_URL", "DATABASE_READONLY_URL"):
+        monkeypatch.setenv(name, "postgresql+asyncpg://u:s3cret@db.internal:5432/drop")
+    _production_keys(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["JWT_PRIVATE_KEY_PATH", "JWT_PUBLIC_KEY_PATH", "TELEBIRR_PRIVATE_KEY_PATH", "TELEBIRR_PUBLIC_KEY_PATH"],
+)
+def test_production_refuses_missing_or_dev_keys(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    _production_env(monkeypatch)
+    assert Settings(_env_file=None).drop_env == "production"
+    monkeypatch.setenv(name, "./tools/keys/dev_es256.pem")
+    with pytest.raises(ValidationError, match=name):
+        Settings(_env_file=None)
+    monkeypatch.delenv(name)
+    with pytest.raises(ValidationError, match=name):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("name", ["TELEBIRR_APP_ID", "TELEBIRR_SHORT_CODE", "TELEBIRR_NOTIFY_URL"])
+def test_production_requires_telebirr_merchant_settings(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    _production_env(monkeypatch)
+    monkeypatch.delenv(name)
+    with pytest.raises(ValidationError, match=name):
+        Settings(_env_file=None)
+
+
+def test_production_notify_url_must_be_https(monkeypatch: pytest.MonkeyPatch) -> None:
+    _production_env(monkeypatch)
+    monkeypatch.setenv("TELEBIRR_NOTIFY_URL", "http://api.drop.et/v1/webhooks/telebirr/payment")
+    with pytest.raises(ValidationError, match="https"):
+        Settings(_env_file=None)
+
+
+def test_consent_version_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CONSENT_VERSION", "")
+    with pytest.raises(ValidationError, match="CONSENT_VERSION"):
         Settings(_env_file=None)
 
 

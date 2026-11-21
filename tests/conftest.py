@@ -47,6 +47,7 @@ from tests._db import (  # noqa: E402
     readonly_engine,
     redis_url,
 )
+from tests._keys import telebirr_keys  # noqa: E402
 
 __all__ = [
     "app_engine",
@@ -57,4 +58,5 @@ __all__ = [
     "pg_url",
     "readonly_engine",
     "redis_url",
+    "telebirr_keys",
 ]

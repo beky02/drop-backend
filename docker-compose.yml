@@ -31,8 +31,15 @@ services:
     build: .
     image: drop-backend:dev
     command: ["uvicorn", "tools.telebirr_mock_server:app", "--host", "0.0.0.0", "--port", "9090"]
+    # Dev-only keys from `make keys` (gitignored). Runs as the host user so it can read the 0600 private key.
+    user: "${DROP_UID:-10001}:${DROP_GID:-10001}"
+    volumes:
+      - ./tools/keys:/srv/tools/keys:ro
     environment:
       DROP_ENV: dev
+      # Notifies go to the API running on the host (`make dev`); the webhook itself arrives in B09.
+      MOCK_NOTIFY_URL: http://host.docker.internal:8000/v1/webhooks/telebirr/payment
+    extra_hosts: ["host.docker.internal:host-gateway"]
     ports: ["9090:9090"]
     healthcheck: &http-health
       test: ["CMD", "python", "-c", "import sys,urllib.request as u; sys.exit(u.urlopen('http://127.0.0.1:9090/healthz').status != 200)"]

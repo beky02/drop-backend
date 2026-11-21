@@ -1,3 +1,4 @@
 # adapters/sms
 
-Implements `SmsPort`. `gateway.py` (approved SMS gateway) + `mock.py` (local sink) arrive in **B04/B10**.
+Implements `SmsPort` (`app/shared/ports.py`, defined in B04). The approved gateway adapter and a sink adapter
+(for `tools/sms_sink.py`) arrive in **B10**, with notifications.

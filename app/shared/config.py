@@ -8,12 +8,20 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Env = Literal["dev", "test", "staging", "production"]
+
+# Dev-only keys live here (`make keys`); production refuses any key path inside it.
+DEV_KEYS_DIR: Final = Path(__file__).resolve().parents[2] / "tools" / "keys"
+
+
+def _is_dev_key(path: Path) -> bool:
+    resolved = path.resolve()
+    return resolved.is_relative_to(DEV_KEYS_DIR) or "/tools/keys/" in resolved.as_posix()
 
 
 class Settings(BaseSettings):
@@ -28,13 +36,22 @@ class Settings(BaseSettings):
 
     jwt_private_key_path: Path | None = None
     jwt_public_key_path: Path | None = None
+    jwt_issuer: str = "drop-api"
+    jwt_audience: str = "drop-miniapp"
+    access_token_ttl_s: int = 900  # TDD §2.1: 15 min
+    refresh_token_ttl_s: int = 7 * 24 * 3600  # TDD §2.1: 7 days (sliding, per token)
+
+    # The rules/terms version users must accept (A1). Bumping it makes everyone accept again.
+    consent_version: str = "2026-11-19"
 
     telebirr_mode: Literal["mock", "real"] = "mock"
     telebirr_base_url: str = "http://localhost:9090"
-    telebirr_app_id: str = ""
-    telebirr_short_code: str = ""
-    telebirr_private_key_path: Path | None = None
-    telebirr_public_key_path: Path | None = None
+    telebirr_app_id: str = "drop-dev-app"
+    telebirr_short_code: str = "000000"
+    telebirr_private_key_path: Path | None = None  # our merchant key (signs requests)
+    telebirr_public_key_path: Path | None = None  # telebirr's key (verifies notifies)
+    telebirr_timeout_s: float = 5.0
+    telebirr_notify_url: str = "http://localhost:8000/v1/webhooks/telebirr/payment"
 
     sms_mode: Literal["sink", "gateway"] = "sink"
 
@@ -61,6 +78,22 @@ class Settings(BaseSettings):
                 url = getattr(self, name)
                 if name not in self.model_fields_set or ":drop@" in url or "@localhost" in url:
                     raise ValueError(f"{name.upper()} must be set explicitly in production (no dev default)")
+            for name in (
+                "jwt_private_key_path",
+                "jwt_public_key_path",
+                "telebirr_private_key_path",
+                "telebirr_public_key_path",
+            ):
+                path = getattr(self, name)
+                if path is None or _is_dev_key(path):
+                    raise ValueError(f"{name.upper()} must point at a production key (not tools/keys/)")
+            for name in ("telebirr_app_id", "telebirr_short_code", "telebirr_notify_url"):
+                if name not in self.model_fields_set or not getattr(self, name):
+                    raise ValueError(f"{name.upper()} must be set explicitly in production")
+            if not self.telebirr_notify_url.startswith("https://"):
+                raise ValueError("TELEBIRR_NOTIFY_URL must be https in production")
+        if not self.consent_version:
+            raise ValueError("CONSENT_VERSION must not be empty")
         return self
 
 
