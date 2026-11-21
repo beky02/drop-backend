@@ -1,0 +1,68 @@
+"""Properties of the phase guardrails (B05 plan D6): what passes is safe for the clock maths in `core.clock`."""
+
+from __future__ import annotations
+
+from hypothesis import event, given
+from hypothesis import strategies as st
+
+from app.core.clock import MS_PER_S, Phase, hard_stop, new_deadline, phase_index, require_phases, start_deadline
+from app.core.schedule import MAX_DURATION_S, MAX_PHASES, MIN_RESET_S, validate_phases
+from tests.property._settings import PROPERTY
+from tests.property._strategies import any_phases, step_down_phases, valid_phases
+
+
+@st.composite
+def accepted_phases(draw: st.DrawFn) -> tuple[tuple[Phase, ...], int]:
+    """Phase lists built to pass, with a safety stop between the first reset and the maximum."""
+    n = draw(st.integers(1, MAX_PHASES))
+    resets = sorted(draw(st.lists(st.integers(MIN_RESET_S, 900), min_size=n, max_size=n)), reverse=True)
+    max_duration_s = draw(st.integers(max(resets[0], n), MAX_DURATION_S))
+    starts = draw(st.lists(st.integers(1, max_duration_s - 1), unique=True, min_size=n - 1, max_size=n - 1))
+    return tuple(Phase(f, r) for f, r in zip([0, *sorted(starts)], resets, strict=True)), max_duration_s
+
+
+@PROPERTY
+@given(accepted_phases())
+def test_built_to_pass_lists_pass(case: tuple[tuple[Phase, ...], int]) -> None:
+    phases, max_duration_s = case
+    assert validate_phases(phases, max_duration_s) == ("OK", None)
+
+
+@PROPERTY
+@given(
+    st.one_of(any_phases(), valid_phases(), step_down_phases(), accepted_phases().map(lambda c: c[0])),
+    st.integers(-10, MAX_DURATION_S + 10),
+)
+def test_accepted_lists_are_safe_for_the_clock(phases: tuple[Phase, ...], max_duration_s: int) -> None:
+    """Anything the guardrail accepts: core accepts it, the reset never grows as the drop goes on, every phase
+    starts before the safety stop, and the first deadline is a full first reset (never cut by the stop)."""
+    code, index = validate_phases(tuple(phases), max_duration_s)
+    event(code)
+    if code != "OK":
+        assert index is None or 0 <= index < len(phases)
+        return
+    require_phases(phases)
+    stop = hard_stop(0, 0, max_duration_s)
+    assert all(p.from_s * MS_PER_S < stop for p in phases)
+    assert start_deadline(0, phases, max_duration_s) == phases[0].reset_s * MS_PER_S
+    resets = [phases[phase_index(t, phases)].reset_s for t in range(0, stop, max(1, stop // 200))]
+    assert resets == sorted(resets, reverse=True)
+    assert min(resets) >= MIN_RESET_S
+
+
+@PROPERTY
+@given(accepted_phases(), st.lists(st.floats(0.0, 0.999), min_size=1, max_size=40))
+def test_bids_on_accepted_phases_never_shorten_the_clock(
+    case: tuple[tuple[Phase, ...], int], fractions: list[float]
+) -> None:
+    phases, max_duration_s = case
+    deadline = start_deadline(0, phases, max_duration_s)
+    now = 0
+    for f in fractions:
+        now = now + int((deadline - now) * f)
+        if now >= deadline:
+            break
+        _, after = new_deadline(0, 0, deadline, now, phases, max_duration_s)
+        assert after >= deadline
+        assert after - now <= phases[0].reset_s * MS_PER_S  # never more than the longest reset ahead
+        deadline = after
