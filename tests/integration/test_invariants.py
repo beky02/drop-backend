@@ -39,6 +39,7 @@ async def _tamper(
     """Corrupt data as the owner, disabling the guard trigger where needed (on purpose).
 
     B04: `wallets` has the 0002 `wallets_follow_ledger` guard, so a projection is only corrupted like this.
+    B05: `registrations` has the 0003 `registrations_write_guard` (entry fee link set once, counters grow).
     """
     async with migrator.begin() as conn:
         guards = {
@@ -46,6 +47,7 @@ async def _tamper(
             "bids": "bids_append_only",
             "audit_log": "audit_log_append_only",
             "wallets": "wallets_follow_ledger",
+            "registrations": "registrations_write_guard",
         }
         trig = guards.get(table)
         if trig:

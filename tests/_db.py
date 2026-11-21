@@ -33,6 +33,7 @@ MIG_DB = "drop_mig"
 
 # Every table except the ones the migration seeds (feature_flags, deployment).
 DATA_TABLES = (
+    "admin_idempotency_keys",
     "refresh_tokens",
     "auth_sessions",
     "claim_contact_attempts",
