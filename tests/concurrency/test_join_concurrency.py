@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.modules.invariants.interface import check_all
+from app.modules.lifecycle.interface import start_drop
 from app.shared.db import create_engine, snapshot
 from app.shared.idempotency import IDEMPOTENCY_LOCK_NS
 from tests._api import ApiRig, start_api
@@ -208,17 +209,23 @@ async def test_many_users_join_paid_drop(rig: ApiRig, readonly_engine: AsyncEngi
 
 # ------------------------------------------------------------------ criterion 4
 async def _engine_start(conn: AsyncConnection, drop: uuid.UUID) -> datetime:
-    """What B07's start does: under the drop's FOR UPDATE, LIVE + started_at + first deadline."""
+    """B07's real start (`lifecycle.start_drop`: under the drop's FOR UPDATE, LIVE + started_at + the first
+    deadline + the genesis hash), in the caller's transaction, which may already hold the row. These tests are
+    about the lock, not the schedule: the funding gate is marked as passed and a `start_at` still ahead is
+    brought to now, so the start is due."""
+    await conn.execute(
+        text(
+            "UPDATE drops SET start_at = least(start_at, date_trunc('milliseconds', clock_timestamp())), "
+            "funding_checked_at = coalesce(funding_checked_at, date_trunc('milliseconds', "
+            "clock_timestamp())) "
+            "WHERE id = :d"
+        ),
+        {"d": drop},
+    )
+    outcome = await start_drop(conn, drop)
+    assert outcome.detail == "STARTED", outcome
     started: datetime = (
-        await conn.execute(
-            text(
-                "UPDATE drops SET status = 'LIVE', "
-                "started_at = date_trunc('milliseconds', clock_timestamp()), "
-                "deadline_at = date_trunc('milliseconds', clock_timestamp()) + interval '300 seconds' "
-                "WHERE id = :d RETURNING started_at"
-            ),
-            {"d": drop},
-        )
+        await conn.execute(text("SELECT started_at FROM drops WHERE id = :d"), {"d": drop})
     ).scalar_one()
     return started
 

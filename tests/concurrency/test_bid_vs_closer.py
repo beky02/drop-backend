@@ -1,4 +1,5 @@
-"""B06 criterion 2: bids against the close (TDD §5.3 with the B07 stub closer in `tests/_closer.py`).
+"""B06 criterion 2: bids against the close (TDD §5.3), rerun in B07 against the engine's own closer
+(`lifecycle.close_due` / `close_in`, which replaced B06's stub `tests/_closer.py`).
 
 A bid and the close take the same `FOR UPDATE` on the drop and both read the DB clock after it, so whichever
 gets the row first decides: an accepted bid is always before the deadline it saw and before `closed_at`, and
@@ -31,10 +32,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.clock import to_ms
 from app.modules.invariants.interface import check_all
+from app.modules.lifecycle.interface import close_due, close_in
 from app.shared.db import create_engine, db_now_ms, snapshot, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid, register, snapshot_counts
-from tests._closer import close_if_due, close_if_due_in
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
 
@@ -150,7 +151,7 @@ async def _check_round(
                 {"d": drop},
             )
         )
-    assert d.status == "CLOSED"
+    assert d.status == ("AWARDED" if bids else "NO_WINNER")  # B07: CLOSED is never stored (plan D7)
     accepted = [r for r in responses if r.status_code == 201]
     assert len(accepted) == len(bids)
     for r in responses:
@@ -197,11 +198,12 @@ async def test_bids_at_t_minus_5ms_race_the_closer(rig: ApiRig, side: AsyncEngin
 
         async def closer(t_local: float = t_ms - offset, drop_id: uuid.UUID = drop) -> bool:
             await _sleep_until(t_local)
-            first = await close_if_due(side, drop_id)
+            first = await close_due(side, drop_id)
             result = first
             while not result.closed:  # a bid moved the deadline: wait for it (1 s reset), then close
+                assert result.deadline_at is not None
                 await _sleep_until(to_ms(result.deadline_at) - offset + 20)
-                result = await close_if_due(side, drop_id)
+                result = await close_due(side, drop_id)
             return first.closed
 
         responses, closed_at_t = await asyncio.gather(burst(), closer())
@@ -238,13 +240,14 @@ async def test_closer_holds_lock_bids_wait_then_not_live(rig: ApiRig, side: Asyn
         tasks = [asyncio.create_task(post_bid(rig.client, b, drop, 1)) for b in bidders]
         await _wait_for_lock_waiters(side, len(bidders))
         await asyncio.sleep(0.4)  # past the deadline while the bids wait
-        result = await close_if_due_in(holder, drop)
-        assert result.closed
+        result = await close_in(holder, drop)
+        assert result.closed and result.status == "NO_WINNER"
         await holder.commit()
     responses = await asyncio.gather(*tasks)
     assert [r.json()["code"] for r in responses] == ["NOT_LIVE"] * len(bidders)
     after = await snapshot_counts(rig.engine, without=("attempts", "drops"))
-    assert after == {k: v for k, v in before.items() if k != "drops"}  # nothing charged, no bid
+    changed = {"outbox": before["outbox"] + 2, "audit": before["audit"] + 1}  # B07: the close's events, audit
+    assert after == {k: v for k, v in before.items() if k != "drops"} | changed  # nothing charged, no bid
 
 
 async def test_bid_commits_first_closer_reschedules(rig: ApiRig, side: AsyncEngine) -> None:
@@ -253,6 +256,7 @@ async def test_bid_commits_first_closer_reschedules(rig: ApiRig, side: AsyncEngi
     resp = await post_bid(rig.client, a, drop, 1)
     assert resp.status_code == 201
     await asyncio.sleep(0.6)  # past the old deadline
-    result = await close_if_due(side, drop)
-    assert not result.closed
+    result = await close_due(side, drop)
+    assert not result.closed and result.status == "LIVE"
+    assert result.deadline_at is not None
     assert result.deadline_at.isoformat().replace("+00:00", "Z")[:23] == resp.json()["deadlineAt"][:23]
