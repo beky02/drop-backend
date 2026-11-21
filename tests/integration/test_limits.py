@@ -141,3 +141,26 @@ async def test_concurrent_charges_never_pass_the_limit(app_engine: AsyncEngine) 
     await asyncio.gather(*(one() for _ in range(30)))
     assert ok == 10
     assert await _counters(app_engine, u) == {"D:2026-11-18": 1000, "M:2026-11": 1000}
+
+
+async def test_refused_charge_caught_and_committed_charges_nothing(app_engine: AsyncEngine) -> None:
+    """B06: the counters are charged and checked in one statement; a refused charge is given back before the
+    error is raised, so a caller that catches it and commits is never charged."""
+    u = await _user(app_engine, daily=1000)
+    async with tx(app_engine) as conn:
+        await charge_counters(conn, u, Santim(600), NOW)
+    async with tx(app_engine) as conn:  # commits despite the error
+        with pytest.raises(ProblemError):
+            await charge_counters(conn, u, Santim(401), NOW)
+    assert await _counters(app_engine, u) == {"D:2026-11-18": 600, "M:2026-11": 600}
+    async with tx(app_engine) as conn:
+        snap = await charge_counters(conn, u, Santim(400), NOW)
+    assert snap.today_spent_santim == 1000
+
+
+async def test_refused_charge_on_fresh_user_committed_leaves_zero_rows(app_engine: AsyncEngine) -> None:
+    u = await _user(app_engine, daily=100)
+    async with tx(app_engine) as conn:
+        with pytest.raises(ProblemError):
+            await charge_counters(conn, u, Santim(101), NOW)
+    assert await _counters(app_engine, u) == {"D:2026-11-18": 0, "M:2026-11": 0}

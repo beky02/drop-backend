@@ -8,7 +8,7 @@ Daily/monthly spend limits (Africa/Addis_Ababa), raise-after-24h, breaks; spend 
 - `charge_counters(conn, user_id, amount, now, *, limits=None) -> SpendSnapshot`. Runs inside the caller's transaction, after the wallet lock. `wallet.spend` is the only caller.
   - B06: one statement creates or locks the `D:YYYY-MM-DD` and `M:YYYY-MM` rows (in that order) **and** adds `amount`.
   - Then `core.limits.limit_check` judges the pre-charge values (after − amount).
-  - Raises `LIMIT_REACHED_DAILY` / `LIMIT_REACHED_MONTHLY` (409), and the caller's savepoint or transaction rolls the charge back. Never call it where a raised error is caught and committed.
+  - On a breach it gives the charge back (same transaction, same locks), then raises `LIMIT_REACHED_DAILY` / `LIMIT_REACHED_MONTHLY` (409): nothing is charged even if the caller catches it and commits (rows it created stay at 0; a rolled-back caller leaves none).
   - `limits`: effective limits the caller already read (the bid path); else they are read here.
   - `now` must be `db_now(conn)`.
 - **B06:** `read_for_bid(conn, user_id) -> BidLimits` reads every `user_limits` column once, unlocked and **before** the drop lock. `BidLimits.check_play(now)` is the play gate at the bid's `now`; `BidLimits.effective(now)` gives the limits for `charge_counters`. `spent_now(conn, user_id, now)` gives today's and this month's spend, for a token bid's `you`.

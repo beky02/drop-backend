@@ -39,8 +39,7 @@ async def charge(
 ) -> dict[str, int]:
     """B06: create-or-lock the day and month rows **and** add `amount`, in one statement (the day row before
     the month row, in VALUES order). Returns the counters after the charge. The caller checks the limits on
-    the values before it and raises on a breach, which rolls the charge back with its savepoint or
-    transaction."""
+    the values before it and, on a breach, gives the charge back (`uncharge`) before raising."""
     rows = await conn.execute(
         text(
             "INSERT INTO spend_counters (user_id, period, spent_santim) VALUES (:u, :d, :a), (:u, :m, :a) "
@@ -50,6 +49,18 @@ async def charge(
         {"u": user_id, "d": day, "m": month, "a": amount},
     )
     return {str(p): int(s) for p, s in rows}
+
+
+async def uncharge(conn: AsyncConnection, user_id: uuid.UUID, day: str, month: str, amount: int) -> None:
+    """Give back a charge `charge` just made in this transaction (the limits refused it), under the same row
+    locks. Rows it created stay, at 0."""
+    await conn.execute(
+        text(
+            "UPDATE spend_counters SET spent_santim = spent_santim - :a "
+            "WHERE user_id = :u AND period IN (:d, :m)"
+        ),
+        {"a": amount, "u": user_id, "d": day, "m": month},
+    )
 
 
 async def read_for_bid(conn: AsyncConnection, user_id: uuid.UUID) -> Any:

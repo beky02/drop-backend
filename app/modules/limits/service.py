@@ -3,9 +3,9 @@
 `charge_counters` runs inside the caller's transaction, after the wallet lock (lock order drop →
 registration → wallet → **spend_counters**). One statement locks (creating if missing) the day and month rows
 and adds the charge (B06: one round trip under the drop lock); `core.limits.limit_check` then judges the
-counters **before** the charge. On rejection it raises `ProblemError(LIMIT_REACHED_DAILY |
-LIMIT_REACHED_MONTHLY, 409)` and the caller's savepoint or transaction rolls back, so nothing it wrote
-survives (including counter rows it created). `wallet.spend` is the only caller.
+counters **before** the charge. On rejection it gives the charge back and raises `ProblemError(
+LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY, 409)`: nothing is charged even if the caller commits, and a
+rolled-back caller leaves no rows at all. The happy path is one round trip.
 
 Effective limits: `user_limits` (defaults if the user has no row). A pending raise counts once
 `pending_effective_at <= now` (raises wait 24 h; lowering is written straight to the live columns by B04).
@@ -82,8 +82,9 @@ async def charge_counters(
     limits the caller already read (`BidLimits.effective(now)`), else they are read here.
 
     One statement locks (creating if missing) both rows and adds the charge; `core.limits.limit_check` then
-    judges the counters **before** it. A breach raises, and the charge goes with the caller's savepoint
-    (`wallet.spend`) or transaction: never call this where a raised error is caught and committed.
+    judges the counters **before** it. On a breach the charge is given back (same transaction, same locks)
+    before the error is raised, so nothing is charged even if the caller catches it and commits (rows the
+    charge created stay, at 0).
     """
     value = require_int(amount, "amount")
     if value <= 0:
@@ -97,7 +98,8 @@ async def charge_counters(
     verdict = limit_check(
         limits.daily_limit_santim, today, limits.monthly_limit_santim, this_month, Santim(value)
     )
-    if verdict != "OK":
+    if verdict != "OK":  # give it back first: a caller that catches this and commits is never charged
+        await repo.uncharge(conn, user_id, day, month, value)
         raise ProblemError(ErrorCode(verdict), 409)
     return SpendSnapshot(
         today_spent_santim=Santim(today + value),

@@ -8,8 +8,8 @@ of hiding it.
 
 **Transaction time** = BEGIN → COMMIT returned, lock wait included (`bids.metrics`, B06 plan D16), measured at
 the service layer: Poisson arrivals at a mean 200/s for `DROP_PERF_S` seconds (default 30) into
-`bids.service.place_bid`, one drop, 1,500 funded bidders taken round robin (4 bids each at most, never two in
-flight for one user). The drop-row hold time and the lock wait are reported separately, with the round-trip
+`bids.service.place_bid`, one drop, 1,500 funded bidders, each handed out only while it has no bid in
+flight. The drop-row hold time and the lock wait are reported separately, with the round-trip
 baseline (`SELECT 1`), so the numbers can be read on another machine: Docker Desktop on macOS adds latency to
 every statement. Results go to `build/bid_perf.json`.
 
@@ -25,7 +25,7 @@ import os
 import random
 import time
 import uuid
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.modules.bids import metrics
 from app.modules.bids.service import BidCommand, place_bid
 from app.modules.invariants.interface import check_all
@@ -104,12 +105,12 @@ async def test_bid_tx_p95_under_5ms_at_200_per_s(
     metrics.add_observer(timings.append)
     used: Counter[uuid.UUID] = Counter()
     statuses: Counter[str] = Counter()
+    idle = deque(bidders)  # never two bids in flight for one user, however long the queue gets
     rng = random.Random(5)  # noqa: S311 - arrival times, not security
 
-    async def one(i: int) -> None:
-        bidder = bidders[i % BIDDERS]
+    async def one() -> None:
+        bidder = idle.popleft()
         n = used[bidder.user_id] + 1
-        used[bidder.user_id] += 1
         body = {"expectedBidNumber": n, "useFreeToken": False}
         cmd = BidCommand(
             user_id=bidder.user_id,
@@ -121,6 +122,9 @@ async def test_bid_tx_p95_under_5ms_at_200_per_s(
         )
         result = await place_bid(engine, cmd)
         statuses[str(result.status_code) if result.status_code == 201 else result.body["code"]] += 1
+        used[bidder.user_id] += 1
+        if used[bidder.user_id] < len(DEFAULT_LADDER_SANTIM):
+            idle.append(bidder)
 
     baseline = await _round_trip_ms(engine)
     tasks: list[asyncio.Task[None]] = []
@@ -132,7 +136,7 @@ async def test_bid_tx_p95_under_5ms_at_200_per_s(
             delay = start + at - time.perf_counter()
             if delay > 0:
                 await asyncio.sleep(delay)
-            tasks.append(asyncio.create_task(one(i)))
+            tasks.append(asyncio.create_task(one()))
             i += 1
             at += rng.expovariate(RATE)
         await asyncio.gather(*tasks)
