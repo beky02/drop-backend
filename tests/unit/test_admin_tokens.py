@@ -82,7 +82,7 @@ def test_admin_claims_signed_with_the_user_key_are_refused(admin_keys: JwtKeys, 
         {"sub": "admin-7"},
         {"ttl_s": MAX_TTL + 1},  # longer-lived than the configured maximum
         {"ttl_s": -10},  # already expired
-        {"iat": int(time.time()) + 120},  # issued in the future
+        {"iat_in_s": 120},  # issued in the future (computed when the test runs, not at collection)
         {"iat": "now"},
     ],
     ids=["issuer", "audience", "audience_list", "unknown_role", "lowercase_role", "sub_not_uuid", "too_long",
@@ -92,6 +92,8 @@ def test_bad_claims_are_refused(
     admin_keys: JwtKeys, admin_signer: ec.EllipticCurvePrivateKey, override: dict[str, object]
 ) -> None:
     kwargs: dict[str, object] = {"role": "OPS", **override}
+    if "iat_in_s" in kwargs:
+        kwargs["iat"] = int(time.time()) + int(str(kwargs.pop("iat_in_s")))
     if override.get("iat") == "now":
         token = mint_admin_token(admin_signer, role="OPS", iat=0, exp=int(time.time()) + 60)
         token = jwt.encode(
