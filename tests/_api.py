@@ -191,6 +191,7 @@ async def start_api(
     redis_url: str | None = None,
     *,
     client: tuple[str, int] = ("127.0.0.1", 123),
+    flush_redis: bool = True,
     **overrides: Any,
 ) -> tuple[ApiRig, Any]:
     settings = api_settings(keys, urls, **overrides)
@@ -199,8 +200,9 @@ async def start_api(
     admin_keys = load_jwt_keys(None, keys.admin_public)
     redis: Redis | None = None
     if redis_url is not None:
-        redis = Redis.from_url(redis_url, socket_timeout=1, socket_connect_timeout=1)
-        await redis.flushdb()
+        redis = Redis.from_url(redis_url, socket_timeout=0.2, socket_connect_timeout=0.2)
+        if flush_redis:
+            await redis.flushdb()
     clear_flag_cache()
     resources = AppResources(engine, rig.adapter, jwt_keys, admin_keys=admin_keys, redis=redis)
     app = create_app(settings, resources=resources)
