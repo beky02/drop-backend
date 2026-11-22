@@ -2,6 +2,10 @@
 
 Non-critical jobs only (reconciliation, SMS/push, nightly invariants, daily hash, claim reminders).
 Clock-critical work lives in the engine, which never depends on Redis.
+
+B09 payments (ADR-015): reconciliation (every minute), refunds (every 10 s) and the daily settlement
+reconcile. Each claims its rows in Postgres with a lease (`FOR UPDATE SKIP LOCKED`), so overlapping runs or
+several workers are safe, and nothing is enqueued from a request: if Redis stops, the rows wait.
 """
 
 from __future__ import annotations
@@ -14,8 +18,10 @@ from arq.connections import RedisSettings
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.adapters.telebirr import build_telebirr
 from app.modules.free_tokens.interface import grant_daily_batch
 from app.modules.invariants.interface import check_all, report
+from app.modules.topups.interface import reconcile, send_refunds, settle_accounts
 from app.shared.config import get_settings
 from app.shared.db import assert_deployment_env, create_engine, db_now_ms, snapshot, tx
 from app.shared.logging import configure_logging, get_logger
@@ -86,7 +92,22 @@ async def grant_free_tokens(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> i
     return granted
 
 
-async def startup(_ctx: dict[str, Any]) -> None:
+async def reconcile_topups(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """TDD §2.2 step 6, every minute (plan D1): ask telebirr about orders whose notify hasn't arrived."""
+    return await reconcile(ctx["payments_engine"], ctx["telebirr"])
+
+
+async def process_refunds(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """TDD §2.3: send queued refunds, retry unknown outcomes, reversals and overdue cases."""
+    return await send_refunds(ctx["payments_engine"], ctx["telebirr"], ctx["refund_notify_url"])
+
+
+async def reconcile_settlement(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> bool:
+    """TDD §2.2 step 6, daily: telebirr's settlement report against our records."""
+    return await settle_accounts(ctx["payments_engine"], ctx["telebirr"])
+
+
+async def startup(ctx: dict[str, Any]) -> None:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
     init_sentry(settings, "worker")
@@ -96,17 +117,40 @@ async def startup(_ctx: dict[str, Any]) -> None:
             await assert_deployment_env(conn, settings.drop_env)
     finally:
         await engine.dispose()
+    ctx["telebirr"] = build_telebirr(settings)
+    ctx["refund_notify_url"] = settings.telebirr_refund_notify_url
+    # 8 calls at once per payments job, and a few jobs can overlap
+    ctx["payments_engine"] = create_engine(settings.database_url, pool_size=16, max_overflow=8)
     log.info("worker_started")
 
 
+async def shutdown(ctx: dict[str, Any]) -> None:
+    if (telebirr := ctx.get("telebirr")) is not None:
+        await telebirr.aclose()
+    if (engine := ctx.get("payments_engine")) is not None:
+        await engine.dispose()
+
+
 class WorkerSettings:
-    functions: ClassVar[list[Any]] = [nightly_invariants, grant_free_tokens]
+    functions: ClassVar[list[Any]] = [
+        nightly_invariants,
+        grant_free_tokens,
+        reconcile_topups,
+        process_refunds,
+        reconcile_settlement,
+    ]
     cron_jobs: ClassVar[list[Any]] = [
         cron(heartbeat, second={0}, run_at_startup=True),
         cron(nightly_invariants, hour={23}, minute={0}, second={0}),  # 02:00 Africa/Addis_Ababa (UTC+3)
         # B04: hourly + at startup; one token per Addis day (grant_day unique), so re-runs are no-ops
         cron(grant_free_tokens, minute={5}, second={0}, run_at_startup=True, unique=True),
+        # B09. max_tries=1: the rows carry their own retry times
+        cron(reconcile_topups, second={0}, run_at_startup=True, unique=True, timeout=120, max_tries=1),
+        cron(process_refunds, second=set(range(0, 60, 10)), unique=True, timeout=120, max_tries=1),
+        # 03:30 Africa/Addis_Ababa, after the day it reports on has closed
+        cron(reconcile_settlement, hour={0}, minute={30}, second={0}, unique=True, timeout=1800, max_tries=1),
     ]
     on_startup = startup
+    on_shutdown = shutdown
     timezone: ClassVar[tzinfo] = UTC  # cron hours are UTC whatever the host's timezone
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)

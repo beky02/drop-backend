@@ -38,7 +38,7 @@ services:
       - ./tools/keys/merchant_dev_public.pem:/srv/tools/keys/merchant_dev_public.pem:ro
     environment:
       DROP_ENV: dev
-      # Notifies go to the API running on the host (`make dev`); the webhook itself arrives in B09.
+      # Notifies go to the API running on the host (`make dev`). Refund notifies: the same URL, …/refund.
       MOCK_NOTIFY_URL: http://host.docker.internal:8000/v1/webhooks/telebirr/payment
     extra_hosts: ["host.docker.internal:host-gateway"]
     ports: ["127.0.0.1:9090:9090"]  # /simulate/pay credits money in dev: not reachable from the LAN

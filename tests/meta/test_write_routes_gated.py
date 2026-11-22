@@ -64,6 +64,8 @@ def test_b04_writes_are_gated_and_exemptions_exist() -> None:
 # B08: the WebSocket ticket takes an optional session (no header → a spectator ticket; a header that doesn't
 # verify → 401). The contract exempts it from the consent gate and the Idempotency-Key rule.
 OPTIONAL_SESSION = {("POST", "/v1/live/ticket")}
+# B09: telebirr calls these. The signature is the authentication (tests/integration/test_payment_webhook.py).
+WEBHOOKS = {("POST", "/v1/webhooks/telebirr/payment"), ("POST", "/v1/webhooks/telebirr/refund")}
 
 
 def test_writes_without_any_session_are_only_the_auth_ones() -> None:
@@ -75,7 +77,12 @@ def test_writes_without_any_session_are_only_the_auth_ones() -> None:
         for (m, p), calls in by_route.items()
         if current_user not in calls and admin_principal not in calls
     }
-    assert anonymous == {("POST", "/v1/auth/telebirr"), ("POST", "/v1/auth/refresh"), *OPTIONAL_SESSION}
+    assert anonymous == {
+        ("POST", "/v1/auth/telebirr"),
+        ("POST", "/v1/auth/refresh"),
+        *WEBHOOKS,
+        *OPTIONAL_SESSION,
+    }
     for route in OPTIONAL_SESSION:
         assert optional_user in by_route[route], route
         assert consented_user not in by_route[route], route  # the contract: no consent needed for a ticket
@@ -123,3 +130,9 @@ def test_admin_routes_live_only_under_admin() -> None:
             assert path.startswith("/v1/admin/"), path
         if "/admin" in path.lower():
             assert path.startswith("/v1/admin/") and admin_principal in calls, path
+
+
+def test_b09_wallet_writes_are_consent_gated() -> None:
+    by_route = {(m, p): calls for m, p, calls in _write_routes()}
+    for route in [("POST", "/v1/wallet/topups"), ("POST", "/v1/wallet/returns")]:
+        assert consented_user in by_route[route], route

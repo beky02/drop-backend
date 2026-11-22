@@ -80,6 +80,7 @@ def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEBIRR_APP_ID", "app-123")
     monkeypatch.setenv("TELEBIRR_SHORT_CODE", "123456")
     monkeypatch.setenv("TELEBIRR_NOTIFY_URL", "https://api.drop.et/v1/webhooks/telebirr/payment")
+    monkeypatch.setenv("TELEBIRR_REFUND_NOTIFY_URL", "https://api.drop.et/v1/webhooks/telebirr/refund")
     monkeypatch.setenv("TELEBIRR_BASE_URL", "https://telebirr.example.et")
     monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2")  # B06: the load balancer
     monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", "k" * 40)  # B06: keys the rate-limit hashes
@@ -123,7 +124,14 @@ def test_production_refuses_missing_or_dev_keys(monkeypatch: pytest.MonkeyPatch,
 
 
 @pytest.mark.parametrize(
-    "name", ["TELEBIRR_APP_ID", "TELEBIRR_SHORT_CODE", "TELEBIRR_NOTIFY_URL", "TELEBIRR_BASE_URL"]
+    "name",
+    [
+        "TELEBIRR_APP_ID",
+        "TELEBIRR_SHORT_CODE",
+        "TELEBIRR_NOTIFY_URL",
+        "TELEBIRR_REFUND_NOTIFY_URL",
+        "TELEBIRR_BASE_URL",
+    ],
 )
 def test_production_requires_telebirr_merchant_settings(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     _production_env(monkeypatch)
@@ -136,6 +144,7 @@ def test_production_requires_telebirr_merchant_settings(monkeypatch: pytest.Monk
     ("name", "url"),
     [
         ("TELEBIRR_NOTIFY_URL", "http://api.drop.et/v1/webhooks/telebirr/payment"),
+        ("TELEBIRR_REFUND_NOTIFY_URL", "http://api.drop.et/v1/webhooks/telebirr/refund"),
         ("TELEBIRR_BASE_URL", "http://x"),
     ],
 )

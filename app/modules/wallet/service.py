@@ -511,6 +511,41 @@ async def refund_spend(
     return entry
 
 
+async def lock_for_update(conn: AsyncConnection, user_id: uuid.UUID) -> Santim:
+    """Lock the user's wallet (creating an empty one if needed) and return its balance (B09).
+
+    For a transaction that must lock rows which come **after** the wallet in the lock order before it books
+    (wallet → topup_orders → return_refunds, ADR-015): take this first, then `credit` / `debit` re-lock it.
+    """
+    locked = await repo.lock_wallet(conn, user_id)
+    if locked is None:
+        await repo.create_wallet(conn, user_id)
+        locked = await repo.lock_wallet(conn, user_id)
+        if locked is None:  # pragma: no cover - the row was just created (or by a concurrent tx)
+            raise RuntimeError("wallet row missing after insert")
+    return Santim(locked[0])
+
+
+async def entry_for_key(conn: AsyncConnection, user_id: uuid.UUID, idem_key: str) -> LedgerEntry | None:
+    """The entry booked under this ledger key, if any (no lock)."""
+    row = await repo.find_entry(conn, user_id, idem_key)
+    return None if row is None else _entry_from_row(row, replayed=False)
+
+
+LEDGER_PAGE_SIZE: Final = 50
+NEWEST: Final = 2**31 - 1  # above any wallet_version (int4)
+
+
+async def ledger_page(
+    conn: AsyncConnection, user_id: uuid.UUID, *, before_version: int = NEWEST, limit: int = LEDGER_PAGE_SIZE
+) -> tuple[list[LedgerEntry], int | None]:
+    """A page of the user's own entries, newest first by `wallet_version` (stable while new entries arrive),
+    and the version to pass as `before_version` for the next page (None on the last)."""
+    rows = await repo.ledger_page(conn, user_id, before_version, limit + 1)
+    entries = [_entry_from_row(row, replayed=False) for row in rows[:limit]]
+    return entries, entries[-1].wallet_version if len(rows) > limit else None
+
+
 async def get_balance(conn: AsyncConnection, user_id: uuid.UUID) -> Santim:
     """Current balance (no lock; for display). 0 if the user has no wallet yet."""
     return Santim(await repo.read_balance(conn, user_id))

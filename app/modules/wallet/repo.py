@@ -25,6 +25,20 @@ _GET_ENTRY_SQL = text(
 )
 
 
+_PAGE_SQL = text(
+    "SELECT id, user_id, type, amount_santim, balance_before_santim, balance_after_santim, "
+    "ref_type, ref_id, idempotency_key, wallet_version, reverses_entry_id, created_at FROM ledger_entries "
+    "WHERE user_id = :u AND wallet_version < :before ORDER BY wallet_version DESC LIMIT :limit"
+)
+
+
+async def ledger_page(
+    conn: AsyncConnection, user_id: uuid.UUID, before_version: int, limit: int
+) -> list[dict[str, Any]]:
+    rows = await conn.execute(_PAGE_SQL, {"u": user_id, "before": before_version, "limit": limit})
+    return [dict(r._mapping) for r in rows]
+
+
 async def lock_wallet(conn: AsyncConnection, user_id: uuid.UUID) -> tuple[int, int] | None:
     """`SELECT … FOR UPDATE` the wallet row: (balance, version), or None if the user has no wallet yet."""
     row = (

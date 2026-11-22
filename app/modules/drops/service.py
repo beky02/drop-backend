@@ -20,7 +20,7 @@ import base64
 import binascii
 import json
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final, Literal
@@ -705,3 +705,35 @@ async def live_view(conn: AsyncConnection, drop_id: uuid.UUID) -> LiveDrop | Non
         closed_at=row.closed_at,
         now=row.now,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class RunningDrop:
+    """A LIVE or PAUSED drop's phase inputs (B09: no top-ups in its final phase, PRD §7.2)."""
+
+    id: uuid.UUID
+    phases: tuple[Phase, ...]
+    started_at: datetime
+    paused_at: datetime | None  # set only while PAUSED: the phase stands still
+    paused_total_ms: int
+
+
+async def running(conn: AsyncConnection) -> list[RunningDrop]:
+    """Every LIVE and PAUSED drop, without a lock (a pre-check, never a bid decision)."""
+    return [
+        RunningDrop(
+            id=r.id,
+            phases=_phases(r.phases),
+            started_at=r.started_at,
+            paused_at=r.paused_at if r.status == "PAUSED" else None,
+            paused_total_ms=int(r.paused_total_ms),
+        )
+        for r in await repo.running(conn)
+    ]
+
+
+async def product_names(conn: AsyncConnection, drop_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, str]:
+    """The product of each drop (B09 wallet history labels). Unknown ids are left out."""
+    if not drop_ids:
+        return {}
+    return {r.id: str(r.name) for r in await repo.product_names(conn, list(drop_ids))}
