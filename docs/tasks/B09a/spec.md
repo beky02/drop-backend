@@ -1,5 +1,8 @@
 # B09a — Refund safety: never reverse what telebirr paid
 
+> **Superseded by [B09g](../B09g/spec.md) (22 Nov 2026): DROP makes no refunds at telebirr, so there is nothing to
+> reverse. Don't run this task.** Its criterion 6 and the downgrade of criterion 7 moved to B09g.
+
 **Depends on:** B09
 **Blocks:** `TOPUP_ENABLED`
 **Read first:** CLAUDE.md, TDD §2.3 and §4, ADR-007, ADR-015, `docs/tasks/B09/review-2.md`, `app/modules/topups/README.md`

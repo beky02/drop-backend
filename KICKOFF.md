@@ -37,13 +37,13 @@ drop-backend/
 │  └─ settings.json             # permissions + hooks
 ├─ contracts/                   # OWNED HERE — synced to drop-frontend
 │  ├─ openapi.yaml · ws-events.schema.json · CHANGELOG.md · README.md
-│  └─ golden/                   # clock, phase, fee ladder, ladder validation, limits, refund allocation, hash chain
+│  └─ golden/                   # clock, phase, fee ladder, ladder validation, limits, hash chain
 ├─ docs/
 │  ├─ prd.md · tdd.md · telebirr.md
 │  ├─ decisions/                # ADR-001 … ADR-007
 │  └─ tasks/<ID>/               # spec.md (given) · plan.md · report.md (written by /task)
 ├─ app/
-│  ├─ core/                     # PURE: clock.py fees.py limits.py hashchain.py money.py phone.py refunds.py
+│  ├─ core/                     # PURE: clock.py fees.py limits.py hashchain.py money.py phone.py payments.py
 │  ├─ shared/                   # config, db (engine, tx(), now()), ids (uuid7), errors (problem+json),
 │  │                            # idempotency, outbox, redis, security (jwt), ports.py, logging, ratelimit, flags
 │  ├─ modules/                  # each: router.py schemas.py service.py repo.py events.py interface.py tests/ README.md
@@ -67,7 +67,7 @@ drop-backend/
 ├─ tools/
 │  ├─ gen_golden.py             # reference implementation (exists)
 │  ├─ verify_hash_chain.py      # public verifier for log.csv
-│  ├─ telebirr_mock_server.py   # local fake telebirr (create order, notify, refund)
+│  ├─ telebirr_mock_server.py   # local fake telebirr (create order, notify, settlement)
 │  └─ load/                     # locust or k6 scenarios
 └─ infra/                       # deploy (compose/k8s/ansible), nginx, observability (dashboards, alerts)
 ```
@@ -104,20 +104,21 @@ drop-backend/
 | ID | Task | Depends |
 |---|---|---|
 | B01 | Repo skeleton, tooling, compose, Makefile, CI, contract-drift test harness | — |
-| B02 | `app/core`: clock, phases, fees + guardrails, limits, refund allocation, hash chain, phone mask — all golden CSVs pass | B01 |
+| B02 | `app/core`: clock, phases, fees + guardrails, limits, hash chain, phone mask — all golden CSVs pass | B01 |
 | B03 | Schema v1.1 migrations, DB helpers (`tx()`, `now()`), ledger service, nightly invariants job | B01 |
 | B04 | Ports + telebirr mock adapter + mock server; auth (auth-code → JWT), consent, `/me`, preferences, limits, break | B01 |
 | B05 | Drops (public list/detail), admin create with guardrails, publish; join transaction with entry fee (§5.5) | B02 B03 B04 |
 | B06 | Bid transaction (§5.2) + rate limit + concurrency tests | B05 |
 | B07 | Drop engine: funding gate (refund entry), start, closer, sweeper, pause/resume, cancel (refunds), outbox relay | B06 |
 | B08 | WebSocket gateway: tickets, sub/unsub, snapshot, `you`, fan-out, coalescing, phone masking, time sync pong | B07 |
-| B09 | Top-up + notify webhook + reconciliation + return-to-telebirr (refund newest first). **Partial: criteria 3 and 5 fail, see B09a–f** | B03 B04 |
-| B09a | Refund safety: never reverse what telebirr paid (blocks `TOPUP_ENABLED`) | B09 |
+| B09 | Top-up + notify webhook + reconciliation **Partial: criterion 3 fails, see B09b–g** (returns removed by B09g) | B03 B04 |
+| B09a | ~~Refund safety~~ superseded by B09g: there are no refunds at telebirr | — |
 | B09b | Reconciliation: lost notify within 5 minutes under load (blocks `TOPUP_ENABLED`) | B09 |
 | B09c | A bid never stalls a drop for its wallet (blocks `PAID_BIDDING_ENABLED`) | B09 |
-| B09d | Webhook and worker hardening (blocks public webhook URLs and `TOPUP_ENABLED`) | B09 B09a |
+| B09d | Webhook and worker hardening (blocks public webhook URLs and `TOPUP_ENABLED`) | B09 |
 | B09e | Contract 0.7.0 made true, payment sheets (blocks frontend sync and `TOPUP_ENABLED`) | B09 |
-| B09f | Finance resolution, two admins (blocks `TOPUP_ENABLED`) | B07 B09 B09a |
+| B09f | Finance: cases and exceptional payouts recorded, two admins (blocks `TOPUP_ENABLED`) | B07 B09 B09g |
+| B09g | No returns to telebirr: a payment over the cap waits (ADR-016; blocks `TOPUP_ENABLED`) | B09 |
 | B10 | Awards + claims (call desk), notifications (SMS/push), share links | B07 |
 | B11 | Public log CSV + daily root hash + `tools/verify_hash_chain.py`; support cases; admin reports | B07 |
 | B12 | Hardening: load test (20k viewers, 200 bids/s), chaos (kill engine, failover), security review, observability dashboards | all |
@@ -130,4 +131,4 @@ drop-backend/
 - `report.md` lists what changed, test evidence, follow-ups.
 
 ## 8. Open questions (track in `docs/telebirr.md`)
-Exact telebirr mini-app auth/payment bridge APIs and signing; refund window and partial refunds; merchant push notifications; hosting (Ethio Telecom cloud?); entry-fee business decision (PRD says free, design says ETB 10 — code supports both via `entry_fee_santim`).
+Exact telebirr mini-app auth/payment bridge APIs and signing; acceptance of a balance that can't be withdrawn; merchant push notifications; hosting (Ethio Telecom cloud?); entry-fee business decision (PRD says free, design says ETB 10 — code supports both via `entry_fee_santim`).

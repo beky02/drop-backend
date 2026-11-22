@@ -1,6 +1,6 @@
 # Return-to-telebirr via refunds
 
-**Status:** accepted · 19 Nov 2026
+**Status:** **superseded by [ADR-016](ADR-016-no-returns.md)** (22 Nov 2026: no returns to telebirr) · was accepted 19 Nov 2026
 
 ## Decision
 Unused balance is returned by refunding the user's own top-up orders, newest first.

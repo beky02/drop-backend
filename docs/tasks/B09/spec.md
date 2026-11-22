@@ -1,5 +1,8 @@
 # B09 — Top-up, notify webhook, reconciliation, return to telebirr
 
+> **Changed by [B09g](../B09g/spec.md) (22 Nov 2026):** no returns to telebirr. Criteria 4 and 5 and the returns in
+> the scope no longer apply.
+
 **Depends on:** B03 B04  
 **Read first:** CLAUDE.md, docs/tdd.md (sections named below), contracts/
 

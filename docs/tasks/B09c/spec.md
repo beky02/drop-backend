@@ -1,5 +1,8 @@
 # B09c — A bid never stalls a drop for its bidder's wallet
 
+> **B09g (22 Nov 2026):** there are no returns. What holds a bidder's wallet is a top-up, a waiting payment's
+> credit or a drop's refunds.
+
 **Depends on:** B09
 **Blocks:** `PAID_BIDDING_ENABLED`
 **Read first:** CLAUDE.md, TDD §5.2, ADR-002, ADR-015, `docs/tasks/B09/review-2.md`, the bids and wallet READMEs
