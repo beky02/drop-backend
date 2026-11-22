@@ -37,7 +37,26 @@ A green gate does not show 3 or 5: the tests don't contain those cases yet. The 
 
 ## The gate
 
-PENDING_GATE
+`make verify` on cf7ce04, 22 Nov 2026 15:48–16:04, **exit 0 in one run**: ruff, format, mypy, **2,975 passed,
+12 xfailed**, `app/core` 100 %, contract drift OK, import-linter 6 of 6, bandit, pip-audit (no known
+vulnerabilities). The commit after it changes only this report.
+
+**The run before it failed** on the same commit (15:28–15:44, exit 2): `test_bid_http_p95_reported` had p95 568 ms
+against its 150 ms limit, p50 42 ms. Every other test passed. The cause is **unexplained**: the machine wasn't
+obviously busy (load 1.7–2.5 before and after). To rule out a regression the test was then run three times each on
+`main` (68f0bba) and on cf7ce04, alternating, in fresh copies, with the rule fixed beforehand (all three pass and
+both medians at most 20 % slower than `main`):
+
+| HTTP bid | `main` | B09 | B09 vs `main` |
+|---|---|---|---|
+| median p50 | 24.1 ms | 24.6 ms | +2.0 % |
+| median p95 | 54.3 ms | 51.5 ms | -5.2 % |
+| p95, each run | 68.6 / 46.0 / 54.3 ms | 51.5 / 65.1 / 50.1 ms | |
+| passed | 3 of 3 | 3 of 3 | |
+
+In the green run the same test gave p50 31.6 / p95 87.5 ms. These show no slowdown of an uncontended bid. They say
+nothing about a bid on a busy wallet, which is B09c's bug. B06's 5 ms criterion at 200 bids/s is still an xfail
+here: 143 bids/s reached, drop-row hold p50 6.8 / p95 9.4 ms.
 
 ## What is merged but not safe yet
 
@@ -90,8 +109,9 @@ B10 and B11 don't depend on them.
 - **D31–D38 were decided while implementing.** D31 narrows R5-A and D36 touches R6. They are open again as R9 and
   R10.
 - **Intermediate commits don't all pass on their own** (3c7a053 to 87a0b27). Bisect `main` with `--first-parent`.
-- **Not run:** the real-process smoke test of criterion 3 after the fixes (B09b) and the bid latency comparison
-  with `main` (B09c).
+- **Not run:** the real-process smoke test of criterion 3 after the fixes (B09b) and the 200 bids/s comparison with
+  `main` (B09c, criterion 4). The HTTP comparison was run only after the merge gate failed, although the first
+  review asked for it.
 
 ## Follow-ups outside B09
 
@@ -99,4 +119,6 @@ B10 and B11 don't depend on them.
   which can leave a drop LIVE for good. It is not fixed here and needs its own task soon. B09f depends on it.
 - **B12:** the telebirr launch blockers (Q2b, Q3a, Q3b, Q4a, Q4b), an ingress allowlist, separate Redis
   credentials for the worker, retention of stored payment bodies.
+- **`test_bid_http_p95_reported` fails now and then in full runs** (B07, B08, and once here at 568 ms, unexplained).
+  B12 should find out why before this guard is trusted in CI. The 150 ms limit is unchanged.
 - **drop-frontend:** nothing to sync until B09e.
