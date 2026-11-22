@@ -1,8 +1,10 @@
-"""Contract schemas `Wallet` and `LedgerEntry` (openapi 0.8.0)."""
+"""Contract schemas `Wallet` and `LedgerEntry` (openapi 0.9.0)."""
 
 from __future__ import annotations
 
 import uuid
+
+from pydantic import Field
 
 from app.modules.wallet.service import LedgerType
 from app.shared.schemas import ApiModel, UtcMs
@@ -14,8 +16,8 @@ class WalletOut(ApiModel):
     free_tokens: int
     today_spent_santim: int
     daily_limit_santim: int
-    waiting_topup_santim: int
-    topup_room_santim: int
+    waiting_topup_santim: int = Field(ge=0)
+    topup_room_santim: int = Field(ge=0)
 
 
 class LedgerEntryOut(ApiModel):

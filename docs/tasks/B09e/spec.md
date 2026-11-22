@@ -3,6 +3,9 @@
 > **Reduced by [B09g](../B09g/spec.md) (22 Nov 2026, contract 0.8.0):** C2-2 (open top-ups reserve room now), C2-3's
 > refusals, C2-5, C2-6 and C2-10 are gone with returns. The rest stands, now on contract 0.8.0.
 
+> **Ran 22 Nov 2026, partly met:** criteria 1 and 2 are met. The review found 3 and 4 not met, so the notes stay
+> (5). See [the report](report.md). The rest is listed in [B09h](../B09h/spec.md).
+
 **Depends on:** B09 (can run first if the frontend needs the wallet contract)
 **Blocks:** syncing contract 0.7.0 to drop-frontend, and `TOPUP_ENABLED`
 **Read first:** CLAUDE.md, `contracts/openapi.yaml`, `contracts/CHANGELOG.md`, ADR-009, ADR-015, `docs/tasks/B09/review-2.md`
@@ -12,6 +15,8 @@ A contract the frontend can build from without being misled, a test that notices
 for stored payment sheets.
 
 ## Decision for the user: R9
+**Decided A (the user, 22 Nov 2026), with the edit to CLAUDE.md rule 5.**
+
 A replayed 201 hands out its stored sheet again with the flag OFF, on a break, when excluded, or 30 days later
 (rule 5 against rule 9 and R5-A; B09 plan D31).
 - **A (recommended):** the replay keeps its status and order, but `telebirrPayload` is null unless the sheet is

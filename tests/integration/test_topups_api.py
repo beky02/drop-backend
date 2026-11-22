@@ -62,7 +62,7 @@ async def test_same_key_same_order(pay: PayRig) -> None:
     assert await pay.count(ORDERS) == 1
     await pay.pay(uuid.UUID(first.json()["id"]))
     later = await pay.topup(session, 5000, key)
-    assert later.json() == first.json()  # the stored response (contract convention)
+    assert later.json() == {**first.json(), "telebirrPayload": None}  # as stored, but nothing to pay (R9)
     assert await pay.count(ORDERS) == 1
 
 

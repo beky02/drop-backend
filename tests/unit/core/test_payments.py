@@ -30,6 +30,7 @@ from app.core.payments import (
     new_orders_since,
     next_check_at,
     notify_is_fresh,
+    paid_late,
     payable,
     payable_until,
     reserves_since,
@@ -342,3 +343,13 @@ def test_in_final_phase(now_s: int, paused_s: int | None, expected: bool) -> Non
 def test_final_phase_excludes_completed_pauses() -> None:
     got = in_final_phase(started_at=0, paused_total_ms=600_000, paused_at=None, now=2_800_000, phases=PHASES)
     assert not got
+
+
+@pytest.mark.parametrize(
+    ("after_ms", "late"),
+    [(-1, False), (0, False), (1, True), (30 * 24 * 3_600_000, True)],
+)
+def test_paid_late(after_ms: int, late: bool) -> None:
+    """Strictly after `payableUntil`, as the mock refuses (B09e, M2-L7)."""
+    created = 1_790_000_000_000
+    assert paid_late(created, payable_until(created) + after_ms) is late

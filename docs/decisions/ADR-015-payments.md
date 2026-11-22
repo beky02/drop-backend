@@ -3,8 +3,8 @@
 Nov 22, 2026 · B09 (plan D1–D26, revised by the reviews: `docs/tasks/B09/review.md` R1–R8, plan §10), amended
 by ADR-016 (B09g: no returns, so R1, R2, R7, R8's refund part and R11 are gone) · Status: accepted, **not yet all
 true of the code**: the second review (`docs/tasks/B09/review-2.md`) found that fair claims, the 50 ms bid bound,
-"no work" for replays and the capacity figure below don't hold at f1f63be. R9, R12 and R13 are open: each is
-asked by its task, `docs/tasks/B09b`, `B09c` and `B09e`.
+"no work" for replays and the capacity figure below don't hold at f1f63be. R9 is decided (A, B09e). R12 and
+R13 are open: each is asked by its task, `docs/tasks/B09b` and `B09c`.
 
 ## Context
 TDD §2.2–2.3 and ADR-016: money comes in through telebirr orders confirmed by a signed notify and never goes
@@ -21,7 +21,10 @@ order opens a case. `TOPUP_ENABLED` stops new orders and new payment sheets only
 **A payment sheet** (R5). Every order carries a 15-minute expiry to telebirr (`payableUntil`). Creating an order,
 and any retry that would hand out a sheet, runs every check (flag, break, exclusion, final phase, cap) before the
 telebirr call and again after it. The key is bound to the order before the call (`idempotency_claims`). A stored
-201 replays word for word (rule 5): its sheet was already out, and dies at its expiry.
+201 replays as stored (rule 5), except that its sheet is null unless it is payable and allowed now (R9-A, B09e:
+rule 5's one exception, for that field only). A copy the client kept still depends on telebirr's expiry (Q2b).
+A payment made after the expiry is credited, or waits, and opens one PAYMENT_LATE case. Its time is the query's
+`paidAt`, or the notify's `notifyTime` (the case's code says which: Q3). An answer with no time opens none.
 
 **Per-user limits on new orders** (R4): 5 in 15 minutes and 20 in an Addis day, counted in the database.
 
