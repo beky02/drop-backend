@@ -1,15 +1,13 @@
-"""telebirr payment rules (B09; TDD §2.2, §2.3; ADR-007; ADR-015). Pure: the callers read the DB clock, lock,
-and write. All times are integer epoch milliseconds, as in `core.clock`.
+"""telebirr payment rules (B09, B09g; TDD §2.2, §2.3; ADR-015, ADR-016). Pure: the callers read the DB clock,
+lock, and write. All times are integer epoch milliseconds, as in `core.clock`.
+
+Money only comes in: DROP never sends any to telebirr.
 
 - **A payment** (`decide_payment`): one settle rule for the notify and for reconciliation's query answer.
-  PAID is final; a PAID order is never credited twice and FAILED never overrides it. A payment that no longer
-  fits under the cap is never credited: it is refunded to telebirr in full (plan D2).
-- **The cap** (`cap_used`; review R2): money on its way out to telebirr still fills the cap, so a reversal
-  only ever restores what had room.
-- **A refund answer** (`refund_outcome`; review R1): a reversal pays the user back in DROP balance, so it only
-  follows a refusal that is certain: a known final code for the only attempt, and no signed word of success
-  from any source. "Processing" is waited for, never sent again. REVIEW is left only by a success, or by
-  finance. An order past the refund window goes to finance with the debit standing (plan D5, TDD §2.3).
+  PAID is final; a PAID order is never credited twice and FAILED never overrides it. A payment that doesn't
+  fit under the cap waits (WAIT), and `credits_that_fit` says which waiting payments a balance has room for.
+- **The room for a new top-up** (`cap_used`, `reserves_since`): the balance, what waits and what is still
+  open (PENDING and under 20 minutes old) all fill the cap, so a payment rarely has to wait.
 - **When to ask telebirr again** (`first_check_at`, `next_check_at`, `check_lease_until`; plan D1, review R4
   and X1): from 2 minutes old, every minute until 15 minutes old, then every 3 minutes, and a query that
   failed is asked again on the next tick, so a payment is seen within 5 minutes even when its notify is lost.
@@ -24,20 +22,12 @@ from typing import Final, Literal
 from app.core.clock import Phase, elapsed_since_start_ms, from_ms, phase_index, require_aware, to_ms
 from app.core.limits import ADDIS_ABABA
 from app.core.money import BALANCE_CAP_SANTIM, Santim, require_int
-from app.core.refunds import RefundableTopup
 
 OrderState = Literal["PENDING", "PAID", "FAILED", "EXPIRED"]
-PaymentAction = Literal["CREDIT", "OVER_CAP", "MARK_FAILED", "MARK_EXPIRED", "MISMATCH", "NOOP"]
-RefundAnswer = Literal["SUCCEEDED", "FAILED", "PENDING"]
-RefundOutcome = Literal["SUCCEEDED", "FAILED", "WAIT", "REVIEW", "NOOP"]
-RefundStatus = Literal["QUEUED", "SENT", "SUCCEEDED", "FAILED", "REVIEW"]
-ReturnStatus = Literal["PENDING", "DONE", "FAILED"]
+PaymentAction = Literal["CREDIT", "WAIT", "MARK_FAILED", "MARK_EXPIRED", "MISMATCH", "NOOP"]
 
-MIN_AMOUNT_SANTIM: Final = Santim(100)  # contract: top-ups and returns start at ETB 1
+MIN_AMOUNT_SANTIM: Final = Santim(100)  # contract: top-ups start at ETB 1
 MAX_TOPUP_SANTIM: Final = Santim(100_000)
-MAX_RETURN_SANTIM: Final = Santim(200_000)
-MIN_RETURN_SANTIM: Final = Santim(1)  # under MIN_AMOUNT_SANTIM only the last remainder (review R7)
-MAX_TOPUPS_PER_RETURN: Final = 20  # review R3: a bound on how long a return holds the wallet
 
 _S: Final = 1000
 _MIN: Final = 60 * _S
@@ -56,38 +46,21 @@ CHECK_BACKLOG_MS: Final = 2 * _MIN  # an order still due this long means we are 
 EXPIRE_AFTER_MS: Final = 24 * _HOUR
 
 PAYABLE_FOR_MS: Final = 15 * _MIN  # review R5: the expiry every order carries to telebirr
+RESERVE_FOR_MS: Final = PAYABLE_FOR_MS + 5 * _MIN  # ADR-016: payable, then time for a lost notify
 NEW_ORDERS_WINDOW_MS: Final = 15 * _MIN  # review R4
 
 NOTIFY_MAX_AGE_MS: Final = 24 * _HOUR  # plan D16
 NOTIFY_MAX_AHEAD_MS: Final = 5 * _MIN
 
-REFUND_RETRY_FIRST_MS: Final = 60 * _S  # also the lease of an attempt that is out
-REFUND_RETRY_MAX_MS: Final = 30 * _MIN
-REFUND_OVERDUE_MS: Final = 24 * _HOUR  # PRD §6: processed within 24 h
-_MAX_DOUBLINGS: Final = 10
-
-# Codes that are final on a first attempt (docs/telebirr.md Q4 will give the real ones).
-FINAL_REFUSALS: Final = frozenset({"NOT_PAID", "EXCEEDS_REFUNDABLE"})
-WINDOW_EXPIRED: Final = "REFUND_WINDOW_EXPIRED"
-ORDER_NOT_FOUND: Final = "ORDER_NOT_FOUND"
-# The only codes we store or show to finance. A code is telebirr's free text until it is on this list, and
-# free text can be a name (rule 11; review X13).
-KNOWN_REFUND_CODES: Final = FINAL_REFUSALS | {
-    WINDOW_EXPIRED,
-    ORDER_NOT_FOUND,
-    "IDEMPOTENCY_CONFLICT",
-    "REFUND_FAILED",
-}
-UNKNOWN_CODE: Final = "UNKNOWN_CODE"
-
 SETTLEMENT_LOOKBACK_DAYS: Final = 3  # each run re-reads the last days, so one missed run loses nothing
 
 
-def cap_used(balance: Santim, outgoing: Santim) -> Santim:
-    """What fills the cap: the balance and the returns on their way out that haven't finished (review R2)."""
-    if require_int(outgoing, "outgoing") < 0:
-        raise ValueError("outgoing must be >= 0")
-    return Santim(require_int(balance, "balance") + outgoing)
+def cap_used(balance: Santim, committed: Santim) -> Santim:
+    """What fills the cap for a new top-up: the balance, and what is committed to it already (payments
+    waiting for room and open top-ups; ADR-016)."""
+    if require_int(committed, "committed") < 0:
+        raise ValueError("committed must be >= 0")
+    return Santim(require_int(balance, "balance") + committed)
 
 
 def topup_room(occupied: Santim) -> Santim:
@@ -105,19 +78,19 @@ def decide_payment(
     order_amount: Santim,
     reported: OrderState,
     reported_amount: Santim,
-    occupied: Santim,
+    balance: Santim,
 ) -> PaymentAction:
     """What a verified notify or query answer does to an order, under the wallet and order locks.
-    `occupied` is `cap_used`, read under the wallet lock."""
+    `balance` is read under the wallet lock. Reservations don't count here: this is the reserved money."""
     require_int(order_amount, "order_amount")
     require_int(reported_amount, "reported_amount")
-    require_int(occupied, "occupied")
+    require_int(balance, "balance")
     if reported_amount != order_amount:
         return "MISMATCH"
     if status == "PAID" or reported == "PENDING":
         return "NOOP"
     if reported == "PAID":
-        return "CREDIT" if fits_under_cap(occupied, order_amount) else "OVER_CAP"
+        return "CREDIT" if fits_under_cap(balance, order_amount) else "WAIT"
     if status != "PENDING":
         return "NOOP"
     return "MARK_FAILED" if reported == "FAILED" else "MARK_EXPIRED"
@@ -130,72 +103,18 @@ def contradicts_paid(stored_trade: str | None, reported: OrderState, trade: str 
     return reported != "PENDING"  # "pending" is only an older message arriving late
 
 
-def known_refund_code(code: str | None) -> str | None:
-    """A code as we keep it: absent, one we know, or UNKNOWN_CODE."""
-    if code is None:
-        return None
-    return code if code in KNOWN_REFUND_CODES else UNKNOWN_CODE
-
-
-def refund_outcome(
-    answer: RefundAnswer,
-    code: str | None,
-    *,
-    status: RefundStatus,
-    attempts: int,
-    reversible: bool,
-    success_seen: bool,
-) -> RefundOutcome:
-    """What telebirr's answer (or fresh notify) does to a refund (review R1). Everything is as it is **now**,
-    under the refund's lock, not as it was when the call went out. `reversible` is False for an over-cap
-    refund: it has no debit to give back. `success_seen`: telebirr has said "paid" about it at some time."""
-    if status not in ("SENT", "REVIEW"):
-        return "NOOP"
-    if require_int(attempts, "attempts") < 1:
-        raise ValueError("a refund has an answer only after an attempt")
-    if answer == "SUCCEEDED":
-        return "SUCCEEDED"
-    if status == "REVIEW":
-        return "NOOP"
-    if answer == "PENDING":
-        return "WAIT"
-    if reversible and attempts == 1 and code in FINAL_REFUSALS and not success_seen:
-        return "FAILED"
-    return "REVIEW"
-
-
-def refund_retry_delay_ms(attempts: int) -> int:
-    """After attempt n: 1, 2, 4 … minutes, at most 30."""
-    if require_int(attempts, "attempts") < 1:
-        raise ValueError("attempts must be >= 1")
-    doublings = min(attempts - 1, _MAX_DOUBLINGS)
-    return min(REFUND_RETRY_FIRST_MS * (1 << doublings), REFUND_RETRY_MAX_MS)
-
-
-def return_status(refunds: Sequence[RefundStatus]) -> ReturnStatus:
-    """DONE: all succeeded. FAILED: all final and at least one failed. Anything else: PENDING."""
-    if not refunds:
-        raise ValueError("a return has at least one refund")
-    if all(s == "SUCCEEDED" for s in refunds):
-        return "DONE"
-    if all(s in ("SUCCEEDED", "FAILED") for s in refunds):
-        return "FAILED"
-    return "PENDING"
-
-
-def refundable(balance: Santim, topups: Iterable[RefundableTopup]) -> Santim:
-    """The most a return can take now: the balance, or less if the top-ups have less room."""
-    room = sum(
-        require_int(t.paid_santim, "paid_santim") - require_int(t.refunded_santim, "refunded_santim")
-        for t in topups
-    )
-    return Santim(min(require_int(balance, "balance"), room))
-
-
-def return_amount_allowed(amount: Santim, most: Santim) -> bool:
-    """Review R7: under ETB 1 only as the last remainder, so nothing stays stuck in DROP."""
-    require_int(most, "most")
-    return require_int(amount, "amount") >= MIN_AMOUNT_SANTIM or (amount > 0 and amount == most)
+def credits_that_fit(balance: Santim, waiting: Sequence[Santim]) -> list[int]:
+    """Which waiting payments (oldest first) to credit now, as indices: each that still fits under the cap
+    after the ones before it. Whole payments only, and one that doesn't fit doesn't block a smaller one."""
+    filled = Santim(require_int(balance, "balance"))
+    picked: list[int] = []
+    for index, amount in enumerate(waiting):
+        if require_int(amount, "waiting") <= 0:
+            raise ValueError("a waiting payment must be > 0")
+        if fits_under_cap(filled, amount):
+            filled = Santim(filled + amount)
+            picked.append(index)
+    return picked
 
 
 def payable_until(created_at: int) -> int:
@@ -205,6 +124,11 @@ def payable_until(created_at: int) -> int:
 def payable(created_at: int, now: int) -> bool:
     """Whether a payment sheet may still be handed out for this order."""
     return require_int(now, "now") < payable_until(created_at)
+
+
+def reserves_since(now: int) -> int:
+    """A PENDING order created after this still holds room under the cap (ADR-016)."""
+    return require_int(now, "now") - RESERVE_FOR_MS
 
 
 def _addis_day_start(now: int) -> datetime:

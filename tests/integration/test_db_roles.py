@@ -140,7 +140,7 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
         ro = {str(t): str(p) for t, p in ro_rows}
     assert ro == dict.fromkeys([t for t in ALL_TABLES if t not in BY_COLUMN], "SELECT")
     for t in APPEND_ONLY:
-        assert app[t] == "INSERT,SELECT", t
+        assert app[t] == ("SELECT" if t == "wallet_returns" else "INSERT,SELECT"), t
     for t in ("registrations", "prize_claims"):
         assert app[t] == "DELETE,INSERT,SELECT,UPDATE", t
     for t in ("feature_flags", "deployment"):
@@ -148,7 +148,7 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
     for t in ("auth_sessions", "refresh_tokens"):  # B04: rotation/revocation are UPDATEs; no DELETE
         assert app[t] == "INSERT,SELECT,UPDATE", t
     assert app["admin_approvals"] == "INSERT,SELECT,UPDATE"  # B07: PENDING → APPROVED / EXPIRED; no DELETE
-    assert app["return_refunds"] == "INSERT,SELECT,UPDATE"  # B09: forward-only by trigger; no DELETE
+    assert app["return_refunds"] == "SELECT"  # B09g (0008): retired, like wallet_returns
     assert app["webhook_messages"] == "INSERT,SELECT,UPDATE"  # B09 (0007): a copy counter; no DELETE
     assert set(app) == set(ALL_TABLES)
     assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())

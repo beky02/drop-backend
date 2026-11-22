@@ -283,47 +283,6 @@ async def seed_paid_order(
         await engine.dispose()
 
 
-async def seed_return_refund(
-    urls: DbUrls, user_id: object, amount_santim: int, *, kind: str = "RETURN"
-) -> uuid.UUID:
-    """A committed QUEUED refund on a top-up of its own, with no debit yet: what a return debit's `ref_id`
-    must name (0006). The superuser seeds it, for tests of the debit, the reversal and the guards."""
-    engine = create_async_engine(urls.admin)
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(text("SET LOCAL session_replication_role = replica"))
-            outcome = "CREDITED" if kind == "RETURN" else "OVER_CAP"
-            order_id = await insert_paid_topup_order(conn, user_id, amount_santim, outcome=outcome)
-            return_id = uuid7() if kind == "RETURN" else None
-            if return_id is not None:
-                await conn.execute(
-                    text("INSERT INTO wallet_returns (id, user_id, amount_santim) VALUES (:id, :u, :a)"),
-                    {"id": return_id, "u": user_id, "a": amount_santim},
-                )
-            refund_id = uuid7()
-            await conn.execute(
-                text(
-                    "INSERT INTO return_refunds (id, kind, return_id, order_id, user_id, amount_santim) "
-                    "VALUES (:id, :k, :r, :o, :u, :a)"
-                ),
-                {"id": refund_id, "k": kind, "r": return_id, "o": order_id, "u": user_id, "a": amount_santim},
-            )
-            return refund_id
-    finally:
-        await engine.dispose()
-
-
-async def fail_return_refund(conn: AsyncConnection, refund_id: object) -> None:
-    """QUEUED → SENT → FAILED: what a RETURN_REVERSAL needs (0006)."""
-    await conn.execute(
-        text("UPDATE return_refunds SET status = 'SENT', attempts = 1 WHERE id = :id"), {"id": refund_id}
-    )
-    await conn.execute(
-        text("UPDATE return_refunds SET status = 'FAILED', finished_at = clock_timestamp() WHERE id = :id"),
-        {"id": refund_id},
-    )
-
-
 _user_counter = 0
 
 

@@ -9,7 +9,7 @@ task. Import `app.modules.flags.interface` only.
   - `BID_DEBIT` / `ENTRY_FEE_DEBIT` need `PAID_BIDDING_ENABLED`.
   - New `topup_orders` need `TOPUP_ENABLED`. B09 also reads it uncached when a retry would hand out a payment
     payload for an existing order. Crediting, refunding and returning never read it.
-  - Refunds, reversals, returns, admin adjustments and `TOPUP_CREDIT` are never gated.
+  - Refunds, reversals, admin adjustments and `TOPUP_CREDIT` are never gated.
   - A refusal is SQLSTATE `DRF01`. `wallet` maps it to 409 `FLAG_OFF`, and so do the problem handlers if anything slips through.
 - `FREE_TOKENS_ENABLED` and `PRIZE_FULFILLMENT_ENABLED` move no ETB and stay app-enforced.
 - Dev/test: `make flags-on` / `make flags-off` and `tools.dev_flags.set_flags` work as the migrator. They refuse unless both `DROP_ENV` and `deployment.env` are dev/test. Tests start with every flag OFF, and money tests use the `paid_flags_on` fixture.

@@ -9,6 +9,8 @@ Nov 18, 2026 · @Bereket · Companion to *DROP — PRD v2.0*
 1. **Two separate repositories.** `drop-backend` (Python, FastAPI) owns the API, the WebSocket gateway, the engine, the workers and the `contracts/` folder. `drop-frontend` (Next.js) holds the telebirr mini-app and the admin console.
 2. **Backend framework: FastAPI** (replaces NestJS everywhere in this doc). The bid path is limited by the PostgreSQL row lock, not by the framework, so raw speed doesn't decide the choice. FastAPI wins because Kelal Sport already uses it, so the ledger, outbox, module-boundary checks and the `/task` workflow can be reused. FastAPI also generates the OpenAPI contract that the frontend builds its typed client from.
 
+**Version 1.3 · 22 Nov 2026.** One decision: **DROP never sends money to telebirr** (ADR-016). §2.3, §3.4, §4, §7, §10.3 and §11 are updated. Where an older section or task document still mentions returns or refunds to telebirr, this wins.
+
 The mini-app is built as a **Next.js static export** (`output: 'export'`) and served as flat files to the telebirr WebView. That rules out dynamic route segments without `generateStaticParams`, cookies, rewrites, Server Actions and default image optimisation. So routes use query parameters (`/drop?id=…`), and all data is fetched on the client. Sections 1.3 and 12 below are updated; each repo's kickoff pack (`KICKOFF.md`) has its own repository structure.
 
 ## 0. Changes in v1.1 (design review)
@@ -25,10 +27,11 @@ The mini-app is built as a **Next.js static export** (`output: 'export'`) and se
 | 8 | **Live bar shows today's spend vs the daily limit** (C11 at ≥ 80%). | The private `you` event carries `todaySpent` and `dailyLimit`. | 6 |
 | 9 | **Edge states G1–G7** (loading, empty + "turn on drop alerts", offline, payment failed, joining closed, on a break, unreachable). | New `newDropAlerts` preference; break end time in `/me`; error codes mapped to screens. | 7, 9 |
 | 10 | **Share** button on drop detail. | Deep link into the mini-app drop page. | 7 |
+| 11 | **No returns to telebirr** (v1.3, ADR-016). Refunds of drops and disputes go into the DROP balance. | No returns API, refund call or refund webhook. A payment over the cap waits, then is credited. Open top-ups reserve room. | 2.3, 3.4, 4, 7 |
 
 **Gaps found in the design** (to fix in Claude Design before build):
 
-- The Wallet (F1) has no **"Return unused balance to telebirr"** action, which the PRD requires.
+- The Wallet (F1) must say that **top-ups can't be returned to telebirr** and show a *paid, waiting* payment (v1.3). It needs no return action.
 - E1 lets the winner **edit their name**. The name must stay locked to the telebirr KYC name (it is checked against ID at handover); allow a different *contact phone* only.
 - "Show my number" defaults to **ON**; it must default to **OFF**.
 - Masking is inconsistent (Settings shows the last 3 digits, the feed shows the last 2). Use the last 2 everywhere.
@@ -106,13 +109,18 @@ Everything runs **in Ethiopia** (data localisation, Proc. 1321/2024): Ethio Tele
 1. `POST /v1/wallet/topups {amount, idempotencyKey}` creates a `topup_orders` row (PENDING) and calls telebirr **create order** (merchant app id, short code, amount, `merch_order_id` = our order id, `notify_url`), signed with our RSA private key.
 2. Telebirr returns the payload the mini-app needs to open the **payment sheet** through the JS bridge.
 3. The user enters their PIN inside telebirr; DROP never sees it.
-4. Telebirr calls `POST /v1/webhooks/telebirr/payment` (the **notify** callback). We **verify the signature** with telebirr's public key, store the raw body in `payment_events`, and in one transaction mark the order PAID and credit the ledger, idempotent on `merch_order_id`.
+4. Telebirr calls `POST /v1/webhooks/telebirr/payment` (the **notify** callback). We **verify the signature** with telebirr's public key, store the raw body in `payment_events`, and in one transaction mark the order PAID and credit the ledger (or leave it WAITING, §2.3), idempotent on `merch_order_id`.
 5. The client never decides success. After the sheet closes, it polls `GET /v1/wallet/topups/:id` and refreshes the balance.
 6. **Reconciliation job:** every 5 min, query telebirr for orders that have been PENDING for more than 2 min; daily, reconcile against the settlement report. Any mismatch raises an alert and opens a finance case.
 
-### 2.3 Return unused balance
+### 2.3 Money only comes in (v1.3)
 
-To avoid needing a disbursement licence, "return to telebirr" is implemented as **refunds of the user's original top-up orders**, newest first, up to the requested amount (telebirr refund API). Example: a balance of ETB 130 from top-ups of 100 + 50 gives refund(100), then a partial refund(30) on the 50 order. If the refund API is unavailable for an order older than telebirr's refund window, a finance case is opened for manual settlement.
+DROP never sends money to telebirr (ADR-016): there is no return, refund call or payout. Refunds of drops and disputes go into the DROP balance.
+
+- **Room:** a new top-up must fit `cap − balance − waiting payments − open top-ups`. An open top-up is PENDING and under 20 minutes old (15 payable, 5 for a lost notify).
+- **A payment that doesn't fit when it arrives** (for example, a drop refund came in meanwhile) is PAID and `WAITING`: not credited, a finance case. The worker credits it, whole and once, when the balance has room.
+- **Exceptions** are finance's, outside DROP, recorded by two admins as an `ADMIN_ADJUSTMENT` (B09f).
+- **A refund telebirr makes from its own side** reaches us in settlement or as a signed notify, and opens a finance case. A payment it names that isn't credited yet is never credited afterwards, and takes up no room.
 
 ### 2.4 Push and SMS
 
@@ -152,7 +160,7 @@ Join reason codes (v1.1): `JOIN_CLOSED` (G5), `INSUFFICIENT_FUNDS` with `shortfa
 
 ### 3.4 Wallet ledger entry types
 
-`TOPUP_CREDIT`, `BID_DEBIT`, `DROP_CANCEL_REFUND`, `DISPUTE_REFUND`, `RETURN_TO_TELEBIRR_DEBIT`, `RETURN_REVERSAL`, `ADMIN_ADJUSTMENT`, `TEST_CREDIT` (test environment only).
+`TOPUP_CREDIT`, `BID_DEBIT`, `DROP_CANCEL_REFUND`, `DISPUTE_REFUND`, `ADMIN_ADJUSTMENT`, `TEST_CREDIT` (test environment only).
 
 v1.1 adds `ENTRY_FEE_DEBIT` and `ENTRY_FEE_REFUND`. Both count in `spend_counters`, so the daily and monthly limits cover entry fees as well as bids. The per-drop guardrail becomes **entry fee + ladder total ≤ ETB 200** (the default is 10 + 158 = 168).
 
@@ -273,7 +281,7 @@ CREATE TABLE ledger_entries (
   amount_santim bigint NOT NULL,             -- signed
   balance_before_santim bigint NOT NULL,
   balance_after_santim bigint NOT NULL,
-  ref_type text NOT NULL, ref_id uuid NOT NULL,   -- TOPUP_ORDER | BID | DROP | DISPUTE | RETURN
+  ref_type text NOT NULL, ref_id uuid NOT NULL,   -- TOPUP_ORDER | BID | DROP | DISPUTE | ADMIN
   idempotency_key text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   UNIQUE (user_id, idempotency_key),
@@ -292,7 +300,8 @@ CREATE TABLE topup_orders (
   id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES users,
   amount_santim bigint NOT NULL CHECK (amount_santim > 0),
   status text NOT NULL CHECK (status IN ('PENDING','PAID','FAILED','EXPIRED')),
-  telebirr_trade_no text UNIQUE, refunded_santim bigint NOT NULL DEFAULT 0,
+  telebirr_trade_no text UNIQUE, refunded_santim bigint NOT NULL DEFAULT 0, -- always 0 since v1.3
+  credit_outcome text CHECK (credit_outcome IN ('CREDITED','WAITING')),     -- set when PAID (§2.3)
   created_at timestamptz NOT NULL DEFAULT now(), paid_at timestamptz
 );
 
@@ -564,7 +573,6 @@ All JSON. Errors use `{code, message, details}`. Every POST that changes state n
 | `GET /v1/wallet/ledger` | History (plain-language labels) |
 | `POST /v1/wallet/topups` | `{amount}` → telebirr order payload |
 | `GET /v1/wallet/topups/:id` | Poll status |
-| `POST /v1/wallet/returns` | Return unused balance to telebirr |
 | `PUT /v1/me/limits` | Lower immediately; raises are queued for 24 h |
 | `POST /v1/me/break` | `{duration: 24h\|7d\|30d\|6m}` |
 | `POST /v1/awards/:dropId/claim` | Delivery or pickup details |
@@ -591,7 +599,7 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 
 ### 7.2 Webhooks
 
-`POST /v1/webhooks/telebirr/payment` and `POST /v1/webhooks/telebirr/refund`: signature verification, raw storage, idempotent processing, and a 200 response only after commit.
+`POST /v1/webhooks/telebirr/payment` (the only webhook since v1.3): signature verification, raw storage, idempotent processing, and a 200 response only after commit.
 
 ### 7.3 Admin (RBAC, 2FA, IP allowlist)
 
@@ -695,12 +703,12 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 
 | Level | What |
 | --- | --- |
-| Unit | Fee ladder, phase/reset maths, limit maths, hash chain, refund allocation across top-ups |
+| Unit | Fee ladder, phase/reset maths, limit maths, hash chain |
 | Property-based (fast-check) | For random bid sequences: winner = last seq, bids per user ≤ 10, spend per user ≤ ladder total, the deadline never decreases |
 | Integration (Testcontainers Postgres + Redis) | Bid transaction rejection codes; bid vs closer race; cancel → refunds; idempotent retries |
 | Concurrency | 500 virtual users hammering one drop (k6), checking the invariants after each run |
 | Chaos | Kill the engine mid-drop, fail over Postgres, cut Redis; the drop must still close correctly and on time (the sweeper takes over) |
-| Payments | Telebirr sandbox: success, failure, duplicate notify, late notify, forged signature, refund |
+| Payments | Telebirr sandbox: success, failure, duplicate notify, late notify, forged signature, payment over the cap |
 | E2E (Playwright, mobile viewport) | Join → top-up (mock) → bid → outbid → win → claim |
 | Usability | 20-person moderated test (Addis and a regional town) before the pilot |
 | Security | SAST and dependency scanning in CI; external penetration test before paid flags |
@@ -722,7 +730,7 @@ Stored in `feature_flags`, cached for 5 s, and checked on the server before ever
 | M1 | 1–2 | Monorepo (§12), CI with `make check` / `make verify`, schema + migrations, `packages/core` with golden tests, telebirr mock, auth, ledger, admin skeleton |
 | M2 | 3–5 | Join transaction (entry fee), bid transaction, drop engine (scheduler, closer, sweeper), outbox, WebSocket gateway, invariant + concurrency tests |
 | M3 | 6–8 | Mini-app from the design: tokens and UI kit, A1–A4b, B1–B4, **Live room C1–C11**, D1–D4, F1–F7, G1–G7, practice drop A5 |
-| M4 | 9–10 | Telebirr testbed (auth, top-up, notify, refund-based return), reconciliation, SMS reminders |
+| M4 | 9–10 | Telebirr testbed (auth, top-up, notify), reconciliation, SMS reminders |
 | M5 | 11–12 | Admin: products, scheduler with guardrails, live monitor, **claims call desk** (E/G7 flow), reports, flags |
 | M6 | 13–14 | Hardening: load and chaos tests, security review, Amharic copy review, 20-person usability test, fairness page + verifier |
 | Pilot | 15+ | Practice + free-token pilot → capped paid pilot after written clearance |
@@ -730,7 +738,7 @@ Stored in `feature_flags`, cached for 5 s, and checked on the server before ever
 ### 11.4 Open questions for Ethio Telecom
 
 1. The exact mini-app auth and payment JS bridge APIs, and whether a pre-authorization or hold is available.
-2. The refund API window and partial-refund support.
+2. Whether telebirr accepts a merchant balance that can't be withdrawn (v1.3), and how refunds it makes itself appear in settlement.
 3. Merchant push notifications to mini-app users, and SMS short-code options.
 4. Hosting requirements (Ethio Telecom cloud?) and the domain whitelisting process.
 5. What HowLow's onboarding required (regulator letter, limits, reporting) so DROP can match it.
@@ -759,7 +767,7 @@ drop/
 ├─ contracts/
 │  ├─ openapi.yaml           # REST contract — source of truth for api + api-client
 │  ├─ ws-events.schema.json  # snapshot, bid, phase.soon, paused/resumed, closed, you, registered
-│  └─ golden/                # clock_cases.csv · fee_ladder_cases.csv · limits_cases.csv · refund_alloc_cases.csv · hash_chain_cases.csv
+│  └─ golden/                # clock_cases.csv · fee_ladder_cases.csv · limits_cases.csv · hash_chain_cases.csv
 ├─ apps/
 │  ├─ api/                   # NestJS REST + webhooks
 │  │  └─ src/modules/<module>/  controller.ts · service.ts · repo.ts · dto.ts · events.ts · index.ts (public interface) · *.spec.ts · README.md
@@ -826,7 +834,7 @@ drop/
 | B6 | Bid transaction (§5.2) + concurrency tests |
 | B7 | Drop engine: scheduler, funding gate (refunds), start, closer, sweeper, outbox relay |
 | B8 | WebSocket gateway, snapshot and `you` events, phone masking |
-| B9 | Top-up, notify webhook, reconciliation, refund-based return to telebirr |
+| B9 | Top-up, notify webhook, reconciliation (no returns since v1.3) |
 | B10 | Awards and claims (call desk API), notifications |
 | F1 | `packages/ui` tokens + components from the design system boards |
 | F2 | Home, Detail, Join sheets (A1–A4b), Waiting + Top-up (B1–B4) |

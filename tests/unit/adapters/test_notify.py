@@ -68,21 +68,11 @@ def test_junk_is_invalid(telebirr_keys: KeySet, body: bytes) -> None:
     assert not isinstance(err.value, SignedButMalformed)
 
 
-def test_refund_notify_names_its_refund(telebirr_keys: KeySet) -> None:
-    """F5: two partial refunds of one order are told apart."""
-    event = _verify(telebirr_keys, _signed(telebirr_keys, REFUNDED))
-    assert (event.kind, event.merch_order_id, event.refund_request_id) == ("REFUND", ORDER, REFUND)
-    assert (event.refund_state, event.state, event.amount_santim, event.refund_no) == (
-        "SUCCEEDED",
-        None,
-        3000,
-        "RF1",
-    )
-
-
-def test_refund_failure_code(telebirr_keys: KeySet) -> None:
-    fields = {**REFUNDED, "status": "FAILED", "failureCode": "NOT_PAID"}
-    assert _verify(telebirr_keys, _signed(telebirr_keys, fields)).failure_code == "NOT_PAID"
+def test_refund_notify_is_kept_but_not_applied(telebirr_keys: KeySet) -> None:
+    """ADR-016: DROP makes no refunds, so telebirr's word of one is for finance, and it isn't lost."""
+    with pytest.raises(SignedButMalformed) as err:
+        _verify(telebirr_keys, _signed(telebirr_keys, REFUNDED))
+    assert err.value.fields["merchOrderId"] == str(ORDER)
 
 
 def test_notify_time_parsed(telebirr_keys: KeySet) -> None:
@@ -103,9 +93,6 @@ def test_notify_time_parsed(telebirr_keys: KeySet) -> None:
         {**PAYMENT, "tradeNo": "T\u00001"},
         {**PAYMENT, "tradeNo": "T" * 129},
         {k: v for k, v in PAYMENT.items() if k != "amount"},
-        {**REFUNDED, "refundRequestNo": "nope"},
-        {k: v for k, v in REFUNDED.items() if k != "refundRequestNo"},
-        {**REFUNDED, "status": "PAID"},
     ],
 )
 def test_signed_but_malformed(telebirr_keys: KeySet, fields: dict[str, str]) -> None:

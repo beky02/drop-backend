@@ -1,21 +1,19 @@
 """Readers for single fields of telebirr messages, notifies and answers alike (B09).
 
-Everything telebirr sends is untrusted until it has the right shape: ids and numbers are bounded, and a
-failure code is kept only if it looks like a code, because it ends up in finance cases and logs (rule 11:
-free text there could be a name or a phone number). A message has one reading only (B09 review X7): strict
+Everything telebirr sends is untrusted until it has the right shape: ids and numbers are bounded. A message
+has one reading only (B09 review X7): strict
 UTF-8, no BOM, no key twice, so the bytes we store can't say something else to another reader.
 """
 
 from __future__ import annotations
 
 import json
-import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
 MAX_REFERENCE_LEN: Final = 128
-_CODE: Final = re.compile(r"[A-Z][A-Z_]{2,63}")  # no digits: a phone number can never pass as a code
 
 
 def _no_key_twice(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -31,6 +29,46 @@ def load_json(text: str) -> object:
     return value
 
 
+@dataclass(frozen=True, slots=True)
+class RepeatedKeys:
+    """An object inside a report with a key twice: it has no single reading, so it is a bad row."""
+
+    pairs: tuple[tuple[str, object], ...]
+
+
+def _keep_repeated(pairs: list[tuple[str, object]]) -> object:
+    found = dict(pairs)
+    return found if len(found) == len(pairs) else RepeatedKeys(tuple(pairs))
+
+
+def load_rows(text: str) -> list[object]:
+    """A report's rows. An ambiguous row stays one bad row and doesn't discard the others."""
+    value: object = json.loads(text, object_pairs_hook=_keep_repeated)
+    if not isinstance(value, list):
+        raise ValueError("expected a list of rows")
+    return value
+
+
+def refunds_named(row: object) -> list[uuid.UUID]:
+    """The order ids in a row we can't use, if any reading of it says REFUND (ADR-016)."""
+    if isinstance(row, RepeatedKeys):
+        pairs = row.pairs
+    elif isinstance(row, dict):
+        pairs = tuple(row.items())
+    else:
+        return []
+    if ("kind", "REFUND") not in pairs:
+        return []
+    named: list[uuid.UUID] = []
+    for key, value in pairs:
+        if key == "id":
+            try:
+                named.append(order_id(value))
+            except ValueError:
+                continue
+    return named
+
+
 def load_object(raw: bytes) -> dict[str, object]:
     """A message's bytes as a JSON object. ValueError or RecursionError otherwise."""
     value = load_json(raw.decode("utf-8"))  # strict, and json refuses a BOM in text
@@ -40,23 +78,19 @@ def load_object(raw: bytes) -> dict[str, object]:
 
 
 def order_id(value: object) -> uuid.UUID:
-    """A merch order or refund request id (ours, so a UUID). ValueError otherwise."""
+    """A merch order id (ours, so a UUID). ValueError otherwise."""
     if type(value) is not str:
         raise ValueError("id must be a string")
     return uuid.UUID(value)
 
 
 def reference(value: object) -> str | None:
-    """A trade or refund number: printable, at most 128 characters. Empty or absent → None."""
+    """A trade number: printable, at most 128 characters. Empty or absent → None."""
     if value is None or value == "":
         return None
     if type(value) is not str or len(value) > MAX_REFERENCE_LEN or not value.isprintable():
         raise ValueError("reference is malformed")
     return value
-
-
-def failure_code(value: object) -> str | None:
-    return value if type(value) is str and _CODE.fullmatch(value) else None
 
 
 def moment(value: object) -> datetime | None:

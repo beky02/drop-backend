@@ -47,7 +47,7 @@ async def test_wallet_fields(pay: PayRig) -> None:
         "freeTokens": 0,
         "todaySpentSantim": 0,
         "dailyLimitSantim": 30_000,
-        "refundableSantim": 0,
+        "waitingTopupSantim": 0,
         "topupRoomSantim": 100_000,
     }
     await pay.credited(session, 10_000)
@@ -65,27 +65,9 @@ async def test_wallet_fields(pay: PayRig) -> None:
         "freeTokens": 2,
         "todaySpentSantim": 1000,
         "dailyLimitSantim": 20_000,
-        "refundableSantim": 9000,
+        "waitingTopupSantim": 0,
         "topupRoomSantim": 91_000,
     }
-
-
-async def test_refundable_is_min_balance_room(pay: PayRig) -> None:
-    session, user = await pay.user()
-    await pay.credited(session, 5000)
-    await pay.fund(user, 4000)
-    assert (await pay.wallet(session))["refundableSantim"] == 5000  # the room
-    await pay.returned(session, 5000)
-    assert (await pay.wallet(session))["refundableSantim"] == 0
-
-
-async def test_refundable_is_accepted_exactly(pay: PayRig) -> None:
-    session, user = await pay.user()
-    await pay.credited(session, 5000, 7000)
-    await pay.fund(user, 900)
-    most = (await pay.wallet(session))["refundableSantim"]
-    assert (await pay.give_back(session, most + 1)).status_code == 409
-    assert (await pay.give_back(session, most)).status_code == 202
 
 
 async def test_over_cap_balance_shown(pay: PayRig) -> None:
@@ -131,15 +113,10 @@ async def test_ledger_labels(pay: PayRig, locale: str) -> None:
     async with tx(pay.engine) as conn:
         await register(conn, drop, user, 1000, await db_now_ms(conn))
     await _bid(pay, session, drop)
-    await pay.returned(session, 5000)
-    await pay.simulate("/simulate/refunds?mode=fail")
-    await pay.send_refunds()
 
     items = (await _ledger(pay, session))["items"]
 
     assert [i["type"] for i in items] == [
-        "RETURN_REVERSAL",
-        "RETURN_TO_TELEBIRR_DEBIT",
         "BID_DEBIT",
         "ENTRY_FEE_DEBIT",
         "TOPUP_CREDIT",
@@ -154,11 +131,10 @@ async def test_ledger_labels(pay: PayRig, locale: str) -> None:
     assert "Galaxy A17" in by_type["ENTRY_FEE_DEBIT"]["label"]
     assert by_type["BID_DEBIT"]["dropId"] == str(drop)
     assert by_type["ENTRY_FEE_DEBIT"]["dropId"] == str(drop)
-    for money_only in ("TOPUP_CREDIT", "RETURN_TO_TELEBIRR_DEBIT", "RETURN_REVERSAL"):
-        assert by_type[money_only]["dropId"] is None
+    assert by_type["TOPUP_CREDIT"]["dropId"] is None
     if locale == "en":
         assert by_type["BID_DEBIT"]["label"] == "Bid #1 · Galaxy A17"
-    assert by_type["RETURN_TO_TELEBIRR_DEBIT"]["amountSantim"] == -5000
+    assert by_type["ENTRY_FEE_DEBIT"]["amountSantim"] == -1000
 
 
 async def test_ledger_pages_stable(pay: PayRig) -> None:

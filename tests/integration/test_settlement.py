@@ -38,21 +38,7 @@ async def test_match_no_case(pay: PayRig) -> None:
     assert await pay.count("SELECT count(*) FROM payment_events WHERE source = 'settlement'") == 3
 
 
-async def test_refund_matches(pay: PayRig) -> None:
-    session, _ = await pay.user()
-    (order,) = await pay.credited(session, 5000)
-    pay.mock.orders[str(order)].paid_at = await _yesterday(pay)
-    await pay.returned(session, 5000)
-    await pay.send_refunds()
-    (refund,) = await pay.refunds()
-    pay.mock.refunds[str(refund.id)].at = await _yesterday(pay)
-    assert await pay.settle()
-    kinds = {r.kind for r in await pay.rows("SELECT kind FROM settlement_items")}
-    assert kinds == {"PAYMENT", "REFUND"}
-    assert await pay.cases() == set()
-
-
-@pytest.mark.parametrize("what", ["amount", "unknown", "missing", "not_credited", "refund_state"])
+@pytest.mark.parametrize("what", ["amount", "unknown", "missing", "not_credited"])
 async def test_mismatch_opens_one_case(pay: PayRig, what: str) -> None:
     session, _ = await pay.user()
     when = await _yesterday(pay)
@@ -74,19 +60,11 @@ async def test_mismatch_opens_one_case(pay: PayRig, what: str) -> None:
         await pay.as_superuser(
             "UPDATE topup_orders SET paid_at = paid_at - interval '3 days' WHERE id = :o", o=order
         )
-    elif what == "refund_state":
-        await pay.returned(session, 5000)
-        await pay.simulate("/simulate/refunds?mode=lost")
-        await pay.send_refunds()  # done at telebirr, unknown to us
-        (refund,) = await pay.refunds()
-        pay.mock.refunds[str(refund.id)].at = when
-        subject = refund.id
     expected = {
         "amount": "SETTLEMENT_AMOUNT_MISMATCH",
         "unknown": "SETTLEMENT_UNKNOWN",
         "missing": "SETTLEMENT_MISSING",
         "not_credited": "SETTLEMENT_NOT_CREDITED",
-        "refund_state": "SETTLEMENT_REFUND_STATE",
     }[what]
     for _ in range(2):
         assert await pay.settle()

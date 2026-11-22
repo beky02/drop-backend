@@ -8,28 +8,37 @@ TODO(docs/telebirr.md Q3).
   nothing else (TDD §7.2). These bodies come from anyone, so nothing here may raise anything else.
 - So does one that verifies but is no notify of ours (another merchant's, or telebirr's answer to one of our
   calls: no notify type we know): it counts as unverified (B09 review R6).
+- A refund notify to us is telebirr's word of a refund from its own side: DROP makes none (ADR-016). Kept as
+  signed and never applied (`SignedButMalformed`), with the order it names.
 - A notify of ours we can't use (an unknown status, a malformed id or amount) raises its subclass
   `SignedButMalformed`, with the fields: stored with `signature_valid=true`, not applied.
 """
 
 from __future__ import annotations
 
+import uuid
 from typing import Final, cast, get_args
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.adapters.telebirr.fields import failure_code, load_object, moment, order_id, reference
+from app.adapters.telebirr.fields import load_object, moment, order_id, reference
 from app.adapters.telebirr.signing import amount_to_santim, verify_fields
 from app.shared.ports import (
     InvalidNotifySignature,
     NotifyEvent,
     NotifyKind,
     OrderState,
-    RefundState,
     SignedButMalformed,
 )
 
 REQUIRED: Final = ("notifyType", "appId", "merchOrderId", "status", "amount", "notifyTime")
+
+
+def _named_order(value: object) -> uuid.UUID | None:
+    try:
+        return order_id(value)
+    except ValueError:
+        return None
 
 
 def verify_notify_body(body: bytes, public_key: rsa.RSAPublicKey, app_id: str) -> NotifyEvent:
@@ -42,17 +51,21 @@ def verify_notify_body(body: bytes, public_key: rsa.RSAPublicKey, app_id: str) -
     fields = cast(dict[str, str], loaded)
     if not verify_fields(public_key, fields):
         raise InvalidNotifySignature("notify signature does not verify")
+    if fields.get("appId") == app_id and fields.get("notifyType") == "REFUND":
+        raise SignedButMalformed(
+            "a refund notify", fields, refunded_order=_named_order(fields.get("merchOrderId"))
+        )
     if fields.get("appId") != app_id or fields.get("notifyType") not in get_args(NotifyKind):
         raise InvalidNotifySignature("not a notify for this merchant")
     # from here on telebirr said it, to us
     if any(name not in fields for name in REQUIRED):
         raise SignedButMalformed("notify is missing fields", fields)
-    kind, status = fields["notifyType"], fields["status"]
+    status = fields["status"]
     try:
         merch_order_id = order_id(fields["merchOrderId"])
         amount = amount_to_santim(fields["amount"])
         notified_at = moment(fields["notifyTime"])
-        if kind == "PAYMENT" and status in get_args(OrderState):
+        if status in get_args(OrderState):
             return NotifyEvent(
                 kind="PAYMENT",
                 merch_order_id=merch_order_id,
@@ -60,20 +73,6 @@ def verify_notify_body(body: bytes, public_key: rsa.RSAPublicKey, app_id: str) -
                 amount_santim=amount,
                 trade_no=reference(fields.get("tradeNo")),
                 notified_at=notified_at,
-                fields=dict(fields),
-            )
-        if kind == "REFUND" and status in get_args(RefundState):
-            return NotifyEvent(
-                kind="REFUND",
-                merch_order_id=merch_order_id,
-                state=None,
-                amount_santim=amount,
-                trade_no=None,
-                notified_at=notified_at,
-                refund_request_id=order_id(fields.get("refundRequestNo")),
-                refund_state=cast(RefundState, status),
-                refund_no=reference(fields.get("refundNo")),
-                failure_code=failure_code(fields.get("failureCode")),
                 fields=dict(fields),
             )
     except ValueError:

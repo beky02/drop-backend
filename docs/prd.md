@@ -2,7 +2,7 @@
 
 2026-11-18 · Bereket · Telebirr mini-app · Status: Draft for review
 
-> **Status note (19 Nov 2026):** the design review (TDD §0) introduced an **ETB 10 entry fee**, a **one-tap bid button**, a **practice drop**, and **prize claim by phone call**. These are not yet reflected below. Until this PRD is updated, follow TDD v1.2 §0 for these points. The entry fee is configurable per drop (`entry_fee_santim`, 0 = free), so both versions can be built.
+> **Status note (19 Nov 2026):** the design review (TDD §0) introduced an **ETB 10 entry fee**, a **one-tap bid button**, a **practice drop**, and **prize claim by phone call**. These are not yet reflected below. Until this PRD is updated, follow TDD v1.2 §0 for these points (now in v1.3). **22 Nov 2026:** there are no returns to telebirr (ADR-016); this PRD says so below. The entry fee is configurable per drop (`entry_fee_santim`, 0 = free), so both versions can be built.
 
 ## 1. Product summary
 
@@ -22,7 +22,7 @@
 | Price counter  | Removed. The screen shows *bids placed*, not an "auction price", because nobody pays a price.                                                    | ETB 1 increment per bid                                                                |
 | Double bid     | Removed from v1.                                                                                                                                 | PRD v1                                                                                 |
 | Currency shown | ETB everywhere. No "coins" or "credits".                                                                                                         | Coins (proposal), credits (PRD v1)                                                     |
-| Wallet         | DROP balance topped up from telebirr. Unused balance refundable to the same telebirr account. **No withdrawals to third parties, no transfers.** | "Refund and withdrawal" (proposal)                                                     |
+| Wallet         | DROP balance topped up from telebirr. It can only be spent on drops. **No returns to telebirr, no withdrawals, no transfers.**                  | "Refund and withdrawal" (proposal)                                                     |
 | Free bids      | Every verified user gets free bid tokens that work exactly like paid bids (see §7.3).                                                            | —                                                                                      |
 
 ### 1.2 Goals
@@ -39,7 +39,7 @@
 
 ### 1.3 Non-goals (v1)
 
-Auto-bidding, double bid, multi-winner auctions, user-to-user transfers, cash-out to third parties, crypto, and a standalone native app.
+Auto-bidding, double bid, multi-winner auctions, user-to-user transfers, cash-out (to telebirr or anyone else), crypto, and a standalone native app.
 
 ## 2. Lessons from the market
 
@@ -304,7 +304,9 @@ Confirm name (prefilled from telebirr KYC) → choose delivery or pickup → con
 
 - Balance; **Top up** (presets: 50, 100, 200, 500 within limits); history in plain language ("Bid \#3 · Galaxy A17 · −ETB 5").
 
-- *Return unused balance to telebirr*: one tap, processed within 24 h.
+- Before the payment sheet opens, say that **a top-up can't be returned to telebirr**. There is no return action.
+
+- A payment that arrived over the limit shows as *paid, waiting*: "it will be added when your balance has room".
 
 **S7 · My limits** (reachable from Wallet and Profile)
 
@@ -349,21 +351,23 @@ No marketing pushes between 11 PM and 7 AM, and never more than 3 marketing mess
 
 ## 6. Wallet, payments and refunds
 
-- **DROP balance** is held in ETB and can only be spent on bids. It has no cash-out to anyone else and no transfers.
+- **DROP balance** is held in ETB and can only be spent on bids. It has no cash-out and no transfers, and it doesn't expire.
 
 - **Top-up** goes through a telebirr payment order inside the mini-app. Preset amounts are 50, 100, 200 and 500, plus a custom amount. The balance is credited **only after a verified telebirr payment notification**.
 
 - **Maximum DROP balance: ETB 1,000.** This keeps stored value small and sits well under telebirr Level-1 limits.
 
-- **Return to telebirr:** the user can return their unused balance to the same telebirr account at any time; it is processed within 24 h. A balance left untouched for 12 months is returned automatically.
+- **No returns to telebirr:** DROP never sends money back to telebirr, at a user's request or automatically. Exceptional cases (a closed or suspended account, a long self-exclusion, a legal or regulator order) are handled by finance, by hand, outside DROP, and two admins record the debit.
+
+- **A payment over the limit waits:** an open top-up reserves room under the ETB 1,000 limit. A payment that still doesn't fit when it arrives is held as *paid, waiting* and added automatically once the balance has room.
 
 - **Free bid tokens** are not money. They are tracked separately, never convert to ETB, and expire after 30 days.
 
 - **Spend order:** if the user holds a free token, the app asks once per drop, "Use free bids first?" (default yes).
 
-- **Ledger:** every balance change is an append-only ledger entry (top-up, bid fee, refund, return-to-telebirr, adjustment). There is no direct balance editing.
+- **Ledger:** every balance change is an append-only ledger entry (top-up, bid fee, refund, adjustment). There is no direct balance editing.
 
-- **Refunds:** automatic and full when a drop is cancelled. Disputes are reviewed within 48 h, and a bid fee is refunded if the system was at fault (e.g. a server error after a charge).
+- **Refunds:** always into the DROP balance. Automatic and full when a drop is cancelled. Disputes are reviewed within 48 h, and a bid fee is refunded if the system was at fault (e.g. a server error after a charge).
 
 - **Receipts:** every bid has a receipt id the user can see in history and quote to support.
 
@@ -415,7 +419,7 @@ The purpose is to give everyone a genuine way to take part without paying. UK pr
 | **Drop scheduler**   | Pick a product, start time, ladder, timer phases, safety stop and registration window. The system calculates the break-even number of bidders (§9) and **blocks scheduling** if the ladder breaks the guardrails in §4.2. |
 | **Live monitor**     | Real-time bids/sec, connected users, latency p95, rejected-bid rate, leader, phase and clock. **Pause** (with a reason, two people) and **cancel** (with a reason, two people, automatic refunds).                        |
 | **Winner desk**      | KYC match, delivery or pickup booking, proof of delivery with photo, and a 14-day claim timer.                                                                                                                            |
-| **Wallet & refunds** | Ledger viewer, refund queue, dispute cases, manual adjustments (reason + second approver, never above ETB 1,000).                                                                                                         |
+| **Wallet & refunds** | Ledger viewer, finance cases, dispute cases, manual adjustments (reason + second approver, never above ETB 1,000).                                                                                                         |
 | **Users**            | Search, KYC level, limits, breaks and exclusions (read-only to ops), suspensions, duplicate-account review.                                                                                                               |
 | **Reports**          | Per drop: registrations, active bidders, bids, fees collected, free tokens used, product and delivery cost, net, winner, delivery status. Monthly: compliance pack for Ethio Telecom and the regulator.                   |
 | **Feature flags**    | Paid bidding, top-up, free tokens, new channels. Changes need two approvals and a recorded clearance reference.                                                                                                           |

@@ -13,8 +13,8 @@ HERE = Path(__file__).resolve().parent
 CSVS = sorted(GOLDEN.glob("*.csv"))
 
 
-def test_all_eight_golden_files_present() -> None:
-    assert len(CSVS) == 8, [p.name for p in CSVS]  # B07 added resume_cases.csv
+def test_all_seven_golden_files_present() -> None:
+    assert len(CSVS) == 7, [p.name for p in CSVS]  # B07 added resume_cases.csv; B09g removed refund_alloc
 
 
 def test_every_golden_csv_has_a_test_module() -> None:

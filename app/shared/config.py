@@ -68,10 +68,9 @@ class Settings(BaseSettings):
     telebirr_short_code: str = "000000"
     telebirr_private_key_path: Path | None = None  # our merchant key (signs requests)
     telebirr_public_key_path: Path | None = None  # telebirr's key (verifies notifies)
-    # In total per call. The worker's claim on an order (30 s) and on a refund (60 s) must outlast it.
+    # In total per call. The worker's claim on an order (30 s) must outlast it.
     telebirr_timeout_s: float = Field(default=5.0, gt=0, le=20)
     telebirr_notify_url: str = "http://localhost:8000/v1/webhooks/telebirr/payment"
-    telebirr_refund_notify_url: str = "http://localhost:8000/v1/webhooks/telebirr/refund"
 
     sms_mode: Literal["sink", "gateway"] = "sink"
 
@@ -119,8 +118,6 @@ class Settings(BaseSettings):
     topup_max_in_flight: int = Field(default=64, ge=1, le=10_000)
     rate_limit_topups_count: int = Field(default=10, ge=1)
     rate_limit_topups_window_s: int = Field(default=60, ge=1, le=3600)
-    rate_limit_returns_count: int = Field(default=5, ge=1)
-    rate_limit_returns_window_s: int = Field(default=60, ge=1, le=3600)
     # Review R4: new orders per user, counted in the DB (a retry of an order isn't a new one).
     topup_new_orders_window_max: int = Field(default=5, ge=1)  # in 15 minutes
     topup_new_orders_day_max: int = Field(default=20, ge=1)  # in an Addis day
@@ -229,12 +226,11 @@ class Settings(BaseSettings):
                 "telebirr_app_id",
                 "telebirr_short_code",
                 "telebirr_notify_url",
-                "telebirr_refund_notify_url",
                 "telebirr_base_url",
             ):
                 if name not in self.model_fields_set or not getattr(self, name):
                     raise ValueError(f"{name.upper()} must be set explicitly in production")
-            for name in ("telebirr_notify_url", "telebirr_refund_notify_url", "telebirr_base_url"):
+            for name in ("telebirr_notify_url", "telebirr_base_url"):
                 # the auth-code exchange answer (open id, MSISDN, name) is unsigned: TLS is its only integrity
                 if not getattr(self, name).startswith("https://"):
                     raise ValueError(f"{name.upper()} must be https in production")

@@ -25,15 +25,12 @@ from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM, valid
 from app.core.hashchain import h0, hn, iso_ms
 from app.core.limits import limit_check
 from app.core.money import Santim
-from app.core.refunds import InsufficientRefundable, RefundableTopup, allocate_return
 from tests.property._settings import PROPERTY
 from tests.property._strategies import (
     any_phases,
     broken_ladder_etb,
     canonical_handles,
-    room,
     step_down_phases,
-    topups,
     valid_ladder_etb,
     valid_phases,
 )
@@ -125,17 +122,6 @@ def test_parity_limit_check(
     assert limit_check(daily, today, monthly, month, charge) == ref.limit_check(
         daily, today, monthly, month, charge
     )
-
-
-@PROPERTY
-@given(topups(), st.integers(1, 1_000))
-def test_parity_allocate_return(ts: list[RefundableTopup], slack: int) -> None:
-    amount = Santim(max(1, room(ts) - 500 + slack))  # straddles "just enough" and "not enough"
-    try:
-        got = ";".join(f"{o}:{a}" for o, a in allocate_return(ts, amount))
-    except InsufficientRefundable:
-        got = "INSUFFICIENT_REFUNDABLE"
-    assert got == ref.allocate_return([(t.order_id, t.paid_santim, t.refunded_santim) for t in ts], amount)
 
 
 @PROPERTY

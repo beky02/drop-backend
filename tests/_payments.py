@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.adapters.telebirr.signing import sign_fields
 from app.core.money import Santim
-from app.entrypoints.worker import process_refunds, reconcile_settlement, reconcile_topups
+from app.entrypoints.worker import credit_waiting_topups, reconcile_settlement, reconcile_topups
 from app.modules.invariants.interface import check_all
 from app.modules.wallet.interface import LedgerType, RefType, credit
 from app.shared.db import create_engine, db_now_ms, snapshot, tx
@@ -31,7 +31,6 @@ from tests._db import DbUrls, set_test_flags
 from tests._keys import APP_ID, KeySet
 
 PAYMENT_HOOK = "/v1/webhooks/telebirr/payment"
-REFUND_HOOK = "/v1/webhooks/telebirr/refund"
 
 
 @dataclass
@@ -96,26 +95,6 @@ class PayRig:
     async def poll(self, session: dict[str, Any], order_id: object) -> httpx.Response:
         return await self.api.client.get(f"/v1/wallet/topups/{order_id}", headers=self.api.bearer(session))
 
-    async def give_back(
-        self, session: dict[str, Any], amount: object, key: uuid.UUID | None = None
-    ) -> httpx.Response:
-        return await self.api.client.post(
-            "/v1/wallet/returns",
-            json={"amountSantim": amount},
-            headers=self.api.write_headers(session, key),
-        )
-
-    async def returned(self, session: dict[str, Any], amount: int) -> uuid.UUID:
-        resp = await self.give_back(session, amount)
-        assert resp.status_code == 202, resp.text
-        return uuid.UUID(resp.json()["returnId"])
-
-    async def follow(self, session: dict[str, Any], return_id: object) -> dict[str, Any]:
-        resp = await self.api.client.get(f"/v1/wallet/returns/{return_id}", headers=self.api.bearer(session))
-        assert resp.status_code == 200, resp.text
-        body: dict[str, Any] = resp.json()
-        return body
-
     async def wallet(self, session: dict[str, Any]) -> dict[str, Any]:
         resp = await self.api.client.get("/v1/wallet", headers=self.api.bearer(session))
         assert resp.status_code == 200, resp.text
@@ -171,27 +150,11 @@ class PayRig:
             **over,
         }
 
-    async def refund_fields(self, refund: Any, status: str = "SUCCEEDED", **over: str) -> dict[str, str]:
-        async with self.engine.connect() as conn:
-            now = await db_now_ms(conn)
-        amount = int(refund.amount_santim)
-        return {
-            "notifyType": "REFUND",
-            "appId": APP_ID,
-            "merchOrderId": str(refund.order_id),
-            "refundRequestNo": str(refund.id),
-            "status": status,
-            "amount": f"{amount // 100}.{amount % 100:02d}",
-            "notifyTime": now.isoformat(),
-            **over,
-        }
-
     # ------------------------------------------------------------ the worker
     def worker_ctx(self, telebirr: object | None = None) -> dict[Any, Any]:
         return {
             "payments_engine": self.engine,
             "telebirr": telebirr or self.api.telebirr.adapter,
-            "refund_notify_url": self.api.settings.telebirr_refund_notify_url,
             "telebirr_timeout_ms": int(self.api.settings.telebirr_timeout_s * 1000),
             "reconcile_concurrency": self.api.settings.reconcile_concurrency,
         }
@@ -199,8 +162,8 @@ class PayRig:
     async def reconcile(self) -> int:
         return await reconcile_topups(self.worker_ctx())
 
-    async def send_refunds(self) -> int:
-        return await process_refunds(self.worker_ctx())
+    async def credit_waiting(self) -> int:
+        return await credit_waiting_topups(self.worker_ctx())
 
     async def settle(self) -> bool:
         return await reconcile_settlement(self.worker_ctx())
@@ -220,10 +183,6 @@ class PayRig:
 
     async def stored_order(self, order_id: object) -> Any:
         return await self.one("SELECT * FROM topup_orders WHERE id = :id", id=order_id)
-
-    async def refunds(self) -> list[Any]:
-        """Every refund, biggest first (in the tests that use two, the newer order's is the bigger)."""
-        return await self.rows("SELECT * FROM return_refunds ORDER BY amount_santim DESC, id")
 
     async def cases(self) -> set[str]:
         return {r.kind for r in await self.rows("SELECT kind FROM finance_cases")}
@@ -250,16 +209,6 @@ class PayRig:
             id=order_id,
         )
 
-    async def refunds_due(self) -> None:
-        """As if every refund's backoff had passed."""
-        async with tx(self.engine) as conn:
-            await conn.execute(
-                text(
-                    "UPDATE return_refunds SET next_attempt_at = clock_timestamp() - interval '1 second' "
-                    "WHERE status IN ('QUEUED', 'SENT')"
-                )
-            )
-
     async def violations(self) -> list[str]:
         engine = create_engine(self.urls.readonly, pool_size=1, max_overflow=0)
         try:
@@ -275,7 +224,6 @@ async def pay_rig(urls: DbUrls, keys: KeySet, redis_url: str, **overrides: Any) 
     engine = create_engine(urls.app, pool_size=30, max_overflow=0)
     settings: dict[str, Any] = {
         "rate_limit_topups_count": 1000,
-        "rate_limit_returns_count": 1000,
         # many orders per user: their limits are tested with their own rigs
         "topup_new_orders_window_max": 10_000,
         "topup_new_orders_day_max": 10_000,

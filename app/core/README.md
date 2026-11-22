@@ -10,7 +10,6 @@ same `contracts/golden/*.csv` files.
 | `clock.py` | Step-down clock (TDD §5.1); epoch **ms** | `Phase`, `DEFAULT_PHASES`, `elapsed_since_start_ms`, `reset_seconds`, `phase_index`, `hard_stop`, `start_deadline`, `new_deadline`, `resume_deadline` (B07: TDD §5.3 capped at the new hard stop; golden `resume_cases.csv`), `next_phase_at`, `to_ms` / `from_ms` |
 | `fees.py` | Fee ladder + guardrails (PRD §4.2) | `next_fee` (bid path), `fee_for`, `max_spend`, `validate_ladder` → `"OK"` or the first broken guardrail, `validate_ladder_santim` (admin API) |
 | `limits.py` | Daily/monthly limits, Addis day keys, limit changes (B04) | `limit_check`, `addis_day_key` → `D:2026-11-18`, `addis_month_key` → `M:2026-11`, `LimitState`, `settle`, `apply_limit_change` (lower now, raise after `RAISE_DELAY` = 24 h; maximums = defaults) |
-| `refunds.py` | Return to telebirr, newest top-up first (ADR-007) | `allocate_return`, `InsufficientRefundable` |
 | `hashchain.py` | Fairness hash chain (TDD §8.1) | `h0`, `hn`, `iso_ms` → `2026-12-01T17:00:12.345Z`, `is_canonical_handle` |
 | `audit_hash.py` | `audit_log` hash chain (B03, backend-only, no golden) | `audit_hash`, `canonical_json`, `require_json` |
 | `phone.py` | Phone privacy (TDD §8.2) | `mask_msisdn` → `+251 9•• ••• •42` (own number), `public_phone_mask(msisdn, show_masked_phone=…)` (everyone else), `normalize_msisdn` (telebirr → E.164, B04) |
@@ -34,7 +33,7 @@ same `contracts/golden/*.csv` files.
   `tools/gen_golden.py`; `tests/property/test_reference_parity.py` checks that core matches it beyond those
   rows. Change a rule there, regenerate with `make golden`, and tell drop-frontend.
 - **Invalid input raises** rather than being skipped: `TypeError` for anything that isn't exactly `int`
-  (floats, `Decimal`, `bool`), `ValueError` for broken invariants (refunded > paid, a TOO_LATE bid passed
+  (floats, `Decimal`, `bool`), `ValueError` for broken invariants (a negative committed sum, a TOO_LATE bid passed
   to `new_deadline`, a non-canonical handle, a non-E.164 number). Callers map these to a `ProblemError`.
   `public_phone_mask` is the exception: it fails closed to `None` (hidden).
 - **Coverage stays at 100%** (lines and branches), enforced by `make verify`.

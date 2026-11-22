@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.money import Santim
-from app.modules.wallet.interface import LedgerType, RefType, credit, debit, spend
+from app.modules.wallet.interface import LedgerType, RefType, credit, spend
 from app.shared.db import db_now, sqlstate_of, tx
 from app.shared.ids import uuid7
 from tests._db import (
@@ -19,7 +19,6 @@ from tests._db import (
     insert_user,
     mark_order_paid,
     seed_paid_order,
-    seed_return_refund,
     set_test_flags,
 )
 
@@ -123,13 +122,9 @@ async def test_one_credit_per_order(app_engine: AsyncEngine, clean_db: DbUrls) -
 async def _debits(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, dict[str, object]]:
     await set_test_flags(urls, PAID_BIDDING_ENABLED=True, TOPUP_ENABLED=True)
     user_id = await _user(engine, balance=5000)
-    refund = await seed_return_refund(urls, user_id, 200)  # B09 (0006)
     async with tx(engine) as conn:
         bid = await spend(
             conn, user_id, S(300), LedgerType.BID_DEBIT, RefType.BID, uuid7(), "bid", await db_now(conn)
-        )
-        ret = await debit(
-            conn, user_id, S(200), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, refund, "r"
         )
         test_credit_id = (
             await conn.execute(
@@ -138,7 +133,7 @@ async def _debits(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, dict[st
             )
         ).scalar_one()
     await set_test_flags(urls, PAID_BIDDING_ENABLED=False, TOPUP_ENABLED=False)
-    return user_id, {"bid": bid.entry, "return": ret, "test_credit": test_credit_id}
+    return user_id, {"bid": bid.entry, "test_credit": test_credit_id}
 
 
 @pytest.mark.parametrize(
@@ -147,7 +142,6 @@ async def _debits(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, dict[st
         ("DROP_CANCEL_REFUND", "BID", "test_credit", 900),  # "refunding" a credit: minting
         ("DROP_CANCEL_REFUND", "BID", "bid", 900),  # more than was paid
         ("ENTRY_FEE_REFUND", "REGISTRATION", "bid", 300),  # wrong pairing
-        ("RETURN_REVERSAL", "RETURN", "bid", 300),
         ("DROP_CANCEL_REFUND", "BID", "missing", 300),
     ],
 )
@@ -217,7 +211,6 @@ async def test_wallet_changes_only_with_its_ledger_row(app_engine: AsyncEngine) 
         ("PAID", "UPDATE topup_orders SET user_id = :other"),
         ("PAID", "UPDATE topup_orders SET status = 'FAILED'"),
         ("FAILED", "UPDATE topup_orders SET status = 'PENDING'"),
-        ("PAID", "UPDATE topup_orders SET refunded_santim = 100, status = 'PAID'; "),
         ("PAID", "UPDATE topup_orders SET paid_at = clock_timestamp() + interval '1 day'"),
     ],
 )
@@ -230,10 +223,6 @@ async def test_topup_order_tampering_refused(
         if start == "FAILED":
             await conn.execute(
                 text("UPDATE topup_orders SET status = 'FAILED' WHERE id = :id"), {"id": order}
-            )
-        if "refunded" in sql:  # refunds may grow, never shrink
-            await conn.execute(
-                text("UPDATE topup_orders SET refunded_santim = 500 WHERE id = :id"), {"id": order}
             )
     with pytest.raises(DBAPIError) as err:
         async with tx(app_engine) as conn:

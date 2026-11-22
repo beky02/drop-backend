@@ -2,7 +2,7 @@
 
 - `dev_es256.pem` / `dev_es256.pub`: ES256 (P-256) pair that signs DROP access tokens in dev.
 - `merchant_dev_private.pem` / `merchant_dev_public.pem`: RSA pair for *our* side of telebirr (we sign
-  create-order and refund requests; the mock server verifies them).
+  create-order, query and settlement requests; the mock server verifies them).
 - `telebirr_mock_private.pem` / `telebirr_mock_public.pem`: RSA pair for *telebirr's* side (the mock server
   signs notifies; we verify them).
 - `admin_dev_es256.pem` / `admin_dev_es256.pub`: ES256 pair standing in for the admin identity proxy (B05,

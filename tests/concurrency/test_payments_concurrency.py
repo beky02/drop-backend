@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import uuid
 from datetime import timedelta
 
 import pytest
@@ -11,7 +10,7 @@ from sqlalchemy import text
 
 from app.shared.db import db_now_ms, tx
 from tests._bidders import live_drop, register
-from tests._payments import REFUND_HOOK, PayRig
+from tests._payments import PayRig
 
 pytestmark = pytest.mark.slow
 
@@ -50,55 +49,21 @@ async def test_notify_vs_reconcile_one_credit(pay: PayRig) -> None:
 
 
 async def test_two_payments_race_for_the_cap(pay: PayRig) -> None:
-    """Plan D2: whoever gets the wallet first fits; the other goes back to telebirr."""
+    """ADR-016 (was plan D2): whoever gets the wallet first fits; the other waits."""
     session, user = await pay.user()
-    await pay.fund(user, 40_000)
     first, second = await pay.order(session, 50_000), await pay.order(session, 50_000)
+    await pay.fund(user, 40_000)  # a refund that arrived meanwhile
     bodies = [await pay.pay_notify(first), await pay.pay_notify(second)]
     responses = await asyncio.gather(*(pay.hook(body) for body in bodies))
     assert [r.status_code for r in responses] == [200, 200]
     assert await pay.balance(user) == 90_000
     outcomes = sorted([(await pay.stored_order(o)).credit_outcome for o in (first, second)])
-    assert outcomes == ["CREDITED", "OVER_CAP"]
-    await pay.send_refunds()
-    assert sum(o.refunded_santim for o in pay.mock.orders.values()) == 50_000
+    assert outcomes == ["CREDITED", "WAITING"]
+    assert await pay.credit_waiting() == 0
 
 
-async def test_concurrent_returns_never_over_allocate(pay: PayRig) -> None:
-    session, user = await pay.user()
-    await pay.credited(session, 5000, 5000)
-    await pay.fund(user, 50_000)  # balance isn't what limits them: the top-ups' room is
-    responses = await asyncio.gather(*(pay.give_back(session, 1000) for _ in range(20)))
-    codes = sorted(r.status_code for r in responses)
-    assert codes == [202] * 10 + [409] * 10
-    refused = {r.json()["code"] for r in responses if r.status_code == 409}
-    assert refused == {"INSUFFICIENT_REFUNDABLE"}
-    assert sum(int(r.amount_santim) for r in await pay.refunds()) == 10_000
-    await pay.send_refunds()
-    assert all(o.refunded_santim == o.amount_santim for o in pay.mock.orders.values())
-
-
-async def test_same_key_returns_at_once_one_return(pay: PayRig) -> None:
-    session, user = await pay.user()
-    await pay.credited(session, 10_000)
-    key = uuid.uuid4()
-    responses = await asyncio.gather(*(pay.give_back(session, 3000, key) for _ in range(8)))
-    assert {r.status_code for r in responses} == {202}
-    assert len({r.json()["returnId"] for r in responses}) == 1
-    assert await pay.balance(user) == 7000
-
-
-async def test_two_refund_workers_send_each_once(pay: PayRig) -> None:
-    session, _ = await pay.user()
-    await pay.credited(session, *([1000] * 20))
-    await pay.returned(session, 20_000)
-    runs = await asyncio.gather(*(pay.send_refunds() for _ in range(3)))
-    assert sum(runs) == 20
-    assert await pay.count("SELECT count(*) FROM return_refunds WHERE attempts <> 1") == 0
-
-
-async def test_return_notify_bid_no_deadlock(pay: PayRig) -> None:
-    """Plan D15: wallet → orders → refunds everywhere, next to the bid path's drop → registration → wallet."""
+async def test_topup_notify_bid_no_deadlock(pay: PayRig) -> None:
+    """Plan D15: wallet → orders everywhere, next to the bid path's drop → registration → wallet."""
     session, user = await pay.user()
     rival, rival_id = await pay.user(1)
     await pay.credited(session, *([2000] * 8))
@@ -111,12 +76,6 @@ async def test_return_notify_bid_no_deadlock(pay: PayRig) -> None:
     async with pay.engine.connect() as conn:
         before = int((await conn.execute(text(DEADLOCKS))).scalar_one())
 
-    await pay.returned(session, 1500)
-    await pay.simulate("/simulate/refunds?mode=pending")
-    await pay.send_refunds()
-    processing = await pay.refunds()
-    refund_bodies = [pay.signed(await pay.refund_fields(r, "FAILED")) for r in processing]
-    await pay.simulate("/simulate/refunds?mode=success")
     notify_bodies = [await pay.pay_notify(await pay.order(session, 1000)) for _ in range(6)]
 
     async def bidding() -> list[int]:
@@ -131,28 +90,26 @@ async def test_return_notify_bid_no_deadlock(pay: PayRig) -> None:
                 out.append(resp.status_code)
         return out
 
-    async def returning() -> list[int]:
-        return [(await pay.give_back(session, 700)).status_code for _ in range(6)]
+    async def creating() -> list[int]:
+        return [(await pay.topup(session, 700)).status_code for _ in range(6)]
 
-    async def status_of(body: bytes, path: str) -> list[int]:
-        return [(await pay.hook(body, path)).status_code]
+    async def status_of(body: bytes) -> list[int]:
+        return [(await pay.hook(body)).status_code]
 
-    async def sending() -> list[int]:
-        await pay.send_refunds()
+    async def crediting() -> list[int]:
+        await pay.credit_waiting()
         return []
 
     results = await asyncio.gather(
         bidding(),
-        returning(),
-        sending(),
-        *(status_of(body, "/v1/webhooks/telebirr/payment") for body in notify_bodies),
-        *(status_of(body, REFUND_HOOK) for body in refund_bodies),
-        sending(),
+        creating(),
+        crediting(),
+        *(status_of(body) for body in notify_bodies),
+        crediting(),
     )
 
     statuses = [status for result in results for status in result]
-    assert set(statuses) <= {200, 201, 202}, statuses
+    assert set(statuses) <= {200, 201}, statuses
     async with pay.engine.connect() as conn:
         await conn.execute(text("SELECT pg_stat_clear_snapshot()"))
         assert int((await conn.execute(text(DEADLOCKS))).scalar_one()) == before
-    await pay.send_refunds()

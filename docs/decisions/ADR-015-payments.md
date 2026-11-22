@@ -1,22 +1,21 @@
-# ADR-015 — telebirr payments: top-ups, reconciliation, returns as refunds
+# ADR-015 — telebirr payments: top-ups, reconciliation, settlement
 
-Nov 22, 2026 · B09 (plan D1–D26, revised by the reviews: `docs/tasks/B09/review.md` R1–R8, plan §10) ·
-Status: accepted, **not yet true of the code**: the second review (`docs/tasks/B09/review-2.md`) found that the
-reversal rule, fair claims, the 50 ms bid bound, "no work" for replays and the capacity figure below don't hold
-at f1f63be. Five decisions (R9–R13) are open: each is asked by its task, `docs/tasks/B09a` to `B09e`.
+Nov 22, 2026 · B09 (plan D1–D26, revised by the reviews: `docs/tasks/B09/review.md` R1–R8, plan §10), amended
+by ADR-016 (B09g: no returns, so R1, R2, R7, R8's refund part and R11 are gone) · Status: accepted, **not yet all
+true of the code**: the second review (`docs/tasks/B09/review-2.md`) found that fair claims, the 50 ms bid bound,
+"no work" for replays and the capacity figure below don't hold at f1f63be. R9, R12 and R13 are open: each is
+asked by its task, `docs/tasks/B09b`, `B09c` and `B09e`.
 
 ## Context
-TDD §2.2–2.3 and ADR-007: money comes in through telebirr orders confirmed by a signed notify, and goes back only
-as refunds of the user's own orders. The details the TDD left open decide whether money can be lost, stuck or
-paid twice: lost notifies, payments over the cap, refunds whose outcome is unknown, partial failures. The first
-design was reviewed adversarially and was wrong in places (money created by reversals, a return able to stall a
-drop, criterion 3 missed after one failed query). This is the corrected decision.
+TDD §2.2–2.3 and ADR-016: money comes in through telebirr orders confirmed by a signed notify and never goes
+back out. The details the TDD left open decide whether money can be lost, stuck or credited twice: lost notifies,
+payments over the cap, contradicting messages.
 
 ## Decision
 
 **One settle path.** A notify and a reconciliation query end in the same transaction: wallet → order →
-`core.payments.decide_payment` → PAID with its evidence, plus the credit or the over-cap refund, or nothing (0007
-checks it at commit). PAID is final. FAILED and EXPIRED give way to a late PAID. A message that contradicts a PAID
+`core.payments.decide_payment` → PAID with its evidence, plus the credit or WAITING, or nothing (0008 checks
+the credit at commit). PAID is final. FAILED and EXPIRED give way to a late PAID. A message that contradicts a PAID
 order opens a case. `TOPUP_ENABLED` stops new orders and new payment sheets only (ADR-009).
 
 **A payment sheet** (R5). Every order carries a 15-minute expiry to telebirr (`payableUntil`). Creating an order,
@@ -37,38 +36,12 @@ minute until 15 minutes, then every 3 minutes until 24 h. That includes FAILED a
 - An order expires only on telebirr's answer, judged as of when it was asked.
 - An order due for more than 2 minutes alerts: we are over capacity, and criterion 3 is at risk.
 
-**The cap** (D2, R2). Money on its way out still fills it: the check is `balance + unfinished returns + amount ≤
-ETB 1,000`, at creation (without reserving) and again at payment. A reversal can therefore only restore what had
-room. A payment that doesn't fit is never credited: it is refunded whole, with a case.
-
-**Returns** (D3, D13, D14, R3, R7).
-
-- The newest 20 credited top-ups with room, newest payment first.
-- One refund **and one ledger debit per order**, written in the request as two batches. The refund's id is the
-  debit's `ref_id` and the request id at telebirr.
-- The room of an order is `amount − refunds that didn't certainly fail`. An order telebirr refused to refund
-  takes no more returns until finance clears it.
-- Under ETB 1 only exactly the last refundable remainder.
-- The worker makes the calls.
-
-**A refund is reversed only when failure is certain** (R1):
-
-| What happened | Refund | Money |
-|---|---|---|
-| success (answer or fresh notify) | SUCCEEDED | stays out |
-| processing | SENT, waits for the notify, never sent again | stays out |
-| timeout, 5xx, unreadable, unsigned or answering another question | SENT, retried with the same id | stays out |
-| a known final code (answer or fresh notify) for the only attempt, while SENT, and no success ever seen | FAILED, case, the top-up leaves the pool | `RETURN_REVERSAL` of that debit |
-| any other refusal: unknown code, window expired, a later attempt, 404 | REVIEW, case | debit stands |
-| a refusal while in REVIEW | unchanged | debit stands |
-| a success report that can't decide: old notify, other amount, wrong URL, settlement report | SENT → REVIEW, case; never sent or reversed | debit stands |
-| no end after 24 h, sent | REVIEW, case | debit stands |
-| any change after SUCCEEDED or FAILED | unchanged, case | never moves |
-
-`reported_paid_at` is the one "maybe paid" fact. Any signed word of success sets it, for good. It blocks a
-reversal, also one waiting for room, and keeps the order's room used. The attempt is counted before the call and
-read again when the answer is applied. An answer is stored with the refund before it is applied, so a crash or a
-busy wallet means applying it again, never asking again.
+**The cap** (D2, ADR-016). What fills it for a **new** top-up: the balance, payments waiting for room, and open
+top-ups (PENDING, under 20 minutes old). Creates are serialised per user, and a retry doesn't count its own
+order. The committed sum is read before the balance, so a race can only refuse. **At payment** only the balance
+counts: what doesn't fit is WAITING, with a case, and the worker credits it once there is room, oldest first,
+whole, once. It never takes the wallet's lock for a payment that doesn't fit yet, and never credits one that
+telebirr reported refunded: that report is written under the same wallet lock, and such a payment fills no room.
 
 **A bid never waits for money** (R3). While it holds the drop, a bid waits at most 50 ms for its bidder's wallet,
 then answers 503 with `Retry-After` and records nothing. The timeout is set and put back inside the locking
@@ -76,10 +49,10 @@ statement, so there is no extra round trip.
 
 **Webhooks** (D16–D18, R6, X10). Verify first, on a bounded body with a read deadline.
 
-- What isn't a notify of ours for that URL counts as unverified: forged, too large, another merchant, no notify
-  type, or the other URL's kind. It is limited per address, per IPv6 /48 and overall, and only its first KiB is
+- What isn't a payment notify of ours counts as unverified: forged, too large, another merchant, another or no
+  notify type. It is limited per address, per IPv6 /48 and overall, and only its first KiB is
   kept, with size and hash.
-- (Intended; not yet true for misdirected messages or for the work per copy: B09d.)
+- (Intended; not yet true for the work per copy: B09d.)
 - A signed message is stored at most 3 times, whatever bytes carry it. Later copies of a processed one do no
   work. A copy of one whose processing failed is processed from the first stored copy.
 - A payment notify that is old, future-dated or undated doesn't decide: the order is queried.
@@ -93,48 +66,41 @@ type, our nonce, merchant, what we asked). A 404 counts only as a signed not-fou
 operation. A message has one reading (strict UTF-8, no key twice).
 
 **Settlement** (D20, X3) never credits or finishes anything. It opens cases for mismatches, second movements
-(a movement's identity includes the trade number) and missing money.
+(a movement's identity includes the trade number) and missing money, and for **every refund row**: DROP makes
+none. The signed report is stored first, then matched per row: a bad row or unreadable rows open
+SETTLEMENT_MALFORMED, keep the rest, and nothing is judged missing from that run.
 
-**Lock order** (D15): idempotency key → wallet → `topup_orders` → `return_refunds`, after the existing
-drop → registration → wallet → spend_counters. Claims (`FOR UPDATE SKIP LOCKED`) take their own rows only and
-never the wallet afterwards. No telebirr call happens inside a transaction.
+**Lock order** (D15): idempotency key → the user's top-up lock (creates), and wallet → `topup_orders`, after the
+existing drop → registration → wallet → spend_counters. Claims (`FOR UPDATE SKIP LOCKED`) take their own rows
+only and never the wallet afterwards. No telebirr call happens inside a transaction.
 
-**Database guards** (D12, X5; migrations 0006 and 0007). None is flag-gated. Nightly invariants check the same,
-and more.
+**Database guards** (D12, X5; migrations 0006, 0007 and 0008). None is flag-gated. Nightly invariants check the
+same, and more.
 
 - Orders start PENDING. PAID needs its evidence. Only CREDITED orders are credited.
-- At commit, a credited order has its credit, an over-cap one its refund, a return refund its debit.
-- Refunds never pass their order and are inserted in READ COMMITTED only.
-- Refunds only move forward: FAILED only from SENT on the first attempt and never once reported paid; REVIEW
-  leaves only to SUCCEEDED; codes and the paid report are sticky; an over-cap refund never fails.
-- No reversal of a refund reported paid.
+- At commit, an order that became CREDITED has its credit. WAITING → CREDITED is the only change after PAID.
+- No return ledger entry, no write to the retired return tables, no refunded amount.
+- 0008's downgrade refuses while any payment row exists.
 
 **A person decides** what the code can't (`finance_cases`, one per kind and subject, alerted after commit).
-Closing one is a separate, two-admin task (R8), a launch blocker for `TOPUP_ENABLED`.
+Closing one and recording an exceptional payout are a separate, two-admin task (B09f), a launch blocker for
+`TOPUP_ENABLED`.
 
 **Personal data** (D11, X13). Bodies are never logged. `drop_readonly`, the gateway's role, has column grants
-without bodies, trade and refund numbers, and stored responses (they hold payment payloads). Failure codes are
-kept only from a list we know. The worker's queue is JSON, because it holds telebirr's keys (X8).
+without bodies, trade numbers and stored responses (they hold payment payloads). The worker's queue is JSON, because it holds telebirr's keys (X8).
 
 ## Consequences
-- More refunds wait for finance, and stay PENDING for the user until the R8 command exists.
-- A user can't refill while a large return is unfinished.
-- A return over more than 20 top-ups takes several requests and shows as several history lines.
-- A bid can get a 503 from its own wallet (a top-up landing, a return).
-- A reversal that would pass the ETB 2,000 ceiling still waits, with a case. Since R2 only refunds of spends can
-  take a balance there (B07's known case; B12).
+- A payment can wait, for good if the user can't spend: B09f is the way out.
+- An abandoned payment sheet holds its room for up to 20 minutes.
+- A bid can get a 503 from its own wallet (a top-up landing).
+- Only refunds of spends can take a balance to the ETB 2,000 ceiling (B07's known case; B12).
 - Criterion 3 depends on capacity: `RECONCILE_CONCURRENCY` × 45 s ÷ telebirr's latency queries per minute. Over
   that the backlog alert fires.
-- Everything rests on **our mock's** semantics. `docs/telebirr.md` Q2b (telebirr honours the order expiry), Q4a
-  (refund idempotency) and Q4b (final codes) are launch blockers: without idempotency even a retry could pay
-  twice.
+- Everything rests on **our mock's** semantics. `docs/telebirr.md` Q2b (telebirr honours the order expiry) and
+  Q3a (signed, bound answers) are launch blockers.
 - With Redis down the worker stops. Rows wait in Postgres and catch up.
 
 ## Rejected
-- One debit per return with partial reversals (weakens the 0002 mirror guard).
-- Reserving on `refunded_santim` (it can't shrink).
-- Crediting above the cap (B03 K1).
-- Reversing on a signed FAILED whatever the attempt (paid twice: M-H1).
-- Re-sending a refund telebirr is processing (makes every asynchronous failure ambiguous).
+- Crediting above the cap (B03 K1, ADR-016).
+- Paying a payment over the cap back to telebirr (ADR-016).
 - Crediting from the settlement report.
-- No automatic reversal at all (R1-B: criterion 5 unmet).

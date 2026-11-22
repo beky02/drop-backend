@@ -48,12 +48,12 @@ risk entirely; that's a B12 decision.
 
 ## telebirr payments (B09, ADR-015)
 
-- **Webhooks:** the public LB serves `POST /v1/webhooks/telebirr/payment` and `…/refund` to telebirr, over TLS.
+- **Webhooks:** the public LB serves `POST /v1/webhooks/telebirr/payment` to telebirr, over TLS.
   Allowlist Ethio Telecom's source addresses there once known. The API caps bodies at
   `WEBHOOK_MAX_BODY_BYTES` (8 KiB) and rate-limits only bodies that don't verify.
-- **Settings:** `TELEBIRR_NOTIFY_URL` and `TELEBIRR_REFUND_NOTIFY_URL` (both https in production).
+- **Settings:** `TELEBIRR_NOTIFY_URL` (https in production).
 - **Worker:** it needs the telebirr keys and the app-role `DATABASE_URL` as well as the read-only one. It
-  refuses to start without the keys. It runs reconciliation every minute, refunds every 10 s and settlement
+  refuses to start without the keys. It runs reconciliation every minute, credits of waiting payments every 10 s and settlement
   at 03:30 Addis. Alert when the worker or Redis is down: payments wait, they don't fail.
 - **Alerts:** every Sentry message `finance case: <KIND>=<n>` needs a person, as does `settlement reconcile
   incomplete`.
@@ -135,6 +135,11 @@ risk entirely; that's a B12 decision.
   and deny `arq:*` to every other client (API, gateway). The queue is JSON, so a write there can't run code, but
   it could still queue jobs. Deploys with a new worker can drop jobs queued as pickle by an older one: the crons
   re-create them.
+- **Migration 0008 (B09g).** Deploy it with no drop LIVE or PAUSED (a stopped API blocks bids while the clock
+  runs out), with the API and the worker stopped, and the new code only after it. It refuses over return, refund
+  or over-cap rows. Those are append-only, so a database that has any needs a decision first, not a cleanup.
+  Once any payment row exists it can't be downgraded (a dev database needs a volume reset).
+- **A WAITING payment is never paid by hand** until B09f can mark it: the worker would credit it too (ADR-016).
 - **Postgres.** The worker's pool is 16 + `RECONCILE_CONCURRENCY` + 8 connections at most.
 - **Capacity** (wrong at f1f63be, see `docs/tasks/B09/review-2.md` Y3: measured far lower with a backlog). One
   worker asks about `RECONCILE_CONCURRENCY` × 45 s ÷ telebirr's latency orders a minute

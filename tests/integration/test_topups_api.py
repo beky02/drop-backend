@@ -236,11 +236,14 @@ async def test_cap_at_create_409(pay: PayRig) -> None:
     assert await pay.balance(user) == 100_000
 
 
-async def test_abandoned_sheets_dont_lock_out(pay: PayRig) -> None:
-    """Plan D2: pending orders don't reserve the cap."""
+async def test_abandoned_sheets_lock_out_20_minutes_at_most(pay: PayRig) -> None:
+    """ADR-016 (reverses plan D2): an open order holds its room, and an abandoned one gives it back."""
     session, _ = await pay.user()
-    for _ in range(3):
-        assert (await pay.topup(session, 50_000)).status_code == 201
+    orders = [await pay.order(session, 50_000) for _ in range(2)]
+    assert (await pay.topup(session, 50_000)).json()["code"] == "BALANCE_CAP"
+    for order in orders:
+        await pay.age_order(order, 20 * 60 + 1)  # nobody paid, nobody asked telebirr
+    assert (await pay.topup(session, 50_000)).status_code == 201
 
 
 # ---------------------------------------------------------------- final phase (plan D6)

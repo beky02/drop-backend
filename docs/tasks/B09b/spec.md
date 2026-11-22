@@ -1,5 +1,8 @@
 # B09b — Reconciliation: a lost notify is credited within 5 minutes
 
+> **B09g (22 Nov 2026):** a migration 0008 exists now: never edit it. An open top-up reserves room for 20 minutes
+> (`RESERVE_FOR_MS`): keep it at least 15 minutes plus this task's worst credit delay.
+
 **Depends on:** B09
 **Blocks:** `TOPUP_ENABLED`
 **Read first:** CLAUDE.md, TDD §2.2 and §10.2, ADR-015, `docs/tasks/B09/review-2.md`, `app/modules/topups/README.md`

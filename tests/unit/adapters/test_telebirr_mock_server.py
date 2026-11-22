@@ -13,7 +13,6 @@ from app.adapters.telebirr.signing import sign_fields
 from app.shared.ports import (
     CreateOrderRequest,
     InvalidNotifySignature,
-    RefundRequest,
     TelebirrAuthError,
     TelebirrError,
     TelebirrOrderNotFound,
@@ -158,22 +157,15 @@ async def test_query_unknown_order(rig: MockTelebirrRig) -> None:
         await rig.adapter.query_order(uuid.uuid4())
 
 
-async def test_refunds_partial_over_and_idempotent(rig: MockTelebirrRig) -> None:
-    order_id = await _order(rig, 5000)
-    unpaid = await rig.adapter.refund(RefundRequest(order_id, uuid.uuid4(), 100, "return"))
-    assert (unpaid.state, unpaid.failure_code) == ("FAILED", "NOT_PAID")
+async def test_mock_has_no_refund(rig: MockTelebirrRig) -> None:
+    """ADR-016: nothing to pay out through."""
     async with rig.server_client() as client:
-        await client.post(f"/simulate/pay/{order_id}")
-    first_id = uuid.uuid4()
-    first = await rig.adapter.refund(RefundRequest(order_id, first_id, 3000, "return"))
-    assert first.state == "SUCCEEDED" and first.refund_no
-    assert await rig.adapter.refund(RefundRequest(order_id, first_id, 3000, "return")) == first  # replay
-    over = await rig.adapter.refund(RefundRequest(order_id, uuid.uuid4(), 2001, "return"))
-    assert (over.state, over.failure_code) == ("FAILED", "EXCEEDS_REFUNDABLE")
-    rest = await rig.adapter.refund(RefundRequest(order_id, uuid.uuid4(), 2000, "return"))
-    assert rest.state == "SUCCEEDED"
-    with pytest.raises(TelebirrOrderNotFound):
-        await rig.adapter.refund(RefundRequest(uuid.uuid4(), uuid.uuid4(), 100, "return"))
+        for path in (
+            "/mock/v1/refunds",
+            "/simulate/refunds?mode=success",
+            f"/simulate/refund/{uuid.uuid4()}",
+        ):
+            assert (await client.post(path)).status_code == 404
 
 
 # ---------------------------------------------------------------- transport failures, env guard
@@ -224,8 +216,6 @@ async def test_unexpected_status_codes(telebirr_keys: KeySet, status: int) -> No
         await rig.adapter.create_order(CreateOrderRequest(uuid.uuid4(), 100, "t", "http://n", LATER))
     with pytest.raises(TelebirrError):
         await rig.adapter.query_order(uuid.uuid4())
-    with pytest.raises(TelebirrError):
-        await rig.adapter.refund(RefundRequest(uuid.uuid4(), uuid.uuid4(), 100, "r"))
 
 
 @pytest.mark.parametrize("env", ["", "staging", "production"])
@@ -246,34 +236,3 @@ async def test_notify_receiver_down_is_reported(telebirr_keys: KeySet) -> None:
 async def test_healthz(rig: MockTelebirrRig) -> None:
     async with rig.server_client() as client:
         assert (await client.get("/healthz")).json() == {"status": "ok", "service": "telebirr-mock"}
-
-
-async def test_refund_modes_and_refund_notify(rig: MockTelebirrRig) -> None:
-    """B09: the dev switches the refund tests rely on."""
-    order_id = await _order(rig, 5000)
-    async with rig.server_client() as client:
-        await client.post(f"/simulate/pay/{order_id}?deliver=false")
-
-        async def refund(amount: int, refund_id: uuid.UUID) -> object:
-            return await rig.adapter.refund(RefundRequest(order_id, refund_id, amount, "r", "http://api/r"))
-
-        await client.post("/simulate/refunds?mode=fail&code=BLOCKED_PAYER")
-        blocked = await rig.adapter.refund(RefundRequest(order_id, uuid.uuid4(), 100, "r"))
-        assert (blocked.state, blocked.failure_code) == ("FAILED", "BLOCKED_PAYER")
-        await client.post("/simulate/refunds?mode=unavailable")
-        with pytest.raises(TelebirrUnavailable):
-            await refund(100, uuid.uuid4())
-        await client.post("/simulate/refunds?mode=lost")
-        lost = uuid.uuid4()
-        with pytest.raises(TelebirrUnavailable):
-            await refund(1000, lost)
-        await client.post("/simulate/refunds?mode=pending")
-        again = await rig.adapter.refund(RefundRequest(order_id, lost, 1000, "r"))
-        assert again.state == "SUCCEEDED"  # it had gone through: the same id never pays twice
-        slow = uuid.uuid4()
-        assert (await rig.adapter.refund(RefundRequest(order_id, slow, 700, "r"))).state == "PENDING"
-        done = await client.post(f"/simulate/refund/{slow}?outcome=fail&code=NOT_PAID")
-        assert done.json()["status"] == "FAILED"
-        assert (await client.post("/simulate/refunds?mode=sideways")).status_code == 400
-    event = rig.adapter.verify_notify(rig.sink.raw[-1])
-    assert (event.refund_request_id, event.refund_state, event.failure_code) == (slow, "FAILED", "NOT_PAID")

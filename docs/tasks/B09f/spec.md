@@ -1,37 +1,35 @@
-# B09f — Finance resolution: close stuck refunds and cases
+# B09f — Finance: close cases, record an exceptional payout
 
-**Depends on:** B09, B09a, B07 (two-admin approvals, ADR-013)
+**Depends on:** B09, B09g, B07 (two-admin approvals, ADR-013)
 **Blocks:** `TOPUP_ENABLED`
-**Read first:** CLAUDE.md, TDD §2.3 and §10.2, ADR-013, ADR-015, `docs/tasks/B09/review.md` R8, `docs/tasks/B09/review-2.md`
+**Read first:** CLAUDE.md, TDD §2.3 and §10.2, ADR-013, ADR-015, ADR-016
 
 ## Goal
-Finance can end what the code refuses to decide. Today nothing can close a case, so one refused refund can leave
-a user's whole balance non-returnable for good.
+Finance can end what the code won't decide. DROP never sends money to telebirr (ADR-016), so this records what
+finance did by hand. It never calls telebirr.
 
 ## Decided
-R8-A (22 Nov 2026): a two-admin finance resolution command, as its own task. No estimate yet: **the plan comes
-first**, with an estimate and a time limit for the user to approve.
+- R8-A: a two-admin command, as its own task. The plan comes first, with an estimate and a time limit to approve.
+- G3 (the user, 22 Nov 2026): exceptions (closed or suspended account, long exclusion, legal or regulator order)
+  are paid by finance outside DROP. Two admins record the debit. No user button, no automatic payout.
 
 ## Scope (the plan details it)
-- Resolve a REVIEW refund as paid outside, or as failed and given back, each with evidence and two admins.
-- Resolve a QUEUED refund that was reported paid before it was sent (B09 plan D34), an overdue one, and an
-  over-cap refund in REVIEW.
-- Clear `topup_orders.refunds_blocked_at`.
-- Settle a blocked reversal and close or annotate `finance_cases` (append-only).
-- A migration: 0007's guards refuse REVIEW → FAILED and any reversal of a refund reported paid, on purpose.
+- Record an exceptional payout: an approved negative `ADMIN_ADJUSTMENT`, with the evidence of the outside payment.
+- End a payment that can't stop waiting (`WAITING`, ADR-016): paid outside and never credited afterwards. This
+  needs a new outcome and a migration, because 0008 allows only WAITING → CREDITED.
+- Close or annotate `finance_cases` (append-only), including refunds telebirr made from its side.
 - Admin contract, approvals kind, audit rows, and the "payment mismatch" runbook entry per case kind (with B12).
-- If a credit adjustment route is part of it: count unfinished returns against the cap (review R2).
+- If a credit adjustment route is part of it: count waiting and open top-ups against the cap.
 
 ## Risks known now
 - `audit.write` refuses data that looks like a phone number, and an ordinary UUID can look like one (a bug on
   `main`, found during B09). These commands write ids to audit rows, so that bug must be fixed first.
 
 ## Acceptance criteria
-1. Each stuck state above can be resolved by two different admins and by no single one.
-2. No resolution can pay a user twice: a refund reported paid is never also credited without the recorded
-   two-admin decision, and the invariants show it.
+1. Each stuck state above can be ended by two different admins and by no single one.
+2. No resolution pays twice: a payment recorded as paid outside is never credited, and a debit is recorded once.
 3. Every resolution is append-only, audited and idempotent.
-4. A resolved order is returnable again where the decision says so.
+4. No code path in it calls telebirr.
 5. The contract, changelog and runbook cover every case kind.
 
 ## How this task runs (agreed 22 Nov 2026, after B09's two review rounds)
@@ -39,5 +37,4 @@ first**, with an estimate and a time limit for the user to approve.
 - **One reviewer, one pass:** `ledger-money` (the plan may name `security-privacy` instead), on this task's diff. Anything new it finds becomes a listed task, not
   another round. If it shows that a criterion below isn't met, that is reported to the user.
 - **Time limit: set by the approved plan.** At the limit, stop and report, done or not.
-- Small commits that each pass. Migrations 0006 and 0007 are never edited: new schema takes the next free number.
-  B09's six fixes share files, so they run one at a time.
+- Small commits that each pass. Migrations 0006–0008 are never edited: new schema takes the next free number.

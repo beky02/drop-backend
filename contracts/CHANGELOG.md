@@ -1,5 +1,40 @@
 # Contract changelog
 
+## 0.8.0 — 2026-11-22
+> **Don't sync 0.8.x to drop-frontend yet:** `docs/tasks/B09e/spec.md` still corrects some top-up, webhook and
+> bid-503 text, and removes this note.
+
+Minor bump (README rule: breaking while < 1.0). B09g: **DROP never sends money to telebirr** (ADR-016). There are
+no returns and no payouts. Refunds of drops and disputes still go into the DROP balance.
+**Frontend:** regenerate types, then check every item marked **Frontend**.
+
+**Breaking for the mini-app**
+- **Removed `POST /wallet/returns` and `GET /wallet/returns/{returnId}`** (404 now), with `WalletReturn` and the error
+  code `INSUFFICIENT_REFUNDABLE`. **Frontend:** remove the return sheet, its status screen and every "returns still
+  work" text on breaks and exclusions.
+- **`Wallet.refundableSantim` is gone. `Wallet.waitingTopupSantim` is new and required.** **Frontend:** show it as
+  "paid, waiting: added when your balance has room". It isn't spendable.
+- **`TopupOrder.notCreditedReason: BALANCE_CAP` now means waiting**, not refunded: the order is credited later and
+  the field becomes null. **Frontend:** replace "a refund was requested" with the waiting text. Don't treat it as
+  final.
+- **A waiting payment that telebirr refunded from its side** is never credited. It still counts in
+  `waitingTopupSantim`, but takes up no room. **Frontend:** never compute the room yourself, and don't promise
+  a time for a waiting payment.
+- **Open top-ups use up `Wallet.topupRoomSantim`** until telebirr closes them or they are 20 minutes old.
+  **Frontend:** reopen the pending order's sheet (same key) instead of creating another. If the room is used up by
+  an open payment, say so.
+- **`LedgerEntry.type` lost `RETURN_TO_TELEBIRR_DEBIT` and `RETURN_REVERSAL`.** **Frontend:** drop them from
+  exhaustive switches.
+- **Before the payment sheet, say that a top-up can't be returned to telebirr** (PRD S6). **Frontend:** new copy in
+  am, en and om.
+
+**Golden**
+- **Removed `golden/refund_alloc_cases.csv`.** **Frontend:** delete the copy and its test. The others are unchanged.
+
+**Removed for telebirr**
+- `POST /webhooks/telebirr/refund`. The payment webhook is the only one. A signed refund notify sent there is
+  stored, flagged to finance and answered 400.
+
 ## 0.7.0 — 2026-11-22
 > **Don't sync 0.7.0 to drop-frontend yet.** B09 merged partial. Some sentences here and in openapi.yaml are false
 > (replayed payment sheets, webhooks, the bid 503) and frontend guidance is missing. `docs/tasks/B09e/spec.md`

@@ -6,8 +6,6 @@ from hypothesis import strategies as st
 
 from app.core.clock import Phase
 from app.core.hashchain import HANDLE_MAX_LEN
-from app.core.money import Santim
-from app.core.refunds import RefundableTopup
 
 
 @st.composite
@@ -76,24 +74,6 @@ def valid_ladder_etb(draw: st.DrawFn) -> tuple[list[int], int]:
     while entry + sum(ladder) > 200:
         ladder.pop()
     return ladder, entry
-
-
-@st.composite
-def topups(draw: st.DrawFn) -> list[RefundableTopup]:
-    n = draw(st.integers(0, 8))
-    ids = draw(
-        st.lists(st.text("0123456789abcdef", min_size=1, max_size=8), min_size=n, max_size=n, unique=True)
-    )
-    out = []
-    for oid in ids:
-        paid = draw(st.integers(0, 100_000))
-        refunded = draw(st.integers(0, paid))
-        out.append(RefundableTopup(oid, Santim(paid), Santim(refunded)))
-    return out
-
-
-def room(ts: list[RefundableTopup]) -> int:
-    return sum(t.paid_santim - t.refunded_santim for t in ts)
 
 
 def canonical_handles() -> st.SearchStrategy[str]:

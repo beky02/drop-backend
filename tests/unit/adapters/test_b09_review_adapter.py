@@ -17,10 +17,10 @@ from app.adapters.telebirr import build_telebirr
 from app.adapters.telebirr.notify import verify_notify_body
 from app.adapters.telebirr.signing import sign_fields
 from app.shared.config import Settings
-from app.shared.ports import InvalidNotifySignature, RefundRequest, TelebirrError, TelebirrOrderNotFound
+from app.shared.ports import InvalidNotifySignature, TelebirrError, TelebirrOrderNotFound
 from tests._keys import APP_ID, KeySet, mock_telebirr
 
-ORDER, REFUND = uuid.UUID(int=1), uuid.UUID(int=2)
+ORDER = uuid.UUID(int=1)
 DAY = date(2026, 11, 21)
 ECHO = "<the request's nonce>"
 QUERY_OK = {
@@ -30,15 +30,6 @@ QUERY_OK = {
     "merchOrderId": str(ORDER),
     "status": "PAID",
     "amount": "50.00",
-}
-REFUND_OK = {
-    "responseType": "REFUND",
-    "nonce": ECHO,
-    "appId": APP_ID,
-    "merchOrderId": str(ORDER),
-    "refundRequestNo": str(REFUND),
-    "amount": "30.00",
-    "status": "SUCCEEDED",
 }
 SETTLEMENT_OK = {
     "responseType": "SETTLEMENT",
@@ -62,13 +53,11 @@ def _answering(keys: KeySet, status: int, fields: dict[str, str], encode: Any = 
 async def _ask(adapter: Any, what: str) -> Any:
     if what == "query":
         return await adapter.query_order(ORDER)
-    if what == "refund":
-        return await adapter.refund(RefundRequest(ORDER, REFUND, 3000, "return"))
     return await adapter.fetch_settlement(DAY)
 
 
-GOOD = {"query": QUERY_OK, "refund": REFUND_OK, "settlement": SETTLEMENT_OK}
-TYPES = {"query": "ORDER_QUERY", "refund": "REFUND", "settlement": "SETTLEMENT"}
+GOOD = {"query": QUERY_OK, "settlement": SETTLEMENT_OK}
+TYPES = {"query": "ORDER_QUERY", "settlement": "SETTLEMENT"}
 
 
 @pytest.mark.parametrize("what", sorted(GOOD))
@@ -93,15 +82,15 @@ async def test_answer_is_bound_to_its_question(telebirr_keys: KeySet, what: str,
     assert not isinstance(err.value, TelebirrOrderNotFound)
 
 
-@pytest.mark.parametrize("what", ["query", "refund"])
+@pytest.mark.parametrize("what", ["query"])
 async def test_notify_is_never_an_answer(telebirr_keys: KeySet, what: str) -> None:
     fields = {k: v for k, v in GOOD[what].items() if k not in ("responseType", "nonce")}
-    fields |= {"notifyType": "REFUND", "notifyTime": "2020-01-01T00:00:00+00:00"}
+    fields |= {"notifyType": "PAYMENT", "notifyTime": "2020-01-01T00:00:00+00:00"}
     with pytest.raises(TelebirrError):
         await _ask(_answering(telebirr_keys, 200, fields), what)
 
 
-@pytest.mark.parametrize("what", ["query", "refund"])
+@pytest.mark.parametrize("what", ["query"])
 @pytest.mark.parametrize("flaw", ["success_body", "no_error", "other_error", "error_and_status"])
 async def test_404_needs_a_signed_not_found(telebirr_keys: KeySet, what: str, flaw: str) -> None:
     """S-M3: a signed PAID with HTTP 404 around it expired the order."""
@@ -117,7 +106,7 @@ async def test_404_needs_a_signed_not_found(telebirr_keys: KeySet, what: str, fl
     assert not isinstance(err.value, TelebirrOrderNotFound)
 
 
-@pytest.mark.parametrize("what", ["query", "refund"])
+@pytest.mark.parametrize("what", ["query"])
 async def test_signed_not_found_carries_its_evidence(telebirr_keys: KeySet, what: str) -> None:
     fields = {k: v for k, v in GOOD[what].items() if k != "status"} | {"error": "ORDER_NOT_FOUND"}
     with pytest.raises(TelebirrOrderNotFound) as err:
@@ -196,15 +185,15 @@ async def test_our_request_is_good_for_one_operation_once(telebirr_keys: KeySet)
     async with rig.server_client() as client:
         assert (await client.post("/mock/v1/orders", json=body)).status_code == 200
         assert (await client.post("/mock/v1/orders", json=body)).status_code == 400  # replayed
-        as_refund = _request(telebirr_keys, refundRequestNo=str(uuid.uuid4()))
-        assert (await client.post("/mock/v1/refunds", json=as_refund)).status_code == 400
+        as_query = _request(telebirr_keys)  # signed for CREATE_ORDER, sent as another operation
+        assert (await client.post("/mock/v1/orders/query", json=as_query)).status_code == 400
         old = _request(telebirr_keys, timestamp=str(int(time.time()) - 301))
         assert (await client.post("/mock/v1/orders", json=old)).status_code == 400
 
 
 # ---------------------------------------------------------------- X9
 @pytest.mark.parametrize(
-    "path", ["/simulate/refunds?mode=fail", f"/simulate/pay/{ORDER}", f"/simulate/refund/{REFUND}"]
+    "path", [f"/simulate/pay/{ORDER}", f"/simulate/pay/{ORDER}?outcome=fail&deliver=false"]
 )
 @pytest.mark.parametrize(
     "headers",
@@ -222,5 +211,5 @@ async def test_mock_switches_need_the_dev_header_and_host(
 async def test_mock_switch_with_header_and_host_works(telebirr_keys: KeySet) -> None:
     transport = httpx.ASGITransport(app=mock_telebirr(telebirr_keys).server)
     async with httpx.AsyncClient(transport=transport, base_url="http://localhost:9090") as client:
-        resp = await client.post("/simulate/refunds?mode=fail", headers={"x-drop-dev": "1"})
-        assert resp.status_code == 200
+        resp = await client.post(f"/simulate/pay/{ORDER}", headers={"x-drop-dev": "1"})
+        assert (resp.status_code, resp.json()["error"]) == (404, "ORDER_NOT_FOUND")  # past the guard

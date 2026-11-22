@@ -28,26 +28,16 @@ class CaseKind(StrEnum):
     PAYMENT_AMOUNT_MISMATCH = "PAYMENT_AMOUNT_MISMATCH"
     PAYMENT_TRADE_NO_REUSED = "PAYMENT_TRADE_NO_REUSED"
     PAYMENT_CONFLICT = "PAYMENT_CONFLICT"  # a second trade number for a PAID order: maybe paid twice
-    PAYMENT_OVER_CAP = "PAYMENT_OVER_CAP"  # not credited, refund to telebirr queued (plan D2)
+    PAYMENT_OVER_CAP = "PAYMENT_OVER_CAP"  # paid, waiting for room: credited by itself when it fits (ADR-016)
     # webhooks
-    WEBHOOK_WRONG_KIND = "WEBHOOK_WRONG_KIND"
     WEBHOOK_MALFORMED = "WEBHOOK_MALFORMED"  # signed by telebirr; the subject is derived from the body's hash
-    # refunds (the subject is the refund)
-    REFUND_UNKNOWN = "REFUND_UNKNOWN"
-    REFUND_MISMATCH = "REFUND_MISMATCH"
-    REFUND_UNEXPECTED = "REFUND_UNEXPECTED"  # an answer for a refund we haven't sent
-    REFUND_STALE_NOTIFY = "REFUND_STALE_NOTIFY"
-    REFUND_REVIEW = "REFUND_REVIEW"  # the debit stands; settle by hand (plan D4, D5; review R1)
-    REFUND_REFUSED = "REFUND_REFUSED"  # reversed; that top-up takes no more returns until finance clears it
-    REFUND_OVERDUE = "REFUND_OVERDUE"  # no final answer 24 h on
-    REFUND_CONFLICT = "REFUND_CONFLICT"  # reported FAILED after it succeeded
-    REFUND_AFTER_FAILURE = "REFUND_AFTER_FAILURE"  # reported SUCCEEDED after it failed: maybe paid twice
-    REVERSAL_BLOCKED = "REVERSAL_BLOCKED"  # no room under the ETB 2,000 ceiling yet (plan D23)
+    REFUND_NOTIFIED = "REFUND_NOTIFIED"  # telebirr's signed word of a refund of its own (ADR-016)
     # settlement (plan D20)
     SETTLEMENT_UNKNOWN = "SETTLEMENT_UNKNOWN"
     SETTLEMENT_AMOUNT_MISMATCH = "SETTLEMENT_AMOUNT_MISMATCH"
     SETTLEMENT_NOT_CREDITED = "SETTLEMENT_NOT_CREDITED"
-    SETTLEMENT_REFUND_STATE = "SETTLEMENT_REFUND_STATE"
+    SETTLEMENT_REFUND_UNEXPECTED = "SETTLEMENT_REFUND_UNEXPECTED"  # DROP makes no refunds (ADR-016)
+    SETTLEMENT_MALFORMED = "SETTLEMENT_MALFORMED"  # a row or report we can't read; the subject is derived
     SETTLEMENT_MISSING = "SETTLEMENT_MISSING"
     SETTLEMENT_DOUBLE_MOVEMENT = "SETTLEMENT_DOUBLE_MOVEMENT"  # one payment or refund, moved more than once
     SETTLEMENT_TRADE_NO_MISMATCH = "SETTLEMENT_TRADE_NO_MISMATCH"

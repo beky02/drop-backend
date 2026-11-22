@@ -3,8 +3,8 @@
 `create_topup` is two short transactions around the telebirr call, never one around it (rule 3):
 
 1. key lock → replay → the order this key already made, or a new PENDING one within the per-user limits,
-   with the key bound to it. Either way **every check** (flag, break, final phase, cap) runs if a payment
-   sheet could follow;
+   with the key bound to it (new ones one at a time per user: an open order takes up room, ADR-016).
+   Either way **every check** (flag, break, final phase, cap) runs if a payment sheet could follow;
 2. `create_order` at telebirr, with no transaction open. It carries the order's 15-minute expiry;
 3. key lock → replay (a concurrent retry may have finished first) → the checks again → store the 201.
 
@@ -43,9 +43,9 @@ from app.modules.flags.interface import FlagKey, require
 from app.modules.limits.interface import assert_can_play
 from app.modules.registrations.interface import registered_among
 from app.modules.topups import repo
-from app.modules.topups.payments import OVER_CAP, credit_key, occupied
+from app.modules.topups.payments import WAITING, credit_key, occupied
 from app.modules.topups.schemas import TopupOrderOut
-from app.modules.wallet.interface import entry_for_key, get_balance
+from app.modules.wallet.interface import entry_for_key
 from app.shared.db import db_now_ms, tx
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.idempotency import StoredResponse, claim, lock_key, replay, store
@@ -102,13 +102,15 @@ async def _assert_not_final_phase(conn: AsyncConnection, user_id: uuid.UUID, now
             )
 
 
-async def _assert_may_pay(conn: AsyncConnection, cmd: TopupCommand, now: datetime) -> None:
-    """Everything that must hold when a payment sheet goes out."""
+async def _assert_may_pay(
+    conn: AsyncConnection, cmd: TopupCommand, now: datetime, order_id: uuid.UUID | None
+) -> None:
+    """Everything that must hold when a payment sheet goes out. `order_id`: its own, which doesn't count
+    against its room."""
     await require(conn, FlagKey.TOPUP_ENABLED)  # for a new order the 0002 trigger is the backstop
     await assert_can_play(conn, cmd.user_id, now)  # plan D7
     await _assert_not_final_phase(conn, cmd.user_id, now)
-    balance = await get_balance(conn, cmd.user_id)
-    if not fits_under_cap(await occupied(conn, cmd.user_id, balance), cmd.amount_santim):
+    if not fits_under_cap(await occupied(conn, cmd.user_id, now, order_id), cmd.amount_santim):
         raise ProblemError(ErrorCode.BALANCE_CAP, 409, "this top-up would pass the balance cap")
 
 
@@ -117,7 +119,7 @@ def _can_be_paid(order: Row[Any], now: datetime) -> bool:
 
 
 async def _new_order(conn: AsyncConnection, cmd: TopupCommand) -> Row[Any]:
-    await lock_key(conn, cmd.user_id, NEW_ORDERS_LOCK)  # so concurrent requests can't share the last slot
+    """The caller holds NEW_ORDERS_LOCK."""
     now = await db_now_ms(conn)
     limits = cmd.limits
     recent = await repo.orders_since(
@@ -159,10 +161,12 @@ async def _order_for(conn: AsyncConnection, cmd: TopupCommand) -> tuple[Row[Any]
     existing = await repo.order_by_key(conn, cmd.user_id, cmd.key)
     if existing is not None and bytes(existing.request_hash) != cmd.request_hash:
         raise _key_reused()
+    if existing is None:
+        await lock_key(conn, cmd.user_id, NEW_ORDERS_LOCK)  # concurrent creates share neither room nor a slot
     now = await db_now_ms(conn)
     if existing is not None and not _can_be_paid(existing, now):
         return existing, False  # nothing left to pay: nothing to check
-    await _assert_may_pay(conn, cmd, now)
+    await _assert_may_pay(conn, cmd, now, None if existing is None else existing.id)
     return existing if existing is not None else await _new_order(conn, cmd), True
 
 
@@ -170,7 +174,7 @@ async def _out(
     conn: AsyncConnection, order: Row[Any], payload: Mapping[str, str] | None = None
 ) -> TopupOrderOut:
     credited = None
-    if order.status == "PAID" and order.credit_outcome != OVER_CAP:
+    if order.status == "PAID" and order.credit_outcome != WAITING:
         credited = await entry_for_key(conn, order.user_id, credit_key(order.id))
     return TopupOrderOut(
         id=order.id,
@@ -179,7 +183,7 @@ async def _out(
         payable_until=from_ms(payable_until(to_ms(order.created_at))),
         telebirr_payload=None if payload is None else dict(payload),
         balance_after_santim=None if credited is None else int(credited.balance_after_santim),
-        not_credited_reason="BALANCE_CAP" if order.credit_outcome == OVER_CAP else None,
+        not_credited_reason="BALANCE_CAP" if order.credit_outcome == WAITING else None,
     )
 
 
@@ -226,7 +230,7 @@ async def create_topup(
         now = await db_now_ms(conn)
         if payload is not None:
             if _can_be_paid(current, now):
-                await _assert_may_pay(conn, cmd, now)  # changed during the call: no sheet goes out
+                await _assert_may_pay(conn, cmd, now, order.id)  # changed during the call: no sheet goes out
             else:
                 payload = None  # paid, closed or expired meanwhile: nothing left to pay
         body = (await _out(conn, current, payload)).model_dump(mode="json", by_alias=True)

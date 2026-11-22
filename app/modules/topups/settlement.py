@@ -2,19 +2,22 @@
 records.
 
 Every mismatch becomes a finance case, and so does one payment or refund that moved more than once. The
-report never credits, refunds or finishes anything: a payment it shows that we haven't credited makes the
-order due for a query, and the query settles it. A refund it shows is telebirr's word of success, so that
-refund can never be reversed any more (`refunds.report_paid`).
+report never credits or finishes anything: a payment it shows that we haven't credited makes the order due
+for a query, and the query settles it. **Every refund row is a case:** DROP makes no refunds (ADR-016), so
+telebirr made it from its side, and no balance moves for it.
 
-Each run reads the last three Addis days (idempotent), so one missed run loses nothing. One bad row never
-hides the others. "Missing from the report" is judged only when every day's report was read and matched, and
-only for money that moved before yesterday.
+Each run reads the last three Addis days (idempotent), so one missed run loses nothing. The signed report is
+stored before it is matched. One bad row never hides the others or discards the day: it opens a case.
+"Missing from the report" is judged only when every day's report was read and matched, and only for money
+that moved before yesterday. A row that says REFUND and names an order holds it, readable or not.
 """
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from collections import Counter
+from collections.abc import Mapping
 from datetime import date, datetime, time
 from functools import partial
 from typing import Any
@@ -27,13 +30,13 @@ from app.core.limits import ADDIS_ABABA
 from app.core.payments import settlement_days
 from app.modules.topups import evidence, repo
 from app.modules.topups.cases import CaseKind, Cases
-from app.modules.topups.refunds import report_paid
+from app.modules.topups.payments import hold_refunded
 from app.modules.topups.retry import retry_busy
 from app.shared.db import db_now_ms, tx
 from app.shared.errors import safe_error_fields
 from app.shared.ids import uuid7
 from app.shared.logging import get_logger
-from app.shared.ports import SettlementRow, TelebirrError, TelebirrPort
+from app.shared.ports import SettlementRow, TelebirrError, TelebirrPort, TelebirrReportUnreadable
 
 log = get_logger(__name__)
 
@@ -45,7 +48,7 @@ def _other_trade(ours: str | None, theirs: str | None) -> bool:
 
 
 async def _match_payment(
-    conn: AsyncConnection, row: SettlementRow, cases: Cases
+    conn: AsyncConnection, row: SettlementRow
 ) -> tuple[CaseKind | None, Row[Any] | None]:
     order = await repo.find_and_lock_order(conn, row.subject_id)
     if order is None:
@@ -60,31 +63,19 @@ async def _match_payment(
     return None, order
 
 
-async def _match_refund(
-    conn: AsyncConnection, row: SettlementRow, event_id: uuid.UUID, cases: Cases
-) -> tuple[CaseKind | None, Row[Any] | None]:
-    found = await repo.refund(conn, row.subject_id)
-    if found is None:
-        return CaseKind.SETTLEMENT_UNKNOWN, None
-    refund = await report_paid(conn, found, event_id, cases)  # under the locks, whatever else is wrong
-    if int(refund.amount_santim) != row.amount_santim:
-        return CaseKind.SETTLEMENT_AMOUNT_MISMATCH, refund
-    if refund.status != "SUCCEEDED":
-        return CaseKind.SETTLEMENT_REFUND_STATE, refund
-    if _other_trade(refund.telebirr_refund_no, row.trade_no):
-        return CaseKind.SETTLEMENT_TRADE_NO_MISMATCH, refund
-    return None, refund
-
-
-async def _match(
-    engine: AsyncEngine, day: date, row: SettlementRow, event_id: uuid.UUID, *, repeated: bool
-) -> None:
+async def _match(engine: AsyncEngine, day: date, row: SettlementRow, *, repeated: bool) -> None:
     cases = Cases()
     async with tx(engine) as conn:
+        kind: CaseKind | None
+        user_id: uuid.UUID | None
         if row.kind == "PAYMENT":
-            kind, ours = await _match_payment(conn, row, cases)
+            kind, order = await _match_payment(conn, row)
+            user_id = None if order is None else order.user_id
         else:
-            kind, ours = await _match_refund(conn, row, event_id, cases)
+            kind = None
+            user_id = await hold_refunded(
+                conn, cases, CaseKind.SETTLEMENT_REFUND_UNEXPECTED, row.subject_id, row.amount_santim
+            )
         await repo.insert_settlement_item(
             conn,
             item_id=uuid7(),
@@ -102,33 +93,56 @@ async def _match(
                 conn,
                 each,
                 row.subject_id,
-                user_id=None if ours is None else ours.user_id,
+                user_id=user_id,
                 amount_santim=row.amount_santim,
             )
     cases.alert()
 
 
+async def _hold_bad_refund(engine: AsyncEngine, subject_id: uuid.UUID) -> None:
+    cases = Cases()
+    async with tx(engine) as conn:
+        await hold_refunded(conn, cases, CaseKind.SETTLEMENT_REFUND_UNEXPECTED, subject_id)
+    cases.alert()
+
+
 async def _flag_missing(engine: AsyncEngine, before: datetime) -> None:
     kind = CaseKind.SETTLEMENT_MISSING
-    for unsettled in (repo.payments_unsettled, repo.refunds_unsettled):
-        while True:
-            cases = Cases()
-            async with tx(engine) as conn:
-                rows = await unsettled(conn, before, kind.value, SWEEP_LIMIT)
-                for row in rows:
-                    await cases.open(
-                        conn, kind, row.id, user_id=row.user_id, amount_santim=int(row.amount_santim)
-                    )
-            cases.alert()
-            if len(rows) < SWEEP_LIMIT:
-                break
+    while True:
+        cases = Cases()
+        async with tx(engine) as conn:
+            rows = await repo.payments_unsettled(conn, before, kind.value, SWEEP_LIMIT)
+            for row in rows:
+                await cases.open(
+                    conn, kind, row.id, user_id=row.user_id, amount_santim=int(row.amount_santim)
+                )
+        cases.alert()
+        if len(rows) < SWEEP_LIMIT:
+            break
+
+
+async def _flag_malformed(engine: AsyncEngine, day: date, where: str, rows_digest: str) -> None:
+    cases = Cases()
+    derived = hashlib.sha256(f"{day.isoformat()}|{where}|{rows_digest}".encode()).digest()[:16]
+    async with tx(engine) as conn:
+        await cases.open(conn, CaseKind.SETTLEMENT_MALFORMED, uuid.UUID(bytes=derived))
+    cases.alert()
+
+
+def _rows_digest(signed: Mapping[str, str]) -> str:
+    return hashlib.sha256(signed.get("rows", "").encode("utf-8", "surrogatepass")).hexdigest()
 
 
 async def _read_day(engine: AsyncEngine, telebirr: TelebirrPort, day: date) -> bool:
     """False if any of it couldn't be read or matched."""
     try:
-        report = await telebirr.fetch_settlement(day)
-        event_id = await evidence.store_answer(engine, evidence.SETTLEMENT, report.evidence, None)
+        try:
+            report = await telebirr.fetch_settlement(day)
+        except TelebirrReportUnreadable as exc:
+            await evidence.store_answer(engine, evidence.SETTLEMENT, exc.evidence, None)
+            await _flag_malformed(engine, day, "report", _rows_digest(exc.evidence))
+            return False
+        await evidence.store_answer(engine, evidence.SETTLEMENT, report.evidence, None)
     except TelebirrError as exc:
         log.error("topups.settlement_unavailable", day=day.isoformat(), error=type(exc).__name__)
         return False
@@ -136,11 +150,22 @@ async def _read_day(engine: AsyncEngine, telebirr: TelebirrPort, day: date) -> b
         log.error("topups.settlement_failed", day=day.isoformat(), **safe_error_fields(exc))
         return False
     times = Counter((row.kind, row.subject_id) for row in report.rows)
-    complete = True
+    complete = not report.bad_rows
+    digest = _rows_digest(report.evidence) if report.bad_rows else ""
+    for index in report.bad_rows:
+        try:
+            await _flag_malformed(engine, day, str(index), digest)
+        except Exception as exc:  # a bad row never hides the others
+            log.error("topups.settlement_row_failed", day=day.isoformat(), **safe_error_fields(exc))
+    for subject_id in dict.fromkeys(report.bad_refunds):
+        try:
+            await retry_busy(partial(_hold_bad_refund, engine, subject_id))
+        except Exception as exc:  # a bad row never hides the others
+            log.error("topups.settlement_row_failed", day=day.isoformat(), **safe_error_fields(exc))
     for row in report.rows:
         repeated = times[(row.kind, row.subject_id)] > 1
         try:
-            await retry_busy(partial(_match, engine, day, row, event_id, repeated=repeated))
+            await retry_busy(partial(_match, engine, day, row, repeated=repeated))
         except Exception as exc:  # a bad row never hides the others
             complete = False
             log.error("topups.settlement_row_failed", day=day.isoformat(), **safe_error_fields(exc))
