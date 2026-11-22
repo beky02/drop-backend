@@ -1,7 +1,7 @@
 # B09g — No returns to telebirr — plan
 
-**Status: approved 22 Nov 2026.** The user asked for the change to the specification and the code, and answered
-G1–G3 (`spec.md`). **Branch:** `task/B09g` from `main` 3345470. `task/B09a` stays as it is, unmerged.
+**Status: G1–G3 approved 22 Nov 2026.** The user asked for the change to the specification and the code, and
+answered G1–G3 (`spec.md`). The details below were not shown to the user before the code: see `report.md`. **Branch:** `task/B09g` from `main` 3345470. `task/B09a` stays as it is, unmerged.
 **Migration:** `0008_no_returns`. **Contract:** 0.7.0 → 0.8.0, breaking. **New dependencies:** none.
 **Golden:** `refund_alloc_cases.csv` goes, through `tools/gen_golden.py`. drop-frontend uses that file too.
 

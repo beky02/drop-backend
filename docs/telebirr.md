@@ -18,7 +18,7 @@ Source docs: Ethio Telecom developer portal (developer.ethiotelecom.et) — mini
 | 2a | Create order: may `merch_order_id` contain hyphens (ours is a UUID)? | |
 | 3a | **Launch blocker:** are query and settlement answers signed, and how are they bound to our request (a type and our nonce, or something equivalent)? Until then only answers signed as the answer to that request move money (B09 D8, review X7) | |
 | 3b | Which addresses do notifies come from? The ingress allowlist is a launch blocker (review R6) | |
-| 4 | **Launch blocker:** does telebirr accept a merchant balance that can't be withdrawn (ADR-016)? If telebirr refunds a payment from its own side (a dispute, the portal), how does settlement show it: which id? | |
+| 4 | **Launch blocker:** does telebirr accept a merchant balance that can't be withdrawn (ADR-016)? If telebirr refunds a payment from its own side (a dispute, the portal), how does settlement show it: which id? (The hold on a waiting payment needs our order id.) Does it send a refund notify, and what do a query and a later notify of that order say? | |
 | 5 | Settlement report format and timing (and whose day: Addis Ababa or UTC) | |
 | 6 | Merchant push to mini-app users? | |
 | 7 | Hosting requirement (Ethio Telecom cloud?), domain whitelisting | |

@@ -68,7 +68,7 @@ class OrderStatus:
 @dataclass(frozen=True, slots=True)
 class SettlementRow:
     kind: SettlementKind
-    subject_id: uuid.UUID  # the merch order id (PAYMENT) or the id telebirr gave a refund of its own (REFUND)
+    subject_id: uuid.UUID  # our merch order id, for a REFUND too (docs/telebirr.md Q4): the hold needs it
     amount_santim: int
     trade_no: str | None
 
@@ -79,6 +79,7 @@ class SettlementReport:
     rows: tuple[SettlementRow, ...]
     evidence: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
     bad_rows: tuple[int, ...] = ()  # their places in the report: they don't discard the day
+    bad_refunds: tuple[uuid.UUID, ...] = ()  # the orders that bad rows which say REFUND name
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,11 +131,15 @@ class InvalidNotifySignature(TelebirrError):  # noqa: N818
 
 
 class SignedButMalformed(InvalidNotifySignature):
-    """telebirr signed it, but we can't use it. Store it with `signature_valid=true`; don't apply it."""
+    """telebirr signed it, but we can't use it. Store it with `signature_valid=true`; don't apply it.
+    `refunded_order`: the order it says telebirr refunded from its side (ADR-016)."""
 
-    def __init__(self, message: str, fields: Mapping[str, str]) -> None:
+    def __init__(
+        self, message: str, fields: Mapping[str, str], refunded_order: uuid.UUID | None = None
+    ) -> None:
         super().__init__(message)
         self.fields = dict(fields)
+        self.refunded_order = refunded_order
 
 
 # ---------------------------------------------------------------- ports

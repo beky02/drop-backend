@@ -1,6 +1,6 @@
 # B09d — Webhook and worker hardening
 
-> **Reduced by [B09g](../B09g/spec.md) (22 Nov 2026):** there is one webhook and no refund notify, so **R10, the
+> **Reduced by [B09g](../B09g/spec.md) (22 Nov 2026):** there is one webhook, and a refund notify is only kept and flagged, so **R10, the
 > evidence scope, criterion 2 and the dependency on B09a are gone**. The rest stands.
 
 **Depends on:** B09, B09a (the durable word of success)

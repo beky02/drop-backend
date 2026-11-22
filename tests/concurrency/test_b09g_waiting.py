@@ -13,7 +13,7 @@ from sqlalchemy import text
 from app.shared.db import db_now_ms, tx
 from tests._bidders import live_drop, register
 from tests._payments import PayRig
-from tests._waiting import credits, make_room, over_limit, worker_tick
+from tests._waiting import credits, make_room, over_limit, reported, worker_tick
 
 pytestmark = pytest.mark.slow
 
@@ -96,3 +96,30 @@ async def test_credit_bid_create_no_deadlock(pay: PayRig) -> None:
     async with pay.engine.connect() as conn:
         await conn.execute(text("SELECT pg_stat_clear_snapshot()"))
         assert int((await conn.execute(text(DEADLOCKS))).scalar_one()) == before
+
+
+async def _someone_waits_for_a_lock(pay: PayRig) -> None:
+    asked = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+    for _ in range(100):
+        if await pay.count(asked):
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("nobody waits for a lock")
+
+
+async def test_refund_report_waits_for_a_credit_in_flight(pay: PayRig) -> None:
+    """Review H1: once a refund is on record, no credit that read the orders before it may follow."""
+    _, user, order = await over_limit(pay)
+    await make_room(pay, user, 5000)
+    await reported(pay, [{"kind": "REFUND", "id": str(order), "amount": "50.00"}])
+    async with tx(pay.engine) as conn:
+        await conn.execute(text("SELECT 1 FROM topup_orders WHERE id = :o FOR UPDATE"), {"o": order})
+        ticking = asyncio.create_task(worker_tick(pay))
+        await _someone_waits_for_a_lock(pay)  # it has the wallet and its list, and waits for the order
+        settling = asyncio.create_task(pay.settle())
+        await asyncio.sleep(0.5)
+        overtook = settling.done()
+    await asyncio.gather(ticking, settling)
+    assert not overtook, "the refund was committed, and a credit followed it"
+    assert await credits(pay, user) == [5000]  # the credit came first: the case is finance's
+    assert "SETTLEMENT_REFUND_UNEXPECTED" in await pay.cases()

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -15,13 +14,11 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app.adapters.telebirr.mock import MockTelebirr
-from app.adapters.telebirr.signing import sign_fields
-from app.core.limits import ADDIS_ABABA
 from app.shared.db import sqlstate_of, tx
 from app.shared.ports import TelebirrPort
 from tests._db import set_test_flags
 from tests._payments import PayRig
-from tests._waiting import credits, make_room, over_limit, worker_tick
+from tests._waiting import credits, make_room, over_limit, reported, worker_tick
 
 pytestmark = pytest.mark.slow
 
@@ -53,12 +50,20 @@ async def test_wallet_has_no_return_fields(pay: PayRig) -> None:
 
 
 def test_port_has_no_payout() -> None:
-    assert not hasattr(TelebirrPort, "refund")
-    assert not hasattr(MockTelebirr, "refund")
+    allowed = {
+        "exchange_auth_code",
+        "create_order",
+        "query_order",
+        "fetch_settlement",
+        "verify_notify",
+        "aclose",
+    }
+    for cls in (TelebirrPort, MockTelebirr):
+        assert {name for name in vars(cls) if not name.startswith("_")} == allowed
 
 
 async def test_over_limit_payment_asks_telebirr_for_nothing(pay: PayRig) -> None:
-    await over_limit(pay)
+    """From the first call to the last job: only ever create, query and the report."""
     adapter = pay.api.telebirr.adapter
     real, asked = adapter._post, []
 
@@ -67,9 +72,12 @@ async def test_over_limit_payment_asks_telebirr_for_nothing(pay: PayRig) -> None
         return await real(path, operation, fields, **how)
 
     adapter._post = noted  # type: ignore[method-assign]
-    for _ in range(2):
-        await worker_tick(pay)
-    assert asked == []
+    await over_limit(pay)
+    await pay.reconcile()
+    await pay.settle()
+    await worker_tick(pay)
+    assert set(asked) <= {"AUTH_TOKEN", "CREATE_ORDER", "ORDER_QUERY", "SETTLEMENT"}
+    assert {"CREATE_ORDER", "SETTLEMENT"} <= set(asked)  # it was listening
 
 
 # ---------------------------------------------------------------- criterion 3
@@ -118,6 +126,13 @@ async def test_db_refuses_money_out(pay: PayRig, sql: str, state: str) -> None:
         async with tx(pay.engine) as conn:
             await conn.execute(text(sql), {"u": user} if ":u" in sql else {})
     assert sqlstate_of(err.value) == state
+
+
+async def test_db_refuses_the_payout_outcome(pay: PayRig) -> None:
+    """The CHECK itself: as the superuser with every trigger off."""
+    _, _, order = await over_limit(pay)
+    with pytest.raises(DBAPIError, match="credit_outcome_check"):
+        await pay.as_superuser("UPDATE topup_orders SET credit_outcome = 'OVER_CAP' WHERE id = :o", o=order)
 
 
 async def test_db_credited_needs_its_credit(pay: PayRig) -> None:
@@ -293,31 +308,12 @@ async def test_room_is_held_past_payable_for_a_lost_notify(pay: PayRig) -> None:
 
 
 # ---------------------------------------------------------------- criterion 7
-async def _reported(pay: PayRig, rows: str | list[Any]) -> str:
-    """Yesterday's signed report has these rows."""
-    local = (await pay.api.db_now()).astimezone(ADDIS_ABABA)
-    wanted = (local - timedelta(days=1)).date().isoformat()
-    text_rows = rows if isinstance(rows, str) else json.dumps(rows)
-    adapter = pay.api.telebirr.adapter
-    real = adapter._post
-
-    async def changed(path: str, operation: str, fields: dict[str, str], **how: Any) -> Any:
-        status, data, nonce = await real(path, operation, fields, **how)
-        if operation == "SETTLEMENT" and data.get("day") == wanted:
-            body = {k: v for k, v in data.items() if k not in ("sign", "sign_type")}
-            data = sign_fields(pay.keys.telebirr_private(), {**body, "rows": text_rows})
-        return status, data, nonce
-
-    adapter._post = changed  # type: ignore[method-assign]
-    return wanted
-
-
 @pytest.mark.parametrize("about", ["our_order", "unknown"])
 async def test_settlement_refund_is_a_case(pay: PayRig, about: str) -> None:
     session, user = await pay.user()
     (order,) = await pay.credited(session, 5000)
     subject = order if about == "our_order" else uuid.uuid4()
-    await _reported(pay, [{"kind": "REFUND", "id": str(subject), "amount": "50.00"}])
+    await reported(pay, [{"kind": "REFUND", "id": str(subject), "amount": "50.00"}])
     for _ in range(2):
         assert await pay.settle()
     assert await pay.cases() == {"SETTLEMENT_REFUND_UNEXPECTED"}
@@ -327,13 +323,15 @@ async def test_settlement_refund_is_a_case(pay: PayRig, about: str) -> None:
 async def test_waiting_payment_refunded_at_telebirr_is_never_credited(pay: PayRig) -> None:
     """telebirr gave the waiting payment back from its side: crediting it later would pay it twice."""
     session, user, order = await over_limit(pay)
-    await _reported(pay, [{"kind": "REFUND", "id": str(order), "amount": "50.00"}])
+    await reported(pay, [{"kind": "REFUND", "id": str(order), "amount": "50.00"}])
     assert await pay.settle()
     await make_room(pay, user, 5000)
     await worker_tick(pay)
     assert await credits(pay, user) == []
     assert "SETTLEMENT_REFUND_UNEXPECTED" in await pay.cases()
-    assert (await pay.wallet(session))["waitingTopupSantim"] == 5000  # finance's now (B09f)
+    wallet = await pay.wallet(session)
+    assert wallet["waitingTopupSantim"] == 5000  # finance's now (B09f)
+    assert wallet["topupRoomSantim"] == 5000  # it never comes in, so it takes up no room (review M4)
     for table, column in (("ledger_entries", "created_at"), ("topup_orders", "paid_at")):
         await pay.as_superuser(
             f"UPDATE {table} SET {column} = {column} - interval '6 minutes' WHERE user_id = :u", u=user
@@ -354,7 +352,7 @@ BAD_ROWS: dict[str, Any] = {
 async def test_bad_row_keeps_the_rest(pay: PayRig, bad: str) -> None:
     session, _ = await pay.user()
     (order,) = await pay.credited(session, 5000)
-    await _reported(pay, [BAD_ROWS[bad], {"kind": "PAYMENT", "id": str(order), "amount": "50.00"}])
+    await reported(pay, [BAD_ROWS[bad], {"kind": "PAYMENT", "id": str(order), "amount": "50.00"}])
     assert not await pay.settle()
     assert await pay.count("SELECT count(*) FROM payment_events WHERE source = 'settlement'") == 3
     assert await pay.count("SELECT count(*) FROM settlement_items") == 1
@@ -362,7 +360,91 @@ async def test_bad_row_keeps_the_rest(pay: PayRig, bad: str) -> None:
 
 
 async def test_unreadable_rows_keep_the_report(pay: PayRig) -> None:
-    await _reported(pay, "no json")
+    await reported(pay, "no json")
     assert not await pay.settle()
     assert await pay.count("SELECT count(*) FROM payment_events WHERE source = 'settlement'") == 3
     assert await pay.cases() == {"SETTLEMENT_MALFORMED"}
+
+
+# ---------------------------------------------------------------- money review: what telebirr calls refunded
+BAD_REFUNDS: dict[str, dict[str, str]] = {
+    "negative": {"amount": "-50.00"},
+    "no_cents": {"amount": "50"},
+    "one_decimal": {"amount": "50.0"},
+    "no_amount": {},
+    "trade_no": {"amount": "50.00", "tradeNo": "T" * 129},
+}
+
+
+@pytest.mark.parametrize("bad", [*sorted(BAD_REFUNDS), "repeated_key"])
+async def test_refund_row_with_a_bad_field_still_holds(pay: PayRig, bad: str) -> None:
+    """H2, M1: we can't read all of the row, but it says REFUND and names the order."""
+    _, user, order = await over_limit(pay)
+    if bad == "repeated_key":
+        rows: str | list[Any] = f'[{{"kind":"REFUND","id":"{order}","amount":"50.00","amount":"5.00"}}]'
+    else:
+        rows = [{"kind": "REFUND", "id": str(order), **BAD_REFUNDS[bad]}]
+    await reported(pay, rows)
+    assert not await pay.settle()
+    await make_room(pay, user, 5000)
+    await worker_tick(pay)
+    assert await credits(pay, user) == []
+    assert {"SETTLEMENT_MALFORMED", "SETTLEMENT_REFUND_UNEXPECTED"} <= await pay.cases()
+
+
+async def test_repeated_key_keeps_the_rest(pay: PayRig) -> None:
+    """M1: one ambiguous row doesn't discard the day."""
+    session, _ = await pay.user()
+    (order,) = await pay.credited(session, 5000)
+    bad = f'{{"kind":"PAYMENT","id":"{uuid.UUID(int=4)}","amount":"1.00","amount":"2.00"}}'
+    good = json.dumps({"kind": "PAYMENT", "id": str(order), "amount": "50.00"})
+    await reported(pay, f"[{bad},{good}]")
+    assert not await pay.settle()
+    assert await pay.count("SELECT count(*) FROM settlement_items") == 1
+    assert await pay.cases() == {"SETTLEMENT_MALFORMED"}
+
+
+@pytest.mark.parametrize("settled_by", ["notify", "query"])
+async def test_refund_reported_before_it_settled_is_never_credited(pay: PayRig, settled_by: str) -> None:
+    """H3: telebirr refunded a payment before we had heard of it."""
+    session, user = await pay.user()
+    order = await pay.order(session, 5000)
+    notify = await pay.pay_notify(order)
+    await reported(pay, [{"kind": "REFUND", "id": str(order), "amount": "50.00"}])
+    assert await pay.settle()
+    if settled_by == "notify":
+        assert (await pay.hook(notify)).status_code == 200
+    else:
+        await pay.age_order(order, 3600)
+        assert await pay.reconcile() == 1
+    await worker_tick(pay)
+    stored = await pay.stored_order(order)
+    assert (stored.status, stored.credit_outcome) == ("PAID", "WAITING")
+    assert await credits(pay, user) == []
+    assert await pay.cases() == {"SETTLEMENT_REFUND_UNEXPECTED"}  # not "over the cap": it had room
+
+
+async def test_signed_refund_notify_holds_the_credit(pay: PayRig) -> None:
+    """M2: telebirr's word of its own refund, the day before settlement says it."""
+    _, user, order = await over_limit(pay)
+    fields = await pay.payment_fields(order)
+    fields |= {"notifyType": "REFUND", "status": "SUCCEEDED", "refundRequestNo": str(uuid.uuid4())}
+    assert (await pay.hook(pay.signed(fields))).status_code == 400
+    await make_room(pay, user, 5000)
+    await worker_tick(pay)
+    assert await credits(pay, user) == []
+    assert {"REFUND_NOTIFIED", "WEBHOOK_MALFORMED"} <= await pay.cases()
+
+
+async def test_invariant_sees_a_credit_after_a_refund_report(pay: PayRig) -> None:
+    """L2: if the hold ever fails, the books say so."""
+    session, _ = await pay.user()
+    (order,) = await pay.credited(session, 5000)
+    await reported(pay, [{"kind": "REFUND", "id": str(order), "amount": "50.00"}])
+    assert await pay.settle()
+    assert await pay.violations() == []  # reported after the credit: finance's case only
+    await pay.as_superuser(
+        "UPDATE finance_cases SET created_at = created_at - interval '1 hour' WHERE subject_id = :o", o=order
+    )
+    pay.expect_violations = True
+    assert await pay.violations() == ["topup_credited_after_refund"]

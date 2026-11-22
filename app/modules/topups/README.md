@@ -17,7 +17,7 @@ Other modules import only `app.modules.topups.interface`.
 | `payments.py` | `settle`: the one path that makes an order PAID, credited or WAITING; the room for a new top-up |
 | `waiting.py` | Every 10 s: credit waiting payments that fit now |
 | `reconcile.py` | Every minute: ask telebirr about orders with no notify (fair claims, leases, rolling pool) |
-| `settlement.py` | Daily report against our records. Never credits. Every refund row is a case |
+| `settlement.py` | Daily report against our records. Never credits. Every refund row is a case and a hold |
 | `evidence.py` | `payment_events` (the bytes, and what they reported) |
 | `retry.py` | The worker runs a transaction again when it met a busy row |
 | `cases.py` | `finance_cases` and their alert |
@@ -31,7 +31,10 @@ Rules:
 - **At payment only the balance fills the cap.** A new top-up also counts what waits and what is open
   (`payments.occupied`): read that sum before the balance, under the user's create lock.
 - **WAITING → CREDITED only with its credit**, whole, in one transaction (0008). Never take the wallet's lock
-  for a waiting payment that doesn't fit. Never credit one that settlement reported refunded by telebirr.
+  for a waiting payment that doesn't fit. Never credit one that telebirr
+  reported refunded.
+- **A reported refund takes the wallet before it writes** (`payments.hold_refunded`): its case is the hold, and
+  a credit checks for it under the same lock.
 - Only `reconcile.py` schedules checks, by compare-and-set on its lease. Others may make an order due now
   (`check_now`) or stop it where asking can't help.
 - `TOPUP_ENABLED` gates a new order and any payment sheet, nothing else (ADR-009).

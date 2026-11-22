@@ -31,6 +31,7 @@ class CaseKind(StrEnum):
     PAYMENT_OVER_CAP = "PAYMENT_OVER_CAP"  # paid, waiting for room: credited by itself when it fits (ADR-016)
     # webhooks
     WEBHOOK_MALFORMED = "WEBHOOK_MALFORMED"  # signed by telebirr; the subject is derived from the body's hash
+    REFUND_NOTIFIED = "REFUND_NOTIFIED"  # telebirr's signed word of a refund of its own (ADR-016)
     # settlement (plan D20)
     SETTLEMENT_UNKNOWN = "SETTLEMENT_UNKNOWN"
     SETTLEMENT_AMOUNT_MISMATCH = "SETTLEMENT_AMOUNT_MISMATCH"

@@ -9,7 +9,7 @@ telebirr made it from its side, and no balance moves for it.
 Each run reads the last three Addis days (idempotent), so one missed run loses nothing. The signed report is
 stored before it is matched. One bad row never hides the others or discards the day: it opens a case.
 "Missing from the report" is judged only when every day's report was read and matched, and only for money
-that moved before yesterday.
+that moved before yesterday. A row that says REFUND and names an order holds it, readable or not.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from app.core.limits import ADDIS_ABABA
 from app.core.payments import settlement_days
 from app.modules.topups import evidence, repo
 from app.modules.topups.cases import CaseKind, Cases
+from app.modules.topups.payments import hold_refunded
 from app.modules.topups.retry import retry_busy
 from app.shared.db import db_now_ms, tx
 from app.shared.errors import safe_error_fields
@@ -71,8 +72,10 @@ async def _match(engine: AsyncEngine, day: date, row: SettlementRow, *, repeated
             kind, order = await _match_payment(conn, row)
             user_id = None if order is None else order.user_id
         else:
-            kind = CaseKind.SETTLEMENT_REFUND_UNEXPECTED
-            user_id = await repo.order_owner(conn, row.subject_id)  # if telebirr named the order
+            kind = None
+            user_id = await hold_refunded(
+                conn, cases, CaseKind.SETTLEMENT_REFUND_UNEXPECTED, row.subject_id, row.amount_santim
+            )
         await repo.insert_settlement_item(
             conn,
             item_id=uuid7(),
@@ -93,6 +96,13 @@ async def _match(engine: AsyncEngine, day: date, row: SettlementRow, *, repeated
                 user_id=user_id,
                 amount_santim=row.amount_santim,
             )
+    cases.alert()
+
+
+async def _hold_bad_refund(engine: AsyncEngine, subject_id: uuid.UUID) -> None:
+    cases = Cases()
+    async with tx(engine) as conn:
+        await hold_refunded(conn, cases, CaseKind.SETTLEMENT_REFUND_UNEXPECTED, subject_id)
     cases.alert()
 
 
@@ -145,6 +155,11 @@ async def _read_day(engine: AsyncEngine, telebirr: TelebirrPort, day: date) -> b
     for index in report.bad_rows:
         try:
             await _flag_malformed(engine, day, str(index), digest)
+        except Exception as exc:  # a bad row never hides the others
+            log.error("topups.settlement_row_failed", day=day.isoformat(), **safe_error_fields(exc))
+    for subject_id in dict.fromkeys(report.bad_refunds):
+        try:
+            await retry_busy(partial(_hold_bad_refund, engine, subject_id))
         except Exception as exc:  # a bad row never hides the others
             log.error("topups.settlement_row_failed", day=day.isoformat(), **safe_error_fields(exc))
     for row in report.rows:

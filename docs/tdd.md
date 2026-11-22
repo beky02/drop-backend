@@ -109,7 +109,7 @@ Everything runs **in Ethiopia** (data localisation, Proc. 1321/2024): Ethio Tele
 1. `POST /v1/wallet/topups {amount, idempotencyKey}` creates a `topup_orders` row (PENDING) and calls telebirr **create order** (merchant app id, short code, amount, `merch_order_id` = our order id, `notify_url`), signed with our RSA private key.
 2. Telebirr returns the payload the mini-app needs to open the **payment sheet** through the JS bridge.
 3. The user enters their PIN inside telebirr; DROP never sees it.
-4. Telebirr calls `POST /v1/webhooks/telebirr/payment` (the **notify** callback). We **verify the signature** with telebirr's public key, store the raw body in `payment_events`, and in one transaction mark the order PAID and credit the ledger, idempotent on `merch_order_id`.
+4. Telebirr calls `POST /v1/webhooks/telebirr/payment` (the **notify** callback). We **verify the signature** with telebirr's public key, store the raw body in `payment_events`, and in one transaction mark the order PAID and credit the ledger (or leave it WAITING, §2.3), idempotent on `merch_order_id`.
 5. The client never decides success. After the sheet closes, it polls `GET /v1/wallet/topups/:id` and refreshes the balance.
 6. **Reconciliation job:** every 5 min, query telebirr for orders that have been PENDING for more than 2 min; daily, reconcile against the settlement report. Any mismatch raises an alert and opens a finance case.
 
@@ -120,7 +120,7 @@ DROP never sends money to telebirr (ADR-016): there is no return, refund call or
 - **Room:** a new top-up must fit `cap − balance − waiting payments − open top-ups`. An open top-up is PENDING and under 20 minutes old (15 payable, 5 for a lost notify).
 - **A payment that doesn't fit when it arrives** (for example, a drop refund came in meanwhile) is PAID and `WAITING`: not credited, a finance case. The worker credits it, whole and once, when the balance has room.
 - **Exceptions** are finance's, outside DROP, recorded by two admins as an `ADMIN_ADJUSTMENT` (B09f).
-- **A refund telebirr makes from its own side** shows up in settlement and opens a finance case. A waiting payment it names is never credited afterwards.
+- **A refund telebirr makes from its own side** reaches us in settlement or as a signed notify, and opens a finance case. A payment it names that isn't credited yet is never credited afterwards, and takes up no room.
 
 ### 2.4 Push and SMS
 

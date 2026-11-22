@@ -777,7 +777,8 @@ paths:
         order holds its amount of that room until telebirr closes it or it is 20 minutes old, so after a failed
         attempt to open the sheet retry with the same key instead of creating another. A payment that no longer
         fits when it arrives (a drop's refund came in meanwhile) waits: PAID with `notCreditedReason`, and it is
-        credited automatically once the balance has room. **Final phase:** while the user is registered in a drop
+        credited automatically once the balance has room, unless telebirr reported it refunded from its side
+        (then finance settles it). **Final phase:** while the user is registered in a drop
         that is LIVE or PAUSED in the last of its `phases` (the whole drop if it has one), every top-up of that
         user is refused, on any screen; an order created earlier is still credited.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
@@ -1042,8 +1043,10 @@ paths:
         Called by telebirr, not by clients: no session, consent or Idempotency-Key. An order is credited at most once. A signed message is
         stored as received for its first 3 copies; later copies of one that was processed answer its 200 again
         without work. A signed message this API can't act on (an unknown order, another amount) is stored, flagged to finance and
-        answered 200. A body that doesn't verify, is over 8 KiB (never verified), or isn't a payment notify for
-        this merchant, counts as unverified: its first KiB is stored, with its size and hash if it was read whole.
+        answered 200. A signed refund notify is never applied (DROP makes no refunds): it is stored, flagged to
+        finance, holds the credit of the order it names and is answered 400. A body that doesn't verify, is over
+        8 KiB (never verified), or isn't a notify for this merchant, counts as unverified: its first KiB is stored,
+        with its size and hash if it was read whole.
       security: []
       requestBody:
         required: true
@@ -1661,14 +1664,15 @@ components:
           description: >-
             Paid top-ups waiting for room under the cap (`TopupOrder.notCreditedReason`). Not in balanceSantim and
             can't be spent yet: show it as "paid, waiting". Each is added whole, automatically, normally within
-            about 10 seconds of the balance having room for it (not one that telebirr refunded from its side:
-            finance settles that).
+            about 10 seconds of the balance having room for it. One that telebirr reported refunded from its side
+            is never added: it still shows here until finance settles it, but takes up no room.
         topupRoomSantim:
           type: integer
           minimum: 0
           description: >-
-            The most a new top-up may be now: the cap minus the balance, minus waitingTopupSantim and minus open
-            top-ups (PENDING and under 20 minutes old). Top-ups start at 100: below that, hide them.
+            The most a new top-up may be now: the cap minus the balance, minus waiting payments that will still be
+            added, and minus open top-ups (PENDING and under 20 minutes old). Don't compute it from the other
+            fields. Top-ups start at 100: below that, hide them.
 
     LedgerEntry:
       type: object
@@ -1721,9 +1725,9 @@ components:
           type: [string, "null"]
           enum: [BALANCE_CAP, null]
           description: >-
-            Set only on a PAID order that waits for room under the cap: paid, not credited yet. It is credited
-            automatically, whole, once the balance has room, and this becomes null. It is never sent back to
-            telebirr.
+            Set only on a PAID order that isn't credited. It waits for room under the cap and is credited
+            automatically, whole, once the balance has room: then this becomes null. DROP never sends it back to
+            telebirr. If telebirr reported it refunded from its side, it stays set until finance settles it.
 
     Claim:
       type: object

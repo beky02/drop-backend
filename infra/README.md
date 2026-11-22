@@ -135,8 +135,11 @@ risk entirely; that's a B12 decision.
   and deny `arq:*` to every other client (API, gateway). The queue is JSON, so a write there can't run code, but
   it could still queue jobs. Deploys with a new worker can drop jobs queued as pickle by an older one: the crons
   re-create them.
-- **Migration 0008 (B09g).** Stop the API and the worker while it runs. It refuses over return, refund or over-cap
-  rows, and once any payment row exists it can't be downgraded (a dev database needs a volume reset).
+- **Migration 0008 (B09g).** Deploy it with no drop LIVE or PAUSED (a stopped API blocks bids while the clock
+  runs out), with the API and the worker stopped, and the new code only after it. It refuses over return, refund
+  or over-cap rows. Those are append-only, so a database that has any needs a decision first, not a cleanup.
+  Once any payment row exists it can't be downgraded (a dev database needs a volume reset).
+- **A WAITING payment is never paid by hand** until B09f can mark it: the worker would credit it too (ADR-016).
 - **Postgres.** The worker's pool is 16 + `RECONCILE_CONCURRENCY` + 8 connections at most.
 - **Capacity** (wrong at f1f63be, see `docs/tasks/B09/review-2.md` Y3: measured far lower with a backlog). One
   worker asks about `RECONCILE_CONCURRENCY` × 45 s ÷ telebirr's latency orders a minute

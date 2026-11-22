@@ -337,9 +337,20 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         SELECT o.id::text FROM topup_orders o LEFT JOIN wallets w ON w.user_id = o.user_id
         WHERE o.credit_outcome = 'WAITING' AND o.paid_at < clock_timestamp() - interval '5 minutes'
           AND coalesce(w.balance_santim, 0) + o.amount_santim <= 100000
-          AND NOT EXISTS (SELECT 1 FROM settlement_items i WHERE i.kind = 'REFUND' AND i.subject_id = o.id)
+          AND NOT EXISTS (SELECT 1 FROM finance_cases c WHERE c.subject_id = o.id
+                          AND c.kind IN ('SETTLEMENT_REFUND_UNEXPECTED', 'REFUND_NOTIFIED'))
           AND NOT EXISTS (SELECT 1 FROM ledger_entries l WHERE l.user_id = o.user_id
                           AND l.created_at > clock_timestamp() - interval '5 minutes')
+        """,
+    ),
+    # B09g: telebirr told us it refunded the order, and we credited it afterwards: paid twice
+    "topup_credited_after_refund": (
+        "error",
+        """
+        SELECT l.ref_id::text FROM ledger_entries l
+        JOIN finance_cases c ON c.subject_id = l.ref_id
+         AND c.kind IN ('SETTLEMENT_REFUND_UNEXPECTED', 'REFUND_NOTIFIED')
+        WHERE l.type = 'TOPUP_CREDIT' AND l.created_at > c.created_at
         """,
     ),
     # refunds may legitimately pass the ETB 1,000 cap (plan K1); worth a look, not an alert

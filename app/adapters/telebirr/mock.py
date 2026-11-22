@@ -25,7 +25,7 @@ from typing import Any, Final, NoReturn, cast, get_args
 import httpx
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.adapters.telebirr.fields import load_json, load_object, moment, order_id, reference
+from app.adapters.telebirr.fields import load_object, load_rows, moment, order_id, reference, refunds_named
 from app.adapters.telebirr.notify import verify_notify_body
 from app.adapters.telebirr.signing import amount_to_santim, santim_to_amount, sign_fields, verify_fields
 from app.shared.ports import (
@@ -195,19 +195,21 @@ class MockTelebirr:
             raise TelebirrError("settlement report refused")
         fields = self._signed_answer(data, SETTLEMENT, nonce, asked)
         try:
-            raw = load_json(fields["rows"])
-            if not isinstance(raw, list):
-                raise ValueError("rows")
+            raw = load_rows(fields["rows"])
         except (KeyError, ValueError, RecursionError):
             raise TelebirrReportUnreadable("malformed settlement report", fields) from None
         rows: list[SettlementRow] = []
         bad: list[int] = []
+        refunded: list[uuid.UUID] = []
         for index, row in enumerate(raw):
             try:
                 rows.append(_settlement_row(row))
             except (KeyError, TypeError, ValueError):
                 bad.append(index)
-        return SettlementReport(day, tuple(rows), evidence=dict(fields), bad_rows=tuple(bad))
+                refunded += refunds_named(row)
+        return SettlementReport(
+            day, tuple(rows), evidence=dict(fields), bad_rows=tuple(bad), bad_refunds=tuple(refunded)
+        )
 
     def verify_notify(self, body: bytes) -> NotifyEvent:
         return verify_notify_body(body, self._public_key, self._app_id)
@@ -219,7 +221,9 @@ def _not_found(fields: dict[str, str]) -> NoReturn:
     raise TelebirrOrderNotFound("no such order at telebirr", fields)
 
 
-def _settlement_row(row: dict[str, Any]) -> SettlementRow:
+def _settlement_row(row: object) -> SettlementRow:
+    if not isinstance(row, dict):
+        raise TypeError("a row is one object")
     kind = row["kind"]
     if kind not in get_args(SettlementKind):
         raise ValueError("kind")

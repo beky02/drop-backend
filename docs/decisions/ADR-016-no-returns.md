@@ -20,12 +20,16 @@ crediting the same money back.
 ## Consequences
 - Users must be told before they pay that a top-up can't be returned. Changed terms need a new consent version.
 - Stored value with no way out needs a legal check and telebirr's agreement before `TOPUP_ENABLED`.
-- A waiting payment can stay waiting until B09f exists. It always has a finance case.
+- A waiting payment can stay waiting until B09f exists, also for an active user whose leftover balance is too
+  small to spend. It always has a finance case.
+- **Until B09f, never pay a WAITING payment by hand:** nothing can mark it, so the worker would credit it too.
 - An abandoned payment sheet holds its room for up to 20 minutes.
-- telebirr can still refund from its own side (its portal, a dispute). Settlement turns every such row into a
-  finance case. The code never moves a balance for one. A **waiting** payment that such a row names (by our
-  order id) is never credited afterwards. If telebirr's rows don't carry our order id (Q4), only the case
-  protects it.
+- telebirr can still refund from its own side (its portal, a dispute). What it reports of one (a settlement
+  row, also one we can't fully read, or a signed notify) is a finance case. The code never moves a balance for
+  it. A payment it names (by our order id) that **isn't credited yet** is never credited afterwards: the case is
+  the hold, written and checked under the wallet's lock. It takes up no room.
+- The hold starts when telebirr tells us. A refund we haven't been told of yet, or one reported without our
+  order id (Q4), can still be followed by the credit.
 - `wallet_returns`, `return_refunds`, `topup_orders.refunded_santim` and `refunds_blocked_at` stay in the schema,
   empty and unwritable (migration 0008), because applied migrations aren't rewritten.
 

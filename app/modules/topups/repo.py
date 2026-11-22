@@ -72,25 +72,38 @@ _OLDEST_DUE: Final = text(
     "SELECT min(next_check_at) FROM topup_orders "
     "WHERE next_check_at IS NOT NULL AND next_check_at <= :due AND status <> 'PAID'"
 )
-# Each half has its partial index (0008). One order can't be in both: WAITING is PAID.
+# Each half has its partial index (0008). One order can't be in both: WAITING is PAID. `coming`: the waiting
+# payments that will still be credited, so they fill the cap. `waiting`: all of them, for display.
 _COMMITTED: Final = text(
     "SELECT (SELECT coalesce(sum(amount_santim), 0) FROM topup_orders "
     "WHERE user_id = :u AND credit_outcome = 'WAITING')::bigint AS waiting, "
+    "(SELECT coalesce(sum(o.amount_santim), 0) FROM topup_orders o "
+    "WHERE o.user_id = :u AND o.credit_outcome = 'WAITING' AND NOT EXISTS (SELECT 1 FROM finance_cases c "
+    "WHERE c.subject_id = o.id AND c.kind IN ('SETTLEMENT_REFUND_UNEXPECTED', 'REFUND_NOTIFIED'))"
+    ")::bigint AS coming, "
     "(SELECT coalesce(sum(amount_santim), 0) FROM topup_orders "
     "WHERE user_id = :u AND status = 'PENDING' AND created_at > :since "
     "AND id IS DISTINCT FROM CAST(:exclude AS uuid))::bigint AS reserved"
 )
-# To be credited: waiting, and telebirr's settlement hasn't reported that order refunded from its side (it
-# would be paid twice: that one is finance's). Both lists are the same, the second one locked.
+# To be credited: waiting, and telebirr hasn't told us (its report, a notify) that it refunded that order from
+# its side: it would be paid twice, so that one is finance's. The case is the hold, and whoever opens it holds
+# the wallet, as whoever credits does: a credit can't follow a refund it didn't see. Both lists are the same,
+# the second one locked.
 _WAITING: Final = text(
     "SELECT o.id, o.amount_santim FROM topup_orders o WHERE o.user_id = :u AND o.credit_outcome = 'WAITING' "
-    "AND NOT EXISTS (SELECT 1 FROM settlement_items i WHERE i.kind = 'REFUND' AND i.subject_id = o.id) "
+    "AND NOT EXISTS (SELECT 1 FROM finance_cases c "
+    "WHERE c.subject_id = o.id AND c.kind IN ('SETTLEMENT_REFUND_UNEXPECTED', 'REFUND_NOTIFIED')) "
     "ORDER BY o.paid_at, o.id"
 )
 _LOCK_WAITING: Final = text(
     "SELECT o.id, o.amount_santim FROM topup_orders o WHERE o.user_id = :u AND o.credit_outcome = 'WAITING' "
-    "AND NOT EXISTS (SELECT 1 FROM settlement_items i WHERE i.kind = 'REFUND' AND i.subject_id = o.id) "
+    "AND NOT EXISTS (SELECT 1 FROM finance_cases c "
+    "WHERE c.subject_id = o.id AND c.kind IN ('SETTLEMENT_REFUND_UNEXPECTED', 'REFUND_NOTIFIED')) "
     "ORDER BY o.paid_at, o.id FOR UPDATE OF o"
+)
+_REFUND_REPORTED: Final = text(
+    "SELECT EXISTS (SELECT 1 FROM finance_cases c "
+    "WHERE c.subject_id = :id AND c.kind IN ('SETTLEMENT_REFUND_UNEXPECTED', 'REFUND_NOTIFIED'))"
 )
 _MARK_CREDITED: Final = text(
     "UPDATE topup_orders SET credit_outcome = 'CREDITED' WHERE id = :id AND credit_outcome = 'WAITING'"
@@ -181,6 +194,11 @@ async def order_owner(conn: AsyncConnection, order_id: uuid.UUID) -> uuid.UUID |
     return None if row is None else uuid.UUID(str(row.user_id))
 
 
+async def refund_reported(conn: AsyncConnection, order_id: uuid.UUID) -> bool:
+    """Whether telebirr told us it refunded this order. Ask while holding the wallet."""
+    return bool((await conn.execute(_REFUND_REPORTED, {"id": order_id})).scalar_one())
+
+
 async def lock_order(conn: AsyncConnection, order_id: uuid.UUID) -> Row[Any]:
     return (await conn.execute(_LOCK_ORDER, {"id": order_id})).one()
 
@@ -251,7 +269,8 @@ async def orders_since(
 async def committed(
     conn: AsyncConnection, user_id: uuid.UUID, reserved_since: datetime, exclude: uuid.UUID | None
 ) -> Row[Any]:
-    """`waiting`: paid and waiting for room. `reserved`: still open, so maybe about to be paid."""
+    """`waiting`: paid, not credited. `coming`: of those, what will be. `reserved`: still open, so maybe
+    about to be paid."""
     params = {"u": user_id, "since": reserved_since, "exclude": exclude}
     return (await conn.execute(_COMMITTED, params)).one()
 

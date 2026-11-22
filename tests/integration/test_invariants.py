@@ -323,6 +323,7 @@ def test_every_sql_check_has_a_detection_test() -> None:
         # B09g (topup_waiting_with_room: also test_b09g_no_returns.py)
         "money_out",
         "topup_waiting_with_room",
+        "topup_credited_after_refund",  # tested in test_b09g_no_returns.py
     }
     assert set(SQL_CHECKS) == tested
 

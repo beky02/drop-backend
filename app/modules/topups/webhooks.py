@@ -1,10 +1,11 @@
-"""telebirr's callback (TDD §2.2 step 4, §7.2; plan §3.2; review R6, X10): the payment notify, the only one.
-DROP makes no refunds (ADR-016), so there is nothing else for telebirr to tell us.
+"""telebirr's callback (TDD §2.2 step 4, §7.2; plan §3.2; review R6, X10): the payment notify, the only one
+we apply. DROP makes no refunds (ADR-016): a signed refund notify is telebirr's word of one from its own
+side, so it is kept, opens a case and holds that order's credit. It never moves money.
 
 `read_notify` is pure CPU on a bounded body with a read deadline and runs before anything else: verify first,
 act after.
 
-- **It isn't a notify of ours** (forged, garbage, too large, another merchant, not a payment notify): it
+- **It isn't a notify of ours** (forged, garbage, too large, another merchant, an unknown type): it
   counts as unverified. The router rate-limits it, its first KiB is stored with the body's size and hash,
   and the answer is 400.
 - **It is**: the event is committed first (kept even if processing fails), then applied in its own
@@ -32,7 +33,7 @@ from app.core.clock import to_ms
 from app.core.payments import notify_is_fresh
 from app.modules.topups import evidence, repo
 from app.modules.topups.cases import CaseKind, Cases
-from app.modules.topups.payments import Payment, note_paid_again, settle
+from app.modules.topups.payments import Payment, hold_refunded, note_paid_again, settle
 from app.shared.db import db_now_ms, tx
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.logging import get_logger
@@ -55,6 +56,7 @@ class Notify:
     signed: bool  # telebirr's signature verifies
     event: NotifyEvent | None  # None: unusable (not signed, or signed but malformed)
     fields: Mapping[str, str] | None = field(repr=False, default=None)
+    refunded_order: uuid.UUID | None = None  # telebirr says it refunded this order from its side
 
 
 def is_ours(notify: Notify) -> bool:
@@ -83,7 +85,9 @@ async def read_notify(request: Request, telebirr: TelebirrPort, max_bytes: int, 
     try:
         event = telebirr.verify_notify(raw)
     except SignedButMalformed as exc:
-        return Notify(raw, complete=True, signed=True, event=None, fields=exc.fields)
+        return Notify(
+            raw, complete=True, signed=True, event=None, fields=exc.fields, refunded_order=exc.refunded_order
+        )
     except InvalidNotifySignature:
         return Notify(raw, complete=True, signed=False, event=None)
     return Notify(raw, complete=True, signed=True, event=event, fields=event.fields)
@@ -93,6 +97,15 @@ async def _open_case(engine: AsyncEngine, kind: CaseKind, subject_id: uuid.UUID)
     cases = Cases()
     async with tx(engine) as conn:
         await cases.open(conn, kind, subject_id)
+    cases.alert()
+
+
+async def _hold_refunded(engine: AsyncEngine, order_id: uuid.UUID) -> None:
+    cases = Cases()
+    async with tx(engine) as conn:
+        if await repo.order_owner(conn, order_id) is None:
+            return  # no order of ours: the message's own case is enough
+        await hold_refunded(conn, cases, CaseKind.REFUND_NOTIFIED, order_id)
     cases.alert()
 
 
@@ -152,6 +165,8 @@ async def handle(engine: AsyncEngine, notify: Notify) -> None:
     event = notify.event
     if event is None:  # telebirr sent something we don't understand: one case per distinct message
         await _open_case(engine, CaseKind.WEBHOOK_MALFORMED, uuid.UUID(bytes=digest[:16]))
+        if notify.refunded_order is not None:
+            await _hold_refunded(engine, notify.refunded_order)
         log.warning("webhook.refused", signed=True, size=len(notify.raw))
         raise _not_accepted()
     if done:

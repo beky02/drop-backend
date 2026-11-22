@@ -65,7 +65,7 @@ Prove the system meets TDD §10 targets and is safe to pilot.
   - **Launch blockers from the B09 reviews:** Q2b (telebirr honours the 15-minute order expiry), Q3a (answers
     signed and bound to our request), and an ingress allowlist for `/v1/webhooks/telebirr/*` (Q3b).
   - Nothing books an `ADMIN_ADJUSTMENT` credit today: whoever adds that route must count waiting and open top-ups
-    against the cap too (`topups.interface.topup_room_now`).
+    against the cap too (`topups.interface.topups_now`).
   - Alert when a host's clock and the database's differ by minutes: over 5 minutes, every notify looks future-dated.
   - Redis: separate credentials for the worker, with `arq:*` denied to everyone else (`infra/README.md`).
   - Runbook "payment mismatch": one entry per `finance_cases` kind (`app/modules/topups/cases.py`).

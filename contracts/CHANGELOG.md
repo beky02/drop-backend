@@ -17,6 +17,9 @@ no returns and no payouts. Refunds of drops and disputes still go into the DROP 
 - **`TopupOrder.notCreditedReason: BALANCE_CAP` now means waiting**, not refunded: the order is credited later and
   the field becomes null. **Frontend:** replace "a refund was requested" with the waiting text. Don't treat it as
   final.
+- **A waiting payment that telebirr refunded from its side** is never credited. It still counts in
+  `waitingTopupSantim`, but takes up no room. **Frontend:** never compute the room yourself, and don't promise
+  a time for a waiting payment.
 - **Open top-ups use up `Wallet.topupRoomSantim`** until telebirr closes them or they are 20 minutes old.
   **Frontend:** reopen the pending order's sheet (same key) instead of creating another. If the room is used up by
   an open payment, say so.
@@ -29,7 +32,8 @@ no returns and no payouts. Refunds of drops and disputes still go into the DROP 
 - **Removed `golden/refund_alloc_cases.csv`.** **Frontend:** delete the copy and its test. The others are unchanged.
 
 **Removed for telebirr**
-- `POST /webhooks/telebirr/refund`. The payment webhook is the only one.
+- `POST /webhooks/telebirr/refund`. The payment webhook is the only one. A signed refund notify sent there is
+  stored, flagged to finance and answered 400.
 
 ## 0.7.0 — 2026-11-22
 > **Don't sync 0.7.0 to drop-frontend yet.** B09 merged partial. Some sentences here and in openapi.yaml are false

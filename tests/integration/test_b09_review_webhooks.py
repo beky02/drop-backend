@@ -114,15 +114,18 @@ async def test_not_a_notify_of_ours_counts_as_unverified(
         assert await rig.cases() == set()
 
 
-async def test_refund_notify_is_unverified_and_limited(
+async def test_refund_notify_is_never_limited_away(
     clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str
 ) -> None:
-    """ADR-016: DROP makes no refunds, so one is no notify of ours, signed or not."""
+    """ADR-016: telebirr's signed word of a refund is kept, and is a case."""
     async with pay_rig(clean_db, telebirr_keys, redis_url, rate_limit_webhook_invalid_ip_count=1) as rig:
+        assert (await rig.hook(b"junk")).status_code == 400  # the budget of unverified bodies is spent
         fields = await rig.payment_fields(uuid.uuid4())
         fields |= {"notifyType": "REFUND", "status": "SUCCEEDED", "refundRequestNo": str(uuid.uuid4())}
-        assert [(await rig.hook(rig.signed(fields))).status_code for _ in range(2)] == [400, 429]
-        assert await rig.cases() == set()
+        assert [(await rig.hook(rig.signed(fields))).status_code for _ in range(2)] == [400, 400]
+        kept = await rig.rows("SELECT signature_valid FROM payment_events ORDER BY received_at")
+        assert [e.signature_valid for e in kept] == [False, True, True]
+        assert await rig.cases() == {"WEBHOOK_MALFORMED"}  # it names no order of ours
 
 
 @pytest.mark.parametrize("size", [1, 1024, 1025, 8192])

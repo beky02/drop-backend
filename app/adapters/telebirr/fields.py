@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
@@ -26,6 +27,46 @@ def load_json(text: str) -> object:
     """ValueError or RecursionError when it has no single reading."""
     value: object = json.loads(text, object_pairs_hook=_no_key_twice)
     return value
+
+
+@dataclass(frozen=True, slots=True)
+class RepeatedKeys:
+    """An object inside a report with a key twice: it has no single reading, so it is a bad row."""
+
+    pairs: tuple[tuple[str, object], ...]
+
+
+def _keep_repeated(pairs: list[tuple[str, object]]) -> object:
+    found = dict(pairs)
+    return found if len(found) == len(pairs) else RepeatedKeys(tuple(pairs))
+
+
+def load_rows(text: str) -> list[object]:
+    """A report's rows. An ambiguous row stays one bad row and doesn't discard the others."""
+    value: object = json.loads(text, object_pairs_hook=_keep_repeated)
+    if not isinstance(value, list):
+        raise ValueError("expected a list of rows")
+    return value
+
+
+def refunds_named(row: object) -> list[uuid.UUID]:
+    """The order ids in a row we can't use, if any reading of it says REFUND (ADR-016)."""
+    if isinstance(row, RepeatedKeys):
+        pairs = row.pairs
+    elif isinstance(row, dict):
+        pairs = tuple(row.items())
+    else:
+        return []
+    if ("kind", "REFUND") not in pairs:
+        return []
+    named: list[uuid.UUID] = []
+    for key, value in pairs:
+        if key == "id":
+            try:
+                named.append(order_id(value))
+            except ValueError:
+                continue
+    return named
 
 
 def load_object(raw: bytes) -> dict[str, object]:

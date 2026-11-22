@@ -33,6 +33,7 @@ nightly"). **Task:** B03.
 | `paid_without_evidence` | error | B09: PAID rests on a verified `payment_events` row of that order (notify or query) that reported PAID for that amount |
 | `money_out` | error | B09g: nothing was returned or refunded to telebirr (no return entry, retired tables empty, `refunded_santim` 0) |
 | `topup_waiting_with_room` | error | B09g: a waiting payment that fits was credited within 5 minutes of the wallet's last move |
+| `topup_credited_after_refund` | error | B09g: no top-up was credited after telebirr told us it refunded it |
 | `balance_above_cap` | warning | balance > ETB 1,000 (refunds may do this, plan K1) |
 
 B09: the role reads `payment_events`, `topup_orders`, `return_refunds`, `settlement_items` and `idempotency_keys`

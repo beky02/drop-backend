@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import uuid
+from datetime import timedelta
 from typing import Any
 
+from app.adapters.telebirr.signing import sign_fields
+from app.core.limits import ADDIS_ABABA
 from app.core.money import Santim
 from app.entrypoints.worker import WorkerSettings
 from app.modules.wallet.interface import LedgerType, RefType, debit
@@ -44,3 +48,22 @@ async def over_limit(
 
 async def credits(pay: PayRig, user: uuid.UUID) -> list[int]:
     return [amount for kind, amount in await pay.ledger(user) if kind == "TOPUP_CREDIT"]
+
+
+async def reported(pay: PayRig, rows: str | list[Any]) -> str:
+    """Yesterday's signed report has these rows."""
+    local = (await pay.api.db_now()).astimezone(ADDIS_ABABA)
+    wanted = (local - timedelta(days=1)).date().isoformat()
+    text_rows = rows if isinstance(rows, str) else json.dumps(rows)
+    adapter = pay.api.telebirr.adapter
+    real = adapter._post
+
+    async def changed(path: str, operation: str, fields: dict[str, str], **how: Any) -> Any:
+        status, data, nonce = await real(path, operation, fields, **how)
+        if operation == "SETTLEMENT" and data.get("day") == wanted:
+            body = {k: v for k, v in data.items() if k not in ("sign", "sign_type")}
+            data = sign_fields(pay.keys.telebirr_private(), {**body, "rows": text_rows})
+        return status, data, nonce
+
+    adapter._post = changed  # type: ignore[method-assign]
+    return wanted

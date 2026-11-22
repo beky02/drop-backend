@@ -68,11 +68,11 @@ def test_junk_is_invalid(telebirr_keys: KeySet, body: bytes) -> None:
     assert not isinstance(err.value, SignedButMalformed)
 
 
-def test_refund_notify_is_none_of_ours(telebirr_keys: KeySet) -> None:
-    """ADR-016: DROP makes no refunds, so even a signed one counts as unverified."""
-    with pytest.raises(InvalidNotifySignature) as err:
+def test_refund_notify_is_kept_but_not_applied(telebirr_keys: KeySet) -> None:
+    """ADR-016: DROP makes no refunds, so telebirr's word of one is for finance, and it isn't lost."""
+    with pytest.raises(SignedButMalformed) as err:
         _verify(telebirr_keys, _signed(telebirr_keys, REFUNDED))
-    assert not isinstance(err.value, SignedButMalformed)
+    assert err.value.fields["merchOrderId"] == str(ORDER)
 
 
 def test_notify_time_parsed(telebirr_keys: KeySet) -> None:

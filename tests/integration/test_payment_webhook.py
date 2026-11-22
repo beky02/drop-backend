@@ -297,9 +297,9 @@ async def test_refund_notify_on_the_payment_url(pay: PayRig) -> None:
     order = await pay.order(session, 5000)
     fields = await pay.payment_fields(order)
     fields |= {"notifyType": "REFUND", "status": "SUCCEEDED", "refundRequestNo": str(uuid.uuid4())}
-    assert (await pay.hook(pay.signed(fields))).status_code == 400  # counts as unverified (review R6)
+    assert (await pay.hook(pay.signed(fields))).status_code == 400  # kept, never applied
     assert (await pay.stored_order(order)).status == "PENDING"
-    assert await pay.cases() == set()  # ADR-016: there are no refund notifies
+    assert await pay.cases() == {"WEBHOOK_MALFORMED", "REFUND_NOTIFIED"}  # ADR-016: finance's
 
 
 # ---------------------------------------------------------------- plan D16

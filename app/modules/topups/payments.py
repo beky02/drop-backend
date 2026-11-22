@@ -69,7 +69,7 @@ async def occupied(
     """What fills the cap for a new top-up (`exclude`: the order being retried). The committed sum is read
     before the balance: a payment credited between the two is then counted twice, never missed."""
     held = await repo.committed(conn, user_id, from_ms(reserves_since(to_ms(now))), exclude)
-    committed = Santim(int(held.waiting) + int(held.reserved))
+    committed = Santim(int(held.coming) + int(held.reserved))
     return cap_used(await get_balance(conn, user_id), committed)
 
 
@@ -82,8 +82,24 @@ class TopupsNow:
 async def topups_now(conn: AsyncConnection, user_id: uuid.UUID, balance: Santim, now: datetime) -> TopupsNow:
     """For display (unlocked; the caller's snapshot)."""
     held = await repo.committed(conn, user_id, from_ms(reserves_since(to_ms(now))), None)
-    committed = Santim(int(held.waiting) + int(held.reserved))
+    committed = Santim(int(held.coming) + int(held.reserved))
     return TopupsNow(topup_room(cap_used(balance, committed)), Santim(int(held.waiting)))
+
+
+async def hold_refunded(
+    conn: AsyncConnection,
+    cases: Cases,
+    kind: CaseKind,
+    order_id: uuid.UUID,
+    amount_santim: int | None = None,
+) -> uuid.UUID | None:
+    """telebirr says it refunded this from its side (ADR-016): a case, and an order that isn't credited yet
+    never will be. The wallet first, as whoever credits takes it. Returns the order's owner, if it is ours."""
+    user_id = await repo.order_owner(conn, order_id)
+    if user_id is not None:
+        await lock_for_update(conn, user_id)
+    await cases.open(conn, kind, order_id, user_id=user_id, amount_santim=amount_santim)
+    return user_id
 
 
 async def note_paid_again(
@@ -128,11 +144,18 @@ async def _mark_paid(
 
 
 async def _take_money(
-    conn: AsyncConnection, order: Row[Any], payment: Payment, action: PaymentAction, cases: Cases
+    conn: AsyncConnection,
+    order: Row[Any],
+    payment: Payment,
+    action: PaymentAction,
+    cases: Cases,
 ) -> PaymentAction:
     amount = Santim(int(order.amount_santim))
+    refunded = await repo.refund_reported(conn, order.id)
+    if refunded:  # credited now, it would be paid twice: it waits, for finance
+        action = "WAIT"
     outcome = CREDITED if action == "CREDIT" else WAITING
-    now = await db_now_ms(conn)  # after the locks: also the "newest first" order of returns
+    now = await db_now_ms(conn)  # after the locks: waiting payments are credited oldest first by it
     if not await _mark_paid(conn, order.id, payment, outcome, now):
         await cases.open(
             conn,
@@ -154,9 +177,10 @@ async def _take_money(
             credit_key(order.id),
         )
         return action
-    await cases.open(
-        conn, CaseKind.PAYMENT_OVER_CAP, order.id, user_id=order.user_id, amount_santim=int(amount)
-    )
+    if not refunded:  # else the refund's case says why it waits
+        await cases.open(
+            conn, CaseKind.PAYMENT_OVER_CAP, order.id, user_id=order.user_id, amount_santim=int(amount)
+        )
     return action
 
 
