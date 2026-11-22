@@ -1,5 +1,39 @@
 # Contract changelog
 
+## 0.7.0 — 2026-11-22
+Minor bump (README rule: breaking while < 1.0). B09 implements the wallet: top-ups, the telebirr webhooks, returns
+to telebirr, the balance and the history. **Frontend:** regenerate types, then check every item marked **Frontend**.
+
+**Breaking for the mini-app**
+- **New error code `TOPUP_CLOSED_FINAL_PHASE`** (409 on `POST /wallet/topups`): the user is registered in a drop
+  that is live or paused in its final phase (PRD §7.2). **Frontend:** handle it in exhaustive switches; don't offer
+  the top-up chips in the final phase of a drop the user is in.
+- **`Wallet.refundableSantim` is required.** **Frontend:** it is the maximum of the return sheet; it can be less
+  than the balance (test credits and adjustments have no top-up to go back to).
+- **`TopupOrder`**: `telebirrPayload`, `balanceAfterSantim` and the new `notCreditedReason` are always present
+  (null when they don't apply). **Frontend:** a PAID order with `notCreditedReason: BALANCE_CAP` was **not** added
+  to the balance and is being sent back to telebirr: say so instead of showing success.
+- **FAILED and EXPIRED top-ups can become PAID** (a late confirmation). **Frontend:** on G4, don't promise that no
+  money was taken; refresh the wallet when the screen is shown again.
+- **Request bodies of `POST /wallet/topups` and `POST /wallet/returns` are exact**, with maximums 100000 and 200000.
+- **`GET /wallet/ledger` always sends `nextCursor`** (null on the last page).
+
+**Added**
+- `GET /wallet/returns/{returnId}` → `WalletReturn` {status, amountSantim, returnedSantim, reversedSantim}.
+  **Frontend:** the 202 of `POST /wallet/returns` always says PENDING; follow the return here. A return over
+  several top-ups shows as one ledger line per top-up (−100 and −30 for a return of 130), and a refund that
+  fails comes back as its own line.
+- Declared answers: 401, 403, 404, 409 (with their codes), 422, 429, 502 and 503 on the wallet routes; 400, 429 and
+  503 on the webhooks.
+
+**Clarified**
+- `POST /wallet/topups`: after a 502, 503 or timeout retry with the **same** Idempotency-Key; it continues the same
+  order. The balance changes only after telebirr confirms, so poll `GET /wallet/topups/{orderId}` (no live event).
+- `POST /wallet/returns`: `INSUFFICIENT_FUNDS` (with shortfallSantim) is more than the balance;
+  `INSUFFICIENT_REFUNDABLE` is within the balance but more than the top-ups can take back.
+- Returns work on a break, when excluded and while top-ups are switched off.
+- Webhooks take no Idempotency-Key, answer 200 only after commit and store what they refuse with 400.
+
 ## 0.6.0 — 2026-11-22
 Minor bump (README rule: breaking while < 1.0). B08 implements the WebSocket gateway and `POST /live/ticket`.
 **Frontend:** regenerate types, then check every item marked **Frontend**.

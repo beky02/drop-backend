@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.6.0
+  version: 0.7.0
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -50,8 +50,10 @@ info:
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
       limited by the per-drop rule), `POST /auth/telebirr` (per client IP), `POST /auth/refresh` (per session;
       unknown tokens per client IP; a reused token is never limited, so reuse detection always answers),
-      `/me/*` writes (per user), joining/leaving a drop (per user) and `POST /live/ticket` (per user; without a
-      session, per client IP). Values are server settings and may change without a contract bump.
+      `/me/*` writes (per user), joining/leaving a drop (per user), `POST /wallet/topups` and `POST /wallet/returns`
+      (each per user), webhooks whose signature doesn't verify (per client IP; a verified one is never limited) and
+      `POST /live/ticket` (per user; without a session, per client IP). Values are server settings and may change
+      without a contract bump.
     - `Cache-Control: no-store` on every response except anonymous `GET /drops` and `GET /drops/{dropId}`
       (requests without an Authorization header). Those two also send `Vary: Authorization`: with a token they
       carry the per-user `isRegistered`.
@@ -695,15 +697,25 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Wallet" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /wallet/ledger:
     get:
       tags: [wallet]
       summary: History in plain language
+      description: >-
+        The caller's own entries, newest first, 50 a page. Pass `nextCursor` back as `cursor` for the next page
+        (treat it as opaque); entries added meanwhile never shift the pages. `label` is in the user's saved locale
+        (am, en; om gets English for now).
       parameters:
         - name: cursor
           in: query
-          schema: { type: string }
+          schema: { type: string, maxLength: 64 }
       responses:
         "200":
           description: Entries (newest first)
@@ -711,17 +723,35 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, nextCursor]
                 properties:
                   items:
                     type: array
                     items: { $ref: "#/components/schemas/LedgerEntry" }
                   nextCursor: { type: [string, "null"] }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (a cursor this API didn't issue)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /wallet/topups:
     post:
       tags: [wallet]
       summary: Create a telebirr top-up order (B2/B3)
+      description: >-
+        Creates an order and returns the payload for the telebirr payment sheet. Nothing is credited here and the
+        client never decides success: after the sheet closes, poll `GET /wallet/topups/{orderId}`. The balance is
+        credited when telebirr confirms the payment, by its notify or within about 5 minutes by the server asking
+        telebirr. The cap is checked again at that moment: a payment that no longer fits under it is not credited
+        and is sent back to telebirr (`notCreditedReason`). Top-ups are closed while the user is registered in a
+        drop that is live or paused in its final phase.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -730,15 +760,53 @@ paths:
             schema:
               type: object
               required: [amountSantim]
+              additionalProperties: false
               properties:
-                amountSantim: { type: integer, minimum: 100 }
+                amountSantim: { type: integer, minimum: 100, maximum: 100000 }
       responses:
         "201":
-          description: Order created; pass `telebirrPayload` to the JS bridge
+          description: >-
+            Order created; pass `telebirrPayload` to the JS bridge. A retry with the same Idempotency-Key returns
+            this stored response again.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TopupOrder" }
-        "409": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: >-
+            FLAG_OFF (top-ups are switched off) | EXCLUDED | ON_BREAK (with breakUntil) |
+            TOPUP_CLOSED_FINAL_PHASE (registered in a drop that is in its final phase) | BALANCE_CAP (the balance
+            plus this amount would pass the cap). No money moved and no payload was handed out.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (amountSantim outside 100..100000, or the Idempotency-Key rules)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "502":
+          description: >-
+            INTERNAL (telebirr could not be reached or refused the order). No money moved. Retry with the **same**
+            Idempotency-Key: it continues the same order, so there can never be two.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503":
+          description: >-
+            INTERNAL (briefly busy). No money moved and no payload was handed out. Retry after `Retry-After` with
+            the same Idempotency-Key: an order already recorded for it is continued.
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /wallet/topups/{orderId}:
     parameters:
@@ -755,11 +823,32 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TopupOrder" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such order of this user)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (orderId is not a UUID)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /wallet/returns:
     post:
       tags: [wallet]
       summary: Return unused balance to telebirr (refunds newest top-ups first)
+      description: >-
+        Takes the amount off the balance at once and refunds the user's own paid top-ups, newest first. There is one
+        refund, and one `RETURN_TO_TELEBIRR_DEBIT` ledger line, per top-up used. A refund telebirr refuses for good
+        comes back as its own `RETURN_REVERSAL` line. Allowed on a break, when excluded and with top-ups switched
+        off. Follow it with `GET /wallet/returns/{returnId}`.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -768,11 +857,14 @@ paths:
             schema:
               type: object
               required: [amountSantim]
+              additionalProperties: false
               properties:
-                amountSantim: { type: integer, minimum: 100 }
+                amountSantim: { type: integer, minimum: 100, maximum: 200000 }
       responses:
         "202":
-          description: Accepted; processed within 24 h
+          description: >-
+            Accepted; processed within 24 h. `status` is PENDING here: the refunds run afterwards. A retry with the
+            same Idempotency-Key returns this stored response again.
           content:
             application/json:
               schema:
@@ -781,7 +873,58 @@ paths:
                 properties:
                   returnId: { type: string, format: uuid }
                   status: { type: string, enum: [PENDING, DONE, FAILED] }
-        "409": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: >-
+            INSUFFICIENT_FUNDS (more than the balance, with shortfallSantim) | INSUFFICIENT_REFUNDABLE (within the
+            balance, but more than the user's top-ups can take back: see `Wallet.refundableSantim`). Nothing moved.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (amountSantim outside 100..200000, or the Idempotency-Key rules)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
+
+  /wallet/returns/{returnId}:
+    parameters:
+      - name: returnId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [wallet]
+      summary: Follow a return to telebirr
+      responses:
+        "200":
+          description: The return
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WalletReturn" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such return of this user)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (returnId is not a UUID)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /awards/{dropId}:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
@@ -950,6 +1093,10 @@ paths:
     post:
       tags: [webhooks]
       summary: telebirr payment notify (signature verified, stored raw, idempotent)
+      description: >-
+        Called by telebirr, not by clients: no session, consent or Idempotency-Key. The body is stored as received.
+        Repeats are safe: an order is credited at most once. A signed body this API can't act on (an unknown order, another amount) is stored, flagged to
+        finance and answered 200.
       security: []
       requestBody:
         required: true
@@ -957,13 +1104,33 @@ paths:
           application/json:
             schema: { type: object, additionalProperties: true }
       responses:
-        "200": { description: "Processed (only after commit)" }
-        "400": { description: "Bad signature (stored, not processed)" }
+        "200": { description: "Processed (only after commit); empty body" }
+        "400":
+          description: >-
+            VALIDATION: the signature doesn't verify, the body is too large, or a signed body is malformed. Stored,
+            not processed.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429":
+          description: >-
+            RATE_LIMITED: too many bodies that don't verify from this address. Not stored. A body that verifies
+            is never limited.
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /webhooks/telebirr/refund:
     post:
       tags: [webhooks]
-      summary: telebirr refund notify
+      summary: telebirr refund notify (signature verified, stored raw, idempotent)
+      description: >-
+        Called by telebirr, not by clients: no session, consent or Idempotency-Key. The body is stored as received.
+        Repeats are safe: a refund is finished at most once. A signed body this API can't act on (an unknown refund, another amount) is stored, flagged to
+        finance and answered 200.
       security: []
       requestBody:
         required: true
@@ -971,8 +1138,24 @@ paths:
           application/json:
             schema: { type: object, additionalProperties: true }
       responses:
-        "200": { description: Processed }
-        "400": { description: Bad signature }
+        "200": { description: "Processed (only after commit); empty body" }
+        "400":
+          description: >-
+            VALIDATION: the signature doesn't verify, the body is too large, or a signed body is malformed. Stored,
+            not processed.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429":
+          description: >-
+            RATE_LIMITED: too many bodies that don't verify from this address. Not stored. A body that verifies
+            is never limited.
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   # ---------------------------------------------------------------- admin (RBAC, 2FA, VPN)
   /admin/drops:
@@ -1275,6 +1458,7 @@ components:
         - ALREADY_JOINED
         - CANNOT_LEAVE_PAID
         - BALANCE_CAP
+        - TOPUP_CLOSED_FINAL_PHASE
         - INSUFFICIENT_REFUNDABLE
         - LADDER_INVALID
         - NEEDS_APPROVAL
@@ -1535,7 +1719,7 @@ components:
 
     Wallet:
       type: object
-      required: [balanceSantim, balanceCapSantim, freeTokens, todaySpentSantim, dailyLimitSantim]
+      required: [balanceSantim, balanceCapSantim, freeTokens, todaySpentSantim, dailyLimitSantim, refundableSantim]
       properties:
         balanceSantim: { type: integer }
         balanceCapSantim:
@@ -1548,7 +1732,12 @@ components:
         freeTokens: { type: integer }
         todaySpentSantim: { type: integer }
         dailyLimitSantim: { type: integer }
-        refundableSantim: { type: integer }
+        refundableSantim:
+          type: integer
+          minimum: 0
+          description: >-
+            The most `POST /wallet/returns` accepts now: the smaller of the balance and what the user's credited
+            top-ups can still take back (returns under way count as used).
 
     LedgerEntry:
       type: object
@@ -1563,20 +1752,56 @@ components:
         balanceAfterSantim: { type: integer }
         createdAt: { type: string, format: date-time }
         label: { type: string, description: "Localised plain-language label, e.g. \"Bid #3 · Galaxy A17\"" }
-        dropId: { type: [string, "null"], format: uuid }
+        dropId:
+          type: [string, "null"]
+          format: uuid
+          description: The drop of a bid or entry fee and of their refunds; null for every other type
 
     TopupOrder:
       type: object
-      required: [id, amountSantim, status]
+      required: [id, amountSantim, status, telebirrPayload, balanceAfterSantim, notCreditedReason]
       properties:
         id: { type: string, format: uuid }
         amountSantim: { type: integer }
-        status: { type: string, enum: [PENDING, PAID, FAILED, EXPIRED] }
+        status:
+          type: string
+          enum: [PENDING, PAID, FAILED, EXPIRED]
+          description: >-
+            PAID is final. FAILED and EXPIRED can still become PAID: telebirr may confirm a payment late, and it is
+            then credited.
         telebirrPayload:
           type: [object, "null"]
           additionalProperties: true
-          description: Opaque payload for the telebirr JS bridge (only on create)
-        balanceAfterSantim: { type: [integer, "null"] }
+          description: Opaque payload for the telebirr JS bridge (only on create, while PENDING)
+        balanceAfterSantim:
+          type: [integer, "null"]
+          description: The balance right after this top-up was credited; null until then, or if it wasn't credited
+        notCreditedReason:
+          type: [string, "null"]
+          enum: [BALANCE_CAP, null]
+          description: >-
+            Set only on a PAID order that was not credited: it would have passed the cap, so the whole payment is
+            being sent back to telebirr.
+
+    WalletReturn:
+      type: object
+      required: [returnId, status, amountSantim, returnedSantim, reversedSantim]
+      properties:
+        returnId: { type: string, format: uuid }
+        status:
+          type: string
+          enum: [PENDING, DONE, FAILED]
+          description: >-
+            DONE: every refund reached telebirr. FAILED: every refund has finished and at least one was refused (some
+            may still have succeeded: see returnedSantim). PENDING: anything else, including a refund finance is
+            settling by hand.
+        amountSantim: { type: integer }
+        returnedSantim: { type: integer, minimum: 0, description: Confirmed sent back to telebirr }
+        reversedSantim:
+          type: integer
+          minimum: 0
+          description: >-
+            Back in the DROP balance. It can trail a refused refund while the balance is at its 200000 hard ceiling.
 
     Claim:
       type: object
