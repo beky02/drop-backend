@@ -127,7 +127,8 @@ async def test_refund_is_matched_under_its_locks(pay: PayRig) -> None:
         )
         await conn.execute(
             text(
-                "UPDATE return_refunds SET status = 'SUCCEEDED', finished_at = clock_timestamp() WHERE id = :i"
+                "UPDATE return_refunds SET status = 'SUCCEEDED', finished_at = clock_timestamp() "
+                "WHERE id = :i"
             ),
             {"i": refund.id},
         )
