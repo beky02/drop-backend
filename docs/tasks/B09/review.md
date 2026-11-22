@@ -1,6 +1,6 @@
 # B09 — review of `task/B09` at 8c3b4ca (22 Nov 2026)
 
-**Status: not mergeable until §5 is done.** §2 was decided by the user on 22 Nov 2026: **option A for all of R1–R8**.
+**Status: superseded by [review-2.md](review-2.md): the fixes were re-reviewed at f1f63be and are not enough.** §2 was decided by the user on 22 Nov 2026: **option A for all of R1–R8**.
 §3 needed no decision and is fixed in the same pass. Don't merge, don't sync contract 0.7.0 to drop-frontend, and keep
 `TOPUP_ENABLED` OFF.
 

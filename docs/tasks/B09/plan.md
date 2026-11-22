@@ -348,7 +348,8 @@ These supersede the decisions named; everything else in §0 stands.
 
 ### Calls made while implementing R1–R7 and X1–X15
 
-None changes an approved option. Each is listed in the report.
+Each is listed in the report. **Corrected after the second review:** D31 narrows R5-A and D36 touches R6, so both
+go back to the user (`review-2.md` R9, R10).
 
 | # | Question | What was done |
 |---|---|---|

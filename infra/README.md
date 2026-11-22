@@ -132,7 +132,8 @@ risk entirely; that's a B12 decision.
   it could still queue jobs. Deploys with a new worker can drop jobs queued as pickle by an older one: the crons
   re-create them.
 - **Postgres.** The worker's pool is 16 + `RECONCILE_CONCURRENCY` + 8 connections at most.
-- **Capacity.** One worker asks about `RECONCILE_CONCURRENCY` × 45 s ÷ telebirr's latency orders a minute
+- **Capacity** (wrong at f1f63be, see `docs/tasks/B09/review-2.md` Y3: measured far lower with a backlog). One
+  worker asks about `RECONCILE_CONCURRENCY` × 45 s ÷ telebirr's latency orders a minute
   (24 at 300 ms: about 3,600). Alert on `topups.reconcile_backlog`: past it a lost notify takes longer than
   5 minutes. `TELEBIRR_TIMEOUT_S` above 9 shortens the 45 s (every lease must end before the next tick).
 - **Alerts.** Sentry messages `finance case: …`, `reconciliation backlog`, `settlement reconcile incomplete`,
