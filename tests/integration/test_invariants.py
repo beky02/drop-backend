@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.money import Santim
 from app.modules.invariants.interface import SQL_CHECKS, Violation, check_all
 from app.modules.lifecycle.interface import CommandContext, apply_command, lock, write_command_audit
-from app.modules.wallet.interface import LedgerType, RefType, credit, get_balance
+from app.modules.wallet.interface import LedgerType, RefType, credit, debit, get_balance
 from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, db_now_ms, snapshot, tx
 from app.shared.ids import uuid7
 from tests._db import (
@@ -22,6 +22,7 @@ from tests._db import (
     DbUrls,
     admin_truncate,
     approved_adjustment,
+    fail_return_refund,
     insert_paid_topup_order,
     insert_user,
 )
@@ -63,6 +64,8 @@ async def _tamper(
             "drops": ("drops_terms_frozen", "drops_status_guard"),  # B07: the status guard (0005)
             "free_tokens": ("free_tokens_restore_link",),  # B07
             "admin_approvals": ("admin_approvals_write_guard",),  # B07
+            "payment_events": ("payment_events_append_only",),  # B09
+            "return_refunds": ("return_refunds_write_guard",),  # B09
         }
         for trig in guards.get(table, ()):
             await conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trig}"))
@@ -314,6 +317,15 @@ def test_every_sql_check_has_a_detection_test() -> None:
         "refund_without_cancel",
         "restored_token_link",
         "admin_adjustment_unapproved",
+        # B09
+        "topup_credit_missing",
+        "paid_without_evidence",
+        "refund_projection_mismatch",
+        "refund_over_order",
+        "return_total_mismatch",
+        "return_debit_link",
+        "return_reversal_missing",
+        "refunded_and_reversed",
     }
     assert set(SQL_CHECKS) == tested
 
@@ -677,3 +689,166 @@ async def test_detects_admin_adjustment_without_a_matching_approval(
         {"id": approval},
     )
     assert set(await _kinds(readonly_engine)) == {"admin_adjustment_unapproved"}
+
+
+# ---------------------------------------------------------------- B09: payments
+async def _returning(engine: AsyncEngine) -> dict[str, uuid.UUID]:
+    """A healthy history: a credited ETB 50 top-up and a return of ETB 30 from it, queued and debited."""
+    ids = {"return": uuid7(), "refund": uuid7()}
+    async with tx(engine) as conn:
+        user = uuid.UUID(await insert_user(conn))
+        order = await insert_paid_topup_order(conn, user, 5000)
+        await credit(
+            conn, user, Santim(5000), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, order, f"topup:{order}"
+        )
+        await conn.execute(
+            text("INSERT INTO wallet_returns (id, user_id, amount_santim) VALUES (:id, :u, 3000)"),
+            {"id": ids["return"], "u": user},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO return_refunds (id, kind, return_id, order_id, user_id, amount_santim) "
+                "VALUES (:id, 'RETURN', :r, :o, :u, 3000)"
+            ),
+            {"id": ids["refund"], "r": ids["return"], "o": order, "u": user},
+        )
+        entry = await debit(
+            conn,
+            user,
+            Santim(3000),
+            LedgerType.RETURN_TO_TELEBIRR_DEBIT,
+            RefType.RETURN,
+            ids["refund"],
+            f"return:{ids['refund']}",
+        )
+    return {**ids, "user": user, "order": order, "debit": entry.id}
+
+
+async def _case(engine: AsyncEngine, kind: str, subject: uuid.UUID) -> None:
+    async with tx(engine) as conn:
+        await conn.execute(
+            text("INSERT INTO finance_cases (id, kind, subject_id) VALUES (:id, :k, :s)"),
+            {"id": uuid7(), "k": kind, "s": subject},
+        )
+
+
+async def test_healthy_return_has_no_violations(
+    app_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    await _returning(app_engine)
+    assert await _kinds(readonly_engine) == {}
+
+
+async def test_detects_paid_order_without_credit(
+    app_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    async with tx(app_engine) as conn:
+        await insert_paid_topup_order(conn, await insert_user(conn), 1000)
+    assert set(await _kinds(readonly_engine)) == {"topup_credit_missing"}
+
+
+async def test_detects_over_cap_order_without_refund(
+    app_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    async with tx(app_engine) as conn:
+        await insert_paid_topup_order(conn, await insert_user(conn), 1000, outcome="OVER_CAP")
+    assert set(await _kinds(readonly_engine)) == {"topup_credit_missing"}
+
+
+async def test_detects_paid_without_evidence(
+    app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    await _returning(app_engine)
+    await _tamper(migrator_engine, "payment_events", "UPDATE payment_events SET signature_valid = false")
+    assert set(await _kinds(readonly_engine)) == {"paid_without_evidence"}
+
+
+async def test_detects_refund_projection_mismatch(
+    app_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    ids = await _returning(app_engine)
+    async with tx(app_engine) as conn:
+        await conn.execute(
+            text("UPDATE topup_orders SET refunded_santim = 100 WHERE id = :o"), {"o": ids["order"]}
+        )
+    assert set(await _kinds(readonly_engine)) == {"refund_projection_mismatch"}
+
+
+async def test_detects_refund_over_order(
+    app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    ids = await _returning(app_engine)
+    await _tamper(
+        migrator_engine,
+        "return_refunds",
+        "UPDATE return_refunds SET amount_santim = 5001 WHERE id = :id",
+        {"id": ids["refund"]},
+    )
+    found = set(await _kinds(readonly_engine))
+    assert found == {"refund_over_order", "return_total_mismatch", "return_debit_link"}
+
+
+async def test_detects_return_without_refunds(app_engine: AsyncEngine, readonly_engine: AsyncEngine) -> None:
+    ids = await _returning(app_engine)
+    async with tx(app_engine) as conn:
+        await conn.execute(
+            text("INSERT INTO wallet_returns (id, user_id, amount_santim) VALUES (:id, :u, 700)"),
+            {"id": uuid7(), "u": ids["user"]},
+        )
+    assert set(await _kinds(readonly_engine)) == {"return_total_mismatch"}
+
+
+async def test_detects_refund_without_debit(app_engine: AsyncEngine, readonly_engine: AsyncEngine) -> None:
+    ids = await _returning(app_engine)
+    return_id = uuid7()
+    async with tx(app_engine) as conn:
+        await conn.execute(
+            text("INSERT INTO wallet_returns (id, user_id, amount_santim) VALUES (:id, :u, 700)"),
+            {"id": return_id, "u": ids["user"]},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO return_refunds (id, kind, return_id, order_id, user_id, amount_santim) "
+                "VALUES (:id, 'RETURN', :r, :o, :u, 700)"
+            ),
+            {"id": uuid7(), "r": return_id, "o": ids["order"], "u": ids["user"]},
+        )
+    assert set(await _kinds(readonly_engine)) == {"return_debit_link"}
+
+
+async def test_detects_failed_refund_without_reversal(
+    app_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    ids = await _returning(app_engine)
+    async with tx(app_engine) as conn:
+        await fail_return_refund(conn, ids["refund"])
+    assert set(await _kinds(readonly_engine)) == {"return_reversal_missing"}
+    await _case(app_engine, "REVERSAL_BLOCKED", ids["refund"])  # waiting for room (plan D23) is not a bug
+    assert await _kinds(readonly_engine) == {}
+
+
+async def test_detects_unlinked_reversal_and_double_payment(
+    app_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    ids = await _returning(app_engine)
+    async with tx(app_engine) as conn:
+        await fail_return_refund(conn, ids["refund"])
+        back = await credit(
+            conn,
+            ids["user"],
+            Santim(3000),
+            LedgerType.RETURN_REVERSAL,
+            RefType.RETURN,
+            ids["refund"],
+            f"return-reversal:{ids['refund']}",
+            reverses=ids["debit"],
+        )
+    assert "return_debit_link" in await _kinds(readonly_engine)  # booked, but the refund doesn't say so
+    async with tx(app_engine) as conn:
+        await conn.execute(
+            text("UPDATE return_refunds SET reversal_entry_id = :e WHERE id = :id"),
+            {"e": back.id, "id": ids["refund"]},
+        )
+    assert await _kinds(readonly_engine) == {}
+    await _case(app_engine, "REFUND_AFTER_FAILURE", ids["refund"])  # telebirr says it paid it too
+    assert set(await _kinds(readonly_engine)) == {"refunded_and_reversed"}
