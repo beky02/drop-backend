@@ -415,7 +415,7 @@ async def test_refund_reported_before_it_settled_is_never_credited(pay: PayRig, 
     if settled_by == "notify":
         assert (await pay.hook(notify)).status_code == 200
     else:
-        await pay.age_order(order, 3600)
+        await pay.age_order(order, 14 * 60)  # due, and not late as well (B09e)
         assert await pay.reconcile() == 1
     await worker_tick(pay)
     stored = await pay.stored_order(order)

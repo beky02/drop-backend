@@ -23,6 +23,8 @@ and any retry that would hand out a sheet, runs every check (flag, break, exclus
 telebirr call and again after it. The key is bound to the order before the call (`idempotency_claims`). A stored
 201 replays as stored (rule 5), except that its sheet is null unless it is payable and allowed now (R9-A, B09e:
 rule 5's one exception, for that field only). A copy the client kept still depends on telebirr's expiry (Q2b).
+A payment made after the expiry is credited, or waits, and opens one PAYMENT_LATE case. Its time is the query's
+`paidAt`, or the notify's `notifyTime` (the case's code says which: Q3). An answer with no time opens none.
 
 **Per-user limits on new orders** (R4): 5 in 15 minutes and 20 in an Addis day, counted in the database.
 

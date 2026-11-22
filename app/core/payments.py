@@ -126,6 +126,12 @@ def payable(created_at: int, now: int) -> bool:
     return require_int(now, "now") < payable_until(created_at)
 
 
+def paid_late(created_at: int, paid_at: int) -> bool:
+    """Whether a payment was made after the sheet's expiry, by telebirr's own time (M2-L7). It changes no
+    money: a late payment is still credited, or waits, and a person looks (R5)."""
+    return require_int(paid_at, "paid_at") > payable_until(created_at)
+
+
 def reserves_since(now: int) -> int:
     """A PENDING order created after this still holds room under the cap (ADR-016)."""
     return require_int(now, "now") - RESERVE_FOR_MS

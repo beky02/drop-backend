@@ -212,5 +212,6 @@ async def _payment(engine: AsyncEngine, event: NotifyEvent, event_id: uuid.UUID)
         trade_no=event.trade_no,
         event_id=event_id,
         from_query=False,
+        paid_at=event.notified_at,
     )
     await settle(engine, payment)

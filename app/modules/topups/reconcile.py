@@ -112,6 +112,7 @@ async def _check(engine: AsyncEngine, telebirr: TelebirrPort, claimed: _Claimed,
                     trade_no=answer.trade_no,
                     event_id=event_id,
                     from_query=True,
+                    paid_at=answer.paid_at,
                 )
                 await retry_busy(partial(settle, engine, payment))
         await retry_busy(partial(_move_on, engine, claimed, due))

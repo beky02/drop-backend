@@ -2,6 +2,7 @@
 
 In one transaction: wallet lock → order lock → `core.payments.decide_payment` → PAID with its evidence, and
 the credit or (no room under the cap, ADR-016) WAITING. A credit commits with its order or not at all (0008).
+A payment made after the sheet's expiry is settled the same way, plus one case (B09e).
 A repeat finds the order PAID and changes nothing; the ledger key `topup:<order id>` and the unique index on
 the credit's ref are the backstops.
 
@@ -31,6 +32,7 @@ from app.core.payments import (
     cap_used,
     contradicts_paid,
     decide_payment,
+    paid_late,
     reserves_since,
     topup_room,
 )
@@ -61,6 +63,7 @@ class Payment:
     trade_no: str | None
     event_id: uuid.UUID
     from_query: bool
+    paid_at: datetime | None  # a query's `paidAt`; a notify has only its `notifyTime`
 
 
 async def occupied(
@@ -143,6 +146,20 @@ async def _mark_paid(
     return True
 
 
+async def _flag_late(conn: AsyncConnection, order: Row[Any], payment: Payment, cases: Cases) -> None:
+    """M2-L7: judged only on the message that made it PAID, so a resend about a payment in time isn't late."""
+    if payment.paid_at is None or not paid_late(to_ms(order.created_at), to_ms(payment.paid_at)):
+        return
+    await cases.open(
+        conn,
+        CaseKind.PAYMENT_LATE,
+        order.id,
+        user_id=order.user_id,
+        amount_santim=int(order.amount_santim),
+        code="PAID_AT" if payment.from_query else "NOTIFY_TIME",
+    )
+
+
 async def _take_money(
     conn: AsyncConnection,
     order: Row[Any],
@@ -166,6 +183,7 @@ async def _take_money(
         )
         await repo.stop_checking(conn, order.id)
         return "NOOP"
+    await _flag_late(conn, order, payment, cases)
     if action == "CREDIT":
         await credit(
             conn,

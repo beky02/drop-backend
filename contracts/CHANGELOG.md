@@ -10,6 +10,7 @@
   On null say "this top-up can't be paid now" and poll the order: its replayed `status` can be old.
 
 **Changed**
+- A payment made after `payableUntil` is still credited (or waits) and is now flagged to finance.
 - `TopupOrder.telebirrPayload` values are strings (it was "any object"; the server always sent strings).
   **Frontend:** regenerate types.
 

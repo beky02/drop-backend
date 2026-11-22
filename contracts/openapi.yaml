@@ -770,8 +770,8 @@ paths:
       tags: [wallet]
       summary: Create a telebirr top-up order (B2/B3)
       description: >-
-        Creates an order and returns the payload for the telebirr payment sheet. The sheet can be paid until
-        `payableUntil` (15 minutes after the order was created). **A top-up can't be returned to telebirr:** say so
+        Creates an order and returns the payload for the telebirr payment sheet. We ask telebirr to take no payment
+        after `payableUntil` (15 minutes after the order was created). **A top-up can't be returned to telebirr:** say so
         before the sheet opens. Nothing is credited here and the client never decides success: after the sheet
         closes, poll `GET /wallet/topups/{orderId}`. The balance is credited when telebirr confirms the payment, by
         its notify or, for 24 hours after the order was created, normally within 5 minutes by the server asking
@@ -1722,7 +1722,10 @@ components:
         payableUntil:
           type: string
           format: date-time
-          description: The payment sheet can't be paid after this
+          description: >-
+            Don't open or reopen the payment sheet after this, on the server's clock. We ask telebirr to refuse a
+            payment after it (not yet confirmed by telebirr). One made later anyway is still credited, or waits for
+            room, and is flagged to finance.
         telebirrPayload:
           type: [object, "null"]
           additionalProperties: { type: string }

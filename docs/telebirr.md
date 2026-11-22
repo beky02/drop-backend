@@ -13,7 +13,7 @@ Source docs: Ethio Telecom developer portal (developer.ethiotelecom.et) — mini
 |---|---|---|
 | 1 | Exact mini-app auth bridge method + server exchange endpoint and fields | |
 | 2 | Payment bridge method, order payload fields, signing algorithm and key format | |
-| 3 | Notify payload fields, signature header, retry policy | |
+| 3 | Notify payload fields, signature header, retry policy. Which field is the time the payment was made? (`notifyTime` is when the notify was sent: until this is answered a payment in the last seconds can be flagged PAYMENT_LATE) | |
 | 2b | **Launch blocker:** does create order take an expiry, and does telebirr refuse every payment after it? B09 sends 15 minutes; without it a payment sheet outlives the flag, a break and an exclusion (review R5) | |
 | 2a | Create order: may `merch_order_id` contain hyphens (ours is a UUID)? | |
 | 3a | **Launch blocker:** are query and settlement answers signed, and how are they bound to our request (a type and our nonce, or something equivalent)? Until then only answers signed as the answer to that request move money (B09 D8, review X7) | |
