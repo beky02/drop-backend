@@ -1,16 +1,16 @@
 # B09e — Contract made true, and payment sheets — report
 
 **Date:** 22 Nov 2026, from 21:18 · **Branch:** `task/B09e` from `main` 6137c5b · **Contract:** 0.8.0 → 0.9.0
-(breaking) · **Decision:** R9 = A · **Migration:** none · **Dependencies:** none · **Not pushed, not merged**
-(no remote, so no PR)
+(breaking) · **Decision:** R9 = A · **Migration:** none · **Dependencies:** none · **Merged to local `main` by
+the user's instruction as it stood (partly met, verify not green), not pushed** (no remote, so no PR)
 
 **Status: partly met. Criteria 1 and 2 are met. 3, 4 and 5 are not. Don't sync the contract to drop-frontend.**
 The one review found five false sentences and seven holes in the schema test. Under the spec's one-pass rule they
 are listed as [B09h](../B09h/spec.md), not fixed here, and the "don't sync" notes stay.
 
 **`make verify` is not green:** exit 2 at 54e435b, with 2,832 passed and 2 failed (both bid timing guards). Both
-pass alone here with the same numbers as on `main`. A second full run didn't fit in the hour. Run it on a quiet
-machine, on mains power, before any merge.
+pass alone here, as they do on `main` (numbers below). A second full run didn't fit in the hour, and none was run
+before the merge. One is still owed, on a quiet machine on mains power: B09h's criterion 4.
 
 ## In plain words
 - A retried top-up no longer hands out its payment sheet when top-ups are off, the user is on a break, excluded or
