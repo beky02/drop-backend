@@ -327,3 +327,17 @@ and `deadlineAt` / `pausedTotalMs`. The schema wins (as in B07 D12); nothing to 
   every socket.
 - **drop-frontend:** contract 0.6.0 and every item marked **Frontend** in the CHANGELOG.
 - **If refetch load on cancel turns out to matter:** D13's alternative.
+
+## 7. After approval: changes found by the tests (22 Nov 2026)
+
+Each came from a test failing on the real stack; each is fixed, tested and in ADR-014.
+
+| # | Found by | Problem | Change |
+|---|---|---|---|
+| D30 | `test_opted_out_bidder_has_phone_mask_null` | A cached snapshot kept a bidder's mask after they opted out: an opt-out sends no drop event, so the epoch never moved, and on a quiet or finished drop the cache could serve the number for as long as anyone watched (rule 11). | The cache serves new sockets only `GATEWAY_SNAPSHOT_CACHE_MS` (1 s) after its read began. An opt-out reaches new snapshots within a second; the contract says "within about a second". A connect storm still costs one read per second per drop. |
+| D31 | `test_slow_reader_closed_1013` | Messages already buffered come out of redis-py's `get_message` without yielding, so a burst filled every socket's queue before any sender ran and healthy clients were closed as slow (1013). | The feed reader yields after every message; only a client that really reads slowly fills its queue. |
+| D32 | the 5,000-socket run | 70 of 5,000 ticket redemptions timed out at the limiter's 100 ms Redis budget (`REDIS_OP_TIMEOUT_MS`) during the connect storm, and were refused with 1013. | Tickets get `LIVE_REDIS_TIMEOUT_MS` (1 s) for issue and redeem. The API's Redis client socket timeout is the longer of the two; the limiter still bounds its own calls at 100 ms. |
+
+Also during implementation, without a decision attached: the gateway's ticket redemption runs before the
+socket is admitted (so a refused ticket never costs a session read); the feed is one pub/sub connection per
+process with confirmed subscriptions and pings (§3.5); `/readyz` is the LB health check.

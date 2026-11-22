@@ -73,3 +73,26 @@ risk entirely; that's a B12 decision.
   `engine_id`; every transition it writes is audited with that id (`audit_log.data.engineId`), so a failover is
   visible in both. Alert on `engine_action_busy` (lock timeouts) and on close drift (`drop.closed` audit
   `driftMs`; TDD §10.2: alert above 1 s). B12 adds the dashboards and the failover runbook.
+
+## Live gateway (B08, ADR-014)
+
+- **Command** (same image as the API):
+  `uvicorn app.entrypoints.gateway:app --host 0.0.0.0 --port 8001 --no-proxy-headers --no-access-log
+  --ws-per-message-deflate false --ws-max-size 4096`. No proxy headers: the app reads `X-Forwarded-For` itself
+  through `TRUSTED_PROXY_IPS` (ADR-011). No access log: it would print `?ticket=…`. No per-message deflate: it
+  would compress every message once per socket (more CPU than the fan-out). 4096 bytes: the protocol's limit.
+- **Routing.** The load balancer sends `/v1/live` (WebSocket upgrade) to the gateways and everything else to the
+  API. Its idle timeout must be longer than uvicorn's 20 s WebSocket ping. Health: `/healthz` (liveness) and
+  `/readyz` (503 while the gateway's Redis feed is down: send new sockets to another gateway). `LIVE_WS_URL` (in
+  the API's environment) is the public `wss://` URL of `/v1/live`; staging and production refuse anything else.
+- **Database.** `GATEWAY_DATABASE_URL` is the `drop_readonly` role **on the primary**, never a replica: a lagging
+  replica would serve snapshots older than the stream after them. The pool is `GATEWAY_READ_CONCURRENCY` + 2
+  (+ 2 overflow) connections per process. Production refuses the dev default.
+- **Redis.** One pub/sub connection per gateway process (plus a small pool for tickets). Check
+  `client-output-buffer-limit pubsub` (default 32 MB hard, 8 MB over 60 s): a gateway that falls that far behind
+  is cut by Redis; it then resyncs every socket, or closes them with 1013 if Redis stays away longer than
+  `GATEWAY_FEED_GRACE_MS`. Watch `live_feed_down` / `live_feed_lost` / `live_slow_client_closed` in the logs.
+- **Sizing.** Measured on the development laptop: one process holds 5,000 sockets at 50 bids/s with commit →
+  client p95 387 ms at about a third of a core (`build/gateway_fanout.json`). Per process at most
+  `GATEWAY_MAX_SOCKETS` (20,000) sockets; B12 measures 20,000 viewers at 200 bids/s.
+- **Shutdown.** uvicorn closes sockets with 1012; clients reconnect (with a new ticket) to another gateway.

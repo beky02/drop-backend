@@ -23,3 +23,9 @@ Writes run in one tx: lock the `users` row (`FOR NO KEY UPDATE`, so join/bid ins
 **B06:** `bid_identity(conn, user_id) -> BidIdentity(handle, phone_mask)`: what other users see of a bidder.
 `phone_mask` (`+251 9•• ••• •NN`) only if `show_masked_phone` is on, else None; the MSISDN never leaves this
 module. `/me/*` writes share one per-user rate limit (ADR-011).
+
+**B08:** `public_identities(conn, user_ids) -> {user_id: BidIdentity}`: `bid_identity` for many users at once
+(a live snapshot's bidders and leader), with each user's **current** opt-in; unknown ids left out. The live
+gateway serves a cached snapshot for at most `GATEWAY_SNAPSHOT_CACHE_MS` (1 s), so an opt-out reaches new
+snapshots within a second. `active_user_ids(conn, user_ids)`: the ACTIVE ones (the gateway's session recheck).
+Neither returns an MSISDN.

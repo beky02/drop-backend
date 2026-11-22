@@ -39,9 +39,10 @@ Minor bump (README rule: breaking while < 1.0). B08 implements the WebSocket gat
   gets none. A `you` can arrive before the `bid` it follows (a `bid` may wait up to 200 ms to be coalesced).
   **Frontend:** after joining while watching, send `sub` again to get your `you`.
 - `registered`: at most one per second per drop, with the count read when it is sent.
-- `snapshot`: `recentBids` are the last 20 bids, oldest first; masks follow each bidder's current choice (one who
-  opted out shows `null` on every bid, also earlier ones); `leaderHandle` is null on a CANCELLED drop; a drop whose
-  prize was delivered or forfeited still shows AWARDED.
+- `snapshot`: `recentBids` are the last 20 bids, oldest first; masks follow each bidder's current choice within
+  about a second (one who opted out shows `null` on every bid, also earlier ones; `bid` messages already sent keep
+  the mask they had); `leaderHandle` is null on a CANCELLED drop; a drop whose prize was delivered or forfeited
+  still shows AWARDED.
 - `serverTime` is the server's estimate of the database clock (which decides every deadline).
 - **Frontend:** on `cancelled` and `postponed`, refetch `GET /drops/{id}/me` and the wallet after a random 0–2 s
   delay, so that thousands of clients don't refetch in the same instant.

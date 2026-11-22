@@ -102,7 +102,7 @@
         "registeredCount": { "type": "integer" },
         "leaderHandle": { "type": ["string", "null"], "description": "The last bidder; null before the first bid and on a CANCELLED drop" },
         "leaderPhoneMask": { "type": ["string", "null"], "description": "Only if the leader opted in" },
-        "recentBids": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/bidRow" }, "description": "The last 20 bids, oldest first. Masks follow each bidder's current choice: one who opted out shows null on every bid." },
+        "recentBids": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/bidRow" }, "description": "The last 20 bids, oldest first. Masks follow each bidder's current choice (within about a second): one who opted out shows null on every bid." },
         "isRegistered": { "type": "boolean", "description": "false = spectator: hide the bid bar, show 'Watch live'" }
       }
     },

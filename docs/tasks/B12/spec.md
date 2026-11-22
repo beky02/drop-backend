@@ -72,3 +72,19 @@ Prove the system meets TDD §10 targets and is safe to pilot.
   - Optional: a 0005-style trigger that `deadline_at` never decreases (today the code and `core.clock` keep it so;
     test helpers that backdate times would need the migrator role).
   - Redis TLS (`rediss://`) for the private `user:<id>` events if Redis is reachable beyond the app's network.
+
+- From B08 (22 Nov 2026):
+  - Fan-out here: 5,000 sockets on one drop at 50 bids/s, one gateway process → commit → client p95 387 ms (p50
+    185, p99 442), a third of a core (`build/gateway_fanout.json`). Rerun `tests/concurrency/
+    test_gateway_fanout_load.py` at 20,000 sockets and 200 bids/s (`DROP_FANOUT_SOCKETS`, `DROP_FANOUT_RATE`,
+    `DROP_FANOUT_S`, `DROP_FANOUT_CLIENTS`, `DROP_FANOUT_GATEWAYS` for two or more gateway processes) on the target
+    hardware. If CPU runs short: frame each message once and write the same bytes to every socket.
+  - Chaos: kill a gateway (every client reconnects with a new ticket: a `POST /live/ticket` storm, rate limited
+    per user; snapshots are shared per drop, `you` reads are not); restart Redis (each gateway resyncs within
+    `GATEWAY_FEED_GRACE_MS` or closes everyone with 1013); a Redis `client-output-buffer-limit pubsub` cut.
+  - The load balancer: WebSocket upgrade on `/v1/live`, an idle timeout above uvicorn's 20 s ping, `/readyz` as
+    the health check (503 while a gateway's feed is down), `LIVE_WS_URL` = the public `wss://` URL.
+  - OpenTelemetry for the gateway: sockets, subscriptions, fan-out lag (relay publish → send), coalescing ratio,
+    resyncs, close codes, `live_slow_client_closed`, ticket issue/redeem failures.
+  - Ticket storms: 5,000 connects took 0.8 s here with `LIVE_REDIS_TIMEOUT_MS` 1 s (at the limiter's 100 ms, 70
+    of 5,000 redemptions timed out). Check it at 20,000.

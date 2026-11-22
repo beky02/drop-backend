@@ -63,3 +63,9 @@ postponed drop is rescheduled as a **new** drop (plan D14, B07).
 - B07 review: `mark_cancelled(conn, drop_id, reason, now)` refuses a LIVE drop whose deadline has passed (the
   writer, not only the command check) and a reason with personal data; `cancel_reason` is final once set
   (`drops_cancel_reason_frozen`, 0005). POSTPONED drops are listed under `results`.
+
+**Live gateway** (B08, called by `modules/live`): `live_view(conn, drop_id) -> LiveDrop | None`, unlocked, inside
+the gateway's REPEATABLE READ snapshot: status, `start_at`, `started_at`, `deadline_at`, `paused_at`,
+`paused_total_ms`, `closed_at`, ladder, phases, entry fee, safety stop, `last_seq`, `leader_user_id`, and the DB
+clock of the same statement (`now`). None when REST would answer 404 (missing, DRAFT, no product image). It runs
+as the read-only role.

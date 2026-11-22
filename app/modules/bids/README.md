@@ -63,3 +63,9 @@ which is just under 200 bids/s. The p95 < 5 ms target (lock wait included) is no
 handle) and a cancel the bids to refund (`bids_for_refund`), both under the caller's drop lock. Final statuses
 never become LIVE again in the database either (migration 0005 `drops_status_guard`), so the status cache can't
 go stale.
+
+**B08:** `feed.recent_bids(conn, drop_id, limit=20)`: the drop's last bids, oldest first (`seq`, `user_id`, the
+hashed `handle`, `accepted_at`), for the live snapshot, unlocked, on the UNIQUE `(drop_id, seq)` index. The
+gateway builds the snapshot's `you` with `you_payload`, labelled with the snapshot's seq and leader. It forwards
+`bid` and `you` outbox payloads unchanged plus `serverTime`, coalescing `bid` per drop (at most one message per
+200 ms: `fromSeq` + `recentBids`) and never sending a socket a `you` older than its last.
