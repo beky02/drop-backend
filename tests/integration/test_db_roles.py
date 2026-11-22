@@ -15,14 +15,19 @@ pytestmark = pytest.mark.slow
 APPEND_ONLY = (
     "ledger_entries", "bids", "bid_attempts", "payment_events", "audit_log", "idempotency_keys",
     "admin_idempotency_keys", "wallet_returns", "finance_cases", "settlement_items",
+    "idempotency_claims",
 )  # fmt: skip
-KEYED = ("idempotency_keys", "admin_idempotency_keys")  # no `id` column
+KEYED = ("idempotency_keys", "admin_idempotency_keys", "idempotency_claims")  # no `id` column
 ALL_TABLES = (
     "users", "user_limits", "spend_counters", "products", "drops", "wallets", "ledger_entries",
     "registrations", "free_tokens", "bids", "bid_attempts", "idempotency_keys", "topup_orders",
     "payment_events", "awards", "prize_claims", "claim_contact_attempts", "audit_log", "outbox",
     "feature_flags", "deployment", "auth_sessions", "refresh_tokens", "admin_idempotency_keys",
     "admin_approvals", "wallet_returns", "return_refunds", "finance_cases", "settlement_items",
+    "webhook_messages", "idempotency_claims",
+)  # fmt: skip
+BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, references or stored responses
+    "payment_events", "topup_orders", "return_refunds", "settlement_items", "idempotency_keys",
 )  # fmt: skip
 
 
@@ -133,8 +138,7 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
             )
         )
         ro = {str(t): str(p) for t, p in ro_rows}
-    # B09 (0006, plan D11): payment_events is granted by column (test_readonly_cannot_read_payment_bodies)
-    assert ro == dict.fromkeys([t for t in ALL_TABLES if t != "payment_events"], "SELECT")
+    assert ro == dict.fromkeys([t for t in ALL_TABLES if t not in BY_COLUMN], "SELECT")
     for t in APPEND_ONLY:
         assert app[t] == "INSERT,SELECT", t
     for t in ("registrations", "prize_claims"):
@@ -145,6 +149,7 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
         assert app[t] == "INSERT,SELECT,UPDATE", t
     assert app["admin_approvals"] == "INSERT,SELECT,UPDATE"  # B07: PENDING → APPROVED / EXPIRED; no DELETE
     assert app["return_refunds"] == "INSERT,SELECT,UPDATE"  # B09: forward-only by trigger; no DELETE
+    assert app["webhook_messages"] == "INSERT,SELECT,UPDATE"  # B09 (0007): a copy counter; no DELETE
     assert set(app) == set(ALL_TABLES)
     assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())
 

@@ -21,9 +21,9 @@ from tests._db import (
     DbUrls,
     approved_adjustment,
     fail_return_refund,
-    insert_return_refund,
     insert_user,
     mark_order_paid,
+    seed_return_refund,
     set_test_flags,
 )
 
@@ -131,13 +131,13 @@ async def _paid_history(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, d
     """With the flags ON: a balance, an entry fee, a bid and a return; then every flag OFF again."""
     await set_test_flags(urls, PAID_BIDDING_ENABLED=True, TOPUP_ENABLED=True)
     user_id = await _user(engine, balance=5000)
+    refund = await seed_return_refund(urls, user_id, 300)  # B09 (0006)
     async with tx(engine) as conn:
         now = await db_now(conn)
         entry = await spend(
             conn, user_id, S(1000), LedgerType.ENTRY_FEE_DEBIT, RefType.REGISTRATION, uuid7(), "entry:d1", now
         )
         bid = await spend(conn, user_id, S(200), LedgerType.BID_DEBIT, RefType.BID, uuid7(), "bid:b1", now)
-        refund = await insert_return_refund(conn, user_id, 300)  # B09 (0006)
         ret = await debit(
             conn, user_id, S(300), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, refund, "r1"
         )
@@ -172,10 +172,7 @@ async def test_returns_and_admin_adjustments_succeed_when_off(
     app_engine: AsyncEngine, clean_db: DbUrls
 ) -> None:
     user_id = await _user(app_engine, balance=5000)
-    await set_test_flags(clean_db, TOPUP_ENABLED=True)  # only to create the top-up being returned (B09, 0006)
-    async with tx(app_engine) as conn:
-        refund = await insert_return_refund(conn, user_id, 300)
-    await set_test_flags(clean_db, TOPUP_ENABLED=False)
+    refund = await seed_return_refund(clean_db, user_id, 300)  # the top-up being returned (B09, 0006)
     async with tx(app_engine) as conn:
         await debit(conn, user_id, S(300), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, refund, "r2")
         # B07: an adjustment needs a two-admin approval (migration 0005), never a flag

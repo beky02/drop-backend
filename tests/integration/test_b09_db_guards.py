@@ -19,8 +19,9 @@ from tests._db import (
     fail_return_refund,
     insert_paid_topup_order,
     insert_payment_event,
-    insert_return_refund,
     insert_user,
+    seed_paid_order,
+    seed_return_refund,
 )
 
 pytestmark = pytest.mark.slow
@@ -112,10 +113,9 @@ async def test_paid_needs_evidence(app_engine: AsyncEngine, evidence: str) -> No
 
 
 @pytest.mark.parametrize("change", ["credit_outcome = 'OVER_CAP'", "client_key = 'k2', request_hash = :h"])
-async def test_order_payment_facts_are_frozen(app_engine: AsyncEngine, change: str) -> None:
+async def test_order_payment_facts_are_frozen(app_engine: AsyncEngine, clean_db: DbUrls, change: str) -> None:
     user = await _user(app_engine)
-    async with tx(app_engine) as conn:
-        order = await insert_paid_topup_order(conn, user, 1000)
+    order = await seed_paid_order(clean_db, user, 1000)
     params: dict[str, object] = {"id": order}
     if ":h" in change:
         params["h"] = b"\x01" * 32
@@ -137,10 +137,10 @@ async def test_over_cap_order_cannot_be_credited(app_engine: AsyncEngine) -> Non
 
 # ---------------------------------------------------------------- returns
 @pytest.mark.parametrize("what", ["no_refund", "other_amount", "other_user", "sent", "second_debit"])
-async def test_return_debit_needs_refund(app_engine: AsyncEngine, what: str) -> None:
+async def test_return_debit_needs_refund(app_engine: AsyncEngine, clean_db: DbUrls, what: str) -> None:
     user, other = await _user(app_engine, 5000), await _user(app_engine, 5000)
+    refund = await seed_return_refund(clean_db, other if what == "other_user" else user, 1000)
     async with tx(app_engine) as conn:
-        refund = await insert_return_refund(conn, other if what == "other_user" else user, 1000)
         if what == "sent":
             await conn.execute(
                 text("UPDATE return_refunds SET status = 'SENT', attempts = 1 WHERE id = :id"), {"id": refund}
@@ -159,10 +159,11 @@ async def test_return_debit_needs_refund(app_engine: AsyncEngine, what: str) -> 
 
 
 @pytest.mark.parametrize("what", ["queued", "sent", "succeeded", "review", "other_refund"])
-async def test_reversal_needs_failed_refund(app_engine: AsyncEngine, what: str) -> None:
+async def test_reversal_needs_failed_refund(app_engine: AsyncEngine, clean_db: DbUrls, what: str) -> None:
     user = await _user(app_engine, 5000)
+    refund = await seed_return_refund(clean_db, user, 1000)
+    second = await seed_return_refund(clean_db, user, 1000)
     async with tx(app_engine) as conn:
-        refund = await insert_return_refund(conn, user, 1000)
         entry = await debit(conn, user, S(1000), RETURN, RefType.RETURN, refund, "r")
         steps = {"sent": ["SENT"], "succeeded": ["SENT", "SUCCEEDED"], "review": ["SENT", "REVIEW"]}
         for status in steps.get(what, []):
@@ -172,7 +173,7 @@ async def test_reversal_needs_failed_refund(app_engine: AsyncEngine, what: str) 
             )
         ref = refund
         if what == "other_refund":  # a FAILED refund of the same amount doesn't back another refund's debit
-            ref = await insert_return_refund(conn, user, 1000)
+            ref = second
             await fail_return_refund(conn, ref)
     with pytest.raises(DBAPIError) as err:
         async with tx(app_engine) as conn:
@@ -182,10 +183,10 @@ async def test_reversal_needs_failed_refund(app_engine: AsyncEngine, what: str) 
     _refused(err, "needs its failed refund")
 
 
-async def test_reversal_of_failed_refund_goes_through(app_engine: AsyncEngine) -> None:
+async def test_reversal_of_failed_refund_goes_through(app_engine: AsyncEngine, clean_db: DbUrls) -> None:
     user = await _user(app_engine, 5000)
+    refund = await seed_return_refund(clean_db, user, 1000)
     async with tx(app_engine) as conn:
-        refund = await insert_return_refund(conn, user, 1000)
         entry = await debit(conn, user, S(1000), RETURN, RefType.RETURN, refund, "r")
         await fail_return_refund(conn, refund)
         back = await credit(
@@ -215,10 +216,12 @@ async def test_reversal_of_failed_refund_goes_through(app_engine: AsyncEngine) -
         (["SENT", "REVIEW"], "status = 'SENT'"),
     ],
 )
-async def test_refund_forward_only(app_engine: AsyncEngine, path: list[str], change: str) -> None:
+async def test_refund_forward_only(
+    app_engine: AsyncEngine, clean_db: DbUrls, path: list[str], change: str
+) -> None:
     user = await _user(app_engine)
+    refund = await seed_return_refund(clean_db, user, 1000)
     async with tx(app_engine) as conn:
-        refund = await insert_return_refund(conn, user, 1000)
         for status in path:
             await conn.execute(
                 text("UPDATE return_refunds SET status = :s, attempts = 1 WHERE id = :id"),
@@ -233,7 +236,7 @@ async def test_refund_forward_only(app_engine: AsyncEngine, path: list[str], cha
 @pytest.mark.parametrize(
     "what", ["not_queued", "pending_order", "other_users_order", "over_cap_order", "over_cap_part"]
 )
-async def test_refund_insert_rules(app_engine: AsyncEngine, what: str) -> None:
+async def test_refund_insert_rules(app_engine: AsyncEngine, clean_db: DbUrls, what: str) -> None:
     user, other = await _user(app_engine), await _user(app_engine)
     order, return_id = uuid7(), uuid7()
     async with tx(app_engine) as conn:
@@ -245,7 +248,7 @@ async def test_refund_insert_rules(app_engine: AsyncEngine, what: str) -> None:
         else:
             owner = other if what == "other_users_order" else user
             outcome = "OVER_CAP" if what.startswith("over_cap") else "CREDITED"
-            order = await insert_paid_topup_order(conn, owner, 1000, outcome=outcome)
+            order = await seed_paid_order(clean_db, owner, 1000, outcome=outcome)
         await conn.execute(
             text("INSERT INTO wallet_returns (id, user_id, amount_santim) VALUES (:id, :u, 500)"),
             {"id": return_id, "u": user},
@@ -268,10 +271,9 @@ async def test_refund_insert_rules(app_engine: AsyncEngine, what: str) -> None:
     _refused(err, "refund")
 
 
-async def test_refund_room_never_exceeded(app_engine: AsyncEngine) -> None:
-    user = await _user(app_engine)
-    async with tx(app_engine) as conn:
-        order = await insert_paid_topup_order(conn, user, 1000)
+async def test_refund_room_never_exceeded(app_engine: AsyncEngine, clean_db: DbUrls) -> None:
+    user = await _user(app_engine, 5000)
+    order = await seed_paid_order(clean_db, user, 1000)
 
     async def refund(amount: int) -> uuid.UUID:
         return_id, refund_id = uuid7(), uuid7()
@@ -282,6 +284,7 @@ async def test_refund_room_never_exceeded(app_engine: AsyncEngine) -> None:
             )
             values = {"id": refund_id, "k": "RETURN", "r": return_id, "o": order, "u": user, "a": amount}
             await conn.execute(REFUND_INSERT, {**values, "s": "QUEUED"})
+            await debit(conn, user, S(amount), RETURN, RefType.RETURN, refund_id, f"r:{refund_id}")
         return refund_id
 
     first = await refund(700)

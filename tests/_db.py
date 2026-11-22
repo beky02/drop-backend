@@ -47,6 +47,8 @@ DATA_TABLES = (
     "ledger_entries",
     "wallets",
     "idempotency_keys",
+    "webhook_messages",  # B09 (0007)
+    "idempotency_claims",
     "settlement_items",  # B09
     "finance_cases",
     "return_refunds",
@@ -222,15 +224,19 @@ async def insert_payment_event(
     *,
     source: str = "notify.payment",
     valid: bool = True,
+    state: str | None = "PAID",
+    amount: int | None = None,
 ) -> uuid.UUID:
-    """A stored telebirr message about an order: what `→ PAID` must point at (0006)."""
+    """A stored telebirr message about an order: what `→ PAID` must point at (0006), saying PAID for the
+    order's amount (0007). `amount` defaults to the order's."""
     event_id = uuid7()
     await conn.execute(
         text(
-            "INSERT INTO payment_events (id, source, raw_body, signature_valid, merch_order_id) "
-            "VALUES (:id, :s, CAST('{}' AS jsonb), :v, :o)"
+            "INSERT INTO payment_events (id, source, raw_body, signature_valid, merch_order_id, "
+            "reported_state, reported_amount_santim) VALUES (:id, :s, CAST('{}' AS jsonb), :v, :o, :state, "
+            "coalesce(CAST(:a AS bigint), (SELECT amount_santim FROM topup_orders WHERE id = :o)))"
         ),
-        {"id": event_id, "s": source, "v": valid, "o": order_id},
+        {"id": event_id, "s": source, "v": valid, "o": order_id, "state": state, "a": amount},
     )
     return event_id
 
@@ -252,7 +258,8 @@ async def mark_order_paid(
 async def insert_paid_topup_order(
     conn: AsyncConnection, user_id: object, amount_santim: int, *, outcome: str = "CREDITED"
 ) -> uuid.UUID:
-    """A PAID top-up order (creating one needs TOPUP_ENABLED): what a TOPUP_CREDIT points at (0002, 0006)."""
+    """A PAID top-up order (creating one needs TOPUP_ENABLED): what a TOPUP_CREDIT points at (0002, 0006).
+    The caller books its outcome in the same transaction (0007), or use `seed_paid_order`."""
     order_id = uuid7()
     await conn.execute(
         text("INSERT INTO topup_orders (id, user_id, amount_santim, status) VALUES (:id, :u, :a, 'PENDING')"),
@@ -262,23 +269,48 @@ async def insert_paid_topup_order(
     return order_id
 
 
-async def insert_return_refund(conn: AsyncConnection, user_id: object, amount_santim: int) -> uuid.UUID:
-    """A QUEUED refund on a top-up of its own (needs TOPUP_ENABLED ON): what a return debit's `ref_id` must
-    name (0006)."""
-    order_id = await insert_paid_topup_order(conn, user_id, amount_santim)
-    return_id, refund_id = uuid7(), uuid7()
-    await conn.execute(
-        text("INSERT INTO wallet_returns (id, user_id, amount_santim) VALUES (:id, :u, :a)"),
-        {"id": return_id, "u": user_id, "a": amount_santim},
-    )
-    await conn.execute(
-        text(
-            "INSERT INTO return_refunds (id, kind, return_id, order_id, user_id, amount_santim) "
-            "VALUES (:id, 'RETURN', :r, :o, :u, :a)"
-        ),
-        {"id": refund_id, "r": return_id, "o": order_id, "u": user_id, "a": amount_santim},
-    )
-    return refund_id
+async def seed_paid_order(
+    urls: DbUrls, user_id: object, amount_santim: int, *, outcome: str = "CREDITED"
+) -> uuid.UUID:
+    """A committed PAID order with nothing booked for it yet. Only the superuser can make one (0007 ties the
+    credit or refund to the same commit), so tests of the statements after it seed it here."""
+    engine = create_async_engine(urls.admin)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("SET LOCAL session_replication_role = replica"))
+            return await insert_paid_topup_order(conn, user_id, amount_santim, outcome=outcome)
+    finally:
+        await engine.dispose()
+
+
+async def seed_return_refund(
+    urls: DbUrls, user_id: object, amount_santim: int, *, kind: str = "RETURN"
+) -> uuid.UUID:
+    """A committed QUEUED refund on a top-up of its own, with no debit yet: what a return debit's `ref_id`
+    must name (0006). The superuser seeds it, for tests of the debit, the reversal and the guards."""
+    engine = create_async_engine(urls.admin)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("SET LOCAL session_replication_role = replica"))
+            outcome = "CREDITED" if kind == "RETURN" else "OVER_CAP"
+            order_id = await insert_paid_topup_order(conn, user_id, amount_santim, outcome=outcome)
+            return_id = uuid7() if kind == "RETURN" else None
+            if return_id is not None:
+                await conn.execute(
+                    text("INSERT INTO wallet_returns (id, user_id, amount_santim) VALUES (:id, :u, :a)"),
+                    {"id": return_id, "u": user_id, "a": amount_santim},
+                )
+            refund_id = uuid7()
+            await conn.execute(
+                text(
+                    "INSERT INTO return_refunds (id, kind, return_id, order_id, user_id, amount_santim) "
+                    "VALUES (:id, :k, :r, :o, :u, :a)"
+                ),
+                {"id": refund_id, "k": kind, "r": return_id, "o": order_id, "u": user_id, "a": amount_santim},
+            )
+            return refund_id
+    finally:
+        await engine.dispose()
 
 
 async def fail_return_refund(conn: AsyncConnection, refund_id: object) -> None:

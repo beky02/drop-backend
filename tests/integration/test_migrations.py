@@ -173,6 +173,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "paid_event_id",
         "next_check_at",
         "check_count",
+        "refunds_blocked_at",  # 0007
     },
     "payment_events": {
         "id",
@@ -183,6 +184,9 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "received_at",
         "raw_bytes",  # B09
         "body_size",  # B09
+        "body_sha256",  # 0007
+        "reported_state",  # 0007
+        "reported_amount_santim",  # 0007
     },
     # B09 (migration 0006): returns, refunds, finance cases, settlement
     "wallet_returns": {"id", "user_id", "amount_santim", "created_at"},
@@ -201,7 +205,16 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "reversal_entry_id",
         "created_at",
         "finished_at",
+        # 0007
+        "waiting_since",
+        "reported_paid_at",
+        "reported_paid_event_id",
+        "answer_event_id",
+        "answer_state",
+        "answer_code",
     },
+    "webhook_messages": {"route", "digest", "copies", "first_event_id", "processed_at", "created_at"},
+    "idempotency_claims": {"user_id", "key", "request_hash", "created_at"},
     "finance_cases": {"id", "kind", "subject_id", "user_id", "amount_santim", "code", "created_at"},
     "settlement_items": {
         "id",
