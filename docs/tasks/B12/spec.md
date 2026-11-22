@@ -55,6 +55,16 @@ Prove the system meets TDD §10 targets and is safe to pilot.
     `DROP_CANCEL_REFUND` / `ENTRY_FEE_REFUND` outside a cancelled / postponed drop (the B07 invariant
     `refund_without_cancel` detects it nightly; a trigger needs the older wallet tests' synthetic refs replaced).
 
+- From B09 (22 Nov 2026, ADR-015):
+  - **Launch blockers for `TOPUP_ENABLED`:** `docs/telebirr.md` Q2–Q5 answered and `RealTelebirr` built against
+    them, above all Q4a (refunds idempotent on our request number) and Q4b (final refusal codes, the window
+    code); then the TDD §10.3 payment list rerun on telebirr's testbed. Everything in B09 is proven on our mock.
+  - Runbook "payment mismatch": one entry per `finance_cases` kind (`app/modules/topups/cases.py`); a REVIEW
+    refund and an unresolved case need a resolution flow (console or a two-admin command).
+  - Alerts: worker or Redis down (payments wait), age of the oldest due order and refund, the count of cases.
+  - Retention of `payment_events` bodies (personal data in an append-only table): needs a legal answer.
+  - Load: reconciliation and refunds handle 8 calls at a time per run. Check it against a real notify outage.
+
 - Observability: OTel traces on bid path, Grafana dashboards + alerts from TDD §10.2.
 - Runbooks in `docs/runbooks/` (engine failover, payment mismatch, cancel a drop, restore backup).
 

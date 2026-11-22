@@ -7,7 +7,8 @@ task. Import `app.modules.flags.interface` only.
 - `FlagKey`, `is_enabled(conn, key)` and `require(conn, key)` (409 `FLAG_OFF`). These read the committed row in the caller's transaction. A 5 s cache for hot-path pre-checks arrives with B06.
 - **ADR-009:** the paid flags are also enforced **in the database** (migration 0002 `require_feature_flag()` triggers):
   - `BID_DEBIT` / `ENTRY_FEE_DEBIT` need `PAID_BIDDING_ENABLED`.
-  - New `topup_orders` need `TOPUP_ENABLED`.
+  - New `topup_orders` need `TOPUP_ENABLED`. B09 also reads it uncached when a retry would hand out a payment
+    payload for an existing order. Crediting, refunding and returning never read it.
   - Refunds, reversals, returns, admin adjustments and `TOPUP_CREDIT` are never gated.
   - A refusal is SQLSTATE `DRF01`. `wallet` maps it to 409 `FLAG_OFF`, and so do the problem handlers if anything slips through.
 - `FREE_TOKENS_ENABLED` and `PRIZE_FULFILLMENT_ENABLED` move no ETB and stay app-enforced.

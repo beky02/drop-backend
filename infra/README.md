@@ -46,6 +46,20 @@ risk entirely; that's a B12 decision.
   `RATE_LIMIT_*` settings (`app/shared/config.py`). A Redis outage is logged once per process
   (`ratelimit.redis_unavailable`).
 
+## telebirr payments (B09, ADR-015)
+
+- **Webhooks:** the public LB serves `POST /v1/webhooks/telebirr/payment` and `…/refund` to telebirr, over TLS.
+  Allowlist Ethio Telecom's source addresses there once known. The API caps bodies at
+  `WEBHOOK_MAX_BODY_BYTES` (8 KiB) and rate-limits only bodies that don't verify.
+- **Settings:** `TELEBIRR_NOTIFY_URL` and `TELEBIRR_REFUND_NOTIFY_URL` (both https in production).
+- **Worker:** it needs the telebirr keys and the app-role `DATABASE_URL` as well as the read-only one. It
+  refuses to start without the keys. It runs reconciliation every minute, refunds every 10 s and settlement
+  at 03:30 Addis. Alert when the worker or Redis is down: payments wait, they don't fail.
+- **Alerts:** every Sentry message `finance case: <KIND>=<n>` needs a person, as does `settlement reconcile
+  incomplete`.
+- **Dumps and replicas:** `drop_readonly` can't read `payment_events.raw_body` / `raw_bytes` (personal data),
+  so a `pg_dump` or `SELECT *` of that table as that role fails. Use the migrator for backups.
+
 ## Drop engine (B07, ADR-012)
 
 - Run **one active engine and one standby** (`python -m app.entrypoints.engine`, `DATABASE_URL` = the app role).

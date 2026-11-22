@@ -1,6 +1,7 @@
 # modules/wallet
 
 The **only** writer of `wallets` and `ledger_entries` (CLAUDE.md boundaries). **Task:** B03 · **Status:** done.
+B09 adds `router.py` (`GET /wallet`, `GET /wallet/ledger`), `lock_for_update`, `entry_for_key` and `ledger_page`.
 
 Import `app.modules.wallet.interface` only.
 
@@ -21,11 +22,13 @@ Rules:
   it rolls back), `fresh_key=True` (the key holds an id made in this transaction, `bid:<uuid7>`: no replay
   lookup; a collision fails on UNIQUE `(user_id, idempotency_key)`, never a second charge).
 - `debit()` is for flows without spend limits (returns, admin adjustments); `credit()` for money in.
-- Lock order: drop → registration → **wallet** (`FOR UPDATE` here) → spend_counters → audit.
+- Lock order: drop → registration → **wallet** (`FOR UPDATE` here) → spend_counters → audit. Payments (ADR-015):
+  **wallet** → topup_orders → return_refunds: call `lock_for_update` before locking an order.
 - `amount` is a positive `int` santim; the sign comes from the function. Types are checked per direction,
   and each type must carry its ref (`REF_FOR_TYPE`, also a DB CHECK): `BID_DEBIT`/`DROP_CANCEL_REFUND` →
   bid id, `ENTRY_FEE_*` → `REGISTRATION` + drop id (plan K3), `TOPUP_CREDIT` → order id, `RETURN_*` →
-  return id, `DISPUTE_REFUND` → dispute id, `ADMIN_ADJUSTMENT` → `ADMIN`, `TEST_CREDIT` → `TEST`.
+  the refund's id (B09: one per top-up used; the 0006 triggers check it), `DISPUTE_REFUND` → dispute id,
+  `ADMIN_ADJUSTMENT` → `ADMIN`, `TEST_CREDIT` → `TEST`.
 - Never negative: `INSUFFICIENT_FUNDS` (409) with `shortfallSantim`.
 - Cap (plan K1): `TOPUP_CREDIT`, `TEST_CREDIT` and credit `ADMIN_ADJUSTMENT` may not take a balance above
   ETB 1,000 (`BALANCE_CAP`, 409). Refunds and reversals may, up to the ETB 2,000 hard ceiling (DB CHECK).

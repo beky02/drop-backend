@@ -317,3 +317,13 @@ The "PAID needs evidence" guard wasn't in that run. It also touches `tests/_db.i
    fix; `make verify` again.
 10. `report.md`. The repo has no git remote and `gh` isn't installed, so, as in B01–B08, the PR can't be opened: the
     branch is left ready with the title `B09: Top-up, notify webhook, reconciliation, return to telebirr`.
+
+---
+
+## 9. After approval: changes found while building
+
+| # | Found by | Change |
+|---|---|---|
+| D27 | `test_queries_each_minute_for_15_min_then_every_4` | §3.3's "3 min ahead" landed on the 3rd or the 4th tick depending on jitter. The gap is 3.5 min, which always lands on the 4th. The worst wait stays ≤ 300 s (D1). |
+| D28 | writing the refund path | A success reported **after** a failure also stops a reversal that is still waiting for room (D23): otherwise it would book later and pay twice. |
+| D29 | writing the refund webhook | D16 extends to refunds: a stale refund notify only opens a case, so an old FAILED can't reverse a refund that a retry completed. |

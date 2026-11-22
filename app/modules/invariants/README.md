@@ -39,4 +39,6 @@ nightly"). **Task:** B03.
 | `refunded_and_reversed` | error | B09: no refund was both paid at telebirr and reversed into the balance |
 | `balance_above_cap` | warning | balance > ETB 1,000 (refunds may do this, plan K1) |
 
+B09: the role reads `payment_events` by column (no bodies), so never `SELECT *` from it.
+
 Violations hold internal ids and counts only, never PII. Imports: `app.core`, `audit.interface`.
