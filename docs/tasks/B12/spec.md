@@ -62,6 +62,9 @@ Prove the system meets TDD §10 targets and is safe to pilot.
   - **Launch blockers from the B09 reviews:** Q2b (telebirr honours the 15-minute order expiry), Q3a (answers
     signed and bound to our request), the finance resolution command (review R8: REVIEW refunds, cases, and
     `topup_orders.refunds_blocked_at`), and an ingress allowlist for `/v1/webhooks/telebirr/*` (Q3b).
+  - The R2 rule covers top-ups. Nothing books an `ADMIN_ADJUSTMENT` credit today: whoever adds that route must
+    count unfinished returns against the cap too (`topups.interface.topup_room_now`), or a reversal after such a
+    credit can fill a wallet to the ETB 2,000 ceiling and jam a drop's refunds again.
   - Redis: separate credentials for the worker, with `arq:*` denied to everyone else (`infra/README.md`).
   - Runbook "payment mismatch": one entry per `finance_cases` kind (`app/modules/topups/cases.py`).
   - Alerts: worker or Redis down (payments wait), `topups.reconcile_backlog` (the oldest due order is more than

@@ -62,7 +62,9 @@ to telebirr, the balance and the history. All amounts below are santim.
   `INSUFFICIENT_REFUNDABLE` is within the balance but more than `refundableSantim`.
 - `GET /wallet/ledger`: 50 a page, newest first; labels follow the saved locale (om gets English for now);
   `dropId` is set for bid and entry fees and for their cancel and postpone refunds.
-- Webhooks take no Idempotency-Key and answer 200 only after commit. What they can't verify is stored in part.
+- Webhooks take no Idempotency-Key and answer 200 only after commit. What they can't verify is stored in part
+  (not at all over the limit). A signed message is stored for its first 3 copies, and one sent to the other
+  kind's URL is flagged to finance before that limit.
 
 **Dev stack:** the telebirr mock's `/simulate/*` routes need the header `X-Drop-Dev: 1` and a local Host, so a web
 page can't call them. **Frontend (dev):** a fake payment sheet calls them through the dev server, not the browser.

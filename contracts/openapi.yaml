@@ -1139,14 +1139,15 @@ paths:
         "400":
           description: >-
             VALIDATION: unverified (see above), signed but malformed, or the body didn't arrive within a few
-            seconds. Stored if it arrived, not processed.
+            seconds. Not processed. Stored if it arrived (a signed one for its first 3 copies).
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429":
           description: >-
-            RATE_LIMITED: too many unverified bodies (from this address, its network or overall). Not stored. A
-            verified message is never limited.
+            RATE_LIMITED: too many unverified bodies (from this address, its network or overall). The body isn't
+            stored. A verified message is never limited; a signed one sent to the other kind's URL is flagged to
+            finance before this limit, so that telebirr's word of a refund can't be lost to it.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -1182,14 +1183,15 @@ paths:
         "400":
           description: >-
             VALIDATION: unverified (see above), signed but malformed, or the body didn't arrive within a few
-            seconds. Stored if it arrived, not processed.
+            seconds. Not processed. Stored if it arrived (a signed one for its first 3 copies).
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429":
           description: >-
-            RATE_LIMITED: too many unverified bodies (from this address, its network or overall). Not stored. A
-            verified message is never limited.
+            RATE_LIMITED: too many unverified bodies (from this address, its network or overall). The body isn't
+            stored. A verified message is never limited; a signed one sent to the other kind's URL is flagged to
+            finance before this limit, so that telebirr's word of a refund can't be lost to it.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
