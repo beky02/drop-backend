@@ -9,7 +9,8 @@
 3. key lock → replay (a concurrent retry may have finished first) → the checks again → store the 201.
 
 An order that is paid, closed or past its expiry gets no sheet (and needs no checks). A stored 201 replays as
-it was (rule 5): its sheet was already handed out and dies at `payableUntil`.
+it was (rule 5) with one exception (R9, B09e): its `telebirrPayload` is null unless that sheet is payable and
+allowed now, by the same checks. A rule's refusal is then that null, never a 409. Nothing stored changes.
 
 A failure between them leaves a PENDING order that moved no money. The same Idempotency-Key continues it
 (telebirr's create is idempotent on our order id); otherwise it expires after 24 h.
@@ -187,6 +188,31 @@ async def _out(
     )
 
 
+async def _sheet_allowed(conn: AsyncConnection, cmd: TopupCommand) -> bool:
+    """Whether this key's stored sheet may go out again now."""
+    order = await repo.order_by_key(conn, cmd.user_id, cmd.key)
+    if order is None:  # pragma: no cover - a stored top-up has its order
+        return False
+    now = await db_now_ms(conn)
+    if not _can_be_paid(order, now):
+        return False
+    try:
+        await _assert_may_pay(conn, cmd, now, order.id)
+    except ProblemError as err:
+        if err.status != 409:
+            raise
+        return False
+    return True
+
+
+async def _replayed(conn: AsyncConnection, cmd: TopupCommand) -> StoredResponse | None:
+    """The stored answer as it was, except a sheet that mustn't go out now (R9: rule 5's one exception)."""
+    stored = await replay(conn, cmd.user_id, cmd.key, cmd.request_hash)
+    if stored is None or stored.body["telebirrPayload"] is None or await _sheet_allowed(conn, cmd):
+        return stored
+    return StoredResponse(stored.status_code, {**stored.body, "telebirrPayload": None})
+
+
 async def create_topup(
     engine: AsyncEngine,
     telebirr: TelebirrPort,
@@ -196,7 +222,7 @@ async def create_topup(
 ) -> StoredResponse:
     async with tx(engine) as conn:
         await lock_key(conn, cmd.user_id, cmd.key)
-        stored = await replay(conn, cmd.user_id, cmd.key, cmd.request_hash)
+        stored = await _replayed(conn, cmd)
         if stored is not None:
             return stored
         order, wants_sheet = await _order_for(conn, cmd)
@@ -221,7 +247,7 @@ async def create_topup(
 
     async with tx(engine) as conn:
         await lock_key(conn, cmd.user_id, cmd.key)
-        stored = await replay(conn, cmd.user_id, cmd.key, cmd.request_hash)
+        stored = await _replayed(conn, cmd)
         if stored is not None:
             return stored
         current = await repo.user_order(conn, cmd.user_id, order.id)

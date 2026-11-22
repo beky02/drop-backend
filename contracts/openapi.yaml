@@ -24,14 +24,16 @@ info:
       integer, `1` for a boolean, `1.0` for an integer) are refused with 422 `VALIDATION`. Integers are sent
       without a fraction. Field names are camelCase only.
     - Idempotency-Key: a retry with the same key and the same request returns the stored response (same
-      status and body) and changes nothing. The same key with a different request (body, method or path)
+      status and body, with one field excepted for top-ups, below) and changes nothing. The same key with a different request (body, method or path)
       returns 422 `VALIDATION`. Keys are scoped to the authenticated user. Only successes are stored, and
       the session and consent checks run first: a replay after the session was revoked or the rules
       changed gets that 401/403, and a request that failed is simply re-evaluated. **Exception: bids**
       (`POST /drops/{dropId}/bids`): a bid's first decision is final, so a retry with the same key returns the
       stored 201 *or* 409; see that operation. **Exception: `POST /wallet/topups`**: the key is bound to its
       order and amount from the first attempt that passes the checks, even if that attempt then answers 409, 5xx
-      or is lost. Retry it with the same body; another amount, or another route with that key, is 422 `VALIDATION`.
+      or is lost. Retry it with the same body: another amount, or that key on another user route, is 422
+      `VALIDATION`, except on bids, whose keys are their own namespace. A replay of its stored 201 is as stored
+      except `telebirrPayload`, which is null unless that payment sheet is payable and allowed now.
     - Consent gate: until the current rules version is accepted (`POST /me/consent`), every authenticated
       state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
       `CONSENT_REQUIRED`. Reads still work. `Session.consentRequired` and `Me.consentRequired` say when to
@@ -331,7 +333,8 @@ paths:
       description: >-
         24h, 7d and 30d are breaks; 6m is the 6-month self-exclusion (6 calendar months, Addis time). A break
         never shortens an existing one (`breakUntil` is the later of the two) and can't be ended early. While it
-        lasts, join, bid and top-up return 409 `ON_BREAK` with `breakUntil`.
+        lasts, join, bid and a new top-up return 409 `ON_BREAK` with `breakUntil`, and a replayed top-up hands
+        out no payment sheet.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -795,10 +798,15 @@ paths:
       responses:
         "201":
           description: >-
-            Order created. Open the sheet only if `telebirrPayload` is not null: it is null when a retry continued
-            an order that is already paid, closed or past `payableUntil`. A retry with the same Idempotency-Key
-            returns this stored response again, as it was: before reopening a sheet from it, check `payableUntil`
-            and poll the order. A new attempt (also after FAILED or EXPIRED) takes a new key.
+            Order created, or this key's order continued. Open the sheet only if `telebirrPayload` is not null: it
+            is null when a retry continued an order that is already paid, closed or past `payableUntil`.
+            **A retry with the same Idempotency-Key** returns this stored response again (201, same order), with
+            every field as it was except `telebirrPayload`: that is returned only if the order is still PENDING,
+            before `payableUntil` and passes the checks listed under 409 now. Otherwise it is null, still 201 and
+            with no reason, and it can come back if the top-up becomes allowed again before `payableUntil`. The
+            other fields of a replay can be old (`status` still PENDING after the payment): poll the order. **To
+            reopen a sheet, send this POST again with the same key** and open only what it returns: not a payload
+            you kept, and not by the device's clock. A new attempt (also after FAILED or EXPIRED) takes a new key.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TopupOrder" }
@@ -812,8 +820,11 @@ paths:
           description: >-
             FLAG_OFF (top-ups are switched off) | EXCLUDED | ON_BREAK (with breakUntil) |
             TOPUP_CLOSED_FINAL_PHASE (registered in a drop that is in its final phase) | BALANCE_CAP (more than
-            `Wallet.topupRoomSantim`, which open orders use up too). Checked for a new order and again on every
-            retry that would hand out a payload (a retry doesn't count its own order). No money moved and no payload was handed out.
+            `Wallet.topupRoomSantim`, which open orders use up too). Checked for a new order and for a retry that
+            continues a payable order, before and again after the call to telebirr (a retry doesn't count its own
+            order). A replay of a stored 201 never answers these: its payload is null instead. This answer moved no
+            money and holds no payload. An order may already be recorded for the key (a check failed after the call,
+            or this is a retry): it keeps the key and holds its room, so retry with the same key.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1486,13 +1497,13 @@ components:
           format: date-time
           description: >-
             End of a break or of the 6-month self-exclusion (both from POST /me/break), while in the future.
-            Join, bid and top-up answer 409 ON_BREAK until then.
+            Join, bid and a new top-up answer 409 ON_BREAK until then, and a replayed top-up has no payment sheet.
         excludedUntil:
           type: [string, "null"]
           format: date-time
           description: >-
             End of an exclusion set by DROP operations (never by POST /me/break), while in the future. Join,
-            top-up and bid answer 409 EXCLUDED until then.
+            new top-up and bid answer 409 EXCLUDED until then, and a replayed top-up has no payment sheet.
         freeTokens: { type: integer }
 
     Phase:
@@ -1716,8 +1727,9 @@ components:
           type: [object, "null"]
           additionalProperties: { type: string }
           description: >-
-            Opaque payload for the telebirr JS bridge. Only in the answer of the create, while the order can be
-            paid; always null from `GET /wallet/topups/{orderId}`.
+            Opaque payload for the telebirr JS bridge. Only in an answer of `POST /wallet/topups`, replays included,
+            and only if the sheet was payable and allowed at that moment. Always null from
+            `GET /wallet/topups/{orderId}`.
         balanceAfterSantim:
           type: [integer, "null"]
           description: The balance right after this top-up was credited; null until then, also while it waits for room

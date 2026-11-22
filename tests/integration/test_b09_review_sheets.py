@@ -121,12 +121,12 @@ async def test_paid_order_retry_needs_no_checks(pay: PayRig) -> None:
     assert (again.status_code, again.json()["status"], again.json()["telebirrPayload"]) == (201, "PAID", None)
 
 
-async def test_stored_answer_replays_as_it_was(pay: PayRig) -> None:
-    """Rule 5: a replay is the stored response, word for word. The sheet in it was already handed out and
-    telebirr stops taking it at `payableUntil`; a payment inside that is still credited (ADR-009)."""
+async def test_stored_answer_replays_without_its_sheet(pay: PayRig) -> None:
+    """Rule 5 with its one exception (R9, B09e): a replay is the stored response, but a sheet that isn't
+    allowed now doesn't go out again."""
     session, _ = await pay.user()
     key = uuid.uuid4()
     first = await pay.topup(session, 5000, key)
     await set_test_flags(pay.urls, TOPUP_ENABLED=False)
     again = await pay.topup(session, 5000, key)
-    assert (again.status_code, again.json()) == (201, first.json())
+    assert (again.status_code, again.json()) == (201, {**first.json(), "telebirrPayload": None})

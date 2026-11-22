@@ -38,6 +38,8 @@ Rules:
 - Only `reconcile.py` schedules checks, by compare-and-set on its lease. Others may make an order due now
   (`check_now`) or stop it where asking can't help.
 - `TOPUP_ENABLED` gates a new order and any payment sheet, nothing else (ADR-009).
+- **A replay never hands out a sheet unchecked** (R9, B09e): `service._replayed` is the only way to replay a
+  top-up. It nulls `telebirrPayload` and nothing else, and changes nothing stored.
 - Never log a body, trade number, amount with a user, or anything else from a telebirr message. Cases and
   alerts carry kinds and counts.
 - No ids in audit data: this module writes none (ledger, `payment_events` and `finance_cases` are its

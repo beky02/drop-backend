@@ -3,6 +3,12 @@
 ## 0.9.0 — 2026-11-22
 > **Don't sync 0.9.0 to drop-frontend yet:** `docs/tasks/B09e/spec.md` is still correcting it, and removes this note.
 
+**Breaking for the mini-app**
+- **A replayed `POST /wallet/topups` is no longer word for word** (R9): `telebirrPayload` is null unless the order
+  is PENDING, before `payableUntil` and allowed now (flag, break, exclusion, final phase, cap). Still 201, with no
+  reason. **Frontend:** to reopen a sheet, send the POST again with the same key and open only what it returns.
+  On null say "this top-up can't be paid now" and poll the order: its replayed `status` can be old.
+
 **Changed**
 - `TopupOrder.telebirrPayload` values are strings (it was "any object"; the server always sent strings).
   **Frontend:** regenerate types.
