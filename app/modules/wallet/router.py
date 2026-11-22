@@ -17,7 +17,7 @@ from app.modules.bids.interface import bid_labels
 from app.modules.drops.interface import product_names
 from app.modules.free_tokens.interface import count_usable
 from app.modules.limits.interface import effective_limits, spent_now
-from app.modules.topups.interface import refundable_now
+from app.modules.topups.interface import refundable_now, topup_room_now
 from app.modules.users.interface import locale_of
 from app.modules.wallet import service
 from app.modules.wallet.schemas import LedgerEntryOut, LedgerPageOut, WalletOut
@@ -54,6 +54,7 @@ async def get_wallet(request: Request, user: CurrentUserDep) -> WalletOut:
         limits = await effective_limits(conn, user.user_id, now)
         tokens = await count_usable(conn, user.user_id, now)
         refundable = await refundable_now(conn, user.user_id, balance)
+        room = await topup_room_now(conn, user.user_id, balance)
     return WalletOut(
         balance_santim=int(balance),
         balance_cap_santim=int(BALANCE_CAP_SANTIM),
@@ -61,6 +62,7 @@ async def get_wallet(request: Request, user: CurrentUserDep) -> WalletOut:
         today_spent_santim=int(today),
         daily_limit_santim=int(limits.daily_limit_santim),
         refundable_santim=int(refundable),
+        topup_room_santim=int(room),
     )
 
 

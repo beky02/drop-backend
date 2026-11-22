@@ -79,23 +79,22 @@ async def test_reversal_once_under_retries(pay: PayRig) -> None:
     assert await pay.balance(user) == 5000
 
 
-async def test_failed_refund_room_can_be_returned_again(pay: PayRig) -> None:
+async def test_failed_refund_restores_balance_but_not_room(pay: PayRig) -> None:
+    """Review R1 (replaces plan F10): the order telebirr refused waits for finance."""
     session, user = await pay.user()
     (order,) = await pay.credited(session, 5000)
     await pay.returned(session, 5000)
     await pay.simulate("/simulate/refunds?mode=fail")
     await pay.send_refunds()
-    assert (await pay.wallet(session))["refundableSantim"] == 5000  # the room came back (plan F10)
-    await pay.simulate("/simulate/refunds?mode=success")
-    again = await pay.returned(session, 5000)
-    await pay.send_refunds()
-    assert (await pay.follow(session, again))["status"] == "DONE"
-    assert (await pay.stored_order(order)).refunded_santim == 5000
-    assert await pay.balance(user) == 0
+    assert await pay.balance(user) == 5000
+    assert (await pay.wallet(session))["refundableSantim"] == 0
+    assert (await pay.give_back(session, 5000)).json()["code"] == "INSUFFICIENT_REFUNDABLE"
+    assert (await pay.stored_order(order)).refunds_blocked_at is not None
+    assert await pay.cases() == {"REFUND_REFUSED"}
 
 
 # ---------------------------------------------------------------- plan D4: unknown is not failed
-@pytest.mark.parametrize("mode", ["unavailable", "lost", "pending"])
+@pytest.mark.parametrize("mode", ["unavailable", "lost"])
 async def test_timeout_never_reverses(pay: PayRig, mode: str) -> None:
     session, user = await pay.user()
     await pay.credited(session, 5000)
@@ -107,6 +106,22 @@ async def test_timeout_never_reverses(pay: PayRig, mode: str) -> None:
         await pay.refunds_due()
     (refund,) = await pay.refunds()
     assert (refund.status, refund.attempts) == ("SENT", 4)
+    assert (await pay.follow(session, return_id))["status"] == "PENDING"
+
+
+async def test_processing_never_reverses_and_is_never_resent(pay: PayRig) -> None:
+    """Review R1: "processing" is waited for."""
+    session, user = await pay.user()
+    await pay.credited(session, 5000)
+    return_id = await pay.returned(session, 5000)
+    await pay.simulate("/simulate/refunds?mode=pending")
+    assert await pay.send_refunds() == 1
+    for _ in range(3):
+        await pay.refunds_due()
+        assert await pay.send_refunds() == 0
+        assert await pay.balance(user) == 0
+    (refund,) = await pay.refunds()
+    assert (refund.status, refund.attempts) == ("SENT", 1)
     assert (await pay.follow(session, return_id))["status"] == "PENDING"
 
 
@@ -266,43 +281,59 @@ async def test_overdue_case_at_24_h(pay: PayRig) -> None:
     for _ in range(2):
         await pay.send_refunds()
     assert await pay.count("SELECT count(*) FROM finance_cases WHERE kind = 'REFUND_OVERDUE'") == 1
-    assert (await pay.refunds())[0].status == "SENT"  # still retried
+    assert (await pay.refunds())[0].status == "REVIEW"  # review R1: no retry races finance settling it
     assert await pay.balance(user) == 0
 
 
 # ---------------------------------------------------------------- plan D23
 async def test_reversal_at_ceiling_retried(pay: PayRig) -> None:
+    """The real ETB 2,000 ceiling. Since review R2 only refunds of spends can take a balance to it (B07)."""
     from app.core.money import Santim
+    from app.modules.lifecycle.interface import run_action
     from app.modules.wallet.interface import LedgerType, RefType, debit
     from app.shared.db import tx
     from tests._db import approved_adjustment
+    from tests._drops import insert_drop, insert_product
 
     session, user = await pay.user()
     await pay.credited(session, 100_000)
-    await pay.returned(session, 100_000)
-    await pay.credited(session, 100_000)
+    async with tx(pay.engine) as conn:
+        product = await insert_product(conn)
+        drop, _ = await insert_drop(conn, product, entry_fee_santim=1000, min_registrations=5)
+    joined = await pay.api.client.post(
+        f"/v1/drops/{drop}/registrations", headers=pay.api.write_headers(session)
+    )
+    assert joined.status_code == 201, joined.text
+    await pay.fund(user, 1000)
     await pay.returned(session, 100_000)
     await pay.fund(user, 100_000)
+    await pay.as_superuser(
+        "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) + interval '10 minutes' "
+        "WHERE id = :d",
+        d=drop,
+    )
+    await run_action(pay.engine, "gate", drop)  # postponed: the fee comes back, over the cap
+    assert await pay.balance(user) == 101_000
     await pay.simulate("/simulate/refunds?mode=fail")
 
-    await pay.send_refunds()  # two reversals of 1,000 on a balance of 1,000: only one fits under 2,000
+    await pay.send_refunds()  # 1,010 and a reversal of 1,000 don't fit under 2,000
 
-    assert await pay.balance(user) == 200_000
-    assert await pay.cases() == {"REVERSAL_BLOCKED"}
-    assert await pay.count("SELECT count(*) FROM return_refunds WHERE status = 'FAILED'") == 2
-    assert await pay.count("SELECT count(*) FROM ledger_entries WHERE type = :t", t=REVERSAL) == 1
+    assert await pay.balance(user) == 101_000
+    assert await pay.cases() == {"REFUND_REFUSED", "REVERSAL_BLOCKED"}
+    assert await pay.count("SELECT count(*) FROM return_refunds WHERE status = 'FAILED'") == 1
+    assert await pay.count("SELECT count(*) FROM ledger_entries WHERE type = :t", t=REVERSAL) == 0
     assert await pay.violations() == []  # waiting is not corruption
     await pay.send_refunds()
-    assert await pay.balance(user) == 200_000
+    assert await pay.balance(user) == 101_000
 
     async with tx(pay.engine) as conn:  # room appears
-        approval = await approved_adjustment(conn, user, -100_000)
+        approval = await approved_adjustment(conn, user, -1000)
         await debit(
-            conn, user, Santim(100_000), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, approval, "make-room"
+            conn, user, Santim(1000), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, approval, "make-room"
         )
     await pay.send_refunds()
-    assert await pay.balance(user) == 200_000
-    assert await pay.count("SELECT count(*) FROM ledger_entries WHERE type = :t", t=REVERSAL) == 2
+    assert await pay.balance(user) == 200_000  # exactly the ceiling fits
+    assert await pay.count("SELECT count(*) FROM ledger_entries WHERE type = :t", t=REVERSAL) == 1
 
 
 async def test_one_bad_refund_never_stops_the_others(pay: PayRig) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -39,10 +39,13 @@ async def test_create_201_payload(pay: PayRig) -> None:
         "id": order,
         "amountSantim": 5000,
         "status": "PENDING",
+        "payableUntil": body["payableUntil"],
         "telebirrPayload": body["telebirrPayload"],
         "balanceAfterSantim": None,
         "notCreditedReason": None,
     }
+    created = (await pay.stored_order(order)).created_at
+    assert datetime.fromisoformat(body["payableUntil"]) == created + timedelta(minutes=15)  # review R5
     assert body["telebirrPayload"]["merchOrderId"] == order
     at_telebirr = pay.mock.orders[order]
     assert at_telebirr.amount_santim == 5000

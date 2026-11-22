@@ -85,7 +85,9 @@ async def test_unknown_refusal_not_failed(telebirr_keys: KeySet) -> None:
     fields = {**REFUND_OK, "status": "FAILED", "error": "DUPLICATE_REQUEST"}
     got = await _answer(telebirr_keys, 409, fields).refund(_request())
     assert (got.state, got.failure_code) == ("FAILED", "DUPLICATE_REQUEST")
-    decided = refund_outcome(got.state, got.failure_code, attempts=1, from_notify=False, reversible=True)
+    decided = refund_outcome(
+        got.state, got.failure_code, status="SENT", attempts=1, reversible=True, success_seen=False
+    )
     assert decided == "REVIEW"
 
 

@@ -106,7 +106,8 @@ async def test_forged_notify_stored_no_credit_400(pay: PayRig, forgery: str) -> 
     assert event.signature_valid is False
     assert event.merch_order_id is None  # an attacker's word is not an index entry
     assert bytes(event.raw_bytes) == body[:8192]
-    assert event.body_size >= min(len(body), 8193)
+    # a body cut at the limit has no known size (review X10)
+    assert event.body_size == (None if len(body) > 8192 else len(body))
     assert event.raw_body == {}
     assert await pay.stored_order(order) == before
     assert await pay.ledger(user) == []
@@ -298,7 +299,7 @@ async def test_refund_notify_on_the_payment_url(pay: PayRig) -> None:
     order = await pay.order(session, 5000)
     fields = await pay.payment_fields(order)
     fields |= {"notifyType": "REFUND", "status": "SUCCEEDED", "refundRequestNo": str(uuid.uuid4())}
-    assert (await pay.hook(pay.signed(fields))).status_code == 200
+    assert (await pay.hook(pay.signed(fields))).status_code == 400  # counts as unverified (review R6)
     assert (await pay.stored_order(order)).status == "PENDING"
     assert await pay.cases() == {"WEBHOOK_WRONG_KIND"}
 

@@ -37,7 +37,8 @@ class CaseKind(StrEnum):
     REFUND_MISMATCH = "REFUND_MISMATCH"
     REFUND_UNEXPECTED = "REFUND_UNEXPECTED"  # an answer for a refund we haven't sent
     REFUND_STALE_NOTIFY = "REFUND_STALE_NOTIFY"
-    REFUND_REVIEW = "REFUND_REVIEW"  # the debit stands; settle by hand (plan D4, D5)
+    REFUND_REVIEW = "REFUND_REVIEW"  # the debit stands; settle by hand (plan D4, D5; review R1)
+    REFUND_REFUSED = "REFUND_REFUSED"  # reversed; that top-up takes no more returns until finance clears it
     REFUND_OVERDUE = "REFUND_OVERDUE"  # no final answer 24 h on
     REFUND_CONFLICT = "REFUND_CONFLICT"  # reported FAILED after it succeeded
     REFUND_AFTER_FAILURE = "REFUND_AFTER_FAILURE"  # reported SUCCEEDED after it failed: maybe paid twice
@@ -48,6 +49,8 @@ class CaseKind(StrEnum):
     SETTLEMENT_NOT_CREDITED = "SETTLEMENT_NOT_CREDITED"
     SETTLEMENT_REFUND_STATE = "SETTLEMENT_REFUND_STATE"
     SETTLEMENT_MISSING = "SETTLEMENT_MISSING"
+    SETTLEMENT_DOUBLE_MOVEMENT = "SETTLEMENT_DOUBLE_MOVEMENT"  # one payment or refund, moved more than once
+    SETTLEMENT_TRADE_NO_MISMATCH = "SETTLEMENT_TRADE_NO_MISMATCH"
 
 
 class Cases:

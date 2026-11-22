@@ -68,7 +68,9 @@ async def _check(engine: AsyncEngine, telebirr: TelebirrPort, order_id: uuid.UUI
             # nothing this answer could change, so it isn't evidence: not stored (hundreds a day per order)
             await _not_paid(engine, order_id)
             return
-        event_id = await evidence.store_answer(engine, evidence.QUERY, answer.evidence, order_id)
+        event_id = await evidence.store_answer(
+            engine, evidence.QUERY, answer.evidence, order_id, (answer.state, answer.amount_santim)
+        )
         payment = Payment(
             order_id=order_id,
             state=answer.state,

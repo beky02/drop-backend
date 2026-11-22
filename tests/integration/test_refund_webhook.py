@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+import app.modules.wallet.service as wallet_service
 from tests._payments import REFUND_HOOK, PayRig
 
 pytestmark = pytest.mark.slow
@@ -44,16 +45,26 @@ async def test_success(pay: PayRig) -> None:
 
 
 async def test_failed_reverses(pay: PayRig) -> None:
-    """telebirr's signed last word decides, whatever the attempt count (plan D4 b)."""
+    """An asynchronous failure reverses: telebirr was processing the only attempt (review R1)."""
     session, user, return_id, (refund,) = await _processing(pay)
     await pay.refunds_due()
-    await pay.send_refunds()  # attempt 2: a synchronous refusal would now go to review
+    assert await pay.send_refunds() == 0  # never a second attempt
+    resp = await pay.hook(await _finish(pay, refund, "fail", "NOT_PAID"), REFUND_HOOK)
+    assert resp.status_code == 200
+    (after,) = await pay.refunds()
+    assert (after.status, after.failure_code) == ("FAILED", "NOT_PAID")
+    assert await pay.balance(user) == 5000
+    assert (await pay.follow(session, return_id))["status"] == "FAILED"
+
+
+async def test_unknown_code_in_a_notify_goes_to_review(pay: PayRig) -> None:
+    """Review R1 (replaces plan D4 b): telebirr's signature doesn't make an unknown code final."""
+    _, user, _, (refund,) = await _processing(pay)
     resp = await pay.hook(await _finish(pay, refund, "fail", "ACCOUNT_CLOSED"), REFUND_HOOK)
     assert resp.status_code == 200
     (after,) = await pay.refunds()
-    assert (after.status, after.failure_code) == ("FAILED", "ACCOUNT_CLOSED")
-    assert await pay.balance(user) == 5000
-    assert (await pay.follow(session, return_id))["status"] == "FAILED"
+    assert (after.status, after.failure_code) == ("REVIEW", "UNKNOWN_CODE")
+    assert await pay.balance(user) == 0
 
 
 async def test_two_partial_refunds_told_apart(pay: PayRig) -> None:
@@ -71,7 +82,8 @@ async def test_two_partial_refunds_told_apart(pay: PayRig) -> None:
     assert await pay.balance(user) == 2000
 
 
-async def test_failed_notify_settles_a_review(pay: PayRig) -> None:
+async def test_failed_notify_never_settles_a_review(pay: PayRig) -> None:
+    """Review R1: REVIEW is sticky, even to a known code."""
     session, user = await pay.user()
     await pay.credited(session, 5000)
     await pay.returned(session, 5000)
@@ -79,9 +91,10 @@ async def test_failed_notify_settles_a_review(pay: PayRig) -> None:
     await pay.send_refunds()
     (refund,) = await pay.refunds()
     assert refund.status == "REVIEW"
-    body = pay.signed(await pay.refund_fields(refund, "FAILED"))
+    body = pay.signed(await pay.refund_fields(refund, "FAILED", failureCode="NOT_PAID"))
     assert (await pay.hook(body, REFUND_HOOK)).status_code == 200
-    assert await pay.balance(user) == 5000
+    assert (await pay.refunds())[0].status == "REVIEW"
+    assert await pay.balance(user) == 0
 
 
 async def test_window_in_a_notify_still_goes_to_review(pay: PayRig) -> None:
@@ -117,7 +130,7 @@ async def test_replay_once(pay: PayRig, outcome: str) -> None:
     assert len(reversals) == (1 if outcome == "fail" else 0)
     expected = 0 if outcome == "fail" else 5000
     assert (await pay.stored_order(refund.order_id)).refunded_santim == expected
-    assert await pay.cases() == set()
+    assert await pay.cases() == ({"REFUND_REFUSED"} if outcome == "fail" else set())
 
 
 async def test_success_after_reversal_case_only(pay: PayRig) -> None:
@@ -128,30 +141,28 @@ async def test_success_after_reversal_case_only(pay: PayRig) -> None:
     assert (await pay.hook(body, REFUND_HOOK)).status_code == 200
     assert await pay.ledger(user) == ledger
     assert (await pay.refunds())[0].status == "FAILED"
-    assert await pay.cases() == {"REFUND_AFTER_FAILURE"}
+    assert await pay.cases() == {"REFUND_REFUSED", "REFUND_AFTER_FAILURE"}
     pay.expect_violations = True  # telebirr says it paid too: the nightly check must shout
     assert await pay.violations() == ["refunded_and_reversed"]
 
 
-async def test_success_stops_a_waiting_reversal(pay: PayRig) -> None:
+async def test_success_stops_a_waiting_reversal(pay: PayRig, monkeypatch: pytest.MonkeyPatch) -> None:
     """FAILED, the reversal waits for room, then telebirr says it paid: the reversal never books."""
     session, user = await pay.user()
-    await pay.credited(session, 100_000)
-    await pay.returned(session, 100_000)
-    await pay.credited(session, 100_000)
-    await pay.returned(session, 100_000)
-    await pay.fund(user, 100_000)
+    await pay.credited(session, 5000)
+    await pay.returned(session, 5000)
+    monkeypatch.setattr(wallet_service, "BALANCE_HARD_CEILING_SANTIM", 4999)
     await pay.simulate("/simulate/refunds?mode=fail")
     await pay.send_refunds()
     blocked = await pay.one("SELECT * FROM return_refunds WHERE reversal_entry_id IS NULL")
     body = pay.signed(await pay.refund_fields(blocked, "SUCCEEDED"))
     assert (await pay.hook(body, REFUND_HOOK)).status_code == 200
-    await pay.as_superuser("UPDATE wallets SET balance_santim = 0 WHERE user_id = :u", u=user)  # room
+    monkeypatch.undo()  # room
     await pay.send_refunds()
     waiting = await pay.one("SELECT * FROM return_refunds WHERE id = :i", i=blocked.id)
     assert waiting.reversal_entry_id is None
-    assert await pay.cases() == {"REVERSAL_BLOCKED", "REFUND_AFTER_FAILURE"}
-    await pay.as_superuser("UPDATE wallets SET balance_santim = 200000 WHERE user_id = :u", u=user)
+    assert await pay.balance(user) == 0
+    assert await pay.cases() == {"REFUND_REFUSED", "REVERSAL_BLOCKED", "REFUND_AFTER_FAILURE"}
 
 
 async def test_failed_after_success_is_a_conflict(pay: PayRig) -> None:
@@ -179,7 +190,6 @@ async def test_stale_failed_never_reverses(pay: PayRig) -> None:
         ({"refundRequestNo": str(uuid.uuid4())}, "REFUND_UNKNOWN"),
         ({"amount": "49.99"}, "REFUND_MISMATCH"),
         ({"merchOrderId": str(uuid.uuid4())}, "REFUND_MISMATCH"),
-        ({"notifyType": "PAYMENT", "status": "PAID"}, "WEBHOOK_WRONG_KIND"),
     ],
 )
 async def test_unusable_200_case_only(pay: PayRig, change: dict[str, str], case: str) -> None:
@@ -189,6 +199,16 @@ async def test_unusable_200_case_only(pay: PayRig, change: dict[str, str], case:
     assert (await pay.refunds())[0].status == "SENT"
     assert await pay.balance(user) == 0
     assert await pay.cases() == {case}
+
+
+async def test_payment_notify_on_the_refund_url(pay: PayRig) -> None:
+    """Review R6: the wrong kind counts as unverified: 400, nothing applied, a case."""
+    _, user, _, (refund,) = await _processing(pay)
+    fields = {**await pay.refund_fields(refund, "FAILED"), "notifyType": "PAYMENT", "status": "PAID"}
+    assert (await pay.hook(pay.signed(fields), REFUND_HOOK)).status_code == 400
+    assert (await pay.refunds())[0].status == "SENT"
+    assert await pay.balance(user) == 0
+    assert await pay.cases() == {"WEBHOOK_WRONG_KIND"}
 
 
 async def test_answer_for_an_unsent_refund(pay: PayRig) -> None:

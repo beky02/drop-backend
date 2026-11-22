@@ -48,6 +48,7 @@ async def test_wallet_fields(pay: PayRig) -> None:
         "todaySpentSantim": 0,
         "dailyLimitSantim": 30_000,
         "refundableSantim": 0,
+        "topupRoomSantim": 100_000,
     }
     await pay.credited(session, 10_000)
     await grant_tokens(pay.engine, user, 2)
@@ -65,6 +66,7 @@ async def test_wallet_fields(pay: PayRig) -> None:
         "todaySpentSantim": 1000,
         "dailyLimitSantim": 20_000,
         "refundableSantim": 9000,
+        "topupRoomSantim": 91_000,
     }
 
 

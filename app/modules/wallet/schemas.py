@@ -15,6 +15,7 @@ class WalletOut(ApiModel):
     today_spent_santim: int
     daily_limit_santim: int
     refundable_santim: int
+    topup_room_santim: int
 
 
 class LedgerEntryOut(ApiModel):

@@ -315,7 +315,9 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         SELECT o.id::text FROM topup_orders o LEFT JOIN payment_events e ON e.id = o.paid_event_id
         WHERE o.status = 'PAID'
           AND (e.id IS NULL OR NOT e.signature_valid OR e.merch_order_id IS DISTINCT FROM o.id
-               OR e.source NOT IN ('notify.payment', 'query'))
+               OR e.source NOT IN ('notify.payment', 'query')
+               OR e.reported_state IS DISTINCT FROM 'PAID'
+               OR e.reported_amount_santim IS DISTINCT FROM o.amount_santim)
         """,
     ),
     # B09: topup_orders.refunded_santim = what telebirr confirmed it refunded
@@ -328,13 +330,15 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         WHERE o.refunded_santim <> coalesce(r.s, 0)
         """,
     ),
-    # B09: refunds of an order (not FAILED) never pass what was paid on it, and go to the same user
+    # B09: refunds of an order that didn't certainly fail never pass what was paid on it; same user
     "refund_over_order": (
         "error",
         """
         SELECT o.id::text FROM topup_orders o JOIN return_refunds r ON r.order_id = o.id
         GROUP BY o.id, o.amount_santim, o.user_id
-        HAVING coalesce(sum(r.amount_santim) FILTER (WHERE r.status <> 'FAILED'), 0) > o.amount_santim
+        HAVING coalesce(sum(r.amount_santim)
+                          FILTER (WHERE r.status <> 'FAILED' OR r.reported_paid_at IS NOT NULL), 0)
+                 > o.amount_santim
             OR bool_or(r.user_id <> o.user_id)
         """,
     ),
@@ -366,26 +370,30 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         WHERE v.id IS DISTINCT FROM r.reversal_entry_id
         """,
     ),
-    # B09: a failed refund came back, unless it waits for room (plan D23) or telebirr said it paid after all
+    # B09: a failed refund came back, unless telebirr said it paid after all, or it waits for room (plan
+    # D23). One that has room and still waits after 5 minutes isn't waiting (review X4).
     "return_reversal_missing": (
         "error",
         """
-        SELECT r.id::text FROM return_refunds r
-        WHERE r.kind = 'RETURN' AND r.status = 'FAILED'
+        SELECT r.id::text FROM return_refunds r LEFT JOIN wallets w ON w.user_id = r.user_id
+        WHERE r.kind = 'RETURN' AND r.status = 'FAILED' AND r.reported_paid_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM ledger_entries v WHERE v.type = 'RETURN_REVERSAL' AND v.ref_id = r.id)
-          AND NOT EXISTS (SELECT 1 FROM finance_cases c WHERE c.subject_id = r.id
-                          AND c.kind IN ('REVERSAL_BLOCKED', 'REFUND_AFTER_FAILURE'))
+          AND NOT (
+            EXISTS (SELECT 1 FROM finance_cases c WHERE c.subject_id = r.id AND c.kind = 'REVERSAL_BLOCKED')
+            AND (coalesce(w.balance_santim, 0) + r.amount_santim > 200000
+                 OR coalesce(r.finished_at > clock_timestamp() - interval '5 minutes', false)))
         """,
     ),
-    # B09 (plan D4): nobody is paid twice, at telebirr and in DROP balance
+    # B09 (review R1): nobody is paid twice, at telebirr and in DROP balance, whoever told us it was paid
     "refunded_and_reversed": (
         "error",
         """
         SELECT v.id::text FROM ledger_entries v JOIN return_refunds r ON r.id = v.ref_id
         WHERE v.type = 'RETURN_REVERSAL'
-          AND (r.status <> 'FAILED' OR EXISTS (
-                 SELECT 1 FROM finance_cases c
-                 WHERE c.subject_id = r.id AND c.kind = 'REFUND_AFTER_FAILURE'))
+          AND (r.status <> 'FAILED' OR r.reported_paid_at IS NOT NULL
+               OR EXISTS (SELECT 1 FROM settlement_items i WHERE i.kind = 'REFUND' AND i.subject_id = r.id)
+               OR EXISTS (SELECT 1 FROM finance_cases c
+                          WHERE c.subject_id = r.id AND c.kind = 'REFUND_AFTER_FAILURE'))
         """,
     ),
     # refunds may legitimately pass the ETB 1,000 cap (plan K1); worth a look, not an alert

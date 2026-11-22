@@ -5,16 +5,19 @@ Postgres can hold; a forgery's jsonb is `{}` (plan D17). The bodies can hold per
 (rule 11), and `drop_readonly` can't read either column (plan D11).
 
 Each row is committed on its own, before anything acts on it: it is kept even if processing then fails.
+`reported` is what the message said (state, santim), as columns: PAID must rest on an event that reported
+PAID for that amount (0007; review X5).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections.abc import Mapping
 from typing import Final
 
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.modules.topups import repo
 from app.shared.db import tx
@@ -26,6 +29,8 @@ QUERY: Final = "query"
 REFUND: Final = "refund"
 SETTLEMENT: Final = "settlement"
 
+Reported = tuple[str, int | None]
+
 
 def jsonb_copy(fields: Mapping[str, str] | None) -> dict[str, str]:
     """Verified fields are a flat, UTF-8 encodable str → str object; NUL is all jsonb can still refuse."""
@@ -34,36 +39,68 @@ def jsonb_copy(fields: Mapping[str, str] | None) -> dict[str, str]:
     return dict(fields)
 
 
+async def insert(
+    conn: AsyncConnection,
+    source: str,
+    *,
+    raw: bytes,
+    fields: Mapping[str, str] | None,
+    valid: bool,
+    merch_order_id: uuid.UUID | None,
+    reported: Reported | None = None,
+    complete: bool = True,
+) -> uuid.UUID:
+    """`complete` is False when `raw` is only the start of a body: its size and hash are then unknown."""
+    event_id = uuid7()
+    await repo.insert_event(
+        conn,
+        event_id=event_id,
+        source=source,
+        parsed=jsonb_copy(fields) if valid else {},
+        raw=raw,
+        size=len(raw) if complete else None,
+        sha256=hashlib.sha256(raw).digest() if complete else None,
+        valid=valid,
+        merch_order_id=merch_order_id,
+        reported_state=None if reported is None else reported[0],
+        reported_amount=None if reported is None else reported[1],
+    )
+    return event_id
+
+
 async def store(
     engine: AsyncEngine,
     source: str,
     *,
     raw: bytes,
-    size: int,
     fields: Mapping[str, str] | None,
     valid: bool,
     merch_order_id: uuid.UUID | None,
+    reported: Reported | None = None,
+    complete: bool = True,
 ) -> uuid.UUID:
-    event_id = uuid7()
     async with tx(engine) as conn:
-        await repo.insert_event(
+        return await insert(
             conn,
-            event_id=event_id,
-            source=source,
-            parsed=jsonb_copy(fields) if valid else {},
+            source,
             raw=raw,
-            size=size,
+            fields=fields,
             valid=valid,
             merch_order_id=merch_order_id,
+            reported=reported,
+            complete=complete,
         )
-    return event_id
 
 
 async def store_answer(
-    engine: AsyncEngine, source: str, fields: Mapping[str, str], merch_order_id: uuid.UUID | None
+    engine: AsyncEngine,
+    source: str,
+    fields: Mapping[str, str],
+    merch_order_id: uuid.UUID | None,
+    reported: Reported | None = None,
 ) -> uuid.UUID:
     """A signed answer of telebirr's to one of our calls (the adapter verified it)."""
     raw = json.dumps(dict(fields), ensure_ascii=False).encode("utf-8")
     return await store(
-        engine, source, raw=raw, size=len(raw), fields=fields, valid=True, merch_order_id=merch_order_id
+        engine, source, raw=raw, fields=fields, valid=True, merch_order_id=merch_order_id, reported=reported
     )

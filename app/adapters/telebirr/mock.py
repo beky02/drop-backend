@@ -161,7 +161,7 @@ class MockTelebirr:
             raise TelebirrError("query order refused")
         fields = self._signed_answer(data, asked)
         if status == 404:
-            raise TelebirrOrderNotFound("no such order at telebirr")
+            raise TelebirrOrderNotFound("no such order at telebirr", fields)
         try:
             state = fields["status"]
             if state not in get_args(OrderState):
@@ -186,8 +186,8 @@ class MockTelebirr:
         sent = {**asked, "amount": amount, "reason": request.reason, "notifyUrl": request.notify_url}
         status, data = await self._post(REFUNDS_PATH, sent)
         if status == 404:
-            self._signed_answer(data, asked)
-            raise TelebirrOrderNotFound("no such order at telebirr")
+            evidence = self._signed_answer(data, asked)
+            raise TelebirrOrderNotFound("no such order at telebirr", evidence)
         if status not in (200, 409):
             raise TelebirrError("refund refused")
         fields = self._signed_answer(data, {**asked, "amount": amount})

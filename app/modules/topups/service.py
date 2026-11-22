@@ -25,18 +25,18 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.clock import from_ms, to_ms
 from app.core.money import Santim
-from app.core.payments import first_check_at, fits_under_cap, in_final_phase
+from app.core.payments import first_check_at, fits_under_cap, in_final_phase, payable_until
 from app.modules.drops.interface import running
 from app.modules.flags.interface import FlagKey, require
 from app.modules.limits.interface import assert_can_play
 from app.modules.registrations.interface import registered_among
 from app.modules.topups import repo
-from app.modules.topups.payments import OVER_CAP, credit_key
+from app.modules.topups.payments import OVER_CAP, credit_key, occupied
 from app.modules.topups.schemas import TopupOrderOut
 from app.modules.wallet.interface import entry_for_key, get_balance
 from app.shared.db import db_now_ms, tx
 from app.shared.errors import ErrorCode, ProblemError
-from app.shared.idempotency import StoredResponse, lock_key, replay, store
+from app.shared.idempotency import StoredResponse, claim, lock_key, replay, store
 from app.shared.ids import uuid7
 from app.shared.logging import get_logger
 from app.shared.ports import CreateOrderRequest, TelebirrError, TelebirrPort
@@ -91,7 +91,8 @@ async def _order_for(conn: AsyncConnection, cmd: TopupCommand) -> Row[Any]:
     now = await db_now_ms(conn)
     await assert_can_play(conn, cmd.user_id, now)  # plan D7
     await _assert_not_final_phase(conn, cmd.user_id, now)
-    if not fits_under_cap(await get_balance(conn, cmd.user_id), cmd.amount_santim):
+    balance = await get_balance(conn, cmd.user_id)
+    if not fits_under_cap(await occupied(conn, cmd.user_id, balance), cmd.amount_santim):
         raise ProblemError(ErrorCode.BALANCE_CAP, 409, "this top-up would pass the balance cap")
     order_id = uuid7()
     await repo.insert_order(
@@ -104,6 +105,7 @@ async def _order_for(conn: AsyncConnection, cmd: TopupCommand) -> Row[Any]:
         req_hash=cmd.request_hash,
         next_check=from_ms(first_check_at(to_ms(now))),
     )
+    await claim(conn, cmd.user_id, cmd.key, cmd.request_hash)  # the key is this order's from here (X11)
     created = await repo.user_order(conn, cmd.user_id, order_id)
     if created is None:  # pragma: no cover - inserted above in this transaction
         raise RuntimeError("top-up order vanished")
@@ -120,6 +122,7 @@ async def _out(
         id=order.id,
         amount_santim=int(order.amount_santim),
         status=order.status,
+        payable_until=from_ms(payable_until(to_ms(order.created_at))),
         telebirr_payload=None if payload is None else dict(payload),
         balance_after_santim=None if credited is None else int(credited.balance_after_santim),
         not_credited_reason="BALANCE_CAP" if order.credit_outcome == OVER_CAP else None,

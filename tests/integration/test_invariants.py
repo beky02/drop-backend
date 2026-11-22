@@ -25,6 +25,7 @@ from tests._db import (
     fail_return_refund,
     insert_paid_topup_order,
     insert_user,
+    seed_paid_order,
 )
 from tools.seed import SeedSummary, seed
 
@@ -65,7 +66,7 @@ async def _tamper(
             "free_tokens": ("free_tokens_restore_link",),  # B07
             "admin_approvals": ("admin_approvals_write_guard",),  # B07
             "payment_events": ("payment_events_append_only",),  # B09
-            "return_refunds": ("return_refunds_write_guard",),  # B09
+            "return_refunds": ("return_refunds_write_guard", "return_refunds_debit_at_commit"),  # B09
         }
         for trig in guards.get(table, ()):
             await conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trig}"))
@@ -740,18 +741,20 @@ async def test_healthy_return_has_no_violations(
 
 
 async def test_detects_paid_order_without_credit(
-    app_engine: AsyncEngine, readonly_engine: AsyncEngine
+    app_engine: AsyncEngine, clean_db: DbUrls, readonly_engine: AsyncEngine
 ) -> None:
     async with tx(app_engine) as conn:
-        await insert_paid_topup_order(conn, await insert_user(conn), 1000)
+        user = await insert_user(conn)
+    await seed_paid_order(clean_db, user, 1000)  # 0007 refuses it: as if written with the guard off
     assert set(await _kinds(readonly_engine)) == {"topup_credit_missing"}
 
 
 async def test_detects_over_cap_order_without_refund(
-    app_engine: AsyncEngine, readonly_engine: AsyncEngine
+    app_engine: AsyncEngine, clean_db: DbUrls, readonly_engine: AsyncEngine
 ) -> None:
     async with tx(app_engine) as conn:
-        await insert_paid_topup_order(conn, await insert_user(conn), 1000, outcome="OVER_CAP")
+        user = await insert_user(conn)
+    await seed_paid_order(clean_db, user, 1000, outcome="OVER_CAP")
     assert set(await _kinds(readonly_engine)) == {"topup_credit_missing"}
 
 
@@ -760,6 +763,17 @@ async def test_detects_paid_without_evidence(
 ) -> None:
     await _returning(app_engine)
     await _tamper(migrator_engine, "payment_events", "UPDATE payment_events SET signature_valid = false")
+    assert set(await _kinds(readonly_engine)) == {"paid_without_evidence"}
+
+
+@pytest.mark.parametrize(
+    "change", ["reported_state = 'FAILED'", "reported_amount_santim = 4999", "reported_state = NULL"]
+)
+async def test_detects_paid_on_evidence_that_says_otherwise(
+    app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine, change: str
+) -> None:
+    await _returning(app_engine)
+    await _tamper(migrator_engine, "payment_events", f"UPDATE payment_events SET {change}")
     assert set(await _kinds(readonly_engine)) == {"paid_without_evidence"}
 
 
@@ -798,7 +812,9 @@ async def test_detects_return_without_refunds(app_engine: AsyncEngine, readonly_
     assert set(await _kinds(readonly_engine)) == {"return_total_mismatch"}
 
 
-async def test_detects_refund_without_debit(app_engine: AsyncEngine, readonly_engine: AsyncEngine) -> None:
+async def test_detects_refund_without_debit(
+    app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
     ids = await _returning(app_engine)
     return_id = uuid7()
     async with tx(app_engine) as conn:
@@ -806,13 +822,13 @@ async def test_detects_refund_without_debit(app_engine: AsyncEngine, readonly_en
             text("INSERT INTO wallet_returns (id, user_id, amount_santim) VALUES (:id, :u, 700)"),
             {"id": return_id, "u": ids["user"]},
         )
-        await conn.execute(
-            text(
-                "INSERT INTO return_refunds (id, kind, return_id, order_id, user_id, amount_santim) "
-                "VALUES (:id, 'RETURN', :r, :o, :u, 700)"
-            ),
-            {"id": uuid7(), "r": return_id, "o": ids["order"], "u": ids["user"]},
-        )
+    await _tamper(  # 0007 refuses it at commit: as if written with the guard off
+        migrator_engine,
+        "return_refunds",
+        "INSERT INTO return_refunds (id, kind, return_id, order_id, user_id, amount_santim) "
+        "VALUES (:id, 'RETURN', :r, :o, :u, 700)",
+        {"id": uuid7(), "r": return_id, "o": ids["order"], "u": ids["user"]},
+    )
     assert set(await _kinds(readonly_engine)) == {"return_debit_link"}
 
 

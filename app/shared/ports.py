@@ -130,7 +130,13 @@ class TelebirrUnavailable(TelebirrError):  # noqa: N818 - reads better at call s
 
 
 class TelebirrOrderNotFound(TelebirrError):  # noqa: N818
-    """telebirr has no order with this merch order id."""
+    """telebirr has no order with this merch order id. `evidence`: its signed answer saying so (never log)."""
+
+    def __init__(
+        self, message: str = "no such order at telebirr", evidence: Mapping[str, str] | None = None
+    ) -> None:
+        super().__init__(message)
+        self.evidence = dict(evidence or {})
 
 
 class InvalidNotifySignature(TelebirrError):  # noqa: N818
