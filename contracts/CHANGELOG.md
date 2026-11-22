@@ -1,5 +1,12 @@
 # Contract changelog
 
+## 0.9.0 — 2026-11-22
+> **Don't sync 0.9.0 to drop-frontend yet:** `docs/tasks/B09e/spec.md` is still correcting it, and removes this note.
+
+**Changed**
+- `TopupOrder.telebirrPayload` values are strings (it was "any object"; the server always sent strings).
+  **Frontend:** regenerate types.
+
 ## 0.8.0 — 2026-11-22
 > **Don't sync 0.8.x to drop-frontend yet:** `docs/tasks/B09e/spec.md` still corrects some top-up, webhook and
 > bid-503 text, and removes this note.

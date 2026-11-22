@@ -1,4 +1,4 @@
-"""Contract schema `TopupOrder` and its request body (openapi 0.8.0)."""
+"""Contract schema `TopupOrder` and its request body (openapi 0.9.0)."""
 
 from __future__ import annotations
 

@@ -1,5 +1,5 @@
 """B09 vs the contract beyond path drift (the B05–B07 approach): every answer of the wallet and webhook routes
-validates against what `openapi.yaml` 0.8.0 declares for its status, and the request schemas accept and refuse
+validates against what `openapi.yaml` 0.9.0 declares for its status, and the request schemas accept and refuse
 the same bodies as the code.
 
 Stricter than the shared check (review X15): a success has no field the contract doesn't declare, every
@@ -64,6 +64,8 @@ def strictly(contract: dict[str, Any], method: str, path: str, resp: httpx.Respo
     declared = _operation(contract, method, path)["responses"][str(resp.status_code)]
     if "$ref" in declared:
         declared = contract["components"]["responses"][declared["$ref"].rsplit("/", 1)[-1]]
+    if "retry-after" in resp.headers:
+        assert "Retry-After" in declared.get("headers", {}), (method, path, resp.status_code, "undeclared")
     if "Retry-After" in declared.get("headers", {}):
         assert int(resp.headers["retry-after"]) >= 1, (method, path, resp.status_code)
     if resp.status_code < 400 and resp.content:

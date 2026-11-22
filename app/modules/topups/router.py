@@ -1,4 +1,4 @@
-"""`/wallet/topups*` and telebirr's payment webhook (contract 0.8.0). Money only comes in (ADR-016).
+"""`/wallet/topups*` and telebirr's payment webhook (contract 0.9.0). Money only comes in (ADR-016).
 
 The wallet write is consent-gated, rate limited per user and needs an Idempotency-Key. The webhook has
 no session, consent or key: the signature is their authentication, and only what counts as unverified is

@@ -1,4 +1,4 @@
-"""`GET /wallet` and `GET /wallet/ledger` (F1; contract 0.8.0).
+"""`GET /wallet` and `GET /wallet/ledger` (F1; contract 0.9.0).
 
 Reads only, each in one snapshot, and only ever the caller's own rows. The router composes other modules
 through their interfaces; `wallet.interface` doesn't import it, so nothing cycles.
