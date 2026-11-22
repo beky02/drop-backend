@@ -1,5 +1,5 @@
 """B09 vs the contract beyond path drift (the B05–B07 approach): every answer of the wallet and webhook routes
-validates against what `openapi.yaml` 0.9.0 declares for its status, and the request schemas accept and refuse
+validates against what `openapi.yaml` 0.9.1 declares for its status, and the request schemas accept and refuse
 the same bodies as the code.
 
 Stricter than the shared check (review X15): a success has no field the contract doesn't declare, every

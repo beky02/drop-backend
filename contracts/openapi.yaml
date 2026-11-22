@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.9.0
+  version: 0.9.1
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -31,10 +31,10 @@ info:
       changed gets that 401/403, and a request that failed is simply re-evaluated. **Exception: bids**
       (`POST /drops/{dropId}/bids`): a bid's first decision is final, so a retry with the same key returns the
       stored 201 *or* 409; see that operation. **Exception: `POST /wallet/topups`**: the key is bound to its
-      order and amount from the first attempt that passes the checks, even if that attempt then answers 409, 5xx
-      or is lost. Retry it with the same body: another amount, or that key on another user route, is 422
-      `VALIDATION`, except on bids, whose keys are their own namespace. A replay of its stored 201 is as stored
-      except `telebirrPayload`, which is null unless that payment sheet is payable and allowed now.
+      order and amount from the first attempt that records an order, even if that attempt then answers 409, 5xx
+      or is lost (a 429 records none). Retry it with the same body: another amount, or that key on another user
+      route, is 422 `VALIDATION`, except on bids, whose keys are their own namespace. A replay of its stored 201
+      is as stored except `telebirrPayload`, which is null unless that payment sheet is payable and allowed now.
     - Consent gate: until the current rules version is accepted (`POST /me/consent`), every authenticated
       state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
       `CONSENT_REQUIRED`. Reads still work. `Session.consentRequired` and `Me.consentRequired` say when to
@@ -784,19 +784,25 @@ paths:
         after `payableUntil` (15 minutes after the order was created). **A top-up can't be returned to telebirr:** say so
         before the sheet opens. Nothing is credited here and the client never decides success: after the sheet
         closes, poll `GET /wallet/topups/{orderId}`.
-        **Crediting:** the balance is credited when telebirr confirms a payment of the order's amount and it fits.
-        telebirr's notify says so, or the server finds out by asking: from about 2 minutes after the order was
-        created until it is about 24 hours old. That usually takes a few minutes but has no time bound (longer
-        under load or in a telebirr outage), so don't promise one. After that only the daily settlement check,
-        which reads the last three days, makes the server ask again: it never credits by itself. There is no live
-        event: refetch `GET /wallet`, and send `sub` again in a live drop to refresh `you`.
+        **Crediting:** the balance is credited when telebirr confirms a payment of the order's amount that can be
+        applied and it fits, unless telebirr reported the order refunded (see Cap). telebirr's notify says so, or
+        the server finds out by asking. It asks from about 2 minutes after the order was created until it has
+        processed telebirr's answer to a query sent once the order is 24 hours old. A query that failed, or whose
+        answer it couldn't read or process, is repeated at any age. It stops earlier when the order is PAID, or
+        when a fresh notify or an answer reports a payment that can't be applied (another amount, another order's
+        trade number), or an answer reports a pending order failed or expired with another amount. It starts
+        asking again at any age, also after it stopped, if the order isn't PAID and either a well-formed payment
+        notify comes with an old, future-dated or unreadable `notifyTime`, or the daily settlement check (the last
+        three days) lists a payment of the order's amount. That check never credits by itself. A credit usually
+        takes a few minutes but has no time bound (longer under load or in a telebirr outage), so don't promise
+        one. There is no live event: refetch `GET /wallet`, and send `sub` again in a live drop to refresh `you`.
         **Cap:** the amount must fit `Wallet.topupRoomSantim`. An open order holds its amount of that room until
-        telebirr closes it or it is 20 minutes old (5 minutes longer than it can be paid), so after a failed
-        attempt to open the sheet retry with the same key instead of creating another. A payment that doesn't
-        fit when it arrives (for example, a drop's refund came in meanwhile) waits: PAID with `notCreditedReason`,
-        and it is credited automatically once the balance has room, unless telebirr reported it refunded from its
-        side: then it is never credited, and finance has to settle it (no tool does that yet: show "contact
-        support").
+        it is no longer PENDING or is 20 minutes old (5 minutes after `payableUntil`: it may still be paid later),
+        so after a failed attempt to open the sheet retry with the same key instead of creating another. A payment
+        that doesn't fit when it arrives (for example, a drop's refund came in meanwhile) waits: PAID with
+        `notCreditedReason`, and it is credited automatically once the balance has room. A payment that telebirr
+        reported refunded from its side before it was credited waits too, also if it fits, and is never credited:
+        finance has to settle it (no tool does that yet: show "contact support").
         **Final phase:** while the user is registered in a drop that is LIVE or PAUSED in the last of its
         `phases` (the whole drop if it has one), every new top-up of that user is refused, on any screen, and a
         replay hands out no payload. An order created earlier is still credited.
@@ -853,17 +859,17 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "502":
           description: >-
-            INTERNAL (telebirr could not be reached or refused the order). No money moved and this answer holds no
-            payload. The order is recorded: it keeps the key and holds its room. Retry with the **same**
-            Idempotency-Key: it continues the same order, so there can never be two.
+            INTERNAL (telebirr could not be reached or refused the order). This answer moved no money and holds no
+            payload. The order is recorded: it keeps the key, and holds its room as Cap says. Retry with the
+            **same** Idempotency-Key: it continues the same order, so there can never be two.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "503":
           description: >-
             INTERNAL (briefly busy). This answer moved no money and holds no payload. An order may already be
-            recorded for the key, and then holds its room. Retry after `Retry-After` with the same Idempotency-Key:
-            that order is continued.
+            recorded for the key, and then holds its room as Cap says. Retry after `Retry-After` with the same
+            Idempotency-Key: that order is continued.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -1080,12 +1086,14 @@ paths:
         each of those is processed. So is a later copy while none has been processed. Later copies of one that was
         processed are answered its 200 again without being processed.
         **A payment notify** decides only if its `notifyTime` is fresh (at most 24 hours old and 5 minutes ahead).
-        An older, future-dated or undated one only makes the server ask telebirr, if the order isn't PAID, and
-        that answer decides: its amount isn't judged.
+        One with an older, future-dated or unreadable `notifyTime` only makes the server ask telebirr, if the
+        order isn't PAID, and that answer decides: the notify's amount isn't judged. If the order is PAID, nothing
+        is asked and the notify is compared with the payment (see below). One without a `notifyTime` field is
+        malformed.
         **Flagged to finance and answered 200:** an unknown order; another amount, in a fresh notify or about a
-        PAID order; a trade number another order already has (not credited); a message that contradicts a PAID
-        order; a payment that has to wait for room; a fresh notify timed after `payableUntil` that makes the order
-        PAID (credited or waiting all the same).
+        PAID order; a fresh notify that would make the order PAID with another order's trade number (not
+        credited); a message that contradicts a PAID order; a payment that has to wait for room; a fresh notify
+        timed after `payableUntil` that makes the order PAID (credited or waiting all the same).
         **Answered 400:** a verified message that is malformed is stored and flagged. A refund notify is never
         applied as a payment (DROP makes no refunds): it is stored and flagged, and if it names an order of ours
         that isn't credited yet, it holds that credit.
@@ -1098,8 +1106,8 @@ paths:
       responses:
         "200":
           description: >-
-            Taken in, only after commit: applied, flagged, left for a query to telebirr, or a copy of one that was
-            processed. Empty body.
+            Taken in, only after commit: applied, flagged, left for a query to telebirr, changing nothing, or a
+            copy of one that was processed. Empty body.
         "400":
           description: >-
             VALIDATION: unverified, verified but malformed, a refund notify, or the body didn't arrive within a few
@@ -1269,8 +1277,9 @@ paths:
             | BALANCE_CAP (cancel only, rare: one participant's refund would take their balance over the 200000
             hard ceiling. Nothing was cancelled or refunded, and the request stays PENDING until its `expiresAt`:
             approve it again with the same approvalId once that balance has room, or make a new request after it
-            expired. No route or tool makes room yet: escalate to finance. Meanwhile a LIVE drop can be paused
-            before its deadline and cancelled from PAUSED later; a SCHEDULED one can't be paused)
+            expired. No admin route or tool makes room yet (the user's own paid join or bid can): escalate
+            to finance. Meanwhile a LIVE drop can be paused before its deadline and cancelled from PAUSED later; a
+            SCHEDULED one can't be paused)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1758,18 +1767,22 @@ components:
           enum: [PENDING, PAID, FAILED, EXPIRED]
           description: >-
             PAID is final. FAILED and EXPIRED can still become PAID (telebirr may confirm late): then credited, or
-            waiting (`notCreditedReason`). An unpaid order becomes FAILED or EXPIRED when telebirr says so, or
-            EXPIRED at telebirr's first answer after it is 24 hours old, so PENDING can last longer than 24 hours
-            in an outage. A payment that can't be applied (another amount, a trade number already used) is flagged
-            and leaves the status as it is until finance settles it (no tool does that yet). Poll with backoff
-            for a few minutes, then stop without saying it failed, and offer "contact support".
+            waiting (`notCreditedReason`). A PENDING order becomes FAILED or EXPIRED when a fresh notify or an
+            answer says so for the order's amount, or EXPIRED when a query sent once it is 24 hours old is
+            answered pending or no such order. So PENDING can last longer than 24 hours. A payment that can't be
+            applied (another amount, another order's trade number) in a fresh notify or an answer is flagged and
+            doesn't change the status by itself. A later valid notify or answer can still change it, as above. So
+            FAILED or EXPIRED doesn't prove that no money was taken. No tool lets finance settle one yet. Poll
+            with backoff for a few minutes, then stop without saying it failed, and offer "contact support".
         payableUntil:
           type: string
           format: date-time
           description: >-
             Don't open or reopen the payment sheet after this, on the server's clock. We ask telebirr to refuse a
-            payment after it (not yet confirmed by telebirr). One made later anyway is still credited, or waits for
-            room, and is flagged to finance.
+            payment after it (not yet confirmed by telebirr). One made later anyway is handled like any other
+            payment. It is flagged to finance as late only if the message that made the order PAID has a time after
+            this: the `paidAt` of telebirr's answer, or a fresh notify's `notifyTime` (when it was sent, so a
+            payment made in time can be flagged too).
         telebirrPayload:
           type: [object, "null"]
           additionalProperties: { type: string }
