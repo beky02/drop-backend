@@ -187,13 +187,19 @@ async def test_slow_reader_closed_1013(rigs: Rigs) -> None:
         healthy = await gw.client()
         await healthy.sub(drop)
         await asyncio.sleep(0.2)  # the slow one has its snapshot too; from now on it reads nothing
+        # ~3 KB lifecycle messages (never coalesced): 3,000 of them (9 MB) fill the TCP buffers both ways, so
+        # the slow socket's own queue fills too. Fewer, larger messages keep the gateway's per-message work
+        # (runtime validation is on in tests) small enough for a busy machine.
+        total = 3_000
+        reason = "Network trouble. " * 180
         pipe = gw.redis.pipeline(transaction=False)
-        for seq in range(1, 30_001):  # lifecycle messages are never coalesced
-            pipe.publish(f"drop:{drop}", json.dumps(lifecycle("phase.soon", seq, drop=drop)))
-            if seq % 2000 == 0:
+        for seq in range(1, total + 1):
+            message = {**lifecycle("paused", seq, drop=drop), "reason": reason}
+            pipe.publish(f"drop:{drop}", json.dumps(message))
+            if seq % 500 == 0:
                 await pipe.execute()
         await pipe.execute()
-        await healthy.wait_for(lambda m: m["type"] == "phase.soon" and m["seq"] == 30_000, within=60)
+        await healthy.wait_for(lambda m: m["type"] == "paused" and m["seq"] == total, within=120)
         code = None
         try:
             async with asyncio.timeout(30):

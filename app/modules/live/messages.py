@@ -68,10 +68,14 @@ def _drop_id(value: object) -> uuid.UUID | None:
 
 
 def _t0(value: object) -> float:
-    """Echo the client's t0 only if it is a finite number (NaN/Infinity aren't valid JSON)."""
-    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
-        return value
-    return 0
+    """Echo the client's t0 only if it is a finite number (NaN/Infinity aren't valid JSON). An integer too big
+    for a float (`math.isfinite` raises OverflowError on it) is echoed as 0 too (contract review)."""
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return 0
+    try:
+        return value if math.isfinite(value) else 0
+    except OverflowError:
+        return 0
 
 
 def parse_client(raw: str) -> ClientMessage | None:

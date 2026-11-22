@@ -71,7 +71,9 @@ def test_client_messages(ws_schema: dict[str, Any], sample: Any) -> None:
         ('{"type":"ping","t0":"evil"}', 0),
         ('{"type":"ping","t0":true}', 0),
         ('{"type":"ping","t0":NaN}', 0),
+        ('{"type":"ping","t0":' + "9" * 400 + "}", 0),  # too big for a float: isfinite would raise
     ],
+    ids=["ms", "fraction", "missing", "string", "bool", "nan", "huge"],
 )
 def test_every_ping_is_answered(raw: str, t0: float) -> None:
     """A ping is always answered (B01), echoing `t0` only if it is a finite number."""

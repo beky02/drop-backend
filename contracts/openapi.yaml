@@ -888,7 +888,13 @@ paths:
                     type: string
                     description: The URL to open, ticket included (`wss://…/v1/live?ticket=…`)
                   expiresAt: { type: string, format: date-time, description: Connect before this time }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401":
+          description: >-
+            UNAUTHENTICATED: an Authorization header was sent but doesn't verify (missing, expired or revoked
+            session). Call without one to watch as a spectator.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "403":
           description: FORBIDDEN (the account is suspended or closed)
           content:
@@ -1237,7 +1243,7 @@ components:
     Busy:
       description: >-
         INTERNAL: the server is briefly busy (e.g. a lock wait timed out). Nothing was changed; retry after
-        `Retry-After` with the same Idempotency-Key.
+        `Retry-After` (with the same Idempotency-Key where the route takes one).
       headers:
         Retry-After: { $ref: "#/components/headers/RetryAfter" }
       content:

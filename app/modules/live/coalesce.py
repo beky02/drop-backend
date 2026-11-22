@@ -7,10 +7,11 @@ cost of one decision per message.
 **Bids** (`BidCoalescer`): a bid goes out at once if the drop sent none in the last `interval_ms`; otherwise
 it is held with the other bids of the window, and at the window's end they go out as **one** message: the
 highest-seq bid as it was (its `deadlineAt`, `leaderHandle`, `bidCount`, `phaseIndex`, `resetS`: deadlines
-never go down, so the latest is the furthest), plus `fromSeq` (the first bid held) and `recentBids` (the last
-5 held, oldest first, ending with `bid`). A window holding one bid sends it unchanged. A seq at or below the
-last one sent, or already held, is dropped: the relay delivers at least once. Before a lifecycle message the
-caller flushes, so a `closed` always follows the last bid.
+never go down, so the latest is the furthest), plus `fromSeq` and `recentBids` (the last 5, oldest first,
+ending with `bid`) of the run of consecutive seqs that ends at the latest: a hole in the window shows to the
+client as a gap. A window holding one bid sends it unchanged. A seq at or below the last one sent, or already
+held, is dropped: the relay delivers at least once. Before a lifecycle message the caller flushes, so a
+`closed` always follows the last bid.
 
 **Registered** (`RegisteredCoalescer`): at most one per interval; the latest payload received is kept (joins
 and leaves both send it, so a count can go down). The hub reads a fresh count before it sends one.
@@ -71,10 +72,18 @@ class BidCoalescer:
         self._last_emit = now
         latest = held[-1]
         self._last_sent_seq = int(latest["seq"])
-        if len(held) == 1:
+        # The message covers only the run of consecutive seqs that ends at the latest. A hole inside the
+        # window (an out-of-order delivery whose missing bid comes later or never: it is dropped then) must
+        # show to the client as a gap, so it re-subscribes, instead of skipping that bid's row for good.
+        run = [latest]
+        for h in reversed(held[:-1]):
+            if int(h["seq"]) != int(run[0]["seq"]) - 1:
+                break
+            run.insert(0, h)
+        if len(run) == 1:
             return [latest]
-        rows = [h["bid"] for h in held[-RECENT_IN_BID:]]
-        return [{**latest, "fromSeq": int(held[0]["seq"]), "recentBids": rows}]
+        rows = [h["bid"] for h in run[-RECENT_IN_BID:]]
+        return [{**latest, "fromSeq": int(run[0]["seq"]), "recentBids": rows}]
 
 
 class RegisteredCoalescer:

@@ -5,40 +5,50 @@ Minor bump (README rule: breaking while < 1.0). B08 implements the WebSocket gat
 **Frontend:** regenerate types, then check every item marked **Frontend**.
 
 **Breaking for the mini-app**
-- **Coalesced `bid` messages.** When bids come faster than 5 per second, one `bid` message stands for several:
-  `fromSeq` is the first bid it covers, `seq` (= `bid.seq`) the last, and `recentBids` holds the last 5 it covers
-  (oldest first, ending with `bid`); every other field is the last bid's. **Frontend:** the gap rule is now "a
-  `bid` whose `fromSeq` (or `seq`, without `fromSeq`) is more than 1 above the last bid seq you applied" (with the
-  0.5.0 rule every coalesced message would trigger a re-`sub`); dedupe stays "skip a `bid` whose `seq` you already
-  applied"; put `recentBids` (or `bid`) in the feed.
+- **Coalesced `bid` messages.** When bids come faster than about 5 per second, one `bid` message stands for
+  several: `fromSeq` is the first bid it covers, `seq` (= `bid.seq`) the last, and `recentBids` holds the last 5 it
+  covers (oldest first, ending with `bid`); every other field is the last bid's. **Frontend:** the gap rule is now
+  "a `bid` whose `fromSeq` (or `seq`, without `fromSeq`) is more than 1 above the last bid seq you applied, or a
+  lifecycle message whose seq is ahead of it" (with the 0.5.0 rule every coalesced message would trigger a
+  re-`sub`); dedupe stays "skip a `bid` whose `seq` you already applied"; a message can overlap what you have
+  (right after a snapshot): add to the feed only the rows of `recentBids` (or `bid`) whose seq is above your last.
+- **A `you` or `registered` ahead of your last bid is not a gap.** A bidder's own `you` can arrive up to about
+  200 ms before the coalesced `bid` it follows. **Frontend:** don't re-`sub` on one (0.5.0 said "another message's
+  seq ahead of the last bid you applied" for every message).
 - **New `error` message** `{type, code, dropId, serverTime}`: `NOT_FOUND` (no such drop: don't retry) or
-  `TOO_MANY_SUBSCRIPTIONS` (one connection follows at most 10 drops). **Frontend:** handle it in exhaustive
-  switches.
+  `TOO_MANY_SUBSCRIPTIONS` (one connection follows at most 10 drops by default). These codes are the channel's own,
+  not the REST `ErrorCode`. **Frontend:** handle it in exhaustive switches.
 - **Unasked snapshots.** The server sends a fresh `snapshot` for every drop you follow after it lost its event feed.
   **Frontend:** whenever a `snapshot` arrives, replace that drop's state, as after a `sub`.
-- **Close codes.** 4401 (no valid ticket, or the session ended: get a new ticket; if that answers 401/403, sign in
-  again), 4409 (the same user's newer connection replaced this one: don't reconnect automatically), 1008 (more than
-  30 messages in 10 s), 1009 (a message over 4096 bytes), 1012 (server restarting), 1013 (try again later: the
-  server lost its event feed, is full, or the client read too slowly). **Frontend:** after 1008, 1012 or 1013
-  reconnect with backoff and a **new** ticket; show "Reconnecting… Your bids are safe" meanwhile.
+- **Close codes.** 4401 (no valid ticket, or the session ended or the account stopped being active, checked at
+  connect and about every minute: get a new ticket; if that answers 401/403, sign in again), 4409 (the same user has
+  more than 5 connections on one server: this one, their oldest, was closed; don't reconnect automatically), 1008
+  (more than 30 messages in 10 s by default), 1009 (a message over 4096 bytes: a client bug, don't resend it), 1012
+  (server restarting), 1013 (try again later: the server lost its event feed, is full, couldn't reach its database
+  or Redis, or the client read too slowly). **Frontend:** after 1008, 1012, 1013 or any other close (1000, 1006 on a
+  network drop, 1011) reconnect with backoff and a **new** ticket; show "Reconnecting… Your bids are safe"
+  meanwhile.
+- **`POST /live/ticket`'s `url` is the URL to open, ticket included** (`wss://…/v1/live?ticket=…`). **Frontend:**
+  open `url` as it is; don't append the ticket again (`ticket` alone is there if you build the URL yourself).
 - **`snapshot.pausedAt`** (set only while PAUSED) and the clock fields per status: SCHEDULED, POSTPONED and
-  CANCELLED have `deadlineAt`, `phaseIndex`, `resetS` and `nextPhaseAt` null; PAUSED is frozen at `pausedAt` (time
-  left = `deadlineAt − pausedAt`); AWARDED and NO_WINNER are frozen at the close. **Frontend:** show a paused clock
-  from `pausedAt`, not from your own clock.
+  CANCELLED have `deadlineAt`, `phaseIndex`, `resetS` and `nextPhaseAt` null; LIVE is as read, at most about a
+  second before `serverTime`; PAUSED is frozen at `pausedAt` (time left = `deadlineAt − pausedAt`); AWARDED and
+  NO_WINNER are frozen at the close. **Frontend:** show a paused clock from `pausedAt`, not from your own clock.
 
 **Changed**
 - `POST /live/ticket` works: no Authorization header → a spectator ticket; with a session → bound to it (no consent
-  needed); a header that doesn't verify → 401; suspended → 403; 429 (per user, or per client IP without a session);
-  503 + `Retry-After`. `url` is the URL to open, ticket included. It takes **no Idempotency-Key** (every call
-  returns a new one-time ticket), now listed with `/auth/*` and webhooks in the conventions. **Frontend:** get a
-  new ticket for every connection, right before connecting.
+  needed); a header that doesn't verify → 401 `UNAUTHENTICATED`; suspended → 403; 429 (per user, or per client IP
+  without a session); 503 + `Retry-After`. It takes **no Idempotency-Key** (every call returns a new one-time
+  ticket), now listed with `/auth/*` and webhooks in the conventions. **Frontend:** get a new ticket for every
+  connection, right before connecting.
 
 **Clarified**
 - `you` goes only to the signed-in user it belongs to, for a drop they are registered in: right after each
   `snapshot` (same seq), after their bids and after they are outbid. A spectator (no session, or not registered)
-  gets none. A `you` can arrive before the `bid` it follows (a `bid` may wait up to 200 ms to be coalesced).
-  **Frontend:** after joining while watching, send `sub` again to get your `you`.
-- `registered`: at most one per second per drop, with the count read when it is sent.
+  gets none. **Frontend:** after joining while watching, send `sub` again to get your `you`.
+- `registered`: about one per second per drop at most, with the count read when it is sent.
+- The rates and limits above (5 `bid` messages a second, 10 subscriptions, 30 messages in 10 s, 5 connections per
+  user per server) are server settings and may change without a contract bump.
 - `snapshot`: `recentBids` are the last 20 bids, oldest first; masks follow each bidder's current choice within
   about a second (one who opted out shows `null` on every bid, also earlier ones; `bid` messages already sent keep
   the mask they had); `leaderHandle` is null on a CANCELLED drop; a drop whose prize was delivered or forfeited

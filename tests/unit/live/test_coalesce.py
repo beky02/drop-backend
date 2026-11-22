@@ -90,6 +90,22 @@ def test_latest_by_seq_even_out_of_order() -> None:
     assert [r["seq"] for r in msg["recentBids"]] == [2, 3]
 
 
+def test_a_hole_inside_the_window_shows_as_a_gap() -> None:
+    """Held 2, 4, 5 (3 is late: it will be dropped when it comes). The message covers only 4..5, so a client
+    at 1 sees a gap and re-subscribes, instead of applying 2..5 and never getting bid 3's row (review)."""
+    c = BidCoalescer(200)
+    c.offer(bid(1), now=0)
+    for seq, t in [(2, 10), (4, 20), (5, 30)]:
+        assert c.offer(bid(seq), now=t) == []
+    (msg,) = c.flush(now=200)
+    assert (msg["fromSeq"], msg["seq"]) == (4, 5)
+    assert [r["seq"] for r in msg["recentBids"]] == [4, 5]
+    assert c.offer(bid(3), now=210) == []  # the late one: already passed
+    c.offer(bid(6), now=220)
+    c.offer(bid(8), now=230)
+    assert c.flush(now=400) == [bid(8)]  # a hole right before the latest: the latest alone, plain
+
+
 @pytest.mark.parametrize("seq", [1, 2])
 def test_duplicates_and_older_seqs_are_dropped(seq: int) -> None:
     """At-least-once delivery: a seq at or below the last one sent, or already held, never goes out twice."""
