@@ -328,3 +328,20 @@ The "PAID needs evidence" guard wasn't in that run. It also touches `tests/_db.i
 | D28 | writing the refund path | A success reported **after** a failure also stops a reversal that is still waiting for room (D23): otherwise it would book later and pay twice. |
 | D29 | writing the refund webhook | D16 extends to refunds: a stale refund notify only opens a case, so an old FAILED can't reverse a refund that a retry completed. |
 | D30 | self-check after the first verify | A FAILED or EXPIRED order stopped being asked about, so a later payment with a lost notify waited for settlement (about a day) and broke criterion 3 for that case. Such orders are now checked until 24 h old. Repeated "still closed" answers aren't stored. |
+
+---
+
+## 10. After the reviews (approved 22 Nov 2026: option A for R1–R8 in `review.md`)
+
+These supersede the decisions named; everything else in §0 stands.
+
+| # | Supersedes | Now |
+|---|---|---|
+| R1 | D4, D5, D28, D29, and F10's "room comes back" for refused orders | Reverse only on a known final code, on the first attempt, while SENT, with no word of success from any source. "Processing" waits for the notify. REVIEW is sticky. |
+| R2 | D2, D23 | Unfinished returns still occupy the cap. |
+| R3 | D3's shape; B06's bid path | At most 20 top-ups per return, written set-based; a bid waits at most 50 ms for a wallet under the drop lock. |
+| R4 | D1, D2 | Per-user order limits, fair claims, retry on the next tick, a 3-tick slow gap. |
+| R5 | D6, D24, §3.1 step 2 | Retries re-run every check; orders expire at telebirr after 15 minutes; payments inside that are credited. |
+| R6 | D18 | Deduplicated signed messages, budgets for unverified ones. |
+| R7 | D21's minimum | The exact remainder under ETB 1 can be returned. |
+| R8 | D19 | Finance resolution is a separate task and a launch blocker for `TOPUP_ENABLED`. |

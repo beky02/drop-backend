@@ -1,7 +1,7 @@
 # B09 — review of `task/B09` at 8c3b4ca (22 Nov 2026)
 
-**Status: not mergeable. Nothing below is fixed yet.** §2 needs the user's decisions (they change the approved plan);
-§3 needs none and is fixed in the same pass. Don't merge, don't sync contract 0.7.0 to drop-frontend, and keep
+**Status: not mergeable until §5 is done.** §2 was decided by the user on 22 Nov 2026: **option A for all of R1–R8**.
+§3 needed no decision and is fixed in the same pass. Don't merge, don't sync contract 0.7.0 to drop-frontend, and keep
 `TOPUP_ENABLED` OFF.
 
 Four reviewers ran on the same commit: `ledger-money` (M-), `concurrency-clock` (K-), `security-privacy` (S-),
@@ -53,7 +53,7 @@ Everything else is as reported by the reviewer who found it.
 
 ---
 
-## 2. Decisions (A is recommended in each)
+## 2. Decisions (approved: A in each)
 
 ### R1 · When may a refund be reversed? (changes D4, D5, D28, D29)
 
