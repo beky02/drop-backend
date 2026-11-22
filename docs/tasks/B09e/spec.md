@@ -12,6 +12,8 @@ A contract the frontend can build from without being misled, a test that notices
 for stored payment sheets.
 
 ## Decision for the user: R9
+**Decided A (the user, 22 Nov 2026), with the edit to CLAUDE.md rule 5.**
+
 A replayed 201 hands out its stored sheet again with the flag OFF, on a break, when excluded, or 30 days later
 (rule 5 against rule 9 and R5-A; B09 plan D31).
 - **A (recommended):** the replay keeps its status and order, but `telebirrPayload` is null unless the sheet is
