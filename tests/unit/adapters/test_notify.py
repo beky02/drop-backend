@@ -98,7 +98,6 @@ def test_notify_time_parsed(telebirr_keys: KeySet) -> None:
     "fields",
     [
         {**PAYMENT, "status": "PAYING"},
-        {**PAYMENT, "appId": "someone-else"},
         {**PAYMENT, "merchOrderId": "nope"},
         {**PAYMENT, "amount": "50"},
         {**PAYMENT, "tradeNo": "T\u00001"},
@@ -113,6 +112,24 @@ def test_signed_but_malformed(telebirr_keys: KeySet, fields: dict[str, str]) -> 
     with pytest.raises(SignedButMalformed) as err:
         _verify(telebirr_keys, _signed(telebirr_keys, fields))
     assert err.value.fields["appId"] == fields["appId"]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {**PAYMENT, "appId": "someone-else"},
+        {k: v for k, v in PAYMENT.items() if k != "appId"},
+        {k: v for k, v in PAYMENT.items() if k != "notifyType"},
+        {**PAYMENT, "notifyType": "MARKETING"},
+    ],
+)
+def test_signed_but_no_notify_of_ours_counts_as_unverified(
+    telebirr_keys: KeySet, fields: dict[str, str]
+) -> None:
+    """Review R6: telebirr's signature alone doesn't buy unlimited storage."""
+    with pytest.raises(InvalidNotifySignature) as err:
+        _verify(telebirr_keys, _signed(telebirr_keys, fields))
+    assert not isinstance(err.value, SignedButMalformed)
 
 
 def test_forged_is_not_signed_but_malformed(telebirr_keys: KeySet) -> None:

@@ -45,6 +45,7 @@ class CreateOrderRequest:
     amount_santim: int
     title: str
     notify_url: str
+    expires_at: datetime  # telebirr must not take a payment after it (docs/telebirr.md Q2)
 
 
 @dataclass(frozen=True, slots=True)

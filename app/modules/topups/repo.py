@@ -57,13 +57,37 @@ _MARK_PAID: Final = text(
 _MARK_UNPAID: Final = text("UPDATE topup_orders SET status = :s WHERE id = :id AND status = 'PENDING'")
 _STOP_CHECKING: Final = text("UPDATE topup_orders SET next_check_at = NULL WHERE id = :id")
 _CHECK_NOW: Final = text("UPDATE topup_orders SET next_check_at = :now WHERE id = :id AND status <> 'PAID'")
-_DUE_ORDERS: Final = text(
-    "SELECT id, created_at, status FROM topup_orders "
-    "WHERE next_check_at IS NOT NULL AND next_check_at <= :due AND status <> 'PAID' "
-    "ORDER BY next_check_at LIMIT :limit FOR UPDATE SKIP LOCKED"
+_ORDERS_SINCE: Final = text(
+    "SELECT created_at FROM topup_orders WHERE user_id = :u AND created_at >= :since "
+    "ORDER BY created_at DESC LIMIT :limit"
 )
-_CLAIM_ORDER: Final = text(
-    "UPDATE topup_orders SET next_check_at = :next, check_count = check_count + 1 WHERE id = :id"
+# Fair per user (review R4): everyone's oldest due order before anyone's second. The outer WHERE is checked
+# again on the row version that gets locked, so a run that claimed it a moment ago wins.
+_DUE_ORDERS: Final = text(
+    "SELECT o.id, o.created_at, o.status FROM topup_orders o JOIN ("
+    "SELECT id, next_check_at AS due_at, "
+    "row_number() OVER (PARTITION BY user_id ORDER BY next_check_at, id) AS turn "
+    "FROM topup_orders WHERE next_check_at IS NOT NULL AND next_check_at <= :due AND status <> 'PAID'"
+    ") queued ON queued.id = o.id "
+    "WHERE o.next_check_at <= :due AND o.status <> 'PAID' "
+    "ORDER BY queued.turn, queued.due_at LIMIT :limit FOR UPDATE OF o SKIP LOCKED"
+)
+_LEASE_ORDERS: Final = text(
+    "UPDATE topup_orders SET next_check_at = :lease, check_count = check_count + 1 WHERE id = ANY(:ids)"
+)
+# Both only while the lease is still ours: a notify that made the order due since then wins (review X1).
+_SCHEDULE_CHECK: Final = text(
+    "UPDATE topup_orders SET next_check_at = :next "
+    "WHERE id = :id AND next_check_at = :lease AND status <> 'PAID'"
+)
+_GIVE_UP: Final = text(
+    "UPDATE topup_orders SET next_check_at = NULL, "
+    "status = CASE WHEN status = 'PENDING' THEN 'EXPIRED' ELSE status END "
+    "WHERE id = :id AND next_check_at = :lease AND status <> 'PAID'"
+)
+_OLDEST_DUE: Final = text(
+    "SELECT min(next_check_at) FROM topup_orders "
+    "WHERE next_check_at IS NOT NULL AND next_check_at <= :due AND status <> 'PAID'"
 )
 _ROOMS: Final = text(
     _ROOM_SELECT
@@ -93,6 +117,21 @@ _INSERT_EVENT: Final = text(
     "INSERT INTO payment_events (id, source, raw_body, raw_bytes, body_size, body_sha256, signature_valid, "
     "merch_order_id, reported_state, reported_amount_santim, received_at) "
     "VALUES (:id, :s, CAST(:j AS jsonb), :b, :n, :h, :v, :o, :state, :amount, clock_timestamp())"
+)
+
+# ---------------------------------------------------------------- webhook_messages (review R6)
+WEBHOOK_LOCK_NS: Final = 0x5748  # "WH": its own two-int advisory lock space
+_LOCK_MESSAGE: Final = text("SELECT pg_advisory_xact_lock(:ns, hashtext(:k))")
+_MESSAGE: Final = text(
+    "SELECT copies, first_event_id, processed_at FROM webhook_messages WHERE route = :r AND digest = :d"
+)
+_INSERT_MESSAGE: Final = text(
+    "INSERT INTO webhook_messages (route, digest, first_event_id) VALUES (:r, :d, :e)"
+)
+_COUNT_COPY: Final = text("UPDATE webhook_messages SET copies = copies + 1 WHERE route = :r AND digest = :d")
+_MARK_PROCESSED: Final = text(
+    "UPDATE webhook_messages SET processed_at = clock_timestamp() "
+    "WHERE route = :r AND digest = :d AND processed_at IS NULL"
 )
 
 # ---------------------------------------------------------------- returns and refunds
@@ -261,8 +300,30 @@ async def due_orders(conn: AsyncConnection, due: datetime, limit: int) -> list[R
     return list((await conn.execute(_DUE_ORDERS, {"due": due, "limit": limit})).all())
 
 
-async def claim_order(conn: AsyncConnection, order_id: uuid.UUID, next_check: datetime) -> None:
-    await conn.execute(_CLAIM_ORDER, {"id": order_id, "next": next_check})
+async def lease_orders(conn: AsyncConnection, order_ids: Sequence[uuid.UUID], lease: datetime) -> None:
+    await conn.execute(_LEASE_ORDERS, {"ids": list(order_ids), "lease": lease})
+
+
+async def schedule_check(
+    conn: AsyncConnection, order_id: uuid.UUID, lease: datetime, next_check: datetime
+) -> None:
+    await conn.execute(_SCHEDULE_CHECK, {"id": order_id, "lease": lease, "next": next_check})
+
+
+async def give_up(conn: AsyncConnection, order_id: uuid.UUID, lease: datetime) -> None:
+    await conn.execute(_GIVE_UP, {"id": order_id, "lease": lease})
+
+
+async def oldest_due(conn: AsyncConnection, due: datetime) -> datetime | None:
+    found: datetime | None = (await conn.execute(_OLDEST_DUE, {"due": due})).scalar_one()
+    return found
+
+
+async def orders_since(
+    conn: AsyncConnection, user_id: uuid.UUID, since: datetime, limit: int
+) -> list[datetime]:
+    rows = await conn.execute(_ORDERS_SINCE, {"u": user_id, "since": since, "limit": limit})
+    return [r.created_at for r in rows]
 
 
 async def rooms(conn: AsyncConnection, user_id: uuid.UUID, limit: int) -> list[Row[Any]]:
@@ -319,6 +380,28 @@ async def insert_event(
         "amount": reported_amount,
     }
     await conn.execute(_INSERT_EVENT, params)
+
+
+# ---------------------------------------------------------------- webhook_messages
+async def lock_message(conn: AsyncConnection, route: str, digest: bytes) -> None:
+    """Serialise the copies of one signed message, also the first ones."""
+    await conn.execute(_LOCK_MESSAGE, {"ns": WEBHOOK_LOCK_NS, "k": f"{route}:{digest.hex()}"})
+
+
+async def message(conn: AsyncConnection, route: str, digest: bytes) -> Row[Any] | None:
+    return (await conn.execute(_MESSAGE, {"r": route, "d": digest})).first()
+
+
+async def insert_message(conn: AsyncConnection, route: str, digest: bytes, event_id: uuid.UUID) -> None:
+    await conn.execute(_INSERT_MESSAGE, {"r": route, "d": digest, "e": event_id})
+
+
+async def count_copy(conn: AsyncConnection, route: str, digest: bytes) -> None:
+    await conn.execute(_COUNT_COPY, {"r": route, "d": digest})
+
+
+async def mark_processed(conn: AsyncConnection, route: str, digest: bytes) -> None:
+    await conn.execute(_MARK_PROCESSED, {"r": route, "d": digest})
 
 
 # ---------------------------------------------------------------- returns and refunds

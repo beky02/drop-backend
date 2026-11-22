@@ -115,7 +115,7 @@ async def test_forged_400(pay: PayRig, forgery: str) -> None:
     assert (await pay.hook(body, REFUND_HOOK)).status_code == 400
     stored = await pay.one("SELECT * FROM payment_events WHERE source = 'notify.refund'")
     assert stored.signature_valid is False
-    assert bytes(stored.raw_bytes) == body
+    assert bytes(stored.raw_bytes) == body[:1024]
     assert (await pay.refunds())[0].status == "SENT"
     assert await pay.balance(user) == 0
 

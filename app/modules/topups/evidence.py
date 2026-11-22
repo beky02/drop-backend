@@ -49,15 +49,17 @@ async def insert(
     merch_order_id: uuid.UUID | None,
     reported: Reported | None = None,
     complete: bool = True,
+    keep: int | None = None,
 ) -> uuid.UUID:
-    """`complete` is False when `raw` is only the start of a body: its size and hash are then unknown."""
+    """`complete` is False when `raw` is only the start of a body: its size and hash are then unknown.
+    `keep`: store only that much of it (the size and hash are still the whole body's)."""
     event_id = uuid7()
     await repo.insert_event(
         conn,
         event_id=event_id,
         source=source,
         parsed=jsonb_copy(fields) if valid else {},
-        raw=raw,
+        raw=raw if keep is None else raw[:keep],
         size=len(raw) if complete else None,
         sha256=hashlib.sha256(raw).digest() if complete else None,
         valid=valid,
@@ -78,6 +80,7 @@ async def store(
     merch_order_id: uuid.UUID | None,
     reported: Reported | None = None,
     complete: bool = True,
+    keep: int | None = None,
 ) -> uuid.UUID:
     async with tx(engine) as conn:
         return await insert(
@@ -89,6 +92,7 @@ async def store(
             merch_order_id=merch_order_id,
             reported=reported,
             complete=complete,
+            keep=keep,
         )
 
 

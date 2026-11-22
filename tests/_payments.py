@@ -192,6 +192,8 @@ class PayRig:
             "payments_engine": self.engine,
             "telebirr": telebirr or self.api.telebirr.adapter,
             "refund_notify_url": self.api.settings.telebirr_refund_notify_url,
+            "telebirr_timeout_ms": int(self.api.settings.telebirr_timeout_s * 1000),
+            "reconcile_concurrency": self.api.settings.reconcile_concurrency,
         }
 
     async def reconcile(self) -> int:
@@ -274,6 +276,9 @@ async def pay_rig(urls: DbUrls, keys: KeySet, redis_url: str, **overrides: Any) 
     settings: dict[str, Any] = {
         "rate_limit_topups_count": 1000,
         "rate_limit_returns_count": 1000,
+        # many orders per user: their limits are tested with their own rigs
+        "topup_new_orders_window_max": 10_000,
+        "topup_new_orders_day_max": 10_000,
         "rate_limit_bid_interval_ms": 1,
         "rate_limit_bid_user_count": 1000,
         **overrides,

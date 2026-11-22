@@ -130,6 +130,7 @@ class MockTelebirr:
                 "amount": santim_to_amount(request.amount_santim),
                 "title": request.title,
                 "notifyUrl": request.notify_url,
+                "expiresAt": request.expires_at.isoformat(),
             },
         )
         if status != 200:

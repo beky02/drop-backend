@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 
 import httpx
 import pytest
@@ -22,6 +22,8 @@ from app.shared.ports import (
 from tests._keys import APP_ID, KeySet, MockTelebirrRig, mock_telebirr
 from tools.telebirr_mock_server import create_mock_app, identity_for
 
+LATER = datetime(2099, 1, 1, tzinfo=UTC)  # an expiry that hasn't passed
+
 
 @pytest.fixture
 def rig(telebirr_keys: KeySet) -> MockTelebirrRig:
@@ -30,7 +32,9 @@ def rig(telebirr_keys: KeySet) -> MockTelebirrRig:
 
 async def _order(rig: MockTelebirrRig, amount: int = 5000) -> uuid.UUID:
     order_id = uuid.uuid4()
-    await rig.adapter.create_order(CreateOrderRequest(order_id, amount, "DROP top-up", "http://api/notify"))
+    await rig.adapter.create_order(
+        CreateOrderRequest(order_id, amount, "DROP top-up", "http://api/notify", LATER)
+    )
     return order_id
 
 
@@ -79,13 +83,15 @@ async def test_unsigned_request_refused(rig: MockTelebirrRig, telebirr_keys: Key
 # ---------------------------------------------------------------- orders, notify, query, refunds
 async def test_create_order_payload_and_idempotency(rig: MockTelebirrRig) -> None:
     order_id = uuid.uuid4()
-    request = CreateOrderRequest(order_id, 5000, "DROP top-up", "http://api/notify")
+    request = CreateOrderRequest(order_id, 5000, "DROP top-up", "http://api/notify", LATER)
     payload = await rig.adapter.create_order(request)
     assert payload.merch_order_id == order_id and payload.prepay_id.startswith("prepay-")
     assert payload.bridge_payload["amount"] == "50.00"
     assert await rig.adapter.create_order(request) == payload
     with pytest.raises(TelebirrError):
-        await rig.adapter.create_order(CreateOrderRequest(order_id, 6000, "DROP top-up", "http://api/notify"))
+        await rig.adapter.create_order(
+            CreateOrderRequest(order_id, 6000, "DROP top-up", "http://api/notify", LATER)
+        )
 
 
 async def test_simulate_pay_sends_notify_that_verifies(rig: MockTelebirrRig) -> None:
@@ -215,7 +221,7 @@ async def test_unexpected_status_codes(telebirr_keys: KeySet, status: int) -> No
         await rig.adapter.exchange_auth_code("test-251912345642")
     assert not isinstance(err.value, TelebirrAuthError)  # 400 = our request was refused: ops, not the user
     with pytest.raises(TelebirrError):
-        await rig.adapter.create_order(CreateOrderRequest(uuid.uuid4(), 100, "t", "http://n"))
+        await rig.adapter.create_order(CreateOrderRequest(uuid.uuid4(), 100, "t", "http://n", LATER))
     with pytest.raises(TelebirrError):
         await rig.adapter.query_order(uuid.uuid4())
     with pytest.raises(TelebirrError):

@@ -121,10 +121,20 @@ class Settings(BaseSettings):
     rate_limit_topups_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_returns_count: int = Field(default=5, ge=1)
     rate_limit_returns_window_s: int = Field(default=60, ge=1, le=3600)
-    # Only bodies that don't verify: telebirr's own notifies are never limited (plan D18).
+    # Review R4: new orders per user, counted in the DB (a retry of an order isn't a new one).
+    topup_new_orders_window_max: int = Field(default=5, ge=1)  # in 15 minutes
+    topup_new_orders_day_max: int = Field(default=20, ge=1)  # in an Addis day
+    reconcile_concurrency: int = Field(default=24, ge=1, le=200)  # queries at once, per worker run
+    # Only bodies that don't verify: telebirr's own notifies are never limited (plan D18; review R6: per
+    # address, per IPv6 /48 and for everyone together).
     rate_limit_webhook_invalid_ip_count: int = Field(default=30, ge=1)
     rate_limit_webhook_invalid_ip_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_webhook_invalid_net_count: int = Field(default=60, ge=1)
+    rate_limit_webhook_invalid_net_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_webhook_invalid_all_count: int = Field(default=120, ge=1)
+    rate_limit_webhook_invalid_all_window_s: int = Field(default=60, ge=1, le=3600)
     webhook_max_body_bytes: int = Field(default=8192, ge=1024, le=65_536)
+    webhook_read_timeout_s: float = Field(default=5.0, gt=0, le=30)
     redis_op_timeout_ms: int = Field(default=100, ge=5, le=5000)  # slower than this → in-memory fallback
     # Peers whose X-Forwarded-For is trusted (the load balancer): comma-separated IPs/CIDRs, as uvicorn's
     # ProxyHeadersMiddleware takes them. Must be set explicitly in staging/production: with the default, a

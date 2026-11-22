@@ -105,7 +105,7 @@ async def test_forged_notify_stored_no_credit_400(pay: PayRig, forgery: str) -> 
     (event,) = await pay.rows(EVENTS)
     assert event.signature_valid is False
     assert event.merch_order_id is None  # an attacker's word is not an index entry
-    assert bytes(event.raw_bytes) == body[:8192]
+    assert bytes(event.raw_bytes) == body[:1024]  # what is kept of an unverified body (review R6)
     # a body cut at the limit has no known size (review X10)
     assert event.body_size == (None if len(body) > 8192 else len(body))
     assert event.raw_body == {}
@@ -177,7 +177,7 @@ async def test_200_is_sent_after_the_commit(
     order = await pay.order(session, 5000)
     body = await pay.pay_notify(order)
     other = create_engine(clean_db.readonly, pool_size=1, max_overflow=0)
-    real = webhooks.payment_notify
+    real = webhooks.handle
     seen: list[int] = []
 
     async def then_look(*args: object, **kwargs: object) -> None:
@@ -185,7 +185,7 @@ async def test_200_is_sent_after_the_commit(
         async with other.connect() as conn:
             seen.append(int((await conn.execute(text(CREDITS))).scalar_one()))
 
-    monkeypatch.setattr(webhooks, "payment_notify", then_look)
+    monkeypatch.setattr(webhooks, "handle", then_look)
     try:
         assert (await pay.hook(body)).status_code == 200
     finally:
@@ -277,9 +277,7 @@ async def test_late_paid_after_failed_or_expired_credits(pay: PayRig, closed: st
     assert await pay.ledger(user) == [("TOPUP_CREDIT", 5000)]
 
 
-@pytest.mark.parametrize(
-    "change", [{"status": "PAYING"}, {"appId": "someone-else"}, {"tradeNo": "T\x00"}, {"amount": "50"}]
-)
+@pytest.mark.parametrize("change", [{"status": "PAYING"}, {"tradeNo": "T\x00"}, {"amount": "50"}])
 async def test_signed_but_malformed(pay: PayRig, change: dict[str, str]) -> None:
     session, user = await pay.user()
     order = await pay.order(session, 5000)

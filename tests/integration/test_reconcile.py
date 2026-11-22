@@ -42,8 +42,8 @@ async def test_due_two_minutes_after_creation(pay: PayRig) -> None:
     assert stored.next_check_at - stored.created_at == timedelta(minutes=2)
 
 
-@pytest.mark.parametrize(("age_s", "gap_s"), [(130, 30), (899, 30), (901, 210), (40_000, 210)])
-async def test_claim_sets_the_next_check(pay: PayRig, age_s: int, gap_s: int) -> None:
+@pytest.mark.parametrize(("age_s", "gap_s"), [(130, 30), (899, 30), (901, 150), (40_000, 150)])
+async def test_answer_sets_the_next_check(pay: PayRig, age_s: int, gap_s: int) -> None:
     """The stored schedule is core's, so the criterion's proof (unit test) holds for the real job."""
     session, _ = await pay.user()
     order = await pay.order(session)
@@ -218,13 +218,18 @@ async def test_closed_order_is_left_alone_at_24_h(pay: PayRig) -> None:
 
 
 async def test_failed_notify_after_24_h_stops_checking(pay: PayRig) -> None:
+    """Asked once more, then never again (review X1: the notify doesn't own the schedule)."""
     session, _ = await pay.user()
     order = await pay.order(session)
     await pay.age_order(order, 24 * 3600 + 1)
     body = pay.signed(await pay.payment_fields(order, status="FAILED"))
     assert (await pay.hook(body)).status_code == 200
+    assert (await pay.stored_order(order)).status == "FAILED"
+    assert await pay.reconcile() == 1
     stored = await pay.stored_order(order)
     assert (stored.status, stored.next_check_at) == ("FAILED", None)
+    await pay.age_order(order, 3600)
+    assert await pay.reconcile() == 0
 
 
 async def test_repeated_failed_answers_store_one_event(pay: PayRig) -> None:

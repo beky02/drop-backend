@@ -10,6 +10,7 @@ several workers are safe, and nothing is enqueued from a request: if Redis stops
 
 from __future__ import annotations
 
+import math
 from datetime import UTC, tzinfo
 from typing import Any, ClassVar
 
@@ -94,7 +95,12 @@ async def grant_free_tokens(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> i
 
 async def reconcile_topups(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
     """TDD §2.2 step 6, every minute (plan D1): ask telebirr about orders whose notify hasn't arrived."""
-    return await reconcile(ctx["payments_engine"], ctx["telebirr"])
+    return await reconcile(
+        ctx["payments_engine"],
+        ctx["telebirr"],
+        timeout_ms=ctx["telebirr_timeout_ms"],
+        concurrency=ctx["reconcile_concurrency"],
+    )
 
 
 async def process_refunds(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
@@ -119,8 +125,12 @@ async def startup(ctx: dict[str, Any]) -> None:
         await engine.dispose()
     ctx["telebirr"] = build_telebirr(settings)
     ctx["refund_notify_url"] = settings.telebirr_refund_notify_url
-    # 8 calls at once per payments job, and a few jobs can overlap
-    ctx["payments_engine"] = create_engine(settings.database_url, pool_size=16, max_overflow=8)
+    ctx["telebirr_timeout_ms"] = math.ceil(settings.telebirr_timeout_s * 1000)
+    ctx["reconcile_concurrency"] = settings.reconcile_concurrency
+    # reconciliation's pool, 8 refunds at once, and a few jobs can overlap
+    ctx["payments_engine"] = create_engine(
+        settings.database_url, pool_size=16, max_overflow=settings.reconcile_concurrency + 8
+    )
     log.info("worker_started")
 
 

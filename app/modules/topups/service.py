@@ -1,11 +1,15 @@
-"""Create and poll top-up orders (TDD §2.2 steps 1, 2 and 5; plan §3.1).
+"""Create and poll top-up orders (TDD §2.2 steps 1, 2 and 5; plan §3.1; review R4, R5).
 
 `create_topup` is two short transactions around the telebirr call, never one around it (rule 3):
 
-1. key lock → replay → the order this key already made, or else the checks (flag, break, final phase, cap)
-   and a new PENDING order;
-2. `create_order` at telebirr, with no transaction open;
-3. key lock → replay (a concurrent retry may have finished first) or store the 201.
+1. key lock → replay → the order this key already made, or a new PENDING one within the per-user limits,
+   with the key bound to it. Either way **every check** (flag, break, final phase, cap) runs if a payment
+   sheet could follow;
+2. `create_order` at telebirr, with no transaction open. It carries the order's 15-minute expiry;
+3. key lock → replay (a concurrent retry may have finished first) → the checks again → store the 201.
+
+An order that is paid, closed or past its expiry gets no sheet (and needs no checks). A stored 201 replays as
+it was (rule 5): its sheet was already handed out and dies at `payableUntil`.
 
 A failure between them leaves a PENDING order that moved no money. The same Idempotency-Key continues it
 (telebirr's create is idempotent on our order id); otherwise it expires after 24 h.
@@ -25,7 +29,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.clock import from_ms, to_ms
 from app.core.money import Santim
-from app.core.payments import first_check_at, fits_under_cap, in_final_phase, payable_until
+from app.core.payments import (
+    first_check_at,
+    fits_under_cap,
+    in_final_phase,
+    new_order_wait_ms,
+    new_orders_since,
+    payable,
+    payable_until,
+)
 from app.modules.drops.interface import running
 from app.modules.flags.interface import FlagKey, require
 from app.modules.limits.interface import assert_can_play
@@ -40,10 +52,21 @@ from app.shared.idempotency import StoredResponse, claim, lock_key, replay, stor
 from app.shared.ids import uuid7
 from app.shared.logging import get_logger
 from app.shared.ports import CreateOrderRequest, TelebirrError, TelebirrPort
+from app.shared.ratelimit import retry_after_s
 
 log = get_logger(__name__)
 
 ORDER_TITLE: Final = "DROP top-up"
+# An advisory lock per user, in the idempotency lock space: never a client's key (those are UUIDs).
+NEW_ORDERS_LOCK: Final = "topups"
+
+
+@dataclass(frozen=True, slots=True)
+class OrderLimits:
+    """Review R4: how many new orders one user may create."""
+
+    window_max: int  # in 15 minutes
+    day_max: int  # in an Addis day
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +76,7 @@ class TopupCommand:
     key: str  # the Idempotency-Key, lower case
     request_hash: bytes
     notify_url: str
+    limits: OrderLimits
 
 
 def _key_reused() -> ProblemError:
@@ -78,22 +102,40 @@ async def _assert_not_final_phase(conn: AsyncConnection, user_id: uuid.UUID, now
             )
 
 
-async def _order_for(conn: AsyncConnection, cmd: TopupCommand) -> Row[Any]:
-    """The order this key already made, or a new PENDING one once the checks pass."""
-    existing = await repo.order_by_key(conn, cmd.user_id, cmd.key)
-    if existing is not None:
-        if bytes(existing.request_hash) != cmd.request_hash:
-            raise _key_reused()
-        if existing.status == "PENDING":  # a retry still needs the flag before it gets a payload
-            await require(conn, FlagKey.TOPUP_ENABLED)
-        return existing
-    await require(conn, FlagKey.TOPUP_ENABLED)  # the 0002 trigger is the backstop
-    now = await db_now_ms(conn)
+async def _assert_may_pay(conn: AsyncConnection, cmd: TopupCommand, now: datetime) -> None:
+    """Everything that must hold when a payment sheet goes out."""
+    await require(conn, FlagKey.TOPUP_ENABLED)  # for a new order the 0002 trigger is the backstop
     await assert_can_play(conn, cmd.user_id, now)  # plan D7
     await _assert_not_final_phase(conn, cmd.user_id, now)
     balance = await get_balance(conn, cmd.user_id)
     if not fits_under_cap(await occupied(conn, cmd.user_id, balance), cmd.amount_santim):
         raise ProblemError(ErrorCode.BALANCE_CAP, 409, "this top-up would pass the balance cap")
+
+
+def _can_be_paid(order: Row[Any], now: datetime) -> bool:
+    return bool(order.status == "PENDING" and payable(to_ms(order.created_at), to_ms(now)))
+
+
+async def _new_order(conn: AsyncConnection, cmd: TopupCommand) -> Row[Any]:
+    await lock_key(conn, cmd.user_id, NEW_ORDERS_LOCK)  # so concurrent requests can't share the last slot
+    now = await db_now_ms(conn)
+    limits = cmd.limits
+    recent = await repo.orders_since(
+        conn,
+        cmd.user_id,
+        from_ms(new_orders_since(to_ms(now))),
+        max(limits.window_max, limits.day_max),
+    )
+    wait_ms = new_order_wait_ms(
+        [to_ms(at) for at in recent], to_ms(now), window_max=limits.window_max, day_max=limits.day_max
+    )
+    if wait_ms:
+        raise ProblemError(
+            ErrorCode.RATE_LIMITED,
+            429,
+            "too many new top-ups, retry later",
+            retry_after=retry_after_s(wait_ms),
+        )
     order_id = uuid7()
     await repo.insert_order(
         conn,
@@ -110,6 +152,18 @@ async def _order_for(conn: AsyncConnection, cmd: TopupCommand) -> Row[Any]:
     if created is None:  # pragma: no cover - inserted above in this transaction
         raise RuntimeError("top-up order vanished")
     return created
+
+
+async def _order_for(conn: AsyncConnection, cmd: TopupCommand) -> tuple[Row[Any], bool]:
+    """The order this key already made, or a new one; and whether to ask telebirr for its sheet."""
+    existing = await repo.order_by_key(conn, cmd.user_id, cmd.key)
+    if existing is not None and bytes(existing.request_hash) != cmd.request_hash:
+        raise _key_reused()
+    now = await db_now_ms(conn)
+    if existing is not None and not _can_be_paid(existing, now):
+        return existing, False  # nothing left to pay: nothing to check
+    await _assert_may_pay(conn, cmd, now)
+    return existing if existing is not None else await _new_order(conn, cmd), True
 
 
 async def _out(
@@ -141,11 +195,17 @@ async def create_topup(
         stored = await replay(conn, cmd.user_id, cmd.key, cmd.request_hash)
         if stored is not None:
             return stored
-        order = await _order_for(conn, cmd)
+        order, wants_sheet = await _order_for(conn, cmd)
 
     payload: Mapping[str, str] | None = None
-    if order.status == "PENDING":
-        request = CreateOrderRequest(order.id, int(order.amount_santim), ORDER_TITLE, cmd.notify_url)
+    if wants_sheet:
+        request = CreateOrderRequest(
+            order.id,
+            int(order.amount_santim),
+            ORDER_TITLE,
+            cmd.notify_url,
+            from_ms(payable_until(to_ms(order.created_at))),
+        )
         try:
             async with call_slot():
                 payload = (await telebirr.create_order(request)).bridge_payload
@@ -163,10 +223,12 @@ async def create_topup(
         current = await repo.user_order(conn, cmd.user_id, order.id)
         if current is None:  # pragma: no cover - committed above; orders are never deleted
             raise RuntimeError("top-up order vanished")
-        if current.status == "PENDING":
-            await require(conn, FlagKey.TOPUP_ENABLED)  # switched OFF during the call: no payload goes out
-        else:
-            payload = None  # paid or closed meanwhile: nothing left to pay
+        now = await db_now_ms(conn)
+        if payload is not None:
+            if _can_be_paid(current, now):
+                await _assert_may_pay(conn, cmd, now)  # changed during the call: no sheet goes out
+            else:
+                payload = None  # paid, closed or expired meanwhile: nothing left to pay
         body = (await _out(conn, current, payload)).model_dump(mode="json", by_alias=True)
         await store(conn, cmd.user_id, cmd.key, cmd.request_hash, 201, body)
     return StoredResponse(201, body)

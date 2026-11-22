@@ -9,7 +9,8 @@ speaks. Every request is a flat JSON object of strings, signed with our merchant
   `2517XXXXXXXX`, optionally followed by `-minor` (DOB under 18) or `-nodob-l1` (no DOB, KYC level 1).
   The answer is `{openId, msisdn, name, kycLevel, dob}`: a stable open id, a test name and KYC level 2. Any
   other code → 401.
-- `POST /mock/v1/orders` `{merchOrderId, shortCode, amount, title, notifyUrl}` → `{prepayId, bridgePayload}`.
+- `POST /mock/v1/orders` `{merchOrderId, shortCode, amount, title, notifyUrl, expiresAt}` →
+  `{prepayId, bridgePayload}`. After `expiresAt` it takes no payment.
   The same merch order id again returns the same order (409 if the amount differs).
 - `POST /mock/v1/orders/query` `{merchOrderId}` → `{appId, merchOrderId, status, amount, tradeNo?, paidAt?}`
   or 404.
@@ -88,6 +89,7 @@ class _Order:
     app_id: str
     amount_santim: int
     notify_url: str
+    expires_at: datetime | None = None
     status: str = "PENDING"
     trade_no: str | None = None
     paid_at: str | None = None
@@ -214,12 +216,15 @@ def create_mock_app(
             order_id = str(uuid.UUID(fields["merchOrderId"]))
             amount = amount_to_santim(fields["amount"])
             notify_url = fields["notifyUrl"]
+            expires_at = datetime.fromisoformat(fields["expiresAt"]) if "expiresAt" in fields else None
+            if expires_at is not None and expires_at.utcoffset() is None:
+                raise ValueError("expiresAt")
         except (KeyError, ValueError):
             return _error(400, "BAD_REQUEST")
         existing = state.orders.get(order_id)
         if existing is not None and existing.amount_santim != amount:
             return _error(409, "ORDER_EXISTS")
-        order = existing or _Order(order_id, fields["appId"], amount, notify_url)
+        order = existing or _Order(order_id, fields["appId"], amount, notify_url, expires_at)
         state.orders[order_id] = order
         prepay_id = f"prepay-{hashlib.sha256(order_id.encode()).hexdigest()[:20]}"
         return JSONResponse(
@@ -367,6 +372,8 @@ def create_mock_app(
         if outcome not in ("success", "fail"):
             return _error(400, "BAD_OUTCOME")
         if order.status == "PENDING":
+            if outcome == "success" and order.expires_at and datetime.now(UTC) > order.expires_at:
+                return _error(409, "ORDER_EXPIRED")
             if outcome == "success":
                 order.status, order.trade_no = "PAID", f"MOCK{secrets.token_hex(8).upper()}"
                 order.paid_at = datetime.now(UTC).isoformat(timespec="milliseconds")
