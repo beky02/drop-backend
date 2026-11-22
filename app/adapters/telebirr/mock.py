@@ -5,8 +5,10 @@ our merchant key (`signing.sign_fields`); notifies are verified with the mock te
 an `httpx.ASGITransport` so no socket is opened.
 
 Answers that move money (query, refund, settlement: B09 plan D8) count only if telebirr signed them **and**
-they name what we asked about (merchant, order, refund, amount, day). That includes a refusal and a 404.
+they answer exactly what we asked (the response type, our request's nonce, merchant, order, refund, amount,
+day). That includes a refusal, and a 404, which counts only as a signed ORDER_NOT_FOUND with no status.
 Anything else raises: the outcome is then unknown, and the callers never credit or reverse on an exception.
+Every request signs the operation it is for, so it can't be replayed as another (review X7).
 
 Never logs or raises with request/response bodies: they carry auth codes, MSISDNs and names (rule 11).
 """
@@ -14,17 +16,16 @@ Never logs or raises with request/response bodies: they carry auth codes, MSISDN
 from __future__ import annotations
 
 import asyncio
-import json
 import secrets
 import time
 import uuid
 from datetime import date
-from typing import Any, Final, cast, get_args
+from typing import Any, Final, NoReturn, cast, get_args
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.adapters.telebirr.fields import failure_code, moment, order_id, reference
+from app.adapters.telebirr.fields import failure_code, load_json, load_object, moment, order_id, reference
 from app.adapters.telebirr.notify import verify_notify_body
 from app.adapters.telebirr.signing import amount_to_santim, santim_to_amount, sign_fields, verify_fields
 from app.shared.ports import (
@@ -51,6 +52,12 @@ ORDERS_PATH: Final = "/mock/v1/orders"
 QUERY_PATH: Final = "/mock/v1/orders/query"
 REFUNDS_PATH: Final = "/mock/v1/refunds"
 SETTLEMENT_PATH: Final = "/mock/v1/settlement"
+AUTH_OP: Final = "AUTH_TOKEN"  # the operations, and the response types of the signed answers
+CREATE_ORDER: Final = "CREATE_ORDER"
+ORDER_QUERY: Final = "ORDER_QUERY"
+REFUND: Final = "REFUND"
+SETTLEMENT: Final = "SETTLEMENT"
+NOT_FOUND: Final = "ORDER_NOT_FOUND"
 
 
 class MockTelebirr:
@@ -75,13 +82,18 @@ class MockTelebirr:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _post(self, path: str, fields: dict[str, str]) -> tuple[int, dict[str, Any]]:
+    async def _post(
+        self, path: str, operation: str, fields: dict[str, str]
+    ) -> tuple[int, dict[str, Any], str]:
+        """(status, body, the request's nonce)."""
+        nonce = secrets.token_hex(16)
         body = sign_fields(
             self._private_key,
             {
                 **fields,
+                "operation": operation,
                 "appId": self._app_id,
-                "nonce": secrets.token_hex(16),
+                "nonce": nonce,
                 "timestamp": str(int(time.time())),
             },
         )
@@ -93,15 +105,13 @@ class MockTelebirr:
         if resp.status_code >= 500 or resp.status_code == 429:
             raise TelebirrUnavailable("telebirr answered 5xx or throttled us")
         try:
-            data = resp.json()
+            data = load_object(resp.content)
         except (ValueError, RecursionError):
-            raise TelebirrError("telebirr answered non-JSON") from None
-        if not isinstance(data, dict):
-            raise TelebirrError("telebirr answered an unexpected shape")
-        return resp.status_code, data
+            raise TelebirrError("telebirr answered no single JSON object") from None
+        return resp.status_code, data, nonce
 
     async def exchange_auth_code(self, auth_code: str) -> TelebirrIdentity:
-        status, data = await self._post(AUTH_PATH, {"authCode": auth_code})
+        status, data, _ = await self._post(AUTH_PATH, AUTH_OP, {"authCode": auth_code})
         if status == 401:
             raise TelebirrAuthError("auth code rejected")
         # 400 = telebirr refused *our* request (bad merchant signature or format): an ops problem, not a bad
@@ -122,8 +132,9 @@ class MockTelebirr:
         return identity
 
     async def create_order(self, request: CreateOrderRequest) -> OrderPayload:
-        status, data = await self._post(
+        status, data, _ = await self._post(
             ORDERS_PATH,
+            CREATE_ORDER,
             {
                 "merchOrderId": str(request.merch_order_id),
                 "shortCode": self._short_code,
@@ -145,24 +156,27 @@ class MockTelebirr:
         except (KeyError, TypeError):
             raise TelebirrError("malformed create-order answer") from None
 
-    def _signed_answer(self, data: dict[str, Any], expected: dict[str, str]) -> dict[str, str]:
-        """`data`, if telebirr signed it for this merchant and it names exactly what was asked."""
+    def _signed_answer(
+        self, data: dict[str, Any], response_type: str, nonce: str, asked: dict[str, str]
+    ) -> dict[str, str]:
+        """`data`, if telebirr signed it for this merchant as the answer to exactly this request."""
+        expected = {"appId": self._app_id, "responseType": response_type, "nonce": nonce, **asked}
         if not all(type(k) is str and type(v) is str for k, v in data.items()):
             raise TelebirrError("telebirr answered an unexpected shape")
         if not verify_fields(self._public_key, data):
             raise TelebirrError("telebirr's answer is not signed")
-        if any(data.get(k) != v for k, v in {"appId": self._app_id, **expected}.items()):
+        if any(data.get(k) != v for k, v in expected.items()):
             raise TelebirrError("telebirr answered about something else")
         return data
 
     async def query_order(self, merch_order_id: uuid.UUID) -> OrderStatus:
         asked = {"merchOrderId": str(merch_order_id)}
-        status, data = await self._post(QUERY_PATH, dict(asked))
+        status, data, nonce = await self._post(QUERY_PATH, ORDER_QUERY, dict(asked))
         if status not in (200, 404):
             raise TelebirrError("query order refused")
-        fields = self._signed_answer(data, asked)
+        fields = self._signed_answer(data, ORDER_QUERY, nonce, asked)
         if status == 404:
-            raise TelebirrOrderNotFound("no such order at telebirr", fields)
+            _not_found(fields)
         try:
             state = fields["status"]
             if state not in get_args(OrderState):
@@ -185,13 +199,12 @@ class MockTelebirr:
         }
         amount = santim_to_amount(request.amount_santim)
         sent = {**asked, "amount": amount, "reason": request.reason, "notifyUrl": request.notify_url}
-        status, data = await self._post(REFUNDS_PATH, sent)
+        status, data, nonce = await self._post(REFUNDS_PATH, REFUND, sent)
         if status == 404:
-            evidence = self._signed_answer(data, asked)
-            raise TelebirrOrderNotFound("no such order at telebirr", evidence)
+            _not_found(self._signed_answer(data, REFUND, nonce, asked))
         if status not in (200, 409):
             raise TelebirrError("refund refused")
-        fields = self._signed_answer(data, {**asked, "amount": amount})
+        fields = self._signed_answer(data, REFUND, nonce, {**asked, "amount": amount})
         state = fields.get("status")
         if state not in get_args(RefundState) or (status == 409 and state != "FAILED"):
             raise TelebirrError("refund answer has no known state")
@@ -209,12 +222,12 @@ class MockTelebirr:
 
     async def fetch_settlement(self, day: date) -> SettlementReport:
         asked = {"day": day.isoformat()}
-        status, data = await self._post(SETTLEMENT_PATH, dict(asked))
+        status, data, nonce = await self._post(SETTLEMENT_PATH, SETTLEMENT, dict(asked))
         if status != 200:
             raise TelebirrError("settlement report refused")
-        fields = self._signed_answer(data, asked)
+        fields = self._signed_answer(data, SETTLEMENT, nonce, asked)
         try:
-            raw = json.loads(fields["rows"])
+            raw = load_json(fields["rows"])
             if not isinstance(raw, list):
                 raise ValueError("rows")
             rows = tuple(_settlement_row(row) for row in raw)
@@ -224,6 +237,12 @@ class MockTelebirr:
 
     def verify_notify(self, body: bytes) -> NotifyEvent:
         return verify_notify_body(body, self._public_key, self._app_id)
+
+
+def _not_found(fields: dict[str, str]) -> NoReturn:
+    if fields.get("error") != NOT_FOUND or "status" in fields:
+        raise TelebirrError("a 404 that doesn't say not found")
+    raise TelebirrOrderNotFound("no such order at telebirr", fields)
 
 
 def _settlement_row(row: dict[str, Any]) -> SettlementRow:

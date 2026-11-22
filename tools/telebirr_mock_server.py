@@ -5,6 +5,12 @@ speaks. Every request is a flat JSON object of strings, signed with our merchant
 `MOCK_MERCHANT_PUBLIC_KEY_PATH`). Notifies are signed with the mock telebirr key
 (`MOCK_TELEBIRR_PRIVATE_KEY_PATH`). Keys come from `make keys`.
 
+A request also signs the `operation` it is for, a `timestamp` (at most 5 minutes off) and a `nonce` that is
+used once. A signed answer names its `responseType` and echoes that nonce.
+
+`/simulate/*` moves money in dev, so it needs the header `X-Drop-Dev: 1` and a local `Host` (a web page can
+send neither).
+
 - `POST /mock/v1/auth/token` `{authCode}`. Codes are `test-<msisdn>` with `msisdn` = `2519XXXXXXXX` or
   `2517XXXXXXXX`, optionally followed by `-minor` (DOB under 18) or `-nodob-l1` (no DOB, KYC level 1).
   The answer is `{openId, msisdn, name, kycLevel, dob}`: a stable open id, a test name and KYC level 2. Any
@@ -41,8 +47,9 @@ import json
 import os
 import re
 import secrets
+import time
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -52,7 +59,7 @@ from typing import Any, Final
 import httpx
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from app.adapters.telebirr.signing import (
     amount_to_santim,
@@ -78,6 +85,9 @@ _TEST_NAMES: Final = (
 )
 ADULT_DOB: Final = "1994-05-17"
 MINOR_DOB: Final = "2012-06-01"
+MAX_REQUEST_AGE_S: Final = 300
+DEV_HEADER: Final = "x-drop-dev"
+DEV_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1", "telebirr", "telebirr-mock"})
 REFUND_MODES: Final = frozenset({"success", "fail", "window", "pending", "unavailable", "lost"})
 WINDOW_EXPIRED: Final = "REFUND_WINDOW_EXPIRED"
 _ADDIS_OFFSET: Final = timedelta(hours=3)
@@ -114,6 +124,7 @@ class MockState:
     merchant_public_key: rsa.RSAPublicKey | None = None
     orders: dict[str, _Order] = field(default_factory=dict)
     refunds: dict[str, _Refund] = field(default_factory=dict)
+    nonces: dict[str, int] = field(default_factory=dict)  # seen, with their timestamp
     refund_mode: str = "success"
     refund_code: str = "NOT_PAID"
     notifies_sent: int = 0
@@ -177,7 +188,27 @@ def create_mock_app(
     app = FastAPI(title="telebirr mock (dev only)", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.mock = state
 
-    async def signed_fields(request: Request) -> dict[str, str] | None:
+    @app.middleware("http")
+    async def dev_switches(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        if request.url.path.startswith("/simulate") and (
+            request.headers.get(DEV_HEADER) != "1" or request.url.hostname not in DEV_HOSTS
+        ):
+            return _error(403, "DEV_ONLY")
+        return await call_next(request)
+
+    def first_use(fields: Mapping[str, str]) -> bool:
+        nonce, sent = fields.get("nonce", ""), fields.get("timestamp", "")
+        now = int(time.time())
+        if not nonce or nonce in state.nonces or not (sent.isascii() and sent.isdigit()):
+            return False
+        if abs(now - int(sent)) > MAX_REQUEST_AGE_S:
+            return False
+        for old in [n for n, at in state.nonces.items() if at < now - MAX_REQUEST_AGE_S]:
+            del state.nonces[old]  # too old to pass again anyway
+        state.nonces[nonce] = int(sent)
+        return True
+
+    async def signed_fields(request: Request, operation: str) -> dict[str, str] | None:
         try:
             body = await request.json()
         except ValueError:
@@ -186,7 +217,8 @@ def create_mock_app(
             return None
         if not verify_fields(state.merchant_public_key, body) or not isinstance(body.get("appId"), str):
             return None
-        return {str(k): str(v) for k, v in body.items()}
+        fields = {str(k): str(v) for k, v in body.items()}
+        return fields if fields.get("operation") == operation and first_use(fields) else None
 
     def signed_answer(status: int, fields: Mapping[str, str]) -> JSONResponse:
         if state.telebirr_private_key is None:  # pragma: no cover - set at startup or by the caller
@@ -199,7 +231,7 @@ def create_mock_app(
 
     @app.post("/mock/v1/auth/token")
     async def auth_token(request: Request) -> JSONResponse:
-        fields = await signed_fields(request)
+        fields = await signed_fields(request, "AUTH_TOKEN")
         if fields is None:
             return _error(400, "BAD_SIGNATURE")
         identity = identity_for(fields.get("authCode", ""))
@@ -209,7 +241,7 @@ def create_mock_app(
 
     @app.post("/mock/v1/orders")
     async def create_order(request: Request) -> JSONResponse:
-        fields = await signed_fields(request)
+        fields = await signed_fields(request, "CREATE_ORDER")
         if fields is None:
             return _error(400, "BAD_SIGNATURE")
         try:
@@ -242,12 +274,17 @@ def create_mock_app(
 
     @app.post("/mock/v1/orders/query")
     async def query_order(request: Request) -> JSONResponse:
-        fields = await signed_fields(request)
+        fields = await signed_fields(request, "ORDER_QUERY")
         if fields is None:
             return _error(400, "BAD_SIGNATURE")
         merch_id = fields.get("merchOrderId", "")
         order = state.orders.get(merch_id)
-        answer = {"appId": fields["appId"], "merchOrderId": merch_id}
+        answer = {
+            "responseType": "ORDER_QUERY",
+            "nonce": fields["nonce"],
+            "appId": fields["appId"],
+            "merchOrderId": merch_id,
+        }
         if order is None:
             return signed_answer(404, {**answer, "error": "ORDER_NOT_FOUND"})
         answer |= {"status": order.status, "amount": santim_to_amount(order.amount_santim)}
@@ -259,10 +296,11 @@ def create_mock_app(
 
     @app.post("/mock/v1/refunds")
     async def refund(request: Request) -> JSONResponse:
-        fields = await signed_fields(request)
+        fields = await signed_fields(request, "REFUND")
         if fields is None:
             return _error(400, "BAD_SIGNATURE")
         answer = {k: fields.get(k, "") for k in ("appId", "merchOrderId", "refundRequestNo", "amount")}
+        answer |= {"responseType": "REFUND", "nonce": fields["nonce"]}
         order = state.orders.get(answer["merchOrderId"])
         if order is None:
             return signed_answer(404, {**answer, "error": "ORDER_NOT_FOUND"})
@@ -307,7 +345,7 @@ def create_mock_app(
 
     @app.post("/mock/v1/settlement")
     async def settlement(request: Request) -> JSONResponse:
-        fields = await signed_fields(request)
+        fields = await signed_fields(request, "SETTLEMENT")
         if fields is None:
             return _error(400, "BAD_SIGNATURE")
         day = fields.get("day", "")
@@ -330,7 +368,14 @@ def create_mock_app(
             for r in state.refunds.values()
             if r.status == "SUCCEEDED" and _addis_day(r.at) == day
         ]
-        return signed_answer(200, {"appId": fields["appId"], "day": day, "rows": json.dumps(rows)})
+        report = {
+            "responseType": "SETTLEMENT",
+            "nonce": fields["nonce"],
+            "appId": fields["appId"],
+            "day": day,
+            "rows": json.dumps(rows),
+        }
+        return signed_answer(200, report)
 
     @app.post("/simulate/refunds")
     async def simulate_refunds(mode: str, code: str = "NOT_PAID") -> JSONResponse:

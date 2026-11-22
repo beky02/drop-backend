@@ -107,7 +107,11 @@ class MockTelebirrRig:
     sink: NotifySink
 
     def server_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.ASGITransport(app=self.server), base_url="http://telebirr")
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.server),
+            base_url="http://telebirr",
+            headers={"x-drop-dev": "1"},  # the mock's /simulate switches need it (B09 review X9)
+        )
 
 
 def mock_telebirr(

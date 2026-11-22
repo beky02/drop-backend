@@ -20,13 +20,18 @@ def build_telebirr(settings: Settings, *, transport: httpx.AsyncBaseTransport | 
         raise RuntimeError(
             "set TELEBIRR_PRIVATE_KEY_PATH and TELEBIRR_PUBLIC_KEY_PATH (dev: run `make keys`)"
         )
+    merchant_key = load_private_key(settings.telebirr_private_key_path)
+    telebirr_key = load_public_key(settings.telebirr_public_key_path)
+    if merchant_key.public_key().public_numbers() == telebirr_key.public_numbers():
+        # anything we sign would then be telebirr's word (B09 review X7)
+        raise RuntimeError("TELEBIRR_PUBLIC_KEY_PATH holds our own key, not telebirr's")
     cls = RealTelebirr if settings.telebirr_mode == "real" else MockTelebirr
     return cls(
         base_url=settings.telebirr_base_url,
         app_id=settings.telebirr_app_id,
         short_code=settings.telebirr_short_code,
-        merchant_private_key=load_private_key(settings.telebirr_private_key_path),
-        telebirr_public_key=load_public_key(settings.telebirr_public_key_path),
+        merchant_private_key=merchant_key,
+        telebirr_public_key=telebirr_key,
         timeout_s=settings.telebirr_timeout_s,
         transport=transport,
     )

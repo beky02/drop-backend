@@ -1,9 +1,13 @@
 """B09 vs the contract beyond path drift (the B05–B07 approach): every answer of the wallet and webhook routes
 validates against what `openapi.yaml` 0.7.0 declares for its status, and the request schemas accept and refuse
-the same bodies as the code."""
+the same bodies as the code.
+
+Stricter than the shared check (review X15): a success has no field the contract doesn't declare, every
+date-time of these schemas has milliseconds and a Z, and a declared Retry-After is there."""
 
 from __future__ import annotations
 
+import copy
 import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -15,12 +19,14 @@ from sqlalchemy import text
 
 from app.modules.topups.schemas import ReturnIn, TopupIn
 from app.shared.db import db_now_ms, tx
+from app.shared.ratelimit import InFlightCap
 from tests._bidders import live_drop, register
 from tests._db import DbUrls, set_test_flags
 from tests._drops import DEFAULT_PHASES
 from tests._keys import KeySet
 from tests._payments import REFUND_HOOK, PayRig, pay_rig
-from tests.contract.test_b05_responses_match_contract import _validator, check
+from tests.contract.test_b04_responses_match_contract import _operation, _response_schema
+from tests.contract.test_b05_responses_match_contract import MS_UTC, _validator, check
 
 pytestmark = pytest.mark.slow
 
@@ -28,6 +34,45 @@ TOPUPS, TOPUP = "/wallet/topups", "/wallet/topups/{orderId}"
 RETURNS, RETURN = "/wallet/returns", "/wallet/returns/{returnId}"
 WALLET, LEDGER = "/wallet", "/wallet/ledger"
 PAYMENT, REFUND = "/webhooks/telebirr/payment", "/webhooks/telebirr/refund"
+
+
+DATES = {"createdAt", "payableUntil"}
+
+
+def _closed(node: Any) -> Any:
+    """The contract with no undeclared field allowed (only for success bodies: problems carry extensions)."""
+    if isinstance(node, dict):
+        out = {key: _closed(value) for key, value in node.items()}
+        if isinstance(node.get("properties"), dict) and "additionalProperties" not in node:
+            out["additionalProperties"] = False
+        return out
+    return [_closed(item) for item in node] if isinstance(node, list) else node
+
+
+def _dates(body: Any) -> None:
+    if isinstance(body, dict):
+        for key, value in body.items():
+            if key in DATES:
+                assert isinstance(value, str) and MS_UTC.fullmatch(value), (key, value)
+            _dates(value)
+    elif isinstance(body, list):
+        for item in body:
+            _dates(item)
+
+
+def strictly(contract: dict[str, Any], method: str, path: str, resp: httpx.Response, seen: set[str]) -> None:
+    check(contract, method, path, resp, seen)
+    declared = _operation(contract, method, path)["responses"][str(resp.status_code)]
+    if "$ref" in declared:
+        declared = contract["components"]["responses"][declared["$ref"].rsplit("/", 1)[-1]]
+    if "Retry-After" in declared.get("headers", {}):
+        assert int(resp.headers["retry-after"]) >= 1, (method, path, resp.status_code)
+    if resp.status_code < 400 and resp.content:
+        closed = _closed(copy.deepcopy(contract))
+        schema = _response_schema(closed, method, path, resp.status_code)
+        assert schema is not None
+        _validator(closed, schema).validate(resp.json())
+        _dates(resp.json())
 
 
 @pytest.fixture
@@ -46,7 +91,7 @@ async def test_b09_bodies_match_contract(rig: PayRig, contract: dict[str, Any]) 
     c, api = rig.api.client, rig.api
 
     def saw(method: str, path: str, resp: httpx.Response) -> httpx.Response:
-        check(contract, method, path, resp, seen)
+        strictly(contract, method, path, resp, seen)
         return resp
 
     session, user = await rig.user()
@@ -160,9 +205,77 @@ async def test_b09_bodies_match_contract(rig: PayRig, contract: dict[str, Any]) 
     assert expected <= seen, sorted(expected - seen)
 
 
+async def test_b09_failed_busy_and_limited_match_contract(
+    clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, contract: dict[str, Any]
+) -> None:
+    seen: set[str] = set()
+    async with pay_rig(
+        clean_db,
+        telebirr_keys,
+        redis_url,
+        topup_new_orders_window_max=3,  # failed, credited, and the one the 503 left
+        rate_limit_returns_count=2,
+    ) as rig:
+        session, user = await rig.user()
+        bearer = rig.api.bearer(session)
+        failed = await rig.order(session, 1000)
+        await rig.pay(failed, "fail")
+        expired = await rig.order(session, 1000)
+        await rig.age_order(expired, 25 * 3600)
+        await rig.reconcile()
+        for order, status in ((failed, "FAILED"), (expired, "EXPIRED")):
+            polled = await rig.poll(session, order)
+            strictly(contract, "GET", TOPUP, polled, seen)
+            assert polled.json()["status"] == status
+
+        await rig.credited(session, 5000)
+        accepted = await rig.give_back(session, 5000)
+        strictly(contract, "POST", RETURNS, accepted, seen)
+        (refund,) = await rig.refunds()
+        await rig.simulate("/simulate/refunds?mode=pending")
+        await rig.send_refunds()
+        notify = rig.signed(await rig.refund_fields(refund, "FAILED", failureCode="NOT_PAID"))
+        async with rig.engine.connect() as holder:
+            await holder.begin()
+            await holder.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": user})
+            strictly(contract, "POST", REFUND, await rig.hook(notify, REFUND_HOOK), seen)  # 503
+            await holder.rollback()
+        strictly(contract, "POST", REFUND, await rig.hook(notify, REFUND_HOOK), seen)
+        url = f"/v1/wallet/returns/{accepted.json()['returnId']}"
+        followed = await rig.api.client.get(url, headers=bearer)
+        strictly(contract, "GET", RETURN, followed, seen)
+        assert (followed.json()["status"], followed.json()["reversedSantim"]) == ("FAILED", 5000)
+        ledger = await rig.api.client.get("/v1/wallet/ledger", headers=bearer)
+        strictly(contract, "GET", LEDGER, ledger, seen)  # createdAt of real entries
+
+        app = rig.api.client._transport.app  # type: ignore[attr-defined]
+        full = InFlightCap(1)
+        app.state.topup_in_flight = full
+        async with full.slot():
+            strictly(contract, "POST", TOPUPS, await rig.topup(session, 1000), seen)  # 503
+        strictly(contract, "POST", TOPUPS, await rig.topup(session, 1000), seen)  # 429: too many new orders
+        for _ in range(2):
+            limited = await rig.give_back(session, 100)
+        strictly(contract, "POST", RETURNS, limited, seen)  # 429
+
+    expected = {
+        f"GET {TOPUP} 200",
+        f"GET {RETURN} 200",
+        f"GET {LEDGER} 200",
+        f"POST {REFUND} 503",
+        f"POST {REFUND} 200",
+        f"POST {TOPUPS} 503",
+        f"POST {TOPUPS} 429 RATE_LIMITED",
+        f"POST {RETURNS} 429 RATE_LIMITED",
+    }
+    assert expected <= seen, sorted(expected - seen)
+
+
 BODIES: list[Any] = [
     {"amountSantim": 100},
     {"amountSantim": 99},
+    {"amountSantim": 1},
+    {"amountSantim": 0},
     {"amountSantim": 100_000},
     {"amountSantim": 100_001},
     {"amountSantim": 200_000},

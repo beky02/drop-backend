@@ -39,13 +39,23 @@ REFUND_OK = {
 }
 
 
+RESPONSE_TYPES = {"query": "ORDER_QUERY", "refunds": "REFUND", "settlement": "SETTLEMENT"}
+
+
 def _answer(keys: KeySet, status: int, fields: dict[str, Any], *, key: str = "telebirr") -> Any:
-    if key == "none":
-        body: dict[str, Any] = dict(fields)
-    else:
-        signer = keys.telebirr_private() if key == "telebirr" else keys.merchant_private()
-        body = dict(sign_fields(signer, fields))
-    transport = httpx.MockTransport(lambda _: httpx.Response(status, content=json.dumps(body).encode()))
+    """telebirr's answer to whatever is asked (the binding itself: test_b09_review_adapter.py)."""
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked = json.loads(request.content)
+        full: dict[str, Any] = {"nonce": asked["nonce"], **fields}
+        if response_type := RESPONSE_TYPES.get(request.url.path.rsplit("/", 1)[-1]):
+            full = {"responseType": response_type, **full}
+        if key != "none":
+            signer = keys.telebirr_private() if key == "telebirr" else keys.merchant_private()
+            full = dict(sign_fields(signer, full))
+        return httpx.Response(status, content=json.dumps(full).encode())
+
+    transport = httpx.MockTransport(answer)
     return mock_telebirr(keys, transport=transport).adapter
 
 

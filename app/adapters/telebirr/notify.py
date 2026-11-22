@@ -14,12 +14,11 @@ TODO(docs/telebirr.md Q3).
 
 from __future__ import annotations
 
-import json
-from typing import Final, get_args
+from typing import Final, cast, get_args
 
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.adapters.telebirr.fields import failure_code, moment, order_id, reference
+from app.adapters.telebirr.fields import failure_code, load_object, moment, order_id, reference
 from app.adapters.telebirr.signing import amount_to_santim, verify_fields
 from app.shared.ports import (
     InvalidNotifySignature,
@@ -35,11 +34,12 @@ REQUIRED: Final = ("notifyType", "appId", "merchOrderId", "status", "amount", "n
 
 def verify_notify_body(body: bytes, public_key: rsa.RSAPublicKey, app_id: str) -> NotifyEvent:
     try:
-        fields = json.loads(body)
+        loaded = load_object(body)
     except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError
-        raise InvalidNotifySignature("notify body is not JSON") from None
-    if not isinstance(fields, dict) or not all(type(k) is str and type(v) is str for k, v in fields.items()):
+        raise InvalidNotifySignature("notify body is not one JSON object") from None
+    if not all(type(value) is str for value in loaded.values()):
         raise InvalidNotifySignature("notify body must be a flat object of strings")
+    fields = cast(dict[str, str], loaded)
     if not verify_fields(public_key, fields):
         raise InvalidNotifySignature("notify signature does not verify")
     if fields.get("appId") != app_id or fields.get("notifyType") not in get_args(NotifyKind):
@@ -56,7 +56,7 @@ def verify_notify_body(body: bytes, public_key: rsa.RSAPublicKey, app_id: str) -
             return NotifyEvent(
                 kind="PAYMENT",
                 merch_order_id=merch_order_id,
-                state=status,
+                state=cast(OrderState, status),
                 amount_santim=amount,
                 trade_no=reference(fields.get("tradeNo")),
                 notified_at=notified_at,
@@ -71,7 +71,7 @@ def verify_notify_body(body: bytes, public_key: rsa.RSAPublicKey, app_id: str) -
                 trade_no=None,
                 notified_at=notified_at,
                 refund_request_id=order_id(fields.get("refundRequestNo")),
-                refund_state=status,
+                refund_state=cast(RefundState, status),
                 refund_no=reference(fields.get("refundNo")),
                 failure_code=failure_code(fields.get("failureCode")),
                 fields=dict(fields),

@@ -6,10 +6,14 @@ Clock-critical work lives in the engine, which never depends on Redis.
 B09 payments (ADR-015): reconciliation (every minute), refunds (every 10 s) and the daily settlement
 reconcile. Each claims its rows in Postgres with a lease (`FOR UPDATE SKIP LOCKED`), so overlapping runs or
 several workers are safe, and nothing is enqueued from a request: if Redis stops, the rows wait.
+
+The queue is JSON, never pickle (B09 review X8): this process holds telebirr's keys, and loading a pickle runs
+whatever wrote it.
 """
 
 from __future__ import annotations
 
+import json
 import math
 from datetime import UTC, tzinfo
 from typing import Any, ClassVar
@@ -29,6 +33,17 @@ from app.shared.logging import configure_logging, get_logger
 from app.shared.observability import init_sentry
 
 log = get_logger("worker")
+
+
+def serialize_job(value: dict[str, Any]) -> bytes:
+    """arq's job and result records. Anything JSON can't hold (an exception) becomes its type's name (rule 11:
+    never its message)."""
+    return json.dumps(value, default=lambda other: type(other).__name__).encode("utf-8")
+
+
+def deserialize_job(raw: bytes) -> dict[str, Any]:
+    value: dict[str, Any] = json.loads(raw.decode("utf-8"))
+    return value
 
 
 async def heartbeat(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> None:  # arq WorkerCoroutine
@@ -160,6 +175,8 @@ class WorkerSettings:
         # 03:30 Africa/Addis_Ababa, after the day it reports on has closed
         cron(reconcile_settlement, hour={0}, minute={30}, second={0}, unique=True, timeout=1800, max_tries=1),
     ]
+    job_serializer = serialize_job
+    job_deserializer = deserialize_job
     on_startup = startup
     on_shutdown = shutdown
     timezone: ClassVar[tzinfo] = UTC  # cron hours are UTC whatever the host's timezone
