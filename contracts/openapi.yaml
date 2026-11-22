@@ -748,8 +748,8 @@ paths:
       description: >-
         Creates an order and returns the payload for the telebirr payment sheet. Nothing is credited here and the
         client never decides success: after the sheet closes, poll `GET /wallet/topups/{orderId}`. The balance is
-        credited when telebirr confirms the payment, by its notify or within about 5 minutes by the server asking
-        telebirr. The cap is checked again at that moment: a payment that no longer fits under it is not credited
+        credited when telebirr confirms the payment, by its notify or, for 24 hours after the order was created,
+        within about 5 minutes by the server asking telebirr (later: by the daily settlement check). The cap is checked again at that moment: a payment that no longer fits under it is not credited
         and is sent back to telebirr (`notCreditedReason`). Top-ups are closed while the user is registered in a
         drop that is live or paused in its final phase.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]

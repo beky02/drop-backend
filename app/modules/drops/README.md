@@ -69,3 +69,6 @@ the gateway's REPEATABLE READ snapshot: status, `start_at`, `started_at`, `deadl
 `paused_total_ms`, `closed_at`, ladder, phases, entry fee, safety stop, `last_seq`, `leader_user_id`, and the DB
 clock of the same statement (`now`). None when REST would answer 404 (missing, DRAFT, no product image). It runs
 as the read-only role.
+
+**Wallet** (B09): `running(conn)` (the phase inputs of every LIVE and PAUSED drop, for "no top-ups in the final
+phase") and `product_names(conn, drop_ids)` (wallet history labels). Both read only and unlocked.

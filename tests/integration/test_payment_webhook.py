@@ -269,7 +269,8 @@ async def test_late_paid_after_failed_or_expired_credits(pay: PayRig, closed: st
     body = pay.signed(await pay.payment_fields(order, status=closed))
     assert (await pay.hook(body)).status_code == 200
     stored = await pay.stored_order(order)
-    assert (stored.status, stored.next_check_at) == (closed, None)
+    assert stored.status == closed
+    assert stored.next_check_at is not None  # plan D30: still asked about until it is 24 h old
     assert (await pay.hook(pay.signed(await pay.payment_fields(order)))).status_code == 200
     assert (await pay.stored_order(order)).status == "PAID"
     assert await pay.ledger(user) == [("TOPUP_CREDIT", 5000)]

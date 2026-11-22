@@ -41,13 +41,11 @@ _MARK_PAID: Final = text(
     "UPDATE topup_orders SET status = 'PAID', paid_at = :now, paid_event_id = :e, credit_outcome = :o, "
     "telebirr_trade_no = coalesce(telebirr_trade_no, :t), next_check_at = NULL WHERE id = :id"
 )
-_MARK_UNPAID: Final = text(
-    "UPDATE topup_orders SET status = :s, next_check_at = NULL WHERE id = :id AND status = 'PENDING'"
-)
+_MARK_UNPAID: Final = text("UPDATE topup_orders SET status = :s WHERE id = :id AND status = 'PENDING'")
 _STOP_CHECKING: Final = text("UPDATE topup_orders SET next_check_at = NULL WHERE id = :id")
 _CHECK_NOW: Final = text("UPDATE topup_orders SET next_check_at = :now WHERE id = :id AND status <> 'PAID'")
 _DUE_ORDERS: Final = text(
-    "SELECT id, created_at FROM topup_orders "
+    "SELECT id, created_at, status FROM topup_orders "
     "WHERE next_check_at IS NOT NULL AND next_check_at <= :due AND status <> 'PAID' "
     "ORDER BY next_check_at LIMIT :limit FOR UPDATE SKIP LOCKED"
 )

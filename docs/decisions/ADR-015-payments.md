@@ -13,12 +13,15 @@ paid twice: lost notifies, payments over the cap, refunds whose outcome is unkno
 `core.payments.decide_payment` → PAID with its evidence, plus the credit or the over-cap refund. PAID is final.
 FAILED and EXPIRED give way to a late PAID. `TOPUP_ENABLED` stops new orders only (ADR-009).
 
-**Evidence.** Every telebirr message is committed to `payment_events` (exact bytes) before anything acts on it. An
+**Evidence.** Every notify (forged ones too, up to the size and rate limits), and every answer to our calls that
+can change money or state, is committed to `payment_events` before anything acts on it. Answers that change nothing
+aren't stored: "still unpaid" and "still closed" query answers (hundreds a day per order) and signed 404s. An
 order becomes PAID only with the id of a verified event about it (DB trigger). Query, refund and settlement
 answers count only when signed by telebirr and naming what was asked; anything else is "outcome unknown".
 
 **A lost notify** (D1). The worker runs every minute: orders are asked about from 2 min old, each minute until
-15 min, then every 4 min until 24 h. An order expires only on telebirr's answer, never because we couldn't ask.
+15 min, then every 4 min until 24 h. That includes FAILED and EXPIRED orders (D30): they can still be paid and
+that notify lost. An order expires only on telebirr's answer, never because we couldn't ask.
 
 **Over the cap** (D2). The cap is checked at creation without reserving (an abandoned sheet must not lock the user
 out) and again at payment. A payment that doesn't fit is never credited: it is refunded whole, with a case.

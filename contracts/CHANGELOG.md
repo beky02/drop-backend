@@ -13,7 +13,8 @@ to telebirr, the balance and the history. **Frontend:** regenerate types, then c
 - **`TopupOrder`**: `telebirrPayload`, `balanceAfterSantim` and the new `notCreditedReason` are always present
   (null when they don't apply). **Frontend:** a PAID order with `notCreditedReason: BALANCE_CAP` was **not** added
   to the balance and is being sent back to telebirr: say so instead of showing success.
-- **FAILED and EXPIRED top-ups can become PAID** (a late confirmation). **Frontend:** on G4, don't promise that no
+- **FAILED and EXPIRED top-ups can become PAID** (a late confirmation: within about 5 minutes of the payment for
+  24 hours after the order was created, later by the daily settlement check). **Frontend:** on G4, don't promise that no
   money was taken; refresh the wallet when the screen is shown again.
 - **Request bodies of `POST /wallet/topups` and `POST /wallet/returns` are exact**, with maximums 100000 and 200000.
 - **`GET /wallet/ledger` always sends `nextCursor`** (null on the last page).

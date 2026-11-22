@@ -1,5 +1,8 @@
 """Reconciliation (TDD §2.2 step 6; plan D1, §3.3): ask telebirr about orders whose notify hasn't arrived.
 
+An order telebirr called FAILED or EXPIRED is asked about too until it is 24 h old (plan D30): it can still
+be paid, and that notify can be lost as well.
+
 Run every minute by the worker. Due orders are claimed in a short transaction (the claim is the next check
 time, so overlapping runs never ask twice), queried with no transaction open, and settled by the same
 `payments.settle` as a notify. An order expires only on telebirr's word that it is unpaid, never because we
@@ -31,29 +34,27 @@ BATCH: Final = 8
 BUDGET_S: Final = 50.0  # under the cron's minute
 
 
-async def _claim(engine: AsyncEngine, due: datetime) -> list[uuid.UUID]:
+async def _claim(engine: AsyncEngine, due: datetime) -> list[tuple[uuid.UUID, str]]:
     async with tx(engine) as conn:
         rows = await repo.due_orders(conn, due, BATCH)
         if rows:
             now = to_ms(await db_now_ms(conn))
             for row in rows:
                 await repo.claim_order(conn, row.id, from_ms(next_check_at(to_ms(row.created_at), now)))
-    return [row.id for row in rows]
+    return [(row.id, row.status) for row in rows]
 
 
 async def _not_paid(engine: AsyncEngine, order_id: uuid.UUID) -> None:
-    """telebirr says nothing was paid (PENDING, or it has no such order)."""
+    """telebirr says nothing was paid. At 24 h old the order stops being asked about, PENDING → EXPIRED."""
     async with tx(engine) as conn:
         order = await repo.lock_order(conn, order_id)
         now = await db_now_ms(conn)
-        if order.status == "PENDING":
-            if expires(to_ms(order.created_at), to_ms(now)):
-                await repo.mark_unpaid(conn, order_id, "EXPIRED")
-        elif order.status != "PAID":
+        if order.status != "PAID" and expires(to_ms(order.created_at), to_ms(now)):
+            await repo.mark_unpaid(conn, order_id, "EXPIRED")  # only a PENDING one changes status
             await repo.stop_checking(conn, order_id)
 
 
-async def _check(engine: AsyncEngine, telebirr: TelebirrPort, order_id: uuid.UUID) -> None:
+async def _check(engine: AsyncEngine, telebirr: TelebirrPort, order_id: uuid.UUID, status: str) -> None:
     try:
         try:
             answer = await telebirr.query_order(order_id)
@@ -63,7 +64,8 @@ async def _check(engine: AsyncEngine, telebirr: TelebirrPort, order_id: uuid.UUI
         except TelebirrError as exc:
             log.warning("topups.query_failed", error=type(exc).__name__)
             return
-        if answer.state == "PENDING":
+        if answer.state != "PAID" and (answer.state == "PENDING" or status != "PENDING"):
+            # nothing this answer could change, so it isn't evidence: not stored (hundreds a day per order)
             await _not_paid(engine, order_id)
             return
         event_id = await evidence.store_answer(engine, evidence.QUERY, answer.evidence, order_id)
@@ -90,6 +92,6 @@ async def reconcile(engine: AsyncEngine, telebirr: TelebirrPort) -> int:
         batch = await _claim(engine, due)
         if not batch:
             break
-        await asyncio.gather(*(_check(engine, telebirr, order_id) for order_id in batch))
+        await asyncio.gather(*(_check(engine, telebirr, order_id, status) for order_id, status in batch))
         asked += len(batch)
     return asked

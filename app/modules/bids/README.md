@@ -69,3 +69,6 @@ hashed `handle`, `accepted_at`), for the live snapshot, unlocked, on the UNIQUE 
 gateway builds the snapshot's `you` with `you_payload`, labelled with the snapshot's seq and leader. It forwards
 `bid` and `you` outbox payloads unchanged plus `serverTime`, coalescing `bid` per drop (at most one message per
 200 ms: `fromSeq` + `recentBids`) and never sending a socket a `you` older than its last.
+
+**B09:** `labels.bid_labels(conn, user_id, bid_ids)`: the drop and number of the user's own bids, for wallet history
+labels (read only, unlocked).

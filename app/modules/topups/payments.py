@@ -16,8 +16,9 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core.clock import to_ms
 from app.core.money import Santim
-from app.core.payments import OrderState, PaymentAction, decide_payment
+from app.core.payments import OrderState, PaymentAction, decide_payment, expires
 from app.modules.topups import repo
 from app.modules.topups.cases import CaseKind, Cases
 from app.modules.wallet.interface import LedgerType, RefType, credit, lock_for_update
@@ -119,6 +120,9 @@ async def settle(engine: AsyncEngine, payment: Payment) -> PaymentAction | None:
                         )
             elif action in ("MARK_FAILED", "MARK_EXPIRED"):
                 await repo.mark_unpaid(conn, order.id, "FAILED" if action == "MARK_FAILED" else "EXPIRED")
+                # closed isn't final: telebirr can still take the money and lose that notify (plan D30)
+                if expires(to_ms(order.created_at), to_ms(await db_now_ms(conn))):
+                    await repo.stop_checking(conn, order.id)
             elif action == "MISMATCH":
                 await cases.open(
                     conn,
@@ -141,8 +145,12 @@ async def settle(engine: AsyncEngine, payment: Payment) -> PaymentAction | None:
                         user_id=user_id,
                         amount_santim=payment.amount_santim,
                     )
-            elif order.status != "PENDING" and payment.from_query:
-                await repo.stop_checking(conn, order.id)  # the one extra look at a closed order is done
+            elif (
+                order.status != "PENDING"
+                and payment.from_query
+                and expires(to_ms(order.created_at), to_ms(await db_now_ms(conn)))
+            ):
+                await repo.stop_checking(conn, order.id)
     cases.alert()
     log.info("topups.settled", action=action or "UNKNOWN_ORDER", from_query=payment.from_query)
     return action

@@ -75,7 +75,8 @@ async def test_failed_at_telebirr_marks_failed(pay: PayRig) -> None:
     await pay.age_order(order, 121)
     await pay.reconcile()
     stored = await pay.stored_order(order)
-    assert (stored.status, stored.next_check_at) == ("FAILED", None)
+    assert stored.status == "FAILED"
+    assert stored.next_check_at is not None  # plan D30
     assert await pay.balance(user) == 0
 
 
@@ -183,3 +184,56 @@ async def test_reconciliation_ignores_the_flag(pay: PayRig) -> None:
     await set_test_flags(pay.urls, TOPUP_ENABLED=False)
     await pay.reconcile()
     assert await pay.balance(user) == 5000
+
+
+# ---------------------------------------------------------------- plan D30: closed isn't final until 24 h
+@pytest.mark.parametrize("closed", ["FAILED", "EXPIRED"])
+async def test_lost_notify_after_failed_or_expired_still_found(pay: PayRig, closed: str) -> None:
+    """Criterion 3 for a payment telebirr takes after it told us FAILED: its notify is lost too."""
+    session, user = await pay.user()
+    order = await pay.order(session, 5000)
+    body = pay.signed(await pay.payment_fields(order, status=closed))
+    assert (await pay.hook(body)).status_code == 200
+    await pay.age_order(order, 121)
+    assert await pay.reconcile() == 1  # nothing paid yet
+    assert (await pay.stored_order(order)).status == closed
+    await pay.lose_notify(order)
+    await pay.age_order(order, 300)
+    assert await pay.reconcile() == 1
+    assert await pay.ledger(user) == [("TOPUP_CREDIT", 5000)]
+
+
+async def test_closed_order_is_left_alone_at_24_h(pay: PayRig) -> None:
+    session, _ = await pay.user()
+    order = await pay.order(session)
+    await pay.lose_notify(order, "fail")
+    await pay.age_order(order, 121)
+    await pay.reconcile()
+    await pay.age_order(order, 24 * 3600)
+    assert await pay.reconcile() == 1
+    stored = await pay.stored_order(order)
+    assert (stored.status, stored.next_check_at) == ("FAILED", None)
+    await pay.age_order(order, 3600)
+    assert await pay.reconcile() == 0
+
+
+async def test_failed_notify_after_24_h_stops_checking(pay: PayRig) -> None:
+    session, _ = await pay.user()
+    order = await pay.order(session)
+    await pay.age_order(order, 24 * 3600 + 1)
+    body = pay.signed(await pay.payment_fields(order, status="FAILED"))
+    assert (await pay.hook(body)).status_code == 200
+    stored = await pay.stored_order(order)
+    assert (stored.status, stored.next_check_at) == ("FAILED", None)
+
+
+async def test_repeated_failed_answers_store_one_event(pay: PayRig) -> None:
+    """Hundreds of checks a day must not be hundreds of rows in an append-only table."""
+    session, _ = await pay.user()
+    order = await pay.order(session)
+    await pay.lose_notify(order, "fail")
+    await pay.age_order(order, 121)
+    for _ in range(5):
+        assert await pay.reconcile() == 1
+        await pay.age_order(order, 300)
+    assert await pay.count("SELECT count(*) FROM payment_events WHERE source = 'query'") == 1
