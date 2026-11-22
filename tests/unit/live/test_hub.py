@@ -403,3 +403,64 @@ async def test_a_slow_reader_is_closed_1013() -> None:
     assert c.conn.closing and c.conn.close_code == CLOSE_TRY_AGAIN
     c.leave()
     await r.hub.aclose()
+
+
+# ------------------------------------------------------------------ B08 security review
+async def test_unknown_drops_are_remembered_and_budgeted(rig: Rig) -> None:
+    """A probe of unknown ids costs one read per id, then nothing; the 6th NOT_FOUND closes the socket."""
+    import uuid
+
+    c = await rig.client()
+    missing = uuid.uuid4()
+    await c.sub(missing)
+    reads, subscribes = rig.source.snapshot_reads, rig.feed.subscribe_calls
+    for _ in range(3):  # the same unknown id again: answered from memory, no SUBSCRIBE, no read
+        await c.sub(missing)
+    assert (rig.source.snapshot_reads, rig.feed.subscribe_calls) == (reads, subscribes)
+    assert [m["code"] for m in c.transport.of("error")] == ["NOT_FOUND"] * 4
+    await c.sub(uuid.uuid4())  # a 6th NOT_FOUND
+    await c.sub(uuid.uuid4())
+    await settle()
+    assert c.conn.close_code == 1008 and len(c.transport.of("error")) == 5
+
+
+async def test_a_burst_of_subs_cant_pass_the_cap() -> None:
+    """The slot is taken before the first await, so concurrent `sub`s can't all pass the check."""
+    import uuid
+
+    r = Rig(gateway_max_subscriptions=2)
+    extra = [uuid.uuid4() for _ in range(4)]
+    for d in extra:
+        r.source.seq[d], r.source.status[d] = 0, "LIVE"
+    c = await r.client()
+    await asyncio.gather(*(r.hub.sub(c.conn, d) for d in extra))
+    await settle()
+    assert len(c.conn.subs) == 2 and len(c.transport.of("snapshot")) == 2
+    assert [m["code"] for m in c.transport.of("error")] == ["TOO_MANY_SUBSCRIPTIONS"] * 2
+    c.leave()
+    await r.hub.aclose()
+
+
+async def test_a_duplicate_sub_in_flight_is_answered_once(rig: Rig) -> None:
+    """Two `sub`s for one drop at once: the second sees the first still attaching and leaves it to answer."""
+    c = await rig.client()
+    await asyncio.gather(rig.hub.sub(c.conn, DROP), rig.hub.sub(c.conn, DROP))
+    await settle()
+    assert c.transport.types() == ["snapshot"] and rig.source.snapshot_reads == 1
+    assert not c.conn.pending
+
+
+def _accepting(hub: Hub) -> bool:
+    return hub.accepting  # through a call: mypy would keep an asserted property value across awaits
+
+
+async def test_readyz_says_no_near_the_socket_cap() -> None:
+    r = Rig(gateway_max_sockets=20)
+    for _ in range(18):
+        await r.client()
+    assert _accepting(r.hub)
+    await r.client()  # 19 of 20 is 95 %
+    assert not _accepting(r.hub) and r.hub.ready
+    for c in r.clients:
+        c.leave()
+    await r.hub.aclose()

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
 import uuid
 from collections.abc import AsyncIterator
@@ -214,9 +215,61 @@ async def test_slow_reader_closed_1013(rigs: Rigs) -> None:
 
 # ------------------------------------------------------------------ the read-only role (D14)
 async def test_gateway_runs_as_the_readonly_role(rigs: Rigs) -> None:
+    """Two layers: every transaction is read-only (`default_transaction_read_only`), and even one switched to
+    read-write can't write, because the role has no write grant."""
     async with running_gateway(rigs.urls, rigs.redis_url) as gw:
         engine = gw.hub._source._engine  # type: ignore[attr-defined]
         assert engine.url.username == "drop_readonly"
-        with pytest.raises(DBAPIError, match="permission denied"):
+        with pytest.raises(DBAPIError, match="read-only transaction"):
             async with engine.begin() as conn:
                 await conn.execute(text("UPDATE drops SET version = version + 1"))
+        with pytest.raises(DBAPIError, match="permission denied"):
+            async with engine.begin() as conn:
+                await conn.execute(text("SET TRANSACTION READ WRITE"))
+                await conn.execute(text("UPDATE drops SET version = version + 1"))
+
+
+# ------------------------------------------------------------------ B08 security review
+class _Records(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(logging.DEBUG)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(record.getMessage())
+
+
+async def test_uvicorn_logs_no_ticket_and_no_client_ip(rigs: Rigs) -> None:
+    """uvicorn logs `<ip> - "WebSocket /v1/live?ticket=…" [accepted]` at INFO on `uvicorn.error`, which
+    `--no-access-log` doesn't cover: the gateway drops that line, and keeps uvicorn's others."""
+    records = _Records()
+    logger = logging.getLogger("uvicorn.error")
+    async with running_gateway(rigs.urls, rigs.redis_url, uvicorn_log_level="info") as gw:
+        logger.addHandler(records)  # after uvicorn's own logging setup, which replaces this logger's handlers
+        try:
+            ticket = await gw.ticket()
+            live = await gw.client(ticket=ticket)
+            await live.send({"type": "ping", "t0": 1})
+            await live.wait_for(lambda m: m["type"] == "pong")
+            assert await _closed_with(gw, "not-a-ticket") == 4401
+        finally:
+            logger.removeHandler(records)
+    text_ = "\n".join(records.lines)
+    assert records.lines, "uvicorn's own lines should still be logged"
+    assert ticket not in text_ and "ticket=" not in text_ and "WebSocket /v1/live" not in text_
+    assert "127.0.0.1" not in text_
+
+
+async def test_gateway_refuses_a_role_that_can_write(rigs: Rigs) -> None:
+    from app.entrypoints.gateway import build_resources
+    from tests._gateway import gateway_settings
+
+    with pytest.raises(RuntimeError, match="role can write"):
+        await build_resources(gateway_settings(rigs.urls, rigs.redis_url, gateway_database_url=rigs.urls.app))
+    res = await build_resources(gateway_settings(rigs.urls, rigs.redis_url))  # drop_readonly: accepted
+    assert res.engine is not None and res.redis is not None
+    async with res.engine.connect() as conn:  # every gateway connection is read-only, with timeouts
+        assert (await conn.execute(text("SHOW default_transaction_read_only"))).scalar_one() == "on"
+        assert (await conn.execute(text("SHOW statement_timeout"))).scalar_one() == "5s"
+    await res.redis.aclose()
+    await res.engine.dispose()

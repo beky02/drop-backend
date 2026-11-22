@@ -32,6 +32,7 @@ import contextlib
 import json
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -41,6 +42,7 @@ from app.modules.live.coalesce import BidCoalescer, RegisteredCoalescer
 from app.modules.live.connection import Conn
 from app.modules.live.feed import Feed, FeedDownError
 from app.modules.live.messages import (
+    CLOSE_POLICY,
     CLOSE_REPLACED,
     CLOSE_TICKET,
     CLOSE_TRY_AGAIN,
@@ -52,6 +54,7 @@ from app.modules.live.messages import (
     guard_masks,
     pong,
     stamped,
+    trim,
 )
 from app.modules.live.snapshot import PublicSnapshot
 from app.modules.live.source import LiveSource
@@ -64,6 +67,10 @@ log = get_logger(__name__)
 
 DROP_PREFIX: Final = "drop:"
 USER_PREFIX: Final = "user:"
+NOT_FOUND_BUDGET: Final = 5  # `error NOT_FOUND` answers per socket before it is closed (1008)
+MISSING_TTL_MS: Final = 10_000  # a drop id a read found missing is answered from memory this long
+MISSING_MAX: Final = 10_000
+READY_SHARE: Final = 0.95  # /readyz says no above this share of GATEWAY_MAX_SOCKETS
 
 
 def drop_channel(drop_id: uuid.UUID) -> str:
@@ -179,11 +186,19 @@ class Hub:
         self._tasks: set[asyncio.Task[Any]] = set()
         self._channels = Channels(feed, self._spawn)
         self._grace: asyncio.TimerHandle | None = None
+        self._admitting = 0  # sockets between the cap check and admission
+        self._missing: OrderedDict[uuid.UUID, float] = OrderedDict()  # drop id → when a read found none
 
     # ------------------------------------------------------------------ introspection (readiness, tests)
     @property
     def ready(self) -> bool:
         return self._feed.up
+
+    @property
+    def accepting(self) -> bool:
+        """For `/readyz`: the feed is up and this process is below `READY_SHARE` of `GATEWAY_MAX_SOCKETS`, so
+        the load balancer sends new sockets elsewhere before they would be refused (security review)."""
+        return self._feed.up and len(self._conns) < READY_SHARE * self._settings.gateway_max_sockets
 
     @property
     def sockets(self) -> int:
@@ -217,27 +232,39 @@ class Hub:
 
     # ------------------------------------------------------------------ sockets
     async def admit(self, conn: Conn) -> int | None:
-        """None = admitted; else the close code to refuse it with."""
-        if not self._feed.up or len(self._conns) >= self._settings.gateway_max_sockets:
+        """None = admitted; else the close code to refuse it with. The slot is counted before the session read
+        and the user's channel, so a connect storm can't pass `GATEWAY_MAX_SOCKETS` (concurrency review)."""
+        if not self._feed.up or len(self._conns) + self._admitting >= self._settings.gateway_max_sockets:
             return CLOSE_TRY_AGAIN
-        if conn.user_id is not None and conn.session_id is not None:
-            try:
-                live = await self._source.live_sessions([(conn.session_id, conn.user_id)])
-            except Exception as exc:
-                log.warning("live_session_check_failed", **safe_error_fields(exc))
-                return CLOSE_TRY_AGAIN
-            if conn.session_id not in live:
-                return CLOSE_TICKET
-            try:
-                await self._channels.acquire(user_channel(conn.user_id))
-            except FeedDownError:
-                return CLOSE_TRY_AGAIN
-            conn.user_channel_held = True
-            mine = self._by_user.setdefault(conn.user_id, [])
-            mine.append(conn)
-            while len(mine) > self._settings.gateway_max_sockets_per_user:
-                mine.pop(0).close(CLOSE_REPLACED)
+        self._admitting += 1
+        try:
+            refused = await self._check_user(conn)
+        finally:
+            self._admitting -= 1
+        if refused is not None:
+            return refused
         self._conns[conn.id] = conn
+        return None
+
+    async def _check_user(self, conn: Conn) -> int | None:
+        if conn.user_id is None or conn.session_id is None:
+            return None
+        try:
+            live = await self._source.live_sessions([(conn.session_id, conn.user_id)])
+        except Exception as exc:
+            log.warning("live_session_check_failed", **safe_error_fields(exc))
+            return CLOSE_TRY_AGAIN
+        if conn.session_id not in live:
+            return CLOSE_TICKET
+        try:
+            await self._channels.acquire(user_channel(conn.user_id))
+        except FeedDownError:
+            return CLOSE_TRY_AGAIN
+        conn.user_channel_held = True
+        mine = self._by_user.setdefault(conn.user_id, [])
+        mine.append(conn)
+        while len(mine) > self._settings.gateway_max_sockets_per_user:
+            mine.pop(0).close(CLOSE_REPLACED)
         return None
 
     def release(self, conn: Conn) -> None:
@@ -259,53 +286,87 @@ class Hub:
         self._send(conn, pong(t0, self.server_time()))
 
     def _send(self, conn: Conn, message: dict[str, Any]) -> None:
-        message = guard_masks(message)
-        if self.validator is not None and not self.validator.check(message):
+        shaped = trim(guard_masks(message))
+        if shaped is None or (self.validator is not None and not self.validator.check(shaped)):
             return
-        conn.send(dumps(message))
+        conn.send(dumps(shaped))
 
     # ------------------------------------------------------------------ sub / unsub
     async def sub(self, conn: Conn, drop_id: uuid.UUID) -> None:
         if conn.closing:
             return
         sub = conn.subs.get(drop_id)
-        if sub is None and len(conn.subs) >= self._settings.gateway_max_subscriptions:
-            self._send(conn, error(ERROR_TOO_MANY_SUBSCRIPTIONS, drop_id, self.server_time()))
-            return
+        if sub is None:
+            if drop_id in conn.pending:  # its first `sub` is on its way and will answer
+                return
+            if len(conn.subs) + len(conn.pending) >= self._settings.gateway_max_subscriptions:
+                self._send(conn, error(ERROR_TOO_MANY_SUBSCRIPTIONS, drop_id, self.server_time()))
+                return
+            if self._recently_missing(drop_id):  # no SUBSCRIBE, no read: answered from memory
+                self._not_found(conn, drop_id)
+                return
         if not self._feed.up:
             if sub is None:  # an existing subscription resyncs when the feed is back
                 conn.close(CLOSE_TRY_AGAIN)
             return
         if sub is None:
-            state = self._drops.get(drop_id)
-            if state is None:
-                state = DropState(
-                    drop_id,
-                    BidCoalescer(self._settings.gateway_bid_interval_ms),
-                    RegisteredCoalescer(self._settings.gateway_registered_interval_ms),
-                )
-                self._drops[drop_id] = state  # before the await: messages can follow the confirmation at once
+            conn.pending.add(drop_id)  # the slot is taken before any await: a burst can't pass the cap
             try:
-                await self._channels.acquire(drop_channel(drop_id))
-            except FeedDownError:
-                self._forget_if_unwatched(drop_id)
-                conn.close(CLOSE_TRY_AGAIN)
+                sub = await self._attach(conn, drop_id)
+            finally:
+                conn.pending.discard(drop_id)
+            if sub is None:
                 return
-            except BaseException:
-                self._forget_if_unwatched(drop_id)
-                raise
-            if not conn.is_open() or drop_id in conn.subs:  # closed, or another `sub` attached it, meanwhile
-                self._channels.release(drop_channel(drop_id))
-                self._forget_if_unwatched(drop_id)
-                if not conn.is_open():
-                    return
-                sub = conn.subs[drop_id]
-            else:
-                state = self._drops[drop_id]
-                sub = Subscription(conn, drop_id)
-                conn.subs[drop_id] = sub
-                state.subs[conn.id] = sub
         await self._sync(sub)
+
+    async def _attach(self, conn: Conn, drop_id: uuid.UUID) -> Subscription | None:
+        """Subscribe the drop's channel (confirmed) and attach a new subscription, or None if the socket
+        closed meanwhile or the feed failed (then it is closed with 1013)."""
+        state = self._drops.get(drop_id)
+        if state is None:
+            state = DropState(
+                drop_id,
+                BidCoalescer(self._settings.gateway_bid_interval_ms),
+                RegisteredCoalescer(self._settings.gateway_registered_interval_ms),
+            )
+            self._drops[drop_id] = state  # before the await: messages can follow the confirmation at once
+        try:
+            await self._channels.acquire(drop_channel(drop_id))
+        except FeedDownError:
+            self._forget_if_unwatched(drop_id)
+            conn.close(CLOSE_TRY_AGAIN)
+            return None
+        except BaseException:
+            self._forget_if_unwatched(drop_id)
+            raise
+        if not conn.is_open() or drop_id in conn.subs:  # closed, or attached by another path, meanwhile
+            self._channels.release(drop_channel(drop_id))
+            self._forget_if_unwatched(drop_id)
+            return conn.subs.get(drop_id) if conn.is_open() else None
+        state = self._drops[drop_id]
+        sub = Subscription(conn, drop_id)
+        conn.subs[drop_id] = sub
+        state.subs[conn.id] = sub
+        return sub
+
+    def _recently_missing(self, drop_id: uuid.UUID) -> bool:
+        seen = self._missing.get(drop_id)
+        if seen is None:
+            return False
+        if self._mono() - seen > MISSING_TTL_MS:
+            del self._missing[drop_id]
+            return False
+        return True
+
+    def _not_found(self, conn: Conn, drop_id: uuid.UUID) -> None:
+        """`error NOT_FOUND`, and a closed socket (1008) after `NOT_FOUND_BUDGET` of them: a real client only
+        follows drops it found through the API, so a stream of unknown ids is a probe, and each costs a
+        SUBSCRIBE and a read (B08 security review)."""
+        conn.not_found += 1
+        if conn.not_found > NOT_FOUND_BUDGET:
+            conn.close(CLOSE_POLICY)
+            return
+        self._send(conn, error(ERROR_NOT_FOUND, drop_id, self.server_time()))
 
     def unsub(self, conn: Conn, drop_id: uuid.UUID) -> None:
         self._detach(conn, drop_id)
@@ -345,7 +406,7 @@ class Hub:
         try:
             snap = await self._snapshot(state, attach_epoch)
             you = None
-            if snap is not None and sub.conn.user_id is not None:
+            if snap is not None and sub.conn.user_id is not None and self._current(sub, generation):
                 you = await self._source.you(sub.drop_id, sub.conn.user_id, snap)
         except Exception as exc:  # the DB is down or slow: this socket reconnects later
             log.warning("live_snapshot_failed", **safe_error_fields(exc))
@@ -357,19 +418,24 @@ class Hub:
         conn = sub.conn
         if snap is None:
             self._detach(conn, sub.drop_id)
-            self._send(conn, error(ERROR_NOT_FOUND, sub.drop_id, self.server_time()))
+            self._missing[sub.drop_id] = self._mono()
+            while len(self._missing) > MISSING_MAX:
+                self._missing.popitem(last=False)
+            self._not_found(conn, sub.drop_id)
             return
         registered = you is not None and you.get("isRegistered") is True
         now = self.server_time()
         self._send(conn, {**snap.payload, "serverTime": now, "isRegistered": registered})
         if registered and you is not None:
             self._send(conn, stamped(you, now))
-            conn.last_you[sub.drop_id] = snap.seq
+            conn.last_you[sub.drop_id] = max(snap.seq, conn.last_you.get(sub.drop_id, -1))
         for out in sub.buffer:
             if self._covered(out, snap):
                 continue
             if out.kind == "you":
-                conn.last_you[sub.drop_id] = max(out.seq, conn.last_you.get(sub.drop_id, -1))
+                if out.seq < conn.last_you.get(sub.drop_id, -1):  # older than one sent: as the live path
+                    continue
+                conn.last_you[sub.drop_id] = out.seq
             conn.send(out.text)
         sub.buffer = []
         sub.syncing = False
@@ -455,7 +521,11 @@ class Hub:
         kind = payload["type"]
         now = self._mono()
         if kind == "bid":
-            for message in state.bids.offer(payload, now):
+            out = state.bids.offer(payload, now)
+            if out and state.bid_timer is not None:  # sent now: the timer was the old window's
+                state.bid_timer.cancel()
+                state.bid_timer = None
+            for message in out:
                 self._emit(state, message)
             self._arm_bid_timer(state)
         elif kind == "registered":
@@ -482,6 +552,9 @@ class Hub:
         except ValueError:
             log.error("live_bad_payload", reason="drop", message_type="you")
             return
+        state = self._drops.get(drop_id)
+        if state is not None:  # a cached snapshot read before this `you` arrived can't serve a later attach
+            state.epoch += 1
         conns = [c for c in self._by_user.get(user_id, ()) if drop_id in c.subs]
         if not conns:
             return
@@ -497,15 +570,18 @@ class Hub:
                 conn.send(out.text)
 
     def _out(self, payload: dict[str, Any], counted_at_ms: int | None = None) -> Out | None:
-        message = guard_masks(stamped(payload, self.server_time()))
-        if self.validator is not None and not self.validator.check(message):
+        message = trim(guard_masks(stamped(payload, self.server_time())))
+        if message is None or (self.validator is not None and not self.validator.check(message)):
             return None
         return Out(str(message["type"]), int(message["seq"]), dumps(message), counted_at_ms)
 
     def _buffer(self, sub: Subscription, out: Out) -> None:
+        if sub.conn.closing:
+            return
         sub.buffer.append(out)
         if len(sub.buffer) > self._settings.gateway_send_queue_max:
             sub.conn.close(CLOSE_TRY_AGAIN)
+            sub.buffer = []
 
     def _emit(self, state: DropState, payload: dict[str, Any], counted_at_ms: int | None = None) -> None:
         out = self._out(payload, counted_at_ms)
@@ -608,7 +684,9 @@ class Hub:
         if self._grace is not None:
             self._grace.cancel()
             self._grace = None
-        resync = [sub for state in self._drops.values() for sub in state.subs.values()]
+        resync = [
+            sub for state in self._drops.values() for sub in state.subs.values() if not sub.conn.closing
+        ]
         for state in self._drops.values():
             state.epoch += 1
             state.cache, state.inflight = None, None

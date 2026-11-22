@@ -53,6 +53,25 @@ def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:
     return logger
 
 
+class WebSocketRequestLineFilter(logging.Filter):
+    """Drops uvicorn's per-connection WebSocket line: `'%s - "WebSocket %s" [accepted]'`, `... 403`, `... %d`.
+
+    uvicorn logs it on `uvicorn.error` at INFO with the client address and the path *with its query string*,
+    so for the live gateway it would print every user's IP and one-time `?ticket=…` (rule 11; B08 security
+    review). `--no-access-log` doesn't cover WebSocket upgrades. Every other uvicorn line is kept.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not (isinstance(record.msg, str) and '"WebSocket %s"' in record.msg)
+
+
+def quiet_websocket_request_lines() -> None:
+    """Install `WebSocketRequestLineFilter` on uvicorn's logger (idempotent)."""
+    logger = logging.getLogger("uvicorn.error")
+    if not any(isinstance(f, WebSocketRequestLineFilter) for f in logger.filters):
+        logger.addFilter(WebSocketRequestLineFilter())
+
+
 class RequestIdMiddleware:
     """Pure ASGI middleware: accept a safe inbound `X-Request-ID` or mint a UUIDv7, bind it to
     the log context for the request, and echo it on the response."""

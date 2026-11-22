@@ -9,12 +9,13 @@ from app.modules.live.feed import Feed, FeedHandler, RedisFeed
 from app.modules.live.hub import Hub
 from app.modules.live.messages import MAX_MESSAGE_BYTES
 from app.modules.live.router import router
-from app.modules.live.source import DbLiveSource, LiveSource
+from app.modules.live.source import SESSION_READS, DbLiveSource, LiveSource
 from app.modules.live.tickets import RedisTickets, TicketClaims, TicketStore
 from app.modules.live.validate import OutgoingValidator
 
 __all__ = [
     "MAX_MESSAGE_BYTES",
+    "SESSION_READS",
     "DbClock",
     "DbLiveSource",
     "Feed",

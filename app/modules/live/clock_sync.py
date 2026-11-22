@@ -30,15 +30,28 @@ def wall_ms() -> float:
     return time.time() * 1000
 
 
+def mono_ms() -> float:
+    return time.monotonic() * 1000
+
+
 class DbClock:
-    def __init__(self, wall: Callable[[], float] = wall_ms, keep: int = KEEP_SAMPLES) -> None:
+    """DB time = this process's monotonic clock + the best offset, so a wall-clock step on this host can't
+    shift `serverTime` (concurrency review). Until the first sample, the wall clock stands in."""
+
+    def __init__(
+        self,
+        wall: Callable[[], float] = wall_ms,
+        mono: Callable[[], float] = mono_ms,
+        keep: int = KEEP_SAMPLES,
+    ) -> None:
         self._wall = wall
-        self._samples: deque[tuple[float, float]] = deque(maxlen=keep)  # (round trip ms, offset ms)
+        self._mono = mono
+        self._samples: deque[tuple[float, float]] = deque(maxlen=keep)  # (round trip ms, DB − monotonic ms)
 
     def add_sample(self, sent_ms: float, db_ms: float, received_ms: float) -> None:
-        """One timed read of the DB clock, all in ms (`sent_ms` and `received_ms` on `wall`)."""
+        """One timed read of the DB clock, in ms (`sent_ms` and `received_ms` on the monotonic clock)."""
         rtt = received_ms - sent_ms
-        if rtt < 0:  # the wall clock stepped back mid-sample: useless
+        if rtt < 0:  # never on a monotonic clock; a bad sample is useless anyway
             return
         self._samples.append((rtt, db_ms - (sent_ms + received_ms) / 2))
 
@@ -51,15 +64,17 @@ class DbClock:
         return min(self._samples)[0] if self._samples else None
 
     def now_ms(self) -> int:
-        return int(self._wall() + self.offset_ms)
+        if not self._samples:
+            return int(self._wall())
+        return int(self._mono() + self.offset_ms)
 
     def server_time(self) -> str:
         return iso_ms(from_ms(self.now_ms()))
 
     async def sample(self, read_db_ms: Callable[[], Awaitable[int]]) -> None:
-        sent = self._wall()
+        sent = self._mono()
         db = await read_db_ms()
-        self.add_sample(sent, db, self._wall())
+        self.add_sample(sent, db, self._mono())
 
 
 async def run_clock_sync(

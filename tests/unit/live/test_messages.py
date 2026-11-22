@@ -12,9 +12,12 @@ import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
 from app.modules.live.messages import (
+    ALLOWED_FIELDS,
+    BID_ROW_FIELDS,
     ERROR_NOT_FOUND,
     ERROR_TOO_MANY_SUBSCRIPTIONS,
     LIFECYCLE_TYPES,
+    PHASE_FIELDS,
     Ping,
     Sub,
     Unsub,
@@ -23,6 +26,7 @@ from app.modules.live.messages import (
     parse_client,
     pong,
     stamped,
+    trim,
 )
 from tests.unit.live.fakes import DROP, bid, lifecycle, registered, you
 
@@ -134,3 +138,41 @@ def test_phone_mask_guard_keeps_masks_and_nulls() -> None:
         "t0": 1,
         "serverTime": NOW,
     }
+
+
+# ------------------------------------------------------------------ trim (B08 security review)
+def test_allowed_fields_are_the_schemas(ws_schema: dict[str, Any]) -> None:
+    """The allow-list is the schema's properties, type by type (a drift either way fails here)."""
+    defs = ws_schema["$defs"]
+    base = set(defs["base"]["properties"]) | {"type"}
+    from_schema: dict[str, set[str]] = {}
+    for ref in defs["ServerMessage"]["oneOf"]:
+        definition = defs[ref["$ref"].rsplit("/", 1)[-1]]
+        props = set(definition["properties"])
+        if definition.get("allOf"):
+            props |= base
+        from_schema[definition["properties"]["type"]["const"]] = props
+    assert {k: set(v) for k, v in ALLOWED_FIELDS.items()} == from_schema
+    assert set(BID_ROW_FIELDS) == set(defs["bidRow"]["properties"])
+    assert set(PHASE_FIELDS) == set(defs["phase"]["properties"])
+
+
+def test_trim_keeps_only_schema_fields(ws_schema: dict[str, Any]) -> None:
+    leaky = {
+        **stamped(bid(3, mask=MASK), NOW),
+        "userId": "0190f0a0-0000-7000-8000-0000000000a1",  # a producer bug
+        "recentBids": [{**bid(2)["bid"], "msisdn": "+251912345642"}, bid(3)["bid"]],
+        "fromSeq": 2,
+    }
+    leaky["bid"] = {**leaky["bid"], "userId": "x"}
+    out = trim(leaky)
+    assert out is not None and "userId" not in out and "userId" not in out["bid"]
+    assert all(set(r) <= BID_ROW_FIELDS for r in out["recentBids"])
+    _validator(ws_schema, "ServerMessage").validate(out)
+    snap = {"type": "snapshot", "phases": [{"fromS": 0, "resetS": 300, "secret": 1}], "extra": 2}
+    assert trim(snap) == {"type": "snapshot", "phases": [{"fromS": 0, "resetS": 300}]}
+
+
+def test_trim_refuses_unknown_types() -> None:
+    assert trim({"type": "drop.published", "dropId": str(DROP)}) is None
+    assert trim({"no": "type"}) is None

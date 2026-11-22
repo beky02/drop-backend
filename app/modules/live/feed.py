@@ -19,10 +19,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Callable
-from typing import Any, Final, Protocol
+from typing import Any, Final, Protocol, cast
 
 from redis.asyncio import Redis
 from redis.asyncio.client import PubSub
+from redis.asyncio.connection import Connection
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 
@@ -59,6 +60,12 @@ class Feed(Protocol):
     async def unsubscribe(self, channel: str) -> None: ...
 
 
+def _connection(pubsub: PubSub) -> Connection | None:
+    """redis-py leaves `PubSub.connection` unannotated (`None` until connected), so mypy would take it as
+    always None."""
+    return cast("Connection | None", pubsub.connection)
+
+
 def _retrieve(task: asyncio.Future[Any]) -> None:
     """Done callback: read a failed future's exception so asyncio never reports it as unretrieved."""
     if not task.cancelled():
@@ -84,11 +91,13 @@ class RedisFeed:
         self._factory = client_factory or self._default_client
         self._handler: FeedHandler | None = None
         self._wanted: set[str] = set()
-        self._requested: set[str] = set()  # SUBSCRIBE sent, confirmation not seen yet
+        self._outstanding: dict[str, int] = {}  # SUBSCRIBEs sent whose confirmation hasn't come back yet
+        self._stale: set[str] = set()  # unsubscribed while a SUBSCRIBE was in flight
         self._confirmed: set[str] = set()
         self._waiters: dict[str, asyncio.Future[None]] = {}
         self._pubsub: PubSub | None = None
         self._up = False
+        self._broken = False  # a write on this connection failed: the reader tears it down
         self._stopping = False
         self._task: asyncio.Task[None] | None = None
         self._up_event = asyncio.Event()
@@ -125,24 +134,34 @@ class RedisFeed:
                 await self._task
 
     # ------------------------------------------------------------------ subscriptions
+    def _usable(self) -> PubSub:
+        """The pub/sub connection, only while it is up and still connected. redis-py reconnects a dropped
+        connection on the next read or write and resubscribes by itself, which would hide what was lost while
+        it was gone; so no read or write may reach a connection that isn't connected (concurrency review)."""
+        pubsub = self._pubsub
+        if not self._up or pubsub is None:
+            raise FeedDownError("the feed is down")
+        self._check(pubsub)
+        return pubsub
+
     async def subscribe(self, channel: str) -> None:
         self._wanted.add(channel)
         if channel in self._confirmed:
             return
-        pubsub = self._pubsub
-        if not self._up or pubsub is None:
-            raise FeedDownError("the feed is down")
+        pubsub = self._usable()
         waiter = self._waiters.get(channel)
         if waiter is None:
             waiter = asyncio.get_running_loop().create_future()
             waiter.add_done_callback(_retrieve)
             self._waiters[channel] = waiter
-        if channel not in self._requested:
-            self._requested.add(channel)
+        if self._outstanding.get(channel, 0) == 0 or channel in self._stale:
+            # None in flight, or the ones in flight are followed by an UNSUBSCRIBE: send our own, after it
+            self._stale.discard(channel)
+            self._outstanding[channel] = self._outstanding.get(channel, 0) + 1
             try:
                 await pubsub.subscribe(channel)
-            except Exception as exc:
-                self._requested.discard(channel)
+            except Exception as exc:  # the connection is broken: the reader tears it down
+                self._broken = True
                 raise FeedDownError("SUBSCRIBE failed") from exc
         try:
             await asyncio.wait_for(asyncio.shield(waiter), timeout=self._timeout_s)
@@ -150,13 +169,21 @@ class RedisFeed:
             raise FeedDownError("the subscription wasn't confirmed in time") from None
 
     async def unsubscribe(self, channel: str) -> None:
+        """Stop wanting `channel`. A SUBSCRIBE still in flight stays counted and the channel is marked stale:
+        a `subscribe` that comes back before the confirmations sends its own SUBSCRIBE (after this
+        UNSUBSCRIBE) and waits for every one sent, never an earlier one's (concurrency review)."""
         self._wanted.discard(channel)
         self._confirmed.discard(channel)
-        self._requested.discard(channel)
-        pubsub = self._pubsub
-        if self._up and pubsub is not None:
-            with contextlib.suppress(Exception):  # a broken connection drops every subscription anyway
-                await pubsub.unsubscribe(channel)
+        if self._outstanding.get(channel, 0) > 0:
+            self._stale.add(channel)
+        try:
+            pubsub = self._usable()
+        except FeedDownError:
+            return  # a broken connection drops every subscription anyway
+        try:
+            await pubsub.unsubscribe(channel)
+        except Exception:  # broken: the reader tears it down
+            self._broken = True
 
     # ------------------------------------------------------------------ the reader
     async def _run(self) -> None:
@@ -165,6 +192,7 @@ class RedisFeed:
             client: Redis | None = None
             pubsub: PubSub | None = None
             try:
+                self._broken = False
                 client = self._factory()
                 pubsub = client.pubsub()
                 early = await asyncio.wait_for(self._open(pubsub), timeout=self._timeout_s)
@@ -205,10 +233,14 @@ class RedisFeed:
         """Connect and subscribe every wanted channel; return the data messages read before the last
         confirmation (delivered right after `on_up`)."""
         await pubsub.connect()  # type: ignore[no-untyped-call]
+        connection = _connection(pubsub)
+        if connection is not None:  # redis-py would resubscribe by itself on a reconnect: never on this one
+            connection.deregister_connect_callback(pubsub.on_connect)  # type: ignore[no-untyped-call]
         wanted = set(self._wanted)
         if not wanted:
             return []
-        self._requested = set(wanted)
+        self._outstanding = dict.fromkeys(wanted, 1)
+        self._stale = set()
         await pubsub.subscribe(*sorted(wanted))
         early: list[dict[str, Any]] = []
         while not (self._wanted & wanted) <= self._confirmed:
@@ -229,12 +261,14 @@ class RedisFeed:
         last_rx = loop.time()
         ping_sent: float | None = None
         while not self._stopping:
+            self._check(pubsub)
             message = await pubsub.get_message(timeout=min(self._ping_every_s, 0.5))
             now = loop.time()
             if message is None:
                 if ping_sent is not None and now - ping_sent > self._dead_after_s:
                     raise FeedDownError("no answer to a ping")
                 if ping_sent is None and now - last_rx >= self._ping_every_s:
+                    self._check(pubsub)
                     await pubsub.ping(PING_TOKEN)
                     ping_sent = now
                 continue
@@ -245,6 +279,13 @@ class RedisFeed:
             # would close healthy clients as slow. With a yield, only a client that reads slowly fills up.
             await asyncio.sleep(0)
 
+    def _check(self, pubsub: PubSub) -> None:
+        """Before every read and ping: a connection that dropped (or whose write failed) ends here, never in
+        redis-py's silent reconnect (see `_usable`)."""
+        connection = _connection(pubsub)
+        if self._broken or connection is None or not connection.is_connected:
+            raise FeedDownError("the feed connection dropped")
+
     def _dispatch(self, message: dict[str, Any]) -> None:
         kind = message.get("type")
         channel = message.get("channel")
@@ -254,19 +295,25 @@ class RedisFeed:
             if isinstance(data, bytes) and name in self._wanted:
                 self._handler_call("on_message", name, data)
         elif kind == "subscribe":
-            self._requested.discard(name)
+            left = self._outstanding.get(name, 0) - 1
+            if left > 0:  # an earlier SUBSCRIBE's answer: ours is still on its way
+                self._outstanding[name] = left
+                return
+            self._outstanding.pop(name, None)
+            self._stale.discard(name)
             if name in self._wanted:
                 self._confirmed.add(name)
-            waiter = self._waiters.pop(name, None)
-            if waiter is not None and not waiter.done():
-                waiter.set_result(None)
+                waiter = self._waiters.pop(name, None)
+                if waiter is not None and not waiter.done():
+                    waiter.set_result(None)
 
     def _fail_waiters(self) -> None:
         for waiter in self._waiters.values():
             if not waiter.done():
                 waiter.set_exception(FeedDownError("the feed went down"))
         self._waiters.clear()
-        self._requested.clear()
+        self._outstanding.clear()
+        self._stale.clear()
         self._confirmed.clear()
 
     def _handler_call(self, name: str, *args: Any) -> None:

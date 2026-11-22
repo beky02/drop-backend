@@ -26,8 +26,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
 
-from redis.asyncio import Redis
-from sqlalchemy.ext.asyncio import AsyncEngine
+from redis.asyncio import BlockingConnectionPool, Redis
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -38,6 +39,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app.core.hashchain import iso_ms as _iso_ms
 from app.modules.live.interface import (
     MAX_MESSAGE_BYTES,
+    SESSION_READS,
     DbClock,
     DbLiveSource,
     Feed,
@@ -52,14 +54,49 @@ from app.modules.live.interface import (
 )
 from app.shared.config import Settings, get_settings
 from app.shared.db import assert_deployment_env, create_engine
-from app.shared.logging import RequestIdMiddleware, configure_logging, get_logger
+from app.shared.logging import (
+    RequestIdMiddleware,
+    configure_logging,
+    get_logger,
+    quiet_websocket_request_lines,
+)
 from app.shared.observability import init_sentry, init_tracing
 
 log = get_logger(__name__)
 
 __all__ = ["MAX_MESSAGE_BYTES", "GatewayResources", "create_app", "iso_ms"]
 
-POOL_SPARE: Final = 2  # connections beyond GATEWAY_READ_CONCURRENCY: the clock sample, the session recheck
+# Pool: GATEWAY_READ_CONCURRENCY snapshot, `you` and recount reads + the session checks + the clock sample.
+POOL_SPARE: Final = SESSION_READS + 1
+TICKET_POOL_MAX: Final = (
+    64  # Redis connections for ticket redemptions; a storm waits for one, never opens more
+)
+# Every gateway connection: read-only transactions, and no statement or idle transaction can hang a reader.
+SERVER_SETTINGS: Final = {
+    "default_transaction_read_only": "on",
+    "statement_timeout": "5000",
+    "idle_in_transaction_session_timeout": "10000",
+}
+_ROLE_CHECK: Final = text(
+    "SELECT pg_is_in_recovery() AS replica, "
+    "bool_or(has_table_privilege(current_user, t, 'INSERT,UPDATE,DELETE,TRUNCATE')) AS writes "
+    "FROM unnest(CAST(:tables AS text[])) AS t"
+)
+_WRITABLE_TABLES: Final = (
+    "drops", "bids", "bid_attempts", "registrations", "wallets", "ledger_entries", "spend_counters",
+    "free_tokens", "users", "auth_sessions", "outbox", "audit_log",
+)  # fmt: skip
+
+
+async def assert_read_only_primary(conn: AsyncConnection) -> None:
+    """Refuse to serve unless `GATEWAY_DATABASE_URL` is the primary (a replica's lag would serve snapshots
+    older than the stream after them) and its role can't write (security review: least privilege, checked,
+    not assumed)."""
+    row = (await conn.execute(_ROLE_CHECK, {"tables": list(_WRITABLE_TABLES)})).one()
+    if row.replica:
+        raise RuntimeError("GATEWAY_DATABASE_URL points at a replica: the gateway must read the primary")
+    if row.writes:
+        raise RuntimeError("GATEWAY_DATABASE_URL's role can write: the gateway must use a read-only role")
 
 
 def iso_ms(ts: datetime) -> str:
@@ -82,15 +119,24 @@ async def build_resources(settings: Settings) -> GatewayResources:
         settings.gateway_database_url,
         pool_size=settings.gateway_read_concurrency + POOL_SPARE,
         max_overflow=POOL_SPARE,
+        server_settings=SERVER_SETTINGS,
     )
     try:
         async with engine.connect() as conn:
             await assert_deployment_env(conn, settings.drop_env)
+            await assert_read_only_primary(conn)
     except BaseException:
         await engine.dispose()
         raise
     timeout = settings.live_redis_timeout_ms / 1000  # a reconnect storm redeems thousands of tickets at once
-    redis: Redis = Redis.from_url(settings.redis_url, socket_timeout=timeout, socket_connect_timeout=timeout)
+    pool = BlockingConnectionPool.from_url(
+        settings.redis_url,
+        max_connections=TICKET_POOL_MAX,
+        timeout=timeout,
+        socket_timeout=timeout,
+        socket_connect_timeout=timeout,
+    )
+    redis: Redis = Redis(connection_pool=pool)
     source = DbLiveSource(
         engine, concurrency=settings.gateway_read_concurrency, session_max_age_s=settings.session_max_age_s
     )
@@ -104,8 +150,10 @@ async def healthz(_: Request) -> JSONResponse:
 
 
 async def readyz(request: Request) -> JSONResponse:
+    """200 while the feed is up and the process is below 95 % of `GATEWAY_MAX_SOCKETS`; else 503, so the load
+    balancer sends new sockets to another gateway before they would be refused."""
     hub = getattr(request.app.state, "hub", None)
-    ready = isinstance(hub, Hub) and hub.ready
+    ready = isinstance(hub, Hub) and hub.accepting
     return JSONResponse({"status": "ok" if ready else "unavailable"}, status_code=200 if ready else 503)
 
 
@@ -117,10 +165,12 @@ async def live(ws: WebSocket) -> None:
 def create_app(settings: Settings | None = None, *, resources: GatewayResources | None = None) -> Starlette:
     settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_json)
+    quiet_websocket_request_lines()  # uvicorn would log every client's IP and `?ticket=` (security review)
     init_sentry(settings, "gateway")
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        quiet_websocket_request_lines()  # again: uvicorn may have (re)configured its loggers after create_app
         res = resources or await build_resources(settings)
         validator = OutgoingValidator() if settings.validate_outgoing else None
         hub = Hub(res.feed, res.source, settings, clock=DbClock(), validator=validator)

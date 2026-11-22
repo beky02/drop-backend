@@ -72,6 +72,10 @@ class Conn:
         self.user_id: uuid.UUID | None = claims.user_id
         self.session_id: uuid.UUID | None = claims.session_id
         self.subs: dict[uuid.UUID, Subscription] = {}
+        self.pending: set[uuid.UUID] = (
+            set()
+        )  # drops whose first `sub` is on its way (it counts toward the cap)
+        self.not_found = 0  # `error NOT_FOUND` answers so far (a budget: B08 security review)
         self.last_you: dict[uuid.UUID, int] = {}  # per drop: the seq of the last `you` sent
         self.user_channel_held = False
         self.closing = False
@@ -140,6 +144,12 @@ class MessageBudget:
         return self._count <= self._limit
 
 
+def _log_failure(task: asyncio.Task[None]) -> None:
+    """A `sub` task's exception is retrieved (never "exception was never retrieved") and logged by type."""
+    if not task.cancelled() and (exc := task.exception()) is not None:
+        log.error("live_sub_failed", error=type(exc).__name__)
+
+
 async def serve(ws: WebSocket, hub: Hub, tickets: TicketStore, settings: Settings) -> None:
     """The `/v1/live` handler: redeem the ticket, admit, then read client messages until the socket closes."""
     await ws.accept()
@@ -181,6 +191,7 @@ async def serve(ws: WebSocket, hub: Hub, tickets: TicketStore, settings: Setting
                 task = asyncio.create_task(hub.sub(conn, parsed.drop_id))
                 tasks.add(task)
                 task.add_done_callback(tasks.discard)
+                task.add_done_callback(_log_failure)
             elif isinstance(parsed, Unsub):
                 hub.unsub(conn, parsed.drop_id)
     except Exception as exc:  # a receive on a socket the client already dropped

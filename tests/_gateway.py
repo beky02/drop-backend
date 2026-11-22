@@ -106,7 +106,9 @@ class GatewayRig:
 
 
 @asynccontextmanager
-async def running_gateway(urls: DbUrls, redis_url: str, **overrides: Any) -> AsyncIterator[GatewayRig]:
+async def running_gateway(
+    urls: DbUrls, redis_url: str, *, uvicorn_log_level: str = "warning", **overrides: Any
+) -> AsyncIterator[GatewayRig]:
     settings = gateway_settings(urls, redis_url, **overrides)
     app = create_app(settings)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -115,7 +117,7 @@ async def running_gateway(urls: DbUrls, redis_url: str, **overrides: Any) -> Asy
     port = int(sock.getsockname()[1])
     config = uvicorn.Config(
         app,
-        log_level="warning",
+        log_level=uvicorn_log_level,
         access_log=False,
         proxy_headers=False,
         ws_per_message_deflate=False,

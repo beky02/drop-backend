@@ -138,3 +138,86 @@ def guard_masks(message: dict[str, Any]) -> dict[str, Any]:
     if "leaderPhoneMask" in out:
         out["leaderPhoneMask"] = _mask(out["leaderPhoneMask"], kind)
     return out
+
+
+# The fields each server message may carry: exactly the properties ws-events.schema.json gives it
+# (`tests/unit/live/test_messages.py::test_allowed_fields_are_the_schemas` keeps the two equal).
+_BASE: Final = frozenset({"type", "dropId", "seq", "serverTime"})
+BID_ROW_FIELDS: Final = frozenset({"seq", "handle", "phoneMask", "at"})
+PHASE_FIELDS: Final = frozenset({"fromS", "resetS"})
+ALLOWED_FIELDS: Final[dict[str, frozenset[str]]] = {
+    "snapshot": _BASE
+    | {
+        "status",
+        "startAt",
+        "startedAt",
+        "pausedTotalMs",
+        "pausedAt",
+        "deadlineAt",
+        "phaseIndex",
+        "resetS",
+        "nextPhaseAt",
+        "phases",
+        "ladderSantim",
+        "entryFeeSantim",
+        "maxSpendSantim",
+        "bidCount",
+        "registeredCount",
+        "leaderHandle",
+        "leaderPhoneMask",
+        "recentBids",
+        "isRegistered",
+    },
+    "registered": _BASE | {"registeredCount"},
+    "started": _BASE | {"startedAt", "deadlineAt", "resetS"},
+    "bid": _BASE
+    | {"bid", "fromSeq", "recentBids", "deadlineAt", "leaderHandle", "bidCount", "phaseIndex", "resetS"},
+    "phase.soon": _BASE | {"nextPhaseIndex", "at", "newResetS"},
+    "paused": _BASE | {"reason"},
+    "resumed": _BASE | {"deadlineAt", "pausedTotalMs"},
+    "closed": _BASE | {"closedAt", "winnerHandle", "totalBids", "finalHash"},
+    "cancelled": _BASE | {"reason"},
+    "postponed": _BASE,
+    "you": _BASE
+    | {
+        "isRegistered",
+        "entryPaidSantim",
+        "bidsUsed",
+        "spentSantim",
+        "nextBidNumber",
+        "nextFeeSantim",
+        "balanceSantim",
+        "freeTokens",
+        "isLeader",
+        "todaySpentSantim",
+        "dailyLimitSantim",
+        "monthSpentSantim",
+        "monthlyLimitSantim",
+        "breakUntil",
+    },
+    "pong": frozenset({"type", "t0", "serverTime"}),
+    "error": frozenset({"type", "code", "dropId", "serverTime"}),
+}
+
+
+def _only(value: object, fields: frozenset[str]) -> object:
+    return {k: v for k, v in value.items() if k in fields} if isinstance(value, dict) else value
+
+
+def trim(message: dict[str, Any]) -> dict[str, Any] | None:
+    """`message` with only the fields its type may carry, nested bid rows and phases too: a producer that adds
+    a field by mistake (say, a user id) can't send it to every spectator (B08 security review). None for a
+    type the schema doesn't know (logged by type; the caller drops it)."""
+    kind = str(message.get("type"))
+    fields = ALLOWED_FIELDS.get(kind)
+    if fields is None:
+        log.error("live_unknown_outgoing_type", message_type=kind[:40])
+        return None
+    out = {k: v for k, v in message.items() if k in fields}
+    if "bid" in out:
+        out["bid"] = _only(out["bid"], BID_ROW_FIELDS)
+    if isinstance(out.get("recentBids"), list):
+        out["recentBids"] = [_only(r, BID_ROW_FIELDS) for r in out["recentBids"]]
+    if isinstance(out.get("phases"), list):
+        out["phases"] = [_only(p, PHASE_FIELDS) for p in out["phases"]]
+    return out

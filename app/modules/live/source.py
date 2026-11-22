@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Iterable
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -41,10 +41,16 @@ class LiveSource(Protocol):
 _CLOCK = text("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS ms")
 
 
+SESSION_READS: Final = 2  # session checks (connects, the recheck) have their own permits
+
+
 class DbLiveSource:
     def __init__(self, engine: AsyncEngine, *, concurrency: int, session_max_age_s: int) -> None:
         self._engine = engine
         self._sem = asyncio.Semaphore(concurrency)
+        # A flood of snapshot or `you` reads must not hold up connects or the recheck that closes revoked
+        # sessions (security review): they queue on their own permits.
+        self._session_sem = asyncio.Semaphore(SESSION_READS)
         self._max_age_s = session_max_age_s
 
     async def snapshot(self, drop_id: uuid.UUID) -> PublicSnapshot | None:
@@ -74,12 +80,14 @@ class DbLiveSource:
         return found[drop_id], to_ms(now)
 
     async def live_sessions(self, pairs: Iterable[tuple[uuid.UUID, uuid.UUID]]) -> set[uuid.UUID]:
-        async with self._sem, self._engine.connect() as conn:
+        async with self._session_sem, self._engine.connect() as conn:
             return await live_sessions(conn, pairs, max_age_s=self._max_age_s)
 
     async def sample_clock(self, clock: DbClock) -> None:
-        """One timed read of the DB clock, around the statement only (not the pool checkout)."""
+        """One timed read of the DB clock, around that statement only: the pool checkout and the
+        transaction's BEGIN round trip happen first (`SELECT 1`), so they don't bias the offset."""
         async with self._engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
 
             async def read() -> int:
                 return int((await conn.execute(_CLOCK)).scalar_one())
