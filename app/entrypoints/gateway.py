@@ -68,9 +68,8 @@ __all__ = ["MAX_MESSAGE_BYTES", "GatewayResources", "create_app", "iso_ms"]
 
 # Pool: GATEWAY_READ_CONCURRENCY snapshot, `you` and recount reads + the session checks + the clock sample.
 POOL_SPARE: Final = SESSION_READS + 1
-TICKET_POOL_MAX: Final = (
-    64  # Redis connections for ticket redemptions; a storm waits for one, never opens more
-)
+# Redis connections for ticket redemptions; a storm waits for one, never opens more
+TICKET_POOL_MAX: Final = 64
 # Every gateway connection: read-only transactions, and no statement or idle transaction can hang a reader.
 SERVER_SETTINGS: Final = {
     "default_transaction_read_only": "on",

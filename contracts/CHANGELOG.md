@@ -15,19 +15,20 @@ Minor bump (README rule: breaking while < 1.0). B08 implements the WebSocket gat
 - **A `you` or `registered` ahead of your last bid is not a gap.** A bidder's own `you` can arrive up to about
   200 ms before the coalesced `bid` it follows. **Frontend:** don't re-`sub` on one (0.5.0 said "another message's
   seq ahead of the last bid you applied" for every message).
-- **New `error` message** `{type, code, dropId, serverTime}`: `NOT_FOUND` (no such drop: don't retry) or
-  `TOO_MANY_SUBSCRIPTIONS` (one connection follows at most 10 drops by default). These codes are the channel's own,
-  not the REST `ErrorCode`. **Frontend:** handle it in exhaustive switches.
+- **New `error` message** `{type, code, dropId, serverTime}`: `NOT_FOUND` (no such drop: don't retry; after 5 on
+  one connection the next unknown drop closes it with 1008) or `TOO_MANY_SUBSCRIPTIONS` (one connection follows at
+  most 10 drops by default). These codes are the channel's own, not the REST `ErrorCode`. **Frontend:** handle it
+  in exhaustive switches; `sub` only to drops the API listed.
 - **Unasked snapshots.** The server sends a fresh `snapshot` for every drop you follow after it lost its event feed.
   **Frontend:** whenever a `snapshot` arrives, replace that drop's state, as after a `sub`.
 - **Close codes.** 4401 (no valid ticket, or the session ended or the account stopped being active, checked at
   connect and about every minute: get a new ticket; if that answers 401/403, sign in again), 4409 (the same user has
   more than 5 connections on one server: this one, their oldest, was closed; don't reconnect automatically), 1008
-  (more than 30 messages in 10 s by default), 1009 (a message over 4096 bytes: a client bug, don't resend it), 1012
-  (server restarting), 1013 (try again later: the server lost its event feed, is full, couldn't reach its database
-  or Redis, or the client read too slowly). **Frontend:** after 1008, 1012, 1013 or any other close (1000, 1006 on a
-  network drop, 1011) reconnect with backoff and a **new** ticket; show "Reconnecting… Your bids are safe"
-  meanwhile.
+  (more than 30 messages in 10 s by default, or more than 5 `NOT_FOUND` on one connection), 1009 (a message over
+  4096 bytes: a client bug, don't resend it), 1012 (server restarting), 1013 (try again later: the server lost its
+  event feed, is full, couldn't reach its database or Redis, or the client read too slowly). **Frontend:** after
+  1008, 1012, 1013 or any other close (1000, 1006 on a network drop, 1011) reconnect with backoff and a **new**
+  ticket; show "Reconnecting… Your bids are safe" meanwhile.
 - **`POST /live/ticket`'s `url` is the URL to open, ticket included** (`wss://…/v1/live?ticket=…`). **Frontend:**
   open `url` as it is; don't append the ticket again (`ticket` alone is there if you build the URL yourself).
 - **`snapshot.pausedAt`** (set only while PAUSED) and the clock fields per status: SCHEDULED, POSTPONED and

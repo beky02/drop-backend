@@ -88,3 +88,9 @@ Prove the system meets TDD §10 targets and is safe to pilot.
     resyncs, close codes, `live_slow_client_closed`, ticket issue/redeem failures.
   - Ticket storms: 5,000 connects took 0.8 s here with `LIVE_REDIS_TIMEOUT_MS` 1 s (at the limiter's 100 ms, 70
     of 5,000 redemptions timed out). Check it at 20,000.
+  - Security review leftovers (B08 plan D37, D38): a per-IP cap on anonymous spectator sockets at the edge (set
+    generously: carrier NAT puts many users behind one IP); a column-restricted gateway role, so the internet-
+    facing process can build masks without being able to read MSISDNs, names or birth dates (a migration plus
+    ops: grant column-level SELECT, or read through a view that only exposes the mask inputs); an alert on
+    `live_session_check_failed` (a failed recheck closes nobody, so ended sessions stay connected until one
+    succeeds).

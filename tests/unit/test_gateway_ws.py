@@ -1,6 +1,7 @@
 """The gateway process's surface (B01, B08) through Starlette's TestClient, with fake resources: tickets,
-ping/pong (time sync), oversized and too many messages, routes, readiness, the proxy-header middleware and the
-dev script's flags. The hub's logic has its own tests (`tests/unit/live/test_hub.py`)."""
+ping/pong (time sync), oversized and too many messages, routes, readiness, the proxy-header middleware, the
+dev script's flags and the startup role check. The hub's logic has its own tests
+(`tests/unit/live/test_hub.py`)."""
 
 from __future__ import annotations
 
@@ -8,11 +9,13 @@ import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
+from sqlalchemy.ext.asyncio import AsyncConnection
 from starlette.websockets import WebSocketDisconnect
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -198,3 +201,32 @@ def test_dev_script_runs_the_gateway_with_the_safe_flags() -> None:
 def test_iso_ms_format(ts: datetime, expected: str) -> None:
     assert gateway.iso_ms(ts) == expected
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", gateway.iso_ms(ts))
+
+
+class _RoleCheckConn:
+    """Answers `assert_read_only_primary`'s one query with the given row (the write branch runs against a real
+    role in `tests/integration/test_gateway_sessions.py`; a streaming replica is too heavy for a test rig)."""
+
+    def __init__(self, *, replica: bool, writes: bool) -> None:
+        self.row = SimpleNamespace(replica=replica, writes=writes)
+
+    async def execute(self, *_: Any) -> SimpleNamespace:
+        return SimpleNamespace(one=lambda: self.row)
+
+
+@pytest.mark.parametrize(
+    ("replica", "writes", "refusal"),
+    [
+        (True, False, "points at a replica"),
+        (True, True, "points at a replica"),
+        (False, True, "role can write"),
+    ],
+)
+async def test_gateway_refuses_a_replica_or_a_writer(replica: bool, writes: bool, refusal: str) -> None:
+    conn = cast(AsyncConnection, _RoleCheckConn(replica=replica, writes=writes))
+    with pytest.raises(RuntimeError, match=refusal):
+        await gateway.assert_read_only_primary(conn)
+
+
+async def test_gateway_accepts_a_read_only_role_on_the_primary() -> None:
+    await gateway.assert_read_only_primary(cast(AsyncConnection, _RoleCheckConn(replica=False, writes=False)))

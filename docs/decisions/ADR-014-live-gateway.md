@@ -1,6 +1,6 @@
 # ADR-014 — The live gateway: tickets, a read-only snapshot path, no gaps, coalescing, feed loss
 
-Nov 22, 2026 · B08 (plan D1–D20, D30–D32) · Status: accepted
+Nov 22, 2026 · B08 (plan D1–D20, D30–D40) · Status: accepted
 
 ## Context
 TDD §6 asks for a WebSocket endpoint behind one-time 60 s tickets, `sub` → `snapshot`, the public stream of each
@@ -20,14 +20,19 @@ number (rule 11).
   `GATEWAY_SESSION_RECHECK_S` (60 s) in one batched read; an ended session or an inactive user → 4401.
 - **The read path is read-only and on the primary.** The gateway's engine is `GATEWAY_DATABASE_URL`, the
   `drop_readonly` role on the primary: a compromised internet-facing process can't write, and a lagging replica
-  can't serve a snapshot older than the stream after it.
+  can't serve a snapshot older than the stream after it. Checked, not assumed (D38): at startup the gateway
+  refuses to run on a replica (`pg_is_in_recovery()`) or as a role holding any write privilege on the app
+  tables, and every connection is `default_transaction_read_only` with `statement_timeout` 5 s and
+  `idle_in_transaction_session_timeout` 10 s. The role can still read every column, MSISDNs included; a
+  column-restricted gateway role needs a migration and ops work (B12).
 - **No gap between a snapshot and the stream.** Per drop and process an *epoch* counts the messages that
-  arrived. A subscription is attached first (from then on its messages are buffered), then served a snapshot
-  whose read began at or after its attach epoch: the cached one, a read in flight, or a new read (one per drop
-  per epoch, single-flight). After the `snapshot` (and the user's `you`) the buffer is flushed minus what the
-  snapshot covers (`bid`/`you` with seq ≤ the snapshot's, lifecycle messages with a lower seq, `registered`
-  counted before the read). Everything committed before the read is in it; everything after is published after,
-  so delivered after the attach. Tested as a Hypothesis property over random interleavings.
+  arrived, a user's `you` included (D40). A subscription is attached first (from then on its messages are
+  buffered), then served a snapshot whose read began at or after its attach epoch: the cached one, a read in
+  flight, or a new read (one per drop per epoch, single-flight). After the `snapshot` (and the user's `you`) the
+  buffer is flushed minus what the snapshot covers (`bid`/`you` with seq ≤ the snapshot's, a `you` older than
+  the one just sent, lifecycle messages with a lower seq, `registered` counted before the read). Everything
+  committed before the read is in it; everything after is published after, so delivered after the attach.
+  Tested as a Hypothesis property over random interleavings.
 - **A cached snapshot is served for at most `GATEWAY_SNAPSHOT_CACHE_MS` (1 s)** after its read began (D30): an
   opt-out of the phone mask sends no drop event, so without an age bound a quiet drop's cache could show a
   hidden number indefinitely.
@@ -44,21 +49,45 @@ number (rule 11).
   when idle. A failed connection is never reused or silently resubscribed: every subscription goes back to
   buffering, and if Redis is back within `GATEWAY_FEED_GRACE_MS` (2 s) every socket gets a fresh snapshot;
   otherwise every socket is closed with 1013 and new ones are refused (`/readyz` 503) until it is back.
+  redis-py would otherwise reconnect a dropped pub/sub connection on the next read or write and resubscribe
+  by itself, losing what was published in between with no signal (D33). So no read or write reaches a
+  connection that isn't connected, redis-py's resubscribe callback is removed, a failed SUBSCRIBE or
+  UNSUBSCRIBE tears the connection down, and confirmations are counted per channel (a resubscribe after an
+  unsubscribe waits for its own).
+- **Anonymous sockets are bounded** (D37): an unknown drop id is remembered for 10 s and answered from memory
+  (no SUBSCRIBE, no read); a socket gets 5 `NOT_FOUND`s, then 1008; a subscription or socket slot is reserved
+  before any await, so a burst can't overshoot the caps; session checks have their own 2 read permits, so
+  snapshot reads can't starve them; `/readyz` is 503 above 95 % of `GATEWAY_MAX_SOCKETS`, so the load balancer
+  sends new sockets elsewhere before this process refuses them; the ticket Redis pool is capped at 64
+  connections. A per-IP spectator cap belongs at the edge (carrier NAT puts many users behind one IP): B12.
 - **`serverTime` is the database clock**, estimated from the lowest-RTT `clock_timestamp()` sample of the last
-  6 (every 10 s), so a gateway host's clock skew can't shift every countdown.
+  6 (every 10 s), so a gateway host's clock skew can't shift every countdown. Between samples it advances on
+  the monotonic clock, so a wall-clock step on the host doesn't move it either; the timed query runs after a
+  warm-up statement, so its round trip excludes the BEGIN (D40).
 - **Masks are guarded on the way out**: anything but `+251 9•• ••• •NN` or null goes out as null, logged without
-  the value. In dev and test every outgoing message is also validated against the schema.
+  the value. Every outgoing message is trimmed to its type's schema fields, nested rows too (D39), so a field
+  added upstream by mistake (a user id, say) can't reach spectators; the allow-list is pinned to the schema by
+  a test. In dev and test every outgoing message is also validated against the schema.
 
 ## Consequences
 - On the development laptop (one gateway process, Docker Desktop): 5,000 sockets on one drop at 50 bids/s →
-  commit → client p50 185–192 ms, p95 386–387 ms, p99 442–447 ms, max 519–529 ms; at most 6 `bid` messages per
-  socket per second; the gateway at 32 % of one core, 253 MiB (`build/gateway_fanout.json`). About 120 ms of the
-  median is the coalescing wait, 41 ms the relay's poll. The 5,000 connects took 0.8 s (p95 514 ms each).
+  commit → client p50 185–192 ms, p95 386–387 ms, p99 442–447 ms, max 519–529 ms (inside a full `make verify`:
+  p95 384 ms, max 872 ms); at most 6 `bid` messages per socket per second; the gateway at 32 % of one core,
+  253 MiB (the test writes `build/gateway_fanout.json`). About 120 ms of the median is the coalescing wait, 41 ms
+  the relay's poll. The 5,000 connects took 0.6–0.8 s (p95 477–514 ms each).
 - The snapshot's masks can lag an opt-out by up to `GATEWAY_SNAPSHOT_CACHE_MS`; `bid` messages already sent
   can't be recalled (D10).
 - A reconnect storm (a gateway restart, a feed loss past the grace) costs one ticket and one snapshot per socket
   (snapshots are shared per drop) and one `you` read per registered socket. Measured at 5,000; 20,000 is B12.
 - uvicorn must run the gateway with `--no-proxy-headers --no-access-log --ws-per-message-deflate false
   --ws-max-size 4096` (`infra/README.md`); per-message deflate would compress every message once per socket.
+  `--no-access-log` doesn't cover WebSocket upgrades: uvicorn still logs `<ip> - "WebSocket /v1/live?ticket=…"`
+  on `uvicorn.error` at INFO, so the gateway installs `WebSocketRequestLineFilter` to drop that one line (D36);
+  every other uvicorn line is kept.
 - Redis's `client-output-buffer-limit pubsub` cuts a subscriber that falls behind: that is a feed loss, handled
   as above.
+- Accepted: the ticket's stored claims aren't signed. Anyone who can write to Redis can also publish fake events
+  to every socket, so Redis must stay private and authenticated (production config refuses a `REDIS_URL`
+  without credentials; keeping Redis off public networks is an infra setting); signing the claims wouldn't
+  close that hole. A session recheck that fails (a database blip) closes nobody and is logged every
+  time; disconnecting every socket on a blip would be the worse failure.

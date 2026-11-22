@@ -1,6 +1,6 @@
 # B08 — WebSocket gateway — plan
 
-**Branch:** `task/B08` (from `main` 9cc38c5) · **Status:** approved 22 Nov 2026 as written (the recommended option for D1–D20).
+**Branch:** `task/B08` (from `main` 9cc38c5) · **Status:** approved 22 Nov 2026 as written (the recommended option for D1–D20); changes found by tests in §7 (D30–D32) and by the reviews in §8 (D33–D40).
 **Sources:** `spec.md` (with the B05, B06 and B07 hand-offs); TDD §0 (#6, #7, #8), §1.1–1.4, §4 (`outbox`), §5.4,
 §6 (all), §7.1 (`/live/ticket`), §8.2 (phone privacy), §8.3 (ws-ticket binding), §9 (reconnect, stale socket),
 §10.1–10.2, §12.1; PRD S4 (live room: the last-5 feed, "Reconnecting… Your bids are safe"), §5.5; CLAUDE.md rules
@@ -341,3 +341,23 @@ Each came from a test failing on the real stack; each is fixed, tested and in AD
 Also during implementation, without a decision attached: the gateway's ticket redemption runs before the
 socket is admitted (so a refused ticket never costs a session read); the feed is one pub/sub connection per
 process with confirmed subscriptions and pings (§3.5); `/readyz` is the LB health check.
+
+## 8. After approval: changes from the three reviews (22 Nov 2026)
+
+ledger-money wasn't run: B08 moves no money and writes nothing. Every change below is fixed and tested.
+
+| # | Review | Finding | Change |
+|---|---|---|---|
+| D33 | concurrency, HIGH | redis-py reconnects a dropped pub/sub connection on the next read or write and resubscribes by itself, so a write failing between two reads (a burst, a `CLIENT KILL`, a slow-subscriber cut) could lose messages with no `on_down` and no resync. | No read or write reaches a connection that isn't connected; redis-py's resubscribe callback is deregistered; a failed SUBSCRIBE/UNSUBSCRIBE tears the connection down. SUBSCRIBEs are counted per channel, so a resubscribe after an unsubscribe waits for its own confirmation. `tests/unit/live/test_feed.py` (fake pub/sub). |
+| D34 | contract, MEDIUM | The root text said any message "ahead of" the last bid is a gap, but a bidder's own `you` routinely arrives before its held `bid`; and a coalesced `bid` can overlap a fresh snapshot, so "put `recentBids` in the feed" duplicated rows. | Only a lifecycle message ahead is a gap (`you` and `registered` aren't); add to the feed only rows above your last seq. CHANGELOG **Frontend** notes. |
+| D35 | contract, LOW | A hole inside a coalesced window (out-of-order delivery) looked gap-free and the late bid was dropped for good; a huge `ping` `t0` crashed the receive loop; the close-code and rate texts were incomplete or read as hard limits; the ticket `url` change wasn't under Breaking; small OpenAPI wording. | `fromSeq` starts the consecutive run that ends at the latest seq (a hole shows as a gap); an unrepresentable `t0` echoes 0; the schema and CHANGELOG list every close cause, say "about" and "server setting", move `url` to Breaking, name the 401. |
+| D36 | security, MEDIUM | uvicorn logs `<ip> - "WebSocket /v1/live?ticket=…" [accepted]` on `uvicorn.error` at INFO; `--no-access-log` doesn't cover WebSocket upgrades. A ticket logged before a failed redeem stays usable for up to 60 s. | `WebSocketRequestLineFilter` drops that line (installed at `create_app` and again at startup); tested with uvicorn at INFO, and the test fails without the filter. |
+| D37 | security, MEDIUM | Anonymous sockets could make the gateway do expensive work: `sub` to random ids (a SUBSCRIBE and a read each), the read permits shared with session checks, the subscription cap checked before an await, `/readyz` 200 while full, an unbounded ticket Redis pool. | Unknown ids answered from memory for 10 s; a socket closed (1008) after 5 `NOT_FOUND`; the slot reserved before any await; session checks on their own 2 permits; `/readyz` 503 above 95 % of `GATEWAY_MAX_SOCKETS`; the ticket pool capped at 64 connections. A per-IP spectator cap is left to the edge (carrier NAT): B12. |
+| D38 | security, MEDIUM | "Read-only on the primary" was assumed, not checked; `drop_readonly` reads every column (MSISDNs, names, DOBs). | At startup the gateway refuses a replica (`pg_is_in_recovery()`) or a role with any write privilege; every connection is `default_transaction_read_only`, with `statement_timeout` 5 s and `idle_in_transaction_session_timeout` 10 s. A column-restricted gateway role (masks without reading MSISDNs) needs a migration and ops: B12. |
+| D39 | security, LOW | Outgoing messages were forwarded as the producer wrote them: a field added by mistake (say a user id) would reach every spectator. | `messages.trim` keeps only each type's schema fields, nested rows too; the allow-list is pinned to the schema by a test. |
+| D40 | concurrency, LOW | A `you` didn't bump its drop's epoch (two relays could let a cached snapshot predate it); the flush skipped the "not older than the last `you`" rule; the socket cap was counted after an await; a late window timer stayed armed after `offer` flushed; superseded syncs still read `you`; `serverTime` followed the wall clock. | All fixed; `serverTime` = the monotonic clock + the DB offset; the clock sample excludes the BEGIN round trip. |
+
+Accepted, not changed: the ticket's stored claims aren't signed (someone who can write to Redis can also publish
+fake events to every socket: Redis must stay private and authenticated; production config refuses a
+`REDIS_URL` without credentials, and keeping Redis off public networks is an infra setting); a failed session
+recheck closes nobody (a DB blip mustn't disconnect everyone; it is logged every time).
