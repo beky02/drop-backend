@@ -3,16 +3,46 @@
 ## 0.9.0 — 2026-11-22
 > **Don't sync 0.9.0 to drop-frontend yet:** `docs/tasks/B09e/spec.md` is still correcting it, and removes this note.
 
+Minor bump (README rule: breaking while < 1.0). B09e: replayed payment sheets follow the rules (R9), and the
+wallet, webhook and bid-503 text says what the server does.
+**Frontend:** regenerate types, then check every item marked **Frontend**. **Coming from 0.5.0** (the last sync):
+read 0.6.0 to 0.9.0, and where two entries differ the newer wins. Don't build anything older entries say about
+returns, `refundableSantim` or a refund webhook: 0.8.0 removed them.
+
 **Breaking for the mini-app**
 - **A replayed `POST /wallet/topups` is no longer word for word** (R9): `telebirrPayload` is null unless the order
   is PENDING, before `payableUntil` and allowed now (flag, break, exclusion, final phase, cap). Still 201, with no
-  reason. **Frontend:** to reopen a sheet, send the POST again with the same key and open only what it returns.
-  On null say "this top-up can't be paid now" and poll the order: its replayed `status` can be old.
+  reason: such a replay is never a 409. **Frontend:** to reopen a sheet, send the POST again with the same key and
+  open only what it returns, never a payload you kept. On null say "this top-up can't be paid now" and poll the
+  order: the replayed `status` can be old.
 
 **Changed**
-- A payment made after `payableUntil` is still credited (or waits) and is now flagged to finance.
 - `TopupOrder.telebirrPayload` values are strings (it was "any object"; the server always sent strings).
   **Frontend:** regenerate types.
+- A payment made after `payableUntil` is still credited (or waits) and is now flagged to finance. telebirr hasn't
+  yet confirmed that it refuses one. **Frontend:** a late payment is not a failure: show what the poll says.
+
+**Corrected (the server already did this)**
+- **`payableUntil` is server time.** **Frontend:** compare it on `pong.serverTime`, never on the device's clock, or
+  don't compare and let the same-key POST decide.
+- **A 409, 502 or 503 of `POST /wallet/topups` can leave an order**, which keeps its key and holds its room.
+  **Frontend:** retry with the same key. A new key is for another amount or a new attempt, and can meet
+  `BALANCE_CAP` until the old order is closed or 20 minutes old.
+- **A4b:** top up at least max(100, shortfallSantim) **and at most `topupRoomSantim`**. **Frontend:** never round a
+  preset above the room. If the room is too small, reopen the pending top-up or say what fills it.
+- **`topupRoomSantim` is the cap's limit only.** **Frontend:** still handle the other refusals.
+- **No time is promised for a credit**, and PENDING can outlast 24 hours. **Frontend:** don't say "within 5
+  minutes". Stop polling after a few minutes without saying it failed, and offer "contact support". Do the same
+  for a waiting payment that doesn't clear: nothing can settle those by hand yet.
+- **A top-up's key is free for bids** (their keys are their own namespace). On every other user route it is 422.
+  **Frontend:** keep one new key per action.
+- **The bid 503:** its causes are listed, and the drop's other bids do wait briefly for a bidder's busy wallet.
+  **Frontend:** retry with the same key after `Retry-After`.
+- **Admin cancel 409 `BALANCE_CAP`:** the request stays pending until `expiresAt`. **Frontend (admin):** keep its
+  Approve button, offer pause for a LIVE drop, and send the admin to finance.
+- **telebirr's webhook:** what counts as verified (and is never limited), that the first 3 copies are each
+  processed, that an old notify's amount isn't judged, and that a 400 can hold a credit and a 503 may have been
+  applied. No frontend change.
 
 ## 0.8.0 — 2026-11-22
 > **Don't sync 0.8.x to drop-frontend yet:** `docs/tasks/B09e/spec.md` still corrects some top-up, webhook and
@@ -31,7 +61,7 @@ no returns and no payouts. Refunds of drops and disputes still go into the DROP 
 - **`TopupOrder.notCreditedReason: BALANCE_CAP` now means waiting**, not refunded: the order is credited later and
   the field becomes null. **Frontend:** replace "a refund was requested" with the waiting text. Don't treat it as
   final.
-- **A waiting payment that telebirr refunded from its side** is never credited. It still counts in
+- **A waiting payment that telebirr reported refunded from its side** is never credited. It still counts in
   `waitingTopupSantim`, but takes up no room. **Frontend:** never compute the room yourself, and don't promise
   a time for a waiting payment.
 - **Open top-ups use up `Wallet.topupRoomSantim`** until telebirr closes them or they are 20 minutes old.
@@ -46,8 +76,8 @@ no returns and no payouts. Refunds of drops and disputes still go into the DROP 
 - **Removed `golden/refund_alloc_cases.csv`.** **Frontend:** delete the copy and its test. The others are unchanged.
 
 **Removed for telebirr**
-- `POST /webhooks/telebirr/refund`. The payment webhook is the only one. A signed refund notify sent there is
-  stored, flagged to finance and answered 400.
+- `POST /webhooks/telebirr/refund`. The payment webhook is the only one. A signed refund notify sent to
+  it is stored, flagged to finance and answered 400. The removed URL answers 404.
 
 ## 0.7.0 — 2026-11-22
 > **Don't sync 0.7.0 to drop-frontend yet.** B09 merged partial. Some sentences here and in openapi.yaml are false
@@ -56,30 +86,33 @@ no returns and no payouts. Refunds of drops and disputes still go into the DROP 
 
 Minor bump (README rule: breaking while < 1.0). B09 implements the wallet: top-ups, the telebirr webhooks, returns
 to telebirr, the balance and the history. All amounts below are santim.
+Edited in 0.9.0: what 0.8.0 removed (returns, the refund webhook) is marked, and false sentences are corrected.
 **Frontend:** regenerate types, then check every item marked **Frontend**.
 
 **Breaking for the mini-app**
 - **New error code `TOPUP_CLOSED_FINAL_PHASE`** (409 on `POST /wallet/topups`, PRD §7.2): while the user is
-  registered in a drop that is live or paused in the last of its phases, **every** top-up of that user is refused,
+  registered in a drop that is live or paused in the last of its phases, **every** new top-up of that user is refused,
   also from the wallet and from A4b of another drop. **Frontend:** handle it in exhaustive switches and on every
   screen that offers a top-up; don't offer the chips in that drop's final phase.
-- **Top-ups answer 409 `ON_BREAK` (with breakUntil) or `EXCLUDED`** during a break or exclusion, as join and bid do.
-  **Frontend:** hide top-up then; keep returns, which still work.
-- **`Wallet.refundableSantim` and the new `Wallet.topupRoomSantim` are required.** **Frontend:**
-  `refundableSantim` is the maximum of the return sheet (it can be below the balance, and covers at most the newest
-  20 top-ups: the user returns again for more). `topupRoomSantim` is the maximum of the top-up sheet: don't compute
-  "cap - balance" any more, because a return that hasn't finished still takes room.
+- **New top-ups answer 409 `ON_BREAK` (with breakUntil) or `EXCLUDED`** during a break or exclusion, as join and bid do.
+  **Frontend:** hide top-up then. (Returns, which 0.7.0 kept open here, are gone in 0.8.0.)
+- **The new `Wallet.topupRoomSantim` is required.** **Frontend:** it is the maximum of the top-up sheet: don't
+  compute "cap - balance" any more. (`refundableSantim`, required in 0.7.0, is gone in 0.8.0.)
 - **`TopupOrder`**: `payableUntil` (new: 15 minutes after the create), `telebirrPayload`, `balanceAfterSantim` and
   the new `notCreditedReason` are always present (null when they don't apply; `payableUntil` never is).
-  **Frontend:** open the sheet only for a payload that isn't null, and never after `payableUntil`; keep the payload
-  from the create, because `GET` always sends null. A PAID order with `notCreditedReason: BALANCE_CAP` was **not**
-  added to the balance: say that a refund was requested, not that the top-up worked.
-- **FAILED and EXPIRED top-ups can become PAID, and PENDING can last** (a late confirmation: normally within 5
-  minutes of the payment for 24 hours after the order was created, later by the daily settlement check; a payment
-  that needs a look stays PENDING until finance settles it). **Frontend:** on G4, don't promise that no money was
-  taken; poll with backoff for a few minutes, then stop; refresh the wallet when the screen is shown again.
+  **Frontend:** open the sheet only for a payload that isn't null and not after `payableUntil`; `GET` always sends
+  null, so ask for it again with the POST (0.9.0). A PAID order with `notCreditedReason: BALANCE_CAP` was **not**
+  added to the balance: show it as waiting (0.8.0).
+- **`POST /wallet/topups` binds its key** to the order and amount from the first attempt that passes the checks.
+  **Frontend:** after a 409, 502, 503 or timeout retry with the **same** key and body (every check runs again
+  before a payload goes out); for another amount use a new key.
+- **FAILED and EXPIRED top-ups can become PAID, and PENDING can last** (a late confirmation has no time bound; a
+  payment that needs a look stays as it is until finance settles it, which no tool does yet). **Frontend:** on G4,
+  don't promise that no money was taken; poll with backoff for a few minutes, then stop; refresh the wallet when
+  the screen is shown again.
 - **`LedgerEntry.dropId` is required** (null where there is no drop).
-- **Request bodies of `POST /wallet/topups` and `POST /wallet/returns` are exact**, with maximums 100000 and 200000.
+- **The request body of `POST /wallet/topups` is exact**, with a maximum of 100000. **Frontend:** send only
+  `amountSantim`.
 - **`GET /wallet/ledger`:** `nextCursor` is always sent (null on the last page); `cursor` is opaque, at most 64
   characters, and a malformed or empty one is 422. **Frontend:** leave the parameter out for the first page.
 
@@ -88,36 +121,25 @@ to telebirr, the balance and the history. All amounts below are santim.
   200000 ceiling; nothing was cancelled or refunded). **Frontend (admin):** show it and send the admin to finance.
 
 **Added**
-- `GET /wallet/returns/{returnId}` → `WalletReturn` {status, amountSantim, returnedSantim, reversedSantim}.
-  **Frontend:** the 202 of `POST /wallet/returns` always says PENDING; save the `returnId` (nothing lists it) and
-  follow it here. PENDING can last longer than 24 h while finance settles a refund: then show "being processed,
-  contact support" and stop fast polling. A return over several top-ups is one ledger line per top-up (-10000 and
-  -3000 for a return of 13000); a refund that certainly failed comes back as its own line; an unclear one doesn't
-  until finance settles it. `reversedSantim` can trail, and can stay short if telebirr reports the refund paid
-  after all.
-- `POST /wallet/returns` accepts an amount under 100 when it is exactly `refundableSantim` (minimum 1).
+- The returns' status route and small returns: gone in 0.8.0. **Frontend:** don't build them.
 - `POST /wallet/topups` 409 `FLAG_OFF` (top-ups switched off) and `BALANCE_CAP` (more than `topupRoomSantim`).
 - Declared answers: 401, 403, 404, 409 (with their codes), 422, 429, 502 and 503 on the wallet routes; 400 (now a
   problem+json body), 429 and 503 on the webhooks, whose 200 has an empty body.
-- Rate limits: top-ups (per user, plus 5 new orders per 15 minutes and 20 per Addis day) and returns (per user).
+- Rate limits: top-ups (per user, plus 5 new orders per 15 minutes and 20 per Addis day).
   **Frontend:** respect `Retry-After`; for top-ups it can be hours, so show it as "try again later".
-- `POST /drops/{dropId}/bids` can answer 503 when the bidder's own wallet is busy for more than a moment.
+- `POST /drops/{dropId}/bids` can answer 503 when the bidder's own wallet is busy for more than a moment (all
+  its causes: 0.9.0).
   **Frontend:** retry with the same key after `Retry-After`, as for any 503.
 
 **Clarified**
-- `POST /wallet/topups`: the key is bound to its order and amount from the first attempt that passes the checks.
-  After a 502, 503 or timeout retry with the **same** key and body (every check runs again before a payload goes
-  out); for another amount use a new key. The balance changes only after telebirr confirms and there is no live
-  event: poll `GET /wallet/topups/{orderId}`, refetch the wallet and send `sub` again to refresh `you`.
+- `POST /wallet/topups`: the balance changes only after telebirr confirms and there is no live event.
+  **Frontend:** poll `GET /wallet/topups/{orderId}`, refetch the wallet and send `sub` again to refresh `you`.
 - A4b: the top-up has its own key; the join is retried with the join's original key, once the order is PAID and
-  credited. Top up at least max(100, shortfallSantim).
-- `POST /wallet/returns`: `INSUFFICIENT_FUNDS` (with shortfallSantim) is more than the balance;
-  `INSUFFICIENT_REFUNDABLE` is within the balance but more than `refundableSantim`.
+  credited. **Frontend:** top up at least max(100, shortfallSantim) and at most `topupRoomSantim`.
 - `GET /wallet/ledger`: 50 a page, newest first; labels follow the saved locale (om gets English for now);
   `dropId` is set for bid and entry fees and for their cancel and postpone refunds.
-- Webhooks take no Idempotency-Key and answer 200 only after commit. What they can't verify is stored in part
-  (not at all over the limit). A signed message is stored for its first 3 copies, and one sent to the other
-  kind's URL is flagged to finance before that limit.
+- The webhook takes no Idempotency-Key and answers 200 only after commit. What it can't verify is stored in part
+  (not at all over the limit). The rest as 0.9.0 says.
 
 **Dev stack:** the telebirr mock's `/simulate/*` routes need the header `X-Drop-Dev: 1` and a local Host, so a web
 page can't call them. **Frontend (dev):** a fake payment sheet calls them through the dev server, not the browser.
