@@ -53,7 +53,7 @@ async def live_ticket(request: Request, user: OptionalUserDep) -> TicketOut:
             redis,
             claims,
             ttl_s=settings.live_ticket_ttl_s,
-            timeout_s=settings.redis_op_timeout_ms / 1000,
+            timeout_s=settings.live_redis_timeout_ms / 1000,
             now=datetime.now(UTC),
         )
     except (RedisError, OSError, TimeoutError) as exc:

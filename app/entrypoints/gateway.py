@@ -11,7 +11,7 @@ socket costs more CPU than the fan-out itself.
   public stream of every drop it follows and its user's own `you` messages.
 
 Startup (lifespan) builds the read-only engine (`GATEWAY_DATABASE_URL`, the primary; it refuses a database
-whose `deployment.env` differs from `DROP_ENV`), the ticket store (Redis, `REDIS_OP_TIMEOUT_MS`), the event
+whose `deployment.env` differs from `DROP_ENV`), the ticket store (Redis, `LIVE_REDIS_TIMEOUT_MS`), the event
 feed (its own Redis connection), the hub, and the clock-sync and session-recheck tasks. Nothing connects at
 import time. Tests pass `resources=` to inject fakes or their own containers.
 """
@@ -89,7 +89,7 @@ async def build_resources(settings: Settings) -> GatewayResources:
     except BaseException:
         await engine.dispose()
         raise
-    timeout = settings.redis_op_timeout_ms / 1000
+    timeout = settings.live_redis_timeout_ms / 1000  # a reconnect storm redeems thousands of tickets at once
     redis: Redis = Redis.from_url(settings.redis_url, socket_timeout=timeout, socket_connect_timeout=timeout)
     source = DbLiveSource(
         engine, concurrency=settings.gateway_read_concurrency, session_max_age_s=settings.session_max_age_s

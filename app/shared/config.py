@@ -125,6 +125,9 @@ class Settings(BaseSettings):
     # B08 live gateway (ADR-014). `POST /live/ticket` runs in the API, everything else in the gateway process.
     live_ws_url: str = "ws://localhost:8001/v1/live"  # handed out by POST /live/ticket, `?ticket=…` appended
     live_ticket_ttl_s: int = Field(default=60, ge=10, le=300)  # TDD §6: usable once, within 60 s
+    # Storing (API) and redeeming (gateway) a ticket wait at most this long for Redis. Not the limiter's
+    # 100 ms: a reconnect storm queues thousands of these at once (5,000 sockets missed 1.4 % at 100 ms).
+    live_redis_timeout_ms: int = Field(default=1000, ge=10, le=30_000)
     rate_limit_ticket_user_count: int = Field(default=30, ge=1)
     rate_limit_ticket_user_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_ticket_ip_count: int = Field(default=600, ge=1)  # spectators: carrier NAT shares one IP

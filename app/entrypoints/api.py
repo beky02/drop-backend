@@ -149,8 +149,10 @@ async def build_resources(settings: Settings) -> AppResources:
 
 
 def build_redis(settings: Settings) -> Redis:
-    """The limiter's client. Connecting is lazy; every call is bounded by `REDIS_OP_TIMEOUT_MS`."""
-    timeout = settings.redis_op_timeout_ms / 1000
+    """The client of the limiter and the WS tickets. Connecting is lazy. Each user bounds its own calls: the
+    limiter by `REDIS_OP_TIMEOUT_MS` (then its in-memory fallback), a ticket by `LIVE_REDIS_TIMEOUT_MS`; the
+    socket timeout is the longer of the two, so it never cuts a ticket short."""
+    timeout = max(settings.redis_op_timeout_ms, settings.live_redis_timeout_ms) / 1000
     client: Redis = Redis.from_url(settings.redis_url, socket_timeout=timeout, socket_connect_timeout=timeout)
     return client
 
