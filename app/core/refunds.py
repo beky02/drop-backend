@@ -12,7 +12,9 @@ class RefundableTopup(NamedTuple):
     """A PAID top-up order (the caller filters by status) and how much of it was already refunded.
 
     `refunded_santim` must include refunds still in flight, or two returns before telebirr confirms the
-    first could allocate the same room twice (B09: reserve on the order in the same transaction).
+    first could allocate the same room twice. (B09: pass the sum of the refunds of the order that are not
+    FAILED, read under the order lock. The `refunded_santim` column only grows, on success, so it can't hold
+    a reservation.)
     """
 
     order_id: str

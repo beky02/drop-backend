@@ -34,7 +34,9 @@ from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
 from app.modules.live.router import router as live_router
 from app.modules.registrations.router import router as registrations_router
+from app.modules.topups.router import router as topups_router
 from app.modules.users.router import router as users_router
+from app.modules.wallet.router import router as wallet_router
 from app.shared.config import Settings, get_settings
 from app.shared.db import assert_deployment_env, create_engine
 from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers, problem_response
@@ -166,6 +168,8 @@ def build_v1_router() -> APIRouter:
     router.include_router(registrations_router)
     router.include_router(bids_router)
     router.include_router(live_router)
+    router.include_router(wallet_router)
+    router.include_router(topups_router)
     router.include_router(admin_router)
     return router
 
@@ -187,6 +191,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
             key_secret=settings.rate_limit_key_secret.encode("utf-8"),
         )
         app.state.telebirr_in_flight = InFlightCap(settings.telebirr_max_in_flight)
+        app.state.topup_in_flight = InFlightCap(settings.topup_max_in_flight)  # B09: never starves logins
         try:
             yield
         finally:
@@ -198,7 +203,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
 
     app = FastAPI(
         title="DROP API",
-        version="0.6.0",
+        version="0.7.0",
         docs_url="/docs" if settings.drop_env != "production" else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.drop_env != "production" else None,

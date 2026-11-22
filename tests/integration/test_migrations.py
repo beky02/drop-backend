@@ -166,8 +166,65 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "refunded_santim",
         "created_at",
         "paid_at",
+        # B09 (migration 0006)
+        "client_key",
+        "request_hash",
+        "credit_outcome",
+        "paid_event_id",
+        "next_check_at",
+        "check_count",
+        "refunds_blocked_at",  # 0007
     },
-    "payment_events": {"id", "source", "raw_body", "signature_valid", "merch_order_id", "received_at"},
+    "payment_events": {
+        "id",
+        "source",
+        "raw_body",
+        "signature_valid",
+        "merch_order_id",
+        "received_at",
+        "raw_bytes",  # B09
+        "body_size",  # B09
+        "body_sha256",  # 0007
+        "reported_state",  # 0007
+        "reported_amount_santim",  # 0007
+    },
+    # B09 (migration 0006): returns, refunds, finance cases, settlement
+    "wallet_returns": {"id", "user_id", "amount_santim", "created_at"},
+    "return_refunds": {
+        "id",
+        "kind",
+        "return_id",
+        "order_id",
+        "user_id",
+        "amount_santim",
+        "status",
+        "attempts",
+        "next_attempt_at",
+        "telebirr_refund_no",
+        "failure_code",
+        "reversal_entry_id",
+        "created_at",
+        "finished_at",
+        # 0007
+        "waiting_since",
+        "reported_paid_at",
+        "reported_paid_event_id",
+        "answer_event_id",
+        "answer_state",
+        "answer_code",
+    },
+    "webhook_messages": {"route", "digest", "copies", "first_event_id", "processed_at", "created_at"},
+    "idempotency_claims": {"user_id", "key", "request_hash", "created_at"},
+    "finance_cases": {"id", "kind", "subject_id", "user_id", "amount_santim", "code", "created_at"},
+    "settlement_items": {
+        "id",
+        "kind",
+        "subject_id",
+        "amount_santim",
+        "trade_no",
+        "settled_on",
+        "created_at",
+    },
     "awards": {
         "drop_id",
         "winner_user_id",

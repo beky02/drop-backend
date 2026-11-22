@@ -1,0 +1,150 @@
+"""B09 re-review N4: the wallet and webhook schemas the app generates are the ones the contract declares.
+
+`tools/contract_drift.py` compares paths and methods only, and validating a response can't see a field the
+contract stopped requiring, a loosened type or enum, or a parameter that went away. These compare the shapes.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from app.entrypoints.api import create_app
+from app.shared.db import db_now_ms, tx
+from tests._bidders import live_drop, register
+from tests._payments import PayRig
+from tests.contract.test_b04_responses_match_contract import _response_schema
+from tests.contract.test_b05_responses_match_contract import _validator
+
+OPS = (
+    ("get", "/wallet"),
+    ("get", "/wallet/ledger"),
+    ("post", "/wallet/topups"),
+    ("get", "/wallet/topups/{orderId}"),
+    ("post", "/wallet/returns"),
+    ("get", "/wallet/returns/{returnId}"),
+    ("post", "/webhooks/telebirr/payment"),
+    ("post", "/webhooks/telebirr/refund"),
+)
+WALLET_OPS = [op for op in OPS if op[1].startswith("/wallet")]
+
+
+@pytest.fixture(scope="module")
+def generated() -> dict[str, Any]:
+    document: dict[str, Any] = create_app().openapi()
+    return document
+
+
+def _deref(root: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
+    while "$ref" in node:
+        target: Any = root
+        for part in node["$ref"].removeprefix("#/").split("/"):
+            target = target[part]
+        node = target
+    return node
+
+
+def _shape(root: dict[str, Any], schema: dict[str, Any], *, bounds: bool) -> dict[str, Any]:
+    """What a client's generated types depend on. `bounds`: also the limits (for what a client sends)."""
+    node = _deref(root, schema)
+    options = [_deref(root, option) for option in node.get("anyOf", [node])]
+    types: set[str] = set()
+    allowed: set[str] = set()
+    main: dict[str, Any] = {}
+    for option in options:
+        declared = option.get("type", [])
+        names = {declared} if isinstance(declared, str) else set(declared)
+        types |= names
+        allowed |= {value for value in option.get("enum", []) if value is not None}
+        if "const" in option:
+            allowed.add(option["const"])
+        if names != {"null"}:
+            main = option
+    out: dict[str, Any] = {"types": types, "enum": allowed, "format": main.get("format")}
+    if bounds:
+        out |= {key: main.get(key) for key in ("minimum", "maximum", "maxLength")}
+    if "properties" in main:
+        out["required"] = set(main.get("required", []))
+        out["fields"] = {
+            name: _shape(root, field, bounds=bounds) for name, field in main["properties"].items()
+        }
+    if "items" in main:
+        out["items"] = _shape(root, main["items"], bounds=bounds)
+    return out
+
+
+def _params(root: dict[str, Any], *groups: list[dict[str, Any]]) -> dict[tuple[str, str], Any]:
+    out: dict[tuple[str, str], Any] = {}
+    for raw in (param for group in groups for param in group):
+        param = _deref(root, raw)
+        schema = _shape(root, param["schema"], bounds=True)
+        # an optional parameter is absent, never null; the key's pattern and format say the same UUID
+        kept = (param.get("required", False), schema["types"] - {"null"}, schema["maxLength"])
+        out[(param["in"], param["name"])] = kept
+    return out
+
+
+@pytest.mark.parametrize(("method", "path"), OPS)
+def test_parameters_match(
+    contract: dict[str, Any], generated: dict[str, Any], method: str, path: str
+) -> None:
+    item, theirs = contract["paths"][path], generated["paths"]["/v1" + path][method]
+    declared = _params(contract, item.get("parameters", []), item[method].get("parameters", []))
+    assert _params(generated, theirs.get("parameters", [])) == declared
+
+
+@pytest.mark.parametrize(("method", "path"), OPS)
+def test_security_matches(
+    contract: dict[str, Any], generated: dict[str, Any], method: str, path: str
+) -> None:
+    declared = contract["paths"][path][method].get("security", contract.get("security"))
+    assert bool(declared) is path.startswith("/wallet")
+    assert bool(generated["paths"]["/v1" + path][method].get("security")) is bool(declared)
+
+
+@pytest.mark.parametrize(("method", "path"), WALLET_OPS)
+def test_success_schema_matches(
+    contract: dict[str, Any], generated: dict[str, Any], method: str, path: str
+) -> None:
+    declared = contract["paths"][path][method]["responses"]
+    theirs = generated["paths"]["/v1" + path][method]["responses"]
+    ok = [status for status in declared if status.startswith("2")]
+    assert ok == [status for status in theirs if status.startswith("2")]
+    ours = _deref(contract, declared[ok[0]])["content"]["application/json"]["schema"]
+    made = theirs[ok[0]]["content"]["application/json"]["schema"]
+    assert _shape(generated, made, bounds=False) == _shape(contract, ours, bounds=False)
+
+
+@pytest.mark.parametrize("path", ["/wallet/topups", "/wallet/returns"])
+def test_request_schema_matches(contract: dict[str, Any], generated: dict[str, Any], path: str) -> None:
+    ours = contract["paths"][path]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    body = generated["paths"]["/v1" + path]["post"]["requestBody"]
+    made = body["content"]["application/json"]["schema"]
+    assert _shape(generated, made, bounds=True) == _shape(contract, ours, bounds=True)
+
+
+@pytest.mark.parametrize(("method", "path"), OPS)
+def test_429_and_503_declare_retry_after(contract: dict[str, Any], method: str, path: str) -> None:
+    responses = contract["paths"][path][method]["responses"]
+    for status in ("429", "503"):
+        if status in responses:
+            assert "Retry-After" in _deref(contract, responses[status]).get("headers", {}), status
+
+
+@pytest.mark.slow
+async def test_nullable_ledger_fields_validate_when_set(pay: PayRig, contract: dict[str, Any]) -> None:
+    """A page with a next one, and an entry with its drop: the non-null side of both."""
+    session, user = await pay.user()
+    for _ in range(50):
+        await pay.fund(user, 100)
+    drop = await live_drop(pay.engine, entry_fee_santim=1000)
+    async with tx(pay.engine) as conn:
+        await register(conn, drop, user, 1000, await db_now_ms(conn))
+    resp = await pay.api.client.get("/v1/wallet/ledger", headers=pay.api.bearer(session))
+    body = resp.json()
+    assert isinstance(body["nextCursor"], str)
+    assert body["items"][0]["dropId"] == str(drop)
+    schema = _response_schema(contract, "GET", "/wallet/ledger", 200)
+    assert schema is not None
+    _validator(contract, schema).validate(body)

@@ -13,6 +13,7 @@ from app.modules.drops.service import (
     DueDrop,
     JoinWindow,
     LiveDrop,
+    RunningDrop,
     admin_view,
     create_draft,
     due_work,
@@ -33,8 +34,10 @@ from app.modules.drops.service import (
     mark_resumed,
     peek_for_command,
     peek_registration,
+    product_names,
     publish,
     record_bid,
+    running,
 )
 
 __all__ = [
@@ -48,6 +51,7 @@ __all__ = [
     "DueDrop",
     "JoinWindow",
     "LiveDrop",
+    "RunningDrop",
     "admin_view",
     "create_draft",
     "detail_out",
@@ -69,7 +73,9 @@ __all__ = [
     "mark_resumed",
     "peek_for_command",
     "peek_registration",
+    "product_names",
     "publish",
     "record_bid",
+    "running",
     "to_json",
 ]

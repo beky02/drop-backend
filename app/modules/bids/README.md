@@ -28,7 +28,8 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
 5. Token bid: `FREE_TOKENS_ENABLED` uncached, `free_tokens.use_one` (`SKIP LOCKED`, earliest expiry). None
    usable → balance.
 6. Balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>", now, limits=…, savepoint=False,
-   fresh_key=True)`. Wallet lock, ledger row, wallet, then both counters in one statement. A DRF01 (flag
+   fresh_key=True, lock_wait_ms=50)`. The bidder's wallet may be busy (a return, a top-up landing) and the drop
+   is held, so after 50 ms: 503 + `Retry-After`, nothing recorded (B09 review R3; today the 50 ms is per lock wait and can chain to several times that: B09c). Wallet lock, ledger row, wallet, then both counters in one statement. A DRF01 (flag
    switched off since the pre-check) → `FLAG_OFF`.
 7. `core.clock.new_deadline` + `phase_index`, `core.hashchain.hn` (prev = `last_bid_hash` or `genesis_hash`, or
    `h0` of the frozen terms when the start didn't set it; then stored: plan D6).
@@ -69,3 +70,6 @@ hashed `handle`, `accepted_at`), for the live snapshot, unlocked, on the UNIQUE 
 gateway builds the snapshot's `you` with `you_payload`, labelled with the snapshot's seq and leader. It forwards
 `bid` and `you` outbox payloads unchanged plus `serverTime`, coalescing `bid` per drop (at most one message per
 200 ms: `fromSeq` + `recentBids`) and never sending a socket a `you` older than its last.
+
+**B09:** `labels.bid_labels(conn, user_id, bid_ids)`: the drop and number of the user's own bids, for wallet history
+labels (read only, unlocked).

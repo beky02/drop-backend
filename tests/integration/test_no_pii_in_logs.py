@@ -385,3 +385,76 @@ async def test_b08_flows_log_no_pii(
     for secret in secrets:
         assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
     structlog.reset_defaults()
+
+
+async def test_b09_flows_log_no_pii(
+    clean_db: DbUrls,
+    telebirr_keys: KeySet,
+    redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B09: notifies that carry the payer's number and name (verified, forged, malformed, failing to process),
+    refunds refused with personal text, reconciliation and settlement: none of it reaches a log line or a
+    Sentry message, though it is all stored (rule 11)."""
+    import sentry_sdk
+
+    from app.modules.topups import payments
+    from tests._payments import REFUND_HOOK, pay_rig
+
+    payer, payer_name, trade = "251911556677", "Almaz Worku", "TRADE-SECRET-REF"
+    personal = {"payerMsisdn": payer, "payerName": payer_name}
+    alerts: list[str] = []
+    monkeypatch.setattr(sentry_sdk, "capture_message", lambda msg, **_: alerts.append(str(msg)))
+    async with pay_rig(clean_db, telebirr_keys, redis_url) as rig:
+        configure_logging("DEBUG", json=True)
+        capsys.readouterr()
+        log = get_logger("test")
+        log.debug("flow_start")
+        session, _ = await rig.user()
+        order = await rig.order(session, 5000)
+        good = rig.signed({**await rig.payment_fields(order, tradeNo=trade), **personal})
+
+        async def broken(*args: object, **kwargs: object) -> None:
+            raise RuntimeError(f"failed on {payer} {payer_name}")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(payments, "credit", broken)
+            assert (await rig.hook(good)).status_code == 500
+        assert (await rig.hook(good)).status_code == 200
+        other = await rig.payment_fields(order, "49.00")
+        await rig.hook(rig.signed({**other, **personal}, key="merchant"))  # forged
+        await rig.hook(rig.signed({**other, **personal}))  # a case
+        await rig.hook(rig.signed({**other, **personal, "status": payer_name}))  # signed but malformed
+        await rig.returned(session, 5000)
+        await rig.simulate("/simulate/refunds?mode=pending")
+        await rig.send_refunds()
+        (refund,) = await rig.refunds()
+        failed = await rig.refund_fields(refund, "FAILED", failureCode=f"{payer_name} {payer}")
+        await rig.hook(rig.signed({**failed, **personal}), REFUND_HOOK)
+        await rig.reconcile()
+        await rig.settle()
+        log.debug("flow_end")
+        stored = await rig.count("SELECT count(*) FROM payment_events WHERE raw_bytes IS NOT NULL")
+        people = await rig.rows("SELECT msisdn, display_name FROM users")
+        token = session["accessToken"]
+    out = capsys.readouterr().out
+    assert '"event": "flow_end"' in out
+    assert "finance_case" in out
+    assert "unhandled_exception" in out
+    assert stored >= 5
+    assert alerts
+    secrets = [
+        *_msisdn_spellings(payer),
+        payer_name,
+        "Almaz",
+        trade,
+        '"payerName"',
+        *(spelling for p in people for spelling in _msisdn_spellings(p.msisdn.removeprefix("+"))),
+        *(p.display_name for p in people),
+        token,
+    ]
+    for secret in secrets:
+        assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
+        assert not any(secret in alert for alert in alerts)
+    structlog.reset_defaults()

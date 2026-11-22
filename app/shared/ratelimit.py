@@ -241,6 +241,11 @@ class Limits:
     registrations: Policy
     ticket_user: Policy  # B08: POST /live/ticket with a session
     ticket_ip: Policy  # B08: POST /live/ticket without one (spectators), per client IP
+    topups: Policy  # B09: POST /wallet/topups, per user
+    returns: Policy  # B09: POST /wallet/returns, per user
+    webhook_invalid_ip: Policy  # B09: webhook bodies that don't verify, per client IP
+    webhook_invalid_net: Policy  # … per IPv6 /48 (a site is handed that much: review R6)
+    webhook_invalid_all: Policy  # … and for everyone together
 
 
 def limits_from_settings(settings: Settings) -> Limits:
@@ -273,6 +278,23 @@ def limits_from_settings(settings: Settings) -> Limits:
         ticket_ip=per(
             "ticket_ip", settings.rate_limit_ticket_ip_count, settings.rate_limit_ticket_ip_window_s
         ),
+        topups=per("topups", settings.rate_limit_topups_count, settings.rate_limit_topups_window_s),
+        returns=per("returns", settings.rate_limit_returns_count, settings.rate_limit_returns_window_s),
+        webhook_invalid_ip=per(
+            "webhook_invalid_ip",
+            settings.rate_limit_webhook_invalid_ip_count,
+            settings.rate_limit_webhook_invalid_ip_window_s,
+        ),
+        webhook_invalid_net=per(
+            "webhook_invalid_net",
+            settings.rate_limit_webhook_invalid_net_count,
+            settings.rate_limit_webhook_invalid_net_window_s,
+        ),
+        webhook_invalid_all=per(
+            "webhook_invalid_all",
+            settings.rate_limit_webhook_invalid_all_count,
+            settings.rate_limit_webhook_invalid_all_window_s,
+        ),
     )
 
 
@@ -302,6 +324,21 @@ def rate_subject(host: str) -> str:
             return str(ip.ipv4_mapped)
         return str(ipaddress.ip_network(f"{ip}/64", strict=False))
     return str(ip)
+
+
+def site_subject(host: str) -> str | None:
+    """The wider limit subject of an IPv6 client: its /48, what one site is handed. None for IPv4."""
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if not isinstance(ip, ipaddress.IPv6Address) or ip.ipv4_mapped is not None:
+        return None
+    return str(ipaddress.ip_network(f"{ip}/48", strict=False))
+
+
+def client_site(conn: HTTPConnection) -> str | None:
+    return None if conn.client is None else site_subject(conn.client.host)
 
 
 def client_ip(conn: HTTPConnection) -> str:

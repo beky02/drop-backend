@@ -14,6 +14,9 @@ different row (e.g. preferences and limits), the loser gets 422 and its transact
 
 The key must be a UUID in the standard hyphenated form (contract `IdempotencyKey`); it is stored lower-case.
 
+A route that calls out between two transactions (top-ups: B09 review X11) calls `claim` in the first: the
+key is then bound to that request before any response exists, and `replay` refuses it to every other one.
+
 Scopes (B05 plan D8): `"user"` (default) stores in `idempotency_keys` (keyed by user id); `"admin"` stores
 in `admin_idempotency_keys` (keyed by the admin token's `sub`; admins aren't `users` rows). A route with no
 row of its own to lock (admin create) calls `lock_key` first: a transaction advisory lock on (scope, owner,
@@ -46,7 +49,8 @@ IDEMPOTENCY_LOCK_NS: Final = 0x4944  # "ID"
 _SELECT: Final = {
     "user": text(
         "SELECT request_hash, response_json, status_code FROM idempotency_keys "
-        "WHERE user_id = :u AND key = :k"
+        "WHERE user_id = :u AND key = :k "
+        "UNION ALL SELECT request_hash, NULL, NULL FROM idempotency_claims WHERE user_id = :u AND key = :k"
     ),
     "admin": text(
         "SELECT request_hash, response_json, status_code FROM admin_idempotency_keys "
@@ -63,6 +67,10 @@ _INSERT: Final = {
         "VALUES (:u, :k, :h, CAST(:b AS jsonb), :s) ON CONFLICT (admin_id, key) DO NOTHING RETURNING 1"
     ),
 }
+_CLAIM: Final = text(
+    "INSERT INTO idempotency_claims (user_id, key, request_hash) VALUES (:u, :k, :h) "
+    "ON CONFLICT (user_id, key) DO NOTHING"
+)
 _LOCK: Final = text("SELECT pg_advisory_xact_lock(:ns, hashtext(:k))")
 
 
@@ -96,13 +104,18 @@ async def lock_key(conn: AsyncConnection, owner_id: uuid.UUID, key: str, *, scop
 async def replay(
     conn: AsyncConnection, user_id: uuid.UUID, key: str, req_hash: bytes, *, scope: Scope = "user"
 ) -> StoredResponse | None:
-    row = (await conn.execute(_SELECT[scope], {"u": user_id, "k": key.lower()})).first()
-    if row is None:
-        return None
-    stored_hash, body, status = row
-    if bytes(stored_hash) != req_hash:
+    rows = (await conn.execute(_SELECT[scope], {"u": user_id, "k": key.lower()})).all()
+    if any(bytes(stored_hash) != req_hash for stored_hash, _, _ in rows):
         raise _reused()
-    return StoredResponse(int(status), json.loads(body) if isinstance(body, str) else body)
+    for _, body, status in rows:
+        if status is not None:  # a claim alone has no response yet
+            return StoredResponse(int(status), json.loads(body) if isinstance(body, str) else body)
+    return None
+
+
+async def claim(conn: AsyncConnection, user_id: uuid.UUID, key: str, req_hash: bytes) -> None:
+    """Bind a user's key to this request before its response exists. Call it after `lock_key` and `replay`."""
+    await conn.execute(_CLAIM, {"u": user_id, "k": key.lower(), "h": req_hash})
 
 
 async def store(

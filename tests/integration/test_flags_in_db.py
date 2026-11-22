@@ -17,7 +17,15 @@ from app.modules.wallet.interface import LedgerEntry, LedgerType, RefType, credi
 from app.shared.db import FLAG_OFF_SQLSTATE, create_engine, db_now, sqlstate_of, tx
 from app.shared.errors import ProblemError, install_problem_handlers
 from app.shared.ids import uuid7
-from tests._db import DbUrls, approved_adjustment, insert_user, set_test_flags
+from tests._db import (
+    DbUrls,
+    approved_adjustment,
+    fail_return_refund,
+    insert_user,
+    mark_order_paid,
+    seed_return_refund,
+    set_test_flags,
+)
 
 pytestmark = pytest.mark.slow
 
@@ -123,6 +131,7 @@ async def _paid_history(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, d
     """With the flags ON: a balance, an entry fee, a bid and a return; then every flag OFF again."""
     await set_test_flags(urls, PAID_BIDDING_ENABLED=True, TOPUP_ENABLED=True)
     user_id = await _user(engine, balance=5000)
+    refund = await seed_return_refund(urls, user_id, 300)  # B09 (0006)
     async with tx(engine) as conn:
         now = await db_now(conn)
         entry = await spend(
@@ -130,8 +139,9 @@ async def _paid_history(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, d
         )
         bid = await spend(conn, user_id, S(200), LedgerType.BID_DEBIT, RefType.BID, uuid7(), "bid:b1", now)
         ret = await debit(
-            conn, user_id, S(300), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, uuid7(), "r1"
+            conn, user_id, S(300), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, refund, "r1"
         )
+        await fail_return_refund(conn, refund)
     await set_test_flags(urls, PAID_BIDDING_ENABLED=False, TOPUP_ENABLED=False)
     return user_id, {"entry": entry.entry, "bid": bid.entry, "return": ret}
 
@@ -158,10 +168,13 @@ async def test_refunds_and_reversals_succeed_when_off(
     assert refund.amount_santim == -original.amount_santim
 
 
-async def test_returns_and_admin_adjustments_succeed_when_off(app_engine: AsyncEngine) -> None:
+async def test_returns_and_admin_adjustments_succeed_when_off(
+    app_engine: AsyncEngine, clean_db: DbUrls
+) -> None:
     user_id = await _user(app_engine, balance=5000)
+    refund = await seed_return_refund(clean_db, user_id, 300)  # the top-up being returned (B09, 0006)
     async with tx(app_engine) as conn:
-        await debit(conn, user_id, S(300), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, uuid7(), "r2")
+        await debit(conn, user_id, S(300), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, refund, "r2")
         # B07: an adjustment needs a two-admin approval (migration 0005), never a flag
         minus = await approved_adjustment(conn, user_id, -50)
         plus = await approved_adjustment(conn, user_id, 25)
@@ -183,10 +196,7 @@ async def test_topup_credit_of_existing_order_after_flag_off(
         await conn.execute(TOPUP_INSERT, {"id": order_id, "u": user_id})
     await set_test_flags(clean_db, TOPUP_ENABLED=False)
     async with tx(app_engine) as conn:
-        await conn.execute(
-            text("UPDATE topup_orders SET status = 'PAID', paid_at = clock_timestamp() WHERE id = :id"),
-            {"id": order_id},
-        )
+        await mark_order_paid(conn, order_id)
         await credit(
             conn,
             user_id,

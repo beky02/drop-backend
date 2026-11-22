@@ -7,7 +7,7 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 ## Non-negotiable rules
 1. **Money is integer santim** (`int`, 1 ETB = 100). Never `float`, never `Decimal` in money paths. Names end in `_santim` / `Santim`.
 2. **The database clock decides.** Every deadline comparison and every new deadline uses `clock_timestamp()` inside the transaction. Never `datetime.now()` for auction logic.
-3. **One serialized write path per drop.** Bid, join, close, pause, cancel all take `SELECT … FOR UPDATE` (join: `FOR SHARE`) on the `drops` row first. **Lock order: drop → registration → wallet → spend_counters.** No network calls inside these transactions.
+3. **One serialized write path per drop.** Bid, join, close, pause, cancel all take `SELECT … FOR UPDATE` (join: `FOR SHARE`) on the `drops` row first. **Lock order: drop → registration → wallet → spend_counters.** Payments (ADR-015): **wallet → topup_orders → return_refunds**. No network calls inside these transactions.
 4. **Append-only money tables.** `ledger_entries`, `bids`, `bid_attempts`, `payment_events`, `audit_log` are insert-only. Corrections are new rows. `wallets`/`registrations`/`spend_counters`/`drops` are projections updated in the same transaction.
 5. **Idempotency everywhere money or state moves.** `Idempotency-Key` header → `bid_attempts`/`idempotency_keys` unique on `(user_id, key)`; a replay returns the stored response.
 6. **Commit first, broadcast second** via the `outbox` table. Never publish to Redis from inside a request handler.

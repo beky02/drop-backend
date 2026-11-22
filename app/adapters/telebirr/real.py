@@ -10,12 +10,14 @@ TODO(docs/telebirr.md Q1): fabric token + auth-code exchange endpoint and respon
 TODO(docs/telebirr.md Q2): create-order endpoint, request fields, bridge payload, key format.
 TODO(docs/telebirr.md Q3): notify field names, signature field and retry policy (verify_notify uses the mock
                            names until then).
-TODO(docs/telebirr.md Q4): refund endpoint, window and partial refunds.
+TODO(docs/telebirr.md Q4): refund endpoint, window, partial refunds, idempotency on the request id.
+TODO(docs/telebirr.md Q5): settlement report format and timing.
 """
 
 from __future__ import annotations
 
 import uuid
+from datetime import date
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -28,6 +30,7 @@ from app.shared.ports import (
     OrderStatus,
     RefundRequest,
     RefundResult,
+    SettlementReport,
     TelebirrIdentity,
     TelebirrUnavailable,
 )
@@ -65,6 +68,9 @@ class RealTelebirr:
 
     async def refund(self, request: RefundRequest) -> RefundResult:
         raise TelebirrUnavailable("not implemented yet: answer docs/telebirr.md Q4 first")
+
+    async def fetch_settlement(self, day: date) -> SettlementReport:
+        raise TelebirrUnavailable("not implemented yet: answer docs/telebirr.md Q5 first")
 
     def verify_notify(self, body: bytes) -> NotifyEvent:
         return verify_notify_body(body, self._public_key, self._app_id)  # TODO(docs/telebirr.md Q3)

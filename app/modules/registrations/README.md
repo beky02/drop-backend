@@ -49,3 +49,6 @@ debit.
 UPDATE` in user-id order, with `registered_at` = when the entry fee was charged to the limits) and
 `mark_refunded` (after the entry refund: 0003 guard; `bids_used` / `spent_santim` stay). `count_active` for the
 funding gate. A REFUNDED registration is final, and the drop never reopens: a new date is a new drop.
+
+**B09:** a join still waits up to the normal 2 s for the wallet (it holds the drop only `FOR SHARE`, and only
+before the start; the 50 ms limit is the bid path's). An Idempotency-Key a top-up has claimed is 422 here.

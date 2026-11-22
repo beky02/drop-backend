@@ -61,6 +61,15 @@ _PEEK: Final = text(
     "SELECT status, registration_opens_at, start_at, date_trunc('milliseconds', clock_timestamp()) AS now "
     "FROM drops WHERE id = :id"
 )
+# B09: the drops whose clock is running or frozen (PRD §7.2: no top-ups in the final phase), and product names
+# for wallet history labels.
+_RUNNING: Final = text(
+    "SELECT id, phases, started_at, paused_at, paused_total_ms, status FROM drops "
+    "WHERE status IN ('LIVE', 'PAUSED') AND started_at IS NOT NULL"
+)
+_PRODUCT_NAMES: Final = text(
+    "SELECT d.id, p.name FROM drops d JOIN products p ON p.id = d.product_id WHERE d.id = ANY(:ids)"
+)
 _PRODUCT: Final = text("SELECT id, images FROM products WHERE id = :id FOR SHARE")  # held until commit
 # The bid lock (TDD §5.2, B06): FOR UPDATE serialises every bid and the close on this row.
 _LOCK_BID: Final = text(
@@ -323,3 +332,11 @@ async def mark_resumed(
 
 async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str, now: datetime) -> bool:
     return (await conn.execute(_MARK_CANCELLED, {"id": drop_id, "reason": reason, "now": now})).rowcount == 1
+
+
+async def running(conn: AsyncConnection) -> list[Row[Any]]:
+    return list((await conn.execute(_RUNNING)).all())
+
+
+async def product_names(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> list[Row[Any]]:
+    return list((await conn.execute(_PRODUCT_NAMES, {"ids": drop_ids})).all())

@@ -46,6 +46,20 @@ risk entirely; that's a B12 decision.
   `RATE_LIMIT_*` settings (`app/shared/config.py`). A Redis outage is logged once per process
   (`ratelimit.redis_unavailable`).
 
+## telebirr payments (B09, ADR-015)
+
+- **Webhooks:** the public LB serves `POST /v1/webhooks/telebirr/payment` and `…/refund` to telebirr, over TLS.
+  Allowlist Ethio Telecom's source addresses there once known. The API caps bodies at
+  `WEBHOOK_MAX_BODY_BYTES` (8 KiB) and rate-limits only bodies that don't verify.
+- **Settings:** `TELEBIRR_NOTIFY_URL` and `TELEBIRR_REFUND_NOTIFY_URL` (both https in production).
+- **Worker:** it needs the telebirr keys and the app-role `DATABASE_URL` as well as the read-only one. It
+  refuses to start without the keys. It runs reconciliation every minute, refunds every 10 s and settlement
+  at 03:30 Addis. Alert when the worker or Redis is down: payments wait, they don't fail.
+- **Alerts:** every Sentry message `finance case: <KIND>=<n>` needs a person, as does `settlement reconcile
+  incomplete`.
+- **Dumps and replicas:** `drop_readonly` can't read `payment_events.raw_body` / `raw_bytes` (personal data),
+  so a `pg_dump` or `SELECT *` of that table as that role fails. Use the migrator for backups.
+
 ## Drop engine (B07, ADR-012)
 
 - Run **one active engine and one standby** (`python -m app.entrypoints.engine`, `DATABASE_URL` = the app role).
@@ -107,3 +121,24 @@ risk entirely; that's a B12 decision.
   client p95 387 ms at about a third of a core (`build/gateway_fanout.json`). Per process at most
   `GATEWAY_MAX_SOCKETS` (20,000) sockets; B12 measures 20,000 viewers at 200 bids/s.
 - **Shutdown.** uvicorn closes sockets with 1012; clients reconnect (with a new ticket) to another gateway.
+
+## Payments (B09, ADR-015)
+
+- **Don't deploy as it is.** B09 merged partial (`docs/tasks/B09/report.md`). Whatever the flags say: the webhook
+  URLs store junk from anyone within their budgets (up to about 200 MB a day), so don't expose them before B09d.
+  The worker now refuses to start without `TELEBIRR_PRIVATE_KEY_PATH` and `TELEBIRR_PUBLIC_KEY_PATH`, which also
+  stops free-token grants and the nightly invariants.
+- **Ingress.** `/v1/webhooks/telebirr/*` takes connections from telebirr's addresses only (launch blocker,
+  `docs/telebirr.md` Q3b), with a body limit of 8 KiB and a read timeout. The app's own budgets for unverified
+  bodies are the backstop, and their global one can be spent by anyone who reaches the URL.
+- **Redis.** The worker holds telebirr's keys and takes its jobs from `arq:*`. Give it its own Redis credentials
+  and deny `arq:*` to every other client (API, gateway). The queue is JSON, so a write there can't run code, but
+  it could still queue jobs. Deploys with a new worker can drop jobs queued as pickle by an older one: the crons
+  re-create them.
+- **Postgres.** The worker's pool is 16 + `RECONCILE_CONCURRENCY` + 8 connections at most.
+- **Capacity** (wrong at f1f63be, see `docs/tasks/B09/review-2.md` Y3: measured far lower with a backlog). One
+  worker asks about `RECONCILE_CONCURRENCY` × 45 s ÷ telebirr's latency orders a minute
+  (24 at 300 ms: about 3,600). Alert on `topups.reconcile_backlog`: past it a lost notify takes longer than
+  5 minutes. `TELEBIRR_TIMEOUT_S` above 9 shortens the 45 s (every lease must end before the next tick).
+- **Alerts.** Sentry messages `finance case: …`, `reconciliation backlog`, `settlement reconcile incomplete`,
+  `unverified webhook bodies over their limit`, and a worker or Redis that is down (payments wait).

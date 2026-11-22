@@ -1,0 +1,203 @@
+"""The one path that settles a top-up payment (TDD §2.2; ADR-015): notify and reconciliation both end here.
+
+In one transaction: wallet lock → order lock → `core.payments.decide_payment` → PAID with its evidence, and
+the credit or (over the cap, plan D2) the queued refund to telebirr. Both or neither (0007 checks it at
+commit). A repeat finds the order PAID and changes nothing; the ledger key `topup:<order id>` and the unique
+index on the credit's ref are the backstops.
+
+The cap counts the balance **and** the returns still on their way out (review R2), read under the wallet lock.
+
+`TOPUP_ENABLED` is never checked here: an order paid while it was ON must still be credited (ADR-009). When
+to ask telebirr again is reconciliation's business; this only stops it where asking can't help.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final
+
+from sqlalchemy import Row
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from app.core.money import Santim
+from app.core.payments import (
+    OrderState,
+    PaymentAction,
+    cap_used,
+    contradicts_paid,
+    decide_payment,
+    topup_room,
+)
+from app.modules.topups import repo
+from app.modules.topups.cases import CaseKind, Cases
+from app.modules.wallet.interface import LedgerType, RefType, credit, lock_for_update
+from app.shared.db import constraint_of, db_now_ms, tx
+from app.shared.ids import uuid7
+from app.shared.logging import get_logger
+
+log = get_logger(__name__)
+
+CREDITED: Final = "CREDITED"
+OVER_CAP: Final = "OVER_CAP"
+TRADE_NO_CONSTRAINT: Final = "topup_orders_telebirr_trade_no_key"
+
+
+def credit_key(order_id: uuid.UUID) -> str:
+    return f"topup:{order_id}"
+
+
+@dataclass(frozen=True, slots=True)
+class Payment:
+    """What telebirr said about an order, and the committed `payment_events` row that says so."""
+
+    order_id: uuid.UUID
+    state: OrderState
+    amount_santim: int
+    trade_no: str | None
+    event_id: uuid.UUID
+    from_query: bool
+
+
+async def occupied(conn: AsyncConnection, user_id: uuid.UUID, balance: Santim) -> Santim:
+    return cap_used(balance, Santim(await repo.outgoing(conn, user_id)))
+
+
+async def topup_room_now(conn: AsyncConnection, user_id: uuid.UUID, balance: Santim) -> Santim:
+    """`Wallet.topupRoomSantim` (unlocked: for display)."""
+    return topup_room(await occupied(conn, user_id, balance))
+
+
+async def note_paid_again(
+    conn: AsyncConnection,
+    order: Row[Any],
+    state: OrderState,
+    amount_santim: int,
+    trade_no: str | None,
+    cases: Cases,
+) -> None:
+    """A message about an order that is PAID already: one that contradicts it is maybe a second payment."""
+    if int(order.amount_santim) != amount_santim:
+        kind = CaseKind.PAYMENT_AMOUNT_MISMATCH
+    elif contradicts_paid(order.telebirr_trade_no, state, trade_no):
+        kind = CaseKind.PAYMENT_CONFLICT
+    else:
+        return
+    await cases.open(conn, kind, order.id, user_id=order.user_id, amount_santim=amount_santim)
+
+
+async def _mark_paid(
+    conn: AsyncConnection, order_id: uuid.UUID, payment: Payment, outcome: str, now: datetime
+) -> bool:
+    """False: another order has this trade number, also one that took it a moment ago (review X12)."""
+    if payment.trade_no is not None and await repo.trade_no_used(conn, order_id, payment.trade_no):
+        return False
+    try:
+        async with conn.begin_nested():
+            await repo.mark_paid(
+                conn,
+                order_id,
+                now=now,
+                event_id=payment.event_id,
+                outcome=outcome,
+                trade_no=payment.trade_no,
+            )
+    except IntegrityError as exc:
+        if constraint_of(exc) != TRADE_NO_CONSTRAINT:
+            raise
+        return False
+    return True
+
+
+async def _take_money(
+    conn: AsyncConnection, order: Row[Any], payment: Payment, action: PaymentAction, cases: Cases
+) -> PaymentAction:
+    amount = Santim(int(order.amount_santim))
+    outcome = CREDITED if action == "CREDIT" else OVER_CAP
+    now = await db_now_ms(conn)  # after the locks: also the "newest first" order of returns
+    if not await _mark_paid(conn, order.id, payment, outcome, now):
+        await cases.open(
+            conn,
+            CaseKind.PAYMENT_TRADE_NO_REUSED,
+            order.id,
+            user_id=order.user_id,
+            amount_santim=int(amount),
+        )
+        await repo.stop_checking(conn, order.id)
+        return "NOOP"
+    if action == "CREDIT":
+        await credit(
+            conn,
+            order.user_id,
+            amount,
+            LedgerType.TOPUP_CREDIT,
+            RefType.TOPUP_ORDER,
+            order.id,
+            credit_key(order.id),
+        )
+        return action
+    await repo.insert_refund(
+        conn,
+        refund_id=uuid7(),
+        kind=OVER_CAP,
+        return_id=None,
+        order_id=order.id,
+        user_id=order.user_id,
+        amount=int(amount),
+        now=now,
+    )
+    await cases.open(
+        conn, CaseKind.PAYMENT_OVER_CAP, order.id, user_id=order.user_id, amount_santim=int(amount)
+    )
+    return action
+
+
+async def settle(engine: AsyncEngine, payment: Payment) -> PaymentAction | None:
+    """Apply it. None: we have no such order (a case is opened)."""
+    cases = Cases()
+    action: PaymentAction | None = None
+    async with tx(engine) as conn:
+        user_id = await repo.order_owner(conn, payment.order_id)
+        if user_id is None:
+            await cases.open(
+                conn,
+                CaseKind.PAYMENT_UNKNOWN_ORDER,
+                payment.order_id,
+                amount_santim=payment.amount_santim,
+            )
+        else:
+            balance = await lock_for_update(conn, user_id)  # wallet before order (ADR-015)
+            order = await repo.lock_order(conn, payment.order_id)
+            action = decide_payment(
+                order.status,
+                Santim(int(order.amount_santim)),
+                payment.state,
+                Santim(payment.amount_santim),
+                await occupied(conn, user_id, balance),
+            )
+            if order.status == "PAID":
+                await note_paid_again(
+                    conn, order, payment.state, payment.amount_santim, payment.trade_no, cases
+                )
+            elif action in ("CREDIT", "OVER_CAP"):
+                action = await _take_money(conn, order, payment, action, cases)
+            elif action in ("MARK_FAILED", "MARK_EXPIRED"):
+                # closed isn't final: telebirr can still take the money and lose that notify (plan D30)
+                await repo.mark_unpaid(conn, order.id, "FAILED" if action == "MARK_FAILED" else "EXPIRED")
+            elif action == "MISMATCH":
+                await cases.open(
+                    conn,
+                    CaseKind.PAYMENT_AMOUNT_MISMATCH,
+                    order.id,
+                    user_id=user_id,
+                    amount_santim=payment.amount_santim,
+                )
+                # money may have moved, or telebirr will keep saying this: asking again can't fix it, and
+                # the order must not expire as if nobody had paid
+                if payment.state == "PAID" or payment.from_query:
+                    await repo.stop_checking(conn, order.id)
+    cases.alert()
+    log.info("topups.settled", action=action or "UNKNOWN_ORDER", from_query=payment.from_query)
+    return action

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,8 @@ from app.shared.ports import (
     TelebirrUnavailable,
 )
 from tests._keys import KeySet
+
+LATER = datetime(2099, 1, 1, tzinfo=UTC)  # an expiry that hasn't passed
 
 
 def _settings(keys: KeySet, mode: str) -> Settings:
@@ -48,9 +51,10 @@ async def test_real_network_methods_point_at_open_questions(telebirr_keys: KeySe
     port = build_telebirr(_settings(telebirr_keys, "real"))
     calls = [
         (port.exchange_auth_code("x"), "Q1"),
-        (port.create_order(CreateOrderRequest(uuid.uuid4(), 100, "t", "https://n")), "Q2"),
+        (port.create_order(CreateOrderRequest(uuid.uuid4(), 100, "t", "https://n", LATER)), "Q2"),
         (port.query_order(uuid.uuid4()), "Q2"),
         (port.refund(RefundRequest(uuid.uuid4(), uuid.uuid4(), 100, "r")), "Q4"),
+        (port.fetch_settlement(date(2026, 11, 21)), "Q5"),
     ]
     for call, question in calls:
         with pytest.raises(TelebirrUnavailable, match=f"docs/telebirr.md {question}"):

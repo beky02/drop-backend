@@ -49,6 +49,7 @@ from tests._db import (  # noqa: E402
     redis_url,
 )
 from tests._keys import telebirr_keys  # noqa: E402
+from tests._payments import pay  # noqa: E402
 
 __all__ = [
     "api",
@@ -57,6 +58,7 @@ __all__ = [
     "db_urls",
     "migrator_engine",
     "paid_flags_on",
+    "pay",
     "pg_url",
     "readonly_engine",
     "redis_url",

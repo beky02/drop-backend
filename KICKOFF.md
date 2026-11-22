@@ -97,7 +97,7 @@ drop-backend/
 > Read CLAUDE.md, KICKOFF.md, docs/tdd.md (v1.2) and contracts/. Then run `/task B01`. Stop after the plan for my approval.
 
 3. Approve or edit `docs/tasks/B01/plan.md`; Claude implements, runs `make verify`, writes `report.md`.
-4. Continue in order: B01 → B02 → B03 → B04 → B05 → B06 → B07 → B08 → B09 → B10 → B11 → B12. Tasks B02 and B04 can run in parallel worktrees after B01.
+4. Continue in order: B01 → B02 → B03 → B04 → B05 → B06 → B07 → B08 → B09 → B10 → B11 → B12 (B09's fixes B09a–f run one at a time and must land before paid features are switched on; B10 and B11 don't wait for them). Tasks B02 and B04 can run in parallel worktrees after B01.
 5. After B08, publish the contract to the frontend: `contracts/` is copied by `drop-frontend`'s `pnpm contract:sync`.
 
 ## 6. Task backlog
@@ -111,7 +111,13 @@ drop-backend/
 | B06 | Bid transaction (§5.2) + rate limit + concurrency tests | B05 |
 | B07 | Drop engine: funding gate (refund entry), start, closer, sweeper, pause/resume, cancel (refunds), outbox relay | B06 |
 | B08 | WebSocket gateway: tickets, sub/unsub, snapshot, `you`, fan-out, coalescing, phone masking, time sync pong | B07 |
-| B09 | Top-up + notify webhook + reconciliation + return-to-telebirr (refund newest first) | B03 B04 |
+| B09 | Top-up + notify webhook + reconciliation + return-to-telebirr (refund newest first). **Partial: criteria 3 and 5 fail, see B09a–f** | B03 B04 |
+| B09a | Refund safety: never reverse what telebirr paid (blocks `TOPUP_ENABLED`) | B09 |
+| B09b | Reconciliation: lost notify within 5 minutes under load (blocks `TOPUP_ENABLED`) | B09 |
+| B09c | A bid never stalls a drop for its wallet (blocks `PAID_BIDDING_ENABLED`) | B09 |
+| B09d | Webhook and worker hardening (blocks public webhook URLs and `TOPUP_ENABLED`) | B09 B09a |
+| B09e | Contract 0.7.0 made true, payment sheets (blocks frontend sync and `TOPUP_ENABLED`) | B09 |
+| B09f | Finance resolution, two admins (blocks `TOPUP_ENABLED`) | B07 B09 B09a |
 | B10 | Awards + claims (call desk), notifications (SMS/push), share links | B07 |
 | B11 | Public log CSV + daily root hash + `tools/verify_hash_chain.py`; support cases; admin reports | B07 |
 | B12 | Hardening: load test (20k viewers, 200 bids/s), chaos (kill engine, failover), security review, observability dashboards | all |

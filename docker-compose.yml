@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: drop
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]  # dev passwords: every port here is loopback only (B09 review X9)
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -20,7 +20,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -38,7 +38,7 @@ services:
       - ./tools/keys/merchant_dev_public.pem:/srv/tools/keys/merchant_dev_public.pem:ro
     environment:
       DROP_ENV: dev
-      # Notifies go to the API running on the host (`make dev`); the webhook itself arrives in B09.
+      # Notifies go to the API running on the host (`make dev`). Refund notifies: the same URL, …/refund.
       MOCK_NOTIFY_URL: http://host.docker.internal:8000/v1/webhooks/telebirr/payment
     extra_hosts: ["host.docker.internal:host-gateway"]
     ports: ["127.0.0.1:9090:9090"]  # /simulate/pay credits money in dev: not reachable from the LAN
@@ -52,7 +52,7 @@ services:
     image: drop-backend:dev
     depends_on: [telebirr-mock]  # shares the image built above
     command: ["uvicorn", "tools.sms_sink:app", "--host", "0.0.0.0", "--port", "9091"]
-    ports: ["9091:9091"]
+    ports: ["127.0.0.1:9091:9091"]
     healthcheck:
       <<: *http-health
       test: ["CMD", "python", "-c", "import sys,urllib.request as u; sys.exit(u.urlopen('http://127.0.0.1:9091/healthz').status != 200)"]

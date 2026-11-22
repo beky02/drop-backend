@@ -29,6 +29,18 @@ nightly"). **Task:** B03.
 | `refund_without_cancel` | error | B07: a DROP_CANCEL_REFUND only for a CANCELLED drop, an ENTRY_FEE_REFUND only for a CANCELLED or POSTPONED one (the drop found through the refunded debit) |
 | `restored_token_link` | error | B07: a restored token replaces its owner's FREE_TOKEN bid in a CANCELLED drop |
 | `admin_adjustment_unapproved` | error | B07: every ADMIN_ADJUSTMENT has its APPROVED two-admin approval for the same user and signed amount (rows from before 0005 or written with its trigger off) |
+| `topup_credit_missing` | error | B09: a PAID top-up was credited exactly, or (over the cap) is refunded whole and never credited; no other credit |
+| `paid_without_evidence` | error | B09: PAID rests on a verified `payment_events` row of that order (notify or query) that reported PAID for that amount |
+| `refund_projection_mismatch` | error | B09: `topup_orders.refunded_santim` = its SUCCEEDED refunds |
+| `refund_over_order` | error | B09: refunds not FAILED, or reported paid, never pass the order's amount, and are the same user's |
+| `return_total_mismatch` | error | B09: a return = the sum of its refunds |
+| `return_debit_link` | error | B09: one debit per return refund, no other return entry, and a refund names its reversal |
+| `return_reversal_missing` | error | B09: a FAILED refund was reversed, unless telebirr reported it paid or it waits for room (REVERSAL_BLOCKED). One that fits and still waits 5 minutes after it failed is an error |
+| `refunded_and_reversed` | error | B09: no refund was both reversed and paid, whoever said paid (a status, `reported_paid_at`, a settlement row, a REFUND_AFTER_FAILURE case) |
 | `balance_above_cap` | warning | balance > ETB 1,000 (refunds may do this, plan K1) |
+
+B09: the role reads `payment_events`, `topup_orders`, `return_refunds`, `settlement_items` and `idempotency_keys`
+by column (no bodies, references or stored responses), so never `SELECT *` from them, and no check may need a
+hidden column.
 
 Violations hold internal ids and counts only, never PII. Imports: `app.core`, `audit.interface`.
