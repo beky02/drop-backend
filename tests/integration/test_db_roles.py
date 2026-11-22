@@ -14,7 +14,7 @@ pytestmark = pytest.mark.slow
 
 APPEND_ONLY = (
     "ledger_entries", "bids", "bid_attempts", "payment_events", "audit_log", "idempotency_keys",
-    "admin_idempotency_keys",
+    "admin_idempotency_keys", "wallet_returns", "finance_cases", "settlement_items",
 )  # fmt: skip
 KEYED = ("idempotency_keys", "admin_idempotency_keys")  # no `id` column
 ALL_TABLES = (
@@ -22,7 +22,7 @@ ALL_TABLES = (
     "registrations", "free_tokens", "bids", "bid_attempts", "idempotency_keys", "topup_orders",
     "payment_events", "awards", "prize_claims", "claim_contact_attempts", "audit_log", "outbox",
     "feature_flags", "deployment", "auth_sessions", "refresh_tokens", "admin_idempotency_keys",
-    "admin_approvals",
+    "admin_approvals", "wallet_returns", "return_refunds", "finance_cases", "settlement_items",
 )  # fmt: skip
 
 
@@ -133,7 +133,8 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
             )
         )
         ro = {str(t): str(p) for t, p in ro_rows}
-    assert ro == dict.fromkeys(ALL_TABLES, "SELECT")
+    # B09 (0006, plan D11): payment_events is granted by column (test_readonly_cannot_read_payment_bodies)
+    assert ro == dict.fromkeys([t for t in ALL_TABLES if t != "payment_events"], "SELECT")
     for t in APPEND_ONLY:
         assert app[t] == "INSERT,SELECT", t
     for t in ("registrations", "prize_claims"):
@@ -143,8 +144,24 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
     for t in ("auth_sessions", "refresh_tokens"):  # B04: rotation/revocation are UPDATEs; no DELETE
         assert app[t] == "INSERT,SELECT,UPDATE", t
     assert app["admin_approvals"] == "INSERT,SELECT,UPDATE"  # B07: PENDING → APPROVED / EXPIRED; no DELETE
+    assert app["return_refunds"] == "INSERT,SELECT,UPDATE"  # B09: forward-only by trigger; no DELETE
     assert set(app) == set(ALL_TABLES)
     assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())
+
+
+@pytest.mark.parametrize("column", ["raw_body", "raw_bytes", "*"])
+async def test_readonly_cannot_read_payment_bodies(readonly_engine: AsyncEngine, column: str) -> None:
+    """B09 plan D11 (rule 11): the gateway's role never reads telebirr bodies (a payer's number)."""
+    with pytest.raises(DBAPIError, match="permission denied"):
+        async with readonly_engine.connect() as conn:
+            await conn.execute(text(f"SELECT {column} FROM payment_events"))
+    async with readonly_engine.connect() as conn:  # what invariants and reports need still works
+        await conn.execute(
+            text(
+                "SELECT id, source, signature_valid, merch_order_id, received_at, body_size "
+                "FROM payment_events"
+            )
+        )
 
 
 @pytest.mark.parametrize("which", ["app", "readonly"])

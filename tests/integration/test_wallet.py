@@ -26,7 +26,14 @@ from app.modules.wallet.interface import (
 from app.shared.db import create_engine, db_now, tx
 from app.shared.errors import ProblemError
 from app.shared.ids import uuid7
-from tests._db import DbUrls, approved_adjustment, insert_paid_topup_order, insert_user
+from tests._db import (
+    DbUrls,
+    approved_adjustment,
+    fail_return_refund,
+    insert_paid_topup_order,
+    insert_return_refund,
+    insert_user,
+)
 
 pytestmark = pytest.mark.slow
 
@@ -72,7 +79,8 @@ async def test_credit_creates_wallet_and_books_before_after(app_engine: AsyncEng
         False,
     )
     async with tx(app_engine) as conn:
-        e2 = await debit(conn, u, S(1200), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, uuid7(), "k2")
+        ref = await insert_return_refund(conn, u, 1200)  # B09 (0006): a return debit names its refund
+        e2 = await debit(conn, u, S(1200), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, ref, "k2")
         assert await get_balance(conn, u) == 3800
         assert await _counts(conn, u) == (2, 3800, 2)
     assert (e2.amount_santim, e2.balance_before_santim, e2.balance_after_santim) == (-1200, 5000, 3800)
@@ -105,7 +113,8 @@ async def test_debit_to_exactly_zero(app_engine: AsyncEngine) -> None:
     u = await _user(app_engine)
     await _topup(app_engine, u, 700)
     async with tx(app_engine) as conn:
-        e = await debit(conn, u, S(700), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, uuid7(), "k")
+        ref = await insert_return_refund(conn, u, 700)
+        e = await debit(conn, u, S(700), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, ref, "k")
     assert e.balance_after_santim == 0
 
 
@@ -159,6 +168,7 @@ async def test_refunds_may_exceed_cap_up_to_hard_ceiling(app_engine: AsyncEngine
     u = await _user(app_engine)
     await _topup(app_engine, u, 100_000)
     async with tx(app_engine) as conn:
+        refund_ref = uuid7()
         if debit_type in SPEND_TYPES:
             paid = (
                 await spend(
@@ -173,10 +183,14 @@ async def test_refunds_may_exceed_cap_up_to_hard_ceiling(app_engine: AsyncEngine
                 )
             ).entry
         else:
-            paid = await debit(conn, u, S(16_800), debit_type, REF_FOR_TYPE[debit_type], uuid7(), "pay")
+            refund_ref = await insert_return_refund(conn, u, 16_800)
+            paid = await debit(conn, u, S(16_800), debit_type, REF_FOR_TYPE[debit_type], refund_ref, "pay")
+            await fail_return_refund(conn, refund_ref)
         order = await insert_paid_topup_order(conn, u, 16_800)
         await credit(conn, u, S(16_800), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, order, "top")
-        e = await credit(conn, u, S(16_800), type_, REF_FOR_TYPE[type_], uuid7(), "refund", reverses=paid.id)
+        e = await credit(
+            conn, u, S(16_800), type_, REF_FOR_TYPE[type_], refund_ref, "refund", reverses=paid.id
+        )
     assert e.balance_after_santim == 116_800 and e.reverses_entry_id == paid.id
 
 
@@ -184,23 +198,23 @@ async def test_refund_stops_at_hard_ceiling(app_engine: AsyncEngine) -> None:
     u = await _user(app_engine)
     await _topup(app_engine, u, 100_000)
     async with tx(app_engine) as conn:
-        a = await debit(
-            conn, u, S(100_000), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, uuid7(), "a"
-        )
+        ra = await insert_return_refund(conn, u, 100_000)
+        a = await debit(conn, u, S(100_000), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, ra, "a")
+        await fail_return_refund(conn, ra)
         o1 = await insert_paid_topup_order(conn, u, 100_000)
         await credit(conn, u, S(100_000), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, o1, "t1")
-        b = await debit(conn, u, S(1), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, uuid7(), "b")
+        rb = await insert_return_refund(conn, u, 1)
+        b = await debit(conn, u, S(1), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, rb, "b")
+        await fail_return_refund(conn, rb)
         o2 = await insert_paid_topup_order(conn, u, 1)
         await credit(conn, u, S(1), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, o2, "t2")
         e = await credit(
-            conn, u, S(100_000), LedgerType.RETURN_REVERSAL, RefType.RETURN, uuid7(), "ra", reverses=a.id
+            conn, u, S(100_000), LedgerType.RETURN_REVERSAL, RefType.RETURN, ra, "ra", reverses=a.id
         )
     assert e.balance_after_santim == 200_000
     with pytest.raises(ProblemError, match="BALANCE_CAP"):
         async with tx(app_engine) as conn:
-            await credit(
-                conn, u, S(1), LedgerType.RETURN_REVERSAL, RefType.RETURN, uuid7(), "rb", reverses=b.id
-            )
+            await credit(conn, u, S(1), LedgerType.RETURN_REVERSAL, RefType.RETURN, rb, "rb", reverses=b.id)
 
 
 async def test_reversal_rules(app_engine: AsyncEngine) -> None:
@@ -346,8 +360,8 @@ async def test_same_key_concurrently_books_once(clean_db: DbUrls) -> None:
 async def test_replay_returns_original_and_writes_nothing(app_engine: AsyncEngine) -> None:
     u = await _user(app_engine)
     await _topup(app_engine, u, 5000)
-    ref = uuid7()
     async with tx(app_engine) as conn:
+        ref = await insert_return_refund(conn, u, 200)
         first = await debit(
             conn, u, S(200), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, ref, "bid-1"
         )
@@ -374,8 +388,8 @@ async def test_replay_even_when_now_insufficient(app_engine: AsyncEngine) -> Non
     """A retried debit that already succeeded returns the stored entry, not INSUFFICIENT_FUNDS."""
     u = await _user(app_engine)
     await _topup(app_engine, u, 200)
-    ref = uuid7()
     async with tx(app_engine) as conn:
+        ref = await insert_return_refund(conn, u, 200)
         await debit(conn, u, S(200), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, ref, "bid-1")
     async with tx(app_engine) as conn:
         again = await debit(
@@ -388,8 +402,8 @@ async def test_replay_even_when_now_insufficient(app_engine: AsyncEngine) -> Non
 async def test_same_key_different_booking_raises(app_engine: AsyncEngine, change: str) -> None:
     u = await _user(app_engine)
     await _topup(app_engine, u, 5000)
-    ref = uuid7()
     async with tx(app_engine) as conn:
+        ref = await insert_return_refund(conn, u, 200)
         await debit(conn, u, S(200), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, ref, "k")
     amount = S(300) if change == "amount" else S(200)
     type_ = LedgerType.ADMIN_ADJUSTMENT if change == "type" else LedgerType.RETURN_TO_TELEBIRR_DEBIT

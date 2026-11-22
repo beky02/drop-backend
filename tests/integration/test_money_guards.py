@@ -14,7 +14,14 @@ from app.core.money import Santim
 from app.modules.wallet.interface import LedgerType, RefType, credit, debit, spend
 from app.shared.db import db_now, sqlstate_of, tx
 from app.shared.ids import uuid7
-from tests._db import DbUrls, insert_paid_topup_order, insert_user, set_test_flags
+from tests._db import (
+    DbUrls,
+    insert_paid_topup_order,
+    insert_return_refund,
+    insert_user,
+    mark_order_paid,
+    set_test_flags,
+)
 
 pytestmark = pytest.mark.slow
 
@@ -115,14 +122,15 @@ async def test_one_credit_per_order(app_engine: AsyncEngine, clean_db: DbUrls) -
 
 # ---------------------------------------------------------------- refunds must mirror their debit
 async def _debits(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, dict[str, object]]:
-    await set_test_flags(urls, PAID_BIDDING_ENABLED=True)
+    await set_test_flags(urls, PAID_BIDDING_ENABLED=True, TOPUP_ENABLED=True)
     user_id = await _user(engine, balance=5000)
     async with tx(engine) as conn:
         bid = await spend(
             conn, user_id, S(300), LedgerType.BID_DEBIT, RefType.BID, uuid7(), "bid", await db_now(conn)
         )
+        refund = await insert_return_refund(conn, user_id, 200)  # B09 (0006)
         ret = await debit(
-            conn, user_id, S(200), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, uuid7(), "r"
+            conn, user_id, S(200), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, refund, "r"
         )
         test_credit_id = (
             await conn.execute(
@@ -130,7 +138,7 @@ async def _debits(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, dict[st
                 {"u": user_id},
             )
         ).scalar_one()
-    await set_test_flags(urls, PAID_BIDDING_ENABLED=False)
+    await set_test_flags(urls, PAID_BIDDING_ENABLED=False, TOPUP_ENABLED=False)
     return user_id, {"bid": bid.entry, "return": ret, "test_credit": test_credit_id}
 
 
@@ -244,13 +252,7 @@ async def test_topup_order_may_still_be_paid(app_engine: AsyncEngine, clean_db: 
             await conn.execute(
                 text("UPDATE topup_orders SET status = :s WHERE id = :id"), {"s": start, "id": order}
             )
-        await conn.execute(
-            text(
-                "UPDATE topup_orders SET status = 'PAID', paid_at = clock_timestamp(), "
-                "telebirr_trade_no = 'T1' WHERE id = :id"
-            ),
-            {"id": order},
-        )
+        await mark_order_paid(conn, order, trade_no="T1")
         await credit(
             conn, user_id, S(1000), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, order, f"topup:{order}"
         )

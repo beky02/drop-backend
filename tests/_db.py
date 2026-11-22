@@ -47,6 +47,10 @@ DATA_TABLES = (
     "ledger_entries",
     "wallets",
     "idempotency_keys",
+    "settlement_items",  # B09
+    "finance_cases",
+    "return_refunds",
+    "wallet_returns",
     "payment_events",
     "topup_orders",
     "spend_counters",
@@ -212,18 +216,80 @@ async def paid_flags_on(clean_db: DbUrls) -> DbUrls:
     return clean_db
 
 
-async def insert_paid_topup_order(conn: AsyncConnection, user_id: object, amount_santim: int) -> uuid.UUID:
-    """A PAID top-up order (inserting needs TOPUP_ENABLED ON): what a TOPUP_CREDIT must point at (0002)."""
+async def insert_payment_event(
+    conn: AsyncConnection,
+    order_id: object,
+    *,
+    source: str = "notify.payment",
+    valid: bool = True,
+) -> uuid.UUID:
+    """A stored telebirr message about an order: what `→ PAID` must point at (0006)."""
+    event_id = uuid7()
+    await conn.execute(
+        text(
+            "INSERT INTO payment_events (id, source, raw_body, signature_valid, merch_order_id) "
+            "VALUES (:id, :s, CAST('{}' AS jsonb), :v, :o)"
+        ),
+        {"id": event_id, "s": source, "v": valid, "o": order_id},
+    )
+    return event_id
+
+
+async def mark_order_paid(
+    conn: AsyncConnection, order_id: object, *, outcome: str = "CREDITED", trade_no: str | None = None
+) -> None:
+    """→ PAID the way B09 does it: with the event that proves it and what became of the money."""
+    event_id = await insert_payment_event(conn, order_id)
+    await conn.execute(
+        text(
+            "UPDATE topup_orders SET status = 'PAID', paid_at = clock_timestamp(), paid_event_id = :e, "
+            "credit_outcome = :o, telebirr_trade_no = :t WHERE id = :id"
+        ),
+        {"id": order_id, "e": event_id, "o": outcome, "t": trade_no},
+    )
+
+
+async def insert_paid_topup_order(
+    conn: AsyncConnection, user_id: object, amount_santim: int, *, outcome: str = "CREDITED"
+) -> uuid.UUID:
+    """A PAID top-up order (creating one needs TOPUP_ENABLED): what a TOPUP_CREDIT points at (0002, 0006)."""
     order_id = uuid7()
     await conn.execute(
         text("INSERT INTO topup_orders (id, user_id, amount_santim, status) VALUES (:id, :u, :a, 'PENDING')"),
         {"id": order_id, "u": user_id, "a": amount_santim},
     )
-    await conn.execute(
-        text("UPDATE topup_orders SET status = 'PAID', paid_at = clock_timestamp() WHERE id = :id"),
-        {"id": order_id},
-    )
+    await mark_order_paid(conn, order_id, outcome=outcome)
     return order_id
+
+
+async def insert_return_refund(conn: AsyncConnection, user_id: object, amount_santim: int) -> uuid.UUID:
+    """A QUEUED refund on a top-up of its own (needs TOPUP_ENABLED ON): what a return debit's `ref_id` must
+    name (0006)."""
+    order_id = await insert_paid_topup_order(conn, user_id, amount_santim)
+    return_id, refund_id = uuid7(), uuid7()
+    await conn.execute(
+        text("INSERT INTO wallet_returns (id, user_id, amount_santim) VALUES (:id, :u, :a)"),
+        {"id": return_id, "u": user_id, "a": amount_santim},
+    )
+    await conn.execute(
+        text(
+            "INSERT INTO return_refunds (id, kind, return_id, order_id, user_id, amount_santim) "
+            "VALUES (:id, 'RETURN', :r, :o, :u, :a)"
+        ),
+        {"id": refund_id, "r": return_id, "o": order_id, "u": user_id, "a": amount_santim},
+    )
+    return refund_id
+
+
+async def fail_return_refund(conn: AsyncConnection, refund_id: object) -> None:
+    """QUEUED → SENT → FAILED: what a RETURN_REVERSAL needs (0006)."""
+    await conn.execute(
+        text("UPDATE return_refunds SET status = 'SENT', attempts = 1 WHERE id = :id"), {"id": refund_id}
+    )
+    await conn.execute(
+        text("UPDATE return_refunds SET status = 'FAILED', finished_at = clock_timestamp() WHERE id = :id"),
+        {"id": refund_id},
+    )
 
 
 _user_counter = 0
