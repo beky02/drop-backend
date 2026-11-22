@@ -1,7 +1,8 @@
 # modules/wallet
 
 The **only** writer of `wallets` and `ledger_entries` (CLAUDE.md boundaries). **Task:** B03 · **Status:** done.
-B09 adds `router.py` (`GET /wallet`, `GET /wallet/ledger`), `lock_for_update`, `entry_for_key` and `ledger_page`.
+B09 adds `router.py` (`GET /wallet`, `GET /wallet/ledger`), `lock_for_update`, `entry_for_key`, `ledger_page`,
+`debit_many` and `spend(lock_wait_ms=…)`.
 
 Import `app.modules.wallet.interface` only.
 
@@ -21,7 +22,10 @@ Rules:
   on any error raised here: without the savepoint a LIMIT_REACHED_* leaves the debit in the transaction until
   it rolls back), `fresh_key=True` (the key holds an id made in this transaction, `bid:<uuid7>`: no replay
   lookup; a collision fails on UNIQUE `(user_id, idempotency_key)`, never a second charge).
-- `debit()` is for flows without spend limits (returns, admin adjustments); `credit()` for money in.
+- `debit()` is for flows without spend limits (admin adjustments); `credit()` for money in. `debit_many()` is
+  several such debits of one wallet in two batches, for keys made in this transaction only (returns).
+- `spend(lock_wait_ms=…)` bounds the wait for the wallet alone, in the locking statement (B09 review R3: the bid
+  path passes 50 ms). When it runs out, 55P03 aborts the transaction (→ 503 + `Retry-After`).
 - Lock order: drop → registration → **wallet** (`FOR UPDATE` here) → spend_counters → audit. Payments (ADR-015):
   **wallet** → topup_orders → return_refunds: call `lock_for_update` before locking an order.
 - `amount` is a positive `int` santim; the sign comes from the function. Types are checked per direction,

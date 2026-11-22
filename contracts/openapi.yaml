@@ -1127,7 +1127,7 @@ paths:
         stored as received for its first 3 copies; later copies of one that was processed answer its 200 again
         without work. A signed message this API can't act on (an unknown order, another amount) is stored, flagged to finance and
         answered 200. A body that doesn't verify, is over 8 KiB (never verified), or isn't a notify of this kind for
-        this merchant, counts as unverified: its first KiB, size and hash are stored.
+        this merchant, counts as unverified: its first KiB is stored, with its size and hash if it was read whole.
       security: []
       requestBody:
         required: true
@@ -1170,7 +1170,7 @@ paths:
         stored as received for its first 3 copies; later copies of one that was processed answer its 200 again
         without work. A signed message this API can't act on (an unknown refund, another amount) is stored, flagged to finance and
         answered 200. A body that doesn't verify, is over 8 KiB (never verified), or isn't a notify of this kind for
-        this merchant, counts as unverified: its first KiB, size and hash are stored.
+        this merchant, counts as unverified: its first KiB is stored, with its size and hash if it was read whole.
       security: []
       requestBody:
         required: true

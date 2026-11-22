@@ -345,3 +345,18 @@ These supersede the decisions named; everything else in §0 stands.
 | R6 | D18 | Deduplicated signed messages, budgets for unverified ones. |
 | R7 | D21's minimum | The exact remainder under ETB 1 can be returned. |
 | R8 | D19 | Finance resolution is a separate task and a launch blocker for `TOPUP_ENABLED`. |
+
+### Calls made while implementing R1–R7 and X1–X15
+
+None changes an approved option. Each is listed in the report.
+
+| # | Question | What was done |
+|---|---|---|
+| D31 | R5 says a retry re-runs the checks; CLAUDE.md rule 5 says a replay returns the stored response. | Rule 5 wins for a **stored** 201: it replays word for word, also with the flag OFF. Every retry without a stored response runs the checks. The stored sheet was already handed out and dies at 15 minutes (Q2b). |
+| D32 | 0006 was committed. | Not edited: migration 0007 supersedes parts of it. |
+| D33 | Which codes may be stored (X13)? | An allowlist in core. Any other code becomes `UNKNOWN_CODE`, which is never final. |
+| D34 | What is a refund that is reported paid before it was sent? | Never sent. It stays QUEUED with a case (and the overdue case at 24 h) until R8's command exists. |
+| D35 | What happens to a SENT refund at 24 h? | REVIEW, so no retry races finance settling it by hand. One with a stored answer still to apply only gets the case. |
+| D36 | May a genuine success on the wrong URL be lost to a spent budget? | No: its word and its case are written before the limit. Both are idempotent, so copies add no rows. |
+| D37 | Evidence for orders PAID before 0007. | They have no reported state, and `payment_events` is append-only, so none is backfilled. Only dev databases can hold such rows: reseed them, or the nightly check reports `paid_without_evidence`. |
+| D38 | How often does the unverified-body alert fire? | Once per 10 minutes per API process. |

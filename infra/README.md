@@ -121,3 +121,19 @@ risk entirely; that's a B12 decision.
   client p95 387 ms at about a third of a core (`build/gateway_fanout.json`). Per process at most
   `GATEWAY_MAX_SOCKETS` (20,000) sockets; B12 measures 20,000 viewers at 200 bids/s.
 - **Shutdown.** uvicorn closes sockets with 1012; clients reconnect (with a new ticket) to another gateway.
+
+## Payments (B09, ADR-015)
+
+- **Ingress.** `/v1/webhooks/telebirr/*` takes connections from telebirr's addresses only (launch blocker,
+  `docs/telebirr.md` Q3b), with a body limit of 8 KiB and a read timeout. The app's own budgets for unverified
+  bodies are the backstop, and their global one can be spent by anyone who reaches the URL.
+- **Redis.** The worker holds telebirr's keys and takes its jobs from `arq:*`. Give it its own Redis credentials
+  and deny `arq:*` to every other client (API, gateway). The queue is JSON, so a write there can't run code, but
+  it could still queue jobs. Deploys with a new worker can drop jobs queued as pickle by an older one: the crons
+  re-create them.
+- **Postgres.** The worker's pool is 16 + `RECONCILE_CONCURRENCY` + 8 connections at most.
+- **Capacity.** One worker asks about `RECONCILE_CONCURRENCY` × 45 s ÷ telebirr's latency orders a minute
+  (24 at 300 ms: about 3,600). Alert on `topups.reconcile_backlog`: past it a lost notify takes longer than
+  5 minutes. `TELEBIRR_TIMEOUT_S` above 9 shortens the 45 s (every lease must end before the next tick).
+- **Alerts.** Sentry messages `finance case: …`, `reconciliation backlog`, `settlement reconcile incomplete`,
+  `unverified webhook bodies over their limit`, and a worker or Redis that is down (payments wait).

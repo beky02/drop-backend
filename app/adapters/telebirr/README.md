@@ -7,14 +7,16 @@ wire format).
 | File | What |
 |---|---|
 | `signing.py` | Canonical string, RSA-PSS SHA-256 sign/verify, PEM loading (RSA ≥ 2048), santim ↔ `"10.50"` (integer-only) |
-| `notify.py` | `verify_notify_body`: signature, then shape, then `appId`. Unverifiable → `InvalidNotifySignature`; signed but unusable → its subclass `SignedButMalformed` (fixed messages) |
-| `fields.py` | Bounded readers for ids, references, times and failure codes (a code never holds digits or free text) |
+| `notify.py` | `verify_notify_body`: signature, then whether it is a notify for us (`appId`, `notifyType`), then shape. Unverifiable or not for us → `InvalidNotifySignature`; ours but unusable → its subclass `SignedButMalformed` (fixed messages) |
+| `fields.py` | One reading of a message (strict UTF-8, no key twice); bounded readers for ids, references, times and failure codes (shape only: `core.payments.known_refund_code` decides what is kept) |
 | `mock.py` | `MockTelebirr`: httpx client for `tools/telebirr_mock_server.py` (dev/test) |
 | `real.py` | `RealTelebirr`: same shape and real signing; network methods raise `NotImplementedError` until docs/telebirr.md Q1–Q4 are answered |
 
 Rules:
-- Query, refund and settlement answers count only if signed by telebirr **and** naming what was asked (404 and
-  409 included). Otherwise raise: the caller treats it as an unknown outcome (ADR-015).
+- Query, refund and settlement answers count only if signed by telebirr **as the answer to that request**
+  (`responseType`, our `nonce`, what was asked; 409 included). A 404 counts only as a signed `ORDER_NOT_FOUND`
+  with no status. Otherwise raise: the caller treats it as an unknown outcome (ADR-015).
+- Every request signs its `operation`. `build_telebirr` refuses our own key as telebirr's.
 - Never call a port inside a DB transaction.
 - Errors and `repr`s carry no PII, and no request/response bodies are logged.
 - Keys come from settings. In dev they come from `make keys`; production refuses `tools/keys/`.

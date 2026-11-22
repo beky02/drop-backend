@@ -38,6 +38,10 @@ balancer, which carrier NAT shares between many users.
   `TRUSTED_PROXY_IPS` explicitly; each entry must be an IP or CIDR no wider than /8 (IPv4) or /32 (IPv6), and
   `*` is refused: with the default, everyone behind the load balancer would share one login bucket, and a
   network like `0.0.0.0/0` would trust every hop.
+- **B09 (ADR-015):** top-ups 10/min and returns 5/min per user. New top-up orders also have limits counted in
+  Postgres (5 per 15 min, 20 per Addis day), so their `Retry-After` can be hours. Webhook bodies that count as
+  unverified: 30/min per address, 60/min per IPv6 /48, 120/min for everyone together, checked in that order.
+  A verified notify is never limited.
 - **Fallback memory**: bounded at 100k windows; when full a new subject drops the oldest window (O(1)), and
   expired windows are swept at most once a second.
 

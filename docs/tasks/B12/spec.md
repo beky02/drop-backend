@@ -59,11 +59,20 @@ Prove the system meets TDD §10 targets and is safe to pilot.
   - **Launch blockers for `TOPUP_ENABLED`:** `docs/telebirr.md` Q2–Q5 answered and `RealTelebirr` built against
     them, above all Q4a (refunds idempotent on our request number) and Q4b (final refusal codes, the window
     code); then the TDD §10.3 payment list rerun on telebirr's testbed. Everything in B09 is proven on our mock.
-  - Runbook "payment mismatch": one entry per `finance_cases` kind (`app/modules/topups/cases.py`); a REVIEW
-    refund and an unresolved case need a resolution flow (console or a two-admin command).
-  - Alerts: worker or Redis down (payments wait), age of the oldest due order and refund, the count of cases.
+  - **Launch blockers from the B09 reviews:** Q2b (telebirr honours the 15-minute order expiry), Q3a (answers
+    signed and bound to our request), the finance resolution command (review R8: REVIEW refunds, cases, and
+    `topup_orders.refunds_blocked_at`), and an ingress allowlist for `/v1/webhooks/telebirr/*` (Q3b).
+  - Redis: separate credentials for the worker, with `arq:*` denied to everyone else (`infra/README.md`).
+  - Runbook "payment mismatch": one entry per `finance_cases` kind (`app/modules/topups/cases.py`).
+  - Alerts: worker or Redis down (payments wait), `topups.reconcile_backlog` (the oldest due order is more than
+    2 minutes late), age of the oldest due refund, the count of cases.
+  - The B07 note below ("a refund can't push a balance past ETB 2,000 … very unlikely") was wrong while a failed
+    return's reversal could fill a wallet (found in B09's review: one failed return jammed a drop's gate, start
+    and cancel). Since R2 a reversal only restores what had room. The case left is refunds of spends alone.
   - Retention of `payment_events` bodies (personal data in an append-only table): needs a legal answer.
-  - Load: reconciliation and refunds handle 8 calls at a time per run. Check it against a real notify outage.
+  - Load: reconciliation runs `RECONCILE_CONCURRENCY` (24) calls at once, refunds 8. Check both against a real
+    notify outage and telebirr's real latency and rate limits.
+  - `payment_events` grows by at most 3 rows per signed message and 120 KiB a minute from unverified bodies.
 
 - Observability: OTel traces on bid path, Grafana dashboards + alerts from TDD §10.2.
 - Runbooks in `docs/runbooks/` (engine failover, payment mismatch, cancel a drop, restore backup).
