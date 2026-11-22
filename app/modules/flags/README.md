@@ -17,3 +17,8 @@ task. Import `app.modules.flags.interface` only.
 **B06:** `is_enabled_cached(engine, key)`: the 5 s per-process cache of TDD §11.2, for pre-checks only (a
 flag switched ON may still read OFF for 5 s). `clear_cache()` for tests. Money and token flags are enforced by
 DB triggers whatever the cache says (ADR-009 and its 0004 amendment).
+
+**Before switching a flag ON outside dev/test:**
+- `TOPUP_ENABLED`: B09a, B09b, B09d, B09e and B09f are merged, the launch blockers in `docs/tasks/B12/spec.md` are
+  closed and `RealTelebirr` is built.
+- `PAID_BIDDING_ENABLED`: B09c is merged.

@@ -59,6 +59,8 @@ Prove the system meets TDD §10 targets and is safe to pilot.
   - **Launch blockers for `TOPUP_ENABLED`:** `docs/telebirr.md` Q2–Q5 answered and `RealTelebirr` built against
     them, above all Q4a (refunds idempotent on our request number) and Q4b (final refusal codes, the window
     code); then the TDD §10.3 payment list rerun on telebirr's testbed. Everything in B09 is proven on our mock.
+  - **B09 merged partial.** Launch blockers: B09a, B09b, B09d, B09e and B09f for `TOPUP_ENABLED`, B09c for
+    `PAID_BIDDING_ENABLED`, B09d before the webhook URLs are public.
   - **Launch blockers from the B09 reviews:** Q2b (telebirr honours the 15-minute order expiry), Q3a (answers
     signed and bound to our request), the finance resolution command (review R8: REVIEW refunds, cases, and
     `topup_orders.refunds_blocked_at`), and an ingress allowlist for `/v1/webhooks/telebirr/*` (Q3b).
@@ -75,7 +77,8 @@ Prove the system meets TDD §10 targets and is safe to pilot.
   - Retention of `payment_events` bodies (personal data in an append-only table): needs a legal answer.
   - Load: reconciliation runs `RECONCILE_CONCURRENCY` (24) calls at once, refunds 8. Check both against a real
     notify outage and telebirr's real latency and rate limits.
-  - `payment_events` grows by at most 3 rows per signed message and 120 KiB a minute from unverified bodies.
+  - `payment_events` growth is not yet bounded as intended: up to about 200 MB a day from unverified bodies, and
+    more than 3 rows per misdirected signed message (B09d corrects and measures it).
 
 - Observability: OTel traces on bid path, Grafana dashboards + alerts from TDD §10.2.
 - Runbooks in `docs/runbooks/` (engine failover, payment mismatch, cancel a drop, restore backup).

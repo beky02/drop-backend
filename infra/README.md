@@ -124,6 +124,10 @@ risk entirely; that's a B12 decision.
 
 ## Payments (B09, ADR-015)
 
+- **Don't deploy as it is.** B09 merged partial (`docs/tasks/B09/report.md`). Whatever the flags say: the webhook
+  URLs store junk from anyone within their budgets (up to about 200 MB a day), so don't expose them before B09d.
+  The worker now refuses to start without `TELEBIRR_PRIVATE_KEY_PATH` and `TELEBIRR_PUBLIC_KEY_PATH`, which also
+  stops free-token grants and the nightly invariants.
 - **Ingress.** `/v1/webhooks/telebirr/*` takes connections from telebirr's addresses only (launch blocker,
   `docs/telebirr.md` Q3b), with a body limit of 8 KiB and a read timeout. The app's own budgets for unverified
   bodies are the backstop, and their global one can be spent by anyone who reaches the URL.

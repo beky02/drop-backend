@@ -25,7 +25,8 @@ Rules:
 - `debit()` is for flows without spend limits (admin adjustments); `credit()` for money in. `debit_many()` is
   several such debits of one wallet in two batches, for keys made in this transaction only (returns).
 - `spend(lock_wait_ms=…)` bounds the wait for the wallet alone, in the locking statement (B09 review R3: the bid
-  path passes 50 ms). When it runs out, 55P03 aborts the transaction (→ 503 + `Retry-After`).
+  path passes 50 ms). When it runs out, 55P03 aborts the transaction (→ 503 + `Retry-After`). It is per lock
+  wait, not per statement: a chain of writers makes it longer (B09c).
 - Lock order: drop → registration → **wallet** (`FOR UPDATE` here) → spend_counters → audit. Payments (ADR-015):
   **wallet** → topup_orders → return_refunds: call `lock_for_update` before locking an order.
 - `amount` is a positive `int` santim; the sign comes from the function. Types are checked per direction,

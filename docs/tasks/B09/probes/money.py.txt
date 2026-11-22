@@ -1,0 +1,94 @@
+"""My own checks of the money re-review's claims (throwaway copy). Each prints what it saw."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from sqlalchemy import text
+
+import app.modules.topups.refunds as refunds_mod
+from app.shared.db import tx
+from tests._payments import REFUND_HOOK, PayRig
+
+pytestmark = pytest.mark.slow
+
+
+async def returned(pay: PayRig) -> tuple[Any, Any]:
+    session, user = await pay.user()
+    await pay.credited(session, 5000)
+    await pay.returned(session, 5000)
+    (refund,) = await pay.refunds()
+    return user, refund
+
+
+async def says(pay: PayRig, refund: Any, status: str, **over: str) -> int:
+    body = pay.signed(await pay.refund_fields(refund, status, **over))
+    return (await pay.hook(body, REFUND_HOOK)).status_code
+
+
+async def saw(pay: PayRig, name: str, user: Any, *more: object) -> None:
+    (row,) = await pay.refunds()
+    at_telebirr = sum(order.refunded_santim for order in pay.mock.orders.values())
+    print("CHECK", name, *more, row.status, "code", row.failure_code, "stored", row.answer_state,
+          "reported", row.reported_paid_at is not None, "balance", await pay.balance(user),
+          "refunded at telebirr", at_telebirr, "cases", sorted(await pay.cases()),
+          "violations", await pay.violations(), flush=True)
+    pay.expect_violations = True
+
+
+async def test_h1_success_committed_not_applied(pay: PayRig) -> None:
+    user, refund = await returned(pay)
+    await pay.simulate("/simulate/refunds?mode=pending")
+    await pay.send_refunds()
+    await pay.simulate(f"/simulate/refund/{refund.id}?outcome=success&deliver=false")
+    async with tx(pay.engine) as conn:
+        await conn.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": user})
+        busy = await says(pay, refund, "SUCCEEDED")
+    stored = await pay.count("SELECT count(*) FROM payment_events WHERE reported_state = 'SUCCEEDED'")
+    later = await says(pay, refund, "FAILED", failureCode="NOT_PAID")
+    await saw(pay, "H1", user, busy, later, "success events stored", stored)
+
+
+async def crash(*_: object) -> None:
+    raise RuntimeError("the worker died")
+
+
+async def test_m1_stored_final_answer_stranded(pay: PayRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    user, refund = await returned(pay)
+    await pay.simulate("/simulate/refunds?mode=fail&code=NOT_PAID")
+    real = pay.api.telebirr.adapter.refund
+
+    async def overtaken(request: Any) -> Any:
+        await says(pay, refund, "PENDING")
+        monkeypatch.setattr(refunds_mod, "apply_answer", crash)
+        return await real(request)
+
+    pay.api.telebirr.adapter.refund = overtaken  # type: ignore[method-assign]
+    await pay.send_refunds()
+    monkeypatch.undo()
+    await pay.refunds_due()
+    await saw(pay, "M1", user, "due again", await pay.send_refunds())
+
+
+async def test_m2_newer_message_beats_stored_answer(pay: PayRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    user, refund = await returned(pay)
+    await pay.simulate("/simulate/refunds?mode=window")
+    monkeypatch.setattr(refunds_mod, "apply_answer", crash)
+    await pay.send_refunds()
+    monkeypatch.undo()
+    await saw(pay, "M2 stored", user)
+    await saw(pay, "M2 then notify", user, await says(pay, refund, "FAILED", failureCode="NOT_PAID"))
+
+
+async def test_r01_failed_notify_while_first_call_is_out(pay: PayRig) -> None:
+    user, refund = await returned(pay)
+    real = pay.api.telebirr.adapter.refund
+
+    async def overtaken(request: Any) -> Any:
+        await says(pay, refund, "FAILED", failureCode="NOT_PAID")
+        return await real(request)
+
+    pay.api.telebirr.adapter.refund = overtaken  # type: ignore[method-assign]
+    await pay.send_refunds()
+    await saw(pay, "R01", user)

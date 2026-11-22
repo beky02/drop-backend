@@ -1,7 +1,8 @@
 # B09 — second review of `task/B09`, at f1f63be (22 Nov 2026)
 
-**Status: not mergeable. Nothing from this round is fixed. §3 waits for the user's decision.** §4 needs no
-decision. Don't merge, don't sync contract 0.7.0 to drop-frontend, and keep `TOPUP_ENABLED` OFF.
+**Status: nothing from this round is fixed.** On 22 Nov 2026 the user chose to merge B09 as partial, flag-OFF
+code and split §3 and §4 into B09a–f (`report.md`); each decision is asked by its task. §5 is replaced by those
+tasks. Don't sync contract 0.7.0 to drop-frontend, and keep `TOPUP_ENABLED` OFF.
 
 The same four reviewers ran on the fixes for `review.md` (R1–R7, X1–X15): 50 findings, some of them shared.
 

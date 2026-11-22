@@ -3,7 +3,7 @@
 Nov 22, 2026 · B09 (plan D1–D26, revised by the reviews: `docs/tasks/B09/review.md` R1–R8, plan §10) ·
 Status: accepted, **not yet true of the code**: the second review (`docs/tasks/B09/review-2.md`) found that the
 reversal rule, fair claims, the 50 ms bid bound, "no work" for replays and the capacity figure below don't hold
-at f1f63be. Five decisions (R9–R13) are open.
+at f1f63be. Five decisions (R9–R13) are open: each is asked by its task, `docs/tasks/B09a` to `B09e`.
 
 ## Context
 TDD §2.2–2.3 and ADR-007: money comes in through telebirr orders confirmed by a signed notify, and goes back only
@@ -79,6 +79,7 @@ statement, so there is no extra round trip.
 - What isn't a notify of ours for that URL counts as unverified: forged, too large, another merchant, no notify
   type, or the other URL's kind. It is limited per address, per IPv6 /48 and overall, and only its first KiB is
   kept, with size and hash.
+- (Intended; not yet true for misdirected messages or for the work per copy: B09d.)
 - A signed message is stored at most 3 times, whatever bytes carry it. Later copies of a processed one do no
   work. A copy of one whose processing failed is processed from the first stored copy.
 - A payment notify that is old, future-dated or undated doesn't decide: the order is queried.

@@ -1,6 +1,10 @@
 # Contract changelog
 
 ## 0.7.0 — 2026-11-22
+> **Don't sync 0.7.0 to drop-frontend yet.** B09 merged partial. Some sentences here and in openapi.yaml are false
+> (replayed payment sheets, webhooks, the bid 503) and frontend guidance is missing. `docs/tasks/B09e/spec.md`
+> lists them and removes this note.
+
 Minor bump (README rule: breaking while < 1.0). B09 implements the wallet: top-ups, the telebirr webhooks, returns
 to telebirr, the balance and the history. All amounts below are santim.
 **Frontend:** regenerate types, then check every item marked **Frontend**.

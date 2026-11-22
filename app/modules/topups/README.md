@@ -1,8 +1,10 @@
 # modules/topups
 
 telebirr money in and out: top-up orders, both webhooks, reconciliation, settlement, returns as refunds
-(TDD §2.2–2.3, ADR-007, **ADR-015**). **Task:** B09 · **Status:** done against the mock; telebirr's real
-semantics are open (`docs/telebirr.md` Q2–Q5), and finance can't close a case yet (review R8).
+(TDD §2.2–2.3, ADR-007, **ADR-015**). **Task:** B09 · **Status: partial, not launch-ready.** A reversal can
+pay twice (B09a), reconciliation misses 5 minutes under load (B09b), webhook replays cost unbounded work (B09d)
+and finance can't close a case (B09f). telebirr's real semantics are open (`docs/telebirr.md` Q2–Q5). Keep
+`TOPUP_ENABLED` OFF.
 
 Other modules import only `app.modules.topups.interface`.
 

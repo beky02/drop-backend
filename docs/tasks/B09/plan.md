@@ -361,3 +361,8 @@ go back to the user (`review-2.md` R9, R10).
 | D36 | May a genuine success on the wrong URL be lost to a spent budget? | No: its word and its case are written before the limit. Both are idempotent, so copies add no rows. |
 | D37 | Evidence for orders PAID before 0007. | They have no reported state, and `payment_events` is append-only, so none is backfilled. Only dev databases can hold such rows: reseed them, or the nightly check reports `paid_without_evidence`. |
 | D38 | How often does the unverified-body alert fire? | Once per 10 minutes per API process. |
+
+## 11. The split (the user, 22 Nov 2026: "lets create all tasks and lets merge it")
+
+B09 merges as partial, flag-OFF code. What the second review found becomes B09a–f (`docs/tasks/B09a` to `B09f`):
+one decision per task asked at its plan, one reviewer pass each, and a time limit. `report.md` has the table.

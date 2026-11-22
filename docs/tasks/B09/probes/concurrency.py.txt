@@ -1,0 +1,173 @@
+"""My own checks of the concurrency re-review's claims (throwaway copy). Each prints what it saw."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+import uuid
+from typing import Any
+
+import pytest
+from sqlalchemy import text
+
+import app.modules.topups.reconcile as reconcile_mod
+from app.core.money import Santim
+from app.core.payments import check_lease_until, next_check_at
+from app.modules.topups import repo
+from app.modules.wallet import repo as wallet_repo
+from app.modules.wallet.interface import LedgerType, RefType, credit
+from app.shared.db import db_now_ms, tx
+from app.shared.ports import OrderStatus, TelebirrUnavailable
+from tests._db import insert_user
+from tests._payments import PayRig
+
+pytestmark = pytest.mark.slow
+
+DUE = (
+    "INSERT INTO topup_orders (id, user_id, amount_santim, status, created_at, next_check_at) "
+    "SELECT gen_random_uuid(), (CAST(:users AS uuid[]))[1 + n % cardinality(CAST(:users AS uuid[]))], 100, "
+    "'PENDING', date_trunc('milliseconds', clock_timestamp()) - interval '30 minutes', "
+    "date_trunc('milliseconds', clock_timestamp()) - interval '10 seconds' "
+    "FROM generate_series(1, CAST(:n AS int)) AS n"
+)
+HISTORY = (
+    "INSERT INTO topup_orders (id, user_id, amount_santim, status, created_at, paid_at) "
+    "SELECT gen_random_uuid(), (CAST(:users AS uuid[]))[1 + n % cardinality(CAST(:users AS uuid[]))], 100, "
+    "'PAID', date_trunc('milliseconds', clock_timestamp()) - interval '9 days', "
+    "date_trunc('milliseconds', clock_timestamp()) - interval '9 days' "
+    "FROM generate_series(1, 200000) AS n"
+)
+
+
+def say(*parts: object) -> None:
+    print("CHECK", *parts, flush=True)
+
+
+async def users_of(pay: PayRig, n: int) -> list[str]:
+    async with tx(pay.engine) as conn:
+        return [str(await insert_user(conn)) for _ in range(n)]
+
+
+async def test_n1_claim_with_ordinary_stats(pay: PayRig) -> None:
+    pay.expect_violations = True
+    users = await users_of(pay, 100)
+    await pay.as_superuser(HISTORY, users=users)
+    await pay.as_superuser(DUE, users=users, n=50)
+    await pay.as_superuser("ANALYZE topup_orders")
+    for n in (1000, 2000):
+        await pay.as_superuser(DUE, users=users, n=n if n == 1000 else 1000)
+        took = []
+        for _ in range(3):
+            try:
+                async with tx(pay.engine) as conn:
+                    await conn.execute(text("SET LOCAL statement_timeout = '15s'"))
+                    due = await db_now_ms(conn)
+                    began = time.monotonic()
+                    await repo.due_orders(conn, due, 1)
+                    took.append(round((time.monotonic() - began) * 1000))
+            except Exception as exc:
+                took.append(f"over 15000 ({type(exc).__name__})")
+        say("N1 due", n + 50, "ms per one-row claim", took)
+
+
+class Unpaid:
+    def __init__(self) -> None:
+        self.asked: list[uuid.UUID] = []
+
+    async def query_order(self, order_id: uuid.UUID) -> OrderStatus:
+        self.asked.append(order_id)
+        await asyncio.sleep(0.005)
+        return OrderStatus(order_id, "PENDING", 100, None, None)
+
+
+async def test_n2_fairness(pay: PayRig) -> None:
+    await pay.as_superuser(DUE, users=await users_of(pay, 25), n=1000)
+    session, _ = await pay.user()
+    victim = await pay.order(session)
+    await pay.age_order(victim, 121)  # due for 1 s: the newest due of all
+    port = Unpaid()
+    asked = await reconcile_mod.reconcile(pay.engine, port, timeout_ms=5000, concurrency=24)  # type: ignore[arg-type]
+    say("N2 victim asked as", port.asked.index(victim) + 1 if victim in port.asked else "never", "of", asked,
+        "(fair: 26 or better)")
+
+
+async def test_n3_wallet_wait_is_not_50_ms(pay: PayRig) -> None:
+    _, user = await pay.user()
+    await pay.fund(user, 100)
+    stop = asyncio.Event()
+
+    async def writer() -> None:
+        while not stop.is_set():
+            with contextlib.suppress(Exception):
+                async with tx(pay.engine) as conn:
+                    await wallet_repo.lock_wallet(conn, user)
+                    await asyncio.sleep(0.03)
+                    ref = uuid.uuid4()
+                    await credit(conn, user, Santim(1), LedgerType.TEST_CREDIT, RefType.TEST, ref, f"w:{ref}")
+
+    writers = [asyncio.create_task(writer()) for _ in range(6)]
+    await asyncio.sleep(0.5)
+    waits = []
+    for _ in range(20):
+        began = time.monotonic()
+        with contextlib.suppress(Exception):
+            async with tx(pay.engine) as conn:
+                began = time.monotonic()
+                await wallet_repo.lock_wallet(conn, user, wait_ms=50)
+        waits.append(round((time.monotonic() - began) * 1000))
+        await asyncio.sleep(0.05)
+    stop.set()
+    await asyncio.gather(*writers)
+    say("N3 waits with wait_ms=50", sorted(waits))
+
+
+def test_n4_deploy_plus_one_failure() -> None:
+    created, tick = 0, 1_000_000  # an order on the slow gap
+    answered_due = tick + 300
+    again = next_check_at(created, answered_due)
+    startup = tick + 220_000
+    lease = check_lease_until(startup, startup + 100, 5000)
+    next_tick = tick + 240_000 + 100
+    asked = next_tick if lease <= next_tick else next_tick + 60_000
+    say("N4 due again at +s", (again - tick) / 1000, "failed startup lease to +s", (lease - tick) / 1000,
+        "asked again at +s", (asked - tick) / 1000)
+
+
+async def test_n6_outage_is_silent(pay: PayRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    session, _ = await pay.user()
+    order = await pay.order(session)
+    await pay.age_order(order, 900)
+    alerts: list[str] = []
+    monkeypatch.setattr("sentry_sdk.capture_message", lambda message, **_: alerts.append(message))
+
+    class Down:
+        async def query_order(self, _: uuid.UUID) -> OrderStatus:
+            raise TelebirrUnavailable("down")
+
+    for _ in range(12):
+        await reconcile_mod.reconcile(pay.engine, Down(), timeout_ms=5000, concurrency=24)  # type: ignore[arg-type]
+        await pay.age_order(order, 60)
+    say("N6 12 minutes of outage, alerts", alerts)
+
+
+async def test_n7_one_failed_claim_ends_the_run(pay: PayRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    await pay.as_superuser(DUE, users=await users_of(pay, 12), n=12)
+    real: Any = repo.due_orders
+    calls = 0
+
+    async def flaky(*args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("one transient error")
+        return await real(*args)
+
+    monkeypatch.setattr(repo, "due_orders", flaky)
+    port = Unpaid()
+    try:
+        await reconcile_mod.reconcile(pay.engine, port, timeout_ms=5000, concurrency=2)  # type: ignore[arg-type]
+        ended = "returned"
+    except RuntimeError:
+        ended = "raised"
+    say("N7 one failed claim:", ended, "asked", len(port.asked), "of 12")

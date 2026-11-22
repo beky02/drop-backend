@@ -7,6 +7,9 @@ info:
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
     (see docs/tasks/B01/spec.md). The frontend generates its types from a copy of this file.
 
+    **0.7.0 is not ready for frontend sync:** B09 merged partial, and some of the wallet, webhook and bid-503 text
+    is being corrected (docs/tasks/B09e/spec.md).
+
     Conventions
     - Money is integer **santim** (1 ETB = 100 santim). Fields end in `Santim`.
     - Times are RFC 3339 UTC strings with milliseconds; durations are integer seconds or ms (suffix says which).
