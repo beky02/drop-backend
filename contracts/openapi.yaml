@@ -1,14 +1,17 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.7.0
+  version: 0.8.0
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
     (see docs/tasks/B01/spec.md). The frontend generates its types from a copy of this file.
 
-    **0.7.0 is not ready for frontend sync:** B09 merged partial, and some of the wallet, webhook and bid-503 text
-    is being corrected (docs/tasks/B09e/spec.md).
+    **0.8.0 is not ready for frontend sync:** some of the top-up, webhook and bid-503 text is still being corrected
+    (docs/tasks/B09e/spec.md).
+
+    **DROP never sends money to telebirr** (0.8.0, ADR-016): there is no return or payout. Refunds go into the DROP
+    balance.
 
     Conventions
     - Money is integer **santim** (1 ETB = 100 santim). Fields end in `Santim`.
@@ -56,8 +59,8 @@ info:
       limited by the per-drop rule), `POST /auth/telebirr` (per client IP), `POST /auth/refresh` (per session;
       unknown tokens per client IP; a reused token is never limited, so reuse detection always answers),
       `/me/*` writes (per user), joining/leaving a drop (per user), `POST /wallet/topups` (per user, and at most 5 new
-      orders in 15 minutes and 20 in an Addis Ababa day, so its `Retry-After` can be hours), `POST /wallet/returns`
-      (per user), webhook bodies that don't verify (per client IP, per IPv6 /48 and overall; a verified one is never
+      orders in 15 minutes and 20 in an Addis Ababa day, so its `Retry-After` can be hours),
+      webhook bodies that don't verify (per client IP, per IPv6 /48 and overall; a verified one is never
       limited) and `POST /live/ticket` (per user; without a session, per client IP). Values are server settings and
       may change without a contract bump.
     - `Cache-Control: no-store` on every response except anonymous `GET /drops` and `GET /drops/{dropId}`
@@ -328,7 +331,7 @@ paths:
       description: >-
         24h, 7d and 30d are breaks; 6m is the 6-month self-exclusion (6 calendar months, Addis time). A break
         never shortens an existing one (`breakUntil` is the later of the two) and can't be ended early. While it
-        lasts, join, bid and top-up return 409 `ON_BREAK` with `breakUntil` (returns still work).
+        lasts, join, bid and top-up return 409 `ON_BREAK` with `breakUntil`.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -623,7 +626,7 @@ paths:
         "503":
           description: >-
             INTERNAL: briefly busy. Nothing was changed or stored. Besides a busy drop this includes the bidder's
-            own wallet being busy with another operation of theirs (a top-up arriving, a return): a bid never makes
+            own wallet being busy with another operation of theirs (a top-up being credited, a refund): a bid never makes
             the other bidders wait for that. Retry with the same Idempotency-Key.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
@@ -728,8 +731,8 @@ paths:
       description: >-
         The caller's own entries, newest first, 50 a page. Omit `cursor` for the first page and pass `nextCursor`
         back unchanged for the next (treat it as opaque); entries added meanwhile never shift the pages. `label` is
-        in the user's saved locale (am, en; om gets English for now). A top-up that wasn't credited, and its refund
-        to telebirr, never appear here.
+        in the user's saved locale (am, en; om gets English for now). A top-up waiting for room appears only
+        when it is credited (`Wallet.waitingTopupSantim` until then).
       parameters:
         - name: cursor
           in: query
@@ -765,15 +768,18 @@ paths:
       summary: Create a telebirr top-up order (B2/B3)
       description: >-
         Creates an order and returns the payload for the telebirr payment sheet. The sheet can be paid until
-        `payableUntil` (15 minutes after the order was created). Nothing is credited here and the client never
-        decides success: after the sheet closes, poll `GET /wallet/topups/{orderId}`. The balance is credited when
-        telebirr confirms the payment, by its notify or, for 24 hours after the order was created, normally within
-        5 minutes by the server asking telebirr (later: by the daily settlement check). There is no live event:
-        refetch `GET /wallet`, and send `sub` again in a live drop to refresh `you`. **Cap:** the amount must fit
-        `Wallet.topupRoomSantim`, and that is checked again when the payment arrives: a payment that no longer fits
-        is not credited (`notCreditedReason`). **Final phase:** while the user is registered in a drop that is LIVE
-        or PAUSED in the last of its `phases` (the whole drop if it has one), every top-up of that user is refused,
-        on any screen; an order created earlier is still credited.
+        `payableUntil` (15 minutes after the order was created). **A top-up can't be returned to telebirr:** say so
+        before the sheet opens. Nothing is credited here and the client never decides success: after the sheet
+        closes, poll `GET /wallet/topups/{orderId}`. The balance is credited when telebirr confirms the payment, by
+        its notify or, for 24 hours after the order was created, normally within 5 minutes by the server asking
+        telebirr (later: by the daily settlement check). There is no live event: refetch `GET /wallet`, and send
+        `sub` again in a live drop to refresh `you`. **Cap:** the amount must fit `Wallet.topupRoomSantim`. An open
+        order holds its amount of that room until telebirr closes it or it is 20 minutes old, so after a failed
+        attempt to open the sheet retry with the same key instead of creating another. A payment that no longer
+        fits when it arrives (a drop's refund came in meanwhile) waits: PAID with `notCreditedReason`, and it is
+        credited automatically once the balance has room. **Final phase:** while the user is registered in a drop
+        that is LIVE or PAUSED in the last of its `phases` (the whole drop if it has one), every top-up of that
+        user is refused, on any screen; an order created earlier is still credited.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -805,8 +811,8 @@ paths:
           description: >-
             FLAG_OFF (top-ups are switched off) | EXCLUDED | ON_BREAK (with breakUntil) |
             TOPUP_CLOSED_FINAL_PHASE (registered in a drop that is in its final phase) | BALANCE_CAP (more than
-            `Wallet.topupRoomSantim`). Checked for a new order and again on every retry that would hand out a
-            payload. No money moved and no payload was handed out.
+            `Wallet.topupRoomSantim`, which open orders use up too). Checked for a new order and again on every
+            retry that would hand out a payload (a retry doesn't count its own order). No money moved and no payload was handed out.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -861,99 +867,6 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
           description: VALIDATION (orderId is not a UUID)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-
-  /wallet/returns:
-    post:
-      tags: [wallet]
-      summary: Return unused balance to telebirr (refunds newest top-ups first)
-      description: >-
-        Takes the amount off the balance at once and refunds the user's own paid top-ups, newest first: one refund,
-        and one `RETURN_TO_TELEBIRR_DEBIT` ledger line, per top-up used, at most 20 top-ups per return
-        (`Wallet.refundableSantim` already allows for that: return again for more). An amount under 100 is accepted
-        only if it is exactly `refundableSantim` (the last remainder). A refund that certainly failed comes back as
-        its own `RETURN_REVERSAL` line. One that can't be settled automatically (too old to refund, or an unclear
-        answer from telebirr) keeps its debit, and the return stays PENDING until finance settles it. Until a
-        return finishes, its amount still counts against the balance cap (`topupRoomSantim`). Allowed on a break,
-        when excluded and with top-ups switched off. Keep the `returnId`: follow it with
-        `GET /wallet/returns/{returnId}` (nothing lists it).
-      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [amountSantim]
-              additionalProperties: false
-              properties:
-                amountSantim: { type: integer, minimum: 1, maximum: 200000 }
-      responses:
-        "202":
-          description: >-
-            Accepted; normally processed within 24 h. `status` is PENDING here: the refunds run afterwards. A retry with the
-            same Idempotency-Key returns this stored response again.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [returnId, status]
-                properties:
-                  returnId: { type: string, format: uuid }
-                  status: { type: string, enum: [PENDING, DONE, FAILED] }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-        "409":
-          description: >-
-            INSUFFICIENT_FUNDS (more than the balance, with shortfallSantim) | INSUFFICIENT_REFUNDABLE (within the
-            balance, but more than the user's top-ups can take back: see `Wallet.refundableSantim`). Nothing moved.
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-        "422":
-          description: >-
-            VALIDATION (amountSantim outside 1..200000, under 100 without being exactly `refundableSantim`, or the
-            Idempotency-Key rules)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-        "429": { $ref: "#/components/responses/RateLimited" }
-        "503": { $ref: "#/components/responses/Busy" }
-
-  /wallet/returns/{returnId}:
-    parameters:
-      - name: returnId
-        in: path
-        required: true
-        schema: { type: string, format: uuid }
-    get:
-      tags: [wallet]
-      summary: Follow a return to telebirr
-      responses:
-        "200":
-          description: The return
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/WalletReturn" }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-        "404":
-          description: NOT_FOUND (no such return of this user)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-        "422":
-          description: VALIDATION (returnId is not a UUID)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1129,7 +1042,7 @@ paths:
         Called by telebirr, not by clients: no session, consent or Idempotency-Key. An order is credited at most once. A signed message is
         stored as received for its first 3 copies; later copies of one that was processed answer its 200 again
         without work. A signed message this API can't act on (an unknown order, another amount) is stored, flagged to finance and
-        answered 200. A body that doesn't verify, is over 8 KiB (never verified), or isn't a notify of this kind for
+        answered 200. A body that doesn't verify, is over 8 KiB (never verified), or isn't a payment notify for
         this merchant, counts as unverified: its first KiB is stored, with its size and hash if it was read whole.
       security: []
       requestBody:
@@ -1149,52 +1062,7 @@ paths:
         "429":
           description: >-
             RATE_LIMITED: too many unverified bodies (from this address, its network or overall). The body isn't
-            stored. A verified message is never limited; a signed one sent to the other kind's URL is flagged to
-            finance before this limit, so that telebirr's word of a refund can't be lost to it.
-          headers:
-            Retry-After: { $ref: "#/components/headers/RetryAfter" }
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-        "503":
-          description: >-
-            INTERNAL: briefly busy. The message may have been stored, but nothing was applied: send it again.
-          headers:
-            Retry-After: { $ref: "#/components/headers/RetryAfter" }
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-
-  /webhooks/telebirr/refund:
-    post:
-      tags: [webhooks]
-      summary: telebirr refund notify (signature verified, stored raw, idempotent)
-      description: >-
-        Called by telebirr, not by clients: no session, consent or Idempotency-Key. A refund is finished at most once. A signed message is
-        stored as received for its first 3 copies; later copies of one that was processed answer its 200 again
-        without work. A signed message this API can't act on (an unknown refund, another amount) is stored, flagged to finance and
-        answered 200. A body that doesn't verify, is over 8 KiB (never verified), or isn't a notify of this kind for
-        this merchant, counts as unverified: its first KiB is stored, with its size and hash if it was read whole.
-      security: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { type: object, additionalProperties: true }
-      responses:
-        "200": { description: "Processed (only after commit); empty body" }
-        "400":
-          description: >-
-            VALIDATION: unverified (see above), signed but malformed, or the body didn't arrive within a few
-            seconds. Not processed. Stored if it arrived (a signed one for its first 3 copies).
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
-        "429":
-          description: >-
-            RATE_LIMITED: too many unverified bodies (from this address, its network or overall). The body isn't
-            stored. A verified message is never limited; a signed one sent to the other kind's URL is flagged to
-            finance before this limit, so that telebirr's word of a refund can't be lost to it.
+            stored. A verified payment notify is never limited.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -1513,7 +1381,6 @@ components:
         - CANNOT_LEAVE_PAID
         - BALANCE_CAP
         - TOPUP_CLOSED_FINAL_PHASE
-        - INSUFFICIENT_REFUNDABLE
         - LADDER_INVALID
         - NEEDS_APPROVAL
         - CONSENT_REQUIRED
@@ -1616,13 +1483,13 @@ components:
           format: date-time
           description: >-
             End of a break or of the 6-month self-exclusion (both from POST /me/break), while in the future.
-            Join, bid and top-up answer 409 ON_BREAK until then (returns still work).
+            Join, bid and top-up answer 409 ON_BREAK until then.
         excludedUntil:
           type: [string, "null"]
           format: date-time
           description: >-
             End of an exclusion set by DROP operations (never by POST /me/break), while in the future. Join,
-            top-up and bid answer 409 EXCLUDED until then (returns still work).
+            top-up and bid answer 409 EXCLUDED until then.
         freeTokens: { type: integer }
 
     Phase:
@@ -1774,7 +1641,7 @@ components:
     Wallet:
       type: object
       required:
-        [balanceSantim, balanceCapSantim, freeTokens, todaySpentSantim, dailyLimitSantim, refundableSantim,
+        [balanceSantim, balanceCapSantim, freeTokens, todaySpentSantim, dailyLimitSantim, waitingTopupSantim,
          topupRoomSantim]
       properties:
         balanceSantim: { type: integer }
@@ -1782,25 +1649,26 @@ components:
           type: integer
           example: 100000
           description: >-
-            Cap on new money (top-ups, admin credits). Refunds and reversals of money the user already had
+            Cap on new money (top-ups, admin credits). Refunds of money the user already had
             may push balanceSantim above it (hard ceiling 200000), so never assume balanceSantim <= cap:
             clamp progress bars. The room for a top-up is `topupRoomSantim`, not "cap - balance".
         freeTokens: { type: integer }
         todaySpentSantim: { type: integer }
         dailyLimitSantim: { type: integer }
-        refundableSantim:
+        waitingTopupSantim:
           type: integer
           minimum: 0
           description: >-
-            The most one `POST /wallet/returns` accepts now: the smaller of the balance and what the newest 20
-            returnable top-ups can take back. Returns under way count as used; a top-up telebirr refused to refund
-            isn't returnable until finance clears it.
+            Paid top-ups waiting for room under the cap (`TopupOrder.notCreditedReason`). Not in balanceSantim and
+            can't be spent yet: show it as "paid, waiting". Each is added whole, automatically, normally within
+            about 10 seconds of the balance having room for it (not one that telebirr refunded from its side:
+            finance settles that).
         topupRoomSantim:
           type: integer
           minimum: 0
           description: >-
-            The most a new top-up may be now: the cap minus the balance and minus returns that haven't finished.
-            Top-ups start at 100: below that, hide them.
+            The most a new top-up may be now: the cap minus the balance, minus waitingTopupSantim and minus open
+            top-ups (PENDING and under 20 minutes old). Top-ups start at 100: below that, hide them.
 
     LedgerEntry:
       type: object
@@ -1810,7 +1678,7 @@ components:
         type:
           type: string
           enum: [TOPUP_CREDIT, ENTRY_FEE_DEBIT, ENTRY_FEE_REFUND, BID_DEBIT, DROP_CANCEL_REFUND, DISPUTE_REFUND,
-                 RETURN_TO_TELEBIRR_DEBIT, RETURN_REVERSAL, ADMIN_ADJUSTMENT, TEST_CREDIT]
+                 ADMIN_ADJUSTMENT, TEST_CREDIT]
         amountSantim: { type: integer, description: Signed }
         balanceAfterSantim: { type: integer }
         createdAt: { type: string, format: date-time }
@@ -1833,7 +1701,7 @@ components:
           enum: [PENDING, PAID, FAILED, EXPIRED]
           description: >-
             PAID is final. FAILED and EXPIRED can still become PAID (telebirr may confirm late): then credited, or
-            not if it no longer fits the cap (`notCreditedReason`). PENDING can last up to 24 hours for an unpaid
+            waiting if it doesn't fit the cap (`notCreditedReason`). PENDING can last up to 24 hours for an unpaid
             order, and until finance settles a payment that needs a look: poll with backoff for a few minutes, then
             stop without saying it failed.
         payableUntil:
@@ -1848,36 +1716,14 @@ components:
             paid; always null from `GET /wallet/topups/{orderId}`.
         balanceAfterSantim:
           type: [integer, "null"]
-          description: The balance right after this top-up was credited; null until then, or if it wasn't credited
+          description: The balance right after this top-up was credited; null until then, also while it waits for room
         notCreditedReason:
           type: [string, "null"]
           enum: [BALANCE_CAP, null]
           description: >-
-            Set only on a PAID order that was not credited because it didn't fit the cap: a refund of the whole
-            payment was requested from telebirr. If telebirr refuses it, finance settles it.
-
-    WalletReturn:
-      type: object
-      required: [returnId, status, amountSantim, returnedSantim, reversedSantim]
-      properties:
-        returnId: { type: string, format: uuid }
-        status:
-          type: string
-          enum: [PENDING, DONE, FAILED]
-          description: >-
-            DONE: every refund reached telebirr. FAILED: every refund has finished and at least one failed (others
-            may still have succeeded: see returnedSantim). PENDING: anything else, including a refund finance is
-            settling by hand, which has no time limit: after 24 h show "being processed, contact support" and stop
-            fast polling.
-        amountSantim: { type: integer }
-        returnedSantim: { type: integer, minimum: 0, description: Confirmed sent back to telebirr }
-        reversedSantim:
-          type: integer
-          minimum: 0
-          description: >-
-            Back in the DROP balance. A reversal waits while it would take the balance over 200000, and if telebirr
-            later reports the refund paid after all it is never booked (finance settles it): the sum of returned
-            and reversed can then stay below amountSantim.
+            Set only on a PAID order that waits for room under the cap: paid, not credited yet. It is credited
+            automatically, whole, once the balance has room, and this becomes null. It is never sent back to
+            telebirr.
 
     Claim:
       type: object

@@ -40,7 +40,8 @@ minute until 15 minutes, then every 3 minutes until 24 h. That includes FAILED a
 top-ups (PENDING, under 20 minutes old). Creates are serialised per user, and a retry doesn't count its own
 order. The committed sum is read before the balance, so a race can only refuse. **At payment** only the balance
 counts: what doesn't fit is WAITING, with a case, and the worker credits it once there is room, oldest first,
-whole, once. It never takes the wallet's lock for a payment that doesn't fit yet.
+whole, once. It never takes the wallet's lock for a payment that doesn't fit yet, and never credits one that
+settlement reported refunded by telebirr.
 
 **A bid never waits for money** (R3). While it holds the drop, a bid waits at most 50 ms for its bidder's wallet,
 then answers 503 with `Retry-After` and records nothing. The timeout is set and put back inside the locking

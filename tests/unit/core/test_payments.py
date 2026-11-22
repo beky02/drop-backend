@@ -1,4 +1,4 @@
-"""core/payments.py (B09): what a payment does to an order, what a refund answer does, when to ask again."""
+"""core/payments.py (B09, B09g): what a payment does to an order, what fills the cap, when to ask again."""
 
 from __future__ import annotations
 
@@ -12,38 +12,30 @@ from app.core.clock import Phase
 from app.core.money import Santim
 from app.core.payments import (
     EXPIRE_AFTER_MS,
-    FINAL_REFUSALS,
     NOTIFY_MAX_AGE_MS,
     NOTIFY_MAX_AHEAD_MS,
-    ORDER_NOT_FOUND,
     PAYABLE_FOR_MS,
-    UNKNOWN_CODE,
-    WINDOW_EXPIRED,
+    RESERVE_FOR_MS,
     cap_used,
     check_claim_budget_ms,
     check_lease_until,
     contradicts_paid,
+    credits_that_fit,
     decide_payment,
     expires,
     first_check_at,
     fits_under_cap,
     in_final_phase,
-    known_refund_code,
     new_order_wait_ms,
     new_orders_since,
     next_check_at,
     notify_is_fresh,
     payable,
     payable_until,
-    refund_outcome,
-    refund_retry_delay_ms,
-    refundable,
-    return_amount_allowed,
-    return_status,
+    reserves_since,
     settlement_days,
     topup_room,
 )
-from app.core.refunds import RefundableTopup
 
 S = Santim
 MIN = 60_000
@@ -56,13 +48,13 @@ HOUR = 60 * MIN
     [
         ("PENDING", "PAID", 5000, 0, "CREDIT"),
         ("PENDING", "PAID", 5000, 95_000, "CREDIT"),  # exactly to the cap
-        ("PENDING", "PAID", 5000, 95_001, "OVER_CAP"),  # plan D2
-        ("PENDING", "PAID", 5000, 150_000, "OVER_CAP"),  # already above it through refunds
+        ("PENDING", "PAID", 5000, 95_001, "WAIT"),  # plan D2
+        ("PENDING", "PAID", 5000, 150_000, "WAIT"),  # already above it through refunds
         ("FAILED", "PAID", 5000, 0, "CREDIT"),  # a late payment still lands
         ("EXPIRED", "PAID", 5000, 0, "CREDIT"),
-        ("FAILED", "PAID", 5000, 99_000, "OVER_CAP"),
+        ("FAILED", "PAID", 5000, 99_000, "WAIT"),
         ("PAID", "PAID", 5000, 0, "NOOP"),  # a repeat
-        ("PAID", "PAID", 5000, 99_999, "NOOP"),  # a repeat never turns into an over-cap refund
+        ("PAID", "PAID", 5000, 99_999, "NOOP"),  # a repeat never turns into a wait
         ("PAID", "FAILED", 5000, 0, "NOOP"),  # FAILED never overrides PAID
         ("PAID", "EXPIRED", 5000, 0, "NOOP"),
         ("PENDING", "FAILED", 5000, 0, "MARK_FAILED"),
@@ -98,20 +90,20 @@ def test_fits_under_cap() -> None:
         fits_under_cap(S(0), 1.0)  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------- the cap (review R2)
+# ---------------------------------------------------------------- the cap (ADR-016)
 @pytest.mark.parametrize(
-    ("balance", "outgoing", "used", "room"),
+    ("balance", "committed", "used", "room"),
     [
         (0, 0, 0, 100_000),
         (40_000, 30_000, 70_000, 30_000),
-        (0, 100_000, 100_000, 0),  # all of it on its way out still fills the cap (M-B1)
+        (0, 100_000, 100_000, 0),  # all of it waiting or open still fills the cap
         (99_999, 0, 99_999, 1),
         (150_000, 0, 150_000, 0),  # above the cap through refunds: no room, never negative
         (90_000, 20_000, 110_000, 0),
     ],
 )
-def test_cap_counts_money_on_its_way_out(balance: int, outgoing: int, used: int, room: int) -> None:
-    occupied = cap_used(S(balance), S(outgoing))
+def test_cap_counts_what_is_committed(balance: int, committed: int, used: int, room: int) -> None:
+    occupied = cap_used(S(balance), S(committed))
     assert occupied == used
     assert topup_room(occupied) == room
     if room:
@@ -127,127 +119,44 @@ def test_cap_int_only(args: tuple[Any, Any]) -> None:
         topup_room(1.0)  # type: ignore[arg-type]
 
 
-def test_cap_rejects_negative_outgoing() -> None:
+def test_cap_rejects_negative_committed() -> None:
     with pytest.raises(ValueError):
         cap_used(S(0), S(-1))
 
 
-# ---------------------------------------------------------------- refund_outcome (review R1)
-KNOWN, OTHER = "NOT_PAID", "DUPLICATE_REQUEST"
+# ---------------------------------------------------------------- waiting payments (ADR-016)
+@pytest.mark.parametrize(
+    ("balance", "waiting", "picked"),
+    [
+        (0, [], []),
+        (0, [100_000], [0]),
+        (1, [100_000], []),  # whole payments only
+        (95_000, [5000], [0]),  # exactly to the cap
+        (95_001, [5000], []),
+        (86_000, [30_000, 8000, 5000], [1, 2]),  # one too big doesn't block the smaller ones
+        (70_000, [30_000, 8000, 5000], [0]),  # oldest first: it took the room
+        (0, [40_000, 40_000, 40_000], [0, 1]),
+        (150_000, [100], []),  # above the cap through refunds
+    ],
+)
+def test_credits_that_fit(balance: int, waiting: list[int], picked: list[int]) -> None:
+    assert credits_that_fit(S(balance), [S(amount) for amount in waiting]) == picked
 
 
 @pytest.mark.parametrize(
-    ("state", "code", "status", "attempts", "seen", "expected"),
-    [
-        ("SUCCEEDED", None, "SENT", 1, False, "SUCCEEDED"),
-        ("SUCCEEDED", None, "SENT", 7, True, "SUCCEEDED"),
-        ("SUCCEEDED", None, "REVIEW", 2, False, "SUCCEEDED"),
-        ("PENDING", None, "SENT", 1, False, "WAIT"),  # processing: never sent again
-        ("PENDING", None, "SENT", 3, False, "WAIT"),
-        ("FAILED", KNOWN, "SENT", 1, False, "FAILED"),  # the only way to a reversal
-        ("FAILED", "EXCEEDS_REFUNDABLE", "SENT", 1, False, "FAILED"),
-        ("FAILED", KNOWN, "SENT", 2, False, "REVIEW"),  # an earlier attempt may have gone through
-        ("FAILED", KNOWN, "SENT", 5, False, "REVIEW"),  # M-H1: not even on telebirr's signed word
-        ("FAILED", KNOWN, "SENT", 1, True, "REVIEW"),  # M-H2: telebirr once said it paid
-        ("FAILED", OTHER, "SENT", 1, False, "REVIEW"),
-        ("FAILED", None, "SENT", 1, False, "REVIEW"),
-        ("FAILED", ORDER_NOT_FOUND, "SENT", 1, False, "REVIEW"),
-        ("FAILED", WINDOW_EXPIRED, "SENT", 1, False, "REVIEW"),
-        ("FAILED", KNOWN, "REVIEW", 1, False, "NOOP"),  # M-H3: REVIEW is sticky
-        ("FAILED", None, "REVIEW", 1, False, "NOOP"),
-        ("PENDING", None, "REVIEW", 1, False, "NOOP"),
-    ],
+    ("balance", "waiting", "error"),
+    [(0, [0], ValueError), (0, [-5], ValueError), (0, [1.0], TypeError), (1.0, [], TypeError)],
 )
-def test_refund_outcome(
-    state: Any, code: str | None, status: Any, attempts: int, seen: bool, expected: str
-) -> None:
-    got = refund_outcome(state, code, status=status, attempts=attempts, reversible=True, success_seen=seen)
-    assert got == expected
+def test_credits_that_fit_rejects_bad_input(balance: Any, waiting: list[Any], error: type[Exception]) -> None:
+    with pytest.raises(error):
+        credits_that_fit(balance, waiting)
 
 
-@pytest.mark.parametrize("status", ["QUEUED", "SUCCEEDED", "FAILED"])
-@pytest.mark.parametrize("state", ["SUCCEEDED", "FAILED", "PENDING"])
-def test_only_an_open_refund_takes_an_answer(status: Any, state: Any) -> None:
-    attempts = 0 if status == "QUEUED" else 1
-    got = refund_outcome(state, KNOWN, status=status, attempts=attempts, reversible=True, success_seen=False)
-    assert got == "NOOP"
-
-
-def test_over_cap_refund_never_fails_into_a_reversal() -> None:
-    """There is no debit to reverse: finance settles it."""
-    failed = refund_outcome("FAILED", KNOWN, status="SENT", attempts=1, reversible=False, success_seen=False)
-    assert failed == "REVIEW"
-    ok = refund_outcome("SUCCEEDED", None, status="SENT", attempts=1, reversible=False, success_seen=False)
-    assert ok == "SUCCEEDED"
-
-
-def test_window_is_not_a_final_refusal() -> None:
-    assert WINDOW_EXPIRED not in FINAL_REFUSALS
-    assert ORDER_NOT_FOUND not in FINAL_REFUSALS
-
-
-def test_refund_outcome_needs_an_attempt() -> None:
-    with pytest.raises(ValueError):
-        refund_outcome("FAILED", KNOWN, status="SENT", attempts=0, reversible=True, success_seen=False)
-
-
-@pytest.mark.parametrize(
-    ("raw", "stored"),
-    [
-        (None, None),
-        *((code, code) for code in sorted(FINAL_REFUSALS)),
-        (WINDOW_EXPIRED, WINDOW_EXPIRED),
-        (ORDER_NOT_FOUND, ORDER_NOT_FOUND),
-        ("ABEBE_KEBEDE", UNKNOWN_CODE),  # S-L3: a name shaped like a code
-        ("", UNKNOWN_CODE),
-        (UNKNOWN_CODE, UNKNOWN_CODE),
-    ],
-)
-def test_known_refund_code(raw: str | None, stored: str | None) -> None:
-    assert known_refund_code(raw) == stored
-    assert UNKNOWN_CODE not in FINAL_REFUSALS
-
-
-def test_refund_retry_delay() -> None:
-    got = [refund_retry_delay_ms(n) // 1000 for n in range(1, 10)]
-    assert got == [60, 120, 240, 480, 960, 1800, 1800, 1800, 1800]
-    assert refund_retry_delay_ms(10_000) == 1_800_000
-    with pytest.raises(ValueError):
-        refund_retry_delay_ms(0)
-
-
-# ---------------------------------------------------------------- return_status
-@pytest.mark.parametrize(
-    ("statuses", "expected"),
-    [
-        (["SUCCEEDED"], "DONE"),
-        (["SUCCEEDED", "SUCCEEDED"], "DONE"),
-        (["FAILED"], "FAILED"),
-        (["SUCCEEDED", "FAILED"], "FAILED"),
-        (["FAILED", "FAILED"], "FAILED"),
-        (["QUEUED"], "PENDING"),
-        (["SENT", "SUCCEEDED"], "PENDING"),
-        (["REVIEW", "FAILED"], "PENDING"),  # finance hasn't settled it
-        (["FAILED", "QUEUED"], "PENDING"),
-    ],
-)
-def test_return_status(statuses: list[Any], expected: str) -> None:
-    assert return_status(statuses) == expected
-
-
-def test_return_status_needs_refunds() -> None:
-    with pytest.raises(ValueError):
-        return_status([])
-
-
-# ---------------------------------------------------------------- refundable
-def test_refundable() -> None:
-    tops = [RefundableTopup("T2", S(10_000), S(6000)), RefundableTopup("T1", S(5000), S(0))]
-    assert refundable(S(20_000), tops) == 9000
-    assert refundable(S(700), tops) == 700
-    assert refundable(S(700), []) == 0
+def test_open_topup_reserves_for_20_minutes() -> None:
+    assert RESERVE_FOR_MS == 20 * MIN == PAYABLE_FOR_MS + 5 * MIN
+    assert reserves_since(50 * MIN) == 30 * MIN
     with pytest.raises(TypeError):
-        refundable(S(700), [RefundableTopup("T", 1.0, S(0))])  # type: ignore[arg-type]
+        reserves_since(1.0)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------- when to ask telebirr (D1, R4, X1)
@@ -373,15 +282,6 @@ def test_new_orders_since() -> None:
     midnight = NOON - 12 * HOUR
     assert new_orders_since(NOON) == midnight
     assert new_orders_since(midnight + 5 * MIN) == midnight - 10 * MIN  # the 15 minutes reach into yesterday
-
-
-@pytest.mark.parametrize(
-    ("amount", "most", "allowed"),
-    [(100, 100, True), (500, 70, True), (70, 70, True), (69, 70, False), (70, 500, False), (0, 0, False)],
-)
-def test_return_amount_allowed(amount: int, most: int, allowed: bool) -> None:
-    """R7. An amount of 100 or more passes here: whether it is too much is the allocation's answer."""
-    assert return_amount_allowed(S(amount), S(most)) is allowed
 
 
 @pytest.mark.parametrize("bad", [{"window_max": 0, "day_max": 20}, {"window_max": 5, "day_max": 0}])

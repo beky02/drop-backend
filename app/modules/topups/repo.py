@@ -1,6 +1,6 @@
-"""SQL for the tables modules/topups owns: `topup_orders`, `payment_events`, `wallet_returns`,
-`return_refunds`, `finance_cases`, `settlement_items`, `webhook_messages`. Fixed statements only (bandit
-B608). Never `wallets` or `ledger_entries` (modules/wallet).
+"""SQL for the tables modules/topups owns: `topup_orders`, `payment_events`, `finance_cases`,
+`settlement_items`, `webhook_messages`. Fixed statements only (bandit B608). Never `wallets` or
+`ledger_entries` (modules/wallet). `wallet_returns` and `return_refunds` are retired (0008): nothing here.
 
 Every SUM is cast to bigint: money never arrives in Python as a Decimal (rule 1).
 """
@@ -17,25 +17,8 @@ from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 _ORDER_SELECT: Final = (
-    "SELECT id, user_id, amount_santim, status, telebirr_trade_no, refunded_santim, created_at, paid_at, "
+    "SELECT id, user_id, amount_santim, status, telebirr_trade_no, created_at, paid_at, "
     "client_key, request_hash, credit_outcome, next_check_at FROM topup_orders "
-)
-_REFUND_SELECT: Final = (
-    "SELECT id, kind, return_id, order_id, user_id, amount_santim, status, attempts, reversal_entry_id, "
-    "telebirr_refund_no, waiting_since, reported_paid_at, answer_event_id, answer_state, answer_code "
-    "FROM return_refunds "
-)
-# An order's room is used by every refund that hasn't certainly failed. One telebirr once reported paid never
-# certainly failed (review R1).
-_ROOM_SELECT: Final = (
-    "SELECT o.id, o.amount_santim, used.santim AS committed_santim FROM topup_orders o "
-    "CROSS JOIN LATERAL (SELECT coalesce(sum(r.amount_santim), 0)::bigint AS santim FROM return_refunds r "
-    "WHERE r.order_id = o.id AND (r.status <> 'FAILED' OR r.reported_paid_at IS NOT NULL)) used "
-)
-# Returns draw on credited orders that telebirr hasn't refused to refund, newest payment first (plan D13).
-_RETURNABLE: Final = (
-    "o.status = 'PAID' AND o.credit_outcome = 'CREDITED' AND o.refunds_blocked_at IS NULL "
-    "AND o.refunded_santim < o.amount_santim AND o.amount_santim > used.santim "
 )
 
 # ---------------------------------------------------------------- orders
@@ -89,28 +72,33 @@ _OLDEST_DUE: Final = text(
     "SELECT min(next_check_at) FROM topup_orders "
     "WHERE next_check_at IS NOT NULL AND next_check_at <= :due AND status <> 'PAID'"
 )
-_ROOMS: Final = text(
-    _ROOM_SELECT
-    + "WHERE o.user_id = :u AND "
-    + _RETURNABLE
-    + "ORDER BY o.paid_at DESC, o.id DESC LIMIT :limit"
+# Each half has its partial index (0008). One order can't be in both: WAITING is PAID.
+_COMMITTED: Final = text(
+    "SELECT (SELECT coalesce(sum(amount_santim), 0) FROM topup_orders "
+    "WHERE user_id = :u AND credit_outcome = 'WAITING')::bigint AS waiting, "
+    "(SELECT coalesce(sum(amount_santim), 0) FROM topup_orders "
+    "WHERE user_id = :u AND status = 'PENDING' AND created_at > :since "
+    "AND id IS DISTINCT FROM CAST(:exclude AS uuid))::bigint AS reserved"
 )
-# The lock and the room are two statements on purpose: the room must be read after the lock, in a fresh
-# READ COMMITTED snapshot.
-_LOCK_ORDERS: Final = text(
-    "SELECT id FROM topup_orders WHERE id = ANY(:ids) ORDER BY paid_at DESC, id DESC FOR UPDATE"
+# To be credited: waiting, and telebirr's settlement hasn't reported that order refunded from its side (it
+# would be paid twice: that one is finance's). Both lists are the same, the second one locked.
+_WAITING: Final = text(
+    "SELECT o.id, o.amount_santim FROM topup_orders o WHERE o.user_id = :u AND o.credit_outcome = 'WAITING' "
+    "AND NOT EXISTS (SELECT 1 FROM settlement_items i WHERE i.kind = 'REFUND' AND i.subject_id = o.id) "
+    "ORDER BY o.paid_at, o.id"
 )
-_ROOMS_OF: Final = text(
-    _ROOM_SELECT + "WHERE o.id = ANY(:ids) AND " + _RETURNABLE + "ORDER BY o.paid_at DESC, o.id DESC"
+_LOCK_WAITING: Final = text(
+    "SELECT o.id, o.amount_santim FROM topup_orders o WHERE o.user_id = :u AND o.credit_outcome = 'WAITING' "
+    "AND NOT EXISTS (SELECT 1 FROM settlement_items i WHERE i.kind = 'REFUND' AND i.subject_id = o.id) "
+    "ORDER BY o.paid_at, o.id FOR UPDATE OF o"
 )
-_OUTGOING: Final = text(
-    "SELECT coalesce(sum(amount_santim), 0)::bigint FROM return_refunds WHERE user_id = :u "
-    "AND kind = 'RETURN' AND status <> 'SUCCEEDED' AND reversal_entry_id IS NULL AND reported_paid_at IS NULL"
+_MARK_CREDITED: Final = text(
+    "UPDATE topup_orders SET credit_outcome = 'CREDITED' WHERE id = :id AND credit_outcome = 'WAITING'"
 )
-_BLOCK_REFUNDS: Final = text(
-    "UPDATE topup_orders SET refunds_blocked_at = :now WHERE id = :id AND refunds_blocked_at IS NULL"
+_USERS_WAITING: Final = text(
+    "SELECT DISTINCT user_id FROM topup_orders WHERE credit_outcome = 'WAITING' "
+    "AND (CAST(:after AS uuid) IS NULL OR user_id > CAST(:after AS uuid)) ORDER BY user_id LIMIT :limit"
 )
-_ADD_REFUNDED: Final = text("UPDATE topup_orders SET refunded_santim = refunded_santim + :a WHERE id = :id")
 
 # ---------------------------------------------------------------- payment_events
 _INSERT_EVENT: Final = text(
@@ -134,64 +122,6 @@ _MARK_PROCESSED: Final = text(
     "WHERE route = :r AND digest = :d AND processed_at IS NULL"
 )
 
-# ---------------------------------------------------------------- returns and refunds
-_INSERT_RETURN: Final = text(
-    "INSERT INTO wallet_returns (id, user_id, amount_santim, created_at) VALUES (:id, :u, :a, :now)"
-)
-_USER_RETURN: Final = text("SELECT id, amount_santim FROM wallet_returns WHERE id = :id AND user_id = :u")
-_INSERT_REFUND: Final = text(
-    "INSERT INTO return_refunds (id, kind, return_id, order_id, user_id, amount_santim, created_at, "
-    "next_attempt_at) VALUES (:id, :k, :r, :o, :u, :a, :now, :now)"
-)
-_REFUNDS_OF_RETURN: Final = text(_REFUND_SELECT + "WHERE return_id = :r")
-_REFUND: Final = text(_REFUND_SELECT + "WHERE id = :id")
-_LOCK_REFUND: Final = text(_REFUND_SELECT + "WHERE id = :id FOR UPDATE")
-# Not while telebirr is processing it, and not once telebirr has said it paid (review R1).
-_DUE_REFUNDS: Final = text(
-    _REFUND_SELECT + "WHERE status IN ('QUEUED','SENT') AND next_attempt_at <= :due "
-    "AND waiting_since IS NULL AND reported_paid_at IS NULL "
-    "ORDER BY next_attempt_at LIMIT :limit FOR UPDATE SKIP LOCKED"
-)
-_CLAIM_REFUND: Final = text(
-    "UPDATE return_refunds SET status = 'SENT', attempts = :n, next_attempt_at = :next WHERE id = :id"
-)
-_POSTPONE_REFUND: Final = text("UPDATE return_refunds SET next_attempt_at = :next WHERE id = :id")
-_STORE_ANSWER: Final = text(
-    "UPDATE return_refunds SET answer_event_id = :e, answer_state = :state, answer_code = :code, "
-    "telebirr_refund_no = coalesce(telebirr_refund_no, :no) WHERE id = :id AND status = 'SENT'"
-)
-_WAIT: Final = text(
-    "UPDATE return_refunds SET waiting_since = coalesce(waiting_since, :now), answer_event_id = :e, "
-    "answer_state = 'PENDING', answer_code = NULL, "
-    "telebirr_refund_no = coalesce(telebirr_refund_no, :no) WHERE id = :id"
-)
-_FINISH_REFUND: Final = text(
-    "UPDATE return_refunds SET status = :s, telebirr_refund_no = coalesce(telebirr_refund_no, :no), "
-    "failure_code = coalesce(failure_code, :code), finished_at = :at, answer_event_id = :e, "
-    "answer_state = :state, answer_code = :code WHERE id = :id"
-)
-_HOLD_FOR_REVIEW: Final = text(
-    "UPDATE return_refunds SET status = 'REVIEW' WHERE id = :id AND status = 'SENT'"
-)
-_REPORT_PAID: Final = text(
-    "UPDATE return_refunds SET reported_paid_at = :now, reported_paid_event_id = :e "
-    "WHERE id = :id AND reported_paid_at IS NULL"
-)
-_SET_REVERSAL: Final = text("UPDATE return_refunds SET reversal_entry_id = :e WHERE id = :id")
-# `next_attempt_at` rotates the waiting reversals, so blocked ones never starve the rest (review X4).
-_UNREVERSED: Final = text(
-    "SELECT id FROM return_refunds WHERE kind = 'RETURN' AND status = 'FAILED' "
-    "AND reversal_entry_id IS NULL AND reported_paid_at IS NULL ORDER BY next_attempt_at, id LIMIT :limit"
-)
-# A SENT one with no answer left to apply always goes to finance. Anything else gets one case.
-_OVERDUE: Final = text(
-    "SELECT r.id, r.order_id, r.user_id, r.amount_santim FROM return_refunds r "
-    "WHERE r.status IN ('QUEUED','SENT') AND r.created_at <= :before AND ("
-    "(r.status = 'SENT' AND (r.answer_state IS NULL OR r.waiting_since IS NOT NULL)) "
-    "OR NOT EXISTS (SELECT 1 FROM finance_cases c WHERE c.kind = :kind AND c.subject_id = r.id)) "
-    "ORDER BY r.id LIMIT :limit"
-)
-
 # ---------------------------------------------------------------- finance_cases, settlement_items
 _INSERT_CASE: Final = text(
     "INSERT INTO finance_cases (id, kind, subject_id, user_id, amount_santim, code) "
@@ -210,14 +140,6 @@ _PAYMENTS_UNSETTLED: Final = text(
     "AND i.amount_santim = o.amount_santim) "
     "AND NOT EXISTS (SELECT 1 FROM finance_cases c WHERE c.kind = :kind AND c.subject_id = o.id) "
     "ORDER BY o.id LIMIT :limit"
-)
-_REFUNDS_UNSETTLED: Final = text(
-    "SELECT r.id, r.user_id, r.amount_santim FROM return_refunds r "
-    "WHERE r.status = 'SUCCEEDED' AND r.finished_at < :before "
-    "AND NOT EXISTS (SELECT 1 FROM settlement_items i WHERE i.kind = 'REFUND' AND i.subject_id = r.id "
-    "AND i.amount_santim = r.amount_santim) "
-    "AND NOT EXISTS (SELECT 1 FROM finance_cases c WHERE c.kind = :kind AND c.subject_id = r.id) "
-    "ORDER BY r.id LIMIT :limit"
 )
 
 
@@ -326,30 +248,30 @@ async def orders_since(
     return [r.created_at for r in rows]
 
 
-async def rooms(conn: AsyncConnection, user_id: uuid.UUID, limit: int) -> list[Row[Any]]:
-    """The newest `limit` orders with room to return, and how much of each is used."""
-    return list((await conn.execute(_ROOMS, {"u": user_id, "limit": limit})).all())
+async def committed(
+    conn: AsyncConnection, user_id: uuid.UUID, reserved_since: datetime, exclude: uuid.UUID | None
+) -> Row[Any]:
+    """`waiting`: paid and waiting for room. `reserved`: still open, so maybe about to be paid."""
+    params = {"u": user_id, "since": reserved_since, "exclude": exclude}
+    return (await conn.execute(_COMMITTED, params)).one()
 
 
-async def lock_orders(conn: AsyncConnection, order_ids: Sequence[uuid.UUID]) -> None:
-    (await conn.execute(_LOCK_ORDERS, {"ids": list(order_ids)})).all()
+async def waiting(conn: AsyncConnection, user_id: uuid.UUID) -> list[Row[Any]]:
+    """Paid and waiting for room, oldest payment first."""
+    return list((await conn.execute(_WAITING, {"u": user_id})).all())
 
 
-async def rooms_of(conn: AsyncConnection, order_ids: Sequence[uuid.UUID]) -> list[Row[Any]]:
-    return list((await conn.execute(_ROOMS_OF, {"ids": list(order_ids)})).all())
+async def lock_waiting(conn: AsyncConnection, user_id: uuid.UUID) -> list[Row[Any]]:
+    """The caller holds the wallet lock already."""
+    return list((await conn.execute(_LOCK_WAITING, {"u": user_id})).all())
 
 
-async def outgoing(conn: AsyncConnection, user_id: uuid.UUID) -> int:
-    """Returns on their way out that could still come back: they keep their room under the cap (review R2)."""
-    return int((await conn.execute(_OUTGOING, {"u": user_id})).scalar_one())
+async def mark_credited(conn: AsyncConnection, order_id: uuid.UUID) -> None:
+    await conn.execute(_MARK_CREDITED, {"id": order_id})
 
 
-async def block_refunds(conn: AsyncConnection, order_id: uuid.UUID, now: datetime) -> None:
-    await conn.execute(_BLOCK_REFUNDS, {"id": order_id, "now": now})
-
-
-async def add_refunded(conn: AsyncConnection, order_id: uuid.UUID, amount: int) -> None:
-    await conn.execute(_ADD_REFUNDED, {"id": order_id, "a": amount})
+async def users_waiting(conn: AsyncConnection, after: uuid.UUID | None, limit: int) -> list[uuid.UUID]:
+    return [row.user_id for row in await conn.execute(_USERS_WAITING, {"after": after, "limit": limit})]
 
 
 # ---------------------------------------------------------------- payment_events
@@ -404,147 +326,6 @@ async def mark_processed(conn: AsyncConnection, route: str, digest: bytes) -> No
     await conn.execute(_MARK_PROCESSED, {"r": route, "d": digest})
 
 
-# ---------------------------------------------------------------- returns and refunds
-async def insert_return(
-    conn: AsyncConnection, return_id: uuid.UUID, user_id: uuid.UUID, amount: int, now: datetime
-) -> None:
-    await conn.execute(_INSERT_RETURN, {"id": return_id, "u": user_id, "a": amount, "now": now})
-
-
-async def user_return(conn: AsyncConnection, user_id: uuid.UUID, return_id: uuid.UUID) -> Row[Any] | None:
-    return (await conn.execute(_USER_RETURN, {"id": return_id, "u": user_id})).first()
-
-
-async def insert_refund(
-    conn: AsyncConnection,
-    *,
-    refund_id: uuid.UUID,
-    kind: str,
-    return_id: uuid.UUID | None,
-    order_id: uuid.UUID,
-    user_id: uuid.UUID,
-    amount: int,
-    now: datetime,
-) -> None:
-    params = {
-        "id": refund_id,
-        "k": kind,
-        "r": return_id,
-        "o": order_id,
-        "u": user_id,
-        "a": amount,
-        "now": now,
-    }
-    await conn.execute(_INSERT_REFUND, params)
-
-
-async def insert_return_refunds(
-    conn: AsyncConnection,
-    *,
-    return_id: uuid.UUID,
-    user_id: uuid.UUID,
-    parts: Sequence[tuple[uuid.UUID, uuid.UUID, int]],
-    now: datetime,
-) -> None:
-    """A return's refunds in one batch: `(refund_id, order_id, amount)` each (review R3)."""
-    rows = [
-        {"id": refund_id, "k": "RETURN", "r": return_id, "o": order_id, "u": user_id, "a": amount, "now": now}
-        for refund_id, order_id, amount in parts
-    ]
-    await conn.execute(_INSERT_REFUND, rows)
-
-
-async def refunds_of_return(conn: AsyncConnection, return_id: uuid.UUID) -> list[Row[Any]]:
-    return list((await conn.execute(_REFUNDS_OF_RETURN, {"r": return_id})).all())
-
-
-async def refund(conn: AsyncConnection, refund_id: uuid.UUID) -> Row[Any] | None:
-    return (await conn.execute(_REFUND, {"id": refund_id})).first()
-
-
-async def lock_refund(conn: AsyncConnection, refund_id: uuid.UUID) -> Row[Any]:
-    return (await conn.execute(_LOCK_REFUND, {"id": refund_id})).one()
-
-
-async def due_refunds(conn: AsyncConnection, due: datetime, limit: int) -> list[Row[Any]]:
-    return list((await conn.execute(_DUE_REFUNDS, {"due": due, "limit": limit})).all())
-
-
-async def claim_refund(
-    conn: AsyncConnection, refund_id: uuid.UUID, attempts: int, next_attempt: datetime
-) -> None:
-    await conn.execute(_CLAIM_REFUND, {"id": refund_id, "n": attempts, "next": next_attempt})
-
-
-async def postpone_refund(conn: AsyncConnection, refund_id: uuid.UUID, until: datetime) -> None:
-    await conn.execute(_POSTPONE_REFUND, {"id": refund_id, "next": until})
-
-
-async def store_answer(
-    conn: AsyncConnection,
-    refund_id: uuid.UUID,
-    *,
-    event_id: uuid.UUID,
-    state: str,
-    code: str | None,
-    refund_no: str | None,
-) -> None:
-    params = {"id": refund_id, "e": event_id, "state": state, "code": code, "no": refund_no}
-    await conn.execute(_STORE_ANSWER, params)
-
-
-async def wait_for_notify(
-    conn: AsyncConnection, refund_id: uuid.UUID, *, now: datetime, event_id: uuid.UUID, refund_no: str | None
-) -> None:
-    await conn.execute(_WAIT, {"id": refund_id, "now": now, "e": event_id, "no": refund_no})
-
-
-async def finish_refund(
-    conn: AsyncConnection,
-    refund_id: uuid.UUID,
-    status: str,
-    *,
-    event_id: uuid.UUID,
-    state: str,
-    refund_no: str | None,
-    code: str | None,
-    finished_at: datetime | None,
-) -> None:
-    params = {
-        "id": refund_id,
-        "s": status,
-        "e": event_id,
-        "state": state,
-        "no": refund_no,
-        "code": code,
-        "at": finished_at,
-    }
-    await conn.execute(_FINISH_REFUND, params)
-
-
-async def hold_for_review(conn: AsyncConnection, refund_id: uuid.UUID) -> None:
-    await conn.execute(_HOLD_FOR_REVIEW, {"id": refund_id})
-
-
-async def report_paid(
-    conn: AsyncConnection, refund_id: uuid.UUID, now: datetime, event_id: uuid.UUID | None
-) -> None:
-    await conn.execute(_REPORT_PAID, {"id": refund_id, "now": now, "e": event_id})
-
-
-async def set_reversal(conn: AsyncConnection, refund_id: uuid.UUID, entry_id: uuid.UUID) -> None:
-    await conn.execute(_SET_REVERSAL, {"id": refund_id, "e": entry_id})
-
-
-async def unreversed(conn: AsyncConnection, limit: int) -> list[uuid.UUID]:
-    return [r.id for r in await conn.execute(_UNREVERSED, {"limit": limit})]
-
-
-async def overdue_refunds(conn: AsyncConnection, before: datetime, kind: str, limit: int) -> list[Row[Any]]:
-    params = {"before": before, "kind": kind, "limit": limit}
-    return list((await conn.execute(_OVERDUE, params)).all())
-
-
 # ---------------------------------------------------------------- finance_cases, settlement_items
 async def insert_case(
     conn: AsyncConnection,
@@ -585,8 +366,3 @@ async def payments_unsettled(
 ) -> list[Row[Any]]:
     params = {"before": before, "kind": kind, "limit": limit}
     return list((await conn.execute(_PAYMENTS_UNSETTLED, params)).all())
-
-
-async def refunds_unsettled(conn: AsyncConnection, before: datetime, kind: str, limit: int) -> list[Row[Any]]:
-    params = {"before": before, "kind": kind, "limit": limit}
-    return list((await conn.execute(_REFUNDS_UNSETTLED, params)).all())

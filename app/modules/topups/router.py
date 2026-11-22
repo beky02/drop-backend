@@ -1,6 +1,6 @@
-"""`/wallet/topups*`, `/wallet/returns*` and telebirr's webhooks (contract 0.7.0).
+"""`/wallet/topups*` and telebirr's payment webhook (contract 0.8.0). Money only comes in (ADR-016).
 
-The wallet writes are consent-gated, rate limited per user and need an Idempotency-Key. The webhooks have
+The wallet write is consent-gated, rate limited per user and needs an Idempotency-Key. The webhook has
 no session, consent or key: the signature is their authentication, and only what counts as unverified is
 rate limited (plan D18; review R6), so a burst of telebirr's own notifies is never turned away.
 """
@@ -19,16 +19,10 @@ from fastapi.responses import JSONResponse, Response
 
 from app.core.money import Santim
 from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep
-from app.modules.topups import returns, service, webhooks
-from app.modules.topups.schemas import (
-    ReturnAcceptedOut,
-    ReturnIn,
-    TopupIn,
-    TopupOrderOut,
-    WalletReturnOut,
-)
+from app.modules.topups import service, webhooks
+from app.modules.topups.schemas import TopupIn, TopupOrderOut
 from app.shared.config import settings_of
-from app.shared.db import engine_of, snapshot, tx
+from app.shared.db import engine_of, snapshot
 from app.shared.errors import ProblemError
 from app.shared.idempotency import IdempotencyKey, request_hash
 from app.shared.logging import get_logger
@@ -43,7 +37,6 @@ SPIKE_ALERT_EVERY_S: Final = 600.0  # per process
 
 Telebirr = Annotated[TelebirrPort, Depends(get_telebirr)]
 OrderIdPath = Annotated[uuid.UUID, Path(alias="orderId")]
-ReturnIdPath = Annotated[uuid.UUID, Path(alias="returnId")]
 
 
 @router.post("/wallet/topups", status_code=201, response_model=TopupOrderOut, tags=["wallet"])
@@ -71,25 +64,6 @@ async def create_topup(
 async def get_topup(request: Request, order_id: OrderIdPath, user: CurrentUserDep) -> TopupOrderOut:
     async with snapshot(engine_of(request)) as conn:
         return await service.get_topup(conn, user.user_id, order_id)
-
-
-@router.post("/wallet/returns", status_code=202, response_model=ReturnAcceptedOut, tags=["wallet"])
-async def create_return(
-    request: Request, body: ReturnIn, key: IdempotencyKey, user: ConsentedUserDep
-) -> JSONResponse:
-    await enforce(request, limits_of(request).returns, str(user.user_id))
-    req_hash = request_hash("POST", "/wallet/returns", body.model_dump(mode="json", by_alias=True))
-    async with tx(engine_of(request)) as conn:
-        result = await returns.create_return(
-            conn, user.user_id, Santim(body.amount_santim), key.lower(), req_hash
-        )
-    return JSONResponse(result.body, status_code=result.status_code)
-
-
-@router.get("/wallet/returns/{returnId}", response_model=WalletReturnOut, tags=["wallet"])
-async def get_return(request: Request, return_id: ReturnIdPath, user: CurrentUserDep) -> WalletReturnOut:
-    async with snapshot(engine_of(request)) as conn:
-        return await returns.get_return(conn, user.user_id, return_id)
 
 
 def _alert_spike(request: Request) -> None:
@@ -127,27 +101,12 @@ async def _read(request: Request, telebirr: TelebirrPort) -> webhooks.Notify:
 
 @router.post("/webhooks/telebirr/payment", response_class=Response, tags=["webhooks"])
 async def telebirr_payment_notify(request: Request, telebirr: Telebirr) -> Response:
-    engine, hook = engine_of(request), webhooks.PAYMENT
+    engine = engine_of(request)
     notify = await _read(request, telebirr)
-    if not webhooks.is_ours(notify, hook):
-        await webhooks.note_misdirected(engine, hook, notify)
+    if not webhooks.is_ours(notify):
         with _alert_when_over(request):
             await enforce(request, limits_of(request).webhook_invalid_ip, client_ip(request))
             await _enforce_shared_budgets(request)
-        raise await webhooks.refuse_unverified(engine, hook, notify)
-    await webhooks.handle(engine, hook, notify)
-    return Response(status_code=200)
-
-
-@router.post("/webhooks/telebirr/refund", response_class=Response, tags=["webhooks"])
-async def telebirr_refund_notify(request: Request, telebirr: Telebirr) -> Response:
-    engine, hook = engine_of(request), webhooks.REFUND
-    notify = await _read(request, telebirr)
-    if not webhooks.is_ours(notify, hook):
-        await webhooks.note_misdirected(engine, hook, notify)
-        with _alert_when_over(request):
-            await enforce(request, limits_of(request).webhook_invalid_ip, client_ip(request))
-            await _enforce_shared_budgets(request)
-        raise await webhooks.refuse_unverified(engine, hook, notify)
-    await webhooks.handle(engine, hook, notify)
+        raise await webhooks.refuse_unverified(engine, notify)
+    await webhooks.handle(engine, notify)
     return Response(status_code=200)

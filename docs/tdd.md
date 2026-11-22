@@ -120,7 +120,7 @@ DROP never sends money to telebirr (ADR-016): there is no return, refund call or
 - **Room:** a new top-up must fit `cap − balance − waiting payments − open top-ups`. An open top-up is PENDING and under 20 minutes old (15 payable, 5 for a lost notify).
 - **A payment that doesn't fit when it arrives** (for example, a drop refund came in meanwhile) is PAID and `WAITING`: not credited, a finance case. The worker credits it, whole and once, when the balance has room.
 - **Exceptions** are finance's, outside DROP, recorded by two admins as an `ADMIN_ADJUSTMENT` (B09f).
-- **A refund telebirr makes from its own side** shows up in settlement and opens a finance case.
+- **A refund telebirr makes from its own side** shows up in settlement and opens a finance case. A waiting payment it names is never credited afterwards.
 
 ### 2.4 Push and SMS
 

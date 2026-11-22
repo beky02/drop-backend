@@ -35,6 +35,7 @@ Refunds of cancelled and postponed drops, and of disputes, still go into the DRO
    and never above the limit. Waiting doesn't hold the wallet's lock.
 6. Open top-ups reserve room, also under concurrent creates. A retry doesn't count its own order, and the room
    comes back when the order closes or is too old to be paid.
-7. Any refund in settlement opens a case. A bad row keeps the report and the other rows.
+7. Any refund in settlement opens a case, and a waiting payment it names is never credited afterwards. A bad row
+   keeps the report and the other rows.
 8. The migration refuses to run over existing return data, and its downgrade refuses to lose payment data.
 9. PRD, TDD, ADRs, contract, backlog and golden files say the same.

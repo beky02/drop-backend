@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from datetime import date, timedelta
 from typing import Any
@@ -10,7 +9,6 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from app.modules.wallet.interface import lock_for_update
 from app.shared.db import tx
 from app.shared.ports import SettlementReport, SettlementRow
 from tests._payments import PayRig
@@ -36,10 +34,7 @@ async def _subject(pay: PayRig, kind: str) -> tuple[uuid.UUID, str]:
     (order,) = await pay.credited(session, 5000)
     if kind == "PAYMENT":
         return order, (await pay.stored_order(order)).telebirr_trade_no
-    await pay.returned(session, 5000)
-    await pay.send_refunds()
-    (refund,) = await pay.refunds()
-    return refund.id, refund.telebirr_refund_no
+    return uuid.uuid4(), "RF-THEIRS"  # a refund telebirr made from its side (ADR-016)
 
 
 @pytest.mark.parametrize("kind", ["PAYMENT", "REFUND"])
@@ -60,7 +55,7 @@ async def test_second_movement_is_a_case(pay: PayRig, kind: Any, how: str) -> No
     assert "SETTLEMENT_DOUBLE_MOVEMENT" in await pay.cases()
 
 
-@pytest.mark.parametrize("kind", ["PAYMENT", "REFUND"])
+@pytest.mark.parametrize("kind", ["PAYMENT"])
 async def test_other_trade_number_is_a_case(pay: PayRig, kind: Any) -> None:
     subject, _ = await _subject(pay, kind)
     _report(pay, [], [], [SettlementRow(kind, subject, 5000, "ANOTHER")])
@@ -74,7 +69,8 @@ async def test_reading_a_day_again_is_not_a_second_movement(pay: PayRig, kind: A
     _report(pay, [], [], [SettlementRow(kind, subject, 5000, trade)])
     for _ in range(3):
         assert await pay.settle()
-    assert await pay.cases() == set()
+    # a refund row is always a case (ADR-016), but never a second movement by being read again
+    assert await pay.cases() == (set() if kind == "PAYMENT" else {"SETTLEMENT_REFUND_UNEXPECTED"})
 
 
 @pytest.mark.parametrize(
@@ -109,33 +105,3 @@ async def test_one_busy_row_never_drops_the_rest_of_the_day(pay: PayRig) -> None
         await conn.execute(text("SELECT 1 FROM topup_orders WHERE id = :i FOR UPDATE"), {"i": orders[0]})
         assert not await pay.settle()
     assert await pay.count("SELECT count(*) FROM settlement_items") == 3
-
-
-async def test_refund_is_matched_under_its_locks(pay: PayRig) -> None:
-    """K-8: a success just being applied was reported as a wrong state."""
-    session, user = await pay.user()
-    await pay.credited(session, 5000)
-    await pay.returned(session, 5000)
-    await pay.simulate("/simulate/refunds?mode=lost")
-    await pay.send_refunds()
-    (refund,) = await pay.refunds()
-    _report(pay, [], [], [SettlementRow("REFUND", refund.id, 5000, None)])
-    async with tx(pay.engine) as conn:  # its answer being applied
-        await lock_for_update(conn, user)
-        await conn.execute(
-            text("SELECT 1 FROM topup_orders WHERE id = :i FOR UPDATE"), {"i": refund.order_id}
-        )
-        await conn.execute(
-            text(
-                "UPDATE return_refunds SET status = 'SUCCEEDED', finished_at = clock_timestamp() "
-                "WHERE id = :i"
-            ),
-            {"i": refund.id},
-        )
-        await conn.execute(
-            text("UPDATE topup_orders SET refunded_santim = 5000 WHERE id = :i"), {"i": refund.order_id}
-        )
-        run = asyncio.create_task(pay.settle())
-        await asyncio.sleep(0.4)
-    assert await run
-    assert await pay.cases() == set()

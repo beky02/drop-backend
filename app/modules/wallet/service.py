@@ -11,9 +11,9 @@ All run **inside the caller's transaction** (`async with tx() as conn`) and neve
 then the ledger row (B06 order), in one savepoint. Every rejection (INSUFFICIENT_FUNDS, LIMIT_REACHED_*) is
 raised before anything is written, and the savepoint covers the rest, so a caller that catches it and commits
 (e.g. a rejected `bid_attempts` row) never charges the user; a replay skips the counters, so a retry never
-counts twice. Plain `debit()` is for flows without spend limits (returns, admin adjustments).
+counts twice. Plain `debit()` is for flows without spend limits (admin adjustments).
 
-Refunds and reversals (`REVERSAL_TYPES`) must name the debit they give back (`reverses=`): same user, same
+Refunds (`REVERSAL_TYPES`) must name the debit they give back (`reverses=`): same user, same
 amount, matching type, at most once (UNIQUE in the DB). Derive ledger keys on the server
 (`bid:<bid_id>`, `entry:<drop_id>`, `refund:<entry_id>`), never from a client's Idempotency-Key.
 """
@@ -21,7 +21,6 @@ amount, matching type, at most once (UNIQUE in the DB). Derive ledger keys on th
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -50,8 +49,6 @@ class LedgerType(StrEnum):
     BID_DEBIT = "BID_DEBIT"
     DROP_CANCEL_REFUND = "DROP_CANCEL_REFUND"
     DISPUTE_REFUND = "DISPUTE_REFUND"
-    RETURN_TO_TELEBIRR_DEBIT = "RETURN_TO_TELEBIRR_DEBIT"
-    RETURN_REVERSAL = "RETURN_REVERSAL"
     ADMIN_ADJUSTMENT = "ADMIN_ADJUSTMENT"
     TEST_CREDIT = "TEST_CREDIT"
 
@@ -61,7 +58,6 @@ class RefType(StrEnum):
     BID = "BID"
     REGISTRATION = "REGISTRATION"  # ref_id = drop_id (registrations have a composite key; plan K3)
     DISPUTE = "DISPUTE"
-    RETURN = "RETURN"
     ADMIN = "ADMIN"
     TEST = "TEST"
 
@@ -70,7 +66,6 @@ DEBIT_TYPES: Final = frozenset(
     {
         LedgerType.BID_DEBIT,
         LedgerType.ENTRY_FEE_DEBIT,
-        LedgerType.RETURN_TO_TELEBIRR_DEBIT,
         LedgerType.ADMIN_ADJUSTMENT,
     }
 )
@@ -80,7 +75,6 @@ CREDIT_TYPES: Final = frozenset(
         LedgerType.ENTRY_FEE_REFUND,
         LedgerType.DROP_CANCEL_REFUND,
         LedgerType.DISPUTE_REFUND,
-        LedgerType.RETURN_REVERSAL,
         LedgerType.ADMIN_ADJUSTMENT,
         LedgerType.TEST_CREDIT,
     }
@@ -96,7 +90,6 @@ REVERSAL_TYPES: Final[dict[LedgerType, frozenset[LedgerType]]] = {
     LedgerType.ENTRY_FEE_REFUND: frozenset({LedgerType.ENTRY_FEE_DEBIT}),
     LedgerType.DROP_CANCEL_REFUND: frozenset({LedgerType.BID_DEBIT}),
     LedgerType.DISPUTE_REFUND: frozenset({LedgerType.BID_DEBIT, LedgerType.ENTRY_FEE_DEBIT}),
-    LedgerType.RETURN_REVERSAL: frozenset({LedgerType.RETURN_TO_TELEBIRR_DEBIT}),
 }
 # The ref each type must carry (mirrors the DB CHECK).
 REF_FOR_TYPE: Final[dict[LedgerType, RefType]] = {
@@ -105,8 +98,6 @@ REF_FOR_TYPE: Final[dict[LedgerType, RefType]] = {
     LedgerType.ENTRY_FEE_DEBIT: RefType.REGISTRATION,
     LedgerType.ENTRY_FEE_REFUND: RefType.REGISTRATION,
     LedgerType.TOPUP_CREDIT: RefType.TOPUP_ORDER,
-    LedgerType.RETURN_TO_TELEBIRR_DEBIT: RefType.RETURN,
-    LedgerType.RETURN_REVERSAL: RefType.RETURN,
     LedgerType.DISPUTE_REFUND: RefType.DISPUTE,
     LedgerType.ADMIN_ADJUSTMENT: RefType.ADMIN,
     LedgerType.TEST_CREDIT: RefType.TEST,
@@ -264,51 +255,6 @@ async def debit(
     if LedgerType(type_) in SPEND_TYPES:
         raise ValueError(f"{type_} must be booked with spend(), which charges the spend limits")
     return await _debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key)
-
-
-async def debit_many(
-    conn: AsyncConnection,
-    user_id: uuid.UUID,
-    type_: LedgerType,
-    ref_type: RefType,
-    parts: Sequence[tuple[Santim, uuid.UUID, str]],
-) -> None:
-    """Several debits of one wallet at once, all or none: `(amount, ref_id, idem_key)` each (review R3: one
-    ledger row per part, without a round trip per part while the wallet is locked).
-
-    **Fresh keys only**: ids made in this transaction. There is no replay lookup; a key that was booked before
-    fails on UNIQUE `(user_id, idempotency_key)` (an error, never a second charge).
-    """
-    if LedgerType(type_) in SPEND_TYPES:
-        raise ValueError(f"{type_} must be booked with spend(), which charges the spend limits")
-    if not parts:
-        raise ValueError("debit_many needs at least one part")
-    checked = [
-        (*_validate(amount, type_, ref_type, DEBIT_TYPES, key), ref_id, key) for amount, ref_id, key in parts
-    ]
-    balance, version = await repo.lock_wallet(conn, user_id) or (0, 0)
-    total = sum(value for value, *_ in checked)
-    if balance < total:
-        raise ProblemError(ErrorCode.INSUFFICIENT_FUNDS, 409, shortfallSantim=total - balance)
-    rows: list[dict[str, Any]] = []
-    for value, entry_type, entry_ref, ref_id, key in checked:
-        version += 1
-        rows.append(
-            {
-                "id": uuid7(),
-                "u": user_id,
-                "t": entry_type.value,
-                "a": -value,
-                "b": balance,
-                "af": balance - value,
-                "rt": entry_ref.value,
-                "rid": ref_id,
-                "k": key,
-                "v": version,
-            }
-        )
-        balance -= value
-    await repo.insert_entries(conn, rows)
 
 
 @dataclass(frozen=True, slots=True)
@@ -580,7 +526,7 @@ async def lock_for_update(conn: AsyncConnection, user_id: uuid.UUID) -> Santim:
     """Lock the user's wallet (creating an empty one if needed) and return its balance (B09).
 
     For a transaction that must lock rows which come **after** the wallet in the lock order before it books
-    (wallet → topup_orders → return_refunds, ADR-015): take this first, then `credit` / `debit` re-lock it.
+    (wallet → topup_orders, ADR-015): take this first, then `credit` / `debit` re-lock it.
     """
     locked = await repo.lock_wallet(conn, user_id)
     if locked is None:

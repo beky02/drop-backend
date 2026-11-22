@@ -299,7 +299,7 @@ async def test_refund_notify_on_the_payment_url(pay: PayRig) -> None:
     fields |= {"notifyType": "REFUND", "status": "SUCCEEDED", "refundRequestNo": str(uuid.uuid4())}
     assert (await pay.hook(pay.signed(fields))).status_code == 400  # counts as unverified (review R6)
     assert (await pay.stored_order(order)).status == "PENDING"
-    assert await pay.cases() == {"WEBHOOK_WRONG_KIND"}
+    assert await pay.cases() == set()  # ADR-016: there are no refund notifies
 
 
 # ---------------------------------------------------------------- plan D16
@@ -347,30 +347,22 @@ async def test_paid_order_credited_after_flag_off(pay: PayRig) -> None:
     assert await pay.ledger(user) == [("TOPUP_CREDIT", 5000)]
 
 
-async def test_paid_over_cap_auto_refunded_not_credited(pay: PayRig) -> None:
-    """Plan D2: money that arrives over the cap goes straight back to telebirr."""
+async def test_paid_over_cap_waits_not_credited(pay: PayRig) -> None:
+    """ADR-016 (was plan D2): money that arrives over the cap waits. It never goes back to telebirr."""
     session, user = await pay.user()
     order = await pay.order(session, 20_000)
     await pay.fund(user, 90_000)  # the room went between creating and paying
     assert (await pay.pay(order)).status_code == 200
     assert await pay.ledger(user) == [("TEST_CREDIT", 90_000)]
-    (refund,) = await pay.refunds()
-    assert (refund.kind, refund.order_id, refund.amount_santim, refund.return_id) == (
-        "OVER_CAP",
-        order,
-        20_000,
-        None,
-    )
     shown = (await pay.poll(session, order)).json()
     assert (shown["status"], shown["notCreditedReason"], shown["balanceAfterSantim"]) == (
         "PAID",
         "BALANCE_CAP",
         None,
     )
-    assert (await pay.wallet(session))["refundableSantim"] == 0  # not the user's to return
-    assert await pay.send_refunds() == 1
-    assert pay.mock.orders[str(order)].refunded_santim == 20_000
-    assert (await pay.stored_order(order)).refunded_santim == 20_000
+    assert (await pay.wallet(session))["waitingTopupSantim"] == 20_000
+    assert await pay.credit_waiting() == 0
+    assert (await pay.stored_order(order)).refunded_santim == 0
     assert await pay.balance(user) == 90_000
     assert await pay.cases() == {"PAYMENT_OVER_CAP"}
 

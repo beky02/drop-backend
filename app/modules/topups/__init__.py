@@ -1,1 +1,1 @@
-"""topups: telebirr top-up orders, notify webhook, reconciliation, return-to-telebirr via refunds."""
+"""topups: telebirr top-up orders, notify webhook, reconciliation, payments waiting for room."""

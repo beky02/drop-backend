@@ -22,9 +22,8 @@ from typing import Literal, Protocol, runtime_checkable
 from starlette.requests import HTTPConnection
 
 OrderState = Literal["PENDING", "PAID", "FAILED", "EXPIRED"]
-RefundState = Literal["SUCCEEDED", "FAILED", "PENDING"]  # PENDING: telebirr took it and hasn't finished
-NotifyKind = Literal["PAYMENT", "REFUND"]
-SettlementKind = Literal["PAYMENT", "REFUND"]
+NotifyKind = Literal["PAYMENT"]  # DROP makes no refunds, so telebirr has none to report to us (ADR-016)
+SettlementKind = Literal["PAYMENT", "REFUND"]  # a REFUND row is telebirr's own doing: always a finance case
 
 
 # ---------------------------------------------------------------- DTOs
@@ -67,27 +66,9 @@ class OrderStatus:
 
 
 @dataclass(frozen=True, slots=True)
-class RefundRequest:
-    merch_order_id: uuid.UUID
-    refund_request_id: uuid.UUID  # idempotency key at telebirr
-    amount_santim: int
-    reason: str
-    notify_url: str = ""  # where telebirr reports a refund it finishes later
-
-
-@dataclass(frozen=True, slots=True)
-class RefundResult:
-    refund_request_id: uuid.UUID
-    state: RefundState
-    refund_no: str | None
-    failure_code: str | None = None  # e.g. NOT_PAID, EXCEEDS_REFUNDABLE (no personal data)
-    evidence: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)  # as OrderStatus's
-
-
-@dataclass(frozen=True, slots=True)
 class SettlementRow:
     kind: SettlementKind
-    subject_id: uuid.UUID  # the merch order id (PAYMENT) or the refund request id (REFUND)
+    subject_id: uuid.UUID  # the merch order id (PAYMENT) or the id telebirr gave a refund of its own (REFUND)
     amount_santim: int
     trade_no: str | None
 
@@ -97,6 +78,7 @@ class SettlementReport:
     day: date  # an Addis Ababa calendar day
     rows: tuple[SettlementRow, ...]
     evidence: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
+    bad_rows: tuple[int, ...] = ()  # their places in the report: they don't discard the day
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,17 +86,12 @@ class NotifyEvent:
     """A verified telebirr callback. `fields` is the signed body (store it raw in `payment_events`)."""
 
     kind: NotifyKind
-    merch_order_id: uuid.UUID  # for a REFUND: the order being refunded
-    state: OrderState | None  # PAYMENT only
+    merch_order_id: uuid.UUID
+    state: OrderState
     amount_santim: int
     trade_no: str | None
     fields: Mapping[str, str] = field(repr=False)
     notified_at: datetime | None = None  # None: undated or unreadable, so never fresh
-    # REFUND only: which refund (two partial refunds of one order differ only here) and how it ended
-    refund_request_id: uuid.UUID | None = None
-    refund_state: RefundState | None = None
-    refund_no: str | None = None
-    failure_code: str | None = None
 
 
 # ---------------------------------------------------------------- errors (fixed messages: never PII)
@@ -140,6 +117,14 @@ class TelebirrOrderNotFound(TelebirrError):  # noqa: N818
         self.evidence = dict(evidence or {})
 
 
+class TelebirrReportUnreadable(TelebirrError):  # noqa: N818
+    """The settlement report is signed for that day, but its rows can't be read. `evidence`: store it."""
+
+    def __init__(self, message: str, evidence: Mapping[str, str]) -> None:
+        super().__init__(message)
+        self.evidence = dict(evidence)
+
+
 class InvalidNotifySignature(TelebirrError):  # noqa: N818
     """A callback that does not verify. Store it with `signature_valid=false`."""
 
@@ -155,15 +140,13 @@ class SignedButMalformed(InvalidNotifySignature):
 # ---------------------------------------------------------------- ports
 @runtime_checkable
 class TelebirrPort(Protocol):
+    """Money only comes in: there is deliberately no way to pay out through this port (ADR-016)."""
+
     async def exchange_auth_code(self, auth_code: str) -> TelebirrIdentity: ...
 
     async def create_order(self, request: CreateOrderRequest) -> OrderPayload: ...
 
     async def query_order(self, merch_order_id: uuid.UUID) -> OrderStatus: ...
-
-    async def refund(self, request: RefundRequest) -> RefundResult:
-        """Idempotent on `refund_request_id`. An exception means "outcome unknown", never "failed"."""
-        ...
 
     async def fetch_settlement(self, day: date) -> SettlementReport: ...
 

@@ -65,7 +65,7 @@ def test_b04_writes_are_gated_and_exemptions_exist() -> None:
 # verify → 401). The contract exempts it from the consent gate and the Idempotency-Key rule.
 OPTIONAL_SESSION = {("POST", "/v1/live/ticket")}
 # B09: telebirr calls these. The signature is the authentication (tests/integration/test_payment_webhook.py).
-WEBHOOKS = {("POST", "/v1/webhooks/telebirr/payment"), ("POST", "/v1/webhooks/telebirr/refund")}
+WEBHOOKS = {("POST", "/v1/webhooks/telebirr/payment")}
 
 
 def test_writes_without_any_session_are_only_the_auth_ones() -> None:
@@ -134,5 +134,5 @@ def test_admin_routes_live_only_under_admin() -> None:
 
 def test_b09_wallet_writes_are_consent_gated() -> None:
     by_route = {(m, p): calls for m, p, calls in _write_routes()}
-    for route in [("POST", "/v1/wallet/topups"), ("POST", "/v1/wallet/returns")]:
-        assert consented_user in by_route[route], route
+    route = ("POST", "/v1/wallet/topups")
+    assert consented_user in by_route[route], route

@@ -96,21 +96,6 @@ async def get_entry(conn: AsyncConnection, entry_id: uuid.UUID) -> dict[str, Any
     return None if row is None else dict(row._mapping)
 
 
-_INSERT_ENTRIES_SQL = text(
-    "INSERT INTO ledger_entries (id, user_id, type, amount_santim, balance_before_santim, "
-    "balance_after_santim, ref_type, ref_id, idempotency_key, wallet_version, reverses_entry_id) "
-    "VALUES (:id, :u, :t, :a, :b, :af, :rt, :rid, :k, :v, NULL)"
-)
-_SET_BALANCE_SQL = text("UPDATE wallets SET balance_santim = :af, version = :v WHERE user_id = :u")
-
-
-async def insert_entries(conn: AsyncConnection, rows: list[dict[str, Any]]) -> None:
-    """Several ledger rows of one wallet and its projection, each in one batch. The projection still moves a
-    version at a time (`wallets_follow_ledger`), so the rows come first."""
-    await conn.execute(_INSERT_ENTRIES_SQL, rows)
-    await conn.execute(_SET_BALANCE_SQL, [{"af": r["af"], "v": r["v"], "u": r["u"]} for r in rows])
-
-
 async def insert_entry(
     conn: AsyncConnection,
     *,

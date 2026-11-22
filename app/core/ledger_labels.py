@@ -15,8 +15,6 @@ _EN: Final[dict[str, str]] = {
     "BID_DEBIT": "Bid",
     "DROP_CANCEL_REFUND": "Refund for bid",
     "DISPUTE_REFUND": "Refund after your report",
-    "RETURN_TO_TELEBIRR_DEBIT": "Returned to telebirr",
-    "RETURN_REVERSAL": "Return to telebirr failed: money is back",
     "ADMIN_ADJUSTMENT": "Balance correction",
     "TEST_CREDIT": "Test credit",
 }
@@ -27,8 +25,6 @@ _AM: Final[dict[str, str]] = {
     "BID_DEBIT": "ጨረታ",
     "DROP_CANCEL_REFUND": "የተመለሰ የጨረታ ክፍያ",
     "DISPUTE_REFUND": "ከቅሬታ በኋላ የተመለሰ",
-    "RETURN_TO_TELEBIRR_DEBIT": "ወደ ቴሌብር የተመለሰ",
-    "RETURN_REVERSAL": "ወደ ቴሌብር መመለስ አልተሳካም፤ ገንዘቡ ተመልሷል",
     "ADMIN_ADJUSTMENT": "የሂሳብ ማስተካከያ",
     "TEST_CREDIT": "የሙከራ ገንዘብ",
 }

@@ -395,12 +395,16 @@ async def test_b09_flows_log_no_pii(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """B09: notifies that carry the payer's number and name (verified, forged, malformed, failing to process),
-    refunds refused with personal text, reconciliation and settlement: none of it reaches a log line or a
+    reconciliation and settlement (a refund row with personal text): none of it reaches a log line or a
     Sentry message, though it is all stored (rule 11)."""
+    import json
+    from datetime import date
+
     import sentry_sdk
 
     from app.modules.topups import payments
-    from tests._payments import REFUND_HOOK, pay_rig
+    from app.shared.ports import SettlementReport
+    from tests._payments import pay_rig
 
     payer, payer_name, trade = "251911556677", "Almaz Worku", "TRADE-SECRET-REF"
     personal = {"payerMsisdn": payer, "payerName": payer_name}
@@ -426,12 +430,17 @@ async def test_b09_flows_log_no_pii(
         await rig.hook(rig.signed({**other, **personal}, key="merchant"))  # forged
         await rig.hook(rig.signed({**other, **personal}))  # a case
         await rig.hook(rig.signed({**other, **personal, "status": payer_name}))  # signed but malformed
-        await rig.returned(session, 5000)
-        await rig.simulate("/simulate/refunds?mode=pending")
-        await rig.send_refunds()
-        (refund,) = await rig.refunds()
-        failed = await rig.refund_fields(refund, "FAILED", failureCode=f"{payer_name} {payer}")
-        await rig.hook(rig.signed({**failed, **personal}), REFUND_HOOK)
+        refund = {**other, **personal, "notifyType": "REFUND", "failureCode": f"{payer_name} {payer}"}
+        await rig.hook(rig.signed(refund))  # no notify of ours
+        rows = [{"kind": "REFUND", "id": f"{payer_name} {payer}", "amount": "50.00"}]
+        fetch = rig.api.telebirr.adapter.fetch_settlement
+
+        async def with_a_personal_row(day: date) -> SettlementReport:
+            report = await fetch(day)
+            evidence = {**report.evidence, "rows": json.dumps(rows)}
+            return SettlementReport(day, report.rows, evidence=evidence, bad_rows=(0,))
+
+        rig.api.telebirr.adapter.fetch_settlement = with_a_personal_row  # type: ignore[method-assign]
         await rig.reconcile()
         await rig.settle()
         log.debug("flow_end")

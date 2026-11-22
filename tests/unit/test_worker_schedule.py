@@ -10,7 +10,7 @@ from arq.cron import next_cron
 
 from app.entrypoints.worker import (
     WorkerSettings,
-    process_refunds,
+    credit_waiting_topups,
     reconcile_settlement,
     reconcile_topups,
     shutdown,
@@ -41,8 +41,8 @@ def test_reconcile_runs_every_minute() -> None:
     assert job.run_at_startup
 
 
-def test_refunds_run_every_10_seconds() -> None:
-    runs = _runs(_job(process_refunds), 30)
+def test_waiting_credits_run_every_10_seconds() -> None:
+    runs = _runs(_job(credit_waiting_topups), 30)
     assert {b - a for a, b in pairwise(runs)} == {timedelta(seconds=10)}
 
 

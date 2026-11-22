@@ -14,7 +14,7 @@ import pytest
 from app.modules.topups import payments, webhooks
 from tests._db import DbUrls
 from tests._keys import APP_ID, KeySet
-from tests._payments import PAYMENT_HOOK, REFUND_HOOK, PayRig, pay_rig
+from tests._payments import PAYMENT_HOOK, PayRig, pay_rig
 
 pytestmark = pytest.mark.slow
 
@@ -114,19 +114,15 @@ async def test_not_a_notify_of_ours_counts_as_unverified(
         assert await rig.cases() == set()
 
 
-async def test_wrong_kind_is_limited_but_a_success_still_counts(
+async def test_refund_notify_is_unverified_and_limited(
     clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str
 ) -> None:
+    """ADR-016: DROP makes no refunds, so one is no notify of ours, signed or not."""
     async with pay_rig(clean_db, telebirr_keys, redis_url, rate_limit_webhook_invalid_ip_count=1) as rig:
-        session, _ = await rig.user()
-        await rig.credited(session, 5000)
-        await rig.returned(session, 5000)
-        (refund,) = await rig.refunds()
-        assert (await rig.hook(b"forged")).status_code == 400  # the budget is gone
-        body = rig.signed(await rig.refund_fields(refund, "SUCCEEDED"))
-        assert (await rig.hook(body, PAYMENT_HOOK)).status_code == 429
-        assert (await rig.refunds())[0].reported_paid_at is not None
-        assert await rig.cases() == {"WEBHOOK_WRONG_KIND"}
+        fields = await rig.payment_fields(uuid.uuid4())
+        fields |= {"notifyType": "REFUND", "status": "SUCCEEDED", "refundRequestNo": str(uuid.uuid4())}
+        assert [(await rig.hook(rig.signed(fields))).status_code for _ in range(2)] == [400, 429]
+        assert await rig.cases() == set()
 
 
 @pytest.mark.parametrize("size", [1, 1024, 1025, 8192])
@@ -141,7 +137,7 @@ async def test_unverified_keeps_1_kib_size_and_hash(pay: PayRig, size: int) -> N
 
 async def test_cut_body_claims_no_size(pay: PayRig) -> None:
     """S-L9: what we didn't read has no size and no hash."""
-    assert (await pay.hook(b"x" * 20_000, REFUND_HOOK)).status_code == 400
+    assert (await pay.hook(b"x" * 20_000)).status_code == 400
     event = await pay.one("SELECT * FROM payment_events")
     assert (len(bytes(event.raw_bytes)), event.body_size, event.body_sha256) == (1024, None, None)
 

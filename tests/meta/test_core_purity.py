@@ -61,7 +61,7 @@ def violations(source: str) -> list[str]:
 
 
 def test_core_has_modules() -> None:
-    expected = {"money", "clock", "fees", "limits", "refunds", "hashchain", "phone"}
+    expected = {"money", "clock", "fees", "limits", "payments", "hashchain", "phone"}
     assert {p.stem for p in CORE.glob("*.py")} >= expected
 
 

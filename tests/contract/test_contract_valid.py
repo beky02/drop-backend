@@ -45,10 +45,18 @@ def test_ledger_types_match_contract_and_migration(contract: dict[str, Any]) -> 
     def parse(sql_list: str) -> set[str]:
         return {s.strip().strip("'") for s in sql_list.split(",")}
 
+    spec8 = importlib.util.spec_from_file_location(
+        "m0008", ROOT / "migrations" / "versions" / "0008_no_returns.py"
+    )
+    assert spec8 is not None and spec8.loader is not None
+    mig8 = importlib.util.module_from_spec(spec8)
+    spec8.loader.exec_module(mig8)
+    retired = parse(mig8.RETIRED_TYPES)  # what the DB takes = 0001's lists minus what 0008 refuses (ADR-016)
+
     both = {LedgerType.ADMIN_ADJUSTMENT.value}
-    assert parse(mig.DEBIT_TYPES) | both == {t.value for t in DEBIT_TYPES}
-    assert parse(mig.CREDIT_TYPES) | both == {t.value for t in CREDIT_TYPES}
-    assert parse(mig.REVERSAL_TYPES) == {t.value for t in REVERSAL_TYPES}
+    assert parse(mig.DEBIT_TYPES) - retired | both == {t.value for t in DEBIT_TYPES}
+    assert parse(mig.CREDIT_TYPES) - retired | both == {t.value for t in CREDIT_TYPES}
+    assert parse(mig.REVERSAL_TYPES) - retired == {t.value for t in REVERSAL_TYPES}
 
 
 def test_balance_cap_matches_contract_example(contract: dict[str, Any]) -> None:

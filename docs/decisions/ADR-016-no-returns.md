@@ -23,7 +23,9 @@ crediting the same money back.
 - A waiting payment can stay waiting until B09f exists. It always has a finance case.
 - An abandoned payment sheet holds its room for up to 20 minutes.
 - telebirr can still refund from its own side (its portal, a dispute). Settlement turns every such row into a
-  finance case. The code never moves a balance for one.
+  finance case. The code never moves a balance for one. A **waiting** payment that such a row names (by our
+  order id) is never credited afterwards. If telebirr's rows don't carry our order id (Q4), only the case
+  protects it.
 - `wallet_returns`, `return_refunds`, `topup_orders.refunded_santim` and `refunds_blocked_at` stay in the schema,
   empty and unwritable (migration 0008), because applied migrations aren't rewritten.
 

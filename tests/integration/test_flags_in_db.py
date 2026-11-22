@@ -20,10 +20,8 @@ from app.shared.ids import uuid7
 from tests._db import (
     DbUrls,
     approved_adjustment,
-    fail_return_refund,
     insert_user,
     mark_order_paid,
-    seed_return_refund,
     set_test_flags,
 )
 
@@ -128,22 +126,17 @@ async def test_db_flag_off_maps_to_409_problem(app_engine: AsyncEngine) -> None:
 
 # ---------------------------------------------------------------- never gated
 async def _paid_history(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, dict[str, LedgerEntry]]:
-    """With the flags ON: a balance, an entry fee, a bid and a return; then every flag OFF again."""
+    """With the flags ON: a balance, an entry fee and a bid; then every flag OFF again."""
     await set_test_flags(urls, PAID_BIDDING_ENABLED=True, TOPUP_ENABLED=True)
     user_id = await _user(engine, balance=5000)
-    refund = await seed_return_refund(urls, user_id, 300)  # B09 (0006)
     async with tx(engine) as conn:
         now = await db_now(conn)
         entry = await spend(
             conn, user_id, S(1000), LedgerType.ENTRY_FEE_DEBIT, RefType.REGISTRATION, uuid7(), "entry:d1", now
         )
         bid = await spend(conn, user_id, S(200), LedgerType.BID_DEBIT, RefType.BID, uuid7(), "bid:b1", now)
-        ret = await debit(
-            conn, user_id, S(300), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, refund, "r1"
-        )
-        await fail_return_refund(conn, refund)
     await set_test_flags(urls, PAID_BIDDING_ENABLED=False, TOPUP_ENABLED=False)
-    return user_id, {"entry": entry.entry, "bid": bid.entry, "return": ret}
+    return user_id, {"entry": entry.entry, "bid": bid.entry}
 
 
 @pytest.mark.parametrize(
@@ -152,10 +145,9 @@ async def _paid_history(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, d
         (LedgerType.ENTRY_FEE_REFUND, RefType.REGISTRATION, "entry"),
         (LedgerType.DROP_CANCEL_REFUND, RefType.BID, "bid"),
         (LedgerType.DISPUTE_REFUND, RefType.DISPUTE, "bid"),
-        (LedgerType.RETURN_REVERSAL, RefType.RETURN, "return"),
     ],
 )
-async def test_refunds_and_reversals_succeed_when_off(
+async def test_refunds_succeed_when_off(
     app_engine: AsyncEngine, clean_db: DbUrls, type_: LedgerType, ref_type: RefType, reverses: str
 ) -> None:
     user_id, history = await _paid_history(app_engine, clean_db)
@@ -168,20 +160,16 @@ async def test_refunds_and_reversals_succeed_when_off(
     assert refund.amount_santim == -original.amount_santim
 
 
-async def test_returns_and_admin_adjustments_succeed_when_off(
-    app_engine: AsyncEngine, clean_db: DbUrls
-) -> None:
+async def test_admin_adjustments_succeed_when_off(app_engine: AsyncEngine) -> None:
     user_id = await _user(app_engine, balance=5000)
-    refund = await seed_return_refund(clean_db, user_id, 300)  # the top-up being returned (B09, 0006)
     async with tx(app_engine) as conn:
-        await debit(conn, user_id, S(300), LedgerType.RETURN_TO_TELEBIRR_DEBIT, RefType.RETURN, refund, "r2")
         # B07: an adjustment needs a two-admin approval (migration 0005), never a flag
         minus = await approved_adjustment(conn, user_id, -50)
         plus = await approved_adjustment(conn, user_id, 25)
         await debit(conn, user_id, S(50), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, minus, "adj-")
         await credit(conn, user_id, S(25), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, plus, "adj+")
     assert (
-        await _count(app_engine, "SELECT balance_santim FROM wallets WHERE user_id = :u", u=user_id) == 4675
+        await _count(app_engine, "SELECT balance_santim FROM wallets WHERE user_id = :u", u=user_id) == 4975
     )
 
 

@@ -1,4 +1,4 @@
-"""`GET /wallet` and `GET /wallet/ledger` (F1; contract 0.7.0).
+"""`GET /wallet` and `GET /wallet/ledger` (F1; contract 0.8.0).
 
 Reads only, each in one snapshot, and only ever the caller's own rows. The router composes other modules
 through their interfaces; `wallet.interface` doesn't import it, so nothing cycles.
@@ -17,7 +17,7 @@ from app.modules.bids.interface import bid_labels
 from app.modules.drops.interface import product_names
 from app.modules.free_tokens.interface import count_usable
 from app.modules.limits.interface import effective_limits, spent_now
-from app.modules.topups.interface import refundable_now, topup_room_now
+from app.modules.topups.interface import topups_now
 from app.modules.users.interface import locale_of
 from app.modules.wallet import service
 from app.modules.wallet.schemas import LedgerEntryOut, LedgerPageOut, WalletOut
@@ -53,16 +53,15 @@ async def get_wallet(request: Request, user: CurrentUserDep) -> WalletOut:
         today, _month = await spent_now(conn, user.user_id, now)
         limits = await effective_limits(conn, user.user_id, now)
         tokens = await count_usable(conn, user.user_id, now)
-        refundable = await refundable_now(conn, user.user_id, balance)
-        room = await topup_room_now(conn, user.user_id, balance)
+        topups = await topups_now(conn, user.user_id, balance, now)
     return WalletOut(
         balance_santim=int(balance),
         balance_cap_santim=int(BALANCE_CAP_SANTIM),
         free_tokens=tokens,
         today_spent_santim=int(today),
         daily_limit_santim=int(limits.daily_limit_santim),
-        refundable_santim=int(refundable),
-        topup_room_santim=int(room),
+        waiting_topup_santim=int(topups.waiting_santim),
+        topup_room_santim=int(topups.room_santim),
     )
 
 

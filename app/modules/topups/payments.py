@@ -1,11 +1,12 @@
 """The one path that settles a top-up payment (TDD §2.2; ADR-015): notify and reconciliation both end here.
 
 In one transaction: wallet lock → order lock → `core.payments.decide_payment` → PAID with its evidence, and
-the credit or (over the cap, plan D2) the queued refund to telebirr. Both or neither (0007 checks it at
-commit). A repeat finds the order PAID and changes nothing; the ledger key `topup:<order id>` and the unique
-index on the credit's ref are the backstops.
+the credit or (no room under the cap, ADR-016) WAITING. A credit commits with its order or not at all (0008).
+A repeat finds the order PAID and changes nothing; the ledger key `topup:<order id>` and the unique index on
+the credit's ref are the backstops.
 
-The cap counts the balance **and** the returns still on their way out (review R2), read under the wallet lock.
+At payment the cap counts the balance, read under the wallet lock. A **new** top-up also counts what waits and
+what is still open (`occupied`), so that a payment rarely has to wait. `waiting.py` credits what waited.
 
 `TOPUP_ENABLED` is never checked here: an order paid while it was ON must still be credited (ADR-009). When
 to ask telebirr again is reconciliation's business; this only stops it where asking can't help.
@@ -22,6 +23,7 @@ from sqlalchemy import Row
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.core.clock import from_ms, to_ms
 from app.core.money import Santim
 from app.core.payments import (
     OrderState,
@@ -29,19 +31,19 @@ from app.core.payments import (
     cap_used,
     contradicts_paid,
     decide_payment,
+    reserves_since,
     topup_room,
 )
 from app.modules.topups import repo
 from app.modules.topups.cases import CaseKind, Cases
-from app.modules.wallet.interface import LedgerType, RefType, credit, lock_for_update
+from app.modules.wallet.interface import LedgerType, RefType, credit, get_balance, lock_for_update
 from app.shared.db import constraint_of, db_now_ms, tx
-from app.shared.ids import uuid7
 from app.shared.logging import get_logger
 
 log = get_logger(__name__)
 
 CREDITED: Final = "CREDITED"
-OVER_CAP: Final = "OVER_CAP"
+WAITING: Final = "WAITING"
 TRADE_NO_CONSTRAINT: Final = "topup_orders_telebirr_trade_no_key"
 
 
@@ -61,13 +63,27 @@ class Payment:
     from_query: bool
 
 
-async def occupied(conn: AsyncConnection, user_id: uuid.UUID, balance: Santim) -> Santim:
-    return cap_used(balance, Santim(await repo.outgoing(conn, user_id)))
+async def occupied(
+    conn: AsyncConnection, user_id: uuid.UUID, now: datetime, exclude: uuid.UUID | None = None
+) -> Santim:
+    """What fills the cap for a new top-up (`exclude`: the order being retried). The committed sum is read
+    before the balance: a payment credited between the two is then counted twice, never missed."""
+    held = await repo.committed(conn, user_id, from_ms(reserves_since(to_ms(now))), exclude)
+    committed = Santim(int(held.waiting) + int(held.reserved))
+    return cap_used(await get_balance(conn, user_id), committed)
 
 
-async def topup_room_now(conn: AsyncConnection, user_id: uuid.UUID, balance: Santim) -> Santim:
-    """`Wallet.topupRoomSantim` (unlocked: for display)."""
-    return topup_room(await occupied(conn, user_id, balance))
+@dataclass(frozen=True, slots=True)
+class TopupsNow:
+    room_santim: Santim  # `Wallet.topupRoomSantim`
+    waiting_santim: Santim  # `Wallet.waitingTopupSantim`
+
+
+async def topups_now(conn: AsyncConnection, user_id: uuid.UUID, balance: Santim, now: datetime) -> TopupsNow:
+    """For display (unlocked; the caller's snapshot)."""
+    held = await repo.committed(conn, user_id, from_ms(reserves_since(to_ms(now))), None)
+    committed = Santim(int(held.waiting) + int(held.reserved))
+    return TopupsNow(topup_room(cap_used(balance, committed)), Santim(int(held.waiting)))
 
 
 async def note_paid_again(
@@ -115,7 +131,7 @@ async def _take_money(
     conn: AsyncConnection, order: Row[Any], payment: Payment, action: PaymentAction, cases: Cases
 ) -> PaymentAction:
     amount = Santim(int(order.amount_santim))
-    outcome = CREDITED if action == "CREDIT" else OVER_CAP
+    outcome = CREDITED if action == "CREDIT" else WAITING
     now = await db_now_ms(conn)  # after the locks: also the "newest first" order of returns
     if not await _mark_paid(conn, order.id, payment, outcome, now):
         await cases.open(
@@ -138,16 +154,6 @@ async def _take_money(
             credit_key(order.id),
         )
         return action
-    await repo.insert_refund(
-        conn,
-        refund_id=uuid7(),
-        kind=OVER_CAP,
-        return_id=None,
-        order_id=order.id,
-        user_id=order.user_id,
-        amount=int(amount),
-        now=now,
-    )
     await cases.open(
         conn, CaseKind.PAYMENT_OVER_CAP, order.id, user_id=order.user_id, amount_santim=int(amount)
     )
@@ -175,13 +181,13 @@ async def settle(engine: AsyncEngine, payment: Payment) -> PaymentAction | None:
                 Santim(int(order.amount_santim)),
                 payment.state,
                 Santim(payment.amount_santim),
-                await occupied(conn, user_id, balance),
+                balance,
             )
             if order.status == "PAID":
                 await note_paid_again(
                     conn, order, payment.state, payment.amount_santim, payment.trade_no, cases
                 )
-            elif action in ("CREDIT", "OVER_CAP"):
+            elif action in ("CREDIT", "WAIT"):
                 action = await _take_money(conn, order, payment, action, cases)
             elif action in ("MARK_FAILED", "MARK_EXPIRED"):
                 # closed isn't final: telebirr can still take the money and lose that notify (plan D30)

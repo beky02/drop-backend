@@ -20,20 +20,11 @@ send neither).
   The same merch order id again returns the same order (409 if the amount differs).
 - `POST /mock/v1/orders/query` `{merchOrderId}` → `{appId, merchOrderId, status, amount, tradeNo?, paidAt?}`
   or 404.
-- `POST /mock/v1/refunds` `{merchOrderId, refundRequestNo, amount, reason, notifyUrl}` → `{appId,
-  merchOrderId, refundRequestNo, amount, status, refundNo?, error?}`: 200 SUCCEEDED or PENDING,
-  or 409 FAILED with `error` (NOT_PAID, EXCEEDS_REFUNDABLE, …). A repeated `refundRequestNo`
-  returns where that refund stands.
-- `POST /mock/v1/settlement` `{day}` → `{appId, day, rows}`: what was paid and refunded that Addis day.
-- Query, refund and settlement answers are signed with the mock telebirr key, 404 and 409 included.
+- `POST /mock/v1/settlement` `{day}` → `{appId, day, rows}`: what was paid that Addis day.
+- Query and settlement answers are signed with the mock telebirr key, 404 included.
 - `POST /simulate/pay/{merchOrderId}?outcome=success|fail&deliver=true|false`. Marks the order PAID or
   FAILED and, unless `deliver=false` (a lost notify, for reconciliation tests), POSTs a signed notify to the
   order's `notifyUrl`. `MOCK_NOTIFY_URL` overrides that, e.g. `http://host.docker.internal:8000/...`.
-- `POST /simulate/refunds?mode=…&code=…`: how refunds behave from now on. `success` (default), `fail` (409
-  with `code`), `window` (409 REFUND_WINDOW_EXPIRED), `pending` (processing until simulated below),
-  `unavailable` (503, nothing done), `lost` (done, but the answer is a 503).
-- `POST /simulate/refund/{refundRequestNo}?outcome=success|fail&code=…&deliver=true|false`: finishes a
-  processing refund and sends its signed REFUND notify.
 - `GET /healthz`.
 
 State is in memory. It refuses to run unless `DROP_ENV` is dev or test. It never logs request bodies: they
@@ -88,8 +79,6 @@ MINOR_DOB: Final = "2012-06-01"
 MAX_REQUEST_AGE_S: Final = 300
 DEV_HEADER: Final = "x-drop-dev"
 DEV_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "::1", "telebirr", "telebirr-mock"})
-REFUND_MODES: Final = frozenset({"success", "fail", "window", "pending", "unavailable", "lost"})
-WINDOW_EXPIRED: Final = "REFUND_WINDOW_EXPIRED"
 _ADDIS_OFFSET: Final = timedelta(hours=3)
 
 
@@ -103,19 +92,6 @@ class _Order:
     status: str = "PENDING"
     trade_no: str | None = None
     paid_at: str | None = None
-    refunded_santim: int = 0
-
-
-@dataclass
-class _Refund:
-    request_no: str
-    order: _Order
-    amount_santim: int
-    notify_url: str
-    refund_no: str
-    status: str
-    at: str
-    error: str | None = None
 
 
 @dataclass
@@ -123,10 +99,7 @@ class MockState:
     telebirr_private_key: rsa.RSAPrivateKey | None = None
     merchant_public_key: rsa.RSAPublicKey | None = None
     orders: dict[str, _Order] = field(default_factory=dict)
-    refunds: dict[str, _Refund] = field(default_factory=dict)
     nonces: dict[str, int] = field(default_factory=dict)  # seen, with their timestamp
-    refund_mode: str = "success"
-    refund_code: str = "NOT_PAID"
     notifies_sent: int = 0
 
 
@@ -152,10 +125,6 @@ def _error(status: int, code: str) -> JSONResponse:
 
 def _addis_day(iso: str) -> str:
     return (datetime.fromisoformat(iso).astimezone(UTC) + _ADDIS_OFFSET).date().isoformat()
-
-
-def _now_iso() -> str:
-    return datetime.now(UTC).isoformat(timespec="milliseconds")
 
 
 def create_mock_app(
@@ -294,55 +263,6 @@ def create_mock_app(
             answer["paidAt"] = order.paid_at
         return signed_answer(200, answer)
 
-    @app.post("/mock/v1/refunds")
-    async def refund(request: Request) -> JSONResponse:
-        fields = await signed_fields(request, "REFUND")
-        if fields is None:
-            return _error(400, "BAD_SIGNATURE")
-        answer = {k: fields.get(k, "") for k in ("appId", "merchOrderId", "refundRequestNo", "amount")}
-        answer |= {"responseType": "REFUND", "nonce": fields["nonce"]}
-        order = state.orders.get(answer["merchOrderId"])
-        if order is None:
-            return signed_answer(404, {**answer, "error": "ORDER_NOT_FOUND"})
-        try:
-            amount = amount_to_santim(answer["amount"])
-        except ValueError:
-            return _error(400, "BAD_REQUEST")
-
-        def refused(code: str) -> JSONResponse:
-            return signed_answer(409, {**answer, "status": "FAILED", "error": code})
-
-        if state.refund_mode == "unavailable":
-            return _error(503, "UNAVAILABLE")
-        known = state.refunds.get(answer["refundRequestNo"])
-        if known is None:
-            if state.refund_mode == "fail":
-                return refused(state.refund_code)
-            if state.refund_mode == "window":
-                return refused(WINDOW_EXPIRED)
-            if order.status != "PAID":
-                return refused("NOT_PAID")
-            if amount <= 0 or order.refunded_santim + amount > order.amount_santim:
-                return refused("EXCEEDS_REFUNDABLE")
-            order.refunded_santim += amount
-            known = _Refund(
-                request_no=answer["refundRequestNo"],
-                order=order,
-                amount_santim=amount,
-                notify_url=fields.get("notifyUrl", ""),
-                refund_no=f"RF{secrets.token_hex(8).upper()}",
-                status="PENDING" if state.refund_mode == "pending" else "SUCCEEDED",
-                at=_now_iso(),
-            )
-            state.refunds[known.request_no] = known
-        elif known.amount_santim != amount or known.order is not order:
-            return refused("IDEMPOTENCY_CONFLICT")
-        if state.refund_mode == "lost":
-            return _error(503, "UNAVAILABLE")
-        if known.status == "FAILED":
-            return refused(known.error or "REFUND_FAILED")
-        return signed_answer(200, {**answer, "status": known.status, "refundNo": known.refund_no})
-
     @app.post("/mock/v1/settlement")
     async def settlement(request: Request) -> JSONResponse:
         fields = await signed_fields(request, "SETTLEMENT")
@@ -358,15 +278,6 @@ def create_mock_app(
             }
             for o in state.orders.values()
             if o.status == "PAID" and o.paid_at and _addis_day(o.paid_at) == day
-        ] + [
-            {
-                "kind": "REFUND",
-                "id": r.request_no,
-                "amount": santim_to_amount(r.amount_santim),
-                "tradeNo": r.refund_no,
-            }
-            for r in state.refunds.values()
-            if r.status == "SUCCEEDED" and _addis_day(r.at) == day
         ]
         report = {
             "responseType": "SETTLEMENT",
@@ -376,36 +287,6 @@ def create_mock_app(
             "rows": json.dumps(rows),
         }
         return signed_answer(200, report)
-
-    @app.post("/simulate/refunds")
-    async def simulate_refunds(mode: str, code: str = "NOT_PAID") -> JSONResponse:
-        if mode not in REFUND_MODES:
-            return _error(400, "BAD_MODE")
-        state.refund_mode, state.refund_code = mode, code
-        return JSONResponse({"mode": mode, "code": code})
-
-    @app.post("/simulate/refund/{request_no}")
-    async def simulate_refund(
-        request_no: str, outcome: str = "success", code: str = "REFUND_FAILED", deliver: bool = True
-    ) -> JSONResponse:
-        known = state.refunds.get(request_no)
-        if known is None:
-            return _error(404, "REFUND_NOT_FOUND")
-        if outcome not in ("success", "fail"):
-            return _error(400, "BAD_OUTCOME")
-        if known.status == "PENDING":
-            known.at = _now_iso()
-            if outcome == "success":
-                known.status = "SUCCEEDED"
-            else:
-                known.status, known.error = "FAILED", code
-                known.order.refunded_santim -= known.amount_santim
-        delivered: dict[str, Any] = {"delivered": False, "httpStatus": None}
-        if deliver:
-            # MOCK_NOTIFY_URL points at the payment webhook; the refund one is next to it
-            url = override.replace("/payment", "/refund") if override else known.notify_url
-            delivered = await _deliver_notify(refund_notify_fields(known), url, notify_client, state)
-        return JSONResponse({"refundRequestNo": request_no, "status": known.status, "notify": delivered})
 
     @app.post("/simulate/pay/{merch_order_id}")
     async def simulate_pay(
@@ -446,22 +327,6 @@ def notify_fields(order: _Order) -> dict[str, str]:
     }
     if order.trade_no:
         fields["tradeNo"] = order.trade_no
-    return fields
-
-
-def refund_notify_fields(refund: _Refund) -> dict[str, str]:
-    fields = {
-        "notifyType": "REFUND",
-        "appId": refund.order.app_id,
-        "merchOrderId": refund.order.merch_order_id,
-        "refundRequestNo": refund.request_no,
-        "status": refund.status,
-        "amount": santim_to_amount(refund.amount_santim),
-        "notifyTime": _now_iso(),
-        "refundNo": refund.refund_no,
-    }
-    if refund.error:
-        fields["failureCode"] = refund.error
     return fields
 
 

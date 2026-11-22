@@ -3,9 +3,9 @@
 Non-critical jobs only (reconciliation, SMS/push, nightly invariants, daily hash, claim reminders).
 Clock-critical work lives in the engine, which never depends on Redis.
 
-B09 payments (ADR-015): reconciliation (every minute), refunds (every 10 s) and the daily settlement
-reconcile. Each claims its rows in Postgres with a lease (`FOR UPDATE SKIP LOCKED`), so overlapping runs or
-several workers are safe, and nothing is enqueued from a request: if Redis stops, the rows wait.
+B09 payments (ADR-015, ADR-016): reconciliation (every minute), credits of payments waiting for room (every
+10 s) and the daily settlement reconcile. Each is safe to overlap (leases, row locks), and nothing is enqueued
+from a request: if Redis stops, the rows wait. No job can pay out.
 
 The queue is JSON, never pickle (B09 review X8): this process holds telebirr's keys, and loading a pickle runs
 whatever wrote it.
@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.adapters.telebirr import build_telebirr
 from app.modules.free_tokens.interface import grant_daily_batch
 from app.modules.invariants.interface import check_all, report
-from app.modules.topups.interface import reconcile, send_refunds, settle_accounts
+from app.modules.topups.interface import credit_waiting, reconcile, settle_accounts
 from app.shared.config import get_settings
 from app.shared.db import assert_deployment_env, create_engine, db_now_ms, snapshot, tx
 from app.shared.logging import configure_logging, get_logger
@@ -118,9 +118,9 @@ async def reconcile_topups(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> in
     )
 
 
-async def process_refunds(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
-    """TDD §2.3: send queued refunds, retry unknown outcomes, reversals and overdue cases."""
-    return await send_refunds(ctx["payments_engine"], ctx["telebirr"], ctx["refund_notify_url"])
+async def credit_waiting_topups(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """TDD §2.3: payments waiting for room under the cap are credited once there is room."""
+    return await credit_waiting(ctx["payments_engine"])
 
 
 async def reconcile_settlement(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> bool:
@@ -139,10 +139,9 @@ async def startup(ctx: dict[str, Any]) -> None:
     finally:
         await engine.dispose()
     ctx["telebirr"] = build_telebirr(settings)
-    ctx["refund_notify_url"] = settings.telebirr_refund_notify_url
     ctx["telebirr_timeout_ms"] = math.ceil(settings.telebirr_timeout_s * 1000)
     ctx["reconcile_concurrency"] = settings.reconcile_concurrency
-    # reconciliation's pool, 8 refunds at once, and a few jobs can overlap
+    # reconciliation's pool, 8 waiting credits at once, and a few jobs can overlap
     ctx["payments_engine"] = create_engine(
         settings.database_url, pool_size=16, max_overflow=settings.reconcile_concurrency + 8
     )
@@ -161,7 +160,7 @@ class WorkerSettings:
         nightly_invariants,
         grant_free_tokens,
         reconcile_topups,
-        process_refunds,
+        credit_waiting_topups,
         reconcile_settlement,
     ]
     cron_jobs: ClassVar[list[Any]] = [
@@ -171,7 +170,7 @@ class WorkerSettings:
         cron(grant_free_tokens, minute={5}, second={0}, run_at_startup=True, unique=True),
         # B09. max_tries=1: the rows carry their own retry times
         cron(reconcile_topups, second={0}, run_at_startup=True, unique=True, timeout=120, max_tries=1),
-        cron(process_refunds, second=set(range(0, 60, 10)), unique=True, timeout=120, max_tries=1),
+        cron(credit_waiting_topups, second=set(range(0, 60, 10)), unique=True, timeout=120, max_tries=1),
         # 03:30 Africa/Addis_Ababa, after the day it reports on has closed
         cron(reconcile_settlement, hour={0}, minute={30}, second={0}, unique=True, timeout=1800, max_tries=1),
     ]

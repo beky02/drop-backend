@@ -30,7 +30,7 @@ Files: **N** `tests/integration/test_b09g_no_returns.py`, **M** `tests/integrati
 | 4 | N `test_over_limit_payment_waits`, N `test_waiting_is_shown` |
 | 5 | N `test_credited_once_there_is_room`, N `test_waiting_credit_is_never_gated`, C `test_credited_once_under_races`, C `test_waiting_takes_no_wallet_lock` |
 | 6 | N `test_open_topup_reserves_room`, N `test_retry_excludes_its_own_order`, N `test_room_comes_back`, C `test_concurrent_creates_share_no_room` |
-| 7 | N `test_settlement_refund_is_a_case`, N `test_bad_row_keeps_the_rest` |
+| 7 | N `test_settlement_refund_is_a_case`, N `test_waiting_payment_refunded_at_telebirr_is_never_credited`, N `test_bad_row_keeps_the_rest` |
 | 8 | M `test_upgrade_refuses_return_data`, M `test_downgrade_refuses_payment_data`, M `test_empty_downgrade_restores_0007` |
 | 9 | golden freshness, contract drift, the report's search for leftovers |
 

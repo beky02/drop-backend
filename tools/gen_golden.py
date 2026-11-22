@@ -197,35 +197,6 @@ def limits_cases():
             for n, t, m, c in data]
 
 
-# ---------------------------------------------------------------- refunds (return to telebirr)
-def allocate_return(topups: list[tuple[str, int, int]], amount: int):
-    """topups: (order_id, paid_santim, already_refunded_santim) in any order with created index.
-    Newest first. Returns list of (order_id, refund_santim) or raises if not enough."""
-    allocs, left = [], amount
-    for oid, paid, refunded in topups:  # caller passes newest first
-        room = paid - refunded
-        if left <= 0 or room <= 0:
-            continue
-        take = min(room, left)
-        allocs.append((oid, take))
-        left -= take
-    if left > 0:
-        return "INSUFFICIENT_REFUNDABLE"
-    return ";".join(f"{o}:{a}" for o, a in allocs)
-
-
-def refund_alloc_cases():
-    data = [
-        ("single_full", [("T2", 10_000, 0)], 10_000),
-        ("newest_first_split", [("T2", 10_000, 0), ("T1", 5_000, 0)], 13_000),
-        ("skip_fully_refunded", [("T3", 5_000, 5_000), ("T2", 10_000, 0)], 4_000),
-        ("partial_already", [("T2", 10_000, 6_000), ("T1", 5_000, 0)], 6_000),
-        ("not_enough", [("T1", 5_000, 0)], 6_000),
-    ]
-    return [dict(case=n, topups_newest_first=";".join(f"{o}:{p}:{r}" for o, p, r in t), amount_santim=a,
-                 expected=allocate_return(t, a)) for n, t, a in data]
-
-
 # ---------------------------------------------------------------- hash chain
 def h0(drop_id: str, start_at_iso: str, ladder_santim: list[int], phases=DEFAULT_PHASES) -> str:
     canon = "|".join([drop_id, start_at_iso, ",".join(map(str, ladder_santim)),
@@ -282,7 +253,6 @@ if __name__ == "__main__":
     write("ladder_validation_cases.csv", ladder_validation_cases(),
           "guardrails: 1-10 bids, fee 1..50 ETB, non-decreasing, step<=1.7x, entry 0..50, entry+ladder<=200 ETB")
     write("limits_cases.csv", limits_cases(), "daily checked before monthly; entry fees count")
-    write("refund_alloc_cases.csv", refund_alloc_cases(), "return-to-telebirr = refund newest top-ups first")
     rows, drop, start = hash_chain_cases()
     write("hash_chain_cases.csv", rows,
           f"drop_id={drop} start_at={start} h0=sha256(drop|start|ladder_santim_csv|phases_json) "

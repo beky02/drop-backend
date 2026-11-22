@@ -24,9 +24,7 @@ from app.shared.db import tx
 from app.shared.ids import uuid7
 
 NOTIFY_PAYMENT: Final = "notify.payment"
-NOTIFY_REFUND: Final = "notify.refund"
 QUERY: Final = "query"
-REFUND: Final = "refund"
 SETTLEMENT: Final = "settlement"
 
 Reported = tuple[str, int | None]
