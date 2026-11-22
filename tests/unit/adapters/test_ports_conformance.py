@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,7 @@ async def test_real_network_methods_point_at_open_questions(telebirr_keys: KeySe
         (port.create_order(CreateOrderRequest(uuid.uuid4(), 100, "t", "https://n")), "Q2"),
         (port.query_order(uuid.uuid4()), "Q2"),
         (port.refund(RefundRequest(uuid.uuid4(), uuid.uuid4(), 100, "r")), "Q4"),
+        (port.fetch_settlement(date(2026, 11, 21)), "Q5"),
     ]
     for call, question in calls:
         with pytest.raises(TelebirrUnavailable, match=f"docs/telebirr.md {question}"):

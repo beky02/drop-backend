@@ -110,7 +110,9 @@ class MockTelebirrRig:
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=self.server), base_url="http://telebirr")
 
 
-def mock_telebirr(keys: KeySet, *, transport: httpx.AsyncBaseTransport | None = None) -> MockTelebirrRig:
+def mock_telebirr(
+    keys: KeySet, *, transport: httpx.AsyncBaseTransport | None = None, timeout_s: float = 5.0
+) -> MockTelebirrRig:
     sink = NotifySink()
     server = create_mock_app(
         telebirr_private_key=keys.telebirr_private(),
@@ -124,6 +126,7 @@ def mock_telebirr(keys: KeySet, *, transport: httpx.AsyncBaseTransport | None = 
         short_code=SHORT_CODE,
         merchant_private_key=keys.merchant_private(),
         telebirr_public_key=keys.telebirr_public(),
+        timeout_s=timeout_s,
         transport=transport or httpx.ASGITransport(app=server),
     )
     return MockTelebirrRig(server, adapter, sink)

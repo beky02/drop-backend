@@ -22,8 +22,9 @@ from typing import Literal, Protocol, runtime_checkable
 from starlette.requests import HTTPConnection
 
 OrderState = Literal["PENDING", "PAID", "FAILED", "EXPIRED"]
-RefundState = Literal["SUCCEEDED", "FAILED"]
+RefundState = Literal["SUCCEEDED", "FAILED", "PENDING"]  # PENDING: telebirr took it and hasn't finished
 NotifyKind = Literal["PAYMENT", "REFUND"]
+SettlementKind = Literal["PAYMENT", "REFUND"]
 
 
 # ---------------------------------------------------------------- DTOs
@@ -60,6 +61,8 @@ class OrderStatus:
     amount_santim: int
     trade_no: str | None
     paid_at: datetime | None
+    # The signed answer as received: stored in `payment_events` as the order's evidence, never logged.
+    evidence: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +71,7 @@ class RefundRequest:
     refund_request_id: uuid.UUID  # idempotency key at telebirr
     amount_santim: int
     reason: str
+    notify_url: str = ""  # where telebirr reports a refund it finishes later
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +80,22 @@ class RefundResult:
     state: RefundState
     refund_no: str | None
     failure_code: str | None = None  # e.g. NOT_PAID, EXCEEDS_REFUNDABLE (no personal data)
+    evidence: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)  # as OrderStatus's
+
+
+@dataclass(frozen=True, slots=True)
+class SettlementRow:
+    kind: SettlementKind
+    subject_id: uuid.UUID  # the merch order id (PAYMENT) or the refund request id (REFUND)
+    amount_santim: int
+    trade_no: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class SettlementReport:
+    day: date  # an Addis Ababa calendar day
+    rows: tuple[SettlementRow, ...]
+    evidence: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,11 +103,17 @@ class NotifyEvent:
     """A verified telebirr callback. `fields` is the signed body (store it raw in `payment_events`)."""
 
     kind: NotifyKind
-    merch_order_id: uuid.UUID
-    state: OrderState
+    merch_order_id: uuid.UUID  # for a REFUND: the order being refunded
+    state: OrderState | None  # PAYMENT only
     amount_santim: int
     trade_no: str | None
     fields: Mapping[str, str] = field(repr=False)
+    notified_at: datetime | None = None  # None: undated or unreadable, so never fresh
+    # REFUND only: which refund (two partial refunds of one order differ only here) and how it ended
+    refund_request_id: uuid.UUID | None = None
+    refund_state: RefundState | None = None
+    refund_no: str | None = None
+    failure_code: str | None = None
 
 
 # ---------------------------------------------------------------- errors (fixed messages: never PII)
@@ -108,7 +134,15 @@ class TelebirrOrderNotFound(TelebirrError):  # noqa: N818
 
 
 class InvalidNotifySignature(TelebirrError):  # noqa: N818
-    """A callback whose signature (or shape) does not verify. Store it with `signature_valid=false`."""
+    """A callback that does not verify. Store it with `signature_valid=false`."""
+
+
+class SignedButMalformed(InvalidNotifySignature):
+    """telebirr signed it, but we can't use it. Store it with `signature_valid=true`; don't apply it."""
+
+    def __init__(self, message: str, fields: Mapping[str, str]) -> None:
+        super().__init__(message)
+        self.fields = dict(fields)
 
 
 # ---------------------------------------------------------------- ports
@@ -120,7 +154,11 @@ class TelebirrPort(Protocol):
 
     async def query_order(self, merch_order_id: uuid.UUID) -> OrderStatus: ...
 
-    async def refund(self, request: RefundRequest) -> RefundResult: ...
+    async def refund(self, request: RefundRequest) -> RefundResult:
+        """Idempotent on `refund_request_id`. An exception means "outcome unknown", never "failed"."""
+        ...
+
+    async def fetch_settlement(self, day: date) -> SettlementReport: ...
 
     def verify_notify(self, body: bytes) -> NotifyEvent:
         """Verify and parse a callback body. Raises `InvalidNotifySignature`. Pure CPU, no I/O."""

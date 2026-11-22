@@ -14,8 +14,12 @@ Source docs: Ethio Telecom developer portal (developer.ethiotelecom.et) — mini
 | 1 | Exact mini-app auth bridge method + server exchange endpoint and fields | |
 | 2 | Payment bridge method, order payload fields, signing algorithm and key format | |
 | 3 | Notify payload fields, signature header, retry policy | |
+| 2a | Create order: may `merch_order_id` contain hyphens (ours is a UUID)? | |
+| 3a | Are query, refund and settlement answers signed, and how? Until then only signed answers move money (B09 D8) | |
 | 4 | Refund API: window, partial refunds, notify | |
-| 5 | Settlement report format and timing | |
+| 4a | **Launch blocker:** is a refund idempotent on our request number, for how long, and does a retry return the first result? Without it a retry after a timeout can pay twice | |
+| 4b | **Launch blocker:** which refusal codes are final (nothing was and will be sent), what is the code for "older than the refund window", and is there a refund query? | |
+| 5 | Settlement report format and timing (and whose day: Addis Ababa or UTC) | |
 | 6 | Merchant push to mini-app users? | |
 | 7 | Hosting requirement (Ethio Telecom cloud?), domain whitelisting | |
 | 8 | Deep link format into a mini-app page (for Share) | |
@@ -33,8 +37,10 @@ Until answered, `TELEBIRR_MODE=mock` and `tools/telebirr_mock_server.py` define 
 |---|---|---|
 | `POST /mock/v1/auth/token` | `authCode` | 200 `{openId, msisdn, name, kycLevel, dob}`; 401 `INVALID_AUTH_CODE` |
 | `POST /mock/v1/orders` | `merchOrderId, shortCode, amount, title, notifyUrl` | 200 `{prepayId, bridgePayload}`; 409 if the id exists with another amount |
-| `POST /mock/v1/orders/query` | `merchOrderId` | 200 `{merchOrderId, status, amount, tradeNo, paidAt}`; 404 |
-| `POST /mock/v1/refunds` | `merchOrderId, refundRequestNo, amount, reason` | 200 `{refundNo, status: SUCCEEDED}` (a replayed `refundRequestNo` returns the first result); 409 `NOT_PAID` / `EXCEEDS_REFUNDABLE`; 404 |
+| `POST /mock/v1/orders/query` | `merchOrderId` | signed 200 `{appId, merchOrderId, status, amount, tradeNo?, paidAt?}`; signed 404 `{appId, merchOrderId, error}` |
+| `POST /mock/v1/refunds` | `merchOrderId, refundRequestNo, amount, reason, notifyUrl` | signed `{appId, merchOrderId, refundRequestNo, amount, status, refundNo?, error?}`: 200 `SUCCEEDED` / `PENDING` (a replayed `refundRequestNo` returns where that refund stands); 409 `FAILED` + `error` (`NOT_PAID`, `EXCEEDS_REFUNDABLE`, `REFUND_WINDOW_EXPIRED`); signed 404 |
+| `POST /mock/v1/settlement` | `day` (`YYYY-MM-DD`, Addis Ababa) | signed `{appId, day, rows}`, `rows` = a JSON string of `[{kind: PAYMENT\|REFUND, id, amount, tradeNo?}]` (`id` = merch order id or refund request no) |
+| refund notify → the refund's `notifyUrl` | `notifyType=REFUND, appId, merchOrderId, refundRequestNo, status, amount, notifyTime, refundNo?, failureCode?` (signed) | we answer 200 only after commit (B09) |
 | notify → our `notifyUrl` | `notifyType=PAYMENT, appId, merchOrderId, status, amount, notifyTime, tradeNo?` (signed) | we answer 200 only after commit (B09) |
 
 **Dev helpers:**
@@ -44,4 +50,8 @@ Until answered, `TELEBIRR_MODE=mock` and `tools/telebirr_mock_server.py` define 
 - `POST /simulate/pay/{merchOrderId}?outcome=success|fail&deliver=true|false`:
   - marks the order PAID or FAILED and sends the notify
   - `deliver=false` simulates a lost notify, for reconciliation
+- `POST /simulate/refunds?mode=success|fail|window|pending|unavailable|lost&code=…`: how refunds behave from
+  now on (`pending` = still processing, `lost` = done but the answer was lost)
+- `POST /simulate/refund/{refundRequestNo}?outcome=success|fail&code=…&deliver=true|false`: finishes a
+  processing refund and sends its notify
 - Keys come from `make keys` (`tools/keys/`, gitignored). The mock refuses to run unless `DROP_ENV` is dev or test.

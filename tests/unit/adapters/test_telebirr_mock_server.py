@@ -240,3 +240,34 @@ async def test_notify_receiver_down_is_reported(telebirr_keys: KeySet) -> None:
 async def test_healthz(rig: MockTelebirrRig) -> None:
     async with rig.server_client() as client:
         assert (await client.get("/healthz")).json() == {"status": "ok", "service": "telebirr-mock"}
+
+
+async def test_refund_modes_and_refund_notify(rig: MockTelebirrRig) -> None:
+    """B09: the dev switches the refund tests rely on."""
+    order_id = await _order(rig, 5000)
+    async with rig.server_client() as client:
+        await client.post(f"/simulate/pay/{order_id}?deliver=false")
+
+        async def refund(amount: int, refund_id: uuid.UUID) -> object:
+            return await rig.adapter.refund(RefundRequest(order_id, refund_id, amount, "r", "http://api/r"))
+
+        await client.post("/simulate/refunds?mode=fail&code=BLOCKED_PAYER")
+        blocked = await rig.adapter.refund(RefundRequest(order_id, uuid.uuid4(), 100, "r"))
+        assert (blocked.state, blocked.failure_code) == ("FAILED", "BLOCKED_PAYER")
+        await client.post("/simulate/refunds?mode=unavailable")
+        with pytest.raises(TelebirrUnavailable):
+            await refund(100, uuid.uuid4())
+        await client.post("/simulate/refunds?mode=lost")
+        lost = uuid.uuid4()
+        with pytest.raises(TelebirrUnavailable):
+            await refund(1000, lost)
+        await client.post("/simulate/refunds?mode=pending")
+        again = await rig.adapter.refund(RefundRequest(order_id, lost, 1000, "r"))
+        assert again.state == "SUCCEEDED"  # it had gone through: the same id never pays twice
+        slow = uuid.uuid4()
+        assert (await rig.adapter.refund(RefundRequest(order_id, slow, 700, "r"))).state == "PENDING"
+        done = await client.post(f"/simulate/refund/{slow}?outcome=fail&code=NOT_PAID")
+        assert done.json()["status"] == "FAILED"
+        assert (await client.post("/simulate/refunds?mode=sideways")).status_code == 400
+    event = rig.adapter.verify_notify(rig.sink.raw[-1])
+    assert (event.refund_request_id, event.refund_state, event.failure_code) == (slow, "FAILED", "NOT_PAID")
