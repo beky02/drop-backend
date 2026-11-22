@@ -21,6 +21,7 @@ amount, matching type, at most once (UNIQUE in the DB). Derive ledger keys on th
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -265,6 +266,51 @@ async def debit(
     return await _debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key)
 
 
+async def debit_many(
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    type_: LedgerType,
+    ref_type: RefType,
+    parts: Sequence[tuple[Santim, uuid.UUID, str]],
+) -> None:
+    """Several debits of one wallet at once, all or none: `(amount, ref_id, idem_key)` each (review R3: one
+    ledger row per part, without a round trip per part while the wallet is locked).
+
+    **Fresh keys only**: ids made in this transaction. There is no replay lookup; a key that was booked before
+    fails on UNIQUE `(user_id, idempotency_key)` (an error, never a second charge).
+    """
+    if LedgerType(type_) in SPEND_TYPES:
+        raise ValueError(f"{type_} must be booked with spend(), which charges the spend limits")
+    if not parts:
+        raise ValueError("debit_many needs at least one part")
+    checked = [
+        (*_validate(amount, type_, ref_type, DEBIT_TYPES, key), ref_id, key) for amount, ref_id, key in parts
+    ]
+    balance, version = await repo.lock_wallet(conn, user_id) or (0, 0)
+    total = sum(value for value, *_ in checked)
+    if balance < total:
+        raise ProblemError(ErrorCode.INSUFFICIENT_FUNDS, 409, shortfallSantim=total - balance)
+    rows: list[dict[str, Any]] = []
+    for value, entry_type, entry_ref, ref_id, key in checked:
+        version += 1
+        rows.append(
+            {
+                "id": uuid7(),
+                "u": user_id,
+                "t": entry_type.value,
+                "a": -value,
+                "b": balance,
+                "af": balance - value,
+                "rt": entry_ref.value,
+                "rid": ref_id,
+                "k": key,
+                "v": version,
+            }
+        )
+        balance -= value
+    await repo.insert_entries(conn, rows)
+
+
 @dataclass(frozen=True, slots=True)
 class _DebitPlan:
     """A debit checked under the wallet lock and not booked yet."""
@@ -286,10 +332,11 @@ async def _plan_debit(
     idem_key: str,
     *,
     fresh_key: bool = False,
+    lock_wait_ms: int | None = None,
 ) -> _DebitPlan | LedgerEntry:
     """Lock the wallet, return the stored entry on a replay, else check the balance (INSUFFICIENT_FUNDS)."""
     value, type_, ref_type = _validate(amount, type_, ref_type, DEBIT_TYPES, idem_key)
-    locked = await repo.lock_wallet(conn, user_id)
+    locked = await repo.lock_wallet(conn, user_id, wait_ms=lock_wait_ms)
     if locked is not None and not fresh_key:
         replay = await _replay(
             conn, user_id, idem_key, type_=type_, signed_amount=-value, ref_type=ref_type, ref_id=ref_id
@@ -346,12 +393,16 @@ async def spend(
     limits: EffectiveLimits | None = None,
     savepoint: bool = True,
     fresh_key: bool = False,
+    lock_wait_ms: int | None = None,
 ) -> SpendResult:
     """Debit a bid or entry fee **and** charge the spend limits, atomically (one savepoint).
 
     `now` must be `db_now(conn)` read in this transaction. On INSUFFICIENT_FUNDS or LIMIT_REACHED_* the
     savepoint is rolled back before the error propagates, so nothing of this call survives even if the
     caller commits. A replay returns the stored entry and does not charge the counters again.
+
+    `lock_wait_ms` bounds the wait for the wallet only (B09 review R3: a bid holds the drop, so it mustn't
+    wait for its own wallet). It costs no round trip; when it runs out, 55P03 aborts the transaction.
 
     The bid path (B06) keeps round trips out of its locked transaction with three options:
     - `limits`: the effective limits it already read (`limits.read_for_bid(...).effective(now)`);
@@ -370,10 +421,13 @@ async def spend(
         raise ValueError(
             "fresh_key is only for BID_DEBIT keyed bid:<ref_id> (an id made in this transaction)"
         )
+    if lock_wait_ms is not None and (type(lock_wait_ms) is not int or not 1 <= lock_wait_ms <= 60_000):
+        raise ValueError("lock_wait_ms must be an int between 1 and 60000")
+    args = (conn, user_id, amount, type_, ref_type, ref_id, idem_key, now, limits, fresh_key, lock_wait_ms)
     if not savepoint:
-        return await _spend(conn, user_id, amount, type_, ref_type, ref_id, idem_key, now, limits, fresh_key)
+        return await _spend(*args)
     async with conn.begin_nested():
-        return await _spend(conn, user_id, amount, type_, ref_type, ref_id, idem_key, now, limits, fresh_key)
+        return await _spend(*args)
 
 
 async def _spend(
@@ -387,8 +441,19 @@ async def _spend(
     now: datetime,
     limits: EffectiveLimits | None,
     fresh_key: bool,
+    lock_wait_ms: int | None,
 ) -> SpendResult:
-    plan = await _plan_debit(conn, user_id, amount, type_, ref_type, ref_id, idem_key, fresh_key=fresh_key)
+    plan = await _plan_debit(
+        conn,
+        user_id,
+        amount,
+        type_,
+        ref_type,
+        ref_id,
+        idem_key,
+        fresh_key=fresh_key,
+        lock_wait_ms=lock_wait_ms,
+    )
     if isinstance(plan, LedgerEntry):  # a replay: booked (and counted) the first time
         return SpendResult(plan, None)
     # B06: the counters before the ledger row, so every refusal (INSUFFICIENT_FUNDS above, LIMIT_REACHED_*

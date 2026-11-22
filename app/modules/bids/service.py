@@ -75,6 +75,10 @@ from app.shared.outbox import checked, drop_topic, enqueue, user_topic
 
 log = get_logger(__name__)
 
+# B09 review R3: how long a bid waits for the bidder's wallet while it holds the drop. Then 503 +
+# Retry-After, nothing recorded, so the same key is judged again.
+BID_WALLET_WAIT_MS: Final = 50
+
 _DETAIL: Final[dict[ErrorCode, str]] = {
     ErrorCode.NOT_LIVE: "the drop is not live",
     ErrorCode.TOO_LATE: "the clock had already run out",
@@ -244,6 +248,8 @@ async def _accept(
             limits=limits.effective(now),  # settled at `now`: a matured raise counts
             savepoint=False,  # any error rolls this whole transaction back
             fresh_key=True,  # bid_id is a uuid7 made just above
+            # the drop is held: the bidder's own busy wallet is their 503, never the others' wait
+            lock_wait_ms=BID_WALLET_WAIT_MS,
         )
         if paid.entry.replayed:  # pragma: no cover - bid ids are fresh uuid7s
             raise RuntimeError("bid ledger key already booked")

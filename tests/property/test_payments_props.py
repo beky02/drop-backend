@@ -102,7 +102,7 @@ def test_never_reversed_after_a_possible_success(
     )
 )
 def test_a_reversal_always_has_room(steps: list[tuple[str, int]]) -> None:
-    """R2 (M-B1): money on its way out keeps its room, so reversals alone never take a balance past the cap."""
+    """R2 (M-B1): outgoing money keeps its room, so reversals alone never take a balance past the cap."""
     balance, outgoing = 0, 0
     for step, amount in steps:
         if step == "TOPUP":
