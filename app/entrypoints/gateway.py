@@ -1,78 +1,214 @@
-"""WebSocket gateway process: `uvicorn app.entrypoints.gateway:app`.
+"""WebSocket gateway process: `uvicorn app.entrypoints.gateway:app` (TDD §6; B08, ADR-014).
 
-B01: `/healthz` and `/v1/live`, which answers `ping` with a schema-valid `pong` (time sync, TDD §6.3).
-Tickets, sub/unsub, snapshots and fan-out arrive in B08.
+Run it with `--no-proxy-headers --no-access-log --ws-per-message-deflate false --ws-max-size 4096` (plan D18;
+`tools/dev.sh`, `infra/README.md`): the client address comes only from the `ProxyHeadersMiddleware` below with
+`TRUSTED_PROXY_IPS` (ADR-011); the access log would print `?ticket=…`; compressing every message once per
+socket costs more CPU than the fan-out itself.
+
+- `/healthz`: liveness. `/readyz`: 503 while the event feed is down, so the load balancer sends new sockets to
+  another gateway.
+- `/v1/live?ticket=…`: one socket (`modules/live.connection.serve`): `sub` / `unsub` / `ping`, snapshots, the
+  public stream of every drop it follows and its user's own `you` messages.
+
+Startup (lifespan) builds the read-only engine (`GATEWAY_DATABASE_URL`, the primary; it refuses a database
+whose `deployment.env` differs from `DROP_ENV`), the ticket store (Redis, `LIVE_REDIS_TIMEOUT_MS`), the event
+feed (its own Redis connection), the hub, and the clock-sync and session-recheck tasks. Nothing connects at
+import time. Tests pass `resources=` to inject fakes or their own containers.
 """
 
 from __future__ import annotations
 
-import json
-import math
+import asyncio
+import contextlib
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Final
 
+from redis.asyncio import BlockingConnectionPool, Redis
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route, WebSocketRoute
-from starlette.websockets import WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocket
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from app.shared.config import get_settings
-from app.shared.logging import RequestIdMiddleware, configure_logging, get_logger
+from app.core.hashchain import iso_ms as _iso_ms
+from app.modules.live.interface import (
+    MAX_MESSAGE_BYTES,
+    SESSION_READS,
+    DbClock,
+    DbLiveSource,
+    Feed,
+    Hub,
+    LiveSource,
+    OutgoingValidator,
+    RedisFeed,
+    RedisTickets,
+    TicketStore,
+    run_clock_sync,
+    serve,
+)
+from app.shared.config import Settings, get_settings
+from app.shared.db import assert_deployment_env, create_engine
+from app.shared.logging import (
+    RequestIdMiddleware,
+    configure_logging,
+    get_logger,
+    quiet_websocket_request_lines,
+)
 from app.shared.observability import init_sentry, init_tracing
 
 log = get_logger(__name__)
 
-MAX_MESSAGE_BYTES = 4096
+__all__ = ["MAX_MESSAGE_BYTES", "GatewayResources", "create_app", "iso_ms"]
+
+# Pool: GATEWAY_READ_CONCURRENCY snapshot, `you` and recount reads + the session checks + the clock sample.
+POOL_SPARE: Final = SESSION_READS + 1
+# Redis connections for ticket redemptions; a storm waits for one, never opens more
+TICKET_POOL_MAX: Final = 64
+# Every gateway connection: read-only transactions, and no statement or idle transaction can hang a reader.
+SERVER_SETTINGS: Final = {
+    "default_transaction_read_only": "on",
+    "statement_timeout": "5000",
+    "idle_in_transaction_session_timeout": "10000",
+}
+_ROLE_CHECK: Final = text(
+    "SELECT pg_is_in_recovery() AS replica, "
+    "bool_or(has_table_privilege(current_user, t, 'INSERT,UPDATE,DELETE,TRUNCATE')) AS writes "
+    "FROM unnest(CAST(:tables AS text[])) AS t"
+)
+_WRITABLE_TABLES: Final = (
+    "drops", "bids", "bid_attempts", "registrations", "wallets", "ledger_entries", "spend_counters",
+    "free_tokens", "users", "auth_sessions", "outbox", "audit_log",
+)  # fmt: skip
+
+
+async def assert_read_only_primary(conn: AsyncConnection) -> None:
+    """Refuse to serve unless `GATEWAY_DATABASE_URL` is the primary (a replica's lag would serve snapshots
+    older than the stream after them) and its role can't write (security review: least privilege, checked,
+    not assumed)."""
+    row = (await conn.execute(_ROLE_CHECK, {"tables": list(_WRITABLE_TABLES)})).one()
+    if row.replica:
+        raise RuntimeError("GATEWAY_DATABASE_URL points at a replica: the gateway must read the primary")
+    if row.writes:
+        raise RuntimeError("GATEWAY_DATABASE_URL's role can write: the gateway must use a read-only role")
 
 
 def iso_ms(ts: datetime) -> str:
     """RFC 3339 UTC with milliseconds and `Z`, as the contract requires."""
-    return ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.") + f"{ts.microsecond // 1000:03d}Z"
+    return _iso_ms(ts.astimezone(UTC))
 
 
-def pong(t0: float) -> dict[str, Any]:
-    # Wall clock is correct here: this is time sync for display, not an auction decision.
-    return {"type": "pong", "t0": t0, "serverTime": iso_ms(datetime.now(UTC))}
+@dataclass
+class GatewayResources:
+    tickets: TicketStore
+    feed: Feed
+    source: LiveSource
+    engine: AsyncEngine | None = None  # closed at shutdown when `owned`
+    redis: Redis | None = None
+    owned: bool = False
 
 
-def _client_t0(value: object) -> float:
-    """Echo the client's t0 only if it is a finite number (NaN/Infinity aren't valid JSON)."""
-    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
-        return value
-    return 0
+async def build_resources(settings: Settings) -> GatewayResources:
+    engine = create_engine(
+        settings.gateway_database_url,
+        pool_size=settings.gateway_read_concurrency + POOL_SPARE,
+        max_overflow=POOL_SPARE,
+        server_settings=SERVER_SETTINGS,
+    )
+    try:
+        async with engine.connect() as conn:
+            await assert_deployment_env(conn, settings.drop_env)
+            await assert_read_only_primary(conn)
+    except BaseException:
+        await engine.dispose()
+        raise
+    timeout = settings.live_redis_timeout_ms / 1000  # a reconnect storm redeems thousands of tickets at once
+    pool = BlockingConnectionPool.from_url(
+        settings.redis_url,
+        max_connections=TICKET_POOL_MAX,
+        timeout=timeout,
+        socket_timeout=timeout,
+        socket_connect_timeout=timeout,
+    )
+    redis: Redis = Redis(connection_pool=pool)
+    source = DbLiveSource(
+        engine, concurrency=settings.gateway_read_concurrency, session_max_age_s=settings.session_max_age_s
+    )
+    return GatewayResources(
+        RedisTickets(redis, timeout), RedisFeed(settings.redis_url), source, engine, redis, owned=True
+    )
 
 
 async def healthz(_: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
+async def readyz(request: Request) -> JSONResponse:
+    """200 while the feed is up and the process is below 95 % of `GATEWAY_MAX_SOCKETS`; else 503, so the load
+    balancer sends new sockets to another gateway before they would be refused."""
+    hub = getattr(request.app.state, "hub", None)
+    ready = isinstance(hub, Hub) and hub.accepting
+    return JSONResponse({"status": "ok" if ready else "unavailable"}, status_code=200 if ready else 503)
+
+
 async def live(ws: WebSocket) -> None:
-    await ws.accept()
-    try:
-        while True:
-            raw = await ws.receive_text()
-            if len(raw) > MAX_MESSAGE_BYTES:
-                await ws.close(code=1009)
-                return
-            try:
-                msg = json.loads(raw)
-            except ValueError:
-                continue
-            if isinstance(msg, dict) and msg.get("type") == "ping":
-                await ws.send_json(pong(_client_t0(msg.get("t0", 0))))
-            # sub / unsub: B08
-    except WebSocketDisconnect:
-        return
+    state = ws.app.state
+    await serve(ws, state.hub, state.tickets, state.settings)
 
 
-def create_app() -> Starlette:
-    settings = get_settings()
+def create_app(settings: Settings | None = None, *, resources: GatewayResources | None = None) -> Starlette:
+    settings = settings or get_settings()
     configure_logging(settings.log_level, settings.log_json)
+    quiet_websocket_request_lines()  # uvicorn would log every client's IP and `?ticket=` (security review)
     init_sentry(settings, "gateway")
-    init_tracing(settings, "gateway")
-    app = Starlette(routes=[Route("/healthz", healthz), WebSocketRoute("/v1/live", live)])
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        quiet_websocket_request_lines()  # again: uvicorn may have (re)configured its loggers after create_app
+        res = resources or await build_resources(settings)
+        validator = OutgoingValidator() if settings.validate_outgoing else None
+        hub = Hub(res.feed, res.source, settings, clock=DbClock(), validator=validator)
+        app.state.hub, app.state.tickets = hub, res.tickets
+        stop = asyncio.Event()
+        res.feed.start(hub)
+        tasks = [
+            asyncio.create_task(
+                run_clock_sync(
+                    hub.clock, res.source.sample_clock, stop, every_s=settings.gateway_clock_sync_s
+                )
+            ),
+            asyncio.create_task(hub.run_session_recheck(stop, settings.gateway_session_recheck_s)),
+        ]
+        try:
+            yield
+        finally:
+            stop.set()
+            for task in tasks:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            await res.feed.stop()
+            await hub.aclose()
+            if res.owned:
+                if res.redis is not None:
+                    await res.redis.aclose()
+                if res.engine is not None:
+                    await res.engine.dispose()
+
+    app = Starlette(
+        routes=[Route("/healthz", healthz), Route("/readyz", readyz), WebSocketRoute("/v1/live", live)],
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
     app.add_middleware(RequestIdMiddleware)
+    # Outermost (ADR-011): the client address comes from X-Forwarded-For only when the peer is one of
+    # TRUSTED_PROXY_IPS. uvicorn runs with --no-proxy-headers, so this is the only place the header is read.
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxy_ips)
+    init_tracing(settings, "gateway")
     return app
 
 

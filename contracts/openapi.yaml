@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.5.0
+  version: 0.6.0
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -10,8 +10,8 @@ info:
     Conventions
     - Money is integer **santim** (1 ETB = 100 santim). Fields end in `Santim`.
     - Times are RFC 3339 UTC strings with milliseconds; durations are integer seconds or ms (suffix says which).
-    - Every state-changing POST/PUT/PATCH/DELETE (except `/auth/*` and webhooks) requires the
-      `Idempotency-Key` header: a UUID in the standard hyphenated form (v4 from the client). Missing or
+    - Every state-changing POST/PUT/PATCH/DELETE (except `/auth/*`, `POST /live/ticket` and webhooks) requires
+      the `Idempotency-Key` header: a UUID in the standard hyphenated form (v4 from the client). Missing or
       malformed → 422 `VALIDATION`.
     - Errors use `application/problem+json` with a stable `code` (see `ErrorCode`).
     - Request bodies are exact: unknown fields, `null` values and wrong JSON types (e.g. `"100"` for an
@@ -50,8 +50,8 @@ info:
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
       limited by the per-drop rule), `POST /auth/telebirr` (per client IP), `POST /auth/refresh` (per session;
       unknown tokens per client IP; a reused token is never limited, so reuse detection always answers),
-      `/me/*` writes (per user) and joining/leaving a drop (per user). Values are server
-      settings and may change without a contract bump.
+      `/me/*` writes (per user), joining/leaving a drop (per user) and `POST /live/ticket` (per user; without a
+      session, per client IP). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except anonymous `GET /drops` and `GET /drops/{dropId}`
       (requests without an Authorization header). Those two also send `Vary: Authorization`: with a token they
       carry the per-user `isRegistered`.
@@ -862,8 +862,17 @@ paths:
   /live/ticket:
     post:
       tags: [live]
-      summary: One-time WebSocket ticket (60 s). Connect to wss://…/v1/live?ticket=…
-      description: Spectators may connect without a session by calling with no Authorization header.
+      summary: One-time WebSocket ticket (60 s). Open its url (wss://…/v1/live?ticket=…)
+      description: |
+        Get one ticket per connection, right before connecting: it works once, within 60 s
+        (`ws-events.schema.json` has the messages and close codes).
+        - No Authorization header → a spectator ticket: public messages only.
+        - With a session → a ticket bound to it. The connection also gets your own `you` messages for drops you
+          are registered in, and is closed (4401) when the session ends or the account stops being active.
+          Consent isn't needed. An Authorization header that doesn't verify → 401 (call without one to watch
+          as a spectator).
+        - No Idempotency-Key: every call returns a new ticket. Rate limited per user (without a session, per
+          client IP).
       security: [{ bearer: [] }, {}]
       responses:
         "200":
@@ -874,9 +883,25 @@ paths:
                 type: object
                 required: [ticket, url, expiresAt]
                 properties:
-                  ticket: { type: string }
-                  url: { type: string }
-                  expiresAt: { type: string, format: date-time }
+                  ticket: { type: string, description: The one-time ticket alone }
+                  url:
+                    type: string
+                    description: The URL to open, ticket included (`wss://…/v1/live?ticket=…`)
+                  expiresAt: { type: string, format: date-time, description: Connect before this time }
+        "401":
+          description: >-
+            UNAUTHENTICATED: an Authorization header was sent but doesn't verify (missing, expired or revoked
+            session). Call without one to watch as a spectator.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403":
+          description: FORBIDDEN (the account is suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /public/drops/{dropId}/log.csv:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
@@ -1218,7 +1243,7 @@ components:
     Busy:
       description: >-
         INTERNAL: the server is briefly busy (e.g. a lock wait timed out). Nothing was changed; retry after
-        `Retry-After` with the same Idempotency-Key.
+        `Retry-After` (with the same Idempotency-Key where the route takes one).
       headers:
         Retry-After: { $ref: "#/components/headers/RetryAfter" }
       content:

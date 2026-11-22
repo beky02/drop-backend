@@ -240,3 +240,23 @@ async def bid_identity(conn: AsyncConnection, user_id: uuid.UUID) -> BidIdentity
     if row is None:
         raise LookupError("no such user")
     return BidIdentity(row.handle, public_phone_mask(row.msisdn, show_masked_phone=row.show_masked_phone))
+
+
+async def public_identities(
+    conn: AsyncConnection, user_ids: Iterable[uuid.UUID]
+) -> dict[uuid.UUID, BidIdentity]:
+    """`bid_identity` for many users (B08: a live snapshot's bidders and leader), read with the caller's
+    snapshot: each mask follows the user's **current** opt-in. Unknown ids are left out."""
+    ids = sorted(set(user_ids))
+    if not ids:
+        return {}
+    return {
+        r.id: BidIdentity(r.handle, public_phone_mask(r.msisdn, show_masked_phone=r.show_masked_phone))
+        for r in await repo.bid_identities(conn, ids)
+    }
+
+
+async def active_user_ids(conn: AsyncConnection, user_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+    """The ACTIVE users among `user_ids` (B08: the gateway's session recheck). Reads no PII."""
+    ids = sorted(set(user_ids))
+    return await repo.active_ids(conn, ids) if ids else set()

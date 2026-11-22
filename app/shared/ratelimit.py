@@ -239,6 +239,8 @@ class Limits:
     refresh_session: Policy
     me_writes: Policy
     registrations: Policy
+    ticket_user: Policy  # B08: POST /live/ticket with a session
+    ticket_ip: Policy  # B08: POST /live/ticket without one (spectators), per client IP
 
 
 def limits_from_settings(settings: Settings) -> Limits:
@@ -264,6 +266,12 @@ def limits_from_settings(settings: Settings) -> Limits:
             "registrations",
             settings.rate_limit_registrations_count,
             settings.rate_limit_registrations_window_s,
+        ),
+        ticket_user=per(
+            "ticket_user", settings.rate_limit_ticket_user_count, settings.rate_limit_ticket_user_window_s
+        ),
+        ticket_ip=per(
+            "ticket_ip", settings.rate_limit_ticket_ip_count, settings.rate_limit_ticket_ip_window_s
         ),
     )
 

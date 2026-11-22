@@ -144,6 +144,10 @@ async def active_consented_ids(
 _HANDLES_SQL: Final = text("SELECT id, handle FROM users WHERE id = ANY(:ids)")
 _LOCALE_SQL: Final = text("SELECT locale FROM users WHERE id = :id")
 _BID_IDENTITY_SQL: Final = text("SELECT handle, msisdn, show_masked_phone FROM users WHERE id = :id")
+_ACTIVE_SQL: Final = text("SELECT id FROM users WHERE id = ANY(:ids) AND status = 'ACTIVE'")
+_BID_IDENTITIES_SQL: Final = text(
+    "SELECT id, handle, msisdn, show_masked_phone FROM users WHERE id = ANY(:ids)"
+)
 
 
 async def handles(conn: AsyncConnection, user_ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
@@ -158,3 +162,12 @@ async def locale(conn: AsyncConnection, user_id: uuid.UUID) -> str | None:
 async def bid_identity(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | None:
     """Handle, number and opt-in for the public bid feed (B06). The MSISDN never leaves this module."""
     return (await conn.execute(_BID_IDENTITY_SQL, {"id": user_id})).first()
+
+
+async def bid_identities(conn: AsyncConnection, user_ids: list[uuid.UUID]) -> list[Row[Any]]:
+    """`bid_identity` for many users at once (B08 snapshots). The MSISDN never leaves this module."""
+    return list((await conn.execute(_BID_IDENTITIES_SQL, {"ids": user_ids})).all())
+
+
+async def active_ids(conn: AsyncConnection, user_ids: list[uuid.UUID]) -> set[uuid.UUID]:
+    return {r.id for r in await conn.execute(_ACTIVE_SQL, {"ids": user_ids})}

@@ -83,6 +83,10 @@ def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEBIRR_BASE_URL", "https://telebirr.example.et")
     monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2")  # B06: the load balancer
     monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", "k" * 40)  # B06: keys the rate-limit hashes
+    monkeypatch.setenv("LIVE_WS_URL", "wss://api.drop.et/v1/live")  # B08: handed out with tickets
+    monkeypatch.setenv(  # B08: the gateway's read-only role, on the primary
+        "GATEWAY_DATABASE_URL", "postgresql+asyncpg://drop_readonly:s3cret@db-primary.internal:5432/drop"
+    )
 
 
 def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,6 +166,9 @@ def test_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValidationError, match="RATE_LIMIT_KEY_SECRET must be set"):
         Settings(_env_file=None)
     monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", "k" * 40)
+    with pytest.raises(ValidationError, match="LIVE_WS_URL must be set explicitly to wss:// in staging"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("LIVE_WS_URL", "wss://staging-api.drop.et/v1/live")
     assert Settings(_env_file=None).telebirr_mode == "mock"
     monkeypatch.setenv("JWT_PRIVATE_KEY_PATH", "./tools/keys/dev_es256.pem")
     with pytest.raises(ValidationError, match="must not point at tools/keys/ in staging"):
@@ -452,3 +459,69 @@ def test_production_requires_an_explicit_redis_url_with_credentials(monkeypatch:
     monkeypatch.setenv("REDIS_URL", "redis://redis.internal:6379/0")
     with pytest.raises(ValidationError, match="REDIS_URL must carry credentials"):
         Settings(_env_file=None)
+
+
+# ------------------------------------------------------------------ B08 live gateway
+@pytest.mark.parametrize("env", ["staging", "production"])
+@pytest.mark.parametrize("url", [None, "ws://api.drop.et/v1/live", "https://api.drop.et/v1/live"])
+def test_b08_live_ws_url_must_be_wss(monkeypatch: pytest.MonkeyPatch, env: str, url: str | None) -> None:
+    _production_env(monkeypatch)
+    monkeypatch.setenv("DROP_ENV", env)
+    if url is None:
+        monkeypatch.delenv("LIVE_WS_URL")
+    else:
+        monkeypatch.setenv("LIVE_WS_URL", url)
+    with pytest.raises(ValidationError, match=f"LIVE_WS_URL must be set explicitly to wss:// in {env}"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        None,  # the dev default
+        "postgresql+asyncpg://drop_readonly:drop@db-primary.internal:5432/drop",  # the dev password
+        "postgresql+asyncpg://drop_readonly:s3cret@localhost:5432/drop",
+    ],
+)
+def test_b08_production_needs_an_explicit_gateway_database_url(
+    monkeypatch: pytest.MonkeyPatch, url: str | None
+) -> None:
+    _production_env(monkeypatch)
+    if url is None:
+        monkeypatch.delenv("GATEWAY_DATABASE_URL")
+    else:
+        monkeypatch.setenv("GATEWAY_DATABASE_URL", url)
+    with pytest.raises(ValidationError, match="GATEWAY_DATABASE_URL must be set explicitly in production"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_b08_runtime_validation_refused_outside_dev_and_test(
+    monkeypatch: pytest.MonkeyPatch, env: str
+) -> None:
+    _production_env(monkeypatch)
+    monkeypatch.setenv("DROP_ENV", env)
+    assert Settings(_env_file=None).validate_outgoing is False
+    monkeypatch.setenv("GATEWAY_VALIDATE_OUTGOING", "true")
+    with pytest.raises(ValidationError, match=f"GATEWAY_VALIDATE_OUTGOING must be off in {env}"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(
+    ("env", "flag", "expected"),
+    [("dev", None, True), ("test", None, True), ("dev", "false", False), ("test", "true", True)],
+)
+def test_b08_runtime_validation_default(
+    monkeypatch: pytest.MonkeyPatch, env: str, flag: str | None, expected: bool
+) -> None:
+    monkeypatch.setenv("DROP_ENV", env)
+    if flag is not None:
+        monkeypatch.setenv("GATEWAY_VALIDATE_OUTGOING", flag)
+    assert Settings(_env_file=None).validate_outgoing is expected
+
+
+def test_b08_gateway_defaults() -> None:
+    s = Settings(_env_file=None)
+    assert s.live_ticket_ttl_s == 60  # TDD §6
+    assert s.gateway_bid_interval_ms == 200  # at most 5 bid messages per second
+    assert s.gateway_database_url.startswith("postgresql+asyncpg://drop_readonly:")  # plan D14

@@ -5,7 +5,8 @@ Every route under `/v1` must exist in `contracts/openapi.yaml` (tests/contract).
 
 Startup (lifespan) builds the process resources: the app-role engine, the JWT keys, the telebirr adapter
 (by `TELEBIRR_MODE`) and the Redis client behind the rate limiter (B06; the limiter falls back to
-per-process windows whenever Redis is unreachable, so startup never waits for it). It also refuses to serve
+per-process windows whenever Redis is unreachable, so startup never waits for it) and the WebSocket tickets
+(B08: `POST /live/ticket` answers 503 while Redis is unreachable). It also refuses to serve
 a database whose `deployment.env` differs from `DROP_ENV` (B03 follow-up). Nothing is loaded at import time,
 so importing this module (contract drift, tests) has no side effects. Tests pass `resources=` to inject
 their own.
@@ -31,6 +32,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.bids.router import router as bids_router
 from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
+from app.modules.live.router import router as live_router
 from app.modules.registrations.router import router as registrations_router
 from app.modules.users.router import router as users_router
 from app.shared.config import Settings, get_settings
@@ -117,7 +119,7 @@ class AppResources:
     jwt_keys: JwtKeys
     owned: bool = False  # True when built here: closed at shutdown
     admin_keys: JwtKeys | None = None  # the admin identity proxy's public key (ADR-010); None → admin 401
-    redis: Redis | None = None  # the rate limiter's store (B06); None → per-process windows only
+    redis: Redis | None = None  # the rate limiter's store (B06) and the WS tickets (B08)
 
 
 def load_admin_keys(settings: Settings, jwt_keys: JwtKeys) -> JwtKeys | None:
@@ -147,8 +149,10 @@ async def build_resources(settings: Settings) -> AppResources:
 
 
 def build_redis(settings: Settings) -> Redis:
-    """The limiter's client. Connecting is lazy; every call is bounded by `REDIS_OP_TIMEOUT_MS`."""
-    timeout = settings.redis_op_timeout_ms / 1000
+    """The client of the limiter and the WS tickets. Connecting is lazy. Each user bounds its own calls: the
+    limiter by `REDIS_OP_TIMEOUT_MS` (then its in-memory fallback), a ticket by `LIVE_REDIS_TIMEOUT_MS`; the
+    socket timeout is the longer of the two, so it never cuts a ticket short."""
+    timeout = max(settings.redis_op_timeout_ms, settings.live_redis_timeout_ms) / 1000
     client: Redis = Redis.from_url(settings.redis_url, socket_timeout=timeout, socket_connect_timeout=timeout)
     return client
 
@@ -161,6 +165,7 @@ def build_v1_router() -> APIRouter:
     router.include_router(drops_router)
     router.include_router(registrations_router)
     router.include_router(bids_router)
+    router.include_router(live_router)
     router.include_router(admin_router)
     return router
 
@@ -175,6 +180,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
         res = resources or await build_resources(settings)
         app.state.engine, app.state.telebirr, app.state.jwt_keys = res.engine, res.telebirr, res.jwt_keys
         app.state.admin_keys = res.admin_keys
+        app.state.redis = res.redis  # B08: WebSocket tickets (None → POST /live/ticket answers 503)
         app.state.limiter = RateLimiter(
             res.redis,
             op_timeout_s=settings.redis_op_timeout_ms / 1000,
@@ -192,7 +198,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
 
     app = FastAPI(
         title="DROP API",
-        version="0.5.0",
+        version="0.6.0",
         docs_url="/docs" if settings.drop_env != "production" else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.drop_env != "production" else None,

@@ -17,8 +17,8 @@ telebirr auth-code login, ES256 access tokens, refresh rotation with reuse detec
 - **Dependencies** (`interface`):
   - `CurrentUserDep`: valid token, live session, `ACTIVE` user. Else 401, or 403 `FORBIDDEN`. Costs one small read on its own connection.
   - `ConsentedUserDep`: adds "accepted the current `CONSENT_VERSION`", else 403 `CONSENT_REQUIRED`.
-  - Every write route except `POST /me/consent` and `/auth/*` uses `ConsentedUserDep`. `tests/meta/test_write_routes_gated.py` fails otherwise.
-- Keys: `JWT_PRIVATE_KEY_PATH` / `JWT_PUBLIC_KEY_PATH`. In dev: `make keys`. Production refuses `tools/keys/`. The gateway (B08) needs only the public key: `load_jwt_keys(None, public)`.
+  - Every write route except `POST /me/consent`, `/auth/*` and `POST /live/ticket` (an optional session, `OptionalUserDep`: B08) uses `ConsentedUserDep`. `tests/meta/test_write_routes_gated.py` fails otherwise.
+- Keys: `JWT_PRIVATE_KEY_PATH` / `JWT_PUBLIC_KEY_PATH`. In dev: `make keys`. Production refuses `tools/keys/`. The gateway needs no key: sockets present one-time tickets from `POST /live/ticket`, bound to the session (B08).
 - Logs carry user/session ids and outcome codes only. Never the auth code, tokens, MSISDN or name (`tests/integration/test_no_pii_in_logs.py`).
 - Tables: `auth_sessions`, `refresh_tokens` (migration 0002). Lock order for a refresh: session, then token.
 - **Admin tokens (B05, ADR-010)** — `admin.py`:
@@ -39,3 +39,9 @@ in flight (`service.login(..., exchange_slot=)`: 503 + `Retry-After` before the 
 the token's state (`service.refresh_token_state`, an unlocked lookup, so a 429 never uses the token): an unknown
 token per client IP, an unused token of a live session per session, a used token never (reuse detection must
 always fire: security review M1). The client IP comes from `TRUSTED_PROXY_IPS` (uvicorn's `ProxyHeadersMiddleware` in `create_app`).
+
+**B08:** `sessions.live_sessions(conn, pairs, max_age_s=…)`: the session ids among `(session_id, user_id)` pairs
+that are not revoked, are within `SESSION_MAX_AGE_S` of their login on the DB clock, and whose user is ACTIVE
+(`users.interface.active_user_ids`). One statement per batch, reads only. The live gateway binds each signed-in
+socket to its session and checks it at connect and every `GATEWAY_SESSION_RECHECK_S`: a WebSocket outlives its
+15-minute access token, and a refresh-token reuse must close it (4401).

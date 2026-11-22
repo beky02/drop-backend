@@ -10,11 +10,13 @@ from app.modules.users.service import (
     Profile,
     UserRecord,
     active_consented_user_ids,
+    active_user_ids,
     auth_state,
     bid_identity,
     get_profile,
     handles_of,
     locale_of,
+    public_identities,
     upsert_from_telebirr,
 )
 
@@ -26,10 +28,12 @@ __all__ = [
     "Profile",
     "UserRecord",
     "active_consented_user_ids",
+    "active_user_ids",
     "auth_state",
     "bid_identity",
     "get_profile",
     "handles_of",
     "locale_of",
+    "public_identities",
     "upsert_from_telebirr",
 ]

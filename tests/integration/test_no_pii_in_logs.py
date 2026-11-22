@@ -299,3 +299,89 @@ async def test_b07_flows_log_no_pii(
     for secret in secrets:
         assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
     structlog.reset_defaults()
+
+
+async def test_b08_flows_log_no_pii(
+    app_engine: AsyncEngine,
+    clean_db: DbUrls,
+    telebirr_keys: KeySet,
+    redis_url: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """B08: tickets issued and redeemed (`?ticket=` in every connect URL), snapshots and bids of an opted-in
+    bidder (masks), `you` messages, a bad ticket, a feed loss and resync, a session ended by refresh reuse and
+    closed at the recheck: no ticket, token, MSISDN, mask, name or message payload in any log line."""
+    from tests._engine import running_engine
+    from tests._gateway import LiveClient, running_gateway, user_claims
+
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
+    rig, lifespan = await start_api(
+        app_engine,
+        telebirr_keys,
+        clean_db,
+        redis_url,
+        rate_limit_bid_interval_ms=1,
+        rate_limit_bid_user_count=1000,
+    )
+    tickets: list[str] = []
+    try:
+        async with (
+            running_engine(clean_db, redis_url),
+            running_gateway(clean_db, redis_url, gateway_session_recheck_s=0.5) as gw,
+        ):
+            configure_logging("DEBUG", json=True)
+            capsys.readouterr()
+            log = get_logger("test")
+            log.debug("flow_start")
+            drop = await live_drop(rig.engine)
+            a, b = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2, show_masked_phone=True)
+            session = await rig.login()  # a real session, to end it by refresh reuse
+            for headers in ({}, rig.bearer(session)):
+                resp = await rig.client.post("/v1/live/ticket", headers=headers)
+                assert resp.status_code == 200
+                tickets.append(resp.json()["ticket"])
+            spectator = await gw.client(ticket=tickets[0])
+            signed_in = await gw.client(ticket=tickets[1])
+            alice = await gw.client(await user_claims(rig.engine, a.user_id))
+            for c in (spectator, signed_in, alice):
+                await c.sub(drop)
+            await post_bid(rig.client, a, drop, 1)
+            await post_bid(rig.client, b, drop, 1)
+            await alice.wait_for(lambda m: m["type"] == "you" and m["seq"] == 2)
+            bad = await LiveClient.open(gw.url("x" * 43))
+            assert await bad.wait_closed() == 4401
+            await gw.redis.client_kill_filter(_type="pubsub")  # feed loss and resync
+            await spectator.wait_for(lambda m: m["type"] == "snapshot", since=1, within=10)
+            old = session["refreshToken"]
+            await rig.client.post("/v1/auth/refresh", json={"refreshToken": old})
+            await rig.client.post("/v1/auth/refresh", json={"refreshToken": old})  # reuse: revoked
+            assert await signed_in.wait_closed(within=5) == 4401
+            log.debug("flow_end")
+            async with rig.engine.connect() as conn:
+                people = list(await conn.execute(text("SELECT msisdn, display_name FROM users")))
+            masks = sorted(
+                {r["phoneMask"] for m in spectator.of("bid") for r in [m["bid"]] if r["phoneMask"]}
+            )
+    finally:
+        await stop_api(rig, lifespan)
+    out = capsys.readouterr().out
+    assert '"event": "flow_end"' in out
+    assert "live_feed_down" in out and "live_resync" in out and "live_sessions_ended" in out
+    assert masks, "the opted-in bidders' masks went out on the socket"
+    secrets = [
+        *(spelling for p in people for spelling in _msisdn_spellings(p.msisdn.removeprefix("+"))),
+        *(p.display_name for p in people),
+        *tickets,
+        "x" * 43,  # the bad ticket
+        a.token,
+        b.token,
+        session["accessToken"],
+        session["refreshToken"],
+        *masks,
+        "•• •••",  # any mask at all
+        a.handle,  # message payloads never reach the logs
+        b.handle,
+    ]
+    for secret in secrets:
+        assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
+    structlog.reset_defaults()

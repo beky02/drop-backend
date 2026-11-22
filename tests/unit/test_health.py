@@ -15,10 +15,12 @@ def test_api_healthz() -> None:
 
 
 def test_gateway_healthz() -> None:
-    with TestClient(gateway.create_app()) as client:
-        r = client.get("/healthz")
+    # No `with`: since B08 the lifespan connects to the DB and Redis; the liveness probe needs neither.
+    client = TestClient(gateway.create_app())
+    r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json() == {"status": "ok"}
+    assert r.headers["x-request-id"]
 
 
 def test_unknown_route_is_problem_json() -> None:
