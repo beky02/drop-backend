@@ -7,8 +7,8 @@ info:
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
     (see docs/tasks/B01/spec.md). The frontend generates its types from a copy of this file.
 
-    **0.9.0 is not ready for frontend sync:** some of the top-up, webhook and bid-503 text is still being corrected
-    (docs/tasks/B09e/spec.md).
+    **0.9.0 is not ready for frontend sync:** a few top-up and webhook sentences are still wrong, as listed in
+    docs/tasks/B09h/spec.md.
 
     **DROP never sends money to telebirr** (0.8.0, ADR-016): there is no return or payout. Refunds go into the DROP
     balance.

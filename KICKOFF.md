@@ -119,6 +119,7 @@ drop-backend/
 | B09e | Contract 0.7.0 made true, payment sheets (blocks frontend sync and `TOPUP_ENABLED`) | B09 |
 | B09f | Finance: cases and exceptional payouts recorded, two admins (blocks `TOPUP_ENABLED`) | B07 B09 B09g |
 | B09g | No returns to telebirr: a payment over the cap waits (ADR-016; blocks `TOPUP_ENABLED`) | B09 |
+| B09h | What B09e's review left: contract wording, schema test (blocks frontend sync and `TOPUP_ENABLED`) | B09e |
 | B10 | Awards + claims (call desk), notifications (SMS/push), share links | B07 |
 | B11 | Public log CSV + daily root hash + `tools/verify_hash_chain.py`; support cases; admin reports | B07 |
 | B12 | Hardening: load test (20k viewers, 200 bids/s), chaos (kill engine, failover), security review, observability dashboards | all |

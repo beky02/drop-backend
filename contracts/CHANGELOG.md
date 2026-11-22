@@ -1,7 +1,7 @@
 # Contract changelog
 
 ## 0.9.0 — 2026-11-22
-> **Don't sync 0.9.0 to drop-frontend yet:** `docs/tasks/B09e/spec.md` is still correcting it, and removes this note.
+> **Don't sync 0.9.0 to drop-frontend yet:** `docs/tasks/B09h/spec.md` lists what is still wrong, and removes this note.
 
 Minor bump (README rule: breaking while < 1.0). B09e: replayed payment sheets follow the rules (R9), and the
 wallet, webhook and bid-503 text says what the server does.
@@ -45,8 +45,8 @@ returns, `refundableSantim` or a refund webhook: 0.8.0 removed them.
   applied. No frontend change.
 
 ## 0.8.0 — 2026-11-22
-> **Don't sync 0.8.x to drop-frontend yet:** `docs/tasks/B09e/spec.md` still corrects some top-up, webhook and
-> bid-503 text, and removes this note.
+> **Don't sync 0.8.x to drop-frontend yet:** 0.9.0 corrects much of it, and
+> `docs/tasks/B09h/spec.md` lists the rest and removes this note.
 
 Minor bump (README rule: breaking while < 1.0). B09g: **DROP never sends money to telebirr** (ADR-016). There are
 no returns and no payouts. Refunds of drops and disputes still go into the DROP balance.
@@ -80,9 +80,8 @@ no returns and no payouts. Refunds of drops and disputes still go into the DROP 
   it is stored, flagged to finance and answered 400. The removed URL answers 404.
 
 ## 0.7.0 — 2026-11-22
-> **Don't sync 0.7.0 to drop-frontend yet.** B09 merged partial. Some sentences here and in openapi.yaml are false
-> (replayed payment sheets, webhooks, the bid 503) and frontend guidance is missing. `docs/tasks/B09e/spec.md`
-> lists them and removes this note.
+> **Don't sync 0.7.0 to drop-frontend yet.** B09 merged partial. 0.9.0 corrected most of what was false here.
+> `docs/tasks/B09h/spec.md` lists the rest and removes this note.
 
 Minor bump (README rule: breaking while < 1.0). B09 implements the wallet: top-ups, the telebirr webhooks, returns
 to telebirr, the balance and the history. All amounts below are santim.
