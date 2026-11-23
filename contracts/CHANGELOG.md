@@ -1,5 +1,27 @@
 # Contract changelog
 
+## 0.10.0 — 2026-11-23
+Minor bump (README rule: breaking while < 1.0). B09j: a request body the server can't read gets one answer, the
+422 of malformed JSON, and only UTF-8 is read. No route, schema or declared status changed: every operation that
+takes JSON already declares 422.
+**Frontend:** this version may be synced. Check every item marked **Frontend**. **Coming from 0.5.0** (the last
+sync): read 0.6.0 to 0.10.0, and where two entries differ the newer wins. This entry replaces 0.9.1's item about a
+body answered 400.
+
+**Breaking for clients that send these (the mini-app doesn't)**
+- **A JSON body must be UTF-8 without a byte-order mark.** One in UTF-16 or UTF-32 (with a byte-order mark or
+  without), or in UTF-8 with one, was read and is now refused: 422 `VALIDATION` before the session is checked. So is
+  a body with `NaN`, `Infinity` or `-Infinity`, or with a name twice in one object (the last value used to count).
+  **Frontend:** nothing to change: `fetch` with `JSON.stringify` sends none of these. Never build a body by hand.
+- **What was 400 `VALIDATION` is now 422 `VALIDATION`:** bytes that aren't UTF-8, nesting deeper than the parser
+  allows, an integer of more than 4300 digits. Like malformed JSON, the problem has one error of type
+  `json_invalid` whose `loc` starts with `body`, and it comes before the session is checked. The payment webhook
+  reads its own body and keeps its 400. **Frontend:** treat it like any `json_invalid`: a bug in the client.
+
+**Corrected (the server already did this)**
+- A body sent with another content type, or none, isn't read as JSON: it is refused with 422 after the session is
+  checked. No frontend change.
+
 ## 0.9.1 — 2026-11-22
 Patch bump (README rule: not breaking). B09h: wording only. No route, schema, status or behaviour changed.
 **Frontend:** this version may be synced. Check every item marked **Frontend**. **Coming from 0.5.0** (the last

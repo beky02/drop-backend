@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.9.1
+  version: 0.10.0
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -19,12 +19,14 @@ info:
     - Errors use `application/problem+json` with a stable `code` (see `ErrorCode`).
     - Request bodies are exact: unknown fields, `null` values and wrong JSON types (e.g. `"100"` for an
       integer, `1` for a boolean, `1.0` for an integer) are refused with 422 `VALIDATION`. Integers are sent
-      without a fraction. Field names are camelCase only. A body that isn't empty and isn't JSON is 422
-      `VALIDATION` too, before the session is checked. A body that can't be read as JSON for another reason
-      (bytes that aren't UTF-8, UTF-16 or UTF-32, nesting deeper than the parser allows, an integer of more than
-      4300 digits) is answered 400 `VALIDATION` instead, also before the session is checked (not yet declared
-      per operation). A body in UTF-16 or UTF-32, or with a byte-order mark, is read as well: send UTF-8
-      without one.
+      without a fraction. Field names are camelCase only. Except on the payment webhook (see that operation), a
+      body is read as JSON when it is sent as `application/json` (or another `+json` type), and must then be UTF-8
+      without a byte-order mark (RFC 8259). One that isn't empty and can't be read as such JSON is answered 422
+      `VALIDATION` before the session is checked, with an error of type `json_invalid` whose `loc` starts with
+      `body`: a syntax error, bytes that aren't UTF-8 (UTF-16 and UTF-32 included), a byte-order mark, `NaN` or
+      `Infinity`, a name twice in one object, nesting deeper than the parser allows, an integer of more than 4300
+      digits. An empty body, or one with another content type or none, is refused with 422 after the session is
+      checked.
     - Idempotency-Key: a retry with the same key and the same request returns the stored response (same
       status and body, with one field excepted for top-ups, below) and changes nothing. The same key with a
       different request (body, method or path) returns 422 `VALIDATION` (bid keys are their own namespace).
