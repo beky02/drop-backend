@@ -89,7 +89,7 @@ FIXES: Final[dict[str, Fix]] = {
     "I1": Fix(
         CANCEL_409,
         "No route or tool makes room",
-        "No admin route or tool makes room yet (the user's own paid join or bid can)",
+        "No admin route or tool makes room yet (the user's own paid join or bid in another drop can)",
     ),
     "I2": Fix("0.7.0", "(not at all over the limit)", "or not at all over the rate limit"),
     "I3": Fix("0.7.0", "(all its causes: 0.9.0)", "(more of its causes: 0.9.0)"),
@@ -106,7 +106,7 @@ FIXES: Final[dict[str, Fix]] = {
     "I5": Fix(
         WEBHOOK,
         "a trade number another order already has",
-        "a fresh notify that would make the order PAID with another order's trade number",
+        "a fresh notify that would make the order PAID with a trade number another PAID order has",
     ),
     "N1-crediting": Fix(
         TOPUPS,
@@ -140,6 +140,57 @@ FIXES: Final[dict[str, Fix]] = {
         "which keeps its key and, while open, holds its room",
     ),
     "N5": Fix("0.9.0", "its causes are listed, and", "more of its causes are listed, and"),
+    # the review of B09h (R-1 is I1 above)
+    "R-2": Fix(
+        TOPUPS,
+        "a well-formed payment notify comes with",
+        "a payment notify that the server processes (not a later copy: see the webhook's Copies) comes with",
+    ),
+    "R-3": Fix(
+        WEBHOOK,
+        "only makes the server ask telebirr, if the order isn't PAID,",
+        "only makes the server ask telebirr if it names an order of ours that isn't PAID",
+    ),
+    "R-4": Fix(
+        "0.9.0", "is handled like any other (credited, or waits)", "is handled like any other payment."
+    ),
+    "R-5-0.9.1": Fix(
+        "0.9.1",
+        "don't explain every waiting payment by the limit",
+        "it looks the same as one waiting for room",
+    ),
+    "R-5-0.8.0": Fix(
+        "0.8.0",
+        '"paid, waiting: added when your balance has room"',
+        "unless telebirr reported it refunded: see the next item",
+    ),
+    "R-6-crediting": Fix(
+        TOPUPS,
+        "unless telebirr reported the order refunded (see Cap)",
+        "unless telebirr reported the order refunded: a refund notify, whatever status it carries, or a",
+    ),
+    "R-7-crediting": Fix(TOPUPS, "another order's trade number", "a trade number another PAID order has"),
+    "R-7-status": Fix(
+        (*ORDER, "status"), "another order's trade number", "a trade number another PAID order has"
+    ),
+    "R-8": Fix(
+        WEBHOOK, "size and hash if it was read whole", "size and hash if it was within the size limit"
+    ),
+    "R-9": Fix(
+        (*ORDER, "status"),
+        "answered pending or no such order. So",
+        "answered pending or no such order, unless a message about the order came in meanwhile",
+    ),
+    "R-11": Fix(
+        ("info",),
+        "camelCase only. - Idempotency-Key",
+        "A body that isn't valid UTF-8 is answered 400 `VALIDATION` instead, before the session is checked",
+    ),
+    "R-10": Fix(
+        (*TOPUPS, "responses", "409"),
+        "it keeps the key and holds its room, so retry",
+        "it keeps the key and holds its room as Cap says, so retry",
+    ),
 }
 
 

@@ -429,6 +429,17 @@ async def test_refund_reported_first_waits_though_it_fits(pay: PayRig, says: str
     assert await pay.balance(user) == 0
 
 
+async def test_body_not_utf8_is_400(pay: PayRig) -> None:
+    """Review R-11: FastAPI's own answer, before the session is checked. Not declared per operation yet."""
+    session, _ = await pay.user()
+    body = b'{"amountSantim": 5000\xff}'
+    signed = {**pay.api.write_headers(session), "content-type": "application/json"}
+    for headers in (signed, {"content-type": "application/json"}):
+        resp = await pay.api.client.post("/v1/wallet/topups", content=body, headers=headers)
+        assert (resp.status_code, resp.json()["code"]) == (400, "VALIDATION")
+        assert resp.headers["content-type"] == "application/problem+json"
+
+
 async def test_200_when_nothing_changes(pay: PayRig) -> None:
     session, _ = await pay.user()
     order = await pay.order(session)

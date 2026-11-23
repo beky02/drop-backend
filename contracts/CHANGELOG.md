@@ -3,17 +3,22 @@
 ## 0.9.1 — 2026-11-22
 Patch bump (README rule: not breaking). B09h: wording only. No route, schema, status or behaviour changed.
 **Frontend:** check every item marked **Frontend**. **Coming from 0.5.0** (the last sync): read 0.6.0 to 0.9.1, and
-where two entries differ the newer wins. The entries of 0.7.0 and 0.9.0 were corrected in place.
+where two entries differ the newer wins. The entries of 0.7.0 to 0.9.0 were corrected in place.
 
 **Corrected (the server already did this)**
 - **An order can become FAILED or EXPIRED after finance was told of a payment for it**, so neither proves that no
   money was taken. **Frontend:** never say that none was taken, and offer "contact support".
 - **A payment that telebirr reported refunded before it was credited waits, also if it fits**, and is never
-  credited. **Frontend:** don't explain every waiting payment by the limit, and offer "contact support".
+  credited. **Frontend:** it looks the same as one waiting for room (`notCreditedReason: BALANCE_CAP`), so word every
+  waiting payment for both ("paid, waiting"), never promise that it will be added, and offer "contact support" when it
+  doesn't clear.
+- **A request body that isn't valid UTF-8 is answered 400 `VALIDATION`** on every route that takes a JSON body,
+  before the session is checked. It isn't declared per operation yet. **Frontend:** send UTF-8 only, and treat a 400
+  as a bug in the client.
 - **Three items of 0.7.0 are marked now.** **Frontend:** handle a null `dropId`, a top-up's 409 `FLAG_OFF` and
   `BALANCE_CAP`, and its 502 and 503.
 - **When the server asks telebirr again, when a payment is flagged as late, when a top-up's key is bound, how long
-  an order holds room, what the webhook judges and who can make room for a cancel.** No frontend change.
+  an order holds room, what the webhook judges and keeps, and who can make room for a cancel.** No frontend change.
 
 ## 0.9.0 — 2026-11-22
 > **Don't sync 0.9.0 to drop-frontend yet:** `docs/tasks/B09h/spec.md` lists what is still wrong, and removes this note.
@@ -34,10 +39,10 @@ returns, `refundableSantim` or a refund webhook: 0.8.0 removed them.
 **Changed**
 - `TopupOrder.telebirrPayload` values are strings (it was "any object"; the server always sent strings).
   **Frontend:** regenerate types.
-- A payment made after `payableUntil` is handled like any other (credited, or waits). It is flagged to finance as
-  late only if the message that made the order PAID is timed after it (`paidAt`, or a fresh notify's `notifyTime`,
-  which is when it was sent). telebirr hasn't yet confirmed that it refuses one. **Frontend:** a late payment is
-  not a failure: show what the poll says.
+- A payment made after `payableUntil` is handled like any other payment. It is flagged to finance as late only if the
+  message that made the order PAID is timed after it (`paidAt`, or a fresh notify's `notifyTime`, which is when it was
+  sent). telebirr hasn't yet confirmed that it refuses one. **Frontend:** a late payment is not a failure: show what
+  the poll says.
 
 **Corrected (the server already did this)**
 - **`payableUntil` is server time.** **Frontend:** compare it on `pong.serverTime`, never on the device's clock, or
@@ -74,10 +79,10 @@ no returns and no payouts. Refunds of drops and disputes still go into the DROP 
   code `INSUFFICIENT_REFUNDABLE`. **Frontend:** remove the return sheet, its status screen and every "returns still
   work" text on breaks and exclusions.
 - **`Wallet.refundableSantim` is gone. `Wallet.waitingTopupSantim` is new and required.** **Frontend:** show it as
-  "paid, waiting: added when your balance has room". It isn't spendable.
-- **`TopupOrder.notCreditedReason: BALANCE_CAP` now means waiting**, not refunded: the order is credited later and
-  the field becomes null. **Frontend:** replace "a refund was requested" with the waiting text. Don't treat it as
-  final.
+  "paid, waiting". It isn't spendable.
+- **`TopupOrder.notCreditedReason: BALANCE_CAP` now means waiting**, not refunded: the order is credited later and the
+  field becomes null, unless telebirr reported it refunded: see the next item. **Frontend:** replace "a refund was
+  requested" with the waiting text. Don't treat it as final.
 - **A waiting payment that telebirr reported refunded from its side** is never credited. It still counts in
   `waitingTopupSantim`, but takes up no room. **Frontend:** never compute the room yourself, and don't promise
   a time for a waiting payment.
