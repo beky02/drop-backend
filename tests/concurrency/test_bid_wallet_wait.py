@@ -88,7 +88,6 @@ def _timings() -> Any:
 
 
 # ---------------------------------------------------------------- criterion 1
-@pytest.mark.xfail(strict=True, reason="B09c: a chained wallet holds the drop 210-252 ms")
 async def test_wallet_chain_never_holds_the_drop(pay: PayRig) -> None:
     ((_, user),) = await _bidders(pay, 1)
     drops = [await _drop_with(pay, user) for _ in range(TRIALS)]
@@ -107,7 +106,6 @@ async def test_wallet_chain_never_holds_the_drop(pay: PayRig) -> None:
 
 
 # ---------------------------------------------------------------- criterion 2
-@pytest.mark.xfail(strict=True, reason="B09c: ten busy wallets make an honest bid TOO_LATE")
 async def test_colluding_busy_wallets_never_make_an_honest_bid_too_late(pay: PayRig) -> None:
     """Ten accounts keep their own wallets busy and bid just before an honest bid, 400 ms from the end."""
     users = await _bidders(pay, 11)
@@ -168,7 +166,6 @@ async def test_final_second_bid_is_not_decided_by_anothers_wallet(pay: PayRig) -
 
 
 # ---------------------------------------------------------------- criterion 3
-@pytest.mark.xfail(strict=True, reason="B09c: the bid waits for its wallet holding the drop")
 async def test_busy_wallet_is_503_records_nothing_and_the_key_works_after(pay: PayRig) -> None:
     ((busy, busy_id), (rival, rival_id)) = await _bidders(pay, 2)
     drop = await _drop_with(pay, busy_id, rival_id)
@@ -194,7 +191,6 @@ async def test_busy_wallet_is_503_records_nothing_and_the_key_works_after(pay: P
     assert (await _bid(pay, busy, drop, key)).status_code == 201  # nothing stored: judged again
 
 
-@pytest.mark.xfail(strict=True, reason="B09c: no retry after a busy wallet")
 async def test_wallet_freed_during_a_pause_is_accepted(pay: PayRig) -> None:
     ((busy, busy_id),) = await _bidders(pay, 1)
     drop = await _drop_with(pay, busy_id)
