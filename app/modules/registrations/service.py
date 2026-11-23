@@ -23,7 +23,8 @@ Join, in TDD §5.5 order:
 6. `INSERT … ON CONFLICT DO NOTHING`. Existing row: a REFUNDED row is closed (plan D14); else 200
    `ALREADY_JOINED` with the existing registration (stored under this key);
 7. fee > 0: `wallet.spend(ENTRY_FEE_DEBIT, REGISTRATION, drop_id, "entry:<drop_id>")` (wallet lock, then the
-   spend counters: entry fees count toward the limits) and link the entry;
+   spend counters: entry fees count toward the limits) and link the entry. The wallet wait is a true 50 ms
+   (B09c, `JOIN_WALLET_WAIT_MS`), then 503 + Retry-After;
 8. outbox `registered` with the ACTIVE count; store 201.
 
 No audit row: the global audit lock would serialise every join; the ledger entry and the registration are the
@@ -55,6 +56,10 @@ from app.shared.idempotency import StoredResponse, lock_key, replay, store
 from app.shared.outbox import drop_topic, enqueue
 
 ACTIVE: Final = "ACTIVE"
+# B09c (R13 = A): how long a join may wait for its wallet while it holds the drop `FOR SHARE` (which the
+# engine's start and the admin commands wait for), in all: a chain of writers can't renew it. Then 503 +
+# Retry-After, nothing charged or stored.
+JOIN_WALLET_WAIT_MS: Final = 50
 REFUNDED: Final = "REFUNDED"
 
 
@@ -140,6 +145,7 @@ async def join(
             drop_id,
             entry_key(drop_id),
             now,
+            wallet_wait_ms=JOIN_WALLET_WAIT_MS,  # the drop is held FOR SHARE (B09c): 503 after a true 50 ms
         )
         if paid.entry.replayed:  # a paid registration can't be deleted, so this means corrupted data
             raise RuntimeError("entry fee already booked for a registration that no longer exists")

@@ -56,7 +56,6 @@ async def _left_nothing(pay: PayRig, user: uuid.UUID, drop: uuid.UUID, key: str)
     assert await pay.count(keys, u=user, k=key) == 0
 
 
-@pytest.mark.xfail(strict=True, reason="B09c: a chained wallet holds a join 219-277 ms")
 async def test_join_wallet_wait_is_a_true_50_ms_under_a_chain(pay: PayRig) -> None:
     _, user = await pay.user()
     await pay.fund(user, 50_000)
