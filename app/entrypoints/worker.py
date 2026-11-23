@@ -3,6 +3,10 @@
 Non-critical jobs only (reconciliation, SMS/push, nightly invariants, daily hash, claim reminders).
 Clock-critical work lives in the engine, which never depends on Redis.
 
+B10: `notifications_tick` every 5 s (reminders, the `drops` topic read from the outbox table, sending),
+`forfeit_expired_claims` every minute (the 14-day deadline), `purge_claim_contacts` daily (90 days). Rows
+carry their own state, so a missed or overlapping run is harmless (`unique`, leases, row locks).
+
 B09 payments (ADR-015, ADR-016): reconciliation (every minute), credits of payments waiting for room (every
 10 s) and the daily settlement reconcile. Each is safe to overlap (leases, row locks), and nothing is enqueued
 from a request: if Redis stops, the rows wait. No job can pay out.
@@ -26,9 +30,14 @@ from arq.connections import RedisSettings
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.adapters.push import build_push
+from app.adapters.sms import build_sms
 from app.adapters.telebirr import build_telebirr
+from app.modules.claims.interface import forfeit_expired, purge_contacts
 from app.modules.free_tokens.interface import grant_daily_batch
 from app.modules.invariants.interface import check_all, report
+from app.modules.notifications.interface import NotifyConfig
+from app.modules.notifications.interface import tick as notify_tick
 from app.modules.topups.interface import credit_waiting, reconcile, settle_accounts, watch_unverified
 from app.shared.config import get_settings
 from app.shared.db import assert_deployment_env, create_engine, db_now_ms, snapshot, tx
@@ -224,6 +233,39 @@ async def watch_webhook_growth(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -
     return growth.rows
 
 
+async def notifications_tick(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """B10, every 5 s: reminders, drop events from the outbox, then sending. Logs counts and error types only
+    (never a number, an open id or a text)."""
+    result = await notify_tick(ctx["jobs_engine"], ctx["sms"], ctx["push"], ctx["notify_config"])
+    sent = result.send
+    if result.reminders or result.events or sent.sent or sent.retried or sent.failed or sent.expired:
+        log.info(
+            "notifications_tick",
+            queued_reminders=result.reminders,
+            queued_events=result.events,
+            sent=sent.sent,
+            retried=sent.retried,
+            failed=sent.failed,
+            skipped=sent.skipped,
+            expired=sent.expired,
+            errors=sent.errors,
+        )
+    return sent.sent
+
+
+async def forfeit_expired_claims(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """B10, every minute: UNCLAIMED and UNREACHABLE awards past their 14 days → FORFEITED (plan D1)."""
+    return await forfeit_expired(ctx["jobs_engine"])
+
+
+async def purge_claim_contacts(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """B10, daily: contact phones of claims that ended 90 days ago are deleted (TDD §8.2)."""
+    return await purge_contacts(ctx["jobs_engine"])
+
+
+NOTIFY_POOL = 4  # the tick runs one step at a time and never holds a connection while it sends
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
@@ -235,6 +277,26 @@ async def startup(ctx: dict[str, Any]) -> None:
             await assert_deployment_env(conn, settings.drop_env)
     finally:
         await engine.dispose()
+    # B10: notifications and the claim jobs (created before the payments pool)
+    ctx["sms"] = build_sms(settings)
+    ctx["push"] = build_push(settings)
+    if settings.sms_mode == "gateway":
+        log.warning("sms_gateway_not_configured")  # plan D10: SMS rows wait, retry and expire
+    ctx["notify_config"] = NotifyConfig(
+        push_available=ctx["push"].available,
+        consent_version=settings.consent_version,
+        support_phone=settings.support_phone,
+        concurrency=settings.notify_send_concurrency,
+        batch=settings.notify_send_batch,
+        lease_s=settings.notify_lease_s,
+        cursor_lag_s=settings.notify_cursor_lag_s,
+    )
+    ctx["jobs_engine"] = create_engine(
+        settings.database_url,
+        pool_size=NOTIFY_POOL,
+        max_overflow=0,
+        server_settings={"statement_timeout": PAYMENTS_STATEMENT_TIMEOUT_MS},
+    )
     concurrency = settings.reconcile_concurrency
     # B09b (K2-8): reconciliation's calls at once, plus settlement and one spare
     ctx["telebirr"] = build_telebirr(settings, max_connections=concurrency + TELEBIRR_SPARE)
@@ -254,6 +316,11 @@ async def shutdown(ctx: dict[str, Any]) -> None:
         await telebirr.aclose()
     if (engine := ctx.get("payments_engine")) is not None:
         await engine.dispose()
+    for port in ("sms", "push"):
+        if (adapter := ctx.get(port)) is not None:
+            await adapter.aclose()
+    if (jobs := ctx.get("jobs_engine")) is not None:
+        await jobs.dispose()
 
 
 class WorkerSettings:
@@ -264,6 +331,9 @@ class WorkerSettings:
         credit_waiting_topups,
         reconcile_settlement,
         watch_webhook_growth,
+        notifications_tick,
+        forfeit_expired_claims,
+        purge_claim_contacts,
     ]
     cron_jobs: ClassVar[list[Any]] = [
         cron(heartbeat, second={0}, run_at_startup=True),
@@ -276,6 +346,18 @@ class WorkerSettings:
         # 03:30 Africa/Addis_Ababa, after the day it reports on has closed
         cron(reconcile_settlement, hour={0}, minute={30}, second={0}, unique=True, timeout=1800, max_tries=1),
         cron(watch_webhook_growth, minute={20}, second={0}, unique=True, timeout=60, max_tries=1),  # B09d
+        # B10: the rows carry their own retries and leases, so max_tries=1
+        cron(
+            notifications_tick,
+            second=set(range(0, 60, 5)),
+            run_at_startup=True,
+            unique=True,
+            timeout=60,
+            max_tries=1,
+        ),
+        cron(forfeit_expired_claims, second={30}, unique=True, timeout=120, max_tries=1),
+        # 04:10 Africa/Addis_Ababa
+        cron(purge_claim_contacts, hour={1}, minute={10}, second={0}, unique=True, timeout=600, max_tries=1),
     ]
     job_serializer = serialize_job
     job_deserializer = deserialize_job

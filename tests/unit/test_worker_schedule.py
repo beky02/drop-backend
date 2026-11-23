@@ -15,6 +15,9 @@ import app.entrypoints.worker as worker
 from app.entrypoints.worker import (
     WorkerSettings,
     credit_waiting_topups,
+    forfeit_expired_claims,
+    notifications_tick,
+    purge_claim_contacts,
     reconcile_settlement,
     reconcile_topups,
     shutdown,
@@ -57,6 +60,17 @@ def test_settlement_runs_daily_at_0330_addis() -> None:
     assert {b - a for a, b in pairwise(runs)} == {timedelta(days=1)}
 
 
+def test_b10_jobs_registered() -> None:
+    """B10: the notification tick every 5 s (the 1-minute reminder lands within ~10 s), the 14-day forfeit
+    every minute, the 90-day purge daily at 04:10 Addis."""
+    tick = _job(notifications_tick)
+    assert {b - a for a, b in pairwise(_runs(tick, 30))} == {timedelta(seconds=5)}
+    assert tick.run_at_startup
+    assert {b - a for a, b in pairwise(_runs(_job(forfeit_expired_claims), 30))} == {timedelta(minutes=1)}
+    purge = _runs(_job(purge_claim_contacts), 3)
+    assert [(r.hour, r.minute) for r in purge] == [(1, 10)] * 3  # 04:10 in Addis Ababa (UTC+3)
+
+
 async def test_shutdown_closes_what_startup_opened() -> None:
     closed: list[str] = []
 
@@ -68,8 +82,23 @@ async def test_shutdown_closes_what_startup_opened() -> None:
         async def dispose(self) -> None:
             closed.append("engine")
 
-    await shutdown({"telebirr": Port(), "payments_engine": Engine()})
-    assert closed == ["telebirr", "engine"]
+    class Adapter:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        async def aclose(self) -> None:
+            closed.append(self.name)
+
+    await shutdown(
+        {
+            "telebirr": Port(),
+            "payments_engine": Engine(),
+            "sms": Adapter("sms"),
+            "push": Adapter("push"),
+            "jobs_engine": Engine(),
+        }
+    )
+    assert closed == ["telebirr", "engine", "sms", "push", "engine"]
     assert WorkerSettings.on_shutdown is shutdown
 
 

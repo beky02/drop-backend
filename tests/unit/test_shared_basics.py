@@ -531,3 +531,12 @@ def test_b08_gateway_defaults() -> None:
     assert s.live_ticket_ttl_s == 60  # TDD §6
     assert s.gateway_bid_interval_ms == 200  # at most 5 bid messages per second
     assert s.gateway_database_url.startswith("postgresql+asyncpg://drop_readonly:")  # plan D14
+
+
+def test_production_refuses_the_push_mock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B10 (plan D10): the mock would mark pushes sent that nobody received."""
+    _production_env(monkeypatch)
+    assert Settings(_env_file=None).push_mode == "none"
+    monkeypatch.setenv("PUSH_MODE", "mock")
+    with pytest.raises(ValidationError, match="PUSH_MODE"):
+        Settings(_env_file=None)
