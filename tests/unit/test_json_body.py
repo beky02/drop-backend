@@ -8,6 +8,7 @@ from typing import Final
 import httpx
 import pytest
 from fastapi import APIRouter
+from fastapi.routing import APIRoute
 from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import BaseModel, ConfigDict
@@ -28,8 +29,29 @@ def test_v1_router_refuses_a_router_without_the_read(monkeypatch: pytest.MonkeyP
         return None
 
     monkeypatch.setattr(api, "MODULE_ROUTERS", (*api.MODULE_ROUTERS, plain))
-    with pytest.raises(RuntimeError, match=r"route_class=JsonRoute: \['/forgot'\]"):
+    with pytest.raises(RuntimeError, match=r"not a JsonRoute: \['/forgot'\]"):
         api.build_v1_router()
+
+
+def test_v1_router_refuses_a_single_route_without_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review F1: each route is checked, not only the router's class: a plain router included into a module
+    router, and one route added with another class."""
+    module, nested = APIRouter(prefix="/m", route_class=JsonRoute), APIRouter()
+
+    async def endpoint() -> None:  # pragma: no cover - never served
+        return None
+
+    nested.add_api_route("/nested", endpoint, methods=["POST"])
+    module.include_router(nested)
+    module.add_api_route("/override", endpoint, methods=["POST"], route_class_override=APIRoute)
+    module.add_api_route("/kept", endpoint, methods=["POST"])
+    monkeypatch.setattr(api, "MODULE_ROUTERS", (*api.MODULE_ROUTERS, module))
+    with pytest.raises(RuntimeError, match=r"not a JsonRoute: \['/m/nested', '/m/override'\]"):
+        api.build_v1_router()
+
+
+def test_v1_router_accepts_the_modules() -> None:
+    assert any(route for route in api.build_v1_router().routes)
 
 
 @pytest.mark.parametrize("name", UNREADABLE)
@@ -38,6 +60,23 @@ def test_refused(name: str) -> None:
     with pytest.raises(json.JSONDecodeError) as caught:
         read_json(body)
     assert caught.value.pos == pos
+
+
+@pytest.mark.parametrize("name", UNREADABLE)
+def test_error_carries_no_body(name: str) -> None:
+    """Review F4: FastAPI copies the error's `doc` into `RequestValidationError.body` and its telemetry data.
+    It is always empty, also for the errors `json` raises itself."""
+    body, _ = UNREADABLE[name]
+    with pytest.raises(json.JSONDecodeError) as caught:
+        read_json(body)
+    assert (caught.value.doc, caught.value.__cause__) == ("", None)
+
+
+def test_syntax_error_keeps_no_token() -> None:
+    with pytest.raises(json.JSONDecodeError) as caught:
+        read_json(b'{"refreshToken": "secret-token-123",}')
+    assert "secret" not in caught.value.doc + caught.value.msg
+    assert caught.value.pos == 36
 
 
 def test_position_counts_characters() -> None:

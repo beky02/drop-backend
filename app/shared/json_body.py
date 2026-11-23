@@ -2,8 +2,8 @@
 
 FastAPI calls `Request.json()` for a route with a body parameter when the body is sent as JSON, before any
 dependency runs. `JsonRoute` hands it a `JsonRequest`, whose `json()` is `read_json`. Each module's router is
-built with `route_class=JsonRoute` (`build_v1_router` refuses a router built without it, but doesn't check
-single routes). A `charset` parameter is ignored, as Starlette ignores it. The payment webhook has no body
+built with `route_class=JsonRoute`, and `build_v1_router` refuses any route that isn't a `JsonRoute`. A
+`charset` parameter is ignored, as Starlette ignores it. The payment webhook has no body
 parameter: it reads `request.stream()` itself, so none of this applies to it.
 
 Starlette's own `json()` passes the bytes to `json.loads`, which also reads UTF-16 and UTF-32 (and picks
@@ -14,7 +14,9 @@ first; B09 refused it in telebirr's messages, review X7) and `NaN` / `Infinity`.
 
 Every failure leaves as `json.JSONDecodeError`, which FastAPI turns into the 422 `json_invalid` of malformed
 JSON, before the session is checked (contract 0.10.0, "Request bodies are exact"). Its `pos` is the character
-where reading stopped, or 0 when the parser gives no place. Its message never quotes the body, and
+where reading stopped, or 0 when the parser gives no place. Its message never quotes the body, and its
+`doc` is always empty: FastAPI copies `doc` into `RequestValidationError.body` and its telemetry data, so
+`json`'s own errors, which hold the decoded body, are raised again without it (review F4).
 `errors._handle_validation` answers neither `input` nor the body.
 """
 
@@ -48,8 +50,8 @@ def read_json(raw: bytes) -> Any:
         raise json.JSONDecodeError("not UTF-8", "", at) from None
     try:
         return json.loads(text, parse_constant=_not_json, object_pairs_hook=_one_value_per_name)
-    except json.JSONDecodeError:
-        raise  # a syntax error or a byte-order mark, where it is
+    except json.JSONDecodeError as exc:  # a syntax error or a byte-order mark: where it is, without the body
+        raise json.JSONDecodeError(exc.msg, "", exc.pos) from None
     except (RecursionError, ValueError):  # too deep; NaN or Infinity, a name twice, more than 4300 digits
         raise json.JSONDecodeError("can't be read as JSON", "", 0) from None
 

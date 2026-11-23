@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from fastapi import APIRouter, FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -175,15 +176,18 @@ MODULE_ROUTERS: tuple[APIRouter, ...] = (
 
 
 def build_v1_router() -> APIRouter:
-    """Each module router must be built with `route_class=JsonRoute` (B09j): one that isn't is refused here.
-
-    Only the router's class is checked, not each route: a route added with another class, or a router included
-    into a module router, passes. `tests/contract/test_b09j_bodies.py` walks every route in the schema."""
+    """Every route reads JSON bodies through `JsonRoute` (B09j): a module router must be built with
+    `route_class=JsonRoute`. Each route is checked, also in a router included into a module router, and one
+    that isn't a `JsonRoute` is refused here (review F1)."""
     router = APIRouter(prefix=API_PREFIX)
     for module_router in MODULE_ROUTERS:
-        if not issubclass(module_router.route_class, JsonRoute):
-            paths = sorted(str(getattr(route, "path", "")) for route in module_router.routes)
-            raise RuntimeError(f"a module router must use route_class=JsonRoute: {paths}")
+        lenient = sorted(
+            str(context.path)
+            for context in iter_route_contexts(module_router.routes)
+            if isinstance(route := context.original_route, APIRoute) and not isinstance(route, JsonRoute)
+        )
+        if lenient:
+            raise RuntimeError(f"not a JsonRoute: {lenient} (use route_class=JsonRoute)")
         router.include_router(module_router)
     return router
 
