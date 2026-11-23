@@ -1,5 +1,9 @@
 # B09d — Webhook and worker hardening
 
+> **Done 23 Nov 2026, merged to local `main`** ([report](report.md)): criteria 3–8 met by direct tests, criterion 1
+> by the slot and statement tests (the two bid-under-flood tests are skipped, redesign in B13). The review's
+> findings 3–5 are [B09m](../B09m/spec.md).
+
 > **Reduced by [B09g](../B09g/spec.md) (22 Nov 2026):** there is one webhook, and a refund notify is only kept and flagged, so **R10, the
 > evidence scope, criterion 2 and the dependency on B09a are gone**. The rest stands.
 

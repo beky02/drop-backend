@@ -47,8 +47,8 @@ from app.shared.ports import InvalidNotifySignature, NotifyEvent, SignedButMalfo
 log = get_logger(__name__)
 
 STORED_COPIES: Final = 3  # of one signed message (0007 CHECKs it); one more if only that one reads (0010)
-FINISHED_MEMORY: Final = 10_000  # finished digests remembered per process (about 1 MB)
-Slot = Callable[[], AbstractAsyncContextManager[None]]  # `InFlightCap.slot`: 503 at once when full
+FINISHED_MEMORY: Final = 10_000  # finished digests remembered per process (about 2 MB, measured)
+Slot = Callable[[], AbstractAsyncContextManager[None]]  # `QueuedCap.slot`: waits up to 1 s, then 503
 UNVERIFIED_KEPT_BYTES: Final = 1024
 _UNSIGNED_FIELDS: Final = frozenset({"sign", "sign_type"})
 

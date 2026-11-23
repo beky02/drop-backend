@@ -2,14 +2,22 @@
 
 **Date:** 23 Nov 2026 · **Branch:** `task/B09d` from `main` 19320be · **Contract:** 0.10.2 (wording only) ·
 **Migration:** `0010_webhook_hardening` · **Time:** approved 16:07, limit 17:37 (1.5 h).
-**No PR:** the repository has no remote (as for B09g). The branch is local and not merged.
+**No PR:** the repository has no remote (as for B09g). **Merged to local `main` on the user's instruction**
+(23 Nov 2026, "do as you recommended"), not pushed.
 
-**Status: every criterion is met (1, 3–8).** The review found criterion 5 unmet (findings 1 and 2). You said
-to fix them here, and they are fixed in 7c49e37, failing tests first. `make smoke-reconcile` after the fix (real API, worker and mock processes): a lost notify credited in
-119.5 s by the worker's own cron, with no discarded job in its log.
-**`make verify` after the fix (c554fe4) exited 2: 3,150 passed, 3 failed**, two of them this task's own flood
-tests. They fail whenever coverage is on, as `make verify` runs, so as written they keep the gate red (below). **`make verify` exited 2** at 6557aca: 3,143 passed and 5 failed,
-all five timing-sensitive, and all five passed when run again on their own.
+**Status: done, merged with a red `make verify` for known reasons.** Criteria 3–8 are met by direct tests.
+Criterion 1 is met for "no transaction" by direct tests. Its flood half ("an honest bid before the deadline is
+accepted") rests on the slot test (30 of 30 connections before, at most 4 after) and the zero-statement tests: the
+two direct bid-under-flood tests are skipped, because they measure the test's event loop, not the pool (below).
+Their redesign is in B13.
+
+- The review found criterion 5 unmet (findings 1 and 2). You said to fix them here: fixed in 7c49e37, failing
+  tests first. `make smoke-reconcile` after the fix (real API, worker and mock processes): a lost notify credited
+  in 119.5 s by the worker's own cron, with no discarded job in its log.
+- `make verify` at c554fe4 (after that fix) exited 2: 3,150 passed, 3 failed. Two were this task's flood tests,
+  which fail whenever coverage is on. The third, `test_bid_http_p95_reported`, fails on `main` alike under
+  coverage (A/B below). The flood tests are now skipped. `make verify` was not run again after that: it would still
+  be red for the p95 guard, which B13 moves out of the coverage run.
 
 ## In plain words
 - A replay of a message we already finished costs no database work: the process remembers it, and after a
@@ -36,7 +44,7 @@ Files: **W** `tests/integration/test_b09d_webhooks.py`, **F** `tests/concurrency
 | # | Criterion | Evidence | Before the fix | Result |
 |---|---|---|---|---|
 | 1 | A finished replay opens no transaction | W `test_processed_replay_runs_no_statement`, W `test_refused_replay_runs_no_statement[malformed, refund]` (0 statements), W `test_after_a_restart_one_autocommit_read` (1 `SELECT` under `AUTOCOMMIT`, then 0) | 3 to 9 statements per copy, a refund replay also took the wallet | Met |
-| 1 | Flood: an honest bid before the deadline is accepted, as under forged bodies | F `test_honest_bid_accepted_under_a_replay_flood`, F `test_honest_bid_accepted_under_a_forged_flood` (120 requests in flight, the bid 1.5 s before the deadline → 201 and wins); F `test_webhooks_hold_at_most_their_slots` (peak connections ≤ 4) | the two bid tests **passed already** (see deviations); the slot test peaked at **30 of 30** connections | Met |
+| 1 | Flood: an honest bid before the deadline is accepted, as under forged bodies | F `test_honest_bid_accepted_under_a_replay_flood`, F `test_honest_bid_accepted_under_a_forged_flood` (120 requests in flight, the bid 1.5 s before the deadline → 201 and wins); F `test_webhooks_hold_at_most_their_slots` (peak connections ≤ 4) | the two bid tests **passed already** (see deviations); the slot test peaked at **30 of 30** connections | Met by the slot and statement tests. **The two bid tests are skipped** (they fail under coverage, also for the forged baseline): redesign in B13 |
 | 3 | Three malformed copies don't suppress a parsed one | W `test_three_malformed_copies_dont_suppress_a_parsed_one` (credited from a 4th row that reported PAID; a 5th copy: 0 statements) | 500 (`require_payment_report`) | Met |
 | 4 | Every other spelling is 404 | W `test_other_spellings_are_404[11 spellings]`, W `test_plain_spelling_still_works`, `test_admin_auth.py` unchanged | 4 spellings reached the route (200), a trailing `/` was 307 | Met |
 | 5 | Malformed queue entries discarded, the worker keeps running | K `test_bad_entries_are_discarded_and_jobs_run` (real arq `Worker` on Redis, 9 bad entries, 2 good jobs ran, the bad keys gone), Q `test_refuses[16 shapes]`, Q `test_round_trips_jobs_and_results` | `TypeError` out of arq's poll loop stopped the worker | Met after the review's findings 1 and 2: K `test_cron_jobs_still_run` (a real arq cron job runs), Q `test_every_cron_job_of_the_worker_is_accepted` (all 7), Q `test_refuses` with huge `et`, `st` and a huge try. These failed first (5 strict xfails, 7b0b4ea) |
@@ -97,7 +105,7 @@ criterion it shows unmet goes to you.
 | 3 | Medium | A queue member scored `-inf` stops the worker (`int(score)` in arq's `start_jobs`), and 100 members scored `0` starve every job. Both are scores, which the deserializer never sees. Both need Redis write access. | 5 as worded | by reading | open (proposed as a listed task) |
 | 4 | Low | A copy that arrives while copy 3 is still settling runs settle again (idempotent, inside a slot). So does every copy of a message whose processing keeps failing. | 1 met as read | by reading | open |
 | 5 | Low | `drop_app` can INSERT a `webhook_messages` row already marked finished for a message that hasn't come yet, which would suppress it. The trigger covers updates only. | 7 met as worded | by reading | open (needs migration 0011) |
-| 6 | Low | Two wrong comments in `webhooks.py`: "503 at once" (it waits 1 s), "about 1 MB" (measured about 1.95 MB). | — | yes | open |
+| 6 | Low | Two wrong comments in `webhooks.py`: "503 at once" (it waits 1 s), "about 1 MB" (measured about 1.95 MB). | — | yes | **fixed** (merge commit) |
 
 Fix proposed for 1 and 2 (about 15 minutes, within the time limit if you say so now): only the registered names
 (each function's and each cron job's `cron:` name) and `et`/`st`/`ft` up to `datetime`'s limit, with the 7
@@ -128,11 +136,10 @@ the trigger and grants against rewinds, and the sockets.
 - `tests/_db.py`'s `pg_url` keeps its container, so `postgres_log()` can read the server's log.
 
 ## Follow-ups
-- The review's findings 3–6 (bad queue scores, settle run again by a copy that arrives mid-settle, an INSERT of a
-  row already finished, two wrong comments) are open. Finding 5 needs migration 0011.
-- The flood tests share the test's event loop with the bid, so on a loaded machine they can fail for the
-  forged baseline too. Run the flood from another process.
-- `make verify` once more on a quiet machine, after the fix for findings 1 and 2.
+- **B09m** (listed): the review's findings 3, 4 and 5 (bad queue scores, settle run again by a copy that arrives
+  mid-settle, an INSERT of a row already finished; 5 needs migration 0011). ADR-015 notes finding 4.
+- **B13** (proposed): `make verify` without the timing guards (they run under coverage and measure it), a
+  `make perf` with an A/B against `main`, and the flood tests redesigned with the API in its own process.
 - `idempotency_keys.request_hash` is still readable by `drop_readonly` (plan reading 7: not named here).
 - `log_error_verbosity = terse` in production is a deployment step (`infra/README.md`). It isn't checked anywhere.
 - The memory is per process: N processes cost at most one read per finished message each.

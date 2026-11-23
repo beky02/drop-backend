@@ -59,7 +59,8 @@ Prove the system meets TDD §10 targets and is safe to pilot.
   - **Launch blockers for `TOPUP_ENABLED`:** `docs/telebirr.md` Q2–Q5 answered and `RealTelebirr` built against
     them; then the TDD §10.3 payment list rerun on telebirr's testbed. Everything in B09 is proven on our mock.
   - **B09 merged partial.** Launch blockers: B09b, B09d, B09e, B09f, B09g, B09h and B09i for `TOPUP_ENABLED`, B09c for
-    `PAID_BIDDING_ENABLED`, B09d before the webhook URLs are public. (B09a is superseded by B09g.)
+    `PAID_BIDDING_ENABLED`, B09d before the webhook URLs are public (done 23 Nov 2026; B09m holds what its review
+    left, none of it reachable from the webhook). (B09a is superseded by B09g.)
   - **Launch blockers from ADR-016 (no returns):** a legal check of a balance that can't be withdrawn, telebirr's
     agreement (Q4), the notice before paying, and a new consent version for the changed terms.
   - **Launch blockers from the B09 reviews:** Q2b (telebirr honours the 15-minute order expiry), Q3a (answers

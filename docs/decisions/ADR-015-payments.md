@@ -82,11 +82,13 @@ each wait of a chain of writers on its own (K2-3, K2-9).
   kept, with size and hash.
 - **Replays cost no work** (B09d). A message is finished once its 3 copies are stored and it was processed (or,
   if malformed, flagged and its hold taken). A finished message's copy is answered from the process's memory
-  (10,000 digests, LRU, set only from committed state) with no statement, or after one autocommit read.
+  (10,000 digests, about 2 MB, LRU, set only from committed state) with no statement, or after one autocommit read.
 - **Slots.** All of a webhook's database work, verified or not, runs in one of `WEBHOOK_MAX_IN_FLIGHT` (4) per
   process. A request waits up to `WEBHOOK_SLOT_WAIT_S` (1 s) for one, holding no connection, then gets 503.
   Bids keep at least 16 of the API pool's 20. Reading, verifying, rate limits and the memory come first.
 - A signed message is stored at most 3 times, whatever bytes carry it, and each of those copies is processed.
+  A copy that arrives while another is still being processed is processed again (settle is idempotent, and it
+  runs inside a slot); so is every copy of a message whose processing keeps failing (B09d review finding 4).
   A copy of one whose processing failed is processed from the stored copies. The first copy that reads is
   stored even after 3 malformed ones (`parsed_event_id`, once), and the payment is processed from it: so a
   parser fix lets a refused message through. At most 4 rows per message.
