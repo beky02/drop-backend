@@ -40,6 +40,7 @@ from app.modules.wallet.router import router as wallet_router
 from app.shared.config import Settings, get_settings
 from app.shared.db import assert_deployment_env, create_engine
 from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers, problem_response
+from app.shared.json_body import JsonRoute
 from app.shared.logging import RequestIdMiddleware, configure_logging
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
@@ -159,18 +160,28 @@ def build_redis(settings: Settings) -> Redis:
     return client
 
 
+MODULE_ROUTERS: tuple[APIRouter, ...] = (
+    auth_router,
+    users_router,
+    limits_router,
+    drops_router,
+    registrations_router,
+    bids_router,
+    live_router,
+    wallet_router,
+    topups_router,
+    admin_router,
+)
+
+
 def build_v1_router() -> APIRouter:
+    """Every module router reads JSON bodies with `JsonRoute` (B09j): one without it is refused here."""
     router = APIRouter(prefix=API_PREFIX)
-    router.include_router(auth_router)
-    router.include_router(users_router)
-    router.include_router(limits_router)
-    router.include_router(drops_router)
-    router.include_router(registrations_router)
-    router.include_router(bids_router)
-    router.include_router(live_router)
-    router.include_router(wallet_router)
-    router.include_router(topups_router)
-    router.include_router(admin_router)
+    for module_router in MODULE_ROUTERS:
+        if not issubclass(module_router.route_class, JsonRoute):
+            paths = sorted(str(getattr(route, "path", "")) for route in module_router.routes)
+            raise RuntimeError(f"a module router must use route_class=JsonRoute: {paths}")
+        router.include_router(module_router)
     return router
 
 

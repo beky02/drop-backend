@@ -18,9 +18,10 @@ from app.modules.limits import service
 from app.modules.limits.schemas import BreakIn, BreakOut, LimitsIn, LimitsOut
 from app.shared.db import db_now_ms, engine_of, tx
 from app.shared.idempotency import IdempotencyKey, replay, request_hash, store
+from app.shared.json_body import JsonRoute
 from app.shared.ratelimit import enforce, limits_of
 
-router = APIRouter(tags=["me"])
+router = APIRouter(tags=["me"], route_class=JsonRoute)
 
 
 def _replayed(status: int, body: Any) -> JSONResponse:

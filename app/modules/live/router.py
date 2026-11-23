@@ -21,12 +21,13 @@ from app.modules.live.schemas import TicketOut
 from app.modules.live.tickets import SPECTATOR, TicketClaims, issue
 from app.shared.config import settings_of
 from app.shared.errors import ErrorCode, ProblemError
+from app.shared.json_body import JsonRoute
 from app.shared.logging import get_logger
 from app.shared.ratelimit import client_ip, enforce, limits_of
 
 log = get_logger(__name__)
 
-router = APIRouter(tags=["live"])
+router = APIRouter(tags=["live"], route_class=JsonRoute)
 
 
 def _busy() -> ProblemError:

@@ -69,9 +69,10 @@ from app.shared.config import settings_of
 from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, db_now_ms, engine_of, snapshot, tx
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.idempotency import IdempotencyKey, lock_key, replay, request_hash, store
+from app.shared.json_body import JsonRoute
 from app.shared.schemas import DropIdPath
 
-router = APIRouter(prefix="/admin", tags=["admin"])
+router = APIRouter(prefix="/admin", tags=["admin"], route_class=JsonRoute)
 
 SchedulerAdmin = Annotated[AdminPrincipal, Depends(require_admin_roles(AdminRole.ADMIN, AdminRole.OPS))]
 ViewerAdmin = Annotated[

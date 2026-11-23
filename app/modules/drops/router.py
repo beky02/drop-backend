@@ -18,9 +18,10 @@ from app.modules.registrations.interface import counts, registered_among
 from app.modules.users.interface import handles_of, locale_of
 from app.shared.config import settings_of
 from app.shared.db import engine_of, snapshot
+from app.shared.json_body import JsonRoute
 from app.shared.schemas import DropIdPath
 
-router = APIRouter(tags=["drops"])
+router = APIRouter(tags=["drops"], route_class=JsonRoute)
 
 
 @router.get("/drops", response_model=DropPageOut)
