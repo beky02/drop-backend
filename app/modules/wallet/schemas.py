@@ -1,4 +1,4 @@
-"""Contract schemas `Wallet` and `LedgerEntry` (openapi 0.9.0)."""
+"""Contract schemas `Wallet` and `LedgerEntry` (openapi 0.9.1)."""
 
 from __future__ import annotations
 
