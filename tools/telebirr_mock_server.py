@@ -25,6 +25,9 @@ send neither).
 - `POST /simulate/pay/{merchOrderId}?outcome=success|fail&deliver=true|false`. Marks the order PAID or
   FAILED and, unless `deliver=false` (a lost notify, for reconciliation tests), POSTs a signed notify to the
   order's `notifyUrl`. `MOCK_NOTIFY_URL` overrides that, e.g. `http://host.docker.internal:8000/...`.
+- `POST /simulate/query-fault/{merchOrderId}?count=1`: the next `count` queries of that order answer 503,
+  unsigned (B09b: telebirr failing one query). `POST /simulate/query-latency?ms=300`: every query answers
+  that much later (B09b: telebirr's latency).
 - `GET /healthz`.
 
 State is in memory. It refuses to run unless `DROP_ENV` is dev or test. It never logs request bodies: they
@@ -33,6 +36,7 @@ hold auth codes and phone numbers.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -101,6 +105,8 @@ class MockState:
     orders: dict[str, _Order] = field(default_factory=dict)
     nonces: dict[str, int] = field(default_factory=dict)  # seen, with their timestamp
     notifies_sent: int = 0
+    query_faults: dict[str, int] = field(default_factory=dict)  # merch order id → queries left to fail
+    query_latency_s: float = 0.0
 
 
 def identity_for(auth_code: str) -> dict[str, Any] | None:
@@ -247,6 +253,11 @@ def create_mock_app(
         if fields is None:
             return _error(400, "BAD_SIGNATURE")
         merch_id = fields.get("merchOrderId", "")
+        if state.query_latency_s:
+            await asyncio.sleep(state.query_latency_s)
+        if state.query_faults.get(merch_id, 0) > 0:
+            state.query_faults[merch_id] -= 1
+            return _error(503, "SERVICE_UNAVAILABLE")
         order = state.orders.get(merch_id)
         answer = {
             "responseType": "ORDER_QUERY",
@@ -312,6 +323,16 @@ def create_mock_app(
         return JSONResponse(
             {"merchOrderId": order.merch_order_id, "status": order.status, "notify": delivered}
         )
+
+    @app.post("/simulate/query-fault/{merch_order_id}")
+    async def simulate_query_fault(merch_order_id: str, count: int = 1) -> JSONResponse:
+        state.query_faults[merch_order_id] = max(0, count)
+        return JSONResponse({"merchOrderId": merch_order_id, "failing": state.query_faults[merch_order_id]})
+
+    @app.post("/simulate/query-latency")
+    async def simulate_query_latency(ms: int = 0) -> JSONResponse:
+        state.query_latency_s = max(0, min(ms, 10_000)) / 1000
+        return JSONResponse({"latencyMs": int(state.query_latency_s * 1000)})
 
     return app
 

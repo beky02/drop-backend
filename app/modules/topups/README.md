@@ -2,8 +2,8 @@
 
 telebirr money **in**: top-up orders, the payment webhook, reconciliation, settlement, payments waiting for room
 (TDD §2.2–2.3, **ADR-015**, **ADR-016**). **Tasks:** B09, B09g · **Status: partial, not launch-ready.**
-Reconciliation misses 5 minutes under load (B09b), webhook replays cost unbounded work (B09d) and finance can't
-close a case (B09f). telebirr's real semantics are open (`docs/telebirr.md` Q2–Q5). Keep `TOPUP_ENABLED` OFF.
+Webhook replays cost unbounded work (B09d) and finance can't close a case (B09f). Reconciliation keeps
+5 minutes under a backlog, one failed query and a deploy (B09b; capacity in ADR-015). telebirr's real semantics are open (`docs/telebirr.md` Q2–Q5). Keep `TOPUP_ENABLED` OFF.
 
 **DROP never sends money to telebirr.** Don't add a payout, return or refund call here or to the port.
 
@@ -16,7 +16,7 @@ Other modules import only `app.modules.topups.interface`.
 | `webhooks.py` | Bounded read, verify first; unverified budgets; signed dedupe; store, then apply |
 | `payments.py` | `settle`: the one path that makes an order PAID, credited or WAITING; the room for a new top-up |
 | `waiting.py` | Every 10 s: credit waiting payments that fit now |
-| `reconcile.py` | Every minute: ask telebirr about orders with no notify (fair claims, leases, rolling pool) |
+| `reconcile.py` | Every minute: ask telebirr about orders with no notify (one queue per run, payable first, fair, leases, rolling pool, alerts) |
 | `settlement.py` | Daily report against our records. Never credits. Every refund row is a case and a hold |
 | `evidence.py` | `payment_events` (the bytes, and what they reported) |
 | `retry.py` | The worker runs a transaction again when it met a busy row |
@@ -35,8 +35,10 @@ Rules:
   reported refunded.
 - **A reported refund takes the wallet before it writes** (`payments.hold_refunded`): its case is the hold, and
   a credit checks for it under the same lock.
-- Only `reconcile.py` schedules checks, by compare-and-set on its lease. Others may make an order due now
-  (`check_now`) or stop it where asking can't help.
+- Only `reconcile.py` schedules checks, by compare-and-set on its claim (`check_lease_until` and `check_count`).
+  `next_check_at` is the order's place in the queue; a claim never moves it. Others may make an order due now
+  (`check_now`) or stop it where asking can't help; both end any lease.
+- Reconciliation's times are the DB clock's minutes (`core.payments.check_tick`), never the worker's.
 - `TOPUP_ENABLED` gates a new order and any payment sheet, nothing else (ADR-009).
 - **A replay never hands out a sheet unchecked** (R9, B09e): `service._replayed` is the only way to replay a
   top-up. It nulls `telebirrPayload` and nothing else, and changes nothing stored.

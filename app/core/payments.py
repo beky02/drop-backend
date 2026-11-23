@@ -9,8 +9,10 @@ Money only comes in: DROP never sends any to telebirr.
 - **The room for a new top-up** (`cap_used`, `reserves_since`): the balance, what waits and what is still
   open (PENDING and under 20 minutes old) all fill the cap, so a payment rarely has to wait.
 - **When to ask telebirr again** (`first_check_at`, `next_check_at`, `check_lease_until`; plan D1, review R4
-  and X1): from 2 minutes old, every minute until 15 minutes old, then every 3 minutes, and a query that
-  failed is asked again on the next tick, so a payment is seen within 5 minutes even when its notify is lost.
+  and X1, B09b): from 2 minutes old, every minute until 15 minutes old, then every third tick, and a query
+  that failed is asked again on the next tick, so a payment is seen within 5 minutes even when its notify is
+  lost. Every time is anchored to the DB clock's minute (`check_tick`), so a run that starts late (a deploy)
+  never pushes a retry past the next tick.
 """
 
 from __future__ import annotations
@@ -35,14 +37,16 @@ _HOUR: Final = 60 * _MIN
 
 CHECK_AFTER_MS: Final = 2 * _MIN  # TDD §2.2: PENDING for more than 2 minutes
 CHECK_OFTEN_UNTIL_MS: Final = 15 * _MIN
-# The worker ticks each minute. From the time a run began, these put the next query on the next tick and on
-# the 3rd one, so one failed query still leaves at most 4 minutes between two answers.
-CHECK_GAP_OFTEN_MS: Final = 30 * _S
-CHECK_GAP_MS: Final = 2 * _MIN + 30 * _S
+# B09b: the worker ticks each minute on its own clock. A run stands for one minute of the DB clock, and every
+# time it writes (a lease, the next check) is `CHECK_SKEW_MS` before the tick it is meant for, so it is due
+# there even if the worker's clock is up to that much ahead of the DB's.
 CHECK_TICK_MS: Final = _MIN
-CHECK_CLAIMS_FOR_MS: Final = 45 * _S  # a run takes on no more orders after this
+CHECK_SKEW_MS: Final = 5 * _S
+CHECK_CLAIMS_FOR_MS: Final = 45 * _S  # into the tick: a run takes on no more orders after this
 CHECK_LEASE_SLACK_MS: Final = 5 * _S  # beyond the call's own timeout
-CHECK_BACKLOG_MS: Final = 2 * _MIN  # an order still due this long means we are over capacity
+CHECK_SLOW_TICKS: Final = 3  # from 15 minutes old: one tick in three, which one by the order's id
+CHECK_LATE_MS: Final = _MIN  # still unanswered this long after its time: a second chance is lost
+CHECK_FAILING_MIN: Final = 3  # a run alerts when at least this many of its queries failed, and most did
 EXPIRE_AFTER_MS: Final = 24 * _HOUR
 
 PAYABLE_FOR_MS: Final = 15 * _MIN  # review R5: the expiry every order carries to telebirr
@@ -166,23 +170,56 @@ def first_check_at(created_at: int) -> int:
     return require_int(created_at, "created_at") + CHECK_AFTER_MS
 
 
-def next_check_at(created_at: int, run_due: int) -> int:
-    """The next query after an **answered** one, counted from the start of the run that asked (however late
-    in the run that was)."""
-    age = require_int(run_due, "run_due") - require_int(created_at, "created_at")
-    return run_due + (CHECK_GAP_OFTEN_MS if age < CHECK_OFTEN_UNTIL_MS else CHECK_GAP_MS)
+def check_tick(due: int) -> int:
+    """The minute (DB clock) a run that read `due` at its start stands for. One that starts up to
+    `CHECK_SKEW_MS` before a minute is that minute's run."""
+    return (require_int(due, "due") + CHECK_SKEW_MS) // CHECK_TICK_MS * CHECK_TICK_MS
 
 
-def check_lease_until(run_due: int, claimed_at: int, timeout_ms: int) -> int:
-    """Written at the claim: all that moves an order whose query failed, so it is over by the next tick."""
-    call_over = require_int(claimed_at, "claimed_at") + require_int(timeout_ms, "timeout_ms")
-    return max(require_int(run_due, "run_due") + CHECK_GAP_OFTEN_MS, call_over + CHECK_LEASE_SLACK_MS)
+def check_lease_until(tick: int) -> int:
+    """Written at the claim, in its own column: a query that fails is due again at the next tick, in the
+    place it had (B09b, K2-4, K2-5)."""
+    return require_int(tick, "tick") + CHECK_TICK_MS - CHECK_SKEW_MS
 
 
-def check_claim_budget_ms(timeout_ms: int) -> int:
-    """How long a run may keep claiming: every lease it writes ends before the next tick."""
-    latest = CHECK_TICK_MS - require_int(timeout_ms, "timeout_ms") - CHECK_LEASE_SLACK_MS - _S
-    return min(CHECK_CLAIMS_FOR_MS, latest)
+def claims_until(tick: int, timeout_ms: int) -> int:
+    """A run claims nothing from this instant (DB clock): every call it makes ends before its lease."""
+    latest = check_lease_until(tick) - require_int(timeout_ms, "timeout_ms") - CHECK_LEASE_SLACK_MS
+    return min(tick + CHECK_CLAIMS_FOR_MS, latest)
+
+
+def _slow_ticks(tick: int, spread: int) -> int:
+    """1 to 3: how many ticks on to the next one whose index is `spread` mod 3. A cohort answered in one tick
+    is then asked again over three, never more than three apart."""
+    if not 0 <= require_int(spread, "spread") < CHECK_SLOW_TICKS:
+        raise ValueError("spread must be 0, 1 or 2")
+    index = require_int(tick, "tick") // CHECK_TICK_MS
+    return (spread - index - 1) % CHECK_SLOW_TICKS + 1
+
+
+def next_check_at(created_at: int, tick: int, spread: int) -> int:
+    """The next query after an **answered** one, from the tick of the run that asked (however late in the run
+    that was). `spread`: the order id mod 3."""
+    age = require_int(tick, "tick") - require_int(created_at, "created_at")
+    ticks = 1 if age < CHECK_OFTEN_UNTIL_MS else _slow_ticks(tick, spread)
+    return tick + ticks * CHECK_TICK_MS - CHECK_SKEW_MS
+
+
+def unanswered_check_at(tick: int) -> int:
+    """Past 24 h an order whose query fails is asked every third tick: it has a case, and it never takes a
+    slot every minute (B09b, K2-10)."""
+    return require_int(tick, "tick") + CHECK_SLOW_TICKS * CHECK_TICK_MS - CHECK_SKEW_MS
+
+
+def check_late(due: int, next_check: int) -> bool:
+    """Still unanswered more than a tick after its time: two chances are lost, and one more misses 300 s."""
+    return require_int(due, "due") - require_int(next_check, "next_check") > CHECK_LATE_MS
+
+
+def mostly_failed(asked: int, failed: int) -> bool:
+    """A run whose queries mostly failed: telebirr is down, or our side of it is."""
+    require_int(asked, "asked")
+    return require_int(failed, "failed") >= CHECK_FAILING_MIN and failed * 2 > asked
 
 
 def expires(created_at: int, now: int) -> bool:

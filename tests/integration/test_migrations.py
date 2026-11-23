@@ -174,6 +174,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "next_check_at",
         "check_count",
         "refunds_blocked_at",  # 0007
+        "check_lease_until",  # 0009 (B09b)
     },
     "payment_events": {
         "id",

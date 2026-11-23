@@ -3,8 +3,8 @@
 Nov 22, 2026 · B09 (plan D1–D26, revised by the reviews: `docs/tasks/B09/review.md` R1–R8, plan §10), amended
 by ADR-016 (B09g: no returns, so R1, R2, R7, R8's refund part and R11 are gone) · Status: accepted, **not yet all
 true of the code**: the second review (`docs/tasks/B09/review-2.md`) found that fair claims, the 50 ms bid bound,
-"no work" for replays and the capacity figure below don't hold at f1f63be. R9 is decided (A, B09e). R12 and
-R13 are open: each is asked by its task, `docs/tasks/B09b` and `B09c`.
+"no work" for replays and the capacity figure below don't hold at f1f63be. R9 is decided (A, B09e). R12 is
+decided (A, B09b): fair claims, the lease and the capacity below are true since B09b. R13 is open (B09c).
 
 ## Context
 TDD §2.2–2.3 and ADR-016: money comes in through telebirr orders confirmed by a signed notify and never goes
@@ -28,16 +28,35 @@ A payment made after the expiry is credited, or waits, and opens one PAYMENT_LAT
 
 **Per-user limits on new orders** (R4): 5 in 15 minutes and 20 in an Addis day, counted in the database.
 
-**A lost notify** (D1, R4, X1). The worker runs every minute. Orders are asked about from 2 minutes old: each
-minute until 15 minutes, then every 3 minutes until 24 h. That includes FAILED and EXPIRED orders (D30).
+**A lost notify** (D1, R4, X1, B09b). The worker runs every minute. Orders are asked about from 2 minutes old:
+each minute until 15 minutes, then every third tick until 24 h. That includes FAILED and EXPIRED orders (D30).
 
-- Claims are fair per user and go through a rolling pool (`RECONCILE_CONCURRENCY`).
-- A claim writes only a lease, which ends before the next tick, so a failed query is asked again then. One
-  failure still means at most about 4 minutes between two answers.
-- An applied answer schedules the next check from the start of the run, only if the lease is still there: a
-  notify that made the order due in between wins.
-- An order expires only on telebirr's answer, judged as of when it was asked.
-- An order due for more than 2 minutes alerts: we are over capacity, and criterion 3 is at risk.
+- **Each run stands for one minute of the DB clock** (`core.payments.check_tick`): a run that starts up to 5 s
+  before a minute is that minute's. Everything it writes is 5 s before the tick it is meant for, so a worker clock
+  up to 5 s off the DB's changes nothing. It claims until 45 s into its minute (less if telebirr's timeout is over
+  5 s), so a startup run late in the minute (a deploy) never pushes a retry past the next tick.
+- **The queue is built once per run** (one statement through the due index, no join, no lock) and claimed by
+  primary key, every condition checked again on the locked row, `SKIP LOCKED`. **Payable orders first** (R12-A:
+  created under 20 minutes ago), then the rest; inside each group fair per user, everyone's oldest due order before
+  anyone's second. A rolling pool of `RECONCILE_CONCURRENCY` calls.
+- **A claim writes only a lease**, in its own column (0009), which ends 5 s before the next tick. A failed query is
+  asked again there, in the place it had. A deploy cancels the run (arq, at SIGTERM): the run ends the leases of
+  the calls it killed, so the new worker's startup run asks them again in the same minute. One lost chance (a
+  failed query, or a tick whose claims a restart took because the worker was down past 45 s of it) means at most
+  4 ticks between two answers: **290.3 s** from payment to query at worst, with the worker's clock up to 5 s off
+  (unit tests: every second of the minute, a restart or a killed call at every second, plus one failed query).
+  Two lost chances on the slow gap can take about 350 s: the late alert fires before the second one is spent.
+  Under a backlog, a call claimed late in a run and killed by a restart whose startup run comes after 45 s is one
+  lost chance.
+- An applied answer schedules the next check from the run's tick, only if the claim (lease and count) is still
+  there: a notify that made the order due in between wins. From 15 minutes old, which of the three ticks is by the
+  order's id, so a cohort answered in one tick comes back spread over three.
+- An order expires only on telebirr's answer, judged as of when it was asked. Past 24 h one that can't be answered
+  opens one `QUERY_UNANSWERED` case and is asked every third tick, with no evidence row per try.
+- **A failed claim doesn't end a run**: its ids go back to the front and the run goes on after 1 s. Alerts: an order
+  still unanswered more than 60 s after its time (`reconciliation late`), a run whose queries mostly failed (at least
+  3 and over half: `reconciliation queries failing`), failed claims, and a run that failed or was cancelled (a
+  deploy cancels one: `warning`).
 
 **The cap** (D2, ADR-016). What fills it for a **new** top-up: the balance, payments waiting for room, and open
 top-ups (PENDING, under 20 minutes old). Creates are serialised per user, and a retry doesn't count its own
@@ -97,8 +116,15 @@ without bodies, trade numbers and stored responses (they hold payment payloads).
 - An abandoned payment sheet holds its room for up to 20 minutes.
 - A bid can get a 503 from its own wallet (a top-up landing).
 - Only refunds of spends can take a balance to the ETB 2,000 ceiling (B07's known case; B12).
-- Criterion 3 depends on capacity: `RECONCILE_CONCURRENCY` × 45 s ÷ telebirr's latency queries per minute. Over
-  that the backlog alert fires.
+- Criterion 3 depends on capacity. **Measured** (B09b, Testcontainers on a laptop, statistics taken at 50 due):
+  building the queue takes 14, 73 and 109 ms at 3,000, 20,000 and 100,000 due, once per run; a claim of 24 by
+  primary key takes about 1 ms at any of them. At 300 ms latency and `RECONCILE_CONCURRENCY` 24, one run asked
+  3,000 due orders in 42.5 s (the arithmetic limit is 24 × 45 s ÷ 0.3 s = 3,600; about 3,100 in practice).
+  **Derived:** an abandoned order is asked about 490 times in its 24 h, a third of the old ones on each tick, so one
+  worker asks every order on its tick up to about 9,000 abandoned orders a day. Past that the older orders fall
+  behind (best effort, R12-A) and `reconciliation late` fires; payable orders keep 5 minutes while those created in
+  20 minutes fit one run (about 3,100). A second worker adds nothing: the cron is unique, one run per tick. Raise
+  `RECONCILE_CONCURRENCY` (at most 64) instead: the HTTP and DB pools follow it.
 - Everything rests on **our mock's** semantics. `docs/telebirr.md` Q2b (telebirr honours the order expiry) and
   Q3a (signed, bound answers) are launch blockers.
 - With Redis down the worker stops. Rows wait in Postgres and catch up.

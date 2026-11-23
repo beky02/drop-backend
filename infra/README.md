@@ -140,10 +140,21 @@ risk entirely; that's a B12 decision.
   or over-cap rows. Those are append-only, so a database that has any needs a decision first, not a cleanup.
   Once any payment row exists it can't be downgraded (a dev database needs a volume reset).
 - **A WAITING payment is never paid by hand** until B09f can mark it: the worker would credit it too (ADR-016).
-- **Postgres.** The worker's pool is 16 + `RECONCILE_CONCURRENCY` + 8 connections at most.
-- **Capacity** (wrong at f1f63be, see `docs/tasks/B09/review-2.md` Y3: measured far lower with a backlog). One
-  worker asks about `RECONCILE_CONCURRENCY` × 45 s ÷ telebirr's latency orders a minute
-  (24 at 300 ms: about 3,600). Alert on `topups.reconcile_backlog`: past it a lost notify takes longer than
-  5 minutes. `TELEBIRR_TIMEOUT_S` above 9 shortens the 45 s (every lease must end before the next tick).
-- **Alerts.** Sentry messages `finance case: …`, `reconciliation backlog`, `settlement reconcile incomplete`,
+- **Postgres.** The worker's payments pool is `RECONCILE_CONCURRENCY` + 12 connections at most (36 at the default
+  24, 76 at the maximum 64), with a 5 s statement timeout. Size `max_connections` for it plus every API, gateway and
+  engine pool. Migration 0009 adds `topup_orders.check_lease_until` (B09b).
+- **telebirr connections.** The worker opens at most `RECONCILE_CONCURRENCY` + 2, each API process
+  `TELEBIRR_MAX_IN_FLIGHT` + `TOPUP_MAX_IN_FLIGHT` (128 by default). Ask telebirr whether that is allowed.
+- **Capacity** (B09b, measured; ADR-015 has the detail). One run asked 3,000 due orders in 42.5 s at 300 ms
+  latency with `RECONCILE_CONCURRENCY` 24 (about 3,100 a run). Claims cost the same at 100,000 due (the queue is
+  built once per run, 109 ms). That keeps every order on its tick up to about 9,000 abandoned orders a day; payable
+  orders go first (R12-A). A **second worker adds nothing** (the cron is unique): raise `RECONCILE_CONCURRENCY`
+  instead. `TELEBIRR_TIMEOUT_S` above 5 shortens the 45 s of claims in a minute (every lease ends 5 s before the
+  next tick).
+- **Clocks.** Reconciliation's ticks are the DB clock's minutes. Keep the worker's clock within 5 s of the
+  database's (NTP); further ahead, a retry can slip a tick.
+- **Alerts.** Sentry messages `finance case: …` (`QUERY_UNANSWERED`: telebirr can't answer about an order past
+  24 h), `reconciliation late` (an order lost two chances: one more and a lost notify takes over 5 minutes),
+  `reconciliation queries failing`, `reconciliation claim failed`, `reconciliation run failed`,
+  `reconciliation run cancelled` (warning: a deploy cancels one), `settlement reconcile incomplete`,
   `unverified webhook bodies over their limit`, and a worker or Redis that is down (payments wait).

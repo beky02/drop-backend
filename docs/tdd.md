@@ -111,7 +111,7 @@ Everything runs **in Ethiopia** (data localisation, Proc. 1321/2024): Ethio Tele
 3. The user enters their PIN inside telebirr; DROP never sees it.
 4. Telebirr calls `POST /v1/webhooks/telebirr/payment` (the **notify** callback). We **verify the signature** with telebirr's public key, store the raw body in `payment_events`, and in one transaction mark the order PAID and credit the ledger (or leave it WAITING, §2.3), idempotent on `merch_order_id`.
 5. The client never decides success. After the sheet closes, it polls `GET /v1/wallet/topups/:id` and refreshes the balance.
-6. **Reconciliation job:** every 5 min, query telebirr for orders that have been PENDING for more than 2 min; daily, reconcile against the settlement report. Any mismatch raises an alert and opens a finance case.
+6. **Reconciliation job:** query telebirr for orders that have been PENDING for more than 2 min (every minute, then every third minute until 24 h: ADR-015, which replaces the 5 minutes first written here); daily, reconcile against the settlement report. Any mismatch raises an alert and opens a finance case.
 
 ### 2.3 Money only comes in (v1.3)
 

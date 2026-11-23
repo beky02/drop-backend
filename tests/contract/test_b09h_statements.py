@@ -122,8 +122,9 @@ async def test_failed_query_is_repeated(pay: PayRig, monkeypatch: pytest.MonkeyP
         assert await pay.reconcile() == 1
         stored = await pay.stored_order(order)
         assert stored.status == "PENDING"
-        assert stored.next_check_at <= await pay.api.db_now() + timedelta(seconds=60)  # the next tick
-        await pay.age_order(order, 60)
+        # repeated at any age: past 24 h, unanswered, every third tick (B09b); otherwise the next tick
+        assert stored.next_check_at <= await pay.api.db_now() + timedelta(seconds=180)
+        await pay.age_order(order, 180)
 
 
 @pytest.mark.parametrize("when", ["old", "ahead", "unreadable"])

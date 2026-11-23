@@ -30,6 +30,7 @@ class CaseKind(StrEnum):
     PAYMENT_CONFLICT = "PAYMENT_CONFLICT"  # a second trade number for a PAID order: maybe paid twice
     PAYMENT_OVER_CAP = "PAYMENT_OVER_CAP"  # paid, waiting for room: credited by itself when it fits (ADR-016)
     PAYMENT_LATE = "PAYMENT_LATE"  # made after payableUntil, taken anyway; the code says whose time (B09e)
+    QUERY_UNANSWERED = "QUERY_UNANSWERED"  # past 24 h and telebirr can't answer: it can't expire (B09b)
     # webhooks
     WEBHOOK_MALFORMED = "WEBHOOK_MALFORMED"  # signed by telebirr; the subject is derived from the body's hash
     REFUND_NOTIFIED = "REFUND_NOTIFIED"  # telebirr's signed word of a refund of its own (ADR-016)

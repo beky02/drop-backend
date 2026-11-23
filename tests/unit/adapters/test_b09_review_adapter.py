@@ -159,7 +159,7 @@ def test_refuses_our_own_key_as_telebirrs(telebirr_keys: KeySet) -> None:
         telebirr_public_key_path=telebirr_keys.dir / "merchant_dev_public.pem",
     )
     with pytest.raises(RuntimeError, match="own key"):
-        build_telebirr(settings)
+        build_telebirr(settings, max_connections=4)
 
 
 # ---------------------------------------------------------------- the mock checks what real telebirr must

@@ -61,6 +61,14 @@ async def nightly_invariants(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> 
     return report(violations)
 
 
+# B09b (K2-8). Reconciliation holds one connection per call at most, and one for its claims. Besides: the 8
+# waiting credits at once, settlement, the run's alert query and a spare. A run that overlaps the next tick
+# (a startup run) has its calls bounded by the same concurrency each.
+PAYMENTS_POOL_BASE = 8
+PAYMENTS_POOL_EXTRA = 12  # pool_size + max_overflow = RECONCILE_CONCURRENCY + this
+PAYMENTS_STATEMENT_TIMEOUT_MS = "5000"  # no statement of these jobs needs more; a stuck one ends
+TELEBIRR_SPARE = 2
+
 FREE_TOKEN_GRANT_LOCK = 4_204_001  # pg advisory lock key: one grant run at a time across workers
 
 
@@ -115,6 +123,7 @@ async def reconcile_topups(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> in
         ctx["telebirr"],
         timeout_ms=ctx["telebirr_timeout_ms"],
         concurrency=ctx["reconcile_concurrency"],
+        aligned=ctx.get("reconcile_aligned", True),  # False only in tests
     )
 
 
@@ -138,12 +147,16 @@ async def startup(ctx: dict[str, Any]) -> None:
             await assert_deployment_env(conn, settings.drop_env)
     finally:
         await engine.dispose()
-    ctx["telebirr"] = build_telebirr(settings)
+    concurrency = settings.reconcile_concurrency
+    # B09b (K2-8): reconciliation's calls at once, plus settlement and one spare
+    ctx["telebirr"] = build_telebirr(settings, max_connections=concurrency + TELEBIRR_SPARE)
     ctx["telebirr_timeout_ms"] = math.ceil(settings.telebirr_timeout_s * 1000)
-    ctx["reconcile_concurrency"] = settings.reconcile_concurrency
-    # reconciliation's pool, 8 waiting credits at once, and a few jobs can overlap
+    ctx["reconcile_concurrency"] = concurrency
     ctx["payments_engine"] = create_engine(
-        settings.database_url, pool_size=16, max_overflow=settings.reconcile_concurrency + 8
+        settings.database_url,
+        pool_size=PAYMENTS_POOL_BASE,
+        max_overflow=concurrency + PAYMENTS_POOL_EXTRA - PAYMENTS_POOL_BASE,
+        server_settings={"statement_timeout": PAYMENTS_STATEMENT_TIMEOUT_MS},
     )
     log.info("worker_started")
 

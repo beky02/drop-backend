@@ -35,38 +35,63 @@ _TRADE_NO_USED: Final = text(
 )
 _MARK_PAID: Final = text(
     "UPDATE topup_orders SET status = 'PAID', paid_at = :now, paid_event_id = :e, credit_outcome = :o, "
-    "telebirr_trade_no = coalesce(telebirr_trade_no, :t), next_check_at = NULL WHERE id = :id"
+    "telebirr_trade_no = coalesce(telebirr_trade_no, :t), next_check_at = NULL, check_lease_until = NULL "
+    "WHERE id = :id"
 )
 _MARK_UNPAID: Final = text("UPDATE topup_orders SET status = :s WHERE id = :id AND status = 'PENDING'")
-_STOP_CHECKING: Final = text("UPDATE topup_orders SET next_check_at = NULL WHERE id = :id")
-_CHECK_NOW: Final = text("UPDATE topup_orders SET next_check_at = :now WHERE id = :id AND status <> 'PAID'")
+# Both end any lease too: the answer on its way then can't reschedule the order (B09b).
+_STOP_CHECKING: Final = text(
+    "UPDATE topup_orders SET next_check_at = NULL, check_lease_until = NULL WHERE id = :id"
+)
+# A notify that makes an order due ends any lease: the answer on its way then can't reschedule it (review X1).
+_CHECK_NOW: Final = text(
+    "UPDATE topup_orders SET next_check_at = :now, check_lease_until = NULL "
+    "WHERE id = :id AND status <> 'PAID'"
+)
 _ORDERS_SINCE: Final = text(
     "SELECT created_at FROM topup_orders WHERE user_id = :u AND created_at >= :since "
     "ORDER BY created_at DESC LIMIT :limit"
 )
-# Fair per user (review R4): everyone's oldest due order before anyone's second. The outer WHERE is checked
-# again on the row version that gets locked, so a run that claimed it a moment ago wins.
-_DUE_ORDERS: Final = text(
-    "SELECT o.id, o.created_at, o.status FROM topup_orders o JOIN ("
-    "SELECT id, next_check_at AS due_at, "
-    "row_number() OVER (PARTITION BY user_id ORDER BY next_check_at, id) AS turn "
-    "FROM topup_orders WHERE next_check_at IS NOT NULL AND next_check_at <= :due AND status <> 'PAID'"
-    ") queued ON queued.id = o.id "
-    "WHERE o.next_check_at <= :due AND o.status <> 'PAID' "
-    "ORDER BY queued.turn, queued.due_at LIMIT :limit FOR UPDATE OF o SKIP LOCKED"
+# B09b: the run's queue, built once (no join, no lock) through the due index (0006): due and not leased.
+# Payable orders first (R12 = A: created after :young_since), then the rest; inside each group fair per user
+# (review R4): everyone's oldest due order before anyone's second.
+_DUE_QUEUE: Final = text(
+    "SELECT id FROM (SELECT id, next_check_at, created_at <= :young_since AS old, "
+    "row_number() OVER (PARTITION BY user_id, created_at <= :young_since ORDER BY next_check_at, id) AS turn "
+    "FROM topup_orders WHERE next_check_at <= :due AND status <> 'PAID' "
+    "AND (check_lease_until IS NULL OR check_lease_until <= :due)) queue "
+    "ORDER BY old, turn, next_check_at, id LIMIT :limit"
 )
-_LEASE_ORDERS: Final = text(
-    "UPDATE topup_orders SET next_check_at = :lease, check_count = check_count + 1 WHERE id = ANY(:ids)"
+# Claimed by primary key, every condition checked again on the row that gets locked: another run, or a notify,
+# may have moved it since the queue was built. Only the lease changes: `next_check_at` keeps its place.
+_CLAIM: Final = text(
+    "WITH claimed AS (SELECT id FROM topup_orders WHERE id = ANY(:ids) "
+    "AND next_check_at <= :due AND status <> 'PAID' "
+    "AND (check_lease_until IS NULL OR check_lease_until <= :due) FOR UPDATE SKIP LOCKED) "
+    "UPDATE topup_orders o SET check_lease_until = :lease, check_count = o.check_count + 1 FROM claimed "
+    "WHERE o.id = claimed.id RETURNING o.id, o.created_at, o.status, o.check_count"
 )
-# Both only while the lease is still ours: a notify that made the order due since then wins (review X1).
+# All three only while the claim is still ours (lease and count): a notify that made the order due since, or a
+# later claim, wins (review X1).
 _SCHEDULE_CHECK: Final = text(
-    "UPDATE topup_orders SET next_check_at = :next "
-    "WHERE id = :id AND next_check_at = :lease AND status <> 'PAID'"
+    "UPDATE topup_orders SET next_check_at = :next, check_lease_until = NULL "
+    "WHERE id = :id AND check_lease_until = :lease AND check_count = :count AND status <> 'PAID'"
 )
 _GIVE_UP: Final = text(
-    "UPDATE topup_orders SET next_check_at = NULL, "
+    "UPDATE topup_orders SET next_check_at = NULL, check_lease_until = NULL, "
     "status = CASE WHEN status = 'PENDING' THEN 'EXPIRED' ELSE status END "
-    "WHERE id = :id AND next_check_at = :lease AND status <> 'PAID'"
+    "WHERE id = :id AND check_lease_until = :lease AND check_count = :count AND status <> 'PAID'"
+)
+# Unanswered past 24 h (K2-10): its place moves to the slow gap, the lease stays until it ends.
+_DEFER_CHECK: Final = text(
+    "UPDATE topup_orders SET next_check_at = :next "
+    "WHERE id = :id AND check_lease_until = :lease AND check_count = :count AND status <> 'PAID'"
+)
+# A cancelled run's killed calls (review finding 1): each only while its claim is still ours.
+_RELEASE: Final = text(
+    "UPDATE topup_orders o SET check_lease_until = NULL "
+    "FROM unnest(CAST(:ids AS uuid[]), CAST(:counts AS int[])) AS c(id, n) "
+    "WHERE o.id = c.id AND o.check_count = c.n AND o.check_lease_until = :lease"
 )
 _OLDEST_DUE: Final = text(
     "SELECT min(next_check_at) FROM topup_orders "
@@ -236,22 +261,43 @@ async def check_now(conn: AsyncConnection, order_id: uuid.UUID, now: datetime) -
     await conn.execute(_CHECK_NOW, {"id": order_id, "now": now})
 
 
-async def due_orders(conn: AsyncConnection, due: datetime, limit: int) -> list[Row[Any]]:
-    return list((await conn.execute(_DUE_ORDERS, {"due": due, "limit": limit})).all())
+async def due_queue(
+    conn: AsyncConnection, due: datetime, young_since: datetime, limit: int
+) -> list[uuid.UUID]:
+    rows = await conn.execute(_DUE_QUEUE, {"due": due, "young_since": young_since, "limit": limit})
+    return [row.id for row in rows]
 
 
-async def lease_orders(conn: AsyncConnection, order_ids: Sequence[uuid.UUID], lease: datetime) -> None:
-    await conn.execute(_LEASE_ORDERS, {"ids": list(order_ids), "lease": lease})
+async def claim(
+    conn: AsyncConnection, order_ids: Sequence[uuid.UUID], due: datetime, lease: datetime
+) -> list[Row[Any]]:
+    """Those of `order_ids` still due and free, leased: `id, created_at, status, check_count`."""
+    params = {"ids": list(order_ids), "due": due, "lease": lease}
+    return list((await conn.execute(_CLAIM, params)).all())
 
 
 async def schedule_check(
-    conn: AsyncConnection, order_id: uuid.UUID, lease: datetime, next_check: datetime
+    conn: AsyncConnection, order_id: uuid.UUID, lease: datetime, count: int, next_check: datetime
 ) -> None:
-    await conn.execute(_SCHEDULE_CHECK, {"id": order_id, "lease": lease, "next": next_check})
+    await conn.execute(_SCHEDULE_CHECK, {"id": order_id, "lease": lease, "count": count, "next": next_check})
 
 
-async def give_up(conn: AsyncConnection, order_id: uuid.UUID, lease: datetime) -> None:
-    await conn.execute(_GIVE_UP, {"id": order_id, "lease": lease})
+async def give_up(conn: AsyncConnection, order_id: uuid.UUID, lease: datetime, count: int) -> None:
+    await conn.execute(_GIVE_UP, {"id": order_id, "lease": lease, "count": count})
+
+
+async def defer_check(
+    conn: AsyncConnection, order_id: uuid.UUID, lease: datetime, count: int, next_check: datetime
+) -> bool:
+    """False: the claim isn't ours any more."""
+    params = {"id": order_id, "lease": lease, "count": count, "next": next_check}
+    return bool((await conn.execute(_DEFER_CHECK, params)).rowcount)
+
+
+async def release(
+    conn: AsyncConnection, order_ids: Sequence[uuid.UUID], counts: Sequence[int], lease: datetime
+) -> None:
+    await conn.execute(_RELEASE, {"ids": list(order_ids), "counts": list(counts), "lease": lease})
 
 
 async def oldest_due(conn: AsyncConnection, due: datetime) -> datetime | None:
