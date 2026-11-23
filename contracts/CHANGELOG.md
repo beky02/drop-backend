@@ -1,5 +1,43 @@
 # Contract changelog
 
+## 0.11.0 — 2026-11-23
+Minor bump (README rule: breaking while < 1.0). B10: the prize claim by phone call (E1–E3, G7) and the admin call
+desk. `Claim.contactPhone` and `AdminClaimRow.contactPhone` become nullable, and both schemas are now exact
+(`additionalProperties: false`) with every field required.
+**Frontend:** this version may be synced. Check every item marked **Frontend**. **Coming from 0.5.0** (the last
+sync): read 0.6.0 to 0.11.0, and where two entries differ the newer wins.
+
+**Mini-app (`/awards/{dropId}`, `…/claim`, `…/callback`)**
+- **403 for everyone but the winner**, also for a drop without an award or an unknown id. **Frontend:** show the
+  claim entry only on a won result (`DropResult.mine.won`).
+- **`GET`**: while UNCLAIMED, `recipientName` is the KYC name and `contactPhone` the account's own number: prefill
+  E1 with it. Status → screen is in the `Claim` description.
+- **`POST …/claim {contactPhone}`**: the body is exact (a `recipientName` → 422); `contactPhone` must be `+2519…`
+  or `+2517…` (pattern tightened to that). The first call → DETAILS_CONFIRMED; later calls change the number until
+  DELIVERY_AGREED, and a new number while UNREACHABLE also asks for a call. 409 `INVALID_STATE` from
+  DELIVERY_AGREED on, after the claim ended, or after `claimDeadline`.
+- **`POST …/callback`** (no body): UNREACHABLE or CALLING → CALLBACK_REQUESTED; DETAILS_CONFIRMED and
+  CALLBACK_REQUESTED → 200, unchanged; 409 `INVALID_STATE` otherwise or after the deadline.
+- Both writes: 403 `CONSENT_REQUIRED`, 429 `RATE_LIMITED`, 503 `INTERNAL` (retry with the same key).
+- **`Claim`**: new required `agreedSlot` (`place` null once deleted), `deliveredAt`, `lastAttemptAt`,
+  `supportNumber`; **`contactPhone` is null** 90 days after the claim ended (DELIVERED or FORFEITED) and for an
+  award forfeited before it was claimed. **Frontend:** handle null (show "number deleted").
+- **The 14-day deadline:** an UNCLAIMED or UNREACHABLE award is FORFEITED at `claimDeadline` (the drop's status
+  becomes FORFEITED too). A claim that was confirmed and is waiting for a call is not forfeited by the deadline.
+
+**Admin console (`/admin/claims…`)**
+- Roles: queue and attempts OPS and SUPPORT; `PATCH` OPS only. ADMIN, FINANCE and COMPLIANCE → 403 (the rows carry
+  contact phones).
+- **`GET /admin/claims`**: the order and what is left out are described; at most 500 rows; new required `overdue`;
+  `status` is an enum of the six open statuses.
+- **`POST …/attempts`**: the body is exact; `note` 1–500 characters without phone numbers. The two-unanswered-calls
+  rule (2 h apart) and WRONG_NUMBER → UNREACHABLE are described. 404 without an award, 409 when UNCLAIMED or ended.
+- **`PATCH`**: `status` required; `agreedSlot {at, place}` with DELIVERY_AGREED, `proof {photoUrl (https),
+  idChecked: true}` with DELIVERED, `reason` with FORFEITED, each refused with another status. DELIVERED makes the
+  award and the drop FULFILLED; FORFEITED (also from UNCLAIMED) makes them FORFEITED.
+
+No `ErrorCode` added. No golden CSV changed.
+
 ## 0.10.2 — 2026-11-23
 Patch bump (README rule: not breaking). B09d: wording only, about the telebirr webhook, which clients never call. No
 route, schema, status or header changed.
