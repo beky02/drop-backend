@@ -4,7 +4,8 @@ Nov 22, 2026 · B09 (plan D1–D26, revised by the reviews: `docs/tasks/B09/revi
 by ADR-016 (B09g: no returns, so R1, R2, R7, R8's refund part and R11 are gone) · Status: accepted, **not yet all
 true of the code**: the second review (`docs/tasks/B09/review-2.md`) found that fair claims, the 50 ms bid bound,
 "no work" for replays and the capacity figure below don't hold at f1f63be. R9 is decided (A, B09e). R12 is
-decided (A, B09b): fair claims, the lease and the capacity below are true since B09b. R13 is open (B09c).
+decided (A, B09b): fair claims, the lease and the capacity below are true since B09b. R13 is decided (A, B09c):
+the bid's and the join's wallet bounds below are true since B09c.
 
 ## Context
 TDD §2.2–2.3 and ADR-016: money comes in through telebirr orders confirmed by a signed notify and never goes
@@ -65,9 +66,14 @@ counts: what doesn't fit is WAITING, with a case, and the worker credits it once
 whole, once. It never takes the wallet's lock for a payment that doesn't fit yet, and never credits one that
 telebirr reported refunded: that report is written under the same wallet lock, and such a payment fills no room.
 
-**A bid never waits for money** (R3). While it holds the drop, a bid waits at most 50 ms for its bidder's wallet,
-then answers 503 with `Retry-After` and records nothing. The timeout is set and put back inside the locking
-statement, so there is no extra round trip.
+**A bid never waits for money** (R3, R13-A, B09c). While it holds the drop, a bid never waits for its bidder's
+wallet: it locks it `NOWAIT`, the same one statement, so no extra round trip. On a miss the transaction rolls
+back, which frees the drop, and the bid tries again after 20 ms and after 50 ms, holding nothing in between. After
+the third miss it answers 503 with `Retry-After` and records nothing. The drop's other bids wait at most for one of
+its tries, as for any bid, so accounts that keep their own wallets busy can't hold a drop. A join holds the drop
+only `FOR SHARE` (the engine's start and the admin commands wait for that, other joins don't). It waits a true 50 ms
+in all for its wallet, then answers 503: `statement_timeout` on that one statement, because `lock_timeout` counts
+each wait of a chain of writers on its own (K2-3, K2-9).
 
 **Webhooks** (D16–D18, R6, X10). Verify first, on a bounded body with a read deadline.
 
@@ -114,7 +120,13 @@ without bodies, trade numbers and stored responses (they hold payment payloads).
 ## Consequences
 - A payment can wait, for good if the user can't spend: B09f is the way out.
 - An abandoned payment sheet holds its room for up to 20 minutes.
-- A bid can get a 503 from its own wallet (a top-up landing).
+- A bid or a join can get a 503 from its own wallet: a top-up landing, a waiting payment credited, the user's bid
+  or join in another drop. **A cancel or postpone of a big drop holds every registrant's wallet until it commits**,
+  so for that time their bids in other drops get 503 (after about 70 ms of tries) and their joins 503 after 50 ms.
+  With R13-B, those drops' other bidders would have waited instead.
+- Each try of a bid is decided when it runs. A bidder whose own wallet is busy at the very end can have a try run
+  after the deadline: an honest `TOO_LATE`, recorded as that key's answer. Another bidder's wallet never makes a
+  bid `TOO_LATE`.
 - Only refunds of spends can take a balance to the ETB 2,000 ceiling (B07's known case; B12).
 - Criterion 3 depends on capacity. **Measured** (B09b, Testcontainers on a laptop, statistics taken at 50 due):
   building the queue takes 14, 73 and 109 ms at 3,000, 20,000 and 100,000 due, once per run; a claim of 24 by

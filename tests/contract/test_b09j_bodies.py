@@ -67,8 +67,8 @@ def test_convention_says_it(contract: Doc) -> None:
 
 
 def test_changelog_marks_it_for_the_frontend(contract: Doc) -> None:
-    version = str(contract["info"]["version"])
-    assert version == "0.10.0"
+    version = "0.10.0"  # B09j's entry; later versions add their own
+    assert str(contract["info"]["version"]) >= version
     items = re.split(r"\n(?=- )", _entry(version))
     starts = ("- **A JSON body must be UTF-8 without a byte-order mark.**", "- **What was 400 `VALIDATION`")
     for start in starts:

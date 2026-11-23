@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.10.0
+  version: 0.10.1
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -643,9 +643,9 @@ paths:
             an admin command) and the bidder's own wallet held by something else: one of their top-ups being
             settled or credited, their bid or join in another drop, the refunds of a cancelled or postponed drop
             (which hold each refunded participant's wallet until all of them commit), or telebirr's report of a
-            refund being recorded. A bid waits for that wallet while it holds the drop, so the drop's other bids
-            wait too: up to about 50 ms per lock wait, and longer in total when several operations queue for that
-            wallet.
+            refund being recorded. A bid never waits for that wallet while it holds the drop: it lets the drop go
+            and tries twice more within about 70 ms, so the drop's other bids never wait for it. Each try is
+            decided when it runs, so one that runs after the deadline is 409 TOO_LATE.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:

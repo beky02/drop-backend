@@ -19,7 +19,9 @@ limited the request):
 6. a token bid: `FREE_TOKENS_ENABLED` (uncached) then `free_tokens.use_one` (`SKIP LOCKED`); none usable →
    the balance, which needs `PAID_BIDDING_ENABLED` (uncached; else FLAG_OFF, never INSUFFICIENT_FUNDS);
 7. the balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>")` with those limits, no savepoint
-   (this transaction rolls back on any error) and no replay lookup (a fresh key): wallet lock, ledger row,
+   (this transaction rolls back on any error), no replay lookup (a fresh key) and no wait for the wallet
+   (`NOWAIT`, B09c: a miss rolls back, freeing the drop, and the bid tries again after a pause, twice, then
+   503 + Retry-After with nothing recorded): wallet lock, ledger row,
    wallet, then the spend counters in one statement (INSUFFICIENT_FUNDS + `shortfallSantim`, LIMIT_REACHED_*;
    SQLSTATE DRF01 → FLAG_OFF);
 8. `core.clock.new_deadline`, `core.hashchain.hn`; the registration and drop projections; the bid, its outbox

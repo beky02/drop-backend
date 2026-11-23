@@ -1,5 +1,19 @@
 # Contract changelog
 
+## 0.10.1 — 2026-11-23
+Patch bump (README rule: not breaking). B09c: wording only. No route, schema, status or header changed.
+**Frontend:** this version may be synced. Nothing to change. **Coming from 0.5.0** (the last sync): read 0.6.0 to
+0.10.1, and where two entries differ the newer wins.
+
+**Changed (same statuses, same retry rule)**
+- **`POST /drops/{dropId}/bids`, 503:** a bid no longer waits for its bidder's busy wallet while it holds the drop.
+  It lets the drop go and tries twice more within about 70 ms, then answers 503 `INTERNAL` with `Retry-After` as
+  before: nothing stored, retry with the same key. The drop's other bids never wait for it. Each try is decided when
+  it runs, so one that runs after the deadline is 409 `TOO_LATE`. **Frontend:** nothing to change.
+- **`POST /drops/{dropId}/registrations`:** a join waits at most 50 ms in all for a busy wallet, then answers 503
+  `INTERNAL` with `Retry-After` (the convention every operation has): nothing charged or stored, retry with the same
+  key. No frontend change.
+
 ## 0.10.0 — 2026-11-23
 Minor bump (README rule: breaking while < 1.0). B09j: a request body the server can't read gets one answer, the
 422 of malformed JSON, and only UTF-8 is read. No route, schema or declared status changed: every operation that

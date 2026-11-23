@@ -430,7 +430,8 @@ IF use free token:
                ORDER BY expires_at LIMIT 1 FOR UPDATE SKIP LOCKED)
    RETURNING id;                                    -- none → fall back to balance
 ELSE:
-  SELECT balance_santim FROM wallets WHERE user_id=$user FOR UPDATE;  -- >= fee else INSUFFICIENT_FUNDS
+  SELECT balance_santim FROM wallets WHERE user_id=$user FOR UPDATE NOWAIT;  -- >= fee else INSUFFICIENT_FUNDS
+    -- busy: roll back (the drop is free), try again twice, then 503 (ADR-015, B09c: never wait holding the drop)
   INSERT INTO spend_counters ... ON CONFLICT DO UPDATE ... RETURNING spent_santim;  -- <= limits else LIMIT_REACHED
   INSERT INTO ledger_entries (type='BID_DEBIT', amount=-fee, before, after, ref=bid) ...;
   UPDATE wallets SET balance_santim = balance_santim - fee, version = version + 1 ...;
@@ -495,6 +496,7 @@ INSERT INTO registrations (drop_id, user_id) VALUES ($d, $u)
   ON CONFLICT DO NOTHING RETURNING *;          -- none → ALREADY_JOINED (200, return existing)
 IF drops.entry_fee_santim > 0:
   SELECT balance_santim FROM wallets WHERE user_id=$u FOR UPDATE;   -- < fee → INSUFFICIENT_FUNDS + shortfall
+    -- waits a true 50 ms in all (statement_timeout), then 503 (ADR-015, B09c)
   upsert spend_counters (day, month) … RETURNING spent;              -- over limit → LIMIT_REACHED
   INSERT INTO ledger_entries (type='ENTRY_FEE_DEBIT', amount=-fee, ref=registration);
   UPDATE wallets SET balance_santim = balance_santim - fee;
