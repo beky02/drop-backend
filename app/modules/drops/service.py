@@ -22,7 +22,7 @@ import json
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -737,3 +737,59 @@ async def product_names(conn: AsyncConnection, drop_ids: Collection[uuid.UUID]) 
     if not drop_ids:
         return {}
     return {r.id: str(r.name) for r in await repo.product_names(conn, list(drop_ids))}
+
+
+# ------------------------------------------------------------------ B10: claims and notifications
+@dataclass(frozen=True, slots=True)
+class AwardedDrop:
+    """A drop under the claim flow's `FOR UPDATE` (status AWARDED, or FULFILLED / FORFEITED once the claim
+    ended)."""
+
+    id: uuid.UUID
+    status: str
+    product_name: str
+
+
+async def lock_awarded(conn: AsyncConnection, drop_id: uuid.UUID) -> AwardedDrop | None:
+    """The drop's `FOR UPDATE` for a claim change (lock order: drop → award → claim)."""
+    row = await repo.lock_awarded(conn, drop_id)
+    return None if row is None else AwardedDrop(row.id, str(row.status), str(row.product_name))
+
+
+async def mark_claim_ended(
+    conn: AsyncConnection, drop_id: uuid.UUID, status: Literal["FULFILLED", "FORFEITED"]
+) -> None:
+    """AWARDED → FULFILLED (delivered) or FORFEITED (the 0005 status guard allows both), under the drop's
+    lock."""
+    if not await repo.mark_claim_ended(conn, drop_id, status):
+        raise RuntimeError("the drop is not AWARDED")  # pragma: no cover - checked under the lock
+
+
+@dataclass(frozen=True, slots=True)
+class NoticeDrop:
+    """What a notice says about a drop: its product, start and entry fee (B10 notifications)."""
+
+    id: uuid.UUID
+    status: str
+    start_at: datetime
+    entry_fee_santim: Santim
+    product_name: str
+
+
+async def notice_info(conn: AsyncConnection, drop_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, NoticeDrop]:
+    if not drop_ids:
+        return {}
+    rows = await repo.notice_info(conn, sorted(set(drop_ids)))
+    return {
+        r.id: NoticeDrop(
+            r.id, str(r.status), r.start_at, Santim(int(r.entry_fee_santim)), str(r.product_name)
+        )
+        for r in rows
+    }
+
+
+async def starting_soon(
+    conn: AsyncConnection, now: datetime, lead: timedelta
+) -> list[tuple[uuid.UUID, datetime]]:
+    """SCHEDULED drops starting in `(now, now + lead]`, soonest first (the reminders' scan)."""
+    return [(r.id, r.start_at) for r in await repo.starting_soon(conn, now, now + lead)]

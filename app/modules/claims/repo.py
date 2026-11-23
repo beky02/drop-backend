@@ -1,0 +1,145 @@
+"""SQL for `prize_claims` and `claim_contact_attempts` (modules/claims owns them). Fixed statements only
+(bandit B608). Migration 0011's `prize_claims_guard` refuses any change the claim state machine doesn't
+allow."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime
+from typing import Any, Final
+
+from sqlalchemy import Row, text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+_GET: Final = text(
+    "SELECT drop_id, recipient_name, contact_phone, status, agreed_slot, delivered_at, proof, updated_at, "
+    "round_started_at, finished_at, contact_purged_at FROM prize_claims WHERE drop_id = :d"
+)
+_LOCK: Final = text(
+    "SELECT drop_id, recipient_name, contact_phone, status, agreed_slot, delivered_at, proof, updated_at, "
+    "round_started_at, finished_at, contact_purged_at FROM prize_claims WHERE drop_id = :d FOR UPDATE"
+)
+_INSERT: Final = text(
+    "INSERT INTO prize_claims (drop_id, recipient_name, contact_phone, status, round_started_at, updated_at) "
+    "VALUES (:d, :name, :phone, 'DETAILS_CONFIRMED', :now, :now)"
+)
+_UPDATE: Final = text(
+    "UPDATE prize_claims SET status = :status, contact_phone = :phone, round_started_at = :round, "
+    "agreed_slot = CAST(:slot AS jsonb), delivered_at = :delivered, proof = CAST(:proof AS jsonb), "
+    "finished_at = :finished, updated_at = :now WHERE drop_id = :d"
+)
+_ATTEMPTS_SINCE: Final = text(
+    "SELECT attempted_at, outcome FROM claim_contact_attempts WHERE drop_id = :d AND attempted_at >= :since "
+    "ORDER BY attempted_at, id"
+)
+_INSERT_ATTEMPT: Final = text(
+    "INSERT INTO claim_contact_attempts (id, drop_id, agent_id, attempted_at, outcome, note) "
+    "VALUES (:id, :d, :agent, :at, :outcome, :note)"
+)
+_STATS: Final = text(
+    "SELECT drop_id, count(*) AS n, max(attempted_at) AS last_at FROM claim_contact_attempts "
+    "WHERE drop_id = ANY(:ids) GROUP BY drop_id"
+)
+_OPEN: Final = text(
+    "SELECT drop_id, recipient_name, contact_phone, status, agreed_slot, delivered_at, proof, updated_at, "
+    "round_started_at, finished_at, contact_purged_at FROM prize_claims "
+    "WHERE status IN ('DETAILS_CONFIRMED','CALLING','UNREACHABLE','CALLBACK_REQUESTED','DELIVERY_AGREED',"
+    "'OUT_FOR_DELIVERY')"
+)
+_UNREACHABLE: Final = text("SELECT drop_id FROM prize_claims WHERE status = 'UNREACHABLE' ORDER BY drop_id")
+# The 90-day purge (plan D3). SKIP LOCKED: two runs split the rows. Only ended claims (finished_at) qualify,
+# and 0011's guard checks the 90 days again on the DB clock.
+_PURGE_DUE: Final = text(
+    "SELECT drop_id FROM prize_claims WHERE contact_phone IS NOT NULL AND finished_at <= :cutoff "
+    "ORDER BY finished_at LIMIT :limit FOR UPDATE SKIP LOCKED"
+)
+_PURGE: Final = text(
+    "UPDATE prize_claims SET contact_phone = NULL, contact_purged_at = :now, updated_at = :now, "
+    "agreed_slot = CASE WHEN agreed_slot IS NULL THEN NULL "
+    "ELSE agreed_slot || jsonb_build_object('place', NULL) END WHERE drop_id = ANY(:ids)"
+)
+
+
+def _json(value: Any) -> str | None:
+    return None if value is None else json.dumps(value, sort_keys=True)
+
+
+async def get(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_GET, {"d": drop_id})).first()
+
+
+async def lock(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_LOCK, {"d": drop_id})).first()
+
+
+async def insert(conn: AsyncConnection, drop_id: uuid.UUID, name: str, phone: str, now: datetime) -> None:
+    await conn.execute(_INSERT, {"d": drop_id, "name": name, "phone": phone, "now": now})
+
+
+async def update(
+    conn: AsyncConnection,
+    drop_id: uuid.UUID,
+    *,
+    status: str,
+    phone: str | None,
+    round_started_at: datetime,
+    agreed_slot: dict[str, Any] | None,
+    delivered_at: datetime | None,
+    proof: dict[str, Any] | None,
+    finished_at: datetime | None,
+    now: datetime,
+) -> None:
+    params = {
+        "d": drop_id,
+        "status": status,
+        "phone": phone,
+        "round": round_started_at,
+        "slot": _json(agreed_slot),
+        "delivered": delivered_at,
+        "proof": _json(proof),
+        "finished": finished_at,
+        "now": now,
+    }
+    await conn.execute(_UPDATE, params)
+
+
+async def attempts_since(conn: AsyncConnection, drop_id: uuid.UUID, since: datetime) -> list[Row[Any]]:
+    return list((await conn.execute(_ATTEMPTS_SINCE, {"d": drop_id, "since": since})).all())
+
+
+async def insert_attempt(
+    conn: AsyncConnection,
+    attempt_id: uuid.UUID,
+    drop_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    at: datetime,
+    outcome: str,
+    note: str | None,
+) -> None:
+    params = {"id": attempt_id, "d": drop_id, "agent": agent_id, "at": at, "outcome": outcome, "note": note}
+    await conn.execute(_INSERT_ATTEMPT, params)
+
+
+async def attempt_stats(
+    conn: AsyncConnection, drop_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, tuple[int, datetime | None]]:
+    if not drop_ids:
+        return {}
+    return {r.drop_id: (int(r.n), r.last_at) for r in await conn.execute(_STATS, {"ids": drop_ids})}
+
+
+async def open_claims(conn: AsyncConnection) -> list[Row[Any]]:
+    return list((await conn.execute(_OPEN)).all())
+
+
+async def unreachable_drop_ids(conn: AsyncConnection) -> list[uuid.UUID]:
+    return [r.drop_id for r in await conn.execute(_UNREACHABLE)]
+
+
+async def lock_purge_due(conn: AsyncConnection, cutoff: datetime, limit: int) -> list[uuid.UUID]:
+    return [r.drop_id for r in await conn.execute(_PURGE_DUE, {"cutoff": cutoff, "limit": limit})]
+
+
+async def purge(conn: AsyncConnection, drop_ids: list[uuid.UUID], now: datetime) -> int:
+    return int((await conn.execute(_PURGE, {"ids": drop_ids, "now": now})).rowcount)

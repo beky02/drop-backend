@@ -179,3 +179,21 @@ async def set_balance(conn: AsyncConnection, user_id: uuid.UUID, balance: int, v
         text("UPDATE wallets SET balance_santim = :b, version = :v WHERE user_id = :u"),
         {"b": balance, "v": version, "u": user_id},
     )
+
+
+# ---------------------------------------------------------------- B10: refund notices (read only)
+# What a postponed or cancelled drop gave back to each of its users: the entry fee refunds (ref = the drop)
+# and the bid fee refunds (ref = each bid). Filtered by user first, so the (user_id, created_at) index serves
+# it.
+_DROP_REFUNDS: Final = text(
+    "SELECT user_id, sum(amount_santim) AS santim FROM ledger_entries WHERE user_id = ANY(:users) AND ("
+    "(type = 'ENTRY_FEE_REFUND' AND ref_type = 'REGISTRATION' AND ref_id = :d) "
+    "OR (type = 'DROP_CANCEL_REFUND' AND ref_type = 'BID' AND ref_id = ANY(:bids))) GROUP BY user_id"
+)
+
+
+async def drop_refunds(
+    conn: AsyncConnection, drop_id: uuid.UUID, user_ids: list[uuid.UUID], bid_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, int]:
+    rows = await conn.execute(_DROP_REFUNDS, {"users": user_ids, "d": drop_id, "bids": bid_ids})
+    return {r.user_id: int(r.santim) for r in rows}

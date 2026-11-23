@@ -254,6 +254,9 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "delivered_at",
         "proof",
         "updated_at",
+        "round_started_at",  # 0011 (B10)
+        "finished_at",
+        "contact_purged_at",
     },
     "claim_contact_attempts": {"id", "drop_id", "agent_id", "attempted_at", "outcome", "note"},
     "audit_log": {
@@ -301,6 +304,29 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "approved_at",
         "approval_note",
     },
+    # B10 (migration 0011)
+    "notifications": {
+        "id",
+        "user_id",
+        "drop_id",
+        "kind",
+        "channel",
+        "ref_id",
+        "params",
+        "marketing",
+        "status",
+        "skip_reason",
+        "not_before",
+        "expires_at",
+        "lease_until",
+        "tries",
+        "last_error",
+        "provider_ref",
+        "created_at",
+        "sent_at",
+    },
+    "notice_fanouts": {"drop_id", "kind", "done_at"},
+    "notification_cursor": {"singleton", "outbox_id"},
 }
 
 LEFTOVERS_SQL = """

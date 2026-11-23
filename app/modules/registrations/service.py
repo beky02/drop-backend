@@ -36,7 +36,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -335,3 +335,12 @@ async def mark_refunded(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid
 async def count_active(conn: AsyncConnection, drop_id: uuid.UUID) -> int:
     """ACTIVE registrations of one drop (the funding gate counts these)."""
     return await repo.count_active(conn, drop_id)
+
+
+# ------------------------------------------------------------------ B10: who to notify
+async def registrant_ids(
+    conn: AsyncConnection, drop_id: uuid.UUID, *, status: Literal["ACTIVE", "REFUNDED"]
+) -> list[uuid.UUID]:
+    """The users with a registration of this status in the drop, by id (reminders and results: ACTIVE;
+    postpone and cancel notices: REFUNDED). Reads no PII."""
+    return await repo.user_ids(conn, drop_id, status)

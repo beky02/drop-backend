@@ -21,6 +21,7 @@ amount, matching type, at most once (UNIQUE in the DB). Derive ledger keys on th
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -562,3 +563,18 @@ async def ledger_page(
 async def get_balance(conn: AsyncConnection, user_id: uuid.UUID) -> Santim:
     """Current balance (no lock; for display). 0 if the user has no wallet yet."""
     return Santim(await repo.read_balance(conn, user_id))
+
+
+# ---------------------------------------------------------------- B10: refund notices (read only)
+async def drop_refunds(
+    conn: AsyncConnection,
+    drop_id: uuid.UUID,
+    user_ids: Collection[uuid.UUID],
+    bid_ids: Collection[uuid.UUID] = (),
+) -> dict[uuid.UUID, Santim]:
+    """Σ `ENTRY_FEE_REFUND` (ref the drop) + `DROP_CANCEL_REFUND` (ref one of `bid_ids`, the drop's bids) per
+    user: what "ETB X is back in your balance" says. Users with nothing refunded are left out."""
+    if not user_ids:
+        return {}
+    found = await repo.drop_refunds(conn, drop_id, sorted(set(user_ids)), sorted(set(bid_ids)))
+    return {user: Santim(santim) for user, santim in found.items()}

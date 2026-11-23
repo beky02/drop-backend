@@ -340,3 +340,40 @@ async def running(conn: AsyncConnection) -> list[Row[Any]]:
 
 async def product_names(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> list[Row[Any]]:
     return list((await conn.execute(_PRODUCT_NAMES, {"ids": drop_ids})).all())
+
+
+# ------------------------------------------------------------------ B10: claims and notifications
+# The claim flow's drop lock (rule 3: drop → award → claim). Only AWARDED / FULFILLED / FORFEITED drops have
+# an award, and they take no bids, so this never waits on the bid path.
+_LOCK_AWARDED: Final = text(
+    "SELECT d.id, d.status, p.name AS product_name FROM drops d JOIN products p ON p.id = d.product_id "
+    "WHERE d.id = :id FOR UPDATE OF d"
+)
+_MARK_CLAIM_ENDED: Final = text(
+    "UPDATE drops SET status = :s, version = version + 1 WHERE id = :id AND status = 'AWARDED'"
+)
+_NOTICE_INFO: Final = text(
+    "SELECT d.id, d.status, d.start_at, d.entry_fee_santim, p.name AS product_name "
+    "FROM drops d JOIN products p ON p.id = d.product_id WHERE d.id = ANY(:ids)"
+)
+# SCHEDULED drops starting within `lead` (the reminders' scan; drops_scheduled_start_idx from 0005)
+_STARTING_SOON: Final = text(
+    "SELECT d.id, d.start_at FROM drops d WHERE d.status = 'SCHEDULED' AND d.start_at > :now "
+    "AND d.start_at <= :until ORDER BY d.start_at"
+)
+
+
+async def lock_awarded(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_LOCK_AWARDED, {"id": drop_id})).first()
+
+
+async def mark_claim_ended(conn: AsyncConnection, drop_id: uuid.UUID, status: str) -> bool:
+    return (await conn.execute(_MARK_CLAIM_ENDED, {"id": drop_id, "s": status})).rowcount == 1
+
+
+async def notice_info(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> list[Row[Any]]:
+    return list((await conn.execute(_NOTICE_INFO, {"ids": drop_ids})).all())
+
+
+async def starting_soon(conn: AsyncConnection, now: datetime, until: datetime) -> list[Row[Any]]:
+    return list((await conn.execute(_STARTING_SOON, {"now": now, "until": until})).all())

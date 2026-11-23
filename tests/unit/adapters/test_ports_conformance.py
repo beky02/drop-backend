@@ -83,12 +83,20 @@ async def test_real_verify_notify_works(telebirr_keys: KeySet) -> None:
 
 def test_sms_and_push_ports_are_protocols() -> None:
     class FakeSms:
-        async def send_sms(self, msisdn: str, text: str, *, purpose: str) -> str:
+        async def send_sms(self, msisdn: str, text: str, *, purpose: str, locale: str) -> str:
             return "m1"
 
+        async def aclose(self) -> None:
+            return None
+
     class FakePush:
+        available = True
+
         async def push(self, open_id: str, title: str, body: str, *, deep_link: str | None = None) -> str:
             return "p1"
+
+        async def aclose(self) -> None:
+            return None
 
     assert isinstance(FakeSms(), SmsPort)
     assert isinstance(FakePush(), PushPort)

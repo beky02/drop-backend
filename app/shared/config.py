@@ -73,6 +73,15 @@ class Settings(BaseSettings):
     telebirr_notify_url: str = "http://localhost:8000/v1/webhooks/telebirr/payment"
 
     sms_mode: Literal["sink", "gateway"] = "sink"
+    # B10 notifications (plan D10). The sink is tools/sms_sink.py (dev/test). Push: telebirr Q6 is open, so
+    # `none` (nothing is queued for push) unless a test or dev asks for the in-memory mock.
+    sms_sink_url: str = "http://localhost:9091"
+    push_mode: Literal["none", "mock"] = "none"
+    notify_send_timeout_s: float = Field(default=5.0, gt=0, le=30)  # per SMS or push
+    notify_send_concurrency: int = Field(default=16, ge=1, le=256)
+    notify_send_batch: int = Field(default=200, ge=1, le=5000)  # rows leased per sender pass
+    notify_lease_s: int = Field(default=60, ge=10, le=3600)  # must outlast a send (timeout × tries)
+    notify_cursor_lag_s: int = Field(default=300, ge=1, le=86_400)  # see modules/notifications README
 
     sentry_dsn: str = ""
     otel_exporter_otlp_endpoint: str = ""
@@ -113,6 +122,8 @@ class Settings(BaseSettings):
     rate_limit_me_writes_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_registrations_count: int = Field(default=20, ge=1)  # join + leave, one bucket per user
     rate_limit_registrations_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_claims_count: int = Field(default=20, ge=1)  # B10: POST /awards/* writes, per user
+    rate_limit_claims_window_s: int = Field(default=60, ge=1, le=3600)
     telebirr_max_in_flight: int = Field(default=64, ge=1, le=10_000)  # per process; over it → 503
     # B09 (ADR-015). Top-ups have their own cap on telebirr calls, so they can't starve logins.
     topup_max_in_flight: int = Field(default=64, ge=1, le=10_000)
@@ -212,6 +223,8 @@ class Settings(BaseSettings):
                 raise ValueError("TELEBIRR_MODE must be 'real' in production")
             if self.sms_mode != "gateway":
                 raise ValueError("SMS_MODE must be 'gateway' in production")
+            if self.push_mode != "none":  # B10: the mock would mark pushes sent that nobody got
+                raise ValueError("PUSH_MODE must be 'none' in production until telebirr offers push")
             for name in ("database_url", "database_migrator_url", "database_readonly_url"):
                 url = getattr(self, name)
                 if name not in self.model_fields_set or ":drop@" in url or "@localhost" in url:
