@@ -1,0 +1,59 @@
+"""B09c criterion 4: the hot path gains no round trip. An accepted bid's statements, counted at the driver."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from sqlalchemy import event
+
+from app.modules.bids.service import BidCommand, place_bid
+from app.shared.db import db_now_ms, tx
+from app.shared.idempotency import request_hash
+from tests._bidders import live_drop, register
+from tests._payments import PayRig
+
+# Counted on `main` at a071179 (before B09c): pre-checks (handle, tokens) plus the locked transaction. The
+# previous leader's `you` (after the response) is left out.
+ACCEPTED_BID_STATEMENTS = 14
+
+
+def _cmd(user: uuid.UUID, drop: uuid.UUID) -> BidCommand:
+    body = {"expectedBidNumber": 1, "useFreeToken": False}
+    return BidCommand(
+        user_id=user,
+        drop_id=drop,
+        key=str(uuid.uuid4()),
+        expected_bid_number=1,
+        use_free_token=False,
+        request_hash=request_hash("POST", f"/drops/{drop}/bids", body),
+    )
+
+
+async def test_accepted_bid_statement_count(pay: PayRig) -> None:
+    users = [(await pay.user(n))[1] for n in range(2)]
+    drop = uuid.UUID(str(await live_drop(pay.engine)))
+    async with tx(pay.engine) as conn:
+        now = await db_now_ms(conn)
+        for user in users:
+            await register(conn, drop, user, 0, now)
+    for user in users:
+        await pay.fund(user, 50_000)
+    later: list[Callable[[], Awaitable[None]]] = []
+    first = await place_bid(pay.engine, _cmd(users[0], drop), defer=later.append)  # warms the flag cache
+    assert first.status_code == 201, first.body
+
+    statements: list[str] = []
+
+    def count(_conn: Any, _cursor: Any, statement: str, *_: Any) -> None:
+        statements.append(statement)
+
+    sync_engine = pay.engine.sync_engine
+    event.listen(sync_engine, "before_cursor_execute", count)
+    try:
+        second = await place_bid(pay.engine, _cmd(users[1], drop), defer=later.append)
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", count)
+    assert second.status_code == 201, second.body
+    assert len(statements) == ACCEPTED_BID_STATEMENTS, statements

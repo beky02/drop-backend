@@ -58,10 +58,11 @@ async def _waiting(side: AsyncEngine, n: int) -> bool:
     return int(waiting) >= n
 
 
-async def test_start_outwaits_a_join_stuck_on_a_wallet(rig: ApiRig, side: AsyncEngine) -> None:
-    """A join that passed its time check holds the drop `FOR SHARE` while it waits (up to its 2 s
-    lock_timeout) on the user's wallet. The start at `start_at` queues behind it and still starts: it
-    waits longer."""
+async def test_start_is_not_held_by_a_join_on_a_busy_wallet(rig: ApiRig, side: AsyncEngine) -> None:
+    """A join that passed its time check holds the drop `FOR SHARE` while it waits on the user's wallet. Since
+    B09c that wait is a true 50 ms (it was up to the 2 s `lock_timeout` per wait), so the join answers 503 and
+    the start at `start_at` has nothing to queue behind. The start's own FOR UPDATE wait behind a join under a
+    chain of writers is measured in `test_join_wallet_wait.py`."""
     async with rig.engine.begin() as conn:
         drop, start_at = await insert_drop(
             conn, await insert_product(conn), start_in=timedelta(milliseconds=1200), min_registrations=0
@@ -70,8 +71,9 @@ async def test_start_outwaits_a_join_stuck_on_a_wallet(rig: ApiRig, side: AsyncE
     async with side.connect() as holder:
         await holder.begin()
         await holder.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": user.user_id})
-        join = asyncio.create_task(rig.client.post(f"/v1/drops/{drop}/registrations", headers=user.headers()))
-        await wait_until(lambda: _waiting(side, 1), within=2, what="the join to wait on the wallet")
+        began = time.perf_counter()
+        resp = await rig.client.post(f"/v1/drops/{drop}/registrations", headers=user.headers())
+        join_took = time.perf_counter() - began
 
         async def started() -> bool:
             async with side.connect() as conn:
@@ -81,16 +83,14 @@ async def test_start_outwaits_a_join_stuck_on_a_wallet(rig: ApiRig, side: AsyncE
 
         await wait_until(started, within=3, what="start_at")
         began = time.perf_counter()
-        outcome = await run_action(rig.engine, "start", drop)  # FOR UPDATE: waits for the join's share lock
+        outcome = await run_action(rig.engine, "start", drop)
         waited = time.perf_counter() - began
-        resp = await join
         await holder.rollback()
+    assert (resp.status_code, resp.json()["code"]) == (503, "INTERNAL")  # the join's own 50 ms ran out
+    assert resp.headers["retry-after"] == "1"
+    assert join_took < 0.5  # not the 2 s lock_timeout
     assert (outcome.result, outcome.detail) == ("DONE", "STARTED"), outcome
-    assert waited > 0.3  # it really queued behind the join
-    assert (resp.status_code, resp.json()["code"]) == (
-        503,
-        "INTERNAL",
-    )  # the join's own wallet wait timed out
+    assert waited < 0.5
     async with rig.engine.connect() as conn:
         assert (
             await conn.execute(text("SELECT count(*) FROM registrations WHERE drop_id = :d"), {"d": drop})

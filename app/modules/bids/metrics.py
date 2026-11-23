@@ -17,7 +17,7 @@ log = get_logger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class BidTimings:
-    outcome: str  # ACCEPTED | REJECTED | REPLAY
+    outcome: str  # ACCEPTED | REJECTED | REPLAY | BUSY (B09c: the wallet was busy; that attempt rolled back)
     reason: str | None  # the 409 code of a rejection
     tx_ms: float  # BEGIN → COMMIT (or rollback) returned, lock wait included
     lock_wait_ms: float | None  # waiting for the drop row (None if the tx never got that far)

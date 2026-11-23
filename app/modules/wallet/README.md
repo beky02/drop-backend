@@ -24,9 +24,11 @@ Rules:
   lookup; a collision fails on UNIQUE `(user_id, idempotency_key)`, never a second charge).
 - `debit()` is for flows without spend limits (admin adjustments); `credit()` for money in. Nothing here
   pays out to telebirr (ADR-016): 0008 refuses a return entry.
-- `spend(lock_wait_ms=…)` bounds the wait for the wallet alone, in the locking statement (B09 review R3: the bid
-  path passes 50 ms). When it runs out, 55P03 aborts the transaction (→ 503 + `Retry-After`). It is per lock
-  wait, not per statement: a chain of writers makes it longer (B09c).
+- `spend(wallet_wait_ms=…)` bounds the wait for the wallet alone, for callers that hold a drop (B09c, R13 = A).
+  `0`: `FOR UPDATE NOWAIT`, the same one statement (the bid: no extra round trip). `n > 0`: at most n ms in all,
+  however many writers queue (`statement_timeout` on the lock statement, set by one statement before it and put
+  back inside it; the join passes 50). A miss raises `WalletBusyError` (503 + `Retry-After`) with the
+  transaction aborted. `None`: the transaction's `lock_timeout`, which counts each lock wait on its own.
 - Lock order: drop → registration → **wallet** (`FOR UPDATE` here) → spend_counters → audit. Payments (ADR-015):
   **wallet** → topup_orders: call `lock_for_update` before locking an order.
 - `amount` is a positive `int` santim; the sign comes from the function. Types are checked per direction,

@@ -19,7 +19,9 @@ limited the request):
 6. a token bid: `FREE_TOKENS_ENABLED` (uncached) then `free_tokens.use_one` (`SKIP LOCKED`); none usable →
    the balance, which needs `PAID_BIDDING_ENABLED` (uncached; else FLAG_OFF, never INSUFFICIENT_FUNDS);
 7. the balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>")` with those limits, no savepoint
-   (this transaction rolls back on any error) and no replay lookup (a fresh key): wallet lock, ledger row,
+   (this transaction rolls back on any error), no replay lookup (a fresh key) and no wait for the wallet
+   (`NOWAIT`, B09c: a miss rolls back, freeing the drop, and the bid tries again after a pause, twice, then
+   503 + Retry-After with nothing recorded): wallet lock, ledger row,
    wallet, then the spend counters in one statement (INSUFFICIENT_FUNDS + `shortfallSantim`, LIMIT_REACHED_*;
    SQLSTATE DRF01 → FLAG_OFF);
 8. `core.clock.new_deadline`, `core.hashchain.hn`; the registration and drop projections; the bid, its outbox
@@ -38,6 +40,7 @@ there is logged and never fails the bid). The timings go to `metrics` after the 
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -65,7 +68,7 @@ from app.modules.registrations.interface import MemberForBid
 from app.modules.registrations.interface import lock_for_bid as lock_member
 from app.modules.registrations.interface import record_bid as record_member_bid
 from app.modules.users.interface import BidIdentity, bid_identity
-from app.modules.wallet.interface import LedgerType, RefType, get_balance, spend
+from app.modules.wallet.interface import LedgerType, RefType, WalletBusyError, get_balance, spend
 from app.shared.db import FLAG_OFF_SQLSTATE, constraint_of, db_now_ms, sqlstate_of, tx
 from app.shared.errors import ErrorCode, ProblemError, safe_error_fields
 from app.shared.idempotency import StoredResponse
@@ -75,9 +78,10 @@ from app.shared.outbox import checked, drop_topic, enqueue, user_topic
 
 log = get_logger(__name__)
 
-# B09 review R3: how long a bid waits for the bidder's wallet while it holds the drop. Then 503 +
-# Retry-After, nothing recorded, so the same key is judged again.
-BID_WALLET_WAIT_MS: Final = 50
+# B09c (R13 = A): a bid never waits for its bidder's wallet while it holds the drop (`NOWAIT`). On a miss it
+# lets the drop go, pauses and tries again, once per pause; then 503 + Retry-After, nothing recorded, so the
+# same key is judged again. Only that bidder waits: about 70 ms, the drop's other bids at most one attempt.
+BID_WALLET_RETRY_PAUSES_MS: Final = (20, 50)
 
 _DETAIL: Final[dict[ErrorCode, str]] = {
     ErrorCode.NOT_LIVE: "the drop is not live",
@@ -248,8 +252,8 @@ async def _accept(
             limits=limits.effective(now),  # settled at `now`: a matured raise counts
             savepoint=False,  # any error rolls this whole transaction back
             fresh_key=True,  # bid_id is a uuid7 made just above
-            # the drop is held: the bidder's own busy wallet is their 503, never the others' wait
-            lock_wait_ms=BID_WALLET_WAIT_MS,
+            # the drop is held: never wait for the bidder's own wallet (B09c); a miss is WalletBusyError
+            wallet_wait_ms=0,
         )
         if paid.entry.replayed:  # pragma: no cover - bid ids are fresh uuid7s
             raise RuntimeError("bid ledger key already booked")
@@ -395,7 +399,7 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None
         identity = await bid_identity(conn, cmd.user_id)
         tokens_before = await count_usable_now(conn, cmd.user_id)  # for the bidder's `you` only
 
-    received_at: datetime | None = None
+    received_at: datetime | None = None  # the first attempt's: when the request arrived
     now: datetime | None = None
     t_locked: float | None = None
     t_start = time.perf_counter()
@@ -413,9 +417,11 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None
             )
         )
 
-    try:
+    async def attempt() -> _Accepted:
+        nonlocal received_at, now, t_locked, lock_wait
         async with tx(engine) as conn:
-            received_at, stored = await repo.find(conn, cmd.user_id, cmd.key)
+            found_at, stored = await repo.find(conn, cmd.user_id, cmd.key)
+            received_at = received_at or found_at
             if stored is not None:
                 raise _Replayed(_replay(stored, cmd))  # out of the transaction first, then the timings
             t_lock = time.perf_counter()
@@ -440,30 +446,45 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None
             if not isinstance(slot, BidSlot):
                 raise _Rejected(_problem(ErrorCode(slot)))
             limits.check_play(now)  # 409 EXCLUDED / ON_BREAK
-            accepted = await _accept(
+            return await _accept(
                 conn, cmd, identity, limits, tokens_before, member, drop, slot, now, received_at
             )
-    except _Replayed as replayed:
-        timings("REPLAY", None)
-        return replayed.response
-    except _Rejected as rejected:
-        timings("REJECTED", rejected.problem.code.value)
-        return await _record_rejection(engine, cmd, rejected.problem, received_at=received_at, decided_at=now)
-    except ProblemError as err:
-        if err.status != 409:  # 404 (no such drop), 422 (key reused): not a bid decision, never recorded
-            raise
-        timings("REJECTED", err.code.value)
-        return await _record_rejection(engine, cmd, err, received_at=received_at, decided_at=now)
-    except DBAPIError as exc:
-        if sqlstate_of(exc) == FLAG_OFF_SQLSTATE:  # a flag went OFF after the pre-check (ADR-009 trigger)
-            timings("REJECTED", ErrorCode.FLAG_OFF.value)
-            return await _record_rejection(
-                engine, cmd, _problem(ErrorCode.FLAG_OFF), received_at=received_at, decided_at=now
-            )
-        if constraint_of(exc) == repo.ATTEMPT_KEY_CONSTRAINT:  # a same-key request was decided first
+
+    # B09c (R13 = A): the bidder's busy wallet lets the drop go (the transaction rolled back), then the bid
+    # tries again after a pause, holding nothing. After the last miss: 503 + Retry-After, nothing recorded.
+    for pause_ms in (*BID_WALLET_RETRY_PAUSES_MS, None):
+        now, t_locked, lock_wait, t_start = None, None, None, time.perf_counter()
+        try:
+            accepted = await attempt()
+            break
+        except WalletBusyError:
+            timings("BUSY", None)
+            if pause_ms is None:
+                raise
+        except _Replayed as replayed:
             timings("REPLAY", None)
-            return await _replay_committed(engine, cmd)
-        raise
+            return replayed.response
+        except _Rejected as rejected:
+            timings("REJECTED", rejected.problem.code.value)
+            return await _record_rejection(
+                engine, cmd, rejected.problem, received_at=received_at, decided_at=now
+            )
+        except ProblemError as err:
+            if err.status != 409:  # 404 (no such drop), 422 (key reused): not a bid decision, never recorded
+                raise
+            timings("REJECTED", err.code.value)
+            return await _record_rejection(engine, cmd, err, received_at=received_at, decided_at=now)
+        except DBAPIError as exc:
+            if sqlstate_of(exc) == FLAG_OFF_SQLSTATE:  # a flag went OFF after the pre-check (ADR-009 trigger)
+                timings("REJECTED", ErrorCode.FLAG_OFF.value)
+                return await _record_rejection(
+                    engine, cmd, _problem(ErrorCode.FLAG_OFF), received_at=received_at, decided_at=now
+                )
+            if constraint_of(exc) == repo.ATTEMPT_KEY_CONSTRAINT:  # a same-key request was decided first
+                timings("REPLAY", None)
+                return await _replay_committed(engine, cmd)
+            raise
+        await asyncio.sleep(pause_ms / SECONDS_TO_MS)
     timings("ACCEPTED", None)
 
     async def followup() -> None:

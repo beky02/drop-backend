@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
-from sqlalchemy import text
+from sqlalchemy import CursorResult, TextClause, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.shared.db import FLAG_OFF_SQLSTATE, sqlstate_of
+from app.shared.db import FLAG_OFF_SQLSTATE, LOCK_TIMEOUT_SQLSTATE, sqlstate_of
 from app.shared.errors import ErrorCode, ProblemError
 
 _FIND_ENTRY_SQL = text(
@@ -39,19 +39,34 @@ async def ledger_page(
     return [dict(r._mapping) for r in rows]
 
 
+QUERY_CANCELED: Final = "57014"  # the statement's own `statement_timeout` ran out (55P03: NOWAIT missed)
+
+
+class WalletBusyError(ProblemError):
+    """B09c: the wallet is held by another transaction and the caller won't wait (longer) for it: 503 +
+    `Retry-After`. The statement failed, so the transaction is aborted: nothing of it can be committed."""
+
+    def __init__(self) -> None:
+        super().__init__(ErrorCode.INTERNAL, 503, "busy, retry shortly", retry_after=1)
+
+
 _LOCK_SQL = text("SELECT balance_santim, version FROM wallets WHERE user_id = :u FOR UPDATE")
-# The same lock with its own, shorter `lock_timeout`, in one statement (a bid gains no round trip, review R3):
-# `prev` reads the transaction's timeout, `short` lowers it, `locked` can only run after that (its one-time
-# filter reads `short`), and the final SELECT puts the old value back, also when there is no wallet. A wait
-# that runs out is 55P03: the transaction is aborted, so there is nothing to put back.
-_LOCK_BRIEFLY_SQL = text(
-    "WITH prev AS MATERIALIZED (SELECT current_setting('lock_timeout') AS was), "
-    "short AS MATERIALIZED "
-    "(SELECT was, set_config('lock_timeout', CAST(:wait AS text), true) AS applied FROM prev), "
-    "locked AS MATERIALIZED (SELECT balance_santim, version FROM wallets "
-    "WHERE user_id = :u AND (SELECT applied FROM short) IS NOT NULL FOR UPDATE) "
-    "SELECT locked.balance_santim, locked.version, set_config('lock_timeout', short.was, true) "
-    "FROM short LEFT JOIN locked ON true"
+# B09c (R13 = A): a bid never waits for the wallet while it holds the drop. Same single statement as a plain
+# lock, so the hot path gains no round trip. NOWAIT is for the row lock only (the table lock is ordinary).
+_LOCK_NOWAIT_SQL = text("SELECT balance_santim, version FROM wallets WHERE user_id = :u FOR UPDATE NOWAIT")
+# A true bound (the join): `lock_timeout` counts each lock wait on its own, so a chain of writers renews it;
+# `statement_timeout` counts the statement. The first statement sets it and returns the old value. The lock
+# statement puts that back: its own timer was armed when it started, so this shortens nothing, and the LEFT
+# JOIN puts it back also when there is no wallet. If the timer runs out (57014), the transaction is aborted.
+_SET_TIMEOUT_SQL = text(
+    "WITH prev AS MATERIALIZED (SELECT current_setting('statement_timeout') AS was) "
+    "SELECT was, set_config('statement_timeout', CAST(:wait AS text), true) FROM prev"
+)
+_LOCK_TIMED_SQL = text(
+    "WITH locked AS MATERIALIZED "
+    "(SELECT balance_santim, version FROM wallets WHERE user_id = :u FOR UPDATE) "
+    "SELECT locked.balance_santim, locked.version, set_config('statement_timeout', CAST(:was AS text), true) "
+    "FROM (SELECT 1) AS one LEFT JOIN locked ON true"
 )
 
 
@@ -59,13 +74,29 @@ async def lock_wallet(
     conn: AsyncConnection, user_id: uuid.UUID, *, wait_ms: int | None = None
 ) -> tuple[int, int] | None:
     """`SELECT … FOR UPDATE` the wallet row: (balance, version), or None if the user has no wallet yet.
-    `wait_ms` bounds the wait for this one lock (→ 55P03)."""
+
+    `wait_ms`: None waits as the transaction's `lock_timeout` allows; 0 never waits (`NOWAIT`); n > 0 waits
+    at most n ms in all, however many writers queue on the wallet. A miss raises `WalletBusyError`."""
     if wait_ms is None:
         result = await conn.execute(_LOCK_SQL, {"u": user_id})
+    elif wait_ms == 0:
+        result = await _busy_as_503(conn, _LOCK_NOWAIT_SQL, {"u": user_id}, LOCK_TIMEOUT_SQLSTATE)
     else:
-        result = await conn.execute(_LOCK_BRIEFLY_SQL, {"u": user_id, "wait": f"{wait_ms}ms"})
+        was = (await conn.execute(_SET_TIMEOUT_SQL, {"wait": f"{wait_ms}ms"})).scalar_one()
+        result = await _busy_as_503(conn, _LOCK_TIMED_SQL, {"u": user_id, "was": was}, QUERY_CANCELED)
     row = result.first()
     return None if row is None or row[0] is None else (int(row[0]), int(row[1]))
+
+
+async def _busy_as_503(
+    conn: AsyncConnection, sql: TextClause, params: dict[str, Any], busy_state: str
+) -> CursorResult[Any]:
+    try:
+        return await conn.execute(sql, params)
+    except DBAPIError as exc:
+        if sqlstate_of(exc) == busy_state:
+            raise WalletBusyError from exc
+        raise
 
 
 async def create_wallet(conn: AsyncConnection, user_id: uuid.UUID) -> None:

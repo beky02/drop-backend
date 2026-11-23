@@ -93,7 +93,9 @@ async def _locked(side: AsyncEngine, sql: str, params: dict[str, Any]) -> bool:
 # ------------------------------------------------------------------ lock order
 async def test_bids_take_locks_in_order(rig: ApiRig, side: AsyncEngine) -> None:
     """drop → registration → wallet → spend_counters, day before month (CLAUDE.md rule 3). Hold each in turn:
-    the bid waits on it while already holding every earlier lock, and none after it."""
+    the bid waits on it while already holding every earlier lock, and none after it. The wallet is the
+    exception (B09c, R13 = A): the bid never waits for it while holding the drop, so a held wallet is a 503
+    with every lock let go; the counter rounds show the wallet is taken after the registration."""
     drop = await live_drop(rig.engine)
     (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1)
     async with tx(rig.engine) as conn:  # the counter rows exist, so the bid's upsert locks them
@@ -121,6 +123,14 @@ async def test_bids_take_locks_in_order(rig: ApiRig, side: AsyncEngine) -> None:
             sql, params = rows[held]
             await holder.execute(text(f"{sql} FOR UPDATE"), params)
             task = asyncio.create_task(post_bid(rig.client, a, drop, bid_number))
+            if held == "wallet":  # NOWAIT, two more tries, then 503: answered while the wallet is still held
+                resp = await asyncio.wait_for(task, 1.0)
+                assert (resp.status_code, resp.json()["code"]) == (503, "INTERNAL"), resp.text
+                for earlier in order[:i]:
+                    sql_e, params_e = rows[earlier]
+                    assert not await _locked(side, sql_e, params_e), f"{earlier} still held after the 503"
+                await holder.rollback()
+                continue
             await _wait_for_waiters(side, 1)
             for earlier in order[:i]:  # the bid holds every lock before the one it waits for
                 sql_e, params_e = rows[earlier]

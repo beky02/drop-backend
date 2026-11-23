@@ -28,9 +28,14 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
 5. Token bid: `FREE_TOKENS_ENABLED` uncached, `free_tokens.use_one` (`SKIP LOCKED`, earliest expiry). None
    usable → balance.
 6. Balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>", now, limits=…, savepoint=False,
-   fresh_key=True, lock_wait_ms=50)`. The bidder's wallet may be busy (a return, a top-up landing) and the drop
-   is held, so after 50 ms: 503 + `Retry-After`, nothing recorded (B09 review R3; today the 50 ms is per lock wait and can chain to several times that: B09c). Wallet lock, ledger row, wallet, then both counters in one statement. A DRF01 (flag
-   switched off since the pre-check) → `FLAG_OFF`.
+   fresh_key=True, wallet_wait_ms=0)`. The drop is held, so the bid never waits for its bidder's wallet (B09c,
+   R13 = A): `NOWAIT`, the same one statement. A busy wallet (a top-up landing, a waiting payment credited, a
+   bid or join in another drop, a cancel's refunds) is `WalletBusyError`: the transaction rolls back, freeing
+   the drop, and `place_bid` tries again after 20 ms and 50 ms (`BID_WALLET_RETRY_PAUSES_MS`), holding nothing
+   in between. After the third miss: 503 + `Retry-After`, nothing recorded. Each try reads its own `now` under
+   the drop lock, so one that runs after the deadline is `TOO_LATE`; `received_at` stays the first try's.
+   Each miss emits `BidTimings(outcome="BUSY")`. Wallet lock, ledger row, wallet, then both counters in one
+   statement. A DRF01 (flag switched off since the pre-check) → `FLAG_OFF`.
 7. `core.clock.new_deadline` + `phase_index`, `core.hashchain.hn` (prev = `last_bid_hash` or `genesis_hash`, or
    `h0` of the frozen terms when the start didn't set it; then stored: plan D6).
 8. `registrations.record_bid` (`bids_used`; `spent_santim` += the fee for BALANCE only: plan D4),
