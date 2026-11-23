@@ -61,6 +61,7 @@ caught it before committing.
 | Contract and golden tests at fddced2 | all pass, 11 xfailed (routes not built yet) |
 | `make verify` at fddced2, 08:17–08:35, on AC power | **exit 0.** ruff, format, mypy (356 files) clean. **2,963 passed**, 12 xfailed, 1 warning. `app/core` coverage 100%. Contract drift OK, import-linter 6 of 6, bandit clean, pip-audit no known vulnerabilities |
 | `make golden` after it | no change |
+| After the R-11 correction (3127b0a): contract, golden and the B09h pins | all pass. Only prose and contract tests changed since the green `make verify`, so it wasn't rerun |
 
 - **The 12th xfail** is `test_bid_tx_p95_under_5ms_at_200_per_s`'s known B06 criterion (5 ms), as when it ran alone
   in B09e. B09e's full run counted that test as a failure instead.
