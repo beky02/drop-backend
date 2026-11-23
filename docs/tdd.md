@@ -28,6 +28,7 @@ The mini-app is built as a **Next.js static export** (`output: 'export'`) and se
 | 9 | **Edge states G1–G7** (loading, empty + "turn on drop alerts", offline, payment failed, joining closed, on a break, unreachable). | New `newDropAlerts` preference; break end time in `/me`; error codes mapped to screens. | 7, 9 |
 | 10 | **Share** button on drop detail. | Deep link into the mini-app drop page. | 7 |
 | 11 | **No returns to telebirr** (v1.3, ADR-016). Refunds of drops and disputes go into the DROP balance. | No returns API, refund call or refund webhook. A payment over the cap waits, then is credited. Open top-ups reserve room. | 2.3, 3.4, 4, 7 |
+| 12 | **A drop's time never goes back** (B15, ADR-002 amended). | A bid's time is the later of `clock_timestamp()` and the drop's last bid (its start before the first). A database clock that steps back can't put a later bid before an earlier one in the public log. | 5.1, 5.2, 8.1 |
 
 **Gaps found in the design** (to fix in Claude Design before build):
 
@@ -402,7 +403,7 @@ hard_stop   = started_at + paused_total_s + max_duration_s
 new_deadline = min( max(current_deadline, now + reset_s), hard_stop )
 ```
 
-`max(current_deadline, …)` guarantees that **a bid never shortens the clock**, even right after a phase change. `min(…, hard_stop)` enforces the safety stop. `now` is always `clock_timestamp()` inside the transaction.
+`max(current_deadline, …)` guarantees that **a bid never shortens the clock**, even right after a phase change. `min(…, hard_stop)` enforces the safety stop. `now` is always `clock_timestamp()` inside the transaction; for a bid it is never earlier than the drop's last bid (or `started_at` before the first): `now = max(clock_timestamp(), last accepted_at)` (B15, ADR-002).
 
 ### 5.2 Bid transaction (the hot path)
 
@@ -438,7 +439,7 @@ ELSE:
 -- accept
 seq := drops.last_seq + 1
 hash := sha256(drops.last_bid_hash || canonical(drop_id, seq, user_handle, bid_no, accepted_at))
-INSERT INTO bids (... seq, accepted_at = clock_timestamp(), deadline_after = new_deadline, prev_hash, hash);
+INSERT INTO bids (... seq, accepted_at = now, deadline_after = new_deadline, prev_hash, hash);  -- now = max(clock_timestamp(), last bid's accepted_at), read under the drop lock (B15)
 UPDATE registrations SET bids_used = bid_no, spent_santim = spent_santim + fee ...;
 UPDATE drops SET last_seq = seq, leader_user_id = $user, deadline_at = new_deadline,
                  last_bid_hash = hash, version = version + 1 WHERE id = $drop;
@@ -616,6 +617,7 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 ### 8.1 Verifiable bid log
 
 - Each drop has its own hash chain: `hash_n = SHA-256(hash_{n-1} ‖ dropId ‖ seq ‖ handle ‖ bidNumber ‖ acceptedAt)`, where `hash_0 = SHA-256(dropId ‖ start_at ‖ ladder ‖ phases)`.
+- `acceptedAt` never goes down along a drop's chain: a bid's time is the database clock, never earlier than the drop's previous bid (ADR-002, B15). After a step back of the database clock, bids carry the previous bid's millisecond until it catches up. A verifier checks `seq` order, the links, each hash, and that `acceptedAt` is non-decreasing.
 - When a drop closes, the final hash is shown on the result screen and in the public log.
 - Every day at 00:05, a root hash over all final hashes of the day's drops is published on the Fairness page (and optionally sent to Ethio Telecom by email), so it can't be rewritten later.
 - An open-source verifier script lets anyone recompute the chain from the CSV.

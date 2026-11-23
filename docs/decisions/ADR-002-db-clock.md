@@ -10,3 +10,25 @@ Several app processes have drifting clocks; one authority avoids ambiguous 'late
 
 ## Consequences
 Every bid/close/join path needs a DB round trip for time (it already has one).
+
+## Amendment · 23 Nov 2026 (B15, D1 = A): a drop's time never goes back
+A bid's time is **the database clock, never earlier than the drop's last bid**: under the drop lock, the later
+of `clock_timestamp()` and the last bid's `accepted_at` (the drop's `started_at` before the first bid). That one
+time is the bid's `accepted_at` and is used for every check in it (TOO_LATE, the phase, the limits, the new
+deadline). The same millisecond as the previous bid is allowed.
+
+Why: when the database host's clock steps back during a drop (seen on 22 Nov 2026 in dev: macOS stepped back
+120–330 ms, and Docker's VM followed), the next bid would get an earlier time than the bid before it. The public
+bid log (TDD §8.1) would show a later bid with an earlier time, and the `bid_hash_chain` invariant fails.
+
+Consequences:
+- After a step back of Δ, the drop's time stands still for up to Δ: bids carry the last bid's millisecond, none
+  is refused, and the clock can't run out until the database catches up. Times along a drop's chain never go
+  down.
+- The last bid time is read in the statement that already reads the clock (the registration lock, which starts
+  after the drop lock is granted, so its snapshot has every committed bid): no extra round trip.
+- `BidTimings.clock_behind_ms` and a `bids.clock_behind` log line say by how much the clock was behind.
+- The engine's close and sweeper keep the raw clock: a step back only delays a close by up to Δ.
+- The database host must slew its clock, not step it (`infra/README.md`).
+- Rejected alternatives: refuse bids while the clock is behind (503 in what may be the final second), or accept
+  the backward time (the public log shows a later bid with an earlier time).
