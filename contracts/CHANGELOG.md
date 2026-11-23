@@ -13,9 +13,10 @@ corrected in place.
   credited. **Frontend:** it looks the same as one waiting for room (`notCreditedReason: BALANCE_CAP`), so word every
   waiting payment for both ("paid, waiting"), never promise that it will be added, and offer "contact support" when it
   doesn't clear.
-- **A request body that isn't valid UTF-8 is answered 400 `VALIDATION`** on every route that takes a JSON body,
-  before the session is checked. It isn't declared per operation yet. **Frontend:** send UTF-8 only, and treat a 400
-  as a bug in the client.
+- **A request body that can't be read as JSON for another reason is answered 400 `VALIDATION`** on every route that
+  takes a JSON body, before the session is checked: bytes that aren't UTF-8, UTF-16 or UTF-32, nesting deeper than the
+  parser allows, an integer of more than 4300 digits. It isn't declared per operation yet. A body that isn't JSON at
+  all is 422, as before. **Frontend:** send UTF-8 without a byte-order mark, and treat a 400 as a bug in the client.
 - **Three items of 0.7.0 are marked now.** **Frontend:** handle a null `dropId`, a top-up's 409 `FLAG_OFF` and
   `BALANCE_CAP`, and its 502 and 503.
 - **When the server asks telebirr again, when a payment is flagged as late, when a top-up's key is bound, how long

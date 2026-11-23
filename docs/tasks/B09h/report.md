@@ -46,7 +46,7 @@ mutation script in my own copy before fixing anything: all reproduced.
 | R-8 | false | an oversized body is stored without size and hash, even when it arrived whole | eb25089 |
 | R-9 | imprecise | a message during the 24-hour query keeps the order PENDING (read, a race) | eb25089 |
 | R-10 | imprecise | the top-up 409's room needed the same qualifier as 502 and 503 (read) | eb25089 |
-| R-11 | code | a body that isn't valid UTF-8 is 400, undeclared, on every JSON route and before the session. Malformed JSON is 422, as promised | text in eb25089; the 400 itself is a follow-up |
+| R-11 | code | a body that can't be read as JSON (not UTF-8, UTF-16 or UTF-32; nested too deep; an integer over 4300 digits) is 400, undeclared, on every JSON route and before the session. Malformed JSON is 422, as promised | text in eb25089, **corrected after the report** (below); the 400 itself is B09j |
 | R-12, R-13 | test holes | 11 wrong edits passed the schema test | aa7b890 |
 | R-14–R-16 | test holes | three pins too loose to fail | acdd695 |
 
@@ -85,6 +85,9 @@ caught it before committing.
   - P3, found while probing for B09i's spec, is listed there.
   - The R-11 sentence in the conventions, and a 0.9.1 item for it.
   - 0.8.0's waiting text was corrected too (R-5): the plan named 0.7.0 and 0.9.0 only.
+- **After the report, my R-11 sentence was false too.** It said a body that isn't valid UTF-8 is 400. Probing for
+  B09j's spec showed that UTF-16, UTF-32 and a byte-order mark are read (201), and that deep nesting and huge
+  integers are 400 as well. Corrected test-first, with pins for each case, before any merge.
 - **The review needed a resume** after stalling. Its one pass still counted as the one pass.
 - **D1-A:** under `app/`, exactly the five version strings.
 

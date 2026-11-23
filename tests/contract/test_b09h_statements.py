@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
@@ -429,15 +429,49 @@ async def test_refund_reported_first_waits_though_it_fits(pay: PayRig, says: str
     assert await pay.balance(user) == 0
 
 
-async def test_body_not_utf8_is_400(pay: PayRig) -> None:
+UNREADABLE: Final = {
+    "not UTF-8": b'{"amountSantim": 5000\xff}',
+    "latin-1": '{"amountSantim": 5000, "note": "caf\xe9"}'.encode("latin-1"),
+    "nested too deep": b"[" * 100_000 + b"]" * 100_000,
+    "integer over 4300 digits": b'{"amountSantim": ' + b"9" * 5000 + b"}",
+}
+READ_ANYWAY: Final = {
+    "UTF-16": '{"amountSantim": 5000}'.encode("utf-16"),
+    "UTF-32": '{"amountSantim": 5000}'.encode("utf-32"),
+    "UTF-8 with a byte-order mark": b'\xef\xbb\xbf{"amountSantim": 5000}',
+}
+
+
+@pytest.mark.parametrize("name", UNREADABLE)
+async def test_unreadable_body_is_400(pay: PayRig, name: str) -> None:
     """Review R-11: FastAPI's own answer, before the session is checked. Not declared per operation yet."""
     session, _ = await pay.user()
-    body = b'{"amountSantim": 5000\xff}'
     signed = {**pay.api.write_headers(session), "content-type": "application/json"}
     for headers in (signed, {"content-type": "application/json"}):
-        resp = await pay.api.client.post("/v1/wallet/topups", content=body, headers=headers)
+        resp = await pay.api.client.post("/v1/wallet/topups", content=UNREADABLE[name], headers=headers)
         assert (resp.status_code, resp.json()["code"]) == (400, "VALIDATION")
         assert resp.headers["content-type"] == "application/problem+json"
+
+
+@pytest.mark.parametrize("name", READ_ANYWAY)
+async def test_other_json_encodings_are_read(pay: PayRig, name: str) -> None:
+    session, _ = await pay.user()
+    headers = {**pay.api.write_headers(session), "content-type": "application/json"}
+    resp = await pay.api.client.post("/v1/wallet/topups", content=READ_ANYWAY[name], headers=headers)
+    assert resp.status_code == 201, resp.text
+
+
+@pytest.mark.parametrize(
+    ("body", "status"),
+    [(b'{"amountSantim": ', 422), (b"hello", 422), (b"", 401), (b"[" * 2000 + b"]" * 2000, 401)],
+    ids=["malformed", "not JSON", "empty", "2000 levels"],
+)
+async def test_what_is_checked_before_the_session(pay: PayRig, body: bytes, status: int) -> None:
+    """Without a token: a body that isn't JSON is refused first, an empty or readable one after the
+    session."""
+    headers = {"content-type": "application/json"}
+    resp = await pay.api.client.post("/v1/wallet/topups", content=body, headers=headers)
+    assert resp.status_code == status
 
 
 async def test_200_when_nothing_changes(pay: PayRig) -> None:

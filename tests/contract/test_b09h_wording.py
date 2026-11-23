@@ -183,8 +183,13 @@ FIXES: Final[dict[str, Fix]] = {
     ),
     "R-11": Fix(
         ("info",),
-        "camelCase only. - Idempotency-Key",
-        "A body that isn't valid UTF-8 is answered 400 `VALIDATION` instead, before the session is checked",
+        "A body that isn't valid UTF-8 is answered 400",
+        "A body that can't be read as JSON for another reason (bytes that aren't UTF-8, UTF-16 or UTF-32",
+    ),
+    "R-11-changelog": Fix(
+        "0.9.1",
+        "A request body that isn't valid UTF-8 is answered 400",
+        "A request body that can't be read as JSON for another reason is answered 400",
     ),
     "R-10": Fix(
         (*TOPUPS, "responses", "409"),
