@@ -601,7 +601,7 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 
 ### 7.2 Webhooks
 
-`POST /v1/webhooks/telebirr/payment` (the only webhook since v1.3): signature verification, raw storage, idempotent processing, and a 200 response only after commit.
+`POST /v1/webhooks/telebirr/payment` (the only webhook since v1.3): signature verification, raw storage, idempotent processing, and a 200 response only after commit. Replays of a finished message cost no database work, webhooks get a few slots of the pool, and only the plain spelling of the path reaches it (B09d, ADR-015).
 
 ### 7.3 Admin (RBAC, 2FA, IP allowlist)
 

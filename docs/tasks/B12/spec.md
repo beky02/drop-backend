@@ -76,8 +76,9 @@ Prove the system meets TDD §10 targets and is safe to pilot.
   - Retention of `payment_events` bodies (personal data in an append-only table): needs a legal answer.
   - Load: reconciliation runs `RECONCILE_CONCURRENCY` (24) calls at once. Check it against a real
     notify outage and telebirr's real latency and rate limits.
-  - `payment_events` growth is not yet bounded as intended: up to about 200 MB a day from unverified bodies, and
-    B09d corrects and measures it.
+  - `payment_events` growth (B09d, measured): 1,233 bytes an unverified row, 213 MB a day at the global limit,
+    N × that with N API processes while Redis is down, at most 4 rows a signed message. Size the disk and the
+    retention decision (above) for it, and route the alert `unverified webhook bodies growing`.
 
 - Observability: OTel traces on bid path, Grafana dashboards + alerts from TDD §10.2.
 - Runbooks in `docs/runbooks/` (engine failover, payment mismatch, cancel a drop, restore backup).

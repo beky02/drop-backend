@@ -10,8 +10,10 @@ act after.
   and the answer is 400.
 - **It is**: the event is committed first (kept even if processing fails), then applied in its own
   transaction. The 200 follows that commit; any failure before it is a 5xx, so telebirr retries. One signed
-  message is stored at most 3 times, whatever bytes carry it. Later copies of one that was processed do no
-  work; of one that wasn't, they are processed from the first stored copy, so nothing is ever swallowed.
+  message is stored at most 3 times, whatever bytes carry it, plus once more for the first copy that reads
+  if none of the 3 did (B09d, S2-9): the payment is processed from that one. A finished message's copy
+  (3 stored, processed or flagged) is answered from `FinishedMessages` or after one autocommit read: no
+  transaction (S2-1). All database work runs in a slot, so webhooks can't take the connections bids need.
 - A signed notify that is old, future-dated or undated doesn't decide by itself: the order is queried at the
   next reconciliation tick (plan D16).
 """
