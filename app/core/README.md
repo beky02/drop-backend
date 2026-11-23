@@ -1,6 +1,6 @@
 # app/core — pure domain rules
 
-The auction maths, written in **B02** (later tasks add modules: B04 `phone`/`handles`/`eligibility`/`breaks`, B05 `schedule`, B06 `bidding`, B07 `lifecycle`). Every function is pure: same inputs → same outputs, no I/O, no
+The auction maths, written in **B02** (later tasks add modules: B04 `phone`/`handles`/`eligibility`/`breaks`, B05 `schedule`, B06 `bidding`, B07 `lifecycle`, B10 `claims`/`notices`). Every function is pure: same inputs → same outputs, no I/O, no
 database, no FastAPI, and no clock reads. The frontend ports `clock` and `fees` and tests them against the
 same `contracts/golden/*.csv` files.
 
@@ -19,6 +19,8 @@ same `contracts/golden/*.csv` files.
 | `schedule.py` | Drop schedule guardrails for admin create/publish (B05 D4, D6); epoch **ms** | `validate_phases` → `("OK", None)` or the first broken rule + phase index (reset ≥ `MIN_RESET_S` = 30 s, 1–`MAX_PHASES` = 8 phases, step-down, safety stop ≤ `MAX_DURATION_S` = 10800 s), `validate_schedule` (start in the future and, B07, at least 30 min away; registration opens before it and, B07, at or before the funding gate at T−30 min), `registration_open` (join window `[opens, start)`) |
 | `bidding.py` | The bid decision order of TDD §5.2 (B06); epoch **ms** | `check_drop` → `OK` / `NOT_LIVE` / `TOO_LATE` / `ALREADY_LEADING`, `check_member` → `BidSlot(bid_number, fee)` or `NOT_REGISTERED` / `NO_BIDS_LEFT` / `FEE_CHANGED`, `late_by_ms` (`Problem.lateByMs`), `FINAL_STATUSES` / `is_final` (statuses that never become LIVE again: the only ones answered without the lock) |
 | `lifecycle.py` | Drop lifecycle rules of TDD §3.2 / §5.3 (B07); epoch **ms** | `ALLOWED_TRANSITIONS` / `can_transition` (mirrors migration 0005's status guard; no POSTPONED → SCHEDULED), `gate_due` (T−30 min) / `gate_outcome` (`PASS` / `POSTPONE`), `start_due`, `close_check` (`CLOSE` / `NOT_DUE` / `NOT_LIVE`), `command_check` (pause / resume / cancel: `OK` or why not), `phase_soon` / `phase_soon_due_at` (once per boundary, 60 s ahead, never past the safety stop), `claim_deadline_ms` (14 days) |
+| `claims.py` | Prize claim by phone call (TDD §4.1; B10); epoch **ms** | `confirm` / `callback` (the winner; refused at the deadline), `after_attempt` (the 2 h rule: two NO_ANSWERs after the round's last REACHED, ≥ `NO_ANSWER_GAP_MS` apart; WRONG_NUMBER → UNREACHABLE), `admin_set` (DELIVERY_AGREED needs a REACHED in the round), `unreachable`, `forfeits_at_deadline` (UNCLAIMED, UNREACHABLE only), `is_overdue`, `contact_purge_due` (90 days), `ALLOWED_TRANSITIONS` / `AWARD_TRANSITIONS` (mirrored by migration 0011), `award_status_for`, `drop_status_for`, `queue_rank` |
+| `notices.py` | Notifications (PRD §5.4; B10); epoch **ms** | `due_reminders` (15 min: `[start−15m, start−10m)`; 1 min: `[start−60s, start)`), `reminder_expires_ms`, `channels(kind, prefs, push_available=, refund_santim=)`, `is_marketing`, `quiet_release_ms` (23:00–07:00 Addis → 07:00), `MARKETING_WEEKLY_CAP` (3 per rolling 7 days), `render(kind, locale, params)` (am/en drafts; `om` → en) |
 
 ## Rules
 
