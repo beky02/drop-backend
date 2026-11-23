@@ -2,7 +2,7 @@
 
 `tools/contract_drift.py` compares paths and methods only, and validating a response can't see a field the
 contract stopped requiring, a loosened type or enum, or a parameter that went away. These compare the shapes,
-and `test_drift_is_caught` lists the wrong edits that they are known to see (B09h K7 added ten).
+and `test_drift_is_caught` lists the wrong edits that they are known to see (B09h added 23).
 
 A schema keyword that these don't understand fails, as does one beside a `$ref`, an `anyOf` other than "this
 or null", and `const` beside `enum`. So does a key of a response or a header object other than the ones
@@ -19,6 +19,7 @@ undeclared ones in real bodies).
 from __future__ import annotations
 
 import copy
+import re
 from collections.abc import Callable
 from typing import Any, Final, get_args
 
@@ -32,6 +33,7 @@ from app.shared.errors import ErrorCode, ProblemError
 from app.shared.idempotency import UUID_PATTERN
 from tests._bidders import live_drop, register
 from tests._payments import PayRig
+from tests.conftest import CONTRACTS
 from tests.contract.test_b09_responses_match_contract import strictly
 
 Doc = dict[str, Any]
@@ -439,3 +441,13 @@ async def test_full_ledger_page(pay: PayRig, contract: Doc) -> None:
     assert isinstance(body["nextCursor"], str)
     assert body["items"][0]["dropId"] == str(drop)
     strictly(contract, "GET", "/wallet/ledger", resp, set())
+
+
+SYNC_NOTE: Final = re.compile(r"don.t sync|not ready for (frontend )?sync|docs/tasks/B09h", re.IGNORECASE)
+
+
+@pytest.mark.parametrize("name", ["openapi.yaml", "CHANGELOG.md", "README.md"])
+def test_no_sync_note(name: str) -> None:
+    """B09h criterion 3: nothing in the contract tells drop-frontend to wait."""
+    text = (CONTRACTS / name).read_text(encoding="utf-8")
+    assert [line for line in text.splitlines() if SYNC_NOTE.search(line)] == []

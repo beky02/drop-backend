@@ -2,8 +2,9 @@
 
 ## 0.9.1 — 2026-11-22
 Patch bump (README rule: not breaking). B09h: wording only. No route, schema, status or behaviour changed.
-**Frontend:** check every item marked **Frontend**. **Coming from 0.5.0** (the last sync): read 0.6.0 to 0.9.1, and
-where two entries differ the newer wins. The entries of 0.7.0 to 0.9.0 were corrected in place.
+**Frontend:** this version may be synced. Check every item marked **Frontend**. **Coming from 0.5.0** (the last
+sync): read 0.6.0 to 0.9.1, and where two entries differ the newer wins. The entries of 0.7.0 to 0.9.0 were
+corrected in place.
 
 **Corrected (the server already did this)**
 - **An order can become FAILED or EXPIRED after finance was told of a payment for it**, so neither proves that no
@@ -21,8 +22,6 @@ where two entries differ the newer wins. The entries of 0.7.0 to 0.9.0 were corr
   an order holds room, what the webhook judges and keeps, and who can make room for a cancel.** No frontend change.
 
 ## 0.9.0 — 2026-11-22
-> **Don't sync 0.9.0 to drop-frontend yet:** `docs/tasks/B09h/spec.md` lists what is still wrong, and removes this note.
-
 Minor bump (README rule: breaking while < 1.0). B09e: replayed payment sheets follow the rules (R9), and the
 wallet, webhook and bid-503 text says what the server does.
 **Frontend:** regenerate types, then check every item marked **Frontend**. **Coming from 0.5.0** (the last sync):
@@ -67,9 +66,6 @@ returns, `refundableSantim` or a refund webhook: 0.8.0 removed them.
   and a 503 may have been applied. No frontend change.
 
 ## 0.8.0 — 2026-11-22
-> **Don't sync 0.8.x to drop-frontend yet:** 0.9.0 corrects much of it, and
-> `docs/tasks/B09h/spec.md` lists the rest and removes this note.
-
 Minor bump (README rule: breaking while < 1.0). B09g: **DROP never sends money to telebirr** (ADR-016). There are
 no returns and no payouts. Refunds of drops and disputes still go into the DROP balance.
 **Frontend:** regenerate types, then check every item marked **Frontend**.
@@ -102,9 +98,6 @@ no returns and no payouts. Refunds of drops and disputes still go into the DROP 
   it is stored, flagged to finance and answered 400. The removed URL answers 404.
 
 ## 0.7.0 — 2026-11-22
-> **Don't sync 0.7.0 to drop-frontend yet.** B09 merged partial. 0.9.0 corrected most of what was false here.
-> `docs/tasks/B09h/spec.md` lists the rest and removes this note.
-
 Minor bump (README rule: breaking while < 1.0). B09 implements the wallet: top-ups, the telebirr webhooks, returns
 to telebirr, the balance and the history. All amounts below are santim.
 Edited in 0.9.0: what 0.8.0 removed (returns, the refund webhook) is marked, and false sentences are corrected.
