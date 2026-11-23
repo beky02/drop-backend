@@ -35,10 +35,10 @@ Time limit 2 h: started about 10:50, stopped at the limit (12:45); `make verify`
 |---|---|---|---|
 | 1 | 200k history, stats at 50, 3,000 due, all asked in one run at 300 ms | `test_3000_due_asked_in_one_run_with_stale_stats`: **3,000 of 3,000 in 42.5 s** (concurrency 24). On main it xfailed. `test_claim_cost_with_a_large_backlog`: queue **14 / 73 / 109 ms** at 3k / 20k / 100k due, claim of 24 **1.3 / 1.0 / 1.0 ms** (it was 1.9 / 23.5 / 130 ms per one-row claim) | met |
 | 2 | 25 × 40 + 1: the one-order user within the first 26 | `test_one_order_user_asked_within_first_26[old]`, `[young]` pass. On main the user was 990th | met |
-| 3 | One failed query, also across a restart at any second → ≤ 300 s | `test_one_lost_chance_within_300_s`: every creation offset, every failure position, a startup run at every second (the plan §2.2 reading). Worst **285.3 s**. `test_k2_4_deploy_plus_one_failure` (it was 300.1 s), `test_startup_run_late_in_the_minute` (real alignment, DB second 32–40), `test_failed_query_keeps_its_place`, `test_cancelled_query_is_asked_again_next_tick` | **partly met**: one lost chance holds (285.3 s; 290.3 s with the worker 5 s ahead, review finding 5). **Not met:** a deploy that kills an in-flight query on the slow gap, plus one failed query: about 344 s (review finding 1). Payable orders (under 15 min) are not affected |
+| 3 | One failed query, also across a restart at any second → ≤ 300 s | `test_one_lost_chance_within_300_s` (worker clock −5 / +1 / +5 s): every creation offset, every failure position, a startup run at every second standing in for a missed tick. `test_a_deploy_that_kills_a_query_costs_no_chance`: a deploy kills the call in flight at every second, plus one failed query. Worst **290.3 s** (with the lease left behind the same model gives 344.3 s, review finding 1). `test_deploy_ends_the_leases_of_killed_queries` (failed on the code before the fix), `test_k2_4_deploy_plus_one_failure` (it was 300.1 s), `test_startup_run_late_in_the_minute` (real alignment, DB second 32–40), `test_failed_query_keeps_its_place`, `test_cancelled_query_is_asked_again_next_tick` | met, as read in plan §2.2: a restart that keeps the worker down past 45 s of a tick is itself the lost chance |
 | 4 | Outage, failed claim, cancelled run each alert; a failed claim doesn't end the run | `test_outage_alerts`, `test_failed_claim_alerts_and_run_goes_on` (12 of 12 asked; on main 2 of 12 and raised), `test_cancelled_run_alerts`, `test_failed_run_alerts`, `test_backlog_alerts` | met |
 | 5 | Unanswerable for 24 h: one case, no slot every minute | `test_unanswerable_after_24_h_one_case_slow_gap`: 7 ticks, asked 3 times, one case and one alert, no `payment_events` row | met |
-| 6 | Real processes: lost notify credited ≤ 300 s with one 503 and a backlog, no head start | `tests/smoke/test_reconcile_smoke.py` (`make smoke-reconcile`, run once at 3297e7d): API (uvicorn), worker (arq with its own cron) and mock (uvicorn) as processes over TCP, 300 ms latency, 1,000 due orders of 25 users in the target's group, the target due no earlier than any of them. Paid right after an answered "pending", next query 503: **credited 120.9 s after payment**, asked twice since (the 503, then the answer), all 1,000 backlog orders asked. That run's spread put the target's next check on the next tick; the slow gap's worst case (3 ticks, then the retry) is the unit simulation's 285.3 s | met |
+| 6 | Real processes: lost notify credited ≤ 300 s with one 503 and a backlog, no head start | `tests/smoke/test_reconcile_smoke.py` (`make smoke-reconcile`, run once at 3297e7d): API (uvicorn), worker (arq with its own cron) and mock (uvicorn) as processes over TCP, 300 ms latency, 1,000 due orders of 25 users in the target's group, the target due no earlier than any of them. Paid right after an answered "pending", next query 503: **credited 120.9 s after payment**, asked twice since (the 503, then the answer), all 1,000 backlog orders asked. That run's spread put the target's next check on the next tick; the slow gap's worst case (3 ticks, then the retry) is the unit simulation's 290.3 s | met |
 | 7 | ADR-015 and infra state measured capacity; R12 behaves as decided | ADR-015 Consequences, `infra/README.md` Capacity; `test_r12_young_orders_first` | met |
 
 `make verify` at 3297e7d, finished after the time limit at your instruction (20 min 38 s of tests, part of it on battery): ruff, format, full mypy (364 files), **3,062 passed, 5 failed, 1 skipped (the smoke test), 12 xfailed**, app/core coverage 100 %. The 5 failures were all `ORDER_EXPIRED` from the mock's `/simulate/pay`: the Mac slept and woke at 12:34 during the run, and the Docker VM's clock was still about 20 s off the host's afterwards (the mock refuses payment after an expiry set from the DB clock; the memory notes the same after a wake). Rerun alone they pass, 5 of 5. They are `test_bid_bodies_match_contract`, `test_b09_bodies_match_contract`, `test_b09_failed_busy_and_limited_match_contract`, `test_signed_copies_do_work_three_times` and `test_webhook_503_may_have_applied`. The steps after pytest, run by hand: contract drift OK, import-linter 6 kept, bandit clean, pip-audit no known vulnerabilities. So it exited 2 and is **not one green run**; the timing guards passed in it.
@@ -55,8 +55,9 @@ Time limit 2 h: started about 10:50, stopped at the limit (12:45); `make verify`
 
 ## Review (`concurrency-clock`, one pass)
 
-No blocker. Two medium, five low, one info; all listed as **B09k** (`docs/tasks/B09k/spec.md`), not fixed here (the
-spec: one pass, findings become a task).
+No blocker. Two medium, five low, one info. Listed as **B09k** (`docs/tasks/B09k/spec.md`). After the report you
+asked for the best before merging, so **findings 1 and 5 were fixed here** (a302720, failing test first in ed38e37):
+they were criterion 3. The rest stay in B09k.
 
 - **Medium, criterion 3 (finding 1):** a deploy cancels the run, and the calls it kills keep their lease, so the
   startup run of the same tick doesn't ask them again. On the slow gap, with one more failed query: about 344 s.
@@ -70,7 +71,7 @@ spec: one pass, findings become a task).
 
 ## Follow-ups
 
-- **B09k** (listed): the review's findings 1–8. Finding 1 blocks `TOPUP_ENABLED` with criterion 3.
+- **B09k** (listed): the review's findings 2–4 and 6–8. Findings 1 and 5 are fixed here.
 - `make verify` green in one run on AC power with no sleep (this run had 5 clock-skew failures after a wake).
 - `docs/tasks/B12/spec.md` still names the old alert `topups.reconcile_backlog`: it is now `reconciliation late`.
 - The smoke test's run had the target's next check on the next tick; it could also be set to the slow gap's worst

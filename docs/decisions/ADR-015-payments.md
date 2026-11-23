@@ -40,10 +40,14 @@ each minute until 15 minutes, then every third tick until 24 h. That includes FA
   created under 20 minutes ago), then the rest; inside each group fair per user, everyone's oldest due order before
   anyone's second. A rolling pool of `RECONCILE_CONCURRENCY` calls.
 - **A claim writes only a lease**, in its own column (0009), which ends 5 s before the next tick. A failed query is
-  asked again there, in the place it had. One lost chance (a failed query, a query a restart killed, or a tick
-  whose claims a restart took) means at most 4 ticks between two answers: 285.3 s from payment to query at worst
-  (unit test, every second of the minute). Two lost chances on the slow gap can take about 345 s: the late alert
-  fires before the second one is spent.
+  asked again there, in the place it had. A deploy cancels the run (arq, at SIGTERM): the run ends the leases of
+  the calls it killed, so the new worker's startup run asks them again in the same minute. One lost chance (a
+  failed query, or a tick whose claims a restart took because the worker was down past 45 s of it) means at most
+  4 ticks between two answers: **290.3 s** from payment to query at worst, with the worker's clock up to 5 s off
+  (unit tests: every second of the minute, a restart or a killed call at every second, plus one failed query).
+  Two lost chances on the slow gap can take about 350 s: the late alert fires before the second one is spent.
+  Under a backlog, a call claimed late in a run and killed by a restart whose startup run comes after 45 s is one
+  lost chance.
 - An applied answer schedules the next check from the run's tick, only if the claim (lease and count) is still
   there: a notify that made the order due in between wins. From 15 minutes old, which of the three ticks is by the
   order's id, so a cohort answered in one tick comes back spread over three.
