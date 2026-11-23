@@ -367,6 +367,7 @@ async def send_due(
     then record each outcome."""
     result = SendResult()
     lease_until = now + timedelta(seconds=config.lease_s)
+    push_available = config.push_available and push.available
     async with tx(engine) as conn:
         rows = await repo.claim_due(conn, now, lease_until, config.batch)
         if not rows:
@@ -381,7 +382,7 @@ async def send_due(
                 await repo.finish(conn, r.id, "EXPIRED")
                 result.expired += 1
                 continue
-            skip = _skip_reason(r, contacts.get(r.user_id), drops, push.available)
+            skip = _skip_reason(r, contacts.get(r.user_id), drops, push_available)
             if skip is not None:
                 await repo.finish(conn, r.id, "SKIPPED", skip=skip)
                 result.skipped += 1
