@@ -171,9 +171,7 @@ async def test_fake_clock_shadows_clock_timestamp(pay: PayRig, clock: FakeClock)
         await clock.freeze(None)
 
 
-@pytest.mark.xfail(strict=True, reason="B15: a bid takes the stepped-back clock")
 async def test_bids_stay_in_time_order_across_a_step_back(pay: PayRig, clock: FakeClock) -> None:
-    pay.expect_violations = True  # this test checks the books itself (the books break before the fix)
     run = await _step_back_run(pay, clock)
     times = [bid.accepted_at for bid in run.bids]
     assert [bid.seq for bid in run.bids] == [1, 2, 3, 4, 5]
@@ -184,9 +182,7 @@ async def test_bids_stay_in_time_order_across_a_step_back(pay: PayRig, clock: Fa
     assert await pay.violations() == []  # `bid_hash_chain` recomputes every hash and checks the time order
 
 
-@pytest.mark.xfail(strict=True, reason="B15: bid 1 takes the stepped-back clock")
 async def test_first_bid_never_before_the_start(pay: PayRig, clock: FakeClock) -> None:
-    pay.expect_violations = True  # this test checks the books itself
     drop, (user,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(0))
     started_at = (await pay.one("SELECT started_at FROM drops WHERE id = :d", d=drop)).started_at
     await clock.freeze(started_at - STEP)
@@ -198,7 +194,6 @@ async def test_first_bid_never_before_the_start(pay: PayRig, clock: FakeClock) -
 async def test_deadline_and_phase_use_the_bid_time(pay: PayRig, clock: FakeClock) -> None:
     """Guard (unchanged by B15): each bid's deadline and phase are computed at its own `accepted_at`, and
     `deadline_after` never goes down."""
-    pay.expect_violations = True  # this test checks the books itself (the books break before the fix)
     run = await _step_back_run(pay, clock)
     drop = await pay.one(
         "SELECT started_at, paused_total_ms, max_duration_s FROM drops WHERE id = :d", d=run.drop
@@ -224,9 +219,7 @@ async def test_deadline_and_phase_use_the_bid_time(pay: PayRig, clock: FakeClock
         previous = expected
 
 
-@pytest.mark.xfail(strict=True, reason="B15: no clock_behind_ms, no log")
 async def test_step_back_is_logged_and_counted(pay: PayRig, clock: FakeClock) -> None:
-    pay.expect_violations = True  # this test checks the books itself (the books break before the fix)
     seen: list[BidTimings] = []
     add_observer(seen.append)
     try:
@@ -235,7 +228,7 @@ async def test_step_back_is_logged_and_counted(pay: PayRig, clock: FakeClock) ->
     finally:
         remove_observer(seen.append)
     accepted = [t for t in seen if t.outcome == "ACCEPTED"]
-    assert [t.clock_behind_ms for t in accepted] == [0, 300, 300, 300, 0]  # type: ignore[attr-defined]
+    assert [t.clock_behind_ms for t in accepted] == [0, 300, 300, 300, 0]
     behind = [(e["drop_id"], e["behind_ms"], e["outcome"]) for e in logs if e["event"] == "bids.clock_behind"]
     assert behind == [(str(run.drop), 300, "ACCEPTED")] * 3
     assert await pay.violations() == []

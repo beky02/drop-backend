@@ -236,17 +236,18 @@ class MemberForBid:
 
 async def lock_for_bid(
     conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID
-) -> tuple[MemberForBid, datetime]:
+) -> tuple[MemberForBid, datetime, datetime | None]:
     """`FOR UPDATE` on the registration, the second lock of a bid (drop → registration → token/wallet →
-    spend_counters), **and the DB clock** (ms), read in the same statement under the caller's drop lock: the
-    bid's one `now` (ADR-002), without a round trip of its own. Not registered → `registered=False`."""
+    spend_counters), **the DB clock** (ms) and **the drop's last bid time** (None before the first bid), read
+    in the same statement under the caller's drop lock: the bid's one `now` comes from them (ADR-002, B15),
+    without a round trip of its own. Not registered → `registered=False`."""
     row = await repo.lock_for_bid(conn, drop_id, user_id)
     if row.status != ACTIVE:  # no row (status NULL) or REFUNDED
-        return MemberForBid(False, 0, Santim(0), Santim(0)), row.now
+        return MemberForBid(False, 0, Santim(0), Santim(0)), row.now, row.last_bid_at
     member = MemberForBid(
         True, int(row.bids_used), Santim(int(row.spent_santim)), Santim(int(row.entry_fee_santim))
     )
-    return member, row.now
+    return member, row.now, row.last_bid_at
 
 
 async def record_bid(

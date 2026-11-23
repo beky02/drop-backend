@@ -5,6 +5,9 @@ Rules for callers (B06 bid, B07 engine, B08 gateway):
 - **One `now`.** Read `clock_timestamp()` once, after taking the drop row lock, and use that single value
   for the TOO_LATE check, `accepted_at` and the new deadline (ADR-002). Never use an app server's clock,
   including when the gateway builds a snapshot: read the DB time with the snapshot query.
+- **A bid's `now` never goes back** (B15, ADR-002): it is `bid_now(clock, floor)`, the later of the DB clock
+  and the drop's last bid time (`started_at` before the first bid). After a step back of the database clock
+  the drop's time stands still, and bids carry the last bid's millisecond, until the clock catches up.
 - **Millisecond-aligned columns.** Write every stored clock column (`started_at`, `deadline_at`,
   `paused_at`, `closed_at`) as `from_ms(...)` or `date_trunc('milliseconds', clock_timestamp())`, so that
   `to_ms` is exact on read and SQL and Python agree on `now < deadline`. In SQL, convert with
@@ -73,6 +76,18 @@ def phase_index(elapsed_ms: int, phases: Sequence[Phase]) -> int:
 
 def reset_seconds(elapsed_ms: int, phases: Sequence[Phase]) -> int:
     return phases[phase_index(elapsed_ms, phases)].reset_s
+
+
+def bid_now(clock: int, floor: int | None) -> tuple[int, int]:
+    """(now, behind_ms) for a bid (B15, D1 = A): the later of the DB clock and the drop's `floor` (its last
+    bid's time, or `started_at` before the first bid; None if it never started), and by how many ms the
+    clock was behind that floor (0 when it wasn't). Ties are allowed: the chain accepts the same
+    millisecond."""
+    require_int(clock, "clock")
+    if floor is None:
+        return clock, 0
+    require_int(floor, "floor")
+    return (floor, floor - clock) if floor > clock else (clock, 0)
 
 
 def hard_stop(started_at: int, paused_total_ms: int, max_duration_s: int) -> int:
