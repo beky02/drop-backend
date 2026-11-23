@@ -1,6 +1,6 @@
 # B09h — What B09e's review left: contract wording and the schema test
 
-**Status:** listed from B09e's one `contract-keeper` pass (22 Nov 2026, at d6da346). Approved with the plan's D1–D4 = A, in progress.
+**Status:** listed from B09e's one `contract-keeper` pass (22 Nov 2026, at d6da346). Approved with the plan's D1–D4 = A. **Done 23 Nov 2026, all criteria met** ([report](report.md)). Not merged.
 **Depends on:** B09e
 **Blocks:** syncing the contract to drop-frontend, and `TOPUP_ENABLED` (as B09e did)
 **Read first:** CLAUDE.md, `docs/tasks/B09e/report.md`, `contracts/openapi.yaml`, `contracts/CHANGELOG.md`
