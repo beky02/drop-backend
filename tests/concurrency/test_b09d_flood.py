@@ -97,21 +97,6 @@ async def _flood(url: str, body: bytes, tmp: Path) -> AsyncIterator[dict[str, An
         answers.update(json.loads(out.strip().splitlines()[-1]))
 
 
-async def _busy_app_backends(urls: DbUrls, stop: asyncio.Event, peaks: list[int]) -> None:
-    sql = (
-        "SELECT count(*) FROM pg_stat_activity WHERE usename = 'drop_app' AND datname = current_database() "
-        "AND state <> 'idle'"
-    )
-    engine = create_async_engine(urls.admin, pool_size=1, max_overflow=0)
-    try:
-        async with engine.connect() as conn:
-            while not stop.is_set():
-                peaks.append(int((await conn.execute(text(sql))).scalar_one()))
-                await asyncio.sleep(0.02)
-    finally:
-        await engine.dispose()
-
-
 async def _honest_bid_under(kind: str, urls: DbUrls, keys: KeySet, redis_url: str, tmp: Path) -> None:
     await set_test_flags(urls, TOPUP_ENABLED=True, PAID_BIDDING_ENABLED=True)
     engine = create_engine(urls.app, pool_size=2, max_overflow=0)
@@ -143,8 +128,6 @@ async def _honest_bid_under(kind: str, urls: DbUrls, keys: KeySet, redis_url: st
                             PAYMENT_HOOK, content=body, headers={"content-type": "application/json"}
                         )
                         assert hooked.status_code == 200, hooked.text
-                stop, peaks = asyncio.Event(), [0]
-                watcher = asyncio.create_task(_busy_app_backends(urls, stop, peaks))
                 async with _flood(f"{api}{PAYMENT_HOOK}", body, tmp) as answers:
                     await _superuser(
                         urls,
@@ -163,8 +146,6 @@ async def _honest_bid_under(kind: str, urls: DbUrls, keys: KeySet, redis_url: st
                     except TimeoutError:
                         pytest.fail("the bid wasn't decided 300 ms before the deadline")
                     bid_ms = (time.monotonic() - sent) * 1000
-                stop.set()
-                await watcher
         assert bid.status_code == 201, bid.text
         await _superuser(
             urls,
@@ -180,7 +161,7 @@ async def _honest_bid_under(kind: str, urls: DbUrls, keys: KeySet, redis_url: st
     BUILD.mkdir(exist_ok=True)
     out = BUILD / "b09d_flood.json"
     figures = json.loads(out.read_text()) if out.exists() else {}
-    figures[kind] = {"bid_ms": round(bid_ms, 1), "flood": answers, "busy_app_backends_peak": max(peaks)}
+    figures[kind] = {"bid_ms": round(bid_ms, 1), "flood": answers}
     out.write_text(json.dumps(figures, indent=1) + "\n")
 
 
