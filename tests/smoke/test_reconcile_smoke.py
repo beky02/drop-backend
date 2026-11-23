@@ -14,12 +14,7 @@ About 5 minutes, so it is not in `make verify`: `make smoke-reconcile` runs it.
 from __future__ import annotations
 
 import os
-import socket
-import subprocess
-import sys
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +26,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.shared.db import create_engine, tx
 from tests._api import CONSENT_VERSION
 from tests._db import DbUrls, insert_user, set_test_flags
-from tests._engine import ROOT, wait_until
-from tests._keys import APP_ID, KeySet
+from tests._engine import wait_until
+from tests._keys import KeySet
+from tests._processes import DEV, processes
 
 pytestmark = [
     pytest.mark.slow,
@@ -41,81 +37,12 @@ pytestmark = [
     ),
 ]
 
-DEV = {"X-Drop-Dev": "1"}
 BACKLOG = (
     "INSERT INTO topup_orders (id, user_id, amount_santim, status, created_at, next_check_at) "
     "SELECT gen_random_uuid(), (CAST(:users AS uuid[]))[1 + n % cardinality(CAST(:users AS uuid[]))], 100, "
     "'PENDING', clock_timestamp() - interval '30 minutes', clock_timestamp() - interval '10 seconds' "
     "FROM generate_series(1, 1000) AS n"
 )
-
-
-def _port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port: int = s.getsockname()[1]
-        return port
-
-
-@contextmanager
-def _processes(urls: DbUrls, keys: KeySet, redis_url: str, logs: Path) -> Iterator[tuple[str, str]]:
-    api_port, mock_port = _port(), _port()
-    api, mock = f"http://127.0.0.1:{api_port}", f"http://127.0.0.1:{mock_port}"
-    env = {
-        "PATH": os.environ.get("PATH", ""),
-        "HOME": os.environ.get("HOME", ""),
-        "PYTHONPATH": str(ROOT),
-        "DROP_ENV": "test",
-        "DATABASE_URL": urls.app,
-        "DATABASE_READONLY_URL": urls.readonly,
-        "REDIS_URL": redis_url,
-        "JWT_PRIVATE_KEY_PATH": str(keys.jwt_private),
-        "JWT_PUBLIC_KEY_PATH": str(keys.jwt_public),
-        "ADMIN_JWT_PUBLIC_KEY_PATH": str(keys.admin_public),
-        "TELEBIRR_MODE": "mock",
-        "TELEBIRR_APP_ID": APP_ID,
-        "TELEBIRR_PRIVATE_KEY_PATH": str(keys.merchant_private_path),
-        "TELEBIRR_PUBLIC_KEY_PATH": str(keys.telebirr_public_path),
-        "TELEBIRR_BASE_URL": mock,
-        "TELEBIRR_NOTIFY_URL": f"{api}/v1/webhooks/telebirr/payment",
-        "MOCK_TELEBIRR_PRIVATE_KEY_PATH": str(keys.dir / "telebirr_mock_private.pem"),
-        "MOCK_MERCHANT_PUBLIC_KEY_PATH": str(keys.dir / "merchant_dev_public.pem"),
-        "CONSENT_VERSION": CONSENT_VERSION,
-        "LOG_JSON": "true",
-        "LOG_LEVEL": "INFO",
-    }
-    commands = {
-        "mock": [
-            "-m",
-            "uvicorn",
-            "tools.telebirr_mock_server:app",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(mock_port),
-        ],
-        "api": ["-m", "uvicorn", "app.entrypoints.api:app", "--host", "127.0.0.1", "--port", str(api_port)],
-        "worker": ["-m", "arq", "app.entrypoints.worker.WorkerSettings"],
-    }
-    logs.mkdir(parents=True, exist_ok=True)
-    running: list[subprocess.Popen[bytes]] = []
-    try:
-        for name, args in commands.items():
-            with (logs / f"{name}.log").open("wb") as out:
-                running.append(
-                    subprocess.Popen(  # our own interpreter and modules, fixed arguments
-                        [sys.executable, *args], cwd=str(logs), env=env, stdout=out, stderr=subprocess.STDOUT
-                    )
-                )
-        yield api, mock
-    finally:
-        for proc in running:
-            proc.terminate()
-        for proc in running:
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
 
 
 async def _sql(urls: DbUrls, sql: str, **params: Any) -> list[Any]:
@@ -133,7 +60,7 @@ async def test_lost_notify_credited_within_300_s_with_a_503_and_a_backlog(
     clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, tmp_path: Path
 ) -> None:
     await set_test_flags(clean_db, TOPUP_ENABLED=True, PAID_BIDDING_ENABLED=True)
-    with _processes(clean_db, telebirr_keys, redis_url, tmp_path / "logs") as (api, mock):
+    with processes(clean_db, telebirr_keys, redis_url, tmp_path / "logs") as (api, mock):
         async with (
             httpx.AsyncClient(base_url=api, timeout=10) as client,
             httpx.AsyncClient(base_url=mock, timeout=10, headers=DEV) as telebirr,
