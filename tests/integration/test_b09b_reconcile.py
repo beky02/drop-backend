@@ -25,6 +25,8 @@ from tests._db import insert_user
 from tests._payments import PayRig
 
 pytestmark = pytest.mark.slow
+QUEUE_BUILD_GUARD_MS = 3000  # B09b criterion 1
+CLAIM_GUARD_MS = 50
 
 # Due orders of many users, `age` seconds old, due since 10 s.
 DUE = (
@@ -105,6 +107,7 @@ async def one_order(pay: PayRig, n: int, *, age_s: int, due_for_s: int = 1) -> u
 
 
 # ---------------------------------------------------------------- criterion 1 (K2-1, S2-4)
+@pytest.mark.perf  # B13: a run claims for 45 s, so how many it asks depends on the machine
 async def test_3000_due_asked_in_one_run_with_stale_stats(pay: PayRig) -> None:
     pay.expect_violations = True  # PAID history with no events behind it
     users = await users_of(pay, 100)
@@ -120,6 +123,7 @@ async def test_3000_due_asked_in_one_run_with_stale_stats(pay: PayRig) -> None:
     assert len(set(port.asked)) == 3000
 
 
+@pytest.mark.perf  # B13
 async def test_claim_cost_with_a_large_backlog(pay: PayRig) -> None:
     """S2-4 (1.9, 23.5 and 130 ms per one-row claim at 1.5k, 20k and 100k due): the queue is built once per
     run, and a claim by primary key costs the same whatever the backlog. Statistics taken at 50 due."""
@@ -145,8 +149,8 @@ async def test_claim_cost_with_a_large_backlog(pay: PayRig) -> None:
             assert len(got) == 24
         per_claim = sorted(claims)[len(claims) // 2]
         lines.append(f"{target} due: queue {build_ms:.0f} ms, claim of 24 {per_claim:.1f} ms (median)")
-        assert build_ms < 3000
-        assert per_claim < 50
+        assert build_ms < QUEUE_BUILD_GUARD_MS
+        assert per_claim < CLAIM_GUARD_MS
     print("B09b claim cost:", "; ".join(lines))  # noqa: T201 - the numbers go into ADR-015
 
 

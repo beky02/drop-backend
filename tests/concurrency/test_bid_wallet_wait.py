@@ -87,8 +87,22 @@ def _timings() -> Any:
         metrics.remove_observer(seen.append)
 
 
+# B13 (D1 = A): `make verify` holds the drop wait under a coarse bound that still tells B09c's design from the
+# one before it (224–275 ms in 20 of 20 trials); `make perf` holds it under the tight one, unchanged.
+COARSE_DROP_WAIT_MS = 150.0
+
+
 # ---------------------------------------------------------------- criterion 1
 async def test_wallet_chain_never_holds_the_drop(pay: PayRig) -> None:
+    await _chain_never_holds_the_drop(pay, COARSE_DROP_WAIT_MS)
+
+
+@pytest.mark.perf
+async def test_wallet_chain_never_holds_the_drop_tight(pay: PayRig) -> None:
+    await _chain_never_holds_the_drop(pay, DROP_WAIT_GUARD_MS)
+
+
+async def _chain_never_holds_the_drop(pay: PayRig, guard_ms: float) -> None:
     ((_, user),) = await _bidders(pay, 1)
     drops = [await _drop_with(pay, user) for _ in range(TRIALS)]
     longest: list[float] = []
@@ -100,12 +114,13 @@ async def test_wallet_chain_never_holds_the_drop(pay: PayRig) -> None:
                         await place_bid(pay.engine, _cmd(user, drop))
                 longest.append(round(max(waits, default=0.0), 1))
     print("\nB09c criterion 1: longest drop wait per trial (ms)", sorted(longest))  # noqa: T201
-    assert max(longest) < DROP_WAIT_GUARD_MS, longest
+    assert max(longest) < guard_ms, longest
     busy = [t.hold_ms for t in seen if t.outcome == "BUSY"]
-    assert all(h is not None and h < DROP_WAIT_GUARD_MS for h in busy), busy
+    assert all(h is not None and h < guard_ms for h in busy), busy
 
 
 # ---------------------------------------------------------------- criterion 2
+@pytest.mark.perf  # B13: its precondition (< 150 ms) measured 97-109 ms under coverage: 1.4x, not 4x
 async def test_colluding_busy_wallets_never_make_an_honest_bid_too_late(pay: PayRig) -> None:
     """Ten accounts keep their own wallets busy and bid just before an honest bid, 400 ms from the end."""
     users = await _bidders(pay, 11)
@@ -167,6 +182,15 @@ async def test_final_second_bid_is_not_decided_by_anothers_wallet(pay: PayRig) -
 
 # ---------------------------------------------------------------- criterion 3
 async def test_busy_wallet_is_503_records_nothing_and_the_key_works_after(pay: PayRig) -> None:
+    await _busy_wallet_is_503(pay, COARSE_DROP_WAIT_MS)
+
+
+@pytest.mark.perf
+async def test_busy_wallet_is_503_records_nothing_and_the_key_works_after_tight(pay: PayRig) -> None:
+    await _busy_wallet_is_503(pay, DROP_WAIT_GUARD_MS)
+
+
+async def _busy_wallet_is_503(pay: PayRig, guard_ms: float) -> None:
     ((busy, busy_id), (rival, rival_id)) = await _bidders(pay, 2)
     drop = await _drop_with(pay, busy_id, rival_id)
     key = uuid.uuid4()
@@ -180,7 +204,7 @@ async def test_busy_wallet_is_503_records_nothing_and_the_key_works_after(pay: P
                 accepted = await _bid(pay, rival, drop)
                 refused = await theirs
     assert accepted.status_code == 201, accepted.text
-    assert max(waits) < DROP_WAIT_GUARD_MS, waits
+    assert max(waits) < guard_ms, waits
     assert (refused.status_code, refused.json()["code"]) == (503, "INTERNAL")
     assert refused.headers["retry-after"] == "1"
     assert [t.outcome for t in seen].count("BUSY") == 3  # the first try and two retries

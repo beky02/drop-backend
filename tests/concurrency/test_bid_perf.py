@@ -45,11 +45,12 @@ from tests._bidders import Bidder, live_drop, make_bidders, post_bid
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
 
-pytestmark = pytest.mark.slow
+pytestmark = [pytest.mark.slow, pytest.mark.perf]  # B13: make perf, without coverage
 
 BUILD = Path(__file__).resolve().parents[2] / "build"
 RATE = float(os.environ.get("DROP_PERF_RATE", "200"))
 CRITERION_P95_MS = 5.0  # B06 criterion 5
+HTTP_P95_GUARD_MS = 150.0  # TDD §10.1 server target
 HOLD_P95_GUARD_MS = 15.0  # regression guard: ~9 statements under the drop lock
 SECONDS = float(os.environ.get("DROP_PERF_S", "30"))
 BIDDERS = 1500
@@ -220,4 +221,4 @@ async def test_bid_http_p95_reported(
     BUILD.mkdir(exist_ok=True)
     (BUILD / "bid_http_perf.json").write_text(json.dumps({"bids": i, "http_ms": summary}, indent=1), "utf-8")
     print("\nbid http:", summary)  # noqa: T201
-    assert summary["p95"] < 150.0
+    assert summary["p95"] < HTTP_P95_GUARD_MS

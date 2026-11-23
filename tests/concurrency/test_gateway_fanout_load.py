@@ -52,7 +52,7 @@ from tests._bidders import Bidder, live_drop, make_bidders
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
 
-pytestmark = pytest.mark.slow
+pytestmark = [pytest.mark.slow, pytest.mark.perf]  # B13: make perf, without coverage
 
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = ROOT / "build"

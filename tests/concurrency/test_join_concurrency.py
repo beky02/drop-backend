@@ -8,7 +8,6 @@ probe use another engine, so a held lock can never starve the pool the requests 
 from __future__ import annotations
 
 import asyncio
-import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
@@ -393,14 +392,13 @@ async def test_late_joins_never_queue_on_the_drop_lock(rig: ApiRig, side: AsyncE
         )
     async with side.connect() as engine_conn:
         await engine_conn.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
-        t0 = time.monotonic()
+        # B13: no time bound. A join that queued behind the engine's lock would hit the 2 s lock_timeout and
+        # answer 503, not JOIN_CLOSED, well inside the 5 s here: the outcome proves it.
         results = await asyncio.wait_for(
-            asyncio.gather(*(_join(rig, s, drop) for s in sessions)), timeout=1.0
+            asyncio.gather(*(_join(rig, s, drop) for s in sessions)), timeout=5.0
         )
-        elapsed = time.monotonic() - t0
         await engine_conn.rollback()
-    assert {r.json()["code"] for r in results} == {"JOIN_CLOSED"}
-    assert elapsed < 1.0  # all 20 answered while the engine still held the lock
+    assert {r.json()["code"] for r in results} == {"JOIN_CLOSED"}  # all 20, while the engine held the lock
 
 
 # ------------------------------------------------------------------ B04 decision 4

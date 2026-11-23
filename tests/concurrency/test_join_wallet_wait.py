@@ -25,6 +25,9 @@ from tests._wallet_wait import DROP_WAIT_GUARD_MS, TRIALS, drop_probe, wallet_ch
 pytestmark = pytest.mark.slow
 
 JOIN_GUARD_MS = 50.0 + DROP_WAIT_GUARD_MS
+# B13 (D1 = A): `make verify`'s bound still tells B09c's join from the one before it (2 s per wait, chained);
+# `make perf` keeps the tight one.
+COARSE_JOIN_WAIT_MS = 300.0
 FEE = 1000
 
 
@@ -57,6 +60,15 @@ async def _left_nothing(pay: PayRig, user: uuid.UUID, drop: uuid.UUID, key: str)
 
 
 async def test_join_wallet_wait_is_a_true_50_ms_under_a_chain(pay: PayRig) -> None:
+    await _true_50_ms_under_a_chain(pay, COARSE_JOIN_WAIT_MS)
+
+
+@pytest.mark.perf
+async def test_join_wallet_wait_is_a_true_50_ms_under_a_chain_tight(pay: PayRig) -> None:
+    await _true_50_ms_under_a_chain(pay, JOIN_GUARD_MS)
+
+
+async def _true_50_ms_under_a_chain(pay: PayRig, guard_ms: float) -> None:
     _, user = await pay.user()
     await pay.fund(user, 50_000)
     drops = [await _open_drop(pay) for _ in range(TRIALS)]
@@ -73,7 +85,7 @@ async def test_join_wallet_wait_is_a_true_50_ms_under_a_chain(pay: PayRig) -> No
                 await _left_nothing(pay, user, drop, key)
                 busy.append((drop, key))
     print("\nB09c criterion 5: longest drop wait per join (ms)", sorted(longest), "busy", len(busy))  # noqa: T201
-    assert max(longest) < JOIN_GUARD_MS, longest
+    assert max(longest) < guard_ms, longest
     for drop, key in busy:  # nothing was stored: the same key is judged again
         assert await _join(pay, user, drop, key) == 201
 
