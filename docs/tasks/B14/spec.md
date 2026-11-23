@@ -1,7 +1,8 @@
 # B14 — `audit.write` refuses some ordinary UUIDs as phone numbers
 
 **Status:** proposed 23 Nov 2026 (the user accepted the order: B13, then this bug, then the clock step-back). **Spec
-approved by the user, 23 Nov 2026, with D1 = A.**
+approved by the user, 23 Nov 2026, with D1 = A. Done 23 Nov 2026** ([report](report.md)): criteria 1, 2, 4 met; 3 met
+but for its "no dashes" item, which never matched (the review's L3).
 **Depends on:** nothing (the bug is on `main` since B03/B04)
 **Blocks:** B09f (its commands write ids to audit rows)
 **Read first:** CLAUDE.md (rule 11), `app/modules/audit/service.py` (`write`), `app/shared/redaction.py`

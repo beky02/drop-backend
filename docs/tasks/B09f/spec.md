@@ -22,8 +22,10 @@ finance did by hand. It never calls telebirr.
 - If a credit adjustment route is part of it: count waiting and open top-ups against the cap.
 
 ## Risks known now
-- `audit.write` refuses data that looks like a phone number, and an ordinary UUID can look like one (a bug on
-  `main`, found during B09). These commands write ids to audit rows, so that bug must be fixed first.
+- `audit.write` refused data that looked like a phone number, and an ordinary UUID could look like one. **Fixed in
+  B14**: a canonical UUID is now checked as an id. Because of that, **never put a UUID the client chose into
+  audit `data` unless it matched a row** (B14 review L1). A client could send a UUID whose digits are a phone
+  number, and the row is permanent. Client free text goes through `public_text_problem`.
 
 ## Acceptance criteria
 1. Each stuck state above can be ended by two different admins and by no single one.
