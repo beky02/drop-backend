@@ -250,6 +250,26 @@ async def test_failed_claim_alerts_and_run_goes_on(pay: PayRig, alerts: list[str
     assert "reconciliation claim failed" in alerts
 
 
+@pytest.mark.xfail(strict=True, reason="B09b review finding 1: a killed query's lease outlives the deploy")
+async def test_deploy_ends_the_leases_of_killed_queries(pay: PayRig) -> None:
+    """Review finding 1: arq cancels the run at SIGTERM, killing the calls in flight. Their leases end with
+    the run, so the startup run of the same tick asks again: the restart costs no chance."""
+    order = await one_order(pay, 0, age_s=1200)
+    placed = (await pay.stored_order(order)).next_check_at
+    gate = Gate()
+    run = asyncio.create_task(reconcile_topups(pay.worker_ctx(gate)))
+    await gate.got.wait()
+    assert (await pay.stored_order(order)).check_lease_until is not None  # the call is out
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+    stored = await pay.stored_order(order)
+    assert stored.check_lease_until is None
+    assert stored.next_check_at == placed  # its place, too
+    port = Unpaid()
+    await reconcile_topups(pay.worker_ctx(port))  # the new worker's startup run
+    assert port.asked == [order]
+
+
 async def test_cancelled_run_alerts(pay: PayRig, alerts: list[str]) -> None:
     await one_order(pay, 0, age_s=900)
     gate = Gate()
