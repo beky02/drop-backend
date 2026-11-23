@@ -4,13 +4,16 @@
 contract stopped requiring, a loosened type or enum, or a parameter that went away. These compare the shapes,
 and `test_drift_is_caught` lists the wrong edits that they are known to see (B09h K7 added ten).
 
-A schema keyword that these don't understand fails, as does one beside a `$ref`. The code generates no Problem
-and no webhook body, so those two are written out here. Not compared: which error statuses are declared (the
-response tests see a missing one), response headers other than Retry-After, and every other route.
+A schema keyword that these don't understand fails, as does one beside a `$ref`, an `anyOf` other than "this
+or null", and `const` beside `enum`. So does a key of a response or a header object other than the ones
+listed. The code generates no Problem and no webhook body, so those two are written out here. Every declared
+Retry-After is compared, on any status. Not compared: which error statuses are declared (the response tests
+see a missing one), response headers other than Retry-After, and every other route.
 
-Three spellings of the same thing are normalised, nothing else: an optional parameter is absent, never null;
-the Idempotency-Key's `format: uuid` is the generated schema's UUID pattern; a response model that forbids
-extra fields is a contract object that lists its fields (`strictly` refuses undeclared ones in real bodies).
+Three spellings of the same thing are normalised, on the generated side only, nothing else: an optional
+parameter is absent, never null; the Idempotency-Key's `format: uuid` is the generated schema's UUID pattern;
+a response model that forbids extra fields is a contract object that lists its fields (`strictly` refuses
+undeclared ones in real bodies).
 """
 
 from __future__ import annotations
@@ -79,6 +82,8 @@ UNDERSTOOD: Final = (
         "$ref",
     }
 )
+RESPONSE_KEYS: Final = {"description", "content", "headers"}
+HEADER_KEYS: Final = {"description", "schema"}
 JSON: Final = "application/json"
 PROBLEM_JSON: Final = "application/problem+json"
 # No model in the code generates these two, so they are written out.
@@ -134,7 +139,8 @@ def _deref(root: Doc, node: Doc) -> Doc:
 
 
 def _shape(root: Doc, schema: Doc, *, response: bool = False) -> Doc:
-    """What a client's generated types and validation depend on."""
+    """What a client's generated types and validation depend on. `response`: a generated response schema,
+    whose closed objects count as listing their fields."""
     node = _deref(root, schema)
     options = [_deref(root, option) for option in node.get("anyOf", [node])]
     for part in (node, *options):
@@ -142,6 +148,10 @@ def _shape(root: Doc, schema: Doc, *, response: bool = False) -> Doc:
     if "anyOf" in node:
         assert set(node) - {"anyOf"} <= NOTES, ("beside an anyOf", sorted(node))
         assert sum(option.get("type") != "null" for option in options) <= 1, "anyOf is for null only"
+        for option in options:
+            assert "anyOf" not in option, "anyOf inside an option"
+            if option.get("type") == "null":
+                assert set(option) - {"type"} <= NOTES, ("beside null", sorted(option))
     types: set[str] = set()
     main: Doc = {}
     for option in options:
@@ -150,6 +160,7 @@ def _shape(root: Doc, schema: Doc, *, response: bool = False) -> Doc:
         types |= names
         if names != {"null"}:
             main = option
+    assert not {"enum", "const"} <= set(main), "const beside enum"
     enum = main.get("enum", [main["const"]] if "const" in main else None)
     # `type: [string, null]` with an enum that has no null refuses null
     nullable = "null" in types and (len(options) > 1 or enum is None or None in enum)
@@ -167,8 +178,8 @@ def _shape(root: Doc, schema: Doc, *, response: bool = False) -> Doc:
         out["extra"] = _shape(root, extra, response=response)
     else:
         out["extra"] = None if response and extra is False else extra
+    out["required"] = set(main.get("required", []))
     if "properties" in main:
-        out["required"] = set(main.get("required", []))
         fields = main["properties"].items()
         out["fields"] = {name: _shape(root, field, response=response) for name, field in fields}
     if "items" in main:
@@ -237,6 +248,7 @@ def assert_request(contract: Doc, generated: Doc, op: Op) -> None:
 
 def assert_problems(contract: Doc, op: Op) -> None:
     for status, response in _operation(contract, op)["responses"].items():
+        assert set(_deref(contract, response)) <= RESPONSE_KEYS, (op, status)
         if status.startswith("2"):
             continue
         content = _deref(contract, response)["content"]
@@ -252,19 +264,25 @@ def assert_success(contract: Doc, generated: Doc, op: Op) -> None:
     if op == WEBHOOK:
         assert "content" not in _deref(contract, declared[ok[0]])  # an empty 200
         return
-    ours = _deref(contract, declared[ok[0]])["content"]["application/json"]["schema"]
-    theirs = made[ok[0]]["content"]["application/json"]["schema"]
-    assert _shape(generated, theirs, response=True) == _shape(contract, ours, response=True)
+    content = _deref(contract, declared[ok[0]])["content"]
+    assert set(content) == set(made[ok[0]]["content"]) == {JSON}, (op, "media types")
+    ours = content[JSON]["schema"]
+    theirs = made[ok[0]]["content"][JSON]["schema"]
+    assert _shape(generated, theirs, response=True) == _shape(contract, ours)
 
 
 def assert_retry_after(contract: Doc, op: Op) -> None:
     responses = _operation(contract, op)["responses"]
     for status in RETRY_AFTER.get(op, ()):
         assert status in responses, (op, status)
-        headers = _deref(contract, responses[status]).get("headers", {})
-        assert "Retry-After" in headers, (op, status)
-        schema = _deref(contract, headers["Retry-After"])["schema"]
-        assert _shape(contract, schema) == _shape({}, RETRY_AFTER_SCHEMA), (op, status)
+        assert "Retry-After" in _deref(contract, responses[status]).get("headers", {}), (op, status)
+    for status, response in responses.items():
+        headers = _deref(contract, response).get("headers", {})
+        assert set(headers) <= {"Retry-After"}, (op, status, "headers")
+        if "Retry-After" in headers:
+            header = _deref(contract, headers["Retry-After"])
+            assert set(header) <= HEADER_KEYS, (op, status, sorted(header))
+            assert _shape(contract, header["schema"]) == _shape({}, RETRY_AFTER_SCHEMA), (op, status)
 
 
 # ---------------------------------------------------------------- the contract as it is
@@ -301,6 +319,11 @@ def test_retry_after_declared(contract: Doc, op: Op) -> None:
 # ---------------------------------------------------------------- and wrong edits of it
 def _field(doc: Doc, model: str, name: str) -> Doc:
     found: Doc = doc["components"]["schemas"][model]["properties"][name]
+    return found
+
+
+def _properties(doc: Doc, model: str) -> Doc:
+    found: Doc = doc["components"]["schemas"][model]["properties"]
     return found
 
 
@@ -346,6 +369,29 @@ MUTATIONS: Final[dict[str, Callable[[Doc], object]]] = {
     "not": lambda c: _field(c, "Wallet", "balanceSantim").update({"not": {"const": 0}}),
     "keyword not understood": lambda c: _field(c, "Wallet", "balanceSantim").update(default=0),
     "beside a $ref": lambda c: _field(c, "Problem", "code").update(maxLength=4),
+    # the review of B09h: R-12
+    "required without properties": lambda c: _body(c, WEBHOOK).update(required=["sign"]),
+    "required in a map": lambda c: _field(c, "TopupOrder", "telebirrPayload").update(required=["url"]),
+    "anyOf inside an option": lambda c: _properties(c, "Wallet").update(
+        balanceSantim={"anyOf": [{"type": "integer", "anyOf": [{"minimum": 1}]}]}
+    ),
+    "keyword in the null option": lambda c: _properties(c, "LedgerEntry").update(
+        dropId={"anyOf": [{"type": "string", "format": "uuid"}, {"type": "null", "not": {}}]}
+    ),
+    "const beside enum": lambda c: _field(c, "TopupOrder", "status").update(const="PAID"),
+    "const beside enum drops null": lambda c: _field(c, "TopupOrder", "notCreditedReason").update(
+        const="BALANCE_CAP"
+    ),
+    "const beside a Problem enum": lambda c: _field(c, "Problem", "reason").update(const="LADDER_LENGTH"),
+    # R-13
+    "response closed": lambda c: c["components"]["schemas"]["Wallet"].update(additionalProperties=False),
+    "second success media type": lambda c: _operation(c, TOPUPS)["responses"]["201"]["content"].update(
+        {"application/xml": {"schema": {"type": "string"}}}
+    ),
+    "Retry-After bound on another status": lambda c: _operation(c, TOPUPS)["responses"]["502"].update(
+        headers={"Retry-After": {"schema": {"type": "integer", "minimum": 1, "maximum": 60}}}
+    ),
+    "keyword on the header": lambda c: c["components"]["headers"]["RetryAfter"].update(deprecated=True),
     "GET body": lambda c: _operation(c, WALLET_OPS[0]).update(
         requestBody={"content": {"application/json": {"schema": {"type": "object"}}}}
     ),
