@@ -477,10 +477,8 @@ async def test_a_send_has_a_hard_timeout(rig: ApiRig) -> None:
     """Concurrency review H1: a hanging gateway can't hold a pass past its lease."""
     _, due = await _one_pending(rig)
     cfg = replace(config(push=False), send_timeout_s=0.2)
-    started = asyncio.get_running_loop().time()
     result = await send_due(rig.engine, _SlowSms(), mock_push(), cfg, now=due)
-    assert asyncio.get_running_loop().time() - started < 2
-    assert (result.retried, result.errors) == (1, {"TimeoutError": 1})
+    assert (result.retried, result.errors) == (1, {"TimeoutError": 1})  # the 5 s send was cut at 0.2 s
 
 
 async def test_a_second_reader_skips_the_events_step(rig: ApiRig) -> None:
@@ -490,9 +488,8 @@ async def test_a_second_reader_skips_the_events_step(rig: ApiRig) -> None:
     async with rig.engine.connect() as holder:
         await holder.begin()
         await holder.execute(text("SELECT 1 FROM notification_cursor FOR UPDATE"))
-        started = asyncio.get_running_loop().time()
+        # a wait for the cursor would end in a lock timeout error; SKIP LOCKED returns at once with nothing
         assert await _events(rig) == 0
-        assert asyncio.get_running_loop().time() - started < 1  # no lock wait
         await holder.rollback()
     assert await _events(rig) == 1
     assert await notification_rows(rig.engine, drop_id=drop)

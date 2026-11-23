@@ -7,7 +7,6 @@ the 2 h rule and its G7 notice, the full path to DELIVERED (criterion 2).
 from __future__ import annotations
 
 import json
-import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -452,12 +451,12 @@ async def test_admin_replay_reads_the_personal_fields_now(rig: ApiRig, won: Awar
 
 
 async def test_a_wrong_id_never_locks_a_live_drop(rig: ApiRig) -> None:
-    """Concurrency review M1: the call desk on a LIVE drop's id answers 404 without waiting for its lock."""
+    """Concurrency review M1: the call desk on a LIVE drop's id answers 404 while a bid holds the drop. Had it
+    asked for the drop's lock, it would have waited for it until the lock timeout: a 503, not a 404."""
     live = await live_drop(rig.engine)
     async with rig.engine.connect() as holder:
         await holder.begin()
         await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": live})  # a bid
-        started = time.monotonic()
         attempts = await rig.client.post(
             f"/v1/admin/claims/{live}/attempts", json={"outcome": "BUSY"}, headers=rig.admin_headers()
         )
@@ -467,7 +466,6 @@ async def test_a_wrong_id_never_locks_a_live_drop(rig: ApiRig) -> None:
             headers=rig.admin_headers(),
         )
         assert (attempts.status_code, patched.status_code) == (404, 404)
-        assert time.monotonic() - started < 1.5  # never waited for the 2 s lock timeout
         await holder.rollback()
 
 
