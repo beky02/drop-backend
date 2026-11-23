@@ -6,7 +6,7 @@ UV ?= uv
 # Python files changed vs HEAD plus untracked ones (used by check-changed / check).
 CHANGED_PY = $(shell { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -E '\.py$$' | grep -vE '^migrations/versions/' | sort -u | while read -r f; do [ -f "$$f" ] && echo "$$f"; done)
 
-.PHONY: help install dev up down keys admin-token flags-on flags-off check check-changed verify golden openapi migrate seed invariants load fmt clean
+.PHONY: help install dev up down keys admin-token flags-on flags-off check check-changed verify smoke-reconcile golden openapi migrate seed invariants load fmt clean
 
 help: ## list targets
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -59,6 +59,9 @@ verify: ## full gate: everything in check + full mypy, integration/meta tests, a
 	$(UV) run --frozen lint-imports
 	$(UV) run --frozen bandit -q -c pyproject.toml -r app tools
 	$(UV) run --frozen pip-audit --skip-editable --progress-spinner off --timeout 60
+
+smoke-reconcile: ## B09b criterion 6: API + worker + telebirr mock as processes, a lost notify credited in 300 s (~5 min)
+	DROP_SMOKE=1 $(UV) run --frozen pytest -s -m slow tests/smoke/test_reconcile_smoke.py
 
 golden: ## regenerate contracts/golden and fail if anything changed
 	$(UV) run --frozen python tools/gen_golden.py
