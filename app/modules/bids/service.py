@@ -10,8 +10,11 @@ limited the request):
 **The locked transaction** (READ COMMITTED, `lock_timeout` 2 s), TDD §5.2 order:
 0. the stored answer for this Idempotency-Key, if any (and the DB clock as `received_at`);
 1. `drops.lock_for_bid` (`FOR UPDATE`; 404 for a missing/DRAFT drop);
-2. `registrations.lock_for_bid` (`FOR UPDATE`) and, in the same statement, `now` = the DB clock: once, under
-   the drop lock, for every check, `accepted_at` and the new deadline (ADR-002);
+2. `registrations.lock_for_bid` (`FOR UPDATE`) and, in the same statement, the DB clock and the drop's last
+   bid time: `now` = `core.clock.bid_now`, the later of the clock and that time (`started_at` before the
+   first bid; B15), once, under the drop lock, for every check, `accepted_at` and the new deadline (ADR-002).
+   A clock that stepped back leaves the drop's time standing still: the timings and one log line, after the
+   transaction, say by how many ms;
 3. `core.bidding.check_drop`: NOT_LIVE → TOO_LATE (+ `lateByMs`) → ALREADY_LEADING;
 4. `core.bidding.check_member`: NOT_REGISTERED → NO_BIDS_LEFT → FEE_CHANGED; the fee is the frozen ladder's;
 5. `limits.read_for_bid` (one unlocked read of `user_limits`, B04 decision 4; under the drop lock, as the spec
@@ -53,7 +56,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.audit_hash import JsonValue
 from app.core.bidding import BidSlot, check_drop, check_member, late_by_ms
-from app.core.clock import elapsed_since_start_ms, from_ms, new_deadline, phase_index, to_ms
+from app.core.clock import bid_now, elapsed_since_start_ms, from_ms, new_deadline, phase_index, to_ms
 from app.core.hashchain import h0, hn, iso_ms
 from app.core.money import Santim
 from app.modules.bids import metrics, repo
@@ -404,8 +407,10 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None
     t_locked: float | None = None
     t_start = time.perf_counter()
     lock_wait: float | None = None
+    behind_ms = 0  # B15: how far the DB clock was behind the drop's last bid
 
     def timings(outcome: str, reason: str | None) -> None:
+        """After the transaction (never inside it): the timings, and a log line if the clock was behind."""
         t_end = time.perf_counter()
         metrics.emit(
             metrics.BidTimings(
@@ -414,11 +419,14 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None
                 tx_ms=_ms(t_end - t_start),
                 lock_wait_ms=None if lock_wait is None else _ms(lock_wait),
                 hold_ms=None if t_locked is None else _ms(t_end - t_locked),
+                clock_behind_ms=behind_ms,
             )
         )
+        if behind_ms:
+            log.warning("bids.clock_behind", drop_id=str(cmd.drop_id), behind_ms=behind_ms, outcome=outcome)
 
     async def attempt() -> _Accepted:
-        nonlocal received_at, now, t_locked, lock_wait
+        nonlocal received_at, now, t_locked, lock_wait, behind_ms
         async with tx(engine) as conn:
             found_at, stored = await repo.find(conn, cmd.user_id, cmd.key)
             received_at = received_at or found_at
@@ -428,10 +436,13 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None
             drop = await lock_for_bid(conn, cmd.drop_id)
             t_locked = time.perf_counter()
             lock_wait = t_locked - t_lock
-            # `now`: read with the registration lock, under the drop lock (ADR-002)
-            member, now = await lock_member(conn, drop.id, cmd.user_id)
+            # `now`: read with the registration lock, under the drop lock (ADR-002), never earlier than the
+            # drop's last bid, or its start before the first bid (B15, D1 = A)
+            member, clock_at, last_bid_at = await lock_member(conn, drop.id, cmd.user_id)
+            floor = last_bid_at or drop.started_at
+            now_ms, behind_ms = bid_now(to_ms(clock_at), None if floor is None else to_ms(floor))
+            now = from_ms(now_ms)
             limits = await read_for_bid(conn, cmd.user_id)  # unlocked (B04 decision 4), under the drop lock
-            now_ms = to_ms(now)
             deadline_ms = None if drop.deadline_at is None else to_ms(drop.deadline_at)
             verdict = check_drop(
                 drop.status, now_ms, deadline_ms, leader_is_me=drop.leader_user_id == cmd.user_id
@@ -453,7 +464,7 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None
     # B09c (R13 = A): the bidder's busy wallet lets the drop go (the transaction rolled back), then the bid
     # tries again after a pause, holding nothing. After the last miss: 503 + Retry-After, nothing recorded.
     for pause_ms in (*BID_WALLET_RETRY_PAUSES_MS, None):
-        now, t_locked, lock_wait, t_start = None, None, None, time.perf_counter()
+        now, t_locked, lock_wait, behind_ms, t_start = None, None, None, 0, time.perf_counter()
         try:
             accepted = await attempt()
             break

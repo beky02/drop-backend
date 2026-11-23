@@ -1,6 +1,6 @@
 # B15 — Bids keep their order when the database clock steps back
 
-**Status:** proposed 23 Nov 2026, third in the order the user accepted (B13, B14, this). **Spec not approved yet.**
+**Status:** proposed 23 Nov 2026, third in the order the user accepted (B13, B14, this). **Spec approved 23 Nov 2026 with D1 = A.**
 Found in B09g (its report: "The failures before the fix: the laptop's clock steps back"). The bug is on `main`.
 **Depends on:** nothing
 **Blocks:** a pilot. The public bid log is what users and regulators verify (TDD §8.1).

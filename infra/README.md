@@ -166,3 +166,27 @@ risk entirely; that's a B12 decision.
 - **Postgres log (B09d).** Set `log_error_verbosity = terse` in production (a superuser setting, so not a
   migration): a constraint's `DETAIL` can hold row data. The code avoids the one violation a payload could
   reach (a reused trade number), so this is the second line of defence.
+
+## Database host clock (B15, ADR-002)
+
+The database clock decides every bid, deadline and close, and each bid's time goes into the public, permanent
+bid log (TDD §8.1). A bid's time is never earlier than the drop's last bid (B15), so a clock that steps back
+can't put a later bid before an earlier one. But during a step back of Δ the drop's time stands still for up
+to Δ (bids carry the last bid's millisecond), and a close waits up to Δ longer. A step forward of Δ shortens a
+live drop's clock by Δ, and no rule in the code can catch that. So the production database host must
+**slew its clock, never step it**, while drops run:
+
+- **chrony**, with `makestep` limited to boot (`makestep 1.0 3`: step only in the first three updates). Never
+  `makestep 1 -1` (always step). Not `systemd-timesyncd`, which steps large offsets. No `ntpdate`,
+  `date -s` or `hwclock --hctosys` on a running database host.
+- **One time source policy** for the database, the API, the engine and the gateway hosts. Pick one leap-second
+  handling (`leapsecmode slew`, or a leap-smearing source) and use it everywhere: don't mix smeared and
+  unsmeared sources.
+- **VMs:** a live migration or a resume from suspend can step the guest clock. Use the hypervisor's PTP clock
+  (`refclock PHC /dev/ptp0` in chrony) where the platform has one, and schedule migrations outside live drops.
+- **Alert on a step:** chronyd logs `System clock wrong by …` / `System clock was stepped by …`; alert on
+  either. Also alert when `chronyc tracking` shows `System time` more than 50 ms off, or the host is not
+  synchronised.
+- **Alert in the app:** any `bids.clock_behind` log line (or `BidTimings.clock_behind_ms > 0`, once B12 exports
+  it) means the database clock went back during a drop. Its `behind_ms` is the size of the step. B12 wires the
+  alert.

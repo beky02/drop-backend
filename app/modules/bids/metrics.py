@@ -22,6 +22,9 @@ class BidTimings:
     tx_ms: float  # BEGIN → COMMIT (or rollback) returned, lock wait included
     lock_wait_ms: float | None  # waiting for the drop row (None if the tx never got that far)
     hold_ms: float | None  # drop row held: lock acquired → COMMIT/rollback returned
+    # B15: how far the DB clock was behind the drop's last bid (or its start), in ms; the bid took that time
+    # instead (ADR-002). 0 when it wasn't, or when the tx never read the clock.
+    clock_behind_ms: int = 0
 
 
 Observer = Callable[[BidTimings], None]

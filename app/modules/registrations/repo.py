@@ -34,14 +34,20 @@ _SET_ENTRY: Final = text(
 _DELETE: Final = text("DELETE FROM registrations WHERE drop_id = :d AND user_id = :u")
 # B06: the bid path. `bids_used = :n` only from `:n - 1` (counters only grow: 0003 guard); a token bid adds no
 # money to `spent_santim` (balance fee 0).
-# Always one row: the DB clock (the bid's `now`) and the locked registration, if any. The caller holds the
-# drop `FOR UPDATE`, and every other writer of this row takes the drop lock first (joins `FOR SHARE`, the
-# engine `FOR UPDATE`), so this lock never waits: the clock is read under the drop lock, after it was granted.
+# Always one row: the DB clock, the locked registration, if any, and the drop's last bid time (B15: the bid's
+# `now` is never earlier, ADR-002). The caller holds the drop `FOR UPDATE`, and every other writer of this row
+# takes the drop lock first (joins `FOR SHARE`, the engine `FOR UPDATE`), so this lock never waits: the clock
+# is read under the drop lock, after it was granted. The last bid comes from this statement's snapshot,
+# taken after the drop lock was granted, so it sees every committed bid (not the drop's `FOR UPDATE`
+# statement: after a lock wait Postgres re-reads the locked row, but a subquery there keeps the snapshot from
+# before the wait). One probe of `UNIQUE (drop_id, seq)`, backwards.
 _LOCK_FOR_BID: Final = text(
     "WITH r AS (SELECT bids_used, spent_santim, entry_fee_santim, status FROM registrations "
     "WHERE drop_id = :d AND user_id = :u FOR UPDATE) "
     "SELECT date_trunc('milliseconds', clock_timestamp()) AS now, r.bids_used, r.spent_santim, "
-    "r.entry_fee_santim, r.status FROM (SELECT 1) AS one LEFT JOIN r ON true"
+    "r.entry_fee_santim, r.status, "
+    "(SELECT b.accepted_at FROM bids b WHERE b.drop_id = :d ORDER BY b.seq DESC LIMIT 1) AS last_bid_at "
+    "FROM (SELECT 1) AS one LEFT JOIN r ON true"
 )
 _RECORD_BID: Final = text(
     "UPDATE registrations SET bids_used = :n, spent_santim = spent_santim + :fee "

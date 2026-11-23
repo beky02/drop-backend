@@ -21,8 +21,12 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
 **The locked transaction** (`tx()`, `lock_timeout` 2 s). Ten round trips while the drop row is held:
 1. The stored answer for (user, key), with the DB clock as `received_at` → replay it, or 422 for another body.
 2. `drops.lock_for_bid` (`FOR UPDATE`); 404 for missing/DRAFT.
-3. `registrations.lock_for_bid` (`FOR UPDATE`) + the DB clock in the same statement: the bid's one `now`.
-   Nobody else can hold that registration while the drop is locked, so it never waits.
+3. `registrations.lock_for_bid` (`FOR UPDATE`) + the DB clock and the drop's last bid time in the same
+   statement. The bid's one `now` is `core.clock.bid_now`: the later of the clock and the last bid's time
+   (`started_at` before the first bid; B15, ADR-002), so times along the chain never go down. After a step back
+   of the database clock the drop's time stands still (bids carry the last bid's millisecond) until the clock
+   catches up; `BidTimings.clock_behind_ms` and a `bids.clock_behind` log line (after the transaction) say by
+   how much. Nobody else can hold that registration while the drop is locked, so it never waits.
 4. `core.bidding.check_drop`, `check_member`, then `limits.read_for_bid` (one unlocked read of `user_limits`,
    B04 decision 4) and `BidLimits.check_play(now)`.
 5. Token bid: `FREE_TOKENS_ENABLED` uncached, `free_tokens.use_one` (`SKIP LOCKED`, earliest expiry). None

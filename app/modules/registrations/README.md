@@ -36,9 +36,11 @@ debit.
 `entry_key`.
 
 **Bids** (B06, called by `modules/bids`):
-- `lock_for_bid(conn, drop_id, user_id) -> (MemberForBid, now)`: the registration `FOR UPDATE` and the DB clock
-  in one statement, under the caller's drop lock (nobody else can hold the row then, so it never waits). A
-  missing or REFUNDED registration → `registered=False`.
+- `lock_for_bid(conn, drop_id, user_id) -> (MemberForBid, clock, last_bid_at)`: the registration `FOR UPDATE`,
+  the DB clock and the drop's last bid time (B15: the bid's `now` is never earlier) in one statement, under the
+  caller's drop lock (nobody else can hold the row then, so it never waits). The statement starts after the
+  drop lock was granted, so its snapshot has every committed bid. A missing or REFUNDED registration →
+  `registered=False`.
 - `record_bid(conn, drop_id, user_id, bid_number, balance_fee)`: `bids_used = bid_number` (only from
   `bid_number - 1`), `spent_santim += balance_fee` (0 for a token bid: the `registration_spent_mismatch`
   invariant counts BALANCE bids only).
