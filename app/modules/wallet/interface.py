@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from app.modules.wallet.repo import WalletBusyError
 from app.modules.wallet.service import (
     CAPPED_CREDIT_TYPES,
     CREDIT_TYPES,
@@ -40,6 +41,7 @@ __all__ = [
     "LedgerType",
     "RefType",
     "SpendResult",
+    "WalletBusyError",
     "credit",
     "debit",
     "entry_for_key",

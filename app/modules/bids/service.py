@@ -249,7 +249,7 @@ async def _accept(
             savepoint=False,  # any error rolls this whole transaction back
             fresh_key=True,  # bid_id is a uuid7 made just above
             # the drop is held: the bidder's own busy wallet is their 503, never the others' wait
-            lock_wait_ms=BID_WALLET_WAIT_MS,
+            wallet_wait_ms=BID_WALLET_WAIT_MS,
         )
         if paid.entry.replayed:  # pragma: no cover - bid ids are fresh uuid7s
             raise RuntimeError("bid ledger key already booked")
