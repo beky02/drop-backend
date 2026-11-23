@@ -12,6 +12,7 @@ from typing import Any, cast
 
 import pytest
 from arq.connections import ArqRedis
+from arq.cron import cron
 from arq.worker import Worker, func, get_kwargs
 
 from app.entrypoints.worker import WorkerSettings
@@ -19,6 +20,13 @@ from app.entrypoints.worker import WorkerSettings
 pytestmark = pytest.mark.slow
 
 MARKER = "TRADE-7f3c9a"  # what a payload would carry: a trade number
+XFAIL = pytest.mark.xfail(strict=True, reason="B09d review finding 1: fixed by the next commit")
+CRON_RAN: list[str] = []
+
+
+async def cron_probe(ctx: dict[Any, Any]) -> None:  # module level: its cron name is `cron:cron_probe`
+    CRON_RAN.append("cron")
+
 
 BAD = [
     b'{"f":[]}',
@@ -46,10 +54,11 @@ async def _pool(redis_url: str) -> ArqRedis:
     return pool
 
 
-async def _run(pool: ArqRedis, *functions: Any) -> None:
+async def _run(pool: ArqRedis, *functions: Any, cron_jobs: list[Any] | None = None) -> None:
     serializer, deserializer = _serializers()
     worker = Worker(
         functions=list(functions),
+        cron_jobs=cron_jobs,
         redis_pool=pool,
         job_serializer=serializer,
         job_deserializer=deserializer,
@@ -81,6 +90,16 @@ async def test_bad_entries_are_discarded_and_jobs_run(redis_url: str) -> None:
     assert ran == ["job", "job"]
     assert [key for n in range(len(BAD)) if await pool.exists(key := f"arq:job:bad{n}")] == []
     assert await pool.zcard("arq:queue") == 0
+    await pool.aclose()
+
+
+@XFAIL
+async def test_cron_jobs_still_run(redis_url: str) -> None:
+    """Review finding 1: the queue's checks must let arq's own cron jobs through, as the worker runs them."""
+    CRON_RAN.clear()
+    pool = await _pool(redis_url)
+    await _run(pool, cron_jobs=[cron(cron_probe, second={0}, run_at_startup=True, unique=True)])
+    assert CRON_RAN == ["cron"]
     await pool.aclose()
 
 
