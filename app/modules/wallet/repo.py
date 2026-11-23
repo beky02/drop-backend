@@ -186,7 +186,8 @@ async def set_balance(conn: AsyncConnection, user_id: uuid.UUID, balance: int, v
 # and the bid fee refunds (ref = each bid). Filtered by user first, so the (user_id, created_at) index serves
 # it.
 _DROP_REFUNDS: Final = text(
-    "SELECT user_id, sum(amount_santim) AS santim FROM ledger_entries WHERE user_id = ANY(:users) AND ("
+    "SELECT user_id, sum(amount_santim)::bigint AS santim FROM ledger_entries "
+    "WHERE user_id = ANY(:users) AND ("
     "(type = 'ENTRY_FEE_REFUND' AND ref_type = 'REGISTRATION' AND ref_id = :d) "
     "OR (type = 'DROP_CANCEL_REFUND' AND ref_type = 'BID' AND ref_id = ANY(:bids))) GROUP BY user_id"
 )

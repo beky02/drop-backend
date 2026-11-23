@@ -319,6 +319,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "not_before",
         "expires_at",
         "lease_until",
+        "lease_token",
         "tries",
         "last_error",
         "provider_ref",

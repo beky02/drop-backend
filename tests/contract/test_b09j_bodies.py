@@ -114,7 +114,8 @@ async def _walk(api: ApiRig, body: bytes, content_type: str | None) -> dict[str,
     """Every JSON operation of the running app, without a session and with the one it takes."""
     schema = (await api.client.get("/openapi.json")).json()
     session = await api.consented_session()
-    with_session = {"bearer": api.write_headers(session), "adminBearer": api.admin_headers("ADMIN")}
+    # OPS: allowed on every admin JSON route (B10's call desk refuses ADMIN, plan D4)
+    with_session = {"bearer": api.write_headers(session), "adminBearer": api.admin_headers("OPS")}
     out: dict[str, Answer] = {}
     for method, path in json_operations(schema):
         takes = scheme(schema, method, path)

@@ -3,9 +3,11 @@
 Non-critical jobs only (reconciliation, SMS/push, nightly invariants, daily hash, claim reminders).
 Clock-critical work lives in the engine, which never depends on Redis.
 
-B10: `notifications_tick` every 5 s (reminders, the `drops` topic read from the outbox table, sending),
-`forfeit_expired_claims` every minute (the 14-day deadline), `purge_claim_contacts` daily (90 days). Rows
-carry their own state, so a missed or overlapping run is harmless (`unique`, leases, row locks).
+B10: `notifications_tick` every 5 s (reminders, the `drops` topic read from the outbox table),
+`send_notifications` every 5 s (sending), `forfeit_expired_claims` every minute (the 14-day deadline),
+`purge_claim_contacts` daily (90 days). Rows carry their own state, so a missed or overlapping run is harmless
+(leases, row locks, the cursor's SKIP LOCKED). arq's `unique` keys a cron run by its scheduled time, so it
+does not stop a slow run from overlapping the next one (B10 concurrency review M2).
 
 B09 payments (ADR-015, ADR-016): reconciliation (every minute), credits of payments waiting for room (every
 10 s) and the daily settlement reconcile. Each is safe to overlap (leases, row locks), and nothing is enqueued
@@ -37,7 +39,8 @@ from app.modules.claims.interface import forfeit_expired, purge_contacts
 from app.modules.free_tokens.interface import grant_daily_batch
 from app.modules.invariants.interface import check_all, report
 from app.modules.notifications.interface import NotifyConfig
-from app.modules.notifications.interface import tick as notify_tick
+from app.modules.notifications.interface import fan_out as notify_fan_out
+from app.modules.notifications.interface import send as notify_send
 from app.modules.topups.interface import credit_waiting, reconcile, settle_accounts, watch_unverified
 from app.shared.config import get_settings
 from app.shared.db import assert_deployment_env, create_engine, db_now_ms, snapshot, tx
@@ -234,15 +237,21 @@ async def watch_webhook_growth(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -
 
 
 async def notifications_tick(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
-    """B10, every 5 s: reminders, drop events from the outbox, then sending. Logs counts and error types only
-    (never a number, an open id or a text)."""
-    result = await notify_tick(ctx["jobs_engine"], ctx["sms"], ctx["push"], ctx["notify_config"])
-    sent = result.send
-    if result.reminders or result.events or sent.sent or sent.retried or sent.failed or sent.expired:
+    """B10, every 5 s: reminders, then the `drops` topic from the outbox (a tick that overlaps the next one is
+    harmless: the second skips the events step). Logs counts only."""
+    reminders, events = await notify_fan_out(ctx["jobs_engine"], ctx["notify_config"])
+    if reminders or events:
+        log.info("notifications_queued", reminders=reminders, events=events)
+    return reminders + events
+
+
+async def send_notifications(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """B10, every 5 s: one send pass (its own job, with a timeout longer than a lease). Logs counts and error
+    types only (never a number, an open id or a text)."""
+    sent = await notify_send(ctx["jobs_engine"], ctx["sms"], ctx["push"], ctx["notify_config"])
+    if sent.sent or sent.retried or sent.failed or sent.expired:
         log.info(
-            "notifications_tick",
-            queued_reminders=result.reminders,
-            queued_events=result.events,
+            "notifications_sent",
             sent=sent.sent,
             retried=sent.retried,
             failed=sent.failed,
@@ -290,6 +299,7 @@ async def startup(ctx: dict[str, Any]) -> None:
         batch=settings.notify_send_batch,
         lease_s=settings.notify_lease_s,
         cursor_lag_s=settings.notify_cursor_lag_s,
+        send_timeout_s=settings.notify_send_timeout_s,
     )
     ctx["jobs_engine"] = create_engine(
         settings.database_url,
@@ -332,6 +342,7 @@ class WorkerSettings:
         reconcile_settlement,
         watch_webhook_growth,
         notifications_tick,
+        send_notifications,
         forfeit_expired_claims,
         purge_claim_contacts,
     ]
@@ -353,6 +364,14 @@ class WorkerSettings:
             run_at_startup=True,
             unique=True,
             timeout=60,
+            max_tries=1,
+        ),
+        # a pass ends inside its lease (settings check); the timeout only ends a pass that hangs
+        cron(
+            send_notifications,
+            second=set(range(2, 60, 5)),
+            unique=True,
+            timeout=get_settings().notify_lease_s + 30,
             max_tries=1,
         ),
         cron(forfeit_expired_claims, second={30}, unique=True, timeout=120, max_tries=1),

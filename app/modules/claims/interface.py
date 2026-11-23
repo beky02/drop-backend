@@ -11,10 +11,13 @@ from app.modules.claims.service import (
     admin_update,
     call_queue,
     claim_json,
+    current_view,
     forfeit_expired,
     log_attempt,
     purge_contacts,
     queue_json,
+    stored_json,
+    with_personal,
 )
 
 __all__ = [
@@ -27,8 +30,11 @@ __all__ = [
     "admin_update",
     "call_queue",
     "claim_json",
+    "current_view",
     "forfeit_expired",
     "log_attempt",
     "purge_contacts",
     "queue_json",
+    "stored_json",
+    "with_personal",
 ]

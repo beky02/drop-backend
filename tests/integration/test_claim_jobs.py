@@ -5,6 +5,8 @@ Time is moved back as the superuser (the deadline, `finished_at`); the jobs deci
 
 from __future__ import annotations
 
+import json
+import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
 
@@ -29,6 +31,7 @@ from tests._claims import (
 )
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
+from tests._notify import invariants_clean
 
 pytestmark = pytest.mark.slow
 
@@ -67,6 +70,7 @@ async def test_forfeit_unclaimed_after_14_days(rig: ApiRig, clean_db: DbUrls) ->
     assert await forfeit_expired(rig.engine) == 0  # once
     view = (await rig.client.get(won.url(), headers=won.winner.headers())).json()
     assert view["status"] == "FORFEITED" and view["contactPhone"] is None
+    await invariants_clean(clean_db)
 
 
 async def test_forfeit_unreachable_after_14_days(rig: ApiRig, clean_db: DbUrls) -> None:
@@ -150,6 +154,7 @@ async def test_purge_90_days_after_delivery(rig: ApiRig, clean_db: DbUrls) -> No
         {"after": "90 days"},
     )
     assert PHONE not in str([a.data for a in audit])
+    await invariants_clean(clean_db)
 
 
 async def test_purge_90_days_after_forfeit(rig: ApiRig, clean_db: DbUrls) -> None:
@@ -180,3 +185,42 @@ async def test_purged_claim_reads_null(rig: ApiRig, clean_db: DbUrls) -> None:
     await purge_contacts(rig.engine)
     view = (await rig.client.get(won.url(), headers=won.winner.headers())).json()
     assert view["contactPhone"] is None and view["status"] == "FORFEITED"
+
+
+async def test_replay_after_the_purge_has_no_phone(rig: ApiRig, clean_db: DbUrls) -> None:
+    """Security review H2: the key kept no phone, and a replay reads it now: deleted."""
+    won = await awarded_drop(rig, losers=0)
+    key = uuid.uuid4()
+    first = await claim(rig, won, key=key)
+    assert first.json()["contactPhone"] == PHONE
+    await patch(rig, won, {"status": "FORFEITED", "reason": "winner declined the prize"})
+    await finished_back(clean_db.admin, won.drop_id, timedelta(days=91))
+    assert await purge_contacts(rig.engine) == 1
+    again = await claim(rig, won, key=key)
+    assert again.status_code == 200 and again.json()["contactPhone"] is None
+    async with rig.engine.connect() as conn:
+        kept = [
+            r[0] if isinstance(r[0], str) else json.dumps(r[0])
+            for r in await conn.execute(text("SELECT response_json FROM idempotency_keys"))
+        ]
+    assert kept and not any(PHONE in body for body in kept)
+
+
+async def test_a_busy_claim_doesnt_stop_the_forfeit_run(
+    rig: ApiRig, clean_db: DbUrls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ledger review L5: one lock timeout skips that drop for this minute; the others are forfeited."""
+    import app.modules.claims.service as claims_service
+
+    busy = await awarded_drop(rig, losers=0, prefix="Busy")
+    free = await awarded_drop(rig, losers=0, prefix="Free")
+    for won in (busy, free):
+        await deadline_passed(clean_db.admin, won.drop_id)
+    monkeypatch.setattr(claims_service, "LIFECYCLE_LOCK_TIMEOUT_MS", 200)
+    async with rig.engine.connect() as holder:
+        await holder.begin()
+        await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": busy.drop_id})
+        assert await forfeit_expired(rig.engine) == 1
+        await holder.rollback()
+    assert (await _row(rig, free))[1] == "FORFEITED" and (await _row(rig, busy))[1] == "UNCLAIMED"
+    assert await forfeit_expired(rig.engine) == 1  # the next run gets it

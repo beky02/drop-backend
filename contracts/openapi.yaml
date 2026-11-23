@@ -951,9 +951,11 @@ paths:
         The first call confirms the details: the recipient name is copied from the account's telebirr KYC name (it is
         checked against an ID at handover) and `contactPhone` is the number the call desk will call (it may differ
         from the account's number) → DETAILS_CONFIRMED (E2). Later calls change the contact phone while the status
-        is DETAILS_CONFIRMED, CALLING, CALLBACK_REQUESTED or UNREACHABLE; a new number while UNREACHABLE also asks
-        for a call (CALLBACK_REQUESTED). From DELIVERY_AGREED on, the number can only be changed on the phone with
-        the call desk. Not after `claimDeadline`. A retry with the same Idempotency-Key returns the stored response.
+        is DETAILS_CONFIRMED, CALLING, CALLBACK_REQUESTED or UNREACHABLE; a call while UNREACHABLE (a new number or
+        the same one) also asks for a call (CALLBACK_REQUESTED). From DELIVERY_AGREED on, the number can only be
+        changed on the phone with the call desk. Not after `claimDeadline`. A retry with the same Idempotency-Key
+        returns the stored response, with `recipientName`, `contactPhone` and `agreedSlot.place` as they are now
+        (the server doesn't keep personal data with the key: after the 90-day deletion they are empty).
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -966,8 +968,8 @@ paths:
               properties:
                 contactPhone:
                   type: string
-                  pattern: "^\\+251[79]\\d{8}$"
-                  description: An Ethiopian mobile number in E.164 form (+2519… or +2517…)
+                  pattern: "^\\+251[79][0-9]{8}$"
+                  description: An Ethiopian mobile number in E.164 form (+2519… or +2517…), ASCII digits
       responses:
         "200":
           description: Claim
@@ -1005,7 +1007,8 @@ paths:
       description: >-
         From UNREACHABLE or CALLING → CALLBACK_REQUESTED: the call desk calls again, and two more unanswered calls are
         needed before the claim is UNREACHABLE again. While DETAILS_CONFIRMED or CALLBACK_REQUESTED a call is already
-        due: 200 with nothing changed. Not after `claimDeadline`. Takes no body.
+        due: 200 with nothing changed. Not after `claimDeadline`. Takes no body. A retry with the same
+        Idempotency-Key returns the stored response, with the personal fields as they are now (see `…/claim`).
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       responses:
         "200":
@@ -1415,9 +1418,10 @@ paths:
         CALLING, CALLBACK_REQUESTED or UNREACHABLE: REACHED and BUSY → CALLING; WRONG_NUMBER → UNREACHABLE; NO_ANSWER →
         UNREACHABLE when this round of calls (since the details were confirmed or the last "call me again") has at
         least two NO_ANSWER attempts after its last REACHED, the first and the last at least 2 hours apart, else
-        CALLING. On entering UNREACHABLE the winner gets an SMS (to the account's own number) and sees G7. In
-        DELIVERY_AGREED or OUT_FOR_DELIVERY the attempt is logged and the status is unchanged. Also after
-        `claimDeadline`.
+        CALLING. From UNREACHABLE, NO_ANSWER and WRONG_NUMBER leave it UNREACHABLE. On entering UNREACHABLE the
+        winner gets an SMS (to the account's own number) and sees G7, once per round. In DELIVERY_AGREED or
+        OUT_FOR_DELIVERY the attempt is logged and the status is unchanged. Also after `claimDeadline`. A retry
+        with the same Idempotency-Key returns the stored response, with the personal fields as they are now.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -1479,7 +1483,9 @@ paths:
         OUT_FOR_DELIVERY; the award and the drop become FULFILLED. **FORFEITED** with `reason`: from any status that
         hasn't ended, UNCLAIMED included; the award and the drop become FORFEITED. Also after `claimDeadline`. Every
         change is audited (without the place or the phone). While the `PRIZE_FULFILLMENT_ENABLED` flag is OFF (the
-        default), OUT_FOR_DELIVERY and DELIVERED answer 409 FLAG_OFF.
+        default), OUT_FOR_DELIVERY answers 409 FLAG_OFF: no real prize ships. Recording the delivery of a prize
+        already OUT_FOR_DELIVERY is allowed with the flag OFF. A retry with the same Idempotency-Key returns the
+        stored response, with the personal fields as they are now.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -1504,8 +1510,8 @@ paths:
                   required: [photoUrl, idChecked]
                   additionalProperties: false
                   properties:
-                    photoUrl: { type: string, format: uri, maxLength: 500, pattern: "^https://" }
-                    idChecked: { type: boolean }
+                    photoUrl: { type: string, format: uri, maxLength: 500, pattern: "^https://\\S+$" }
+                    idChecked: { type: boolean, const: true, description: The recipient's ID matched the KYC name }
                 reason:
                   type: string
                   minLength: 5
@@ -1531,16 +1537,17 @@ paths:
         "409":
           description: >-
             INVALID_STATE (the status doesn't allow it, or DELIVERY_AGREED without a REACHED attempt in this round) |
-            FLAG_OFF (OUT_FOR_DELIVERY or DELIVERED while PRIZE_FULFILLMENT_ENABLED is OFF: no real prize ships).
-            Nothing was changed.
+            FLAG_OFF (OUT_FOR_DELIVERY while PRIZE_FULFILLMENT_ENABLED is OFF: no real prize ships; checked after the
+            404). Nothing was changed.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
           description: >-
             VALIDATION (dropId is not a UUID, a field missing for the status or sent with another one, `idChecked`
-            false, a photo URL that isn't https, a reason that is too short or holds personal data, a missing or
-            malformed Idempotency-Key, or the key was used for a different request)
+            false, a photo URL that isn't https, a place with control or formatting characters, a reason that is too
+            short or holds personal data, a missing or malformed Idempotency-Key, or the key was used for a
+            different request)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }

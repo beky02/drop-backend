@@ -17,10 +17,11 @@ from typing import Any, Final
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.shared.outbox import DROPS_TOPIC
-
+# `topic = 'drops'` as a literal (= DROPS_TOPIC, tested): a generic plan for `topic = :t` couldn't prove that
+# the partial index applies (B10 concurrency review L5)
 _AFTER: Final = text(
-    "SELECT id, payload, created_at FROM outbox WHERE topic = :t AND id > :after ORDER BY id LIMIT :limit"
+    "SELECT id, payload, created_at FROM outbox WHERE topic = 'drops' AND id > :after "
+    "ORDER BY id LIMIT :limit"
 )
 
 
@@ -32,7 +33,7 @@ class OutboxEvent:
 
 
 async def drops_events_after(conn: AsyncConnection, after_id: int, limit: int) -> list[OutboxEvent]:
-    rows = await conn.execute(_AFTER, {"t": DROPS_TOPIC, "after": after_id, "limit": limit})
+    rows = await conn.execute(_AFTER, {"after": after_id, "limit": limit})
     out: list[OutboxEvent] = []
     for r in rows:
         payload = r.payload if isinstance(r.payload, dict) else json.loads(r.payload)

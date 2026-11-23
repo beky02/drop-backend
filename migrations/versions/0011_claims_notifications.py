@@ -10,9 +10,14 @@ Create Date: 2026-11-23
   after the claim ended (`finished_at`, set when it becomes DELIVERED or FORFEITED); `round_started_at` marks the
   current round of calls. `prize_claims_guard` mirrors `core.claims.ALLOWED_TRANSITIONS`: a claim starts
   DETAILS_CONFIRMED, `drop_id` and `recipient_name` never change, the phone changes only before a delivery is
-  agreed, and an ended claim changes only by the purge. The app role loses DELETE (granted in 0001 for a purge
-  that would have destroyed the delivery record), and `drop_readonly` can't read `contact_phone` or
-  `agreed_slot` (the address).
+  agreed, and an ended claim changes only by the purge. `finished_at` and `delivered_at` are the DB clock of
+  the transaction that ends the claim (so the 90 days can't be faked). OUT_FOR_DELIVERY needs
+  `PRIZE_FULFILLMENT_ENABLED` (plan D16, ADR-009's `require_feature_flag`). The app role loses DELETE (granted in
+  0001 for a purge that would have destroyed the delivery record).
+- **What `drop_readonly` reads** (B10 security review): of a claim only its status columns (not the phone, the
+  name, the address or the proof); of a call attempt not the note; of `admin_idempotency_keys` not the stored
+  response or the request hash (they hold claims); of `idempotency_keys` not the request hash (a claim's is a
+  hash of the contact phone, which can be brute-forced).
 - **`awards`**: `fulfilment_status` gets its values (UNCLAIMED → CLAIMED → FULFILLED, UNCLAIMED/CLAIMED →
   FORFEITED: `core.claims.AWARD_TRANSITIONS`), and the rest of an award never changes.
 - **Notifications** (plan §2.2): `notifications` (one row per user, kind, channel and reference; no text and no
@@ -40,10 +45,9 @@ KINDS = (
 FANOUT_KINDS = "'REMINDER_15M','REMINDER_1M','RESULT','POSTPONED','CANCELLED','NEW_DROP'"
 SKIP_REASONS = "'OPTED_OUT','CAP','USER_INACTIVE','DROP_NOT_SCHEDULED','NO_CHANNEL'"
 # What drop_readonly may read of a claim: not the phone, not the address (`agreed_slot`).
-CLAIM_READ_COLUMNS = (
-    "drop_id, recipient_name, status, delivered_at, proof, updated_at, round_started_at, finished_at, "
-    "contact_purged_at"
-)
+CLAIM_READ_COLUMNS = "drop_id, status, delivered_at, updated_at, round_started_at, finished_at, contact_purged_at"
+ATTEMPT_READ_COLUMNS = "id, drop_id, agent_id, attempted_at, outcome"
+ADMIN_KEY_READ_COLUMNS = "admin_id, key, status_code, created_at"
 FUNCTIONS = ("guard_prize_claim", "guard_award", "guard_notification", "guard_notification_cursor")
 RETENTION = "interval '2160 hours'"  # 90 days of 24 h (core.claims.CONTACT_RETENTION_MS)
 
@@ -89,6 +93,14 @@ UPGRADE: tuple[str, ...] = (
       THEN
         RAISE EXCEPTION 'this prize claim column never changes' USING ERRCODE = 'check_violation';
       END IF;
+      -- the end of a claim is now (the 90-day purge counts from it): never a time the app picked
+      IF (OLD.finished_at IS NULL AND NEW.finished_at IS NOT NULL
+          AND NEW.finished_at NOT BETWEEN transaction_timestamp() - interval '1 second' AND clock_timestamp())
+         OR (OLD.delivered_at IS NULL AND NEW.delivered_at IS NOT NULL
+          AND NEW.delivered_at NOT BETWEEN transaction_timestamp() - interval '1 second' AND clock_timestamp())
+      THEN
+        RAISE EXCEPTION 'a claim ends at the database clock' USING ERRCODE = 'check_violation';
+      END IF;
       IF NEW.status IS DISTINCT FROM OLD.status AND NOT (
            (OLD.status = 'DETAILS_CONFIRMED' AND NEW.status IN ('CALLING','UNREACHABLE','FORFEITED'))
         OR (OLD.status = 'CALLING'
@@ -127,6 +139,10 @@ UPGRADE: tuple[str, ...] = (
     """,
     "CREATE TRIGGER prize_claims_guard BEFORE INSERT OR UPDATE ON prize_claims "
     "FOR EACH ROW EXECUTE FUNCTION guard_prize_claim()",
+    # plan D16: no real prize ships while the flag is OFF (ADR-009: enforced in the database too)
+    "CREATE TRIGGER prize_claims_fulfilment_flag BEFORE UPDATE OF status ON prize_claims FOR EACH ROW "
+    "WHEN (NEW.status = 'OUT_FOR_DELIVERY' AND OLD.status IS DISTINCT FROM NEW.status) "
+    "EXECUTE FUNCTION require_feature_flag('PRIZE_FULFILLMENT_ENABLED')",
     "CREATE INDEX claim_contact_attempts_drop_idx ON claim_contact_attempts (drop_id, attempted_at)",
     "ALTER TABLE claim_contact_attempts ADD CONSTRAINT claim_contact_attempts_note_length "
     "CHECK (note IS NULL OR length(note) BETWEEN 1 AND 500)",
@@ -169,6 +185,7 @@ UPGRADE: tuple[str, ...] = (
       not_before timestamptz NOT NULL,
       expires_at timestamptz NOT NULL,
       lease_until timestamptz,
+      lease_token uuid,
       tries smallint NOT NULL DEFAULT 0 CHECK (tries BETWEEN 0 AND 1000),
       last_error text CHECK (length(last_error) <= 64),
       provider_ref text CHECK (length(provider_ref) <= 200),
@@ -237,6 +254,11 @@ UPGRADE: tuple[str, ...] = (
     "REVOKE DELETE ON prize_claims FROM drop_app",
     "REVOKE SELECT ON prize_claims FROM drop_readonly",
     f"GRANT SELECT ({CLAIM_READ_COLUMNS}) ON prize_claims TO drop_readonly",
+    "REVOKE SELECT ON claim_contact_attempts FROM drop_readonly",
+    f"GRANT SELECT ({ATTEMPT_READ_COLUMNS}) ON claim_contact_attempts TO drop_readonly",
+    "REVOKE SELECT ON admin_idempotency_keys FROM drop_readonly",
+    f"GRANT SELECT ({ADMIN_KEY_READ_COLUMNS}) ON admin_idempotency_keys TO drop_readonly",
+    "REVOKE SELECT (request_hash) ON idempotency_keys FROM drop_readonly",
     "REVOKE ALL ON notifications, notice_fanouts, notification_cursor FROM PUBLIC",
     "GRANT SELECT, INSERT, UPDATE ON notifications TO drop_app",
     "GRANT SELECT, INSERT ON notice_fanouts TO drop_app",
@@ -266,6 +288,12 @@ DOWNGRADE: tuple[str, ...] = (
     "DROP INDEX IF EXISTS claim_contact_attempts_drop_idx",
     "DROP TRIGGER IF EXISTS prize_claims_guard ON prize_claims",
     "DROP FUNCTION IF EXISTS guard_prize_claim()",
+    "GRANT SELECT (request_hash) ON idempotency_keys TO drop_readonly",
+    f"REVOKE SELECT ({ADMIN_KEY_READ_COLUMNS}) ON admin_idempotency_keys FROM drop_readonly",
+    "GRANT SELECT ON admin_idempotency_keys TO drop_readonly",
+    f"REVOKE SELECT ({ATTEMPT_READ_COLUMNS}) ON claim_contact_attempts FROM drop_readonly",
+    "GRANT SELECT ON claim_contact_attempts TO drop_readonly",
+    "DROP TRIGGER IF EXISTS prize_claims_fulfilment_flag ON prize_claims",
     f"REVOKE SELECT ({CLAIM_READ_COLUMNS}) ON prize_claims FROM drop_readonly",
     "GRANT SELECT ON prize_claims TO drop_readonly",
     "GRANT DELETE ON prize_claims TO drop_app",

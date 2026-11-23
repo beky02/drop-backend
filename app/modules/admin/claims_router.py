@@ -3,7 +3,8 @@ delivery, delivered, forfeited). B10, TDD §7.1 v1.1, plan D4.
 
 Roles (criterion 4: contact phones are for OPS and SUPPORT only): the queue and attempts OPS and SUPPORT;
 `PATCH` OPS only. Every other role → 403. Writes: Idempotency-Key in the admin scope (`lock_key`, replay,
-store), the claim flow's locks (drop → award → claim), and the audit row last.
+store), the claim flow's locks (drop → award → claim), and the audit row last. The stored response leaves the
+name, the phone and the place out; a replay reads them now (B10 security review H1).
 """
 
 from __future__ import annotations
@@ -24,8 +25,11 @@ from app.modules.claims.interface import (
     admin_update,
     call_queue,
     claim_json,
+    current_view,
     log_attempt,
     queue_json,
+    stored_json,
+    with_personal,
 )
 from app.shared.config import settings_of
 from app.shared.db import db_now_ms, engine_of, snapshot, tx
@@ -46,6 +50,8 @@ async def claims_queue(request: Request, admin: CallDesk) -> JSONResponse:
     async with snapshot(engine_of(request)) as conn:
         now = await db_now_ms(conn)
         rows = await call_queue(conn, now)
+    # not audited (B10 security review L6): a read changes nothing, and agents poll the queue, which would
+    # queue every engine and admin write behind the global audit lock. The log line says who read how many.
     log.info("admin.claims_queue_read", admin_id=str(admin.admin_id), rows=len(rows))  # no phone, no name
     return JSONResponse([queue_json(r) for r in rows])
 
@@ -62,7 +68,8 @@ async def post_attempt(
         await lock_key(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
-            return JSONResponse(stored.body, status_code=stored.status_code)
+            again = with_personal(stored.body, await current_view(conn, drop_id))
+            return JSONResponse(again, status_code=stored.status_code)
         change = await log_attempt(
             conn, admin.admin_id, drop_id, body.outcome, body.note, push_available=push
         )
@@ -78,7 +85,8 @@ async def patch_claim(
         await lock_key(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
-            return JSONResponse(stored.body, status_code=stored.status_code)
+            again = with_personal(stored.body, await current_view(conn, drop_id))
+            return JSONResponse(again, status_code=stored.status_code)
         change = await admin_update(conn, admin.admin_id, drop_id, body.command())
         return await _finish(request, conn, admin, key, req_hash, drop_id, change)
 
@@ -93,7 +101,7 @@ async def _finish(
     change: Change,
 ) -> JSONResponse:
     out = claim_json(change.view, settings_of(request).support_phone)
-    await store(conn, admin.admin_id, key, req_hash, 200, out, scope="admin")
+    await store(conn, admin.admin_id, key, req_hash, 200, stored_json(out), scope="admin")
     if change.audit is not None:
         await audit_write(
             conn,

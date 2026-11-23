@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
-from app.shared.db import create_engine
+from app.shared.db import FLAG_OFF_SQLSTATE, create_engine
 from tests._api import ApiRig
 from tests._claims import (
     PROOF,
@@ -70,7 +70,10 @@ async def _refused(rig: ApiRig, statement: str, params: dict[str, Any], sqlstate
         ("OUT_FOR_DELIVERY", "CALLING"),
     ],
 )
-async def test_claim_status_guard(rig: ApiRig, won: Awarded, start: str, target: str) -> None:
+async def test_claim_status_guard(
+    rig: ApiRig, won: Awarded, clean_db: DbUrls, start: str, target: str
+) -> None:
+    await set_test_flags(clean_db, PRIZE_FULFILLMENT_ENABLED=True)  # the status guard decides, not the flag
     if start == "CALLING":
         await attempt(rig, won, "REACHED")
     if start == "UNREACHABLE":
@@ -79,7 +82,7 @@ async def test_claim_status_guard(rig: ApiRig, won: Awarded, start: str, target:
         await attempt(rig, won, "REACHED")
         await patch(rig, won, {"status": "DELIVERY_AGREED", "agreedSlot": SLOT})
     if start == "OUT_FOR_DELIVERY":
-        async with rig.engine.begin() as conn:  # the flag is a route check; the row change is legal
+        async with rig.engine.begin() as conn:
             await conn.execute(
                 text("UPDATE prize_claims SET status = 'OUT_FOR_DELIVERY' WHERE drop_id = :d"),
                 {"d": won.drop_id},
@@ -192,19 +195,33 @@ async def test_award_back_to_unclaimed_refused(rig: ApiRig, won: Awarded) -> Non
 
 # ---------------------------------------------------------------- criterion 4: the read-only role
 async def test_readonly_role_cannot_select_contact_phone(rig: ApiRig, won: Awarded, clean_db: DbUrls) -> None:
+    """Criterion 4 and the security review (H1, M1, L3, L4): what drop_readonly can't read."""
+    hidden = [
+        ("prize_claims", "contact_phone"),
+        ("prize_claims", "agreed_slot"),
+        ("prize_claims", "recipient_name"),
+        ("prize_claims", "proof"),
+        ("prize_claims", "*"),
+        ("claim_contact_attempts", "note"),
+        ("admin_idempotency_keys", "response_json"),
+        ("admin_idempotency_keys", "request_hash"),
+        ("idempotency_keys", "request_hash"),  # a claim's is a hash of the contact phone
+    ]
     engine = create_engine(clean_db.readonly, pool_size=1, max_overflow=0)
     try:
-        for column in ("contact_phone", "agreed_slot", "*"):
+        for table, column in hidden:
             with pytest.raises(DBAPIError) as caught:
                 async with engine.connect() as conn:
-                    await conn.execute(text(f"SELECT {column} FROM prize_claims"))
-            assert getattr(caught.value.orig, "sqlstate", None) == "42501"
+                    await conn.execute(text(f"SELECT {column} FROM {table}"))
+            assert getattr(caught.value.orig, "sqlstate", None) == "42501", (table, column)
         async with engine.connect() as conn:
-            row = (
-                await conn.execute(
-                    text("SELECT drop_id, status, recipient_name, finished_at FROM prize_claims")
-                )
-            ).one()
+            row = (await conn.execute(text("SELECT drop_id, status, finished_at FROM prize_claims"))).one()
+            await conn.execute(
+                text("SELECT admin_id, key, status_code, created_at FROM admin_idempotency_keys")
+            )
+            await conn.execute(
+                text("SELECT id, drop_id, agent_id, attempted_at, outcome FROM claim_contact_attempts")
+            )
         assert row.drop_id == won.drop_id and row.status == "DETAILS_CONFIRMED"
     finally:
         await engine.dispose()
@@ -229,3 +246,33 @@ async def test_notification_rows_only_move_forward(rig: ApiRig, won: Awarded) ->
 async def test_notification_cursor_never_goes_back(rig: ApiRig) -> None:
     await _app_sql(rig, "UPDATE notification_cursor SET outbox_id = 5", {})
     await _refused(rig, "UPDATE notification_cursor SET outbox_id = 4", {})
+
+
+async def test_out_for_delivery_needs_the_flag_in_the_database(rig: ApiRig, won: Awarded) -> None:
+    """Plan D16 / ADR-009: the flag is enforced by 0011's trigger, not only by the route."""
+    await attempt(rig, won, "REACHED")
+    await patch(rig, won, {"status": "DELIVERY_AGREED", "agreedSlot": SLOT})
+    await _refused(
+        rig,
+        "UPDATE prize_claims SET status = 'OUT_FOR_DELIVERY' WHERE drop_id = :d",
+        {"d": won.drop_id},
+        sqlstate=FLAG_OFF_SQLSTATE,
+    )
+
+
+@pytest.mark.parametrize("column", ["finished_at", "delivered_at"])
+async def test_a_claim_ends_at_the_database_clock(
+    rig: ApiRig, won: Awarded, clean_db: DbUrls, column: str
+) -> None:
+    """Security review L1: the 90 days count from a time the app can't choose."""
+    await set_test_flags(clean_db, PRIZE_FULFILLMENT_ENABLED=True)
+    await attempt(rig, won, "REACHED")
+    await patch(rig, won, {"status": "DELIVERY_AGREED", "agreedSlot": SLOT})
+    await patch(rig, won, {"status": "OUT_FOR_DELIVERY"})
+    other = "delivered_at" if column == "finished_at" else "finished_at"
+    await _refused(
+        rig,
+        f"UPDATE prize_claims SET status = 'DELIVERED', proof = '{{}}'::jsonb, {other} = clock_timestamp(), "
+        f"{column} = clock_timestamp() - interval '100 days' WHERE drop_id = :d",
+        {"d": won.drop_id},
+    )

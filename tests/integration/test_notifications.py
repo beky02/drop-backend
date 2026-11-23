@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -338,7 +339,10 @@ async def test_sender_leases_then_sends(rig: ApiRig) -> None:
 async def test_crash_after_send_resends_after_lease(rig: ApiRig) -> None:
     drop, now = await _one_pending(rig)
     async with tx(rig.engine) as conn:  # a sender leased the row, sent, and died before recording it
-        assert len(await notify_repo.claim_due(conn, now, now + timedelta(seconds=60), 10)) == 1
+        leased = await notify_repo.claim_due(
+            conn, now, now + timedelta(seconds=60), 10, uuid.uuid4(), max_tries=20
+        )
+        assert len(leased) == 1
     sms = sink_sms()
     assert (await send_due(rig.engine, sms, mock_push(), config(push=False), now=now)).sent == 0  # leased
     later = now + timedelta(seconds=61)
@@ -379,3 +383,148 @@ async def test_reminder_for_a_drop_no_longer_scheduled_skipped(rig: ApiRig, clea
     await send_due(rig.engine, sink_sms(), mock_push(), config(), now=now)
     rows = await notification_rows(rig.engine, drop_id=drop)
     assert rows and {(r.status, r.skip_reason) for r in rows} == {("SKIPPED", "DROP_NOT_SCHEDULED")}
+
+
+# ---------------------------------------------------------------- B10 reviews
+async def test_refunds_in_two_drops_each_name_their_own(rig: ApiRig) -> None:
+    """Ledger review L6: one user refunded in two cancelled drops; each notice is that drop's ledger rows."""
+    drops = [await live_drop(rig.engine, entry_fee_santim=1000) for _ in range(2)]
+    [person] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drops[0], 1, entry_fee_santim=1000)
+    from tests._bidders import post_bid, register
+
+    async with tx(rig.engine) as conn:
+        await register(conn, drops[1], person.user_id, 1000, await db_now_ms(conn))
+    assert (await post_bid(rig.client, person, drops[0], 1)).status_code == 201
+    for drop in drops:
+        await rig.two_admins(drop, "cancel", reason="supplier could not deliver the product")
+    await _events(rig)
+    amounts = {
+        r.drop_id: params_of(r)["refundSantim"]
+        for r in await notification_rows(rig.engine, user_id=person.user_id, channel="SMS")
+    }
+    async with rig.engine.connect() as conn:
+        bid_fee = (
+            await conn.execute(text("SELECT fee_santim FROM bids WHERE drop_id = :d"), {"d": drops[0]})
+        ).scalar_one()
+    assert amounts == {drops[0]: 1000 + int(bid_fee), drops[1]: 1000}
+    assert sum(amounts.values()) == await _ledger_refunds(rig, person.user_id)
+
+
+async def test_exhausted_rows_fail_instead_of_looping(rig: ApiRig) -> None:
+    """Concurrency review H1: a row whose tries ran out ends FAILED (it was never leased again forever)."""
+    from app.modules.notifications.service import MAX_TRIES
+
+    drop, due = await _one_pending(rig)
+    async with rig.engine.begin() as conn:
+        await conn.execute(text("UPDATE notifications SET tries = :n"), {"n": MAX_TRIES})
+    result = await send_due(rig.engine, sink_sms(), mock_push(), config(push=False), now=due)
+    assert (result.failed, result.sent) == (1, 0)
+    [row] = await notification_rows(rig.engine, drop_id=drop)
+    assert (row.status, row.last_error) == ("FAILED", "TooManyTries")
+
+
+async def test_a_stale_pass_cannot_record(rig: ApiRig) -> None:
+    """Concurrency review H1: outcomes are recorded only with the lease's token."""
+    drop, now = await _one_pending(rig)
+    stale, fresh = uuid.uuid4(), uuid.uuid4()
+    async with tx(rig.engine) as conn:
+        [row] = await notify_repo.claim_due(conn, now, now + timedelta(seconds=60), 10, stale, max_tries=20)
+    later = now + timedelta(seconds=61)  # the stale pass outlived its lease; another pass leased the row
+    async with tx(rig.engine) as conn:
+        await notify_repo.claim_due(conn, later, later + timedelta(seconds=60), 10, fresh, max_tries=20)
+        await notify_repo.mark_sent(conn, row.id, stale, later, "stale-ref")
+        await notify_repo.retry_at(conn, row.id, stale, later, "Late")
+    [row] = await notification_rows(rig.engine, drop_id=drop)
+    assert (row.status, row.provider_ref, row.lease_token) == ("PENDING", None, fresh)
+
+
+async def test_one_bad_row_never_stalls_the_rest(rig: ApiRig) -> None:
+    """Concurrency review L2: a row that can't be rendered fails alone."""
+    drop, due = await _one_pending(rig)
+    [fan] = [r.user_id for r in await notification_rows(rig.engine, drop_id=drop)]
+    async with tx(rig.engine) as conn:
+        await notify_repo.insert_rows(
+            conn,
+            [
+                notify_repo.NewRow(
+                    uuid.uuid4(),
+                    fan,
+                    drop,
+                    "RESULT_WON",  # always sent by SMS, and its params lack the product: it can't render
+                    "SMS",
+                    uuid.uuid4(),
+                    {"winner": "X"},
+                    False,
+                    due - timedelta(seconds=1),
+                    due + timedelta(days=1),
+                )
+            ],
+        )
+    result = await send_due(rig.engine, sink_sms(), mock_push(), config(push=False), now=due)
+    assert (result.sent, result.failed, result.errors) == (1, 1, {"ValueError": 1})
+
+
+class _SlowSms:
+    async def send_sms(self, msisdn: str, text: str, *, purpose: str, locale: str) -> str:
+        await asyncio.sleep(5)
+        return "never"
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_a_send_has_a_hard_timeout(rig: ApiRig) -> None:
+    """Concurrency review H1: a hanging gateway can't hold a pass past its lease."""
+    _, due = await _one_pending(rig)
+    cfg = replace(config(push=False), send_timeout_s=0.2)
+    started = asyncio.get_running_loop().time()
+    result = await send_due(rig.engine, _SlowSms(), mock_push(), cfg, now=due)
+    assert asyncio.get_running_loop().time() - started < 2
+    assert (result.retried, result.errors) == (1, {"TimeoutError": 1})
+
+
+async def test_a_second_reader_skips_the_events_step(rig: ApiRig) -> None:
+    """Concurrency review M2: the cursor is taken with SKIP LOCKED; a tick that finds it held moves on."""
+    await _fans(rig)
+    drop = await _published(rig)
+    async with rig.engine.connect() as holder:
+        await holder.begin()
+        await holder.execute(text("SELECT 1 FROM notification_cursor FOR UPDATE"))
+        started = asyncio.get_running_loop().time()
+        assert await _events(rig) == 0
+        assert asyncio.get_running_loop().time() - started < 1  # no lock wait
+        await holder.rollback()
+    assert await _events(rig) == 1
+    assert await notification_rows(rig.engine, drop_id=drop)
+
+
+async def test_a_failed_event_neither_blocks_the_others_nor_is_skipped(rig: ApiRig) -> None:
+    """Concurrency review M2 / L2: one event per transaction; the cursor never passes a failed one."""
+    await _fans(rig)
+    async with tx(rig.engine) as conn:
+        await enqueue(
+            conn, DROPS_TOPIC, {"type": "drop.closed", "dropId": str(uuid.uuid4()), "status": "AWARDED"}
+        )
+    drop = await _published(rig)  # after the bad one
+    await _events(rig, lag_s=0)  # every event is old enough for the cursor
+    assert await notification_rows(rig.engine, drop_id=drop)  # handled despite the failure before it
+    async with rig.engine.connect() as conn:
+        cursor = (await conn.execute(text("SELECT outbox_id FROM notification_cursor"))).scalar_one()
+        bad = (await conn.execute(text("SELECT min(id) FROM outbox WHERE topic = 'drops'"))).scalar_one()
+    assert cursor < bad  # it stays before the failed event, which the next tick tries again
+
+
+async def test_a_break_taken_after_the_alert_stops_it(rig: ApiRig, clean_db: DbUrls) -> None:
+    """A deferred alert (23:30 → 07:00) isn't sent to someone who took a break meanwhile."""
+    drop, due = await _one_pending(rig)
+    [fan] = [r.user_id for r in await notification_rows(rig.engine, drop_id=drop)]
+    await superuser_sql(
+        clean_db.admin,
+        "INSERT INTO user_limits (user_id, break_until) VALUES (:u, clock_timestamp() + interval '30 days') "
+        "ON CONFLICT (user_id) DO UPDATE SET break_until = EXCLUDED.break_until",
+        {"u": fan},
+    )
+    result = await send_due(rig.engine, sink_sms(), mock_push(), config(push=False), now=due)
+    assert (result.sent, result.skipped) == (0, 1)
+    [row] = await notification_rows(rig.engine, drop_id=drop)
+    assert (row.status, row.skip_reason) == ("SKIPPED", "OPTED_OUT")

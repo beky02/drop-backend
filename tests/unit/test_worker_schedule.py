@@ -20,6 +20,7 @@ from app.entrypoints.worker import (
     purge_claim_contacts,
     reconcile_settlement,
     reconcile_topups,
+    send_notifications,
     shutdown,
 )
 from app.shared.config import get_settings
@@ -66,6 +67,9 @@ def test_b10_jobs_registered() -> None:
     tick = _job(notifications_tick)
     assert {b - a for a, b in pairwise(_runs(tick, 30))} == {timedelta(seconds=5)}
     assert tick.run_at_startup
+    sender = _job(send_notifications)
+    assert {b - a for a, b in pairwise(_runs(sender, 30))} == {timedelta(seconds=5)}
+    assert sender.timeout_s > get_settings().notify_lease_s  # arq never cuts a pass that is inside its lease
     assert {b - a for a, b in pairwise(_runs(_job(forfeit_expired_claims), 30))} == {timedelta(minutes=1)}
     purge = _runs(_job(purge_claim_contacts), 3)
     assert [(r.hour, r.minute) for r in purge] == [(1, 10)] * 3  # 04:10 in Addis Ababa (UTC+3)

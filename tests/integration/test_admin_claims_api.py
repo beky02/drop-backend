@@ -7,6 +7,7 @@ the 2 h rule and its G7 notice, the full path to DELIVERED (criterion 2).
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -18,6 +19,7 @@ from sqlalchemy import text
 
 from app.shared.logging import configure_logging, get_logger
 from tests._api import ApiRig
+from tests._bidders import live_drop
 from tests._claims import (
     OTHER,
     PHONE,
@@ -36,9 +38,11 @@ from tests._claims import (
     deadline_passed,
     patch,
     patch_raw,
+    superuser_sql,
 )
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
+from tests._notify import invariants_clean
 
 pytestmark = pytest.mark.slow
 
@@ -148,6 +152,9 @@ async def test_contact_phone_not_in_audit_outbox_notifications_or_logs(
                 "SELECT data FROM audit_log",
                 "SELECT payload FROM outbox",
                 "SELECT params FROM notifications",
+                # Idempotency-Key tables are append-only: the purge can't reach them (security review H1/H2)
+                "SELECT response_json FROM idempotency_keys",
+                "SELECT response_json FROM admin_idempotency_keys",
             )
             for r in await conn.execute(text(q))
         ]
@@ -210,7 +217,16 @@ async def test_attempt_logged_with_agent(rig: ApiRig, won: Awarded) -> None:
 
 
 @pytest.mark.parametrize(
-    "note", ["call 0911223344 instead", "+251 911 223 344", "email me at a@b.et", "", "x" * 501]
+    "note",
+    [
+        "call 0911223344 instead",
+        "+251 911 223 344",
+        "email me at a@b.et",
+        "0911O234567",  # a letter for a digit (security review L3)
+        "\u1369\u136a\u136b\u136c\u136d\u136e\u136f\u1370\u1371",  # Ethiopic numerals
+        "",
+        "x" * 501,
+    ],
 )
 async def test_note_with_personal_data_422(rig: ApiRig, won: Awarded, note: str) -> None:
     before = await counts(rig.engine)
@@ -279,6 +295,7 @@ async def test_full_happy_path(rig: ApiRig, won: Awarded, clean_db: DbUrls) -> N
     ]
     winner_view = (await rig.client.get(won.url(), headers=won.winner.headers())).json()
     assert winner_view["status"] == "DELIVERED" and winner_view["attempts"] == 3
+    await invariants_clean(clean_db)
 
 
 @pytest.mark.parametrize(
@@ -366,10 +383,15 @@ async def test_patch_requires_slot_proof_reason(rig: ApiRig, won: Awarded, body:
 async def test_shipping_needs_the_fulfilment_flag(rig: ApiRig, won: Awarded, clean_db: DbUrls) -> None:
     await attempt(rig, won, "REACHED")
     await patch(rig, won, {"status": "DELIVERY_AGREED", "agreedSlot": SLOT})
+    before = await counts(rig.engine)
     resp = await patch_raw(rig, won, {"status": "OUT_FOR_DELIVERY"})
     assert resp.status_code == 409 and resp.json()["code"] == "FLAG_OFF"  # plan D16: the default is OFF
+    assert await counts(rig.engine) == before
     await set_test_flags(clean_db, PRIZE_FULFILLMENT_ENABLED=True)
     assert (await patch(rig, won, {"status": "OUT_FOR_DELIVERY"}))["status"] == "OUT_FOR_DELIVERY"
+    await set_test_flags(clean_db, PRIZE_FULFILLMENT_ENABLED=False)
+    # a prize that is already out may still be recorded as delivered (ledger review L4)
+    assert (await patch(rig, won, {"status": "DELIVERED", "proof": PROOF}))["status"] == "DELIVERED"
 
 
 async def test_admin_forfeit_with_reason(rig: ApiRig, won: Awarded) -> None:
@@ -406,3 +428,70 @@ async def test_admin_same_key_replays(rig: ApiRig, won: Awarded) -> None:
             )
         ).scalar_one()
     assert n == 1
+
+
+async def test_admin_replay_reads_the_personal_fields_now(rig: ApiRig, won: Awarded) -> None:
+    """The key keeps no personal data (security review H1); a replay is the stored answer, them read now."""
+    key = uuid.uuid4()
+    headers = rig.admin_headers("OPS", key=key)
+    body = {"outcome": "BUSY"}
+    first = await rig.client.post(f"/v1/admin/claims/{won.drop_id}/attempts", json=body, headers=headers)
+    assert first.json()["contactPhone"] == PHONE
+    assert (await claim(rig, won, OTHER)).status_code == 200  # the winner changes the number meanwhile
+    again = await rig.client.post(f"/v1/admin/claims/{won.drop_id}/attempts", json=body, headers=headers)
+    assert again.status_code == 200
+    assert again.json() == {**first.json(), "contactPhone": OTHER}
+    async with rig.engine.connect() as conn:
+        stored = (
+            await conn.execute(
+                text("SELECT response_json FROM admin_idempotency_keys WHERE key = :k"), {"k": str(key)}
+            )
+        ).scalar_one()
+    stored = stored if isinstance(stored, dict) else json.loads(stored)
+    assert (stored["contactPhone"], stored["recipientName"]) == (None, "")
+
+
+async def test_a_wrong_id_never_locks_a_live_drop(rig: ApiRig) -> None:
+    """Concurrency review M1: the call desk on a LIVE drop's id answers 404 without waiting for its lock."""
+    live = await live_drop(rig.engine)
+    async with rig.engine.connect() as holder:
+        await holder.begin()
+        await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": live})  # a bid
+        started = time.monotonic()
+        attempts = await rig.client.post(
+            f"/v1/admin/claims/{live}/attempts", json={"outcome": "BUSY"}, headers=rig.admin_headers()
+        )
+        patched = await rig.client.patch(
+            f"/v1/admin/claims/{live}",
+            json={"status": "FORFEITED", "reason": "wrong drop id here"},
+            headers=rig.admin_headers(),
+        )
+        assert (attempts.status_code, patched.status_code) == (404, 404)
+        assert time.monotonic() - started < 1.5  # never waited for the 2 s lock timeout
+        await holder.rollback()
+
+
+async def test_a_clock_behind_the_round_never_moves_it_back(
+    rig: ApiRig, won: Awarded, clean_db: DbUrls
+) -> None:
+    """Concurrency review L1: as if the DB clock stepped back after the round started."""
+    await superuser_sql(
+        clean_db.admin,
+        "UPDATE prize_claims SET round_started_at = clock_timestamp() + interval '1 minute' "
+        "WHERE drop_id = :d",
+        {"d": won.drop_id},
+    )
+    await attempt(rig, won, "REACHED")  # stamped at the round's start, not before it
+    resp = await patch_raw(rig, won, {"status": "DELIVERY_AGREED", "agreedSlot": SLOT})
+    assert resp.status_code == 200, resp.text  # the REACHED call counts in its round
+    async with rig.engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT a.attempted_at, c.round_started_at FROM claim_contact_attempts a "
+                    "JOIN prize_claims c ON c.drop_id = a.drop_id WHERE a.drop_id = :d"
+                ),
+                {"d": won.drop_id},
+            )
+        ).one()
+    assert row.attempted_at >= row.round_started_at

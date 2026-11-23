@@ -88,3 +88,16 @@ def params_of(row: Any) -> dict[str, Any]:
 
 def at(value: datetime) -> str:
     return value.isoformat()
+
+
+async def invariants_clean(urls: Any) -> None:
+    """`check_all` as `drop_readonly` (its column grants are part of what is checked) finds nothing."""
+    from app.modules.invariants.interface import check_all
+    from app.shared.db import create_engine, snapshot
+
+    engine = create_engine(urls.readonly, pool_size=1, max_overflow=0)
+    try:
+        async with snapshot(engine) as conn:
+            assert await check_all(conn) == []
+    finally:
+        await engine.dispose()

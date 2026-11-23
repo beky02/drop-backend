@@ -47,31 +47,40 @@ _MARKETING_COUNTS: Final = text(
     "SELECT user_id, count(*) AS n FROM notifications WHERE marketing AND user_id = ANY(:users) "
     "AND created_at > :since AND status IN ('PENDING','SENT') GROUP BY user_id"
 )
-_CURSOR: Final = text("SELECT outbox_id FROM notification_cursor FOR UPDATE")
+# SKIP LOCKED: a second reader gets no row and skips its step instead of waiting (B10 concurrency review M2)
+_CURSOR: Final = text("SELECT outbox_id FROM notification_cursor FOR UPDATE SKIP LOCKED")
 _SET_CURSOR: Final = text("UPDATE notification_cursor SET outbox_id = :id WHERE outbox_id < :id")
-# The sender. A row is due while PENDING, past `not_before` and not leased (or its lease ran out: a crashed
-# sender). `SKIP LOCKED` lets two senders split the work.
+# The sender. A row is due while PENDING, past `not_before`, under its tries and not leased (or its lease ran
+# out: a crashed sender). `SKIP LOCKED` lets two senders split the work.
 _CLAIM_DUE: Final = text(
     "SELECT id, user_id, drop_id, kind, channel, ref_id, params, marketing, expires_at, tries "
-    "FROM notifications WHERE status = 'PENDING' AND not_before <= :now "
+    "FROM notifications WHERE status = 'PENDING' AND not_before <= :now AND tries < :max "
     "AND (lease_until IS NULL OR lease_until <= :now) ORDER BY not_before, id LIMIT :limit "
     "FOR UPDATE SKIP LOCKED"
 )
 _LEASE: Final = text(
-    "UPDATE notifications SET lease_until = :until, tries = tries + 1 "
+    "UPDATE notifications SET lease_until = :until, lease_token = :token, tries = tries + 1 "
     "WHERE id = ANY(:ids) AND status = 'PENDING'"
 )
+# A row whose tries ran out (its sends all failed, or were never recorded) ends FAILED instead of being
+# leased again forever.
+_EXHAUSTED: Final = text(
+    "UPDATE notifications SET status = 'FAILED', last_error = 'TooManyTries', lease_until = NULL "
+    "WHERE status = 'PENDING' AND tries >= :max AND (lease_until IS NULL OR lease_until <= :now)"
+)
+# Outcomes are recorded only by the holder of the lease (its token): a pass that outlived its lease can't
+# undo or repeat what a later pass did.
 _SENT: Final = text(
     "UPDATE notifications SET status = 'SENT', sent_at = :now, provider_ref = :ref, lease_until = NULL "
-    "WHERE id = :id AND status = 'PENDING'"
+    "WHERE id = :id AND status = 'PENDING' AND lease_token = :token"
 )
 _FINISH: Final = text(
     "UPDATE notifications SET status = :status, skip_reason = :skip, last_error = :err, lease_until = NULL "
-    "WHERE id = :id AND status = 'PENDING'"
+    "WHERE id = :id AND status = 'PENDING' AND lease_token = :token"
 )
 _RETRY: Final = text(
     "UPDATE notifications SET not_before = :at, last_error = :err, lease_until = NULL "
-    "WHERE id = :id AND status = 'PENDING'"
+    "WHERE id = :id AND status = 'PENDING' AND lease_token = :token"
 )
 
 
@@ -116,35 +125,48 @@ async def marketing_counts(
     return {r.user_id: int(r.n) for r in rows}
 
 
-async def lock_cursor(conn: AsyncConnection) -> int:
-    return int((await conn.execute(_CURSOR)).scalar_one())
+async def lock_cursor(conn: AsyncConnection) -> int | None:
+    """The cursor, locked until the caller's transaction ends; None while another reader holds it."""
+    value = (await conn.execute(_CURSOR)).scalar_one_or_none()
+    return None if value is None else int(value)
 
 
 async def set_cursor(conn: AsyncConnection, outbox_id: int) -> None:
     await conn.execute(_SET_CURSOR, {"id": outbox_id})
 
 
-async def claim_due(conn: AsyncConnection, now: datetime, until: datetime, limit: int) -> list[Row[Any]]:
-    rows = list((await conn.execute(_CLAIM_DUE, {"now": now, "limit": limit})).all())
+async def fail_exhausted(conn: AsyncConnection, now: datetime, max_tries: int) -> int:
+    return int((await conn.execute(_EXHAUSTED, {"now": now, "max": max_tries})).rowcount)
+
+
+async def claim_due(
+    conn: AsyncConnection, now: datetime, until: datetime, limit: int, token: uuid.UUID, *, max_tries: int
+) -> list[Row[Any]]:
+    rows = list((await conn.execute(_CLAIM_DUE, {"now": now, "limit": limit, "max": max_tries})).all())
     if rows:
-        await conn.execute(_LEASE, {"ids": [r.id for r in rows], "until": until})
+        await conn.execute(_LEASE, {"ids": [r.id for r in rows], "until": until, "token": token})
     return rows
 
 
-async def mark_sent(conn: AsyncConnection, row_id: uuid.UUID, now: datetime, provider_ref: str) -> None:
-    await conn.execute(_SENT, {"id": row_id, "now": now, "ref": provider_ref[:200]})
+async def mark_sent(
+    conn: AsyncConnection, row_id: uuid.UUID, token: uuid.UUID, now: datetime, provider_ref: str
+) -> None:
+    await conn.execute(_SENT, {"id": row_id, "token": token, "now": now, "ref": provider_ref[:200]})
 
 
 async def finish(
     conn: AsyncConnection,
     row_id: uuid.UUID,
+    token: uuid.UUID,
     status: str,
     *,
     skip: str | None = None,
     error: str | None = None,
 ) -> None:
-    await conn.execute(_FINISH, {"id": row_id, "status": status, "skip": skip, "err": error})
+    await conn.execute(_FINISH, {"id": row_id, "token": token, "status": status, "skip": skip, "err": error})
 
 
-async def retry_at(conn: AsyncConnection, row_id: uuid.UUID, at: datetime, error: str) -> None:
-    await conn.execute(_RETRY, {"id": row_id, "at": at, "err": error})
+async def retry_at(
+    conn: AsyncConnection, row_id: uuid.UUID, token: uuid.UUID, at: datetime, error: str
+) -> None:
+    await conn.execute(_RETRY, {"id": row_id, "token": token, "at": at, "err": error})

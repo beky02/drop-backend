@@ -344,10 +344,11 @@ async def product_names(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> lis
 
 # ------------------------------------------------------------------ B10: claims and notifications
 # The claim flow's drop lock (rule 3: drop → award → claim). Only AWARDED / FULFILLED / FORFEITED drops have
-# an award, and they take no bids, so this never waits on the bid path.
+# an award, and they take no bids, so this never waits on the bid path: a row that doesn't match the status
+# (a LIVE drop, a wrong id) is never locked (B10 reviews).
 _LOCK_AWARDED: Final = text(
     "SELECT d.id, d.status, p.name AS product_name FROM drops d JOIN products p ON p.id = d.product_id "
-    "WHERE d.id = :id FOR UPDATE OF d"
+    "WHERE d.id = :id AND d.status IN ('AWARDED','FULFILLED','FORFEITED') FOR UPDATE OF d"
 )
 _MARK_CLAIM_ENDED: Final = text(
     "UPDATE drops SET status = :s, version = version + 1 WHERE id = :id AND status = 'AWARDED'"

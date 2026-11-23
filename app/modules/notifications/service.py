@@ -1,22 +1,26 @@
 """Notifications (PRD §5.4, TDD §2.4; B10 plan §2.2): queued in the database, sent by the worker.
 
-One worker job, `tick`, every 5 s:
+Two worker jobs (`tick` runs all three steps, each isolated, for tests and tools):
 
-1. **Reminders.** SCHEDULED drops whose 15-minute or 1-minute window is open (`core.notices.due_reminders`)
-   and whose fan-out isn't marked: mark it (`notice_fanouts`) and queue one row per ACTIVE registrant and
-   channel.
-2. **Drop events.** The `drops` topic **read from the outbox table** (never only the Redis channel): results
-   on `drop.closed`, refund notices on `drop.postponed` / `drop.cancelled`, new-drop alerts on
-   `drop.published`. Each fan-out is marked once, so re-reading an event is a no-op. The cursor moves only
-   past rows older than `NOTIFY_CURSOR_LAG_S`: a bigserial id can commit after a higher one, and such a row
-   is re-read until then.
-3. **Send.** Due PENDING rows are leased (`FOR UPDATE SKIP LOCKED`, `lease_until`) and the lease committed;
-   the SMS or push goes out **outside any transaction**; then SENT, a retry with backoff, or EXPIRED.
+1. **Reminders** (`notifications_tick`, every 5 s). SCHEDULED drops whose 15-minute or 1-minute window is
+   open (`core.notices.due_reminders`) and whose fan-out isn't marked: mark it (`notice_fanouts`) and queue
+   one row per ACTIVE registrant and channel, in inserts of `FANOUT_CHUNK` users.
+2. **Drop events** (same job). The `drops` topic **read from the outbox table** (never only the Redis
+   channel): results on `drop.closed`, refund notices on `drop.postponed` / `drop.cancelled`, new-drop alerts
+   on `drop.published`. One reader at a time (the cursor row, `SKIP LOCKED`: a second tick skips the step),
+   one transaction per event (a new-drop audience in several), and the cursor moves only past events that
+   were handled and are older than `NOTIFY_CURSOR_LAG_S`, in id order: a bigserial id can commit after a
+   higher one, and such a row is re-read until then; a failed event is retried by the next tick.
+3. **Send** (`send_notifications`, every 5 s, its own job). Due PENDING rows are leased (`FOR UPDATE SKIP
+   LOCKED`, `lease_until` and a `lease_token`) and the lease committed; the SMS or push goes out **outside
+   any transaction**, `concurrency` at a time, each within a hard timeout, and each wave's outcomes are
+   recorded at once (SENT, a retry with backoff, EXPIRED, or FAILED after `MAX_TRIES`), only by the lease
+   holder. Settings keep a pass well inside its lease, so no row is sent twice by two passes.
 
 Rows hold no personal data (rule 11): no text, no number. The number and open id are read when sending, the
 text is rendered then (the user's current locale), and the user's switches are checked again, so an opt-out
 between queueing and sending is respected. Sending is at least once: a crash after a send and before SENT
-sends it again once the lease runs out (a repeated reminder beats a lost one).
+sends it again once the lease runs out (at most one wave: a repeated reminder beats a lost one).
 
 Claims queue `CLAIM_UNREACHABLE` through `queue` in their own transaction (commit first, send second).
 """
@@ -34,7 +38,7 @@ from typing import Any, Final
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.clock import from_ms, to_ms
-from app.core.money import Santim
+from app.core.money import Santim, require_int
 from app.core.notices import (
     MARKETING_WEEKLY_CAP,
     MARKETING_WINDOW_MS,
@@ -70,6 +74,7 @@ RESULT_TTL: Final = timedelta(days=1)
 REFUND_TTL: Final = timedelta(days=2)
 EVENT_BATCH: Final = 200
 AUDIENCE_BATCH: Final = 500
+FANOUT_CHUNK: Final = 500  # users per insert: each statement stays small (the jobs' statement timeout)
 MAX_TRIES: Final = 20
 BACKOFF_FIRST_S: Final = 5
 BACKOFF_MAX_S: Final = 300
@@ -86,6 +91,7 @@ class NotifyConfig:
     batch: int = 200
     lease_s: int = 60
     cursor_lag_s: int = 300
+    send_timeout_s: float = 5.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,34 +215,38 @@ async def _reminder(
     expires = from_ms(reminder_expires_ms(kind, to_ms(start_at)))
     users = await registrant_ids(conn, drop_id, status="ACTIVE")
     notices = [Notice(u, drop_id, kind, drop_id, {"product": info.product_name}, expires) for u in users]
-    return await queue(
-        conn, notices, now=now, push_available=config.push_available, consent_version=config.consent_version
-    )
+    return await _queue(conn, config, notices, now)
 
 
 # ---------------------------------------------------------------- 2. drop events from the outbox
 async def handle_drop_events(engine: AsyncEngine, config: NotifyConfig, *, now: datetime) -> int:
-    """Read the `drops` topic after the cursor and fan out what each event needs. One transaction, under the
-    cursor's row lock (one reader at a time). The cursor moves past the oldest events only: those created more
-    than `cursor_lag_s` before `now`, in id order, so a late commit below a read id is still seen."""
+    """Read the `drops` topic after the cursor and fan out what each event needs. The cursor's row lock (taken
+    with SKIP LOCKED, held on its own connection for the step) makes this one reader at a time; each event
+    runs in its own transaction. Returns the rows queued."""
     lag = timedelta(seconds=config.cursor_lag_s)
-    async with tx(engine) as conn:
-        cursor = await repo.lock_cursor(conn)
-        events = await drops_events_after(conn, cursor, EVENT_BATCH)
-        queued = 0
+    async with engine.connect() as holder, holder.begin():
+        cursor = await repo.lock_cursor(holder)
+        if cursor is None:
+            return 0  # another tick is reading (concurrency review M2): its own step will finish the work
+        events = await drops_events_after(holder, cursor, EVENT_BATCH)
+        queued, settled, advancing = 0, cursor, True
         for event in events:
-            queued += await _handle(conn, config, event, now)
-        settled = cursor
-        for event in events:
-            if event.created_at > now - lag:
-                break
-            settled = event.id
+            try:
+                queued += await _handle(engine, config, event, now)
+            except Exception as exc:  # retried by the next tick; later events are still handled
+                log.warning("notifications.event_failed", outbox_id=event.id, error=type(exc).__name__)
+                advancing = False
+                continue
+            # the cursor passes only an unbroken run of handled events old enough to have no late commit below
+            advancing = advancing and event.created_at <= now - lag
+            if advancing:
+                settled = event.id
         if settled > cursor:
-            await repo.set_cursor(conn, settled)
+            await repo.set_cursor(holder, settled)
     return queued
 
 
-async def _handle(conn: AsyncConnection, config: NotifyConfig, event: OutboxEvent, now: datetime) -> int:
+async def _handle(engine: AsyncEngine, config: NotifyConfig, event: OutboxEvent, now: datetime) -> int:
     kind = event.payload.get("type")
     try:
         drop_id = uuid.UUID(str(event.payload["dropId"]))
@@ -244,14 +254,15 @@ async def _handle(conn: AsyncConnection, config: NotifyConfig, event: OutboxEven
         log.warning("notifications.bad_event", outbox_id=event.id)
         return 0
     if kind == "drop.published":
-        return await _new_drop(conn, config, drop_id, now)
-    if kind == "drop.closed":
-        return await _result(conn, config, drop_id, str(event.payload.get("status")), now)
-    if kind == "drop.postponed":
-        return await _refunds(conn, config, drop_id, "POSTPONED", now)
-    if kind == "drop.cancelled":
-        return await _refunds(conn, config, drop_id, "CANCELLED", now)
-    return 0
+        return await _new_drop(engine, config, drop_id, now)
+    if kind not in ("drop.closed", "drop.postponed", "drop.cancelled"):
+        return 0
+    async with tx(engine) as conn:
+        if kind == "drop.closed":
+            return await _result(conn, config, drop_id, str(event.payload.get("status")), now)
+        return await _refunds(
+            conn, config, drop_id, "POSTPONED" if kind == "drop.postponed" else "CANCELLED", now
+        )
 
 
 async def _drop_once(conn: AsyncConnection, drop_id: uuid.UUID, fanout: str) -> NoticeDrop | None:
@@ -263,14 +274,28 @@ async def _drop_once(conn: AsyncConnection, drop_id: uuid.UUID, fanout: str) -> 
 async def _queue(
     conn: AsyncConnection, config: NotifyConfig, notices: Sequence[Notice], now: datetime
 ) -> int:
-    return await queue(
-        conn, notices, now=now, push_available=config.push_available, consent_version=config.consent_version
-    )
+    queued = 0
+    for start in range(0, len(notices), FANOUT_CHUNK):
+        queued += await queue(
+            conn,
+            notices[start : start + FANOUT_CHUNK],
+            now=now,
+            push_available=config.push_available,
+            consent_version=config.consent_version,
+        )
+    return queued
 
 
-async def _new_drop(conn: AsyncConnection, config: NotifyConfig, drop_id: uuid.UUID, now: datetime) -> int:
-    info = await _drop_once(conn, drop_id, "NEW_DROP")
+async def _new_drop(engine: AsyncEngine, config: NotifyConfig, drop_id: uuid.UUID, now: datetime) -> int:
+    """The new-drop audience in transactions of `AUDIENCE_BATCH` users, the fan-out marked in the last one. A
+    run that stops halfway is resumed by the next read of the event (rows are unique, so none twice)."""
+    async with tx(engine) as conn:
+        if (drop_id, "NEW_DROP") in await repo.fanouts_done(conn, [drop_id]):
+            return 0
+        info = (await notice_info(conn, [drop_id])).get(drop_id)
     if info is None or info.status != "SCHEDULED" or info.start_at <= now:
+        async with tx(engine) as conn:
+            await repo.mark_fanout(conn, drop_id, "NEW_DROP")
         return 0
     params = {
         "product": info.product_name,
@@ -278,13 +303,18 @@ async def _new_drop(conn: AsyncConnection, config: NotifyConfig, drop_id: uuid.U
         "entryFeeSantim": int(info.entry_fee_santim),
     }
     total, after = 0, None
-    while ids := await alert_audience(
-        conn, consent_version=config.consent_version, after=after, limit=AUDIENCE_BATCH
-    ):
-        notices = [Notice(u, drop_id, "NEW_DROP", drop_id, params, info.start_at) for u in ids]
-        total += await _queue(conn, config, notices, now)
-        after = ids[-1]
-    return total
+    while True:
+        async with tx(engine) as conn:
+            ids = await alert_audience(
+                conn, consent_version=config.consent_version, after=after, limit=AUDIENCE_BATCH
+            )
+            if ids:
+                notices = [Notice(u, drop_id, "NEW_DROP", drop_id, params, info.start_at) for u in ids]
+                total += await _queue(conn, config, notices, now)
+            if len(ids) < AUDIENCE_BATCH:
+                await repo.mark_fanout(conn, drop_id, "NEW_DROP")
+                return total
+            after = ids[-1]
 
 
 async def _result(
@@ -343,6 +373,9 @@ class SendResult:
     expired: int = 0
     errors: dict[str, int] = field(default_factory=dict)
 
+    def error(self, name: str) -> None:
+        self.errors[name] = self.errors.get(name, 0) + 1
+
 
 @dataclass(frozen=True, slots=True)
 class _Job:
@@ -363,102 +396,144 @@ def _backoff(tries: int) -> timedelta:
 async def send_due(
     engine: AsyncEngine, sms: SmsPort, push: PushPort, config: NotifyConfig, *, now: datetime
 ) -> SendResult:
-    """Lease the due rows (committed), send them with `config.concurrency` at once and no transaction open,
-    then record each outcome."""
+    """Lease the due rows (committed), send them `config.concurrency` at a time with no transaction open, each
+    within `send_timeout_s`, and record each wave's outcomes as soon as it is done (only while the lease is
+    ours: its token)."""
     result = SendResult()
-    lease_until = now + timedelta(seconds=config.lease_s)
+    token = uuid.uuid4()
     push_available = config.push_available and push.available
     async with tx(engine) as conn:
-        rows = await repo.claim_due(conn, now, lease_until, config.batch)
+        result.failed += await repo.fail_exhausted(conn, now, MAX_TRIES)
+        rows = await repo.claim_due(
+            conn, now, now + timedelta(seconds=config.lease_s), config.batch, token, max_tries=MAX_TRIES
+        )
         if not rows:
             return result
-        contacts = await notification_contacts(
-            conn, {r.user_id for r in rows}, consent_version=config.consent_version
-        )
-        drops = await notice_info(conn, {r.drop_id for r in rows if r.kind in REMINDER_KINDS})
-        jobs: list[_Job] = []
-        for r in rows:
-            if r.expires_at <= now:
-                await repo.finish(conn, r.id, "EXPIRED")
-                result.expired += 1
-                continue
-            skip = _skip_reason(r, contacts.get(r.user_id), drops, push_available)
-            if skip is not None:
-                await repo.finish(conn, r.id, "SKIPPED", skip=skip)
-                result.skipped += 1
-                continue
-            contact = contacts[r.user_id]
-            jobs.append(
-                _Job(
-                    r.id,
-                    str(r.channel),
-                    str(r.kind),
-                    int(r.tries) + 1,
-                    r.expires_at,
-                    contact.msisdn if r.channel == "SMS" else contact.open_id,
-                    render(str(r.kind), contact.locale, _params(r), support_phone=config.support_phone),
-                    copy_locale(contact.locale),
-                )
+        jobs = await _jobs(conn, rows, config, now, push_available, token, result)
+    for start in range(0, len(jobs), config.concurrency):
+        wave = jobs[start : start + config.concurrency]
+        outcomes = await asyncio.gather(*(_send(sms, push, job, config.send_timeout_s) for job in wave))
+        await asyncio.shield(_record(engine, token, outcomes, result))
+    return result
+
+
+async def _jobs(
+    conn: AsyncConnection,
+    rows: Sequence[Any],
+    config: NotifyConfig,
+    now: datetime,
+    push_available: bool,
+    token: uuid.UUID,
+    result: SendResult,
+) -> list[_Job]:
+    contacts = await notification_contacts(
+        conn, {r.user_id for r in rows}, consent_version=config.consent_version
+    )
+    drops = await notice_info(conn, {r.drop_id for r in rows if r.kind in REMINDER_KINDS or r.marketing})
+    marketing = sorted({r.user_id for r in rows if r.marketing})
+    restricted = await restricted_user_ids(conn, marketing, now) if marketing else set()
+    jobs: list[_Job] = []
+    for r in rows:
+        if r.expires_at <= now:
+            await repo.finish(conn, r.id, token, "EXPIRED")
+            result.expired += 1
+            continue
+        contact = contacts.get(r.user_id)
+        skip = _skip_reason(r, contact, drops, push_available, restricted, now)
+        if skip is not None or contact is None:
+            await repo.finish(conn, r.id, token, "SKIPPED", skip=skip or "USER_INACTIVE")
+            result.skipped += 1
+            continue
+        try:
+            text = render(str(r.kind), contact.locale, _params(r), support_phone=config.support_phone)
+        except (TypeError, ValueError) as exc:  # one bad row never stalls the rest (concurrency review L2)
+            await repo.finish(conn, r.id, token, "FAILED", error=type(exc).__name__)
+            result.failed += 1
+            result.error(type(exc).__name__)
+            continue
+        to = contact.msisdn if r.channel == "SMS" else contact.open_id
+        jobs.append(
+            _Job(
+                r.id,
+                str(r.channel),
+                str(r.kind),
+                int(r.tries) + 1,
+                r.expires_at,
+                to,
+                text,
+                copy_locale(contact.locale),
             )
-    if not jobs:
-        return result
-    gate = asyncio.Semaphore(config.concurrency)
+        )
+    return jobs
 
-    async def one(job: _Job) -> tuple[_Job, str | None, str | None]:
-        async with gate:
-            try:
-                if job.channel == "SMS":
-                    ref = await sms.send_sms(job.to, job.text, purpose=job.kind, locale=job.locale)
-                else:
-                    ref = await push.push(job.to, PUSH_TITLE, job.text)
-            except Exception as exc:  # any failure is retried: nothing was confirmed sent
-                return job, None, type(exc).__name__[:64]
-            return job, ref, None
 
-    outcomes = await asyncio.gather(*(one(j) for j in jobs))
+async def _send(
+    sms: SmsPort, push: PushPort, job: _Job, timeout_s: float
+) -> tuple[_Job, str | None, str | None]:
+    try:
+        if job.channel == "SMS":
+            send = sms.send_sms(job.to, job.text, purpose=job.kind, locale=job.locale)
+        else:
+            send = push.push(job.to, PUSH_TITLE, job.text)
+        ref = await asyncio.wait_for(send, timeout=timeout_s)
+    except Exception as exc:  # any failure is retried: nothing was confirmed sent
+        return job, None, type(exc).__name__[:64]
+    return job, ref, None
+
+
+async def _record(
+    engine: AsyncEngine,
+    token: uuid.UUID,
+    outcomes: Sequence[tuple[_Job, str | None, str | None]],
+    result: SendResult,
+) -> None:
     async with tx(engine) as conn:
         done_at = await db_now_ms(conn)
         for job, ref, error in outcomes:
             if ref is not None:
-                await repo.mark_sent(conn, job.row_id, done_at, ref)
+                await repo.mark_sent(conn, job.row_id, token, done_at, ref)
                 result.sent += 1
                 continue
             err = error or "Exception"
-            result.errors[err] = result.errors.get(err, 0) + 1
+            result.error(err)
             retry = done_at + _backoff(job.tries)
             if job.tries >= MAX_TRIES:
-                await repo.finish(conn, job.row_id, "FAILED", error=err)
+                await repo.finish(conn, job.row_id, token, "FAILED", error=err)
                 result.failed += 1
             elif retry >= job.expires_at:
-                await repo.finish(conn, job.row_id, "EXPIRED", error=err)
+                await repo.finish(conn, job.row_id, token, "EXPIRED", error=err)
                 result.expired += 1
             else:
-                await repo.retry_at(conn, job.row_id, retry, err)
+                await repo.retry_at(conn, job.row_id, token, retry, err)
                 result.retried += 1
-    return result
 
 
 def _skip_reason(
-    row: Any, contact: NotifyContact | None, drops: Mapping[uuid.UUID, NoticeDrop], push_available: bool
+    row: Any,
+    contact: NotifyContact | None,
+    drops: Mapping[uuid.UUID, NoticeDrop],
+    push_available: bool,
+    restricted: set[uuid.UUID],
+    now: datetime,
 ) -> str | None:
     if contact is None or not contact.active:
         return "USER_INACTIVE"
-    if row.kind in REMINDER_KINDS:
+    if row.kind in REMINDER_KINDS or row.marketing:
         info = drops.get(row.drop_id)
-        if info is None or info.status != "SCHEDULED":
+        if info is None or info.status != "SCHEDULED" or info.start_at <= now:
             return "DROP_NOT_SCHEDULED"
     if row.channel == "PUSH" and not push_available:
         return "NO_CHANNEL"
-    if row.marketing and not contact.consented:
-        return "OPTED_OUT"
-    refund = _params(row).get("refundSantim", 0)
+    if row.marketing and (not contact.consented or row.user_id in restricted):
+        return "OPTED_OUT"  # also a break or an exclusion taken after the alert was queued
+    refund = require_int(_params(row).get("refundSantim", 0), "refundSantim")
     allowed = channels(
-        str(row.kind), _prefs(contact), push_available=push_available, refund_santim=Santim(int(refund))
+        str(row.kind), _prefs(contact), push_available=push_available, refund_santim=Santim(refund)
     )
     return None if row.channel in allowed else "OPTED_OUT"
 
 
-# ---------------------------------------------------------------- the worker's job
+# ---------------------------------------------------------------- the worker's jobs
 @dataclass(frozen=True, slots=True)
 class TickResult:
     reminders: int
@@ -466,16 +541,36 @@ class TickResult:
     send: SendResult
 
 
+async def _step(name: str, work: Any, default: Any) -> Any:
+    """One step of a tick: its failure is logged (the error type only) and doesn't stop the others."""
+    try:
+        return await work
+    except Exception as exc:
+        log.warning("notifications.step_failed", step=name, error=type(exc).__name__)
+        return default
+
+
+async def fan_out(engine: AsyncEngine, config: NotifyConfig) -> tuple[int, int]:
+    """`notifications_tick`: reminders, then drop events, each on the DB clock and isolated."""
+    async with engine.connect() as conn:
+        now = await db_now_ms(conn)
+    reminders = await _step("reminders", fan_out_reminders(engine, config, now=now), 0)
+    events = await _step("events", handle_drop_events(engine, config, now=now), 0)
+    return reminders, events
+
+
+async def send(engine: AsyncEngine, sms: SmsPort, push: PushPort, config: NotifyConfig) -> SendResult:
+    """`send_notifications`: one send pass on the DB clock."""
+    async with engine.connect() as conn:
+        now = await db_now_ms(conn)
+    result: SendResult = await _step("send", send_due(engine, sms, push, config, now=now), SendResult())
+    return result
+
+
 async def tick(engine: AsyncEngine, sms: SmsPort, push: PushPort, config: NotifyConfig) -> TickResult:
-    """Reminders, then drop events, then sending (each reads the DB clock when it starts)."""
-    async with engine.connect() as conn:
-        now = await db_now_ms(conn)
-    reminders = await fan_out_reminders(engine, config, now=now)
-    events = await handle_drop_events(engine, config, now=now)
-    async with engine.connect() as conn:
-        now = await db_now_ms(conn)
-    sent = await send_due(engine, sms, push, config, now=now)
-    return TickResult(reminders, events, sent)
+    """All three steps in order (tests and tools; the worker runs `fan_out` and `send` as two jobs)."""
+    reminders, events = await fan_out(engine, config)
+    return TickResult(reminders, events, await send(engine, sms, push, config))
 
 
 async def queue_claim_notice(

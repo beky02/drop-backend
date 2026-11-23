@@ -9,6 +9,7 @@ is stored on the claim only and deleted with the contact phone after 90 days.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from typing import Literal, Self
 
@@ -18,11 +19,22 @@ from app.modules.claims.service import AdminUpdate
 from app.shared.redaction import public_text_problem
 from app.shared.schemas import ApiDateTime, ApiInput
 
-PHONE_PATTERN = r"^\+251[79]\d{8}$"
+# ASCII digits only: Python's `\d` would also take Arabic-Indic or full-width digits, which the DB CHECK
+# refuses (a 500 instead of the contract's 422: B10 security review M2)
+PHONE_PATTERN = r"^\+251[79][0-9]{8}$"
+_ETHIOPIC_NUMERALS = re.compile("[\u1369-\u137c]")  # ፩–፼: not `\d`, still a phone number
+_LOOKALIKES = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1"})  # "0911O234567"
+_DIGIT_RUN = "a phone number or another long run of digits"
 
 
 def _no_personal_data(value: str, name: str) -> str:
+    """`public_text_problem`, plus what staff typing a note might use to get past it by accident (security
+    review L3): Ethiopic numerals, and the letters O, o, I and l among the digits of a number."""
     problem = public_text_problem(value)
+    if problem is None and _ETHIOPIC_NUMERALS.search(value):
+        problem = "Ethiopic numerals"
+    if problem is None and public_text_problem(value.translate(_LOOKALIKES)) == _DIGIT_RUN:
+        problem = _DIGIT_RUN
     if problem is not None:
         raise ValueError(
             f"the {name} must not contain {problem}: no phone numbers, long digit runs, emails, links or "

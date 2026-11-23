@@ -153,7 +153,17 @@ async def test_claim_copies_the_kyc_name(rig: ApiRig, won: Awarded) -> None:
 
 @pytest.mark.parametrize(
     "phone",
-    ["0911223344", "+251811223344", "+25191122334", "+2519112233445", "+1 555 0100", "", 251911223344],
+    [
+        "0911223344",
+        "+251811223344",
+        "+25191122334",
+        "+2519112233445",
+        "+1 555 0100",
+        "",
+        251911223344,
+        "+2519\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668",  # Arabic-Indic digits (security M2)
+        "+2519\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18",  # full-width digits
+    ],
 )
 async def test_contact_phone_validated(rig: ApiRig, won: Awarded, phone: object) -> None:
     resp = await rig.client.post(

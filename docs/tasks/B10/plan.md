@@ -302,3 +302,31 @@ Minor bump (breaking while < 1.0: `contactPhone` becomes nullable). Committed be
 7. `modules/notifications` (fan-out, events, sender) + criterion 3 snapshot tests.
 8. Worker jobs (forfeit, purge, tick) + job tests; invariants.
 9. Docs (TDD, telebirr.md, READMEs), reviewer-agent fixes, `make verify`, report.
+
+## 9. Changes after the reviews (24 Nov 2026; decided by me, for your review)
+
+The four reviews (security-privacy, concurrency-clock, ledger-money, contract-keeper) found two highs I had
+missed and several mediums. What changed (the report lists every finding):
+
+- **D16 refined:** only OUT_FOR_DELIVERY (the prize ships) needs `PRIZE_FULFILLMENT_ENABLED`; recording the
+  delivery of a prize already out does not (ledger review L4). The flag is now also enforced in the database
+  (0011 trigger `prize_claims_fulfilment_flag`, ADR-009's `require_feature_flag`; ledger M1), and checked after
+  the 404.
+- **D17 (security H1/H2): Idempotency-Key copies hold no personal data.** The key tables are append-only and
+  the purge can't reach them, so a stored claim response has no name, phone or place; a replay returns it with
+  those fields read now (after the purge: none). This is a second exception to CLAUDE.md rule 5's "a replay
+  returns the stored response" (rule 5 updated; contract descriptions say so).
+- **D18: what `drop_readonly` reads** shrinks: a claim's status columns only (not the name, phone, address or
+  proof), not an attempt's note, not `admin_idempotency_keys.response_json` / `request_hash`, not
+  `idempotency_keys.request_hash` (a claim's is a brute-forceable hash of the phone: security M1).
+- **The sender** (concurrency H1): a hard timeout per send, outcomes recorded per wave with a lease token, a
+  settings check that a pass fits inside its lease (`NOTIFY_SEND_BATCH` default 200 → 128), FAILED after the
+  last try at lease time, sending in its own job (`send_notifications`). Risk 2's "a tick that overruns is
+  skipped by `unique`" was wrong: arq keys a cron run by its time.
+- **The event reader** (concurrency M2): the cursor `SKIP LOCKED` (a second tick skips the step), one
+  transaction per event, NEW_DROP audiences across transactions, errors isolated per step and per row.
+- Smaller: ASCII digits only in the phone pattern (a non-ASCII digit was a 500); notes refuse Ethiopic numerals
+  and O/I/l for digits; the claim's clock never goes before its round or last call; a wrong id on the call desk
+  never locks a LIVE drop; end times pinned to the DB clock by the trigger; staging must set `SMS_MODE` and a
+  sink there must be https; a forfeit lock timeout skips one drop, not the run; `sum(...)::bigint`.
+

@@ -7,6 +7,7 @@ and default to OFF there. Keeping one source of truth avoids an env var silently
 from __future__ import annotations
 
 import ipaddress
+import math
 from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar, Final, Literal
@@ -27,6 +28,9 @@ DEV_KEYS_DIR: Final = Path(__file__).resolve().parents[2] / "tools" / "keys"
 def _is_dev_key(path: Path) -> bool:
     resolved = path.resolve()
     return resolved.is_relative_to(DEV_KEYS_DIR) or "/tools/keys/" in resolved.as_posix()
+
+
+NOTIFY_LEASE_MARGIN_S: Final = 10  # B10: a send pass ends this long before its leases run out
 
 
 class Settings(BaseSettings):
@@ -79,8 +83,8 @@ class Settings(BaseSettings):
     push_mode: Literal["none", "mock"] = "none"
     notify_send_timeout_s: float = Field(default=5.0, gt=0, le=30)  # per SMS or push
     notify_send_concurrency: int = Field(default=16, ge=1, le=256)
-    notify_send_batch: int = Field(default=200, ge=1, le=5000)  # rows leased per sender pass
-    notify_lease_s: int = Field(default=60, ge=10, le=3600)  # must outlast a send (timeout × tries)
+    notify_send_batch: int = Field(default=128, ge=1, le=5000)  # rows leased per sender pass (see the check)
+    notify_lease_s: int = Field(default=60, ge=10, le=3600)  # a pass must end well inside it
     notify_cursor_lag_s: int = Field(default=300, ge=1, le=86_400)  # see modules/notifications README
 
     sentry_dsn: str = ""
@@ -208,6 +212,13 @@ class Settings(BaseSettings):
             ("http://", "https://")
         ):
             raise ValueError("SHARE_URL_TEMPLATE must be an http(s) URL with exactly one {drop_id}")
+        # B10 (concurrency review H1): a send pass ends before its leases run out, so no row is sent twice
+        waves = (self.notify_lease_s - NOTIFY_LEASE_MARGIN_S) // math.ceil(self.notify_send_timeout_s)
+        if waves < 1 or self.notify_send_batch > self.notify_send_concurrency * waves:
+            raise ValueError(
+                "NOTIFY_SEND_BATCH must be at most NOTIFY_SEND_CONCURRENCY × "
+                f"(NOTIFY_LEASE_S − {NOTIFY_LEASE_MARGIN_S}) / NOTIFY_SEND_TIMEOUT_S"
+            )
         if self.admin_jwt_audience == self.jwt_audience:
             raise ValueError("ADMIN_JWT_AUDIENCE must differ from JWT_AUDIENCE")
         if self.drop_env == "staging":
@@ -302,6 +313,14 @@ class Settings(BaseSettings):
             url = self.gateway_database_url
             if "gateway_database_url" not in self.model_fields_set or ":drop@" in url or "@localhost" in url:
                 raise ValueError("GATEWAY_DATABASE_URL must be set explicitly in production (no dev default)")
+        # B10, after the older guards (so their errors come first)
+        if self.drop_env in ("staging", "production") and self.sms_mode == "sink":
+            # the sink gets real numbers in staging: never in the clear, never by default (security review L5)
+            if "sms_mode" not in self.model_fields_set:
+                raise ValueError(f"SMS_MODE must be set explicitly in {self.drop_env}")
+            sink = urlsplit(self.sms_sink_url)
+            if sink.scheme != "https" and sink.hostname not in ("localhost", "127.0.0.1", "::1"):
+                raise ValueError("SMS_SINK_URL must be https or on this host outside dev and test")
         return self
 
     @property

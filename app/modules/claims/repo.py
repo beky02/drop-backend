@@ -47,7 +47,10 @@ _OPEN: Final = text(
     "WHERE status IN ('DETAILS_CONFIRMED','CALLING','UNREACHABLE','CALLBACK_REQUESTED','DELIVERY_AGREED',"
     "'OUT_FOR_DELIVERY')"
 )
-_UNREACHABLE: Final = text("SELECT drop_id FROM prize_claims WHERE status = 'UNREACHABLE' ORDER BY drop_id")
+# the oldest unreachable claims first (the forfeit job checks their deadlines under the locks)
+_UNREACHABLE: Final = text(
+    "SELECT drop_id FROM prize_claims WHERE status = 'UNREACHABLE' ORDER BY updated_at LIMIT :limit"
+)
 # The 90-day purge (plan D3). SKIP LOCKED: two runs split the rows. Only ended claims (finished_at) qualify,
 # and 0011's guard checks the 90 days again on the DB clock.
 _PURGE_DUE: Final = text(
@@ -133,8 +136,8 @@ async def open_claims(conn: AsyncConnection) -> list[Row[Any]]:
     return list((await conn.execute(_OPEN)).all())
 
 
-async def unreachable_drop_ids(conn: AsyncConnection) -> list[uuid.UUID]:
-    return [r.drop_id for r in await conn.execute(_UNREACHABLE)]
+async def unreachable_drop_ids(conn: AsyncConnection, *, limit: int) -> list[uuid.UUID]:
+    return [r.drop_id for r in await conn.execute(_UNREACHABLE, {"limit": limit})]
 
 
 async def lock_purge_due(conn: AsyncConnection, cutoff: datetime, limit: int) -> list[uuid.UUID]:

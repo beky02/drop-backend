@@ -11,10 +11,12 @@ Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.p
 | `POST /awards/{dropId}/callback` | consent, `claims` rate limit | UNREACHABLE / CALLING → CALLBACK_REQUESTED (a new round); no-op while a call is due |
 | `GET /admin/claims` | OPS, SUPPORT | The call queue (`modules/admin/claims_router.py`) |
 | `POST /admin/claims/{dropId}/attempts` | OPS, SUPPORT | Log a call; the 2 h rule (below) |
-| `PATCH /admin/claims/{dropId}` | OPS | DELIVERY_AGREED (slot) · OUT_FOR_DELIVERY · DELIVERED (proof, `idChecked`) · FORFEITED (reason). Shipping needs `PRIZE_FULFILLMENT_ENABLED` (plan D16) |
+| `PATCH /admin/claims/{dropId}` | OPS | DELIVERY_AGREED (slot) · OUT_FOR_DELIVERY · DELIVERED (proof, `idChecked`) · FORFEITED (reason). OUT_FOR_DELIVERY needs `PRIZE_FULFILLMENT_ENABLED` (plan D16; 0011's trigger too); recording the delivery of a prize already out does not |
 
 - **Who** (plan D5): anyone but the winner gets 403, also for a drop without an award, from an unlocked read of
-  the award (its winner never changes): a non-winner never takes a lock or an idempotency key.
+  the award (its winner never changes): a non-winner never takes a lock or an idempotency key. The call desk
+  routes answer 404 the same way, before any lock, and the drop lock matches only drops with an award, so a
+  wrong id never locks a LIVE drop.
 - **Locks** (rule 3): Idempotency-Key lock → replay → drop `FOR UPDATE` → award `FOR UPDATE` → claim
   `FOR UPDATE` → `db_now_ms` → change → notification rows → store → audit last. An awarded drop takes no bids,
   so the drop lock never waits on the bid path. Default 2 s lock timeout → 503 + `Retry-After`.
@@ -29,10 +31,17 @@ Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.p
   `finished_at`. `purge_contacts` (worker, daily) sets the phone to NULL and the slot's `place` to null 90 days
   after `finished_at` (plan D3); the row, the proof and the attempts stay as evidence. 0011's
   `prize_claims_guard` enforces the transitions and the 90 days in the database.
+- **Idempotency** (security review H1/H2): the stored response leaves the name, the phone and the place out
+  (`stored_json`): the key tables are append-only and the purge can't reach them. A replay returns the stored
+  answer with those fields read now (`with_personal`), so after the purge it has no phone either.
+- **Clock:** the DB clock after the locks, never before the round's start or its last call (`_claim_now`).
 - **Privacy** (rule 11, criterion 4): the contact phone goes only to its owner and the OPS / SUPPORT routes.
   Audit rows carry statuses, outcomes and the forfeit reason (no personal data, checked), never the phone, the
-  name or the place. `drop_readonly` can't read `contact_phone` or `agreed_slot`. Notes and reasons that hold a
-  phone number, an email or a link are refused (422).
+  name or the place. `drop_readonly` reads only a claim's status columns, not an attempt's note, and neither the
+  stored responses nor the request hashes of the key tables. Notes and reasons that hold a phone number (also
+  spelled with Ethiopic numerals or O / I / l for digits), an email or a link are refused (422). The queue
+  read isn't audited (agents poll it; every audited write takes the global audit lock): a log line records
+  who read how many rows.
 - Every status change is audited (`claim.details_confirmed`, `claim.contact_changed`, `claim.callback_requested`,
   `claim.attempt_logged`, `claim.updated`, `claim.forfeited`, `claim.contact_purged`; entity `claim`, the drop
   id). The jobs audit as `WORKER`.
