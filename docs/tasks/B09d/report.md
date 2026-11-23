@@ -4,8 +4,10 @@
 **Migration:** `0010_webhook_hardening` · **Time:** approved 16:07, limit 17:37 (1.5 h).
 **No PR:** the repository has no remote (as for B09g). The branch is local and not merged.
 
-**Status: not done. Criterion 5 is not met** (the review's findings 1 and 2, confirmed: as it stands the
-worker would discard every cron job). Criteria 1, 3, 4, 6, 7 and 8 are met. **`make verify` exited 2** at 6557aca: 3,143 passed and 5 failed,
+**Status: every criterion is met (1, 3–8).** The review found criterion 5 unmet (findings 1 and 2). You said
+to fix them here, and they are fixed in 7c49e37, failing tests first. `make smoke-reconcile` after the fix (real API, worker and mock processes): a lost notify credited in
+119.5 s by the worker's own cron, with no discarded job in its log.
+`make verify` ran before that fix, not after it. **`make verify` exited 2** at 6557aca: 3,143 passed and 5 failed,
 all five timing-sensitive, and all five passed when run again on their own.
 
 ## In plain words
@@ -16,8 +18,8 @@ all five timing-sensitive, and all five passed when run again on their own.
 - If our parser refused a message three times and is then fixed, the next copy goes through. Today it got a
   500 for good.
 - Only the plain spelling of the webhook (and admin) paths reaches them. Everything else is 404.
-- A malformed job in Redis is thrown away, and the worker keeps going. **But as it stands the check also throws
-  away every cron job, so the worker would do nothing (review finding 1). Don't merge until that is fixed.**
+- A malformed job in Redis is thrown away, and the worker keeps going. Today one could stop it. (The first
+  version of the check also threw away every cron job: the review found it, and it is fixed.)
 - No trade number or other payload text reaches arq's log lines, exported traces or the Postgres log. The
   read-only role can't read the digests or the claims.
 - The dedupe table only moves forward. After a body that was cut off, the socket is closed.
@@ -36,7 +38,7 @@ Files: **W** `tests/integration/test_b09d_webhooks.py`, **F** `tests/concurrency
 | 1 | Flood: an honest bid before the deadline is accepted, as under forged bodies | F `test_honest_bid_accepted_under_a_replay_flood`, F `test_honest_bid_accepted_under_a_forged_flood` (120 requests in flight, the bid 1.5 s before the deadline → 201 and wins); F `test_webhooks_hold_at_most_their_slots` (peak connections ≤ 4) | the two bid tests **passed already** (see deviations); the slot test peaked at **30 of 30** connections | Met |
 | 3 | Three malformed copies don't suppress a parsed one | W `test_three_malformed_copies_dont_suppress_a_parsed_one` (credited from a 4th row that reported PAID; a 5th copy: 0 statements) | 500 (`require_payment_report`) | Met |
 | 4 | Every other spelling is 404 | W `test_other_spellings_are_404[11 spellings]`, W `test_plain_spelling_still_works`, `test_admin_auth.py` unchanged | 4 spellings reached the route (200), a trailing `/` was 307 | Met |
-| 5 | Malformed queue entries discarded, the worker keeps running | K `test_bad_entries_are_discarded_and_jobs_run` (real arq `Worker` on Redis, 9 bad entries, 2 good jobs ran, the bad keys gone), Q `test_refuses[16 shapes]`, Q `test_round_trips_jobs_and_results` | `TypeError` out of arq's poll loop stopped the worker | **Not met** (review findings 1 and 2: every cron job is discarded; a huge `et` still stops the worker) |
+| 5 | Malformed queue entries discarded, the worker keeps running | K `test_bad_entries_are_discarded_and_jobs_run` (real arq `Worker` on Redis, 9 bad entries, 2 good jobs ran, the bad keys gone), Q `test_refuses[16 shapes]`, Q `test_round_trips_jobs_and_results` | `TypeError` out of arq's poll loop stopped the worker | Met after the review's findings 1 and 2: K `test_cron_jobs_still_run` (a real arq cron job runs), Q `test_every_cron_job_of_the_worker_is_accepted` (all 7), Q `test_refuses` with huge `et`, `st` and a huge try. These failed first (5 strict xfails, 7b0b4ea) |
 | 6 | No payload marker in worker logs, traces, the Postgres log; `drop_readonly` can't read the digests | K `test_failed_job_logs_no_payload_text`, T `test_exported_spans_carry_no_exception_text` (through `init_tracing`), P `test_trade_number_race_leaves_nothing_in_the_postgres_log` (the container's log), P `test_webhook_cases_leave_no_payload_in_the_postgres_log`, P `test_readonly_cannot_read_digests_or_claims[4]` | the marker was in all three; the reads succeeded | Met |
 | 7 | The app role can't rewind dedupe state; a timed-out body's socket is closed | G `test_app_role_cannot_rewind[10]`, G `test_forward_moves_are_allowed`; S `test_cut_body_closes_the_socket[h11, httptools × deadline, too_large]` (EOF within 1 s while the client keeps sending) | 7 of the rewinds succeeded; the socket stayed open | Met |
 | 8 | B09 criteria 1 and 2 still pass | `test_payment_webhook.py::test_same_notify_three_times_one_credit`, `::test_repeat_with_a_new_signature_one_credit`, `::test_forged_notify_stored_no_credit_400[12]`, `tests/concurrency/test_payments_concurrency.py`, `test_b09_review_webhooks.py`, all unchanged | — | Met |
@@ -66,7 +68,10 @@ The five failures:
 - `test_join_concurrency.py::test_many_users_join_paid_drop`: one join got 503 from B09c's 50 ms wallet bound
   (`registrations/service.py`). Joins don't touch the webhook slots.
 
-No threshold was changed. `make verify` didn't run after the review: findings 1 and 2 need code changes first.
+No threshold was changed. **`make verify` didn't run after the fix for findings 1 and 2** (it takes about 21
+minutes). What ran after it: the worker's tests (30 passed: queue shapes, the real arq worker with bad
+entries, a cron job and a failing job, the pickle test, the schedule) and `make smoke-reconcile` (17:06–17:08): **1 passed**, a lost notify credited in 119.5 s, asked twice. The worker's
+log ran `cron:reconcile_topups` 9 times and has no "deserializing job … failed" line.
 
 ## Review
 One `security-privacy` pass on `19320be..task/B09d` (read-only; it ran the deserializer against
@@ -76,8 +81,8 @@ criterion it shows unmet goes to you.
 
 | # | Severity | Finding | Criterion | Confirmed | Status |
 |---|---|---|---|---|---|
-| 1 | **Blocker** | `deserialize_job` allows no colon in the function name, but arq queues every cron job as `cron:<name>`. All 7 of `WorkerSettings.cron_jobs` are refused: reconciliation, waiting credits, settlement, invariants, free tokens, the heartbeat and the new growth alert would never run, with an ERROR line each tick. My tests used plain names only, and the one test that runs the real cron (`tests/smoke/test_reconcile_smoke.py`) isn't in `make verify`. | 5 not met | yes, 7 of 7 refused | **open** |
-| 2 | High | `et` (and `st`, `ft`) have no upper bound. `"et":999999999999999` passes, then arq's `ms_to_datetime` raises outside its own `try` and stops the worker again. | 5 not met | yes, accepted | **open** |
+| 1 | **Blocker** | `deserialize_job` allowed no colon in the function name, but arq queues every cron job as `cron:<name>`. All 7 of `WorkerSettings.cron_jobs` are refused: reconciliation, waiting credits, settlement, invariants, free tokens, the heartbeat and the new growth alert would never run, with an ERROR line each tick. My tests used plain names only, and the one test that runs the real cron (`tests/smoke/test_reconcile_smoke.py`) isn't in `make verify`. | 5 not met | yes, 7 of 7 refused | **fixed** (7c49e37) |
+| 2 | High | `et` (and `st`, `ft`) have no upper bound. `"et":999999999999999` passes, then arq's `ms_to_datetime` raises outside its own `try` and stops the worker again. | 5 not met | yes, accepted | **fixed** (7c49e37) |
 | 3 | Medium | A queue member scored `-inf` stops the worker (`int(score)` in arq's `start_jobs`), and 100 members scored `0` starve every job. Both are scores, which the deserializer never sees. Both need Redis write access. | 5 as worded | by reading | open (proposed as a listed task) |
 | 4 | Low | A copy that arrives while copy 3 is still settling runs settle again (idempotent, inside a slot). So does every copy of a message whose processing keeps failing. | 1 met as read | by reading | open |
 | 5 | Low | `drop_app` can INSERT a `webhook_messages` row already marked finished for a message that hasn't come yet, which would suppress it. The trigger covers updates only. | 7 met as worded | by reading | open (needs migration 0011) |
@@ -86,6 +91,8 @@ criterion it shows unmet goes to you.
 Fix proposed for 1 and 2 (about 15 minutes, within the time limit if you say so now): only the registered names
 (each function's and each cron job's `cron:` name) and `et`/`st`/`ft` up to `datetime`'s limit, with the 7
 cron names and the huge times in the unit test's lists, failing first. Then `make smoke-reconcile` once.
+**You said to fix 1 and 2 here (17:03). Done in 7c49e37**: a name may carry arq's `cron:` prefix (an unknown
+name is still arq's own "function not found"), and `et`, `st`, `ft` are at most 2100-01-01, a try at most 1,000.
 
 Where it found nothing: worker logs, traces and the Postgres log (rule 11), `drop_readonly`'s grants, what
 the memory can answer, the cost of a replay or a flood, the path guard (no bypass found, `%0A` included),
@@ -110,6 +117,11 @@ the trigger and grants against rewinds, and the sockets.
 - `tests/_db.py`'s `pg_url` keeps its container, so `postgres_log()` can read the server's log.
 
 ## Follow-ups
+- The review's findings 3–6 (bad queue scores, settle run again by a copy that arrives mid-settle, an INSERT of a
+  row already finished, two wrong comments) are open. Finding 5 needs migration 0011.
+- The flood tests share the test's event loop with the bid, so on a loaded machine they can fail for the
+  forged baseline too. Run the flood from another process.
+- `make verify` once more on a quiet machine, after the fix for findings 1 and 2.
 - `idempotency_keys.request_hash` is still readable by `drop_readonly` (plan reading 7: not named here).
 - `log_error_verbosity = terse` in production is a deployment step (`infra/README.md`). It isn't checked anywhere.
 - The memory is per process: N processes cost at most one read per finished message each.
