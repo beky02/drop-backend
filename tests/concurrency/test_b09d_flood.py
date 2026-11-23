@@ -77,6 +77,7 @@ async def _honest_bid_under(pay: PayRig, send: Callable[[], Awaitable[Any]]) -> 
     assert closed.leader_user_id == user
 
 
+@pytest.mark.perf
 @FLOOD_SHARES_THE_LOOP
 async def test_honest_bid_accepted_under_a_replay_flood(pay: PayRig) -> None:
     session, _ = await pay.user()
@@ -86,6 +87,7 @@ async def test_honest_bid_accepted_under_a_replay_flood(pay: PayRig) -> None:
     await _honest_bid_under(pay, lambda: pay.hook(body))
 
 
+@pytest.mark.perf
 @FLOOD_SHARES_THE_LOOP
 async def test_honest_bid_accepted_under_a_forged_flood(pay: PayRig) -> None:
     """The baseline the replay flood is held to."""

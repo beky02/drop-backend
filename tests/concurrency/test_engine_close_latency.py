@@ -32,7 +32,9 @@ from tests._db import DbUrls, set_test_flags
 from tests._engine import running_engine, wait_until
 from tests._keys import KeySet
 
-pytestmark = pytest.mark.slow
+pytestmark = [pytest.mark.slow, pytest.mark.perf]  # B13: make perf, without coverage
+CRITERION_P95_MS = 1000  # B07 criterion 1
+BURST_GUARD_MS = 3000  # a regression guard; the number goes into the report
 
 BUILD = Path(__file__).resolve().parents[2] / "build"
 DROPS = 100
@@ -156,7 +158,7 @@ async def test_close_latency_p95_under_1s_over_100_drops(
     latencies = await _latencies(rig.engine, drops)
     summary = _summary(latencies)
     _write("spread", summary)
-    assert summary["p95_ms"] < 1000, summary  # the criterion
+    assert summary["p95_ms"] < CRITERION_P95_MS, summary  # the criterion
     assert latencies[0] >= 0  # never before the deadline
     await _check_closed(rig.engine, drops, with_bids)
 
@@ -169,5 +171,5 @@ async def test_close_latency_burst_reported(rig: ApiRig, clean_db: DbUrls, redis
     latencies = await _latencies(rig.engine, drops)
     summary = _summary(latencies)
     _write("burst_same_deadline", summary)
-    assert summary["p95_ms"] < 3000, summary  # a regression guard; the number goes into the report
+    assert summary["p95_ms"] < BURST_GUARD_MS, summary
     await _check_closed(rig.engine, drops, with_bids)

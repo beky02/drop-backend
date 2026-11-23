@@ -33,10 +33,28 @@ async def _spend(pay: PayRig, user: uuid.UUID, wait_ms: int) -> float:
     return took
 
 
-@pytest.mark.parametrize(("wait_ms", "low", "high"), [(0, 0.0, 25.0), (50, 45.0, 75.0)])
+# B13 (D1 = A): the lower bounds prove the wait happened and stay in both. `make verify`'s upper bounds still
+# tell a bound from none (the 2 s lock timeout); `make perf` keeps the tight ones.
+TIGHT_BOUNDS_MS = ((0, 0.0, 25.0), (50, 45.0, 75.0))
+COARSE_BOUNDS_MS = ((0, 0.0, 150.0), (50, 45.0, 300.0))
+
+
+@pytest.mark.parametrize(("wait_ms", "low", "high"), COARSE_BOUNDS_MS)
 async def test_a_held_wallet_is_busy_within_the_bound(
     pay: PayRig, wait_ms: int, low: float, high: float
 ) -> None:
+    await _busy_within(pay, wait_ms, low, high)
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize(("wait_ms", "low", "high"), TIGHT_BOUNDS_MS)
+async def test_a_held_wallet_is_busy_within_the_bound_tight(
+    pay: PayRig, wait_ms: int, low: float, high: float
+) -> None:
+    await _busy_within(pay, wait_ms, low, high)
+
+
+async def _busy_within(pay: PayRig, wait_ms: int, low: float, high: float) -> None:
     _, user = await pay.user()
     await pay.fund(user, 5000)
     async with tx(pay.engine) as holder:

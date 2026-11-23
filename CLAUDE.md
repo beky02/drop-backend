@@ -26,6 +26,11 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 
 ## How to work
 - Use `/task <ID>` (see `.claude/commands/task.md`): plan → (approval) → implement → verify → report. One task = one branch = one PR.
+- **Timing is measured by `make perf`, not `make verify`** (B13). A task that touches the bid path
+  (`app/modules/bids`, `app/modules/registrations`), the engine, the gateway (`app/entrypoints/gateway.py`,
+  `app/modules/live`) or the webhook runs `make perf AB=main` on AC power before its report, and the report carries
+  the numbers. A new test that times something is marked `perf`, or keeps at least 4× margin and is listed in
+  `tests/meta/test_b13_gate.py`.
 - Write tests first for `app/core`, money paths and the engine.
 - If two docs disagree, **stop and list the conflict in `plan.md`** — don't pick silently. TDD v1.2 §0 beats older sections; PRD has a status note about the entry fee.
 - Don't add dependencies without saying why in the plan.
@@ -34,7 +39,8 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 ## Commands
 - `make dev` — docker compose (postgres, redis, telebirr-mock) + api, gateway, engine, worker with reload
 - `make check` — ruff, mypy (strict) on changed files, unit tests, golden tests, import-linter (~5 s)
-- `make verify` — full gate: all tests incl. Testcontainers integration + concurrency, contract drift, WS schema, invariants, bandit/pip-audit
+- `make verify` — full gate: all tests but `perf` (incl. Testcontainers integration + concurrency), contract drift, WS schema, invariants, bandit/pip-audit. Every step runs even after one fails, then a table (`tools/gate.py`)
+- `make perf` — the `perf` (timing) tests without coverage; refuses on battery, marks results above load 4, writes `build/perf.json`. `make perf AB=main` alternates `main` and the working tree (`ROUNDS`, default 2) and prints both (`tools/perf.py`)
 - `make check-changed` — ruff + mypy on changed files only (runs automatically after edits via the hook)
 - `make golden` — regenerate `contracts/golden/` and fail if git diff is non-empty
 - `make openapi` — dump FastAPI's schema to `build/openapi.generated.json` and diff with the contract

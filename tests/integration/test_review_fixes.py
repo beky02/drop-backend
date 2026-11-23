@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 import uuid
 from typing import Any
 
@@ -82,10 +81,10 @@ async def test_user_lock_does_not_block_child_inserts(api: ApiRig, clean_db: DbU
     try:
         async with engine.connect() as holder:
             await users_service.lock_user(holder, user_id)  # what consent / preferences hold
-            started = time.monotonic()
+            # B13: no time bound. FOR UPDATE would wait for lock_timeout (2 s) and the insert would fail: the
+            # outcome proves it.
             async with tx(engine) as conn:  # what a B05 join does under the drop lock
                 await conn.execute(text("INSERT INTO wallets (user_id) VALUES (:u)"), {"u": user_id})
-            assert time.monotonic() - started < 1.0  # FOR UPDATE would wait for lock_timeout (2 s)
             await holder.rollback()
     finally:
         await engine.dispose()
