@@ -11,22 +11,20 @@ from arq.jobs import DeserializationError, deserialize_job_raw, serialize_job, s
 from app.entrypoints.worker import deserialize_job
 from app.entrypoints.worker import serialize_job as our_serialize
 
-XFAIL = pytest.mark.xfail(strict=True, reason="B09d: fixed by the next commits")
-
 BAD = [
     b'{"f":[]}',
-    pytest.param(b'{"t":"x","f":"heartbeat","a":[],"k":{},"et":1}', marks=XFAIL),
-    pytest.param(b'{"t":0,"f":[],"a":[],"k":{},"et":1}', marks=XFAIL),
-    pytest.param(b'{"t":0,"f":"heartbeat","a":[],"k":{},"et":"x"}', marks=XFAIL),
-    pytest.param(b'{"t":true,"f":"heartbeat","a":[],"k":{},"et":1}', marks=XFAIL),
-    pytest.param(b'{"t":0,"f":"heartbeat","a":{},"k":{},"et":1}', marks=XFAIL),
-    pytest.param(b'{"t":0,"f":"heartbeat","a":[],"k":[],"et":1}', marks=XFAIL),
-    pytest.param(b'{"t":0,"f":"heartbeat","a":[],"k":{},"et":-1}', marks=XFAIL),
-    pytest.param(b'{"t":-1,"f":"heartbeat","a":[],"k":{},"et":1}', marks=XFAIL),
-    pytest.param(b'{"t":0,"f":"heartbeat","a":[],"k":{},"et":1.5}', marks=XFAIL),
-    pytest.param(b'{"t":0,"f":"heart beat","a":[],"k":{},"et":1}', marks=XFAIL),
-    pytest.param(b'{"t":0,"f":"' + b"x" * 65 + b'","a":[],"k":{},"et":1}', marks=XFAIL),
-    pytest.param(b'{"t":0,"f":"heartbeat","a":[],"k":{},"et":1,"zz":1}', marks=XFAIL),
+    b'{"t":"x","f":"heartbeat","a":[],"k":{},"et":1}',
+    b'{"t":0,"f":[],"a":[],"k":{},"et":1}',
+    b'{"t":0,"f":"heartbeat","a":[],"k":{},"et":"x"}',
+    b'{"t":true,"f":"heartbeat","a":[],"k":{},"et":1}',
+    b'{"t":0,"f":"heartbeat","a":{},"k":{},"et":1}',
+    b'{"t":0,"f":"heartbeat","a":[],"k":[],"et":1}',
+    b'{"t":0,"f":"heartbeat","a":[],"k":{},"et":-1}',
+    b'{"t":-1,"f":"heartbeat","a":[],"k":{},"et":1}',
+    b'{"t":0,"f":"heartbeat","a":[],"k":{},"et":1.5}',
+    b'{"t":0,"f":"heart beat","a":[],"k":{},"et":1}',
+    b'{"t":0,"f":"' + b"x" * 65 + b'","a":[],"k":{},"et":1}',
+    b'{"t":0,"f":"heartbeat","a":[],"k":{},"et":1,"zz":1}',
     b"[1,2,3]",
     b"null",
     b"\xff\xfe",

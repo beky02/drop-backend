@@ -13,7 +13,6 @@ from app.shared import observability
 from app.shared.config import Settings
 
 MARKER = "TRADE-51c0de"
-XFAIL = pytest.mark.xfail(strict=True, reason="B09d: fixed by the next commits")
 
 
 def _driver_error() -> Exception:
@@ -26,7 +25,6 @@ def _driver_error() -> Exception:
         return exc
 
 
-@XFAIL
 def test_exported_spans_carry_no_exception_text(monkeypatch: pytest.MonkeyPatch) -> None:
     memory = InMemorySpanExporter()
     providers: list[Any] = []

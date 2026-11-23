@@ -14,14 +14,12 @@ from tests._db import postgres_log
 from tests._payments import PayRig
 
 pytestmark = pytest.mark.slow
-XFAIL = pytest.mark.xfail(strict=True, reason="B09d: fixed by the next commits")
 
 
 def _marker() -> str:
     return f"MARK{uuid.uuid4().hex[:12].upper()}"
 
 
-@XFAIL
 async def test_trade_number_race_leaves_nothing_in_the_postgres_log(pay: PayRig) -> None:
     """K-10's race (six orders, one trade number, at once), with a trade number no log may hold."""
     trade = _marker()

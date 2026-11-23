@@ -145,6 +145,10 @@ _INSERT_EVENT: Final = text(
     "VALUES (:id, :s, CAST(:j AS jsonb), :b, :n, :h, :v, :o, :state, :amount, clock_timestamp())"
 )
 
+# ---------------------------------------------------------------- trade numbers (B09d, S2-12)
+TRADE_LOCK_NS: Final = 0x5454  # "TT": its own two-int advisory lock space
+_LOCK_TRADE: Final = text("SELECT pg_advisory_xact_lock(:ns, hashtext(:t))")
+
 # ---------------------------------------------------------------- webhook_messages (review R6)
 WEBHOOK_LOCK_NS: Final = 0x5748  # "WH": its own two-int advisory lock space
 _LOCK_MESSAGE: Final = text("SELECT pg_advisory_xact_lock(:ns, hashtext(:k))")
@@ -239,6 +243,14 @@ async def lock_order(conn: AsyncConnection, order_id: uuid.UUID) -> Row[Any]:
 
 async def find_and_lock_order(conn: AsyncConnection, order_id: uuid.UUID) -> Row[Any] | None:
     return (await conn.execute(_LOCK_ORDER, {"id": order_id})).first()
+
+
+async def lock_trade_no(conn: AsyncConnection, trade_no: str) -> None:
+    """Serialise the settles that would give one trade number to an order, until commit: the second sees the
+    first's commit in `trade_no_used` and never reaches the unique index, whose violation would put the trade
+    number in the Postgres log (`DETAIL: Key (telebirr_trade_no)=(…)`). Taken last (after the wallet and the
+    order), and nothing is waited for while it is held."""
+    await conn.execute(_LOCK_TRADE, {"ns": TRADE_LOCK_NS, "t": trade_no})
 
 
 async def trade_no_used(conn: AsyncConnection, order_id: uuid.UUID, trade_no: str) -> bool:

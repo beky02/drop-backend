@@ -17,7 +17,6 @@ from arq.worker import Worker, func, get_kwargs
 from app.entrypoints.worker import WorkerSettings
 
 pytestmark = pytest.mark.slow
-XFAIL = pytest.mark.xfail(strict=True, reason="B09d: fixed by the next commits")
 
 MARKER = "TRADE-7f3c9a"  # what a payload would carry: a trade number
 
@@ -64,7 +63,6 @@ async def _run(pool: ArqRedis, *functions: Any) -> None:
         await worker.close()
 
 
-@XFAIL
 async def test_bad_entries_are_discarded_and_jobs_run(redis_url: str) -> None:
     ran: list[str] = []
 
@@ -86,7 +84,6 @@ async def test_bad_entries_are_discarded_and_jobs_run(redis_url: str) -> None:
     await pool.aclose()
 
 
-@XFAIL
 async def test_failed_job_logs_no_payload_text(redis_url: str, caplog: pytest.LogCaptureFixture) -> None:
     async def broken(ctx: dict[Any, Any]) -> None:
         try:
