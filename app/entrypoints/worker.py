@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.adapters.telebirr import build_telebirr
 from app.modules.free_tokens.interface import grant_daily_batch
 from app.modules.invariants.interface import check_all, report
-from app.modules.topups.interface import credit_waiting, reconcile, settle_accounts
+from app.modules.topups.interface import credit_waiting, reconcile, settle_accounts, watch_unverified
 from app.shared.config import get_settings
 from app.shared.db import assert_deployment_env, create_engine, db_now_ms, snapshot, tx
 from app.shared.logging import configure_logging, get_logger
@@ -212,6 +212,12 @@ async def reconcile_settlement(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -
     return await settle_accounts(ctx["payments_engine"], ctx["telebirr"])
 
 
+async def watch_webhook_growth(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """B09d (S2-15), hourly: alert when the last hour stored more unverified webhook bodies than expected."""
+    growth = await watch_unverified(ctx["payments_engine"], get_settings().webhook_unverified_alert_per_hour)
+    return growth.rows
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
@@ -251,6 +257,7 @@ class WorkerSettings:
         reconcile_topups,
         credit_waiting_topups,
         reconcile_settlement,
+        watch_webhook_growth,
     ]
     cron_jobs: ClassVar[list[Any]] = [
         cron(heartbeat, second={0}, run_at_startup=True),
@@ -262,6 +269,7 @@ class WorkerSettings:
         cron(credit_waiting_topups, second=set(range(0, 60, 10)), unique=True, timeout=120, max_tries=1),
         # 03:30 Africa/Addis_Ababa, after the day it reports on has closed
         cron(reconcile_settlement, hour={0}, minute={30}, second={0}, unique=True, timeout=1800, max_tries=1),
+        cron(watch_webhook_growth, minute={20}, second={0}, unique=True, timeout=60, max_tries=1),  # B09d
     ]
     job_serializer = serialize_job
     job_deserializer = deserialize_job
