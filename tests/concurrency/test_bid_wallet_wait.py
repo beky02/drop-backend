@@ -1,8 +1,15 @@
-"""Review R3 (S-B1, K-1): a bidder's own busy wallet never makes the other bidders of the drop wait."""
+"""B09c (R13 = A): a bid never waits for its bidder's wallet while it holds the drop.
+
+The bid locks the wallet with `NOWAIT`. On a miss it lets the drop go, pauses and tries again (twice), then
+answers 503 + `Retry-After`, recording nothing. So a busy wallet, however it is kept busy, costs only its own
+bidder. The drop is measured from outside by a probe that keeps taking the drop row `FOR UPDATE`, as a rival
+bid or the engine would (plan §2.2: the longest probe wait must stay under 25 ms in every trial).
+"""
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 import uuid
 from typing import Any
@@ -10,14 +17,14 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from app.core.money import Santim
+from app.modules.bids import metrics
+from app.modules.bids.service import BidCommand, place_bid
 from app.modules.lifecycle import service as lifecycle
-from app.modules.wallet.interface import LedgerType, RefType, spend
 from app.shared.db import db_now_ms, tx
-from app.shared.errors import ProblemError
-from app.shared.ids import uuid7
+from app.shared.idempotency import request_hash
 from tests._bidders import live_drop, register
 from tests._payments import PayRig
+from tests._wallet_wait import DROP_WAIT_GUARD_MS, TRIALS, drop_probe, wallet_chain
 
 pytestmark = pytest.mark.slow
 
@@ -30,52 +37,114 @@ async def _bid(pay: PayRig, session: dict[str, Any], drop: uuid.UUID, key: uuid.
     )
 
 
-async def _two_bidders(pay: PayRig) -> tuple[list[tuple[dict[str, Any], uuid.UUID]], uuid.UUID]:
-    users = [await pay.user(n) for n in range(2)]
+def _cmd(user: uuid.UUID, drop: uuid.UUID, key: str | None = None) -> BidCommand:
+    body = {"expectedBidNumber": 1, "useFreeToken": False}
+    return BidCommand(
+        user_id=user,
+        drop_id=drop,
+        key=key or str(uuid.uuid4()),
+        expected_bid_number=1,
+        use_free_token=False,
+        request_hash=request_hash("POST", f"/drops/{drop}/bids", body),
+    )
+
+
+async def _drop_with(pay: PayRig, *users: uuid.UUID) -> uuid.UUID:
     drop = uuid.UUID(str(await live_drop(pay.engine)))
     async with tx(pay.engine) as conn:
         now = await db_now_ms(conn)
-        for _, user in users:
+        for user in users:
             await register(conn, drop, user, 0, now)
+    return drop
+
+
+async def _bidders(pay: PayRig, n: int) -> list[tuple[dict[str, Any], uuid.UUID]]:
+    users = [await pay.user(i) for i in range(n)]
     for _, user in users:
         await pay.fund(user, 50_000)
-    return users, drop
+    return users
 
 
-async def _until_waiting(pay: PayRig, task: asyncio.Task[Any]) -> None:
-    """Until the bid waits for the wallet (holding the drop), or has already given up."""
+async def _until_waiting(pay: PayRig, *tasks: asyncio.Task[Any]) -> None:
+    """Until some backend waits for a lock (the queue has formed), or every task has finished."""
     waiting = (
         "SELECT count(*) FROM pg_stat_activity "
         "WHERE datname = current_database() AND wait_event_type = 'Lock'"
     )
     async with asyncio.timeout(5):
         # another backend's wait is only visible by asking Postgres
-        while not task.done() and await pay.count(waiting) == 0:  # noqa: ASYNC110
+        while not all(t.done() for t in tasks) and await pay.count(waiting) == 0:  # noqa: ASYNC110
             await asyncio.sleep(0.002)
 
 
-async def test_busy_wallet_never_stalls_the_drop(pay: PayRig) -> None:
-    ((busy, busy_id), (rival, _)), drop = await _two_bidders(pay)
-    key = uuid.uuid4()
-    async with tx(pay.engine) as conn:
-        await conn.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": busy_id})
-        theirs = asyncio.create_task(_bid(pay, busy, drop, key))
-        await _until_waiting(pay, theirs)
-        began = time.monotonic()
-        accepted = await _bid(pay, rival, drop)
-        rival_waited = time.monotonic() - began
-        refused = await theirs
-    assert accepted.status_code == 201, accepted.text
-    assert rival_waited < 1.0  # the plain lock timeout is 2 s
-    assert (refused.status_code, refused.json()["code"]) == (503, "INTERNAL")
-    assert refused.headers["retry-after"] == "1"
-    attempts = "SELECT count(*) FROM bid_attempts WHERE user_id = :u"
-    assert await pay.count(attempts, u=busy_id) == 0  # nothing recorded: the same key is judged again
-    assert (await _bid(pay, busy, drop, key)).status_code == 201
+@contextlib.contextmanager
+def _timings() -> Any:
+    seen: list[metrics.BidTimings] = []
+    metrics.add_observer(seen.append)
+    try:
+        yield seen
+    finally:
+        metrics.remove_observer(seen.append)
+
+
+# ---------------------------------------------------------------- criterion 1
+@pytest.mark.xfail(strict=True, reason="B09c: a chained wallet holds the drop 210-252 ms")
+async def test_wallet_chain_never_holds_the_drop(pay: PayRig) -> None:
+    ((_, user),) = await _bidders(pay, 1)
+    drops = [await _drop_with(pay, user) for _ in range(TRIALS)]
+    longest: list[float] = []
+    with _timings() as seen:
+        async with wallet_chain(pay, user):
+            for drop in drops:
+                async with drop_probe(pay, drop) as waits:
+                    with contextlib.suppress(Exception):  # 201, or busy: the drop is what is measured
+                        await place_bid(pay.engine, _cmd(user, drop))
+                longest.append(round(max(waits, default=0.0), 1))
+    print("\nB09c criterion 1: longest drop wait per trial (ms)", sorted(longest))  # noqa: T201
+    assert max(longest) < DROP_WAIT_GUARD_MS, longest
+    busy = [t.hold_ms for t in seen if t.outcome == "BUSY"]
+    assert all(h is not None and h < DROP_WAIT_GUARD_MS for h in busy), busy
+
+
+# ---------------------------------------------------------------- criterion 2
+@pytest.mark.xfail(strict=True, reason="B09c: ten busy wallets make an honest bid TOO_LATE")
+async def test_colluding_busy_wallets_never_make_an_honest_bid_too_late(pay: PayRig) -> None:
+    """Ten accounts keep their own wallets busy and bid just before an honest bid, 400 ms from the end."""
+    users = await _bidders(pay, 11)
+    (honest, honest_id), colluders = users[0], users[1:]
+    drop = await _drop_with(pay, *(u for _, u in users))
+    async with tx(pay.engine) as holder:
+        for _, user in colluders:  # their wallets are busy for as long as the test likes
+            await holder.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": user})
+        await pay.as_superuser(
+            "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) "
+            "+ interval '400 milliseconds' WHERE id = :d",
+            d=drop,
+        )
+        sent_at = time.monotonic()
+        theirs = [asyncio.create_task(_bid(pay, session, drop)) for session, _ in colluders]
+        await _until_waiting(pay, *theirs)
+        assert time.monotonic() - sent_at < 0.15  # the honest bid goes ≥ 250 ms before the deadline
+        accepted = await _bid(pay, honest, drop)
+        refused = await asyncio.gather(*theirs)
+    assert accepted.status_code == 201, accepted.text  # sent in time: never TOO_LATE
+    assert {(r.status_code, r.json()["code"]) for r in refused} == {(503, "INTERNAL")}
+    colluder_ids = [u for _, u in colluders]
+    attempts = "SELECT count(*) FROM bid_attempts WHERE user_id = ANY(CAST(:u AS uuid[]))"
+    assert await pay.count(attempts, u=colluder_ids) == 0
+    await pay.as_superuser(
+        "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) WHERE id = :d", d=drop
+    )
+    await asyncio.sleep(0.05)
+    await lifecycle.close_due(pay.engine, drop)
+    closed = await pay.one("SELECT status, leader_user_id FROM drops WHERE id = :d", d=drop)
+    assert closed.status != "LIVE"
+    assert closed.leader_user_id == honest_id
 
 
 async def test_final_second_bid_is_not_decided_by_anothers_wallet(pay: PayRig) -> None:
-    ((busy, busy_id), (rival, rival_id)), drop = await _two_bidders(pay)
+    ((busy, busy_id), (rival, rival_id)) = await _bidders(pay, 2)
+    drop = await _drop_with(pay, busy_id, rival_id)
     async with tx(pay.engine) as conn:
         await conn.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": busy_id})
         await pay.as_superuser(
@@ -98,24 +167,45 @@ async def test_final_second_bid_is_not_decided_by_anothers_wallet(pay: PayRig) -
     assert closed.leader_user_id == rival_id
 
 
-@pytest.mark.parametrize("has_wallet", [True, False])
-async def test_short_wait_ends_with_the_wallet_lock(pay: PayRig, has_wallet: bool) -> None:
-    """The 50 ms is for that one lock: the rest of the transaction keeps its own timeout."""
-    _, user = await pay.user()
-    if has_wallet:
-        await pay.fund(user, 5000)
-    bid = uuid7()
-    async with pay.engine.connect() as conn:
-        await conn.begin()
-        await conn.execute(text("SET LOCAL lock_timeout = '1234ms'"))
-        try:
-            await spend(
-                conn, user, Santim(200), LedgerType.BID_DEBIT, RefType.BID, bid, f"bid:{bid}",
-                await db_now_ms(conn), savepoint=False, fresh_key=True, lock_wait_ms=50,
-            )  # fmt: skip
-        except ProblemError as exc:
-            assert not has_wallet
-            assert exc.code == "INSUFFICIENT_FUNDS"  # raised before anything was written
-        left = (await conn.execute(text("SELECT current_setting('lock_timeout')"))).scalar_one()
-        await conn.rollback()
-    assert left == "1234ms"
+# ---------------------------------------------------------------- criterion 3
+@pytest.mark.xfail(strict=True, reason="B09c: the bid waits for its wallet holding the drop")
+async def test_busy_wallet_is_503_records_nothing_and_the_key_works_after(pay: PayRig) -> None:
+    ((busy, busy_id), (rival, rival_id)) = await _bidders(pay, 2)
+    drop = await _drop_with(pay, busy_id, rival_id)
+    key = uuid.uuid4()
+    before = await pay.ledger(busy_id)
+    with _timings() as seen:
+        async with tx(pay.engine) as conn:
+            await conn.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": busy_id})
+            async with drop_probe(pay, drop) as waits:
+                theirs = asyncio.create_task(_bid(pay, busy, drop, key))
+                await asyncio.sleep(0.01)  # between its attempts
+                accepted = await _bid(pay, rival, drop)
+                refused = await theirs
+    assert accepted.status_code == 201, accepted.text
+    assert max(waits) < DROP_WAIT_GUARD_MS, waits
+    assert (refused.status_code, refused.json()["code"]) == (503, "INTERNAL")
+    assert refused.headers["retry-after"] == "1"
+    assert [t.outcome for t in seen].count("BUSY") == 3  # the first try and two retries
+    assert await pay.count("SELECT count(*) FROM bid_attempts WHERE user_id = :u", u=busy_id) == 0
+    assert await pay.ledger(busy_id) == before
+    drop_row = await pay.one("SELECT last_seq, leader_user_id FROM drops WHERE id = :d", d=drop)
+    assert (drop_row.last_seq, drop_row.leader_user_id) == (1, rival_id)  # only the rival's bid
+    assert (await _bid(pay, busy, drop, key)).status_code == 201  # nothing stored: judged again
+
+
+@pytest.mark.xfail(strict=True, reason="B09c: no retry after a busy wallet")
+async def test_wallet_freed_during_a_pause_is_accepted(pay: PayRig) -> None:
+    ((busy, busy_id),) = await _bidders(pay, 1)
+    drop = await _drop_with(pay, busy_id)
+    with _timings() as seen:
+        async with tx(pay.engine) as conn:
+            await conn.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": busy_id})
+            theirs = asyncio.create_task(_bid(pay, busy, drop))
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(1):
+                    while not any(t.outcome == "BUSY" for t in seen):  # noqa: ASYNC110 - the first miss
+                        await asyncio.sleep(0.001)
+        resp = await theirs  # the wallet came free while it paused
+    assert resp.status_code == 201, resp.text
+    assert 1 <= [t.outcome for t in seen].count("BUSY") <= 2
