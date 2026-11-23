@@ -42,19 +42,24 @@ async def test_due_two_minutes_after_creation(pay: PayRig) -> None:
     assert stored.next_check_at - stored.created_at == timedelta(minutes=2)
 
 
-@pytest.mark.parametrize(("age_s", "gap_s"), [(130, 30), (899, 30), (901, 150), (40_000, 150)])
-async def test_answer_sets_the_next_check(pay: PayRig, age_s: int, gap_s: int) -> None:
-    """The stored schedule is core's, so the criterion's proof (unit test) holds for the real job."""
+@pytest.mark.parametrize(
+    ("age_s", "gaps_s"), [(130, {55}), (899, {55}), (901, {55, 115, 175}), (40_000, {55, 115, 175})]
+)
+async def test_answer_sets_the_next_check(pay: PayRig, age_s: int, gaps_s: set[int]) -> None:
+    """The stored schedule is core's, so the criterion's proof (unit test) holds for the real job. Tests run
+    unaligned: the run's start is its tick, and the next check is 5 s before a later one (B09b)."""
     session, _ = await pay.user()
     order = await pay.order(session)
     await pay.age_order(order, age_s)
     before = await pay.api.db_now()
     assert await pay.reconcile() == 1
     after = await pay.api.db_now()
-    next_check = (await pay.stored_order(order)).next_check_at
-    gap = timedelta(seconds=gap_s)
-    assert before + gap <= next_check <= after + gap
-    assert await pay.reconcile() == 0  # the claim is a lease
+    stored = await pay.stored_order(order)
+    assert any(
+        before + timedelta(seconds=g) <= stored.next_check_at <= after + timedelta(seconds=g) for g in gaps_s
+    )
+    assert stored.check_lease_until is None
+    assert await pay.reconcile() == 0  # not due again before then
 
 
 async def test_notify_after_reconciliation_one_credit(pay: PayRig) -> None:

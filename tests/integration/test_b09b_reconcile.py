@@ -1,7 +1,8 @@
 """B09b: a lost notify is credited within 5 minutes under a backlog, one failed query and a deploy.
 
 From `docs/tasks/B09/probes/concurrency.py.txt` (N1, N2, N4, N6, N7), with R12 = A (payable orders first) and
-K2-5, K2-10. Each test reads only what a run did: who was asked, in what order, what the DB holds, what alerted.
+K2-5, K2-10. Each test reads only what a run did: who was asked, in what order, what the DB holds and what
+alerted.
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ from sqlalchemy import event
 
 import app.modules.topups.reconcile as reconcile_mod
 from app.entrypoints.worker import reconcile_topups
-from app.shared.db import create_engine, tx
+from app.modules.topups import repo
+from app.shared.db import create_engine, db_now_ms, tx
 from app.shared.ports import OrderStatus, TelebirrUnavailable
 from tests._db import insert_user
 from tests._payments import PayRig
@@ -103,7 +105,6 @@ async def one_order(pay: PayRig, n: int, *, age_s: int, due_for_s: int = 1) -> u
 
 
 # ---------------------------------------------------------------- criterion 1 (K2-1, S2-4)
-@pytest.mark.xfail(strict=True, reason="B09b: the claim is quadratic with stale statistics")
 async def test_3000_due_asked_in_one_run_with_stale_stats(pay: PayRig) -> None:
     pay.expect_violations = True  # PAID history with no events behind it
     users = await users_of(pay, 100)
@@ -114,13 +115,42 @@ async def test_3000_due_asked_in_one_run_with_stale_stats(pay: PayRig) -> None:
     port = Unpaid(latency_s=0.3)
     began = time.monotonic()
     asked = await reconcile_topups(pay.worker_ctx(port))
-    print(f"B09b c1: asked {asked} of 3000 in {time.monotonic() - began:.1f} s at 300 ms, concurrency 24")
+    print(f"B09b c1: asked {asked} of 3000 in {time.monotonic() - began:.1f} s at 300 ms, concurrency 24")  # noqa: T201 - the numbers go into the report
     assert asked == 3000
     assert len(set(port.asked)) == 3000
 
 
+async def test_claim_cost_with_a_large_backlog(pay: PayRig) -> None:
+    """S2-4 (1.9, 23.5 and 130 ms per one-row claim at 1.5k, 20k and 100k due): the queue is built once per
+    run, and a claim by primary key costs the same whatever the backlog. Statistics taken at 50 due."""
+    users = await users_of(pay, 100)
+    await due(pay, users, 50)
+    await pay.as_superuser("ANALYZE topup_orders")
+    lines, total = [], 50
+    for target in (3_000, 20_000, 100_000):
+        await due(pay, users, target - total)
+        total = target
+        async with pay.engine.connect() as conn:
+            now = await db_now_ms(conn)
+            began = time.monotonic()
+            ids = await repo.due_queue(conn, now, now - timedelta(minutes=20), reconcile_mod.QUEUE_MAX)
+            build_ms = (time.monotonic() - began) * 1000
+        lease = now + timedelta(seconds=55)
+        claims = []
+        for n in range(10):
+            async with tx(pay.engine) as conn:
+                began = time.monotonic()
+                got = await repo.claim(conn, ids[n * 24 : (n + 1) * 24], now, lease)
+                claims.append((time.monotonic() - began) * 1000)
+            assert len(got) == 24
+        per_claim = sorted(claims)[len(claims) // 2]
+        lines.append(f"{target} due: queue {build_ms:.0f} ms, claim of 24 {per_claim:.1f} ms (median)")
+        assert build_ms < 3000
+        assert per_claim < 50
+    print("B09b claim cost:", "; ".join(lines))  # noqa: T201 - the numbers go into ADR-015
+
+
 # ---------------------------------------------------------------- criterion 2 (K2-2) and R12 = A
-@pytest.mark.xfail(strict=True, reason="B09b: fair for the first batch only")
 @pytest.mark.parametrize("age_s", [OLD_S, YOUNG_S], ids=["old", "young"])
 async def test_one_order_user_asked_within_first_26(pay: PayRig, age_s: int) -> None:
     await due(pay, await users_of(pay, 25), 1000, age=age_s)
@@ -131,7 +161,6 @@ async def test_one_order_user_asked_within_first_26(pay: PayRig, age_s: int) -> 
     assert port.asked.index(victim) < 26
 
 
-@pytest.mark.xfail(strict=True, reason="B09b: R12 = A, payable orders first")
 async def test_r12_young_orders_first(pay: PayRig) -> None:
     """Young (under 20 minutes): still payable, or paid with the notify maybe lost. They go first, fair."""
     await due(pay, await users_of(pay, 10), 200, age=OLD_S, since=100)
@@ -158,7 +187,6 @@ async def _wait_for_second(pay: PayRig, low: int, high: int) -> None:
     raise AssertionError("the DB clock never got there")
 
 
-@pytest.mark.xfail(strict=True, reason="B09b: a startup run's lease outlives the next tick")
 async def test_startup_run_late_in_the_minute(pay: PayRig) -> None:
     """K2-4: a run that starts 32-40 s into the minute (a deploy), and its query fails. The next tick asks
     again. The worker's own alignment: called as the worker calls it."""
@@ -173,7 +201,6 @@ async def test_startup_run_late_in_the_minute(pay: PayRig) -> None:
     assert port.asked == [order]
 
 
-@pytest.mark.xfail(strict=True, reason="B09b: a failed query loses its place to its lease")
 async def test_failed_query_keeps_its_place(pay: PayRig) -> None:
     """K2-5: under a backlog, an order whose query failed is next in line at the next tick, not behind
     everything that came due after it."""
@@ -187,7 +214,6 @@ async def test_failed_query_keeps_its_place(pay: PayRig) -> None:
 
 
 # ---------------------------------------------------------------- criterion 4 (K2-6, K2-7)
-@pytest.mark.xfail(strict=True, reason="B09b: an outage is silent")
 async def test_outage_alerts(pay: PayRig, alerts: list[str]) -> None:
     orders = [await one_order(pay, n, age_s=900) for n in range(5)]
     await reconcile_topups(pay.worker_ctx(Down()))
@@ -199,7 +225,6 @@ async def test_outage_alerts(pay: PayRig, alerts: list[str]) -> None:
     assert "reconciliation late" in alerts  # a second chance lost: before 300 s is missed
 
 
-@pytest.mark.xfail(strict=True, reason="B09b: one failed claim ends the run")
 async def test_failed_claim_alerts_and_run_goes_on(pay: PayRig, alerts: list[str]) -> None:
     await due(pay, await users_of(pay, 12), 12)
     claims = 0
@@ -225,7 +250,6 @@ async def test_failed_claim_alerts_and_run_goes_on(pay: PayRig, alerts: list[str
     assert "reconciliation claim failed" in alerts
 
 
-@pytest.mark.xfail(strict=True, reason="B09b: a cancelled run is silent")
 async def test_cancelled_run_alerts(pay: PayRig, alerts: list[str]) -> None:
     await one_order(pay, 0, age_s=900)
     gate = Gate()
@@ -236,7 +260,6 @@ async def test_cancelled_run_alerts(pay: PayRig, alerts: list[str]) -> None:
     assert "reconciliation run cancelled" in alerts
 
 
-@pytest.mark.xfail(strict=True, reason="B09b: a failed run is silent")
 async def test_failed_run_alerts(pay: PayRig, alerts: list[str]) -> None:
     nowhere = create_engine("postgresql+asyncpg://drop:drop@127.0.0.1:1/drop", pool_size=1, max_overflow=0)
     try:
@@ -248,7 +271,6 @@ async def test_failed_run_alerts(pay: PayRig, alerts: list[str]) -> None:
 
 
 # ---------------------------------------------------------------- criterion 5 (K2-10, M2-L8)
-@pytest.mark.xfail(strict=True, reason="B09b: an unanswerable order takes a slot every minute, no case")
 async def test_unanswerable_after_24_h_one_case_slow_gap(pay: PayRig, alerts: list[str]) -> None:
     order = await one_order(pay, 0, age_s=24 * 3600 + 10)
     port = Down()

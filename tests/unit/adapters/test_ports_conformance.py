@@ -35,7 +35,7 @@ def _settings(keys: KeySet, mode: str) -> Settings:
 
 @pytest.mark.parametrize(("mode", "cls"), [("mock", MockTelebirr), ("real", RealTelebirr)])
 async def test_build_by_mode_satisfies_port(telebirr_keys: KeySet, mode: str, cls: type) -> None:
-    port: TelebirrPort = build_telebirr(_settings(telebirr_keys, mode))
+    port: TelebirrPort = build_telebirr(_settings(telebirr_keys, mode), max_connections=4)
     assert isinstance(port, cls)
     assert isinstance(port, TelebirrPort)
     await port.aclose()
@@ -43,11 +43,11 @@ async def test_build_by_mode_satisfies_port(telebirr_keys: KeySet, mode: str, cl
 
 def test_build_requires_keys(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="make keys"):
-        build_telebirr(Settings(_env_file=None))
+        build_telebirr(Settings(_env_file=None), max_connections=4)
 
 
 async def test_real_network_methods_point_at_open_questions(telebirr_keys: KeySet) -> None:
-    port = build_telebirr(_settings(telebirr_keys, "real"))
+    port = build_telebirr(_settings(telebirr_keys, "real"), max_connections=4)
     calls = [
         (port.exchange_auth_code("x"), "Q1"),
         (port.create_order(CreateOrderRequest(uuid.uuid4(), 100, "t", "https://n", LATER)), "Q2"),
@@ -61,7 +61,7 @@ async def test_real_network_methods_point_at_open_questions(telebirr_keys: KeySe
 
 
 async def test_real_verify_notify_works(telebirr_keys: KeySet) -> None:
-    port = build_telebirr(_settings(telebirr_keys, "real"))
+    port = build_telebirr(_settings(telebirr_keys, "real"), max_connections=4)
     order_id = uuid.uuid4()
     body = sign_fields(
         telebirr_keys.telebirr_private(),

@@ -15,7 +15,10 @@ from app.shared.config import Settings
 from app.shared.ports import TelebirrPort
 
 
-def build_telebirr(settings: Settings, *, transport: httpx.AsyncBaseTransport | None = None) -> TelebirrPort:
+def build_telebirr(
+    settings: Settings, *, max_connections: int, transport: httpx.AsyncBaseTransport | None = None
+) -> TelebirrPort:
+    """`max_connections`: the most calls this process makes at once (B09b, K2-8)."""
     if settings.telebirr_private_key_path is None or settings.telebirr_public_key_path is None:
         raise RuntimeError(
             "set TELEBIRR_PRIVATE_KEY_PATH and TELEBIRR_PUBLIC_KEY_PATH (dev: run `make keys`)"
@@ -34,6 +37,7 @@ def build_telebirr(settings: Settings, *, transport: httpx.AsyncBaseTransport | 
         telebirr_public_key=telebirr_key,
         timeout_s=settings.telebirr_timeout_s,
         transport=transport,
+        max_connections=max_connections,
     )
 
 

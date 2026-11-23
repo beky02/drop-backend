@@ -67,13 +67,19 @@ class MockTelebirr:
         telebirr_public_key: rsa.RSAPublicKey,
         timeout_s: float = 5.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        max_connections: int = 100,
     ) -> None:
         self._app_id = app_id
         self._short_code = short_code
         self._private_key = merchant_private_key
         self._public_key = telebirr_public_key
         self._timeout_s = timeout_s
-        self._client = httpx.AsyncClient(base_url=base_url, timeout=timeout_s, transport=transport)
+        # B09b (K2-8): as many connections as the caller has calls at once, so none spends its timeout in
+        # httpx's pool
+        limits = httpx.Limits(max_connections=max_connections, max_keepalive_connections=max_connections)
+        self._client = httpx.AsyncClient(
+            base_url=base_url, timeout=timeout_s, transport=transport, limits=limits
+        )
 
     async def aclose(self) -> None:
         await self._client.aclose()

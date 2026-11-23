@@ -157,6 +157,7 @@ class PayRig:
             "telebirr": telebirr or self.api.telebirr.adapter,
             "telebirr_timeout_ms": int(self.api.settings.telebirr_timeout_s * 1000),
             "reconcile_concurrency": self.api.settings.reconcile_concurrency,
+            "reconcile_aligned": False,  # any second of the minute acts like the first (B09b)
         }
 
     async def reconcile(self) -> int:
@@ -201,10 +202,11 @@ class PayRig:
             await engine.dispose()
 
     async def age_order(self, order_id: object, seconds: int) -> None:
-        """As if the order had been created (and its next check set) `seconds` ago."""
+        """As if the order had been created (and its next check and lease set) `seconds` ago."""
         await self.as_superuser(
             "UPDATE topup_orders SET created_at = created_at - make_interval(secs => :s), "
-            "next_check_at = next_check_at - make_interval(secs => :s) WHERE id = :id",
+            "next_check_at = next_check_at - make_interval(secs => :s), "
+            "check_lease_until = check_lease_until - make_interval(secs => :s) WHERE id = :id",
             s=seconds,
             id=order_id,
         )

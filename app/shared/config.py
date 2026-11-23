@@ -121,7 +121,7 @@ class Settings(BaseSettings):
     # Review R4: new orders per user, counted in the DB (a retry of an order isn't a new one).
     topup_new_orders_window_max: int = Field(default=5, ge=1)  # in 15 minutes
     topup_new_orders_day_max: int = Field(default=20, ge=1)  # in an Addis day
-    reconcile_concurrency: int = Field(default=24, ge=1, le=200)  # queries at once, per worker run
+    reconcile_concurrency: int = Field(default=24, ge=1, le=64)  # queries at once (B09b: the pools follow it)
     # Only bodies that don't verify: telebirr's own notifies are never limited (plan D18; review R6: per
     # address, per IPv6 /48 and for everyone together).
     rate_limit_webhook_invalid_ip_count: int = Field(default=30, ge=1)

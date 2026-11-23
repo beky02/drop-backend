@@ -143,7 +143,9 @@ async def build_resources(settings: Settings) -> AppResources:
             await assert_deployment_env(conn, settings.drop_env)
         jwt_keys = load_jwt_keys(settings.jwt_private_key_path, settings.jwt_public_key_path)
         admin_keys = load_admin_keys(settings, jwt_keys)
-        telebirr = build_telebirr(settings)
+        telebirr = build_telebirr(
+            settings, max_connections=settings.telebirr_max_in_flight + settings.topup_max_in_flight
+        )
     except BaseException:
         await engine.dispose()
         raise

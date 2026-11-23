@@ -61,9 +61,11 @@ async def test_failed_query_is_asked_again_next_tick(pay: PayRig, age_s: int) ->
     await pay.age_order(order, age_s)
     await pay.lose_notify(order)
     began = await pay.api.db_now()
+    placed = (await pay.stored_order(order)).next_check_at
     await reconcile_topups(pay.worker_ctx(_Down(pay.api.telebirr.adapter)))
-    due_again = (await pay.stored_order(order)).next_check_at
-    assert began < due_again < began + timedelta(seconds=60)
+    stored = await pay.stored_order(order)
+    assert stored.next_check_at == placed  # B09b, K2-5: it keeps its place
+    assert began < stored.check_lease_until < began + timedelta(seconds=60)
     await pay.age_order(order, 60)
     assert await pay.reconcile() == 1
     assert await pay.balance(user) == 5000
@@ -80,7 +82,7 @@ async def test_cancelled_query_is_asked_again_next_tick(pay: PayRig) -> None:
     await gate.got.wait()
     run.cancel()
     await asyncio.gather(run, return_exceptions=True)
-    assert (await pay.stored_order(order)).next_check_at < began + timedelta(seconds=60)
+    assert (await pay.stored_order(order)).check_lease_until < began + timedelta(seconds=60)
 
 
 async def test_check_now_beats_a_stale_answer(pay: PayRig) -> None:
@@ -173,9 +175,9 @@ async def test_backlog_alerts(pay: PayRig, monkeypatch: pytest.MonkeyPatch) -> N
     await pay.age_order(order, 120 + 200)  # due for 200 s
     alerts: list[str] = []
     monkeypatch.setattr("sentry_sdk.capture_message", lambda m, **_: alerts.append(m))
-    monkeypatch.setattr(reconcile_mod, "check_claim_budget_ms", lambda _: 0)  # no capacity at all
+    monkeypatch.setattr(reconcile_mod, "claims_until", lambda tick, _: tick)  # no capacity at all
     await pay.reconcile()
-    assert alerts == ["reconciliation backlog"]
+    assert alerts == ["reconciliation late"]
 
 
 async def test_no_backlog_no_alert(pay: PayRig, monkeypatch: pytest.MonkeyPatch) -> None:
