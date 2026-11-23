@@ -206,9 +206,7 @@ async def test_cursor_never_skips_a_late_commit(rig: ApiRig) -> None:
     await _fans(rig)
     week = 7 * 86_400  # the events stay "young" for the first reads (a daytime `now` can be a day ahead)
     async with tx(rig.engine) as conn:
-        early, start = await insert_drop(
-            conn, await insert_product(conn), start_in=timedelta(days=3)
-        )
+        early, start = await insert_drop(conn, await insert_product(conn), start_in=timedelta(days=3))
     async with rig.engine.connect() as slow:  # holds the lower outbox id, uncommitted
         tx_slow = await slow.begin()
         await enqueue(
