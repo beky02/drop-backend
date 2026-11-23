@@ -17,7 +17,6 @@ from tests._bidders import live_drop, register
 from tests._payments import PAYMENT_HOOK, PayRig
 
 pytestmark = pytest.mark.slow
-XFAIL = pytest.mark.xfail(strict=True, reason="B09d: fixed by the next commits")
 
 IN_FLIGHT = 120  # webhook requests in flight at once, all the time
 SLOTS = 4  # WEBHOOK_MAX_IN_FLIGHT's default
@@ -87,13 +86,10 @@ async def test_honest_bid_accepted_under_a_forged_flood(pay: PayRig) -> None:
     await _honest_bid_under(pay, lambda: pay.hook(forged))
 
 
-@XFAIL
 async def test_webhooks_hold_at_most_their_slots(pay: PayRig) -> None:
     """Copies of messages that aren't finished yet go to the database: never more than the slots at once."""
-    session, _ = await pay.user()
-    bodies = [
-        pay.signed(await pay.payment_fields(await pay.order(session), status="SOMETHING")) for _ in range(40)
-    ]
+    # unknown orders: 40 open top-ups would pass the balance cap
+    bodies = [pay.signed(await pay.payment_fields(uuid.uuid4(), status="SOMETHING")) for _ in range(40)]
     peak = 0
     stop = asyncio.Event()
 

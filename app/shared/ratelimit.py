@@ -227,6 +227,30 @@ class InFlightCap:
             self._in_flight -= 1
 
 
+class QueuedCap:
+    """At most `limit` concurrent calls in this process; the next one waits up to `wait_s` for a slot (holding
+    nothing but its request), then gets 503 + `Retry-After: 1`. B09d: a burst of genuine webhooks gets
+    through, and a flood never holds more than `limit` database connections."""
+
+    def __init__(self, limit: int, wait_s: float) -> None:
+        if type(limit) is not int or limit < 1:
+            raise ValueError("limit must be an int >= 1")
+        self._slots = asyncio.Semaphore(limit)
+        self._wait_s = wait_s
+
+    @asynccontextmanager
+    async def slot(self) -> AsyncIterator[None]:
+        try:
+            async with asyncio.timeout(self._wait_s):
+                await self._slots.acquire()
+        except TimeoutError:
+            raise ProblemError(ErrorCode.INTERNAL, 503, "busy, retry shortly", retry_after=1) from None
+        try:
+            yield
+        finally:
+            self._slots.release()
+
+
 # ---------------------------------------------------------------- app wiring
 @dataclass(frozen=True, slots=True)
 class Limits:

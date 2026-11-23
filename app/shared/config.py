@@ -132,6 +132,12 @@ class Settings(BaseSettings):
     rate_limit_webhook_invalid_all_window_s: int = Field(default=60, ge=1, le=3600)
     webhook_max_body_bytes: int = Field(default=8192, ge=1024, le=65_536)
     webhook_read_timeout_s: float = Field(default=5.0, gt=0, le=30)
+    # B09d (S2-1): webhook requests doing database work at once per API process; beyond it 503 at once. The
+    # API's pool is 10 + 10, so bids keep at least 16 connections.
+    webhook_max_in_flight: int = Field(default=4, ge=1, le=16)
+    webhook_slot_wait_s: float = Field(default=1.0, gt=0, le=10)  # then 503: telebirr sends it again
+    # B09d (S2-15): the worker's hourly alert on unverified webhook bodies stored in the last hour
+    webhook_unverified_alert_per_hour: int = Field(default=1000, ge=1)
     redis_op_timeout_ms: int = Field(default=100, ge=5, le=5000)  # slower than this → in-memory fallback
     # Peers whose X-Forwarded-For is trusted (the load balancer): comma-separated IPs/CIDRs, as uvicorn's
     # ProxyHeadersMiddleware takes them. Must be set explicitly in staging/production: with the default, a

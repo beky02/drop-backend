@@ -149,10 +149,19 @@ _INSERT_EVENT: Final = text(
 WEBHOOK_LOCK_NS: Final = 0x5748  # "WH": its own two-int advisory lock space
 _LOCK_MESSAGE: Final = text("SELECT pg_advisory_xact_lock(:ns, hashtext(:k))")
 _MESSAGE: Final = text(
-    "SELECT copies, first_event_id, processed_at FROM webhook_messages WHERE route = :r AND digest = :d"
+    "SELECT copies, first_event_id, processed_at, parsed_event_id, refused_at FROM webhook_messages "
+    "WHERE route = :r AND digest = :d"
 )
 _INSERT_MESSAGE: Final = text(
-    "INSERT INTO webhook_messages (route, digest, first_event_id) VALUES (:r, :d, :e)"
+    "INSERT INTO webhook_messages (route, digest, first_event_id, parsed_event_id) VALUES (:r, :d, :e, :p)"
+)
+_SET_PARSED: Final = text(
+    "UPDATE webhook_messages SET parsed_event_id = :e "
+    "WHERE route = :r AND digest = :d AND parsed_event_id IS NULL"
+)
+_MARK_REFUSED: Final = text(
+    "UPDATE webhook_messages SET refused_at = clock_timestamp() "
+    "WHERE route = :r AND digest = :d AND refused_at IS NULL"
 )
 _COUNT_COPY: Final = text("UPDATE webhook_messages SET copies = copies + 1 WHERE route = :r AND digest = :d")
 _MARK_PROCESSED: Final = text(
@@ -379,8 +388,22 @@ async def message(conn: AsyncConnection, route: str, digest: bytes) -> Row[Any] 
     return (await conn.execute(_MESSAGE, {"r": route, "d": digest})).first()
 
 
-async def insert_message(conn: AsyncConnection, route: str, digest: bytes, event_id: uuid.UUID) -> None:
-    await conn.execute(_INSERT_MESSAGE, {"r": route, "d": digest, "e": event_id})
+async def insert_message(
+    conn: AsyncConnection, route: str, digest: bytes, event_id: uuid.UUID, *, parsed: bool
+) -> None:
+    await conn.execute(
+        _INSERT_MESSAGE, {"r": route, "d": digest, "e": event_id, "p": event_id if parsed else None}
+    )
+
+
+async def set_parsed(conn: AsyncConnection, route: str, digest: bytes, event_id: uuid.UUID) -> None:
+    """The first copy that reads (B09d, S2-9). Set once (0010)."""
+    await conn.execute(_SET_PARSED, {"r": route, "d": digest, "e": event_id})
+
+
+async def mark_refused(conn: AsyncConnection, route: str, digest: bytes) -> None:
+    """A malformed message was flagged (its case and hold are committed). Set once (0010)."""
+    await conn.execute(_MARK_REFUSED, {"r": route, "d": digest})
 
 
 async def count_copy(conn: AsyncConnection, route: str, digest: bytes) -> None:

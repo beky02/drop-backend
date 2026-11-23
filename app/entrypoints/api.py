@@ -35,6 +35,7 @@ from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
 from app.modules.live.router import router as live_router
 from app.modules.registrations.router import router as registrations_router
+from app.modules.topups.interface import FinishedMessages
 from app.modules.topups.router import router as topups_router
 from app.modules.users.router import router as users_router
 from app.modules.wallet.router import router as wallet_router
@@ -45,10 +46,12 @@ from app.shared.json_body import JsonRoute
 from app.shared.logging import RequestIdMiddleware, configure_logging
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
-from app.shared.ratelimit import InFlightCap, RateLimiter, limits_from_settings
+from app.shared.ratelimit import InFlightCap, QueuedCap, RateLimiter, limits_from_settings
 
 API_PREFIX = "/v1"
 ADMIN_PREFIX = API_PREFIX + "/admin"
+WEBHOOKS_PREFIX = API_PREFIX + "/webhooks"
+GUARDED_PREFIXES = (ADMIN_PREFIX, WEBHOOKS_PREFIX)  # answer only to their plain spelling (RawPathGuard)
 # Cache-Control (B05 plan D12, security review L5): every response is `no-store` unless it is an anonymous
 # public drop read or the health check. Fails closed: a path we don't recognise (e.g. behind a root_path
 # prefix) is never cached. Drop reads also say `Vary: Authorization` (with a token they carry isRegistered).
@@ -68,12 +71,28 @@ def _cache_headers(scope: Scope) -> list[tuple[bytes, bytes]]:
     return [(b"cache-control", b"no-store"), *vary]
 
 
-class AdminPathGuard:
-    """Admin routes answer only to their plain spelling (security review M1).
+def _plain(path: str, raw: bytes | None) -> bool:
+    """A guarded path's one spelling: no percent-encoding (the raw path is the decoded one), its prefix in its
+    own case, no empty segment and no trailing slash (which Starlette would redirect)."""
+    if raw is not None and bytes(raw) != path.encode():
+        return False
+    if not path.startswith(GUARDED_PREFIXES):
+        return False
+    return "//" not in path and not path.endswith("/")
 
-    uvicorn percent-decodes the path before routing, so `/v1/%61dmin/drops` or `/v1/admin%2Fdrops` would reach
-    the admin router while an ingress that matches the raw path sees something else. Any request whose decoded
-    path is under `/v1/admin` must have a raw path identical to it (no percent-encoding at all), else 404.
+
+def _guarded(path: str) -> bool:
+    folded = re.sub("/+", "/", path.lower())
+    return any(folded == prefix or folded.startswith(prefix + "/") for prefix in GUARDED_PREFIXES)
+
+
+class RawPathGuard:
+    """Admin and webhook routes answer only to their plain spelling (security review M1; B09d, S2-5).
+
+    uvicorn percent-decodes the path before routing, so `/v1/%61dmin/drops` or
+    `/v1/webhooks%2Ftelebirr%2Fpayment` would reach the route while an ingress that matches the raw path sees
+    something else. Any request whose decoded path is under a guarded prefix (in any case, with any run of
+    slashes) must be spelled plainly, else 404 before routing.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -82,12 +101,10 @@ class AdminPathGuard:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] in ("http", "websocket"):
             path = str(scope.get("path", ""))
-            if path.lower().startswith(ADMIN_PREFIX):
-                raw = scope.get("raw_path")
-                if not path.startswith(ADMIN_PREFIX) or (raw is not None and bytes(raw) != path.encode()):
-                    if scope["type"] == "http":
-                        await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
-                    return
+            if _guarded(path) and not _plain(path, scope.get("raw_path")):
+                if scope["type"] == "http":
+                    await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+                return
         await self.app(scope, receive, send)
 
 
@@ -212,6 +229,10 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
         )
         app.state.telebirr_in_flight = InFlightCap(settings.telebirr_max_in_flight)
         app.state.topup_in_flight = InFlightCap(settings.topup_max_in_flight)  # B09: never starves logins
+        app.state.webhook_in_flight = QueuedCap(  # B09d: webhooks never take the connections bids need
+            settings.webhook_max_in_flight, settings.webhook_slot_wait_s
+        )
+        app.state.webhook_finished = FinishedMessages()  # B09d: replays of finished messages cost nothing
         try:
             yield
         finally:
@@ -233,7 +254,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
     app.state.limits = limits_from_settings(settings)
     install_problem_handlers(app)
     app.add_middleware(NoStoreMiddleware)
-    app.add_middleware(AdminPathGuard)
+    app.add_middleware(RawPathGuard)
     app.add_middleware(RequestIdMiddleware)
     # Outermost (ADR-011): the client address for per-IP limits comes from X-Forwarded-For only when the peer
     # is one of TRUSTED_PROXY_IPS (the right-most untrusted hop). uvicorn runs with --no-proxy-headers, so

@@ -10,9 +10,10 @@ from app.shared.db import tx
 from tests._payments import PayRig
 
 pytestmark = pytest.mark.slow
-XFAIL = pytest.mark.xfail(strict=True, reason="B09d: fixed by the next commits")
 
 REWINDS = {
+    "parsed_swapped": "UPDATE webhook_messages SET parsed_event_id = (SELECT id FROM payment_events "
+    "ORDER BY received_at DESC LIMIT 1)",
     "copies_down": "UPDATE webhook_messages SET copies = 1",
     "processed_cleared": "UPDATE webhook_messages SET processed_at = NULL",
     "processed_moved": "UPDATE webhook_messages SET processed_at = processed_at - interval '1 day'",
@@ -35,10 +36,7 @@ async def _processed_message(pay: PayRig) -> None:
     assert (await pay.hook(other)).status_code == 200  # a second event to swap in
 
 
-@pytest.mark.parametrize(
-    "change",
-    [pytest.param(c, marks=XFAIL) if c not in ("deleted", "truncated") else c for c in REWINDS],
-)
+@pytest.mark.parametrize("change", list(REWINDS))
 async def test_app_role_cannot_rewind(pay: PayRig, change: str) -> None:
     await _processed_message(pay)
     before = await pay.rows("SELECT * FROM webhook_messages ORDER BY created_at")
@@ -55,6 +53,12 @@ async def test_forward_moves_are_allowed(pay: PayRig) -> None:
     async with tx(pay.engine) as conn:
         await conn.execute(text("UPDATE webhook_messages SET copies = copies + 1"))
         await conn.execute(
+            text("UPDATE webhook_messages SET refused_at = clock_timestamp()")
+        )  # NULL → a time
+        await conn.execute(
             text("UPDATE webhook_messages SET processed_at = processed_at")
         )  # no change is fine
     assert await pay.count("SELECT copies FROM webhook_messages") == 2
+    with pytest.raises(DBAPIError):  # and never again
+        async with tx(pay.engine) as conn:
+            await conn.execute(text("UPDATE webhook_messages SET refused_at = clock_timestamp()"))

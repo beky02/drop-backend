@@ -28,7 +28,9 @@ ALL_TABLES = (
 )  # fmt: skip
 BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, references or stored responses
     "payment_events", "topup_orders", "return_refunds", "settlement_items", "idempotency_keys",
+    "webhook_messages",  # B09d (0010): without the digest
 )  # fmt: skip
+NOT_READ = ("idempotency_claims",)  # B09d (0010): drop_readonly reads none of it
 
 
 def _sqlstate(err: DBAPIError) -> str | None:
@@ -94,8 +96,9 @@ async def test_append_only_trigger_blocks_owner_too(
 
 @pytest.mark.parametrize("table", ALL_TABLES)
 async def test_readonly_role_cannot_write(readonly_engine: AsyncEngine, table: str) -> None:
-    async with readonly_engine.connect() as conn:
-        await conn.execute(text(f"SELECT 1 FROM {table} LIMIT 1"))
+    if table not in NOT_READ:
+        async with readonly_engine.connect() as conn:
+            await conn.execute(text(f"SELECT 1 FROM {table} LIMIT 1"))
     with pytest.raises(DBAPIError, match="permission denied"):
         async with readonly_engine.begin() as conn:
             await conn.execute(text(f"DELETE FROM {table}"))
@@ -138,7 +141,7 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
             )
         )
         ro = {str(t): str(p) for t, p in ro_rows}
-    assert ro == dict.fromkeys([t for t in ALL_TABLES if t not in BY_COLUMN], "SELECT")
+    assert ro == dict.fromkeys([t for t in ALL_TABLES if t not in BY_COLUMN + NOT_READ], "SELECT")
     for t in APPEND_ONLY:
         assert app[t] == ("SELECT" if t == "wallet_returns" else "INSERT,SELECT"), t
     for t in ("registrations", "prize_claims"):
@@ -149,7 +152,7 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
         assert app[t] == "INSERT,SELECT,UPDATE", t
     assert app["admin_approvals"] == "INSERT,SELECT,UPDATE"  # B07: PENDING → APPROVED / EXPIRED; no DELETE
     assert app["return_refunds"] == "SELECT"  # B09g (0008): retired, like wallet_returns
-    assert app["webhook_messages"] == "INSERT,SELECT,UPDATE"  # B09 (0007): a copy counter; no DELETE
+    assert app["webhook_messages"] == "INSERT,SELECT"  # B09d (0010): UPDATE only by column, forward only
     assert set(app) == set(ALL_TABLES)
     assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())
 

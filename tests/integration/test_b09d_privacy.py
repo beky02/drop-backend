@@ -62,7 +62,6 @@ async def test_webhook_cases_leave_no_payload_in_the_postgres_log(pay: PayRig) -
         "SELECT request_hash FROM idempotency_claims",
     ],
 )
-@XFAIL
 async def test_readonly_cannot_read_digests_or_claims(pay: PayRig, query: str) -> None:
     session, _ = await pay.user()
     await pay.pay(await pay.order(session))

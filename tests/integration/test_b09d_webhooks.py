@@ -21,7 +21,6 @@ from tests._api import start_api, stop_api
 from tests._payments import PayRig
 
 pytestmark = pytest.mark.slow
-XFAIL = pytest.mark.xfail(strict=True, reason="B09d: fixed by the next commits")
 
 EVENTS = "SELECT count(*) FROM payment_events"
 
@@ -47,7 +46,6 @@ async def _finished(pay: PayRig, body: bytes, status: int) -> None:
 
 
 # ---------------------------------------------------------------- criterion 1: no work for a finished replay
-@XFAIL
 async def test_processed_replay_runs_no_statement(pay: PayRig) -> None:
     session, user = await pay.user()
     body = await pay.pay_notify(await pay.order(session))
@@ -61,7 +59,6 @@ async def test_processed_replay_runs_no_statement(pay: PayRig) -> None:
     assert await pay.ledger(user) == [("TOPUP_CREDIT", 5000)]
 
 
-@XFAIL
 @pytest.mark.parametrize("kind", ["malformed", "refund"])
 async def test_refused_replay_runs_no_statement(pay: PayRig, kind: str) -> None:
     session, _ = await pay.user()
@@ -78,7 +75,6 @@ async def test_refused_replay_runs_no_statement(pay: PayRig, kind: str) -> None:
     assert await pay.count(EVENTS) == 3
 
 
-@XFAIL
 async def test_after_a_restart_one_autocommit_read(pay: PayRig) -> None:
     """Another process (a new app on the same database) knows nothing yet: one read outside a transaction."""
     session, _ = await pay.user()
@@ -103,7 +99,6 @@ async def test_after_a_restart_one_autocommit_read(pay: PayRig) -> None:
 
 
 # ---------------------------------------------------------------- criterion 3: a copy that reads
-@XFAIL
 async def test_three_malformed_copies_dont_suppress_a_parsed_one(
     pay: PayRig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -132,16 +127,16 @@ async def test_three_malformed_copies_dont_suppress_a_parsed_one(
 
 # ---------------------------------------------------------------- criterion 4: one spelling
 SPELLINGS = [
-    pytest.param("/v1/%77ebhooks/telebirr/payment", marks=XFAIL),
-    pytest.param("/v1/webhooks%2Ftelebirr%2Fpayment", marks=XFAIL),
-    pytest.param("/%76%31/%77ebhooks/telebirr/payment", marks=XFAIL),
-    pytest.param("/v1/webhooks/telebirr/paymen%74", marks=XFAIL),
+    "/v1/%77ebhooks/telebirr/payment",
+    "/v1/webhooks%2Ftelebirr%2Fpayment",
+    "/%76%31/%77ebhooks/telebirr/payment",
+    "/v1/webhooks/telebirr/paymen%74",
     "/v1/WEBHOOKS/telebirr/payment",
     "/V1/webhooks/telebirr/payment",
     "/v1/Webhooks/telebirr/payment",
     "/v1//webhooks/telebirr/payment",
     "/v1/webhooks//telebirr/payment",
-    pytest.param("/v1/webhooks/telebirr/payment/", marks=XFAIL),
+    "/v1/webhooks/telebirr/payment/",
     "/v1/webhooks/",
 ]
 

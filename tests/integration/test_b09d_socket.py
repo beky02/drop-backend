@@ -17,7 +17,6 @@ from tests._keys import KeySet
 from tests._payments import PayRig, pay_rig
 
 pytestmark = pytest.mark.slow
-XFAIL = pytest.mark.xfail(strict=True, reason="B09d: fixed by the next commits")
 
 HTTP_IMPLS = ["h11", "httptools"]
 
@@ -82,7 +81,6 @@ async def _closed_after_answer(port: int, first: bytes, length: int) -> tuple[by
             await writer.wait_closed()
 
 
-@XFAIL
 @pytest.mark.parametrize("http", HTTP_IMPLS)
 @pytest.mark.parametrize("cut", ["deadline", "too_large"])
 async def test_cut_body_closes_the_socket(
