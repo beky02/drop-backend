@@ -58,7 +58,7 @@ The test fixture creates the schema as the container superuser, grants the app r
 sees it. The function has `SET search_path = pg_catalog, pg_temp` (as the migrations' functions do).
 
 ## 3. Criteria → tests
-New `tests/integration/test_b15_clock_step.py` and `tests/unit/test_core_bid_now.py`. Failing tests first,
+New `tests/integration/test_b15_clock_step.py` and `tests/unit/core/test_bid_now.py`. Failing tests first,
 committed as strict xfails that fail on the behaviour.
 
 | # | Criterion | Test(s) | Fails today because |
@@ -85,7 +85,7 @@ committed as strict xfails that fail on the behaviour.
 | `docs/decisions/ADR-002-db-clock.md` | an amendment (23 Nov 2026, B15) |
 | `docs/tdd.md` | §0 row 12, §5.1 "`now` is…", §5.2 the `accepted_at` line, §8.1 a bullet: times along the chain never go down |
 | `infra/README.md` | "Database host clock (B15)": slew, don't step (chrony `makestep` at boot only, `maxslewrate`), one time source and one leap-smear policy, alert on a step and on `bids.clock_behind` |
-| `tests/unit/test_core_bid_now.py`, `tests/integration/test_b15_clock_step.py` | new |
+| `tests/unit/core/test_bid_now.py`, `tests/integration/test_b15_clock_step.py` | new |
 | `docs/tasks/B15/report.md` | at the end |
 
 ## 5. Risks

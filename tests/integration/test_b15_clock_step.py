@@ -7,11 +7,13 @@ checks it, through SQLAlchemy's prepared-statement cache). Other engines, and ev
 clock.
 
 `FakeClock.freeze(at)` makes the clock read exactly `at` until `freeze(None)`; `skew(ms)` makes it run `ms`
-behind the real one. Freezing keeps the numbers exact however slow the machine is.
+behind the real one; `fall()` makes every read 1 ms earlier than the one before. Freezing keeps the numbers
+exact however slow the machine is.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -40,14 +42,17 @@ STEP = timedelta(milliseconds=300)
 _SETUP = (
     f"DROP SCHEMA IF EXISTS {SCHEMA} CASCADE",
     f"CREATE SCHEMA {SCHEMA}",
-    f"CREATE TABLE {SCHEMA}.fake (at timestamptz, skew_ms integer NOT NULL)",
-    f"INSERT INTO {SCHEMA}.fake VALUES (NULL, 0)",
+    f"CREATE TABLE {SCHEMA}.fake (at timestamptz, skew_ms integer NOT NULL, falling boolean NOT NULL)",
+    f"INSERT INTO {SCHEMA}.fake VALUES (NULL, 0, false)",
+    f"CREATE SEQUENCE {SCHEMA}.tick",
     f"CREATE FUNCTION {SCHEMA}.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE "
     "SET search_path = pg_catalog, pg_temp AS $$ "
-    "SELECT coalesce(f.at, pg_catalog.clock_timestamp() - make_interval(secs => f.skew_ms / 1000.0)) "
+    f"SELECT CASE WHEN f.falling THEN f.at - nextval('{SCHEMA}.tick') * interval '1 millisecond' "
+    "ELSE coalesce(f.at, pg_catalog.clock_timestamp() - make_interval(secs => f.skew_ms / 1000.0)) END "
     f"FROM {SCHEMA}.fake f $$",
     f"GRANT USAGE ON SCHEMA {SCHEMA} TO drop_app",
     f"GRANT SELECT ON {SCHEMA}.fake TO drop_app",
+    f"GRANT USAGE ON SEQUENCE {SCHEMA}.tick TO drop_app",
     f"GRANT EXECUTE ON FUNCTION {SCHEMA}.clock_timestamp() TO drop_app",
 )
 
@@ -60,7 +65,16 @@ class FakeClock:
     async def _set(self, at: datetime | None, skew_ms: int) -> None:
         async with self.admin.connect() as conn:
             await conn.execute(
-                text(f"UPDATE {SCHEMA}.fake SET at = :at, skew_ms = :s"), {"at": at, "s": skew_ms}
+                text(f"UPDATE {SCHEMA}.fake SET at = :at, skew_ms = :s, falling = false"),
+                {"at": at, "s": skew_ms},
+            )
+
+    async def fall(self) -> None:
+        async with self.admin.connect() as conn:
+            await conn.execute(
+                text(
+                    f"UPDATE {SCHEMA}.fake SET at = pg_catalog.clock_timestamp(), skew_ms = 0, falling = true"
+                )
             )
 
     async def freeze(self, at: datetime | None) -> None:
@@ -232,3 +246,63 @@ async def test_step_back_is_logged_and_counted(pay: PayRig, clock: FakeClock) ->
     behind = [(e["drop_id"], e["behind_ms"], e["outcome"]) for e in logs if e["event"] == "bids.clock_behind"]
     assert behind == [(str(run.drop), 300, "ACCEPTED")] * 3
     assert await pay.violations() == []
+
+
+async def _until_waiting(pay: PayRig, n: int, *tasks: asyncio.Task[Any]) -> None:
+    """Until `n` backends wait for a lock, or a task has finished (then the test fails on its result)."""
+    waiting = (
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with asyncio.timeout(5):
+        # another backend's wait is only visible by asking Postgres
+        while not any(t.done() for t in tasks) and await pay.count(waiting) < n:  # noqa: ASYNC110
+            await asyncio.sleep(0.002)
+
+
+async def test_a_bid_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock: FakeClock) -> None:
+    """Plan reading 1 (review L1): bid B waits for the drop behind bid A, and the clock falls 1 ms on
+    every read, so B reads an earlier clock than A's time. B still takes A's time: the statement that reads
+    the last bid starts after the drop lock was granted, so it sees A. (Read in the drop's own `FOR UPDATE`
+    statement, the subquery would keep the snapshot from before the wait, miss A, and B would be earlier.)"""
+    drop, (a, b) = await _drop_with_bidders(pay, 2, started_ago=timedelta(minutes=1))
+    await clock.fall()
+    async with tx(pay.engine) as holder:  # holds A's registration: A takes the drop, then waits here
+        await holder.execute(
+            text("SELECT 1 FROM registrations WHERE drop_id = :d AND user_id = :u FOR UPDATE"),
+            {"d": drop, "u": a},
+        )
+        first = asyncio.create_task(place_bid(clock.engine, _cmd(a, drop, 1)))
+        await _until_waiting(pay, 1, first)
+        second = asyncio.create_task(place_bid(clock.engine, _cmd(b, drop, 1)))
+        await _until_waiting(pay, 2, first, second)
+    answers = await asyncio.gather(first, second)
+    assert [r.status_code for r in answers] == [201, 201], [r.body for r in answers]
+    bids = await pay.rows(
+        "SELECT seq, user_id, accepted_at FROM bids WHERE drop_id = :d ORDER BY seq", d=drop
+    )
+    assert [(bid.seq, bid.user_id) for bid in bids] == [(1, a), (2, b)]
+    assert bids[1].accepted_at == bids[0].accepted_at  # B's own clock was earlier: it took A's time
+
+
+async def test_a_rejection_in_a_step_back_takes_the_drop_time(pay: PayRig, clock: FakeClock) -> None:
+    """Review L1: a rejection during a step back is decided at the floored time, counted and logged."""
+    drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
+    await _bid(clock.engine, a, drop, 1)
+    first = await pay.one("SELECT accepted_at FROM bids WHERE drop_id = :d AND seq = 1", d=drop)
+    await clock.freeze(first.accepted_at - STEP)
+    seen: list[BidTimings] = []
+    add_observer(seen.append)
+    try:
+        with structlog.testing.capture_logs() as logs:
+            again = await place_bid(clock.engine, _cmd(a, drop, 2))
+    finally:
+        remove_observer(seen.append)
+    assert (again.status_code, again.body["code"]) == (409, "ALREADY_LEADING")
+    attempt = await pay.one(
+        "SELECT decided_at FROM bid_attempts WHERE user_id = :u AND outcome = 'REJECTED'", u=a
+    )
+    assert attempt.decided_at == first.accepted_at
+    assert [(t.outcome, t.clock_behind_ms) for t in seen] == [("REJECTED", 300)]
+    behind = [(e["behind_ms"], e["outcome"]) for e in logs if e["event"] == "bids.clock_behind"]
+    assert behind == [(300, "REJECTED")]
