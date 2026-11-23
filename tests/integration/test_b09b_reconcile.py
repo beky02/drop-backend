@@ -250,7 +250,6 @@ async def test_failed_claim_alerts_and_run_goes_on(pay: PayRig, alerts: list[str
     assert "reconciliation claim failed" in alerts
 
 
-@pytest.mark.xfail(strict=True, reason="B09b review finding 1: a killed query's lease outlives the deploy")
 async def test_deploy_ends_the_leases_of_killed_queries(pay: PayRig) -> None:
     """Review finding 1: arq cancels the run at SIGTERM, killing the calls in flight. Their leases end with
     the run, so the startup run of the same tick asks again: the restart costs no chance."""

@@ -177,26 +177,34 @@ def _asked(
     *,
     fail: int | None = None,
     restart: tuple[int, int] | None = None,
+    kill: tuple[int, int] | None = None,
     late_ms: int = 1000,
     minutes: int = 45,
 ) -> list[tuple[int, int]]:
     """The worker as it runs, on the DB clock: a cron run each minute that reads `due` `late_ms` after the
     tick (negative: the worker's clock is ahead). `fail`: the ordinal of the query that fails (its lease is
     then all that moves the order). `restart`: (m, r) the run of minute m never happens, and a startup run
-    `r` ms into that minute stands for it. Returns, per answered query, (the run's due, the latest instant
-    that run could have claimed it): the worst case is answered at the first and asked at the second."""
+    `r` ms into that minute stands for it. `kill`: (m, s) a deploy kills the call the run of minute m made,
+    the cancelled run ends its lease, and a startup run `s` ms into that minute runs too. Returns, per
+    answered query, (the run's due, the latest instant that run could have claimed it): the worst case is
+    answered at the first and asked at the second."""
     next_at, lease, queries, answered = first_check_at(created), 0, 0, []
     for minute in range(created // MIN, created // MIN + minutes):
-        due = minute * MIN + (restart[1] if restart and restart[0] == minute else late_ms)
-        tick = check_tick(due)
-        if next_at > due or lease > due or due >= claims_until(tick, TIMEOUT):
-            continue
-        queries += 1
-        if queries - 1 == fail:
-            lease = check_lease_until(tick)
-            continue
-        answered.append((due, claims_until(tick, TIMEOUT)))
-        next_at = next_check_at(created, tick, spread)
+        dues = [minute * MIN + (restart[1] if restart and restart[0] == minute else late_ms)]
+        if kill and kill[0] == minute:
+            dues.append(minute * MIN + kill[1])
+        for n, due in enumerate(dues):
+            tick = check_tick(due)
+            if next_at > due or lease > due or due >= claims_until(tick, TIMEOUT):
+                continue
+            if kill and kill[0] == minute and n == 0:
+                continue  # claimed and killed: no answer, and no lease left behind (review finding 1)
+            queries += 1
+            if queries - 1 == fail:
+                lease = check_lease_until(tick)
+                continue
+            answered.append((due, claims_until(tick, TIMEOUT)))
+            next_at = next_check_at(created, tick, spread)
     return answered
 
 
@@ -224,27 +232,57 @@ def test_no_lost_chance_every_tick_then_every_third(late_ms: int) -> None:
             assert _worst_ms(created, answered) <= 4 * MIN  # from creation: 2 min, a tick, 45 s at most
 
 
-def test_one_lost_chance_within_300_s() -> None:
+# the worst case: a run 5 s early (the worker's clock ahead) answers, the one 4 ticks on asks 45 s in
+WORST_MS = 4 * MIN + CHECK_CLAIMS_FOR_MS + CHECK_SKEW_MS + LATENCY  # 290.3 s; two losses would be 350.3 s
+
+
+def _near(clean: list[tuple[int, int]], minute: int) -> list[int | None]:
+    """The queries around a restart: a failure far from it is one of the single-failure cases."""
+    return [n for n, (t, _) in enumerate(clean) if abs(t // MIN - minute) <= 4]
+
+
+@pytest.mark.parametrize("late_ms", [-5000, 1000, 5000])  # the worker's clock up to 5 s off (review 5)
+def test_one_lost_chance_within_300_s(late_ms: int) -> None:
     """Criterion 3: one failed query anywhere, also one made by a startup run at any second standing in for a
     tick a restart missed. A restart that keeps the worker down past the tick's claims is itself the lost
     chance (plan §2.2)."""
     worst = 0
     for spread in range(3):
-        for created in CREATED:
-            clean = _asked(created, spread)
+        for created in CREATED if late_ms == 1000 else CREATED[::3]:
+            clean = _asked(created, spread, late_ms=late_ms)
             for fail in range(len(clean)):
-                worst = max(worst, _worst_ms(created, _asked(created, spread, fail=fail)))
+                worst = max(worst, _worst_ms(created, _asked(created, spread, fail=fail, late_ms=late_ms)))
             if created not in (0, 30_000, 59_000):
                 continue  # where the creation falls doesn't change how a restart lands; three are enough
             for minute in range(created // MIN + 2, created // MIN + 30):
-                # a failure far from the restart is one of the cases above; these are the ones around it
-                near: list[int | None] = [n for n, (t, _) in enumerate(clean) if abs(t // MIN - minute) <= 4]
                 for r in range(0, MIN, 1000):
-                    for lost in near if r < CHECK_CLAIMS_FOR_MS else [None]:
-                        answered = _asked(created, spread, fail=lost, restart=(minute, r), minutes=40)
+                    for lost in _near(clean, minute) if r < CHECK_CLAIMS_FOR_MS else [None]:
+                        answered = _asked(
+                            created, spread, fail=lost, restart=(minute, r), late_ms=late_ms, minutes=40
+                        )
                         worst = max(worst, _worst_ms(created, answered))
-    assert worst <= 300_000, worst
-    assert worst <= 4 * MIN + CHECK_CLAIMS_FOR_MS + LATENCY  # 285.3 s: two losses would be 345.3 s
+    assert worst <= WORST_MS <= 300_000, worst
+
+
+@pytest.mark.parametrize("late_ms", [-5000, 1000])
+def test_a_deploy_that_kills_a_query_costs_no_chance(late_ms: int) -> None:
+    """Review finding 1: a deploy kills the call in flight. Its lease ends with the run, so the new worker's
+    startup run asks again in the same minute: one more failed query still stays within 300 s. It was about
+    344 s while the lease stayed. A startup run after the tick's claims (down for most of a minute) is itself
+    the lost chance."""
+    worst = 0
+    for spread in range(3):
+        for created in (0, 30_000, 59_000):
+            clean = _asked(created, spread, late_ms=late_ms)
+            for minute in range(created // MIN + 2, created // MIN + 30):
+                for s in range(late_ms + 2000, MIN - CHECK_SKEW_MS, 1000):
+                    claims = s < CHECK_CLAIMS_FOR_MS
+                    for lost in _near(clean, minute) if claims else [None]:
+                        answered = _asked(
+                            created, spread, fail=lost, kill=(minute, s), late_ms=late_ms, minutes=40
+                        )
+                        worst = max(worst, _worst_ms(created, answered))
+    assert worst <= WORST_MS, worst
 
 
 def test_k2_4_deploy_plus_one_failure() -> None:

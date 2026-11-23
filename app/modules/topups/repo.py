@@ -87,6 +87,12 @@ _DEFER_CHECK: Final = text(
     "UPDATE topup_orders SET next_check_at = :next "
     "WHERE id = :id AND check_lease_until = :lease AND check_count = :count AND status <> 'PAID'"
 )
+# A cancelled run's killed calls (review finding 1): each only while its claim is still ours.
+_RELEASE: Final = text(
+    "UPDATE topup_orders o SET check_lease_until = NULL "
+    "FROM unnest(CAST(:ids AS uuid[]), CAST(:counts AS int[])) AS c(id, n) "
+    "WHERE o.id = c.id AND o.check_count = c.n AND o.check_lease_until = :lease"
+)
 _OLDEST_DUE: Final = text(
     "SELECT min(next_check_at) FROM topup_orders "
     "WHERE next_check_at IS NOT NULL AND next_check_at <= :due AND status <> 'PAID'"
@@ -286,6 +292,12 @@ async def defer_check(
     """False: the claim isn't ours any more."""
     params = {"id": order_id, "lease": lease, "count": count, "next": next_check}
     return bool((await conn.execute(_DEFER_CHECK, params)).rowcount)
+
+
+async def release(
+    conn: AsyncConnection, order_ids: Sequence[uuid.UUID], counts: Sequence[int], lease: datetime
+) -> None:
+    await conn.execute(_RELEASE, {"ids": list(order_ids), "counts": list(counts), "lease": lease})
 
 
 async def oldest_due(conn: AsyncConnection, due: datetime) -> datetime | None:

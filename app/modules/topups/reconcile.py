@@ -20,6 +20,8 @@ Run every minute by the worker. Each run stands for one minute of the DB clock (
   question is never expired by its answer. Past 24 h, one that can't be answered opens one case and moves to
   the slow gap.
 - **A failed claim doesn't end the run**: its ids go back to the front, and the run goes on after a pause.
+- **A cancelled run** (a deploy: arq cancels at SIGTERM) ends the leases of the calls it killed, so the
+  startup run of the same tick asks them again.
 
 Alerts (Sentry messages, kinds and counts only): an order still unanswered more than a minute after its time
 (it has lost two chances: one more and a lost notify waits over 5 minutes), a run whose queries mostly failed,
@@ -141,6 +143,15 @@ class _Run:
         self.claim_failures += 1
         log.error("topups.reconcile_claim_failed", **safe_error_fields(exc))
 
+    async def release(self, killed: list[_Claimed]) -> None:
+        """End the leases of calls this run killed, only while the claims are still ours. Best effort: if it
+        fails, they end 5 s before the next tick, as a failed query's do."""
+        try:
+            async with tx(self.engine) as conn:
+                await repo.release(conn, [c.order_id for c in killed], [c.count for c in killed], self.lease)
+        except Exception as exc:
+            log.warning("topups.reconcile_release_failed", **safe_error_fields(exc))
+
     async def pause(self) -> None:
         await asyncio.sleep(PAUSE_S)
 
@@ -225,7 +236,7 @@ class _Run:
 async def _run(run: _Run, concurrency: int) -> None:
     queue: deque[uuid.UUID] = deque()
     refill, claiming = True, True  # refill: build the queue (again) when it runs out
-    running: set[asyncio.Task[None]] = set()
+    running: dict[asyncio.Task[None], _Claimed] = {}
     try:
         while True:
             free = concurrency - len(running)
@@ -248,18 +259,24 @@ async def _run(run: _Run, concurrency: int) -> None:
                     queue.extendleft(reversed(batch))  # they keep their place
                     await run.pause()
                     continue
-                running |= {asyncio.create_task(run.check(each)) for each in claimed}
+                for each in claimed:
+                    running[asyncio.create_task(run.check(each))] = each
                 continue
             if not running:
                 break
-            _, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                del running[task]
     except Exception:
         await asyncio.gather(*running)  # an unexpected error doesn't throw away the answers on their way
         raise
     finally:
-        for task in running:  # only left when this run was cancelled: their leases bring them back
+        killed = [claimed for task, claimed in running.items() if not task.done()]  # only when cancelled
+        for task in running:
             task.cancel()
         await asyncio.gather(*running, return_exceptions=True)
+        if killed:  # a deploy: the startup run of this tick asks them again (review finding 1)
+            await asyncio.shield(run.release(killed))
 
 
 async def reconcile(

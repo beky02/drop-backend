@@ -72,17 +72,17 @@ async def test_failed_query_is_asked_again_next_tick(pay: PayRig, age_s: int) ->
 
 
 async def test_cancelled_query_is_asked_again_next_tick(pay: PayRig) -> None:
-    """A worker stopped mid-call (a deploy)."""
+    """A worker stopped mid-call (a deploy): its lease ends with the run (B09b review finding 1)."""
     session, _ = await pay.user()
     order = await pay.order(session)
     await pay.age_order(order, 1200)
     gate = _Gate(pay.api.telebirr.adapter)
-    began = await pay.api.db_now()
     run = asyncio.create_task(reconcile_topups(pay.worker_ctx(gate)))
     await gate.got.wait()
     run.cancel()
     await asyncio.gather(run, return_exceptions=True)
-    assert (await pay.stored_order(order)).check_lease_until < began + timedelta(seconds=60)
+    assert (await pay.stored_order(order)).check_lease_until is None
+    assert await pay.reconcile() == 1
 
 
 async def test_check_now_beats_a_stale_answer(pay: PayRig) -> None:
