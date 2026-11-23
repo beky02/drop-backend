@@ -1,7 +1,7 @@
 # B09j — A JSON body the server can't read: one declared answer
 
-**Status:** listed from B09h's review (finding R-11). **Spec approved by the user, 23 Nov 2026.** No plan yet: R15 and
-R16 are asked in it.
+**Status:** listed from B09h's review (finding R-11). **Spec approved by the user, 23 Nov 2026.** Plan approved with A on R15–R19
+and C1, 23 Nov 2026 (`plan.md`).
 **Depends on:** B09h (contract 0.9.1 states today's behaviour, and its pins are the starting point)
 **Blocks:** nothing. Not the contract sync, not a flag. It should land before drop-frontend relies on the 400.
 **Read first:** CLAUDE.md, `contracts/openapi.yaml` (info: "Request bodies are exact"), `app/shared/errors.py`,
