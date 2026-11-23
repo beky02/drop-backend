@@ -7,7 +7,8 @@
 **Status: every criterion is met (1, 3–8).** The review found criterion 5 unmet (findings 1 and 2). You said
 to fix them here, and they are fixed in 7c49e37, failing tests first. `make smoke-reconcile` after the fix (real API, worker and mock processes): a lost notify credited in
 119.5 s by the worker's own cron, with no discarded job in its log.
-`make verify` ran before that fix, not after it. **`make verify` exited 2** at 6557aca: 3,143 passed and 5 failed,
+**`make verify` after the fix (c554fe4) exited 2: 3,150 passed, 3 failed**, two of them this task's own flood
+tests. They fail whenever coverage is on, as `make verify` runs, so as written they keep the gate red (below). **`make verify` exited 2** at 6557aca: 3,143 passed and 5 failed,
 all five timing-sensitive, and all five passed when run again on their own.
 
 ## In plain words
@@ -68,7 +69,17 @@ The five failures:
 - `test_join_concurrency.py::test_many_users_join_paid_drop`: one join got 503 from B09c's 50 ms wallet bound
   (`registrations/service.py`). Joins don't touch the webhook slots.
 
-No threshold was changed. **`make verify` didn't run after the fix for findings 1 and 2** (it takes about 21
+| `make verify` at c554fe4, 17:08–17:30, on AC power, load average about 2.5 to 3 | **Exit 2: 3 failed, 3,150 passed, 1 skipped, 12 xfailed**, `app/core` coverage 100%, ruff, format and mypy clean. The gate stops at pytest, so contract drift, import-linter, bandit and pip-audit didn't run (they passed at 6557aca). Failed: the two flood bid tests and `test_bid_http_p95_reported` (545 ms) |
+| Those three again with `--cov`, as `make verify` runs them (17:31) | **3 failed**: both flood tests ("the bid was still waiting", also for the forged baseline), p95 304 ms |
+| `test_bid_http_p95_reported` alone with `--cov`, A/B alternating (17:32–17:33, load 5) | `main` 216.8 and 250.1 ms, this branch 169.5 and 243.2 ms: **both fail it alike**. Without coverage it passes alone. Not a B09d regression |
+
+**The flood tests are this task's defect.** Their 120 flood tasks and the bid share one event loop in the test
+process. With coverage on, that loop is too slow for the bid to be decided within 1.2 s, for the forged baseline
+as much as for replays. So they measure the loop, not the pool, and they never told the fix from no fix (they
+passed before it too). What does tell them apart is the slot test (30 of 30 connections before, at most 4 after)
+and the statement counts. They need a redesign with the API in its own process (real sockets), or removal.
+
+Earlier: **`make verify` didn't run after the fix for findings 1 and 2** (it takes about 21
 minutes). What ran after it: the worker's tests (30 passed: queue shapes, the real arq worker with bad
 entries, a cron job and a failing job, the pickle test, the schedule) and `make smoke-reconcile` (17:06–17:08): **1 passed**, a lost notify credited in 119.5 s, asked twice. The worker's
 log ran `cron:reconcile_topups` 9 times and has no "deserializing job … failed" line.
