@@ -24,6 +24,7 @@ Source docs: Ethio Telecom developer portal (developer.ethiotelecom.et) — mini
 | 7 | Hosting requirement (Ethio Telecom cloud?), domain whitelisting | |
 | 8 | Deep link format into a mini-app page (for Share) | |
 | 9 | What HowLow's onboarding required (letter, limits, reporting) | |
+| 10 | **Launch blocker (B10, plan D10):** the approved SMS gateway's API: endpoint, auth, sender id / short code, Amharic (UCS-2) and long messages, delivery reports, rate limits. Until answered `SMS_MODE=gateway` sends nothing (`adapters/sms/gateway.py` fails closed) | |
 
 Until answered, `TELEBIRR_MODE=mock` and `tools/telebirr_mock_server.py` define the behaviour we code against.
 

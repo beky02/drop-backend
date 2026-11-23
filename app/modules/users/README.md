@@ -29,3 +29,10 @@ module. `/me/*` writes share one per-user rate limit (ADR-011).
 gateway serves a cached snapshot for at most `GATEWAY_SNAPSHOT_CACHE_MS` (1 s), so an opt-out reaches new
 snapshots within a second. `active_user_ids(conn, user_ids)`: the ACTIVE ones (the gateway's session recheck).
 Neither returns an MSISDN.
+
+**B10:** `claim_identity(conn, user_id) -> ClaimIdentity(display_name, msisdn)`: the winner's KYC name (copied
+into the claim, read-only) and own number (E1's prefill), for the owner only. `notification_contacts(conn, ids,
+consent_version=)`: the number, open id, locale, switches, status and consent at send time; with
+`claim_identity` the only ways an MSISDN leaves this module, and both go straight to their one use (the owner's
+own response, the SMS / push port). `alert_audience(...)`: keyset of ACTIVE, consented users with
+`new_drop_alerts`.
