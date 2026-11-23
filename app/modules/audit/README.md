@@ -9,7 +9,9 @@ Hash-chained `audit_log` writer (TDD §8.2). **Task:** B03 · **Status:** done.
 - Hash: `core.audit_hash.audit_hash` (canonical JSON, `at` in ms). `data` is JSON without floats and must
   never hold PII (rule 11): ids, codes and santim amounts only.
 - `audit_log` is append-only (grants + trigger).
-- `write()` rejects `data` that `app.shared.redaction.scrub` would change (phone numbers, sensitive keys).
+- `write()` rejects `data` that `app.shared.redaction.scrub` would change (phone numbers, sensitive keys). A
+  canonical UUID (exactly `str(uuid)`) is an id, never a phone number: it is checked as a stand-in (B14), because
+  `MSISDN_RE` read about 1 UUID in 2 million as a number and refused it for good. Other spellings are checked as text.
 - Write audit as the **last statement before commit**: the global advisory lock is held until commit.
 - Known limits (security review N2/N3): the hash is unkeyed SHA-256 and the app role can INSERT directly,
   so a compromised app role could append well-formed rows; and any session can hold the advisory key and

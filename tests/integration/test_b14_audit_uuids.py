@@ -27,7 +27,6 @@ from app.shared.ids import uuid7
 from tests._drops import insert_drop, insert_product
 
 pytestmark = pytest.mark.slow
-XFAIL = pytest.mark.xfail(strict=True, reason="B14: fixed by the next commit")
 
 READS_LIKE_A_PHONE = "0193a2b4-2519-7123-8567-0123456789ab"  # "2519-7123-8567": +251 9 1237 1238 567
 
@@ -74,7 +73,6 @@ UUIDS = st.one_of(phone_like_uuids(), st.uuids(version=4).map(str), _uuid7_text(
 
 
 # ---------------------------------------------------------------- criterion 1
-@XFAIL
 async def test_accepts_a_uuid_that_reads_like_a_phone_number(app_engine: AsyncEngine) -> None:
     await _write(
         app_engine,
@@ -88,7 +86,6 @@ async def test_accepts_a_uuid_that_reads_like_a_phone_number(app_engine: AsyncEn
         assert await verify_chain(conn) == []
 
 
-@XFAIL
 @settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])
 @given(value=UUIDS)
 async def test_accepts_any_canonical_uuid(app_engine: AsyncEngine, value: str) -> None:
@@ -96,7 +93,6 @@ async def test_accepts_any_canonical_uuid(app_engine: AsyncEngine, value: str) -
 
 
 # ---------------------------------------------------------------- criterion 2
-@XFAIL
 async def test_engine_with_such_an_id_starts_and_closes_a_drop(app_engine: AsyncEngine) -> None:
     engine_id = uuid.UUID(READS_LIKE_A_PHONE)
     async with tx(app_engine) as conn:

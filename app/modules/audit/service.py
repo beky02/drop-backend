@@ -37,6 +37,33 @@ def _s(value: uuid.UUID | None) -> str | None:
     return None if value is None else str(value)
 
 
+# B14: what a canonical UUID is checked as. No digits, so `MSISDN_RE` can't read a phone number into it; still
+# text, so a sensitive key (`token`) hides it and the row is refused as before.
+_UUID_STANDIN: Final = "uuid"
+
+
+def _canonical_uuid(value: str) -> bool:
+    """Exactly what `str(uuid.UUID(x))` gives: lowercase 8-4-4-4-12. Uppercase, braces, `urn:uuid:` or a
+    truncated one are a client's spelling, checked as text (B14 plan reading 2)."""
+    if len(value) != 36:
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _ids_out(value: JsonValue) -> JsonValue:
+    """`data` with each canonical UUID replaced by the stand-in: for the PII check only, never stored."""
+    if isinstance(value, str):
+        return _UUID_STANDIN if _canonical_uuid(value) else value
+    if isinstance(value, list):
+        return [_ids_out(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _ids_out(item) for key, item in value.items()}
+    return value
+
+
 async def write(
     conn: AsyncConnection,
     *,
@@ -50,7 +77,8 @@ async def write(
 ) -> int:
     """Append one audit row chained to the current head. Returns its id."""
     payload = dict(data or {})
-    if scrub(payload) != payload:
+    checked = _ids_out(payload)  # B14: a canonical UUID is an id, never a phone number in disguise
+    if scrub(checked) != checked:
         # the row is permanent and hash-chained: PII here could never be erased (rule 11)
         raise ValueError("audit data must not hold PII (phone numbers, tokens, sensitive keys)")
     if ip is not None:
