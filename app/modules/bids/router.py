@@ -17,10 +17,11 @@ from app.modules.bids.schemas import BidAcceptedOut, BidIn
 from app.shared.db import engine_of
 from app.shared.errors import PROBLEM_MEDIA_TYPE
 from app.shared.idempotency import IdempotencyKey, request_hash
+from app.shared.json_body import JsonRoute
 from app.shared.ratelimit import enforce, limits_of
 from app.shared.schemas import DropIdPath
 
-router = APIRouter(tags=["bids"])
+router = APIRouter(tags=["bids"], route_class=JsonRoute)
 
 
 @router.post("/drops/{dropId}/bids", status_code=201, response_model=BidAcceptedOut)

@@ -23,8 +23,9 @@ from app.modules.wallet import service
 from app.modules.wallet.schemas import LedgerEntryOut, LedgerPageOut, WalletOut
 from app.shared.db import db_now_ms, engine_of, snapshot
 from app.shared.errors import ErrorCode, ProblemError
+from app.shared.json_body import JsonRoute
 
-router = APIRouter(tags=["wallet"])
+router = APIRouter(tags=["wallet"], route_class=JsonRoute)
 
 CURSOR_MAX_LEN: Final = 64
 _MAX_DIGITS: Final = 10

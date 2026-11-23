@@ -1,7 +1,8 @@
 """B09h: the behaviour behind the sentences that contract 0.9.1 corrects.
 
 These passed before the wording changed. They pin what the server does, so a change of it has to change the
-text as well. They don't read the text (`test_b09h_wording.py`), and they run against our telebirr mock.
+text as well. B09j changed two on purpose (contract 0.10.0): an unreadable body is 422, and only UTF-8 is
+read. They don't read the text (`test_b09h_wording.py`), and they run against our telebirr mock.
 """
 
 from __future__ import annotations
@@ -435,30 +436,39 @@ UNREADABLE: Final = {
     "nested too deep": b"[" * 100_000 + b"]" * 100_000,
     "integer over 4300 digits": b'{"amountSantim": ' + b"9" * 5000 + b"}",
 }
-READ_ANYWAY: Final = {
+OTHER_ENCODINGS: Final = {
     "UTF-16": '{"amountSantim": 5000}'.encode("utf-16"),
+    "UTF-16 LE without a byte-order mark": '{"amountSantim": 5000}'.encode("utf-16-le"),
+    "UTF-16 BE without a byte-order mark": '{"amountSantim": 5000}'.encode("utf-16-be"),
     "UTF-32": '{"amountSantim": 5000}'.encode("utf-32"),
+    "UTF-32 LE without a byte-order mark": '{"amountSantim": 5000}'.encode("utf-32-le"),
+    "UTF-32 BE without a byte-order mark": '{"amountSantim": 5000}'.encode("utf-32-be"),
     "UTF-8 with a byte-order mark": b'\xef\xbb\xbf{"amountSantim": 5000}',
 }
 
 
-@pytest.mark.parametrize("name", UNREADABLE)
-async def test_unreadable_body_is_400(pay: PayRig, name: str) -> None:
-    """Review R-11: FastAPI's own answer, before the session is checked. Not declared per operation yet."""
+async def _refused_before_the_session(pay: PayRig, body: bytes) -> None:
     session, _ = await pay.user()
     signed = {**pay.api.write_headers(session), "content-type": "application/json"}
     for headers in (signed, {"content-type": "application/json"}):
-        resp = await pay.api.client.post("/v1/wallet/topups", content=UNREADABLE[name], headers=headers)
-        assert (resp.status_code, resp.json()["code"]) == (400, "VALIDATION")
+        resp = await pay.api.client.post("/v1/wallet/topups", content=body, headers=headers)
+        assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
+        assert [e["type"] for e in resp.json()["errors"]] == ["json_invalid"]
         assert resp.headers["content-type"] == "application/problem+json"
+    assert (await pay.wallet(session))["topupRoomSantim"] == 100_000  # no order was made
 
 
-@pytest.mark.parametrize("name", READ_ANYWAY)
-async def test_other_json_encodings_are_read(pay: PayRig, name: str) -> None:
-    session, _ = await pay.user()
-    headers = {**pay.api.write_headers(session), "content-type": "application/json"}
-    resp = await pay.api.client.post("/v1/wallet/topups", content=READ_ANYWAY[name], headers=headers)
-    assert resp.status_code == 201, resp.text
+@pytest.mark.parametrize("name", UNREADABLE)
+async def test_unreadable_body_is_422(pay: PayRig, name: str) -> None:
+    """Review R-11, decided in B09j (R15-A): malformed JSON's answer, before the session is checked. It was
+    FastAPI's own 400."""
+    await _refused_before_the_session(pay, UNREADABLE[name])
+
+
+@pytest.mark.parametrize("name", OTHER_ENCODINGS)
+async def test_other_json_encodings_are_refused(pay: PayRig, name: str) -> None:
+    """B09j R16-A: only UTF-8 without a byte-order mark is read. These were read, and made an order."""
+    await _refused_before_the_session(pay, OTHER_ENCODINGS[name])
 
 
 @pytest.mark.parametrize(

@@ -18,10 +18,11 @@ from app.modules.auth.deps import jwt_keys_of
 from app.modules.auth.schemas import RefreshIn, SessionOut, TelebirrLoginIn
 from app.shared.config import settings_of
 from app.shared.db import engine_of
+from app.shared.json_body import JsonRoute
 from app.shared.ports import TelebirrPort, get_telebirr
 from app.shared.ratelimit import InFlightCap, client_ip, enforce, limits_of
 
-router = APIRouter(prefix="/auth", tags=["auth"])
+router = APIRouter(prefix="/auth", tags=["auth"], route_class=JsonRoute)
 
 
 def _out(issued: service.IssuedSession) -> SessionOut:

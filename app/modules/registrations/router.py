@@ -15,10 +15,11 @@ from app.modules.registrations import service
 from app.modules.registrations.schemas import JoinResultOut, MyDropStateOut
 from app.shared.db import engine_of, snapshot, tx
 from app.shared.idempotency import IdempotencyKey, request_hash
+from app.shared.json_body import JsonRoute
 from app.shared.ratelimit import enforce, limits_of
 from app.shared.schemas import DropIdPath
 
-router = APIRouter(tags=["drops"])
+router = APIRouter(tags=["drops"], route_class=JsonRoute)
 
 
 @router.post(

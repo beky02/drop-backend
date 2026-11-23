@@ -21,9 +21,10 @@ from app.shared.config import settings_of
 from app.shared.db import db_now_ms, engine_of, snapshot, tx
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.idempotency import IdempotencyKey, replay, request_hash, store
+from app.shared.json_body import JsonRoute
 from app.shared.ratelimit import enforce, limits_of
 
-router = APIRouter(tags=["me"])
+router = APIRouter(tags=["me"], route_class=JsonRoute)
 
 
 @router.get("/me", response_model=MeOut)

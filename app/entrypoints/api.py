@@ -20,6 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
 from fastapi import APIRouter, FastAPI
+from fastapi.routing import APIRoute, iter_route_contexts
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -40,6 +41,7 @@ from app.modules.wallet.router import router as wallet_router
 from app.shared.config import Settings, get_settings
 from app.shared.db import assert_deployment_env, create_engine
 from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers, problem_response
+from app.shared.json_body import JsonRoute
 from app.shared.logging import RequestIdMiddleware, configure_logging
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
@@ -159,18 +161,34 @@ def build_redis(settings: Settings) -> Redis:
     return client
 
 
+MODULE_ROUTERS: tuple[APIRouter, ...] = (
+    auth_router,
+    users_router,
+    limits_router,
+    drops_router,
+    registrations_router,
+    bids_router,
+    live_router,
+    wallet_router,
+    topups_router,
+    admin_router,
+)
+
+
 def build_v1_router() -> APIRouter:
+    """Every route reads JSON bodies through `JsonRoute` (B09j): a module router must be built with
+    `route_class=JsonRoute`. Each route is checked, also in a router included into a module router, and one
+    that isn't a `JsonRoute` is refused here (review F1)."""
     router = APIRouter(prefix=API_PREFIX)
-    router.include_router(auth_router)
-    router.include_router(users_router)
-    router.include_router(limits_router)
-    router.include_router(drops_router)
-    router.include_router(registrations_router)
-    router.include_router(bids_router)
-    router.include_router(live_router)
-    router.include_router(wallet_router)
-    router.include_router(topups_router)
-    router.include_router(admin_router)
+    for module_router in MODULE_ROUTERS:
+        lenient = sorted(
+            str(context.path)
+            for context in iter_route_contexts(module_router.routes)
+            if isinstance(route := context.original_route, APIRoute) and not isinstance(route, JsonRoute)
+        )
+        if lenient:
+            raise RuntimeError(f"not a JsonRoute: {lenient} (use route_class=JsonRoute)")
+        router.include_router(module_router)
     return router
 
 
@@ -203,7 +221,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
 
     app = FastAPI(
         title="DROP API",
-        version="0.9.1",
+        version="0.10.0",
         docs_url="/docs" if settings.drop_env != "production" else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.drop_env != "production" else None,

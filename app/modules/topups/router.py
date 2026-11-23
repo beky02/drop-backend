@@ -25,11 +25,12 @@ from app.shared.config import settings_of
 from app.shared.db import engine_of, snapshot
 from app.shared.errors import ProblemError
 from app.shared.idempotency import IdempotencyKey, request_hash
+from app.shared.json_body import JsonRoute
 from app.shared.logging import get_logger
 from app.shared.ports import TelebirrPort, get_telebirr
 from app.shared.ratelimit import InFlightCap, client_ip, client_site, enforce, limits_of
 
-router = APIRouter()
+router = APIRouter(route_class=JsonRoute)
 log = get_logger(__name__)
 
 SPIKE_ALERT: Final = "unverified webhook bodies over their limit"
