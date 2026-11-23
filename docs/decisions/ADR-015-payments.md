@@ -125,8 +125,9 @@ without bodies, trade numbers and stored responses (they hold payment payloads).
   so for that time their bids in other drops get 503 (after about 70 ms of tries) and their joins 503 after 50 ms.
   With R13-B, those drops' other bidders would have waited instead.
 - Each try of a bid is decided when it runs. A bidder whose own wallet is busy at the very end can have a try run
-  after the deadline: an honest `TOO_LATE`, recorded as that key's answer. Another bidder's wallet never makes a
-  bid `TOO_LATE`.
+  after the deadline: an honest `TOO_LATE`, recorded as that key's answer. Another bidder's wallet never holds the
+  drop while it waits, but their tries still queue like bids: a busy 503 is free and unrecorded, so how many an
+  account can send is bounded only by the bid rate limit (B09l finding 3).
 - Only refunds of spends can take a balance to the ETB 2,000 ceiling (B07's known case; B12).
 - Criterion 3 depends on capacity. **Measured** (B09b, Testcontainers on a laptop, statistics taken at 50 due):
   building the queue takes 14, 73 and 109 ms at 3,000, 20,000 and 100,000 due, once per run; a claim of 24 by
