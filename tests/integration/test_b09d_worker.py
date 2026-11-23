@@ -20,7 +20,6 @@ from app.entrypoints.worker import WorkerSettings
 pytestmark = pytest.mark.slow
 
 MARKER = "TRADE-7f3c9a"  # what a payload would carry: a trade number
-XFAIL = pytest.mark.xfail(strict=True, reason="B09d review finding 1: fixed by the next commit")
 CRON_RAN: list[str] = []
 
 
@@ -93,7 +92,6 @@ async def test_bad_entries_are_discarded_and_jobs_run(redis_url: str) -> None:
     await pool.aclose()
 
 
-@XFAIL
 async def test_cron_jobs_still_run(redis_url: str) -> None:
     """Review finding 1: the queue's checks must let arq's own cron jobs through, as the worker runs them."""
     CRON_RAN.clear()

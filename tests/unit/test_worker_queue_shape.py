@@ -11,8 +11,6 @@ from arq.jobs import DeserializationError, deserialize_job_raw, serialize_job, s
 from app.entrypoints.worker import WorkerSettings, deserialize_job
 from app.entrypoints.worker import serialize_job as our_serialize
 
-XFAIL = pytest.mark.xfail(strict=True, reason="B09d review findings 1 and 2: fixed by the next commit")
-
 BAD = [
     b'{"f":[]}',
     b'{"t":"x","f":"heartbeat","a":[],"k":{},"et":1}',
@@ -27,14 +25,9 @@ BAD = [
     b'{"t":0,"f":"heart beat","a":[],"k":{},"et":1}',
     b'{"t":0,"f":"' + b"x" * 65 + b'","a":[],"k":{},"et":1}',
     b'{"t":0,"f":"heartbeat","a":[],"k":{},"et":1,"zz":1}',
-    pytest.param(
-        b'{"t":null,"f":"reconcile_topups","a":[],"k":{},"et":999999999999999}', marks=XFAIL
-    ),  # finding 2
-    pytest.param(b'{"t":100000,"f":"reconcile_topups","a":[],"k":{},"et":1}', marks=XFAIL),
-    pytest.param(
-        b'{"t":1,"f":"reconcile_topups","a":[],"k":{},"et":1,"s":true,"r":1,"st":999999999999999,"ft":1}',
-        marks=XFAIL,
-    ),
+    b'{"t":null,"f":"reconcile_topups","a":[],"k":{},"et":999999999999999}',  # finding 2
+    b'{"t":100000,"f":"reconcile_topups","a":[],"k":{},"et":1}',
+    b'{"t":1,"f":"reconcile_topups","a":[],"k":{},"et":1,"s":true,"r":1,"st":999999999999999,"ft":1}',
     b"[1,2,3]",
     b"null",
     b"\xff\xfe",
@@ -47,7 +40,6 @@ def test_refuses(raw: bytes) -> None:
         deserialize_job_raw(raw, deserializer=deserialize_job)
 
 
-@XFAIL
 def test_every_cron_job_of_the_worker_is_accepted() -> None:
     """Review finding 1: arq queues a cron job as `cron:<name>`."""
     now = int(time.time() * 1000)

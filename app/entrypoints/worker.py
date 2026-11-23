@@ -46,11 +46,17 @@ def serialize_job(value: dict[str, Any]) -> bytes:
 
 _JOB_KEYS: Final = frozenset({"t", "f", "a", "k", "et"})  # arq's job record
 _RESULT_KEYS: Final = _JOB_KEYS | {"s", "r", "st", "ft"}  # arq's result record, plus optional `q` and `id`
-_FUNCTION_NAME: Final = re.compile(r"[a-z_][a-z0-9_]{0,63}")
+# arq queues a cron job under `cron:<function name>` (review finding 1). An unknown name is arq's own
+# "function not found": the entry is dropped and the worker goes on.
+_FUNCTION_NAME: Final = re.compile(r"(?:cron:)?[a-z_][a-z0-9_]{0,63}")
+MAX_MS: Final = (
+    4_102_444_800_000  # 2100-01-01: arq turns these into datetimes outside its own `try` (finding 2)
+)
+MAX_TRY: Final = 1000
 
 
-def _count(value: object) -> bool:
-    return type(value) is int and value >= 0
+def _count(value: object, top: int = MAX_MS) -> bool:
+    return type(value) is int and 0 <= value <= top
 
 
 def deserialize_job(raw: bytes) -> dict[str, Any]:
@@ -64,7 +70,7 @@ def deserialize_job(raw: bytes) -> dict[str, Any]:
     shaped = keys.issuperset(_RESULT_KEYS) and keys.issubset(_RESULT_KEYS | {"q", "id"})
     if is_result and not shaped:
         raise ValueError("not a job or result record")
-    if not (value["t"] is None or _count(value["t"])) or not _count(value["et"]):
+    if not (value["t"] is None or _count(value["t"], MAX_TRY)) or not _count(value["et"]):
         raise ValueError("bad try or enqueue time")
     name = value["f"]
     if type(name) is not str or _FUNCTION_NAME.fullmatch(name) is None:
