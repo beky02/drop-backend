@@ -1478,7 +1478,8 @@ paths:
         **DELIVERED** with `proof` (`idChecked` must be true: the recipient's ID matched the KYC name): from
         OUT_FOR_DELIVERY; the award and the drop become FULFILLED. **FORFEITED** with `reason`: from any status that
         hasn't ended, UNCLAIMED included; the award and the drop become FORFEITED. Also after `claimDeadline`. Every
-        change is audited (without the place or the phone).
+        change is audited (without the place or the phone). While the `PRIZE_FULFILLMENT_ENABLED` flag is OFF (the
+        default), OUT_FOR_DELIVERY and DELIVERED answer 409 FLAG_OFF.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -1529,7 +1530,8 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "409":
           description: >-
-            INVALID_STATE (the status doesn't allow it, or DELIVERY_AGREED without a REACHED attempt in this round).
+            INVALID_STATE (the status doesn't allow it, or DELIVERY_AGREED without a REACHED attempt in this round) |
+            FLAG_OFF (OUT_FOR_DELIVERY or DELIVERED while PRIZE_FULFILLMENT_ENABLED is OFF: no real prize ships).
             Nothing was changed.
           content:
             application/problem+json:

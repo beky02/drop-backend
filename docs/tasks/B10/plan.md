@@ -232,6 +232,13 @@ Minor bump (breaking while < 1.0: `contactPhone` becomes nullable). Committed be
 - **D15 Weekly marketing cap** = rolling 7 days, counting PENDING and SENT marketing rows. *Alt:* Addis calendar
   week.
 
+- **D16 (added after approval, 23 Nov 2026; the plan missed it) `PRIZE_FULFILLMENT_ENABLED`.** PRD §11 ties the
+  flag to "shipping real prizes" (tax treatment confirmed); rule 9 says it is enforced on the server, default OFF.
+  While it is OFF, `PATCH` to OUT_FOR_DELIVERY or DELIVERED answers 409 `FLAG_OFF`; confirming details, calls,
+  agreeing a slot and forfeiting work. The deadline job is unaffected: it forfeits only what the winner left
+  (never confirmed, or unreachable), which doesn't depend on our being able to ship. *Alt:* gate the whole claim
+  flow, or pause the deadline while the flag is OFF.
+
 ## 5. Conflicts between docs (none resolved silently)
 
 1. **Spec vs PRD §5.4, marketing:** the spec names quiet hours only; PRD §5.4 also caps marketing at 3 a week.

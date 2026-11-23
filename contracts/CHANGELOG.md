@@ -34,7 +34,8 @@ sync): read 0.6.0 to 0.11.0, and where two entries differ the newer wins.
   rule (2 h apart) and WRONG_NUMBER → UNREACHABLE are described. 404 without an award, 409 when UNCLAIMED or ended.
 - **`PATCH`**: `status` required; `agreedSlot {at, place}` with DELIVERY_AGREED, `proof {photoUrl (https),
   idChecked: true}` with DELIVERED, `reason` with FORFEITED, each refused with another status. DELIVERED makes the
-  award and the drop FULFILLED; FORFEITED (also from UNCLAIMED) makes them FORFEITED.
+  award and the drop FULFILLED; FORFEITED (also from UNCLAIMED) makes them FORFEITED. While
+  `PRIZE_FULFILLMENT_ENABLED` is OFF (the default), OUT_FOR_DELIVERY and DELIVERED answer 409 `FLAG_OFF`.
 
 No `ErrorCode` added. No golden CSV changed.
 
