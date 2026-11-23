@@ -125,7 +125,8 @@ risk entirely; that's a B12 decision.
 ## Payments (B09, ADR-015)
 
 - **Don't deploy as it is.** B09 merged partial (`docs/tasks/B09/report.md`). Whatever the flags say: the webhook
-  URLs store junk from anyone within their budgets (up to about 200 MB a day), so don't expose them before B09d.
+  URL stores junk from anyone within its budgets: 213 MB a day at the global limit (measured, B09d), N times
+  that with N API processes while Redis is down. Put the ingress allowlist in front of it.
   The worker now refuses to start without `TELEBIRR_PRIVATE_KEY_PATH` and `TELEBIRR_PUBLIC_KEY_PATH`, which also
   stops free-token grants and the nightly invariants.
 - **Ingress.** `/v1/webhooks/telebirr/*` takes connections from telebirr's addresses only (launch blocker,
@@ -157,4 +158,11 @@ risk entirely; that's a B12 decision.
   24 h), `reconciliation late` (an order lost two chances: one more and a lost notify takes over 5 minutes),
   `reconciliation queries failing`, `reconciliation claim failed`, `reconciliation run failed`,
   `reconciliation run cancelled` (warning: a deploy cancels one), `settlement reconcile incomplete`,
-  `unverified webhook bodies over their limit`, and a worker or Redis that is down (payments wait).
+  `unverified webhook bodies over their limit`, `unverified webhook bodies growing` (B09d, hourly, all
+  processes), and a worker or Redis that is down (payments wait).
+- **Webhook slots (B09d).** Each API process runs at most `WEBHOOK_MAX_IN_FLIGHT` (4) webhook requests against
+  the database at once; the next waits up to `WEBHOOK_SLOT_WAIT_S` (1 s), then gets 503 (telebirr sends it
+  again; reconciliation asks within 5 minutes).
+- **Postgres log (B09d).** Set `log_error_verbosity = terse` in production (a superuser setting, so not a
+  migration): a constraint's `DETAIL` can hold row data. The code avoids the one violation a payload could
+  reach (a reused trade number), so this is the second line of defence.

@@ -112,6 +112,59 @@ def init_sentry(settings: Settings, component: str) -> None:
     )
 
 
+_EXCEPTION_KEPT = frozenset({"exception.type", "exception.escaped"})
+
+
+def scrub_span(span: Any) -> Any:
+    """B09d (S2-11): an exception's type, never its text. Instrumentations put `str(exc)` into span events
+    (`exception.message`, `exception.stacktrace`) and into an error status's description, and a driver's
+    message carries row data ("Key (telebirr_trade_no)=(…)"). The span is copied, never changed in place."""
+    from opentelemetry.sdk.trace import Event, ReadableSpan
+    from opentelemetry.trace import Status
+
+    events = tuple(
+        Event(
+            event.name,
+            {k: v for k, v in (event.attributes or {}).items() if k in _EXCEPTION_KEPT},
+            event.timestamp,
+        )
+        if event.name == "exception"
+        else event
+        for event in span.events
+    )
+    return ReadableSpan(
+        name=span.name,
+        context=span.context,
+        parent=span.parent,
+        resource=span.resource,
+        attributes=span.attributes,
+        events=events,
+        links=span.links,
+        kind=span.kind,
+        status=Status(span.status.status_code),
+        start_time=span.start_time,
+        end_time=span.end_time,
+        instrumentation_scope=span.instrumentation_scope,
+    )
+
+
+def scrubbing_exporter(inner: Any) -> Any:
+    """Wraps an exporter so that what it sends is `scrub_span`ped."""
+    from opentelemetry.sdk.trace.export import SpanExporter
+
+    class ScrubbingSpanExporter(SpanExporter):
+        def export(self, spans: Any) -> Any:
+            return inner.export([scrub_span(span) for span in spans])
+
+        def shutdown(self) -> None:
+            inner.shutdown()
+
+        def force_flush(self, timeout_millis: int = 30_000) -> bool:
+            return bool(inner.force_flush(timeout_millis))
+
+    return ScrubbingSpanExporter()
+
+
 def init_tracing(settings: Settings, component: str, fastapi_app: Any | None = None) -> None:
     if not settings.otel_exporter_otlp_endpoint:
         return
@@ -130,9 +183,8 @@ def init_tracing(settings: Settings, component: str, fastapi_app: Any | None = N
             }
         )
     )
-    provider.add_span_processor(
-        BatchSpanProcessor(OTLPSpanExporter(endpoint=settings.otel_exporter_otlp_endpoint))
-    )
+    exporter = OTLPSpanExporter(endpoint=settings.otel_exporter_otlp_endpoint)
+    provider.add_span_processor(BatchSpanProcessor(scrubbing_exporter(exporter)))  # B09d: no error text
     trace.set_tracer_provider(provider)
     AsyncPGInstrumentor().instrument()  # type: ignore[no-untyped-call]  # untyped upstream
     if fastapi_app is not None:

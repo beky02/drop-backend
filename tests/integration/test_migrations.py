@@ -214,7 +214,16 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "answer_state",
         "answer_code",
     },
-    "webhook_messages": {"route", "digest", "copies", "first_event_id", "processed_at", "created_at"},
+    "webhook_messages": {
+        "route",
+        "digest",
+        "copies",
+        "first_event_id",
+        "processed_at",
+        "created_at",
+        "parsed_event_id",  # 0010 (B09d)
+        "refused_at",  # 0010 (B09d)
+    },
     "idempotency_claims": {"user_id", "key", "request_hash", "created_at"},
     "finance_cases": {"id", "kind", "subject_id", "user_id", "amount_santim", "code", "created_at"},
     "settlement_items": {

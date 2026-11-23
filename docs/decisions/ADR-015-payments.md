@@ -3,7 +3,7 @@
 Nov 22, 2026 · B09 (plan D1–D26, revised by the reviews: `docs/tasks/B09/review.md` R1–R8, plan §10), amended
 by ADR-016 (B09g: no returns, so R1, R2, R7, R8's refund part and R11 are gone) · Status: accepted, **not yet all
 true of the code**: the second review (`docs/tasks/B09/review-2.md`) found that fair claims, the 50 ms bid bound,
-"no work" for replays and the capacity figure below don't hold at f1f63be. R9 is decided (A, B09e). R12 is
+"no work" for replays and the capacity figure below don't hold at f1f63be (replays: true since B09d). R9 is decided (A, B09e). R12 is
 decided (A, B09b): fair claims, the lease and the capacity below are true since B09b. R13 is decided (A, B09c):
 the bid's and the join's wallet bounds below are true since B09c.
 
@@ -80,9 +80,28 @@ each wait of a chain of writers on its own (K2-3, K2-9).
 - What isn't a payment notify of ours counts as unverified: forged, too large, another merchant, another or no
   notify type. It is limited per address, per IPv6 /48 and overall, and only its first KiB is
   kept, with size and hash.
-- (Intended; not yet true for the work per copy: B09d.)
-- A signed message is stored at most 3 times, whatever bytes carry it. Later copies of a processed one do no
-  work. A copy of one whose processing failed is processed from the first stored copy.
+- **Replays cost no work** (B09d). A message is finished once its 3 copies are stored and it was processed (or,
+  if malformed, flagged and its hold taken). A finished message's copy is answered from the process's memory
+  (10,000 digests, about 2 MB, LRU, set only from committed state) with no statement, or after one autocommit read.
+- **Slots.** All of a webhook's database work, verified or not, runs in one of `WEBHOOK_MAX_IN_FLIGHT` (4) per
+  process. A request waits up to `WEBHOOK_SLOT_WAIT_S` (1 s) for one, holding no connection, then gets 503.
+  Bids keep at least 16 of the API pool's 20. Reading, verifying, rate limits and the memory come first.
+- A signed message is stored at most 3 times, whatever bytes carry it, and each of those copies is processed.
+  A copy that arrives while another is still being processed is processed again (settle is idempotent, and it
+  runs inside a slot); so is every copy of a message whose processing keeps failing (B09d review finding 4).
+  A copy of one whose processing failed is processed from the stored copies. The first copy that reads is
+  stored even after 3 malformed ones (`parsed_event_id`, once), and the payment is processed from it: so a
+  parser fix lets a refused message through. At most 4 rows per message.
+- Only the plain spelling of `/v1/webhooks/…` (and `/v1/admin/…`) reaches a route: no percent-encoding, its
+  own case, no empty segment, no trailing slash (`RawPathGuard`).
+- After a body we didn't read to its end (the deadline, too large), the answer carries `Connection: close`.
+- `webhook_messages` only moves forward (0010): column grants, and a trigger lets `copies` only grow and
+  `processed_at`, `parsed_event_id` and `refused_at` be set once.
+- **Storage, measured** (B09d, `build/b09d_storage.json`): an unverified row takes 1,233 bytes with its
+  indexes. At the global limit (120 a minute) that is 172,800 rows and **213 MB a day**. While Redis is down
+  each API process keeps its own windows, so N processes store up to N × 213 MB a day. A signed message takes
+  at most 4 rows of at most 8 KiB each. Alert: `unverified webhook bodies growing` (hourly, over
+  `WEBHOOK_UNVERIFIED_ALERT_PER_HOUR`, 1,000 by default).
 - A payment notify that is old, future-dated or undated doesn't decide: the order is queried.
 
 **Evidence** (X5, X6). Every message we act on is committed to `payment_events` first, with what it reported.
@@ -98,7 +117,9 @@ operation. A message has one reading (strict UTF-8, no key twice).
 none. The signed report is stored first, then matched per row: a bad row or unreadable rows open
 SETTLEMENT_MALFORMED, keep the rest, and nothing is judged missing from that run.
 
-**Lock order** (D15): idempotency key → the user's top-up lock (creates), and wallet → `topup_orders`, after the
+**Lock order** (D15): idempotency key → the user's top-up lock (creates), and wallet → `topup_orders` → the
+trade number's advisory lock (B09d: taken last, before the trade-number check, so a race never reaches the
+unique index, whose violation would log the number), after the
 existing drop → registration → wallet → spend_counters. Claims (`FOR UPDATE SKIP LOCKED`) take their own rows
 only and never the wallet afterwards. No telebirr call happens inside a transaction.
 
@@ -115,7 +136,9 @@ Closing one and recording an exceptional payout are a separate, two-admin task (
 `TOPUP_ENABLED`.
 
 **Personal data** (D11, X13). Bodies are never logged. `drop_readonly`, the gateway's role, has column grants
-without bodies, trade numbers and stored responses (they hold payment payloads). The worker's queue is JSON, because it holds telebirr's keys (X8).
+without bodies, trade numbers and stored responses (they hold payment payloads). The worker's queue is JSON, because it holds telebirr's keys (X8). Since B09d it can't read the unkeyed digests (`webhook_messages.digest`,
+`payment_events.body_sha256`) or `idempotency_claims`. arq's log lines carry exception types and frames, never
+messages, and exported spans keep an exception's type, never its text or the status description.
 
 ## Consequences
 - A payment can wait, for good if the user can't spend: B09f is the way out.

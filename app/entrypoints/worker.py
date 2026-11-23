@@ -14,9 +14,12 @@ whatever wrote it.
 from __future__ import annotations
 
 import json
+import logging
 import math
+import re
+import traceback
 from datetime import UTC, tzinfo
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 
 from arq import cron
 from arq.connections import RedisSettings
@@ -26,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.adapters.telebirr import build_telebirr
 from app.modules.free_tokens.interface import grant_daily_batch
 from app.modules.invariants.interface import check_all, report
-from app.modules.topups.interface import credit_waiting, reconcile, settle_accounts
+from app.modules.topups.interface import credit_waiting, reconcile, settle_accounts, watch_unverified
 from app.shared.config import get_settings
 from app.shared.db import assert_deployment_env, create_engine, db_now_ms, snapshot, tx
 from app.shared.logging import configure_logging, get_logger
@@ -41,9 +44,87 @@ def serialize_job(value: dict[str, Any]) -> bytes:
     return json.dumps(value, default=lambda other: type(other).__name__).encode("utf-8")
 
 
+_JOB_KEYS: Final = frozenset({"t", "f", "a", "k", "et"})  # arq's job record
+_RESULT_KEYS: Final = _JOB_KEYS | {"s", "r", "st", "ft"}  # arq's result record, plus optional `q` and `id`
+# arq queues a cron job under `cron:<function name>` (review finding 1). An unknown name is arq's own
+# "function not found": the entry is dropped and the worker goes on.
+_FUNCTION_NAME: Final = re.compile(r"(?:cron:)?[a-z_][a-z0-9_]{0,63}")
+MAX_MS: Final = (
+    4_102_444_800_000  # 2100-01-01: arq turns these into datetimes outside its own `try` (finding 2)
+)
+MAX_TRY: Final = 1000
+
+
+def _count(value: object, top: int = MAX_MS) -> bool:
+    return type(value) is int and 0 <= value <= top
+
+
 def deserialize_job(raw: bytes) -> dict[str, Any]:
-    value: dict[str, Any] = json.loads(raw.decode("utf-8"))
+    """Only the shapes arq writes (B09d, S2-6). Anything else raises, so arq discards it as "deserializing
+    failed": a wrong type that got through would raise inside arq's poll loop and stop the worker."""
+    value = json.loads(raw.decode("utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError("a job is an object")
+    keys = set(value)
+    is_result = keys != _JOB_KEYS
+    shaped = keys.issuperset(_RESULT_KEYS) and keys.issubset(_RESULT_KEYS | {"q", "id"})
+    if is_result and not shaped:
+        raise ValueError("not a job or result record")
+    if not (value["t"] is None or _count(value["t"], MAX_TRY)) or not _count(value["et"]):
+        raise ValueError("bad try or enqueue time")
+    name = value["f"]
+    if type(name) is not str or _FUNCTION_NAME.fullmatch(name) is None:
+        raise ValueError("bad function name")
+    if type(value["a"]) is not list or type(value["k"]) is not dict:
+        raise ValueError("bad arguments")
+    if is_result and (
+        type(value["s"]) is not bool
+        or not _count(value["st"])
+        or not _count(value["ft"])
+        or any(type(value.get(key, "")) is not str for key in ("q", "id"))
+    ):
+        raise ValueError("bad result record")
     return value
+
+
+class _NoErrorText(logging.Filter):
+    """arq's own lines (B09d, S2-10): an exception in a record's arguments becomes its type's name, and a
+    traceback keeps its frames and exception types without their messages. A driver's message carries row data
+    ("Key (telebirr_trade_no)=(…)"), which no log may hold (rule 11)."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(type(a).__name__ if isinstance(a, BaseException) else a for a in record.args)
+        if record.exc_info and record.exc_info[1] is not None:
+            record.exc_text = _types_and_frames(record.exc_info[1])
+            record.exc_info = None
+        return True
+
+
+def _types_and_frames(exc: BaseException) -> str:
+    lines: list[str] = []
+    current: BaseException | None = exc
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        frames = traceback.extract_tb(current.__traceback__)[-12:]
+        lines.append(type(current).__name__ + ": " + " < ".join(f"{f.name} ({f.lineno})" for f in frames))
+        current = current.__cause__ or current.__context__
+    return "\n".join(lines)
+
+
+ARQ_LOGGERS: Final = ("arq.worker", "arq.jobs", "arq.connections", "arq.utils", "arq.cron")
+
+
+def quiet_job_errors() -> None:
+    """Install `_NoErrorText` on arq's loggers (idempotent). At import, and again at startup."""
+    for name in ARQ_LOGGERS:
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, _NoErrorText) for f in logger.filters):
+            logger.addFilter(_NoErrorText())
+
+
+quiet_job_errors()
 
 
 async def heartbeat(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> None:  # arq WorkerCoroutine
@@ -137,9 +218,16 @@ async def reconcile_settlement(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -
     return await settle_accounts(ctx["payments_engine"], ctx["telebirr"])
 
 
+async def watch_webhook_growth(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """B09d (S2-15), hourly: alert when the last hour stored more unverified webhook bodies than expected."""
+    growth = await watch_unverified(ctx["payments_engine"], get_settings().webhook_unverified_alert_per_hour)
+    return growth.rows
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
+    quiet_job_errors()
     init_sentry(settings, "worker")
     engine = create_engine(settings.database_readonly_url, pool_size=1, max_overflow=0)
     try:
@@ -175,6 +263,7 @@ class WorkerSettings:
         reconcile_topups,
         credit_waiting_topups,
         reconcile_settlement,
+        watch_webhook_growth,
     ]
     cron_jobs: ClassVar[list[Any]] = [
         cron(heartbeat, second={0}, run_at_startup=True),
@@ -186,6 +275,7 @@ class WorkerSettings:
         cron(credit_waiting_topups, second=set(range(0, 60, 10)), unique=True, timeout=120, max_tries=1),
         # 03:30 Africa/Addis_Ababa, after the day it reports on has closed
         cron(reconcile_settlement, hour={0}, minute={30}, second={0}, unique=True, timeout=1800, max_tries=1),
+        cron(watch_webhook_growth, minute={20}, second={0}, unique=True, timeout=60, max_tries=1),  # B09d
     ]
     job_serializer = serialize_job
     job_deserializer = deserialize_job

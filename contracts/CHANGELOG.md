@@ -1,5 +1,20 @@
 # Contract changelog
 
+## 0.10.2 — 2026-11-23
+Patch bump (README rule: not breaking). B09d: wording only, about the telebirr webhook, which clients never call. No
+route, schema, status or header changed.
+**Frontend:** this version may be synced. Nothing to change. **Coming from 0.5.0** (the last sync): read 0.6.0 to
+0.10.2, and where two entries differ the newer wins.
+
+**Changed (`POST /webhooks/telebirr/payment` only)**
+- **Copies:** once a message's 3 copies are stored and one was processed (or flagged, for a 400), later copies are
+  answered again without being stored or processed. A copy that can be read when none of the stored ones could is
+  stored once more and processed.
+- **Spelling:** only the plain path reaches it. Percent-encoding, another case, an empty segment or a trailing slash
+  is 404 (a trailing slash was a redirect).
+- **400 and 429:** after a body that didn't arrive whole, the server closes the connection.
+- **503:** also when the server has too many notifies in progress.
+
 ## 0.10.1 — 2026-11-23
 Patch bump (README rule: not breaking). B09c: wording only. No route, schema, status or header changed.
 **Frontend:** this version may be synced. Nothing to change. **Coming from 0.5.0** (the last sync): read 0.6.0 to

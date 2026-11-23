@@ -28,7 +28,7 @@ from app.shared.idempotency import IdempotencyKey, request_hash
 from app.shared.json_body import JsonRoute
 from app.shared.logging import get_logger
 from app.shared.ports import TelebirrPort, get_telebirr
-from app.shared.ratelimit import InFlightCap, client_ip, client_site, enforce, limits_of
+from app.shared.ratelimit import InFlightCap, QueuedCap, client_ip, client_site, enforce, limits_of
 
 router = APIRouter(route_class=JsonRoute)
 log = get_logger(__name__)
@@ -100,14 +100,39 @@ async def _read(request: Request, telebirr: TelebirrPort) -> webhooks.Notify:
     )
 
 
+def _webhook_state(request: Request) -> tuple[QueuedCap, webhooks.FinishedMessages]:
+    cap = getattr(request.app.state, "webhook_in_flight", None)
+    memory = getattr(request.app.state, "webhook_finished", None)
+    if not isinstance(cap, QueuedCap) or not isinstance(memory, webhooks.FinishedMessages):
+        raise RuntimeError(
+            "the webhook's state is not set"
+        )  # pragma: no cover - set by create_app's lifespan
+    return cap, memory
+
+
+@contextmanager
+def _close_if_cut(notify: webhooks.Notify) -> Iterator[None]:
+    """A body we didn't read to its end: whatever the answer, the connection closes after it (S2-14)."""
+    try:
+        yield
+    except ProblemError as exc:
+        if not notify.complete:
+            exc.close = True
+        raise
+
+
 @router.post("/webhooks/telebirr/payment", response_class=Response, tags=["webhooks"])
 async def telebirr_payment_notify(request: Request, telebirr: Telebirr) -> Response:
     engine = engine_of(request)
+    cap, memory = _webhook_state(request)
     notify = await _read(request, telebirr)
     if not webhooks.is_ours(notify):
-        with _alert_when_over(request):
-            await enforce(request, limits_of(request).webhook_invalid_ip, client_ip(request))
-            await _enforce_shared_budgets(request)
-        raise await webhooks.refuse_unverified(engine, notify)
-    await webhooks.handle(engine, notify)
+        with _close_if_cut(notify):
+            with _alert_when_over(request):
+                await enforce(request, limits_of(request).webhook_invalid_ip, client_ip(request))
+                await _enforce_shared_budgets(request)
+            async with cap.slot():
+                refused = await webhooks.refuse_unverified(engine, notify)
+            raise refused
+    await webhooks.handle(engine, notify, memory, cap.slot)
     return Response(status_code=200)

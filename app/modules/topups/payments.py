@@ -126,9 +126,13 @@ async def note_paid_again(
 async def _mark_paid(
     conn: AsyncConnection, order_id: uuid.UUID, payment: Payment, outcome: str, now: datetime
 ) -> bool:
-    """False: another order has this trade number, also one that took it a moment ago (review X12)."""
-    if payment.trade_no is not None and await repo.trade_no_used(conn, order_id, payment.trade_no):
-        return False
+    """False: another order has this trade number, also one that took it a moment ago (review X12). The trade
+    number's lock comes first, so a race never reaches the unique index (B09d: its violation logs the number);
+    the catch below stays as a fallback."""
+    if payment.trade_no is not None:
+        await repo.lock_trade_no(conn, payment.trade_no)
+        if await repo.trade_no_used(conn, order_id, payment.trade_no):
+            return False
     try:
         async with conn.begin_nested():
             await repo.mark_paid(
