@@ -14,6 +14,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic import command
@@ -65,6 +66,9 @@ DATA_TABLES = (
 )
 
 
+_PG_CONTAINER: list[Any] = []  # the session's Postgres container, for `postgres_log`
+
+
 @pytest.fixture(scope="session")
 def pg_url() -> Iterator[str]:
     from testcontainers.postgres import PostgresContainer
@@ -72,7 +76,18 @@ def pg_url() -> Iterator[str]:
     with PostgresContainer(
         POSTGRES_IMAGE, username="drop", password="drop", dbname="drop", driver="asyncpg"
     ) as pg:
-        yield pg.get_connection_url()
+        _PG_CONTAINER.append(pg)
+        try:
+            yield pg.get_connection_url()
+        finally:
+            _PG_CONTAINER.clear()
+
+
+def postgres_log() -> str:
+    """Everything the session's Postgres server has logged so far (B09d: no payload may appear in it)."""
+    (pg,) = _PG_CONTAINER
+    stdout, stderr = pg.get_logs()
+    return bytes(stdout + stderr).decode("utf-8", "replace")
 
 
 @pytest.fixture(scope="session")
