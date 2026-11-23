@@ -43,6 +43,25 @@ Time limit 2 h: started about 10:50, stopped at the limit (12:45); `make verify`
 
 `make verify` at 3297e7d, finished after the time limit at your instruction (20 min 38 s of tests, part of it on battery): ruff, format, full mypy (364 files), **3,062 passed, 5 failed, 1 skipped (the smoke test), 12 xfailed**, app/core coverage 100 %. The 5 failures were all `ORDER_EXPIRED` from the mock's `/simulate/pay`: the Mac slept and woke at 12:34 during the run, and the Docker VM's clock was still about 20 s off the host's afterwards (the mock refuses payment after an expiry set from the DB clock; the memory notes the same after a wake). Rerun alone they pass, 5 of 5. They are `test_bid_bodies_match_contract`, `test_b09_bodies_match_contract`, `test_b09_failed_busy_and_limited_match_contract`, `test_signed_copies_do_work_three_times` and `test_webhook_503_may_have_applied`. The steps after pytest, run by hand: contract drift OK, import-linter 6 kept, bandit clean, pip-audit no known vulnerabilities. So it exited 2 and is **not one green run**; the timing guards passed in it.
 
+**Second `make verify`, at 28ba524 (after the fix of review findings 1 and 5)**, on AC power under `caffeinate -i -s`,
+nothing else of this task running, the machine's load average 4–6 from other work: ruff, format, full mypy, **3,070
+passed, 2 failed, 1 skipped (the smoke test), 12 xfailed**, coverage 100 %. Both failures are timing guards on paths
+this diff doesn't touch: `test_bid_http_p95_reported` (p95 220 ms, limit 150) and
+`test_5000_sockets_50_bids_per_s_p95_under_1s` (4,993 of 5,000 sockets). A/B against `main` (a worktree, each test
+alone, kept awake, each side importing its own code), bid HTTP p95 in ms:
+
+| Round | main | branch |
+|---|---|---|
+| 1 (branch first) | 74.4 | 161.8 |
+| 2 (branch first) | 74.2 | 517.2 |
+| 3 (main first) | 75.3 | 80.5 |
+| 4 (main first) | 103.8 | 111.8 |
+| 5 (main first) | **259.7** | 69.9 |
+
+`main` fails the same guard under this load. The gateway fan-out test passed alone on both sides in all four runs. The
+bid route runs no code this diff changed (in the test the API gets the mock adapter directly; the new column is on
+`topup_orders`). So: machine load, not a regression, as recorded for B09j. Still **not one green run**.
+
 ## Deviations from the plan
 
 - **Unanswerable orders use a fixed 3-tick gap, not the spread.** Tests move time by backdating rows, so the real
@@ -72,7 +91,7 @@ they were criterion 3. The rest stay in B09k.
 ## Follow-ups
 
 - **B09k** (listed): the review's findings 2–4 and 6–8. Findings 1 and 5 are fixed here.
-- `make verify` green in one run on AC power with no sleep (this run had 5 clock-skew failures after a wake).
+- `make verify` green in one run on a quiet machine: the second run's only failures were the two timing guards above.
 - `docs/tasks/B12/spec.md` still names the old alert `topups.reconcile_backlog`: it is now `reconciliation late`.
 - The smoke test's run had the target's next check on the next tick; it could also be set to the slow gap's worst
   case (3 ticks) by choosing an order id, at the cost of about 3 more minutes.
