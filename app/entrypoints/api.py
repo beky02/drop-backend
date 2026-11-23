@@ -175,7 +175,10 @@ MODULE_ROUTERS: tuple[APIRouter, ...] = (
 
 
 def build_v1_router() -> APIRouter:
-    """Every module router reads JSON bodies with `JsonRoute` (B09j): one without it is refused here."""
+    """Each module router must be built with `route_class=JsonRoute` (B09j): one that isn't is refused here.
+
+    Only the router's class is checked, not each route: a route added with another class, or a router included
+    into a module router, passes. `tests/contract/test_b09j_bodies.py` walks every route in the schema."""
     router = APIRouter(prefix=API_PREFIX)
     for module_router in MODULE_ROUTERS:
         if not issubclass(module_router.route_class, JsonRoute):

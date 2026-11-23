@@ -39,16 +39,25 @@ def _entry(version: str) -> str:
 
 
 SAYS: Final = (
-    "must then be UTF-8 without a byte-order mark (RFC 8259)",
+    "a body sent as `application/json` or `application/*+json` is read as JSON and must be UTF-8 without a "
+    "byte-order mark (RFC 8259)",
+    "A `charset` parameter is ignored: the body is read as UTF-8",
     "is answered 422 `VALIDATION` before the session is checked, with an error of type `json_invalid` "
     "whose `loc` starts with `body`",
-    "bytes that aren't UTF-8 (UTF-16 and UTF-32 included), a byte-order mark, `NaN` or `Infinity`, "
-    "a name twice in one object, nesting deeper than the parser allows, an integer of more than 4300 digits",
+    "a syntax error, JSON in UTF-16 or UTF-32 (with a byte-order mark or without), bytes that aren't UTF-8, "
+    "a byte-order mark, `NaN` or `Infinity`, a name twice in one object, nesting deeper than the parser "
+    "allows, an integer of more than 4300 digits",
     "An empty body, or one with another content type or none, is refused with 422 after the session is "
     "checked",
-    "Except on the payment webhook (see that operation)",
+    "On every operation that takes a JSON body, except the payment webhook (see that operation)",
 )
-GONE: Final = ("400", "is read as well", "UTF-16 or UTF-32, or with a byte-order mark")
+GONE: Final = (
+    "400",
+    "is read as well",
+    "UTF-16 or UTF-32, or with a byte-order mark",
+    "(UTF-16 and UTF-32 included)",  # review F3: BOM-less UTF-16 of ASCII is valid UTF-8, refused as syntax
+    "another `+json` type",  # review I1: `text/json` isn't read as JSON
+)
 
 
 def test_convention_says_it(contract: Doc) -> None:
@@ -130,9 +139,29 @@ async def test_unreadable_body(api: ApiRig, name: str) -> None:
     assert {where: got for where, got in answers.items() if got != unreadable(pos)} == {}
 
 
+JSON_CONTENT_TYPES: Final = (
+    "APPLICATION/JSON",
+    "application/vnd.api+json",
+    "application/json; charset=utf-8",
+    "application/json; charset=utf-16",
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("content_type", JSON_CONTENT_TYPES)
+@pytest.mark.parametrize("name", ["UTF-16", "a name twice"])
+async def test_every_json_content_type_is_read_strictly(api: ApiRig, name: str, content_type: str) -> None:
+    """Review F5b: `application/*+json`, any case and any `charset` are read the same strict way."""
+    body, pos = UNREADABLE[name]
+    answers = await _walk(api, body, content_type)
+    assert {where: got for where, got in answers.items() if got != unreadable(pos)} == {}
+
+
 NOT_READ_AS_JSON: Final = {
     "empty": (b"", "application/json"),
     "an empty object": (b"{}", "application/json"),
+    "an empty object labelled UTF-16": (b"{}", "application/json; charset=utf-16"),  # read as UTF-8
+    "text/json": ('{"a": 1}'.encode("utf-16"), "text/json"),
     "another content type": (b'{"a": 1\xff}', "text/plain"),
     "no content type": ('{"a": 1}'.encode("utf-16"), None),
 }

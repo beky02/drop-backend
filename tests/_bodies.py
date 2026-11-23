@@ -25,6 +25,8 @@ UNREADABLE: Final[dict[str, tuple[bytes, int]]] = {
     "UTF-16 LE without BOM": ('{"a": 1}'.encode("utf-16-le"), 1),
     "UTF-16 BE without BOM": ('{"a": 1}'.encode("utf-16-be"), 0),
     "UTF-32": ('{"a": 1}'.encode("utf-32"), 0),
+    "UTF-32 LE without BOM": ('{"a": 1}'.encode("utf-32-le"), 1),
+    "UTF-32 BE without BOM": ('{"a": 1}'.encode("utf-32-be"), 0),
     "UTF-8 with BOM": (b'\xef\xbb\xbf{"a": 1}', 0),
     "too deep": (b"[" * 100_000 + b"]" * 100_000, 0),
     "integer of 5000 digits": (b'{"a": ' + b"9" * 5000 + b"}", 0),

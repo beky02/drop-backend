@@ -441,6 +441,8 @@ OTHER_ENCODINGS: Final = {
     "UTF-16 LE without a byte-order mark": '{"amountSantim": 5000}'.encode("utf-16-le"),
     "UTF-16 BE without a byte-order mark": '{"amountSantim": 5000}'.encode("utf-16-be"),
     "UTF-32": '{"amountSantim": 5000}'.encode("utf-32"),
+    "UTF-32 LE without a byte-order mark": '{"amountSantim": 5000}'.encode("utf-32-le"),
+    "UTF-32 BE without a byte-order mark": '{"amountSantim": 5000}'.encode("utf-32-be"),
     "UTF-8 with a byte-order mark": b'\xef\xbb\xbf{"amountSantim": 5000}',
 }
 

@@ -184,7 +184,7 @@ FIXES: Final[dict[str, Fix]] = {
     "R-11": Fix(
         ("info",),
         "A body that isn't valid UTF-8 is answered 400",
-        "must then be UTF-8 without a byte-order mark (RFC 8259)",  # B09j replaced 0.9.1's correction
+        "must be UTF-8 without a byte-order mark (RFC 8259)",  # B09j replaced 0.9.1's correction
     ),
     "R-11-changelog": Fix(
         "0.9.1",

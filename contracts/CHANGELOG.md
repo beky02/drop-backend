@@ -19,8 +19,9 @@ body answered 400.
   reads its own body and keeps its 400. **Frontend:** treat it like any `json_invalid`: a bug in the client.
 
 **Corrected (the server already did this)**
-- A body sent with another content type, or none, isn't read as JSON: it is refused with 422 after the session is
-  checked. No frontend change.
+- **A body is read as JSON only when sent as `application/json` or `application/*+json`**, and a `charset`
+  parameter is ignored (the body is read as UTF-8). A body with another content type (`text/json` too), or none,
+  isn't read as JSON: it is refused with 422 after the session is checked. No frontend change.
 
 ## 0.9.1 — 2026-11-22
 Patch bump (README rule: not breaking). B09h: wording only. No route, schema, status or behaviour changed.

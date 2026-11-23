@@ -2,7 +2,8 @@
 
 FastAPI calls `Request.json()` for a route with a body parameter when the body is sent as JSON, before any
 dependency runs. `JsonRoute` hands it a `JsonRequest`, whose `json()` is `read_json`. Each module's router is
-built with `route_class=JsonRoute` (`build_v1_router` refuses one without it). The payment webhook has no body
+built with `route_class=JsonRoute` (`build_v1_router` refuses a router built without it, but doesn't check
+single routes). A `charset` parameter is ignored, as Starlette ignores it. The payment webhook has no body
 parameter: it reads `request.stream()` itself, so none of this applies to it.
 
 Starlette's own `json()` passes the bytes to `json.loads`, which also reads UTF-16 and UTF-32 (and picks
