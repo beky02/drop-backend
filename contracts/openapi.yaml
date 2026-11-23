@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.10.1
+  version: 0.10.2
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -1089,8 +1089,11 @@ paths:
         unverified: over the rate limit it is answered 429 and not stored, else its first KiB is stored, with its size
         and hash if it was within the size limit, and it is answered 400.
         **Copies** (the same signed fields): a verified message is stored as received for its first 3 copies, and
-        each of those is processed. So is a later copy while none has been processed. Later copies of one that was
-        processed are answered its 200 again without being processed.
+        each of those is processed. So is a later copy while none has been processed. Once 3 copies are stored and
+        one was processed (or, for one answered 400, flagged), later copies are answered again without being stored
+        or processed. A copy that can be read when none of the stored ones could is stored once more and processed.
+        **Only this spelling of the path** reaches the operation: any percent-encoding, another case, an empty
+        segment or a trailing slash is 404, and nothing is stored.
         **A payment notify** decides only if its `notifyTime` is fresh (at most 24 hours old and 5 minutes ahead).
         One with an older, future-dated or unreadable `notifyTime` only makes the server ask telebirr if it names an
         order of ours that isn't PAID (an unknown order is flagged, below), and that answer decides: the notify's
@@ -1118,14 +1121,16 @@ paths:
           description: >-
             VALIDATION: unverified, verified but malformed, a refund notify, or the body didn't arrive within a few
             seconds. No payment is applied, but a verified one can still open cases and hold a credit (see above).
-            Stored if it arrived: an unverified one in part, a verified one for its first 3 copies.
+            Stored if it arrived: an unverified one in part, a verified one for its first 3 copies. After a body that
+            didn't arrive whole (too large, or too slow), the server closes the connection.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429":
           description: >-
             RATE_LIMITED: too many unverified bodies (from this address, its network or overall). The body isn't
-            stored. A verified message (as defined above) is never limited.
+            stored. A verified message (as defined above) is never limited After a body that didn't arrive whole, the server
+            closes the connection.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -1133,8 +1138,9 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "503":
           description: >-
-            INTERNAL: briefly busy. The message may have been stored, and applied in part or in full (credited or
-            flagged): send it again. A repeat never credits twice.
+            INTERNAL: briefly busy, also when this server has too many notifies in progress. The message may have
+            been stored, and applied in part or in full (credited or flagged): send it again. A repeat never credits
+            twice.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
