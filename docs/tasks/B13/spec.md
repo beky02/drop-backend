@@ -1,6 +1,7 @@
 # B13 — A `make verify` that tells the truth, and a `make perf` that measures
 
-**Status:** proposed 23 Nov 2026 after B09d. **Spec approved by the user, 23 Nov 2026, with A on D1, D2 and D3.**
+**Status:** spec approved 23 Nov 2026 with A on D1, D2 and D3. **Closed with known gaps** ([report](report.md)):
+criteria 3, 4, 6 and 7 met; 2 not met and 1 and 5 open, all in [B13a](../B13a/spec.md).
 **Depends on:** B09d (merged)
 **Blocks:** nothing formally. Every later task runs the gate, so this makes each of them cheaper and its result
 believable.

@@ -3,8 +3,10 @@
 **Date:** 23 Nov 2026 · **Branch:** `task/B13` from `main` 4314c1d · **No contract, migration or dependency
 change.** · **Time:** plan approved 18:28, limit 20:28 (2 h). · **No PR:** the repository has no remote. Not merged.
 
-**Status: not done.** `make verify` exited 0 once (on battery). The review found criterion 2 not met (H1, H2, M1, M2) and
-1 and 5 at risk. Nothing from the review is fixed. Your decision.
+**Status: closed with known gaps (the user's decision, 23 Nov 2026).** The new gate works: `make verify` exited 0
+once with all 8 steps green (on battery). Criteria 3, 4, 6 and 7 are met. **Criterion 2 is not met**, and 1 and 5
+are open: the review's high and medium findings (H1, H2, M1–M5) are [B13a](../B13a/spec.md). The second verify on
+AC power and `make perf AB=main` were not run.
 
 ## In plain words
 - `make verify` no longer runs tests that time things. It runs every step even when one fails, then prints a table
@@ -111,5 +113,6 @@ Where it found nothing:
 - `make verify` is shorter: the fan-out test (minutes) and the other perf tests are out of it.
 
 ## Follow-ups
+- **B13a** (listed): H1, H2, M1–M5 from the review. Criterion 2 is met when it lands.
 - `make perf AB=main` on AC power on a quiet machine. It gives criterion 5's numbers and the first real A/B.
 - The memory note on verify timing: B13 is in place (updated after the merge).
