@@ -1,7 +1,7 @@
 # B09b — Reconciliation: a lost notify is credited within 5 minutes — report
 
 Branch `task/B09b` from `main` at 83e4c50. Plan approved 23 Nov 2026 with **R12 = A** (payable orders first).
-Time limit 2 h: started about 10:50, stopped at the limit (12:45) with `make verify` still running.
+Time limit 2 h: started about 10:50, stopped at the limit (12:45); `make verify` finished at 12:48 on your instruction.
 
 ## What changed
 
@@ -41,7 +41,7 @@ Time limit 2 h: started about 10:50, stopped at the limit (12:45) with `make ver
 | 6 | Real processes: lost notify credited ≤ 300 s with one 503 and a backlog, no head start | `tests/smoke/test_reconcile_smoke.py` (`make smoke-reconcile`, run once at 3297e7d): API (uvicorn), worker (arq with its own cron) and mock (uvicorn) as processes over TCP, 300 ms latency, 1,000 due orders of 25 users in the target's group, the target due no earlier than any of them. Paid right after an answered "pending", next query 503: **credited 120.9 s after payment**, asked twice since (the 503, then the answer), all 1,000 backlog orders asked. That run's spread put the target's next check on the next tick; the slow gap's worst case (3 ticks, then the retry) is the unit simulation's 285.3 s | met |
 | 7 | ADR-015 and infra state measured capacity; R12 behaves as decided | ADR-015 Consequences, `infra/README.md` Capacity; `test_r12_young_orders_first` | met |
 
-`make verify` at 3297e7d: **not finished at the time limit** (25% of the tests after about an hour, on battery, sharing the machine with the reviewer's tests). Run before it: `make check` green (1,682 passed), the 273 payment tests (integration, contract, concurrency, migrations) green, criterion 1's test green, the smoke test green. Not run in this task: the full `tests/concurrency` set, bandit, pip-audit, full mypy.
+`make verify` at 3297e7d, finished after the time limit at your instruction (20 min 38 s of tests, part of it on battery): ruff, format, full mypy (364 files), **3,062 passed, 5 failed, 1 skipped (the smoke test), 12 xfailed**, app/core coverage 100 %. The 5 failures were all `ORDER_EXPIRED` from the mock's `/simulate/pay`: the Mac slept and woke at 12:34 during the run, and the Docker VM's clock was still about 20 s off the host's afterwards (the mock refuses payment after an expiry set from the DB clock; the memory notes the same after a wake). Rerun alone they pass, 5 of 5. They are `test_bid_bodies_match_contract`, `test_b09_bodies_match_contract`, `test_b09_failed_busy_and_limited_match_contract`, `test_signed_copies_do_work_three_times` and `test_webhook_503_may_have_applied`. The steps after pytest, run by hand: contract drift OK, import-linter 6 kept, bandit clean, pip-audit no known vulnerabilities. So it exited 2 and is **not one green run**; the timing guards passed in it.
 
 ## Deviations from the plan
 
@@ -71,7 +71,7 @@ spec: one pass, findings become a task).
 ## Follow-ups
 
 - **B09k** (listed): the review's findings 1–8. Finding 1 blocks `TOPUP_ENABLED` with criterion 3.
-- `make verify` green in one run on AC power, after B09k or before merging this, as you prefer.
+- `make verify` green in one run on AC power with no sleep (this run had 5 clock-skew failures after a wake).
 - `docs/tasks/B12/spec.md` still names the old alert `topups.reconcile_backlog`: it is now `reconciliation late`.
 - The smoke test's run had the target's next check on the next tick; it could also be set to the slow gap's worst
   case (3 ticks) by choosing an order id, at the cost of about 3 more minutes.
