@@ -116,12 +116,13 @@ async def test_failed_query_is_repeated(pay: PayRig, monkeypatch: pytest.MonkeyP
         monkeypatch.setattr(reconcile, "settle", fails)
     else:
         monkeypatch.setattr(pay.api.telebirr.adapter, "query_order", fails)
+    await _due(pay, order)
     for _ in range(3):
-        await _due(pay, order)
         assert await pay.reconcile() == 1
         stored = await pay.stored_order(order)
         assert stored.status == "PENDING"
-        assert stored.next_check_at is not None
+        assert stored.next_check_at <= await pay.api.db_now() + timedelta(seconds=60)  # the next tick
+        await pay.age_order(order, 60)
 
 
 @pytest.mark.parametrize("when", ["old", "ahead", "unreadable"])
@@ -167,6 +168,44 @@ async def test_which_reports_stop_asking(
     else:
         assert await _notify(pay, order, "70.00", status=state) == 200
     assert ((await pay.stored_order(order)).next_check_at is None) is stops
+
+
+async def test_closed_order_other_amount_keeps_asking(pay: PayRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stop on a failure of another amount is for a pending order only."""
+    session, _ = await pay.user()
+    order = await pay.order(session)
+    assert await _notify(pay, order, status="FAILED") == 200
+    await pay.age_order(order, 180)
+    _answers(pay, monkeypatch, "FAILED", 7000)
+    assert await pay.reconcile() == 1
+    stored = await pay.stored_order(order)
+    assert (stored.status, stored.next_check_at is not None) == ("FAILED", True)
+    assert await pay.cases() == set()
+
+
+async def test_later_copy_of_untimely_notify_asks_nothing(
+    pay: PayRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review R-2: only a copy that is processed makes the server ask (the webhook's Copies)."""
+    session, _ = await pay.user()
+    order = await pay.order(session)
+    await pay.age_order(order, 30 * DAY_S)
+    _answers(pay, monkeypatch, "PENDING")
+    body = pay.signed(await pay.payment_fields(order, notifyTime=await _untimely(pay)))
+    for _ in range(3):
+        assert (await pay.hook(body)).status_code == 200
+    assert await pay.reconcile() == 1
+    stored = await pay.stored_order(order)
+    assert (stored.status, stored.next_check_at) == ("EXPIRED", None)
+    assert (await pay.hook(body)).status_code == 200
+    assert (await pay.stored_order(order)).next_check_at is None
+
+
+async def test_untimely_notify_of_unknown_order_is_flagged(pay: PayRig) -> None:
+    """Review R-3: nothing to ask about."""
+    assert await _notify(pay, uuid.uuid4(), notifyTime=await _untimely(pay)) == 200
+    assert await pay.cases() == {"PAYMENT_UNKNOWN_ORDER"}
+    assert await pay.count("SELECT count(*) FROM topup_orders") == 0
 
 
 @pytest.mark.parametrize("source", ["answer", "notify"])
@@ -242,7 +281,9 @@ async def test_notify_without_time_is_malformed(pay: PayRig) -> None:
 
 
 # ---------------------------------------------------------------- K4: room
-@pytest.mark.parametrize(("age_s", "room"), [(16 * 60, 95_000), (20 * 60 + 1, 100_000)])
+@pytest.mark.parametrize(
+    ("age_s", "room"), [(16 * 60, 95_000), (20 * 60 - 5, 95_000), (20 * 60 + 1, 100_000)]
+)
 async def test_room_held_20_minutes_still_payable(pay: PayRig, age_s: int, room: int) -> None:
     session, user = await pay.user()
     order = await pay.order(session)
@@ -312,12 +353,37 @@ async def test_own_bid_makes_room(pay: PayRig) -> None:
     assert (await api.command(drop, "cancel", approval_id=approval, sub=ADMIN_B)).status_code == 200
 
 
+async def test_bid_in_the_cancelled_drop_makes_no_room(pay: PayRig) -> None:
+    """Review R-1: the cancel refunds that bid too."""
+    pay.expect_violations = True  # the balance at the ceiling is set by hand
+    api = pay.api
+    drop = await live_drop(pay.engine)
+    first, second = await make_bidders(pay.engine, api.jwt_keys, api.settings, drop, 2)
+    assert (await post_bid(api.client, first, drop, 1)).status_code == 201
+    assert (await post_bid(api.client, second, drop, 1)).status_code == 201
+    await pay.as_superuser("UPDATE wallets SET balance_santim = 200000 WHERE user_id = :u", u=first.user_id)
+    asked = await api.command(drop, "cancel", reason="the product failed its check", sub=ADMIN_A)
+    approval = asked.json()["approvalId"]
+    refused = await api.command(drop, "cancel", approval_id=approval, sub=ADMIN_B)
+    assert (refused.status_code, refused.json()["code"]) == (409, "BALANCE_CAP")
+    assert (await post_bid(api.client, first, drop, 2)).status_code == 201
+    again = await api.command(drop, "cancel", approval_id=approval, sub=ADMIN_B)
+    assert (again.status_code, again.json()["code"]) == (409, "BALANCE_CAP")
+
+
 async def test_oversized_stored_in_part(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> None:
     async with pay_rig(clean_db, telebirr_keys, redis_url, rate_limit_webhook_invalid_ip_count=1) as rig:
         assert (await rig.hook(b"x" * 20_000)).status_code == 400
         assert (await rig.hook(b"y" * 20_000)).status_code == 429
-        (stored,) = await rig.rows("SELECT raw_bytes FROM payment_events")
-        assert stored.raw_bytes == b"x" * 1024
+        (stored,) = await rig.rows("SELECT raw_bytes, body_size, body_sha256 FROM payment_events")
+        assert (stored.raw_bytes, stored.body_size, stored.body_sha256) == (b"x" * 1024, None, None)
+
+
+async def test_unverified_within_limit_has_size_and_hash(pay: PayRig) -> None:
+    assert (await pay.hook(b"z" * 5000)).status_code == 400
+    (stored,) = await pay.rows("SELECT raw_bytes, body_size, body_sha256 FROM payment_events")
+    assert (stored.raw_bytes, stored.body_size) == (b"z" * 1024, 5000)
+    assert stored.body_sha256 is not None
 
 
 async def test_order_limit_429_binds_nothing(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> None:
@@ -339,11 +405,23 @@ async def test_used_trade_flagged_only_if_it_would_pay(pay: PayRig, state: str, 
     assert ("PAYMENT_TRADE_NO_REUSED" in await pay.cases()) is flagged
 
 
+async def test_trade_number_of_an_unpaid_order_is_free(pay: PayRig) -> None:
+    """Review R-7: only a PAID order holds its trade number."""
+    session, user = await pay.user()
+    first, second = await pay.order(session), await pay.order(session)
+    assert await _notify(pay, first, tradeNo="SHARED", status="FAILED") == 200
+    assert await _notify(pay, second, tradeNo="SHARED") == 200
+    assert await pay.balance(user) == 5000
+    assert await pay.cases() == set()
+
+
 # ---------------------------------------------------------------- N1, N3, N4
-async def test_refund_reported_first_waits_though_it_fits(pay: PayRig) -> None:
+@pytest.mark.parametrize("says", ["PAID", "FAILED"])
+async def test_refund_reported_first_waits_though_it_fits(pay: PayRig, says: str) -> None:
+    """Review R-6: a refund notify holds the order whatever status it carries."""
     session, user = await pay.user()
     order = await pay.order(session)
-    assert await _notify(pay, order, notifyType="REFUND") == 400
+    assert await _notify(pay, order, notifyType="REFUND", status=says) == 400
     assert await _notify(pay, order) == 200
     assert await pay.credit_waiting() == 0
     body = (await pay.poll(session, order)).json()
