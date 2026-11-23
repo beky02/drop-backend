@@ -105,7 +105,7 @@ criterion it shows unmet goes to you.
 | 3 | Medium | A queue member scored `-inf` stops the worker (`int(score)` in arq's `start_jobs`), and 100 members scored `0` starve every job. Both are scores, which the deserializer never sees. Both need Redis write access. | 5 as worded | by reading | open (proposed as a listed task) |
 | 4 | Low | A copy that arrives while copy 3 is still settling runs settle again (idempotent, inside a slot). So does every copy of a message whose processing keeps failing. | 1 met as read | by reading | open |
 | 5 | Low | `drop_app` can INSERT a `webhook_messages` row already marked finished for a message that hasn't come yet, which would suppress it. The trigger covers updates only. | 7 met as worded | by reading | open (needs migration 0011) |
-| 6 | Low | Two wrong comments in `webhooks.py`: "503 at once" (it waits 1 s), "about 1 MB" (measured about 1.95 MB). | — | yes | **fixed** (merge commit) |
+| 6 | Low | Two wrong comments in `webhooks.py`: "503 at once" (it waits 1 s), "about 1 MB" (measured about 1.95 MB). | — | yes | **fixed** (B09d close commit) |
 
 Fix proposed for 1 and 2 (about 15 minutes, within the time limit if you say so now): only the registered names
 (each function's and each cron job's `cron:` name) and `et`/`st`/`ft` up to `datetime`'s limit, with the 7
