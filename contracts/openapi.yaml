@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.10.2
+  version: 0.11.0
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -918,20 +918,44 @@ paths:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     get:
       tags: [awards]
-      summary: Prize claim status for the winner (E3/G7)
+      summary: Prize claim status for the winner (E1–E3, G7)
+      description: >-
+        Only the winner of the drop gets an answer. Everyone else gets 403 FORBIDDEN, also for a drop that has no
+        award (not closed yet, no winner, cancelled) or doesn't exist: the answer never says which. While UNCLAIMED,
+        `recipientName` is the account's telebirr KYC name and `contactPhone` the account's own number (the prefill
+        for E1).
       responses:
         "200":
           description: Claim
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
-        "403": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (not the winner of this drop, or the account is suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (dropId is not a UUID)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /awards/{dropId}/claim:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     post:
       tags: [awards]
-      summary: Confirm details (E1); name comes from telebirr KYC and cannot be changed
+      summary: Confirm details (E1); the name comes from telebirr KYC and cannot be changed
+      description: >-
+        The first call confirms the details: the recipient name is copied from the account's telebirr KYC name (it is
+        checked against an ID at handover) and `contactPhone` is the number the call desk will call (it may differ
+        from the account's number) → DETAILS_CONFIRMED (E2). Later calls change the contact phone while the status
+        is DETAILS_CONFIRMED, CALLING, CALLBACK_REQUESTED or UNREACHABLE; a call while UNREACHABLE (a new number or
+        the same one) also asks for a call (CALLBACK_REQUESTED). From DELIVERY_AGREED on, the number can only be
+        changed on the phone with the call desk. Not after `claimDeadline`. A retry with the same Idempotency-Key
+        returns the stored response, with `recipientName`, `contactPhone` and `agreedSlot.place` as they are now
+        (the server doesn't keep personal data with the key: after the 90-day deletion they are empty).
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -940,20 +964,51 @@ paths:
             schema:
               type: object
               required: [contactPhone]
+              additionalProperties: false
               properties:
-                contactPhone: { type: string, pattern: "^\\+2519\\d{8}$|^\\+2517\\d{8}$" }
+                contactPhone:
+                  type: string
+                  pattern: "^\\+251[79][0-9]{8}$"
+                  description: An Ethiopian mobile number in E.164 form (+2519… or +2517…), ASCII digits
       responses:
         "200":
           description: Claim
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: CONSENT_REQUIRED | FORBIDDEN (not the winner of this drop, or the account is suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: >-
+            INVALID_STATE: the claim is past DETAILS_CONFIRMED, CALLING, CALLBACK_REQUESTED and UNREACHABLE (from
+            DELIVERY_AGREED on, or ended), or `claimDeadline` has passed. Nothing was changed.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >-
+            VALIDATION (dropId is not a UUID, a contactPhone that isn't an Ethiopian mobile number, another field, a
+            missing or malformed Idempotency-Key, or the key was used for a different request)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /awards/{dropId}/callback:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     post:
       tags: [awards]
       summary: "\"Call me again\" (G7)"
+      description: >-
+        From UNREACHABLE or CALLING → CALLBACK_REQUESTED: the call desk calls again, and two more unanswered calls are
+        needed before the claim is UNREACHABLE again. While DETAILS_CONFIRMED or CALLBACK_REQUESTED a call is already
+        due: 200 with nothing changed. Not after `claimDeadline`. Takes no body. A retry with the same
+        Idempotency-Key returns the stored response, with the personal fields as they are now (see `…/claim`).
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       responses:
         "200":
@@ -961,6 +1016,26 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: CONSENT_REQUIRED | FORBIDDEN (not the winner of this drop, or the account is suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: >-
+            INVALID_STATE: UNCLAIMED (confirm the details first), from DELIVERY_AGREED on, ended, or `claimDeadline`
+            has passed. Nothing was changed.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (dropId is not a UUID, missing or malformed Idempotency-Key, or the key was used for a different request)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /support/cases:
     post:
@@ -1308,7 +1383,14 @@ paths:
   /admin/claims:
     get:
       tags: [admin]
-      summary: Call queue (waiting, callback requested, unreachable)
+      summary: Call queue (waiting, callback requested, unreachable, delivery in progress)
+      description: >-
+        Roles OPS and SUPPORT only: the rows carry winners' contact phones (every other role → 403). Claims that are
+        not ended, in this order: CALLBACK_REQUESTED, DETAILS_CONFIRMED, CALLING, UNREACHABLE, DELIVERY_AGREED,
+        OUT_FOR_DELIVERY; within a status, the earliest `claimDeadline` first. At most 500 rows. Awards nobody has
+        claimed yet (UNCLAIMED) are not listed: there is no contact phone to call. `overdue`: the deadline has
+        passed and the claim isn't ended. The 14-day job forfeits UNCLAIMED and UNREACHABLE awards at the deadline;
+        an overdue claim in another status waits for OPS (deliver it, or forfeit it with a reason).
       security: [{ adminBearer: [] }]
       responses:
         "200":
@@ -1317,13 +1399,29 @@ paths:
             application/json:
               schema:
                 type: array
+                maxItems: 500
                 items: { $ref: "#/components/schemas/AdminClaimRow" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (not OPS or SUPPORT)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /admin/claims/{dropId}/attempts:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     post:
       tags: [admin]
       summary: Log a call attempt
+      description: >-
+        Roles OPS and SUPPORT. The attempt is stored with the admin's id and the server time. In DETAILS_CONFIRMED,
+        CALLING, CALLBACK_REQUESTED or UNREACHABLE: REACHED and BUSY → CALLING; WRONG_NUMBER → UNREACHABLE; NO_ANSWER →
+        UNREACHABLE when this round of calls (since the details were confirmed or the last "call me again") has at
+        least two NO_ANSWER attempts after its last REACHED, the first and the last at least 2 hours apart, else
+        CALLING. From UNREACHABLE, NO_ANSWER and WRONG_NUMBER leave it UNREACHABLE. On entering UNREACHABLE the
+        winner gets an SMS (to the account's own number) and sees G7, once per round. In DELIVERY_AGREED or
+        OUT_FOR_DELIVERY the attempt is logged and the status is unchanged. Also after `claimDeadline`. A retry
+        with the same Idempotency-Key returns the stored response, with the personal fields as they are now.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -1333,21 +1431,61 @@ paths:
             schema:
               type: object
               required: [outcome]
+              additionalProperties: false
               properties:
                 outcome: { type: string, enum: [REACHED, NO_ANSWER, BUSY, WRONG_NUMBER] }
-                note: { type: string }
+                note:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+                  description: For the call desk. No phone numbers or other personal data (→ 422).
       responses:
         "200":
           description: Updated claim
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (not OPS or SUPPORT)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (the drop has no award)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: INVALID_STATE (UNCLAIMED, DELIVERED or FORFEITED). Nothing was stored.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >-
+            VALIDATION (dropId is not a UUID, an unknown outcome or field, a note that is empty, too long or holds
+            personal data, a missing or malformed Idempotency-Key, or the key was used for a different request)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /admin/claims/{dropId}:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     patch:
       tags: [admin]
-      summary: Agreed slot, out for delivery, delivered (photo + ID check)
+      summary: Agreed slot, out for delivery, delivered (photo + ID check), forfeited
+      description: >-
+        Role OPS only. `status` says what happens; the other fields are required with it and refused without it:
+        **DELIVERY_AGREED** with `agreedSlot`: from CALLING once this round has a REACHED attempt, or from
+        DELIVERY_AGREED / OUT_FOR_DELIVERY (a new slot). **OUT_FOR_DELIVERY**: from DELIVERY_AGREED.
+        **DELIVERED** with `proof` (`idChecked` must be true: the recipient's ID matched the KYC name): from
+        OUT_FOR_DELIVERY; the award and the drop become FULFILLED. **FORFEITED** with `reason`: from any status that
+        hasn't ended, UNCLAIMED included; the award and the drop become FORFEITED. Also after `claimDeadline`. Every
+        change is audited (without the place or the phone). While the `PRIZE_FULFILLMENT_ENABLED` flag is OFF (the
+        default), OUT_FOR_DELIVERY answers 409 FLAG_OFF: no real prize ships. Recording the delivery of a prize
+        already OUT_FOR_DELIVERY is allowed with the flag OFF. A retry with the same Idempotency-Key returns the
+        stored response, with the personal fields as they are now.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -1356,24 +1494,64 @@ paths:
           application/json:
             schema:
               type: object
+              required: [status]
+              additionalProperties: false
               properties:
                 status: { type: string, enum: [DELIVERY_AGREED, OUT_FOR_DELIVERY, DELIVERED, FORFEITED] }
                 agreedSlot:
                   type: object
+                  required: [at, place]
+                  additionalProperties: false
                   properties:
                     at: { type: string, format: date-time }
-                    place: { type: string }
+                    place: { type: string, minLength: 1, maxLength: 200 }
                 proof:
                   type: object
+                  required: [photoUrl, idChecked]
+                  additionalProperties: false
                   properties:
-                    photoUrl: { type: string }
-                    idChecked: { type: boolean }
+                    photoUrl: { type: string, format: uri, maxLength: 500, pattern: "^https://\\S+$" }
+                    idChecked: { type: boolean, const: true, description: The recipient's ID matched the KYC name }
+                reason:
+                  type: string
+                  minLength: 5
+                  maxLength: 500
+                  description: Only with FORFEITED. Audited; no phone numbers or other personal data (→ 422).
       responses:
         "200":
           description: Updated claim
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (not OPS)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (the drop has no award)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: >-
+            INVALID_STATE (the status doesn't allow it, or DELIVERY_AGREED without a REACHED attempt in this round) |
+            FLAG_OFF (OUT_FOR_DELIVERY while PRIZE_FULFILLMENT_ENABLED is OFF: no real prize ships; checked after the
+            404). Nothing was changed.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >-
+            VALIDATION (dropId is not a UUID, a field missing for the status or sent with another one, `idChecked`
+            false, a photo URL that isn't https, a place with control or formatting characters, a reason that is too
+            short or holds personal data, a missing or malformed Idempotency-Key, or the key was used for a
+            different request)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
 
 components:
   securitySchemes:
@@ -1817,25 +1995,46 @@ components:
 
     Claim:
       type: object
-      required: [dropId, status, recipientName, contactPhone, attempts, claimDeadline]
+      description: >-
+        The winner's prize claim. Status → screen: UNCLAIMED → E1 (confirm the details); DETAILS_CONFIRMED and
+        CALLBACK_REQUESTED → E2 ("we'll call you"); CALLING, DELIVERY_AGREED, OUT_FOR_DELIVERY and DELIVERED → E3
+        (status, with `agreedSlot` and `deliveredAt`); UNREACHABLE → G7 ("we couldn't reach you", with "call me
+        again"); FORFEITED → the prize was forfeited (the claim period ended, or the call desk ended it).
+      required: [dropId, status, recipientName, contactPhone, attempts, lastAttemptAt, agreedSlot, deliveredAt, claimDeadline, supportNumber]
+      additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
         status:
           type: string
           enum: [UNCLAIMED, DETAILS_CONFIRMED, CALLING, UNREACHABLE, CALLBACK_REQUESTED,
                  DELIVERY_AGREED, OUT_FOR_DELIVERY, DELIVERED, FORFEITED]
-        recipientName: { type: string, description: From telebirr KYC; read-only }
-        contactPhone: { type: string }
-        attempts: { type: integer }
+        recipientName:
+          type: string
+          description: From telebirr KYC; read-only (checked against an ID at handover). While UNCLAIMED, the account's current KYC name.
+        contactPhone:
+          type: [string, "null"]
+          description: >-
+            The number the call desk calls (E.164). While UNCLAIMED, the account's own number (the prefill for E1).
+            Null once deleted, 90 days after the claim ended (DELIVERED or FORFEITED), and for an award forfeited
+            before anyone confirmed it.
+        attempts: { type: integer, minimum: 0, description: Calls the call desk has logged }
         lastAttemptAt: { type: [string, "null"], format: date-time }
         agreedSlot:
           type: [object, "null"]
+          description: The delivery or pickup agreed on the call. `place` is null once deleted (with the phone).
+          required: [at, place]
+          additionalProperties: false
           properties:
             at: { type: string, format: date-time }
-            place: { type: string }
+            place: { type: [string, "null"] }
         deliveredAt: { type: [string, "null"], format: date-time }
-        claimDeadline: { type: string, format: date-time }
-        supportNumber: { type: string }
+        claimDeadline:
+          type: string
+          format: date-time
+          description: >-
+            14 days after the close. Until then the winner can confirm details and ask for a call; at the deadline an
+            UNCLAIMED or UNREACHABLE award is forfeited.
+        supportNumber: { type: string, description: The DROP support line (may be empty outside production) }
 
     AdminDropCreate:
       type: object
@@ -1919,14 +2118,18 @@ components:
 
     AdminClaimRow:
       type: object
-      required: [dropId, productName, winnerHandle, recipientName, contactPhone, status, attempts, claimDeadline]
+      required: [dropId, productName, winnerHandle, recipientName, contactPhone, status, attempts, lastAttemptAt, claimDeadline, overdue]
+      additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
         productName: { type: string }
         winnerHandle: { type: string }
         recipientName: { type: string }
-        contactPhone: { type: string }
-        status: { type: string }
-        attempts: { type: integer }
+        contactPhone: { type: [string, "null"] }
+        status:
+          type: string
+          enum: [DETAILS_CONFIRMED, CALLING, UNREACHABLE, CALLBACK_REQUESTED, DELIVERY_AGREED, OUT_FOR_DELIVERY]
+        attempts: { type: integer, minimum: 0 }
         lastAttemptAt: { type: [string, "null"], format: date-time }
         claimDeadline: { type: string, format: date-time }
+        overdue: { type: boolean, description: The deadline has passed and the claim hasn't ended }

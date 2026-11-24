@@ -1,7 +1,7 @@
 # modules/admin
 
-Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel) · **Status:** done for drops;
-claims in B10. Reached only through the admin ingress (`infra/README.md`, ADR-010).
+Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B10 (the claims call desk) ·
+**Status:** done. Reached only through the admin ingress (`infra/README.md`, ADR-010).
 
 | Route | Roles | What |
 |---|---|---|
@@ -9,6 +9,10 @@ claims in B10. Reached only through the admin ingress (`infra/README.md`, ADR-01
 | `GET /admin/drops` | ADMIN, OPS, FINANCE, COMPLIANCE | `AdminDropRow[]`, newest start first, DRAFTs included. `feesCollectedSantim` = entry + bid fees of ACTIVE registrations; `fundingRatio` = fees / product cost (4 places, from integers; omitted when the cost is 0). |
 | `POST /admin/drops/{dropId}/publish` | ADMIN, OPS | `{reason}` (5–500 characters, no phone numbers: it is audited) → 200 `AdminDropRow`. 409 `INVALID_STATE` if not DRAFT, the start has passed or the product has no image. Audited (`drop.published`). |
 | `POST /admin/drops/{dropId}/{pause\|resume\|cancel}` | ADMIN, OPS | Two admins (ADR-013): without `approvalId` → 202 `AdminApproval` (PENDING, 15 min); another admin with the `approvalId` → applied in one transaction (`modules/lifecycle`), 200 `AdminDropRow`. 409 `NEEDS_APPROVAL` (own request; the cancel of a drop you created: plan D29), 409 `INVALID_STATE` (wrong state, deadline passed, your request already pending, expired, used or set aside), 422 (bad `approvalId`), 503 + `Retry-After` (5 s lock wait). The requester's reason is public for pause and cancel. Audited (`approval.requested`, then `drop.paused` / `drop.resumed` / `drop.cancelled` naming both admins). |
+
+| `GET /admin/claims` | OPS, SUPPORT | B10 (`claims_router.py`): the call queue (`AdminClaimRow[]`, at most 500). Contact phones: OPS and SUPPORT only (criterion 4) |
+| `POST /admin/claims/{dropId}/attempts` | OPS, SUPPORT | Log a call (`modules/claims`). Audited (`claim.attempt_logged`) |
+| `PATCH /admin/claims/{dropId}` | OPS | Slot, out for delivery, delivered, forfeited. Audited (`claim.updated` / `claim.forfeited`) |
 
 - Auth: `require_admin_roles(...)` from `modules/auth` (admin token, separate key and audience). Other roles →
   403. A user session never opens these routes.

@@ -27,10 +27,12 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.adapters.telebirr import build_telebirr
+from app.modules.admin.claims_router import router as admin_claims_router
 from app.modules.admin.router import router as admin_router
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
 from app.modules.auth.router import router as auth_router
 from app.modules.bids.router import router as bids_router
+from app.modules.claims.router import router as claims_router
 from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
 from app.modules.live.router import router as live_router
@@ -190,7 +192,9 @@ MODULE_ROUTERS: tuple[APIRouter, ...] = (
     live_router,
     wallet_router,
     topups_router,
+    claims_router,  # B10
     admin_router,
+    admin_claims_router,  # B10
 )
 
 
@@ -244,7 +248,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
 
     app = FastAPI(
         title="DROP API",
-        version="0.10.2",
+        version="0.11.0",
         docs_url="/docs" if settings.drop_env != "production" else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.drop_env != "production" else None,

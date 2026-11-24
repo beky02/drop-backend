@@ -467,3 +467,74 @@ async def test_b09_flows_log_no_pii(
         assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
         assert not any(secret in alert for alert in alerts)
     structlog.reset_defaults()
+
+
+async def test_b10_flows_log_no_pii(
+    clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """B10: the claim flow (contact phones, the KYC name, an address), the call desk, the jobs (forfeit,
+    purge) and the notification sender, also with SMS failing: no number, name, place or text reaches a log
+    line."""
+    from datetime import timedelta
+
+    from app.modules.claims.interface import forfeit_expired, purge_contacts
+    from app.modules.notifications.interface import send_due
+    from app.shared.ports import SmsUnavailable
+    from tests._claims import (
+        OTHER,
+        PHONE,
+        SLOT,
+        attempt,
+        awarded_drop,
+        claim,
+        claims_rig,
+        deadline_passed,
+        finished_back,
+        patch,
+    )
+    from tests._notify import config, mock_push
+
+    class _Down:
+        async def send_sms(self, msisdn: str, text: str, *, purpose: str, locale: str) -> str:
+            raise SmsUnavailable("down")
+
+        async def aclose(self) -> None:
+            return None
+
+    async with claims_rig(clean_db, telebirr_keys, redis_url, push_mode="mock") as rig:
+        configure_logging("DEBUG", json=True)
+        capsys.readouterr()
+        log = get_logger("test")
+        log.debug("flow_start")
+        won = await awarded_drop(rig, losers=1)
+        await claim(rig, won, PHONE)
+        await claim(rig, won, OTHER)
+        await attempt(rig, won, "WRONG_NUMBER")  # UNREACHABLE: SMS + push queued
+        await rig.client.post(won.url("/callback"), headers=won.winner.headers())
+        await attempt(rig, won, "REACHED")
+        await patch(rig, won, {"status": "DELIVERY_AGREED", "agreedSlot": SLOT})
+        await rig.client.get("/v1/admin/claims", headers=rig.admin_headers("SUPPORT"))
+        now = await rig.db_now()
+        await send_due(rig.engine, _Down(), mock_push(), config(), now=now)  # SMS fails, push goes
+        await patch(rig, won, {"status": "FORFEITED", "reason": "winner declined the prize"})
+        other = await awarded_drop(rig, losers=0, prefix="Late")
+        await deadline_passed(clean_db.admin, other.drop_id)
+        await forfeit_expired(rig.engine)
+        await finished_back(clean_db.admin, won.drop_id, timedelta(days=91))
+        await purge_contacts(rig.engine)
+        log.debug("flow_end")
+        async with rig.engine.connect() as conn:
+            people = list(await conn.execute(text("SELECT msisdn, display_name FROM users")))
+    out = capsys.readouterr().out
+    assert '"event": "flow_end"' in out and "claims.contacts_purged" in out
+    secrets = [
+        *_msisdn_spellings(PHONE.removeprefix("+")),
+        *_msisdn_spellings(OTHER.removeprefix("+")),
+        SLOT["place"],
+        *(spelling for p in people for spelling in _msisdn_spellings(p.msisdn.removeprefix("+"))),
+        *(p.display_name for p in people),
+        "couldn't reach you",
+    ]
+    for secret in secrets:
+        assert secret not in out, f"PII leaked into logs: {secret[:6]}…"
+    structlog.reset_defaults()

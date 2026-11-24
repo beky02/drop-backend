@@ -7,6 +7,7 @@ and default to OFF there. Keeping one source of truth avoids an env var silently
 from __future__ import annotations
 
 import ipaddress
+import math
 from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar, Final, Literal
@@ -27,6 +28,9 @@ DEV_KEYS_DIR: Final = Path(__file__).resolve().parents[2] / "tools" / "keys"
 def _is_dev_key(path: Path) -> bool:
     resolved = path.resolve()
     return resolved.is_relative_to(DEV_KEYS_DIR) or "/tools/keys/" in resolved.as_posix()
+
+
+NOTIFY_LEASE_MARGIN_S: Final = 10  # B10: a send pass ends this long before its leases run out
 
 
 class Settings(BaseSettings):
@@ -73,6 +77,15 @@ class Settings(BaseSettings):
     telebirr_notify_url: str = "http://localhost:8000/v1/webhooks/telebirr/payment"
 
     sms_mode: Literal["sink", "gateway"] = "sink"
+    # B10 notifications (plan D10). The sink is tools/sms_sink.py (dev/test). Push: telebirr Q6 is open, so
+    # `none` (nothing is queued for push) unless a test or dev asks for the in-memory mock.
+    sms_sink_url: str = "http://localhost:9091"
+    push_mode: Literal["none", "mock"] = "none"
+    notify_send_timeout_s: float = Field(default=5.0, gt=0, le=30)  # per SMS or push
+    notify_send_concurrency: int = Field(default=16, ge=1, le=256)
+    notify_send_batch: int = Field(default=128, ge=1, le=5000)  # rows leased per sender pass (see the check)
+    notify_lease_s: int = Field(default=60, ge=10, le=3600)  # a pass must end well inside it
+    notify_cursor_lag_s: int = Field(default=300, ge=1, le=86_400)  # see modules/notifications README
 
     sentry_dsn: str = ""
     otel_exporter_otlp_endpoint: str = ""
@@ -113,6 +126,8 @@ class Settings(BaseSettings):
     rate_limit_me_writes_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_registrations_count: int = Field(default=20, ge=1)  # join + leave, one bucket per user
     rate_limit_registrations_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_claims_count: int = Field(default=20, ge=1)  # B10: POST /awards/* writes, per user
+    rate_limit_claims_window_s: int = Field(default=60, ge=1, le=3600)
     telebirr_max_in_flight: int = Field(default=64, ge=1, le=10_000)  # per process; over it → 503
     # B09 (ADR-015). Top-ups have their own cap on telebirr calls, so they can't starve logins.
     topup_max_in_flight: int = Field(default=64, ge=1, le=10_000)
@@ -197,6 +212,13 @@ class Settings(BaseSettings):
             ("http://", "https://")
         ):
             raise ValueError("SHARE_URL_TEMPLATE must be an http(s) URL with exactly one {drop_id}")
+        # B10 (concurrency review H1): a send pass ends before its leases run out, so no row is sent twice
+        waves = (self.notify_lease_s - NOTIFY_LEASE_MARGIN_S) // math.ceil(self.notify_send_timeout_s)
+        if waves < 1 or self.notify_send_batch > self.notify_send_concurrency * waves:
+            raise ValueError(
+                "NOTIFY_SEND_BATCH must be at most NOTIFY_SEND_CONCURRENCY × "
+                f"(NOTIFY_LEASE_S − {NOTIFY_LEASE_MARGIN_S}) / NOTIFY_SEND_TIMEOUT_S"
+            )
         if self.admin_jwt_audience == self.jwt_audience:
             raise ValueError("ADMIN_JWT_AUDIENCE must differ from JWT_AUDIENCE")
         if self.drop_env == "staging":
@@ -212,6 +234,8 @@ class Settings(BaseSettings):
                 raise ValueError("TELEBIRR_MODE must be 'real' in production")
             if self.sms_mode != "gateway":
                 raise ValueError("SMS_MODE must be 'gateway' in production")
+            if self.push_mode != "none":  # B10: the mock would mark pushes sent that nobody got
+                raise ValueError("PUSH_MODE must be 'none' in production until telebirr offers push")
             for name in ("database_url", "database_migrator_url", "database_readonly_url"):
                 url = getattr(self, name)
                 if name not in self.model_fields_set or ":drop@" in url or "@localhost" in url:
@@ -289,6 +313,14 @@ class Settings(BaseSettings):
             url = self.gateway_database_url
             if "gateway_database_url" not in self.model_fields_set or ":drop@" in url or "@localhost" in url:
                 raise ValueError("GATEWAY_DATABASE_URL must be set explicitly in production (no dev default)")
+        # B10, after the older guards (so their errors come first)
+        if self.drop_env in ("staging", "production") and self.sms_mode == "sink":
+            # the sink gets real numbers in staging: never in the clear, never by default (security review L5)
+            if "sms_mode" not in self.model_fields_set:
+                raise ValueError(f"SMS_MODE must be set explicitly in {self.drop_env}")
+            sink = urlsplit(self.sms_sink_url)
+            if sink.scheme != "https" and sink.hostname not in ("localhost", "127.0.0.1", "::1"):
+                raise ValueError("SMS_SINK_URL must be https or on this host outside dev and test")
         return self
 
     @property

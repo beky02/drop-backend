@@ -16,6 +16,7 @@ from app.modules.registrations.service import (
     member_state,
     record_bid,
     registered_among,
+    registrant_ids,
 )
 
 __all__ = [
@@ -32,4 +33,5 @@ __all__ = [
     "member_state",
     "record_bid",
     "registered_among",
+    "registrant_ids",
 ]

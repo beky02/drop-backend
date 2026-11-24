@@ -143,3 +143,13 @@ async def lock_for_refund(conn: AsyncConnection, drop_id: uuid.UUID) -> list[Row
 
 async def mark_refunded(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> bool:
     return (await conn.execute(_MARK_REFUNDED, {"d": drop_id, "u": user_id})).rowcount == 1
+
+
+# ------------------------------------------------------------------ B10: who to notify
+_USER_IDS: Final = text(
+    "SELECT user_id FROM registrations WHERE drop_id = :d AND status = :s ORDER BY user_id"
+)
+
+
+async def user_ids(conn: AsyncConnection, drop_id: uuid.UUID, status: str) -> list[uuid.UUID]:
+    return [r.user_id for r in await conn.execute(_USER_IDS, {"d": drop_id, "s": status})]

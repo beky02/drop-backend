@@ -16,7 +16,9 @@ The outbox relay (TDD §5.4, ADR-006, ADR-012). **Task:** B07 · **Status:** don
 - `RedisPublisher` (`PUBLISH` with `RELAY_REDIS_TIMEOUT_MS`); `Publisher` is the protocol tests fake.
 - At least once: a crash between PUBLISH and COMMIT republishes those rows; with two relays (an engine handover)
   rows are split by `SKIP LOCKED`, so order across relays isn't strict. Clients dedupe on `seq`.
-- Published rows stay in the table (purge job: B12 follow-up).
+- Published rows stay in the table (purge job: B12 follow-up). **B10:** `drops_events_after(conn, after, limit)`
+  reads the `drops` topic from the table (partial index `outbox_drops_topic_idx`, 0011) for
+  `modules/notifications`; the purge must keep `drops` rows above `notification_cursor.outbox_id`.
 
 - A failed publish is logged once per outage as `relay_redis_unavailable` with the error's type (an outage, or
   an auth / ACL / TLS problem), never its message (review).

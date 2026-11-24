@@ -127,6 +127,8 @@ DROP never sends money to telebirr (ADR-016): there is no return, refund call or
 
 Use telebirr mini-app notifications if offered to merchants; otherwise SMS through an approved Ethio Telecom SMS gateway (short code). Every outbound message is logged, and opt-in is respected.
 
+*B10:* every notice is a `notifications` row (kind, channel, status; no text and no number), queued in the transaction that causes it or by the worker, and sent by the worker outside any transaction. Reminders at T−15 min (push + SMS by the user's switches) and T−1 min (push); results, refund notices, new-drop alerts (marketing: not 23:00–07:00 Addis, at most 3 a week) and the claim's "couldn't reach you". The worker reads the `drops` topic from the outbox table. Until telebirr answers about push (§11.4 Q3) no push is queued, and until the SMS gateway's API is known (Q6) no SMS leaves production. See `modules/notifications/README.md`.
+
 ## 3. Domain model and state machines
 
 ### 3.1 Entities
@@ -389,6 +391,8 @@ CREATE TABLE claim_contact_attempts (
 
 Claim rule: after **2 attempts with no answer** (at least 2 h apart), the status becomes `UNREACHABLE` and the winner sees G7 and gets an SMS. "Call me again" sets `CALLBACK_REQUESTED`. The 14-day claim deadline still applies, and every status change goes to `audit_log`.
 
+*B10 (migration 0011, plan D1–D3, D13):* NO_ANSWERs count within a round of calls (since the details were confirmed or the last "call me again") after its last REACHED; BUSY doesn't count; WRONG_NUMBER makes the claim UNREACHABLE at once. The SMS goes to the account's own number, once a round. At the deadline only an UNCLAIMED or UNREACHABLE award is forfeited; a winner waiting for our call is shown as overdue to Ops. `awards.fulfilment_status` is UNCLAIMED → CLAIMED → FULFILLED, or FORFEITED, in step with the claim and the drop. The contact phone is deleted by setting it to NULL (with the agreed place) 90 days after the claim ended, delivered or forfeited; the row, the proof and the attempts stay. Triggers refuse any other change, and the read-only role can't read the phone or the place.
+
 ## 5. Auction engine
 
 ### 5.1 Clock maths
@@ -590,7 +594,7 @@ All JSON. Errors use `{code, message, details}`. Every POST that changes state n
 | `DELETE /v1/drops/:id/registrations` | Only when the entry fee is 0 and the drop hasn't started |
 | `GET /v1/me` | Adds `breakUntil`, `limits`, `todaySpent`, `preferences` |
 | `PATCH /v1/me/preferences` | `{locale, showMaskedPhone, remindersEnabled, smsReminders, newDropAlerts}` |
-| `POST /v1/awards/:dropId/claim` | `{contactPhone}`; the name comes from KYC → `DETAILS_CONFIRMED` (E1 → E2) |
+| `POST /v1/awards/:dropId/claim` | `{contactPhone}`; the name comes from KYC → `DETAILS_CONFIRMED` (E1 → E2). B10: the three award routes answer 403 to anyone but the winner, also for a drop with no award |
 | `GET /v1/awards/:dropId` | Claim status, attempts count, agreed slot (E3, G7) |
 | `POST /v1/awards/:dropId/callback` | "Call me again" → `CALLBACK_REQUESTED` |
 | `GET /v1/drops/:id/share` | `{url, text}`: a deep link into the mini-app drop page, plus share text in the user's locale |
@@ -606,7 +610,7 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 
 ### 7.3 Admin (RBAC, 2FA, IP allowlist)
 
-`/admin/v1/products` CRUD · `/admin/v1/drops` (create, validate ladder and phases, publish) · `/admin/v1/drops/:id/{pause,resume,cancel}` (second approver required) · `/admin/v1/awards` (verify, ship, proof) · `/admin/v1/users` (search, suspend) · `/admin/v1/ledger` (read; adjustments need a second approver) · `/admin/v1/flags` (two approvals plus a clearance reference) · `/admin/v1/reports/{drop,finance,compliance}` · `/admin/v1/audit`.
+`/admin/v1/products` CRUD · `/admin/v1/drops` (create, validate ladder and phases, publish) · `/admin/v1/drops/:id/{pause,resume,cancel}` (second approver required) · `/admin/v1/awards` (verify, ship, proof; replaced by the v1.1 `/admin/v1/claims` routes, B10) · `/admin/v1/users` (search, suspend) · `/admin/v1/ledger` (read; adjustments need a second approver) · `/admin/v1/flags` (two approvals plus a clearance reference) · `/admin/v1/reports/{drop,finance,compliance}` · `/admin/v1/audit`.
 
 ### 7.4 Public transparency
 
@@ -633,7 +637,7 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 - Backups: point-in-time recovery, daily snapshots kept in-country, and a quarterly restore drill.
 - A third-party penetration test before any paid flag is turned on.
 
-**Phone privacy (v1.1).** Other users never receive a full MSISDN. `phoneMask` (`+251 9•• ••• •NN`, last 2 digits) is built on the server and only sent when `show_masked_phone = true` (opt-in, off by default, consent logged). The owner sees their own full number only on E1 and E2. Contact phones in `prize_claims` are visible to the Ops and Support roles only and are deleted 90 days after delivery.
+**Phone privacy (v1.1).** Other users never receive a full MSISDN. `phoneMask` (`+251 9•• ••• •NN`, last 2 digits) is built on the server and only sent when `show_masked_phone = true` (opt-in, off by default, consent logged). The owner sees their own full number only on E1 and E2. Contact phones in `prize_claims` are visible to the Ops and Support roles only and are deleted 90 days after delivery. *B10:* the API returns the owner's own contact phone in every `Claim` (the screens decide where to show it, plan D6); a forfeited claim's phone is deleted 90 days after the forfeit too.
 
 ### 8.3 Fraud and abuse
 
@@ -746,6 +750,7 @@ Stored in `feature_flags`, cached for 5 s, and checked on the server before ever
 3. Merchant push notifications to mini-app users, and SMS short-code options.
 4. Hosting requirements (Ethio Telecom cloud?) and the domain whitelisting process.
 5. What HowLow's onboarding required (regulator letter, limits, reporting) so DROP can match it.
+6. *B10:* the approved SMS gateway's API (endpoint, auth, sender id, Amharic, delivery reports). A launch blocker: until then production sends no SMS (`docs/telebirr.md` Q10).
 
 ## 12. Repository structure
 

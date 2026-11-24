@@ -175,6 +175,13 @@ def test_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValidationError, match="LIVE_WS_URL must be set explicitly to wss:// in staging"):
         Settings(_env_file=None)
     monkeypatch.setenv("LIVE_WS_URL", "wss://staging-api.drop.et/v1/live")
+    with pytest.raises(ValidationError, match="SMS_MODE must be set explicitly in staging"):  # B10
+        Settings(_env_file=None)
+    monkeypatch.setenv("SMS_MODE", "sink")
+    monkeypatch.setenv("SMS_SINK_URL", "http://sms-sink.staging.internal:9091")  # numbers in the clear
+    with pytest.raises(ValidationError, match="SMS_SINK_URL must be https"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("SMS_SINK_URL", "https://sms-sink.staging.internal")
     assert Settings(_env_file=None).telebirr_mode == "mock"
     monkeypatch.setenv("JWT_PRIVATE_KEY_PATH", "./tools/keys/dev_es256.pem")
     with pytest.raises(ValidationError, match="must not point at tools/keys/ in staging"):
@@ -531,3 +538,30 @@ def test_b08_gateway_defaults() -> None:
     assert s.live_ticket_ttl_s == 60  # TDD §6
     assert s.gateway_bid_interval_ms == 200  # at most 5 bid messages per second
     assert s.gateway_database_url.startswith("postgresql+asyncpg://drop_readonly:")  # plan D14
+
+
+def test_production_refuses_the_push_mock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B10 (plan D10): the mock would mark pushes sent that nobody received."""
+    _production_env(monkeypatch)
+    assert Settings(_env_file=None).push_mode == "none"
+    monkeypatch.setenv("PUSH_MODE", "mock")
+    with pytest.raises(ValidationError, match="PUSH_MODE"):
+        Settings(_env_file=None)
+
+
+def test_send_batch_fits_inside_the_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B10 (concurrency review H1): 16 at a time, 5 s each, a 60 s lease less 10 s: at most 160 a pass."""
+    assert Settings(_env_file=None).notify_send_batch == 128
+    assert Settings(_env_file=None, notify_send_batch=160).notify_send_batch == 160
+    with pytest.raises(ValidationError, match="NOTIFY_SEND_BATCH"):
+        Settings(_env_file=None, notify_send_batch=161)
+    with pytest.raises(ValidationError, match="NOTIFY_SEND_BATCH"):
+        Settings(_env_file=None, notify_lease_s=12, notify_send_timeout_s=5.0)
+
+
+def test_the_outbox_reader_names_the_drops_topic() -> None:
+    """B10 (concurrency review L5): the literal in the reader's statement is `DROPS_TOPIC`."""
+    from app.modules.outbox import events
+    from app.shared.outbox import DROPS_TOPIC
+
+    assert f"topic = '{DROPS_TOPIC}'" in str(events._AFTER)

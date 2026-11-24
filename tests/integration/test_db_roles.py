@@ -25,10 +25,13 @@ ALL_TABLES = (
     "feature_flags", "deployment", "auth_sessions", "refresh_tokens", "admin_idempotency_keys",
     "admin_approvals", "wallet_returns", "return_refunds", "finance_cases", "settlement_items",
     "webhook_messages", "idempotency_claims",
+    "notifications", "notice_fanouts", "notification_cursor",  # B10 (0011)
 )  # fmt: skip
 BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, references or stored responses
     "payment_events", "topup_orders", "return_refunds", "settlement_items", "idempotency_keys",
     "webhook_messages",  # B09d (0010): without the digest
+    # B10 (0011): a claim's status only, an attempt without its note, an admin key without response or hash
+    "prize_claims", "claim_contact_attempts", "admin_idempotency_keys",
 )  # fmt: skip
 NOT_READ = ("idempotency_claims",)  # B09d (0010): drop_readonly reads none of it
 
@@ -144,8 +147,11 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
     assert ro == dict.fromkeys([t for t in ALL_TABLES if t not in BY_COLUMN + NOT_READ], "SELECT")
     for t in APPEND_ONLY:
         assert app[t] == ("SELECT" if t == "wallet_returns" else "INSERT,SELECT"), t
-    for t in ("registrations", "prize_claims"):
-        assert app[t] == "DELETE,INSERT,SELECT,UPDATE", t
+    assert app["registrations"] == "DELETE,INSERT,SELECT,UPDATE"
+    assert app["prize_claims"] == "INSERT,SELECT,UPDATE"  # B10 (0011): the purge sets NULL, never deletes
+    assert app["notifications"] == "INSERT,SELECT,UPDATE"  # B10: forward only (trigger), never deleted
+    assert app["notice_fanouts"] == "INSERT,SELECT"
+    assert app["notification_cursor"] == "SELECT,UPDATE"  # one row, seeded by 0011, forward only
     for t in ("feature_flags", "deployment"):
         assert app[t] == "SELECT", t
     for t in ("auth_sessions", "refresh_tokens"):  # B04: rotation/revocation are UPDATEs; no DELETE

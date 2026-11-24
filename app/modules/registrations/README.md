@@ -55,3 +55,6 @@ funding gate. A REFUNDED registration is final, and the drop never reopens: a ne
 **B09:** an Idempotency-Key a top-up has claimed is 422 here. **B09c:** a join waits a true 50 ms in all for its
 wallet (`JOIN_WALLET_WAIT_MS`, `spend(wallet_wait_ms=50)`): it holds the drop `FOR SHARE`, which the engine's start
 and the admin commands wait for. Then 503 + `Retry-After`, nothing charged or stored; the same key works later.
+
+**B10:** `registrant_ids(conn, drop_id, status=ACTIVE|REFUNDED)`: who to remind or tell the result (ACTIVE) and
+who gets a postpone / cancel notice (REFUNDED). Reads no PII.

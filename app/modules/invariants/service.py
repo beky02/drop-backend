@@ -353,6 +353,31 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         WHERE l.type = 'TOPUP_CREDIT' AND l.created_at > c.created_at
         """,
     ),
+    # B10 (plan D13): the award, the claim and the drop say the same (they change in one transaction). Reads
+    # only the prize_claims columns drop_readonly may see (0011: never the phone or the address).
+    "claim_status_mismatch": (
+        "error",
+        """
+        SELECT a.drop_id::text FROM awards a JOIN drops d ON d.id = a.drop_id
+        LEFT JOIN prize_claims c ON c.drop_id = a.drop_id
+        WHERE NOT coalesce(
+             (c.drop_id IS NULL AND a.fulfilment_status = 'UNCLAIMED' AND d.status = 'AWARDED')
+          OR (c.drop_id IS NULL AND a.fulfilment_status = 'FORFEITED' AND d.status = 'FORFEITED')
+          OR (c.status = 'DELIVERED' AND a.fulfilment_status = 'FULFILLED' AND d.status = 'FULFILLED')
+          OR (c.status = 'FORFEITED' AND a.fulfilment_status = 'FORFEITED' AND d.status = 'FORFEITED')
+          OR (c.status NOT IN ('DELIVERED','FORFEITED') AND a.fulfilment_status = 'CLAIMED'
+              AND d.status = 'AWARDED'), false)
+        """,
+    ),
+    # B10: the 14-day job forfeits UNCLAIMED and UNREACHABLE awards within a minute; an hour late, it is stuck
+    "award_unclaimed_past_deadline": (
+        "warning",
+        """
+        SELECT a.drop_id::text FROM awards a LEFT JOIN prize_claims c ON c.drop_id = a.drop_id
+        WHERE a.claim_deadline < clock_timestamp() - interval '1 hour'
+          AND (a.fulfilment_status = 'UNCLAIMED' OR c.status = 'UNREACHABLE')
+        """,
+    ),
     # refunds may legitimately pass the ETB 1,000 cap (plan K1); worth a look, not an alert
     "balance_above_cap": (
         "warning",

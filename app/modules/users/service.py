@@ -260,3 +260,70 @@ async def active_user_ids(conn: AsyncConnection, user_ids: Iterable[uuid.UUID]) 
     """The ACTIVE users among `user_ids` (B08: the gateway's session recheck). Reads no PII."""
     ids = sorted(set(user_ids))
     return await repo.active_ids(conn, ids) if ids else set()
+
+
+# ---------------------------------------------------------------- B10: claims and notifications
+@dataclass(frozen=True, slots=True)
+class ClaimIdentity:
+    """The winner's telebirr KYC name and own number (B10: E1's prefill and the claim's recipient name). Only
+    for the user themself, or the call desk: never shown to other users (TDD §8.2)."""
+
+    display_name: str = field(repr=False)
+    msisdn: str = field(repr=False)
+
+
+async def claim_identity(conn: AsyncConnection, user_id: uuid.UUID) -> ClaimIdentity:
+    row = await repo.claim_identity(conn, user_id)
+    if row is None:
+        raise LookupError("no such user")
+    return ClaimIdentity(str(row.display_name), str(row.msisdn))
+
+
+@dataclass(frozen=True, slots=True)
+class NotifyContact:
+    """Where and how to reach a user (B10 sender). `msisdn` and `open_id` go straight to the SMS / push port
+    and are never stored or logged. `consented`: accepted the version the caller asked about."""
+
+    user_id: uuid.UUID
+    msisdn: str = field(repr=False)
+    open_id: str = field(repr=False)
+    locale: str
+    active: bool
+    consented: bool
+    preferences: Preferences
+
+
+async def notification_contacts(
+    conn: AsyncConnection, user_ids: Iterable[uuid.UUID], *, consent_version: str
+) -> dict[uuid.UUID, NotifyContact]:
+    """The users' numbers, open ids, locales and switches, read now (an opt-out or a locale change made after
+    a notice was queued is respected). Unknown ids are left out. The only way an MSISDN leaves this module
+    besides the owner's own claim (B10)."""
+    ids = sorted(set(user_ids))
+    if not ids:
+        return {}
+    return {
+        r.id: NotifyContact(
+            r.id,
+            str(r.msisdn),
+            str(r.telebirr_open_id),
+            str(r.locale),
+            r.status == "ACTIVE",
+            r.consent_version == consent_version,
+            Preferences(
+                locale=str(r.locale),
+                show_masked_phone=False,  # not read here: never needed to notify
+                reminders_enabled=bool(r.reminders_enabled),
+                sms_reminders=bool(r.sms_reminders),
+                new_drop_alerts=bool(r.new_drop_alerts),
+            ),
+        )
+        for r in await repo.contacts(conn, ids)
+    }
+
+
+async def alert_audience(
+    conn: AsyncConnection, *, consent_version: str, after: uuid.UUID | None = None, limit: int = 500
+) -> list[uuid.UUID]:
+    """ACTIVE users who accepted `consent_version` and turned new-drop alerts on, by id after `after`."""
+    return await repo.alert_audience(conn, consent_version=consent_version, after=after, limit=limit)

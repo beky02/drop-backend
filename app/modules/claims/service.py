@@ -1,0 +1,594 @@
+"""Prize claims by phone call (TDD §0 row 4, §4.1, §8.2; B10 plan §2.1). Owns `prize_claims` and
+`claim_contact_attempts`; moves the award (`modules/awards`) and the drop (`modules/drops`) with it.
+
+- **Who.** Only the winner reads or changes a claim; anyone else gets 403 `FORBIDDEN`, decided from an
+  unlocked read of the award (its winner never changes), so a non-winner never takes a lock (plan D5).
+- **Locks** (rule 3): the drop `FOR UPDATE` → the award `FOR UPDATE` → the claim `FOR UPDATE`, then the DB
+  clock. An awarded drop takes no bids, so the drop lock never waits on the bid path. The forfeit job takes
+  the same order; the purge takes only ended claims.
+- **Rules** are `core.claims`: the winner's events are refused at the deadline, the 2 h rule makes a claim
+  UNREACHABLE (queueing the G7 SMS), DELIVERED → award and drop FULFILLED, FORFEITED → FORFEITED.
+- **Privacy** (rule 11, criterion 4): the contact phone is returned to its owner and to the OPS / SUPPORT
+  routes only. Audit rows, notification rows and logs never hold it, the name or the place.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Final, Literal
+
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
+from app.core.claims import (
+    CONTACT_RETENTION_MS,
+    Attempt,
+    Refusal,
+    Step,
+    admin_set,
+    after_attempt,
+    award_status_for,
+    callback,
+    confirm,
+    drop_status_for,
+    forfeits_at_deadline,
+    is_overdue,
+    queue_rank,
+)
+from app.core.clock import from_ms, to_ms
+from app.core.hashchain import iso_ms
+from app.modules.audit.interface import write as audit_write
+from app.modules.awards.interface import (
+    AwardState,
+    awards_of,
+    get_award,
+    lock_award,
+    set_fulfilment,
+    unclaimed_past_deadline,
+)
+from app.modules.claims import repo
+from app.modules.drops.interface import AwardedDrop, lock_awarded, mark_claim_ended, product_names
+from app.modules.flags.interface import FlagKey
+from app.modules.flags.interface import require as require_flag
+from app.modules.notifications.interface import queue_claim_notice
+from app.modules.users.interface import claim_identity, handles_of
+from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, LOCK_TIMEOUT_SQLSTATE, db_now_ms, sqlstate_of, tx
+from app.shared.errors import ErrorCode, ProblemError
+from app.shared.ids import uuid7
+from app.shared.logging import get_logger
+
+log = get_logger("claims")
+
+QUEUE_LIMIT: Final = 500
+JOB_BATCH: Final = 100
+UNREACHABLE_NOTICE_TTL: Final = timedelta(days=3)
+WORKER_ACTOR: Final = "WORKER"
+# one UUIDv5 per round of calls: the G7 notice is sent once a round (notifications' unique key)
+_ROUND_NS: Final = uuid.UUID("6b0c1f6e-5d3a-4c2b-9f7e-0b10c1a1d000")
+
+AdminTarget = Literal["DELIVERY_AGREED", "OUT_FOR_DELIVERY", "DELIVERED", "FORFEITED"]
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimView:
+    """The contract's `Claim`. `contact_phone` is personal data: for its owner and the call desk only."""
+
+    drop_id: uuid.UUID
+    status: str
+    recipient_name: str
+    contact_phone: str | None
+    attempts: int
+    last_attempt_at: datetime | None
+    agreed_slot: dict[str, Any] | None
+    delivered_at: datetime | None
+    claim_deadline: datetime
+
+    def __repr__(self) -> str:  # never the name or the phone (rule 11)
+        return f"ClaimView(drop_id={self.drop_id}, status={self.status})"
+
+
+PERSONAL_FIELDS: Final = ("recipientName", "contactPhone")
+
+
+def claim_json(view: ClaimView, support_number: str) -> dict[str, Any]:
+    """The contract's `Claim`, with the personal fields (for the owner or the call desk only)."""
+    slot = view.agreed_slot
+    return {
+        "dropId": str(view.drop_id),
+        "status": view.status,
+        "recipientName": view.recipient_name,
+        "contactPhone": view.contact_phone,
+        "attempts": view.attempts,
+        "lastAttemptAt": None if view.last_attempt_at is None else iso_ms(view.last_attempt_at),
+        "agreedSlot": None if slot is None else {"at": slot["at"], "place": slot.get("place")},
+        "deliveredAt": None if view.delivered_at is None else iso_ms(view.delivered_at),
+        "claimDeadline": iso_ms(view.claim_deadline),
+        "supportNumber": support_number,
+    }
+
+
+def stored_json(body: dict[str, Any]) -> dict[str, Any]:
+    """The copy an Idempotency-Key keeps (B10 security review H1/H2): the key tables are append-only and the
+    90-day purge can't reach them, so the name, the phone and the place are left out. `with_personal` puts
+    them back from the claim as it is now when the key is replayed (after the purge: no phone either)."""
+    out = {**body, "recipientName": "", "contactPhone": None}
+    if isinstance(out.get("agreedSlot"), dict):
+        out["agreedSlot"] = {**out["agreedSlot"], "place": None}
+    return out
+
+
+def with_personal(stored: Any, view: ClaimView) -> dict[str, Any]:
+    """A replayed `Claim`: the stored body, with the personal fields read now."""
+    body = dict(stored) if isinstance(stored, dict) else json.loads(stored)
+    body["recipientName"], body["contactPhone"] = view.recipient_name, view.contact_phone
+    if isinstance(body.get("agreedSlot"), dict):
+        place = None if view.agreed_slot is None else view.agreed_slot.get("place")
+        body["agreedSlot"] = {**body["agreedSlot"], "place": place}
+    return body
+
+
+@dataclass(frozen=True, slots=True)
+class AuditEntry:
+    action: str
+    data: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class Change:
+    """A claim write's result: the new view, and the audit row to write last (None when nothing changed)."""
+
+    view: ClaimView
+    audit: AuditEntry | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Locked:
+    drop: AwardedDrop
+    award: AwardState
+    # the prize_claims row (personal data: never printed), or None while UNCLAIMED / forfeited unclaimed
+    claim: Any = field(repr=False)
+
+    @property
+    def status(self) -> str:
+        if self.claim is not None:
+            return str(self.claim.status)
+        return "FORFEITED" if self.award.fulfilment_status == "FORFEITED" else "UNCLAIMED"
+
+
+# ---------------------------------------------------------------- reading
+def _forbidden() -> ProblemError:
+    return ProblemError(ErrorCode.FORBIDDEN, 403, "only the winner of this drop can see or claim its prize")
+
+
+async def winner_award(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID) -> AwardState:
+    """The award if `user_id` won it, else 403 (also when the drop has no award or doesn't exist).
+    Unlocked."""
+    award = await get_award(conn, drop_id)
+    if award is None or award.winner_user_id != user_id:
+        raise _forbidden()
+    return award
+
+
+async def _view(conn: AsyncConnection, award: AwardState, claim: Any) -> ClaimView:
+    stats = await repo.attempt_stats(conn, [award.drop_id])
+    count, last = stats.get(award.drop_id, (0, None))
+    if claim is not None:
+        return ClaimView(
+            award.drop_id,
+            str(claim.status),
+            str(claim.recipient_name),
+            claim.contact_phone,
+            count,
+            last,
+            _slot(claim.agreed_slot),
+            claim.delivered_at,
+            award.claim_deadline,
+        )
+    who = await claim_identity(conn, award.winner_user_id)
+    forfeited = award.fulfilment_status == "FORFEITED"
+    return ClaimView(
+        award.drop_id,
+        "FORFEITED" if forfeited else "UNCLAIMED",
+        who.display_name,
+        None if forfeited else who.msisdn,  # E1's prefill: the owner's own number (plan D6)
+        count,
+        last,
+        None,
+        None,
+        award.claim_deadline,
+    )
+
+
+def _slot(raw: Any) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        raw = json.loads(raw)
+    return dict(raw)
+
+
+async def view_for_winner(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID) -> ClaimView:
+    """`GET /awards/{dropId}`, in the caller's snapshot."""
+    award = await winner_award(conn, user_id, drop_id)
+    return await _view(conn, award, await repo.get(conn, drop_id))
+
+
+async def current_view(conn: AsyncConnection, drop_id: uuid.UUID) -> ClaimView:
+    """The claim as it is now (a call desk replay; the caller's role was checked)."""
+    award = await get_award(conn, drop_id)
+    if award is None:
+        raise _no_award()
+    return await _view(conn, award, await repo.get(conn, drop_id))
+
+
+# ---------------------------------------------------------------- locking and refusing
+async def _lock(conn: AsyncConnection, drop_id: uuid.UUID) -> _Locked | None:
+    """Lock order: drop → award → claim (rule 3). None when the drop has no award."""
+    drop = await lock_awarded(conn, drop_id)
+    if drop is None:
+        return None
+    award = await lock_award(conn, drop_id)
+    if award is None:
+        return None
+    return _Locked(drop, award, await repo.lock(conn, drop_id))
+
+
+def _refused(refusal: Refusal, status: str) -> ProblemError:
+    if refusal.reason == "DEADLINE_PASSED":
+        return ProblemError(ErrorCode.INVALID_STATE, 409, "the claim deadline has passed")
+    if refusal.reason == "NOT_REACHED":
+        return ProblemError(
+            ErrorCode.INVALID_STATE,
+            409,
+            "nobody was reached in this round of calls: log a REACHED call first",
+        )
+    return ProblemError(ErrorCode.INVALID_STATE, 409, f"not possible while the claim is {status}")
+
+
+def _ms(value: datetime) -> int:
+    return to_ms(value)
+
+
+async def _claim_now(conn: AsyncConnection, locked: _Locked) -> datetime:
+    """The DB clock after the locks (rule 2), never before the claim's round or its last call: a step back of
+    the database clock can't put a call before its round or move a round back (concurrency review L1)."""
+    now = await db_now_ms(conn)
+    if locked.claim is None:
+        return now
+    stats = await repo.attempt_stats(conn, [locked.award.drop_id])
+    last = stats.get(locked.award.drop_id, (0, None))[1]
+    return max(t for t in (now, locked.claim.round_started_at, last) if t is not None)
+
+
+async def _round(conn: AsyncConnection, locked: _Locked) -> list[Attempt]:
+    if locked.claim is None:
+        return []
+    rows = await repo.attempts_since(conn, locked.award.drop_id, locked.claim.round_started_at)
+    return [Attempt(_ms(r.attempted_at), r.outcome) for r in rows]
+
+
+async def _write(
+    conn: AsyncConnection,
+    locked: _Locked,
+    step: Step,
+    now: datetime,
+    *,
+    phone: str | None = None,
+    slot: dict[str, Any] | None = None,
+    proof: dict[str, Any] | None = None,
+) -> None:
+    """Store a step on an existing claim row and move the award and the drop with it."""
+    claim = locked.claim
+    final = step.status in ("DELIVERED", "FORFEITED")
+    await repo.update(
+        conn,
+        locked.award.drop_id,
+        status=step.status,
+        phone=claim.contact_phone if phone is None else phone,
+        round_started_at=now if step.new_round else claim.round_started_at,
+        agreed_slot=_slot(claim.agreed_slot) if slot is None else slot,
+        delivered_at=now if step.status == "DELIVERED" else claim.delivered_at,
+        proof=_slot(claim.proof) if proof is None else proof,
+        finished_at=now if final and step.changed else claim.finished_at,
+        now=now,
+    )
+    await _follow(conn, locked, step.status)
+
+
+async def _follow(conn: AsyncConnection, locked: _Locked, claim_status: str) -> None:
+    """The award's and the drop's status follow the claim's (plan D13)."""
+    await set_fulfilment(conn, locked.award, award_status_for(claim_status))
+    drop_status = drop_status_for(claim_status)
+    if drop_status in ("FULFILLED", "FORFEITED") and locked.drop.status == "AWARDED":
+        await mark_claim_ended(conn, locked.drop.id, drop_status)  # type: ignore[arg-type]
+
+
+async def _reload(conn: AsyncConnection, locked: _Locked) -> ClaimView:
+    award = await get_award(conn, locked.award.drop_id)
+    if award is None:  # pragma: no cover - locked
+        raise RuntimeError("the award vanished")
+    return await _view(conn, award, await repo.get(conn, award.drop_id))
+
+
+# ---------------------------------------------------------------- the winner
+async def confirm_details(
+    conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, contact_phone: str
+) -> Change:
+    """`POST /awards/{dropId}/claim`: E1 → DETAILS_CONFIRMED (the name from KYC), or a new contact phone."""
+    locked = await _lock(conn, drop_id)
+    if locked is None or locked.award.winner_user_id != user_id:  # pragma: no cover - checked unlocked first
+        raise _forbidden()
+    now = await _claim_now(conn, locked)
+    before = locked.status
+    step = confirm(before, now_ms=_ms(now), deadline_ms=_ms(locked.award.claim_deadline))
+    if isinstance(step, Refusal):
+        raise _refused(step, before)
+    if locked.claim is None:
+        who = await claim_identity(conn, user_id)
+        await repo.insert(conn, drop_id, who.display_name, contact_phone, now)
+        await _follow(conn, locked, step.status)
+        own = contact_phone == who.msisdn
+        audit = AuditEntry("claim.details_confirmed", {"from": before, "to": step.status, "ownNumber": own})
+        return Change(await _reload(conn, locked), audit)
+    phone_changed = contact_phone != locked.claim.contact_phone
+    if not phone_changed and not step.changed:
+        return Change(await _reload(conn, locked), None)
+    await _write(conn, locked, step, now, phone=contact_phone)
+    data = {"from": before, "to": step.status, "phoneChanged": phone_changed}
+    return Change(await _reload(conn, locked), AuditEntry("claim.contact_changed", data))
+
+
+async def request_callback(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID) -> Change:
+    """`POST /awards/{dropId}/callback` (G7 "call me again")."""
+    locked = await _lock(conn, drop_id)
+    if locked is None or locked.award.winner_user_id != user_id:  # pragma: no cover - checked unlocked first
+        raise _forbidden()
+    now = await _claim_now(conn, locked)
+    before = locked.status
+    step = callback(before, now_ms=_ms(now), deadline_ms=_ms(locked.award.claim_deadline))
+    if isinstance(step, Refusal):
+        raise _refused(step, before)
+    if not step.changed:
+        return Change(await _reload(conn, locked), None)
+    await _write(conn, locked, step, now)
+    audit = AuditEntry("claim.callback_requested", {"from": before, "to": step.status})
+    return Change(await _reload(conn, locked), audit)
+
+
+# ---------------------------------------------------------------- the call desk
+def _no_award() -> ProblemError:
+    return ProblemError(ErrorCode.NOT_FOUND, 404, "this drop has no award")
+
+
+async def log_attempt(
+    conn: AsyncConnection,
+    admin_id: uuid.UUID,
+    drop_id: uuid.UUID,
+    outcome: str,
+    note: str | None,
+    *,
+    push_available: bool,
+) -> Change:
+    """`POST /admin/claims/{dropId}/attempts`. Entering UNREACHABLE queues the G7 notice to the winner."""
+    if await get_award(conn, drop_id) is None:  # unlocked first: a wrong id never locks a live drop
+        raise _no_award()
+    locked = await _lock(conn, drop_id)
+    if locked is None:  # pragma: no cover - awards are never deleted
+        raise _no_award()
+    now = await _claim_now(conn, locked)
+    before = locked.status
+    attempt = Attempt(_ms(now), outcome)  # type: ignore[arg-type]
+    step = after_attempt(before, [*await _round(conn, locked), attempt])
+    if isinstance(step, Refusal):
+        raise _refused(step, before)
+    await repo.insert_attempt(conn, uuid7(), drop_id, admin_id, now, outcome, note)
+    if step.changed:
+        await _write(conn, locked, step, now)
+    if step.unreachable_entered:
+        round_start = now if step.new_round else locked.claim.round_started_at
+        await queue_claim_notice(
+            conn,
+            user_id=locked.award.winner_user_id,
+            drop_id=drop_id,
+            ref_id=uuid.uuid5(_ROUND_NS, f"{drop_id}:{_ms(round_start)}"),
+            product=locked.drop.product_name,
+            now=now,
+            expires_at=now + UNREACHABLE_NOTICE_TTL,
+            push_available=push_available,
+        )
+    audit = AuditEntry("claim.attempt_logged", {"outcome": outcome, "from": before, "to": step.status})
+    return Change(await _reload(conn, locked), audit)
+
+
+@dataclass(frozen=True, slots=True)
+class AdminUpdate:
+    """`PATCH /admin/claims/{dropId}`; the schema checked which fields come with which status."""
+
+    status: AdminTarget
+    slot_at: datetime | None = None
+    place: str | None = None
+    photo_url: str | None = None
+    reason: str | None = None
+
+    def __repr__(self) -> str:  # never the place (an address)
+        return f"AdminUpdate(status={self.status})"
+
+
+async def admin_update(
+    conn: AsyncConnection, admin_id: uuid.UUID, drop_id: uuid.UUID, cmd: AdminUpdate
+) -> Change:
+    """`PATCH /admin/claims/{dropId}` (OPS). Shipping (OUT_FOR_DELIVERY) needs `PRIZE_FULFILLMENT_ENABLED`
+    (plan D16; 0011's trigger refuses it too); recording the delivery of a prize already out does not."""
+    if await get_award(conn, drop_id) is None:  # unlocked first: a wrong id never locks a live drop
+        raise _no_award()
+    locked = await _lock(conn, drop_id)
+    if locked is None:  # pragma: no cover - awards are never deleted
+        raise _no_award()
+    if cmd.status == "OUT_FOR_DELIVERY":
+        await require_flag(conn, FlagKey.PRIZE_FULFILLMENT_ENABLED)
+    now = await _claim_now(conn, locked)
+    before = locked.status
+    step = admin_set(before, cmd.status, await _round(conn, locked))
+    if isinstance(step, Refusal):
+        raise _refused(step, before)
+    data: dict[str, Any] = {"from": before, "to": step.status}
+    if cmd.status == "FORFEITED":
+        await _forfeit(conn, locked, now)
+        data["reason"] = cmd.reason
+        return Change(await _reload(conn, locked), AuditEntry("claim.forfeited", data))
+    slot = None
+    if cmd.status == "DELIVERY_AGREED" and cmd.slot_at is not None:
+        slot = {"at": iso_ms(cmd.slot_at), "place": cmd.place}
+        data["slotAt"] = slot["at"]
+    proof = None
+    if cmd.status == "DELIVERED":
+        proof = {"photoUrl": cmd.photo_url, "idChecked": True, "agentId": str(admin_id)}
+        data["idChecked"] = True
+    await _write(conn, locked, step, now, slot=slot, proof=proof)
+    return Change(await _reload(conn, locked), AuditEntry("claim.updated", data))
+
+
+async def _forfeit(conn: AsyncConnection, locked: _Locked, now: datetime) -> None:
+    if locked.claim is not None:
+        await _write(conn, locked, Step("FORFEITED", False, True), now)
+    else:
+        await _follow(conn, locked, "FORFEITED")
+
+
+@dataclass(frozen=True, slots=True)
+class QueueRow:
+    drop_id: uuid.UUID
+    product_name: str
+    winner_handle: str
+    recipient_name: str
+    contact_phone: str | None
+    status: str
+    attempts: int
+    last_attempt_at: datetime | None
+    claim_deadline: datetime
+    overdue: bool
+
+    def __repr__(self) -> str:
+        return f"QueueRow(drop_id={self.drop_id}, status={self.status})"
+
+
+async def call_queue(conn: AsyncConnection, now: datetime) -> list[QueueRow]:
+    """`GET /admin/claims` (OPS, SUPPORT): open claims, callbacks first, earliest deadline first, at most
+    500."""
+    claims = await repo.open_claims(conn)
+    ids = [c.drop_id for c in claims]
+    awards = await awards_of(conn, ids)
+    stats = await repo.attempt_stats(conn, ids)
+    names = await product_names(conn, ids)
+    handles = await handles_of(conn, [a.winner_user_id for a in awards.values()])
+    rows: list[QueueRow] = []
+    for c in claims:
+        award = awards.get(c.drop_id)
+        if award is None:  # pragma: no cover - FK
+            continue
+        count, last = stats.get(c.drop_id, (0, None))
+        rows.append(
+            QueueRow(
+                c.drop_id,
+                names.get(c.drop_id, ""),
+                handles.get(award.winner_user_id, ""),
+                str(c.recipient_name),
+                c.contact_phone,
+                str(c.status),
+                count,
+                last,
+                award.claim_deadline,
+                is_overdue(str(c.status), now_ms=_ms(now), deadline_ms=_ms(award.claim_deadline)),
+            )
+        )
+    rows.sort(key=lambda r: (queue_rank(r.status), r.claim_deadline, str(r.drop_id)))
+    return rows[:QUEUE_LIMIT]
+
+
+def queue_json(row: QueueRow) -> dict[str, Any]:
+    return {
+        "dropId": str(row.drop_id),
+        "productName": row.product_name,
+        "winnerHandle": row.winner_handle,
+        "recipientName": row.recipient_name,
+        "contactPhone": row.contact_phone,
+        "status": row.status,
+        "attempts": row.attempts,
+        "lastAttemptAt": None if row.last_attempt_at is None else iso_ms(row.last_attempt_at),
+        "claimDeadline": iso_ms(row.claim_deadline),
+        "overdue": row.overdue,
+    }
+
+
+# ---------------------------------------------------------------- the worker's jobs
+async def forfeit_expired(engine: AsyncEngine) -> int:
+    """The 14-day job (plan D1): awards past their deadline that are UNCLAIMED or UNREACHABLE → FORFEITED. One
+    transaction per drop, in the claim flow's lock order; the deadline and the status are checked again under
+    the locks on the DB clock. Audited as the WORKER."""
+    async with tx(engine) as conn:
+        now = await db_now_ms(conn)
+        candidates = await unclaimed_past_deadline(conn, now, limit=JOB_BATCH)
+        unreachable = await repo.unreachable_drop_ids(conn, limit=10 * JOB_BATCH)
+        due = await awards_of(conn, unreachable)
+        candidates += [d for d, a in due.items() if a.claim_deadline <= now][:JOB_BATCH]
+    forfeited = 0
+    for drop_id in candidates:
+        try:
+            forfeited += await _forfeit_one(engine, drop_id)
+        except DBAPIError as exc:  # one busy claim waits for the next run; the rest go on (ledger review L5)
+            if sqlstate_of(exc) != LOCK_TIMEOUT_SQLSTATE:
+                raise
+            log.warning("claims.forfeit_busy", drop_id=str(drop_id))
+    if forfeited:
+        log.info("claims.forfeited", forfeited=forfeited)
+    return forfeited
+
+
+async def _forfeit_one(engine: AsyncEngine, drop_id: uuid.UUID) -> int:
+    """One drop, in its own transaction and the claim flow's lock order; the deadline and the status are
+    checked again under the locks on the DB clock."""
+    async with tx(engine, lock_timeout_ms=LIFECYCLE_LOCK_TIMEOUT_MS) as conn:
+        locked = await _lock(conn, drop_id)
+        if locked is None:  # pragma: no cover - awards are never deleted
+            return 0
+        now = await db_now_ms(conn)
+        before = locked.status
+        if now < locked.award.claim_deadline or not forfeits_at_deadline(before):
+            return 0  # a claim or a callback got in first
+        await _forfeit(conn, locked, now)
+        await audit_write(
+            conn,
+            actor_type=WORKER_ACTOR,
+            actor_id=None,
+            action="claim.forfeited",
+            entity="claim",
+            entity_id=drop_id,
+            data={"from": before, "to": "FORFEITED", "reason": "claim deadline passed"},
+        )
+        return 1
+
+
+async def purge_contacts(engine: AsyncEngine, *, limit: int = 500) -> int:
+    """The 90-day purge (TDD §8.2, plan D3): ended claims lose the contact phone and the slot's place. One
+    transaction, one audit row per claim (no phone in it)."""
+    async with tx(engine) as conn:
+        now = await db_now_ms(conn)
+        ids = await repo.lock_purge_due(conn, from_ms(_ms(now) - CONTACT_RETENTION_MS), limit)
+        if not ids:
+            return 0
+        await repo.purge(conn, ids, now)
+        for drop_id in ids:
+            await audit_write(
+                conn,
+                actor_type=WORKER_ACTOR,
+                actor_id=None,
+                action="claim.contact_purged",
+                entity="claim",
+                entity_id=drop_id,
+                data={"after": "90 days"},
+            )
+    log.info("claims.contacts_purged", purged=len(ids))
+    return len(ids)

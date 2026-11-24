@@ -72,3 +72,7 @@ as the read-only role.
 
 **Wallet** (B09): `running(conn)` (the phase inputs of every LIVE and PAUSED drop, for "no top-ups in the final
 phase") and `product_names(conn, drop_ids)` (wallet history labels). Both read only and unlocked.
+
+**B10:** `lock_awarded` (the claim flow's drop `FOR UPDATE`; only awarded drops, which take no bids),
+`mark_claim_ended` (AWARDED → FULFILLED / FORFEITED, the 0005 guard), `notice_info` (product, start, entry fee,
+status for notices) and `starting_soon` (SCHEDULED drops starting within the reminders' 15 min).

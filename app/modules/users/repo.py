@@ -171,3 +171,30 @@ async def bid_identities(conn: AsyncConnection, user_ids: list[uuid.UUID]) -> li
 
 async def active_ids(conn: AsyncConnection, user_ids: list[uuid.UUID]) -> set[uuid.UUID]:
     return {r.id for r in await conn.execute(_ACTIVE_SQL, {"ids": user_ids})}
+
+
+# ---------------------------------------------------------------- B10: claims and notifications
+_CLAIM_IDENTITY_SQL: Final = text("SELECT display_name, msisdn FROM users WHERE id = :id")
+_CONTACTS_SQL: Final = text(
+    "SELECT id, msisdn, telebirr_open_id, locale, status, consent_version, reminders_enabled, sms_reminders, "
+    "new_drop_alerts FROM users WHERE id = ANY(:ids)"
+)
+_ALERT_AUDIENCE_SQL: Final = text(
+    "SELECT id FROM users WHERE status = 'ACTIVE' AND consent_version = :v AND new_drop_alerts "
+    "AND (CAST(:after AS uuid) IS NULL OR id > CAST(:after AS uuid)) ORDER BY id LIMIT :limit"
+)
+
+
+async def claim_identity(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_CLAIM_IDENTITY_SQL, {"id": user_id})).first()
+
+
+async def contacts(conn: AsyncConnection, user_ids: list[uuid.UUID]) -> list[Row[Any]]:
+    return list((await conn.execute(_CONTACTS_SQL, {"ids": user_ids})).all())
+
+
+async def alert_audience(
+    conn: AsyncConnection, *, consent_version: str, after: uuid.UUID | None, limit: int
+) -> list[uuid.UUID]:
+    rows = await conn.execute(_ALERT_AUDIENCE_SQL, {"v": consent_version, "after": after, "limit": limit})
+    return [uuid.UUID(str(r[0])) for r in rows]

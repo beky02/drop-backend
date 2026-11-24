@@ -66,6 +66,7 @@ async def _tamper(
             "admin_approvals": ("admin_approvals_write_guard",),  # B07
             "payment_events": ("payment_events_append_only",),  # B09
             "return_refunds": ("return_refunds_write_guard", "return_refunds_debit_at_commit"),  # B09
+            "awards": ("awards_guard",),  # B10 (0011)
         }
         for trig in guards.get(table, ()):
             await conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trig}"))
@@ -286,6 +287,35 @@ async def test_balance_above_cap_is_a_warning(
     assert set(found) == {"balance_above_cap"} and found["balance_above_cap"].severity == "warning"
 
 
+async def test_detects_claim_status_mismatch(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    d = seeded.drops["awarded"]
+    await _tamper(
+        migrator_engine,
+        "awards",
+        "UPDATE awards SET fulfilment_status = 'CLAIMED' WHERE drop_id = :d",
+        {"d": d},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"claim_status_mismatch"} and found["claim_status_mismatch"].sample_ids == (str(d),)
+
+
+async def test_award_unclaimed_past_deadline_is_a_warning(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    d = seeded.drops["awarded"]
+    await _tamper(
+        migrator_engine,
+        "awards",
+        "UPDATE awards SET claim_deadline = clock_timestamp() - interval '2 hours' WHERE drop_id = :d",
+        {"d": d},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"award_unclaimed_past_deadline"}
+    assert found["award_unclaimed_past_deadline"].severity == "warning"
+
+
 def test_cap_literal_matches_core() -> None:
     from app.core.money import BALANCE_CAP_SANTIM
 
@@ -324,6 +354,9 @@ def test_every_sql_check_has_a_detection_test() -> None:
         "money_out",
         "topup_waiting_with_room",
         "topup_credited_after_refund",  # tested in test_b09g_no_returns.py
+        # B10
+        "claim_status_mismatch",
+        "award_unclaimed_past_deadline",
     }
     assert set(SQL_CHECKS) == tested
 

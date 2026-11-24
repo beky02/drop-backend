@@ -32,8 +32,10 @@ ROOT = Path(__file__).resolve().parent.parent
 ROLE_PASSWORD = "drop"  # dev/test-only password from infra/postgres/init/01-roles.sql
 MIG_DB = "drop_mig"
 
-# Every table except the ones the migration seeds (feature_flags, deployment).
+# Every table except the ones the migration seeds (feature_flags, deployment, notification_cursor).
 DATA_TABLES = (
+    "notifications",  # B10 (0011)
+    "notice_fanouts",
     "admin_approvals",
     "admin_idempotency_keys",
     "refresh_tokens",
@@ -175,6 +177,9 @@ async def admin_truncate(admin_url: str) -> None:
         await conn.execute(text(f"TRUNCATE {', '.join(DATA_TABLES)} RESTART IDENTITY CASCADE"))
         await conn.execute(text("DELETE FROM deployment"))
         await conn.execute(text("INSERT INTO deployment (env) VALUES ('test')"))
+        # B10: the outbox ids restart, so the notification cursor does too (seeded by 0011)
+        await conn.execute(text("DELETE FROM notification_cursor"))
+        await conn.execute(text("INSERT INTO notification_cursor (outbox_id) VALUES (0)"))
         # ADR-009: every test starts with all four flags OFF (the production default), rows present.
         await conn.execute(text("DELETE FROM feature_flags"))
         await conn.execute(

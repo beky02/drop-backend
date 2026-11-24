@@ -60,3 +60,6 @@ Rules:
 - **B07 `ADMIN_ADJUSTMENT`:** needs an APPROVED approval (`modules/approvals`) for the same user and signed amount,
   approved by another admin, as `ref_id` (`ref_type ADMIN`); one entry per approval (migration 0005 trigger and
   unique index). Still never flag-gated.
+
+**B10:** `drop_refunds(conn, drop_id, user_ids, bid_ids)`: read only, Σ `ENTRY_FEE_REFUND` (ref the drop) +
+`DROP_CANCEL_REFUND` (ref one of the drop's bids) per user: the amount a refund notice names.

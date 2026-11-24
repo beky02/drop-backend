@@ -162,18 +162,36 @@ class TelebirrPort(Protocol):
     async def aclose(self) -> None: ...
 
 
+class SmsUnavailable(Exception):  # noqa: N818 - reads better at call sites than ...Error
+    """The SMS could not be handed to the gateway (down, timed out, refused, or none configured). Safe to
+    retry: nothing was sent. Fixed message, never the number or the text."""
+
+
+class PushUnavailable(Exception):  # noqa: N818
+    """The push could not be handed over (no push channel, or it failed). Safe to retry."""
+
+
 @runtime_checkable
 class SmsPort(Protocol):
-    """Approved Ethio Telecom SMS gateway (B10). `purpose` is a code for the outbound log, never the text."""
+    """Approved Ethio Telecom SMS gateway (B10). `purpose` is a code for the outbound log (the notice kind),
+    never the text; `locale` is the message's language. Returns the gateway's message id. Raises
+    `SmsUnavailable`. The number and the text never reach a log or an exception."""
 
-    async def send_sms(self, msisdn: str, text: str, *, purpose: str) -> str: ...
+    async def send_sms(self, msisdn: str, text: str, *, purpose: str, locale: str) -> str: ...
+
+    async def aclose(self) -> None: ...
 
 
 @runtime_checkable
 class PushPort(Protocol):
-    """telebirr mini-app notifications, if offered to merchants (TDD §2.4; B10)."""
+    """telebirr mini-app notifications, if offered to merchants (TDD §2.4, docs/telebirr.md Q6; B10). Raises
+    `PushUnavailable`. `available` is False when there is no push channel: then no push is queued at all."""
+
+    available: bool
 
     async def push(self, open_id: str, title: str, body: str, *, deep_link: str | None = None) -> str: ...
+
+    async def aclose(self) -> None: ...
 
 
 def get_telebirr(conn: HTTPConnection) -> TelebirrPort:

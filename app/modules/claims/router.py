@@ -1,0 +1,101 @@
+"""`GET /awards/{dropId}`, `POST /awards/{dropId}/claim`, `POST /awards/{dropId}/callback` (E1–E3, G7).
+
+Only the winner gets an answer: everyone else 403, decided by an unlocked read of the award before any lock
+or key is touched. Writes: rate limited per user (`claims`), consent-gated, then one transaction:
+Idempotency-Key lock → replay → the claim flow's locks (drop → award → claim) → the DB clock → change →
+store the response → audit last. The response is the winner's own claim, with their own contact phone. The
+stored copy leaves the name, the phone and the place out (the key tables are append-only and the 90-day purge
+can't reach them); a replay puts them back as they are now.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.modules.audit.interface import write as audit_write
+from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep
+from app.modules.claims import service
+from app.modules.claims.schemas import ClaimIn
+from app.shared.config import settings_of
+from app.shared.db import engine_of, snapshot, tx
+from app.shared.idempotency import IdempotencyKey, lock_key, replay, request_hash, store
+from app.shared.json_body import JsonRoute
+from app.shared.ratelimit import enforce, limits_of
+from app.shared.schemas import DropIdPath
+
+router = APIRouter(tags=["awards"], route_class=JsonRoute)
+
+
+@router.get("/awards/{dropId}")
+async def get_claim(request: Request, drop_id: DropIdPath, user: CurrentUserDep) -> JSONResponse:
+    async with snapshot(engine_of(request)) as conn:
+        view = await service.view_for_winner(conn, user.user_id, drop_id)
+    return JSONResponse(service.claim_json(view, settings_of(request).support_phone))
+
+
+@router.post("/awards/{dropId}/claim")
+async def post_claim(
+    request: Request, drop_id: DropIdPath, body: ClaimIn, key: IdempotencyKey, user: ConsentedUserDep
+) -> JSONResponse:
+    await enforce(request, limits_of(request).claims, str(user.user_id))  # before any tx (ADR-011)
+    req_hash = request_hash("POST", f"/awards/{drop_id}/claim", body.model_dump(mode="json", by_alias=True))
+    async with tx(engine_of(request)) as conn:
+        await service.winner_award(conn, user.user_id, drop_id)  # 403 before any lock (plan D5)
+        await lock_key(conn, user.user_id, key)
+        stored = await replay(conn, user.user_id, key, req_hash)
+        if stored is not None:
+            return await _replayed(request, conn, user.user_id, drop_id, stored.body, stored.status_code)
+        change = await service.confirm_details(conn, user.user_id, drop_id, body.contact_phone)
+        return await _finish(request, conn, user.user_id, key, req_hash, drop_id, change)
+
+
+@router.post("/awards/{dropId}/callback")
+async def post_callback(
+    request: Request, drop_id: DropIdPath, key: IdempotencyKey, user: ConsentedUserDep
+) -> JSONResponse:
+    await enforce(request, limits_of(request).claims, str(user.user_id))
+    req_hash = request_hash("POST", f"/awards/{drop_id}/callback", None)
+    async with tx(engine_of(request)) as conn:
+        await service.winner_award(conn, user.user_id, drop_id)
+        await lock_key(conn, user.user_id, key)
+        stored = await replay(conn, user.user_id, key, req_hash)
+        if stored is not None:
+            return await _replayed(request, conn, user.user_id, drop_id, stored.body, stored.status_code)
+        change = await service.request_callback(conn, user.user_id, drop_id)
+        return await _finish(request, conn, user.user_id, key, req_hash, drop_id, change)
+
+
+async def _replayed(
+    request: Request, conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, body: Any, status: int
+) -> JSONResponse:
+    view = await service.view_for_winner(conn, user_id, drop_id)
+    return JSONResponse(service.with_personal(body, view), status_code=status)
+
+
+async def _finish(
+    request: Request,
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    key: str,
+    req_hash: bytes,
+    drop_id: uuid.UUID,
+    change: service.Change,
+) -> JSONResponse:
+    out = service.claim_json(change.view, settings_of(request).support_phone)
+    await store(conn, user_id, key, req_hash, 200, service.stored_json(out))
+    if change.audit is not None:
+        await audit_write(
+            conn,
+            actor_type="USER",
+            actor_id=user_id,
+            action=change.audit.action,
+            entity="claim",
+            entity_id=drop_id,
+            data=change.audit.data,
+        )
+    return JSONResponse(out)
