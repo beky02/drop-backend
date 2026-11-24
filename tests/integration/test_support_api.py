@@ -6,6 +6,7 @@ hold personal data: it is stored on the case only, never in logs, audit rows or 
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -138,6 +139,8 @@ async def test_unknown_or_draft_drop_422(rig: ApiRig, drop: str) -> None:
         {"category": "BID", "message": "   \n\t "},
         {"category": "BID", "message": "a\u0000b"},
         {"category": "BID", "message": "ring \u0007"},
+        {"category": "BID", "message": "ok \u202e kcuf"},
+        {"category": "BID", "message": "an \u2066isolate\u2069"},
         {"category": "BID", "message": "x" * 2001},
         {"category": "BID", "message": "ok", "dropId": None},
         {"category": "BID", "message": "ok", "bidIds": None},
@@ -148,7 +151,8 @@ async def test_unknown_or_draft_drop_422(rig: ApiRig, drop: str) -> None:
         {"category": "BID", "message": "ok", "dropId": "not-a-uuid"},
     ],
     ids=[
-        "11-bids", "repeat", "empty", "spaces", "nul", "bell", "too-long", "null-drop", "null-bids",
+        "11-bids", "repeat", "empty", "spaces", "nul", "bell", "rlo", "isolate", "too-long", "null-drop",
+        "null-bids",
         "unknown-field", "category", "no-message", "number", "bad-uuid",
     ],
 )  # fmt: skip
@@ -240,7 +244,7 @@ async def test_admin_list_newest_first_paged(rig: ApiRig) -> None:
             text(
                 "INSERT INTO support_cases (id, user_id, category, message, created_at) "
                 "SELECT gen_random_uuid(), :u, 'OTHER', 'case ' || i, "
-                "date_trunc('milliseconds', clock_timestamp()) - i * interval '1 millisecond' "
+                "date_trunc('milliseconds', now()) - i * interval '1 millisecond' "
                 "FROM generate_series(1, 101) AS i"
             ),
             {"u": me.user_id},
@@ -291,3 +295,27 @@ async def test_admin_list_has_no_msisdn(rig: ApiRig) -> None:
         ).scalar_one()
     body = (await rig.client.get("/v1/admin/support/cases", headers=rig.admin_headers("OPS"))).text
     assert msisdn not in body and msisdn[4:] not in body
+
+
+async def test_admin_list_read_is_logged(rig: ApiRig, capsys: pytest.CaptureFixture[str]) -> None:
+    """Security review S2: who read how many users' messages, with ids and counts only."""
+    (me,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1)
+    assert (
+        await _post(rig, me, {"category": "OTHER", "message": "my number is +251911223344"})
+    ).status_code == 201
+    configure_logging("INFO", json=True)
+    capsys.readouterr()
+    assert (
+        await rig.client.get("/v1/admin/support/cases", headers=rig.admin_headers("SUPPORT"))
+    ).status_code == 200
+    out = capsys.readouterr().out
+    lines = [json.loads(line) for line in out.splitlines() if "admin.support_cases_read" in line]
+    assert len(lines) == 1 and lines[0]["rows"] == 1 and lines[0]["paged"] is False and "admin_id" in lines[0]
+    assert "911223344" not in out
+
+
+async def test_emoji_joiner_is_fine(rig: ApiRig) -> None:
+    (me,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1)
+    assert (
+        await _post(rig, me, {"category": "OTHER", "message": "thanks \U0001f469\u200d\U0001f4bb"})
+    ).status_code == 201

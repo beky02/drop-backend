@@ -174,3 +174,35 @@ def test_row_order_edits_fail(cut: str) -> None:
     else:
         chain.insert(1, chain[0])
     assert not check(chain).ok
+
+
+def test_a_handle_bids_1_2_3_even_when_rehashed() -> None:
+    """Security review S7: two bid 1s for one handle, or a skipped number, fail though every hash
+    recomputes."""
+    chain = golden_rows()
+    chain[2] = dataclasses.replace(chain[2], bid_number=1)  # Abel_77's second bid called 1 again
+    result = check(rehash(chain, 2))
+    assert (result.ok, result.bad_seq) == (False, 3)
+    assert result.reason is not None and "next one" in result.reason
+    first = dataclasses.replace(golden_rows()[0], bid_number=2)  # a first bid called 2
+    result = check(rehash([first], 0))
+    assert (result.ok, result.bad_seq) == (False, 1)
+
+
+def test_eleven_bids_of_one_handle_fail() -> None:
+    rows: list[ChainRow] = []
+    for n in range(1, 12):
+        rows.append(ChainRow(n, "Abel_77", min(n, 10), f"2026-12-01T17:00:{n:02d}.000Z", "", ""))
+    rows[10] = dataclasses.replace(rows[10], bid_number=10)
+    result = check(rehash(rows, 0))
+    assert (result.ok, result.bad_seq) == (False, 11)
+
+
+def test_a_bid_before_the_start_fails_even_when_rehashed() -> None:
+    chain = golden_rows()
+    chain[0] = dataclasses.replace(chain[0], accepted_at="2026-12-01T16:59:59.999Z")
+    result = check(rehash(chain, 0))
+    assert (result.ok, result.bad_seq) == (False, 1)
+    assert result.reason is not None and "start" in result.reason
+    at_start = dataclasses.replace(golden_rows()[0], accepted_at=START)
+    assert check(rehash([at_start, *golden_rows()[1:]], 0)).ok

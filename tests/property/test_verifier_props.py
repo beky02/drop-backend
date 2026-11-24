@@ -5,7 +5,7 @@ as a head that is no longer the published final hash."""
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from hypothesis import given
 from hypothesis import strategies as st
@@ -65,17 +65,26 @@ def test_standalone_daily_root_matches_core(hashes: list[str]) -> None:
 
 @st.composite
 def logs(draw: st.DrawFn) -> tuple[tool.Terms, list[list[str]], str]:
-    """A valid log.csv (header, genesis, 0-30 bids, times never going down) built with core, and its head."""
+    """A valid log.csv built with core (header, genesis, 0-30 bids): times never going down and never before
+    the start, each of up to 4 handles bidding 1, 2, 3 … (at most 10). Returns the terms, rows and head."""
     drop, ladder, phases = draw(drop_ids), draw(ladders), draw(valid_phases())
-    start = iso_ms(draw(times))
+    start_dt = draw(times)
+    start = iso_ms(start_dt)
     terms = _terms(drop, start, ladder, phases)
     prev = h0(drop, start, tuple(Santim(f) for f in ladder), phases)
     rows = [list(tool.HEADER), ["0", "", "", "", "", prev]]
-    stamps = sorted(draw(st.lists(times, max_size=30)))
-    for seq, at in enumerate(stamps, start=1):
-        handle, bid = draw(canonical_handles()), draw(st.integers(1, 10))
-        digest = hn(prev, drop, seq, handle, bid, iso_ms(at))
-        rows.append([str(seq), handle, str(bid), iso_ms(at), prev, digest])
+    handles = draw(st.lists(canonical_handles(), min_size=1, max_size=4, unique=True))
+    offsets = sorted(draw(st.lists(st.integers(0, 10**9), max_size=30)))
+    used = dict.fromkeys(handles, 0)
+    for seq, offset in enumerate(offsets, start=1):
+        free = [h for h in handles if used[h] < 10]
+        if not free:
+            break
+        handle = draw(st.sampled_from(free))
+        used[handle] += 1
+        at = iso_ms(start_dt + timedelta(milliseconds=offset))
+        digest = hn(prev, drop, seq, handle, used[handle], at)
+        rows.append([str(seq), handle, str(used[handle]), at, prev, digest])
         prev = digest
     return terms, rows, prev
 

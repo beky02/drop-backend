@@ -12,11 +12,12 @@ import csv
 import io
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.limits import addis_date
 from app.core.money import Santim
@@ -79,6 +80,28 @@ async def _dispute_refund(rig: ApiRig, drop: uuid.UUID) -> int:
     return int(debit.santim)
 
 
+async def _dispute_entry_fee(rig: ApiRig, drop: uuid.UUID) -> int:
+    """A dispute refund of one entry fee of the drop (money review M1: untested before)."""
+    (debit,) = await _rows(
+        rig,
+        "SELECT l.id, l.user_id, -l.amount_santim AS santim FROM registrations r "
+        "JOIN ledger_entries l ON l.id = r.entry_ledger_entry_id "
+        "WHERE r.drop_id = :d ORDER BY r.user_id LIMIT 1",
+        d=drop,
+    )
+    async with tx(rig.engine) as conn:
+        await credit(
+            conn, debit.user_id, Santim(int(debit.santim)), LedgerType.DISPUTE_REFUND, RefType.DISPUTE,
+            uuid7(), f"dispute:{debit.id}", reverses=debit.id,
+        )  # fmt: skip
+    return int(debit.santim)
+
+
+def _ratio(fees: int, cost: int) -> float:
+    """The contract's rounding (half up, 4 places) from integers, written out here (money review I9)."""
+    return ((2 * fees * 10_000 + cost) // (2 * cost)) / 10_000
+
+
 async def _report(rig: ApiRig, drop: uuid.UUID, role: str = "FINANCE") -> dict[str, Any]:
     resp = await rig.client.get(f"/v1/admin/reports/drops/{drop}", headers=rig.admin_headers(role))
     assert resp.status_code == 200, resp.text
@@ -108,20 +131,35 @@ async def _ledger_view(rig: ApiRig, drop: uuid.UUID) -> dict[str, int]:
 # ------------------------------------------------------------------ per drop
 async def test_drop_report_equals_ledger(rig: ApiRig) -> None:
     ran = await ran_drop(rig, bidders=4, bids=10, entry_fee_santim=FEE)
-    disputed = await _dispute_refund(rig, ran.drop_id)
+    other = await cancelled_live_drop(
+        rig, bids=5, entry_fee_santim=FEE
+    )  # fees and refunds of its own, same DB
+    disputed = await _dispute_refund(rig, ran.drop_id) + await _dispute_entry_fee(rig, ran.drop_id)
     report = await _report(rig, ran.drop_id)
+    # (1) by the ledger's own references (the code reaches the debits through the bid and registration links)
     ledger = await _ledger_view(rig, ran.drop_id)
     for key, value in ledger.items():
         assert report[key] == value, key
-    gross = ledger["entryFeesSantim"] + ledger["bidFeesSantim"]
-    refunded = (
-        ledger["entryFeeRefundsSantim"] + ledger["cancelRefundsSantim"] + ledger["disputeRefundsSantim"]
+    # (2) by the scenario: 4 entry fees, the balance bids' fees, the two dispute refunds
+    balance_fees = await _scalar(
+        rig,
+        "SELECT coalesce(sum(fee_santim), 0) FROM bids WHERE drop_id = :d AND paid_with = 'BALANCE'",
+        d=ran.drop_id,
     )
-    assert (report["feesGrossSantim"], report["feesRefundedSantim"]) == (gross, refunded)
-    assert (
-        report["feesCollectedSantim"] == gross - refunded and report["disputeRefundsSantim"] == disputed > 0
-    )
-    assert report["entryFeesSantim"] == 4 * FEE
+    assert (report["entryFeesSantim"], report["bidFeesSantim"]) == (4 * FEE, balance_fees)
+    assert (report["entryFeeRefundsSantim"], report["cancelRefundsSantim"]) == (0, 0)
+    assert report["disputeRefundsSantim"] == disputed > FEE
+    assert report["feesGrossSantim"] == 4 * FEE + balance_fees
+    assert report["feesCollectedSantim"] == 4 * FEE + balance_fees - disputed
+    # (3) the other drop's money stays the other drop's
+    theirs = await _report(rig, other.drop_id)
+    their_bids = await _scalar(
+        rig, "SELECT coalesce(sum(fee_santim), 0) FROM bids WHERE drop_id = :d AND paid_with = 'BALANCE'",
+        d=other.drop_id,
+    )  # fmt: skip
+    assert (theirs["entryFeesSantim"], theirs["bidFeesSantim"]) == (3 * FEE, their_bids)
+    assert (theirs["entryFeeRefundsSantim"], theirs["cancelRefundsSantim"]) == (3 * FEE, their_bids)
+    assert (theirs["disputeRefundsSantim"], theirs["feesCollectedSantim"]) == (0, 0)
 
     cost = await _scalar(
         rig,
@@ -130,7 +168,7 @@ async def test_drop_report_equals_ledger(rig: ApiRig) -> None:
     )
     assert (report["productCostSantim"], report["costCountedSantim"]) == (cost, cost)  # AWARDED
     assert report["netSantim"] == report["feesCollectedSantim"] - cost
-    assert report["fundingRatio"] == round(report["feesCollectedSantim"] / cost, 4)
+    assert report["fundingRatio"] == _ratio(report["feesCollectedSantim"], cost)
     (counts,) = await _rows(
         rig,
         "SELECT count(*) AS n, count(DISTINCT user_id) AS u, "
@@ -180,9 +218,12 @@ def _parse(body: str) -> dict[str, str]:
     return out
 
 
-async def _edge_entries(rig: ApiRig, start: datetime, end: datetime) -> None:
+async def _edge_entries(clean_db: DbUrls, start: datetime, end: datetime) -> None:
     """A user whose TEST_CREDITs sit 1 ms before the month, at its start, at its last ms and at its end."""
-    async with tx(rig.engine) as conn:
+    migrator = create_async_engine(
+        clean_db.migrator
+    )  # as the plan says (the app role could, too: L4 follow-up)
+    async with migrator.begin() as conn:
         user = await insert_user(conn)
         balance = 0
         for version, at in enumerate(
@@ -198,18 +239,29 @@ async def _edge_entries(rig: ApiRig, start: datetime, end: datetime) -> None:
                  "k": f"edge:{version}", "v": version, "at": at},
             )  # fmt: skip
             balance += 100
+    await migrator.dispose()
 
 
-async def test_compliance_totals_equal_ledger_sums_for_the_month(rig: ApiRig) -> None:
+async def test_compliance_totals_equal_ledger_sums_for_the_month(rig: ApiRig, clean_db: DbUrls) -> None:
     async with rig.engine.connect() as conn:
         now = await db_now_ms(conn)
-    month = addis_date(now).strftime("%Y-%m")
-    start, end = addis_month_bounds(month)
+    eat = timezone(
+        timedelta(hours=3)
+    )  # the period written out here, not with the code under test (review L6)
+    local = now.astimezone(eat)
+    start = datetime(local.year, local.month, 1, tzinfo=eat)
+    end = datetime(local.year + (local.month == 12), local.month % 12 + 1, 1, tzinfo=eat)
+    month, prev_month, next_month = (
+        local.strftime("%Y-%m"),
+        (start - timedelta(days=1)).strftime("%Y-%m"),
+        end.strftime("%Y-%m"),
+    )
+    assert addis_month_bounds(month) == (start, end)
     awarded = await ran_drop(rig, bidders=3, bids=7, entry_fee_santim=FEE)
     await _dispute_refund(rig, awarded.drop_id)
     await cancelled_live_drop(rig, bids=4, entry_fee_santim=FEE)
     await no_winner_drop(rig)
-    await _edge_entries(rig, start, end)
+    await _edge_entries(clean_db, start, end)
     today = addis_date(now)
     await publish_daily_roots(
         rig.engine, now=addis_day_bounds(today)[1] + PUBLISH_DELAY + timedelta(seconds=1)
@@ -294,7 +346,35 @@ async def test_compliance_totals_equal_ledger_sums_for_the_month(rig: ApiRig) ->
         assert got["drops.ended.CANCELLED"] == "1" and got["drops.ended.NO_WINNER"] == "1"
         assert got["support.cases.BID"] == "1" and got["support.cases.OTHER"] == "0"
         assert got[f"fairness.root.{today.isoformat()}"] == await _root(rig, today)
-    assert (got["meta.month"], got["meta.contract_version"]) == (month, "0.12.0")
+        view = await _ledger_view(rig, awarded.drop_id)
+        fees = sum(view[k] for k in ("entryFeesSantim", "bidFeesSantim")) - sum(
+            view[k] for k in ("entryFeeRefundsSantim", "cancelRefundsSantim", "disputeRefundsSantim")
+        )
+        cost = await _scalar(
+            rig, "SELECT p.cost_santim FROM drops d JOIN products p ON p.id = d.product_id WHERE d.id = :d",
+            d=awarded.drop_id,
+        )  # fmt: skip
+        assert (got["funding.fees_santim"], got["funding.cost_santim"]) == (
+            str(fees),
+            str(cost),
+        )  # others net 0
+        assert got["funding.ratio"] == f"{_ratio(fees, cost):.4f}"
+    assert (got["meta.month"], got["meta.contract_version"], got["meta.complete"]) == (
+        month,
+        "0.12.0",
+        "false",
+    )
+    assert got["people.spenders_net_santim"] == str(sum(spends))
+    # the edge user's four credits: 1 ms before the month, at its start, at its last ms, at its end
+    for other, expected in ((prev_month, "1"), (next_month, "1")):
+        pack = await rig.client.get(
+            "/v1/admin/reports/compliance", params={"month": other}, headers=rig.admin_headers("FINANCE")
+        )
+        theirs = _parse(pack.text)
+        assert (theirs["ledger.TEST_CREDIT.count"], theirs["ledger.TEST_CREDIT.santim"]) == (
+            expected,
+            "100",
+        ), other
     assert got["meta.period_start"].endswith("T21:00:00.000Z")
 
 
@@ -315,6 +395,12 @@ async def test_drops_csv_rows_equal_drop_reports(rig: ApiRig) -> None:
         await no_winner_drop(rig),
         (await cancelled_live_drop(rig, bids=2)).drop_id,
     ]
+    async with tx(rig.engine) as conn:  # a product name a spreadsheet would run as a formula (review S3)
+        await conn.execute(
+            text("UPDATE products SET name = '=HYPERLINK(\"https://x/\",\"TV\")' WHERE id = "
+                 "(SELECT product_id FROM drops WHERE id = :d)"),
+            {"d": drops[1]},
+        )  # fmt: skip
     resp = await rig.client.get(
         "/v1/admin/reports/drops", params={"month": month}, headers=rig.admin_headers("OPS")
     )
@@ -327,6 +413,8 @@ async def test_drops_csv_rows_equal_drop_reports(rig: ApiRig) -> None:
         for key, value in report.items():
             if key == "fundingRatio":
                 assert (row[key] == "") == (value is None) and (value is None or float(row[key]) == value)
+            elif isinstance(value, str) and value.startswith("="):
+                assert row[key] == "'" + value, key  # shown as text in a spreadsheet, never run
             else:
                 assert row[key] == ("" if value is None else str(value)), key
 

@@ -16,6 +16,9 @@ from app.shared.schemas import ApiInput, ApiUuid
 Category = Literal["BID", "PAYMENT", "PRIZE", "ACCOUNT", "OTHER"]
 MAX_BIDS = 10
 ALLOWED_CONTROLS = frozenset("\n\r\t")
+# bidi embeddings, overrides and isolates: they make the support console show other text than was sent
+# (security review S8). The zero-width joiner U+200D stays (emoji).
+BIDI_CONTROLS = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 
 
 class SupportCaseIn(ApiInput):
@@ -31,9 +34,10 @@ class SupportCaseIn(ApiInput):
             raise ValueError("the message must not be only spaces")
         for c in message:
             kind = unicodedata.category(c)
-            if (kind == "Cc" and c not in ALLOWED_CONTROLS) or kind == "Cs":
+            if (kind == "Cc" and c not in ALLOWED_CONTROLS) or kind == "Cs" or c in BIDI_CONTROLS:
                 raise ValueError(
-                    "the message must not contain control characters other than line breaks and tabs"
+                    "the message must not contain control characters other than line breaks and tabs, "
+                    "or text-direction controls"
                 )
         return message
 

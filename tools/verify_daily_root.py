@@ -63,7 +63,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         with open(args[0], encoding="utf-8") as f:
             body = json.load(f)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+    # JSONDecodeError, UnicodeDecodeError and a 5000-digit number are ValueErrors; deep nesting recurses
+    except (OSError, ValueError, RecursionError) as exc:
         print(f"FAIL: can't read the file ({type(exc).__name__})")
         return 1
     ok, message = check(body)

@@ -132,6 +132,17 @@ def _cell(value: object) -> str:
     return "" if value is None else str(value)
 
 
+FORMULA_START: Final = ("=", "+", "-", "@", "\t", "\r")
+TEXT_COLUMNS: Final = frozenset({"productName", "winnerHandle"})
+
+
+def _text_cell(value: object) -> str:
+    """A free-text cell a spreadsheet must not run as a formula (security review S3): `'` in front of one that
+    starts like a formula. Numbers aren't text columns, so a negative `netSantim` stays a number."""
+    text_ = _cell(value)
+    return "'" + text_ if text_.startswith(FORMULA_START) else text_
+
+
 def _month(month: str) -> tuple[datetime, datetime]:
     try:
         return addis_month_bounds(month)
@@ -156,7 +167,7 @@ async def drops_csv(conn: AsyncConnection, month: str) -> str:
     rows = []
     for report, ratio in await _month_reports(conn, start, end):
         cells = dict(report, fundingRatio=_ratio_text(ratio))
-        rows.append([_cell(cells[c]) for c in REPORT_COLUMNS])
+        rows.append([(_text_cell if c in TEXT_COLUMNS else _cell)(cells[c]) for c in REPORT_COLUMNS])
     return _csv(REPORT_COLUMNS, rows)
 
 
@@ -178,6 +189,7 @@ async def compliance_csv(conn: AsyncConnection, month: str, contract_version: st
     fund_fees = sum(r["feesCollectedSantim"] for r, _ in reports)
     fund_cost = sum(r["costCountedSantim"] for r, _ in reports)
     tried = int(c.tried)
+    done = await repo.complete(conn, end)
 
     rows: list[tuple[str, str, object]] = [
         ("meta", "month", month),
@@ -185,12 +197,14 @@ async def compliance_csv(conn: AsyncConnection, month: str, contract_version: st
         ("meta", "period_end", iso_ms(end)),
         ("meta", "generated_at", iso_ms(now)),
         ("meta", "contract_version", contract_version),
+        ("meta", "complete", "true" if done else "false"),
         ("drops", "started", int(c.started)),
         *(("drops", f"ended.{s}", sum(1 for r, _ in reports if r["status"] == s)) for s in ENDED_STATUSES),
         ("people", "new_users", int(c.new_users)),
         ("people", "joined_users", int(c.joined)),
         ("people", "bidders", int(c.bidders)),
         ("people", "spenders", len(spends)),
+        ("people", "spenders_net_santim", sum(spends)),
     ]
     for t in LedgerType:
         n, santim = by_type.get(t.value, (0, 0))

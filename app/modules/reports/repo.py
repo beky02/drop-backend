@@ -31,15 +31,17 @@ _BIDS: Final = text(
     "coalesce(sum(fee_santim) FILTER (WHERE paid_with = 'FREE_TOKEN'), 0) AS token_value "
     "FROM bids WHERE drop_id = :d"
 )
-# The drop's fee debits found through the ledger's own references (an entry fee refs the drop, a bid fee refs
-# its bid), and every reversal that points at one of them (B05 money M2: net of dispute refunds too).
+# The drop's fee debits, reached through their links (each registration's `entry_ledger_entry_id`, each
+# bid's `ledger_entry_id`: UNIQUE, so no ledger scan, money review I8) and kept only when the ledger row's own
+# type and reference agree; then every reversal pointing at one of them (B05 money M2: net of disputes too).
 _FEES: Final = text(
     "WITH debits AS ("
-    "  SELECT l.id, l.type, -l.amount_santim AS santim FROM ledger_entries l "
-    "  WHERE l.type = 'ENTRY_FEE_DEBIT' AND l.ref_type = 'REGISTRATION' AND l.ref_id = :d "
+    "  SELECT l.id, l.type, -l.amount_santim AS santim FROM registrations r "
+    "  JOIN ledger_entries l ON l.id = r.entry_ledger_entry_id "
+    "  WHERE r.drop_id = :d AND l.type = 'ENTRY_FEE_DEBIT' AND l.ref_type = 'REGISTRATION' AND l.ref_id = :d "
     "  UNION ALL "
-    "  SELECT l.id, l.type, -l.amount_santim FROM ledger_entries l JOIN bids b ON b.id = l.ref_id "
-    "  WHERE l.type = 'BID_DEBIT' AND l.ref_type = 'BID' AND b.drop_id = :d"
+    "  SELECT l.id, l.type, -l.amount_santim FROM bids b JOIN ledger_entries l ON l.id = b.ledger_entry_id "
+    "  WHERE b.drop_id = :d AND l.type = 'BID_DEBIT' AND l.ref_type = 'BID' AND l.ref_id = b.id"
     "), refunds AS ("
     "  SELECT r.type, r.amount_santim FROM ledger_entries r JOIN debits ON r.reverses_entry_id = debits.id"
     ") SELECT "
@@ -146,6 +148,15 @@ _BREAKS: Final = text(
 _CASES: Final = text(
     "SELECT category, count(*) AS n FROM support_cases WHERE created_at >= :s AND created_at < :e GROUP BY 1"
 )
+# Money review L4: a month is complete once its end + 5 min has passed on the DB clock, no LIVE drop is still
+# due to end in it, and no transaction of this role from before its end is open (the daily root's rule).
+_COMPLETE: Final = text(
+    "SELECT clock_timestamp() >= CAST(:e AS timestamptz) + interval '5 minutes' "
+    "AND NOT EXISTS (SELECT 1 FROM drops WHERE status IN ('LIVE', 'CLOSED') AND deadline_at < :e) "
+    "AND NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
+    "  AND usename = current_user AND backend_type = 'client backend' AND pid <> pg_backend_pid() "
+    "  AND xact_start < :e)"
+)
 _ROOTS: Final = text(
     "SELECT day, root_hash FROM daily_roots WHERE day >= :first AND day < :after ORDER BY day"
 )
@@ -174,6 +185,10 @@ async def breaks(conn: AsyncConnection, start: datetime, end: datetime) -> dict[
 
 async def cases(conn: AsyncConnection, start: datetime, end: datetime) -> dict[str, int]:
     return {str(r.category): int(r.n) for r in await conn.execute(_CASES, {"s": start, "e": end})}
+
+
+async def complete(conn: AsyncConnection, end: datetime) -> bool:
+    return bool((await conn.execute(_COMPLETE, {"e": end})).scalar_one())
 
 
 async def roots(conn: AsyncConnection, first: Any, after: Any) -> list[Row[Any]]:

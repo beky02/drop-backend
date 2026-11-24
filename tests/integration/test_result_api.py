@@ -124,6 +124,16 @@ async def test_cancelled_reason_and_refunds_equal_ledger(rig: ApiRig) -> None:
         expected = await _scalar(rig, _REFUNDED, u=bidder.user_id, d=ran.drop_id)
         assert body["refundedSantim"] == expected >= 1000
         assert isinstance(body["mine"], dict) and body["mine"]["won"] is False
+        # a cancel gives back everything spent (money review L5), found here through what each refund reverses
+        reversed_ = await _scalar(
+            rig,
+            "SELECT coalesce(sum(r.amount_santim), 0) FROM ledger_entries r JOIN ledger_entries d "
+            "ON d.id = r.reverses_entry_id WHERE r.user_id = :u AND ("
+            "(d.type = 'ENTRY_FEE_DEBIT' AND d.ref_id = :d) OR "
+            "(d.type = 'BID_DEBIT' AND d.ref_id IN (SELECT id FROM bids WHERE drop_id = :d)))",
+            u=bidder.user_id, d=ran.drop_id,
+        )  # fmt: skip
+        assert body["refundedSantim"] == body["mine"]["spentSantim"] == reversed_
     assert (await _result(rig, ran.drop_id))["refundedSantim"] is None  # anonymous
 
 

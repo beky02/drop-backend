@@ -144,8 +144,9 @@ def verify_chain(
     rows: Sequence[ChainRow],
 ) -> ChainCheck:
     """A drop's chain from its frozen terms (TDD §8.1): the genesis recomputes from the terms, the seqs run
-    1..n in order, each `prev_hash` is the previous hash, each hash recomputes, and `accepted_at` never goes
-    down (B15: equal times are fine). The first failure is reported; the standalone
+    1..n in order, each `prev_hash` is the previous hash, each hash recomputes, each handle's bids are
+    numbered 1, 2, 3 … (at most 10: `hn` checks 1..10), no bid is before the start, and
+    `accepted_at` never goes down (B15: equal times are fine). The first failure is reported; the standalone
     `tools/verify_hash_chain.py` applies the same rules to the CSV."""
     try:
         expected_genesis = h0(drop_id, start_at_iso, ladder_santim, phases)
@@ -153,7 +154,9 @@ def verify_chain(
         return _fail(0, f"terms are not canonical: {exc}")
     if genesis_hash != expected_genesis:
         return _fail(0, "genesis hash doesn't match the drop's terms")
+    start = datetime.fromisoformat(start_at_iso)
     prev, prev_at = expected_genesis, None
+    per_handle: dict[str, int] = {}
     for index, row in enumerate(rows, start=1):
         if row.seq != index:
             return _fail(index, f"seq {row.seq} where {index} was expected")
@@ -165,7 +168,12 @@ def verify_chain(
             return _fail(index, f"invalid row: {exc}")
         if row.hash != recomputed:
             return _fail(index, "hash doesn't recompute")
+        per_handle[row.handle] = per_handle.get(row.handle, 0) + 1
+        if row.bid_number != per_handle[row.handle]:
+            return _fail(index, "bid_number isn't this handle's next one (each bids 1, 2, 3 … at most 10)")
         at = datetime.fromisoformat(row.accepted_at)
+        if at < start:
+            return _fail(index, "accepted_at is before the drop's start")
         if prev_at is not None and at < prev_at:
             return _fail(index, "accepted_at is earlier than the previous bid's")
         prev, prev_at = recomputed, at
