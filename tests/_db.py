@@ -34,6 +34,9 @@ MIG_DB = "drop_mig"
 
 # Every table except the ones the migration seeds (feature_flags, deployment, notification_cursor).
 DATA_TABLES = (
+    "support_cases",  # B11 (0012)
+    "daily_root_drops",
+    "daily_roots",
     "notifications",  # B10 (0011)
     "notice_fanouts",
     "admin_approvals",
