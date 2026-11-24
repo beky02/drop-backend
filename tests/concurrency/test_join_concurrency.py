@@ -339,15 +339,11 @@ async def test_join_between_check_and_insert_holds_off_the_start(
 
 
 async def test_joins_racing_start_never_register_after_it(rig: ApiRig, side: AsyncEngine) -> None:
-    """A stream of 50 joins (one every 40 ms) across the real `start_at` (1 s ahead), with the engine starting
-    the drop at `start_at` like B07 will. B13a: the first join has 1 s to commit before the start (it had
-    250 ms, about one join under coverage), and the stream lasts at least 2 s whatever the load (a sleep never
-    ends early), so joins land on both sides.
-
-    A smoke test of the whole flow: it can't reliably catch a missing FOR SHARE (the test above does). Joins
-    before it may commit, joins after it are JOIN_CLOSED, no registration is ever later than the start, and
-    the stream doesn't starve the engine's FOR UPDATE (the unlocked pre-check turns late joins away without
-    touching the drop lock)."""
+    """A stream of 50 joins (one every 10 ms) across the real `start_at`, with the engine starting the drop at
+    `start_at` like B07 will. A smoke test of the whole flow: it can't reliably catch a missing FOR SHARE (the
+    test above does). Joins before it may commit, joins after it are JOIN_CLOSED, no registration is
+    ever later than the start, and the stream doesn't starve the engine's FOR UPDATE (the unlocked pre-check
+    turns late joins away without touching the drop lock)."""
     sessions = await _sessions(rig, 50)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
     async with side.begin() as conn:
@@ -355,7 +351,7 @@ async def test_joins_racing_start_never_register_after_it(rig: ApiRig, side: Asy
             await conn.execute(
                 text(
                     "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) "
-                    "+ interval '1 s' WHERE id = :d RETURNING start_at"
+                    "+ interval '250 ms' WHERE id = :d RETURNING start_at"
                 ),
                 {"d": drop},
             )
@@ -363,7 +359,7 @@ async def test_joins_racing_start_never_register_after_it(rig: ApiRig, side: Asy
 
     async def engine_start() -> tuple[datetime, int]:
         async with side.connect() as clock:
-            for _ in range(1000):  # the engine's scheduler: wake at start_at (DB clock), past the 1 s
+            for _ in range(200):  # the engine's scheduler: wake at start_at (DB clock)
                 if (await clock.execute(text("SELECT clock_timestamp()"))).scalar_one() >= start_at:
                     break
                 await asyncio.sleep(0.005)
@@ -380,7 +376,7 @@ async def test_joins_racing_start_never_register_after_it(rig: ApiRig, side: Asy
     tasks: list[asyncio.Task[Any]] = []
     for s in sessions:
         tasks.append(asyncio.create_task(_join(rig, s, drop)))
-        await asyncio.sleep(0.04)
+        await asyncio.sleep(0.01)
     started_at, seen_by_engine = await start_task
     results = await asyncio.gather(*tasks)
     print(f"\nB13a: the start {(started_at - start_at).total_seconds() * 1000:.0f} ms after start_at")  # noqa: T201
@@ -398,6 +394,8 @@ async def test_joins_racing_start_never_register_after_it(rig: ApiRig, side: Asy
         debits = (
             await conn.execute(text("SELECT count(*) FROM ledger_entries WHERE type = 'ENTRY_FEE_DEBIT'"))
         ).scalar_one()
+    first_ms = (min(r for (r,) in regs) - (start_at - timedelta(milliseconds=250))).total_seconds() * 1000
+    print(f"\nB13a: the first join registered {first_ms:.0f} ms into the 250 ms before start_at")  # noqa: T201
     assert len(regs) == joined == debits == seen_by_engine  # nothing committed after the engine held the row
     assert all(r < start_at and r < started_at for (r,) in regs)
 

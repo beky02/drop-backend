@@ -66,6 +66,7 @@ async def _busy_within(
         with pytest.raises(WalletBusyError) as busy:
             await _spend(pay, user, wait_ms)
         took = (time.perf_counter() - began) * 1000
+    print(f"\nwallet wait {wait_ms} ms: busy after {took:.1f} ms")  # noqa: T201 - the margin in timed_in_verify
     if report_as:
         report("wallet_wait", {"took_ms": took}, key=report_as)
     assert (busy.value.status, busy.value.code, busy.value.retry_after) == (503, "INTERNAL", 1)
