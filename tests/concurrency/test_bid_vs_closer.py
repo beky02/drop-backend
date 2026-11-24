@@ -44,6 +44,7 @@ pytestmark = pytest.mark.slow
 BUILD = Path(__file__).resolve().parents[2] / "build"
 BIDDERS = 20
 ROUNDS = 20
+RACE_MS = 600  # each round's deadline, set when its drop is made
 ONE_SECOND_RESET = ((0, 1),)  # a 1 s reset, so an extended round closes soon after
 
 
@@ -177,11 +178,12 @@ async def test_bids_at_t_minus_5ms_race_the_closer(rig: ApiRig, side: AsyncEngin
     rng = random.Random(6)  # noqa: S311 - test timing jitter, not security
     outcomes: list[str] = []
     landed: list[int] = []
+    budget_used: list[float] = []  # B13a: of RACE_MS, what setup and the lead took (the race's margin)
     for _ in range(ROUNDS):
         drop = await live_drop(
             rig.engine,
             phases=ONE_SECOND_RESET,
-            deadline_in=timedelta(milliseconds=600),
+            deadline_in=timedelta(milliseconds=RACE_MS),
             started_ago=timedelta(seconds=1),
         )
         await _register_all(rig.engine, drop, bidders)
@@ -206,6 +208,8 @@ async def test_bids_at_t_minus_5ms_race_the_closer(rig: ApiRig, side: AsyncEngin
                 result = await close_due(side, drop_id)
             return first.closed
 
+        # the deadline was set RACE_MS before T: setup so far, plus the lead still to come, must fit in it
+        budget_used.append(round(time.time() * 1000 - (t_ms - offset - RACE_MS) + lead, 1))
         responses, closed_at_t = await asyncio.gather(burst(), closer())
         await _check_round(rig, drop, t, responses)
         n_accepted = sum(r.status_code == 201 for r in responses)
@@ -223,7 +227,10 @@ async def test_bids_at_t_minus_5ms_race_the_closer(rig: ApiRig, side: AsyncEngin
         lead = min(max(lead + 0.7 * error, 0.0), 500.0)
     BUILD.mkdir(exist_ok=True)
     (BUILD / "bid_race.json").write_text(
-        json.dumps({"rounds": outcomes, "first_decision_minus_T_ms": landed}, indent=1), encoding="utf-8"
+        json.dumps(
+            {"rounds": outcomes, "first_decision_minus_T_ms": landed, "budget_used_ms": budget_used}, indent=1
+        ),
+        encoding="utf-8",
     )
     assert {"closed_at_T", "extended"} <= set(outcomes), (outcomes, landed)  # both orders were exercised
     async with snapshot(rig.engine) as conn:
@@ -231,15 +238,24 @@ async def test_bids_at_t_minus_5ms_race_the_closer(rig: ApiRig, side: AsyncEngin
 
 
 async def test_closer_holds_lock_bids_wait_then_not_live(rig: ApiRig, side: AsyncEngine) -> None:
-    drop = await live_drop(rig.engine, deadline_in=timedelta(milliseconds=300))
+    drop = await live_drop(rig.engine)
     bidders = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 5)
     before = await snapshot_counts(rig.engine, without=("attempts",))
     async with side.connect() as holder:
         await holder.begin()
         await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        # B13a: the deadline comes near only now, under the holder's lock and not yet committed, so the bids'
+        # unlocked pre-check still sees 5 minutes, however long making five bidders took: no race with it
+        await holder.execute(
+            text(
+                "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) "
+                "+ interval '300 milliseconds' WHERE id = :d"
+            ),
+            {"d": drop},
+        )
         tasks = [asyncio.create_task(post_bid(rig.client, b, drop, 1)) for b in bidders]
         await _wait_for_lock_waiters(side, len(bidders))
-        await asyncio.sleep(0.4)  # past the deadline while the bids wait
+        await asyncio.sleep(0.4)  # past the deadline while the bids wait (a sleep never ends early)
         result = await close_in(holder, drop)
         assert result.closed and result.status == "NO_WINNER"
         await holder.commit()

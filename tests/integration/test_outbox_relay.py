@@ -197,5 +197,6 @@ async def test_redis_down_never_delays_closes(app_engine: AsyncEngine, clean_db:
         unpublished = (
             await conn.execute(text("SELECT count(*) FROM outbox WHERE published_at IS NULL"))
         ).scalar_one()
+    print(f"\nB13a: close lags after the deadline (ms) {sorted(lags)}")  # noqa: T201
     assert len(lags) == 5 and max(lags) < 1000, lags
     assert unpublished >= 5  # the events wait for Redis; the closes didn't

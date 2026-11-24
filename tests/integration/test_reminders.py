@@ -151,17 +151,35 @@ async def test_reminders_on_the_db_clock(
     engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet
 ) -> None:
     async with engine.connect() as conn:
-        start = await db_now_ms(conn) + MIN + timedelta(seconds=2)
-    drop = await _drop(engine, "Galaxy A17", start)
+        far = await db_now_ms(conn) + MIN + timedelta(minutes=5)
+    drop = await _drop(engine, "Galaxy A17", far)
     await _people(engine, clean_db, telebirr_keys, drop, 7, "en")
+    # B13a: the drop becomes due only now that its people exist (it had 2 s for them), and the tick runs as
+    # soon as it is due (it ran every 0.5 s against a 1 s window: under 2x)
+    async with tx(engine) as conn:
+        start = (
+            await conn.execute(
+                text(
+                    "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) + :m "
+                    "+ interval '300 milliseconds' WHERE id = :d RETURNING start_at"
+                ),
+                {"m": MIN, "d": drop},
+            )
+        ).scalar_one()
     sms, push, cfg = sink_sms(), mock_push(), config(push=True)
-    for _ in range(12):  # the worker's tick, faster (0.5 s instead of 5 s)
+    for _ in range(200):  # until the 1-minute reminder is due on the DB clock
+        async with engine.connect() as conn:
+            if await db_now_ms(conn) >= start - MIN:
+                break
+        await asyncio.sleep(0.01)
+    for _ in range(12):  # the worker's tick, at once and then faster (0.5 s instead of 5 s)
         await tick(engine, sms, push, cfg)
         if await notification_rows(engine, kind="REMINDER_1M"):
             break
         await asyncio.sleep(0.5)
     rows = await notification_rows(engine, kind="REMINDER_1M")
     assert rows, "the 1-minute reminder never fired"
+    print(f"\nB13a: the reminder {max(r.created_at for r in rows) - (start - MIN)} after it was due")  # noqa: T201
     for row in rows:
         assert start - MIN <= row.created_at <= start - MIN + timedelta(seconds=1)
     assert await notification_rows(engine, kind="REMINDER_15M") == []  # its window had closed

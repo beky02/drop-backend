@@ -19,8 +19,9 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.shared.db import db_now_ms, tx
 from tests._api import ApiRig, start_api, stop_api
-from tests._bidders import live_drop, make_bidders, post_bid
+from tests._bidders import live_drop, make_bidders, post_bid, register
 from tests._db import DbUrls, set_test_flags
 from tests._drops import insert_drop, insert_product
 from tests._engine import running_engine
@@ -72,17 +73,20 @@ async def test_every_server_message_type_is_produced_and_valid(
     rigs: tuple[ApiRig, GatewayRig], ws_schema: dict[str, Any]
 ) -> None:
     api, gw = rigs
+    # B13a: the people and the watcher's socket first. The drops whose events come 4 s after they are made are
+    # made only then, so those 4 s hold the subscriptions alone (they held nine bidders and a socket too).
+    bidders = await make_bidders(api.engine, api.jwt_keys, api.settings, None, 8)
+    (joiner,) = await make_bidders(api.engine, api.jwt_keys, api.settings, None, 1, prefix="Joiner")
+    watcher = await gw.client(await user_claims(api.engine, bidders[0].user_id))  # registered in `hot`: you
     starting = await _scheduled(api, timedelta(seconds=4))  # registered, then started
     postponing = await _scheduled(api, timedelta(minutes=30, seconds=4), min_registrations=2)  # postponed
     hot = await live_drop(api.engine, started_ago=timedelta(seconds=1136))  # phase.soon in ~4 s; bids; pause
+    async with tx(api.engine) as conn:
+        now = await db_now_ms(conn)
+        for bidder in bidders:
+            await register(conn, hot, bidder.user_id, 0, now)
     closing = await live_drop(api.engine, phases=((0, 4),), deadline_in=timedelta(seconds=4))  # closed
     cancelling = await live_drop(api.engine)  # cancelled
-    bidders = await make_bidders(api.engine, api.jwt_keys, api.settings, hot, 8)
-    (joiner,) = await make_bidders(api.engine, api.jwt_keys, api.settings, None, 1, prefix="Joiner")
-
-    watcher = await gw.client(
-        await user_claims(api.engine, bidders[0].user_id)
-    )  # registered in `hot`: gets you
     for drop in (starting, postponing, hot, closing, cancelling):
         assert (await watcher.sub(drop))["type"] == "snapshot"
     assert (await watcher.sub(uuid.uuid4()))["type"] == "error"
