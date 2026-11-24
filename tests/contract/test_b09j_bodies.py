@@ -31,6 +31,15 @@ def _convention(contract: Doc) -> str:
     return _one_line(found)
 
 
+def _version(text: str) -> tuple[int, ...]:
+    """A contract version as numbers: "0.9.0" < "0.10.0" (as text it isn't)."""
+    return tuple(int(part) for part in text.split("."))
+
+
+def test_versions_compare_as_numbers() -> None:
+    assert _version("0.9.0") < _version("0.10.0") < _version("0.10.1") < _version("0.12.1")
+
+
 def _entry(version: str) -> str:
     changelog = (CONTRACTS / "CHANGELOG.md").read_text(encoding="utf-8")
     found = re.search(rf"^## {re.escape(version)} .*?(?=^## |\Z)", changelog, re.MULTILINE | re.DOTALL)
@@ -68,7 +77,7 @@ def test_convention_says_it(contract: Doc) -> None:
 
 def test_changelog_marks_it_for_the_frontend(contract: Doc) -> None:
     version = "0.10.0"  # B09j's entry; later versions add their own
-    assert str(contract["info"]["version"]) >= version
+    assert _version(str(contract["info"]["version"])) >= _version(version)  # B09l finding 5: as numbers
     items = re.split(r"\n(?=- )", _entry(version))
     starts = ("- **A JSON body must be UTF-8 without a byte-order mark.**", "- **What was 400 `VALIDATION`")
     for start in starts:
