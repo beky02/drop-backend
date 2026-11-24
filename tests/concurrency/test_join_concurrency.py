@@ -243,7 +243,6 @@ async def test_many_keys_one_user_one_registration(rig: ApiRig) -> None:
     assert (debits, counters) == (1, 2 * FEE)  # one debit; the day and the month counter each charged once
 
 
-@pytest.mark.xfail(strict=True, reason="B09l finding 1: no join gate yet")
 async def test_second_join_of_a_user_to_a_drop_is_503_at_once(rig: ApiRig, side: AsyncEngine) -> None:
     """B09l (D1 = A): while one join of a user to a drop runs (here the test holds its gate), another join of
     that user to that drop answers 503 + `Retry-After` at once. It never waits for the drop, which the test

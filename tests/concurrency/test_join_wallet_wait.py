@@ -131,12 +131,10 @@ BURST = 20  # one user's join + leave limit per minute (ADR-011): what one accou
 COARSE_BURST_WAIT_MS = 500.0
 
 
-@pytest.mark.xfail(strict=True, reason="B09l finding 1: one user's joins queue on the insert")
 async def test_one_users_joins_hold_the_drop_once(pay: PayRig) -> None:
     await _burst_holds_the_drop_once(pay, COARSE_BURST_WAIT_MS)
 
 
-@pytest.mark.xfail(strict=True, reason="B09l finding 1: one user's joins queue on the insert")
 @pytest.mark.perf
 async def test_one_users_joins_hold_the_drop_once_tight(pay: PayRig) -> None:
     await _burst_holds_the_drop_once(pay, JOIN_GUARD_MS, report_as="join_burst")

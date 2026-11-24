@@ -13,6 +13,11 @@ Join, in TDD §5.5 order:
    already closed answers `JOIN_CLOSED` without touching the drop lock. A closed window never reopens, so this
    is final; without it, a burst of late join attempts at `start_at` keeps share-locking the drop row and
    starves the engine's start (`FOR UPDATE`), as the B05 race test showed;
+1c. the join gate (B09l, D1 = A): `repo.try_lock_join` on (drop, user), never waited for. Held by another join
+   of this user to this drop → 503 + Retry-After at once, nothing charged or stored, the drop never touched.
+   Without it, that user's joins with different keys all share-lock the drop and queue on the INSERT, each
+   spending its own 50 ms on a busy wallet in turn, so the engine's start and the admin commands waited about
+   N × 55 ms (B09c review finding 1);
 2. `drops.lock_for_registration` (`FOR SHARE`; conflicts with the engine's `FOR UPDATE` at start), then read
    the DB clock **after** the lock;
 3. open: SCHEDULED and `registration_opens_at <= now < start_at` (`core.schedule.registration_open`), else
@@ -60,6 +65,8 @@ ACTIVE: Final = "ACTIVE"
 # engine's start and the admin commands wait for), in all: a chain of writers can't renew it. Then 503 +
 # Retry-After, nothing charged or stored.
 JOIN_WALLET_WAIT_MS: Final = 50
+# B09l: the 503 of a join while another join of the same user to the same drop holds the gate
+JOIN_IN_PROGRESS: Final = "another join to this drop is in progress, retry shortly"
 REFUNDED: Final = "REFUNDED"
 
 
@@ -123,6 +130,8 @@ async def join(
     peek = await peek_registration(conn, drop_id)  # no lock: final if closed
     if not _is_open(peek.status, peek.registration_opens_at, peek.start_at, peek.now):
         raise _closed(peek.status, peek.registration_opens_at, peek.now)
+    if not await repo.try_lock_join(conn, drop_id, user_id):  # B09l: one join of a user to a drop at a time
+        raise ProblemError(ErrorCode.INTERNAL, 503, JOIN_IN_PROGRESS, retry_after=1)
     drop = await lock_for_registration(conn, drop_id)
     now = await db_now_ms(conn)  # after the lock (ADR-002); this check is the one that decides
     if not _is_open(drop.status, drop.registration_opens_at, drop.start_at, now):

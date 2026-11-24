@@ -1,7 +1,8 @@
 """SQL for `registrations` (modules/registrations owns the table). Fixed statements only (bandit B608).
 
 Lock order (CLAUDE.md rule 3): the caller holds the drop row (`FOR SHARE`) before any statement here; the
-INSERT takes the registration row; `wallet.spend` then locks the wallet and the spend counters.
+INSERT takes the registration row; `wallet.spend` then locks the wallet and the spend counters. The one
+exception is `try_lock_join`, an advisory lock taken before the drop and never waited for (B09l).
 """
 
 from __future__ import annotations
@@ -13,6 +14,11 @@ from typing import Any, Final
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+# B09l (D1 = A): one join of a user to a drop at a time, in its own two-int advisory space ("JN"). A try:
+# it never waits, so it can't queue joins (each holding a connection) or take part in a deadlock. The same
+# `hashtext` collisions as the idempotency and top-up locks: a rare false "in progress" between two pairs.
+JOIN_LOCK_NS: Final = 0x4A4E
+_TRY_LOCK_JOIN: Final = text("SELECT pg_try_advisory_xact_lock(:ns, hashtext(:k))")
 # `registered_at` is the decision time (the DB clock read after the drop lock), not the INSERT's own clock, so
 # "registered before the start" holds exactly: every row has registered_at < drops.start_at.
 _INSERT: Final = text(
@@ -67,6 +73,13 @@ _STATS: Final = text(
     "SELECT drop_id, count(*) AS n, coalesce(sum(entry_fee_santim + spent_santim), 0) AS fees "
     "FROM registrations WHERE drop_id = ANY(:ids) AND status = 'ACTIVE' GROUP BY drop_id"
 )
+
+
+async def try_lock_join(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    """The join gate (B09l): True if this transaction now holds it (until it ends), False if another join of
+    this user to this drop holds it. Take it before the drop lock."""
+    params = {"ns": JOIN_LOCK_NS, "k": f"{drop_id}:{user_id}"}
+    return bool((await conn.execute(_TRY_LOCK_JOIN, params)).scalar_one())
 
 
 async def insert(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, at: datetime) -> bool:
