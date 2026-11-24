@@ -26,6 +26,7 @@ bound against the worst seen under a loaded `make verify`; it must be at least 4
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import re
 import sys
@@ -49,9 +50,10 @@ INTERVAL: Final = re.compile(
     r"interval\s+'[^']*?\b\d+(\.\d+)?\s*(ms|msecs?|milliseconds?|s|secs?|seconds?)\b[^']*'", re.IGNORECASE
 )
 MARGIN: Final = 4.0
+MAIN: Final = re.compile(r"""^if __name__ == ["']__main__["']:""", re.MULTILINE)
 MODULE: Final = "<module>"
 
-Kind = Literal["bound", "guard", "race", "scaled", "data", "measures", "perf-only"]
+Kind = Literal["bound", "guard", "race", "scaled", "data", "server", "measures", "perf-only"]
 WITH_NUMBERS: Final = frozenset({"bound", "guard", "race"})
 
 
@@ -72,6 +74,8 @@ class Timed:
     - `race`: a deadline the test's outcome races.
     - `scaled`: the bound is computed from a measured time, so slowness can only lower what it counts.
     - `data`: a clock read used as a value (a token's `exp`, an offset); nothing is bounded.
+    - `server`: a timeout the app itself applies, given as production gives it (a lock timeout, an adapter's
+      HTTP timeout): a server-side bound, which B13a (D2 = A) leaves to B13b.
     - `measures`: a helper that returns a measurement; each caller outside `perf` must be listed itself.
     - `perf-only`: reached from `perf` tests only (a load client run as a process, a perf test's helper).
 
@@ -179,16 +183,46 @@ def _names(rel: str, tree: ast.Module, modules: Collection[str]) -> _Names:
     return names
 
 
-def _script_refs(value: str, modules: Collection[str]) -> set[str]:
-    return {path for path in modules if PurePosixPath(path).name in value and not path.endswith("__.py")}
+def _script_refs(value: str, scripts: Collection[str]) -> set[str]:
+    """A script of ours (a file with a `__main__` guard) named by its file name in a string."""
+    return {path for path in scripts if PurePosixPath(path).name in value}
+
+
+def _dotted_script_refs(node: ast.AST, scripts: Collection[str]) -> set[str]:
+    """A script run as a module: `"-m", "tests.concurrency._client"` among a call's arguments or in a list."""
+    items = (
+        node.elts
+        if isinstance(node, ast.List | ast.Tuple)
+        else node.args
+        if isinstance(node, ast.Call)
+        else []
+    )
+    found: set[str] = set()
+    for flag, name in itertools.pairwise(items):
+        if isinstance(flag, ast.Constant) and flag.value == "-m" and isinstance(name, ast.Constant):
+            found |= {path for path in scripts if _module_of(path) == name.value}
+    return found
+
+
+def _locals(nodes: list[ast.AST]) -> set[str]:
+    """Parameters and assigned names: a local `flood` is not the module's `flood()`."""
+    return {n.arg for n in nodes if isinstance(n, ast.arg)} | {
+        n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+    }
 
 
 def _refs(
-    nodes: list[ast.AST], rel: str, names: _Names, cls: str | None, modules: Collection[str]
+    nodes: list[ast.AST],
+    rel: str,
+    names: _Names,
+    cls: str | None,
+    scripts: Collection[str],
+    local: set[str] | frozenset[str] = frozenset(),
 ) -> set[str]:
     refs: set[str] = set()
     for node in nodes:
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+        refs |= _dotted_script_refs(node, scripts)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in local:
             if node.id in names.imported:
                 refs.add(names.imported[node.id])
             elif node.id in names.functions:
@@ -205,7 +239,7 @@ def _refs(
             and isinstance(node.value, str)
             and id(node) not in names.docstrings
         ):
-            refs |= _script_refs(node.value, modules)
+            refs |= _script_refs(node.value, scripts)
     return refs
 
 
@@ -310,14 +344,18 @@ def _module_level(tree: ast.Module) -> list[ast.AST]:
     return nodes
 
 
-def scan_source(rel: str, source: str, modules: Collection[str] = ()) -> dict[str, Found]:
-    """Every function, method and the module scope of one file, timed or not (callers need the untimed)."""
+def scan_source(
+    rel: str, source: str, modules: Collection[str] = (), scripts: Collection[str] | None = None
+) -> dict[str, Found]:
+    """Every function, method and the module scope of one file, timed or not (callers need the untimed).
+    `modules`: our modules' paths, for imports; `scripts`: those run as processes (default: all of them)."""
     tree = ast.parse(source)
     names = _names(rel, tree, modules)
+    scripts = modules if scripts is None else scripts
     for stmt in tree.body:  # module constants carry their refs to the functions that use them
         if isinstance(stmt, ast.Assign | ast.AnnAssign) and stmt.value is not None:
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            refs = frozenset(_refs(list(ast.walk(stmt.value)), rel, names, None, modules))
+            refs = frozenset(_refs(list(ast.walk(stmt.value)), rel, names, None, scripts))
             for target in targets:
                 if isinstance(target, ast.Name) and refs:
                     names.constants[target.id] = refs
@@ -329,7 +367,7 @@ def scan_source(rel: str, source: str, modules: Collection[str] = ()) -> dict[st
             f"{rel}::{name}",
             perf,
             frozenset(_hits(nodes, names)),
-            frozenset(_refs(nodes, rel, names, cls, modules)),
+            frozenset(_refs(nodes, rel, names, cls, scripts, set() if name == MODULE else _locals(nodes))),
         )
 
     for stmt in tree.body:
@@ -353,11 +391,11 @@ def scan_source(rel: str, source: str, modules: Collection[str] = ()) -> dict[st
 def scan_tree(root: Path) -> dict[str, Found]:
     """Every `.py` file under `root/tests`, `tests/meta` included."""
     files = sorted((root / "tests").rglob("*.py"))
-    modules = frozenset(path.relative_to(root).as_posix() for path in files)
+    sources = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8") for path in files}
+    scripts = frozenset(rel for rel, text in sources.items() if MAIN.search(text))
     found: dict[str, Found] = {}
-    for path in files:
-        rel = path.relative_to(root).as_posix()
-        found.update(scan_source(rel, path.read_text(encoding="utf-8"), modules))
+    for rel, text in sources.items():
+        found.update(scan_source(rel, text, frozenset(sources), scripts))
     return found
 
 

@@ -200,12 +200,24 @@ def test_refs_follow_same_module_and_self_calls() -> None:
 
 def test_a_script_is_found_by_its_file_name() -> None:
     found = _found(
-        'from pathlib import Path\nCLIENT = Path(__file__).with_name("_flood_client.py")\n'
+        'from pathlib import Path\nCLIENT = Path(__file__).with_name("_some_client.py")\n'
         "def _flood(run):\n    run(CLIENT)\n",
         rel="tests/concurrency/test_flood.py",
-        modules=("tests/concurrency/_flood_client.py",),
+        modules=("tests/concurrency/_some_client.py",),
     )
-    assert "tests/concurrency/_flood_client.py" in found["_flood"].refs
+    assert "tests/concurrency/_some_client.py" in found["_flood"].refs
+
+
+def test_a_script_is_found_by_its_dotted_name() -> None:
+    src = 'def _spawn(run):\n    run(["python", "-m", "tests.concurrency._some_client"])\n'
+    found = _found(src, rel="tests/concurrency/test_x.py", modules=("tests/concurrency/_some_client.py",))
+    assert "tests/concurrency/_some_client.py" in found["_spawn"].refs
+
+
+def test_a_parameter_shadows_a_module_function() -> None:
+    found = _found("def flood():\n    pass\ndef check(flood):\n    flood.get('x')\ndef use():\n    flood()\n")
+    assert f"{REL}::flood" not in found["check"].refs
+    assert f"{REL}::flood" in found["use"].refs
 
 
 # ---------------------------------------------------------------- the checks against the list
@@ -236,6 +248,8 @@ def test_unlisted_and_stale_are_problems() -> None:
         (Timed("race", "only a bound", 500.0), True),
         (Timed("data", "a value, but with numbers", 1.0, 0.1), True),
         (Timed("scaled", "the bound grows with the measured time"), False),
+        (Timed("server", "the app's own lock timeout"), False),
+        (Timed("server", "with numbers it doesn't have", 5000.0, 10.0), True),
     ],
 )
 def test_margins_are_at_least_4x(entry: Timed, bad: bool) -> None:

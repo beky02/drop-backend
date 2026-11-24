@@ -229,6 +229,7 @@ async def _busy_wallet_is_503(pay: PayRig, guard_ms: float, report_as: str | Non
                 await asyncio.sleep(0.01)  # between its attempts
                 accepted = await _bid(pay, rival, drop)
                 refused = await theirs
+    print(f"\nB13a: the rival's longest drop wait {max(waits, default=0.0):.1f} ms")  # noqa: T201
     if report_as:
         report("wallet_wait", {"max_ms": max(waits, default=0.0)}, key=report_as)
     assert accepted.status_code == 201, accepted.text

@@ -124,10 +124,6 @@ def _problems() -> dict[str, list[str]]:
     return timing_scan.problems(found, TIMED)
 
 
-_UNTIL_LISTED = pytest.mark.xfail(strict=True, reason="B13a: the list isn't filled in yet")
-
-
-@_UNTIL_LISTED
 def test_timing_outside_perf_is_listed() -> None:
     assert _problems()["unlisted"] == [], "timed in make verify, not in tests/meta/timed_in_verify.py"
 

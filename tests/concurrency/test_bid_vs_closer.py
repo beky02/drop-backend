@@ -44,7 +44,8 @@ pytestmark = pytest.mark.slow
 BUILD = Path(__file__).resolve().parents[2] / "build"
 BIDDERS = 20
 ROUNDS = 20
-RACE_MS = 600  # each round's deadline, set when its drop is made
+# each round's deadline, set when its drop is made (B13a: was 600; setup + lead took up to 164 ms of it)
+RACE_MS = 1000
 ONE_SECOND_RESET = ((0, 1),)  # a 1 s reset, so an extended round closes soon after
 
 

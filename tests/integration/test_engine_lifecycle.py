@@ -371,7 +371,9 @@ async def test_close_at_safety_stop(rig: ApiRig) -> None:
     assert (await post_bid(rig.client, a, drop, 1)).status_code == 201
     row = await _row(rig.engine, drop)
     assert row.deadline_at == row.started_at + timedelta(seconds=3)  # still capped
-    await wait_until(lambda: _closes(rig.engine, drop), within=10, what="the close at the safety stop")
+    await wait_until(
+        lambda: _closes(rig.engine, drop), within=20, what="the close at the safety stop"
+    )  # ~3 s planned
     assert await _status(rig.engine, drop) == "AWARDED"
 
 
@@ -424,7 +426,9 @@ async def test_every_transition_audited(rig: ApiRig, clean_db: DbUrls) -> None:
         rig.engine, start_in=timedelta(seconds=1), phases=SHORT, entry_fee_santim=0, min_registrations=0
     )
     async with running_engine(clean_db) as eng:
-        await wait_until(lambda: _is(rig.engine, drop, "NO_WINNER"), within=10, what="start and close")
+        await wait_until(
+            lambda: _is(rig.engine, drop, "NO_WINNER"), within=20, what="start and close"
+        )  # ~3 s planned
     audit = await _audit(rig.engine, drop)
     assert [(r.actor_type, r.action) for r in audit] == [
         ("ENGINE", "drop.funding_gate"),
