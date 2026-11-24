@@ -31,7 +31,9 @@ Prove the system meets TDD §10 targets and is safe to pilot.
     `--no-proxy-headers` and the app reads the header, ADR-011). Tune the ADR-011 limits under load; during a
     Redis outage each process limits on its own (N processes → N× a limit).
   - Wire `app.modules.bids.interface.add_observer` to OpenTelemetry (lock wait, hold, tx time, rejections per
-    code).
+    code). B09l: one `BidTimings` per try; bid latency panels use `request_ms` (earlier tries and pauses
+    included), not `tx_ms`. Alert on the `BUSY` rate and on `RETRY_LIMITED` (the per-user bid limit refused a
+    busy bid's retry), with no per-user labels.
   - The rate-limit items ADR-011 defers: failure-counted login limits per IP, a per-IP share of the telebirr
     in-flight cap, answering NOT_REGISTERED without the drop lock, a single half-open Redis probe.
   - Money hardening (B06 money review L4): a `BEFORE INSERT` trigger on `bids` checking the debit/token link
