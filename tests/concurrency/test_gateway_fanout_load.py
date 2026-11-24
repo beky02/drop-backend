@@ -51,6 +51,7 @@ from tests._api import start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
+from tests._perf import report as perf_report
 
 pytestmark = [pytest.mark.slow, pytest.mark.perf]  # B13: make perf, without coverage
 
@@ -433,8 +434,7 @@ async def test_5000_sockets_50_bids_per_s_p95_under_1s(
         "problems": problems[:20],
         "criterion_p95_ms": CRITERION_P95_MS,
     }
-    BUILD.mkdir(exist_ok=True)
-    (BUILD / "gateway_fanout.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    perf_report("gateway_fanout", report)
     print("\ngateway fan-out:", json.dumps(report))  # noqa: T201 - the numbers go into the report
 
     assert statuses["201"] == last, statuses  # every paced bid was accepted

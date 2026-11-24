@@ -14,8 +14,6 @@ import pytest
 
 from tools import perf
 
-_NEW = pytest.mark.xfail(strict=True, reason="B13a: the tool isn't changed yet")
-
 ID_KEPT = "tests/concurrency/test_x.py::test_kept"
 ID_NEW = "tests/concurrency/test_y.py::test_new"
 ID_TIGHT = "tests/concurrency/test_x.py::test_old_tight[1-2]"
@@ -99,7 +97,6 @@ def test_refuses_on_battery(tmp_path: Path) -> None:
     assert _tool(tmp_path, _never, power="battery").run(ab=None, rounds=1) == 2
 
 
-@_NEW
 def test_marks_results_above_load_4(tmp_path: Path) -> None:
     runs = Runs()
     assert _tool(tmp_path, runs, loads=[5.0]).run(ab=None, rounds=1) == 0
@@ -107,7 +104,6 @@ def test_marks_results_above_load_4(tmp_path: Path) -> None:
     assert written["loaded"] is True and written["load"] == 5.0 and written["power"] == "ac"
 
 
-@_NEW
 def test_load_is_sampled_per_run(tmp_path: Path) -> None:
     """L3: before and after each run; a run is loaded on its own maximum."""
     runs = Runs()
@@ -123,7 +119,6 @@ def test_load_is_sampled_per_run(tmp_path: Path) -> None:
     assert _record(tmp_path)["loaded"] is True
 
 
-@_NEW
 def test_never_passes_cov(tmp_path: Path) -> None:
     runs = Runs()
     _tool(tmp_path, runs).run(ab="main", rounds=2)
@@ -133,7 +128,6 @@ def test_never_passes_cov(tmp_path: Path) -> None:
         assert argv[argv.index("no:cov") - 1] == "-p", argv  # L4: the plugin is off, not just unused
 
 
-@_NEW
 def test_merges_build_json(tmp_path: Path) -> None:
     runs = Runs()
     stale = tmp_path / "tree" / "build"
@@ -147,7 +141,6 @@ def test_merges_build_json(tmp_path: Path) -> None:
     assert "old" not in written["runs"][0]["results"]  # type: ignore[index]
 
 
-@_NEW
 def test_ab_order_is_abba(tmp_path: Path) -> None:
     runs = Runs()
     assert _tool(tmp_path, runs).run(ab="main", rounds=3) == 0
@@ -155,7 +148,6 @@ def test_ab_order_is_abba(tmp_path: Path) -> None:
     assert order == ["ref", "tree", "tree", "ref", "ref", "tree", "tree"]  # the last: the tree-only ids
 
 
-@_NEW
 def test_both_arms_run_the_same_ids(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     runs = Runs()
     _tool(tmp_path, runs).run(ab="main", rounds=2)
@@ -165,7 +157,6 @@ def test_both_arms_run_the_same_ids(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert "tx_ms.p95" in shown and "main" in shown and "not in main" in shown
 
 
-@_NEW
 def test_tree_only_ids_run_apart_after_the_ab(tmp_path: Path) -> None:
     runs = Runs()
     _tool(tmp_path, runs).run(ab="main", rounds=2)
@@ -174,7 +165,6 @@ def test_tree_only_ids_run_apart_after_the_ab(tmp_path: Path) -> None:
     assert [r["tree"] for r in _record(tmp_path)["runs"]][-1] == "working-only"  # type: ignore[attr-defined]
 
 
-@_NEW
 def test_tight_ids_map_to_old_names_on_an_older_ref(tmp_path: Path) -> None:
     runs = Runs()
     _tool(tmp_path, runs, ids=[ID_TIGHT]).run(ab="old", rounds=1)
@@ -184,7 +174,6 @@ def test_tight_ids_map_to_old_names_on_an_older_ref(tmp_path: Path) -> None:
     assert _ids(tree_argv) == [ID_TIGHT]
 
 
-@_NEW
 def test_the_tight_name_wins_where_the_ref_has_it(tmp_path: Path) -> None:
     runs = Runs()
     source = "async def test_old() -> None: ...\nasync def test_old_tight() -> None: ...\n"
@@ -192,7 +181,6 @@ def test_the_tight_name_wins_where_the_ref_has_it(tmp_path: Path) -> None:
     assert _ids(runs.calls[0][0]) == [ID_TIGHT]
 
 
-@_NEW
 def test_headline_has_max_and_bid_ms() -> None:
     shown = perf.headline(
         {
@@ -209,7 +197,6 @@ def test_headline_has_max_and_bid_ms() -> None:
     }
 
 
-@_NEW
 def test_tests_without_numbers_are_named(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     runs = Runs()  # tags only the first id it ran
     _tool(tmp_path, runs, ids=[ID_KEPT, "tests/concurrency/test_x.py::test_old"]).run(ab=None, rounds=1)
@@ -218,13 +205,11 @@ def test_tests_without_numbers_are_named(tmp_path: Path, capsys: pytest.CaptureF
     assert "no numbers: test_kept" not in out
 
 
-@_NEW
 def test_every_test_with_numbers_names_none(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _tool(tmp_path, Runs(tag_all=True)).run(ab=None, rounds=1)
     assert "no numbers" not in capsys.readouterr().out
 
 
-@_NEW
 def test_outcome_per_test_from_junit(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     runs = Runs(code=1, failed=frozenset({"test_new"}))
     assert _tool(tmp_path, runs).run(ab=None, rounds=1) == 1
@@ -234,31 +219,26 @@ def test_outcome_per_test_from_junit(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert "test_new" in out and "FAILED" in out
 
 
-@_NEW
 def test_a_failed_run_fails_the_tool(tmp_path: Path) -> None:
     assert _tool(tmp_path, Runs(code=1)).run(ab=None, rounds=1) == 1
 
 
 # ---------------------------------------------------------------- L1: collection
-@_NEW
 def test_collect_fails_on_a_pytest_error() -> None:
     with pytest.raises(perf.PerfError, match="exit 2"):
         perf.parse_collected(2, "tests/x.py::test_a\nERROR collecting tests/y.py\n")
 
 
-@_NEW
 def test_collect_fails_when_it_finds_nothing() -> None:
     with pytest.raises(perf.PerfError, match="no perf tests"):
         perf.parse_collected(5, "no tests ran\n")
 
 
-@_NEW
 def test_collect_reads_the_node_ids() -> None:
     out = "tests/x.py::test_a\ntests/x.py::test_b[1-2]\n\n2 tests collected in 0.1s\n"
     assert perf.parse_collected(0, out) == ["tests/x.py::test_a", "tests/x.py::test_b[1-2]"]
 
 
-@_NEW
 def test_an_empty_selection_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="would run every test"):
         perf.pytest_argv([], tmp_path / "junit.xml")

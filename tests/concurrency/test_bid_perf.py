@@ -44,6 +44,7 @@ from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
+from tests._perf import report as perf_report
 
 pytestmark = [pytest.mark.slow, pytest.mark.perf]  # B13: make perf, without coverage
 
@@ -164,8 +165,7 @@ async def test_bid_tx_p95_under_5ms_at_200_per_s(
         "criterion_met": False,
     }
     report["criterion_met"] = report["tx_ms"]["p95"] < CRITERION_P95_MS
-    BUILD.mkdir(exist_ok=True)
-    (BUILD / "bid_perf.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+    perf_report("bid_perf", report)
     print("\nbid perf:", json.dumps(report))  # noqa: T201 - the numbers go into the report
 
     assert statuses["201"] == i, statuses  # every paced bid was accepted (no stale numbers, no leaders)
@@ -218,7 +218,6 @@ async def test_bid_http_p95_reported(
     finally:
         await stop_api(rig, lifespan)
     summary = _summary(latencies)
-    BUILD.mkdir(exist_ok=True)
-    (BUILD / "bid_http_perf.json").write_text(json.dumps({"bids": i, "http_ms": summary}, indent=1), "utf-8")
+    perf_report("bid_http_perf", {"bids": i, "http_ms": summary})
     print("\nbid http:", summary)  # noqa: T201
     assert summary["p95"] < HTTP_P95_GUARD_MS

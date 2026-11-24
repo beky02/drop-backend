@@ -10,7 +10,6 @@ import pytest
 
 from tests import _perf
 
-pytestmark = pytest.mark.xfail(strict=True, reason="B13a: not built yet")
 
 
 def _read(build: Path, name: str) -> dict[str, object]:
