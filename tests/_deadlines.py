@@ -150,7 +150,10 @@ def _wrap_bounded(owner: Any, name: str, default_s: float | None) -> None:
 
 
 def _wrap_helpers() -> None:
-    from tests import _bidders, _engine, _gateway
+    from tests import _bidders
+
+    _wrap_bid_races(_bidders)  # first: a helper module may take `post_bid` by name when it is imported
+    from tests import _engine, _gateway
 
     _wrap_bounded(_engine, "wait_until", None)  # `within` is required
     _wrap_bounded(_gateway.LiveClient, "wait_for", 10.0)
@@ -164,7 +167,6 @@ def _wrap_helpers() -> None:
         return coro if site is None else _timed(coro, site, 5.0)  # `open_timeout=5`
 
     _gateway.LiveClient.open = classmethod(open_)  # type: ignore[method-assign, assignment]
-    _wrap_bid_races(_bidders)
 
 
 def _iso_s(value: str) -> float:
