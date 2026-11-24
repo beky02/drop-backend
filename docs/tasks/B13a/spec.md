@@ -1,8 +1,7 @@
 # B13a — The gate: what B13's review found
 
-**Status:** listed from B13's `concurrency-clock` review (one pass, 23 Nov 2026, on `4314c1d..task/B13`). Not
-approved yet. The user chose to list the high and medium findings here and move on: none is a launch blocker. B13's
-criterion 2 is not met until H1, H2, M1 and M2 are done.
+**Status:** done 24 Nov 2026 ([plan](plan.md), [report](report.md)): all six criteria met, which also meets
+B13's criterion 2. Listed first from B13's `concurrency-clock` review (one pass, 23 Nov 2026, on `4314c1d..task/B13`).
 **Depends on:** B13
 **Blocks:** nothing by itself. Until it lands, `make verify` can go red on H2 under load, and `make perf AB=main` is
 not a fair A/B (M3).
