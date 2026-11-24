@@ -82,6 +82,7 @@ async def test_join_wallet_wait_is_a_true_50_ms_under_a_chain_tight(
     """B09l finding 4: the guard (50 + 25 ms) stays as it is; the report says which part of the hold grew, the
     wallet wait (the join's `spend`) or the rest."""
     spends: list[float] = []
+
     async def timed_spend(*args: Any, **kwargs: Any) -> Any:
         began = time.perf_counter()
         try:
