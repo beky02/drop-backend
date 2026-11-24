@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import UTC, date, datetime, timedelta
+
 import pytest
 
-from app.core.reports import funding_ratio_x10000, share_bp, top_share_bp
+from app.core.limits import addis_date
+from app.core.reports import (
+    addis_day_bounds,
+    addis_month_bounds,
+    funding_ratio_x10000,
+    month_days,
+    share_bp,
+    top_share_bp,
+)
 
 
 @pytest.mark.parametrize(
@@ -79,3 +89,33 @@ def test_top_share_spends_are_positive_ints(bad: list[object]) -> None:
 def test_top_share_percent_range(percent: int) -> None:
     with pytest.raises(ValueError):
         top_share_bp([1], percent)
+
+
+# ---------------------------------------------------------------- Addis periods
+def test_addis_day_bounds_are_21_utc() -> None:
+    start, end = addis_day_bounds(date(2026, 12, 1))
+    assert start == datetime(2026, 11, 30, 21, 0, tzinfo=UTC)
+    assert end == datetime(2026, 12, 1, 21, 0, tzinfo=UTC)
+    assert addis_date(start) == date(2026, 12, 1) and addis_date(end) == date(2026, 12, 2)
+
+
+def test_addis_month_bounds() -> None:
+    assert addis_month_bounds("2026-12") == (
+        datetime(2026, 11, 30, 21, 0, tzinfo=UTC),
+        datetime(2026, 12, 31, 21, 0, tzinfo=UTC),
+    )
+    assert addis_month_bounds("2026-02")[1] - addis_month_bounds("2026-02")[0] == timedelta(days=28)
+    assert addis_month_bounds("2099-12")[1] == datetime(2099, 12, 31, 21, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    "bad", ["2026-13", "2026-00", "1999-12", "2100-01", "2026-1", "26-01", "2026-01-01", 202601]
+)
+def test_addis_month_bounds_refuses(bad: object) -> None:
+    with pytest.raises(ValueError):
+        addis_month_bounds(bad)  # type: ignore[arg-type]
+
+
+def test_month_days() -> None:
+    assert month_days("2026-02") == [date(2026, 2, d) for d in range(1, 29)]
+    assert len(month_days("2028-02")) == 29

@@ -9,6 +9,10 @@ B10: `notifications_tick` every 5 s (reminders, the `drops` topic read from the 
 (leases, row locks, the cursor's SKIP LOCKED). arq's `unique` keys a cron run by its scheduled time, so it
 does not stop a slow run from overlapping the next one (B10 concurrency review M2).
 
+B11: `publish_daily_roots` every 5 minutes (and at startup): each past Addis day's root once it is due, from
+00:05 Addis the next day (plan D2). A published day never changes, so a run that overlaps another or repeats
+is harmless (an advisory lock, then the day's PRIMARY KEY).
+
 B09 payments (ADR-015, ADR-016): reconciliation (every minute), credits of payments waiting for room (every
 10 s) and the daily settlement reconcile. Each is safe to overlap (leases, row locks), and nothing is enqueued
 from a request: if Redis stops, the rows wait. No job can pay out.
@@ -41,6 +45,7 @@ from app.modules.invariants.interface import check_all, report
 from app.modules.notifications.interface import NotifyConfig
 from app.modules.notifications.interface import fan_out as notify_fan_out
 from app.modules.notifications.interface import send as notify_send
+from app.modules.public_log.interface import publish_daily_roots as publish_roots
 from app.modules.topups.interface import credit_waiting, reconcile, settle_accounts, watch_unverified
 from app.shared.config import get_settings
 from app.shared.db import assert_deployment_env, create_engine, db_now_ms, snapshot, tx
@@ -275,6 +280,29 @@ async def purge_claim_contacts(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -
 NOTIFY_POOL = 4  # the tick runs one step at a time and never holds a connection while it sends
 
 
+async def publish_daily_roots(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """B11: publish every Addis day that is due (TDD §8.1: at 00:05), as the app role, with its own two
+    connections (the advisory lock and the day's transaction). Logs days and drop ids only."""
+    engine = create_engine(
+        get_settings().database_url,
+        pool_size=2,
+        max_overflow=0,
+        server_settings={"statement_timeout": PAYMENTS_STATEMENT_TIMEOUT_MS},
+    )
+    try:
+        run = await publish_roots(engine)
+    finally:
+        await engine.dispose()
+    if run.published or run.bad_drops:
+        log.info(
+            "daily_roots_run",
+            published=[d.isoformat() for d in run.published],
+            waiting=None if run.waiting is None else run.waiting.isoformat(),
+            reason=run.reason,
+        )
+    return len(run.published)
+
+
 async def startup(ctx: dict[str, Any]) -> None:
     settings = get_settings()
     configure_logging(settings.log_level, settings.log_json)
@@ -345,6 +373,7 @@ class WorkerSettings:
         send_notifications,
         forfeit_expired_claims,
         purge_claim_contacts,
+        publish_daily_roots,
     ]
     cron_jobs: ClassVar[list[Any]] = [
         cron(heartbeat, second={0}, run_at_startup=True),
@@ -377,6 +406,16 @@ class WorkerSettings:
         cron(forfeit_expired_claims, second={30}, unique=True, timeout=120, max_tries=1),
         # 04:10 Africa/Addis_Ababa
         cron(purge_claim_contacts, hour={1}, minute={10}, second={0}, unique=True, timeout=600, max_tries=1),
+        # B11: every 5 minutes; a day is due from 00:05 Africa/Addis_Ababa (21:05 UTC) the next day
+        cron(
+            publish_daily_roots,
+            minute=set(range(0, 60, 5)),
+            second={0},
+            run_at_startup=True,
+            unique=True,
+            timeout=300,
+            max_tries=1,
+        ),
     ]
     job_serializer = serialize_job
     job_deserializer = deserialize_job

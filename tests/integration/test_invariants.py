@@ -459,7 +459,8 @@ async def test_detects_bid_fee_off_the_ladder(
         "UPDATE drops SET fee_ladder_santim[1] = fee_ladder_santim[1] + 100 WHERE id = :d",
         {"d": seeded.drops["live"]},
     )
-    assert set(await _kinds(readonly_engine)) == {"bid_fee_wrong"}
+    # B11: the ladder is hashed into the genesis, so the public verifier would fail too
+    assert set(await _kinds(readonly_engine)) == {"bid_fee_wrong", "genesis_mismatch"}
 
 
 async def test_detects_registration_spent_mismatch(

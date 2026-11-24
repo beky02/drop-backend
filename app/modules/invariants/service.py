@@ -16,8 +16,11 @@ from typing import Final, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.hashchain import hn, iso_ms
+from app.core.clock import Phase
+from app.core.hashchain import daily_root, h0, hn, iso_ms
+from app.core.money import Santim
 from app.modules.audit.interface import verify_chain
+from app.modules.public_log.interface import day_drops
 from app.shared.logging import get_logger
 
 Severity = Literal["error", "warning"]
@@ -434,6 +437,63 @@ async def _bid_chain(conn: AsyncConnection) -> list[str]:
     return sorted(bad)
 
 
+async def _genesis(conn: AsyncConnection) -> list[str]:
+    """B11: drops whose `genesis_hash` isn't `h0` of their frozen terms (start, ladder, phases): the public
+    verifier, which recomputes it from `GET /drops/{dropId}`, would fail on every row."""
+    rows = await conn.execute(
+        text(
+            "SELECT id, start_at, fee_ladder_santim, phases, genesis_hash FROM drops "
+            "WHERE genesis_hash IS NOT NULL"
+        )
+    )
+    bad: list[str] = []
+    for drop_id, start_at, ladder, phases, genesis in rows:
+        try:
+            expected = h0(
+                str(drop_id),
+                iso_ms(start_at),
+                tuple(Santim(int(f)) for f in ladder),
+                tuple(Phase(int(p["from_s"]), int(p["reset_s"])) for p in phases),
+            )
+        except (TypeError, ValueError, KeyError):
+            expected = None
+        if expected != bytes(genesis).hex():
+            bad.append(str(drop_id))
+    return bad
+
+
+async def _daily_roots(conn: AsyncConnection) -> list[str]:
+    """B11: published days (YYYY-MM-DD) whose root doesn't hold: it doesn't recompute from its listed final
+    hashes, `drop_count` isn't the number listed, a listed hash isn't its drop's head any more, or the drops
+    that ended that day (`public_log.day_drops`) aren't exactly the ones listed."""
+    roots = (
+        await conn.execute(text("SELECT day, root_hash, drop_count FROM daily_roots ORDER BY day"))
+    ).all()
+    listed: dict[object, list[tuple[str, str, str | None]]] = {r.day: [] for r in roots}
+    for day, drop_id, final, head in await conn.execute(
+        text(
+            "SELECT r.day, r.drop_id, r.final_hash, coalesce(d.last_bid_hash, d.genesis_hash) "
+            "FROM daily_root_drops r JOIN drops d ON d.id = r.drop_id"
+        )
+    ):
+        listed.setdefault(day, []).append(
+            (str(drop_id), bytes(final).hex(), None if head is None else bytes(head).hex())
+        )
+    bad: list[str] = []
+    for day, root_hash, count in roots:
+        entries = listed[day]
+        try:
+            ok = daily_root([final for _, final, _ in entries]) == bytes(root_hash).hex()
+        except ValueError:
+            ok = False
+        ok = ok and len(entries) == int(count) and all(final == head for _, final, head in entries)
+        ok = ok and {d for d, _, _ in entries} == {str(e.drop_id) for e in await day_drops(conn, day)}
+        if not ok:
+            bad.append(day.isoformat())
+    bad += sorted(str(day) for day in set(listed) - {r.day for r in roots})  # rows of a day with no root
+    return bad
+
+
 async def check_all(conn: AsyncConnection) -> list[Violation]:
     """Run every invariant. Empty list = healthy."""
     out: list[Violation] = []
@@ -445,6 +505,8 @@ async def check_all(conn: AsyncConnection) -> list[Violation]:
     for kind, ids in (
         ("bid_hash_chain", await _bid_chain(conn)),
         ("audit_hash_chain", [str(i) for i in await verify_chain(conn)]),
+        ("genesis_mismatch", await _genesis(conn)),
+        ("daily_root_mismatch", await _daily_roots(conn)),
     ):
         v = _violation(kind, "error", ids)
         if v is not None:

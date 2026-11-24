@@ -34,10 +34,12 @@ nightly"). **Task:** B03.
 | `money_out` | error | B09g: nothing was returned or refunded to telebirr (no return entry, retired tables empty, `refunded_santim` 0) |
 | `topup_waiting_with_room` | error | B09g: a waiting payment that fits was credited within 5 minutes of the wallet's last move |
 | `topup_credited_after_refund` | error | B09g: no top-up was credited after telebirr told us it refunded it |
+| `genesis_mismatch` | error | B11: a drop's `genesis_hash` is `h0` of its frozen terms (start, ladder, phases), as the public verifier recomputes it |
+| `daily_root_mismatch` | error | B11: a published day's root recomputes from its listed final hashes, `drop_count` matches, each listed hash is still its drop's head, and the drops that ended that day are exactly the ones listed |
 | `balance_above_cap` | warning | balance > ETB 1,000 (refunds may do this, plan K1) |
 
 B09: the role reads `payment_events`, `topup_orders`, `return_refunds`, `settlement_items` and `idempotency_keys`
 by column (no bodies, references or stored responses), so never `SELECT *` from them, and no check may need a
 hidden column.
 
-Violations hold internal ids and counts only, never PII. Imports: `app.core`, `audit.interface`.
+Violations hold internal ids and counts only, never PII. Imports: `app.core`, `audit.interface`, `public_log.interface` (B11: `day_drops`).
