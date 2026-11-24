@@ -1,5 +1,47 @@
 # Contract changelog
 
+## 0.12.0 — 2026-11-24
+Minor bump (README rule: breaking while < 1.0). B11: the public bid log, the drop result, the daily root, support
+cases, admin reports. `PublicBid`, `DropResult` and the support and daily-root bodies are now exact
+(`additionalProperties: false`) with every field required.
+**Frontend:** this version may be synced. Check every item marked **Frontend**. **Coming from 0.5.0** (the last sync):
+read 0.6.0 to 0.12.0, and where two entries differ the newer wins.
+
+**Mini-app**
+- **Frontend:** `GET /drops/{dropId}/bids` (public): `PublicBid` gains required `bidNumber` and `prevHash`; `hash`
+  and `phoneMask` become required (`phoneMask` null unless the bidder opted in, their current choice). `afterSeq` is
+  exclusive; page on with the last `seq`. 404 for an unknown or DRAFT drop, 422 for bad parameters.
+- **Frontend:** `GET /drops/{dropId}/result` (D1–D4) is implemented. It takes an optional session (like
+  `GET /drops`): with one, `mine` and `refundedSantim` are the caller's; a token that doesn't verify → 401.
+  `status` is one of AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED; **any other status → 409
+  `INVALID_STATE`** (show the live screen, not a result). Every field is now present (nullable ones as null).
+  `finalHash` is the genesis hash for NO_WINNER, null for a drop that never started. `refundedSantim` (CANCELLED,
+  POSTPONED) is what came back to the caller's balance.
+- **Frontend:** `POST /support/cases`: the body is exact; `bidIds` at most 10, no repeats, each one of the caller's
+  own bids (someone else's or an unknown id → 422, the same answer); with `dropId` the bids must be in that drop;
+  `message` 1–2000 characters, not only spaces. 201 `{caseId (uuid), createdAt}`. Rate limited per user (429 with
+  `Retry-After`), consent-gated (403), 503 with `Retry-After` (retry with the same key).
+- **Frontend (fairness page, S8):** `GET /public/drops/{dropId}/log.csv` columns
+  `seq,handle,bid_number,accepted_at,prev_hash,hash`, row 0 the genesis; header only before the start.
+  `GET /public/hash/daily/{date}` adds required `publishedAt`, `drops[].status`, `drops[].endedAt`; 404 until the
+  day is published (from 00:05 Addis the next day). The day's drops are those that **ended** that day (closed, or
+  cancelled after the start), not only "closed". `contracts/README.md` has the formulas and the two verifier
+  commands to link to.
+- **Golden:** new `golden/daily_root_cases.csv` (the daily root of a set of final hashes). If the fairness page
+  checks roots, reproduce every row. No other golden file changed.
+
+**Admin console**
+- **Frontend (admin):** `GET /admin/reports/drops/{dropId}` → `AdminDropReport` (ADMIN, OPS, FINANCE,
+  COMPLIANCE): fees from the ledger, net of every refund; `costCountedSantim` only for AWARDED and FULFILLED.
+- **Frontend (admin):** `GET /admin/reports/drops?month=YYYY-MM` (same roles) and
+  `GET /admin/reports/compliance?month=YYYY-MM` (ADMIN, FINANCE, COMPLIANCE): `text/csv` downloads; the metrics
+  are listed in the operation.
+- **Frontend (admin):** `GET /admin/support/cases?cursor=` (SUPPORT, OPS): newest first, 100 a page.
+- `AdminDropRow.feesCollectedSantim` is unchanged (gross of dispute refunds, from the registrations); the reports
+  use the ledger.
+
+No `ErrorCode` added. No WebSocket message changed.
+
 ## 0.11.0 — 2026-11-24
 Minor bump (README rule: breaking while < 1.0). B10: the prize claim by phone call (E1–E3, G7) and the admin call
 desk. `Claim.contactPhone` and `AdminClaimRow.contactPhone` become nullable, and both schemas are now exact
