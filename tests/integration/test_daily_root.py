@@ -12,6 +12,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -68,10 +69,10 @@ async def _ended_at(clean_db: DbUrls, drop: uuid.UUID, at: datetime) -> None:
     )
 
 
-async def _get(rig: ApiRig, day: date) -> dict[str, object]:
+async def _get(rig: ApiRig, day: date) -> dict[str, Any]:
     resp = await rig.client.get(f"/v1/public/hash/daily/{day.isoformat()}")
     assert resp.status_code == 200, resp.text
-    body: dict[str, object] = resp.json()
+    body: dict[str, Any] = resp.json()
     return body
 
 
@@ -133,8 +134,8 @@ async def test_midnight_boundary(rig: ApiRig, clean_db: DbUrls) -> None:
     run = await publish_daily_roots(rig.engine, now=_due(day + timedelta(days=1)))
     assert run.published == (day, day + timedelta(days=1))
     first, second = await _get(rig, day), await _get(rig, day + timedelta(days=1))
-    assert [d["dropId"] for d in first["drops"]] == [str(before)]  # type: ignore[union-attr]
-    assert [d["dropId"] for d in second["drops"]] == [str(after)]  # type: ignore[union-attr]
+    assert [d["dropId"] for d in first["drops"]] == [str(before)]
+    assert [d["dropId"] for d in second["drops"]] == [str(after)]
 
 
 async def test_publish_waits_for_an_overdue_live_drop(rig: ApiRig) -> None:
@@ -160,7 +161,7 @@ async def test_publish_waits_for_an_overdue_live_drop(rig: ApiRig) -> None:
     assert await close(rig, ran.drop_id) == "AWARDED"
     run = await publish_daily_roots(rig.engine, now=_due(today))
     assert run.published == (today,)
-    listed = {d["dropId"] for d in (await _get(rig, today))["drops"]}  # type: ignore[union-attr]
+    listed = {d["dropId"] for d in (await _get(rig, today))["drops"]}
     assert listed == {str(first), str(ran.drop_id)}
 
 
