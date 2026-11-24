@@ -1,6 +1,7 @@
 """B13a: how long each guarded wait in the tests really took, against its bound (opt-in, measures only).
 
-`DROP_MEASURE_DEADLINES=1` (with `make verify` or pytest) writes `build/deadlines.json` at the end of the run:
+`DROP_MEASURE_DEADLINES=1` (with `make verify` or pytest) writes `build/deadlines.json` (or
+`$DROP_DEADLINES_OUT`) at the end of the run:
 per call site in `tests/` ("tests/x.py:123"), the bound it gave, the longest it waited, the call with the
 least room, and how often the bound fired. That is where `seen_ms` in `tests/meta/timed_in_verify.py` comes
 from for a wait; junit call times are too coarse for a 10 s wait inside a 15 s engine test.
@@ -20,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import os
 import subprocess  # nosec B404 - wrapped, never called here with input of ours
 import sys
 import time
@@ -208,7 +210,8 @@ def _wrap_bid_races(bidders: Any) -> None:
     bidders.post_bid = post_bid
 
 
-def write(path: Path = ROOT / "build" / "deadlines.json") -> None:
+def write(path: Path | None = None) -> None:
+    path = path or Path(os.environ.get("DROP_DEADLINES_OUT", ROOT / "build" / "deadlines.json"))
     path.parent.mkdir(parents=True, exist_ok=True)
     out = {"waits": dict(sorted(SITES.items())), "bids": dict(sorted(BIDS.items()))}
     path.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
