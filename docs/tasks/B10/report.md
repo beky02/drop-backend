@@ -3,7 +3,10 @@
 **Date:** 24 Nov 2026 · **Branch:** `task/B10` from `main` 4b401f6 · **Contract** 0.10.2 → **0.11.0** ·
 **Migration** 0011 · **Golden CSVs:** unchanged · **No new dependency** · **No PR:** the repository has no remote.
 
-**Status:** _filled in after `make verify` and the reviews._
+**Status: done, waiting for your review of D16–D18** (decided after approval; plan §9). All four criteria are met.
+`make verify` exited 0 at 1477194 (all 8 steps green: 3,646 passed, `app/core` 100%). `make perf AB=main` ran on AC
+power: every run passed, and the bid path is the same as `main` or better. The four reviews found two highs and
+several mediums. All are fixed and tested.
 
 ## In plain words
 - **Winners claim by phone call.** The winner confirms their details (the name is locked to the telebirr KYC
@@ -59,7 +62,35 @@ invariants (`claim_status_mismatch`, `award_unclaimed_past_deadline`), migration
 the adapters and the settings guards.
 
 ## Verification
-_filled in after `make verify`._
+| Run | Result |
+|---|---|
+| Core tests first (6eb6596) | `test_claims.py`, `test_notices.py`, `test_claims_props.py`: pass, 100 % lines and branches |
+| `make check` (093580c) | 2,038 passed, 5 xfailed; import-linter 6 of 6 |
+| `make verify` #1 (87eeced, before the reviews) | Stopped at 21 %: it was already red on `test_b09j_bodies.py` (6, contract review H), and the fixes were due |
+| `make verify` #2 (093580c), 00:56–01:20, AC | pytest: 3,642 passed, **1 failed** (`test_db_roles.py::test_every_table_has_explicit_grants`: the three new tables weren't in its list). pip-audit: **failed to reach pypi.org** (DNS). Both fixed or rerun: the roles test passes (1477194), pip-audit passes with the gate's arguments |
+| `make perf AB=main` (ROUNDS=2), 06:46–07:00, AC power, load 2.5 | `main` and the branch: 14 passed, 1 xfailed, every round. Numbers below |
+| **`make verify` #3 (1477194), 07:00–07:25, AC, load 3.4–4.1** | **Exit 0, all 8 steps green.** 3,646 passed, 1 skipped, 15 deselected (`perf`), 5 xfailed; `app/core` 100 %; contract drift OK; pip-audit OK |
+
+### `make perf AB=main` (ms)
+B10 doesn't change the bid path, the engine, the gateway or the webhook. It adds one read to
+`modules/registrations` (`registrant_ids`), so B13 asks for this run.
+
+| Metric | main r1 | branch r1 | main r2 | branch r2 |
+|---|---|---|---|---|
+| bid hold p50 / p95 / p99 | 5.4 / 7.4 / 10.4 | 5.4 / 7.0 / 9.1 | 5.4 / 7.1 / 9.3 | 5.4 / 7.2 / 9.6 |
+| bid lock wait p95 | 139.0 | 136.6 | 141.2 | 140.8 |
+| bid tx p95 (200 bids/s) | 1,511.1 | 1,306.6 | 1,430.3 | 1,348.9 |
+| bid HTTP p50 / p95 | 25.3 / 44.2 | 25.2 / 43.8 | 25.0 / 44.4 | 24.7 / 44.1 |
+| close latency, spread p95 | 77 | 74 | 77 | 75 |
+| close latency, burst p95 | 94 | 111 | 95 | 112 |
+| gateway fan-out latency p95 | 350 | 345 | 858 | 354 |
+| exit | 0 | 0 | 0 | 0 |
+
+The one consistent difference is the **burst close p95: +17 ms** in both rounds (100 drops with the same
+deadline, whose commits queue on the audit lock). The likely cause is the new partial index
+`outbox_drops_topic_idx`: every close writes one `drops` row. It is far inside the 1 s target and the 3 s burst
+guard. Spread closes, the case the target is about, are unchanged. `main` r2's gateway fan-out is an outlier on
+`main`'s side.
 
 ## Reviews
 All four ran on the branch before the fixes (`git diff main...task/B10`). Every high and medium is fixed
