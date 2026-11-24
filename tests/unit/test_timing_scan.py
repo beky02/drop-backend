@@ -99,6 +99,9 @@ def test_finds_every_deadline(src: str, hit: str) -> None:
         "def test_a(event):\n    event.wait()\n",
         "def test_a(x):\n    x.time(1)\n",
         "import asyncio\nasync def test_a():\n    await asyncio.sleep(0.1)\n",  # D2 = A: sleeps are out
+        "async def test_a(wait):\n    await wait(0.06)\n",  # a test's own sleep helper, not Popen.wait
+        "def test_a(settings):\n    settings(max_examples=5, deadline=None)\n",  # Hypothesis: no deadline
+        'def test_a(bid):\n    bid(3, deadline="2026-11-22T10:09:00.000Z")\n',  # a value, not a timeout
     ],
 )
 def test_ignores_what_is_no_clock_or_deadline(src: str) -> None:

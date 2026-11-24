@@ -36,6 +36,16 @@ def ws_schema() -> dict[str, Any]:
     return data
 
 
+# B13a: opt-in, every guarded wait timed against its bound (tests/_deadlines.py), before a helper is imported.
+if os.environ.get("DROP_MEASURE_DEADLINES") == "1":
+    from tests import _deadlines
+
+    _deadlines.install()
+
+    def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+        _deadlines.write()
+
+
 # Testcontainers + per-role DB fixtures, shared by tests/integration and tests/concurrency (one container).
 from tests._api import api  # noqa: E402
 from tests._db import (  # noqa: E402

@@ -95,7 +95,7 @@ addopts = "-q --strict-markers -p no:cacheprovider"
 empty_parameter_set_mark = "fail_at_collect"  # an empty golden CSV must fail, not skip
 markers = [
     "slow: needs Docker/Testcontainers or subprocesses; run by make verify only",
-    "perf: measures time; run by make perf without coverage, never by make verify (B13)",
+    "perf: measures time or races a short deadline; run by make perf without coverage, never by make verify or make check (B13, B13a)",
 ]
 filterwarnings = [
     "error::pytest.PytestUnraisableExceptionWarning",

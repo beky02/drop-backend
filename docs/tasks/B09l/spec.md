@@ -3,7 +3,8 @@
 **Status:** listed from B09c's `concurrency-clock` review (one pass, 23 Nov 2026, on `a071179..task/B09c`). Not
 approved yet. None of the findings breaks a B09c criterion as written. Findings 2 and 5 are defects in B09c's own
 tests and are offered to the user as fixes inside B09c (see `docs/tasks/B09c/report.md`). If they aren't fixed
-there, they are part of this task.
+there, they are part of this task. **Finding 2 (criterion 3) is done in B13a (H1):** both chain tests now
+require their misses.
 **Depends on:** B09c
 **Blocks:** `PAID_BIDDING_ENABLED` (finding 3 and the quiet-machine perf A/B), nothing else
 **Read first:** CLAUDE.md, `docs/tasks/B09c/report.md` (Review), ADR-015 (A bid never waits for money),

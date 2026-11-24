@@ -262,12 +262,18 @@ def _hits(nodes: list[ast.AST], names: _Names) -> set[str]:
                 hits.add("now")
             if name in DEADLINE_CALLS:
                 hits.add(f"deadline:{name}")
-            if name == "wait" and any(
-                isinstance(a, ast.Constant) and isinstance(a.value, int | float) for a in node.args
+            if (
+                name == "wait"
+                and isinstance(func, ast.Attribute)  # `proc.wait(5)`; a bare `wait(0.06)` is a test's sleep
+                and any(isinstance(a, ast.Constant) and isinstance(a.value, int | float) for a in node.args)
             ):
                 hits.add("deadline:wait")
             for keyword in node.keywords:
-                if keyword.arg and DEADLINE_KEYWORDS.search(keyword.arg):
+                value = keyword.value
+                no_deadline = isinstance(value, ast.Constant) and (
+                    value.value is None or isinstance(value.value, str)
+                )
+                if keyword.arg and DEADLINE_KEYWORDS.search(keyword.arg) and not no_deadline:
                     hits.add(f"kw:{keyword.arg}")
                 if (
                     keyword.arg
