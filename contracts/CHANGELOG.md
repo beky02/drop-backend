@@ -2,40 +2,47 @@
 
 ## 0.12.0 — 2026-11-24
 Minor bump (README rule: breaking while < 1.0). B11: the public bid log, the drop result, the daily root, support
-cases, admin reports. `PublicBid`, `DropResult` and the support and daily-root bodies are now exact
-(`additionalProperties: false`) with every field required.
+cases, admin reports. The support request is exact (`additionalProperties: false`); the `PublicBid`, `DropResult`,
+support 201 and daily-root responses are exact with every field required.
 **Frontend:** this version may be synced. Check every item marked **Frontend**. **Coming from 0.5.0** (the last sync):
 read 0.6.0 to 0.12.0, and where two entries differ the newer wins.
 
 **Mini-app**
 - **Frontend:** `GET /drops/{dropId}/bids` (public): `PublicBid` gains required `bidNumber` and `prevHash`; `hash`
   and `phoneMask` become required (`phoneMask` null unless the bidder opted in, their current choice). `afterSeq` is
-  exclusive; page on with the last `seq`. 404 for an unknown or DRAFT drop, 422 for bad parameters.
+  exclusive; page on with the last `seq`. 404 for an unknown or DRAFT drop, 422 for bad parameters, 503 with
+  `Retry-After` when the server is busy with log reads (retry; the same holds for `log.csv`).
 - **Frontend:** `GET /drops/{dropId}/result` (D1–D4) is implemented. It takes an optional session (like
-  `GET /drops`): with one, `mine` and `refundedSantim` are the caller's; a token that doesn't verify → 401.
+  `GET /drops`): with one, `mine` and `refundedSantim` are the caller's; a token that doesn't verify → 401, a
+  suspended or closed account → 403. Unknown or DRAFT → 404, a dropId that isn't a UUID → 422.
   `status` is one of AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED; **any other status → 409
   `INVALID_STATE`** (show the live screen, not a result). Every field is now present (nullable ones as null).
   `finalHash` is the genesis hash for NO_WINNER, null for a drop that never started. `refundedSantim` (CANCELLED,
-  POSTPONED) is what came back to the caller's balance.
+  POSTPONED) is what came back to the caller's balance (0 with a session but no registration). **`mine.won` is
+  also true on a FORFEITED drop**: check `status` before showing "You won".
 - **Frontend:** `POST /support/cases`: the body is exact; `bidIds` at most 10, no repeats, each one of the caller's
-  own bids (someone else's or an unknown id → 422, the same answer); with `dropId` the bids must be in that drop;
-  `message` 1–2000 characters, not only spaces. 201 `{caseId (uuid), createdAt}`. Rate limited per user (429 with
+  own bids (someone else's or an unknown id → 422, the same answer); with `dropId` the bids must be in that drop,
+  and a `dropId` that isn't a published drop → 422; `message` 1–2000 characters, not only spaces, without
+  control characters (line breaks and tabs are fine) or text-direction controls (U+202A–202E, U+2066–2069). 201 `{caseId (uuid), createdAt}`. Rate limited per user (429 with
   `Retry-After`), consent-gated (403), 503 with `Retry-After` (retry with the same key).
 - **Frontend (fairness page, S8):** `GET /public/drops/{dropId}/log.csv` columns
   `seq,handle,bid_number,accepted_at,prev_hash,hash`, row 0 the genesis; header only before the start.
   `GET /public/hash/daily/{date}` adds required `publishedAt`, `drops[].status`, `drops[].endedAt`; 404 until the
   day is published (from 00:05 Addis the next day). The day's drops are those that **ended** that day (closed, or
-  cancelled after the start), not only "closed". `contracts/README.md` has the formulas and the two verifier
-  commands to link to.
-- **Golden:** new `golden/daily_root_cases.csv` (the daily root of a set of final hashes). If the fairness page
-  checks roots, reproduce every row. No other golden file changed.
+  cancelled after the start), not only "closed"; `drops[].status` is one of AWARDED, NO_WINNER, FULFILLED,
+  FORFEITED, CANCELLED. `contracts/README.md` has the formulas and the two verifier commands to link to: tell
+  people to pass `--final` (an OK without it isn't anchored to anything published).
+- **Golden:** new `golden/daily_root_cases.csv` (the daily root of a set of final hashes). Like every golden file,
+  reproduce every row (README rule; it matters as soon as the fairness page checks a root). No other golden file
+  changed.
 
 **Admin console**
 - **Frontend (admin):** `GET /admin/reports/drops/{dropId}` → `AdminDropReport` (ADMIN, OPS, FINANCE,
   COMPLIANCE): fees from the ledger, net of every refund; `costCountedSantim` only for AWARDED and FULFILLED.
 - **Frontend (admin):** `GET /admin/reports/drops?month=YYYY-MM` (same roles) and
   `GET /admin/reports/compliance?month=YYYY-MM` (ADMIN, FINANCE, COMPLIANCE): `text/csv` downloads; the metrics
-  are listed in the operation.
+  are listed in the operation. Show `meta.complete`: a month that isn't complete can still change. Text cells
+  that start like a spreadsheet formula (`= + - @`) come with a `'` in front.
 - **Frontend (admin):** `GET /admin/support/cases?cursor=` (SUPPORT, OPS): newest first, 100 a page.
 - `AdminDropRow.feesCollectedSantim` is unchanged (gross of dispute refunds, from the registrations); the reports
   use the ledger.

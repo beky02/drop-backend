@@ -17,18 +17,28 @@ Owned by **drop-backend**. Copied into **drop-frontend** by `pnpm contract:sync`
   moment it went live; `ladderSantim` comma-separated (`200,300,…`); `phases` as `[[fromS,resetS],…]` without spaces;
   times `YYYY-MM-DDTHH:MM:SS.mmmZ`; hashes lowercase hex.
 - **Log CSV** (`GET /public/drops/{dropId}/log.csv`): header `seq,handle,bid_number,accepted_at,prev_hash,hash`;
-  row 0 is the genesis (`0,,,,,<hash_0>`), then one row per bid. The golden file has the same layout (its last
-  column is called `expected_hash`).
+  row 0 is the genesis (`0,,,,,<hash_0>`), then one row per bid. `golden/hash_chain_cases.csv` has the same
+  columns (its last one is called `expected_hash`) after a `#` line that names its `drop_id` and `start_at`; its
+  ladder and phases are the defaults: `200,300,500,800,1000,1500,2000,2500,3000,4000` and
+  `[[0,300],[1200,180],[2100,60],[2700,30]]`.
 - **Final hash** of a drop: the last row's `hash` (the genesis hash when nobody bid).
 - **Daily root** (`GET /public/hash/daily/{date}`): over the drops that **ended** that Africa/Addis_Ababa day and
   have a chain (closed by `closedAt`, or cancelled after the start by the time of the cancel):
   `sha256("|".join(sorted(final_hashes)))` on the lowercase hex strings, UTF-8, lowercase hex out. A day without
   drops: `sha256("")` = `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
   `golden/daily_root_cases.csv` has worked rows.
-- **Verify a drop** (standard library only, no checkout of the app needed):
-  `python tools/verify_hash_chain.py log.csv --drop <dropId> --start <startAt> --ladder <ladderSantim> --phases '<phases>'`
-  → exit 0 `OK <n> bids, final <hash>`, or exit 1 `FAIL row <k>: <reason>`. Add `--final <hash>` to also compare
-  the head with a published final hash.
-- **Verify a day:** save the daily root response as `root.json`, then `python tools/verify_daily_root.py root.json`.
+- **The verifiers** are `tools/verify_hash_chain.py` and `tools/verify_daily_root.py` in drop-backend: one file
+  each, standard library only, Python 3.8 or later (where the fairness page links them from is open: see the B11
+  report).
+- **Verify a drop:** save `GET /v1/drops/{dropId}` as `drop.json` and its log as `log.csv`, then
+  `python verify_hash_chain.py log.csv --terms drop.json --final <finalHash>`. Instead of `--terms`:
+  `--drop <id> --start <startAt> --ladder <ladderSantim joined with commas> --phases '[[fromS,resetS],…]'`.
+  Exit 0 `OK <n> bids, final <hash>`; exit 1 `FAIL row <k>: <reason>`; exit 2 for bad arguments. Besides the
+  hashes it checks that each handle's bids are numbered 1, 2, 3 … (at most 10) and that no bid is before the start.
+  **Anchor it:** the chain has no key, so anyone can build a chain of invented bids from the real genesis. Only
+  `--final` with the drop's `finalHash` from that day's root (or its result) makes "OK" mean "this is the log that
+  was published"; without it the tool says the result is not anchored.
+- **Verify a day:** save the daily root response as `root.json`, then `python verify_daily_root.py root.json`
+  (exit 0 `OK <n> drops, root <hash>`, exit 1 `FAIL: <reason>`).
 
 Rules: breaking change → minor bump while < 1.0 and a note for the frontend; additive → patch. The frontend CI fails if its generated types are older than its synced copy.

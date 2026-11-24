@@ -1201,8 +1201,9 @@ paths:
           `hash_n = sha256(hash_{n-1}|dropId|seq|handle|bid_number|accepted_at)`: fields joined with `|`, UTF-8;
           `ladderSantim` comma-separated, `phases` as `[[fromS,resetS],…]` without spaces, `startAt` the drop's
           scheduled `startAt` (see `contracts/README.md` and `golden/hash_chain_cases.csv`).
-        - Check it with `python tools/verify_hash_chain.py log.csv --drop <dropId> --start <startAt>
-          --ladder <ladderSantim> --phases '<phases>'`, the terms from `GET /drops/{dropId}`.
+        - Check it with `python tools/verify_hash_chain.py log.csv --terms drop.json --final <finalHash>`, where
+          `drop.json` is the saved body of `GET /drops/{dropId}` and `finalHash` the drop's line in the daily root
+          (see `contracts/README.md`; without `--final` an OK isn't anchored to anything published).
       security: []
       responses:
         "200":
@@ -1267,7 +1268,7 @@ paths:
                       properties:
                         dropId: { type: string, format: uuid }
                         finalHash: { type: string, pattern: "^[0-9a-f]{64}$" }
-                        status: { $ref: "#/components/schemas/DropStatus" }
+                        status: { type: string, enum: [AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED] }
                         endedAt: { type: string, format: date-time }
         "404":
           description: NOT_FOUND (that day isn't published yet, or is before the first drop ended)
@@ -1755,20 +1756,25 @@ paths:
         integer santim; ratios are basis points (1/100 of a percent) rounded half up from integers, or a decimal with
         4 places for `funding.ratio`. Every metric below is always present (0 when nothing happened); `fairness` has
         one row per published day of the month.
-        - `meta`: `month`, `period_start`, `period_end` (UTC), `generated_at`, `contract_version`.
+        - `meta`: `month`, `period_start`, `period_end` (UTC), `generated_at`, `contract_version`, `complete`
+          (`true` once the month is over by the server's clock plus 5 minutes, no drop is still due to end in it
+          and no transaction from before its end is open; until then the numbers may still change).
         - `drops`: `started`; `ended.<STATUS>` for AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED (by
           when they ended: closed, cancelled or postponed, counted under their status now).
         - `people`: `new_users`, `joined_users` (distinct users who joined a drop), `bidders` (distinct users with an
-          accepted bid), `spenders` (distinct users whose net fees in the period are above 0).
+          accepted bid), `spenders` (distinct users whose net fees in the period are above 0) and
+          `spenders_net_santim` (Σ of those spenders' net fees).
         - `ledger`: `<TYPE>.count` and `<TYPE>.santim` (signed sum) for every ledger type, entries created in the
           period; `fees.gross_santim` (entry + bid fee debits), `fees.refunded_santim` (reversals of fee debits
           created in the period, whatever the debit's date) and `fees.net_santim`.
         - `free_tokens`: `granted`, `used`, `expired` (expired unused in the period).
         - `responsible_play`: `daily_limit_refused_users` and `monthly_limit_refused_users` (distinct users with a bid
-          refused by that limit) and their `_bp` share of the users who tried to bid (accepted or refused); `breaks_started.24h`, `.7d`, `.30d` and
+          refused by that limit), and `daily_limit_refused_users_bp` and `monthly_limit_refused_users_bp`, their
+          share of the users who tried to bid (accepted or refused); `breaks_started.24h`, `.7d`, `.30d` and
           `self_exclusions_started` (6 months); `top1pct.users` and `top1pct.share_bp`, `top5pct.users` and
-          `top5pct.share_bp`: the share of the period's net fees paid by the top 1 % and 5 % of spenders (the top
-          ceil(n × p) spenders by net fees; PRD §7.2).
+          `top5pct.share_bp`: the top ceil(n × p) spenders by net fees and their share of `spenders_net_santim`
+          (PRD §7.2). That total leaves out users whose net is 0 or below (a refund this month of an earlier
+          month's fee), so it can exceed `fees.net_santim`.
         - `funding`: `fees_santim` and `cost_santim` (Σ `feesCollectedSantim` and `costCountedSantim` of the drops
           that ended in the period, as in `/admin/reports/drops`) and `ratio` (empty when the cost is 0).
         - `winners`: `awards` (drops won), `delivered`, `forfeited`.
@@ -1801,8 +1807,9 @@ paths:
       summary: Support cases, newest first
       description: >-
         Roles SUPPORT and OPS only (the rows carry users' messages; every other role → 403). Pages of 100, newest
-        first; pass `nextCursor` back as `cursor` (null on the last page). A cursor is opaque: one that wasn't
-        issued by this API → 422. The user is named by id and handle, never by phone number.
+        first; pass `nextCursor` back as `cursor` (null on the last page). A cursor is opaque: a malformed one →
+        422. The user is named by id and handle, never by phone number. Each read is logged with the admin's id
+        and the number of rows.
       security: [{ adminBearer: [] }]
       parameters:
         - name: cursor
@@ -1830,7 +1837,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
-          description: VALIDATION (a cursor this API didn't issue)
+          description: VALIDATION (a malformed cursor)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -2190,14 +2197,19 @@ components:
           minimum: 0
           description: >-
             For the caller, on a CANCELLED or POSTPONED drop: what came back to their DROP balance (entry fee and bid
-            fees; token bids got their tokens back). Null otherwise and without a session.
+            fees; token bids got their tokens back); 0 with a session but no registration. Null otherwise and
+            without a session.
         mine:
           type: [object, "null"]
           description: The caller's registration in this drop; null without a session or a registration
           required: [won, bidsUsed, spentSantim]
           additionalProperties: false
           properties:
-            won: { type: boolean }
+            won:
+              type: boolean
+              description: >-
+                True for the winning bidder of an AWARDED, FULFILLED or FORFEITED drop (check `status`: a FORFEITED
+                prize wasn't claimed in time)
             bidsUsed: { type: integer, minimum: 0, maximum: 10 }
             spentSantim:
               type: integer
