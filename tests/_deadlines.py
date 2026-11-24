@@ -7,17 +7,24 @@ from for a wait; junit call times are too coarse for a 10 s wait inside a 15 s e
 
 What it wraps, and only for a call made directly from a file in `tests/`: `asyncio.wait_for`,
 `asyncio.timeout`, `subprocess.run` / `Popen.wait` with a timeout, `tests._engine.wait_until` and the gateway
-client's `wait_for` / `wait_closed` / `hub_ready`. Off by default: nothing is patched unless asked.
+client's `wait_for` / `wait_closed` / `hub_ready` / `open`. Off by default: nothing is patched unless asked.
+
+**Bid races** (`bids` in the file): a test drop's deadline is set ahead on the DB clock (`live_drop`'s
+`deadline_in`, then each accepted bid's reset), and the next bid must be accepted before it. For each
+accepted bid, `post_bid`'s call site gets the deadline's length as the bound and how much of it the bid used
+(its `acceptedAt` minus when that deadline was set) as the wait. Only deadlines under a minute count.
 """
 
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import subprocess  # nosec B404 - wrapped, never called here with input of ours
 import sys
 import time
 from collections.abc import Awaitable, Callable, Coroutine
+from datetime import datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -25,6 +32,11 @@ from typing import Any
 TESTS = Path(__file__).resolve().parent
 ROOT = TESTS.parent
 SITES: dict[str, dict[str, Any]] = {}
+BIDS: dict[str, dict[str, Any]] = {}
+RACE_UNDER_S = 60.0
+_DEADLINES: dict[
+    Any, tuple[float, float]
+] = {}  # drop → (when its deadline was set, the deadline), DB clock s
 
 
 def _caller(depth: int = 2) -> str | None:
@@ -36,8 +48,10 @@ def _caller(depth: int = 2) -> str | None:
     return f"{path.relative_to(ROOT).as_posix()}:{frame.f_lineno}"
 
 
-def record(site: str, bound_s: float, elapsed_s: float, *, fired: bool = False) -> None:
-    entry = SITES.setdefault(site, {"n": 0, "fired": 0, "max_s": 0.0, "tightest": None})
+def record(
+    site: str, bound_s: float, elapsed_s: float, *, fired: bool = False, into: dict[str, Any] = SITES
+) -> None:
+    entry = into.setdefault(site, {"n": 0, "fired": 0, "max_s": 0.0, "tightest": None})
     entry["n"] += 1
     entry["fired"] += int(fired)
     entry["max_s"] = max(entry["max_s"], elapsed_s)
@@ -134,14 +148,67 @@ def _wrap_bounded(owner: Any, name: str, default_s: float | None) -> None:
 
 
 def _wrap_helpers() -> None:
-    from tests import _engine, _gateway
+    from tests import _bidders, _engine, _gateway
 
     _wrap_bounded(_engine, "wait_until", None)  # `within` is required
     _wrap_bounded(_gateway.LiveClient, "wait_for", 10.0)
     _wrap_bounded(_gateway.LiveClient, "wait_closed", 10.0)
     _wrap_bounded(_gateway.GatewayRig, "hub_ready", 10.0)
+    real_open = _gateway.LiveClient.open.__func__  # type: ignore[attr-defined]
+
+    def open_(cls: Any, url: str) -> Coroutine[Any, Any, Any]:
+        site = _caller()
+        coro = real_open(cls, url)
+        return coro if site is None else _timed(coro, site, 5.0)  # `open_timeout=5`
+
+    _gateway.LiveClient.open = classmethod(open_)  # type: ignore[method-assign, assignment]
+    _wrap_bid_races(_bidders)
+
+
+def _iso_s(value: str) -> float:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+
+
+def _wrap_bid_races(bidders: Any) -> None:
+    from sqlalchemy import text
+
+    real_live_drop = bidders.live_drop
+    real_post_bid = bidders.post_bid
+    default_length = inspect.signature(real_live_drop).parameters["deadline_in"].default
+
+    async def live_drop(engine: Any, **kwargs: Any) -> Any:
+        drop = await real_live_drop(engine, **kwargs)
+        async with engine.connect() as conn:
+            deadline = (
+                await conn.execute(text("SELECT deadline_at FROM drops WHERE id = :d"), {"d": drop})
+            ).scalar_one()
+        end = deadline.timestamp()
+        _DEADLINES[drop] = (end - kwargs.get("deadline_in", default_length).total_seconds(), end)
+        return drop
+
+    def post_bid(*args: Any, **kwargs: Any) -> Coroutine[Any, Any, Any]:
+        site = _caller()
+
+        async def run() -> Any:
+            resp = await real_post_bid(*args, **kwargs)
+            drop = args[2] if len(args) > 2 else kwargs.get("drop_id")
+            raced = _DEADLINES.get(drop)
+            if resp.status_code == 201 and raced is not None:
+                body = resp.json()
+                accepted = _iso_s(body["acceptedAt"])
+                set_at, deadline = raced
+                if site is not None and 0 < deadline - set_at < RACE_UNDER_S:
+                    record(site, deadline - set_at, accepted - set_at, into=BIDS)
+                _DEADLINES[drop] = (accepted, _iso_s(body["deadlineAt"]))
+            return resp
+
+        return run()
+
+    bidders.live_drop = live_drop
+    bidders.post_bid = post_bid
 
 
 def write(path: Path = ROOT / "build" / "deadlines.json") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dict(sorted(SITES.items())), indent=1) + "\n", encoding="utf-8")
+    out = {"waits": dict(sorted(SITES.items())), "bids": dict(sorted(BIDS.items()))}
+    path.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
