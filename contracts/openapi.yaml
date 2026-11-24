@@ -1763,7 +1763,7 @@ paths:
           created in the period, whatever the debit's date) and `fees.net_santim`.
         - `free_tokens`: `granted`, `used`, `expired` (expired unused in the period).
         - `responsible_play`: `daily_limit_refused_users` and `monthly_limit_refused_users` (distinct users with a bid
-          refused by that limit) and their `_bp` share of bidders; `breaks_started.24h`, `.7d`, `.30d` and
+          refused by that limit) and their `_bp` share of the users who tried to bid (accepted or refused); `breaks_started.24h`, `.7d`, `.30d` and
           `self_exclusions_started` (6 months); `top1pct.users` and `top1pct.share_bp`, `top5pct.users` and
           `top5pct.share_bp`: the share of the period's net fees paid by the top 1 % and 5 % of spenders (the top
           ceil(n × p) spenders by net fees; PRD §7.2).

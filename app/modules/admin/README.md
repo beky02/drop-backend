@@ -1,6 +1,6 @@
 # modules/admin
 
-Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B10 (the claims call desk) ·
+Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B10 (the claims call desk), B11 (support cases) ·
 **Status:** done. Reached only through the admin ingress (`infra/README.md`, ADR-010).
 
 | Route | Roles | What |
@@ -13,6 +13,9 @@ Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B
 | `GET /admin/claims` | OPS, SUPPORT | B10 (`claims_router.py`): the call queue (`AdminClaimRow[]`, at most 500). Contact phones: OPS and SUPPORT only (criterion 4) |
 | `POST /admin/claims/{dropId}/attempts` | OPS, SUPPORT | Log a call (`modules/claims`). Audited (`claim.attempt_logged`) |
 | `PATCH /admin/claims/{dropId}` | OPS | Slot, out for delivery, delivered, forfeited. Audited (`claim.updated` / `claim.forfeited`) |
+| `GET /admin/support/cases` | SUPPORT, OPS | B11 (`support_router.py`): cases newest first, 100 a page (`modules/support`). The rows carry users' messages: no other role |
+
+B11 reports (`/admin/reports/*`) live in `modules/reports`.
 
 - Auth: `require_admin_roles(...)` from `modules/auth` (admin token, separate key and audience). Other roles →
   403. A user session never opens these routes.
