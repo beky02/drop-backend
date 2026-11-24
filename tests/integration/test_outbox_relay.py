@@ -169,10 +169,16 @@ async def test_unknown_topic_is_dropped_not_stuck(app_engine: AsyncEngine) -> No
 
 async def test_redis_down_never_delays_closes(app_engine: AsyncEngine, clean_db: DbUrls) -> None:
     """TDD §1.3: clock-critical work never needs Redis. With the relay failing, drops still close on time."""
-    drops = [await live_drop(app_engine, deadline_in=timedelta(seconds=1 + i * 0.2)) for i in range(5)]
     publisher = FakePublisher()
     publisher.down = True
-    async with running_engine(clean_db, publisher=publisher):
+    async with running_engine(clean_db, publisher=publisher) as eng:
+
+        async def ticking() -> bool:
+            return eng.leader.ticks > 0
+
+        # B13a (review L-d): the drops come once the engine ticks, so its boot isn't inside their 1 s lag
+        await wait_until(ticking, within=10, what="the engine's first tick")
+        drops = [await live_drop(app_engine, deadline_in=timedelta(seconds=1 + i * 0.2)) for i in range(5)]
 
         async def closed() -> bool:
             async with app_engine.connect() as conn:

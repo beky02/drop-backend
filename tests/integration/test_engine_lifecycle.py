@@ -388,7 +388,9 @@ async def _closes(engine: AsyncEngine, drop: uuid.UUID) -> bool:
 
 
 async def test_bid_extends_the_deadline_closer_rearms(rig: ApiRig, clean_db: DbUrls) -> None:
-    drop = await live_drop(rig.engine, phases=SHORT, deadline_in=timedelta(seconds=2))
+    # B13a (review M-a): 5 s, not 2 s: the setup and the engine's boot come before the bid, which goes with
+    # 1.2 s left; with 2 s they had 0.8 s
+    drop = await live_drop(rig.engine, phases=SHORT, deadline_in=timedelta(seconds=5))
     (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1)
     first = (await _row(rig.engine, drop)).deadline_at
     async with running_engine(clean_db):

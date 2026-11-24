@@ -245,18 +245,18 @@ async def test_closer_holds_lock_bids_wait_then_not_live(rig: ApiRig, side: Asyn
     async with side.connect() as holder:
         await holder.begin()
         await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
-        # B13a: the deadline comes near only now, under the holder's lock and not yet committed, so the bids'
-        # unlocked pre-check still sees 5 minutes, however long making five bidders took: no race with it
+        tasks = [asyncio.create_task(post_bid(rig.client, b, drop, 1)) for b in bidders]
+        await _wait_for_lock_waiters(side, len(bidders))
+        # B13a (review M-b): the deadline comes near only once the bids wait on the row: they wait about
+        # 0.25 s against their 2 s lock_timeout (0.4 s before, after a deadline set before the setup)
         await holder.execute(
             text(
                 "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) "
-                "+ interval '300 milliseconds' WHERE id = :d"
+                "+ interval '50 milliseconds' WHERE id = :d"
             ),
             {"d": drop},
         )
-        tasks = [asyncio.create_task(post_bid(rig.client, b, drop, 1)) for b in bidders]
-        await _wait_for_lock_waiters(side, len(bidders))
-        await asyncio.sleep(0.4)  # past the deadline while the bids wait (a sleep never ends early)
+        await asyncio.sleep(0.2)  # past it while the bids wait (a sleep never ends early)
         result = await close_in(holder, drop)
         assert result.closed and result.status == "NO_WINNER"
         await holder.commit()

@@ -61,6 +61,18 @@ def test_finds_every_clock_read(src: str, hit: str) -> None:
         ("async def test_a(c, p):\n    await c.wait_for(p, within=5)\n", "kw:within"),
         ("def test_a(rig):\n    rig.start(webhook_read_timeout_s=0.3)\n", "kw:webhook_read_timeout_s"),
         ("def test_a(proc):\n    proc.wait(5)\n", "deadline:wait"),
+        ("def test_a(proc, LIMIT):\n    proc.wait(LIMIT)\n", "deadline:wait"),
+        (
+            "from asyncio import wait_for as wf\nasync def test_a(f):\n    await wf(f(), 2)\n",
+            "deadline:wait_for",
+        ),
+        ("def test_a(sock):\n    sock.settimeout(1)\n", "deadline:settimeout"),
+        (
+            "import anyio\nasync def test_a():\n    with anyio.fail_after(1):\n        pass\n",
+            "deadline:fail_after",
+        ),
+        ("def test_a(c):\n    c.execute(\"SELECT now() + '500 ms'::interval\")\n", "interval"),
+        ('def test_a(c):\n    c.execute("SELECT now() - make_interval(secs => :s)")\n', "interval"),
         (
             "def test_a(c):\n"
             "    c.execute(\"UPDATE drops SET deadline_at = now() + interval '700 milliseconds'\")\n",
@@ -97,6 +109,7 @@ def test_finds_every_deadline(src: str, hit: str) -> None:
         "def test_a(c):\n    c.execute(\"SELECT now() + interval '2 hours'\")\n",
         "def test_a(c):\n    c.execute(\"SELECT now() + interval '5 minutes'\")\n",
         "def test_a(event):\n    event.wait()\n",
+        "import asyncio\nasync def test_a(tasks):\n    await asyncio.wait(tasks)\n",  # waits for tasks
         "def test_a(x):\n    x.time(1)\n",
         "import asyncio\nasync def test_a():\n    await asyncio.sleep(0.1)\n",  # D2 = A: sleeps are out
         "async def test_a(wait):\n    await wait(0.06)\n",  # a test's own sleep helper, not Popen.wait
@@ -121,6 +134,26 @@ def test_perf_mark_on_the_function_exempts() -> None:
 def test_only_an_exact_perf_mark_exempts(decorator: str) -> None:
     found = _found(f"import pytest, time\n{decorator}\ndef test_a(perf=1):\n    time.monotonic()\n")
     assert not found["test_a"].perf
+
+
+@pytest.mark.parametrize(
+    "decorator",
+    [
+        '@pytest.mark.parametrize("x", [pytest.param(1, marks=pytest.mark.perf), 2])',  # one case only
+        '@pytest.mark.skipif(False, reason="perf")',
+    ],
+)
+def test_a_perf_mark_inside_another_doesnt_exempt(decorator: str) -> None:
+    found = _found(f"import pytest, time\n{decorator}\ndef test_a(x=1):\n    time.monotonic()\n")
+    assert not found["test_a"].perf
+
+
+def test_a_conditional_module_mark_doesnt_exempt() -> None:
+    src = (
+        "import pytest, time\npytestmark = pytest.mark.perf if X else pytest.mark.slow\n"
+        "def test_a():\n    time.monotonic()\n"
+    )
+    assert not _found(src)["test_a"].perf
 
 
 @pytest.mark.parametrize(
@@ -272,6 +305,24 @@ def test_callers_of_a_measuring_helper_are_timed() -> None:
     assert timing_scan.problems(found, listed)["measures"] == ["tests/a.py::test_unlisted"]
 
 
+def test_a_method_helper_is_called_through_any_object() -> None:
+    """Review M-e: `c.wait_closed()` on a local can't be typed; any call of that method name counts."""
+    found = _found(
+        "class LiveClient:\n    async def wait_closed(self):\n        pass\n"
+        "async def test_a(c):\n    await c.wait_closed()\n"
+    )
+    assert "attr:wait_closed" in found["test_a"].refs
+    tree = {f"{REL}::{name}": f for name, f in found.items()}
+    listed = {f"{REL}::LiveClient.wait_closed": Timed("measures", "waits `within`")}
+    assert timing_scan.problems(tree, listed)["measures"] == [f"{REL}::test_a"]
+
+
+def test_a_measuring_helper_nothing_calls_is_a_problem() -> None:
+    found = _tree(_f("tests/_h.py::probe"))
+    listed = {"tests/_h.py::probe": Timed("measures", "returns the waits")}
+    assert timing_scan.problems(found, listed)["measures"] == ["tests/_h.py::probe: nothing calls it"]
+
+
 def test_a_measuring_helpers_listed_caller_isnt_stale() -> None:
     found = _tree(_f("tests/_h.py::probe"), _f("tests/a.py::test_a", hits=(), refs=("tests/_h.py::probe",)))
     listed = {
@@ -334,3 +385,15 @@ def test_the_site_with_least_room_decides_and_under_4x_is_named(tmp_path: Path) 
     assert timing_scan.measured_problems(listed, now) == [
         "tests/test_m.py::test_a: measured 2000 / 600.0 ms = 3.3x"
     ]
+
+
+def test_a_site_with_a_qualified_name_needs_no_line(tmp_path: Path) -> None:
+    """Review L-b: the plugin names the function, so moved lines don't misattribute old numbers."""
+    assert timing_scan.owner(tmp_path, "tests/m.py:9:test_a.<locals>.burst") == "tests/m.py::test_a"
+    assert timing_scan.owner(tmp_path, "tests/m.py:9:Client.wait") == "tests/m.py::Client.wait"
+
+
+def test_an_entry_the_plugin_doesnt_apply_to_is_not_named() -> None:
+    now = {"tests/m.py::test_a": (1000.0, 995.0)}  # a bid sent near its deadline on purpose
+    listed = {"tests/m.py::test_a": Timed("race", "measured by hand", 1000.0, 160.0, plugin=False)}
+    assert timing_scan.measured_problems(listed, now) == []

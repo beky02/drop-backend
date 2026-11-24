@@ -328,18 +328,19 @@ async def test_bid_waiting_on_drop_lock_past_deadline_is_too_late(rig: ApiRig, s
     async with side.connect() as holder:
         await holder.begin()
         await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
-        # B13a: the deadline comes near only now, under the holder's lock and not yet committed, so the bid's
-        # unlocked pre-check still sees 5 minutes, however long the setup took: no race with it
+        task = asyncio.create_task(post_bid(rig.client, a, drop, 1))
+        await _wait_for_waiters(side, 1)
+        # B13a (review M-b): the deadline comes near only once the bid waits on the row (not yet committed).
+        # The bid waits about 0.3 s against its 2 s lock_timeout (it waited 1.1 s), and a clock read before
+        # the lock would come before this deadline existed, so it would always be accepted (the bug caught)
         await holder.execute(
             text(
                 "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) "
-                "+ interval '300 milliseconds' WHERE id = :d"
+                "+ interval '50 milliseconds' WHERE id = :d"
             ),
             {"d": drop},
         )
-        task = asyncio.create_task(post_bid(rig.client, a, drop, 1))
-        await _wait_for_waiters(side, 1)
-        await asyncio.sleep(1.1)  # past the deadline while the bid waits (a sleep never ends early)
+        await asyncio.sleep(0.3)  # past it while the bid waits (a sleep never ends early)
         await holder.commit()  # the holder does not close: the bid sees the near deadline once it has the row
     resp = await task
     assert resp.status_code == 409 and resp.json()["code"] == "TOO_LATE", resp.text

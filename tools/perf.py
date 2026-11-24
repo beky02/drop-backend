@@ -27,7 +27,7 @@ import subprocess  # nosec B404 - fixed commands of our own, never a shell
 import sys
 import time
 import xml.etree.ElementTree as ET  # nosec B405 - our own pytest's junit files, never input from outside
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -89,30 +89,46 @@ def _defines(root: Path, path: str, function: str) -> bool:
     return source.is_file() and re.search(rf"def {re.escape(function)}\(", source.read_text()) is not None
 
 
-def ref_ids(root: Path, ids: Sequence[str]) -> tuple[dict[str, str], list[str]]:
-    """The working tree's ids `root` has, each with the id it runs under there; and the ones it lacks."""
+def ref_ids(
+    root: Path, ids: Sequence[str], collected: Collection[str] | None = None
+) -> tuple[dict[str, str], list[str]]:
+    """The working tree's ids `root` has, each with the id it runs under there; and the ones it lacks.
+    `collected`: the ref's own perf ids, when it has the marker (B13 on), so an id is there only if pytest
+    would run it; a ref older than B13 is asked by function name instead (its old ids aren't `perf`)."""
     mapped: dict[str, str] = {}
     missing: list[str] = []
     for node in ids:
         path, function, params = _function(node)
-        if _defines(root, path, function):
-            mapped[node] = node
+        old = "::".join([*node.split("::")[:-1], function.removesuffix(TIGHT) + params])
+        if collected is not None:
+            there = (
+                node if node in collected else old if function.endswith(TIGHT) and old in collected else None
+            )
+        elif _defines(root, path, function):
+            there = node
         elif function.endswith(TIGHT) and _defines(root, path, function.removesuffix(TIGHT)):
-            prefix = node.split("::")[:-1]
-            mapped[node] = "::".join([*prefix, function.removesuffix(TIGHT) + params])
+            there = old
         else:
+            there = None
+        if there is None:
             missing.append(node)
+        else:
+            mapped[node] = there
     return mapped, missing
 
 
-def gather(build: Path, since: float) -> dict[str, Any]:
-    """What the tests wrote into `build/` during the run, by file name."""
+def gather(build: Path, since: float, ran: Collection[str] | None = None) -> dict[str, Any]:
+    """What the tests wrote into `build/` during the run, by file name. `ran`: the run's tests; then only the
+    files those tests tagged (`tests/_perf.py`) count, never one a concurrent `make verify` wrote."""
     results: dict[str, Any] = {}
     if not build.is_dir():
         return results
     for path in sorted(build.glob("*.json")):
         if path.name not in NOT_RESULTS and path.stat().st_mtime >= since:
-            results[path.stem] = json.loads(path.read_text())
+            value = json.loads(path.read_text())
+            if ran is not None and not (isinstance(value, dict) and tagged({path.stem: value}) & set(ran)):
+                continue
+            results[path.stem] = value
     return results
 
 
@@ -203,6 +219,8 @@ class Tool:
         since = time.time()
         code = self.runner(pytest_argv(ids, junit), cwd)
         after = self.load()
+        ran = outcomes(junit)
+        mine = tree in ("working", "working-only")  # our tests tag what they write; a ref's may not
         return {
             "tree": tree,
             "round": round_,
@@ -210,16 +228,22 @@ class Tool:
             "load_before": before,
             "load_after": after,
             "loaded": max(before, after) > LOAD_WARN,
-            "outcomes": outcomes(junit),
-            "results": gather(cwd / "build", since),
+            "outcomes": ran,
+            "results": gather(cwd / "build", since, set(ran) if mine else None),
         }
 
     def _runs(self, ab: str | None, rounds: int, ids: list[str]) -> list[dict[str, Any]]:
         if ab is None:
             return [self._one("working", 1, ids, self.root)]
         runs: list[dict[str, Any]] = []
+        if rounds % 2:
+            print(f"make perf: {rounds} round(s): ABBA needs an even number, so the ref goes first once more")
         with self.worktree(ab) as ref_root:
-            mapped, missing = ref_ids(ref_root, ids)
+            try:
+                collected: list[str] | None = self.collect(ref_root)
+            except PerfError:  # older than B13: no `perf` marker
+                collected = None
+            mapped, missing = ref_ids(ref_root, ids, collected)
             for node in missing:
                 print(f"make perf: not in {ab}: {node}")
             for node, old in mapped.items():

@@ -42,12 +42,15 @@ CLOCKS: Final = frozenset(
         for suffix in ("", "_ns")
     }
 )
-DEADLINE_CALLS: Final = frozenset({"wait_for", "timeout", "timeout_at"})
+DEADLINE_CALLS: Final = frozenset(
+    {"wait_for", "timeout", "timeout_at", "fail_after", "move_on_after", "settimeout"}
+)
 NOW_CALLS: Final = frozenset({"now", "utcnow", "today"})
 DEADLINE_KEYWORDS: Final = re.compile(r"^(timeout|within|deadline)$|_timeout(_s|_ms)?$|^timeout_(s|ms)$")
 TIMEDELTA_KEYWORDS: Final = re.compile(r"_in$|_ago$|^deadline")
-INTERVAL: Final = re.compile(
-    r"interval\s+'[^']*?\b\d+(\.\d+)?\s*(ms|msecs?|milliseconds?|s|secs?|seconds?)\b[^']*'", re.IGNORECASE
+_SHORT: Final = r"'[^']*?\b\d+(\.\d+)?\s*(ms|msecs?|milliseconds?|s|secs?|seconds?)\b[^']*'"
+INTERVAL: Final = re.compile(  # `interval '700 ms'`, `'700 ms'::interval`, `make_interval(secs => …)`
+    rf"interval\s+{_SHORT}|{_SHORT}\s*::\s*interval|make_interval\s*\(", re.IGNORECASE
 )
 MARGIN: Final = 4.0
 MAIN: Final = re.compile(r"""^if __name__ == ["']__main__["']:""", re.MULTILINE)
@@ -86,6 +89,9 @@ class Timed:
     why: str
     bound_ms: float | None = None
     seen_ms: float | None = None
+    plugin: bool = (
+        True  # False: the measuring plugin's numbers don't apply (a bid sent near its deadline on purpose)
+    )
 
     @property
     def margin(self) -> float | None:
@@ -104,15 +110,22 @@ def _rel_of(module: str) -> str:
 
 
 def _is_perf_mark(node: ast.AST) -> bool:
-    """`pytest.mark.perf` or `mark.perf`, called or not, anywhere in the expression; never `perf_db`."""
-    for sub in ast.walk(node):
-        if isinstance(sub, ast.Attribute) and sub.attr == "perf":
-            owner = sub.value
-            if (isinstance(owner, ast.Attribute) and owner.attr == "mark") or (
-                isinstance(owner, ast.Name) and owner.id == "mark"
-            ):
-                return True
+    """The expression *is* `pytest.mark.perf` or `mark.perf`, called or not: never `perf_db`, and never a perf
+    mark inside something else (`pytest.param(..., marks=…)`, an `if … else`), which marks only part of it."""
+    if isinstance(node, ast.Call):
+        node = node.func
+    if isinstance(node, ast.Attribute) and node.attr == "perf":
+        owner = node.value
+        return (isinstance(owner, ast.Attribute) and owner.attr == "mark") or (
+            isinstance(owner, ast.Name) and owner.id == "mark"
+        )
     return False
+
+
+def _marks_perf(value: ast.AST) -> bool:
+    """A `pytestmark` value: the perf mark, or a list or tuple with it among its items."""
+    items = value.elts if isinstance(value, ast.List | ast.Tuple) else [value]
+    return any(_is_perf_mark(item) for item in items)
 
 
 def _pytestmark_is_perf(body: list[ast.stmt]) -> bool:
@@ -124,7 +137,7 @@ def _pytestmark_is_perf(body: list[ast.stmt]) -> bool:
             targets = [stmt.target]
         value = stmt.value if isinstance(stmt, ast.Assign | ast.AnnAssign) else None
         is_mark = any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in targets)
-        if value is not None and is_mark and _is_perf_mark(value):
+        if value is not None and is_mark and _marks_perf(value):
             return True
     return False
 
@@ -141,6 +154,7 @@ class _Names:
     functions: set[str]  # top-level function and class names defined here
     constants: dict[str, frozenset[str]]  # module-level name → refs of its value
     docstrings: set[int]  # ids of bare string statements: prose, never a deadline or a reference
+    deadline_aliases: dict[str, str]  # `from asyncio import wait_for as wf`: local name → the deadline call
 
 
 def _resolve_from(rel: str, node: ast.ImportFrom) -> str:
@@ -152,7 +166,7 @@ def _resolve_from(rel: str, node: ast.ImportFrom) -> str:
 
 
 def _names(rel: str, tree: ast.Module, modules: Collection[str]) -> _Names:
-    names = _Names(set(), {}, set(), {}, {}, set(), {}, set())
+    names = _Names(set(), {}, set(), {}, {}, set(), {}, set(), {})
     for node in ast.walk(tree):
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant | ast.JoinedStr):
             names.docstrings.add(id(node.value))
@@ -171,6 +185,8 @@ def _names(rel: str, tree: ast.Module, modules: Collection[str]) -> _Names:
                 local = alias.asname or alias.name
                 if source == "time" and alias.name in CLOCKS:
                     names.time_functions[local] = alias.name
+                elif source in ("asyncio", "anyio") and alias.name in DEADLINE_CALLS:
+                    names.deadline_aliases[local] = alias.name
                 elif source == "datetime" and alias.name in ("datetime", "date"):
                     names.datetime_names.add(local)
                 elif _rel_of(f"{source}.{alias.name}") in modules:
@@ -220,8 +236,16 @@ def _refs(
     local: set[str] | frozenset[str] = frozenset(),
 ) -> set[str]:
     refs: set[str] = set()
+    called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
     for node in nodes:
         refs |= _dotted_script_refs(node, scripts)
+        if id(node) in called and isinstance(node, ast.Attribute):
+            receiver = node.value
+            ours = isinstance(receiver, ast.Name) and (
+                receiver.id in names.modules or receiver.id in ("self", "cls")
+            )
+            if not ours:  # `c.wait_closed()`: a method of an object; `_calls` matches it to a listed method
+                refs.add(f"attr:{node.attr}")
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in local:
             if node.id in names.imported:
                 refs.add(names.imported[node.id])
@@ -298,10 +322,13 @@ def _hits(nodes: list[ast.AST], names: _Names) -> set[str]:
                 hits.add("now")
             if name in DEADLINE_CALLS:
                 hits.add(f"deadline:{name}")
+            elif isinstance(func, ast.Name) and func.id in names.deadline_aliases:
+                hits.add(f"deadline:{names.deadline_aliases[func.id]}")
             if (
                 name == "wait"
                 and isinstance(func, ast.Attribute)  # `proc.wait(5)`; a bare `wait(0.06)` is a test's sleep
-                and any(isinstance(a, ast.Constant) and isinstance(a.value, int | float) for a in node.args)
+                and len(node.args) == 1  # `proc.wait(TIMEOUT)` too; `asyncio.wait(tasks)` waits for tasks
+                and not (isinstance(func.value, ast.Name) and func.value.id == "asyncio")
             ):
                 hits.add("deadline:wait")
             for keyword in node.keywords:
@@ -400,13 +427,21 @@ def scan_tree(root: Path) -> dict[str, Found]:
 
 
 # ---------------------------------------------------------------- against the list
+def _calls(f: Found, helper: str) -> bool:
+    """`f` calls `helper` directly: by name or import, or, for a method (`Class.method`), any `x.method(…)`
+    (an object's type isn't known statically, so every call of that method name counts)."""
+    function = helper.split("::", 1)[1]
+    return helper in f.refs or ("." in function and f"attr:{function.rsplit('.', 1)[1]}" in f.refs)
+
+
 def _callers(found: Mapping[str, Found], name: str) -> set[str]:
-    """Functions referring to `name`, or to its file as a script; a module's scope only passes refs on."""
+    """Functions calling `name` (`_calls`), or running its file as a script; a module's scope only passes refs
+    on (through its constants)."""
     path = name.split("::", 1)[0]
     return {
         other
         for other, f in found.items()
-        if other != name and not other.endswith(f"::{MODULE}") and (name in f.refs or path in f.refs)
+        if other != name and not other.endswith(f"::{MODULE}") and (_calls(f, name) or path in f.refs)
     }
 
 
@@ -419,7 +454,7 @@ def timed(found: Mapping[str, Found], listed: Mapping[str, Timed]) -> set[str]:
     out = {name for name, f in found.items() if f.hits and not f.perf}
     for helper, entry in listed.items():
         if entry.kind == "measures" and helper in found:
-            out |= {c for c in _callers(found, helper) if not found[c].perf and helper in found[c].refs}
+            out |= {c for c in _callers(found, helper) if not found[c].perf and _calls(found[c], helper)}
     return out
 
 
@@ -461,8 +496,10 @@ def problems(found: Mapping[str, Found], listed: Mapping[str, Timed]) -> dict[st
         elif entry.bound_ms is not None or entry.seen_ms is not None:
             out["margin"].append(f"{name}: a {entry.kind} entry carries no numbers")
         if entry.kind == "measures" and name in found:
-            callers = {c for c in _callers(found, name) if name in found[c].refs and not found[c].perf}
-            out["measures"].extend(sorted(callers - set(listed)))
+            callers = {c for c in _callers(found, name) if _calls(found[c], name)}
+            if not callers:  # its callers can't be checked if none is found
+                out["measures"].append(f"{name}: nothing calls it")
+            out["measures"].extend(sorted({c for c in callers if not found[c].perf} - set(listed)))
         if entry.kind == "perf-only" and name in found:
             out["perf-only"].extend(_perf_only_problems(found, name))
     return out
@@ -470,7 +507,14 @@ def problems(found: Mapping[str, Found], listed: Mapping[str, Timed]) -> dict[st
 
 # ---------------------------------------------------------------- measured margins
 def owner(root: Path, site: str) -> str:
-    """The listed name of the function a call site ("tests/x.py:123") is in, by the file as it is now."""
+    """The listed name of the function a call site is in: by its qualified name
+    ("tests/x.py:123:test_a.<locals>.burst" → `tests/x.py::test_a`), or for an older file ("tests/x.py:123")
+    by the line as the file is now."""
+    parts = site.split(":")
+    if len(parts) == 3:
+        rel, _, qualname = parts
+        top = qualname.split(".<locals>.", 1)[0]
+        return f"{rel}::{MODULE if top == '<module>' else top}"
     rel, _, line = site.rpartition(":")
     tree = ast.parse((root / rel).read_text(encoding="utf-8"))
     at = int(line)
@@ -507,7 +551,13 @@ def measured_problems(listed: Mapping[str, Timed], now: Mapping[str, tuple[float
     bad = []
     for name, (bound, seen) in sorted(now.items()):
         entry = listed.get(name)
-        if entry is not None and entry.kind in WITH_NUMBERS and seen > 0 and bound / seen < MARGIN:
+        if (
+            entry is not None
+            and entry.kind in WITH_NUMBERS
+            and entry.plugin
+            and seen > 0
+            and bound / seen < MARGIN
+        ):
             bad.append(f"{name}: measured {bound:.0f} / {seen:.1f} ms = {bound / seen:.1f}x")
     return bad
 

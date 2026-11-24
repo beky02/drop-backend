@@ -9,16 +9,18 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+from structlog.testing import capture_logs
 
 from app.modules.invariants.interface import check_all
 from app.modules.lifecycle.interface import start_drop
+from app.modules.registrations.service import entry_key
 from app.shared.db import create_engine, snapshot
 from app.shared.idempotency import IDEMPOTENCY_LOCK_NS
 from tests._api import ApiRig, start_api
@@ -60,17 +62,46 @@ async def _join(api: ApiRig, session: dict[str, Any], drop: uuid.UUID, key: uuid
     return await api.client.post(f"/v1/drops/{drop}/registrations", headers=api.write_headers(session, key))
 
 
-async def _join_as_a_client(api: ApiRig, session: dict[str, Any], drop: uuid.UUID, busy: list[str]) -> Any:
-    """The join as a client following the contract sends it: a 503 is sent again after its `Retry-After`."""
+async def _join_as_a_client(
+    api: ApiRig,
+    session: dict[str, Any],
+    drop: uuid.UUID,
+    busy: list[str],
+    *,
+    alone: bool = True,
+    on_busy: Callable[[], None] | None = None,
+) -> Any:
+    """The join as a client following the contract sends it: a 503 is sent again after its `Retry-After`,
+    with the same key. B13a (review M-c): first, nothing of the 503'd request may be left. `alone`: it is the
+    user's only join, so no registration and no entry fee either."""
     key = uuid.uuid4()
     for _ in range(JOIN_TRIES):
         resp = await _join(api, session, drop, key)
         if resp.status_code != 503:
             return resp
         assert (resp.json()["code"], resp.headers["retry-after"]) == ("INTERNAL", "1"), resp.text
+        await _left_nothing(api, session, drop, key, alone=alone)
         busy.append(resp.text)
+        if on_busy is not None:
+            on_busy()
         await asyncio.sleep(int(resp.headers["retry-after"]))
     return resp
+
+
+async def _left_nothing(
+    api: ApiRig, session: dict[str, Any], drop: uuid.UUID, key: uuid.UUID, *, alone: bool
+) -> None:
+    user = await api.user_id(session)
+    keys = "SELECT count(*) FROM idempotency_keys WHERE user_id = :u AND key = :k"
+    assert await _count(api.engine, keys, u=user, k=str(key)) == 0, "a 503'd join left its key"
+    if alone:
+        regs = "SELECT count(*) FROM registrations WHERE drop_id = :d AND user_id = :u"
+        fees = "SELECT count(*) FROM ledger_entries WHERE user_id = :u AND idempotency_key = :k"
+        left = (
+            await _count(api.engine, regs, d=drop, u=user),
+            await _count(api.engine, fees, u=user, k=entry_key(drop)),
+        )
+        assert left == (0, 0), "a 503'd join left its registration or its fee"
 
 
 async def _wait_for_lock_waiters(side: AsyncEngine, n: int) -> None:
@@ -180,7 +211,10 @@ async def test_many_keys_one_user_one_registration(rig: ApiRig) -> None:
     (session,) = await _sessions(rig, 1)
     user = await rig.user_id(session)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
-    results = await asyncio.gather(*(_join(rig, session, drop) for _ in range(10)))
+    busy: list[str] = []  # B13a (review M-d): a busy wallet's 503 under load is sent again, as in H2
+    results = await asyncio.gather(
+        *(_join_as_a_client(rig, session, drop, busy, alone=False) for _ in range(10))
+    )
     assert sorted(r.status_code for r in results) == [200] * 9 + [201]
     assert await _count(rig.engine, "SELECT count(*) FROM registrations WHERE user_id = :u", u=user) == 1
     assert await _count(rig.engine, "SELECT balance_santim FROM wallets WHERE user_id = :u", u=user) == 4000
@@ -198,9 +232,28 @@ async def test_many_keys_one_user_one_registration(rig: ApiRig) -> None:
 async def test_many_users_join_paid_drop(rig: ApiRig, readonly_engine: AsyncEngine) -> None:
     sessions = await _sessions(rig, 100)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
+    held = await rig.user_id(sessions[0])
     busy: list[str] = []
-    results = await asyncio.gather(*(_join_as_a_client(rig, s, drop, busy) for s in sessions))
+    locked, released = asyncio.Event(), asyncio.Event()
+
+    async def hold_a_wallet() -> None:
+        """B13a (review M-c): a wallet held until a join has answered 503, so the retry runs every time."""
+        async with rig.engine.begin() as conn:
+            await conn.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": held})
+            locked.set()
+            await asyncio.wait_for(released.wait(), timeout=30)
+
+    holder = asyncio.create_task(hold_a_wallet())
+    await locked.wait()
+    with capture_logs() as logs:
+        results = await asyncio.gather(
+            *(_join_as_a_client(rig, s, drop, busy, on_busy=released.set) for s in sessions)
+        )
+    await holder
     print(f"\nB13a H2: {len(busy)} busy-wallet 503s, each tried again")  # noqa: T201
+    assert busy, "the held wallet never made a join answer 503"
+    # a 503 from a lock wait (the 2 s lock_timeout, logged as db_busy) would mean something held the drop
+    assert [e for e in logs if e.get("event") == "db_busy"] == []
     failed = [r.text for r in results if r.status_code != 201]
     assert not failed, failed[:3]
     assert {r.json()["balanceAfterSantim"] for r in results} == {4000}
@@ -274,7 +327,7 @@ async def test_start_lock_rolled_back_clock_still_decides(rig: ApiRig, side: Asy
             await conn.execute(
                 text(
                     "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) "
-                    "+ interval '1 second' WHERE id = :d RETURNING start_at"
+                    "+ interval '300 milliseconds' WHERE id = :d RETURNING start_at"
                 ),
                 {"d": drop},
             )
@@ -285,8 +338,10 @@ async def test_start_lock_rolled_back_clock_still_decides(rig: ApiRig, side: Asy
         await _wait_for_lock_waiters(side, 1)
         queued = (await engine_conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
         left_ms = (start - queued).total_seconds() * 1000  # the join passed its pre-check before this
-        print(f"\nB13a: the join was queued {left_ms:.0f} ms before start_at (of 1000)")  # noqa: T201
-        for _ in range(100):  # until start_at has passed on the DB clock (well under lock_timeout)
+        print(f"\nB13a: the join was queued {left_ms:.0f} ms before start_at (of 300)")  # noqa: T201
+        # B13a (review M-b): start_at 300 ms ahead (it was 1 s): the join waits about 0.3 s on the row against
+        # its 2 s lock_timeout, and its pre-check, about 30 ms in, still sees start_at ahead
+        for _ in range(100):  # until start_at has passed on the DB clock
             if (await engine_conn.execute(text("SELECT clock_timestamp()"))).scalar_one() > start:
                 break
             await asyncio.sleep(0.05)
@@ -374,8 +429,9 @@ async def test_joins_racing_start_never_register_after_it(rig: ApiRig, side: Asy
 
     start_task = asyncio.create_task(engine_start())
     tasks: list[asyncio.Task[Any]] = []
+    busy: list[str] = []  # B13a (review M-d): a busy wallet's 503 under load is sent again, as in H2
     for s in sessions:
-        tasks.append(asyncio.create_task(_join(rig, s, drop)))
+        tasks.append(asyncio.create_task(_join_as_a_client(rig, s, drop, busy)))
         await asyncio.sleep(0.01)
     started_at, seen_by_engine = await start_task
     results = await asyncio.gather(*tasks)

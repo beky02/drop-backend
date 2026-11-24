@@ -68,6 +68,7 @@ def _tool(
     loads: list[float] | None = None,
     ids: list[str] | None = None,
     ref_source: str = "async def test_kept() -> None: ...\nasync def test_old() -> None: ...\n",
+    ref_collects: list[str] | None = None,
 ) -> perf.Tool:
     @contextmanager
     def worktree(ref: str) -> Iterator[Path]:
@@ -78,12 +79,19 @@ def _tool(
 
     samples = iter(loads or [])
 
+    def collect(cwd: Path) -> list[str]:
+        if cwd.name == "ref":
+            if ref_collects is None:  # a ref older than B13: no `perf` marker
+                raise perf.PerfError("no perf tests were collected")
+            return list(ref_collects)
+        return list(ids if ids is not None else [ID_KEPT, ID_NEW])
+
     return perf.Tool(
         root=tmp_path / "tree",
         power=lambda: power,
         load=lambda: next(samples, 1.0),
         runner=runner,
-        collect=lambda cwd: list(ids if ids is not None else [ID_KEPT, ID_NEW]),
+        collect=collect,
         worktree=worktree,
         commit=lambda cwd: "abc123",
     )
@@ -242,3 +250,38 @@ def test_collect_reads_the_node_ids() -> None:
 def test_an_empty_selection_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="would run every test"):
         perf.pytest_argv([], tmp_path / "junit.xml")
+
+
+def test_the_refs_own_ids_decide_when_it_has_the_marker(tmp_path: Path) -> None:
+    """Review L-h: a ref with `perf` is asked what it would run, so a parametrized id it lacks (here `[1]`,
+    where it has `[2]`) runs with the tree-only ids instead of failing the ref's whole run."""
+    runs = Runs()
+    ids = [f"{ID_KEPT}[1]", ID_NEW]
+    _tool(tmp_path, runs, ids=ids, ref_collects=[f"{ID_KEPT}[2]"]).run(ab="main", rounds=2)
+    assert [(cwd.name, _ids(argv)) for argv, cwd in runs.calls] == [("tree", ids)]
+
+
+def test_the_ref_collected_maps_tight_ids_too(tmp_path: Path) -> None:
+    runs = Runs()
+    _tool(tmp_path, runs, ids=[ID_TIGHT], ref_collects=["tests/concurrency/test_x.py::test_old[1-2]"]).run(
+        ab="main", rounds=2
+    )
+    assert _ids(runs.calls[0][0]) == ["tests/concurrency/test_x.py::test_old[1-2]"]
+
+
+def test_an_untagged_file_in_the_tree_is_not_gathered(tmp_path: Path) -> None:
+    """Review L-h: a JSON a concurrent `make verify` writes during the run isn't the perf run's."""
+
+    class AlongsideVerify(Runs):
+        def __call__(self, argv: list[str], cwd: Path) -> int:
+            code = super().__call__(argv, cwd)
+            (cwd / "build" / "bid_race.json").write_text(json.dumps({"rounds": ["closed_at_T"]}))
+            return code
+
+    _tool(tmp_path, AlongsideVerify()).run(ab=None, rounds=1)
+    assert set(_record(tmp_path)["runs"][0]["results"]) == {"bid_perf"}  # type: ignore[index]
+
+
+def test_an_odd_number_of_rounds_is_named(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _tool(tmp_path, Runs()).run(ab="main", rounds=1)
+    assert "ABBA needs an even number" in capsys.readouterr().out

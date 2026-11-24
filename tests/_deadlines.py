@@ -42,12 +42,13 @@ _DEADLINES: dict[
 
 
 def _caller(depth: int = 2) -> str | None:
-    """The call site, if the code that called the wrapped function is a test file (not app code)."""
+    """The call site ("tests/x.py:123:test_a.<locals>.burst": the line and the function's qualified name,
+    which outlives a line moving), if the code that called the wrapped function is a test file."""
     frame = sys._getframe(depth)
     path = Path(frame.f_code.co_filename)
     if path.name == "_deadlines.py" or not path.is_relative_to(TESTS):
         return None
-    return f"{path.relative_to(ROOT).as_posix()}:{frame.f_lineno}"
+    return f"{path.relative_to(ROOT).as_posix()}:{frame.f_lineno}:{frame.f_code.co_qualname}"
 
 
 def record(
@@ -67,7 +68,10 @@ async def _timed(awaitable: Awaitable[Any], site: str, bound_s: float) -> Any:
     fired = False
     try:
         return await awaitable
-    except TimeoutError:
+    except (
+        TimeoutError,
+        AssertionError,
+    ):  # the helpers (`wait_until`, the gateway client's) raise the latter
         fired = True
         raise
     finally:
@@ -197,13 +201,19 @@ def _wrap_bid_races(bidders: Any) -> None:
             resp = await real_post_bid(*args, **kwargs)
             drop = args[2] if len(args) > 2 else kwargs.get("drop_id")
             raced = _DEADLINES.get(drop)
-            if resp.status_code == 201 and raced is not None:
-                body = resp.json()
-                accepted = _iso_s(body["acceptedAt"])
+            if raced is not None and site is not None and 0 < raced[1] - raced[0] < RACE_UNDER_S:
                 set_at, deadline = raced
-                if site is not None and 0 < deadline - set_at < RACE_UNDER_S:
+                if resp.status_code == 201:
+                    body = resp.json()
+                    accepted = _iso_s(body["acceptedAt"])
                     record(site, deadline - set_at, accepted - set_at, into=BIDS)
-                _DEADLINES[drop] = (accepted, _iso_s(body["deadlineAt"]))
+                    _DEADLINES[drop] = (accepted, _iso_s(body["deadlineAt"]))
+                elif resp.status_code == 409 and resp.json().get("code") == "TOO_LATE":  # a lost race shows
+                    late_s = resp.json().get("lateByMs", 0) / 1000
+                    record(site, deadline - set_at, deadline - set_at + late_s, fired=True, into=BIDS)
+            elif resp.status_code == 201 and raced is not None:
+                body = resp.json()
+                _DEADLINES[drop] = (_iso_s(body["acceptedAt"]), _iso_s(body["deadlineAt"]))
             return resp
 
         return run()
@@ -215,5 +225,8 @@ def _wrap_bid_races(bidders: Any) -> None:
 def write(path: Path | None = None) -> None:
     path = path or Path(os.environ.get("DROP_DEADLINES_OUT", ROOT / "build" / "deadlines.json"))
     path.parent.mkdir(parents=True, exist_ok=True)
-    out = {"waits": dict(sorted(SITES.items())), "bids": dict(sorted(BIDS.items()))}
+    commit = subprocess.run(  # which code the numbers are for
+        ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=False
+    ).stdout.strip()
+    out = {"commit": commit, "waits": dict(sorted(SITES.items())), "bids": dict(sorted(BIDS.items()))}
     path.write_text(json.dumps(out, indent=1) + "\n", encoding="utf-8")
