@@ -151,22 +151,18 @@ def test_timing_outside_perf_is_listed() -> None:
     assert _problems()["unlisted"] == [], "timed in make verify, not in tests/meta/timed_in_verify.py"
 
 
-@_UNTIL_LISTED
 def test_nothing_listed_is_stale() -> None:
     assert _problems()["stale"] == [], "listed, but no longer timed (or now perf)"
 
 
-@_UNTIL_LISTED
 def test_listed_margins_are_at_least_4x() -> None:
     assert _problems()["margin"] == [], "bound ÷ worst seen under 4 (or numbers where none belong)"
 
 
-@_UNTIL_LISTED
 def test_measuring_helpers_callers_are_listed() -> None:
     assert _problems()["measures"] == [], "calls a helper that measures, outside perf, unlisted"
 
 
-@_UNTIL_LISTED
 def test_perf_only_helpers_have_only_perf_callers() -> None:
     assert _problems()["perf-only"] == [], "listed as perf-only, but reached from make verify"
 

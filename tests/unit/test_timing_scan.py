@@ -11,8 +11,6 @@ import pytest
 from tools import timing_scan
 from tools.timing_scan import Found, Timed
 
-pytestmark = pytest.mark.xfail(strict=True, reason="B13a: not built yet")
-
 REL = "tests/unit/test_x.py"
 
 
