@@ -312,6 +312,12 @@ TIMED: dict[str, Timed] = {
         2000,
         357.0,
     ),  # printed: the join answered 308-357 ms after it was sent (its lock wait inside); queued 230-271 ms before start_at
+    "tests/concurrency/test_join_wallet_wait.py::_burst_holds_the_drop_once": Timed(
+        "bound",
+        "the drop's longest wait while one user's 20 joins run at once, under the coarse 500 ms (before B09l: 1,294-1,322 ms, each join's 50 ms in turn in the INSERT's queue; the tight 75 ms in perf)",
+        500,
+        62.7,
+    ),  # printed: the longest drop wait, 59.5-62.7 ms, 3 runs at load 16-20 (Spotlight indexing, battery)
     "tests/concurrency/test_join_wallet_wait.py::_true_50_ms_under_a_chain": Timed(
         "bound",
         "the drop's longest wait under the coarse 500 ms (300 before B13a; the old join: 214-268 ms and no misses, which MIN_MISSES fails; the tight 75 ms in perf)",
