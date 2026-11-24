@@ -313,3 +313,26 @@ async def test_bad_params_422(rig: ApiRig, path: str) -> None:
     drop = await live_drop(rig.engine)
     resp = await rig.client.get(path.format(d=drop))
     assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION"), resp.text
+
+
+async def test_public_log_reads_are_capped(rig: ApiRig) -> None:
+    """Security review S1: at most `public_log_max_in_flight` log reads at once per process; the next one is
+    503 at once (holding no connection), so a client looping on a big log can't take the pool from bids."""
+    from contextlib import AsyncExitStack
+
+    ran = await ran_drop(rig, bidders=2, bids=2, finish=False)
+    app = getattr(rig.client, "_transport").app  # noqa: B009 - the in-process app behind the test client
+    cap = app.state.public_log_in_flight
+    async with AsyncExitStack() as held:
+        for _ in range(rig.settings.public_log_max_in_flight):
+            await held.enter_async_context(cap.slot())
+        for url in (f"/v1/public/drops/{ran.drop_id}/log.csv", f"/v1/drops/{ran.drop_id}/bids"):
+            busy = await rig.client.get(url)
+            assert (busy.status_code, busy.json()["code"], busy.headers["retry-after"]) == (
+                503,
+                "INTERNAL",
+                "1",
+            )
+        assert (await rig.client.get(f"/v1/drops/{ran.drop_id}/result")).status_code == 409  # not capped
+    assert (await rig.client.get(f"/v1/public/drops/{ran.drop_id}/log.csv")).status_code == 200
+    assert cap.in_flight == 0

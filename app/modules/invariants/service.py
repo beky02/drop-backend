@@ -20,7 +20,7 @@ from app.core.clock import Phase
 from app.core.hashchain import daily_root, h0, hn, iso_ms
 from app.core.money import Santim
 from app.modules.audit.interface import verify_chain
-from app.modules.public_log.interface import day_drops
+from app.modules.public_log.interface import day_drops, overdue_days
 from app.shared.logging import get_logger
 
 Severity = Literal["error", "warning"]
@@ -386,6 +386,28 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         "warning",
         "SELECT user_id::text FROM wallets WHERE balance_santim > 100000",  # = BALANCE_CAP_SANTIM (tested)
     ),
+    # B11 (review C9): a CANCELLED drop that had started is in a daily root by its `drop.cancelled` audit row;
+    # without one it would be in no root, and `daily_root_mismatch` (which uses the same rule) couldn't tell
+    "cancel_unaudited": (
+        "error",
+        """
+        SELECT d.id::text FROM drops d
+        WHERE d.status = 'CANCELLED' AND d.genesis_hash IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'drop' AND a.entity_id = d.id
+                          AND a.action = 'drop.cancelled')
+        """,
+    ),
+    # B11 (money review M2): the compliance pack puts an entry in a month by its `created_at`. Along a user's
+    # ledger (wallet_version order) it never goes back, unless the DB clock stepped back (hence a warning) or
+    # a row was written with a time of its own
+    "ledger_time_backwards": (
+        "warning",
+        """
+        SELECT l.id::text FROM ledger_entries l
+        JOIN ledger_entries p ON p.user_id = l.user_id AND p.wallet_version = l.wallet_version - 1
+        WHERE l.created_at < p.created_at
+        """,
+    ),
 }
 
 
@@ -507,6 +529,7 @@ async def check_all(conn: AsyncConnection) -> list[Violation]:
         ("audit_hash_chain", [str(i) for i in await verify_chain(conn)]),
         ("genesis_mismatch", await _genesis(conn)),
         ("daily_root_mismatch", await _daily_roots(conn)),
+        ("daily_root_overdue", [d.isoformat() for d in await overdue_days(conn)]),
     ):
         v = _violation(kind, "error", ids)
         if v is not None:

@@ -82,11 +82,19 @@ _CHAIN_TERMS: Final = text(
     "WHERE id = ANY(:ids)"
 )
 _CHAIN_BIDS: Final = text(
-    "SELECT drop_id, seq, handle, bid_number, accepted_at, prev_hash, hash FROM bids "
-    "WHERE drop_id = ANY(:ids) ORDER BY drop_id, seq"
+    "SELECT seq, handle, bid_number, accepted_at, prev_hash, hash FROM bids WHERE drop_id = :d ORDER BY seq"
 )
-# A LIVE drop whose deadline is before `end` will close into that day (D2): the day waits for it.
-_OVERDUE_LIVE: Final = text("SELECT count(*) FROM drops WHERE status = 'LIVE' AND deadline_at < :end")
+# A LIVE drop whose deadline is before `end` will close into that day (D2): the day waits for it. CLOSED is
+# reserved (never stored today) but the 0005 guard allows LIVE → CLOSED → AWARDED, so it waits too.
+_OVERDUE_LIVE: Final = text(
+    "SELECT id FROM drops WHERE status IN ('LIVE', 'CLOSED') AND deadline_at < :end ORDER BY id"
+)
+# Review C1: a transaction of this role (the API, the engine, the workers) still open since before `end` may
+# be a cancel, a resume or a start that read its clock inside the day and hasn't committed. No locks taken.
+_OPEN_SINCE: Final = text(
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND usename = current_user "
+    "AND backend_type = 'client backend' AND pid <> pg_backend_pid() AND xact_start < :end"
+)
 # The first day to publish: the Addis day of the earliest drop that ended with a chain.
 _FIRST_ENDED: Final = text(
     "SELECT min(t) FROM ("
@@ -99,6 +107,7 @@ _FIRST_ENDED: Final = text(
     ") firsts"
 )
 _LAST_DAY: Final = text("SELECT max(day) FROM daily_roots")
+_FIRST_DAY: Final = text("SELECT min(day) FROM daily_roots")
 _ROOT: Final = text("SELECT day, root_hash, drop_count, published_at FROM daily_roots WHERE day = :day")
 _ROOT_DROPS: Final = text(
     "SELECT drop_id, final_hash, status, ended_at FROM daily_root_drops WHERE day = :day ORDER BY final_hash"
@@ -125,12 +134,16 @@ async def chain_terms(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> list[
     return list((await conn.execute(_CHAIN_TERMS, {"ids": drop_ids})).all())
 
 
-async def chain_bids(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> list[Row[Any]]:
-    return list((await conn.execute(_CHAIN_BIDS, {"ids": drop_ids})).all())
+async def chain_bids(conn: AsyncConnection, drop_id: uuid.UUID) -> list[Row[Any]]:
+    return list((await conn.execute(_CHAIN_BIDS, {"d": drop_id})).all())
 
 
-async def overdue_live(conn: AsyncConnection, end: datetime) -> int:
-    return int((await conn.execute(_OVERDUE_LIVE, {"end": end})).scalar_one())
+async def overdue_live(conn: AsyncConnection, end: datetime) -> list[uuid.UUID]:
+    return [r.id for r in await conn.execute(_OVERDUE_LIVE, {"end": end})]
+
+
+async def open_transactions_since(conn: AsyncConnection, end: datetime) -> int:
+    return int((await conn.execute(_OPEN_SINCE, {"end": end})).scalar_one())
 
 
 async def first_ended(conn: AsyncConnection) -> datetime | None:
@@ -140,6 +153,11 @@ async def first_ended(conn: AsyncConnection) -> datetime | None:
 
 async def last_published_day(conn: AsyncConnection) -> date | None:
     found: date | None = (await conn.execute(_LAST_DAY)).scalar_one()
+    return found
+
+
+async def first_published_day(conn: AsyncConnection) -> date | None:
+    found: date | None = (await conn.execute(_FIRST_DAY)).scalar_one()
     return found
 
 

@@ -281,11 +281,12 @@ NOTIFY_POOL = 4  # the tick runs one step at a time and never holds a connection
 
 
 async def publish_daily_roots(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
-    """B11: publish every Addis day that is due (TDD §8.1: at 00:05), as the app role, with its own two
-    connections (the advisory lock and the day's transaction). Logs days and drop ids only."""
+    """B11: publish every Addis day that is due (TDD §8.1: at 00:05), as the app role, on one connection of
+    its own (each day's transaction takes the publishing lock). A day that can't be published is logged by the
+    publisher every run and alerted hourly; logs carry days and drop ids only."""
     engine = create_engine(
         get_settings().database_url,
-        pool_size=2,
+        pool_size=1,
         max_overflow=0,
         server_settings={"statement_timeout": PAYMENTS_STATEMENT_TIMEOUT_MS},
     )
@@ -293,13 +294,8 @@ async def publish_daily_roots(ctx: dict[Any, Any], *args: Any, **kwargs: Any) ->
         run = await publish_roots(engine)
     finally:
         await engine.dispose()
-    if run.published or run.bad_drops:
-        log.info(
-            "daily_roots_run",
-            published=[d.isoformat() for d in run.published],
-            waiting=None if run.waiting is None else run.waiting.isoformat(),
-            reason=run.reason,
-        )
+    if run.published:
+        log.info("daily_roots_run", published=[d.isoformat() for d in run.published])
     return len(run.published)
 
 
@@ -406,11 +402,12 @@ class WorkerSettings:
         cron(forfeit_expired_claims, second={30}, unique=True, timeout=120, max_tries=1),
         # 04:10 Africa/Addis_Ababa
         cron(purge_claim_contacts, hour={1}, minute={10}, second={0}, unique=True, timeout=600, max_tries=1),
-        # B11: every 5 minutes; a day is due from 00:05 Africa/Addis_Ababa (21:05 UTC) the next day
+        # B11: every 5 minutes; a day is due from 00:05 Africa/Addis_Ababa (21:05 UTC) the next day, by the DB
+        # clock: second 10 leaves room for a worker clock a little ahead of the database's (review C7)
         cron(
             publish_daily_roots,
             minute=set(range(0, 60, 5)),
-            second={0},
+            second={10},
             run_at_startup=True,
             unique=True,
             timeout=300,

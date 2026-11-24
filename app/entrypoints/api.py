@@ -241,6 +241,9 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
         )
         app.state.telebirr_in_flight = InFlightCap(settings.telebirr_max_in_flight)
         app.state.topup_in_flight = InFlightCap(settings.topup_max_in_flight)  # B09: never starves logins
+        app.state.public_log_in_flight = InFlightCap(
+            settings.public_log_max_in_flight
+        )  # B11: bids come first
         app.state.webhook_in_flight = QueuedCap(  # B09d: webhooks never take the connections bids need
             settings.webhook_max_in_flight, settings.webhook_slot_wait_s
         )

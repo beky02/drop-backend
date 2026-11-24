@@ -695,6 +695,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /drops/{dropId}/result:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
@@ -1219,6 +1220,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /public/hash/daily/{date}:
     get:

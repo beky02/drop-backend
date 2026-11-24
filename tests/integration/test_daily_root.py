@@ -22,6 +22,7 @@ from app.core.hashchain import EMPTY_DAY_ROOT, daily_root, iso_ms
 from app.core.limits import addis_date
 from app.core.reports import addis_day_bounds
 from app.modules.public_log.interface import PUBLISH_DELAY, publish_daily_roots
+from app.modules.public_log.service import DAILY_ROOT_LOCK
 from app.shared.db import db_now_ms
 from tests._api import ApiRig
 from tests._bidders import live_drop
@@ -61,12 +62,32 @@ def _due(day: date) -> datetime:
 
 
 async def _ended_at(clean_db: DbUrls, drop: uuid.UUID, at: datetime) -> None:
-    """A bid-less drop (NO_WINNER) that ended at `at` instead (its started_at and deadline moved with it)."""
+    """A closed drop that ended at `at` instead (its start, deadline and award moved with it). `closed_at`
+    isn't hashed, so the chain still verifies; this pins a test to a day of its own (a run across Addis
+    midnight can't split its drops: review C6)."""
+    params = {"d": drop, "at": at, "s": at - timedelta(seconds=1)}
     await superuser_sql(
         clean_db.admin,
-        "UPDATE drops SET started_at = :s, deadline_at = :at, closed_at = :at WHERE id = :d AND last_seq = 0",
-        {"d": drop, "at": at, "s": at - timedelta(seconds=1)},
+        "UPDATE drops SET started_at = :s, deadline_at = :at, closed_at = :at "
+        "WHERE id = :d AND closed_at IS NOT NULL",
+        params,
     )
+    await superuser_sql(clean_db.admin, "UPDATE awards SET closed_at = :at WHERE drop_id = :d", params)
+
+
+def _noon(day: date) -> datetime:
+    return addis_day_bounds(day)[0] + timedelta(hours=12)
+
+
+async def _cancel_day(rig: ApiRig, drop: uuid.UUID) -> date:
+    async with rig.engine.connect() as conn:
+        at = (
+            await conn.execute(
+                text("SELECT min(at) FROM audit_log WHERE action = 'drop.cancelled' AND entity_id = :d"),
+                {"d": drop},
+            )
+        ).scalar_one()
+    return addis_date(at)
 
 
 async def _get(rig: ApiRig, day: date) -> dict[str, Any]:
@@ -86,7 +107,9 @@ async def test_root_reproducible_from_final_hashes(rig: ApiRig, clean_db: DbUrls
     no_winner = await no_winner_drop(rig)
     cancelled = await cancelled_live_drop(rig, bids=3)
     postponed, _ = await postponed_drop(rig)
-    today = await _today(rig)
+    today = await _cancel_day(rig, cancelled.drop_id)  # the one end time a test can't move (it's audited)
+    for drop in (awarded.drop_id, no_winner):
+        await _ended_at(clean_db, drop, _noon(today))
     tomorrow_drop = await no_winner_drop(rig)
     await _ended_at(clean_db, tomorrow_drop, addis_day_bounds(today)[1])  # 00:00:00.000 the next day
 
@@ -138,10 +161,11 @@ async def test_midnight_boundary(rig: ApiRig, clean_db: DbUrls) -> None:
     assert [d["dropId"] for d in second["drops"]] == [str(after)]
 
 
-async def test_publish_waits_for_an_overdue_live_drop(rig: ApiRig) -> None:
-    ran = await ran_drop(rig, bidders=2, bids=2, finish=False)  # LIVE, its deadline 10 min away (today)
-    first = await no_winner_drop(rig)  # gives the day something that ended
+async def test_publish_waits_for_an_overdue_live_drop(rig: ApiRig, clean_db: DbUrls) -> None:
     today = await _today(rig)
+    ran = await ran_drop(rig, bidders=2, bids=2, finish=False)  # LIVE, its deadline 10 min away
+    first = await no_winner_drop(rig)  # gives the day something that ended
+    await _ended_at(clean_db, first, _noon(today))
     async with rig.engine.begin() as conn:  # its deadline before the day's end: it will close into today
         await conn.execute(
             text("UPDATE drops SET deadline_at = least(deadline_at, :cap) WHERE id = :d"),
@@ -151,12 +175,13 @@ async def test_publish_waits_for_an_overdue_live_drop(rig: ApiRig) -> None:
     assert (run.published, run.waiting, run.reason) == ((), today, "a LIVE drop is due to end in it")
     assert (await rig.client.get(f"/v1/public/hash/daily/{today.isoformat()}")).status_code == 404
 
-    async with rig.engine.begin() as conn:  # the drop's clock runs out now
+    async with rig.engine.begin() as conn:  # the drop's clock runs out now (inside today, even at midnight)
         await conn.execute(
             text(
-                "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) WHERE id = :d"
+                "UPDATE drops SET deadline_at = least(date_trunc('milliseconds', clock_timestamp()), :cap) "
+                "WHERE id = :d"
             ),
-            {"d": ran.drop_id},
+            {"d": ran.drop_id, "cap": addis_day_bounds(today)[1] - MS},
         )
     assert await close(rig, ran.drop_id) == "AWARDED"
     run = await publish_daily_roots(rig.engine, now=_due(today))
@@ -166,8 +191,8 @@ async def test_publish_waits_for_an_overdue_live_drop(rig: ApiRig) -> None:
 
 
 async def test_publish_is_once_and_append_only(rig: ApiRig, clean_db: DbUrls) -> None:
-    await no_winner_drop(rig)
     today = await _today(rig)
+    await _ended_at(clean_db, await no_winner_drop(rig), _noon(today))
     assert (await publish_daily_roots(rig.engine, now=_due(today))).published == (today,)
     body = await _get(rig, today)
     again = await publish_daily_roots(rig.engine, now=_due(today) + timedelta(hours=1))
@@ -197,17 +222,21 @@ async def test_publish_is_once_and_append_only(rig: ApiRig, clean_db: DbUrls) ->
 
 
 async def test_broken_chain_is_not_published(rig: ApiRig, clean_db: DbUrls) -> None:
-    ran = await ran_drop(rig, bidders=2, bids=3)
     today = await _today(rig)
+    ran = await ran_drop(rig, bidders=2, bids=3)
+    await _ended_at(clean_db, ran.drop_id, _noon(today))
     await superuser_sql(
         clean_db.admin,
         "UPDATE bids SET handle = 'Forged_1' WHERE drop_id = :d AND seq = 2",
         {"d": ran.drop_id},
     )
     alerts: list[str] = []
-    run = await publish_daily_roots(rig.engine, now=_due(today), alert=alerts.append)
+    run = await publish_daily_roots(rig.engine, now=_due(today), alert=alerts.append)  # 00:05: a warning only
     assert (run.published, run.waiting, run.bad_drops) == ((), today, (str(ran.drop_id),))
-    assert alerts == [f"daily root {today.isoformat()} not published: 1 drop chain(s) don't verify"]
+    assert alerts == []
+    hourly = addis_day_bounds(today)[1] + timedelta(hours=1) + MS  # the run in the first 5 minutes of an hour
+    run = await publish_daily_roots(rig.engine, now=hourly, alert=alerts.append)
+    assert alerts == [f"daily root {today.isoformat()} not published: a drop's chain doesn't verify"]
     assert (await rig.client.get(f"/v1/public/hash/daily/{today.isoformat()}")).status_code == 404
 
 
@@ -238,3 +267,59 @@ async def test_nothing_ended_nothing_published(rig: ApiRig) -> None:
     await live_drop(rig.engine)
     run = await publish_daily_roots(rig.engine)
     assert (run.published, run.reason) == ((), "no drop has ended yet")
+
+
+async def test_an_open_transaction_from_the_day_holds_it(rig: ApiRig, clean_db: DbUrls) -> None:
+    """Review C1: a cancel, resume or start that read its clock inside the day may commit after 00:05. While a
+    transaction of the app role that began before the day's end is open, the day waits."""
+    today = await _today(rig)
+    await _ended_at(clean_db, await no_winner_drop(rig), _noon(today))
+    async with rig.engine.connect() as other:
+        await other.execute(text("SELECT 1"))  # a transaction is open on this connection now (before the end)
+        run = await publish_daily_roots(rig.engine, now=_due(today))
+        assert (run.published, run.reason) == ((), "a transaction from before the day's end is still open")
+        await other.commit()
+    assert (await publish_daily_roots(rig.engine, now=_due(today))).published == (today,)
+
+
+async def test_another_run_holds_the_lock(rig: ApiRig, clean_db: DbUrls) -> None:
+    today = await _today(rig)
+    await _ended_at(clean_db, await no_winner_drop(rig), _noon(today))
+    async with rig.engine.begin() as other:
+        await other.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": DAILY_ROOT_LOCK})
+        run = await publish_daily_roots(rig.engine, now=_due(today))
+        assert (run.published, run.reason) == ((), "another run holds the lock")
+    assert (await publish_daily_roots(rig.engine, now=_due(today))).published == (today,)
+
+
+async def test_on_the_db_clock_today_isnt_over(rig: ApiRig) -> None:
+    await no_winner_drop(rig)
+    run = await publish_daily_roots(
+        rig.engine
+    )  # the DB clock: the drop's day is today (or yesterday at 00:0x)
+    if run.published:  # only when the test runs in the first minutes of an Addis day
+        assert run.published == (await _today(rig) - timedelta(days=1),)
+    else:
+        assert (run.waiting, run.reason) == (await _today(rig), "the day isn't over")
+
+
+async def test_a_blocked_day_warns_and_alerts_hourly(rig: ApiRig, clean_db: DbUrls) -> None:
+    today = await _today(rig)
+    await _ended_at(clean_db, await no_winner_drop(rig), _noon(today))
+    live = await live_drop(rig.engine)
+    async with rig.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE drops SET deadline_at = least(deadline_at, :at) WHERE id = :d"),
+            {"d": live, "at": addis_day_bounds(today)[1] - MS},
+        )
+    alerts: list[str] = []
+    run = await publish_daily_roots(rig.engine, now=_due(today), alert=alerts.append)
+    assert (run.reason, run.blocking, alerts) == ("a LIVE drop is due to end in it", (str(live),), [])
+    late = (
+        addis_day_bounds(today)[1] + PUBLISH_DELAY + timedelta(hours=1)
+    )  # 22:05 UTC: late, but not on the hour
+    await publish_daily_roots(rig.engine, now=late, alert=alerts.append)
+    assert alerts == []
+    on_the_hour = addis_day_bounds(today)[1] + timedelta(hours=2)
+    await publish_daily_roots(rig.engine, now=on_the_hour, alert=alerts.append)
+    assert alerts == [f"daily root {today.isoformat()} not published: a LIVE drop is due to end in it"]

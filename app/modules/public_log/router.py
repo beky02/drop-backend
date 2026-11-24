@@ -4,11 +4,14 @@
 Public reads in one REPEATABLE READ, READ ONLY snapshot each. The result takes an optional session (like
 `GET /drops`): with one it adds the caller's `mine` and `refundedSantim`; a header that doesn't verify is 401.
 The log routes ignore any Authorization header. `Cache-Control: no-store` comes from the app's middleware (the
-contract's rule; caching the immutable ones is B12's).
+contract's rule; caching the immutable ones is B12's). The two log reads share a per-process cap
+(`PUBLIC_LOG_MAX_IN_FLIGHT`, over it 503): they never hold the pool connections bids need, and a CSV is built
+after its connection is released, in a thread (security review S1).
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import date
 from typing import Annotated, Final
@@ -21,12 +24,20 @@ from app.modules.public_log import service
 from app.shared.db import engine_of, snapshot
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.json_body import JsonRoute
+from app.shared.ratelimit import InFlightCap
 from app.shared.schemas import DropIdPath
 
 router = APIRouter(route_class=JsonRoute)
 
 SEQ_MAX: Final = 2**63 - 1  # bigint
 _DATE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _cap(request: Request) -> InFlightCap:
+    cap = getattr(request.app.state, "public_log_in_flight", None)
+    if not isinstance(cap, InFlightCap):
+        raise RuntimeError("app.state.public_log_in_flight is not set")
+    return cap
 
 
 @router.get("/drops/{dropId}/bids", tags=["bids", "public"])
@@ -36,7 +47,7 @@ async def list_bids(
     after_seq: Annotated[int, Query(alias="afterSeq", ge=0, le=SEQ_MAX)] = 0,
     limit: Annotated[int, Query(ge=1, le=service.PAGE_MAX)] = 100,
 ) -> JSONResponse:
-    async with snapshot(engine_of(request)) as conn:
+    async with _cap(request).slot(), snapshot(engine_of(request)) as conn:
         items = await service.bids_page(conn, drop_id, after_seq, limit)
     return JSONResponse({"items": items})
 
@@ -50,8 +61,10 @@ async def get_result(request: Request, drop_id: DropIdPath, user: OptionalUserDe
 
 @router.get("/public/drops/{dropId}/log.csv", tags=["public"])
 async def log_csv(request: Request, drop_id: DropIdPath) -> Response:
-    async with snapshot(engine_of(request)) as conn:
-        body = await service.log_csv(conn, drop_id)
+    async with _cap(request).slot():
+        async with snapshot(engine_of(request)) as conn:
+            genesis, rows = await service.log_rows(conn, drop_id)
+        body = await asyncio.to_thread(service.format_log_csv, genesis, rows)
     return Response(body, media_type="text/csv; charset=utf-8")
 
 

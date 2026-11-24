@@ -6,11 +6,11 @@ Create Date: 2026-11-24
 
 0001–0011 are committed, so they are never edited (CLAUDE.md).
 
-- **`daily_roots`** and **`daily_root_drops`** (plan §2.2, D1, D2): one row per published Africa/Addis_Ababa day
-  and one per drop in it. A published root never changes: both tables are append-only (`forbid_mutation` on
-  UPDATE, DELETE and TRUNCATE, for the owner too) and the app role may only INSERT and SELECT. A drop is in at
-  most one day (UNIQUE `drop_id`). `drop_count` is checked against the rows by the nightly invariant
-  (`daily_root_mismatch`), which also recomputes every root.
+- **`daily_roots`** and **`daily_root_drops`** (plan §2.2, D1, D2): one row per published Africa/Addis_Ababa
+  day and one per drop in it. A published root never changes: both tables are append-only (`forbid_mutation`
+  on UPDATE, DELETE and TRUNCATE, for the owner too) and the app role may only INSERT and SELECT. A drop is in
+  at most one day (UNIQUE `drop_id`), and only in the Addis day it ended in (a CHECK). `drop_count` is checked
+  against the rows by the nightly invariant (`daily_root_mismatch`), which also recomputes every root.
 - **`support_cases`** (plan §2.4, D10, D11): what a user reported, with their own bid receipt ids. Status OPEN
   only until a task handles cases (the app role has no UPDATE or DELETE yet). The message is personal data:
   `drop_readonly` reads every column but `message`.
@@ -52,7 +52,9 @@ UPGRADE: tuple[str, ...] = (
       final_hash bytea NOT NULL CHECK (octet_length(final_hash) = 32),
       status text NOT NULL CHECK (status IN ({ENDED_STATUSES})),
       ended_at timestamptz NOT NULL CHECK (ended_at = date_trunc('milliseconds', ended_at)),
-      PRIMARY KEY (day, drop_id)
+      PRIMARY KEY (day, drop_id),
+      -- the drop ended inside that Addis day (fixed UTC+03:00; the INTERVAL form: a text '+03:00' is POSIX UTC-3)
+      CHECK ((ended_at AT TIME ZONE INTERVAL '+03:00')::date = day)
     )
     """,
     *(

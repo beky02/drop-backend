@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Final
 
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.clock import Phase
@@ -27,7 +28,7 @@ from app.core.reports import addis_day_bounds
 from app.modules.public_log import repo
 from app.modules.users.interface import public_identities
 from app.modules.wallet.interface import drop_refunds
-from app.shared.db import db_now_ms, tx
+from app.shared.db import db_now_ms, sqlstate_of, tx
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.logging import get_logger
 
@@ -112,26 +113,38 @@ async def bids_page(
     ]
 
 
-async def log_csv(conn: AsyncConnection, drop_id: uuid.UUID) -> str:
-    """`log.csv` (contract): the header, the genesis as row 0, then every bid; the header only before the
-    start."""
+LogRow = tuple[int, str, int, str, str, str]
+
+
+async def log_rows(conn: AsyncConnection, drop_id: uuid.UUID) -> tuple[str | None, list[LogRow]]:
+    """The genesis and every bid of the log, as text cells. Only the read: the caller formats the CSV after
+    the connection is back in the pool (security review S1)."""
     drop = await public_drop(conn, drop_id)
+    if drop.genesis_hash is None:
+        return None, []
+    rows = [
+        (
+            int(r.seq),
+            r.handle,
+            int(r.bid_number),
+            iso_ms(r.accepted_at),
+            bytes(r.prev_hash).hex(),
+            bytes(r.hash).hex(),
+        )
+        for r in await repo.all_bids(conn, drop_id)
+    ]
+    return drop.genesis_hash, rows
+
+
+def format_log_csv(genesis: str | None, rows: list[LogRow]) -> str:
+    """`log.csv` (contract): the header, the genesis as row 0, then every bid; the header only before the
+    start. Pure CPU: the router runs it in a thread, off the event loop."""
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\r\n")
     writer.writerow(CSV_COLUMNS)
-    if drop.genesis_hash is not None:
-        writer.writerow((0, "", "", "", "", drop.genesis_hash))
-        for r in await repo.all_bids(conn, drop_id):
-            writer.writerow(
-                (
-                    int(r.seq),
-                    r.handle,
-                    int(r.bid_number),
-                    iso_ms(r.accepted_at),
-                    bytes(r.prev_hash).hex(),
-                    bytes(r.hash).hex(),
-                )
-            )
+    if genesis is not None:
+        writer.writerow((0, "", "", "", "", genesis))
+        writer.writerows(rows)
     return out.getvalue()
 
 
@@ -192,8 +205,15 @@ async def daily_root_view(conn: AsyncConnection, day: date) -> dict[str, Any]:
 
 # ------------------------------------------------------------------ publishing roots (plan §2.2, D1, D2)
 PUBLISH_DELAY: Final = timedelta(minutes=5)  # a day is published from 00:05 Addis the next day
-DAILY_ROOT_LOCK: Final = 4_204_011  # pg advisory lock key: one publishing run at a time across workers
+ALERT_AFTER: Final = timedelta(
+    hours=1
+)  # a due day still unpublished this long after it was due alerts, hourly
+DAILY_ROOT_LOCK: Final = (
+    4_204_011  # pg advisory lock key: one publishing transaction at a time across workers
+)
 MAX_DAYS_PER_RUN: Final = 31
+BUSY_SQLSTATES: Final = frozenset({"57014", "55P03"})  # statement or lock timeout: wait, try next run
+NOT_DUE: Final = frozenset({"the day isn't over", "no drop has ended yet", "another run holds the lock"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,12 +225,14 @@ class EndedDrop:
 
 @dataclass(frozen=True, slots=True)
 class PublishRun:
-    """What a run did: the days it published (oldest first), and the day it stopped at, with why."""
+    """What a run did: the days it published (oldest first), and the day it stopped at, with why. `bad_drops`:
+    drops whose chain doesn't verify; `blocking`: LIVE drops due to end in the waiting day."""
 
     published: tuple[date, ...]
     waiting: date | None
     reason: str | None
     bad_drops: tuple[str, ...] = ()
+    blocking: tuple[str, ...] = ()
 
 
 def _sentry_alert(message: str) -> None:
@@ -230,12 +252,11 @@ async def verified_heads(
 ) -> tuple[dict[uuid.UUID, str], list[str]]:
     """Each drop's chain recomputed from its frozen terms and bids (`core.hashchain.verify_chain`): the heads
     of the good ones, and the ids of those that fail or whose stored head (`last_bid_hash` / `genesis_hash`,
-    `last_seq`) disagrees."""
-    if not drop_ids:
-        return {}, []
-    bids: dict[uuid.UUID, list[ChainRow]] = {d: [] for d in drop_ids}
-    for r in await repo.chain_bids(conn, drop_ids):
-        bids[r.drop_id].append(
+    `last_seq`) disagrees. One drop's bids at a time (a heavy day stays under the statement timeout)."""
+    heads: dict[uuid.UUID, str] = {}
+    bad: list[str] = []
+    for d in await repo.chain_terms(conn, drop_ids) if drop_ids else []:
+        rows = [
             ChainRow(
                 int(r.seq),
                 r.handle,
@@ -244,10 +265,8 @@ async def verified_heads(
                 bytes(r.prev_hash).hex(),
                 bytes(r.hash).hex(),
             )
-        )
-    heads: dict[uuid.UUID, str] = {}
-    bad: list[str] = []
-    for d in await repo.chain_terms(conn, drop_ids):
+            for r in await repo.chain_bids(conn, d.id)
+        ]
         genesis = _hex(d.genesis_hash)
         stored = _hex(d.last_bid_hash) or genesis
         check = verify_chain(
@@ -256,20 +275,28 @@ async def verified_heads(
             ladder_santim=tuple(Santim(int(f)) for f in d.fee_ladder_santim),
             phases=phases_of(d.phases),
             genesis_hash=genesis or "",
-            rows=bids[d.id],
+            rows=rows,
         )
-        if check.ok and check.final_hash == stored and len(bids[d.id]) == int(d.last_seq):
+        if check.ok and check.final_hash == stored and len(rows) == int(d.last_seq):
             heads[d.id] = str(check.final_hash)
         else:
             bad.append(str(d.id))
     return heads, sorted(bad)
 
 
-async def _publish_next(
-    conn: AsyncConnection, alert: Callable[[str], None], now: datetime | None
-) -> PublishRun:
-    """One day: the day after the last published one (or the first drop's day). Waits while it isn't over plus
-    `PUBLISH_DELAY`, while a LIVE drop is due to end in it, or while a chain doesn't verify."""
+async def _publish_next(conn: AsyncConnection, now: datetime | None) -> PublishRun:
+    """One day, in the caller's transaction: the day after the last published one (or the first drop's day).
+
+    Waits while: another run's transaction holds the lock; the day isn't over plus `PUBLISH_DELAY`; a
+    transaction of this role that began before the day's end is still open (it may be a cancel, a resume or a
+    start that read its clock inside the day: review C1); a LIVE drop is due to end in the day; a chain
+    doesn't verify. The open-transaction and overdue checks run before the drops are read, so whatever they
+    let through has committed and is seen."""
+    locked = (
+        await conn.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": DAILY_ROOT_LOCK})
+    ).scalar()
+    if not locked:
+        return PublishRun((), None, "another run holds the lock")
     now = now or await db_now_ms(conn)
     last = await repo.last_published_day(conn)
     if last is None:
@@ -282,19 +309,54 @@ async def _publish_next(
     _, end = addis_day_bounds(day)
     if now < end + PUBLISH_DELAY:
         return PublishRun((), day, "the day isn't over")
-    if await repo.overdue_live(conn, end):  # checked before the drops are read: one that closes now is seen
-        return PublishRun((), day, "a LIVE drop is due to end in it")
+    if await repo.open_transactions_since(conn, end):
+        return PublishRun((), day, "a transaction from before the day's end is still open")
+    overdue = await repo.overdue_live(conn, end)
+    if overdue:
+        return PublishRun((), day, "a LIVE drop is due to end in it", blocking=tuple(str(d) for d in overdue))
     ended = await day_drops(conn, day)
     heads, bad = await verified_heads(conn, [e.drop_id for e in ended])
     if bad:
-        log.error("daily_root_chain_failed", day=day.isoformat(), drop_ids=bad)
-        alert(f"daily root {day.isoformat()} not published: {len(bad)} drop chain(s) don't verify")
         return PublishRun((), day, "a drop's chain doesn't verify", tuple(bad))
     root = daily_root(heads[e.drop_id] for e in ended)
     rows = [(e.drop_id, bytes.fromhex(heads[e.drop_id]), e.status, e.ended_at) for e in ended]
     if await repo.insert_root(conn, day, bytes.fromhex(root), rows):
         log.info("daily_root_published", day=day.isoformat(), drops=len(rows), root=root)
     return PublishRun((day,), None, None)
+
+
+async def overdue_days(conn: AsyncConnection) -> list[date]:
+    """Review C2: once publishing has started, every Addis day from the first published one that has been due
+    for `ALERT_AFTER` is published (no gap, no stall). On the DB clock; for the nightly invariant."""
+    first = await repo.first_published_day(conn)
+    if first is None:
+        return []
+    last_due = addis_date(await db_now_ms(conn) - PUBLISH_DELAY - ALERT_AFTER) - timedelta(days=1)
+    if last_due < first:
+        return []
+    published = {r.day for r in await repo.roots_between(conn, first, last_due)}
+    return [
+        d for i in range((last_due - first).days + 1) if (d := first + timedelta(days=i)) not in published
+    ]
+
+
+def _report_waiting(run: PublishRun, now: datetime, alert: Callable[[str], None]) -> None:
+    """A due day that can't be published is never silent (review C2): a warning every run with the day, the
+    reason and drop ids only, and an alert once an hour (the run in the first 5 minutes of the hour) once it
+    is `ALERT_AFTER` late."""
+    if run.waiting is None or run.reason in NOT_DUE:
+        return
+    late = now - (addis_day_bounds(run.waiting)[1] + PUBLISH_DELAY)
+    log.warning(
+        "daily_root_waiting",
+        day=run.waiting.isoformat(),
+        reason=run.reason,
+        late_s=int(late.total_seconds()),
+        bad_drop_ids=list(run.bad_drops),
+        blocking_drop_ids=list(run.blocking),
+    )
+    if (run.bad_drops or late >= ALERT_AFTER) and now.minute < 5:
+        alert(f"daily root {run.waiting.isoformat()} not published: {run.reason}")
 
 
 async def publish_daily_roots(
@@ -305,24 +367,24 @@ async def publish_daily_roots(
     now: datetime | None = None,
 ) -> PublishRun:
     """Publish every past Addis day that is due, oldest first, one transaction each, until one has to wait.
-    A session advisory lock keeps two runs from racing; the PRIMARY KEY on the day backs it. Needs two pool
-    connections. `now` is the DB clock (production); a test passes the moment it plays."""
-    async with engine.connect() as lock_conn:
-        locked = (
-            await lock_conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": DAILY_ROOT_LOCK})
-        ).scalar_one()
-        await lock_conn.commit()
-        if not locked:
-            return PublishRun((), None, "another run holds the lock")
+    Each transaction takes a transaction advisory lock first (it ends with the transaction, so a dead worker
+    can't keep it); the PRIMARY KEY on the day backs it. A statement or lock timeout is a wait, retried next
+    run. `now` is the DB clock (production); a test passes the moment it plays."""
+    published: list[date] = []
+    run = PublishRun((), None, "the run's day limit")
+    for _ in range(max_days):
         try:
-            published: list[date] = []
-            for _ in range(max_days):
-                async with tx(engine) as conn:
-                    step = await _publish_next(conn, alert, now)
-                published.extend(step.published)
-                if not step.published:
-                    return PublishRun(tuple(published), step.waiting, step.reason, step.bad_drops)
-            return PublishRun(tuple(published), None, "the run's day limit")
-        finally:
-            await lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": DAILY_ROOT_LOCK})
-            await lock_conn.commit()
+            async with tx(engine) as conn:
+                step = await _publish_next(conn, now)
+                clock = now or await db_now_ms(conn)
+        except DBAPIError as exc:
+            if sqlstate_of(exc) not in BUSY_SQLSTATES:
+                raise
+            run = PublishRun((), None, "busy: a statement or lock timed out")
+            break
+        published.extend(step.published)
+        if not step.published:
+            run = step
+            _report_waiting(step, clock, alert)
+            break
+    return PublishRun(tuple(published), run.waiting, run.reason, run.bad_drops, run.blocking)

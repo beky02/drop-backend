@@ -584,9 +584,9 @@ async def test_detects_cancel_without_refunds(
         {"d": seeded.drops["live"]},
     )
     found = await _kinds(readonly_engine)
-    assert set(found) == {"cancel_refund_missing"} and found["cancel_refund_missing"].sample_ids == (
-        str(seeded.drops["live"]),
-    )
+    # B11: a cancel written by SQL has no `drop.cancelled` audit row either, so it would be in no daily root
+    assert set(found) == {"cancel_refund_missing", "cancel_unaudited"}
+    assert found["cancel_refund_missing"].sample_ids == (str(seeded.drops["live"]),)
 
 
 async def test_detects_postpone_without_refunds(
