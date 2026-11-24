@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.modules.admin.schemas import funding_ratio_x10000
+from app.core.reports import funding_ratio_x10000
 
 
 @pytest.mark.parametrize(

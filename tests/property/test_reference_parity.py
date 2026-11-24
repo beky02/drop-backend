@@ -22,7 +22,7 @@ from app.core.clock import (
     resume_deadline,
 )
 from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM, validate_ladder
-from app.core.hashchain import h0, hn, iso_ms
+from app.core.hashchain import daily_root, h0, hn, iso_ms
 from app.core.limits import limit_check
 from app.core.money import Santim
 from tests.property._settings import PROPERTY
@@ -150,3 +150,9 @@ def test_parity_hn(prev: str, drop_id: str, seq: int, handle: str, bid_number: i
     assert hn(prev, drop_id, seq, handle, bid_number, at) == ref.hn(
         prev, drop_id, seq, handle, bid_number, at
     )
+
+
+@PROPERTY
+@given(st.lists(st.binary(min_size=32, max_size=32).map(bytes.hex), max_size=40, unique=True))
+def test_parity_daily_root(final_hashes: list[str]) -> None:
+    assert daily_root(final_hashes) == ref.daily_root(final_hashes)

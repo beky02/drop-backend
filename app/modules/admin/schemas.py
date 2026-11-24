@@ -14,6 +14,7 @@ from typing import Any, Self
 from pydantic import Field, field_validator, model_validator
 
 from app.core.clock import Phase
+from app.core.reports import funding_ratio_x10000
 from app.modules.approvals.interface import Approval
 from app.modules.drops.interface import DraftSpec, DropView
 from app.shared.redaction import public_text_problem
@@ -125,11 +126,6 @@ class AdminDropRowOut(ApiModel):
     product_cost_santim: int
     funding_ratio: float | None = None
     pending_approvals: list[AdminApprovalOut]
-
-
-def funding_ratio_x10000(fees_santim: int, cost_santim: int) -> int:
-    """round_half_up(fees / cost × 10 000) in integers (money review L5: 1.09995 → 1.1, not 1.0999)."""
-    return (fees_santim * 20_000 + cost_santim) // (2 * cost_santim)
 
 
 def admin_row(
