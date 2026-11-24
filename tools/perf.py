@@ -1,13 +1,18 @@
-"""`make perf` (B13): the timing tests, without coverage, on a machine fit to time them, and an A/B.
+"""`make perf` (B13, B13a): the timing tests, without coverage, on a machine fit to time them, and an A/B.
 
-- Refuses on battery (exit 2): on battery the bid guard fails on `main` too (B09j). Above a 1-minute load of 4
-  it warns, and every result is marked `loaded` in `build/perf.json`.
-- Runs `pytest -m perf`, never with coverage (under coverage the bid HTTP p95 is 170-250 ms on `main` and on a
-  branch alike, B09d). Then gathers the `build/*.json` the tests wrote during the run into `build/perf.json`.
-- `--ab <ref>`: a worktree of `<ref>` in `build/perf-ab/`, and the working tree's perf tests, alternating, ref
-  first, `--rounds` times. Both run with this interpreter, from their own root, so each imports its own `app`.
-  A ref without the `perf` marker (older than B13) gets the working tree's node ids: the ones it doesn't have
-  are listed as "not in <ref>". The worktree is removed afterwards.
+- Refuses on battery (exit 2): on battery the bid guard fails on `main` too (B09j). The 1-minute load is
+  sampled at the start and before and after each run; a run above 4 is marked `loaded` in `build/perf.json`.
+- Collects the `perf` tests (a collection error or an empty selection stops it: an empty id list would run the
+  whole suite) and runs them by node id, never with coverage (`-p no:cov`; under coverage the bid HTTP p95 is
+  170-250 ms on `main` and on a branch alike, B09d). Each run writes a junit file, for every test's outcome.
+- Gathers the `build/*.json` the tests wrote during the run into `build/perf.json`. A test writes its numbers
+  with `tests/_perf.py::report`, which names it in the file's `_tests`; a working-tree test that ran without
+  numbers is named ("no numbers: …").
+- `--ab <ref>`: a worktree of `<ref>` in `build/perf-ab/`, and the working tree, `--rounds` times in ABBA
+  order (round 1 the ref first, round 2 the tree first, …). Both run the same tests: the working tree's ids
+  that `<ref>` has, where a `_tight` id missing in `<ref>` runs under its old name there (B13 renamed them).
+  The ids `<ref>` lacks run once more, on their own, after the A/B ("working-only"). Both trees run with this
+  interpreter, from their own root, so each imports its own `app`. The worktree is removed afterwards.
 
     python -m tools.perf [--ab main] [--rounds 2]
 """
@@ -21,7 +26,8 @@ import re
 import subprocess  # nosec B404 - fixed commands of our own, never a shell
 import sys
 import time
-from collections.abc import Callable, Iterator, Sequence
+import xml.etree.ElementTree as ET  # nosec B405 - our own pytest's junit files, never input from outside
+from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,41 +36,126 @@ from typing import Any, Final
 ROOT: Final = Path(__file__).resolve().parents[1]
 LOAD_WARN: Final = 4.0
 NOT_RESULTS: Final = frozenset({"perf.json", "openapi.generated.json"})
-HEADLINE: Final = re.compile(r"(^|\.)(p50|p95|p99)(_ms)?$")
+HEADLINE: Final = re.compile(r"(^|\.)((p50|p95|p99|max)(_ms)?|(?!criterion)[a-z0-9_]*_ms)$")
+JUNIT: Final = "build/perf-junit.xml"
+TIGHT: Final = "_tight"
 
 Runner = Callable[[list[str], Path], int]
 
 
-def pytest_argv(ids: Sequence[str] | None) -> list[str]:
-    """`ids`: these node ids only; None: every `perf` test. Never coverage."""
-    selection = list(ids) if ids is not None else ["-m", "perf"]
-    return [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *selection]  # addopts has -q
+class PerfError(Exception):
+    """`make perf` can't run what it was asked to (a collection error, nothing to run)."""
 
 
-def present_in(root: Path, ids: Sequence[str]) -> tuple[list[str], list[str]]:
-    """The ids whose file and function exist under `root`, and the others."""
-    present: list[str] = []
+def parse_collected(code: int, out: str) -> list[str]:
+    """The node ids of `pytest --collect-only` output; anything but a clean, non-empty collection stops us."""
+    ids = [line.strip() for line in out.splitlines() if "::" in line and not line.startswith(" ")]
+    if code == 5 or (code == 0 and not ids):  # 5: pytest collected nothing
+        raise PerfError("no perf tests were collected")
+    if code != 0:
+        raise PerfError(f"collecting the perf tests failed (exit {code}):\n{out[-2000:]}")
+    return ids
+
+
+def pytest_argv(ids: Sequence[str], junit: Path) -> list[str]:
+    """These node ids only, a junit file per run, never coverage."""
+    if not ids:
+        raise ValueError("an empty selection would run every test")
+    return [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:cov",
+        f"--junitxml={junit}",
+        "-o",
+        "junit_duration_report=call",
+        *ids,
+    ]  # addopts has -q
+
+
+def _function(node: str) -> tuple[str, str, str]:
+    """(path, function, params) of a node id."""
+    path, _, rest = node.partition("::")
+    name = rest.split("::")[-1]
+    function, bracket, params = name.partition("[")
+    return path, function, bracket + params
+
+
+def _defines(root: Path, path: str, function: str) -> bool:
+    source = root / path
+    return source.is_file() and re.search(rf"def {re.escape(function)}\(", source.read_text()) is not None
+
+
+def ref_ids(
+    root: Path, ids: Sequence[str], collected: Collection[str] | None = None
+) -> tuple[dict[str, str], list[str]]:
+    """The working tree's ids `root` has, each with the id it runs under there; and the ones it lacks.
+    `collected`: the ref's own perf ids, when it has the marker (B13 on), so an id is there only if pytest
+    would run it; a ref older than B13 is asked by function name instead (its old ids aren't `perf`)."""
+    mapped: dict[str, str] = {}
     missing: list[str] = []
     for node in ids:
-        path, _, rest = node.partition("::")
-        function = rest.split("::")[-1].split("[")[0]
-        source = root / path
-        found = (
-            source.is_file() and re.search(rf"def {re.escape(function)}\(", source.read_text()) is not None
-        )
-        (present if found else missing).append(node)
-    return present, missing
+        path, function, params = _function(node)
+        old = "::".join([*node.split("::")[:-1], function.removesuffix(TIGHT) + params])
+        if collected is not None:
+            there = (
+                node if node in collected else old if function.endswith(TIGHT) and old in collected else None
+            )
+        elif _defines(root, path, function):
+            there = node
+        elif function.endswith(TIGHT) and _defines(root, path, function.removesuffix(TIGHT)):
+            there = old
+        else:
+            there = None
+        if there is None:
+            missing.append(node)
+        else:
+            mapped[node] = there
+    return mapped, missing
 
 
-def gather(build: Path, since: float) -> dict[str, Any]:
-    """What the tests wrote into `build/` during the run, by file name."""
+def gather(build: Path, since: float, ran: Collection[str] | None = None) -> dict[str, Any]:
+    """What the tests wrote into `build/` during the run, by file name. `ran`: the run's tests; then only the
+    files those tests tagged (`tests/_perf.py`) count, never one a concurrent `make verify` wrote."""
     results: dict[str, Any] = {}
     if not build.is_dir():
         return results
     for path in sorted(build.glob("*.json")):
         if path.name not in NOT_RESULTS and path.stat().st_mtime >= since:
-            results[path.stem] = json.loads(path.read_text())
+            value = json.loads(path.read_text())
+            if ran is not None and not (isinstance(value, dict) and tagged({path.stem: value}) & set(ran)):
+                continue
+            results[path.stem] = value
     return results
+
+
+def outcomes(junit: Path) -> dict[str, str]:
+    """Each test's outcome in one run's junit file: ok, FAILED, xfail or skip."""
+    if not junit.is_file():
+        return {}
+    found: dict[str, str] = {}
+    for case in ET.parse(junit).iter("testcase"):  # noqa: S314  # nosec B314 - see the import
+        name = case.get("name", "?")
+        if case.find("failure") is not None or case.find("error") is not None:
+            found[name] = "FAILED"
+        elif (skipped := case.find("skipped")) is not None:
+            found[name] = "xfail" if skipped.get("type") == "pytest.xfail" else "skip"
+        else:
+            found[name] = "ok"
+    return found
+
+
+def tagged(results: dict[str, Any]) -> set[str]:
+    """The tests that wrote numbers: `tests/_perf.py::report` names them in each file's `_tests`."""
+    names: set[str] = set()
+    for value in results.values():
+        if isinstance(value, dict):
+            for current in value.get("_tests", []):
+                names.add(str(current).split(" ")[0].split("::")[-1])
+    return names
 
 
 def headline(results: dict[str, Any]) -> dict[str, float]:
@@ -73,7 +164,8 @@ def headline(results: dict[str, Any]) -> dict[str, float]:
     def walk(prefix: str, value: Any) -> None:
         if isinstance(value, dict):
             for key, sub in value.items():
-                walk(f"{prefix}.{key}" if prefix else str(key), sub)
+                if not str(key).startswith("_"):
+                    walk(f"{prefix}.{key}" if prefix else str(key), sub)
         elif isinstance(value, int | float) and not isinstance(value, bool) and HEADLINE.search(prefix):
             flat[prefix] = float(value)
 
@@ -81,17 +173,33 @@ def headline(results: dict[str, Any]) -> dict[str, float]:
     return flat
 
 
+def _columns(runs: Sequence[dict[str, Any]]) -> list[str]:
+    return [f"{run['tree']} r{run['round']}" + (" L" if run.get("loaded") else "") for run in runs]
+
+
 def table(runs: Sequence[dict[str, Any]]) -> str:
-    columns = [f"{run['tree']} r{run['round']}" for run in runs]
+    columns = _columns(runs)
     rows = [headline(run["results"]) for run in runs]
     keys = sorted({key for row in rows for key in row})
-    width = max([len(key) for key in keys] + [10])
-    lines = [f"{'':<{width}}  " + "  ".join(f"{c:>12}" for c in columns)]
+    results = [run.get("outcomes", {}) for run in runs]
+    tests = sorted({name for outcome in results for name in outcome})
+    width = max([len(key) for key in [*keys, *tests]] + [10])
+    cell = max([len(c) for c in columns] + [12])
+    lines = [f"{'':<{width}}  " + "  ".join(f"{c:>{cell}}" for c in columns)]
     for key in keys:
-        cells = [f"{row[key]:>12.1f}" if key in row else f"{'-':>12}" for row in rows]
+        cells = [f"{row[key]:>{cell}.1f}" if key in row else f"{'-':>{cell}}" for row in rows]
         lines.append(f"{key:<{width}}  " + "  ".join(cells))
-    lines.append(f"{'exit':<{width}}  " + "  ".join(f"{run['exit']:>12}" for run in runs))
+    if tests:
+        lines.append("")
+    for name in tests:
+        lines.append(f"{name:<{width}}  " + "  ".join(f"{o.get(name, '-'):>{cell}}" for o in results))
+    lines.append(f"{'exit':<{width}}  " + "  ".join(f"{run['exit']:>{cell}}" for run in runs))
+    lines.append(f"{'load (max)':<{width}}  " + "  ".join(f"{_load(run):>{cell}.1f}" for run in runs))
     return "\n".join(lines)
+
+
+def _load(run: dict[str, Any]) -> float:
+    return float(max(run.get("load_before", 0.0), run.get("load_after", 0.0)))
 
 
 @dataclass
@@ -104,10 +212,52 @@ class Tool:
     worktree: Callable[[str], AbstractContextManager[Path]]
     commit: Callable[[Path], str]
 
-    def _one(self, tree: str, round_: int, argv: list[str], cwd: Path) -> dict[str, Any]:
+    def _one(self, tree: str, round_: int, ids: Sequence[str], cwd: Path) -> dict[str, Any]:
+        junit = cwd / JUNIT
+        junit.unlink(missing_ok=True)
+        before = self.load()
         since = time.time()
-        code = self.runner(argv, cwd)
-        return {"tree": tree, "round": round_, "exit": code, "results": gather(cwd / "build", since)}
+        code = self.runner(pytest_argv(ids, junit), cwd)
+        after = self.load()
+        ran = outcomes(junit)
+        mine = tree in ("working", "working-only")  # our tests tag what they write; a ref's may not
+        return {
+            "tree": tree,
+            "round": round_,
+            "exit": code,
+            "load_before": before,
+            "load_after": after,
+            "loaded": max(before, after) > LOAD_WARN,
+            "outcomes": ran,
+            "results": gather(cwd / "build", since, set(ran) if mine else None),
+        }
+
+    def _runs(self, ab: str | None, rounds: int, ids: list[str]) -> list[dict[str, Any]]:
+        if ab is None:
+            return [self._one("working", 1, ids, self.root)]
+        runs: list[dict[str, Any]] = []
+        if rounds % 2:
+            print(f"make perf: {rounds} round(s): ABBA needs an even number, so the ref goes first once more")
+        with self.worktree(ab) as ref_root:
+            try:
+                collected: list[str] | None = self.collect(ref_root)
+            except PerfError:  # older than B13: no `perf` marker
+                collected = None
+            mapped, missing = ref_ids(ref_root, ids, collected)
+            for node in missing:
+                print(f"make perf: not in {ab}: {node}")
+            for node, old in mapped.items():
+                if old != node:
+                    print(f"make perf: in {ab} as {old}: {node}")
+            compared = list(mapped)
+            for round_ in range(1, rounds + 1):
+                arms = [(ab, list(mapped.values()), ref_root), ("working", compared, self.root)]
+                for tree, selection, cwd in arms if round_ % 2 else arms[::-1]:  # ABBA
+                    if selection:
+                        runs.append(self._one(tree, round_, selection, cwd))
+        if missing:  # apart from the compared ones: they never share a session with them
+            runs.append(self._one("working-only", 1, missing, self.root))
+        return runs
 
     def run(self, *, ab: str | None, rounds: int) -> int:
         power = self.power()
@@ -115,36 +265,33 @@ class Tool:
             print("make perf: on battery, refusing (timings on battery fail on main too; plug in)")
             return 2
         load = self.load()
-        loaded = load > LOAD_WARN
-        if loaded:
+        if load > LOAD_WARN:
             print(f"make perf: load {load:.1f} is above {LOAD_WARN}: the numbers are marked loaded")
         if power == "unknown":
             print("make perf: power source unknown: make sure the machine is plugged in")
-        runs: list[dict[str, Any]] = []
-        if ab is None:
-            runs.append(self._one("working", 1, pytest_argv(None), self.root))
-        else:
+        try:
             ids = self.collect(self.root)
-            with self.worktree(ab) as ref_root:
-                present, missing = present_in(ref_root, ids)
-                for node in missing:
-                    print(f"make perf: not in {ab}: {node}")
-                for round_ in range(1, rounds + 1):
-                    if present:
-                        runs.append(self._one(ab, round_, pytest_argv(present), ref_root))
-                    runs.append(self._one("working", round_, pytest_argv(ids), self.root))
+        except PerfError as exc:
+            print(f"make perf: {exc}")
+            return 2
+        runs = self._runs(ab, rounds, ids)
         record = {
             "commit": self.commit(self.root),
             "ab": ab,
             "power": power,
             "load": load,
-            "loaded": loaded,
+            "loaded": load > LOAD_WARN or any(run["loaded"] for run in runs),
             "runs": runs,
         }
         build = self.root / "build"
         build.mkdir(parents=True, exist_ok=True)
         (build / "perf.json").write_text(json.dumps(record, indent=1) + "\n")
         print(table(runs))
+        mine = [run for run in runs if run["tree"] in ("working", "working-only")]
+        ran = {name for run in mine for name, o in run["outcomes"].items() if o in ("ok", "FAILED")}
+        with_numbers = set().union(*(tagged(run["results"]) for run in mine)) if mine else set()
+        for name in sorted(ran - with_numbers):
+            print(f"make perf: no numbers: {name}")
         return 0 if all(run["exit"] == 0 for run in runs) else 1
 
 
@@ -176,9 +323,20 @@ def run_pytest(argv: list[str], cwd: Path) -> int:
 
 def collect_perf_ids(cwd: Path) -> list[str]:
     # no -q of our own: addopts has one, and a second hides the node ids
-    argv = [sys.executable, "-m", "pytest", "--collect-only", "-p", "no:cacheprovider", "-m", "perf"]
-    out = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False).stdout  # noqa: S603  # nosec B603
-    return [line.strip() for line in out.splitlines() if "::" in line]
+    argv = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "--collect-only",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:cov",
+        "-m",
+        "perf",
+    ]
+    done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    return parse_collected(done.returncode, done.stdout + done.stderr)
 
 
 def git(*args: str, cwd: Path = ROOT) -> str:

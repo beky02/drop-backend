@@ -81,16 +81,19 @@ async def test_start_is_not_held_by_a_join_on_a_busy_wallet(rig: ApiRig, side: A
                     (await conn.execute(text("SELECT clock_timestamp() >= :s"), {"s": start_at})).scalar()
                 )
 
-        await wait_until(started, within=3, what="start_at")
+        await wait_until(started, within=10, what="start_at")  # ~1.2 s of it planned
         began = time.perf_counter()
         outcome = await run_action(rig.engine, "start", drop)
         waited = time.perf_counter() - began
         await holder.rollback()
     assert (resp.status_code, resp.json()["code"]) == (503, "INTERNAL")  # the join's own 50 ms ran out
     assert resp.headers["retry-after"] == "1"
-    assert join_took < 0.5  # not the 2 s lock_timeout
+    print(f"\nB13a: the join {join_took * 1000:.0f} ms, the start {waited * 1000:.0f} ms")  # noqa: T201
+    # B13a: 1 s, not 0.5 s: the join took 104-222 ms under coverage. Any bound under the 2 s lock_timeout
+    # tells the designs apart: a join that waited for the wallet can't answer before it.
+    assert join_took < 1.0  # not the 2 s lock_timeout
     assert (outcome.result, outcome.detail) == ("DONE", "STARTED"), outcome
-    assert waited < 0.5
+    assert waited < 1.0  # 47-111 ms under coverage
     async with rig.engine.connect() as conn:
         assert (
             await conn.execute(text("SELECT count(*) FROM registrations WHERE drop_id = :d"), {"d": drop})

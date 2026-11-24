@@ -10,7 +10,6 @@ far earlier than the deadline). Numbers go to `build/close_latency.json` for the
 
 from __future__ import annotations
 
-import json
 import random
 import statistics
 import uuid
@@ -31,6 +30,7 @@ from tests._bidders import live_drop, make_bidders, post_bid, register
 from tests._db import DbUrls, set_test_flags
 from tests._engine import running_engine, wait_until
 from tests._keys import KeySet
+from tests._perf import report
 
 pytestmark = [pytest.mark.slow, pytest.mark.perf]  # B13: make perf, without coverage
 CRITERION_P95_MS = 1000  # B07 criterion 1
@@ -140,11 +140,7 @@ async def _all_closed(engine: AsyncEngine, drops: list[uuid.UUID]) -> bool:
 
 
 def _write(name: str, data: dict[str, Any]) -> None:
-    BUILD.mkdir(exist_ok=True)
-    path = BUILD / "close_latency.json"
-    current = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-    current[name] = data
-    path.write_text(json.dumps(current, indent=1), encoding="utf-8")
+    report("close_latency", data, key=name)
 
 
 async def test_close_latency_p95_under_1s_over_100_drops(

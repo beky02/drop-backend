@@ -188,7 +188,7 @@ async def test_exhausted_budget_alerts_once(
 async def test_body_has_a_read_deadline(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> None:
     async def dribble() -> AsyncIterator[bytes]:
         yield b"{"
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(3.0)  # B13a: 10x the 0.3 s read deadline; cut at 0.3 s, it costs nothing
         yield b"}"
 
     async with pay_rig(clean_db, telebirr_keys, redis_url, webhook_read_timeout_s=0.3) as rig:

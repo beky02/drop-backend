@@ -9,9 +9,9 @@ another.
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -20,6 +20,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.limits import addis_day_key, addis_month_key
+from app.modules.bids import metrics
 from app.modules.bids import repo as bids_repo
 from app.modules.invariants.interface import check_all
 from app.shared.db import LOCK_TIMEOUT_SQLSTATE, create_engine, db_now_ms, snapshot, sqlstate_of, tx
@@ -122,10 +123,19 @@ async def test_bids_take_locks_in_order(rig: ApiRig, side: AsyncEngine) -> None:
             await holder.begin()
             sql, params = rows[held]
             await holder.execute(text(f"{sql} FOR UPDATE"), params)
-            task = asyncio.create_task(post_bid(rig.client, a, drop, bid_number))
-            if held == "wallet":  # NOWAIT, two more tries, then 503: answered while the wallet is still held
-                resp = await asyncio.wait_for(task, 1.0)
+            seen: list[metrics.BidTimings] = []
+            metrics.add_observer(seen.append)
+            try:
+                task = asyncio.create_task(post_bid(rig.client, a, drop, bid_number))
+                if held == "wallet":
+                    # NOWAIT, two more tries, then 503. B13a: the three BUSY tries prove it, not a time bound:
+                    # a bid that waited for the wallet would also answer 503, after the 2 s lock timeout
+                    resp = await asyncio.wait_for(task, 5.0)
+            finally:
+                metrics.remove_observer(seen.append)
+            if held == "wallet":
                 assert (resp.status_code, resp.json()["code"]) == (503, "INTERNAL"), resp.text
+                assert [t.outcome for t in seen].count("BUSY") == 3, [t.outcome for t in seen]
                 for earlier in order[:i]:
                     sql_e, params_e = rows[earlier]
                     assert not await _locked(side, sql_e, params_e), f"{earlier} still held after the 503"
@@ -314,16 +324,28 @@ async def test_rejection_recorded_after_drop_lock_released(
 async def test_bid_waiting_on_drop_lock_past_deadline_is_too_late(rig: ApiRig, side: AsyncEngine) -> None:
     """ADR-002 pinned (concurrency review M1): a bid that waits on the drop row across the deadline is decided
     on the clock read after the lock (TOO_LATE), never on one read before it (it would be accepted)."""
-    drop = await live_drop(rig.engine, deadline_in=timedelta(milliseconds=800))
+    drop = await live_drop(rig.engine)
     (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1)
     async with side.connect() as holder:
         await holder.begin()
         await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        sent = time.monotonic()
         task = asyncio.create_task(post_bid(rig.client, a, drop, 1))
         await _wait_for_waiters(side, 1)
-        await asyncio.sleep(1.1)  # past the deadline while the bid waits; the holder does not close
-        await holder.rollback()
+        # B13a (review M-b): the deadline comes near only once the bid waits on the row (not yet committed).
+        # The bid waits about 0.3 s against its 2 s lock_timeout (it waited 1.1 s), and a clock read before
+        # the lock would come before this deadline existed, so it would always be accepted (the bug caught)
+        await holder.execute(
+            text(
+                "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) "
+                "+ interval '50 milliseconds' WHERE id = :d"
+            ),
+            {"d": drop},
+        )
+        await asyncio.sleep(0.3)  # past it while the bid waits (a sleep never ends early)
+        await holder.commit()  # the holder does not close: the bid sees the near deadline once it has the row
     resp = await task
+    print(f"\nB13a: the bid answered {(time.monotonic() - sent) * 1000:.0f} ms after it was sent")  # noqa: T201
     assert resp.status_code == 409 and resp.json()["code"] == "TOO_LATE", resp.text
     assert resp.json()["lateByMs"] >= 100
 

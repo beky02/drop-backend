@@ -48,6 +48,9 @@ STEPS: tuple[Step, ...] = (
             "pytest",
             "-m",
             "not perf",
+            "--junitxml=build/verify-junit.xml",  # B13a: each test's call time, for the margins in
+            "-o",  # tests/meta/timed_in_verify.py
+            "junit_duration_report=call",
             "--cov",
             "--cov-report=term-missing",
             "--cov-fail-under=100",

@@ -7,6 +7,10 @@ app role's pool of 10 + 10, the default webhook slots), the flood comes from ano
 socket, 1.5 s before the deadline. Before B13 they shared this process's event loop with the bid, so under
 coverage the loop decided, also for the forged baseline. Numbers: `build/b09d_flood.json`.
 
+**B13a (M5):** each also asserts the flood is the flood it claims to be (`_flood_client.flood_problems`):
+replays answered 200, forged bodies 4xx, no transport errors, and answers still coming after the bid was
+answered (the test writes `mark` to the client's stdin at that moment).
+
 **The slot test** stays in `make verify` (in-process: it counts the pool's checked-out connections).
 """
 
@@ -37,7 +41,9 @@ from tests._bidders import live_drop, register
 from tests._db import DbUrls, set_test_flags
 from tests._keys import APP_ID, KeySet
 from tests._payments import PAYMENT_HOOK, PayRig
+from tests._perf import report
 from tests._processes import consented, processes, until_up
+from tests.concurrency._flood_client import flood_problems
 
 pytestmark = pytest.mark.slow
 
@@ -46,7 +52,6 @@ FLOOD_S = 6.0
 SLOTS = 4  # WEBHOOK_MAX_IN_FLIGHT's default
 DECIDED_WITHIN_S = 1.2  # the bid is sent 1.5 s before the deadline
 CLIENT = Path(__file__).with_name("_flood_client.py")
-BUILD = Path(__file__).resolve().parents[2] / "build"
 FORGED = b'{"notifyType":"PAYMENT","sign":"forged"}'
 
 
@@ -75,20 +80,39 @@ async def _signed_paid(engine: AsyncEngine, keys: KeySet, order: str) -> bytes:
     return json.dumps(sign_fields(keys.telebirr_private(), fields)).encode()
 
 
+class _Flood(dict[str, Any]):
+    """The client's counts, once it has finished; `mark()` tells it the bid was answered."""
+
+    def __init__(self, proc: subprocess.Popen[str]) -> None:
+        super().__init__()
+        self._proc = proc
+
+    def mark(self) -> None:
+        assert self._proc.stdin is not None
+        self._proc.stdin.write("mark\n")
+        self._proc.stdin.flush()
+
+
 @contextlib.asynccontextmanager
-async def _flood(url: str, body: bytes, tmp: Path) -> AsyncIterator[dict[str, Any]]:
+async def _flood(url: str, body: bytes, tmp: Path) -> AsyncIterator[_Flood]:
     """The flood client as a process; yields once its requests are out, then its counts."""
     body_file = tmp / "body.bin"
     body_file.write_bytes(body)
     proc = subprocess.Popen(  # noqa: ASYNC220 - spawning doesn't block; our interpreter, our script
         [sys.executable, str(CLIENT), url, str(body_file), str(IN_FLIGHT), str(FLOOD_S)],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         text=True,
     )
-    assert proc.stdout is not None
-    ready = await asyncio.to_thread(proc.stdout.readline)
-    assert ready.strip() == "ready", ready
-    answers: dict[str, Any] = {}
+    try:  # B13 review L7: a client that never got going is killed, not left running
+        assert proc.stdout is not None
+        ready = await asyncio.to_thread(proc.stdout.readline)
+        assert ready.strip() == "ready", ready
+    except BaseException:
+        proc.kill()
+        await asyncio.to_thread(proc.communicate)
+        raise
+    answers = _Flood(proc)
     try:
         await asyncio.sleep(0.8)  # the flood has formed
         yield answers
@@ -146,7 +170,10 @@ async def _honest_bid_under(kind: str, urls: DbUrls, keys: KeySet, redis_url: st
                     except TimeoutError:
                         pytest.fail("the bid wasn't decided 300 ms before the deadline")
                     bid_ms = (time.monotonic() - sent) * 1000
+                    answers.mark()
+        report("b09d_flood", {"bid_ms": bid_ms, "flood": dict(answers)}, key=kind)
         assert bid.status_code == 201, bid.text
+        assert flood_problems(kind, answers) == [], answers
         await _superuser(
             urls,
             "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) WHERE id = :d",
@@ -158,11 +185,6 @@ async def _honest_bid_under(kind: str, urls: DbUrls, keys: KeySet, redis_url: st
         assert closed.leader_user_id == user
     finally:
         await engine.dispose()
-    BUILD.mkdir(exist_ok=True)
-    out = BUILD / "b09d_flood.json"
-    figures = json.loads(out.read_text()) if out.exists() else {}
-    figures[kind] = {"bid_ms": round(bid_ms, 1), "flood": answers}
-    out.write_text(json.dumps(figures, indent=1) + "\n")
 
 
 @pytest.mark.perf

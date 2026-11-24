@@ -4,6 +4,10 @@ The bid locks the wallet with `NOWAIT`. On a miss it lets the drop go, pauses an
 answers 503 + `Retry-After`, recording nothing. So a busy wallet, however it is kept busy, costs only its own
 bidder. The drop is measured from outside by a probe that keeps taking the drop row `FOR UPDATE`, as a rival
 bid or the engine would (plan §2.2: the longest probe wait must stay under 25 ms in every trial).
+
+B13a (H1, B09l finding 2): the chain test also requires the misses, one `BUSY` try per trial on average; the
+bid before B09c waited for the wallet and never had one. The perf tests write their numbers
+(`build/wallet_wait.json`, `tests/_perf.py`).
 """
 
 from __future__ import annotations
@@ -24,6 +28,7 @@ from app.shared.db import db_now_ms, tx
 from app.shared.idempotency import request_hash
 from tests._bidders import live_drop, register
 from tests._payments import PayRig
+from tests._perf import report
 from tests._wallet_wait import DROP_WAIT_GUARD_MS, TRIALS, drop_probe, wallet_chain
 
 pytestmark = pytest.mark.slow
@@ -90,6 +95,7 @@ def _timings() -> Any:
 # B13 (D1 = A): `make verify` holds the drop wait under a coarse bound that still tells B09c's design from the
 # one before it (224–275 ms in 20 of 20 trials); `make perf` holds it under the tight one, unchanged.
 COARSE_DROP_WAIT_MS = 150.0
+MIN_BUSY_TRIES = TRIALS  # B13a H1: one miss per trial on average (B09l); the old bid has none
 
 
 # ---------------------------------------------------------------- criterion 1
@@ -99,10 +105,10 @@ async def test_wallet_chain_never_holds_the_drop(pay: PayRig) -> None:
 
 @pytest.mark.perf
 async def test_wallet_chain_never_holds_the_drop_tight(pay: PayRig) -> None:
-    await _chain_never_holds_the_drop(pay, DROP_WAIT_GUARD_MS)
+    await _chain_never_holds_the_drop(pay, DROP_WAIT_GUARD_MS, report_as="bid_chain")
 
 
-async def _chain_never_holds_the_drop(pay: PayRig, guard_ms: float) -> None:
+async def _chain_never_holds_the_drop(pay: PayRig, guard_ms: float, report_as: str | None = None) -> None:
     ((_, user),) = await _bidders(pay, 1)
     drops = [await _drop_with(pay, user) for _ in range(TRIALS)]
     longest: list[float] = []
@@ -114,9 +120,18 @@ async def _chain_never_holds_the_drop(pay: PayRig, guard_ms: float) -> None:
                         await place_bid(pay.engine, _cmd(user, drop))
                 longest.append(round(max(waits, default=0.0), 1))
     print("\nB09c criterion 1: longest drop wait per trial (ms)", sorted(longest))  # noqa: T201
-    assert max(longest) < guard_ms, longest
     busy = [t.hold_ms for t in seen if t.outcome == "BUSY"]
+    if report_as:
+        figures = {
+            "max_ms": max(longest),
+            "p50_ms": sorted(longest)[len(longest) // 2],
+            "busy_tries": len(busy),
+            "busy_hold_max_ms": max((h for h in busy if h is not None), default=0.0),
+        }
+        report("wallet_wait", figures, key=report_as)
+    assert max(longest) < guard_ms, longest
     assert all(h is not None and h < guard_ms for h in busy), busy
+    assert len(busy) >= MIN_BUSY_TRIES, (len(busy), longest)  # the old bid waited: it never had a BUSY try
 
 
 # ---------------------------------------------------------------- criterion 2
@@ -137,9 +152,12 @@ async def test_colluding_busy_wallets_never_make_an_honest_bid_too_late(pay: Pay
         sent_at = time.monotonic()
         theirs = [asyncio.create_task(_bid(pay, session, drop)) for session, _ in colluders]
         await _until_waiting(pay, *theirs)
-        assert time.monotonic() - sent_at < 0.15  # the honest bid goes ≥ 250 ms before the deadline
+        queued_ms = (time.monotonic() - sent_at) * 1000
+        assert queued_ms < 150, queued_ms  # the honest bid goes ≥ 250 ms before the deadline
         accepted = await _bid(pay, honest, drop)
+        honest_ms = (time.monotonic() - sent_at) * 1000 - queued_ms
         refused = await asyncio.gather(*theirs)
+    report("wallet_wait", {"queued_ms": queued_ms, "honest_bid_ms": honest_ms}, key="colluding")
     assert accepted.status_code == 201, accepted.text  # sent in time: never TOO_LATE
     assert {(r.status_code, r.json()["code"]) for r in refused} == {(503, "INTERNAL")}
     colluder_ids = [u for _, u in colluders]
@@ -155,6 +173,11 @@ async def test_colluding_busy_wallets_never_make_an_honest_bid_too_late(pay: Pay
     assert closed.leader_user_id == honest_id
 
 
+# B13a M2: its budget (three tries, two pauses, two in-process HTTP bids) reached 545 ms under coverage
+# (B09d). Only a deadline under the old design's 2 s lock wait tells the designs apart, and 4x of 545 ms is
+# 2.2 s, so it can't keep 4x in `make verify`. `make verify` still fails the old design in
+# `test_busy_wallet_is_503_records_nothing_and_the_key_works_after` and the chain test.
+@pytest.mark.perf
 async def test_final_second_bid_is_not_decided_by_anothers_wallet(pay: PayRig) -> None:
     ((busy, busy_id), (rival, rival_id)) = await _bidders(pay, 2)
     drop = await _drop_with(pay, busy_id, rival_id)
@@ -165,10 +188,13 @@ async def test_final_second_bid_is_not_decided_by_anothers_wallet(pay: PayRig) -
             "+ interval '700 milliseconds' WHERE id = :d",
             d=drop,
         )
+        began = time.monotonic()
         theirs = asyncio.create_task(_bid(pay, busy, drop))
         await _until_waiting(pay, theirs)
         accepted = await _bid(pay, rival, drop)
+        decided_ms = (time.monotonic() - began) * 1000
         assert (await theirs).status_code == 503
+    report("wallet_wait", {"rival_decided_ms": decided_ms}, key="final_second")
     assert accepted.status_code == 201, accepted.text  # sent in time: never TOO_LATE
     await pay.as_superuser(
         "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) WHERE id = :d", d=drop
@@ -187,10 +213,10 @@ async def test_busy_wallet_is_503_records_nothing_and_the_key_works_after(pay: P
 
 @pytest.mark.perf
 async def test_busy_wallet_is_503_records_nothing_and_the_key_works_after_tight(pay: PayRig) -> None:
-    await _busy_wallet_is_503(pay, DROP_WAIT_GUARD_MS)
+    await _busy_wallet_is_503(pay, DROP_WAIT_GUARD_MS, report_as="busy_503")
 
 
-async def _busy_wallet_is_503(pay: PayRig, guard_ms: float) -> None:
+async def _busy_wallet_is_503(pay: PayRig, guard_ms: float, report_as: str | None = None) -> None:
     ((busy, busy_id), (rival, rival_id)) = await _bidders(pay, 2)
     drop = await _drop_with(pay, busy_id, rival_id)
     key = uuid.uuid4()
@@ -203,6 +229,9 @@ async def _busy_wallet_is_503(pay: PayRig, guard_ms: float) -> None:
                 await asyncio.sleep(0.01)  # between its attempts
                 accepted = await _bid(pay, rival, drop)
                 refused = await theirs
+    print(f"\nB13a: the rival's longest drop wait {max(waits, default=0.0):.1f} ms")  # noqa: T201
+    if report_as:
+        report("wallet_wait", {"max_ms": max(waits, default=0.0)}, key=report_as)
     assert accepted.status_code == 201, accepted.text
     assert max(waits) < guard_ms, waits
     assert (refused.status_code, refused.json()["code"]) == (503, "INTERNAL")

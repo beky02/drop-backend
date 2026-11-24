@@ -47,7 +47,7 @@ check: ## fast gate (~5 s): ruff, mypy on changed, unit + golden + contract test
 	$(UV) run --frozen ruff check .
 	$(UV) run --frozen ruff format --check .
 	@if [ -n "$(strip $(CHANGED_PY))" ]; then $(UV) run --frozen mypy $(CHANGED_PY); fi
-	DROP_FAST_PROPERTIES=1 $(UV) run --frozen pytest -m "not slow"  # properties at 100 examples; verify runs 500
+	DROP_FAST_PROPERTIES=1 $(UV) run --frozen pytest -m "not slow and not perf"  # properties at 100 examples; verify runs 500
 	$(UV) run --frozen lint-imports
 
 verify: ## full gate, no timing tests (B13): ruff, mypy, all tests but `perf`, app/core 100% coverage, contract drift, import-linter, bandit, pip-audit; every step runs, then a table

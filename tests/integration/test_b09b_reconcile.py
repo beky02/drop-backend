@@ -23,6 +23,7 @@ from app.shared.db import create_engine, db_now_ms, tx
 from app.shared.ports import OrderStatus, TelebirrUnavailable
 from tests._db import insert_user
 from tests._payments import PayRig
+from tests._perf import report
 
 pytestmark = pytest.mark.slow
 QUEUE_BUILD_GUARD_MS = 3000  # B09b criterion 1
@@ -118,7 +119,8 @@ async def test_3000_due_asked_in_one_run_with_stale_stats(pay: PayRig) -> None:
     port = Unpaid(latency_s=0.3)
     began = time.monotonic()
     asked = await reconcile_topups(pay.worker_ctx(port))
-    print(f"B09b c1: asked {asked} of 3000 in {time.monotonic() - began:.1f} s at 300 ms, concurrency 24")  # noqa: T201 - the numbers go into the report
+    run_ms = (time.monotonic() - began) * 1000
+    report("b09b_reconcile", {"asked": asked, "run_ms": round(run_ms, 1)}, key="due_3000")
     assert asked == 3000
     assert len(set(port.asked)) == 3000
 
@@ -130,7 +132,8 @@ async def test_claim_cost_with_a_large_backlog(pay: PayRig) -> None:
     users = await users_of(pay, 100)
     await due(pay, users, 50)
     await pay.as_superuser("ANALYZE topup_orders")
-    lines, total = [], 50
+    figures: dict[str, dict[str, float]] = {}
+    total = 50
     for target in (3_000, 20_000, 100_000):
         await due(pay, users, target - total)
         total = target
@@ -148,10 +151,11 @@ async def test_claim_cost_with_a_large_backlog(pay: PayRig) -> None:
                 claims.append((time.monotonic() - began) * 1000)
             assert len(got) == 24
         per_claim = sorted(claims)[len(claims) // 2]
-        lines.append(f"{target} due: queue {build_ms:.0f} ms, claim of 24 {per_claim:.1f} ms (median)")
-        assert build_ms < QUEUE_BUILD_GUARD_MS
-        assert per_claim < CLAIM_GUARD_MS
-    print("B09b claim cost:", "; ".join(lines))  # noqa: T201 - the numbers go into ADR-015
+        figures[f"due_{target}"] = {"queue_ms": build_ms, "claim_p50_ms": per_claim}
+    report("b09b_reconcile", figures, key="claim_cost")  # the numbers go into ADR-015
+    for size, cost in figures.items():
+        assert cost["queue_ms"] < QUEUE_BUILD_GUARD_MS, (size, cost)
+        assert cost["claim_p50_ms"] < CLAIM_GUARD_MS, (size, cost)
 
 
 # ---------------------------------------------------------------- criterion 2 (K2-2) and R12 = A

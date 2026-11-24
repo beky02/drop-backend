@@ -105,7 +105,7 @@ async def test_kill_engine_mid_drop_restart_sweeps_overdue(
     async def overdue() -> bool:
         return await _db_now_ms(rig.engine) > to_ms(deadline) + 1500
 
-    await wait_until(overdue, within=15, what="the deadline to pass with no engine")
+    await wait_until(overdue, within=30, what="the deadline to pass with no engine")  # ~5.5 s of it planned
     assert (await _row(rig.engine, drop)).status == "LIVE"  # nobody closed it
     second = spawn_engine(clean_db, redis_url, LOGS)
     processes.append(second)

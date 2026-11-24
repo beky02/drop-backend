@@ -129,14 +129,6 @@ class EngineProcess:
             self.proc.send_signal(signal.SIGKILL)
         self.proc.wait(timeout=10)
 
-    def terminate(self) -> None:
-        if self.proc.poll() is None:
-            self.proc.terminate()
-            try:
-                self.proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                self.kill()
-
 
 def spawn_engine(urls: DbUrls, redis_url: str, log_dir: Path, **env: str) -> EngineProcess:
     """`python -m app.entrypoints.engine` against the test DB/Redis (its own env; never the repo's `.env`)."""
