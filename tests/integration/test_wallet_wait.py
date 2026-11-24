@@ -14,6 +14,7 @@ from app.shared.db import db_now_ms, tx
 from app.shared.errors import ProblemError
 from app.shared.ids import uuid7
 from tests._payments import PayRig
+from tests._perf import report
 
 
 async def _spend(pay: PayRig, user: uuid.UUID, wait_ms: int) -> float:
@@ -51,10 +52,12 @@ async def test_a_held_wallet_is_busy_within_the_bound(
 async def test_a_held_wallet_is_busy_within_the_bound_tight(
     pay: PayRig, wait_ms: int, low: float, high: float
 ) -> None:
-    await _busy_within(pay, wait_ms, low, high)
+    await _busy_within(pay, wait_ms, low, high, report_as=f"bound_{wait_ms}")
 
 
-async def _busy_within(pay: PayRig, wait_ms: int, low: float, high: float) -> None:
+async def _busy_within(
+    pay: PayRig, wait_ms: int, low: float, high: float, report_as: str | None = None
+) -> None:
     _, user = await pay.user()
     await pay.fund(user, 5000)
     async with tx(pay.engine) as holder:
@@ -63,6 +66,8 @@ async def _busy_within(pay: PayRig, wait_ms: int, low: float, high: float) -> No
         with pytest.raises(WalletBusyError) as busy:
             await _spend(pay, user, wait_ms)
         took = (time.perf_counter() - began) * 1000
+    if report_as:
+        report("wallet_wait", {"took_ms": took}, key=report_as)
     assert (busy.value.status, busy.value.code, busy.value.retry_after) == (503, "INTERNAL", 1)
     assert low <= took < high, took
 

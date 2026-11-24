@@ -28,6 +28,10 @@ from tools.admin_token import DEV_ADMIN_ID
 
 pytestmark = [pytest.mark.slow, pytest.mark.usefixtures("paid_flags_on")]
 FEE = 1000
+# B13a H2: a paid join waits at most 50 ms for its wallet (a `statement_timeout`, B09c). Under a loaded
+# `make verify` one of 100 concurrent joins can run out of it with no other writer at all, and answers 503 +
+# `Retry-After: 1` with nothing stored. A client tries again with the same key, as the contract says.
+JOIN_TRIES = 3
 _REG_COUNT = "(payload->>'registeredCount')::int"
 
 
@@ -54,6 +58,19 @@ async def side(clean_db: DbUrls) -> AsyncIterator[AsyncEngine]:
 
 async def _join(api: ApiRig, session: dict[str, Any], drop: uuid.UUID, key: uuid.UUID | None = None) -> Any:
     return await api.client.post(f"/v1/drops/{drop}/registrations", headers=api.write_headers(session, key))
+
+
+async def _join_as_a_client(api: ApiRig, session: dict[str, Any], drop: uuid.UUID, busy: list[str]) -> Any:
+    """The join as a client following the contract sends it: a 503 is sent again after its `Retry-After`."""
+    key = uuid.uuid4()
+    for _ in range(JOIN_TRIES):
+        resp = await _join(api, session, drop, key)
+        if resp.status_code != 503:
+            return resp
+        assert (resp.json()["code"], resp.headers["retry-after"]) == ("INTERNAL", "1"), resp.text
+        busy.append(resp.text)
+        await asyncio.sleep(int(resp.headers["retry-after"]))
+    return resp
 
 
 async def _wait_for_lock_waiters(side: AsyncEngine, n: int) -> None:
@@ -181,7 +198,9 @@ async def test_many_keys_one_user_one_registration(rig: ApiRig) -> None:
 async def test_many_users_join_paid_drop(rig: ApiRig, readonly_engine: AsyncEngine) -> None:
     sessions = await _sessions(rig, 100)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
-    results = await asyncio.gather(*(_join(rig, s, drop) for s in sessions))
+    busy: list[str] = []
+    results = await asyncio.gather(*(_join_as_a_client(rig, s, drop, busy) for s in sessions))
+    print(f"\nB13a H2: {len(busy)} busy-wallet 503s, each tried again")  # noqa: T201
     failed = [r.text for r in results if r.status_code != 201]
     assert not failed, failed[:3]
     assert {r.json()["balanceAfterSantim"] for r in results} == {4000}

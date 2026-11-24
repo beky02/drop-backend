@@ -72,6 +72,8 @@ async def _closed_after_answer(port: int, first: bytes, length: int) -> tuple[by
                 while await reader.read(4096):
                     pass
             return answer, time.monotonic() - answered
+        except (ConnectionResetError, BrokenPipeError):  # B11 follow-up 12: a reset is a closed socket too
+            return answer, time.monotonic() - answered
         except TimeoutError:
             return answer, None
     finally:

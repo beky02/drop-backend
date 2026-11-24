@@ -8,8 +8,6 @@ import pytest
 
 from tests.concurrency._flood_client import MIN_ANSWERS, flood_problems
 
-pytestmark = pytest.mark.xfail(strict=True, reason="B13a: not built yet")
-
 ENOUGH = MIN_ANSWERS + 50
 
 

@@ -11,7 +11,6 @@ import pytest
 from tests import _perf
 
 
-
 def _read(build: Path, name: str) -> dict[str, object]:
     return json.loads((build / f"{name}.json").read_text())  # type: ignore[no-any-return]
 

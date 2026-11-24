@@ -48,11 +48,8 @@ MOVED = [  # (module, function) that `make perf` runs and `make verify` doesn't
     ),
     ("tests.concurrency.test_join_wallet_wait", "test_join_wallet_wait_is_a_true_50_ms_under_a_chain_tight"),
     ("tests.integration.test_wallet_wait", "test_a_held_wallet_is_busy_within_the_bound_tight"),
-    pytest.param(  # B13a M2: no deadline gives it 4x and still tells the designs apart
-        "tests.concurrency.test_bid_wallet_wait",
-        "test_final_second_bid_is_not_decided_by_anothers_wallet",
-        marks=pytest.mark.xfail(strict=True, reason="B13a: not moved yet"),
-    ),
+    # B13a M2: no deadline gives it 4x and still tells the designs apart
+    ("tests.concurrency.test_bid_wallet_wait", "test_final_second_bid_is_not_decided_by_anothers_wallet"),
 ]
 COARSE = [  # D1 = A: `make verify` keeps these, with bounds that still tell B09c's design from the one before
     ("tests.concurrency.test_bid_wallet_wait", "test_wallet_chain_never_holds_the_drop"),
@@ -84,24 +81,9 @@ PINNED: list[Any] = [  # (module, constant, value)
     ("tests._wallet_wait", "TRIALS", 20),
     ("tests._wallet_wait", "CHAIN_WRITERS", 6),
     # B13a H1, M5: new
-    pytest.param(
-        "tests.concurrency.test_join_wallet_wait",
-        "MIN_MISSES",
-        10,
-        marks=pytest.mark.xfail(strict=True, reason="B13a: H1 not built yet"),
-    ),
-    pytest.param(
-        "tests.concurrency.test_bid_wallet_wait",
-        "MIN_BUSY_TRIES",
-        20,
-        marks=pytest.mark.xfail(strict=True, reason="B13a: H1 not built yet"),
-    ),
-    pytest.param(
-        "tests.concurrency._flood_client",
-        "MIN_ANSWERS",
-        100,
-        marks=pytest.mark.xfail(strict=True, reason="B13a: M5 not built yet"),
-    ),
+    ("tests.concurrency.test_join_wallet_wait", "MIN_MISSES", 10),
+    ("tests.concurrency.test_bid_wallet_wait", "MIN_BUSY_TRIES", 20),
+    ("tests.concurrency._flood_client", "MIN_ANSWERS", 100),
 ]
 
 
@@ -130,7 +112,6 @@ def test_verify_selects_no_perf_test() -> None:
     assert step.argv[at + 1] == "not perf"
 
 
-@pytest.mark.xfail(strict=True, reason="B13a: L5 not built yet")
 def test_check_selects_no_perf_test() -> None:
     """L5: `make check` ran the `_tight` copy in `tests/integration/test_wallet_wait.py` (not `slow`)."""
     check = (ROOT / "Makefile").read_text().split("\ncheck:", 1)[1].split("\n\n", 1)[0]
