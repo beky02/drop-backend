@@ -81,7 +81,7 @@ async def test_a_drop_is_in_one_root_only(app_engine: AsyncEngine) -> None:
         await conn.execute(
             text(
                 f"INSERT INTO daily_root_drops (day, drop_id, final_hash, status, ended_at) "
-                f"VALUES ('2026-11-01', :d, {ROOT}, 'NO_WINNER', date_trunc('milliseconds', now()))"
+                f"VALUES ('2026-11-01', :d, {ROOT}, 'NO_WINNER', '2026-11-01 12:00:00+03')"
             ),
             {"d": drop},
         )
@@ -90,7 +90,7 @@ async def test_a_drop_is_in_one_root_only(app_engine: AsyncEngine) -> None:
             await conn.execute(
                 text(
                     f"INSERT INTO daily_root_drops (day, drop_id, final_hash, status, ended_at) "
-                    f"VALUES ('2026-11-02', :d, {ROOT}, 'NO_WINNER', date_trunc('milliseconds', now()))"
+                    f"VALUES ('2026-11-02', :d, {ROOT}, 'NO_WINNER', '2026-11-02 12:00:00+03')"
                 ),
                 {"d": drop},
             )
@@ -98,4 +98,33 @@ async def test_a_drop_is_in_one_root_only(app_engine: AsyncEngine) -> None:
         async with app_engine.begin() as conn:
             await conn.execute(
                 text("INSERT INTO daily_roots (day, root_hash, drop_count) VALUES ('2026-11-03', 'x', 0)")
+            )
+
+
+async def test_a_drop_is_listed_only_on_the_addis_day_it_ended(app_engine: AsyncEngine) -> None:
+    """Review C8: the CHECK reads `ended_at` at UTC+03:00 (the INTERVAL form: a text '+03:00' is POSIX
+    UTC-3)."""
+    async with app_engine.begin() as conn:
+        late, early = (
+            (await insert_drop(conn, await insert_product(conn)))[0],
+            (await insert_drop(conn, await insert_product(conn)))[0],
+        )
+        await conn.execute(
+            text(f"INSERT INTO daily_roots (day, root_hash, drop_count) VALUES ('2026-11-02', {ROOT}, 1)")
+        )
+        await conn.execute(  # 21:00:00.000 UTC on the 1st is 00:00 Addis on the 2nd
+            text(
+                f"INSERT INTO daily_root_drops (day, drop_id, final_hash, status, ended_at) "
+                f"VALUES ('2026-11-02', :d, {ROOT}, 'NO_WINNER', '2026-11-01 21:00:00+00')"
+            ),
+            {"d": late},
+        )
+    with pytest.raises(DBAPIError, match="check constraint"):
+        async with app_engine.begin() as conn:  # 20:59:59.999 UTC on the 1st is still the 1st in Addis
+            await conn.execute(
+                text(
+                    f"INSERT INTO daily_root_drops (day, drop_id, final_hash, status, ended_at) "
+                    f"VALUES ('2026-11-02', :d, {ROOT}, 'NO_WINNER', '2026-11-01 20:59:59.999+00')"
+                ),
+                {"d": early},
             )

@@ -20,7 +20,13 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.modules.invariants.interface import check_all
-from app.modules.lifecycle.interface import CommandContext, apply_command, lock, run_action
+from app.modules.lifecycle.interface import (
+    CommandContext,
+    apply_command,
+    lock,
+    run_action,
+    write_command_audit,
+)
 from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, create_engine, db_now_ms, snapshot, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, make_bidders, post_bid
@@ -90,7 +96,10 @@ async def _cancel(engine: AsyncEngine, drop: uuid.UUID) -> None:
         locked = await lock(conn, drop)
         now = await db_now_ms(conn)
         ctx = CommandContext(uuid.uuid4(), ADMIN_A, ADMIN_B, "cancelled by the test", "approved by the test")
-        await apply_command(conn, "cancel", locked, now, ctx)
+        result = await apply_command(conn, "cancel", locked, now, ctx)
+        await write_command_audit(
+            conn, drop, ctx, result
+        )  # the route's audit row, last (B11: it dates the cancel)
 
 
 async def test_cancel_vs_bids(rig: ApiRig) -> None:

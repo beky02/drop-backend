@@ -357,6 +357,9 @@ def test_every_sql_check_has_a_detection_test() -> None:
         # B10
         "claim_status_mismatch",
         "award_unclaimed_past_deadline",
+        # B11 (tested in test_invariants_b11.py)
+        "cancel_unaudited",
+        "ledger_time_backwards",
     }
     assert set(SQL_CHECKS) == tested
 
