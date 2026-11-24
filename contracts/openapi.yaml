@@ -476,7 +476,7 @@ paths:
         itself be refused (e.g. TOPUP_CLOSED_FINAL_PHASE, if the user is in another drop's final phase).
         While one join of the user to this drop is in progress, another one with a different key answers 503
         `INTERNAL` with `Retry-After` at once (nothing charged or stored); retry it with its key. A join that
-        finds the user's wallet busy answers the same 503 after at most 50 ms.
+        finds the user's wallet busy waits at most 50 ms for it, then answers the same 503.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       responses:
         "201":
@@ -651,7 +651,8 @@ paths:
             refund being recorded. A bid never waits for that wallet while it holds the drop: it lets the drop go
             and tries twice more within about 70 ms, so the drop's other bids never wait for it. Each try is
             decided when it runs, so one that runs after the deadline is 409 TOO_LATE. Each try counts against the
-            per-user bid limit: once that is used up, the bid answers this 503 without trying again.
+            per-user cap across drops (see Rate limits): once that is used up, the bid answers this 503 without
+            trying again.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:

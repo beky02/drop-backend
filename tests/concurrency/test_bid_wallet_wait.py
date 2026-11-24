@@ -121,7 +121,7 @@ async def _chain_never_holds_the_drop(pay: PayRig, guard_ms: float, report_as: s
             for drop in drops:
                 async with drop_probe(pay, drop) as waits:
                     with contextlib.suppress(Exception):  # 201, or busy: the drop is what is measured
-                        await place_bid(pay.engine, _cmd(user, drop))
+                        await place_bid(pay.engine, _cmd(user, drop), may_retry=None)
                 longest.append(round(max(waits, default=0.0), 1))
     print("\nB09c criterion 1: longest drop wait per trial (ms)", sorted(longest))  # noqa: T201
     busy = [t.hold_ms for t in seen if t.outcome == "BUSY"]

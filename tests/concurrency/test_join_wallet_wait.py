@@ -21,7 +21,7 @@ import pytest
 from sqlalchemy import text
 
 from app.modules.registrations import service as registrations
-from app.modules.registrations.service import entry_key, join
+from app.modules.registrations.service import JOIN_IN_PROGRESS, entry_key, join
 from app.modules.wallet.interface import spend as wallet_spend
 from app.shared.db import tx
 from app.shared.errors import ProblemError
@@ -52,14 +52,19 @@ async def _open_drop(pay: PayRig) -> uuid.UUID:
 
 async def _join(pay: PayRig, user: uuid.UUID, drop: uuid.UUID, key: str) -> int:
     """The join as the router runs it (its own `tx()`), below the per-user rate limit: the status."""
+    return (await _join_answer(pay, user, drop, key))[0]
+
+
+async def _join_answer(pay: PayRig, user: uuid.UUID, drop: uuid.UUID, key: str) -> tuple[int, str | None]:
+    """The status and, for a 503, its detail (the join gate's or the wallet's)."""
     req_hash = request_hash("POST", f"/drops/{drop}/registrations", None)
     try:
         async with tx(pay.engine) as conn:
-            return (await join(conn, user, drop, key, req_hash)).status_code
+            return (await join(conn, user, drop, key, req_hash)).status_code, None
     except ProblemError as exc:
         assert exc.status == 503, exc
         assert exc.retry_after == 1
-        return exc.status
+        return exc.status, exc.detail
 
 
 async def _left_nothing(pay: PayRig, user: uuid.UUID, drop: uuid.UUID, key: str) -> None:
@@ -152,13 +157,17 @@ async def _burst_holds_the_drop_once(pay: PayRig, guard_ms: float, report_as: st
     async with tx(pay.engine) as holder:
         await holder.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": user})
         async with drop_probe(pay, drop) as waits:
-            statuses = await asyncio.gather(*(_join(pay, user, drop, key) for key in keys))
+            burst = await asyncio.gather(*(_join_answer(pay, user, drop, key) for key in keys))
     longest = round(max(waits, default=0.0), 1)
-    print(f"\nB09l criterion 1: {BURST} joins, longest drop wait {longest} ms")  # noqa: T201
+    turned_away = sum(detail == JOIN_IN_PROGRESS for _, detail in burst)
+    print(f"\nB09l criterion 1: {BURST} joins, longest drop wait {longest} ms, {turned_away} gate 503s")  # noqa: T201
     if report_as:
-        report("wallet_wait", {"max_ms": longest}, key=report_as)
-    assert statuses == [503] * BURST  # the wallet is held: one 503 after its 50 ms, the rest at once
+        report("wallet_wait", {"max_ms": longest, "gate_503s": turned_away}, key=report_as)
+    assert [status for status, _ in burst] == [503] * BURST  # the wallet is held throughout
     assert longest < guard_ms, sorted(waits)[-5:]
+    # B09l review: the longest wait alone can't tell the gate from a waiting lock (the probe gets in at each
+    # hand-off); the gate turns the others away at once, a waiting lock never does
+    assert turned_away >= BURST // 2, burst
     for key in keys:
         await _left_nothing(pay, user, drop, key)
     answers = [await _join(pay, user, drop, key) for key in keys]  # nothing was stored: judged again

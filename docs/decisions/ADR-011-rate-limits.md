@@ -60,6 +60,7 @@ balancer, which carrier NAT shares between many users.
   - users who haven't joined still take the drop lock to be told NOT_REGISTERED (bounded by the per-drop
     limit); an unlocked pre-read of the registration on a LIVE drop could answer them;
   - when the Redis circuit closes again, concurrent requests may each probe Redis (no single half-open
-    probe), and a subject can get one extra hit when the store switches.
+    probe), and a subject can get up to one more window when the store switches, per process: Redis and the
+    memory keep their own windows (B09l security review L2; users can't trigger a switch).
 - Rejected: per-IP limits alone (carrier NAT would block legitimate bursts), a sliding log in Redis (more
   memory and round trips for no product need), trusting `X-Forwarded-For` from anyone.

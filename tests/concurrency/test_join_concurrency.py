@@ -224,11 +224,18 @@ async def test_many_keys_one_user_one_registration(rig: ApiRig) -> None:
             await _left_nothing(rig, session, drop, key, alone=False)
             again.append(key)
     print(f"\nB09l: {len(again)} of 10 keys answered 503 at once")  # noqa: T201
-    if again:
-        await asyncio.sleep(1)  # their Retry-After
     results = [r for r in first if r.status_code != 503]
-    for key in again:
-        results.append(await _join(rig, session, drop, key))
+    for key in again:  # one at a time, each up to JOIN_TRIES after its Retry-After (B13a M-d: under load the
+        resp = first[keys.index(key)]  # first one's own 50 ms wallet wait can run out too)
+        for _ in range(JOIN_TRIES):
+            if resp.status_code != 503:
+                break
+            await asyncio.sleep(int(resp.headers["retry-after"]))
+            resp = await _join(rig, session, drop, key)
+            if resp.status_code == 503:
+                assert (resp.json()["code"], resp.headers["retry-after"]) == ("INTERNAL", "1"), resp.text
+                await _left_nothing(rig, session, drop, key, alone=False)
+        results.append(resp)
     assert sorted(r.status_code for r in results) == [200] * 9 + [201], [r.text for r in results]
     assert await _count(rig.engine, "SELECT count(*) FROM registrations WHERE user_id = :u", u=user) == 1
     assert await _count(rig.engine, "SELECT balance_santim FROM wallets WHERE user_id = :u", u=user) == 4000

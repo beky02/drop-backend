@@ -41,7 +41,9 @@ async def test_accepted_bid_statement_count(pay: PayRig) -> None:
     for user in users:
         await pay.fund(user, 50_000)
     later: list[Callable[[], Awaitable[None]]] = []
-    first = await place_bid(pay.engine, _cmd(users[0], drop), defer=later.append)  # warms the flag cache
+    first = await place_bid(
+        pay.engine, _cmd(users[0], drop), defer=later.append, may_retry=None
+    )  # warms the flag cache
     assert first.status_code == 201, first.body
 
     statements: list[str] = []
@@ -52,7 +54,7 @@ async def test_accepted_bid_statement_count(pay: PayRig) -> None:
     sync_engine = pay.engine.sync_engine
     event.listen(sync_engine, "before_cursor_execute", count)
     try:
-        second = await place_bid(pay.engine, _cmd(users[1], drop), defer=later.append)
+        second = await place_bid(pay.engine, _cmd(users[1], drop), defer=later.append, may_retry=None)
     finally:
         event.remove(sync_engine, "before_cursor_execute", count)
     assert second.status_code == 201, second.body

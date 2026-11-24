@@ -387,7 +387,7 @@ async def _previous_leader_you(engine: AsyncEngine, cmd: BidCommand, accepted: _
 
 # ---------------------------------------------------------------- the request
 async def place_bid(
-    engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None = None, may_retry: RetryGate | None = None
+    engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None = None, may_retry: RetryGate | None
 ) -> StoredResponse:
     """Decide one bid. Returns the response to send (status + body), stored or fresh.
 
@@ -396,8 +396,9 @@ async def place_bid(
 
     `may_retry` (B09l): asked after a busy try, before the pause, when tries are left; it runs outside any
     transaction. False → the busy 503 at once (`RETRY_LIMITED`). The router counts each retry against the
-    per-user bid limit, so a busy wallet's tries take a drop no more often than that limit allows. None
-    retries as B09c does (service-level callers and tests)."""
+    per-user bid limit, so a busy wallet's tries take a drop no more often than that limit allows. It has no
+    default, so a new caller can't leave the count out by accident (B09l review): None retries uncounted, as
+    B09c did, for tests that call the service directly."""
     # pre-checks: no transaction, no lock
     flag = FlagKey.FREE_TOKENS_ENABLED if cmd.use_free_token else FlagKey.PAID_BIDDING_ENABLED
     if not await is_enabled_cached(engine, flag):  # first, as the contract orders FLAG_OFF

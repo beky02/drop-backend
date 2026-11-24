@@ -124,7 +124,7 @@ async def test_bid_tx_p95_under_5ms_at_200_per_s(
             use_free_token=False,
             request_hash=request_hash("POST", f"/drops/{drop}/bids", body),
         )
-        result = await place_bid(engine, cmd)
+        result = await place_bid(engine, cmd, may_retry=None)
         statuses[str(result.status_code) if result.status_code == 201 else result.body["code"]] += 1
         used[bidder.user_id] += 1
         if used[bidder.user_id] < len(DEFAULT_LADDER_SANTIM):

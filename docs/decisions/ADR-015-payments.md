@@ -71,10 +71,15 @@ wallet: it locks it `NOWAIT`, the same one statement, so no extra round trip. On
 back, which frees the drop, and the bid tries again after 20 ms and after 50 ms, holding nothing in between. After
 the third miss it answers 503 with `Retry-After` and records nothing. The drop's other bids wait at most for one of
 its tries, as for any bid, so accounts that keep their own wallets busy can't hold a drop. **Each try counts against
-the per-user bid limit** (B09l): the request is one hit, and each retry takes another before it runs; refused, it
-answers the 503 at once. So one account takes drop locks at most `RATE_LIMIT_BID_USER_COUNT` times per
-`RATE_LIMIT_BID_USER_WINDOW_S` (10 a second) across all drops, busy wallet or not: 20 around a window edge (fixed
-windows), and that many per API process while Redis is down (ADR-011). A join holds the drop only `FOR SHARE` (the
+the per-user cap across drops** (B09l): the request is one hit, and each retry takes another before its pause;
+refused, it answers the 503 at once. So one account's hits allow at most `RATE_LIMIT_BID_USER_COUNT` tries per
+`RATE_LIMIT_BID_USER_WINDOW_S` (10 a second) across all drops, busy wallet or not; 20 around a window edge (fixed
+windows), that many per API process while Redis is down, and a fresh window's worth each time a process switches
+between Redis and its memory (ADR-011). A try runs shortly after its hit (a pause of 20 or 50 ms and a pool
+wait), so a one-second interval of drop takes can see a few more than 20 (security review L1). A slow Redis (up to
+its 100 ms timeout) adds that to each retry: about 270 ms instead of 70 in the worst case, holding nothing. Other
+routes reach a live drop's row rarely: joins and leaves only while it is SCHEDULED, a support case's foreign key at
+most 5 an hour. A join holds the drop only `FOR SHARE` (the
 engine's start and the admin commands wait for that, other joins don't). It waits a true 50 ms in all for its
 wallet, then answers 503: `statement_timeout` on that one statement, because `lock_timeout` counts each wait of a
 chain of writers on its own (K2-3, K2-9). **One join of a user to a drop at a time** (B09l): a second one, with
@@ -157,10 +162,11 @@ messages, and exported spans keep an exception's type, never its text or the sta
   after the deadline: an honest `TOO_LATE`, recorded as that key's answer. Another bidder's wallet never holds the
   drop while it waits, but their tries still queue like bids. A busy 503 is free and unrecorded, and each try counts
   against the bid limit (B09l), so a busy wallet gives an account no more takes of a drop's lock than any account
-  has: 10 a second. Each busy try holds the drop for one try (3–5 ms on the development laptop), so **N accounts
-  spending their whole allowance on one drop at the same moment can delay a bid by about N × 10 tries**. That is
-  the bid limit's capacity (ADR-011), the same for every request, and the case B09c's test covers (10 accounts, one
-  busy request each) is well inside it.
+  has: 10 a second (20 around a window edge, per process while Redis is down). Each busy try holds the drop for
+  one try (3–5 ms on the development laptop), so **N accounts spending their whole allowance on one drop at the
+  same moment can delay a bid by about N × 10 tries (N × 20 at a window edge)**. That is the bid limit's capacity
+  (ADR-011), the same for every request, and the case B09c's test covers (10 accounts, one busy request each) is
+  well inside it.
 - A client that sends two joins to one drop at once with different keys gets 503 for one of them (the join gate,
   B09l), and 200 `ALREADY_JOINED` when it retries after the first one succeeded.
 - Only refunds of spends can take a balance to the ETB 2,000 ceiling (B07's known case; B12).
