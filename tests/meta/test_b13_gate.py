@@ -167,6 +167,5 @@ def test_claude_md_names_make_perf(path: str) -> None:
     assert "make perf AB=main" in (ROOT / path).read_text()
 
 
-@pytest.mark.xfail(strict=True, reason="B13a: CLAUDE.md not edited yet")
 def test_claude_md_names_the_list() -> None:
     assert "tests/meta/timed_in_verify.py" in (ROOT / "CLAUDE.md").read_text()

@@ -29,8 +29,10 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 - **Timing is measured by `make perf`, not `make verify`** (B13). A task that touches the bid path
   (`app/modules/bids`, `app/modules/registrations`), the engine, the gateway (`app/entrypoints/gateway.py`,
   `app/modules/live`) or the webhook runs `make perf AB=main` on AC power before its report, and the report carries
-  the numbers. A new test that times something is marked `perf`, or keeps at least 4× margin and is listed in
-  `tests/meta/test_b13_gate.py`.
+  the numbers. A new clock read or deadline in a test (B13a) is marked `perf`, or is listed in
+  `tests/meta/timed_in_verify.py` with its bound and the worst seen under a loaded `make verify`, at least 4× apart:
+  `tools/timing_scan.py` finds them, and `DROP_MEASURE_DEADLINES=1 make verify` then
+  `python -m tools.timing_scan --measured` measures them.
 - Write tests first for `app/core`, money paths and the engine.
 - If two docs disagree, **stop and list the conflict in `plan.md`** — don't pick silently. TDD v1.2 §0 beats older sections; PRD has a status note about the entry fee.
 - Don't add dependencies without saying why in the plan.
