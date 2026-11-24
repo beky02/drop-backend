@@ -293,3 +293,30 @@ def test_perf_only_helpers_are_reached_from_perf_tests_only(callers: tuple[Found
     found = _tree(_f("tests/_c.py::flood"), *callers)
     listed = {"tests/_c.py::flood": Timed("perf-only", "the flood client")}
     assert bool(timing_scan.problems(found, listed)["perf-only"]) is bad
+
+
+# ---------------------------------------------------------------- measured margins (`--measured`)
+def test_a_site_belongs_to_the_function_it_is_in(tmp_path: Path) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_m.py").write_text(
+        "X = 1\n\nasync def test_a():\n    pass\n\nclass C:\n    async def wait(self):\n        pass\n"
+    )
+    assert timing_scan.owner(tmp_path, "tests/test_m.py:4") == "tests/test_m.py::test_a"
+    assert timing_scan.owner(tmp_path, "tests/test_m.py:8") == "tests/test_m.py::C.wait"
+    assert timing_scan.owner(tmp_path, "tests/test_m.py:1") == "tests/test_m.py::<module>"
+
+
+def test_the_site_with_least_room_decides_and_under_4x_is_named(tmp_path: Path) -> None:
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_m.py").write_text("async def test_a():\n    pass\n    pass\n")
+
+    def site(bound_s: float, elapsed_s: float) -> dict[str, object]:
+        return {"tightest": {"bound_s": bound_s, "elapsed_s": elapsed_s, "ratio": elapsed_s / bound_s}}
+
+    data = {"waits": {"tests/test_m.py:2": site(5.0, 0.5)}, "bids": {"tests/test_m.py:3": site(2.0, 0.6)}}
+    now = timing_scan.measured(tmp_path, data)
+    assert now == {"tests/test_m.py::test_a": (2000.0, 600.0)}  # 3.3x beats 10x
+    listed = {"tests/test_m.py::test_a": Timed("race", "a 2 s deadline", 2000.0, 100.0)}
+    assert timing_scan.measured_problems(listed, now) == [
+        "tests/test_m.py::test_a: measured 2000 / 600.0 ms = 3.3x"
+    ]

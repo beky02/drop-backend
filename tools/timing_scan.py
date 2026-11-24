@@ -19,18 +19,20 @@ Not counted (B13a D2 = A): `asyncio.sleep`, sleep-paced polls, and bounds on the
 The checks against `tests/meta/timed_in_verify.py` are `problems()`. A margin is `bound_ms / seen_ms`, the
 bound against the worst seen under a loaded `make verify`; it must be at least 4 (B13's rule).
 
-    python -m tools.timing_scan     # what is timed outside `perf`, and what the list gets wrong
+    python -m tools.timing_scan             # what is timed outside `perf`, and what the list gets wrong
+    python -m tools.timing_scan --measured  # after `DROP_MEASURE_DEADLINES=1 make verify`: each margin now
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import re
 import sys
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 CLOCKS: Final = frozenset(
     {
@@ -428,22 +430,79 @@ def problems(found: Mapping[str, Found], listed: Mapping[str, Timed]) -> dict[st
     return out
 
 
-def main() -> int:
+# ---------------------------------------------------------------- measured margins
+def owner(root: Path, site: str) -> str:
+    """The listed name of the function a call site ("tests/x.py:123") is in, by the file as it is now."""
+    rel, _, line = site.rpartition(":")
+    tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+    at = int(line)
+    for stmt in tree.body:
+        if isinstance(stmt, ast.FunctionDef | ast.AsyncFunctionDef) and stmt.lineno <= at <= (
+            stmt.end_lineno or 0
+        ):
+            return f"{rel}::{stmt.name}"
+        if isinstance(stmt, ast.ClassDef):
+            for inner in stmt.body:
+                inside = inner.lineno <= at <= (inner.end_lineno or 0)
+                if isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef) and inside:
+                    return f"{rel}::{stmt.name}.{inner.name}"
+    return f"{rel}::{MODULE}"
+
+
+def measured(root: Path, deadlines: Mapping[str, Any]) -> dict[str, tuple[float, float]]:
+    """Per function, (bound_ms, seen_ms) of its call site with the least room, from `tests/_deadlines.py`'s
+    `build/deadlines.json` (waits and bid races alike)."""
+    out: dict[str, tuple[float, float]] = {}
+    for table in (deadlines.get("waits", {}), deadlines.get("bids", {})):
+        for site, entry in table.items():
+            tight = entry["tightest"]
+            name = owner(root, site)
+            bound, seen = tight["bound_s"] * 1000, tight["elapsed_s"] * 1000
+            old = out.get(name)
+            if old is None or seen / bound > old[1] / old[0]:
+                out[name] = (bound, seen)
+    return out
+
+
+def measured_problems(listed: Mapping[str, Timed], now: Mapping[str, tuple[float, float]]) -> list[str]:
+    """Listed entries whose measured margin is under 4x, now."""
+    bad = []
+    for name, (bound, seen) in sorted(now.items()):
+        entry = listed.get(name)
+        if entry is not None and entry.kind in WITH_NUMBERS and seen > 0 and bound / seen < MARGIN:
+            bad.append(f"{name}: measured {bound:.0f} / {seen:.1f} ms = {bound / seen:.1f}x")
+    return bad
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
     root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(root))
     from tests.meta.timed_in_verify import TIMED  # the list is test code: imported only when run
 
+    if args[:1] == ["--measured"]:  # after `DROP_MEASURE_DEADLINES=1 make verify`
+        path = Path(args[1]) if len(args) > 1 else root / "build" / "deadlines.json"
+        now = measured(root, json.loads(path.read_text(encoding="utf-8")))
+        for name, (bound, seen) in sorted(now.items()):
+            entry = TIMED.get(name)
+            listed = f"listed {entry.bound_ms} / {entry.seen_ms}" if entry and entry.bound_ms else ""
+            ratio = bound / seen if seen else float("inf")
+            print(f"{ratio:>8.1f}x  {bound:>9.0f} / {seen:>8.1f} ms  {name}  {listed}")
+        bad = measured_problems(TIMED, now)
+        for item in bad:
+            print(f"under {MARGIN:g}x: {item}")
+        return 1 if bad else 0
     found = {name: f for name, f in scan_tree(root).items() if not name.startswith("tests/smoke/")}
     for name in sorted(timed(found, TIMED)):
         entry = TIMED.get(name)
         margin = f"{entry.margin:.1f}x" if entry and entry.margin else ""
         label = entry.kind if entry else "UNLISTED"
         print(f"{label:<10} {margin:>7}  {name}  {','.join(sorted(found[name].hits))}")
-    bad = problems(found, TIMED)
-    for kind, items in bad.items():
+    problems_ = problems(found, TIMED)
+    for kind, items in problems_.items():
         for item in items:
             print(f"{kind}: {item}")
-    return 1 if any(bad.values()) else 0
+    return 1 if any(problems_.values()) else 0
 
 
 if __name__ == "__main__":
