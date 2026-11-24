@@ -17,6 +17,7 @@ from app.entrypoints.worker import (
     credit_waiting_topups,
     forfeit_expired_claims,
     notifications_tick,
+    publish_daily_roots,
     purge_claim_contacts,
     reconcile_settlement,
     reconcile_topups,
@@ -144,3 +145,12 @@ async def test_startup_sizes_the_pools_from_the_concurrency(monkeypatch: pytest.
     assert payments["server_settings"] == {"statement_timeout": "5000"}
     assert seen["telebirr"] == 40 + worker.TELEBIRR_SPARE
     assert ctx["reconcile_concurrency"] == 40
+
+
+def test_daily_roots_every_5_minutes_first_chance_0005_addis() -> None:
+    """B11: TDD §8.1 publishes at 00:05; the run every 5 minutes also catches up after a pause (plan D2)."""
+    job = _job(publish_daily_roots)
+    runs = _runs(job, 300)
+    assert {b - a for a, b in pairwise(runs)} == {timedelta(minutes=5)}
+    assert any((r.hour, r.minute) == (21, 5) for r in runs)  # 00:05 in Addis Ababa (UTC+3)
+    assert job.run_at_startup

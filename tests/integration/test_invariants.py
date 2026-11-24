@@ -357,6 +357,9 @@ def test_every_sql_check_has_a_detection_test() -> None:
         # B10
         "claim_status_mismatch",
         "award_unclaimed_past_deadline",
+        # B11 (tested in test_invariants_b11.py)
+        "cancel_unaudited",
+        "ledger_time_backwards",
     }
     assert set(SQL_CHECKS) == tested
 
@@ -459,7 +462,8 @@ async def test_detects_bid_fee_off_the_ladder(
         "UPDATE drops SET fee_ladder_santim[1] = fee_ladder_santim[1] + 100 WHERE id = :d",
         {"d": seeded.drops["live"]},
     )
-    assert set(await _kinds(readonly_engine)) == {"bid_fee_wrong"}
+    # B11: the ladder is hashed into the genesis, so the public verifier would fail too
+    assert set(await _kinds(readonly_engine)) == {"bid_fee_wrong", "genesis_mismatch"}
 
 
 async def test_detects_registration_spent_mismatch(
@@ -583,9 +587,9 @@ async def test_detects_cancel_without_refunds(
         {"d": seeded.drops["live"]},
     )
     found = await _kinds(readonly_engine)
-    assert set(found) == {"cancel_refund_missing"} and found["cancel_refund_missing"].sample_ids == (
-        str(seeded.drops["live"]),
-    )
+    # B11: a cancel written by SQL has no `drop.cancelled` audit row either, so it would be in no daily root
+    assert set(found) == {"cancel_refund_missing", "cancel_unaudited"}
+    assert found["cancel_refund_missing"].sample_ids == (str(seeded.drops["live"]),)
 
 
 async def test_detects_postpone_without_refunds(

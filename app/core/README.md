@@ -1,6 +1,6 @@
 # app/core — pure domain rules
 
-The auction maths, written in **B02** (later tasks add modules: B04 `phone`/`handles`/`eligibility`/`breaks`, B05 `schedule`, B06 `bidding`, B07 `lifecycle`, B10 `claims`/`notices`). Every function is pure: same inputs → same outputs, no I/O, no
+The auction maths, written in **B02** (later tasks add modules: B04 `phone`/`handles`/`eligibility`/`breaks`, B05 `schedule`, B06 `bidding`, B07 `lifecycle`, B10 `claims`/`notices`, B11 `reports`). Every function is pure: same inputs → same outputs, no I/O, no
 database, no FastAPI, and no clock reads. The frontend ports `clock` and `fees` and tests them against the
 same `contracts/golden/*.csv` files.
 
@@ -10,7 +10,8 @@ same `contracts/golden/*.csv` files.
 | `clock.py` | Step-down clock (TDD §5.1); epoch **ms** | `Phase`, `DEFAULT_PHASES`, `elapsed_since_start_ms`, `reset_seconds`, `phase_index`, `hard_stop`, `start_deadline`, `new_deadline`, `resume_deadline` (B07: TDD §5.3 capped at the new hard stop; golden `resume_cases.csv`), `next_phase_at`, `to_ms` / `from_ms` |
 | `fees.py` | Fee ladder + guardrails (PRD §4.2) | `next_fee` (bid path), `fee_for`, `max_spend`, `validate_ladder` → `"OK"` or the first broken guardrail, `validate_ladder_santim` (admin API) |
 | `limits.py` | Daily/monthly limits, Addis day keys, limit changes (B04) | `limit_check`, `addis_day_key` → `D:2026-11-18`, `addis_month_key` → `M:2026-11`, `LimitState`, `settle`, `apply_limit_change` (lower now, raise after `RAISE_DELAY` = 24 h; maximums = defaults) |
-| `hashchain.py` | Fairness hash chain (TDD §8.1) | `h0`, `hn`, `iso_ms` → `2026-12-01T17:00:12.345Z`, `is_canonical_handle` |
+| `hashchain.py` | Fairness hash chain (TDD §8.1) | `h0`, `hn`, `iso_ms` → `2026-12-01T17:00:12.345Z`, `is_canonical_handle`; B11: `verify_chain` (a whole chain from the frozen terms: `ChainRow` in, `ChainCheck` out with the first bad row and why), `daily_root` (sha256 of the sorted final hashes joined with `\|`; `EMPTY_DAY_ROOT`; golden `daily_root_cases.csv`) |
+| `reports.py` | Report arithmetic (B11), integers only | `share_bp` (basis points, half up), `top_share_bp` (PRD §7.2: the top ceil(n × p %) spenders' share), `funding_ratio_x10000` (moved from `admin/schemas.py`) |
 | `audit_hash.py` | `audit_log` hash chain (B03, backend-only, no golden) | `audit_hash`, `canonical_json`, `require_json` |
 | `phone.py` | Phone privacy (TDD §8.2) | `mask_msisdn` → `+251 9•• ••• •42` (own number), `public_phone_mask(msisdn, show_masked_phone=…)` (everyone else), `normalize_msisdn` (telebirr → E.164, B04) |
 | `handles.py` | Public pseudonyms (B04) | `handle_base(kyc_name)` → `Selam` (first word only), `make_handle(base, n)` → `Selam_42`, `suffix_range(attempt)` |

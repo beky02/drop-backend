@@ -328,6 +328,10 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
     },
     "notice_fanouts": {"drop_id", "kind", "done_at"},
     "notification_cursor": {"singleton", "outbox_id"},
+    # B11 (migration 0012)
+    "daily_roots": {"day", "root_hash", "drop_count", "published_at"},
+    "daily_root_drops": {"day", "drop_id", "final_hash", "status", "ended_at"},
+    "support_cases": {"id", "user_id", "category", "drop_id", "bid_ids", "message", "status", "created_at"},
 }
 
 LEFTOVERS_SQL = """

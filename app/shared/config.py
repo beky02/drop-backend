@@ -128,9 +128,14 @@ class Settings(BaseSettings):
     rate_limit_registrations_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_claims_count: int = Field(default=20, ge=1)  # B10: POST /awards/* writes, per user
     rate_limit_claims_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_support_count: int = Field(default=5, ge=1)  # B11: POST /support/cases, per user
+    rate_limit_support_window_s: int = Field(default=3600, ge=1, le=86400)
     telebirr_max_in_flight: int = Field(default=64, ge=1, le=10_000)  # per process; over it → 503
     # B09 (ADR-015). Top-ups have their own cap on telebirr calls, so they can't starve logins.
     topup_max_in_flight: int = Field(default=64, ge=1, le=10_000)
+    # B11 (security review S1): public log reads at once per process (log.csv, the paged log); over it → 503,
+    # so they never hold the connections bids need
+    public_log_max_in_flight: int = Field(default=4, ge=1, le=1000)
     rate_limit_topups_count: int = Field(default=10, ge=1)
     rate_limit_topups_window_s: int = Field(default=60, ge=1, le=3600)
     # Review R4: new orders per user, counted in the DB (a retry of an order isn't a new one).

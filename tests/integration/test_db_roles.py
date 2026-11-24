@@ -16,8 +16,10 @@ APPEND_ONLY = (
     "ledger_entries", "bids", "bid_attempts", "payment_events", "audit_log", "idempotency_keys",
     "admin_idempotency_keys", "wallet_returns", "finance_cases", "settlement_items",
     "idempotency_claims",
+    "daily_roots", "daily_root_drops",  # B11 (0012): a published root never changes
 )  # fmt: skip
 KEYED = ("idempotency_keys", "admin_idempotency_keys", "idempotency_claims")  # no `id` column
+KEY_COLUMN = {"daily_roots": "day", "daily_root_drops": "drop_id"}  # B11: no `id` column either
 ALL_TABLES = (
     "users", "user_limits", "spend_counters", "products", "drops", "wallets", "ledger_entries",
     "registrations", "free_tokens", "bids", "bid_attempts", "idempotency_keys", "topup_orders",
@@ -26,12 +28,14 @@ ALL_TABLES = (
     "admin_approvals", "wallet_returns", "return_refunds", "finance_cases", "settlement_items",
     "webhook_messages", "idempotency_claims",
     "notifications", "notice_fanouts", "notification_cursor",  # B10 (0011)
+    "daily_roots", "daily_root_drops", "support_cases",  # B11 (0012)
 )  # fmt: skip
 BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, references or stored responses
     "payment_events", "topup_orders", "return_refunds", "settlement_items", "idempotency_keys",
     "webhook_messages",  # B09d (0010): without the digest
     # B10 (0011): a claim's status only, an attempt without its note, an admin key without response or hash
     "prize_claims", "claim_contact_attempts", "admin_idempotency_keys",
+    "support_cases",  # B11 (0012): a case without its message
 )  # fmt: skip
 NOT_READ = ("idempotency_claims",)  # B09d (0010): drop_readonly reads none of it
 
@@ -60,9 +64,9 @@ async def _insert_ledger_row(engine: AsyncEngine) -> str:
 async def test_app_cannot_update_delete_or_truncate_append_only(
     app_engine: AsyncEngine, table: str, op: str
 ) -> None:
+    column = KEY_COLUMN.get(table, "key" if table in KEYED else "id")
     sql = {
-        "UPDATE": f"UPDATE {table} SET {'key' if table in KEYED else 'id'} = "
-        f"{'key' if table in KEYED else 'id'}",
+        "UPDATE": f"UPDATE {table} SET {column} = {column}",
         "DELETE": f"DELETE FROM {table}",
         "TRUNCATE": f"TRUNCATE {table}",
     }[op]
@@ -159,6 +163,7 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
     assert app["admin_approvals"] == "INSERT,SELECT,UPDATE"  # B07: PENDING → APPROVED / EXPIRED; no DELETE
     assert app["return_refunds"] == "SELECT"  # B09g (0008): retired, like wallet_returns
     assert app["webhook_messages"] == "INSERT,SELECT"  # B09d (0010): UPDATE only by column, forward only
+    assert app["support_cases"] == "INSERT,SELECT"  # B11 (0012): no handling (UPDATE) before a task adds it
     assert set(app) == set(ALL_TABLES)
     assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())
 

@@ -58,7 +58,8 @@ risk entirely; that's a B12 decision.
 - **Alerts:** every Sentry message `finance case: <KIND>=<n>` needs a person, as does `settlement reconcile
   incomplete`.
 - **Dumps and replicas:** `drop_readonly` can't read `payment_events.raw_body` / `raw_bytes` (personal data),
-  so a `pg_dump` or `SELECT *` of that table as that role fails. Use the migrator for backups.
+  nor `support_cases.message` (B11), so a `pg_dump` or `SELECT *` of those tables as that role fails. Use the
+  migrator for backups.
 
 ## Drop engine (B07, ADR-012)
 

@@ -16,7 +16,8 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
 
@@ -100,3 +101,95 @@ def hn(prev: str, drop_id: str, seq: int, handle: str, bid_number: int, accepted
         raise ValueError(f"bid_number must be 1..{MAX_BIDS}")
     _check_iso(accepted_at_iso, "accepted_at_iso")
     return _sha256([prev, drop_id, str(seq), handle, str(bid_number), accepted_at_iso])
+
+
+# ---------------------------------------------------------------- B11: whole chains and the daily root
+EMPTY_DAY_ROOT: Final = hashlib.sha256(b"").hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ChainRow:
+    """One accepted bid as the public log shows it (`log.csv`, `PublicBid`)."""
+
+    seq: int
+    handle: str
+    bid_number: int
+    accepted_at: str
+    prev_hash: str
+    hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChainCheck:
+    """`ok` with the chain's head (`final_hash`: the last hash, or the genesis without bids), or the first row
+    that fails (`bad_seq`: 0 = the genesis, n = the n-th bid in the given order) and why."""
+
+    ok: bool
+    final_hash: str | None
+    bad_seq: int | None
+    reason: str | None
+
+
+def _fail(seq: int, reason: str) -> ChainCheck:
+    return ChainCheck(False, None, seq, reason)
+
+
+def verify_chain(
+    *,
+    drop_id: str,
+    start_at_iso: str,
+    ladder_santim: Sequence[Santim],
+    phases: Sequence[Phase],
+    genesis_hash: str,
+    rows: Sequence[ChainRow],
+) -> ChainCheck:
+    """A drop's chain from its frozen terms (TDD §8.1): the genesis recomputes from the terms, the seqs run
+    1..n in order, each `prev_hash` is the previous hash, each hash recomputes, each handle's bids are
+    numbered 1, 2, 3 … (at most 10: `hn` checks 1..10), no bid is before the start, and
+    `accepted_at` never goes down (B15: equal times are fine). The first failure is reported; the standalone
+    `tools/verify_hash_chain.py` applies the same rules to the CSV."""
+    try:
+        expected_genesis = h0(drop_id, start_at_iso, ladder_santim, phases)
+    except (TypeError, ValueError) as exc:
+        return _fail(0, f"terms are not canonical: {exc}")
+    if genesis_hash != expected_genesis:
+        return _fail(0, "genesis hash doesn't match the drop's terms")
+    start = datetime.fromisoformat(start_at_iso)
+    prev, prev_at = expected_genesis, None
+    per_handle: dict[str, int] = {}
+    for index, row in enumerate(rows, start=1):
+        if row.seq != index:
+            return _fail(index, f"seq {row.seq} where {index} was expected")
+        if row.prev_hash != prev:
+            return _fail(index, "prev_hash isn't the previous row's hash")
+        try:
+            recomputed = hn(prev, drop_id, row.seq, row.handle, row.bid_number, row.accepted_at)
+        except (TypeError, ValueError) as exc:
+            return _fail(index, f"invalid row: {exc}")
+        if row.hash != recomputed:
+            return _fail(index, "hash doesn't recompute")
+        per_handle[row.handle] = per_handle.get(row.handle, 0) + 1
+        if row.bid_number != per_handle[row.handle]:
+            return _fail(index, "bid_number isn't this handle's next one (each bids 1, 2, 3 … at most 10)")
+        at = datetime.fromisoformat(row.accepted_at)
+        if at < start:
+            return _fail(index, "accepted_at is before the drop's start")
+        if prev_at is not None and at < prev_at:
+            return _fail(index, "accepted_at is earlier than the previous bid's")
+        prev, prev_at = recomputed, at
+    return ChainCheck(True, prev, None, None)
+
+
+def daily_root(final_hashes: Iterable[str]) -> str:
+    """The day's root (contracts/README.md): sha256 of the final hashes, lowercase hex, sorted ascending and
+    joined with `|`, UTF-8. A day without drops is `EMPTY_DAY_ROOT`. Refuses anything a verifier couldn't
+    reproduce (upper case, wrong length, duplicates) rather than normalising it."""
+    if isinstance(final_hashes, str | bytes):
+        raise TypeError("final_hashes must be a collection of hex strings, not one string")
+    hashes = list(final_hashes)
+    for h in hashes:
+        if type(h) is not str or not _HEX_256.fullmatch(h):
+            raise ValueError("a final hash must be 64 lowercase hex characters")
+    if len(set(hashes)) != len(hashes):
+        raise ValueError("a final hash appears twice (a drop is in one root once)")
+    return hashlib.sha256(SEP.join(sorted(hashes)).encode("utf-8")).hexdigest()

@@ -225,6 +225,27 @@ def hash_chain_cases():
     return rows, drop, start
 
 
+# ---------------------------------------------------------------- daily root (B11)
+def daily_root(final_hashes: list[str]) -> str:
+    """sha256 of the drops' final hashes (lowercase hex) sorted ascending and joined with "|"."""
+    return hashlib.sha256("|".join(sorted(final_hashes)).encode()).hexdigest()
+
+
+def daily_root_cases():
+    chain, drop, start = hash_chain_cases()
+    genesis = chain[0]["expected_hash"]
+    finals = [r["expected_hash"] for r in chain[1:]]  # three heads of chains (their order in the file is unsorted)
+    other = h0("0192f3a0-0000-7000-8000-000000000002", start, [f * 100 for f in DEFAULT_LADDER_ETB])
+    cases = [
+        ("empty_day", []),
+        ("one_drop", [finals[-1]]),
+        ("no_winner_genesis", [genesis]),
+        ("three_unsorted", [finals[1], finals[2], finals[0]]),
+        ("winner_and_no_winner", [finals[-1], other]),
+    ]
+    return [dict(case=name, final_hashes=" ".join(hs), expected_root=daily_root(hs)) for name, hs in cases]
+
+
 def write(name: str, rows: list[dict], header_comment: str | None = None):
     OUT.mkdir(parents=True, exist_ok=True)
     p = OUT / name
@@ -257,3 +278,6 @@ if __name__ == "__main__":
     write("hash_chain_cases.csv", rows,
           f"drop_id={drop} start_at={start} h0=sha256(drop|start|ladder_santim_csv|phases_json) "
           "hn=sha256(prev|drop|seq|handle|bid_number|accepted_at_iso_ms)")
+    write("daily_root_cases.csv", daily_root_cases(),
+          "root=sha256('|'.join(sorted(final_hashes))) on lowercase hex, utf-8; final_hashes space-separated "
+          "in the given (unsorted) order; an empty day is sha256('')")
