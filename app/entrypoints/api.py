@@ -29,6 +29,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from app.adapters.telebirr import build_telebirr
 from app.modules.admin.claims_router import router as admin_claims_router
 from app.modules.admin.router import router as admin_router
+from app.modules.admin.support_router import router as admin_support_router
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
 from app.modules.auth.router import router as auth_router
 from app.modules.bids.router import router as bids_router
@@ -38,6 +39,7 @@ from app.modules.limits.router import router as limits_router
 from app.modules.live.router import router as live_router
 from app.modules.public_log.router import router as public_log_router
 from app.modules.registrations.router import router as registrations_router
+from app.modules.support.router import router as support_router
 from app.modules.topups.interface import FinishedMessages
 from app.modules.topups.router import router as topups_router
 from app.modules.users.router import router as users_router
@@ -195,8 +197,10 @@ MODULE_ROUTERS: tuple[APIRouter, ...] = (
     topups_router,
     claims_router,  # B10
     public_log_router,  # B11
+    support_router,  # B11
     admin_router,
     admin_claims_router,  # B10
+    admin_support_router,  # B11
 )
 
 
