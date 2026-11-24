@@ -35,7 +35,15 @@ HEADLINE: Final = re.compile(r"(^|\.)(p50|p95|p99)(_ms)?$")
 Runner = Callable[[list[str], Path], int]
 
 
-def pytest_argv(ids: Sequence[str] | None) -> list[str]:
+class PerfError(Exception):  # B13a stub
+    pass
+
+
+def parse_collected(code: int, out: str) -> list[str]:  # B13a stub
+    raise NotImplementedError
+
+
+def pytest_argv(ids: Sequence[str] | None, junit: Path | None = None) -> list[str]:
     """`ids`: these node ids only; None: every `perf` test. Never coverage."""
     selection = list(ids) if ids is not None else ["-m", "perf"]
     return [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *selection]  # addopts has -q

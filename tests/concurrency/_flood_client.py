@@ -14,8 +14,15 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 import httpx
+
+MIN_ANSWERS = 0  # B13a stub
+
+
+def flood_problems(kind: str, flood: dict[str, Any]) -> list[str]:  # B13a stub: built next
+    raise NotImplementedError
 
 
 async def flood(url: str, body: bytes, in_flight: int, seconds: float) -> Counter[str]:

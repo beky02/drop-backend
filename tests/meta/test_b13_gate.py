@@ -1,24 +1,31 @@
-"""B13: `make verify` holds no timing test, timing that stays has its margin written down, and no threshold
-moved when the timing tests moved to `make perf`.
+"""B13, B13a: `make verify` holds no timing test it hasn't written down, and no threshold moved when the
+timing tests moved to `make perf`.
 
-- **Moved** tests carry the `perf` marker; D1's coarse versions don't.
-- **Timing outside `perf`**: every function in `tests/` (smoke and meta aside) that reads `time.monotonic` or
-  `time.perf_counter` is either in a `perf` test or listed in `TIMED_IN_VERIFY` with what it proves and its
-  margin (B13 rule: at least 4×, or not asserted at all). A new timed test fails here until someone decides.
-- **Thresholds** are pinned at their values before B13 (4314c1d).
+- **Moved** tests carry the `perf` marker; D1's coarse versions don't. `make check` doesn't run `perf` either.
+- **Timing outside `perf`** (B13a M1): `tools/timing_scan.py` finds every clock read and every deadline in
+  `tests/` (aliases, `_ns`, `loop.time()`, `datetime.now()`, `wait_for`, `timeout=`, SQL intervals, …). Each
+  one outside `perf` is in `tests/meta/timed_in_verify.py` with its kind; a bound, guard or race also with its
+  bound and the worst seen under a loaded `make verify`, at least 4× apart. The callers of a helper that
+  measures are timed too, and a perf-only helper is reached from `perf` tests only. `tests/smoke/` is left out
+  because `make verify` never runs it (it needs `DROP_SMOKE=1`). A new timed test fails here until someone
+  decides.
+- **Thresholds** are pinned: B13's at their values before B13 (4314c1d), the coarse ones at B13's (e5bb207).
 """
 
 from __future__ import annotations
 
-import ast
+import functools
 import importlib
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.meta.timed_in_verify import TIMED
+from tools import timing_scan
+
 ROOT = Path(__file__).resolve().parents[2]
-TESTS = ROOT / "tests"
+SMOKE = "tests/smoke/"
 
 MOVED = [  # (module, function) that `make perf` runs and `make verify` doesn't
     ("tests.concurrency.test_bid_perf", "test_bid_tx_p95_under_5ms_at_200_per_s"),
@@ -41,6 +48,11 @@ MOVED = [  # (module, function) that `make perf` runs and `make verify` doesn't
     ),
     ("tests.concurrency.test_join_wallet_wait", "test_join_wallet_wait_is_a_true_50_ms_under_a_chain_tight"),
     ("tests.integration.test_wallet_wait", "test_a_held_wallet_is_busy_within_the_bound_tight"),
+    pytest.param(  # B13a M2: no deadline gives it 4x and still tells the designs apart
+        "tests.concurrency.test_bid_wallet_wait",
+        "test_final_second_bid_is_not_decided_by_anothers_wallet",
+        marks=pytest.mark.xfail(strict=True, reason="B13a: not moved yet"),
+    ),
 ]
 COARSE = [  # D1 = A: `make verify` keeps these, with bounds that still tell B09c's design from the one before
     ("tests.concurrency.test_bid_wallet_wait", "test_wallet_chain_never_holds_the_drop"),
@@ -52,41 +64,8 @@ COARSE = [  # D1 = A: `make verify` keeps these, with bounds that still tell B09
     ("tests.integration.test_wallet_wait", "test_a_held_wallet_is_busy_within_the_bound"),
 ]
 
-# "path::function" → what its timing proves and its margin (B13 rule: ≥ 4×, or not asserted)
-TIMED_IN_VERIFY: dict[str, str] = {
-    "tests/_engine.py::wait_until": (
-        "waits for a condition, fails only if it never comes (3 s to 330 s); no bound"
-    ),
-    "tests/_wallet_wait.py::drop_probe": "measures; the caller asserts (coarse 150 ms against ~5-10 ms: 15x)",
-    "tests/_wallet_wait.py::probe": "the probe's own loop; the caller asserts",
-    "tests/concurrency/_flood_client.py::flood": "only the perf flood tests run it",
-    "tests/concurrency/_flood_client.py::one": "only the perf flood tests run it",
-    "tests/concurrency/test_b09d_flood.py::_honest_bid_under": "only the two perf flood tests call it",
-    "tests/concurrency/_ws_load_client.py::main": "only the perf fan-out test runs it",
-    "tests/concurrency/_ws_load_client.py::run_socket": "only the perf fan-out test runs it",
-    "tests/concurrency/test_bid_soak.py::_user_loop": "the soak's duration; not asserted",
-    "tests/concurrency/test_bid_soak.py::test_500_users_random_bids_60s_invariants_hold": (
-        "duration; not asserted"
-    ),
-    "tests/concurrency/test_engine_locks.py::test_start_is_not_held_by_a_join_on_a_busy_wallet": (
-        "< 0.5 s against the 2 s lock timeout it rules out: 4x (the start waits ~50-80 ms)"
-    ),
-    "tests/integration/test_b09d_socket.py::_closed_after_answer": (
-        "< 1 s against 5 s keep-alive (never while fed): 5x"
-    ),
-    "tests/integration/test_cancel_refunds.py::test_cancel_live_drop_50_bidders_refunds_everything": (
-        "reported in the JSON; not asserted"
-    ),
-    "tests/integration/test_wallet_wait.py::_busy_within": (
-        "coarse upper 150 / 300 ms against ~1-5 / 50-62 ms: 4.8x or more; the lower bounds prove the wait"
-    ),
-    "tests/integration/test_wallet_wait.py::_spend": "measures; `_busy_within` asserts",
-    "tests/unit/test_shared_basics.py::test_engine_lock_check_that_hangs_counts_as_lost": (
-        "< 1 s against 0.1 s: 10x"
-    ),
-}
-
-PINNED: list[tuple[str, str, Any]] = [  # (module, constant, value at 4314c1d)
+PINNED: list[Any] = [  # (module, constant, value)
+    # B13: at 4314c1d
     ("tests.concurrency.test_bid_perf", "CRITERION_P95_MS", 5.0),
     ("tests.concurrency.test_bid_perf", "HOLD_P95_GUARD_MS", 15.0),
     ("tests.concurrency.test_bid_perf", "HTTP_P95_GUARD_MS", 150.0),
@@ -98,6 +77,31 @@ PINNED: list[tuple[str, str, Any]] = [  # (module, constant, value at 4314c1d)
     ("tests.integration.test_wallet_wait", "TIGHT_BOUNDS_MS", ((0, 0.0, 25.0), (50, 45.0, 75.0))),
     ("tests.integration.test_b09b_reconcile", "QUEUE_BUILD_GUARD_MS", 3000),
     ("tests.integration.test_b09b_reconcile", "CLAIM_GUARD_MS", 50),
+    # B13a L6: B13's coarse bounds, at e5bb207
+    ("tests.concurrency.test_bid_wallet_wait", "COARSE_DROP_WAIT_MS", 150.0),
+    ("tests.concurrency.test_join_wallet_wait", "COARSE_JOIN_WAIT_MS", 300.0),
+    ("tests.integration.test_wallet_wait", "COARSE_BOUNDS_MS", ((0, 0.0, 150.0), (50, 45.0, 300.0))),
+    ("tests._wallet_wait", "TRIALS", 20),
+    ("tests._wallet_wait", "CHAIN_WRITERS", 6),
+    # B13a H1, M5: new
+    pytest.param(
+        "tests.concurrency.test_join_wallet_wait",
+        "MIN_MISSES",
+        10,
+        marks=pytest.mark.xfail(strict=True, reason="B13a: H1 not built yet"),
+    ),
+    pytest.param(
+        "tests.concurrency.test_bid_wallet_wait",
+        "MIN_BUSY_TRIES",
+        20,
+        marks=pytest.mark.xfail(strict=True, reason="B13a: H1 not built yet"),
+    ),
+    pytest.param(
+        "tests.concurrency._flood_client",
+        "MIN_ANSWERS",
+        100,
+        marks=pytest.mark.xfail(strict=True, reason="B13a: M5 not built yet"),
+    ),
 ]
 
 
@@ -126,40 +130,54 @@ def test_verify_selects_no_perf_test() -> None:
     assert step.argv[at + 1] == "not perf"
 
 
-def _timed_functions() -> set[str]:
-    timed: set[str] = set()
-    for path in sorted(TESTS.rglob("*.py")):
-        rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith(("tests/smoke/", "tests/meta/")):
-            continue
-        tree = ast.parse(path.read_text())
-        module_perf = any(
-            isinstance(node, ast.Assign)
-            and any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets)
-            and "perf" in ast.unparse(node.value)
-            for node in tree.body
-        )
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            if module_perf or any("perf" in ast.unparse(d) for d in node.decorator_list):
-                continue
-            reads_clock = any(
-                isinstance(sub, ast.Attribute)
-                and sub.attr in ("monotonic", "perf_counter")
-                and isinstance(sub.value, ast.Name)
-                and sub.value.id == "time"
-                for sub in ast.walk(node)
-            )
-            if reads_clock:
-                timed.add(f"{rel}::{node.name}")
-    return timed
+@pytest.mark.xfail(strict=True, reason="B13a: L5 not built yet")
+def test_check_selects_no_perf_test() -> None:
+    """L5: `make check` ran the `_tight` copy in `tests/integration/test_wallet_wait.py` (not `slow`)."""
+    check = (ROOT / "Makefile").read_text().split("\ncheck:", 1)[1].split("\n\n", 1)[0]
+    assert '-m "not slow and not perf"' in check
 
 
+@functools.cache
+def _problems() -> dict[str, list[str]]:
+    found = {name: f for name, f in timing_scan.scan_tree(ROOT).items() if not name.startswith(SMOKE)}
+    return timing_scan.problems(found, TIMED)
+
+
+_UNTIL_LISTED = pytest.mark.xfail(strict=True, reason="B13a: the list isn't filled in yet")
+
+
+@_UNTIL_LISTED
 def test_timing_outside_perf_is_listed() -> None:
-    timed = _timed_functions()
-    assert sorted(timed - set(TIMED_IN_VERIFY)) == [], "timed in make verify, not listed with a margin"
-    assert sorted(set(TIMED_IN_VERIFY) - timed) == [], "listed, but no longer timed (or now perf)"
+    assert _problems()["unlisted"] == [], "timed in make verify, not in tests/meta/timed_in_verify.py"
+
+
+@_UNTIL_LISTED
+def test_nothing_listed_is_stale() -> None:
+    assert _problems()["stale"] == [], "listed, but no longer timed (or now perf)"
+
+
+@_UNTIL_LISTED
+def test_listed_margins_are_at_least_4x() -> None:
+    assert _problems()["margin"] == [], "bound ÷ worst seen under 4 (or numbers where none belong)"
+
+
+@_UNTIL_LISTED
+def test_measuring_helpers_callers_are_listed() -> None:
+    assert _problems()["measures"] == [], "calls a helper that measures, outside perf, unlisted"
+
+
+@_UNTIL_LISTED
+def test_perf_only_helpers_have_only_perf_callers() -> None:
+    assert _problems()["perf-only"] == [], "listed as perf-only, but reached from make verify"
+
+
+def test_smoke_is_skipped_without_drop_smoke() -> None:
+    """Why the scan may leave `tests/smoke/` out: every test module there skips unless `DROP_SMOKE=1`."""
+    modules = sorted((ROOT / SMOKE).glob("test_*.py"))
+    assert modules
+    for module in modules:
+        source = module.read_text()
+        assert 'os.environ.get("DROP_SMOKE") != "1"' in source and "skipif" in source, module.name
 
 
 @pytest.mark.parametrize(("module", "name", "value"), PINNED)
@@ -170,3 +188,8 @@ def test_perf_thresholds_unchanged(module: str, name: str, value: Any) -> None:
 @pytest.mark.parametrize("path", ["CLAUDE.md", ".claude/commands/task.md"])
 def test_claude_md_names_make_perf(path: str) -> None:
     assert "make perf AB=main" in (ROOT / path).read_text()
+
+
+@pytest.mark.xfail(strict=True, reason="B13a: CLAUDE.md not edited yet")
+def test_claude_md_names_the_list() -> None:
+    assert "tests/meta/timed_in_verify.py" in (ROOT / "CLAUDE.md").read_text()
