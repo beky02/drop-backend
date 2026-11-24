@@ -1,5 +1,20 @@
 # Contract changelog
 
+## 0.12.1 — 2026-11-24
+Patch bump (README rule: not breaking). B09l: wording only. No route, schema, status or header changed.
+**Frontend:** this version may be synced. Nothing to change. **Coming from 0.5.0** (the last sync): read 0.6.0 to
+0.12.1, and where two entries differ the newer wins.
+
+**Changed (same statuses, same retry rule)**
+- **`POST /drops/{dropId}/registrations`, 503:** while one join of a user to a drop is in progress, another join of
+  the same user to the same drop with a different key answers 503 `INTERNAL` with `Retry-After` at once, without
+  waiting: nothing charged or stored, retry with its key (after the first one succeeded, that retry is 200
+  `ALREADY_JOINED`). A join with the same key still waits for the first one and gets its stored answer.
+  **Frontend:** nothing to change; a double tap that sends two keys can see this 503.
+- **`POST /drops/{dropId}/bids`, 503:** each of a busy bid's tries counts against the per-user bid limit. Once that
+  is used up, the bid answers its 503 `INTERNAL` with `Retry-After` without trying again. **Frontend:** nothing to
+  change.
+
 ## 0.12.0 — 2026-11-24
 Minor bump (README rule: breaking while < 1.0). B11: the public bid log, the drop result, the daily root, support
 cases, admin reports. The support request is exact (`additionalProperties: false`); the `PublicBid`, `DropResult`,
