@@ -1,0 +1,179 @@
+"""SQL of the public log, the results and the daily roots (B11). Fixed statements only (bandit B608).
+
+Reads only, except `insert_root` (`daily_roots` / `daily_root_drops`, owned here). The tables of other modules
+are read the way `modules/invariants` reads them (plan D5): never written, and every read runs inside the
+caller's REPEATABLE READ snapshot. Public drops follow the REST rule: no DRAFT, a product with an image.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import date, datetime
+from typing import Any, Final
+
+from sqlalchemy import Row, text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+_DROP: Final = text(
+    "SELECT d.id, d.status, d.start_at, d.fee_ladder_santim, d.phases, d.last_seq, d.genesis_hash, "
+    "d.last_bid_hash, d.closed_at, d.cancel_reason FROM drops d JOIN products p ON p.id = d.product_id "
+    "WHERE d.id = :id AND d.status <> 'DRAFT' AND cardinality(p.images) > 0"
+)
+# UNIQUE (drop_id, seq) serves both reads.
+_BIDS_PAGE: Final = text(
+    "SELECT seq, user_id, handle, bid_number, accepted_at, prev_hash, hash FROM bids "
+    "WHERE drop_id = :d AND seq > :after ORDER BY seq LIMIT :n"
+)
+_ALL_BIDS: Final = text(
+    "SELECT seq, handle, bid_number, accepted_at, prev_hash, hash FROM bids WHERE drop_id = :d ORDER BY seq"
+)
+_AWARD: Final = text(
+    "SELECT a.winner_user_id, b.handle FROM awards a JOIN bids b ON b.id = a.winning_bid_id "
+    "WHERE a.drop_id = :d"
+)
+_REGISTRATION: Final = text(
+    "SELECT bids_used, entry_fee_santim, spent_santim FROM registrations WHERE drop_id = :d AND user_id = :u"
+)
+_MY_BIDS: Final = text("SELECT id FROM bids WHERE drop_id = :d AND user_id = :u")
+
+
+async def public_drop(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_DROP, {"id": drop_id})).first()
+
+
+async def bids_page(conn: AsyncConnection, drop_id: uuid.UUID, after_seq: int, limit: int) -> list[Row[Any]]:
+    return list((await conn.execute(_BIDS_PAGE, {"d": drop_id, "after": after_seq, "n": limit})).all())
+
+
+async def all_bids(conn: AsyncConnection, drop_id: uuid.UUID) -> list[Row[Any]]:
+    return list((await conn.execute(_ALL_BIDS, {"d": drop_id})).all())
+
+
+async def award(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_AWARD, {"d": drop_id})).first()
+
+
+async def registration(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_REGISTRATION, {"d": drop_id, "u": user_id})).first()
+
+
+async def my_bid_ids(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> list[uuid.UUID]:
+    return [r.id for r in await conn.execute(_MY_BIDS, {"d": drop_id, "u": user_id})]
+
+
+# ------------------------------------------------------------------ daily roots (plan §2.2)
+# The drops that ended in [start, end) and have a chain (D1): closed ones by `closed_at`, and cancelled ones
+# that had started, by the time of their `drop.cancelled` audit row (written in the cancel's own transaction).
+# `ended_at` is millisecond-aligned (closed_at is; the audit `at` is too, 0001).
+_ENDED_IN: Final = text(
+    "SELECT * FROM ("
+    "  SELECT d.id, d.status, d.closed_at AS ended_at FROM drops d "
+    "  WHERE d.status IN ('AWARDED', 'NO_WINNER', 'FULFILLED', 'FORFEITED') AND d.genesis_hash IS NOT NULL "
+    "    AND d.closed_at >= :start AND d.closed_at < :end "
+    "  UNION ALL "
+    "  SELECT d.id, d.status, c.at AS ended_at FROM drops d "
+    "  JOIN LATERAL (SELECT min(a.at) AS at FROM audit_log a WHERE a.entity = 'drop' AND a.entity_id = d.id "
+    "    AND a.action = 'drop.cancelled') c ON true "
+    "  WHERE d.status = 'CANCELLED' AND d.genesis_hash IS NOT NULL AND c.at >= :start AND c.at < :end"
+    ") ended ORDER BY ended_at, id"
+)
+_CHAIN_TERMS: Final = text(
+    "SELECT id, start_at, fee_ladder_santim, phases, last_seq, genesis_hash, last_bid_hash FROM drops "
+    "WHERE id = ANY(:ids)"
+)
+_CHAIN_BIDS: Final = text(
+    "SELECT drop_id, seq, handle, bid_number, accepted_at, prev_hash, hash FROM bids "
+    "WHERE drop_id = ANY(:ids) ORDER BY drop_id, seq"
+)
+# A LIVE drop whose deadline is before `end` will close into that day (D2): the day waits for it.
+_OVERDUE_LIVE: Final = text("SELECT count(*) FROM drops WHERE status = 'LIVE' AND deadline_at < :end")
+# The first day to publish: the Addis day of the earliest drop that ended with a chain.
+_FIRST_ENDED: Final = text(
+    "SELECT min(t) FROM ("
+    "  SELECT min(closed_at) AS t FROM drops "
+    "  WHERE status IN ('AWARDED', 'NO_WINNER', 'FULFILLED', 'FORFEITED') AND genesis_hash IS NOT NULL "
+    "  UNION ALL "
+    "  SELECT min(a.at) FROM audit_log a JOIN drops d ON d.id = a.entity_id "
+    "  WHERE a.entity = 'drop' AND a.action = 'drop.cancelled' AND d.status = 'CANCELLED' "
+    "    AND d.genesis_hash IS NOT NULL"
+    ") firsts"
+)
+_LAST_DAY: Final = text("SELECT max(day) FROM daily_roots")
+_ROOT: Final = text("SELECT day, root_hash, drop_count, published_at FROM daily_roots WHERE day = :day")
+_ROOT_DROPS: Final = text(
+    "SELECT drop_id, final_hash, status, ended_at FROM daily_root_drops WHERE day = :day ORDER BY final_hash"
+)
+_INSERT_ROOT: Final = text(
+    "INSERT INTO daily_roots (day, root_hash, drop_count) VALUES (:day, :root, :n) "
+    "ON CONFLICT (day) DO NOTHING RETURNING published_at"
+)
+_INSERT_ROOT_DROP: Final = text(
+    "INSERT INTO daily_root_drops (day, drop_id, final_hash, status, ended_at) "
+    "SELECT :day, unnest(CAST(:ids AS uuid[])), unnest(CAST(:hashes AS bytea[])), "
+    "unnest(CAST(:statuses AS text[])), unnest(CAST(:ended AS timestamptz[]))"
+)
+_ROOTS_BETWEEN: Final = text(
+    "SELECT day, root_hash FROM daily_roots WHERE day >= :first AND day <= :last ORDER BY day"
+)
+
+
+async def ended_in(conn: AsyncConnection, start: datetime, end: datetime) -> list[Row[Any]]:
+    return list((await conn.execute(_ENDED_IN, {"start": start, "end": end})).all())
+
+
+async def chain_terms(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> list[Row[Any]]:
+    return list((await conn.execute(_CHAIN_TERMS, {"ids": drop_ids})).all())
+
+
+async def chain_bids(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> list[Row[Any]]:
+    return list((await conn.execute(_CHAIN_BIDS, {"ids": drop_ids})).all())
+
+
+async def overdue_live(conn: AsyncConnection, end: datetime) -> int:
+    return int((await conn.execute(_OVERDUE_LIVE, {"end": end})).scalar_one())
+
+
+async def first_ended(conn: AsyncConnection) -> datetime | None:
+    found: datetime | None = (await conn.execute(_FIRST_ENDED)).scalar_one()
+    return found
+
+
+async def last_published_day(conn: AsyncConnection) -> date | None:
+    found: date | None = (await conn.execute(_LAST_DAY)).scalar_one()
+    return found
+
+
+async def root(conn: AsyncConnection, day: date) -> Row[Any] | None:
+    return (await conn.execute(_ROOT, {"day": day})).first()
+
+
+async def root_drops(conn: AsyncConnection, day: date) -> list[Row[Any]]:
+    return list((await conn.execute(_ROOT_DROPS, {"day": day})).all())
+
+
+async def insert_root(
+    conn: AsyncConnection,
+    day: date,
+    root_hash: bytes,
+    drops: list[tuple[uuid.UUID, bytes, str, datetime]],
+) -> bool:
+    """The day and its drops, in the caller's transaction. False when the day was already published."""
+    published = (await conn.execute(_INSERT_ROOT, {"day": day, "root": root_hash, "n": len(drops)})).first()
+    if published is None:
+        return False
+    if drops:
+        await conn.execute(
+            _INSERT_ROOT_DROP,
+            {
+                "day": day,
+                "ids": [d[0] for d in drops],
+                "hashes": [d[1] for d in drops],
+                "statuses": [d[2] for d in drops],
+                "ended": [d[3] for d in drops],
+            },
+        )
+    return True
+
+
+async def roots_between(conn: AsyncConnection, first: date, last: date) -> list[Row[Any]]:
+    return list((await conn.execute(_ROOTS_BETWEEN, {"first": first, "last": last})).all())

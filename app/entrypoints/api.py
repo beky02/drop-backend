@@ -36,6 +36,7 @@ from app.modules.claims.router import router as claims_router
 from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
 from app.modules.live.router import router as live_router
+from app.modules.public_log.router import router as public_log_router
 from app.modules.registrations.router import router as registrations_router
 from app.modules.topups.interface import FinishedMessages
 from app.modules.topups.router import router as topups_router
@@ -193,6 +194,7 @@ MODULE_ROUTERS: tuple[APIRouter, ...] = (
     wallet_router,
     topups_router,
     claims_router,  # B10
+    public_log_router,  # B11
     admin_router,
     admin_claims_router,  # B10
 )
