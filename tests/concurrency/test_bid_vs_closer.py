@@ -245,6 +245,7 @@ async def test_closer_holds_lock_bids_wait_then_not_live(rig: ApiRig, side: Asyn
     async with side.connect() as holder:
         await holder.begin()
         await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        sent = time.time()
         tasks = [asyncio.create_task(post_bid(rig.client, b, drop, 1)) for b in bidders]
         await _wait_for_lock_waiters(side, len(bidders))
         # B13a (review M-b): the deadline comes near only once the bids wait on the row: they wait about
@@ -261,6 +262,7 @@ async def test_closer_holds_lock_bids_wait_then_not_live(rig: ApiRig, side: Asyn
         assert result.closed and result.status == "NO_WINNER"
         await holder.commit()
     responses = await asyncio.gather(*tasks)
+    print(f"\nB13a: the bids answered {(time.time() - sent) * 1000:.0f} ms after they were sent")  # noqa: T201
     assert [r.json()["code"] for r in responses] == ["NOT_LIVE"] * len(bidders)
     after = await snapshot_counts(rig.engine, without=("attempts", "drops"))
     changed = {"outbox": before["outbox"] + 2, "audit": before["audit"] + 1}  # B07: the close's events, audit

@@ -4,9 +4,9 @@ A chain of writers on the wallet can't stretch it (K2-9): the bound is one `stat
 statement, not a `lock_timeout` per wait. The drop is measured from outside by a probe that takes the row
 `FOR UPDATE`, as the engine's start or an admin command does: its longest wait must stay under 50 + 25 ms.
 
-B13a (H1): the coarse bound alone (300 ms) doesn't tell the join from the one before B09c, which waits about
-250 ms under this chain, gets the wallet and answers 201. So the test also requires the misses: B09c's join
-answered 503 in 20 of 20 trials, the old one never does.
+B13a (H1): the coarse bound alone (300 ms, now 500) doesn't tell the join from the one before B09c, which
+waits about 250 ms under this chain, gets the wallet and answers 201. So the test also requires the misses:
+B09c's join answered 503 in 20 of 20 trials, the old one never does.
 """
 
 from __future__ import annotations
@@ -32,7 +32,9 @@ pytestmark = pytest.mark.slow
 JOIN_GUARD_MS = 50.0 + DROP_WAIT_GUARD_MS
 # B13 (D1 = A): `make verify`'s bound still tells B09c's join from the one before it (2 s per wait, chained);
 # `make perf` keeps the tight one.
-COARSE_JOIN_WAIT_MS = 300.0
+# B13a: 500 ms (it was 300): the old join waited 214-268 ms here, under either cap, and only MIN_MISSES fails
+# it. The cap still rules out a join that holds the drop for a lock wait, at 7x today's worst (71.8 ms).
+COARSE_JOIN_WAIT_MS = 500.0
 MIN_MISSES = TRIALS // 2  # B13a H1: far from both B09c's 20 of 20 and the old join's 0
 FEE = 1000
 

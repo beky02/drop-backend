@@ -334,6 +334,7 @@ async def test_start_lock_rolled_back_clock_still_decides(rig: ApiRig, side: Asy
         ).scalar_one()
     async with side.connect() as engine_conn:
         await engine_conn.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        sent = asyncio.get_running_loop().time()
         task = asyncio.create_task(_join(rig, session, drop))
         await _wait_for_lock_waiters(side, 1)
         queued = (await engine_conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
@@ -347,6 +348,8 @@ async def test_start_lock_rolled_back_clock_still_decides(rig: ApiRig, side: Asy
             await asyncio.sleep(0.05)
         await engine_conn.rollback()  # the drop stays SCHEDULED
         resp = await task
+        took_ms = (asyncio.get_running_loop().time() - sent) * 1000
+        print(f"\nB13a: the join answered {took_ms:.0f} ms after it was sent")  # noqa: T201
     assert (resp.status_code, resp.json()["code"]) == (409, "JOIN_CLOSED")
 
 

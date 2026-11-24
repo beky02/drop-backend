@@ -76,7 +76,11 @@ PINNED: list[Any] = [  # (module, constant, value)
     ("tests.integration.test_b09b_reconcile", "CLAIM_GUARD_MS", 50),
     # B13a L6: B13's coarse bounds, at e5bb207
     ("tests.concurrency.test_bid_wallet_wait", "COARSE_DROP_WAIT_MS", 150.0),
-    ("tests.concurrency.test_join_wallet_wait", "COARSE_JOIN_WAIT_MS", 300.0),
+    (
+        "tests.concurrency.test_join_wallet_wait",
+        "COARSE_JOIN_WAIT_MS",
+        500.0,
+    ),  # B13a: was 300 (MIN_MISSES decides)
     ("tests.integration.test_wallet_wait", "COARSE_BOUNDS_MS", ((0, 0.0, 150.0), (50, 45.0, 300.0))),
     ("tests._wallet_wait", "TRIALS", 20),
     ("tests._wallet_wait", "CHAIN_WRITERS", 6),

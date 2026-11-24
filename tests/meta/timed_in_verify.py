@@ -22,16 +22,13 @@ from tools.timing_scan import Timed
 
 TIMED: dict[str, Timed] = {
     "tests/_api.py::start_api": Timed(
-        "guard",
-        "the API rig's Redis client times out at 200 ms (as in production); a Redis round trip under a loaded verify",
-        200,
-        5.7,
-    ),  # a Redis round trip under a loaded verify (3,000 INCRs, max)
+        "server", "the API's own Redis timeouts (200 ms), as production sets them"
+    ),
     "tests/_claims.py::awarded_drop": Timed(
         "race",
         "its 2 s deadline (then 1 s resets) against the bids that must land first",
         2000,
-        146.0,
+        80.0,
     ),  # measured: the bid that used most of its deadline
     "tests/_claims.py::deadline_passed": Timed("data", "puts the claim deadline 1 s in the past"),
     "tests/_deadlines.py::_TimedTimeout.__aenter__": Timed(
@@ -54,19 +51,19 @@ TIMED: dict[str, Timed] = {
         "guard",
         "waits 10 s for a SIGKILLed engine to exit",
         10000,
-        9.0,
+        8.5,
     ),  # measured: the wait with the least room
     "tests/_engine.py::engine_id_of": Timed(
         "guard",
         "waits `within` for the engine's start line",
         20000,
-        666.5,
+        676.6,
     ),  # measured: the wait with the least room
     "tests/_engine.py::running_engine": Timed(
         "guard",
-        "the engine's Redis client times out at 1 s; the engine task is given 30 s to stop",
+        "the engine task is given 30 s to stop (its Redis client's 1 s is the engine's own: server-side)",
         30000,
-        14.4,
+        12.3,
     ),  # measured: the wait with the least room
     "tests/_engine.py::wait_until": Timed(
         "measures",
@@ -76,11 +73,8 @@ TIMED: dict[str, Timed] = {
         "measures", "waits `within` (10 s by default) for the feed: its callers' sites carry the numbers"
     ),
     "tests/_gateway.py::GatewayRig.ticket": Timed(
-        "guard",
-        "a ticket is stored in Redis with a 2 s timeout; `now` is the value it is issued at",
-        2000,
-        5.7,
-    ),  # a Redis round trip under a loaded verify (3,000 INCRs, max)
+        "server", "the ticket store's own 2 s Redis timeout; `now` is the value it is issued at"
+    ),
     "tests/_gateway.py::LiveClient.close": Timed(
         "guard",
         "5 s for the client's reader to end after close",
@@ -97,7 +91,7 @@ TIMED: dict[str, Timed] = {
         "guard",
         "waits for the subscription's answer (10 s)",
         10000,
-        56.6,
+        48.0,
     ),  # measured: the wait with the least room
     "tests/_gateway.py::LiveClient.wait_closed": Timed(
         "measures", "waits `within` (10 s by default) for the close: its callers' sites carry the numbers"
@@ -107,14 +101,15 @@ TIMED: dict[str, Timed] = {
     ),
     "tests/_gateway.py::running_gateway": Timed(
         "guard",
-        "the gateway's Redis client times out at 2 s; the server task is given 15 s to stop",
+        "the gateway's start and stop (15 s); its Redis client's 2 s is the gateway's own: server-side",
         15000,
-        208.0,
+        227.1,
     ),  # measured: the wait with the least room
     "tests/_keys.py::mock_telebirr": Timed(
         "server", "the telebirr adapter's own 5 s HTTP timeout, as production sets it"
     ),
     "tests/_notify.py::sink_sms": Timed("server", "the SMS adapter's own 5 s timeout, as production sets it"),
+    "tests/_payments.py::PayRig.age_order": Timed("data", "moves an order's times into the past"),
     "tests/_processes.py::processes": Timed(
         "perf-only", "the processes rig: only the perf flood tests (and smoke) start it"
     ),
@@ -170,17 +165,19 @@ TIMED: dict[str, Timed] = {
         "bound",
         "answered within 1.5 s, under the 2 s lock timeout a wait would hit (and the outcome would then be a 503)",
         1500,
-        48.4,
+        48.0,
     ),  # measured: the wait with the least room
     "tests/concurrency/test_bid_concurrency.py::test_bid_waiting_on_drop_lock_past_deadline_is_too_late": Timed(
-        "data",
-        "B13a: the 300 ms deadline is set under the holder's lock, uncommitted, so the bid's pre-check sees 5 minutes; the 1.1 s sleep after it never ends early",
-    ),
+        "bound",
+        "the bid waits on the held row under its 2 s lock_timeout (a 503 if it ran out); the 50 ms deadline is set once it waits, and the 0.3 s sleep after it never ends early",
+        2000,
+        390.0,
+    ),  # printed: the bid answered 377-390 ms after it was sent (its lock wait inside), 3 runs
     "tests/concurrency/test_bid_concurrency.py::test_bids_take_locks_in_order": Timed(
         "guard",
         "B13a: the wallet round's 503 is proven by its three BUSY tries; 5 s only stops a hang",
         5000,
-        95.7,
+        103.9,
     ),  # measured: the wait with the least room
     "tests/concurrency/test_bid_soak.py::_user_loop": Timed("data", "the soak's duration; not asserted"),
     "tests/concurrency/test_bid_soak.py::test_500_users_random_bids_60s_invariants_hold": Timed(
@@ -199,18 +196,21 @@ TIMED: dict[str, Timed] = {
         "race",
         "its 500 ms deadline against the one bid that must land first",
         500,
-        56.0,
+        58.0,
     ),  # measured: the bid that used most of its deadline
     "tests/concurrency/test_bid_vs_closer.py::test_bids_at_t_minus_5ms_race_the_closer": Timed(
         "race",
-        "each round's deadline (RACE_MS, 1 s; 600 ms before B13a) against the setup and the lead before the burst (`budget_used_ms` in build/bid_race.json)",
+        "each round's deadline (RACE_MS, 1 s; 600 ms before B13a) against the setup and the lead before the burst (`budget_used_ms` in build/bid_race.json); the burst itself lands at the deadline on purpose",
         1000,
-        163.8,
-    ),  # measured: budget_used_ms, the worst of 20 rounds (with RACE_MS 600; setup and lead don't depend on it)
+        188.6,
+        plugin=False,
+    ),  # measured: budget_used_ms, the worst of 2 x 20 rounds
     "tests/concurrency/test_bid_vs_closer.py::test_closer_holds_lock_bids_wait_then_not_live": Timed(
-        "data",
-        "B13a: the 300 ms deadline is set under the holder's lock, uncommitted, so the bids' pre-check sees 5 minutes; the 0.4 s sleep after it never ends early",
-    ),
+        "bound",
+        "five bids wait on the held row under their 2 s lock_timeout; the 50 ms deadline is set once they wait, and the 0.2 s sleep after it never ends early",
+        2000,
+        402.0,
+    ),  # printed: the bids answered 341-402 ms after they were sent (their lock wait inside), 3 runs
     "tests/concurrency/test_bid_wallet_wait.py::_busy_wallet_is_503": Timed(
         "bound",
         "the rival's longest drop wait under the coarse 150 ms (the old bid held it ~2 s; the tight 25 ms in perf)",
@@ -230,18 +230,21 @@ TIMED: dict[str, Timed] = {
         "guard",
         "1 s for the first BUSY try; if it fires the test goes on (the outcome decides)",
         1000,
-        54.2,
+        53.3,
     ),  # measured: the wait with the least room
     "tests/concurrency/test_cancel_concurrency.py::_cancel": Timed(
         "server",
         "the cancel route's own lock timeout (LIFECYCLE_LOCK_TIMEOUT_MS), given as the route gives it",
     ),
     "tests/concurrency/test_cancel_concurrency.py::_drop_with": Timed("data", "puts start_at in the past"),
+    "tests/concurrency/test_claim_concurrency.py::test_forfeit_vs_claim_race": Timed(
+        "data", "a claim deadline 0-40 ms ahead raced on purpose: either outcome passes, each checked whole"
+    ),
     "tests/concurrency/test_engine_failover.py::test_boot_sweep_closes_overdue_drops_at_once": Timed(
         "guard",
         "overdue drops (in the past) closed by the boot sweep within 4 s",
         4000,
-        68.4,
+        67.8,
     ),  # measured: the wait with the least room
     "tests/concurrency/test_engine_failover.py::test_kill_engine_mid_drop_restart_sweeps_overdue": Timed(
         "guard",
@@ -253,19 +256,19 @@ TIMED: dict[str, Timed] = {
         "guard",
         "a leader within 20 s, the takeover and a close within 10 s",
         10000,
-        249.6,
+        179.3,
     ),  # measured: the wait with the least room
     "tests/concurrency/test_engine_failover.py::test_two_engines_one_award_per_drop": Timed(
         "guard",
         "every close within 30 s (deadlines 3 s ahead; a late engine only closes them overdue)",
         30000,
-        4725.4,
+        4802.9,
     ),  # measured: the wait with the least room
     "tests/concurrency/test_engine_locks.py::test_lock_timeout_is_retried": Timed(
         "guard",
         "the retried close within 5 s",
         5000,
-        68.1,
+        61.5,
     ),  # measured: the wait with the least room
     "tests/concurrency/test_engine_locks.py::test_start_is_not_held_by_a_join_on_a_busy_wallet": Timed(
         "bound",
@@ -277,17 +280,17 @@ TIMED: dict[str, Timed] = {
         "guard",
         "2 s for the paused join to reach its check",
         2000,
-        9.0,
+        10.0,
     ),  # measured: the wait with the least room
     "tests/concurrency/test_join_concurrency.py::test_join_not_blocked_by_user_limits_lock": Timed(
         "bound",
         "answered within 1.5 s, under the 2 s lock timeout a wait would hit (the outcome would then be a 503)",
         1500,
-        23.9,
+        24.3,
     ),  # measured: the wait with the least room
     "tests/concurrency/test_join_concurrency.py::test_joins_racing_start_never_register_after_it": Timed(
         "race",
-        "B13a: start_at 1 s ahead against the first join's commit; the engine's start within 500 ms of start_at",
+        "start_at 250 ms ahead against the first join's commit (10-13 ms in, 19x); the engine's start within 500 ms of start_at",
         500,
         33.0,
     ),  # printed: the start 27-33 ms after start_at, 3 runs; the first join 11-13 ms into its 250 ms (19x)
@@ -295,20 +298,26 @@ TIMED: dict[str, Timed] = {
         "guard",
         "start_at in the past; 5 s only stops a hang (a queued join would answer 503 at 2 s)",
         5000,
-        89.2,
+        90.4,
+    ),  # measured: the wait with the least room
+    "tests/concurrency/test_join_concurrency.py::test_many_users_join_paid_drop": Timed(
+        "guard",
+        "the held wallet is let go within 30 s of a join's 503",
+        30000,
+        671.4,
     ),  # measured: the wait with the least room
     "tests/concurrency/test_join_concurrency.py::test_start_lock_rolled_back_clock_still_decides": Timed(
         "race",
-        "start_at 1 s ahead against the join reaching the lock queue",
-        1000,
-        30.0,
-    ),  # printed: the join queued 970-972 ms before start_at, 3 runs
+        "start_at 300 ms ahead against the join's pre-check (29-70 ms in, 4x or more); the join then waits on the held row under its 2 s lock_timeout",
+        2000,
+        357.0,
+    ),  # printed: the join answered 308-357 ms after it was sent (its lock wait inside); queued 230-271 ms before start_at
     "tests/concurrency/test_join_wallet_wait.py::_true_50_ms_under_a_chain": Timed(
         "bound",
-        "the drop's longest wait under the coarse 300 ms (the old join: 214-268 ms, and no misses; the tight 75 ms in perf)",
-        300,
-        67.7,
-    ),  # printed: the longest drop wait, 60.1-67.7 ms over 4 runs of 20 joins
+        "the drop's longest wait under the coarse 500 ms (300 before B13a; the old join: 214-268 ms and no misses, which MIN_MISSES fails; the tight 75 ms in perf)",
+        500,
+        71.8,
+    ),  # printed: the longest drop wait, 60.1-71.8 ms over 5 runs of 20 joins
     "tests/contract/test_b06_responses_match_contract.py::_bid_flows": Timed(
         "data", "a drop with its deadline in the past"
     ),
@@ -326,7 +335,7 @@ TIMED: dict[str, Timed] = {
     ),  # junit call time
     "tests/contract/test_b08_ws_messages_match_schema.py::test_every_server_message_type_is_produced_and_valid": Timed(
         "race",
-        "events 4 s after the drops are made, against the watcher's subscriptions",
+        "the messages within 15 s; the events 4 s after the drops are made, against the registrations and six subscriptions (the slowest of these 56 ms)",
         15000,
         3034.1,
     ),  # measured: the wait with the least room
@@ -379,6 +388,8 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_b09_review_worker_queue.py::test_pickle_in_the_queue_never_runs_and_json_jobs_do": Timed(
         "data", "`now` as a job's enqueue time"
     ),
+    "tests/integration/test_b09b_reconcile.py::<module>": Timed("data", "SQL that dates orders in the past"),
+    "tests/integration/test_b09b_reconcile.py::one_order": Timed("data", "dates an order in the past"),
     "tests/integration/test_b09b_reconcile.py::test_failed_run_alerts": Timed(
         "guard",
         "the reconcile run's own 5 s budget, with a database that isn't there",
@@ -392,23 +403,21 @@ TIMED: dict[str, Timed] = {
         313.0,
     ),  # junit call time
     "tests/integration/test_b09d_socket.py::_closed_after_answer": Timed(
-        "bound",
-        "the socket closes within 1 s of the 400 (the 1.5 s window), against the 5 s keep-alive it rules out",
-        5000,
-        325.8,
-    ),  # measured: the wait with the least room
+        "measures",
+        "returns how long after the 400 the socket closed; `test_cut_body_closes_the_socket` asserts it",
+    ),
     "tests/integration/test_b09d_socket.py::_served": Timed(
         "guard",
         "5 s for uvicorn to start",
         5000,
-        11.1,
+        12.1,
     ),  # measured: the wait with the least room
     "tests/integration/test_b09d_socket.py::test_cut_body_closes_the_socket": Timed(
         "bound",
-        "the 0.3 s read deadline (the `deadline` cut) fires while bytes keep coming every 50 ms; `_closed_after_answer` times the close",
-        1500,
-        300.0,
-    ),  # the read deadline itself, inside the 1.5 s window
+        "the 400 within 5 s, then the close within 1 s (against the 5 s keep-alive it rules out) while bytes keep coming",
+        5000,
+        327.4,
+    ),  # measured at `_closed_after_answer`: the 400 after 327 ms of 5 s; the close 0.3 ms after it, of the 1 s asserted
     "tests/integration/test_b09d_worker.py::test_bad_entries_are_discarded_and_jobs_run": Timed(
         "data", "`now` as a job's enqueue time"
     ),
@@ -496,10 +505,11 @@ TIMED: dict[str, Timed] = {
     ),  # measured: the wait with the least room
     "tests/integration/test_engine_lifecycle.py::test_bid_extends_the_deadline_closer_rearms": Timed(
         "race",
-        "the bid goes with 1,150-1,200 ms left (50 ms polls) and must land before the deadline",
-        1150,
-        97.0,
-    ),  # measured: accepted 897 ms after the 2 s deadline was set, sent once under 1,200 ms were left: the bid took at most 97 ms
+        "the close after the bid within 10 s (2 s of it the reset); the bid goes with 1,150-1,200 ms of the 5 s left and took at most 146 ms (7.9x); setup and boot took about 40-90 ms of their 3.8 s",
+        10000,
+        2117.8,
+        plugin=False,
+    ),  # measured: the wait for the close after the bid, 2 s of it the reset
     "tests/integration/test_engine_lifecycle.py::test_close_at_safety_stop": Timed(
         "guard",
         "the close at the 3 s stop within 20 s (10 s before B13a; the 3 s are planned); the 3 s are compared as DB values",
@@ -525,13 +535,13 @@ TIMED: dict[str, Timed] = {
         "guard",
         "the gate within 10 s",
         10000,
-        1020.3,
+        1021.9,
     ),  # measured: the wait with the least room
     "tests/integration/test_engine_lifecycle.py::test_gate_start_bids_close_award": Timed(
         "guard",
         "the start within 10 s, the close within 15 s",
         10000,
-        1979.0,
+        2025.7,
     ),  # measured: the wait with the least room
     "tests/integration/test_engine_lifecycle.py::test_no_phase_soon_past_the_safety_stop": Timed(
         "data", "times relative to a start in the past"
@@ -540,7 +550,7 @@ TIMED: dict[str, Timed] = {
         "guard",
         "phase.soon within 10 s (the boundary 61 s ahead)",
         10000,
-        1094.7,
+        1075.3,
     ),  # measured: the wait with the least room
     "tests/integration/test_engine_lifecycle.py::test_phase_soon_again_after_a_resume_moves_the_boundary": Timed(
         "guard",
@@ -552,7 +562,7 @@ TIMED: dict[str, Timed] = {
         "guard",
         "phase.soon within 10 s (the boundary 50 s ahead)",
         10000,
-        222.1,
+        65.8,
     ),  # measured: the wait with the least room
     "tests/integration/test_engine_lifecycle.py::test_start_at_start_at": Timed(
         "data", "start_at 1 s in the past"
@@ -564,7 +574,7 @@ TIMED: dict[str, Timed] = {
         "guard",
         "deadlines in the past swept within 5 s",
         5000,
-        69.2,
+        68.4,
     ),  # measured: the wait with the least room
     "tests/integration/test_free_tokens.py::test_cap_of_three_and_expired_or_used_dont_count": Timed(
         "data", "tokens expired 1 ms after their grant, already in the past"
@@ -588,19 +598,20 @@ TIMED: dict[str, Timed] = {
         504.5,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_live.py::test_burst_is_coalesced": Timed(
-        "scaled", "at most one bid message per 200 ms of the measured time: slowness only allows more"
+        "scaled",
+        "at most one bid message per 200 ms of the measured time (the send loop's, not the receipts: review L-e, a follow-up); the last message within 10 s",
     ),
     "tests/integration/test_gateway_live.py::test_channels_follow_sockets": Timed(
         "guard",
         "the channel dropped within 5 s",
         5000,
-        52.5,
+        53.3,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_live.py::test_lifecycle_messages_forwarded": Timed(
         "race",
-        "events 3 s after the drop is made, against the client's connect and subscribe",
+        "the event within 15 s (3 s of it planned); the event 3 s after the drop is made, against the client's connect (under 6 ms) and subscribe (under 56 ms)",
         15000,
-        3096.0,
+        3092.8,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_live.py::test_older_you_is_not_forwarded": Timed(
         "guard",
@@ -612,35 +623,37 @@ TIMED: dict[str, Timed] = {
         "guard",
         "the message within 10 s",
         10000,
-        42.1,
+        82.8,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_live.py::test_ping_pong_server_time_tracks_the_db_clock": Timed(
         "guard",
         "the pong within 10 s",
         10000,
-        4.4,
+        7.1,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_live.py::test_registered_coalesced_with_the_exact_count": Timed(
-        "scaled",
-        "at most one registered message per second of the measured time: slowness only allows more; the count within 5 s",
-    ),
+        "guard",
+        "the exact count within 5 s; the coalescing bound grows with the measured time (from the joins sent, not their receipt: review L-e)",
+        5000,
+        853.6,
+    ),  # measured: the wait with the least room
     "tests/integration/test_gateway_live.py::test_resub_sends_a_fresh_snapshot_and_unsub_stops": Timed(
         "guard",
         "the messages within 10 s",
         10000,
-        49.3,
+        57.2,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_live.py::test_snapshot_by_status": Timed(
         "race",
         "the status within 15 s; its bid (through `Stack.bid`) used 58 ms of its 2 s deadline (34x)",
         15000,
-        2160.6,
+        2161.7,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_live.py::test_spectator_gets_public_events_but_no_you": Timed(
         "guard",
         "the messages within 10 s",
         10000,
-        23.2,
+        16.4,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_live.py::test_subscribing_during_a_burst_never_leaves_a_gap": Timed(
         "guard",
@@ -652,43 +665,61 @@ TIMED: dict[str, Timed] = {
         "guard",
         "the messages within 10 s",
         10000,
-        26.9,
+        30.5,
+    ),  # measured: the wait with the least room
+    "tests/integration/test_gateway_sessions.py::_closed_with": Timed(
+        "guard",
+        "the close within 5 s, the pong within 10 s",
+        5000,
+        53.7,
+    ),  # measured: the wait with the least room
+    "tests/integration/test_gateway_sessions.py::test_message_flood_closed_1008": Timed(
+        "guard",
+        "the close within 10 s",
+        10000,
+        39.0,
+    ),  # measured: the wait with the least room
+    "tests/integration/test_gateway_sessions.py::test_oversized_message_closed_1009": Timed(
+        "guard",
+        "the close within 10 s",
+        10000,
+        0.6,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_sessions.py::test_revoked_session_closed_4401": Timed(
         "guard",
         "the pong within 10 s, the close within 5 s",
         5000,
-        343.4,
+        417.6,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_sessions.py::test_sixth_socket_evicts_the_oldest_4409": Timed(
         "guard",
         "the pong within 10 s, the close within 5 s",
         10000,
-        18.3,
+        18.7,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_sessions.py::test_slow_reader_closed_1013": Timed(
         "guard",
         "the healthy reader's last message within 120 s, the slow one's close within 30 s",
         120000,
-        8197.7,
+        7052.2,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_sessions.py::test_suspended_user_closed_4401": Timed(
         "guard",
         "the pong within 10 s, the close within 5 s",
         5000,
-        422.7,
+        455.7,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_sessions.py::test_ticket_from_the_api_is_single_use": Timed(
         "guard",
         "the pong within 10 s",
         10000,
-        4.5,
+        4.9,
     ),  # measured: the wait with the least room
     "tests/integration/test_gateway_sessions.py::test_uvicorn_logs_no_ticket_and_no_client_ip": Timed(
         "guard",
         "the pong within 10 s",
         10000,
-        4.8,
+        4.5,
     ),  # measured: the wait with the least room
     "tests/integration/test_invariants.py::_cancel": Timed(
         "server",
@@ -699,6 +730,9 @@ TIMED: dict[str, Timed] = {
     ),
     "tests/integration/test_invariants.py::test_detects_close_time_off_the_deadline": Timed(
         "data", "moves a close by 1 s to break the check"
+    ),
+    "tests/integration/test_invariants_b11.py::test_ledger_time_backwards_is_a_warning": Timed(
+        "data", "dates a ledger row in the past to break the check"
     ),
     "tests/integration/test_join_api.py::test_join_after_start_at_join_closed": Timed(
         "data", "start_at 1 s in the past"
@@ -714,11 +748,8 @@ TIMED: dict[str, Timed] = {
         "the ticket's expiry between before + 59 s and after + 61 s: read around the request, so slowness only widens it",
     ),
     "tests/integration/test_live_ticket_api.py::test_signed_in_ticket_is_bound_to_the_session": Timed(
-        "guard",
-        "the ticket store's 1 s Redis timeout",
-        1000,
-        5.7,
-    ),  # a Redis round trip under a loaded verify (3,000 INCRs, max)
+        "server", "the ticket store's own 1 s Redis timeout"
+    ),
     "tests/integration/test_no_pii_in_logs.py::test_b07_flows_log_no_pii": Timed(
         "guard",
         "the start within 10 s, the close within 15 s",
@@ -744,20 +775,20 @@ TIMED: dict[str, Timed] = {
         "bound",
         "each close's event within 1 s of its deadline (deadlines 1-1.8 s ahead); the closes within 10 s",
         1000,
-        88.0,
-    ),  # printed: the closes 62-88 ms after their deadlines
+        100.0,
+    ),  # printed: the closes 59-100 ms after their deadlines, the drops made once the engine ticks, 3 runs
     "tests/integration/test_outbox_relay.py::test_redis_down_rows_wait_then_catch_up": Timed(
         "guard",
         "the catch-up within 5 s, the task within 5 s",
         5000,
-        60.5,
+        75.9,
     ),  # measured: the wait with the least room
     "tests/integration/test_outbox_relay.py::test_relay_publishes_in_id_order_to_channels": Timed(
         "guard",
-        "each Redis message within 1-2 s",
+        "each published message read within 1-2 s",
         1000,
-        5.7,
-    ),  # a Redis round trip under a loaded verify (3,000 INCRs, max)
+        39.0,
+    ),  # junit call time
     "tests/integration/test_rate_limits.py::test_login_in_flight_cap_503_retry_after": Timed(
         "guard",
         "10 s for both logins to be in flight",
@@ -772,8 +803,8 @@ TIMED: dict[str, Timed] = {
         "race",
         "the 1-minute reminder created within 1 s of its due time",
         1000,
-        39.3,
-    ),  # printed: the reminder 39 ms after it was due
+        50.6,
+    ),  # printed: the reminder 39-51 ms after it was due, 2 runs
     "tests/integration/test_support_api.py::test_admin_list_newest_first_paged": Timed(
         "data", "cases dated in the past"
     ),
@@ -787,8 +818,8 @@ TIMED: dict[str, Timed] = {
         "bound",
         "coarse upper 150 / 300 ms against ~1-5 / 50-62 ms; the lower bounds prove the wait",
         300,
-        60.7,
-    ),  # printed: busy after 58-61 ms at 50 ms (9-11 ms against 150 ms at 0 ms), 3 runs
+        63.0,
+    ),  # printed: busy after 58-63 ms at 50 ms (8-11 ms against 150 ms at 0 ms), 4 runs
     "tests/integration/test_wallet_wait.py::_spend": Timed(
         "measures", "measures a spend; `_busy_within` asserts"
     ),
@@ -896,7 +927,7 @@ TIMED: dict[str, Timed] = {
         "a good token's `exp` is `now` + 60 s",
         60000,
         1.0,
-    ),  # junit call time of test_rejects_bad_claims
+    ),  # junit call time of test_rejects_wrong_kid_tamper_and_other_key
     "tests/unit/test_jwt.py::test_rejects_bad_claims": Timed(
         "data", "claims built around `now`: their times are what is refused"
     ),

@@ -9,6 +9,7 @@ another.
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -328,6 +329,7 @@ async def test_bid_waiting_on_drop_lock_past_deadline_is_too_late(rig: ApiRig, s
     async with side.connect() as holder:
         await holder.begin()
         await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        sent = time.monotonic()
         task = asyncio.create_task(post_bid(rig.client, a, drop, 1))
         await _wait_for_waiters(side, 1)
         # B13a (review M-b): the deadline comes near only once the bid waits on the row (not yet committed).
@@ -343,6 +345,7 @@ async def test_bid_waiting_on_drop_lock_past_deadline_is_too_late(rig: ApiRig, s
         await asyncio.sleep(0.3)  # past it while the bid waits (a sleep never ends early)
         await holder.commit()  # the holder does not close: the bid sees the near deadline once it has the row
     resp = await task
+    print(f"\nB13a: the bid answered {(time.monotonic() - sent) * 1000:.0f} ms after it was sent")  # noqa: T201
     assert resp.status_code == 409 and resp.json()["code"] == "TOO_LATE", resp.text
     assert resp.json()["lateByMs"] >= 100
 
