@@ -24,7 +24,8 @@ limited the request):
 7. the balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>")` with those limits, no savepoint
    (this transaction rolls back on any error), no replay lookup (a fresh key) and no wait for the wallet
    (`NOWAIT`, B09c: a miss rolls back, freeing the drop, and the bid tries again after a pause, twice, then
-   503 + Retry-After with nothing recorded): wallet lock, ledger row,
+   503 + Retry-After with nothing recorded; B09l: each retry first takes a hit of the per-user bid limit,
+   `may_retry`, and if refused answers that 503 at once): wallet lock, ledger row,
    wallet, then the spend counters in one statement (INSUFFICIENT_FUNDS + `shortfallSantim`, LIMIT_REACHED_*;
    SQLSTATE DRF01 → FLAG_OFF);
 8. `core.clock.new_deadline`, `core.hashchain.hn`; the registration and drop projections; the bid, its outbox
@@ -85,6 +86,9 @@ log = get_logger(__name__)
 # lets the drop go, pauses and tries again, once per pause; then 503 + Retry-After, nothing recorded, so the
 # same key is judged again. Only that bidder waits: about 70 ms, the drop's other bids at most one attempt.
 BID_WALLET_RETRY_PAUSES_MS: Final = (20, 50)
+# B09l (finding 3): every try takes the drop, so the router counts each retry against the per-user bid limit
+# (`may_retry`). Refused → the busy 503 at once, and that try's timing carries this reason.
+RETRY_LIMITED: Final = "RETRY_LIMITED"
 
 _DETAIL: Final[dict[ErrorCode, str]] = {
     ErrorCode.NOT_LIVE: "the drop is not live",
@@ -121,6 +125,7 @@ class _Replayed(Exception):  # noqa: N818 - control flow: leave the (read-only) 
 
 
 Defer = Callable[[Callable[[], Awaitable[None]]], None]
+RetryGate = Callable[[], Awaitable[bool]]  # B09l: asked before each retry of a busy bid; False → 503 now
 
 
 def _problem(code: ErrorCode, **extra: Any) -> ProblemError:
@@ -381,11 +386,18 @@ async def _previous_leader_you(engine: AsyncEngine, cmd: BidCommand, accepted: _
 
 
 # ---------------------------------------------------------------- the request
-async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None = None) -> StoredResponse:
+async def place_bid(
+    engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None = None, may_retry: RetryGate | None = None
+) -> StoredResponse:
     """Decide one bid. Returns the response to send (status + body), stored or fresh.
 
     `defer`: how to run the after-commit work (the previous leader's `you`) once the response is on its way
-    (the router passes Starlette's background tasks, so the 201 isn't held up). Without it, it runs here."""
+    (the router passes Starlette's background tasks, so the 201 isn't held up). Without it, it runs here.
+
+    `may_retry` (B09l): asked after a busy try, before the pause, when tries are left; it runs outside any
+    transaction. False → the busy 503 at once (`RETRY_LIMITED`). The router counts each retry against the
+    per-user bid limit, so a busy wallet's tries take a drop no more often than that limit allows. None
+    retries as B09c does (service-level callers and tests)."""
     # pre-checks: no transaction, no lock
     flag = FlagKey.FREE_TOKENS_ENABLED if cmd.use_free_token else FlagKey.PAID_BIDDING_ENABLED
     if not await is_enabled_cached(engine, flag):  # first, as the contract orders FLAG_OFF
@@ -405,13 +417,16 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None
     received_at: datetime | None = None  # the first attempt's: when the request arrived
     now: datetime | None = None
     t_locked: float | None = None
-    t_start = time.perf_counter()
+    t_start = t_request = time.perf_counter()  # this try's start; the request's first try's (B09l)
     lock_wait: float | None = None
     behind_ms = 0  # B15: how far the DB clock was behind the drop's last bid
+    try_number = 0
 
-    def timings(outcome: str, reason: str | None) -> None:
-        """After the transaction (never inside it): the timings, and a log line if the clock was behind."""
-        t_end = time.perf_counter()
+    def timings(outcome: str, reason: str | None, t_end: float | None = None) -> None:
+        """After the transaction (never inside it): the timings, and a log line if the clock was behind.
+        `t_end`: when the try ended, if something ran since (the retry gate)."""
+        if t_end is None:
+            t_end = time.perf_counter()
         metrics.emit(
             metrics.BidTimings(
                 outcome=outcome,
@@ -420,6 +435,8 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None
                 lock_wait_ms=None if lock_wait is None else _ms(lock_wait),
                 hold_ms=None if t_locked is None else _ms(t_end - t_locked),
                 clock_behind_ms=behind_ms,
+                request_ms=_ms(t_end - t_request),
+                try_number=try_number,
             )
         )
         if behind_ms:
@@ -463,15 +480,22 @@ async def place_bid(engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None
 
     # B09c (R13 = A): the bidder's busy wallet lets the drop go (the transaction rolled back), then the bid
     # tries again after a pause, holding nothing. After the last miss: 503 + Retry-After, nothing recorded.
+    # B09l: before each retry, `may_retry` (the per-user bid limit); refused → that 503 at once.
     for pause_ms in (*BID_WALLET_RETRY_PAUSES_MS, None):
+        try_number += 1
         now, t_locked, lock_wait, behind_ms, t_start = None, None, None, 0, time.perf_counter()
         try:
             accepted = await attempt()
             break
         except WalletBusyError:
-            timings("BUSY", None)
             if pause_ms is None:
+                timings("BUSY", None)
                 raise
+            t_missed = time.perf_counter()
+            if may_retry is not None and not await may_retry():
+                timings("BUSY", RETRY_LIMITED, t_missed)
+                raise
+            timings("BUSY", None, t_missed)
         except _Replayed as replayed:
             timings("REPLAY", None)
             return replayed.response

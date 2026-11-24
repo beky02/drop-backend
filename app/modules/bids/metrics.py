@@ -17,14 +17,22 @@ log = get_logger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class BidTimings:
+    """One per try of a bid (B09c: a busy wallet makes up to three tries of one request). `tx_ms`,
+    `lock_wait_ms` and `hold_ms` are this try's. `request_ms` is the request's so far (B09l finding 7): a
+    latency panel built on it includes a busy bidder's earlier tries and pauses (about 70 ms), one built on
+    `tx_ms` doesn't."""
+
     outcome: str  # ACCEPTED | REJECTED | REPLAY | BUSY (B09c: the wallet was busy; that attempt rolled back)
-    reason: str | None  # the 409 code of a rejection
+    # the 409 code of a rejection; for BUSY, RETRY_LIMITED when the per-user bid limit refused the retry
+    reason: str | None
     tx_ms: float  # BEGIN → COMMIT (or rollback) returned, lock wait included
     lock_wait_ms: float | None  # waiting for the drop row (None if the tx never got that far)
     hold_ms: float | None  # drop row held: lock acquired → COMMIT/rollback returned
     # B15: how far the DB clock was behind the drop's last bid (or its start), in ms; the bid took that time
     # instead (ADR-002). 0 when it wasn't, or when the tx never read the clock.
     clock_behind_ms: int = 0
+    request_ms: float = 0.0  # B09l: the request's first try began → this try ended (pauses included)
+    try_number: int = 1  # B09l: 1, 2 or 3 (BID_WALLET_RETRY_PAUSES_MS)
 
 
 Observer = Callable[[BidTimings], None]

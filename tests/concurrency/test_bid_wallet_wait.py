@@ -248,7 +248,6 @@ async def _busy_wallet_is_503(pay: PayRig, guard_ms: float, report_as: str | Non
     assert (await _bid(pay, busy, drop, key)).status_code == 201  # nothing stored: judged again
 
 
-@pytest.mark.xfail(strict=True, reason="B09l finding 7: BidTimings has no try_number / request_ms yet")
 async def test_wallet_freed_during_a_pause_is_accepted(pay: PayRig) -> None:
     ((busy, busy_id),) = await _bidders(pay, 1)
     drop = await _drop_with(pay, busy_id)
@@ -285,7 +284,6 @@ async def _limited_rig(urls: DbUrls, keys: KeySet, redis_url: str) -> AsyncItera
         assert await rig.violations() == []
 
 
-@pytest.mark.xfail(strict=True, reason="B09l finding 3: only the request counts, its retries don't")
 @pytest.mark.parametrize("burst", [False, True], ids=["sequential", "same_key_burst"])
 async def test_busy_tries_count_against_the_bid_limit(
     clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, burst: bool
@@ -324,7 +322,6 @@ def _retry_gate(answer: bool, asked: list[bool]) -> Callable[[], Awaitable[bool]
     return may_retry
 
 
-@pytest.mark.xfail(strict=True, reason="B09l finding 3: place_bid has no may_retry yet")
 async def test_refused_retry_answers_busy_at_once(pay: PayRig) -> None:
     """`place_bid(may_retry=…)` is asked before each retry; False ends the bid with its busy 503 at once."""
     ((_, user),) = await _bidders(pay, 1)

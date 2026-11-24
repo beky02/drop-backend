@@ -38,8 +38,12 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
    the drop, and `place_bid` tries again after 20 ms and 50 ms (`BID_WALLET_RETRY_PAUSES_MS`), holding nothing
    in between. After the third miss: 503 + `Retry-After`, nothing recorded. Each try reads its own `now` under
    the drop lock, so one that runs after the deadline is `TOO_LATE`; `received_at` stays the first try's.
-   Each miss emits `BidTimings(outcome="BUSY")`. Wallet lock, ledger row, wallet, then both counters in one
-   statement. A DRF01 (flag switched off since the pre-check) → `FLAG_OFF`.
+   Each miss emits `BidTimings(outcome="BUSY")`. **B09l:** each retry first takes another hit of the per-user
+   bid limit (`place_bid(may_retry=…)`, which the router passes; between tries, outside any transaction), since
+   it takes the drop again. Refused → that 503 at once, the try's timing with reason `RETRY_LIMITED`. So an
+   account takes drop locks at most `RATE_LIMIT_BID_USER_COUNT` times per window, busy wallet or not (ADR-015).
+   Wallet lock, ledger row, wallet, then both counters in one statement. A DRF01 (flag switched off since the
+   pre-check) → `FLAG_OFF`.
 7. `core.clock.new_deadline` + `phase_index`, `core.hashchain.hn` (prev = `last_bid_hash` or `genesis_hash`, or
    `h0` of the frozen terms when the start didn't set it; then stored: plan D6).
 8. `registrations.record_bid` (`bids_used`; `spent_santim` += the fee for BALANCE only: plan D4),
@@ -57,7 +61,8 @@ and the loser returns the winner's answer (an accepted loser's transaction rolls
 never a second charge).
 
 **After commit:** `metrics.emit(BidTimings)` (tx time, lock wait, hold; replays too, after their read-only
-transaction), then, once the response is on its way (a Starlette background task), the previous leader's `you`
+transaction; one per try: `try_number` 1–3, and `request_ms`, the request's time so far with earlier tries and
+pauses, B09l), then, once the response is on its way (a Starlette background task), the previous leader's `you`
 (`you.you_payload`, one small transaction; a failure is logged and never fails the bid).
 
 `interface`: `you_payload` (B08 builds the snapshot's `you` with it), `BidTimings`, `add_observer` /

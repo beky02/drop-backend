@@ -2,8 +2,10 @@
 
 Consent-gated (`ConsentedUserDep`), Idempotency-Key required, exact body. Rate limits run after
 authentication and before anything else (ADR-011): a per-user cap across drops, then one bid per user per drop
-per 700 ms, where a retry with the same key passes. The request hash uses the **concrete** path, so one key
-sent for two drops is "a different request" (422), never a replay of the other.
+per 700 ms, where a retry with the same key passes. B09l: a busy wallet's retry takes the drop again, so each
+one first takes another hit of the per-user cap (`may_retry`, between tries, outside any transaction). The
+request hash uses the **concrete** path, so one key sent for two drops is "a different request" (422), never a
+replay of the other.
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ from app.shared.db import engine_of
 from app.shared.errors import PROBLEM_MEDIA_TYPE
 from app.shared.idempotency import IdempotencyKey, request_hash
 from app.shared.json_body import JsonRoute
-from app.shared.ratelimit import enforce, limits_of
+from app.shared.ratelimit import enforce, limiter_of, limits_of
 from app.shared.schemas import DropIdPath
 
 router = APIRouter(tags=["bids"], route_class=JsonRoute)
@@ -40,6 +42,12 @@ async def place_bid(
         request_hash=request_hash("POST", f"/drops/{drop_id}/bids", body.model_dump(by_alias=True)),
     )
     after = BackgroundTasks()  # the previous leader's `you`, once the response is sent
-    result = await service.place_bid(engine_of(request), cmd, defer=after.add_task)
+    limiter = limiter_of(request)
+
+    async def may_retry() -> bool:
+        """B09l: every try of a bid takes the drop, so every retry counts against the per-user cap too."""
+        return (await limiter.hit(limits.bid_user, str(user.user_id))).allowed
+
+    result = await service.place_bid(engine_of(request), cmd, defer=after.add_task, may_retry=may_retry)
     media = "application/json" if result.status_code < 400 else PROBLEM_MEDIA_TYPE
     return JSONResponse(result.body, status_code=result.status_code, media_type=media, background=after)
