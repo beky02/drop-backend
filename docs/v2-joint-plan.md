@@ -363,7 +363,7 @@ create defaults to it; a real drop's own terms always win. (`starterDrop` is par
   family; PROFILE_REQUIRED returns a new token and voids the old one. Errors: 400 INVALID_CODE `{triesLeft}`;
   400 CODE_EXPIRED (also: no live code, or a used code with another key); the 3rd wrong try → 429 OTP_LOCKED.
   **Never 401.**
-- `POST /auth/signup {signupToken, handle, locale, newDropAlerts, isAdult | dob (O9), consentVersion}` +
+- `POST /auth/signup {signupToken, handle, locale, smsReminders, isAdult | dob (O9), consentVersion}` +
   Idempotency-Key → 201 Session; consent and the demo credit in the same transaction. A replay with the same key,
   token and body within 15 min → 201 with a fresh session; the same key with another body → 422 VALIDATION.
   Errors: 400 SIGNUP_TOKEN_INVALID; 409 HANDLE_TAKEN; 422 HANDLE_INVALID `{reason: TOO_SHORT | TOO_LONG |

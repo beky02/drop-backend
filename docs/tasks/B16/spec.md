@@ -35,7 +35,7 @@ KYC) is a condition for paid flags in production. TDD §2.1, §11 and the PRD li
 2. `POST /auth/otp/verify {phone, code}` + Idempotency-Key → `SIGNED_IN` with a Session (15-min access JWT, refresh
    token, rotation, reuse detection) or `PROFILE_REQUIRED` with a single-use sign-up token (15 min, hashed, bound
    to the number). Never 401.
-3. `POST /auth/signup {signupToken, handle, locale, newDropAlerts, isAdult: true, consentVersion}` → 201 Session:
+3. `POST /auth/signup {signupToken, handle, locale, smsReminders, isAdult: true, consentVersion}` → 201 Session:
    the account, consent and (B16a) the demo credit in one transaction. No name at sign-up: `display_name` becomes
    nullable; the claim asks for it (B23).
 4. Handles: user-chosen, the plan's O13 rules, a `lower(handle)` unique index (today's UNIQUE is case-sensitive);

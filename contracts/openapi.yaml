@@ -475,13 +475,18 @@ paths:
           application/json:
             schema:
               type: object
-              required: [signupToken, handle, locale, newDropAlerts, isAdult, consentVersion]
+              required: [signupToken, handle, locale, smsReminders, isAdult, consentVersion]
               additionalProperties: false
               properties:
                 signupToken: { type: string, minLength: 1, maxLength: 512 }
                 handle: { type: string, minLength: 1, maxLength: 64 }
                 locale: { type: string, enum: [am, en, om] }
-                newDropAlerts: { type: boolean, description: The A4 "Drop alerts by SMS" switch (drop-start reminders) }
+                smsReminders:
+                  type: boolean
+                  description: >-
+                    The A4 switch (O14): drop-start SMS reminders (one, 15 minutes before a drop you joined), on in the
+                    app by default. `newDropAlerts` (new drops announced) isn't asked here: it starts at the server's
+                    default (off) and Me changes it later.
                 isAdult: { type: boolean, const: true }
                 consentVersion: { type: string, minLength: 1, maxLength: 64 }
       responses:
@@ -1465,9 +1470,12 @@ paths:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     get:
       tags: [drops]
-      summary: The drop's share link (and, deprecated, a share text)
+      summary: The drop's share link (and, deprecated, a share text). Deprecated (0.13.0)
+      deprecated: true
       description: >-
-        `url` opens the drop page in the mini-app. **V2 (B23):** `url` is the share page
+        **Deprecated (0.13.0):** kept and still working, but optional: the app builds the share link itself,
+        `https://<GET /config links.shareHost>/d/<code>`, so signed-out visitors can share too. `url` opens the drop
+        page in the mini-app. **V2 (B23):** `url` is the share page
         `https://<links.shareHost>/d/<code>` (exactly that: no query, so nothing about the sharer): an HTML page with Open Graph tags from the drop's state (product,
         image, start, entry fee; English by default, no sharer's name, so the preview is the same for everyone and
         cacheable 60 s) that redirects (302) to `<links.webHost>/drop?code=<code>`. It isn't an API operation (not
@@ -3174,7 +3182,7 @@ components:
       type: object
       required: [locale, showMaskedPhone, remindersEnabled, smsReminders, newDropAlerts]
       x-pending:
-        - { task: B22, change: "smsReminders on by default for new accounts (one SMS 15 minutes before a drop)" }
+        - { task: B22, change: "smsReminders on by default for accounts not made by sign-up (sign-up sets it from its switch)" }
         - { task: B16, change: "locale en by default for new accounts" }
       properties:
         locale: { type: string, enum: [am, en, om], description: "en by default for a new account (B16)" }
@@ -3183,7 +3191,11 @@ components:
           description: >-
             Opt-in; default false. On: others see the last 2 digits; off: "Verified · number hidden".
         remindersEnabled: { type: boolean }
-        smsReminders: { type: boolean, description: "Drop-start SMS reminders (one, 15 minutes before); on by default (B22)" }
+        smsReminders:
+          type: boolean
+          description: >-
+            Drop-start SMS reminders (one, 15 minutes before a drop you joined): set by sign-up's switch (B16), on by
+            default for other new accounts (B22)
         newDropAlerts: { type: boolean }
         homeChecklistHidden:
           x-implemented: false
@@ -4227,12 +4239,13 @@ components:
             referencePriceSantim: { type: [integer, "null"] }
         mine:
           type: object
-          required: [bidsUsed, maxBids, spentSantim, isLeader, nextFeeSantim]
+          required: [bidsUsed, maxBids, spentSantim, maxSpendSantim, isLeader, nextFeeSantim]
           additionalProperties: false
           properties:
             bidsUsed: { type: integer, minimum: 0, maximum: 10 }
             maxBids: { type: integer, minimum: 1, maximum: 10 }
             spentSantim: { type: integer, minimum: 0 }
+            maxSpendSantim: { type: integer, description: "The drop's entry + sum(ladder), as DropDetail's (\"Spent ETB 28 of 168\")" }
             isLeader: { type: boolean }
             nextFeeSantim: { type: [integer, "null"] }
         leaderHandle: { type: [string, "null"] }
