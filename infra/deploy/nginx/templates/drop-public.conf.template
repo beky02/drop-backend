@@ -1,0 +1,110 @@
+# DROP public ingress (B12, ADR-017): the mini-app's API, the live gateway, telebirr's notify.
+# The nginx image renders this at start (envsubst of the DROP_* variables below; nginx's own $variables are
+# left alone). Each rule has a test in tests/ingress/test_ingress.py; an LB that replaces this one must pass
+# them too (infra/deploy/nginx/README.md).
+#
+#   DROP_PUBLIC_LISTEN            e.g. "443 ssl" (with drop/tls.conf), "8080" in the tests
+#   DROP_API_PUBLIC_SERVERS       "server 10.0.0.5:8000; server 10.0.0.6:8000;" (API_SURFACE=public)
+#   DROP_GATEWAY_SERVERS          "server 10.0.0.7:8001; server 10.0.0.8:8001;"
+#   DROP_LIVE_SOCKETS_PER_ADDRESS WebSockets per client address at once: generous, carrier NAT shares one
+#   DROP_LOG_READS_RATE           public bid-log reads per client address, e.g. "10r/s"
+#   DROP_LOG_READS_BURST          e.g. "20"
+
+# The path as the client sent it, cut at the query (a WebSocket ticket travels in it) or a fragment: a refused
+# spelling is logged as it came, not as /_drop/400. $request_id is the X-Request-ID the processes get and log
+# (drop/proxy_*.conf).
+map $request_uri $drop_public_path {
+    "~^([^?#]*)" $1;
+}
+log_format drop_public '$remote_addr [$time_iso8601] "$request_method $drop_public_path" $status '
+                       '$body_bytes_sent $request_time $request_id';
+
+# Public bid-log reads only (B11 follow-up 4): GET /v1/drops/{id}/bids and /v1/public/*. Any other request
+# has an empty key, and nginx counts no request with an empty key (a bid is never limited here).
+map "$request_method:$uri" $drop_log_read_key {
+    default "";
+    "~^GET:/v1/drops/[^/]+/bids$" $binary_remote_addr;
+    "~^GET:/v1/public/" $binary_remote_addr;
+}
+limit_req_zone $drop_log_read_key zone=drop_log_reads:10m rate=${DROP_LOG_READS_RATE};
+limit_conn_zone $binary_remote_addr zone=drop_live_sockets:10m;
+
+map $http_upgrade $drop_connection_upgrade {
+    default upgrade;
+    "" close;
+}
+
+upstream drop_api_public {
+    ${DROP_API_PUBLIC_SERVERS}
+    keepalive 64;
+    keepalive_timeout 4s;  # below uvicorn's 5 s: nginx never sends on a connection uvicorn is closing
+}
+
+upstream drop_gateway {
+    ${DROP_GATEWAY_SERVERS}
+}
+
+server {
+    listen ${DROP_PUBLIC_LISTEN};
+    server_name _;
+    server_tokens off;
+    include /etc/nginx/drop/tls.conf;
+    include /etc/nginx/drop/headers.conf;
+    include /etc/nginx/drop/real_ip.conf;
+    include /etc/nginx/drop/problems.conf;  # its own answers as problem+json
+    access_log /var/log/nginx/access.log drop_public;
+
+    client_max_body_size 16k;  # the largest public body is a support case: 2,000 characters (contract)
+    merge_slashes off;         # keep "//" visible to the refusal below
+    limit_req_status 429;
+    limit_conn_status 429;
+
+    # ADR-010 (B05 security review M1, B12 reviews M1 and L2): an encoded "/", ".", "\" or NUL, "//", a "." or
+    # ".." segment, or a "#" (nginx ends the path there when it normalises, uvicorn drops the fragment) in the
+    # path → 400. nginx matches the allowlist below on the decoded, normalised path but forwards the path as
+    # sent, so only a path that normalising wouldn't change gets through: the API sees the spelling nginx matched.
+    if ($request_uri ~* "^[^?]*(%2f|%2e|%5c|%00|//|#|/\.\.?(/|\?|$))") {
+        rewrite ^ /_drop/400? last;  # 400 (drop/problems.conf)
+    }
+
+    # Deny by default: only these public prefixes reach anything. /v1/admin is never one of them.
+    location / {
+        return 404;
+    }
+    # The bare spelling of a prefix below: 404, not nginx's redirect to it with a slash
+    location = /v1/awards { return 404; }
+    location = /v1/public { return 404; }
+
+    location = /v1/auth/telebirr { include /etc/nginx/drop/proxy_api.conf; }
+    location = /v1/auth/refresh  { include /etc/nginx/drop/proxy_api.conf; }
+    location = /v1/me            { include /etc/nginx/drop/proxy_api.conf; }
+    location /v1/me/             { include /etc/nginx/drop/proxy_api.conf; }
+    location = /v1/drops         { include /etc/nginx/drop/proxy_api.conf; }
+    location /v1/drops/ {
+        limit_req zone=drop_log_reads burst=${DROP_LOG_READS_BURST} nodelay;
+        include /etc/nginx/drop/proxy_api.conf;
+    }
+    location = /v1/wallet        { include /etc/nginx/drop/proxy_api.conf; }
+    location /v1/wallet/         { include /etc/nginx/drop/proxy_api.conf; }
+    location /v1/awards/         { include /etc/nginx/drop/proxy_api.conf; }
+    location = /v1/support/cases { include /etc/nginx/drop/proxy_api.conf; }
+    location /v1/public/ {
+        limit_req zone=drop_log_reads burst=${DROP_LOG_READS_BURST} nodelay;
+        include /etc/nginx/drop/proxy_api.conf;
+    }
+    location = /v1/live/ticket   { include /etc/nginx/drop/proxy_api.conf; }
+
+    location = /v1/live {
+        limit_conn drop_live_sockets ${DROP_LIVE_SOCKETS_PER_ADDRESS};
+        # an upstream error line quotes the request, "?ticket=…" included, and so do the ALERT lines a socket
+        # flood brings ("worker_connections are not enough", "too many open files"): emerg only
+        error_log /var/log/nginx/error.log emerg;
+        include /etc/nginx/drop/proxy_live.conf;
+    }
+
+    location = /v1/webhooks/telebirr/payment {
+        client_max_body_size 8k;  # WEBHOOK_MAX_BODY_BYTES
+        include /etc/nginx/drop/telebirr_sources.conf;  # closed until telebirr's addresses are known (Q3b)
+        include /etc/nginx/drop/proxy_api.conf;
+    }
+}

@@ -113,7 +113,42 @@ def test_verify_selects_no_perf_test() -> None:
     gate = importlib.import_module("tools.gate")
     (step,) = [s for s in gate.STEPS if s.name == "pytest"]
     at = step.argv.index("-m")
-    assert step.argv[at + 1] == "not perf"
+    assert step.argv[at + 1] == "not perf and not load and not chaos"  # B12 D3: nor load, nor chaos
+
+
+def _marked(folder: str) -> list[tuple[str, set[str]]]:
+    """(test id, its marks) of every test function in `tests/<folder>`, from the module's `pytestmark` and the
+    function's own marks."""
+    out: list[tuple[str, set[str]]] = []
+    for path in sorted((ROOT / "tests" / folder).glob("test_*.py")):
+        module = importlib.import_module(f"tests.{folder}.{path.stem}")
+        found = getattr(module, "pytestmark", [])
+        found = found if isinstance(found, list) else [found]
+        for name in dir(module):
+            fn = getattr(module, name)
+            if name.startswith("test_") and callable(fn):
+                marks = {m.name for m in [*found, *getattr(fn, "pytestmark", [])]}
+                out.append((f"tests/{folder}/{path.name}::{name}", marks))
+    return out
+
+
+@pytest.mark.parametrize(("folder", "mark"), [("load", "load"), ("chaos", "chaos")])
+def test_load_and_chaos_tests_run_only_in_their_own_target(folder: str, mark: str) -> None:
+    """B12 D3: each is `slow` (so `make check` skips it), carries its own mark (so `make verify` and
+    `make perf` skip it, and `make load` / `make chaos` select it), and never `perf`."""
+    if not (ROOT / "tests" / folder).is_dir():  # pragma: no cover - only until B12 writes them
+        pytest.skip(f"tests/{folder} isn't written yet")
+    tests = _marked(folder)
+    assert tests, f"no tests in tests/{folder}"
+    for test_id, marks in tests:
+        assert {"slow", mark} <= marks, test_id
+        assert "perf" not in marks, test_id
+
+
+def test_the_timing_scan_skips_what_verify_skips() -> None:
+    scan = importlib.import_module("tools.timing_scan")
+    assert {"perf", "load", "chaos"} == scan.OFF_VERIFY_MARKS
+    assert scan.NOT_IN_VERIFY == (SMOKE, "tests/load/", "tests/chaos/")
 
 
 def test_check_selects_no_perf_test() -> None:
@@ -124,7 +159,8 @@ def test_check_selects_no_perf_test() -> None:
 
 @functools.cache
 def _problems() -> dict[str, list[str]]:
-    found = {name: f for name, f in timing_scan.scan_tree(ROOT).items() if not name.startswith(SMOKE)}
+    skipped = timing_scan.NOT_IN_VERIFY
+    found = {name: f for name, f in timing_scan.scan_tree(ROOT).items() if not name.startswith(skipped)}
     return timing_scan.problems(found, TIMED)
 
 

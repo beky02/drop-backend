@@ -1,11 +1,14 @@
 # infra
 
-Deployment (compose/k8s/ansible), nginx/TLS, observability (dashboards, alert rules, OTel collector).
-In-country hosting (Proc. 1321/2024). Filled in **B12**.
+Deployment notes for in-country hosting (Proc. 1321/2024). **B12:** the reference ingress is
+`deploy/nginx/` (its README lists what any other load balancer must do), the runbooks are in
+`docs/runbooks/`, and the load and chaos runs are `make load` / `make chaos` (`docs/tasks/B12/report.md`).
+Dashboards and alert rules are B12a.
 
 ## Admin ingress (B05, ADR-010)
 
-The admin console and the mini-app share the API process. They don't share an ingress.
+The admin console and the mini-app share the API image, not a process (ADR-017: `API_SURFACE` = `public` or
+`admin` in staging and production), and not an ingress.
 
 | Ingress | Serves | Rules |
 |---|---|---|
@@ -31,10 +34,12 @@ Defence in depth in the API (B05):
 - Admin tokens must have `typ: at+jwt` (`ADMIN_JWT_TYP`). Configure the proxy to issue RFC 9068 access tokens:
   an ID token (`typ: JWT`) for the console is refused even with the right audience and key.
 - Staging and production cap `ADMIN_TOKEN_MAX_TTL_S` at 3600.
-- Not yet: the client IP in admin audit rows. It needs the trusted-proxy settings from B12 to be trustworthy.
+- Not yet: the client IP in admin audit rows (B12b: the trusted-proxy settings now make it trustworthy).
 
-A separate listener or app for the admin router (or mTLS from the admin ingress) would remove the shared-port
-risk entirely; that's a B12 decision.
+**B12 (ADR-017):** the API runs as two process groups from one image. `API_SURFACE=public` processes answer
+404 to every `/v1/admin/*` path (any spelling) and sit behind the public LB; `API_SURFACE=admin` processes
+serve `/v1/admin/*` and `/healthz` only and sit behind the admin ingress. Staging and production refuse
+`API_SURFACE=all`. The nginx configs and their tests are in `deploy/nginx/` and `tests/ingress/`.
 
 ## Client IP and rate limits (B06, ADR-011)
 
@@ -87,7 +92,8 @@ risk entirely; that's a B12 decision.
 - The engine logs `engine_leader_acquired` / `engine_leader_lock_lost` / `engine_leader_released` with its
   `engine_id`; every transition it writes is audited with that id (`audit_log.data.engineId`), so a failover is
   visible in both. Alert on `engine_action_busy` (lock timeouts) and on close drift (`drop.closed` audit
-  `driftMs`; TDD §10.2: alert above 1 s). B12 adds the dashboards and the failover runbook.
+  `driftMs`; TDD §10.2: alert above 1 s). The failover runbook is `docs/runbooks/engine-failover.md` (B12);
+  the dashboards and alerts are B12a.
 
 ## Live gateway (B08, ADR-014)
 
@@ -111,7 +117,7 @@ risk entirely; that's a B12 decision.
   connection is `default_transaction_read_only`, `statement_timeout` 5 s, `idle_in_transaction_session_timeout`
   10 s. The pool is `GATEWAY_READ_CONCURRENCY` + 3 (+ 3 overflow) connections per process (2 of them for
   session checks). Production refuses the dev default. The role still reads every column (MSISDNs included):
-  a column-restricted gateway role is B12.
+  a column-restricted gateway role is B12b.
 - **Redis.** One pub/sub connection per gateway process (plus at most 64 for tickets). Check
   `client-output-buffer-limit pubsub` (default 32 MB hard, 8 MB over 60 s): a gateway that falls that far behind
   is cut by Redis; it then resyncs every socket, or closes them with 1013 if Redis stays away longer than
@@ -120,7 +126,9 @@ risk entirely; that's a B12 decision.
   one succeeds).
 - **Sizing.** Measured on the development laptop: one process holds 5,000 sockets at 50 bids/s with commit →
   client p95 387 ms at about a third of a core (`build/gateway_fanout.json`). Per process at most
-  `GATEWAY_MAX_SOCKETS` (20,000) sockets; B12 measures 20,000 viewers at 200 bids/s.
+  `GATEWAY_MAX_SOCKETS` (20,000) sockets. B12's load runs (`docs/tasks/B12/report.md`) connect straight to
+  the gateways, not through the ingress: at the LB a proxied WebSocket holds two connections
+  (`infra/deploy/nginx/nginx.conf` allows 16,384 a worker).
 - **Shutdown.** uvicorn closes sockets with 1012; clients reconnect (with a new ticket) to another gateway.
 
 ## Payments (B09, ADR-015)
@@ -188,6 +196,27 @@ live drop's clock by Δ, and no rule in the code can catch that. So the producti
 - **Alert on a step:** chronyd logs `System clock wrong by …` / `System clock was stepped by …`; alert on
   either. Also alert when `chronyc tracking` shows `System time` more than 50 ms off, or the host is not
   synchronised.
-- **Alert in the app:** any `bids.clock_behind` log line (or `BidTimings.clock_behind_ms > 0`, once B12 exports
-  it) means the database clock went back during a drop. Its `behind_ms` is the size of the step. B12 wires the
-  alert.
+- **Alert in the app:** any `bids.clock_behind` log line (or `BidTimings.clock_behind_ms > 0`, once B12a exports
+  it) means the database clock went back during a drop. Its `behind_ms` is the size of the step. B12a wires the
+  alert; `docs/runbooks/db-clock-step.md` says what to do.
+
+## API processes (B12, ADR-017)
+
+- **Two surfaces:** run the API image twice, `API_SURFACE=public` behind the public LB and `API_SURFACE=admin`
+  behind the admin ingress (`deploy/nginx/`). Staging and production refuse `all`.
+- **An unreachable database is a 503** (contract 0.12.2): a refused, lost or timed-out connection, a full pool, a
+  server starting up or shutting down, too many connections, or a standby refusing writes answer 503 `INTERNAL`
+  + `Retry-After: 1` (`db_unavailable` in the log), as long as nothing of the request had committed. A
+  connection lost during the COMMIT itself stays 500 (`db_commit_outcome_unknown`: it may have committed).
+- **`DB_POOL_TIMEOUT_S`** (2 s): the longest a request waits for a pool connection before that 503. Size each
+  process's pool (10 + 10 overflow) and `max_connections` for every process together: the B12 load runs used
+  `max_connections=400` for 2–4 API processes, 2 gateways and 2 engines.
+
+## Postgres replication (B12)
+
+TDD §1.4 asks for a **synchronous** replica: a commit returns only once the replica has it, so a bid the API
+acknowledged survives a failover (`make chaos` → `test_c3_postgres_failover`). With a single synchronous
+standby, every commit waits while that standby is down: use a failover manager that relaxes it while no standby
+streams (Patroni `synchronous_mode`, non-strict), or two standbys with `ANY 1 (…)`. Every process reaches the
+primary through one address the failover manager moves; `docs/runbooks/postgres-failover.md` has the steps.
+

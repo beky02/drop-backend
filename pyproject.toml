@@ -80,7 +80,7 @@ plugins = ["pydantic.mypy"]
 exclude = ["^build/", "^migrations/versions/"]
 
 [[tool.mypy.overrides]]
-module = ["testcontainers.*", "arq.*", "openapi_spec_validator.*", "jsonschema.*", "uuid_utils.*"]
+module = ["testcontainers.*", "arq.*", "openapi_spec_validator.*", "jsonschema.*", "uuid_utils.*", "asyncpg.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
@@ -97,6 +97,8 @@ empty_parameter_set_mark = "fail_at_collect"  # an empty golden CSV must fail, n
 markers = [
     "slow: needs Docker/Testcontainers or subprocesses; run by make verify only",
     "perf: measures time or races a short deadline; run by make perf without coverage, never by make verify or make check (B13, B13a)",
+    "load: a B12 load scenario (tests/load); run by make load only, never by make verify, make perf or make check",
+    "chaos: a B12 chaos scenario (tests/chaos); run by make chaos only, never by make verify, make perf or make check",
 ]
 filterwarnings = [
     "error::pytest.PytestUnraisableExceptionWarning",

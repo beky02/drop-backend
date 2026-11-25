@@ -719,8 +719,8 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 | Unit | Fee ladder, phase/reset maths, limit maths, hash chain |
 | Property-based (fast-check) | For random bid sequences: winner = last seq, bids per user ≤ 10, spend per user ≤ ladder total, the deadline never decreases |
 | Integration (Testcontainers Postgres + Redis) | Bid transaction rejection codes; bid vs closer race; cancel → refunds; idempotent retries |
-| Concurrency | 500 virtual users hammering one drop (k6), checking the invariants after each run |
-| Chaos | Kill the engine mid-drop, fail over Postgres, cut Redis; the drop must still close correctly and on time (the sweeper takes over) |
+| Concurrency | 500 virtual users hammering one drop, checking the invariants after each run. *B12:* `make load`: the processes as at launch, 20k viewers and 200 bids/s, a Python harness in `tests/load/` instead of k6 (plan D2) |
+| Chaos | Kill the engine mid-drop, fail over Postgres, cut Redis; the drop must still close correctly and on time (the sweeper takes over). *B12:* `make chaos` (`tests/chaos/`); "on time" is bounded per fault, since nothing closes while the database is down (plan D10) |
 | Payments | Telebirr sandbox: success, failure, duplicate notify, late notify, forged signature, payment over the cap |
 | E2E (Playwright, mobile viewport) | Join → top-up (mock) → bid → outbid → win → claim |
 | Usability | 20-person moderated test (Addis and a regional town) before the pilot |
@@ -807,7 +807,7 @@ drop/
 │  └─ observability/         # Grafana dashboards, alert rules, OTel collector config
 └─ tools/
    ├─ verify-hash-chain/     # open-source verifier for the public bid log
-   └─ load/                  # k6: 20k viewers + 200 bids/s on one drop; chaos scripts
+   └─ load/                  # B12: see tests/load (make load) and tests/chaos (make chaos)
 ```
 
 ### 12.1 Boundary rules (enforced in `make check`)
@@ -827,7 +827,7 @@ drop/
 | `make check` | Lint + typecheck on changed packages, unit tests, `core` golden CSVs, boundary rules (\~5 s) |
 | `make verify` | Everything: full typecheck, all tests including Testcontainers integration and concurrency tests, contract drift (OpenAPI ↔ routes ↔ client), WS schema tests, invariant checks on a seeded DB, dependency and secret scans |
 | `make e2e` | Playwright on a 360 × 800 viewport: join → top-up (mock) → bid → outbid → win → claim, plus the practice drop |
-| `make load` | k6 scenarios against a local or staging stack |
+| `make load` | *B12:* the load scenarios (`tests/load/`), `make chaos` the chaos ones (`tests/chaos/`), against the processes started locally |
 
 ### 12.3 Claude Code workflow (`/task <ID>`)
 

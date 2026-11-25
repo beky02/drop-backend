@@ -49,7 +49,12 @@ from app.shared.config import Settings, get_settings
 from app.shared.db import assert_deployment_env, create_engine
 from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers, problem_response
 from app.shared.json_body import JsonRoute
-from app.shared.logging import RequestIdMiddleware, configure_logging
+from app.shared.logging import (
+    RequestIdMiddleware,
+    configure_logging,
+    get_logger,
+    quiet_websocket_request_lines,
+)
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
 from app.shared.ratelimit import InFlightCap, QueuedCap, RateLimiter, limits_from_settings
@@ -92,6 +97,33 @@ def _guarded(path: str) -> bool:
     return any(folded == prefix or folded.startswith(prefix + "/") for prefix in GUARDED_PREFIXES)
 
 
+def _route_path(scope: Scope) -> str:
+    """The path the router matches: uvicorn puts `root_path` in front of `path`, and Starlette takes it off
+    again (`get_route_path`). The guards check this one too, so a `--root-path` can't hide an admin path from
+    them (B12 security review M2)."""
+    path = str(scope.get("path", ""))
+    root = str(scope.get("root_path", "") or "")
+    if not root or not path.startswith(root):
+        return path
+    rest = path[len(root) :]
+    return rest if not rest or rest.startswith("/") else path
+
+
+def _dot_segment(path: str) -> bool:
+    """A literal `.` or `..` segment: nothing the API serves has one, and nginx matches its locations with
+    them resolved but forwards them as sent (B12 security review M1)."""
+    return any(segment in (".", "..") for segment in path.split("/"))
+
+
+async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
+    """404 for HTTP; for a WebSocket, a close before the handshake (uvicorn answers 403), never a silent
+    return, which uvicorn logs as an error."""
+    if scope["type"] == "http":
+        await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+    else:
+        await send({"type": "websocket.close", "code": 1008})
+
+
 class RawPathGuard:
     """Admin and webhook routes answer only to their plain spelling (security review M1; B09d, S2-5).
 
@@ -106,11 +138,42 @@ class RawPathGuard:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] in ("http", "websocket"):
-            path = str(scope.get("path", ""))
-            if _guarded(path) and not _plain(path, scope.get("raw_path")):
-                if scope["type"] == "http":
-                    await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+            path, route = str(scope.get("path", "")), _route_path(scope)
+            if (_guarded(path) or _guarded(route)) and not _plain(route, scope.get("raw_path")):
+                await _refuse(scope, receive, send)
                 return
+        await self.app(scope, receive, send)
+
+
+def _is_admin(path: str) -> bool:
+    folded = re.sub("/+", "/", path.lower())
+    return folded == ADMIN_PREFIX or folded.startswith(ADMIN_PREFIX + "/")
+
+
+class SurfaceGuard:
+    """B12 D6 (ADR-017): a `public` process answers 404 to every admin path, an `admin` process to every path
+    but the admin ones and `/healthz`. It reads the decoded path folded as `RawPathGuard` folds it (any case,
+    any run of slashes), so no spelling of an admin path reaches an admin route on a public process. `all`
+    (dev and tests) serves both."""
+
+    def __init__(self, app: ASGIApp, surface: str) -> None:
+        self.app = app
+        self.surface = surface
+
+    def _refused(self, scope: Scope) -> bool:
+        if self.surface == "all":
+            return False
+        path, route = str(scope.get("path", "")), _route_path(scope)
+        if _dot_segment(path):
+            return True
+        if self.surface == "public":
+            return _is_admin(path) or _is_admin(route)
+        return not (_is_admin(route) or route == "/healthz")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket") and self._refused(scope):
+            await _refuse(scope, receive, send)
+            return
         await self.app(scope, receive, send)
 
 
@@ -159,8 +222,18 @@ def load_admin_keys(settings: Settings, jwt_keys: JwtKeys) -> JwtKeys | None:
     return admin
 
 
+def api_engine(settings: Settings) -> AsyncEngine:
+    """The app-role engine of an API process. Its wait for a free connection is bounded (B12 D5,
+    `DB_POOL_TIMEOUT_S`), so a saturated process answers 503 at once instead of holding requests for 30 s."""
+    return create_engine(
+        settings.database_url,
+        pool_timeout=settings.db_pool_timeout_s,
+        connect_timeout=settings.db_connect_timeout_s,
+    )
+
+
 async def build_resources(settings: Settings) -> AppResources:
-    engine = create_engine(settings.database_url)
+    engine = api_engine(settings)
     try:
         async with engine.connect() as conn:
             await assert_deployment_env(conn, settings.drop_env)
@@ -225,11 +298,19 @@ def build_v1_router() -> APIRouter:
 
 def create_app(settings: Settings | None = None, *, resources: AppResources | None = None) -> FastAPI:
     settings = settings or get_settings()
+    if settings.drop_env in ("staging", "production") and settings.api_surface == "all":
+        # B12 D6 (ADR-017): the public LB reaches public processes only, the admin ingress admin ones only
+        raise RuntimeError(
+            f"API_SURFACE must be 'public' or 'admin' in {settings.drop_env}: "
+            "one process per surface (ADR-017)"
+        )
     configure_logging(settings.log_level, settings.log_json)
+    quiet_websocket_request_lines()  # a refused WebSocket: uvicorn would log the client's IP and its query
     init_sentry(settings, "api")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        quiet_websocket_request_lines()  # again: uvicorn may have (re)configured its loggers after create_app
         res = resources or await build_resources(settings)
         app.state.engine, app.state.telebirr, app.state.jwt_keys = res.engine, res.telebirr, res.jwt_keys
         app.state.admin_keys = res.admin_keys
@@ -248,6 +329,8 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
             settings.webhook_max_in_flight, settings.webhook_slot_wait_s
         )
         app.state.webhook_finished = FinishedMessages()  # B09d: replays of finished messages cost nothing
+        # B12 (ADR-017): the surface this process serves, readable in its log (and a first line in every log)
+        get_logger(__name__).info("api_started", surface=settings.api_surface, version=app.version)
         try:
             yield
         finally:
@@ -259,7 +342,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
 
     app = FastAPI(
         title="DROP API",
-        version="0.12.1",
+        version="0.12.2",
         docs_url="/docs" if settings.drop_env != "production" else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.drop_env != "production" else None,
@@ -268,8 +351,9 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
     app.state.settings = settings
     app.state.limits = limits_from_settings(settings)
     install_problem_handlers(app)
-    app.add_middleware(NoStoreMiddleware)
     app.add_middleware(RawPathGuard)
+    app.add_middleware(SurfaceGuard, surface=settings.api_surface)  # B12 D6, before routing
+    app.add_middleware(NoStoreMiddleware)  # outside the guards: their 404s are no-store too (contract)
     app.add_middleware(RequestIdMiddleware)
     # Outermost (ADR-011): the client address for per-IP limits comes from X-Forwarded-For only when the peer
     # is one of TRUSTED_PROXY_IPS (the right-most untrusted hop). uvicorn runs with --no-proxy-headers, so

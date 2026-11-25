@@ -16,10 +16,21 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.shared.db import FLAG_OFF_SQLSTATE, LOCK_TIMEOUT_SQLSTATE, constraint_of, sqlstate_of
+from app.shared.db import (
+    FLAG_OFF_SQLSTATE,
+    LOCK_TIMEOUT_SQLSTATE,
+    CommitOutcomeUnknownError,
+    DatabaseUnreachableError,
+    busy_allowed,
+    commit_scope,
+    constraint_of,
+    sqlstate_of,
+    unavailable,
+)
 from app.shared.logging import get_logger
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
@@ -127,6 +138,8 @@ _HTTP_STATUS_TO_CODE: dict[int, ErrorCode] = {
 async def _handle_problem(_: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, ProblemError):  # registered only for ProblemError
         raise exc
+    if exc.status == 503 and not busy_allowed():  # B12 (money review F7): the rule of `_busy` below
+        return _internal(exc)
     headers: dict[str, str] = {}
     if exc.retry_after is not None:
         headers["Retry-After"] = str(exc.retry_after)
@@ -157,12 +170,16 @@ async def _handle_http(_: Request, exc: Exception) -> JSONResponse:
 
 
 def safe_error_fields(exc: BaseException) -> dict[str, Any]:
-    """What may be logged about an unexpected error (rule 11): its type, SQLSTATE, constraint and where it
-    happened. Never its message: driver errors carry row data ("Failing row contains (…)", "Key (…)=(…)")
-    and validation errors carry inputs, which the phone-number redaction can't recognise as PII."""
+    """What may be logged about an unexpected error (rule 11): its type, the type of the error it wraps
+    (`cause`: e.g. what a `DatabaseUnreachableError` couldn't get past, a refused connection or a DNS
+    failure), SQLSTATE, constraint and where it happened. Never a message: driver errors carry row data
+    ("Failing row contains (…)", "Key (…)=(…)") and validation errors carry inputs, which the phone-number
+    redaction can't recognise as PII."""
     frames = traceback.extract_tb(exc.__traceback__)[-12:]
+    cause = exc.__cause__
     return {
         "exc_type": type(exc).__name__,
+        "cause": None if cause is None else type(cause).__name__,
         "sqlstate": sqlstate_of(exc),
         "constraint": constraint_of(exc),
         "frames": [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in frames],
@@ -175,16 +192,55 @@ def _internal(exc: BaseException) -> JSONResponse:
     return problem_response(ProblemError(ErrorCode.INTERNAL, 500))
 
 
+def _busy() -> JSONResponse:
+    return problem_response(
+        ProblemError(ErrorCode.INTERNAL, 503, "busy, retry shortly"), headers={"Retry-After": "1"}
+    )
+
+
+def _shed(exc: BaseException, event: str) -> JSONResponse:
+    """503 + `Retry-After` promises that nothing was changed (contract 0.12.2), so once a transaction of this
+    request has committed it's a 500, unless its route documents a 503 after a commit
+    (`db.allow_busy_after_commit()`: top-ups, the payment webhook). Every 503 goes through this rule."""
+    if not busy_allowed():
+        return _internal(exc)
+    log.warning(event, **safe_error_fields(exc))
+    return _busy()
+
+
+def _unavailable(exc: BaseException) -> JSONResponse:
+    """B12 D5: the database couldn't be reached or couldn't take the work."""
+    return _shed(exc, "db_unavailable")
+
+
 async def _handle_db(request: Request, exc: Exception) -> JSONResponse:
     """DB errors no caller mapped: ADR-009 flag refusal → 409 `FLAG_OFF`; a `lock_timeout` → 503 with
-    `Retry-After` (safe to retry with the same Idempotency-Key: the transaction rolled back); else 500."""
+    `Retry-After` (safe to retry with the same Idempotency-Key: the transaction rolled back); a database that
+    can't be reached → 503 too (B12 D5); else 500."""
     state = sqlstate_of(exc) if isinstance(exc, DBAPIError) else None
     if state == FLAG_OFF_SQLSTATE:
         return problem_response(ProblemError(ErrorCode.FLAG_OFF, 409))
     if state == LOCK_TIMEOUT_SQLSTATE:
-        log.warning("db_busy", **safe_error_fields(exc))
-        busy = ProblemError(ErrorCode.INTERNAL, 503, "busy, retry shortly")
-        return problem_response(busy, headers={"Retry-After": "1"})
+        return _shed(exc, "db_busy")
+    if unavailable(exc):
+        return _unavailable(exc)
+    return _internal(exc)
+
+
+async def _handle_pool_timeout(_: Request, exc: Exception) -> JSONResponse:
+    """Every connection of the pool busy for `DB_POOL_TIMEOUT_S` (B12 D5): shed the request."""
+    return _unavailable(exc)
+
+
+async def _handle_unreachable(_: Request, exc: Exception) -> JSONResponse:
+    """The engine's connect couldn't reach the database (`DatabaseUnreachableError`, B12 D5). Any other
+    network error is someone else's and stays a 500 (the `Exception` handler)."""
+    return _unavailable(exc)
+
+
+async def _handle_commit_unknown(_: Request, exc: Exception) -> JSONResponse:
+    """B12 D5: a COMMIT whose connection was lost may have committed, so never a 503."""
+    log.warning("db_commit_outcome_unknown", **safe_error_fields(exc))
     return _internal(exc)
 
 
@@ -214,12 +270,13 @@ class UnhandledErrorMiddleware:
                 started = True
             await send(message)
 
-        try:
-            await self.app(scope, receive, tracking_send)
-        except Exception as exc:
-            response = _internal(exc)
-            if not started:
-                await response(scope, receive, send)
+        with commit_scope():  # B12 D5: `committed_here()` is this request's
+            try:
+                await self.app(scope, receive, tracking_send)
+            except Exception as exc:
+                response = _internal(exc)
+                if not started:
+                    await response(scope, receive, send)
 
 
 def install_problem_handlers(app: FastAPI) -> None:
@@ -227,5 +284,8 @@ def install_problem_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, _handle_validation)
     app.add_exception_handler(StarletteHTTPException, _handle_http)
     app.add_exception_handler(DBAPIError, _handle_db)
+    app.add_exception_handler(PoolTimeoutError, _handle_pool_timeout)  # B12 D5
+    app.add_exception_handler(DatabaseUnreachableError, _handle_unreachable)  # B12 D5
+    app.add_exception_handler(CommitOutcomeUnknownError, _handle_commit_unknown)  # B12 D5
     app.add_exception_handler(Exception, _handle_unexpected)
     app.add_middleware(UnhandledErrorMiddleware)

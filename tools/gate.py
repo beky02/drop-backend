@@ -15,6 +15,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Final
 
 UV = os.environ.get("UV", "uv")
 
@@ -35,6 +36,9 @@ class Outcome:
 
 Runner = Callable[[Step], int]
 
+# B13: timing tests run in `make perf`; B12 (D3): load and chaos tests in `make load` / `make chaos`
+VERIFY_MARKS: Final = "not perf and not load and not chaos"
+
 STEPS: tuple[Step, ...] = (
     Step("ruff", (UV, "run", "--frozen", "ruff", "check", ".")),
     Step("format", (UV, "run", "--frozen", "ruff", "format", "--check", ".")),
@@ -47,7 +51,7 @@ STEPS: tuple[Step, ...] = (
             "--frozen",
             "pytest",
             "-m",
-            "not perf",
+            VERIFY_MARKS,
             "--junitxml=build/verify-junit.xml",  # B13a: each test's call time, for the margins in
             "-o",  # tests/meta/timed_in_verify.py
             "junit_duration_report=call",

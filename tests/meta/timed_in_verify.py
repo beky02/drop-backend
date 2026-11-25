@@ -479,6 +479,57 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_claims_api.py::test_no_award_403": Timed(
         "data", "a drop meant to end with no bid; the 300 ms sleep after it never ends early"
     ),
+    "tests/_stack.py::Proc.kill": Timed(
+        "guard", "10 s for a process to go after SIGKILL: only stops a hang", 10000, 100.0
+    ),  # estimated: the OS reaps a killed process in milliseconds
+    "tests/_stack.py::Stack.close": Timed(
+        "guard",
+        "10 s for each process to stop after SIGTERM, then SIGKILL: nothing fails on it",
+        10000,
+        1000.0,
+    ),  # estimated: uvicorn stops in well under 1 s; past the bound it is killed, no test fails
+    "tests/ingress/conftest.py::_answers": Timed(
+        "guard", "a 2 s socket timeout on one local request", 2000, 300.0
+    ),
+    # measured: requests through nginx take 1-30 ms quiet (junit), listed at 10x
+    "tests/ingress/conftest.py::_until": Timed(
+        "measures",
+        "polls until a condition holds or `within` runs out: its caller gives the bound and is listed",
+    ),
+    "tests/ingress/conftest.py::edge": Timed(
+        "guard",
+        "nginx 30 s, the probe 10 s, each process 60 s, the reload 10 s: only stop a hang",
+        60000,
+        6573.0,
+    ),  # measured 657 ms for the first API process to start (25 Nov, quiet), listed at 10x
+    "tests/ingress/conftest.py::http_request": Timed(
+        "guard", "a 10 s timeout on one request through nginx", 10000, 600.0
+    ),  # measured: 30-60 ms a request quiet, listed at 10x
+    "tests/ingress/test_ingress.py::_open": Timed(
+        "guard", "a 10 s handshake timeout (and 3 s of retries while nginx frees a socket)", 10000, 100.0
+    ),  # measured: a handshake through nginx takes milliseconds quiet, listed at 10x
+    "tests/ingress/test_ingress.py::test_sockets_per_address_are_capped": Timed(
+        "guard", "a 10 s handshake timeout", 10000, 100.0
+    ),
+    "tests/ingress/test_ingress.py::test_websocket_upgrade_through_the_ingress": Timed(
+        "guard", "10 s for the handshake and for the pong", 10000, 100.0
+    ),
+    "tests/integration/test_db_unreachable.py::_terminate": Timed(
+        "guard",
+        "waits for a terminated backend to leave pg_stat_activity: only stops a hang",
+        10000,
+        33.4,
+    ),  # measured 3.3 ms on a quiet machine (25 Nov, B12), listed at 10x for a loaded run
+    "tests/integration/test_db_unreachable.py::test_a_backend_killed_while_its_request_waits_answers_503_and_the_key_works": Timed(
+        "race",
+        "finds the consent waiting on the user row before its 2 s lock_timeout would end the wait (gives up at 1.5 s)",
+        1500,
+        95.8,
+    ),  # measured 9.6 ms on a quiet machine (25 Nov, B12), listed at 10x for a loaded run
+    "tests/integration/test_db_unreachable.py::test_a_full_pool_answers_503": Timed(
+        "server",
+        "the app's own pool wait, 0.1 s so the 503 comes quickly; the test holds the pool for all of it, so nothing races it",
+    ),
     "tests/integration/test_engine_leader.py::_engine_run": Timed(
         "guard",
         "30 s for an engine task to stop",
@@ -847,6 +898,12 @@ TIMED: dict[str, Timed] = {
         5000,
         232.6,
     ),  # measured: the wait with the least room
+    "tests/_stack.py::Stack.up": Timed(
+        "guard",
+        "60 s for a process to answer /healthz (an engine: to log its start): only stops a hang",
+        60000,
+        6573.0,
+    ),  # measured 657 ms for an API process to start (25 Nov, quiet; tests/ingress), listed at 10x
     "tests/unit/adapters/test_b09_review_adapter.py::_request": Timed(
         "guard",
         "a request stamped `now` must be inside the 300 s window",
@@ -927,6 +984,18 @@ TIMED: dict[str, Timed] = {
     ),  # junit call time
     "tests/unit/test_admin_tokens.py::test_bad_claims_are_refused": Timed(
         "data", "tokens built around `now`: their times are what is refused"
+    ),
+    "tests/unit/test_db_unavailable.py::test_the_connect_timeout_setting": Timed(
+        "data", "B12 review: the setting's default and bounds; nothing waits"
+    ),
+    "tests/unit/test_db_unavailable.py::test_pool_timeout_setting": Timed(
+        "data", "B12 D5: the setting's default and bounds; nothing waits"
+    ),
+    "tests/unit/test_db_unavailable.py::test_the_api_engine_bounds_its_pool_wait": Timed(
+        "data", "B12 D5: reads the API engine's pool timeout; nothing waits"
+    ),
+    "tests/unit/test_db_unavailable.py::test_the_engine_connects_with_the_dialects_reading_of_the_url": Timed(
+        "data", "B12 re-reviews: the connect timeout is a value the stand-in connect records; nothing waits"
     ),
     "tests/unit/test_jwt.py::_claims": Timed(
         "guard",

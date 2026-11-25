@@ -1,5 +1,10 @@
 # B12 — Hardening
 
+> **Status (25 Nov 2026):** plan approved with D1 = A: B12 does the four acceptance criteria (load, chaos,
+> runbooks, the B04/B05 launch blockers through the ingress); the rest of this spec went to B12a
+> (observability), B12b (security) and B12c (money and capacity), and the payment items stay with the
+> telebirr phase. See `plan.md` §1 for where each item went, and `report.md`.
+
 **Depends on:** all  
 **Read first:** CLAUDE.md, docs/tdd.md (sections named below), contracts/
 
