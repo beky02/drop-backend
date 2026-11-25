@@ -24,21 +24,27 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 25 Nov 2026, main `094cd3b`.
+Updated 25 Nov 2026, main `3d94322`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
 
 - **In flight:** none
-- **Next:** [B16](B16/spec.md) part 1 — phone login with an SMS code (M, ~2 h + gates). Blocks the demo and
-  every hosted build. Proposed split: part 1 here, demo money as B16a, the real SMS adapter as B16b.
-- **Then:** B16a — demo money: sign-up credit, admin test-credit and user search (B16 part 2);
-  [B12a](B12a/spec.md) — metrics, dashboards, alerts, purges (a pilot blocker in B12's view)
-- **Alongside, own session:** triage of drop-frontend's 17 proposed contract requests (BACKLOG §4) — read-only,
-  no code or gate; leaves `contracts/` alone while B16 holds the version bump
-- **Your asks:** commit the board tooling and B16's spec to `main`; B16 D1, D2, D4, the ADR-018 doc change and
-  the split; open the SMS provider account and register the sender ID (takes days)
-- **Owed before launch:** BACKLOG §3 — B09l perf (before paid bidding), B12 chaos rerun, runbook review, load at
-  size, the 200 bids/s call
-- **Waiting on others:** SMS sender ID → B16b; drop-frontend's login screen (from B16's contract) → the demo;
-  Ethio Telecom and telebirr → the parked phase-2 tasks
+- **Next:** [B17](B17/spec.md) — the V2 contract 0.13.0, contract only (L, ~2.5 h + gates). Unblocks drop-frontend's V0
+  and every V2 task. Proposed split: the contract first; the ADR-018–021 drafts as B17a, doc-only, alongside.
+- **Then:**
+  - **M1, phone login (checked backend-only):** [B18](B18/spec.md) config, CORS, server time; [B16](B16/spec.md) phone
+    login (L, split at scope), then [B16a](B16a/spec.md) demo money, [B16b](B16b/spec.md) AfroMessage (needs your account).
+  - **M2, the first phone demo:** [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md), never
+    beside each other or another bid-path or engine task (`make perf AB=main`). B21 lands with drop-frontend's V5, B26's golden with V5a.
+  - **M3, V2 complete:** [B22](B22/spec.md) → [B25](B25/spec.md), [B23](B23/spec.md), [B24](B24/spec.md).
+  - **Before the pilot:** [B12a](B12a/spec.md) metrics and alerts; [B12b](B12b/spec.md) security, its rate limits now
+    with the OTP routes (after B16); [B12c](B12c/spec.md) money and capacity (after B25: its refund trigger changes).
+- **Alongside, own session:** none while B17 holds `contracts/`. Then B18 or B16 beside B19 (other modules); risk: each
+  patch-bumps `info.version` and B16/B19 both add migration 0013: merge in order, one `make verify` at a time.
+- **Your asks:** open the AfroMessage
+  account, register the sender ID, ask [sms-providers.md](../sms-providers.md)'s last questions → B16b; O13's blocked words → B16
+- **Owed before launch:** BACKLOG §3 — B09l perf (before paid bidding), B12 chaos rerun, runbook review, load at size,
+  the 200 bids/s call; safer play again before real money (P5); B16 D1/D4 after the demo (P4); B21's knee if skipped
+- **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's V5 / V5a → M2 (with B21 / B26); Ethio Telecom
+  and telebirr → the parked phase-2 tasks, and safer play (P5)
 
 ## Parked
 
@@ -50,3 +56,5 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
 - [B09f](B09f/spec.md), [B09i](B09i/spec.md), [B09k](B09k/spec.md), [B09m](B09m/spec.md) — deferred: telebirr
   payments are phase 2, after Ethio Telecom accepts the proposal and the demo, the owner, 23 Nov 2026
   (confirmed 25 Nov 2026). `TOPUP_ENABLED` stays OFF.
+- The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3).
+  No drop `kind`, eligibility, `starterDrop` config, Home card or airtime prize in phase 1.
