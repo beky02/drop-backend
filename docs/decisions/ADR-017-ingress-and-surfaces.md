@@ -16,8 +16,9 @@ database failover answered every in-flight request with 500.
    real nginx in front of real API processes. Whatever load balancer production ends up with must pass the same
    checks (`infra/deploy/nginx/README.md` lists them).
    - Public: deny by default, an allowlist of public prefixes on the normalised path, 400 for an encoded `/`,
-     `.`, `\` or NUL, for `//`, or for a `.` or `..` segment in the path (nginx matches the normalised path
-     but forwards the path as sent: only a path normalising wouldn't change may pass); bodies up to 16 KiB
+     `.`, `\` or NUL, for `//`, for a `.` or `..` segment, or for a `#` in the path (nginx matches the
+     normalised path but forwards the path as sent: only a path normalising wouldn't change may pass); bodies up
+     to 16 KiB
      (8 KiB on the webhook); `X-Forwarded-For` set to the peer's address (a client's own `X-Forwarded-For`,
      `Forwarded` and `X-Real-IP` dropped) and `X-Request-ID` to the edge's own; the WebSocket upgrade on
      `/v1/live` with a 60 s read timeout and a per-address cap on sockets; a per-address limit on public

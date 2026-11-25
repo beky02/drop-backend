@@ -12,7 +12,8 @@ Rules (CLAUDE.md 2, 3):
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+import ssl
+from collections.abc import AsyncIterator, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -21,7 +22,6 @@ from typing import Any, Final
 
 import asyncpg
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
@@ -153,30 +153,30 @@ def _connection_ended(exc: BaseException) -> bool:
     return isinstance(exc, OSError)
 
 
-def _connector(
-    url: str, server_settings: Mapping[str, str] | None, timeout_s: float
-) -> Callable[[], Awaitable[Any]]:
-    """The engine's connect (`async_creator`): asyncpg's, with a connect timeout, and its failures to reach
-    the server raised as `DatabaseUnreachableError`. SQLAlchemy applies no URL or `connect_args` to a
-    creator, so the URL's parts and query (e.g. `ssl`) are passed here as its asyncpg dialect passes them."""
-    parsed = make_url(url)
-    options: dict[str, Any] = {**parsed.translate_connect_args(username="user"), **parsed.query}
-    if "port" in options:
-        options["port"] = int(options["port"])
-    if server_settings:
-        options["server_settings"] = dict(server_settings)
-
-    async def connect() -> Any:
-        try:
-            return await asyncpg.connect(**options, timeout=timeout_s)
-        except (OSError, TimeoutError) as exc:  # refused, reset, unreachable, DNS, TLS, "Multiple exceptions"
+async def _connect_or_unreachable(*args: Any, **kwargs: Any) -> Any:
+    """asyncpg's connect as SQLAlchemy's asyncpg dialect calls it (`async_creator_fn`): with the URL as the
+    dialect parses it (several hosts, the query) and the adapter's own options (`prepared_statement_*`) taken
+    out. A failure to reach the server comes out as `DatabaseUnreachableError` (B12 D5: a 503). A certificate
+    the client refuses is configuration, not an outage: it stays an error (a 500, which reaches Sentry)."""
+    try:
+        return await asyncpg.connect(*args, **kwargs)
+    except ssl.SSLCertVerificationError:
+        raise
+    except (OSError, TimeoutError) as exc:  # refused, reset, unreachable, DNS, TLS EOF, "Multiple exceptions"
+        raise DatabaseUnreachableError(type(exc).__name__) from exc
+    except asyncpg.PostgresError as exc:
+        if getattr(exc, "sqlstate", None) in _CONNECT_REFUSED:
             raise DatabaseUnreachableError(type(exc).__name__) from exc
-        except asyncpg.PostgresError as exc:
-            if getattr(exc, "sqlstate", None) in _CONNECT_REFUSED:
-                raise DatabaseUnreachableError(type(exc).__name__) from exc
-            raise
+        raise
 
-    return connect
+
+def connect_args(server_settings: Mapping[str, str] | None, timeout_s: float) -> dict[str, Any]:
+    """What `create_engine` adds to the URL's own arguments: the marking connect, its timeout (asyncpg's
+    `timeout`) and the session's settings."""
+    args: dict[str, Any] = {"async_creator_fn": _connect_or_unreachable, "timeout": timeout_s}
+    if server_settings:
+        args["server_settings"] = dict(server_settings)
+    return args
 
 
 _engine: AsyncEngine | None = None
@@ -203,7 +203,7 @@ def create_engine(
         pool_pre_ping=True,
         isolation_level="READ COMMITTED",
         hide_parameters=True,  # rule 11: bound values (MSISDNs, names) never appear in error messages or logs
-        async_creator=_connector(url, server_settings, connect_timeout),
+        connect_args=connect_args(server_settings, connect_timeout),
     )
 
 

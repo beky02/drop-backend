@@ -54,6 +54,15 @@ def test_the_runs_own_secrets_are_found_however_written(text: str) -> None:
     assert scan_text(text, known=Known.of([REFRESH])) == ["secret"]
 
 
+def test_a_leak_from_the_middle_or_the_end_is_found() -> None:
+    """B12 security re-review L6: any 31 characters of a part contain one of its indexed windows."""
+    token = "Ab3_" * 16  # 64 characters, one part
+    known = Known.of([token])
+    assert scan_text(f"mid {token[20:51]} leak", known=known) == ["secret"]
+    assert scan_text(f"tail {token[-16:]}", known=known) == ["secret"]
+    assert scan_text(f"short {token[20:35]}", known=known) == []  # 15 characters: below the window
+
+
 def test_a_jwt_is_found_by_each_of_its_segments() -> None:
     known = Known.of([TOKEN])
     for segment in TOKEN.split("."):

@@ -163,6 +163,11 @@ def test_admin_paths_never_pass_the_public_ingress(edge: Edge, path: str, method
         "/v1/drops/.",
         "/v1/drops/..",
         "/v1/drops/..?status=live",
+        # B12 security re-review L2: nginx ends the path at a "#" when it normalises; uvicorn drops the
+        # fragment, so `/v1/me/x/..#` would reach the API as `/v1/me/x/..`
+        "/v1/me/x/..#",
+        "/v1/drops#x",
+        "/v1/drops#?/../x",
     ],
 )
 def test_encoded_separators_double_slashes_and_dot_segments_are_400(edge: Edge, path: str) -> None:
@@ -212,11 +217,53 @@ def test_the_edge_sets_the_forwarding_headers_itself(edge: Edge) -> None:
     client's address (set, not appended: uvicorn would take the right-most hop of an appended one, so the
     login-limit tests can't tell), `Forwarded` and `X-Real-IP` are gone, and the request id is the edge's."""
     seen = edge.probe_headers
-    assert seen["x-forwarded-for"] == edge.host_address
+    assert seen["x-forwarded-for"] == [edge.host_address]  # exactly one, exactly the client's address
     assert "forwarded" not in seen
     assert "x-real-ip" not in seen
-    assert seen["x-request-id"] != FORGED["X-Request-ID"]
-    assert re.fullmatch(r"[0-9a-f]{32}", seen["x-request-id"])
+    assert len(seen["x-request-id"]) == 1
+    assert seen["x-request-id"] != [FORGED["X-Request-ID"]]
+    assert re.fullmatch(r"[0-9a-f]{32}", seen["x-request-id"][0])
+
+
+FORWARDING = (
+    "proxy_set_header X-Forwarded-For $remote_addr;",
+    'proxy_set_header Forwarded "";',
+    'proxy_set_header X-Real-IP "";',
+    "proxy_set_header X-Request-ID $request_id;",
+)
+
+
+@pytest.mark.parametrize("snippet", ["proxy_api.conf", "proxy_admin.conf", "proxy_live.conf"])
+def test_every_proxy_snippet_sets_the_forwarding_headers(snippet: str) -> None:
+    """The probe above goes through `proxy_api.conf`; the admin and live snippets must set the same headers
+    (B12 security re-review L7): a config check, so a regression there can't pass unseen."""
+    text = (NGINX_DIR / "drop" / snippet).read_text()
+    lines = {line.split("#", 1)[0].strip() for line in text.splitlines()}  # a directive, without its comment
+    assert set(FORWARDING) <= lines
+    assert not any("proxy_add_x_forwarded_for" in line for line in lines)  # set, never appended
+
+
+def _logged(edge: Edge, needle: str) -> str:
+    """nginx's access line holding `needle`, sleep-paced while docker passes the log on."""
+    for _ in range(50):
+        line = next((ln for ln in edge.nginx_logs().splitlines() if needle in ln), None)
+        if line is not None:
+            return line
+        time.sleep(0.1)
+    raise AssertionError(f"nginx logged no line with {needle!r}")
+
+
+def test_the_access_log_keeps_the_path_as_sent_and_never_the_query(fresh: Edge) -> None:
+    """B12 security re-review L4: a refused spelling is logged as it came (not as /_drop/400), and the query
+    (where a WebSocket ticket travels) is cut off, also after an encoded or odd path."""
+    marker = uuid.uuid4().hex
+    assert fresh.request("GET", f"/v1/admin/{marker}/../drops").status == 400
+    assert f'"GET /v1/admin/{marker}/../drops"' in _logged(fresh, marker)
+    other = uuid.uuid4().hex
+    fresh.request("GET", f"/v1/drops/{other}?ticket=secret-{other}")
+    line = _logged(fresh, other)
+    assert f'"GET /v1/drops/{other}"' in line
+    assert "ticket" not in line and "?" not in line
 
 
 def test_the_request_id_is_the_edges(fresh: Edge) -> None:
@@ -305,6 +352,14 @@ def test_websocket_upgrade_through_the_ingress(fresh: Edge) -> None:
         while (message := json.loads(socket.recv(timeout=10)))["type"] != "pong":
             pass
         assert message["t0"] == 1
+
+
+def test_the_live_location_logs_emerg_only() -> None:
+    """B12 security re-review L1: on `/v1/live` an error line quotes the request, `?ticket=…` included, and
+    so do the ALERT lines of a socket flood: only EMERG is logged there."""
+    text = (NGINX_DIR / "templates" / "drop-public.conf.template").read_text()
+    live = text.split("location = /v1/live {", 1)[1].split("\n    }", 1)[0]  # to the location's own brace
+    assert "error_log /var/log/nginx/error.log emerg;" in live
 
 
 def test_read_timeout_is_above_the_websocket_ping() -> None:

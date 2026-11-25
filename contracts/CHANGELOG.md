@@ -6,9 +6,11 @@ reached answers 503 instead of 500; in staging and production the admin endpoint
 the answers the ingress gives itself are written down, and the three public log reads declare their 429. No route,
 schema or `ErrorCode` changed.
 **Frontend:** this version may be synced. **Mini-app:** nothing to change, as long as its public-log reads handle a
-429 like any other (now declared there). **Admin console:** in staging and production, use the admin ingress's base
-URL (below). **Coming from 0.5.0** (the last sync): read 0.6.0 to 0.12.2, and where two entries differ the newer
-wins.
+429 like any other (now declared there; the limit is per client address, so users behind one carrier NAT address
+share it: back off, and keep the live view on the socket's snapshot). **Admin console:** in staging and
+production, send `/admin/*` to the admin ingress's base URL (per environment, from ops) and everything else to
+the public one: the admin ingress answers 404 to any other path, and 403 to an address outside its allowlist
+(below). **Coming from 0.5.0** (the last sync): read 0.6.0 to 0.12.2, and where two entries differ the newer wins.
 
 **Changed**
 - **Any operation, 503 (was 500):** a request that can't reach the database for a moment (a refused or lost
@@ -24,15 +26,18 @@ wins.
   answer to retry with the same key). `POST /auth/refresh` keeps its own rule: after a 500, log in again.
 - **Admin endpoints:** in staging and production they are served only by the admin ingress (an address of its own,
   through the VPN or an IP allowlist; ADR-010 already put them behind it). On the public address every `/admin/*`
-  path answers 404 `NOT_FOUND`. **Admin console:** use the admin ingress's base URL there. Locally one process
-  still serves every path.
+  path answers 404 `NOT_FOUND`. The admin ingress serves `/admin/*` only (any other path: 404) and answers 403
+  `FORBIDDEN`, without `detail`, to an address outside its allowlist. **Admin console:** `/admin/*` to the admin
+  ingress's base URL, everything else to the public one. Locally one process still serves every path.
 
 **Added (documented, not new behaviour of the API)**
-- **The ingress's own answers** (conventions): 400 `VALIDATION` for an encoded `/`, `.`, `\` or NUL, `//`, or a `.`
-  or `..` segment in the path; 404 `NOT_FOUND` for a path it doesn't serve; 413 `VALIDATION` for a body over 16 KiB
-  (8 KiB on the webhook); 403 `FORBIDDEN` for a webhook from an unknown sender; 429 `RATE_LIMITED` with
-  `Retry-After`. All problem+json with `Cache-Control: no-store`. A 502 or 504 from the ingress has no problem body:
-  a lost answer.
+- **The ingress's own answers** (conventions): 400 `VALIDATION` for an encoded `/`, `.`, `\` or NUL, `//`, a `.`
+  or `..` segment, or a `#` in the path; 404 `NOT_FOUND` for a path it doesn't serve; 413 `VALIDATION` for a body
+  over 16 KiB
+  (8 KiB on the webhook, 64 KiB on the admin ingress); 403 `FORBIDDEN` for a webhook from an unknown sender or for
+  the admin ingress from outside its allowlist; 429 `RATE_LIMITED` with `Retry-After`. All problem+json with
+  `Cache-Control: no-store`. Its 502 and 504, and its 400 or 414 for a request line or header too long to read,
+  are nginx's own pages without a problem body or `Cache-Control`: a 502 or 504 is a lost answer.
 - **429 on the public log reads:** `GET /drops/{dropId}/bids`, `GET /public/drops/{dropId}/log.csv` and
   `GET /public/hash/daily/{date}` are limited per client address at the ingress (Rate limits) and now declare the
   429: retry after `Retry-After`.

@@ -33,6 +33,23 @@ credentials, the admin checklist, and a written secrets policy. Before any publi
   what a leaked key needs (the JWT, admin, merchant and telebirr keys; `RATE_LIMIT_KEY_SECRET`; Redis and database
   passwords). A document, plus the startup refusals that already exist (listed).
 - **CI** (B01 follow-up): pin every GitHub Action to a commit SHA.
+- **From the B12 re-reviews (security), left for this task:**
+  - the admin listener answers before it checks the source (`return`/`rewrite` run before `allow`/`deny`),
+    and its problem+json types name DROP: a `geo` map and `return 444` first for an address outside the
+    allowlist (contract: its 403 becomes a closed connection);
+  - the load harness's PII scan doesn't know every secret it handed out: the viewers' tickets, the signup
+    clients' tokens and S4's admin tokens (have each client write what it received to a 0600 file `scrub()`
+    deletes); it searches no personal data but phone numbers (the mock's names, open ids, dates of birth); a
+    national number written with separators and no prefix slips past it; the Postgres and Redis container
+    logs of load and chaos runs aren't scanned;
+  - the forwarding headers are probed through `proxy_api.conf` only (the admin and live snippets have a config
+    check): probe them too;
+  - the ticket travels in the `/v1/live` URL: move it out (e.g. `Sec-WebSocket-Protocol`), so no log line can
+    ever carry it.
+- **The ingress's last HTML answers** (B12 contract re-review N3): a request line or header too long to read
+  gets nginx's own 414 or 400 page (494 inside), and its 502/504 pages carry no `Cache-Control`. Map 414 and
+  494 to the problem+json 400 (`error_page 414 494 =400 /_drop/400;` in `infra/deploy/nginx/drop/problems.conf`),
+  with an ingress test each, and update the contract's ingress convention.
 - **Caching the immutable public reads** (B11 follow-up 4): a finished drop's `log.csv` and a sealed daily root
   never change; caching them needs the contract's `Cache-Control: no-store` rule changed (contract first). B12
   added the per-address limit at the edge.

@@ -170,12 +170,16 @@ async def _handle_http(_: Request, exc: Exception) -> JSONResponse:
 
 
 def safe_error_fields(exc: BaseException) -> dict[str, Any]:
-    """What may be logged about an unexpected error (rule 11): its type, SQLSTATE, constraint and where it
-    happened. Never its message: driver errors carry row data ("Failing row contains (…)", "Key (…)=(…)")
-    and validation errors carry inputs, which the phone-number redaction can't recognise as PII."""
+    """What may be logged about an unexpected error (rule 11): its type, the type of the error it wraps
+    (`cause`: e.g. what a `DatabaseUnreachableError` couldn't get past, a refused connection or a DNS
+    failure), SQLSTATE, constraint and where it happened. Never a message: driver errors carry row data
+    ("Failing row contains (…)", "Key (…)=(…)") and validation errors carry inputs, which the phone-number
+    redaction can't recognise as PII."""
     frames = traceback.extract_tb(exc.__traceback__)[-12:]
+    cause = exc.__cause__
     return {
         "exc_type": type(exc).__name__,
+        "cause": None if cause is None else type(cause).__name__,
         "sqlstate": sqlstate_of(exc),
         "constraint": constraint_of(exc),
         "frames": [f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in frames],

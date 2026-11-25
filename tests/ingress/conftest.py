@@ -84,7 +84,7 @@ class Edge:
     nginx_peer: str  # the address the API sees nginx's traffic come from
     host_address: str  # the address nginx sees this test process's requests come from
     rendered: Path  # the snippets nginx includes (a copy the test may change)
-    probe_headers: dict[str, str]  # what a process behind nginx got for a request carrying FORGED
+    probe_headers: dict[str, list[str]]  # what a process behind nginx got for a request carrying FORGED
     secrets: set[str] = field(default_factory=set)  # every token, ticket and code the tests handed out
     phones: set[str] = field(default_factory=set)  # every number the tests logged in with
 
@@ -149,10 +149,13 @@ def container_logs(container: DockerContainer) -> str:
 
 
 class _Probe(BaseHTTPRequestHandler):
-    seen: ClassVar[list[tuple[str, dict[str, str]]]] = []
+    seen: ClassVar[list[tuple[str, dict[str, list[str]]]]] = []
 
     def do_GET(self) -> None:
-        type(self).seen.append((self.client_address[0], {k.lower(): v for k, v in self.headers.items()}))
+        headers: dict[str, list[str]] = {}
+        for name, value in self.headers.items():  # every copy of a repeated header, so a test can count them
+            headers.setdefault(name.lower(), []).append(value)
+        type(self).seen.append((self.client_address[0], headers))
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()

@@ -197,6 +197,8 @@ class Run:
     load: list[float] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     died: list[str] = field(default_factory=list)  # processes gone at the end that the test didn't kill
+    shutdown: list[str] = field(default_factory=list)  # processes that hung or crashed when stopped
+    sample_misses: int = 0  # sampler rounds that couldn't reach the database (a failover)
     figures: dict[str, Any] = field(default_factory=dict)
 
     # ---------------------------------------------------------------- the steps
@@ -262,7 +264,8 @@ class Run:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # a bid config holds tokens
         with os.fdopen(fd, "w") as config_file:
             config_file.write(json.dumps(config))
-        log = (self.rig.work / f"{name}.out").open("wb")
+        out = os.open(self.rig.work / f"{name}.out", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        log = os.fdopen(out, "wb")
         env = {
             "PATH": os.environ.get("PATH", ""),
             "HOME": os.environ.get("HOME", ""),
@@ -364,27 +367,30 @@ class Run:
         last_ps = last_queue = 0.0
         while not stop.is_set():
             t = time.monotonic()
-            async with self.rig.admin.connect() as conn:  # a new transaction each time: a fresh view
-                if self.scenario.signup_rate:
-                    rows = await conn.execute(
-                        text(
-                            "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
-                            "AND classid = :hi AND objid = :lo AND objsubid = 1"
-                        ),
-                        {"hi": AUDIT_KEY_HI, "lo": AUDIT_KEY_LO},
-                    )
-                    now_waiting = {int(pid) for (pid,) in rows}
-                    self.audit_waiters_max = max(self.audit_waiters_max, len(now_waiting))
-                    for pid in now_waiting - waiting.keys():
-                        waiting[pid] = t
-                    for pid in set(waiting) - now_waiting:
-                        self.audit_waits_ms.append((t - waiting.pop(pid)) * 1000)
-                if t - last_queue >= 0.1:
-                    last_queue = t
-                    queue = await conn.execute(
-                        text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'")
-                    )
-                    self.lock_queue.append(int(queue.scalar_one()))
+            try:
+                async with self.rig.admin.connect() as conn:  # a new transaction each time: a fresh view
+                    if self.scenario.signup_rate:
+                        rows = await conn.execute(
+                            text(
+                                "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+                                "AND classid = :hi AND objid = :lo AND objsubid = 1"
+                            ),
+                            {"hi": AUDIT_KEY_HI, "lo": AUDIT_KEY_LO},
+                        )
+                        now_waiting = {int(pid) for (pid,) in rows}
+                        self.audit_waiters_max = max(self.audit_waiters_max, len(now_waiting))
+                        for pid in now_waiting - waiting.keys():
+                            waiting[pid] = t
+                        for pid in set(waiting) - now_waiting:
+                            self.audit_waits_ms.append((t - waiting.pop(pid)) * 1000)
+                    if t - last_queue >= 0.1:
+                        last_queue = t
+                        queue = await conn.execute(
+                            text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'")
+                        )
+                        self.lock_queue.append(int(queue.scalar_one()))
+            except Exception:  # the database is away (C3's failover): count the round, keep sampling the rest
+                self.sample_misses += 1
             if t - last_ps >= 5:
                 last_ps = t
                 self._ps(pids)
@@ -514,9 +520,10 @@ class Run:
         return sum(o for o, _ in self.offsets) / len(self.offsets) if self.offsets else 0.0
 
     def close_stack(self) -> None:
-        """Stops the processes, first noting any that died during the run without the test killing it."""
+        """Stops the processes, first noting any that died during the run without the test killing it, then
+        any that hung on SIGTERM or exited badly when stopped (`Stack.close`)."""
         self.died = sorted(p.name for p in self.stack.procs if not p.alive() and not p.killed)
-        self.stack.close()
+        self.shutdown = self.stack.close()
 
     def commit_unknown_ids(self) -> set[str]:
         """Request ids of the APIs' `db_commit_outcome_unknown` lines: the 500 contract 0.12.2 prescribes
@@ -648,6 +655,7 @@ class Run:
                 name: round(max(r for _, r in series), 1) for name, series in sorted(self.cpu.items())
             },
             "load_avg": {"max": max(self.load, default=0.0), "first": self.load[0] if self.load else None},
+            "sample_misses": self.sample_misses,
             "clock": {
                 "offsets_ms": [round(o, 2) for o, _ in self.offsets],
                 "rtt_ms": [round(r, 2) for _, r in self.offsets],
@@ -700,6 +708,8 @@ class Run:
             problems.append(f"{sum(unanswered.values())} bid requests got no answer: {dict(unanswered)}")
         if self.died:
             problems.append(f"processes died that the test didn't kill: {self.died}")
+        if self.shutdown:
+            problems.append(f"processes that didn't stop cleanly: {self.shutdown}")
         unhandled = self._unhandled()
         if unhandled:
             problems.append(f"{unhandled} unhandled_exception lines that no lost COMMIT explains")
@@ -751,13 +761,22 @@ class Run:
             if len(answers) > 1 and row is not None and status in (201, 409):
                 # stored before the first retry was sent: the first try committed and the retry got its answer
                 replays += row.received_host_ms < answers[1]["at"] * 1000
+        undecided = sum(
+            1
+            for answers in by_key.values()
+            if any(unsure(a) for a in answers) and answers[-1]["status"] not in (201, 409)
+        )
         bids = self.figures.setdefault("bids", {})
         bids["retried_with_the_same_key"] = sum(1 for answers in by_key.values() if len(answers) > 1)
         bids["replays"] = replays
-        return [
+        bids["undecided_after_a_maybe"] = undecided
+        problems = [
             f"{n} bid answers '{kind}' disagree with what bid_attempts stored for their key"
             for kind, n in sorted(wrong.items())
         ]
+        if undecided:  # B12 re-reviews M1: what may have committed must end decided, so it is checked above
+            problems.append(f"{undecided} bids that may have committed never got a decision for their key")
+        return problems
 
     def _unhandled(self) -> int:
         """`unhandled_exception` lines (the 500 handler's) in any process's log, but a lost COMMIT's."""

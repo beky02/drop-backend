@@ -8,6 +8,7 @@ routing, and the routes that do run fail on validation or on the admin token fir
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from typing import Any
 
@@ -21,6 +22,7 @@ from app.entrypoints.api import AppResources, create_app
 from app.modules.auth.interface import load_jwt_keys
 from app.shared.config import Env, Settings
 from app.shared.db import create_engine
+from app.shared.logging import WebSocketRequestLineFilter
 from tests._keys import APP_ID, KeySet, mock_telebirr
 
 ADMIN_SPELLINGS = (
@@ -118,6 +120,15 @@ def test_a_process_logs_the_surface_it_serves(telebirr_keys: KeySet, surface: st
     assert [(line["surface"], line["version"]) for line in started] == [(surface, "0.12.2")]
 
 
+def test_the_api_drops_uvicorns_websocket_request_lines(telebirr_keys: KeySet) -> None:
+    """B12 security re-review L3: a refused WebSocket makes uvicorn log `<ip> - "WebSocket <path?query>"` on
+    `uvicorn.error`, a ticket included; the API drops those lines as the gateway does."""
+    logger = logging.getLogger("uvicorn.error")
+    logger.filters = [f for f in logger.filters if not isinstance(f, WebSocketRequestLineFilter)]
+    create_app(_settings(telebirr_keys, api_surface="public"), resources=_resources(telebirr_keys))
+    assert any(isinstance(f, WebSocketRequestLineFilter) for f in logger.filters)
+
+
 @pytest.mark.parametrize("path", PUBLIC_PATHS)
 def test_an_admin_process_serves_nothing_public(client_for: Any, path: str) -> None:
     client = client_for("admin")
@@ -178,13 +189,14 @@ async def _through(guard_cls: Any, scope: dict[str, Any], **kwargs: Any) -> tupl
 
 
 def _scope(path: str, *, root_path: str = "", raw: bytes | None = None, kind: str = "http") -> dict[str, Any]:
-    """As uvicorn builds it: `path` is `root_path` + the decoded target, `raw_path` the target as sent."""
+    """As uvicorn 0.54 builds it (`h11_impl.py`): `path` is `root_path` + the decoded target, and `raw_path`
+    is `root_path` + the target as sent."""
     target = path[len(root_path) :] if root_path else path
     return {
         "type": kind,
         "path": path,
         "root_path": root_path,
-        "raw_path": raw if raw is not None else target.encode(),
+        "raw_path": root_path.encode() + (raw if raw is not None else target.encode()),
         "method": "GET",
         "headers": [],
     }
@@ -207,13 +219,17 @@ async def test_a_root_path_hides_nothing_from_the_surface_guard(surface: str) ->
         assert reached == {"admin": True, "public": False, "health": True}
 
 
-async def test_a_root_path_hides_no_encoded_admin_path_from_the_raw_path_guard() -> None:
+async def test_under_a_root_path_the_raw_path_guard_refuses_every_admin_path() -> None:
+    """uvicorn puts `root_path` in front of `raw_path` too, so no raw path equals the route path: every
+    guarded path is refused, the plain spelling included. That fails closed, and loudly (an admin process
+    would answer 404 to everything); no deployment uses a root_path (B12 security re-review L7)."""
     from app.entrypoints.api import RawPathGuard
 
     encoded = _scope("/api/v1/admin/drops", root_path="/api", raw=b"/v1/%61dmin/drops")
     plain = _scope("/api/v1/admin/drops", root_path="/api")
     assert (await _through(RawPathGuard, encoded))[0] is False
-    assert (await _through(RawPathGuard, plain))[0] is True
+    assert (await _through(RawPathGuard, plain))[0] is False
+    assert (await _through(RawPathGuard, _scope("/v1/admin/drops")))[0] is True  # without one: served
 
 
 @pytest.mark.parametrize("surface", ["public", "admin"])

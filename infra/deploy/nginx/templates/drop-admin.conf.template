@@ -5,8 +5,11 @@
 #   DROP_ADMIN_LISTEN       e.g. "443 ssl" on the VPN-only address (with drop/tls_admin.conf), "8081" in the tests
 #   DROP_API_ADMIN_SERVERS  "server 10.0.0.9:8000;"
 
-log_format drop_admin '$remote_addr [$time_iso8601] "$request_method $uri" $status $body_bytes_sent '
-                      '$request_time $request_id';
+map $request_uri $drop_admin_path {  # as drop-public.conf.template's: the path as sent, no query
+    "~^([^?#]*)" $1;
+}
+log_format drop_admin '$remote_addr [$time_iso8601] "$request_method $drop_admin_path" $status '
+                      '$body_bytes_sent $request_time $request_id';
 
 upstream drop_api_admin {
     ${DROP_API_ADMIN_SERVERS}
@@ -27,7 +30,7 @@ server {
     merge_slashes off;
     include /etc/nginx/drop/admin_sources.conf;  # the VPN's or the office's addresses (TDD §8.2), else 403
 
-    if ($request_uri ~* "^[^?]*(%2f|%2e|%5c|%00|//|/\.\.?(/|\?|$))") {  # as on the public listener
+    if ($request_uri ~* "^[^?]*(%2f|%2e|%5c|%00|//|#|/\.\.?(/|\?|$))") {  # as on the public listener
         rewrite ^ /_drop/400? last;
     }
 

@@ -49,11 +49,11 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
 1. **Deny by default.** Serve only the public prefixes (`/v1/auth/telebirr`, `/v1/auth/refresh`, `/v1/me`,
    `/v1/drops`, `/v1/wallet`, `/v1/awards/`, `/v1/support/cases`, `/v1/public/`, `/v1/live/ticket`, `/v1/live`,
    `/v1/webhooks/telebirr/payment`), matched on the **normalised** path. `/v1/admin` is never one of them.
-2. **Refuse** an encoded `/`, `.`, `\` or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, and a `.` or `..`
-   segment, in the path: 400. An LB that matches on the normalised path but forwards the path as sent (nginx
-   does) would otherwise let `/v1/admin/../drops` through as `/v1/drops`, a spelling the API routes for
-   itself. Then the API only ever sees the spelling the ingress matched (B05 and B12 security reviews, M1).
-   Here the refusal is logged as `/_drop/400`.
+2. **Refuse** an encoded `/`, `.`, `\` or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, a `.` or `..`
+   segment, and a `#`, in the path: 400. An LB that matches on the normalised path but forwards the path as
+   sent (nginx does) would otherwise let `/v1/admin/../drops` through as `/v1/drops`, a spelling the API routes
+   for itself; nginx also ends the path at a `#` when it normalises, while uvicorn drops the fragment. Then the
+   API only ever sees the spelling the ingress matched (B05 and B12 security reviews).
 3. **Body limits:** 16 KiB public (the largest body is a 2,000-character support case), 8 KiB on the webhook
    (`WEBHOOK_MAX_BODY_BYTES`), 64 KiB admin.
 4. **Set** `X-Forwarded-For` to the client's address; drop the client's own `X-Forwarded-For`, `Forwarded` and
@@ -66,9 +66,9 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
 7. **The webhook path** takes telebirr's addresses only.
 8. **The admin ingress** is a listener of its own (VPN or an IP allowlist, TDD §8.2) that serves `/v1/admin/*`
    only, to `API_SURFACE=admin` processes only.
-9. **No query strings in its logs** (`?ticket=…` is a secret); the access log here uses `$uri`, and `/v1/live`
-   logs upstream errors at `crit` only (those lines quote the request). No other server or log format of the
-   image may stay active.
+9. **No query strings in its logs** (`?ticket=…` is a secret): the access log here holds the path as sent, cut
+   at `?` and `#` (so a refused spelling is logged as it came), and `/v1/live` logs at `emerg` only (its error
+   and ALERT lines quote the request). No other server or log format of the image may stay active.
 10. **Its own answers are the contract's:** problem+json (`code` `VALIDATION`, `FORBIDDEN`, `NOT_FOUND`,
     `RATE_LIMITED`), `Cache-Control: no-store`, and a 429 carries `Retry-After` (contract: Rate limits).
 11. **Keep-alive to the API shorter than uvicorn's** (5 s): 4 s here. Else the LB can send a request on a

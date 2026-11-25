@@ -8,8 +8,9 @@
   (round-robin over the drops), sent as `POST /drops/{id}/bids` with its own Idempotency-Key and its next
   `expectedBidNumber`. A bidder bids at most 10 times and never twice at once. An answer that may have
   committed (a 500, or one lost after the request left) is retried with the **same** key, as the contract
-  says, up to 3 times until one decides (201 or 409). At most `in_flight` requests at once: an arrival
-  beyond that is shed and counted, so the client never queues what the server can't take.
+  says, until one decides (201 or 409) or 30 s have passed (past a failover's outage); a bidder left
+  undecided bids no more. At most `in_flight` requests at once: an arrival beyond that is shed and counted,
+  so the client never queues what the server can't take.
 - `signups`: Poisson arrivals of new users: `POST /auth/telebirr` (the mock's `test-<msisdn>` code), then
   `POST /me/consent`. A 503 or 429 with `Retry-After` is retried after that delay, at most 3 times.
 
@@ -42,7 +43,7 @@ from tests.load._measure import poisson_offsets
 JSON = {"Content-Type": "application/json"}
 # before the request left the client: nothing was sent
 RETRYABLE_TRANSPORT = frozenset({"ConnectError", "ConnectTimeout", "PoolTimeout"})
-SAME_KEY_RETRIES = 3
+UNSURE_BUDGET_S = 30.0  # how long a key that may have committed is retried for its decision
 FINAL_409 = frozenset({"FEE_CHANGED", "NO_BIDS_LEFT", "INSUFFICIENT_FUNDS"})  # this bidder is done
 BACKOFF_S = (0.5, 1.0, 2.0, 4.0, 8.0)
 FINAL = frozenset({"AWARDED", "NO_WINNER", "CANCELLED", "POSTPONED", "CLOSED"})
@@ -309,8 +310,9 @@ async def run_bids(config: dict[str, Any]) -> None:
             record = await _bid(client, api, drop, bidder, address, started, key)
             records.append(record)
             maybe = unsure(record)
+            give_up = time.monotonic() + UNSURE_BUDGET_S
             retries = 0
-            while maybe and record["status"] not in (201, 409) and retries < SAME_KEY_RETRIES:
+            while maybe and record["status"] not in (201, 409) and time.monotonic() < give_up:
                 retries += 1  # it may have committed: the same key gets its stored answer, or a decision now
                 await asyncio.sleep(min(float(record.get("retry_after") or 1), 5.0))
                 record = await _bid(client, api, drop, bidder, address, started, key) | {"retry": retries}
@@ -321,7 +323,8 @@ async def run_bids(config: dict[str, Any]) -> None:
             elif status == 409 and code in FINAL_409:
                 return  # this bidder is done
             elif maybe and status != 409:
-                return  # still undecided and it may have committed: its bid number is unknown now
+                bidder.next_bid = 11  # undecided, may have committed: its number is unknown, so it retires
+                return
             elif status == 0 and code in RETRYABLE_TRANSPORT:
                 pass  # nothing was sent: try this bidder again later
             elif status not in (409, 429, 503):

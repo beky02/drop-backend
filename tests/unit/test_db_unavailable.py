@@ -26,7 +26,7 @@ from jsonschema import Draft202012Validator
 
 from app.shared import db
 from app.shared.config import Settings
-from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers
+from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers, safe_error_fields
 
 PHONE = "+251912345678"
 
@@ -309,12 +309,12 @@ def test_outside_a_scope_nothing_is_marked() -> None:
 async def test_the_connector_marks_what_reaching_the_database_failed_on(
     monkeypatch: pytest.MonkeyPatch, error: BaseException
 ) -> None:
-    async def fails(**_: Any) -> None:
+    async def fails(*_: Any, **__: Any) -> None:
         raise error
 
     monkeypatch.setattr(asyncpg, "connect", fails)
     with pytest.raises(db.DatabaseUnreachableError) as caught:
-        await db._connector("postgresql+asyncpg://u:p@localhost:1/d", None, 2.0)()
+        await db._connect_or_unreachable(host="localhost", port=1)
     assert caught.value.__cause__ is error
     assert db.unavailable(caught.value)
 
@@ -329,38 +329,91 @@ async def test_the_connector_tells_not_now_from_you_are_wrong(
     """57P03 and 53300 are "not now" (503); a bad password is a mistake to fix, not to retry (500)."""
     error = getattr(asyncpg.exceptions, name)("the server said no")
 
-    async def fails(**_: Any) -> None:
+    async def fails(*_: Any, **__: Any) -> None:
         raise error
 
     monkeypatch.setattr(asyncpg, "connect", fails)
     with pytest.raises(BaseException) as caught:
-        await db._connector("postgresql+asyncpg://u:p@localhost:1/d", None, 2.0)()
+        await db._connect_or_unreachable(host="localhost", port=1)
     assert isinstance(caught.value, db.DatabaseUnreachableError) is unreachable
     assert db.unavailable(caught.value) is unreachable
 
 
-async def test_the_connector_passes_the_url_and_settings_as_the_dialect_would(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_certificate_the_client_refuses_is_not_an_outage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B12 re-reviews: a CA bundle that doesn't fit after a rotation would otherwise be a 503 retried forever
+    with no alert. It stays an error: a 500, which reaches Sentry."""
+    error = ssl.SSLCertVerificationError(1, "certificate verify failed")
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(asyncpg, "connect", fails)
+    with pytest.raises(ssl.SSLCertVerificationError):
+        await db._connect_or_unreachable(host="db.internal", ssl="verify-full")
+    assert not db.unavailable(error)
+
+
+class _SeenError(Exception):
+    """Raised by the stand-in connect once it has seen its arguments."""
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        (
+            "postgresql+asyncpg://drop_app:s%40cret@db.internal:6543/drop?ssl=require",
+            {"host": "db.internal", "port": 6543, "user": "drop_app", "password": "s@cret", "ssl": "require"},
+        ),
+        (  # several hosts: asyncpg tries each (the old connector passed them on as one host name)
+            "postgresql+asyncpg://drop_app:pw@/drop?host=pg-a:5432&host=pg-b:5433",
+            {"host": ["pg-a", "pg-b"], "port": [5432, 5433], "user": "drop_app", "password": "pw"},
+        ),
+        (  # an option of SQLAlchemy's adapter, not asyncpg's: taken out before asyncpg sees it
+            "postgresql+asyncpg://drop_app:pw@db.internal/drop?prepared_statement_cache_size=0",
+            {"host": "db.internal", "user": "drop_app", "password": "pw"},
+        ),
+    ],
+)
+async def test_the_engine_connects_with_the_dialects_reading_of_the_url(
+    monkeypatch: pytest.MonkeyPatch, url: str, expected: dict[str, Any]
 ) -> None:
+    """B12 re-reviews: the URL is SQLAlchemy's to parse (`async_creator_fn`), so a URL that works with the
+    dialect works here; the engine only adds the connect timeout and the session's settings."""
     seen: dict[str, Any] = {}
 
-    async def connect(**kwargs: Any) -> str:
-        seen.update(kwargs)
-        return "conn"
+    async def connect(*args: Any, **kwargs: Any) -> None:
+        seen.update(kwargs, args=args)
+        raise _SeenError
 
     monkeypatch.setattr(asyncpg, "connect", connect)
-    url = "postgresql+asyncpg://drop_app:s%40cret@db.internal:6543/drop?ssl=require"
-    assert await db._connector(url, {"application_name": "x"}, 1.5)() == "conn"
+    engine = db.create_engine(url, server_settings={"application_name": "x"}, connect_timeout=1.5)
+    try:
+        with pytest.raises(_SeenError):
+            async with engine.connect():
+                pass
+    finally:
+        await engine.dispose()
     assert seen == {
-        "host": "db.internal",
-        "port": 6543,
-        "user": "drop_app",
-        "password": "s@cret",
+        **expected,
         "database": "drop",
-        "ssl": "require",
         "server_settings": {"application_name": "x"},
         "timeout": 1.5,
+        "args": (),
     }
+
+
+def test_the_log_names_what_an_unreachable_database_wrapped() -> None:
+    """B12 security re-review L8: a type name (safe to log, rule 11), so a refused connection and a DNS
+    failure read differently in `db_unavailable`."""
+    try:
+        try:
+            raise socket.gaierror(8, "nodename nor servname provided")
+        except OSError as exc:
+            raise db.DatabaseUnreachableError("gaierror") from exc
+    except db.DatabaseUnreachableError as wrapped:
+        fields = safe_error_fields(wrapped)
+    assert (fields["exc_type"], fields["cause"]) == ("DatabaseUnreachableError", "gaierror")
+    assert safe_error_fields(ValueError())["cause"] is None
 
 
 def test_the_connect_timeout_setting() -> None:

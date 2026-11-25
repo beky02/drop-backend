@@ -7,7 +7,8 @@ Dashboards and alert rules are B12a.
 
 ## Admin ingress (B05, ADR-010)
 
-The admin console and the mini-app share the API process. They don't share an ingress.
+The admin console and the mini-app share the API image, not a process (ADR-017: `API_SURFACE` = `public` or
+`admin` in staging and production), and not an ingress.
 
 | Ingress | Serves | Rules |
 |---|---|---|

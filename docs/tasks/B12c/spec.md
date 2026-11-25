@@ -33,12 +33,17 @@ From the B12 reviews (`docs/tasks/B12/report.md`, review tables), left for this 
 - **Two invariants:** `spend_counter_mismatch` (each user's `spend_counters` equal the spends that weren't
   refunded, on the Addis day and month they were charged to; S4 checks this query once, money review F6) and a
   drop's `deadline_at` equal to the `deadline_after` of its bid with `seq = last_seq` (an early close at a stale
-  deadline passes `close_time_wrong` today, which is true by construction; concurrency review L6).
+  deadline passes `close_time_wrong` today, which is true by construction; concurrency review L6). The second
+  skips drops without bids (`last_seq = 0`): the chaos harness makes LIVE drops whose deadline doesn't follow
+  from their start. The first must decide how a `DISPUTE_REFUND` counts: `refund_spend` gives room back only
+  for `ENTRY_FEE_REFUND` and `DROP_CANCEL_REFUND`, while S4's query lets any reversal give it back (latent: no
+  code books a dispute refund yet).
 - **A database that stops answering** (concurrency review M2): the API bounds the connect (2 s) but not a
   statement, so packets dropped without a reset hang a request until TCP gives up, past the ingress's 30 s (a
   504 with no problem body). Decide `command_timeout` (about 10 s, under the ingress's 30 s; a COMMIT that hits
   it is already "outcome unknown"), and add a black-hole mode to the chaos `Switch` (accept, then forward
-  nothing) with a C3 variant on it.
+  nothing) with a C3 variant on it. asyncpg's `command_timeout` raises a bare `TimeoutError` (from a statement
+  and from the pre-ping), and nothing maps that any more: mark it where it's raised, or it is a 500.
 - **A COMMIT that never left** (concurrency review L3): asyncpg's `InterfaceError('connection is closed')` before
   COMMIT is sent is "outcome unknown" (500) today, though it certainly didn't commit; it could be a 503. And test
   an in-flight COMMIT for real (a deferred trigger that sleeps, its backend terminated meanwhile): today only the
@@ -65,3 +70,7 @@ From the B12 reviews (`docs/tasks/B12/report.md`, review tables), left for this 
    batches (resumed, nothing refunded twice).
 3. The ETB 2,000 ceiling decision is written in an ADR, with a test of whatever it decides.
 4. The `FOR SHARE` line is measured, and bounded or documented.
+5. The two invariants (`spend_counter_mismatch`, the deadline at the last bid) exist, each with a test of the
+   forged state it catches, and `make invariants` is green on the seed and after `make load SCENARIO=s4`.
+6. Each item "from the B12 reviews" above is fixed with its test, or decided in writing in this task's report
+   (the worker's statement timeout during COMMIT, the dispute refund's limit room, the statement timeout).

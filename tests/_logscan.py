@@ -4,9 +4,11 @@ What counts as a hit, whatever the run:
 - a phone number in any spelling `app.shared.redaction.MSISDN_RE` knows (the app redacts these, so a hit is
   text that bypassed the redaction: a third-party logger, a print, nginx);
 - a JWT (`eyJ….….…`), an auth code of the telebirr mock (`test-2519…`), a `ticket=` that wasn't redacted;
-- any of `secrets`, the access and refresh tokens, tickets and auth codes the run itself handed out. Each is
-  found by the first 16 characters of each of its parts (a JWT's three segments), anywhere in a run of token
-  characters: one cut short, glued to other text or split at a `.` or `+` is found too;
+- any of `secrets`, the access and refresh tokens, tickets and auth codes the run itself handed out. Each part
+  of one (a JWT's three segments) is indexed by its first 16 characters, every 16th window after them and its
+  last 16, and looked for anywhere in a run of token characters: one cut short, glued to other text, split at
+  a `.` or `+`, or any 31 characters of it are found (a part shorter than 16 characters is left to the
+  patterns above);
 - any of `phones`, the numbers the run's users signed up with, in every spelling, the bare 9 digits included
   (`MSISDN_RE` leaves those alone: too many other numbers look like one);
 - a log that is missing or empty: a scan of nothing proves nothing.
@@ -55,8 +57,13 @@ class Known:
 
     @classmethod
     def of(cls, secrets: Iterable[str] = (), phones: Iterable[str] = ()) -> Known:
-        prefixes = {part[:WINDOW] for s in secrets for part in _PART.findall(s) if len(part) >= WINDOW}
-        return cls(frozenset(prefixes), frozenset(sp for number in phones for sp in spellings(number)))
+        windows: set[str] = set()
+        for secret in secrets:
+            for part in _PART.findall(secret):
+                if len(part) >= WINDOW:
+                    windows.update(part[i : i + WINDOW] for i in range(0, len(part) - WINDOW + 1, WINDOW))
+                    windows.add(part[-WINDOW:])
+        return cls(frozenset(windows), frozenset(sp for number in phones for sp in spellings(number)))
 
 
 def spellings(msisdn: str) -> set[str]:

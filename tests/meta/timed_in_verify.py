@@ -994,6 +994,9 @@ TIMED: dict[str, Timed] = {
     "tests/unit/test_db_unavailable.py::test_the_api_engine_bounds_its_pool_wait": Timed(
         "data", "B12 D5: reads the API engine's pool timeout; nothing waits"
     ),
+    "tests/unit/test_db_unavailable.py::test_the_engine_connects_with_the_dialects_reading_of_the_url": Timed(
+        "data", "B12 re-reviews: the connect timeout is a value the stand-in connect records; nothing waits"
+    ),
     "tests/unit/test_jwt.py::_claims": Timed(
         "guard",
         "a good token's `exp` is `now` + 60 s",

@@ -143,7 +143,8 @@ class Stack:
     def api(
         self, name: str = "api", *, port: int | None = None, env: Mapping[str, str] | None = None, **more: str
     ) -> Proc:
-        """An API process as the Dockerfile runs it (no proxy headers, no access log)."""
+        """An API process as the Dockerfile runs it (no proxy headers, no access log, uvicorn's own log
+        level), so the PII scan reads what production would log (B12 security re-review L3)."""
         env = {**(env or {}), **more}
         self.start_mock()
         port = port or free_port()
@@ -159,8 +160,6 @@ class Stack:
             "--no-access-log",
             "--backlog",
             "4096",
-            "--log-level",
-            "warning",
         ]
         return self._spawn(name, args, env, port)
 
@@ -172,7 +171,8 @@ class Stack:
         env: Mapping[str, str] | None = None,
         **more: str,
     ) -> Proc:
-        """A gateway with the flags `infra/README.md` gives (no proxy headers or access log, 4 KiB)."""
+        """A gateway with the flags `infra/README.md` gives (no proxy headers or access log, 4 KiB) and
+        uvicorn's own log level, as in production."""
         port = port or free_port()
         args = [
             "-m",
@@ -190,8 +190,6 @@ class Stack:
             "4096",
             "--backlog",
             "4096",
-            "--log-level",
-            "warning",
         ]
         defaults = {"GATEWAY_VALIDATE_OUTGOING": "false", "GATEWAY_MAX_SOCKETS": "100000"}
         return self._spawn(name, args, {**defaults, **(env or {}), **more}, port)
@@ -220,11 +218,21 @@ class Stack:
     def log_files(self) -> list[Path]:
         return sorted({proc.log for proc in self.procs})
 
-    def close(self) -> None:
-        for proc in self.procs:
+    def close(self) -> list[str]:
+        """SIGTERM to each, then SIGKILL to any still running after 10 s. Returns the processes that didn't
+        stop cleanly: killed for hanging, or ended by anything but an exit of 0 or the SIGTERM itself. A
+        process already gone (the test killed it, or `Run.died` has it) isn't one of them."""
+        running = [proc for proc in self.procs if proc.alive()]
+        for proc in running:
             proc.signal(signal.SIGTERM)
-        for proc in self.procs:
+        unclean: list[str] = []
+        for proc in running:
             try:
                 proc.popen.wait(timeout=10)
             except subprocess.TimeoutExpired:
+                unclean.append(f"{proc.name}: hung on SIGTERM")
                 proc.kill()
+                continue
+            if proc.popen.returncode not in (0, -signal.SIGTERM):
+                unclean.append(f"{proc.name}: exit {proc.popen.returncode}")
+        return unclean

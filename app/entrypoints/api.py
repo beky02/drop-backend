@@ -49,7 +49,12 @@ from app.shared.config import Settings, get_settings
 from app.shared.db import assert_deployment_env, create_engine
 from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers, problem_response
 from app.shared.json_body import JsonRoute
-from app.shared.logging import RequestIdMiddleware, configure_logging, get_logger
+from app.shared.logging import (
+    RequestIdMiddleware,
+    configure_logging,
+    get_logger,
+    quiet_websocket_request_lines,
+)
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
 from app.shared.ratelimit import InFlightCap, QueuedCap, RateLimiter, limits_from_settings
@@ -300,10 +305,12 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
             "one process per surface (ADR-017)"
         )
     configure_logging(settings.log_level, settings.log_json)
+    quiet_websocket_request_lines()  # a refused WebSocket: uvicorn would log the client's IP and its query
     init_sentry(settings, "api")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        quiet_websocket_request_lines()  # again: uvicorn may have (re)configured its loggers after create_app
         res = resources or await build_resources(settings)
         app.state.engine, app.state.telebirr, app.state.jwt_keys = res.engine, res.telebirr, res.jwt_keys
         app.state.admin_keys = res.admin_keys

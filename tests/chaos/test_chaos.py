@@ -70,14 +70,15 @@ def _acquired_at(proc: Proc) -> float:
     return datetime.fromisoformat(stamps[-1].replace("Z", "+00:00")).timestamp()
 
 
-def _closed_reached_viewers_after(run: Run, since: float) -> float:
-    """How long after `since` (host s) the last viewer of the quiet drop saw its close: the `closed` event,
-    or a snapshot in a final status once it reconnected."""
+def _closed_reached_viewers_after(run: Run, since: float) -> tuple[float, int, int]:
+    """How long after `since` (host s) the last viewer of the quiet drop saw its close (the `closed` event,
+    or a snapshot in a final status once it reconnected), how many viewers it had and how many missed it.
+    No assertion here: the caller runs `Run.check` and writes the report first."""
     drop = str(run.quiet_drops[0])
     ends = [v["end_ms"] for v in run.viewers if v["drop"] == drop]
-    missed = ends.count(None)
-    assert ends and not missed, f"{missed} of the quiet drop's {len(ends)} viewers missed its close"
-    return float(max(ends)) / 1000 - since
+    seen = [float(e) for e in ends if e is not None]
+    late = max(seen) / 1000 - since if seen else float("inf")
+    return late, len(ends), len(ends) - len(seen)
 
 
 async def test_c1_engine_leader_killed(rig: Rig) -> None:
@@ -134,13 +135,15 @@ async def test_c2_gateway_killed(rig: Rig) -> None:
         run.notes.append(f"killed {run.gateways[0].name}; the quiet drop due 2 s later")
 
     run = await run_scenario(rig, Scenario("c2", **BASE, quiet=1), fault=fault)
+    late, viewers, missed = _closed_reached_viewers_after(run, max(times["due"], times["killed"]))
+    run.notes.append(f"the quiet drop's last viewer saw its close {late:.2f} s after its deadline")
     figures = await _done(run, "chaos_c2")
     errors = figures["sockets"]["errors"]
     assert not [k for k in errors if k.startswith("ticket_5")], errors
     assert figures["sockets"]["reconnects"] >= 1, "nobody was on the killed gateway"
     for drop in figures["drops"].values():
         assert drop["drift_ms"] is not None and drop["drift_ms"] <= 1000, drop  # on time in the DB
-    late = _closed_reached_viewers_after(run, max(times["due"], times["killed"]))
+    assert viewers and not missed, f"{missed} of the quiet drop's {viewers} viewers missed its close"
     assert late <= CLOSED_REACHES_VIEWERS_S, f"the last viewer saw the close {late:.1f} s after it"
 
 
@@ -166,15 +169,17 @@ async def test_c4_redis_restart(rig: Rig, redis_switch: Switch, redis_direct: st
         run.notes.append(f"Redis down {window['down']:.1f}-{window['up']:.1f} s")
 
     run = await run_scenario(rig, Scenario("c4", **BASE, quiet=1), fault=fault)
+    up = run.started_at + window["up"]
+    late, viewers, missed = _closed_reached_viewers_after(run, up)
+    run.notes.append(f"the quiet drop's last viewer saw its close {late:.2f} s after Redis was back")
     figures = await _done(run, "chaos_c4")
     during = [b for b in run.bids if window["down"] + 1 <= b["t"] <= window["up"] - 1]
     assert any(b["status"] == 201 for b in during), "no bid was accepted while Redis was down"
     assert figures["sockets"]["unexpected_closes"].get("1013", 0) >= 1, figures["sockets"]
     for drop in figures["drops"].values():
         assert drop["drift_ms"] is not None and drop["drift_ms"] <= 1000, drop
-    up = run.started_at + window["up"]
     assert window["due"] < up, window  # the precondition: the quiet drop closed while Redis was down
-    late = _closed_reached_viewers_after(run, up)
+    assert viewers and not missed, f"{missed} of the quiet drop's {viewers} viewers missed its close"
     assert late <= CLOSED_REACHES_VIEWERS_S, (
         f"the last viewer saw the close {late:.1f} s after Redis came back"
     )
@@ -248,6 +253,9 @@ async def test_c3_postgres_failover(pair_rig: tuple[Rig, PostgresPair]) -> None:
     restored = dict(pg.timeline)["switch restored"]
     due = figures["drops"][str(quiet[0])]
     assert due["status"] == "NO_WINNER", due
+    cut = dict(pg.timeline)["switch cut"]
     assert due["deadline_host_s"] < restored, (due, pg.timeline)  # the precondition: due in the outage
+    # nothing commits between the cut and the restore: a close after the cut ran on the new primary
+    assert due["closed_host_s"] is not None and due["closed_host_s"] > cut, (due, pg.timeline)
     assert due["closed_host_s"] is not None and due["closed_host_s"] - restored <= 5.0, (due, pg.timeline)
     assert len(after["alive"]) == 2, after  # both engines survived the failover, one leads

@@ -10,10 +10,14 @@
 #   DROP_LOG_READS_RATE           public bid-log reads per client address, e.g. "10r/s"
 #   DROP_LOG_READS_BURST          e.g. "20"
 
-# $uri, never $request_uri: no query string in a log line (a WebSocket ticket travels in it). $request_id is
-# the X-Request-ID the processes get and log (drop/proxy_*.conf).
-log_format drop_public '$remote_addr [$time_iso8601] "$request_method $uri" $status $body_bytes_sent '
-                       '$request_time $request_id';
+# The path as the client sent it, cut at the query (a WebSocket ticket travels in it) or a fragment: a refused
+# spelling is logged as it came, not as /_drop/400. $request_id is the X-Request-ID the processes get and log
+# (drop/proxy_*.conf).
+map $request_uri $drop_public_path {
+    "~^([^?#]*)" $1;
+}
+log_format drop_public '$remote_addr [$time_iso8601] "$request_method $drop_public_path" $status '
+                       '$body_bytes_sent $request_time $request_id';
 
 # Public bid-log reads only (B11 follow-up 4): GET /v1/drops/{id}/bids and /v1/public/*. Any other request
 # has an empty key, and nginx counts no request with an empty key (a bid is never limited here).
@@ -55,11 +59,11 @@ server {
     limit_req_status 429;
     limit_conn_status 429;
 
-    # ADR-010 (B05 security review M1, B12 review M1): an encoded "/", ".", "\" or NUL, "//", or a "." or ".."
-    # segment in the path → 400. nginx matches the allowlist below on the decoded, normalised path but forwards
-    # the path as sent, so only a path that normalising wouldn't change gets through: the API sees the spelling
-    # nginx matched.
-    if ($request_uri ~* "^[^?]*(%2f|%2e|%5c|%00|//|/\.\.?(/|\?|$))") {
+    # ADR-010 (B05 security review M1, B12 reviews M1 and L2): an encoded "/", ".", "\" or NUL, "//", a "." or
+    # ".." segment, or a "#" (nginx ends the path there when it normalises, uvicorn drops the fragment) in the
+    # path → 400. nginx matches the allowlist below on the decoded, normalised path but forwards the path as
+    # sent, so only a path that normalising wouldn't change gets through: the API sees the spelling nginx matched.
+    if ($request_uri ~* "^[^?]*(%2f|%2e|%5c|%00|//|#|/\.\.?(/|\?|$))") {
         rewrite ^ /_drop/400? last;  # 400 (drop/problems.conf)
     }
 
@@ -92,7 +96,9 @@ server {
 
     location = /v1/live {
         limit_conn drop_live_sockets ${DROP_LIVE_SOCKETS_PER_ADDRESS};
-        error_log /var/log/nginx/error.log crit;  # an upstream error line would quote "?ticket=…"
+        # an upstream error line quotes the request, "?ticket=…" included, and so do the ALERT lines a socket
+        # flood brings ("worker_connections are not enough", "too many open files"): emerg only
+        error_log /var/log/nginx/error.log emerg;
         include /etc/nginx/drop/proxy_live.conf;
     }
 
