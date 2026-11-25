@@ -189,3 +189,23 @@ def test_cacheable_answers_vary_on_origin(cors: TestClient) -> None:
     assert config.headers["cache-control"] == "no-store" and config.headers["vary"] == "Origin"
     drops = cors.get("/v1/drops?status=live", headers={"Origin": ORIGIN})
     assert drops.headers["vary"] == "Authorization, Origin"
+
+
+@pytest.mark.parametrize(
+    ("surface", "path"),
+    [
+        ("public", "/v1/admin/drops"),
+        ("public", "/v1/ADMIN/drops"),
+        ("admin", "/v1/drops"),
+        ("all", "/v1/%61dmin/drops"),  # RawPathGuard
+        ("all", "/v1/webhooks%2Ftelebirr%2Fpayment"),
+    ],
+)
+def test_a_preflight_never_skips_the_guards(telebirr_keys: KeySet, surface: str, path: str) -> None:
+    """Security review M1: a preflight for a path a guard refuses gets the guard's 404 (readable, with the
+    CORS headers), not CORS's 200, so ADR-017's "404 to every admin path" holds for OPTIONS too."""
+    with _app(telebirr_keys, cors_origins=ORIGIN, api_surface=surface) as client:
+        resp = client.options(path, headers={"Origin": ORIGIN, "Access-Control-Request-Method": "GET"})
+        assert resp.status_code == 404 and resp.json()["code"] == "NOT_FOUND"
+        assert resp.headers["access-control-allow-origin"] == ORIGIN
+        assert "access-control-allow-methods" not in resp.headers  # not a preflight answer

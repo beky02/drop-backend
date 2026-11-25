@@ -219,6 +219,13 @@ def test_cors_origins_refused(origin: str) -> None:
         _settings(cors_origins=f"http://localhost:3000,{origin}")
 
 
+@pytest.mark.parametrize("origin", ["https://app.drop.et:443", "http://localhost:80"])
+def test_cors_origins_without_a_default_port(origin: str) -> None:
+    """A browser never sends a default port, so such an entry could never match (security review M2)."""
+    with pytest.raises(ValidationError, match="must leave out the default port"):
+        _settings(cors_origins=origin)
+
+
 def test_cors_origins_parsed() -> None:
     settings = _settings(cors_origins=" http://localhost:3000, https://app.drop.et:8443 ,,http://[::1]:3000")
     assert settings.cors_origin_list == (
@@ -248,6 +255,17 @@ def test_production_refuses_placeholders(monkeypatch: pytest.MonkeyPatch, env: s
         ("SHARE_HOST", "localhost:3000", f"SHARE_HOST must not be a local host in {env}"),
         ("WEB_HOST", "app.drop.et", "SHARE_URL_TEMPLATE must link to WEB_HOST"),
         ("SUPPORT_CALLS_FROM", "", f"SUPPORT_CALLS_FROM must be set explicitly in {env}"),
+        # security review M2: nothing a phone on the internet can't reach
+        ("CORS_ORIGINS", "https://localhost:3000", "CORS_ORIGINS must not be a local or private host"),
+        ("CORS_ORIGINS", "https://10.0.0.5", "CORS_ORIGINS must not be a local or private host"),
+        ("CORS_ORIGINS", "https://[::1]:3000", "CORS_ORIGINS must not be a local or private host"),
+        ("TERMS_URL_EN", "https://localhost/terms", "TERMS_URL_EN must not be a local or private host"),
+        ("PRIVACY_URL_AM", "https://10.0.0.5/p", "PRIVACY_URL_AM must not be a local or private host"),
+        ("SUPPORT_CHAT_URL", "https://drop.local/x", "SUPPORT_CHAT_URL must not be a local or private host"),
+        ("WEB_HOST", "0.0.0.0", f"WEB_HOST must not be a local host in {env}"),  # noqa: S104 - refused
+        ("SHARE_HOST", "192.168.1.20", f"SHARE_HOST must not be a local host in {env}"),
+        ("SUPPORT_PHONE", "call me maybe", f"SUPPORT_PHONE must be \\+ and digits in {env}"),
+        ("SUPPORT_CALLS_FROM", "+251 911 000 001", f"SUPPORT_CALLS_FROM must be \\+ and digits in {env}"),
     ]:
         with monkeypatch.context() as m:
             m.setenv(name, value)

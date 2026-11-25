@@ -22,7 +22,6 @@ outside the guards, so every problem answer is readable cross-origin.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -34,6 +33,7 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -83,7 +83,7 @@ GUARDED_PREFIXES = (ADMIN_PREFIX, WEBHOOKS_PREFIX)  # answer only to their plain
 # B18: `GET /config` is `public, max-age=60` (its 200 and 304 only), and every public cacheable answer
 # varies on `Origin` too (a CORS answer names the origin it was for).
 _PUBLIC_DROP_READ = re.compile(r"/v1/drops(/[^/]+)?$")
-_CONFIG = re.compile(r"/v1/config$")
+CONFIG_PATH: Final = "/v1/config"
 _HEALTH = re.compile(r"/healthz$")
 _NO_STORE: Final = (b"cache-control", b"no-store")
 SERVER_TIME_HEADER: Final = b"x-server-time"
@@ -92,6 +92,7 @@ CORS_METHODS: Final = ("GET", "POST", "PUT", "PATCH", "DELETE")
 CORS_REQUEST_HEADERS: Final = ("Authorization", "Content-Type", "Idempotency-Key", "Signup-Token")
 CORS_EXPOSED_HEADERS: Final = ("Retry-After", "X-Server-Time")
 CORS_MAX_AGE_S: Final = 600
+CLOCK_SYNC_TASK: Final = "api-clock-sync"
 
 
 def _cache_headers(scope: Scope, status: int) -> list[tuple[bytes, bytes]]:
@@ -99,7 +100,7 @@ def _cache_headers(scope: Scope, status: int) -> list[tuple[bytes, bytes]]:
     if _HEALTH.search(path):
         return []
     read = scope.get("method") in ("GET", "HEAD")
-    if read and _CONFIG.search(path):
+    if read and _route_path(scope) == CONFIG_PATH:
         cache = (b"cache-control", b"public, max-age=60") if status in (200, 304) else _NO_STORE
         return [cache, (b"vary", b"Origin")]
     public_read = read and _PUBLIC_DROP_READ.search(path) is not None
@@ -165,12 +166,16 @@ class RawPathGuard:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] in ("http", "websocket"):
-            path, route = str(scope.get("path", "")), _route_path(scope)
-            if (_guarded(path) or _guarded(route)) and not _plain(route, scope.get("raw_path")):
-                await _refuse(scope, receive, send)
-                return
+        if scope["type"] in ("http", "websocket") and raw_path_refused(scope):
+            await _refuse(scope, receive, send)
+            return
         await self.app(scope, receive, send)
+
+
+def raw_path_refused(scope: Scope) -> bool:
+    """`RawPathGuard`'s test: a guarded path that isn't spelled plainly."""
+    path, route = str(scope.get("path", "")), _route_path(scope)
+    return (_guarded(path) or _guarded(route)) and not _plain(route, scope.get("raw_path"))
 
 
 def _is_admin(path: str) -> bool:
@@ -188,21 +193,47 @@ class SurfaceGuard:
         self.app = app
         self.surface = surface
 
-    def _refused(self, scope: Scope) -> bool:
-        if self.surface == "all":
-            return False
-        path, route = str(scope.get("path", "")), _route_path(scope)
-        if _dot_segment(path):
-            return True
-        if self.surface == "public":
-            return _is_admin(path) or _is_admin(route)
-        return not (_is_admin(route) or route == "/healthz")
-
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] in ("http", "websocket") and self._refused(scope):
+        if scope["type"] in ("http", "websocket") and surface_refused(scope, self.surface):
             await _refuse(scope, receive, send)
             return
         await self.app(scope, receive, send)
+
+
+def surface_refused(scope: Scope, surface: str) -> bool:
+    """`SurfaceGuard`'s test."""
+    if surface == "all":
+        return False
+    path, route = str(scope.get("path", "")), _route_path(scope)
+    if _dot_segment(path):
+        return True
+    if surface == "public":
+        return _is_admin(path) or _is_admin(route)
+    return not (_is_admin(route) or route == "/healthz")
+
+
+class GuardedCORSMiddleware(CORSMiddleware):
+    """Starlette's CORS (B18, G5), except that a preflight for a path the guards refuse isn't answered here:
+    it goes on to the guard, whose 404 then carries the CORS headers (B18 security review M1). Without it a
+    public process would answer `OPTIONS /v1/admin/…` 200, against ADR-017's "404 to every admin path"."""
+
+    def __init__(self, app: ASGIApp, surface: str, allow_origins: tuple[str, ...]) -> None:
+        super().__init__(
+            app,
+            allow_origins=allow_origins,
+            allow_methods=CORS_METHODS,
+            allow_headers=CORS_REQUEST_HEADERS,
+            expose_headers=CORS_EXPOSED_HEADERS,
+            allow_credentials=False,  # the API takes a Bearer header: no cookies, ever
+            max_age=CORS_MAX_AGE_S,
+        )
+        self.surface = surface
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and (raw_path_refused(scope) or surface_refused(scope, self.surface)):
+            await self.simple_response(scope, receive, send, request_headers=Headers(scope=scope))
+            return
+        await super().__call__(scope, receive, send)
 
 
 class ResponseHeadersMiddleware:
@@ -291,13 +322,15 @@ async def build_resources(settings: Settings) -> AppResources:
 _DB_CLOCK_MS = text("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
 
 
-def db_clock_sampler(engine: AsyncEngine) -> Callable[[DbClock], Awaitable[None]]:
-    """One timed read of the DB clock per call (as the gateway's `DbLiveSource.sample_clock`): the pool
-    checkout and the transaction's BEGIN happen first (`SELECT 1`), so only the clock statement is timed."""
+def db_clock_sampler(engine: AsyncEngine, *, within_s: float) -> Callable[[DbClock], Awaitable[None]]:
+    """One timed read of the DB clock per call (as the gateway's `DbLiveSource.sample_clock`). The pool
+    checkout, the transaction's BEGIN and the statement's prepare happen first (the same statement, untimed),
+    so the timed read is one round trip. A sample that takes longer than `within_s` is given up (the
+    estimate stays as it was): a blackholed connection can't hold a pool connection for minutes."""
 
     async def sample(clock: DbClock) -> None:
-        async with engine.connect() as conn:
-            await conn.execute(text("SELECT 1"))
+        async with asyncio.timeout(within_s), engine.connect() as conn:
+            await conn.execute(_DB_CLOCK_MS)
 
             async def read() -> int:
                 return int((await conn.execute(_DB_CLOCK_MS)).scalar_one())
@@ -395,26 +428,27 @@ def create_app(
             settings.webhook_max_in_flight, settings.webhook_slot_wait_s
         )
         app.state.webhook_finished = FinishedMessages()  # B09d: replays of finished messages cost nothing
-        app.state.server_clock = clock  # B18: what X-Server-Time reads
-        stop = asyncio.Event()
-        sampler = (
-            asyncio.create_task(
-                run_clock_sync(clock, db_clock_sampler(res.engine), stop, every_s=settings.api_clock_sync_s),
-                name="api-clock-sync",
-            )
-            if res.sample_clock
-            else None
-        )
-        # B12 (ADR-017): the surface this process serves, readable in its log (and a first line in every log)
-        get_logger(__name__).info("api_started", surface=settings.api_surface, version=app.version)
+        stop, sampler = asyncio.Event(), None
         try:
+            if res.sample_clock:  # B18: the X-Server-Time estimate (display only; nothing else reads it)
+                within_s = settings.db_pool_timeout_s + settings.db_connect_timeout_s + 1
+                sampler = asyncio.create_task(
+                    run_clock_sync(
+                        clock,
+                        db_clock_sampler(res.engine, within_s=within_s),
+                        stop,
+                        every_s=settings.api_clock_sync_s,
+                    ),
+                    name=CLOCK_SYNC_TASK,
+                )
+            # B12 (ADR-017): the surface this process serves, readable in its log (a first line in every log)
+            get_logger(__name__).info("api_started", surface=settings.api_surface, version=app.version)
             yield
         finally:
             stop.set()
             if sampler is not None:  # a sample may be waiting on the database: it holds nothing worth keeping
                 sampler.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await sampler
+                await asyncio.wait({sampler})  # never raises the sampler's CancelledError, lets ours through
             if res.owned:
                 await res.telebirr.aclose()
                 await res.engine.dispose()
@@ -436,13 +470,7 @@ def create_app(
     app.add_middleware(SurfaceGuard, surface=settings.api_surface)  # B12 D6, before routing
     if settings.cors_origin_list:  # B18 (G5): outside the guards, so their problem answers are readable
         app.add_middleware(
-            CORSMiddleware,
-            allow_origins=settings.cors_origin_list,
-            allow_methods=CORS_METHODS,
-            allow_headers=CORS_REQUEST_HEADERS,
-            expose_headers=CORS_EXPOSED_HEADERS,
-            allow_credentials=False,
-            max_age=CORS_MAX_AGE_S,
+            GuardedCORSMiddleware, surface=settings.api_surface, allow_origins=settings.cors_origin_list
         )
     # outside the guards and CORS: their answers are no-store and carry X-Server-Time too (contract)
     app.add_middleware(ResponseHeadersMiddleware, now_ms=clock.now_ms)

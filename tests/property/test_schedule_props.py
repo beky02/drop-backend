@@ -74,3 +74,24 @@ def test_bids_on_accepted_phases_never_shorten_the_clock(
         assert after >= deadline
         assert after - now <= phases[0].reset_s * MS_PER_S  # never more than the longest reset ahead
         deadline = after
+
+
+SAFETY_STOP_RULES = frozenset({"MAX_DURATION_OUT_OF_RANGE", "PHASE_AFTER_SAFETY_STOP"})
+
+
+@PROPERTY
+@given(
+    st.one_of(any_phases(), valid_phases(), step_down_phases(), accepted_phases().map(lambda c: c[0])),
+    st.integers(1, MAX_DURATION_S),
+)
+def test_no_safety_stop_is_the_same_rules_without_it(phases: tuple[Phase, ...], max_duration_s: int) -> None:
+    """B18 (concurrency review 9): `max_duration_s=None` drops the safety-stop rules and nothing else. Any
+    other verdict with a stop is the verdict without one, and what passes without a stop fails with one only
+    on a safety-stop rule."""
+    with_stop = validate_phases(tuple(phases), max_duration_s)
+    without = validate_phases(tuple(phases), None)
+    event(with_stop[0])
+    if with_stop[0] not in SAFETY_STOP_RULES:
+        assert without == with_stop
+    if without == ("OK", None):
+        assert with_stop == ("OK", None) or with_stop[0] in SAFETY_STOP_RULES

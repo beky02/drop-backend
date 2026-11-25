@@ -3,6 +3,9 @@ read.
 
 `Cache-Control: public, max-age=60` and `Vary: Origin` are set by the API's response-headers middleware
 (`app/entrypoints/api.py`) on the 200 and the 304, `no-store` on anything else.
+
+The flags are display only (contract), so when they can't be read (a database blip) the last pair this process
+read is served instead of a 503 (security review M4); a process that never read them answers the error.
 """
 
 from __future__ import annotations
@@ -13,17 +16,36 @@ from app.modules.client_config.service import config_body, encode, etag_of, not_
 from app.modules.flags.interface import FlagKey, is_enabled_cached
 from app.shared.config import settings_of
 from app.shared.db import engine_of
+from app.shared.errors import safe_error_fields
 from app.shared.json_body import JsonRoute
+from app.shared.logging import get_logger
 
 router = APIRouter(tags=["config"], route_class=JsonRoute)
+log = get_logger(__name__)
+
+
+async def _flags(request: Request) -> tuple[bool, bool]:
+    """(TOPUP_ENABLED, PAID_BIDDING_ENABLED) through the flags' 5 s cache, or the last pair read here."""
+    engine = engine_of(request)
+    try:
+        pair = (
+            await is_enabled_cached(engine, FlagKey.TOPUP_ENABLED),
+            await is_enabled_cached(engine, FlagKey.PAID_BIDDING_ENABLED),
+        )
+    except Exception as exc:
+        last: tuple[bool, bool] | None = getattr(request.app.state, "config_flags", None)
+        if last is None:
+            raise
+        log.warning("config_flags_stale", **safe_error_fields(exc))
+        return last
+    request.app.state.config_flags = pair
+    return pair
 
 
 @router.get("/config")
 async def get_config(request: Request) -> Response:
-    engine = engine_of(request)
     # display only (contract: `flags` drive what the app shows; a write a flag refuses is the truth)
-    topup = await is_enabled_cached(engine, FlagKey.TOPUP_ENABLED)
-    paid = await is_enabled_cached(engine, FlagKey.PAID_BIDDING_ENABLED)
+    topup, paid = await _flags(request)
     content = encode(config_body(settings_of(request), topup=topup, paid_bidding=paid))
     etag = etag_of(content)
     if not_modified(request.headers.get("if-none-match"), etag):

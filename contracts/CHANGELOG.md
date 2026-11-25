@@ -17,12 +17,14 @@ removes them in 0.13.2.
   minimum reset to 10 s. `handle` and `claimName` give the rules B16 and B23 enforce (patterns in `\uXXXX`
   ranges, the `u` flag).
 - **Frontend:** **`X-Server-Time` on every answer from the API** (request 010): epoch ms, the same database-clock
-  estimate as the socket's `serverTime`, for countdowns outside the live room (the offset as with `pong`; take it from
-  fresh answers, never from a cached one). Display only.
+  estimate as the socket's `serverTime`, for countdowns outside the live room (the offset as with `pong`). **Never
+  take the offset from `GET /config`**: it may come from the HTTP cache with a near-zero round trip and a time up to
+  60 s old. Display only.
 - **Frontend:** **CORS**: an exact-origin allowlist set per deployment (none by default; dev adds the app's local
   origin). Allowed: GET, POST, PUT, PATCH, DELETE with `Authorization`, `Content-Type`, `Idempotency-Key`,
   `Signup-Token`; no credentials. `Access-Control-Expose-Headers: Retry-After, X-Server-Time` on every API answer,
   errors included, so a mini-app on another origin reads `Retry-After` on 429 and 503 (request 010's auth point).
+  `ETag` and `If-None-Match` are not CORS headers here: cross-origin, let the browser's cache revalidate `/config`.
   **The ingress's own answers** (its 400, 403, 404, 413, 429) carry neither header yet: cross-origin they look like
   a network failure (BACKLOG, B12b). The anonymous drop reads now send `Vary: Authorization, Origin`.
 - **Frontend:** 001's tidy: shared responses `Unauthenticated` (401 on user operations: refresh once, re-send as it
@@ -33,8 +35,9 @@ removes them in 0.13.2.
 - **Frontend:** 006: `ws-events.schema.json` `$defs/base` declares `type` (a string), so ajv's `strictRequired` can
   be turned back on.
 - **Frontend (admin):** `GET /config` `defaultDrop` is what the create form starts from; admin create still takes
-  every term. Admin answers carry `X-Server-Time`; the admin process has its own CORS allowlist (ADR-017: one
-  process per surface).
+  every term. The admin address doesn't serve `/config` (ADR-017: it serves `/admin/*` only): read it from the
+  public address, like the console's other non-admin calls, whose allowlist then holds the console's origin too.
+  Admin answers carry `X-Server-Time`; the admin process has its own allowlist (the console's origin only).
 
 **Contract requests answered:** 001 (the shared responses), 006, 009, 010. 018 → B18a (0.13.2).
 

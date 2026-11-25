@@ -112,14 +112,17 @@ info:
     - Server time and CORS (0.13.1): every response from the API carries `X-Server-Time`, the server's clock in
       epoch milliseconds, the same database-clock estimate as the live socket's `serverTime` (the offset for
       countdowns outside the live room: `serverTime − (sentAt + rtt/2)`, from the lowest-round-trip answers, as with
-      `pong`). It is for display only: every deadline is decided by the server. An answer that came from a cache
-      (`GET /config` is cacheable for 60 s) carries the time it was first sent: take the offset from fresh answers.
-      Browsers on an allowlisted origin (exact origins, a server setting per deployment) get CORS headers on every
-      API answer, errors included: requests may carry `Authorization`, `Content-Type`, `Idempotency-Key` and
-      `Signup-Token` with GET, POST, PUT, PATCH or DELETE (no cookies: credentials are not allowed), and
-      `Access-Control-Expose-Headers: Retry-After, X-Server-Time` lets a mini-app on another origin read both. The
-      ingress's own answers (below) carry neither `X-Server-Time` nor CORS headers yet: a browser on another origin
-      sees them as a network failure.
+      `pong`). It is for display only: every deadline is decided by the server. **Never take the offset from
+      `GET /config`**: it may come from a cache (60 s), with a round trip near zero and the time it was first sent,
+      and a client can't tell. Browsers on an allowlisted origin (exact origins, a server setting for each process)
+      get CORS headers on every API answer, errors included: requests may carry `Authorization`, `Content-Type`,
+      `Idempotency-Key` and `Signup-Token` with GET, POST, PUT, PATCH or DELETE (no cookies: credentials are not
+      allowed), and `Access-Control-Expose-Headers: Retry-After, X-Server-Time` lets a mini-app on another origin
+      read both. Cross-origin, leave revalidation (`If-None-Match`, `ETag`) to the browser's own cache: the app's
+      code can't send or read those headers. The public address's allowlist holds the mini-app's origin, and the
+      admin console's if the console calls the public address from a browser (see the admin endpoints rule); the
+      admin address's holds the console's only. The ingress's own answers (below) carry neither `X-Server-Time`
+      nor CORS headers yet: a browser on another origin sees them as a network failure.
     - Rate limits: over a limit → 429 `RATE_LIMITED` with `Retry-After` (whole seconds, at least 1). Nothing
       was changed or stored: retry after that delay with the same Idempotency-Key. Limited routes: bids (per
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
@@ -191,7 +194,8 @@ paths:
       description: >-
         Public: an Authorization header is ignored (never read, so an expired token gets the same 200), and the body
         is the same for everyone. `Cache-Control: public, max-age=60`, a strong ETag and `Vary: Origin`; an
-        `If-None-Match` holding that ETag (or `*`) → 304 without a body. Values come from the server's settings and
+        `If-None-Match` holding that ETag (or `*`) → 304 without a body (cross-origin, the browser's cache sends it:
+        see the CORS rule). Its `X-Server-Time` may be up to 60 s old: never take the clock offset from it. Values come from the server's settings and
         its feature flags (read through their 5-second cache): `flags.topup` and `flags.paidBidding` are
         TOPUP_ENABLED and PAID_BIDDING_ENABLED, `flags.saferPlay` the safer-play setting, `flags.telebirrLogin` true
         only where the real telebirr is wired (phase 2), `flags.otpLogin` false until the phone login is served

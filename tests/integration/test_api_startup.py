@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.entrypoints.api import build_resources, create_app
+from app.entrypoints.api import CLOCK_SYNC_TASK, build_resources, create_app
 from app.shared.db import DeploymentEnvMismatchError
 from tests._api import api_settings
 from tests._db import DbUrls
@@ -21,6 +23,9 @@ async def test_lifespan_builds_resources_and_closes_them(clean_db: DbUrls, teleb
         assert app.state.engine is not None and app.state.telebirr is not None
         async with app.state.engine.connect() as conn:
             assert (await conn.execute(text("SELECT current_user"))).scalar_one() == "drop_app"
+        # B18 (concurrency review 2): the process's own resources sample the DB clock for X-Server-Time
+        assert [t for t in asyncio.all_tasks() if t.get_name() == CLOCK_SYNC_TASK]
+    assert not [t for t in asyncio.all_tasks() if t.get_name() == CLOCK_SYNC_TASK]
 
 
 async def test_refuses_db_of_another_env(

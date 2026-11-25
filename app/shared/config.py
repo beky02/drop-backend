@@ -41,7 +41,8 @@ NOTIFY_LEASE_MARGIN_S: Final = 10  # B10: a send pass ends this long before its 
 # B18 (G5): an exact browser origin as a browser sends it: lower-case http(s), a host, an optional port
 _ORIGIN: Final = re.compile(r"(https?)://([a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:]+\])(?::[0-9]{1,5})?")
 _HOST: Final = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]{1,5})?")  # B18 (G4): host[:port], no scheme
-_LOCAL_HOSTS: Final = frozenset({"localhost", "127.0.0.1", "[::1]"})
+_DEFAULT_PORTS: Final = (("https", 443), ("http", 80))  # a browser never sends these in an Origin
+_SUPPORT_NUMBER: Final = re.compile(r"\+?[0-9]{3,15}")  # B18: E.164 or a short code, digits only
 
 
 PhaseKind = Literal["WARMUP", "HEATING", "HOT", "FINAL", "LAST"]  # `core.schedule.PHASE_KINDS`
@@ -64,6 +65,20 @@ DEFAULT_DROP_PHASES: Final[tuple[DefaultPhase, ...]] = tuple(
     DefaultPhase(from_s=p.from_s, reset_s=p.reset_s, kind=kind)
     for p, kind in zip(DEFAULT_PHASES, _TODAYS_KINDS, strict=True)
 )
+
+
+def _reachable(host: str | None) -> bool:
+    """B18 (security review M2): a host a phone on the internet can reach: not `localhost` or `*.local(host)`,
+    not a loopback, private, link-local, reserved or unspecified IP literal."""
+    if not host:
+        return False
+    name = host.lower().strip("[]")
+    if name == "localhost" or name.endswith((".localhost", ".local")):
+        return False
+    try:
+        return ipaddress.ip_address(name).is_global
+    except ValueError:
+        return True  # a name, not an IP literal
 
 
 def _url_ok(url: str, *, https_only: bool) -> bool:
@@ -155,8 +170,8 @@ class Settings(BaseSettings):
     safer_play_enabled: bool = False
     # G5: the exact origins a browser may call this process from (CORS), comma-separated, e.g.
     # "https://app.drop.et". Empty (the default): no CORS headers at all. No wildcard and no credentials
-    # (the API takes a Bearer header). One allowlist per process: the admin process gets the console's
-    # origin (ADR-017).
+    # (the API takes a Bearer header). One allowlist per process (ADR-017): the public process gets the
+    # mini-app's origin (and the console's, if it calls the public address); the admin process the console's.
     cors_origins: str = ""
     # G6: how often the API process re-reads the database clock for `X-Server-Time` (display only, like the
     # gateway's `serverTime`; GATEWAY_CLOCK_SYNC_S there)
@@ -429,8 +444,13 @@ class Settings(BaseSettings):
                     "CORS_ORIGINS entries must be exact origins (lower-case http(s)://host[:port], no "
                     f"path, no wildcard): {origin!r}"
                 )
+            parts = urlsplit(origin)
+            if (parts.scheme, parts.port) in _DEFAULT_PORTS:
+                raise ValueError(f"CORS_ORIGINS entries must leave out the default port: {origin!r}")
             if deployed and not origin.startswith("https://"):
                 raise ValueError(f"CORS_ORIGINS must be https in {self.drop_env}: {origin!r}")
+            if deployed and not _reachable(parts.hostname):
+                raise ValueError(f"CORS_ORIGINS must not be a local or private host in {self.drop_env}")
         urls = {
             "terms_url_am": self.terms_url_am,
             "terms_url_en": self.terms_url_en,
@@ -461,8 +481,14 @@ class Settings(BaseSettings):
                 if name not in self.model_fields_set or not getattr(self, name):
                     raise ValueError(f"{name.upper()} must be set explicitly in {self.drop_env}")
             for name in ("web_host", "share_host"):
-                if getattr(self, name).split(":")[0] in _LOCAL_HOSTS:
+                if not _reachable(getattr(self, name).split(":")[0]):
                     raise ValueError(f"{name.upper()} must not be a local host in {self.drop_env}")
+            for name, url in urls.items():
+                if not _reachable(urlsplit(url).hostname):
+                    raise ValueError(f"{name.upper()} must not be a local or private host in {self.drop_env}")
+            for name in ("support_phone", "support_calls_from"):
+                if not _SUPPORT_NUMBER.fullmatch(getattr(self, name)):
+                    raise ValueError(f"{name.upper()} must be + and digits in {self.drop_env}")
             if urlsplit(self.share_url_template).netloc != self.web_host:
                 raise ValueError("SHARE_URL_TEMPLATE must link to WEB_HOST")
 

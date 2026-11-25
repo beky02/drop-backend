@@ -68,7 +68,26 @@ async def test_if_none_match(api: ApiRig) -> None:
         assert resp.content == b""
         assert resp.headers["etag"] == etag
         assert resp.headers["cache-control"] == "public, max-age=60"
+        assert int(resp.headers["x-server-time"]) > 0  # AC5: a 304 carries it too
     assert (await api.client.get("/v1/config", headers={"If-None-Match": '"other"'})).status_code == 200
+
+
+async def test_the_last_flags_on_a_database_blip(
+    api: ApiRig, clean_db: DbUrls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Security review M4: the flags are display only, so a process that read them once keeps answering 200
+    with that pair while they can't be read."""
+    await set_test_flags(clean_db, TOPUP_ENABLED=True)
+    clear_flag_cache()
+    good = await api.client.get("/v1/config")
+    assert good.json()["flags"]["topup"] is True
+
+    async def unreadable(*_: Any, **__: Any) -> bool:
+        raise ConnectionRefusedError("the database is away")
+
+    monkeypatch.setattr("app.modules.client_config.router.is_enabled_cached", unreadable)
+    stale = await api.client.get("/v1/config")
+    assert stale.status_code == 200 and stale.content == good.content
 
 
 async def test_authorization_is_ignored(api: ApiRig) -> None:
@@ -103,7 +122,7 @@ async def test_no_query_per_answer(api: ApiRig) -> None:
 async def test_the_api_samples_the_db_clock(app_engine: AsyncEngine) -> None:
     """One sample: the database clock read on its own connection, its round trip kept."""
     clock = DbClock()
-    await db_clock_sampler(app_engine)(clock)
+    await db_clock_sampler(app_engine, within_s=10.0)(clock)
     assert clock.rtt_ms is not None
 
 
