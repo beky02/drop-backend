@@ -60,10 +60,19 @@ info:
       403 `FORBIDDEN` when the account is suspended or closed. Sessions also end 30 days after login.
     - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy, also
       while it can't reach its database for a moment (a database failover, or every connection busy). Nothing was
-      changed, except where the operation says so (top-ups, webhooks): retry after that delay with the same
-      Idempotency-Key. Other unexpected errors are 500 `INTERNAL`. That includes a database connection lost while
-      a change was being saved: the change may or may not have been saved, as when a response is lost, so retry
-      with the same Idempotency-Key.
+      changed, except where the operation says so (top-ups, webhooks, `POST /auth/telebirr`): retry after that
+      delay with the same Idempotency-Key. Other unexpected errors are 500 `INTERNAL`. That includes a request that
+      lost its database connection while saving a change, or after part of it was saved: the change may or may
+      not have been saved, as when a response is lost, so retry with the same Idempotency-Key
+      (`POST /auth/refresh`: log in again, see Sessions).
+    - The ingress in front of the API answers some requests itself, with a problem+json body and
+      `Cache-Control: no-store` like the API's (but no `X-Request-ID`): 400 `VALIDATION` for a path holding an
+      encoded `/`, `.`, `\` or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, or a `.` or `..` segment; 404
+      `NOT_FOUND` for a path it doesn't serve; 413 `VALIDATION` for a body over 16 KiB (8 KiB on the webhook); 403
+      `FORBIDDEN` for a webhook from an address that isn't telebirr's; 429 `RATE_LIMITED` with `Retry-After`
+      (see Rate limits), also for a `/live` handshake over the sockets one client address may hold at once
+      (reconnect as after any close). Nothing reached the API, so nothing was changed. A 502 or 504 from it has
+      no problem body: treat it as a lost answer.
     - Rate limits: over a limit → 429 `RATE_LIMITED` with `Retry-After` (whole seconds, at least 1). Nothing
       was changed or stored: retry after that delay with the same Idempotency-Key. Limited routes: bids (per
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
@@ -74,8 +83,8 @@ info:
       webhook bodies that count as unverified (per client IP, per IPv6 /48 and overall; see that operation:
       also a signed one for another merchant or over the size limit; a signed payment or refund notify for this
       merchant within the size limit is never limited), `POST /live/ticket` (per user; without a session,
-      per client IP) and `POST /support/cases` (per user). Values are server settings and
-      may change without a contract bump.
+      per client IP), `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`
+      and `/public/*`, per client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except anonymous `GET /drops` and `GET /drops/{dropId}`
       (requests without an Authorization header). Those two also send `Vary: Authorization`: with a token they
       carry the per-user `isRegistered`.
@@ -88,10 +97,14 @@ info:
       approves); list = ADMIN, OPS, FINANCE, COMPLIANCE; SUPPORT has no drop routes. Reports (B11): per drop and
       the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
       COMPLIANCE. Support cases = SUPPORT, OPS. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
-      answers 404.
+      answers 404. In staging and production the admin endpoints are served only by the admin ingress, an
+      address of its own reached through the VPN or an IP allowlist: on the public address every `/admin/*`
+      path answers 404 `NOT_FOUND`.
 servers:
   - url: https://api.drop.et/v1
+    description: public ingress (the mini-app); `/admin/*` answers 404 here (see the admin endpoints rule)
   - url: http://localhost:8000/v1
+    description: development (one process serves every path)
 security:
   - bearer: []
 tags:
@@ -150,8 +163,9 @@ paths:
         "503":
           description: >-
             INTERNAL: the server is briefly busy, e.g. too many telebirr exchanges in flight (the auth code was not
-            sent) or a lock wait timed out after the exchange (the code was used). Retry once after `Retry-After`
-            with the same code; if that answers 401, get a fresh code from the telebirr bridge and log in again.
+            sent), or after the exchange a lock wait timed out or the database couldn't be reached for a moment
+            (the code was used). Retry once after `Retry-After` with the same code; if that answers 401, get a
+            fresh code from the telebirr bridge and log in again.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -203,8 +217,8 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "503":
           description: >-
-            INTERNAL: briefly busy (a lock wait timed out); the transaction rolled back and the token was **not
-            used**: retry once with the same token after `Retry-After`.
+            INTERNAL: briefly busy (a lock wait timed out, or the database couldn't be reached for a moment).
+            Nothing was saved and the token was **not used**: retry once with the same token after `Retry-After`.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -584,19 +598,18 @@ paths:
       tags: [bids]
       summary: Place a bid (one tap; client locks the button until this answers)
       description: >-
-        The server looks up the fee (`ladderSantim[expectedBidNumber - 1]`); the client never sends an amount.
-        Every check runs on the database clock under the drop's lock, so a bid and the close can never both
-        win: a bid accepted before the deadline resets the clock, and anything after it is TOO_LATE.
-        **Idempotency (bids differ from the global rule):** the first decision for a key is final. A retry with
-        the same key returns the stored answer, 201 or 409, with the same status and body, even if things have
-        changed since (e.g. a 409 INSUFFICIENT_FUNDS stays 409 after a top-up). Use a new key per tap, and reuse
-        it only to retry a request whose answer you didn't get. 401, 403, 404, 422, 429 and 503 are never
-        stored: a retry is evaluated again. Bid keys are their own namespace: a key used on another route isn't
-        compared with a bid's. **Free tokens:** `useFreeToken: true` uses the token that expires first. If none
-        is usable (or the only one is held by another of your bids at that moment), the bid is paid from the
-        balance instead (at the same fee), which needs paid bidding on (else 409 FLAG_OFF). A token bid
-        moves no money: it doesn't count toward the spend limits, `spentSantim` doesn't include it, and
-        `balanceAfterSantim` is the unchanged balance.
+        The server looks up the fee (`ladderSantim[expectedBidNumber - 1]`); the client never sends an amount. Every
+        check runs on the database clock under the drop's lock, so a bid and the close can never both win: a bid
+        accepted before the deadline resets the clock, and anything after it is TOO_LATE. **Idempotency (bids differ
+        from the global rule):** the first decision for a key is final. A retry with the same key returns the stored
+        answer, 201 or 409, with the same status and body, even if things have changed since (e.g. a 409
+        INSUFFICIENT_FUNDS stays 409 after a top-up). Use a new key per tap, and reuse it only to retry a request whose
+        answer you didn't get or that answered 500. 401, 403, 404, 422, 429 and 503 are never stored: a retry is
+        evaluated again. Bid keys are their own namespace: a key used on another route isn't compared with a bid's.
+        **Free tokens:** `useFreeToken: true` uses the token that expires first. If none is usable (or the only one is
+        held by another of your bids at that moment), the bid is paid from the balance instead (at the same fee), which
+        needs paid bidding on (else 409 FLAG_OFF). A token bid moves no money: it doesn't count toward the spend limits,
+        `spentSantim` doesn't include it, and `balanceAfterSantim` is the unchanged balance.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -646,8 +659,9 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503":
           description: >-
-            INTERNAL: briefly busy, a lock didn't come free in time. Nothing was changed or stored: retry after
-            `Retry-After` with the same Idempotency-Key. The causes include a busy drop (other bids, the engine,
+            INTERNAL: briefly busy: a lock didn't come free in time, or the database couldn't be reached for a
+            moment. Nothing was changed or stored: retry after `Retry-After` with the same Idempotency-Key. The
+            causes include a busy drop (other bids, the engine,
             an admin command) and the bidder's own wallet held by something else: one of their top-ups being
             settled or credited, their bid or join in another drop, the refunds of a cancelled or postponed drop
             (which hold each refunded participant's wallet until all of them commit), or telebirr's report of a
@@ -703,6 +717,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Busy" }
 
   /drops/{dropId}/result:
@@ -928,9 +943,9 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "503":
           description: >-
-            INTERNAL (briefly busy). This answer moved no money and holds no payload. An order may already be
-            recorded for the key, and then holds its room as Cap says. Retry after `Retry-After` with the same
-            Idempotency-Key: that order is continued.
+            INTERNAL (briefly busy, or the database couldn't be reached for a moment). This answer moved no money
+            and holds no payload. An order may already be recorded for the key, and then holds its room as Cap
+            says. Retry after `Retry-After` with the same Idempotency-Key: that order is continued.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -1229,6 +1244,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Busy" }
 
   /public/hash/daily/{date}:
@@ -1288,6 +1304,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /webhooks/telebirr/payment:
     post:
@@ -1299,13 +1316,15 @@ paths:
         **Verified** means: signed by telebirr, within the size limit (8 KiB by default; a larger body is never
         verified), for this merchant, and a payment or refund notify. Any other body that arrived counts as
         unverified: over the rate limit it is answered 429 and not stored, else its first KiB is stored, with its size
-        and hash if it was within the size limit, and it is answered 400.
+        and hash if it was within the size limit, and it is answered 400. (These rules are the API's: the ingress
+        in front of it answers a body over 8 KiB with 413, and a sender that isn't telebirr's with 403, itself.)
         **Copies** (the same signed fields): a verified message is stored as received for its first 3 copies, and
         each of those is processed. So is a later copy while none has been processed. Once 3 copies are stored and
         one was processed (or, for one answered 400, flagged), later copies are answered again without being stored
         or processed. A copy that can be read when none of the stored ones could is stored once more and processed.
         **Only this spelling of the path** reaches the operation: any percent-encoding, another case, an empty
-        segment or a trailing slash is 404, and nothing is stored.
+        segment or a trailing slash is 404 at the API (400 at the ingress for an encoded `/` or `//`), and nothing
+        is stored.
         **A payment notify** decides only if its `notifyTime` is fresh (at most 24 hours old and 5 minutes ahead).
         One with an older, future-dated or unreadable `notifyTime` only makes the server ask telebirr if it names an
         order of ours that isn't PAID (an unknown order is flagged, below), and that answer decides: the notify's
@@ -1341,8 +1360,8 @@ paths:
         "429":
           description: >-
             RATE_LIMITED: too many unverified bodies (from this address, its network or overall). The body isn't
-            stored. A verified message (as defined above) is never limited After a body that didn't arrive whole, the server
-            closes the connection.
+            stored. A verified message (as defined above) is never limited. After a body that didn't arrive whole, the
+            server closes the connection.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -1350,9 +1369,9 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "503":
           description: >-
-            INTERNAL: briefly busy, also when this server has too many notifies in progress. The message may have
-            been stored, and applied in part or in full (credited or flagged): send it again. A repeat never credits
-            twice.
+            INTERNAL: briefly busy, also when this server has too many notifies in progress or can't reach its
+            database for a moment. The message may have been stored, and applied in part or in full (credited or
+            flagged): send it again. A repeat never credits twice.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -1893,8 +1912,9 @@ components:
           schema: { $ref: "#/components/schemas/Problem" }
     RateLimited:
       description: >-
-        RATE_LIMITED: too many requests for this user, session, drop or client IP. Nothing was changed or stored;
-        retry the same request after `Retry-After` (with the same Idempotency-Key where the route takes one).
+        RATE_LIMITED: too many requests for this user, session, drop or client IP (from the API), or for this
+        client address (from the ingress). Nothing was changed or stored; retry the same request after
+        `Retry-After` (with the same Idempotency-Key where the route takes one).
       headers:
         Retry-After: { $ref: "#/components/headers/RetryAfter" }
       content:
@@ -1902,8 +1922,9 @@ components:
           schema: { $ref: "#/components/schemas/Problem" }
     Busy:
       description: >-
-        INTERNAL: the server is briefly busy (e.g. a lock wait timed out). Nothing was changed; retry after
-        `Retry-After` (with the same Idempotency-Key where the route takes one).
+        INTERNAL: the server is briefly busy (e.g. a lock wait timed out, or the database couldn't be reached for
+        a moment). Nothing was changed; retry after `Retry-After` (with the same Idempotency-Key where the route
+        takes one).
       headers:
         Retry-After: { $ref: "#/components/headers/RetryAfter" }
       content:

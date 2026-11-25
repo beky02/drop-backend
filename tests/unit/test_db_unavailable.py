@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import re
 import socket
 import ssl
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import asyncpg
@@ -24,7 +26,7 @@ from jsonschema import Draft202012Validator
 
 from app.shared import db
 from app.shared.config import Settings
-from app.shared.errors import install_problem_handlers
+from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers
 
 PHONE = "+251912345678"
 
@@ -214,6 +216,21 @@ def _scoped_app() -> FastAPI:
         db.mark_committed()
         raise _dbapi("55P03")
 
+    @app.get("/busy-problem-after-commit")
+    async def busy_problem() -> None:  # a cap or a wallet held elsewhere, after a commit
+        db.mark_committed()
+        raise ProblemError(ErrorCode.INTERNAL, 503, retry_after=1)
+
+    @app.get("/documented/{what}")
+    async def documented(what: str) -> None:  # a route like POST /wallet/topups or the payment webhook
+        db.allow_busy_after_commit()
+        db.mark_committed()
+        if what == "lock-timeout":
+            raise _dbapi("55P03")
+        if what == "unreachable":
+            raise db.DatabaseUnreachableError("ConnectionRefusedError")
+        raise ProblemError(ErrorCode.INTERNAL, 503, retry_after=1)
+
     return app
 
 
@@ -239,6 +256,36 @@ def test_a_lock_timeout_after_a_commit_is_500() -> None:
         r = client.get("/lock-timeout-after-commit")
     assert r.status_code == 500
     assert "retry-after" not in r.headers
+
+
+def test_an_explicit_503_after_a_commit_is_500() -> None:
+    """B12 money review F7: a 503 raised as a problem (a cap, a wallet held elsewhere) keeps the promise
+    too."""
+    with TestClient(_scoped_app(), raise_server_exceptions=False) as client:
+        r = client.get("/busy-problem-after-commit")
+    assert r.status_code == 500
+    assert "retry-after" not in r.headers
+
+
+@pytest.mark.parametrize("what", ["lock-timeout", "unreachable", "problem"])
+def test_a_route_that_documents_a_503_after_a_commit_keeps_it(what: str) -> None:
+    """Top-ups and the payment webhook: their contract says a 503 may follow a recorded order or a stored
+    message, so there every 503 stays a 503 (`db.allow_busy_after_commit()`)."""
+    with TestClient(_scoped_app(), raise_server_exceptions=False) as client:
+        r = client.get(f"/documented/{what}")
+    assert r.status_code == 503
+    assert r.headers["retry-after"] == "1"
+
+
+def test_the_documenting_routes_opt_in() -> None:
+    """The two routes whose contract documents a 503 after a commit, and only those, call the opt-in."""
+    root = Path(__file__).resolve().parents[2] / "app"
+    call = re.compile(r"^\s*(db\.)?allow_busy_after_commit\(\)", re.M)
+    calls = {
+        str(path.relative_to(root)): len(call.findall(path.read_text(encoding="utf-8")))
+        for path in root.rglob("*.py")
+    }
+    assert {path: n for path, n in calls.items() if n} == {"modules/topups/router.py": 2}
 
 
 def test_outside_a_scope_nothing_is_marked() -> None:

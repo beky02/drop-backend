@@ -10,9 +10,10 @@
 #   DROP_LOG_READS_RATE           public bid-log reads per client address, e.g. "10r/s"
 #   DROP_LOG_READS_BURST          e.g. "20"
 
-# $uri, never $request_uri: no query string in a log line (a WebSocket ticket travels in it)
+# $uri, never $request_uri: no query string in a log line (a WebSocket ticket travels in it). $request_id is
+# the X-Request-ID the processes get and log (drop/proxy_*.conf).
 log_format drop_public '$remote_addr [$time_iso8601] "$request_method $uri" $status $body_bytes_sent '
-                       '$request_time';
+                       '$request_time $request_id';
 
 # Public bid-log reads only (B11 follow-up 4): GET /v1/drops/{id}/bids and /v1/public/*. Any other request
 # has an empty key, and nginx counts no request with an empty key (a bid is never limited here).
@@ -32,6 +33,7 @@ map $http_upgrade $drop_connection_upgrade {
 upstream drop_api_public {
     ${DROP_API_PUBLIC_SERVERS}
     keepalive 64;
+    keepalive_timeout 4s;  # below uvicorn's 5 s: nginx never sends on a connection uvicorn is closing
 }
 
 upstream drop_gateway {
@@ -43,7 +45,9 @@ server {
     server_name _;
     server_tokens off;
     include /etc/nginx/drop/tls.conf;
+    include /etc/nginx/drop/headers.conf;
     include /etc/nginx/drop/real_ip.conf;
+    include /etc/nginx/drop/problems.conf;  # its own answers as problem+json
     access_log /var/log/nginx/access.log drop_public;
 
     client_max_body_size 16k;  # the largest public body is a support case: 2,000 characters (contract)
@@ -51,10 +55,12 @@ server {
     limit_req_status 429;
     limit_conn_status 429;
 
-    # ADR-010 (B05 security review M1): an encoded "/", ".", "\" or NUL, or "//", in the path → 400. The
-    # allowlist below matches the decoded, normalised path, so the API never sees a spelling it didn't.
-    if ($request_uri ~* "^[^?]*(%2f|%2e|%5c|%00|//)") {
-        return 400;
+    # ADR-010 (B05 security review M1, B12 review M1): an encoded "/", ".", "\" or NUL, "//", or a "." or ".."
+    # segment in the path → 400. nginx matches the allowlist below on the decoded, normalised path but forwards
+    # the path as sent, so only a path that normalising wouldn't change gets through: the API sees the spelling
+    # nginx matched.
+    if ($request_uri ~* "^[^?]*(%2f|%2e|%5c|%00|//|/\.\.?(/|\?|$))") {
+        rewrite ^ /_drop/400? last;  # 400 (drop/problems.conf)
     }
 
     # Deny by default: only these public prefixes reach anything. /v1/admin is never one of them.

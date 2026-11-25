@@ -22,7 +22,7 @@ from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep
 from app.modules.topups import service, webhooks
 from app.modules.topups.schemas import TopupIn, TopupOrderOut
 from app.shared.config import settings_of
-from app.shared.db import engine_of, snapshot
+from app.shared.db import allow_busy_after_commit, engine_of, snapshot
 from app.shared.errors import ProblemError
 from app.shared.idempotency import IdempotencyKey, request_hash
 from app.shared.json_body import JsonRoute
@@ -44,6 +44,7 @@ OrderIdPath = Annotated[uuid.UUID, Path(alias="orderId")]
 async def create_topup(
     request: Request, body: TopupIn, key: IdempotencyKey, user: ConsentedUserDep, telebirr: Telebirr
 ) -> JSONResponse:
+    allow_busy_after_commit()  # contract: its 503 may come after the order was recorded
     await enforce(request, limits_of(request).topups, str(user.user_id))
     cap = getattr(request.app.state, "topup_in_flight", None)
     if not isinstance(cap, InFlightCap):  # pragma: no cover - set by create_app's lifespan
@@ -123,6 +124,7 @@ def _close_if_cut(notify: webhooks.Notify) -> Iterator[None]:
 
 @router.post("/webhooks/telebirr/payment", response_class=Response, tags=["webhooks"])
 async def telebirr_payment_notify(request: Request, telebirr: Telebirr) -> Response:
+    allow_busy_after_commit()  # contract: its 503 may come after the message was stored and applied
     engine = engine_of(request)
     cap, memory = _webhook_state(request)
     notify = await _read(request, telebirr)

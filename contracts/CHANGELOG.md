@@ -1,21 +1,44 @@
 # Contract changelog
 
 ## 0.12.2 — 2026-11-25
-Patch bump (README rule: not breaking). B12 (plan D5): wording of the 503 rule. No route, schema or header changed.
-**Frontend:** this version may be synced. Nothing to change. **Coming from 0.5.0** (the last sync): read 0.6.0 to
-0.12.2, and where two entries differ the newer wins.
+Patch bump (README rule: not breaking; the rest is additive). B12 (plan D5, D6; ADR-017): a database that can't be
+reached answers 503 instead of 500; in staging and production the admin endpoints have an address of their own;
+the answers the ingress gives itself are written down, and the three public log reads declare their 429. No route,
+schema or `ErrorCode` changed.
+**Frontend:** this version may be synced. **Mini-app:** nothing to change, as long as its public-log reads handle a
+429 like any other (now declared there). **Admin console:** in staging and production, use the admin ingress's base
+URL (below). **Coming from 0.5.0** (the last sync): read 0.6.0 to 0.12.2, and where two entries differ the newer
+wins.
 
-**Changed (same statuses, same retry rule)**
-- **Any operation, 503:** a request that can't reach the database for a moment (a database failover, or every
-  database connection busy) now answers 503 `INTERNAL` with `Retry-After`, like any other brief overload. Before
-  0.12.2 it answered 500 `INTERNAL`, and when every connection was busy it first waited up to 30 s. As with every
-  503, nothing was changed: retry after the delay with the same Idempotency-Key.
-- **Any operation, 500:** a database connection lost while a change was being saved still answers 500 `INTERNAL`:
-  the change may or may not have been saved, as when a response is lost. Retry with the same Idempotency-Key, which
-  returns the stored response if it was saved. **Frontend:** nothing to change (`POST /auth/refresh` keeps its own
-  rule: after a 500, log in again).
+**Changed**
+- **Any operation, 503 (was 500):** a request that can't reach the database for a moment (a refused or lost
+  connection, a database failover or restart, a standby that refuses writes, too many connections, or every
+  connection of the server busy for about 2 s, a server setting) answers 503 `INTERNAL` with `Retry-After`, like
+  any other brief overload. Before 0.12.2 it answered 500 `INTERNAL`, and when every connection was busy it first
+  waited up to 30 s. As with other 503s (top-ups, webhooks and `POST /auth/telebirr` keep their own notes), this
+  request changed nothing: retry after the delay with the same Idempotency-Key. (A database address that stops
+  answering altogether can still end in the ingress's 504: a lost answer.)
+- **Any operation, 500:** a request that lost its database connection while saving a change, or after part of it
+  was saved, answers 500 `INTERNAL`: the change may or may not have been saved, as when a response is lost. Retry
+  with the same Idempotency-Key, which returns the stored response if it was saved (bids: a 500 is now named as an
+  answer to retry with the same key). `POST /auth/refresh` keeps its own rule: after a 500, log in again.
+- **Admin endpoints:** in staging and production they are served only by the admin ingress (an address of its own,
+  through the VPN or an IP allowlist; ADR-010 already put them behind it). On the public address every `/admin/*`
+  path answers 404 `NOT_FOUND`. **Admin console:** use the admin ingress's base URL there. Locally one process
+  still serves every path.
 
-No `ErrorCode` added. No golden CSV changed. No WebSocket message changed.
+**Added (documented, not new behaviour of the API)**
+- **The ingress's own answers** (conventions): 400 `VALIDATION` for an encoded `/`, `.`, `\` or NUL, `//`, or a `.`
+  or `..` segment in the path; 404 `NOT_FOUND` for a path it doesn't serve; 413 `VALIDATION` for a body over 16 KiB
+  (8 KiB on the webhook); 403 `FORBIDDEN` for a webhook from an unknown sender; 429 `RATE_LIMITED` with
+  `Retry-After`. All problem+json with `Cache-Control: no-store`. A 502 or 504 from the ingress has no problem body:
+  a lost answer.
+- **429 on the public log reads:** `GET /drops/{dropId}/bids`, `GET /public/drops/{dropId}/log.csv` and
+  `GET /public/hash/daily/{date}` are limited per client address at the ingress (Rate limits) and now declare the
+  429: retry after `Retry-After`.
+
+No `ErrorCode` added. No golden CSV changed. No WebSocket message changed (a `/live` handshake over the sockets one
+address may hold at once answers 429 at the ingress: reconnect as after any close).
 
 ## 0.12.1 — 2026-11-24
 Patch bump (README rule: not breaking). B09l: wording only. No route, schema, status or header changed.

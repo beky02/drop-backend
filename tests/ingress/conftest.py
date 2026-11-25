@@ -5,8 +5,12 @@ admin listener (8081). Behind it run a `public` API, an `admin` API (D6) and a g
 host. Two client containers on nginx's network give two distinct client addresses.
 
 The API trusts exactly the address nginx's traffic arrives from (`TRUSTED_PROXY_IPS`, ADR-011), found before
-the APIs start: a probe server on the API's port answers nginx's first proxied request and records its peer.
-Docker Desktop and Linux differ there, so it is never assumed.
+the APIs start: a probe server on the API's port answers nginx's first proxied request (one with forged
+forwarding headers) and records its peer and the headers it got. Docker Desktop and Linux differ there, so it
+is never assumed.
+
+The PII scan (rule 11) runs when the module is done, over nginx's log and every process's, for every secret
+the tests added to `Edge.secrets`: it fails the module's last test at teardown.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ import socketserver
 import threading
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, ClassVar
@@ -43,6 +47,15 @@ LOGIN_LIMIT = 5  # per client address per minute, low so a test can reach it
 ME_WRITES_LIMIT = 3
 SOCKETS_PER_ADDRESS = 2
 LOG_READS_BURST = 2  # then 1 a minute
+# a client's own forwarding headers, sent on the probe's request: none of them may reach a process
+FORGED = {
+    "X-Forwarded-For": "203.0.113.7",
+    "Forwarded": "for=203.0.113.8",
+    "X-Real-IP": "203.0.113.9",
+    "X-Request-ID": "client-chosen-id",
+}
+# envsubst must leave nginx's own $variables alone even when the environment defines one by that name
+DECOYS = {"remote_addr": "decoy", "request_id": "decoy"}
 
 
 @dataclass
@@ -71,6 +84,9 @@ class Edge:
     nginx_peer: str  # the address the API sees nginx's traffic come from
     host_address: str  # the address nginx sees this test process's requests come from
     rendered: Path  # the snippets nginx includes (a copy the test may change)
+    probe_headers: dict[str, str]  # what a process behind nginx got for a request carrying FORGED
+    secrets: set[str] = field(default_factory=set)  # every token, ticket and code the tests handed out
+    phones: set[str] = field(default_factory=set)  # every number the tests logged in with
 
     def request(
         self,
@@ -90,16 +106,19 @@ class Edge:
 
     def from_client(
         self, index: int, method: str, path: str, *, json_body: str | None = None, admin: bool = False
-    ) -> int:
-        """The status a client container gets (its own address), through nginx's network alias."""
+    ) -> Response:
+        """What a client container gets (its own address), through nginx's network alias: the status and the
+        body (no headers)."""
         url = f"http://ingress:{ADMIN if admin else PUBLIC}{path}"
-        argv = ["wget", "-S", "-O", "/dev/null", "-T", "10"]
+        args = ["-T", "10"]
         if json_body is not None:
-            argv += ["--header", "Content-Type: application/json", "--post-data", json_body]
-        _, output = self.clients[index].exec([*argv, url])
-        statuses = re.findall(rb"HTTP/1\.[01] (\d{3})", output)
-        assert statuses, output[-500:]
-        return int(statuses[-1])
+            args += ["--header", "Content-Type: application/json", "--post-data", json_body]
+        script = 'wget -S -O /tmp/body "$@" 2>&1; echo "=== body"; cat /tmp/body 2>/dev/null; rm -f /tmp/body'
+        _, output = self.clients[index].exec(["sh", "-c", script, "wget", *args, url])
+        head, _, body = bytes(output).partition(b"=== body\n")
+        statuses = re.findall(rb"HTTP/1\.[01] (\d{3})", head)
+        assert statuses, head[-500:]
+        return Response(int(statuses[-1]), {}, body)
 
     def nginx_logs(self) -> str:
         return container_logs(self.nginx)
@@ -130,10 +149,10 @@ def container_logs(container: DockerContainer) -> str:
 
 
 class _Probe(BaseHTTPRequestHandler):
-    peers: ClassVar[list[str]] = []
+    seen: ClassVar[list[tuple[str, dict[str, str]]]] = []
 
     def do_GET(self) -> None:
-        type(self).peers.append(self.client_address[0])
+        type(self).seen.append((self.client_address[0], {k.lower(): v for k, v in self.headers.items()}))
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
@@ -150,10 +169,10 @@ def _until(predicate: Any, *, within: float, what: str) -> None:
         time.sleep(0.1)
 
 
-def _answers(port: int, path: str = "/") -> bool:
+def _answers(port: int, path: str = "/", headers: dict[str, str] | None = None) -> bool:
     try:
         conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-        conn.request("GET", path)
+        conn.request("GET", path, headers=headers or {})
         conn.getresponse().read()
         conn.close()
         return True
@@ -181,6 +200,8 @@ def edge(
         "DROP_LIVE_SOCKETS_PER_ADDRESS": str(SOCKETS_PER_ADDRESS),
         "DROP_LOG_READS_RATE": "1r/m",
         "DROP_LOG_READS_BURST": str(LOG_READS_BURST),
+        "NGINX_ENVSUBST_FILTER": "^DROP_",  # the README's deployment: only DROP_* variables are rendered
+        **DECOYS,
     }
     with Network() as network:
         nginx = (
@@ -188,6 +209,7 @@ def edge(
             .with_network(network)
             .with_network_aliases("ingress")
             .with_exposed_ports(PUBLIC, ADMIN)
+            .with_volume_mapping(str(NGINX_DIR / "nginx.conf"), "/etc/nginx/nginx.conf", "ro")
             .with_volume_mapping(str(NGINX_DIR / "templates"), "/etc/nginx/templates", "ro")
             .with_volume_mapping(str(rendered), "/etc/nginx/drop", "ro")
             .with_kwargs(extra_hosts={"host.docker.internal": "host-gateway"})
@@ -201,10 +223,10 @@ def edge(
             public_port = int(nginx.get_exposed_port(PUBLIC))
             admin_port_out = int(nginx.get_exposed_port(ADMIN))
             _until(lambda: _answers(public_port), within=30, what="nginx")
-            # 1. who nginx's upstream traffic comes from, as the API will see it
-            assert _answers(public_port, "/v1/drops?status=live")
-            _until(lambda: bool(_Probe.peers), within=10, what="the probe to see nginx")
-            nginx_peer = _Probe.peers[0]
+            # 1. who nginx's upstream traffic comes from, as the API will see it, and what it forwards
+            assert _answers(public_port, "/v1/drops?status=live", FORGED)
+            _until(lambda: bool(_Probe.seen), within=10, what="the probe to see nginx")
+            nginx_peer, probe_headers = _Probe.seen[0]
             probe.shutdown()
             probe.server_close()
             # 2. who this process is to nginx: the admin listener lets only that address in
@@ -231,7 +253,7 @@ def edge(
             code, out = nginx.exec(["nginx", "-s", "reload"])
             assert code == 0, out
             _until(lambda: _answers(admin_port_out), within=10, what="the reload")
-            yield Edge(
+            edge = Edge(
                 public_port,
                 admin_port_out,
                 nginx,
@@ -244,8 +266,11 @@ def edge(
                 nginx_peer,
                 host_address,
                 rendered,
+                probe_headers,
             )
+            yield edge
             stack.close()
+            _assert_logs_clean(edge)
 
 
 @pytest.fixture
@@ -255,9 +280,12 @@ def fresh(edge: Edge) -> Edge:
     return edge
 
 
-def assert_logs_clean(edge: Edge, secrets: set[str]) -> None:
-    """Rule 11 for the whole module: no secret in nginx's log or any process's (tests/_logscan.py)."""
+def _assert_logs_clean(edge: Edge) -> None:
+    """Rule 11 for the whole module: no secret in nginx's log or any process's (tests/_logscan.py). At
+    teardown, so a `-k` or `--lf` run scans what it ran too."""
     nginx_log = edge.rendered.parent / "nginx.log"
     nginx_log.write_text(edge.nginx_logs(), encoding="utf-8")
-    hits = scan([nginx_log, *edge.stack.log_files()], secrets=secrets)
+    busy = [nginx_log, edge.api.log]  # these served the logins: an empty one would be a broken capture
+    quiet = [log for log in edge.stack.log_files() if log not in busy]
+    hits = scan(busy, secrets=edge.secrets, phones=edge.phones, quiet=quiet)
     assert not hits, [str(h) for h in hits]

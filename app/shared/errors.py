@@ -25,8 +25,8 @@ from app.shared.db import (
     LOCK_TIMEOUT_SQLSTATE,
     CommitOutcomeUnknownError,
     DatabaseUnreachableError,
+    busy_allowed,
     commit_scope,
-    committed_here,
     constraint_of,
     sqlstate_of,
     unavailable,
@@ -138,6 +138,8 @@ _HTTP_STATUS_TO_CODE: dict[int, ErrorCode] = {
 async def _handle_problem(_: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, ProblemError):  # registered only for ProblemError
         raise exc
+    if exc.status == 503 and not busy_allowed():  # B12 (money review F7): the rule of `_busy` below
+        return _internal(exc)
     headers: dict[str, str] = {}
     if exc.retry_after is not None:
         headers["Retry-After"] = str(exc.retry_after)
@@ -192,14 +194,19 @@ def _busy() -> JSONResponse:
     )
 
 
-def _unavailable(exc: BaseException) -> JSONResponse:
-    """B12 D5 (contract 0.12.2): the database couldn't be reached or couldn't take the work → 503 +
-    `Retry-After`, which promises that nothing was changed. So once a transaction of this request has
-    committed, it's a 500."""
-    if committed_here():
+def _shed(exc: BaseException, event: str) -> JSONResponse:
+    """503 + `Retry-After` promises that nothing was changed (contract 0.12.2), so once a transaction of this
+    request has committed it's a 500, unless its route documents a 503 after a commit
+    (`db.allow_busy_after_commit()`: top-ups, the payment webhook). Every 503 goes through this rule."""
+    if not busy_allowed():
         return _internal(exc)
-    log.warning("db_unavailable", **safe_error_fields(exc))
+    log.warning(event, **safe_error_fields(exc))
     return _busy()
+
+
+def _unavailable(exc: BaseException) -> JSONResponse:
+    """B12 D5: the database couldn't be reached or couldn't take the work."""
+    return _shed(exc, "db_unavailable")
 
 
 async def _handle_db(request: Request, exc: Exception) -> JSONResponse:
@@ -210,10 +217,7 @@ async def _handle_db(request: Request, exc: Exception) -> JSONResponse:
     if state == FLAG_OFF_SQLSTATE:
         return problem_response(ProblemError(ErrorCode.FLAG_OFF, 409))
     if state == LOCK_TIMEOUT_SQLSTATE:
-        if committed_here():  # the same promise as below: once something committed, a 503 can't be given
-            return _internal(exc)
-        log.warning("db_busy", **safe_error_fields(exc))
-        return _busy()
+        return _shed(exc, "db_busy")
     if unavailable(exc):
         return _unavailable(exc)
     return _internal(exc)

@@ -2,16 +2,17 @@
 
 nginx (`infra/deploy/nginx/`) in front of a `public` API, an `admin` API and a gateway
 (tests/ingress/conftest.py).
-"Reached the API" means the answer carries the API's `X-Request-ID`; nginx's own answers don't.
+"Reached the API" means the answer carries the API's `X-Request-ID`; nginx's own answers don't. The PII scan
+of every log runs at the module's teardown (conftest).
 """
 
 from __future__ import annotations
 
 import contextlib
 import json
+import re
 import time
 import uuid
-from pathlib import Path
 
 import pytest
 from websockets.exceptions import InvalidStatus
@@ -19,6 +20,8 @@ from websockets.sync.client import ClientConnection, connect
 
 from tests._api import CONSENT_VERSION
 from tests.ingress.conftest import (
+    DECOYS,
+    FORGED,
     LOG_READS_BURST,
     LOGIN_LIMIT,
     ME_WRITES_LIMIT,
@@ -26,34 +29,46 @@ from tests.ingress.conftest import (
     SOCKETS_PER_ADDRESS,
     Edge,
     Response,
-    assert_logs_clean,
 )
 
 pytestmark = pytest.mark.slow
 
-SECRETS: set[str] = (
-    set()
-)  # every token, ticket and auth code this module hands out: the last test scans for them
 JSON = {"Content-Type": "application/json"}
+UVICORN_KEEP_ALIVE_S = 5  # uvicorn's default `--timeout-keep-alive`; the Dockerfile doesn't change it
 
 
 def _login(edge: Edge, msisdn: str, headers: dict[str, str] | None = None) -> Response:
     code = f"test-{msisdn}"
-    SECRETS.add(code)
+    edge.secrets.add(code)
+    edge.phones.add(msisdn)
     r = edge.request(
         "POST",
         "/v1/auth/telebirr",
         headers={**JSON, **(headers or {})},
         body=json.dumps({"authCode": code}).encode(),
     )
+    _keep_tokens(edge, r)
+    return r
+
+
+def _keep_tokens(edge: Edge, r: Response) -> None:
     if r.status == 200:
         body = json.loads(r.body)
-        SECRETS.update({body["accessToken"], body["refreshToken"]})
-    return r
+        edge.secrets.update({body["accessToken"], body["refreshToken"]})
 
 
 def _phone(i: int) -> str:
     return f"2519{70_000_000 + i:08d}"
+
+
+def assert_problem(r: Response, status: int, code: str) -> None:
+    """One of nginx's own answers (drop/problems.conf): problem+json like the API's, never cached."""
+    assert (r.status, r.from_api) == (status, False), (r.status, r.body[:200])
+    assert r.headers["content-type"] == "application/problem+json"
+    assert r.headers["cache-control"] == "no-store"
+    body = json.loads(r.body)
+    assert (body["status"], body["code"]) == (status, code)
+    assert body["type"].startswith("https://drop.et/problems/") and body["title"]
 
 
 # ------------------------------------------------------------------ the public allowlist
@@ -70,6 +85,7 @@ def _phone(i: int) -> str:
         ("POST", "/v1/support/cases"),
         ("POST", "/v1/live/ticket"),
         ("GET", "/v1/drops?status=live%2F"),  # an escape in the query, not the path, is the API's to judge
+        ("GET", "/v1/drops?status=live&x=/../"),  # so is a dot segment there
     ],
 )
 def test_public_prefixes_reach_the_api(fresh: Edge, method: str, path: str) -> None:
@@ -95,11 +111,11 @@ def test_public_prefixes_reach_the_api(fresh: Edge, method: str, path: str) -> N
         "/v1/webhooks/other",
         "/v1/awards",
         "/v1/public",
+        "/v1/public.json",  # the extension never picks the answer's type (drop/problem.conf)
     ],
 )
 def test_everything_else_is_404_at_the_edge(edge: Edge, path: str) -> None:
-    r = edge.request("GET", path)
-    assert (r.status, r.from_api) == (404, False)
+    assert_problem(edge.request("GET", path), 404, "NOT_FOUND")
 
 
 @pytest.mark.parametrize(
@@ -121,8 +137,8 @@ def test_everything_else_is_404_at_the_edge(edge: Edge, path: str) -> None:
 @pytest.mark.parametrize("method", ["GET", "POST", "PATCH"])
 def test_admin_paths_never_pass_the_public_ingress(edge: Edge, path: str, method: str) -> None:
     """ADR-010: the public LB serves an allowlist matched on the normalised path, deny by default. Whatever
-    the spelling, nginx answers it itself (404, or 400 for an encoded separator): no admin path reaches an
-    API."""
+    the spelling, nginx answers it itself (404, or 400 for an encoded separator or a dot segment): no admin
+    path reaches an API."""
     r = edge.request(method, path, headers=JSON, body=b"{}" if method != "GET" else None)
     assert r.status in (400, 404)
     assert not r.from_api
@@ -139,18 +155,38 @@ def test_admin_paths_never_pass_the_public_ingress(edge: Edge, path: str, method
         "/v1/me%2fpreferences",
         "/v1/drops/%5c..",
         "/v1/me%00",
+        # B12 security review M1: literal dot segments. nginx would match `/v1/admin/../drops` as /v1/drops
+        # and forward it as sent, a spelling the API routes for itself.
+        "/v1/admin/../drops",
+        "/v1/admin/drops/../../drops",
+        "/v1/drops/./x",
+        "/v1/drops/.",
+        "/v1/drops/..",
+        "/v1/drops/..?status=live",
     ],
 )
-def test_encoded_separators_and_double_slashes_are_400(edge: Edge, path: str) -> None:
-    r = edge.request("GET", path)
-    assert (r.status, r.from_api) == (400, False)
+def test_encoded_separators_double_slashes_and_dot_segments_are_400(edge: Edge, path: str) -> None:
+    assert_problem(edge.request("GET", path), 400, "VALIDATION")
+
+
+@pytest.mark.parametrize("path", ["/v1/admin/../drops", "/v1/admin/drops/./x", "/v1/admin/drops/.."])
+def test_dot_segments_are_400_at_the_admin_ingress_too(edge: Edge, path: str) -> None:
+    assert_problem(edge.request("GET", path, admin=True), 400, "VALIDATION")
+
+
+def test_a_dotted_name_is_not_a_dot_segment(fresh: Edge) -> None:
+    """Only a whole `.` or `..` segment is refused: `x.csv`, `.well-known` or `..x` are names. (Not on a log
+    read: nginx's limit counts every request this module makes, and the log-read test needs its burst.)"""
+    for path in ("/v1/me/x.csv", "/v1/me/.well-known", "/v1/me/..x"):
+        r = fresh.request("GET", path)
+        assert r.from_api and r.status < 500, (path, r.status)
 
 
 # ------------------------------------------------------------------ body size
 def test_body_over_the_limit_is_413_at_the_edge(fresh: Edge) -> None:
     """The largest public request is a support case (2,000 characters): 16 KiB at the public edge."""
     big = fresh.request("POST", "/v1/support/cases", headers=JSON, body=b"{" + b" " * 17_000 + b"}")
-    assert (big.status, big.from_api) == (413, False)
+    assert_problem(big, 413, "VALIDATION")
     fits = fresh.request("POST", "/v1/support/cases", headers=JSON, body=b"{" + b" " * 15_000 + b"}")
     assert fits.from_api and fits.status == 401  # no session: the API answered
 
@@ -159,17 +195,44 @@ def test_webhook_path_is_closed_and_capped(edge: Edge) -> None:
     """Q3b: closed at the edge until telebirr's addresses are known; 8 KiB (WEBHOOK_MAX_BODY_BYTES) all the
     same, so a later allowlist can't open a bigger hole."""
     closed = edge.request("POST", "/v1/webhooks/telebirr/payment", headers=JSON, body=b"{}")
-    assert (closed.status, closed.from_api) == (403, False)
+    assert_problem(closed, 403, "FORBIDDEN")
     big = edge.request("POST", "/v1/webhooks/telebirr/payment", headers=JSON, body=b"x" * 9_000)
-    assert (big.status, big.from_api) == (413, False)
+    assert_problem(big, 413, "VALIDATION")
 
 
 def test_admin_body_limit(edge: Edge) -> None:
     big = edge.request("POST", "/v1/admin/drops", admin=True, headers=JSON, body=b"x" * 66_000)
-    assert (big.status, big.from_api) == (413, False)
+    assert_problem(big, 413, "VALIDATION")
 
 
-# ------------------------------------------------------------------ X-Forwarded-For and the limits
+# ------------------------------------------------------------------ what reaches the processes
+def test_the_edge_sets_the_forwarding_headers_itself(edge: Edge) -> None:
+    """ADR-011 (B12 security review L1): what a process behind nginx got for a request carrying a client's
+    own forwarding headers (FORGED), recorded before the APIs started. `X-Forwarded-For` is exactly the
+    client's address (set, not appended: uvicorn would take the right-most hop of an appended one, so the
+    login-limit tests can't tell), `Forwarded` and `X-Real-IP` are gone, and the request id is the edge's."""
+    seen = edge.probe_headers
+    assert seen["x-forwarded-for"] == edge.host_address
+    assert "forwarded" not in seen
+    assert "x-real-ip" not in seen
+    assert seen["x-request-id"] != FORGED["X-Request-ID"]
+    assert re.fullmatch(r"[0-9a-f]{32}", seen["x-request-id"])
+
+
+def test_the_request_id_is_the_edges(fresh: Edge) -> None:
+    """B12 security review L3: a client doesn't choose the id on the API's log lines, and nginx's access log
+    carries the same id, so its line and the API's join up."""
+    r = fresh.request("GET", "/v1/drops?status=live", headers={"X-Request-ID": "client-chosen-id"})
+    assert r.from_api
+    request_id = r.headers["x-request-id"]
+    assert re.fullmatch(r"[0-9a-f]{32}", request_id)
+    for _ in range(50):  # sleep-paced: docker passes nginx's line on within moments
+        if request_id in fresh.nginx_logs():
+            return
+        time.sleep(0.1)
+    raise AssertionError("nginx logged no line with the request id the API answered with")
+
+
 def test_client_forwarded_header_is_replaced(fresh: Edge) -> None:
     """ADR-011: the API keys per-IP limits on the address nginx puts in `X-Forwarded-For`. A client's own
     header (or `Forwarded`, `X-Real-IP`) is dropped, so changing it never buys a fresh login window."""
@@ -214,17 +277,16 @@ def test_me_writes_limit_passes_through_the_ingress(fresh: Edge) -> None:
 
 def test_two_clients_two_buckets(fresh: Edge) -> None:
     """Two real client addresses (the client containers): each has its own login window."""
-    statuses = [
-        fresh.from_client(
-            0, "POST", "/v1/auth/telebirr", json_body=json.dumps({"authCode": f"test-{_phone(300 + i)}"})
-        )
-        for i in range(LOGIN_LIMIT + 1)
-    ]
-    assert statuses == [200] * LOGIN_LIMIT + [429]
-    other = fresh.from_client(
-        1, "POST", "/v1/auth/telebirr", json_body=json.dumps({"authCode": f"test-{_phone(399)}"})
-    )
-    assert other == 200
+
+    def login(client: int, i: int) -> int:
+        fresh.phones.add(_phone(i))
+        body = json.dumps({"authCode": f"test-{_phone(i)}"})
+        r = fresh.from_client(client, "POST", "/v1/auth/telebirr", json_body=body)
+        _keep_tokens(fresh, r)
+        return r.status
+
+    assert [login(0, 300 + i) for i in range(LOGIN_LIMIT + 1)] == [200] * LOGIN_LIMIT + [429]
+    assert login(1, 399) == 200
 
 
 # ------------------------------------------------------------------ the live gateway
@@ -232,7 +294,7 @@ def _ticket(edge: Edge) -> str:
     r = edge.request("POST", "/v1/live/ticket", headers=JSON, body=b"")
     assert r.status == 200, r.body[:200]
     ticket: str = json.loads(r.body)["ticket"]
-    SECRETS.add(ticket)
+    edge.secrets.add(ticket)
     return ticket
 
 
@@ -278,13 +340,17 @@ def test_sockets_per_address_are_capped(fresh: Edge) -> None:
 
 # ------------------------------------------------------------------ public log reads
 def test_public_log_reads_are_limited_per_address(fresh: Edge) -> None:
-    """B11 follow-up 4: per-address limits for the public log at the edge. A bid on that path isn't one."""
+    """B11 follow-up 4: per-address limits for the public log at the edge, answered as the contract's 429
+    (problem+json, `Retry-After`). A bid on that path isn't one."""
     drop = uuid.UUID(int=7)
     reads = [fresh.request("GET", f"/v1/drops/{drop}/bids") for _ in range(LOG_READS_BURST + 2)]
     assert [r.from_api for r in reads[: LOG_READS_BURST + 1]] == [True] * (LOG_READS_BURST + 1)
-    assert (reads[-1].status, reads[-1].from_api) == (429, False)
-    daily = fresh.request("GET", "/v1/public/hash/daily/2026-11-25")  # the same window: also a log read
-    assert (daily.status, daily.from_api) == (429, False)
+    assert_problem(reads[-1], 429, "RATE_LIMITED")
+    assert int(reads[-1].headers["retry-after"]) >= 1
+    for path in ("/v1/public/hash/daily/2026-11-25", f"/v1/public/drops/{drop}/log.csv"):
+        limited = fresh.request("GET", path)  # the same window: also log reads
+        assert_problem(limited, 429, "RATE_LIMITED")
+        assert int(limited.headers["retry-after"]) >= 1
     bid = fresh.request("POST", f"/v1/drops/{drop}/bids", headers=JSON, body=b"{}")
     assert bid.from_api  # never limited by the log-read zone (401 here: no session)
 
@@ -294,14 +360,14 @@ def test_admin_ingress_serves_admin_only(edge: Edge) -> None:
     r = edge.request("GET", "/v1/admin/drops", admin=True)
     assert r.from_api and r.status == 401  # the admin API: no token
     for path in ("/v1/drops?status=live", "/v1/auth/telebirr", "/healthz", "/", "/v1/admin"):
-        other = edge.request("GET", path, admin=True)
-        assert (other.status, other.from_api) == (404, False), path
+        assert_problem(edge.request("GET", path, admin=True), 404, "NOT_FOUND")
 
 
 def test_admin_ingress_refuses_other_networks(edge: Edge) -> None:
-    """TDD §8.2: only the allowlisted addresses (here: this test process, not the client containers)."""
-    assert edge.from_client(0, "GET", "/v1/admin/drops", admin=True) == 403
-    assert edge.from_client(1, "GET", "/v1/admin/drops", admin=True) == 403
+    """TDD §8.2: only the allowlisted addresses (here: this test process, not the client containers). (busybox
+    wget keeps no body on an error: the 403's problem body is checked on the webhook path.)"""
+    for client in (0, 1):
+        assert edge.from_client(client, "GET", "/v1/admin/drops", admin=True).status == 403
 
 
 def test_the_public_api_never_serves_admin_even_when_reached(edge: Edge) -> None:
@@ -310,9 +376,37 @@ def test_the_public_api_never_serves_admin_even_when_reached(edge: Edge) -> None
     assert (direct.status, json.loads(direct.body)["code"]) == (404, "NOT_FOUND")
 
 
-# ------------------------------------------------------------------ last: the logs
-def test_no_secret_in_any_log(edge: Edge) -> None:
-    """Rule 11: tickets, tokens, auth codes and phone numbers of this module appear in no log line (nginx's
-    access and error logs, the APIs', the gateway's, the mock's)."""
-    assert_logs_clean(edge, SECRETS)
-    assert Path(edge.api.log).stat().st_size > 0
+# ------------------------------------------------------------------ nginx itself
+def _dump(edge: Edge) -> str:
+    code, out = edge.nginx.exec(["nginx", "-T"])
+    assert code == 0, out[-500:]
+    return bytes(out).decode("utf-8", errors="replace")
+
+
+def test_the_images_own_config_is_not_loaded(edge: Edge) -> None:
+    """B12 security review M3: infra/deploy/nginx/nginx.conf replaces the image's, so its port-80 server
+    (whose log line holds the query string, `?ticket=` included) and its 1,024 connections a worker are
+    gone."""
+    config = _dump(edge)
+    assert not re.search(r"listen\s+(\[::\]:)?80\b", config)
+    assert "# configuration file /etc/nginx/conf.d/default.conf:" not in config
+    assert re.search(r"worker_connections\s+16384;", config)
+    code, out = edge.nginx.exec(["wget", "-q", "-O", "/dev/null", "-T", "2", "http://127.0.0.1:80/"])
+    assert code != 0 and b"refused" in bytes(out), out[-300:]
+
+
+def test_only_drop_variables_are_rendered(edge: Edge) -> None:
+    """B12 security review L8: envsubst renders `DROP_*` only (NGINX_ENVSUBST_FILTER), so a variable that
+    happens to share a name with one of nginx's own (DECOYS) doesn't rewrite the config."""
+    config = _dump(edge)
+    assert "$remote_addr" in config and "$request_id" in config
+    assert not any(value in config for value in DECOYS.values())
+
+
+def test_upstream_keepalive_is_shorter_than_uvicorns() -> None:
+    """B12 security review L4: nginx drops an idle upstream connection before uvicorn does, so it never
+    sends a request on one uvicorn is closing (a 502 that a refresh would read as "log in again")."""
+    for name in ("drop-public.conf.template", "drop-admin.conf.template"):
+        text = (NGINX_DIR / "templates" / name).read_text()
+        seconds = [int(s) for s in re.findall(r"^\s*keepalive_timeout (\d+)s;", text, re.M)]
+        assert seconds and all(s < UVICORN_KEEP_ALIVE_S for s in seconds), name

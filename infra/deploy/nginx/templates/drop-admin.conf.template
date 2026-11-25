@@ -6,11 +6,12 @@
 #   DROP_API_ADMIN_SERVERS  "server 10.0.0.9:8000;"
 
 log_format drop_admin '$remote_addr [$time_iso8601] "$request_method $uri" $status $body_bytes_sent '
-                      '$request_time';
+                      '$request_time $request_id';
 
 upstream drop_api_admin {
     ${DROP_API_ADMIN_SERVERS}
     keepalive 16;
+    keepalive_timeout 4s;  # below uvicorn's 5 s (drop-public.conf.template)
 }
 
 server {
@@ -18,14 +19,16 @@ server {
     server_name _;
     server_tokens off;
     include /etc/nginx/drop/tls_admin.conf;
+    include /etc/nginx/drop/headers.conf;
+    include /etc/nginx/drop/problems.conf;
     access_log /var/log/nginx/access.log drop_admin;
 
     client_max_body_size 64k;
     merge_slashes off;
     include /etc/nginx/drop/admin_sources.conf;  # the VPN's or the office's addresses (TDD §8.2), else 403
 
-    if ($request_uri ~* "^[^?]*(%2f|%2e|%5c|%00|//)") {
-        return 400;
+    if ($request_uri ~* "^[^?]*(%2f|%2e|%5c|%00|//|/\.\.?(/|\?|$))") {  # as on the public listener
+        rewrite ^ /_drop/400? last;
     }
 
     location / {

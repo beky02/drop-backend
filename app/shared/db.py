@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
@@ -79,32 +80,58 @@ class CommitOutcomeUnknownError(Exception):
 # B12 D5: whether a `tx()` committed during this request. The API opens a scope per request (`commit_scope`),
 # so a 503 can keep its promise that the request changed nothing. The scope holds a mutable flag: a child task
 # copies the context, so a commit there is still seen by the request (B12 review).
-_COMMITTED: ContextVar[list[bool] | None] = ContextVar("drop_db_committed", default=None)
+@dataclass
+class _Scope:
+    """One request's commit flags: a mutable holder, so a `tx()` in a task the request started reports
+    here."""
+
+    committed: bool = False  # a `tx()` of this request has committed
+    busy_after_commit: bool = False  # its route documents a 503 after a commit (`allow_busy_after_commit`)
+
+
+_SCOPE: ContextVar[_Scope | None] = ContextVar("drop_db_scope", default=None)
 
 
 def mark_committed() -> None:
     """`tx()` calls it once its COMMIT has returned (tests use it to stand in for one). Outside a scope (the
     engine, the worker) it does nothing."""
-    flag = _COMMITTED.get()
-    if flag is not None:
-        flag[0] = True
+    scope = _SCOPE.get()
+    if scope is not None:
+        scope.committed = True
 
 
 def committed_here() -> bool:
     """Whether a `tx()` committed in the current scope: in the API, during this request."""
-    flag = _COMMITTED.get()
-    return flag is not None and flag[0]
+    scope = _SCOPE.get()
+    return scope is not None and scope.committed
+
+
+def allow_busy_after_commit() -> None:
+    """For a route whose contract says its 503 may come after part of it was saved (`POST /wallet/topups`: the
+    order may be recorded; the payment webhook: the message may have been stored and applied): there a 503
+    stays a 503 after a commit. Called at the top of the route."""
+    scope = _SCOPE.get()
+    if scope is not None:
+        scope.busy_after_commit = True
+
+
+def busy_allowed() -> bool:
+    """Whether this request may still answer 503 + `Retry-After`, which promises that nothing was changed
+    (contract 0.12.2): nothing of it committed yet, or its route documents the exception. Else a 500, which
+    says the change may or may not have been saved."""
+    scope = _SCOPE.get()
+    return scope is None or not scope.committed or scope.busy_after_commit
 
 
 @contextmanager
 def commit_scope() -> Iterator[None]:
     """One request's `committed_here()`: False at the start, and the caller's own scope back afterwards (an
     in-process client runs every request in the caller's context)."""
-    token = _COMMITTED.set([False])
+    token = _SCOPE.set(_Scope())
     try:
         yield
     finally:
-        _COMMITTED.reset(token)
+        _SCOPE.reset(token)
 
 
 def unavailable(exc: BaseException) -> bool:
