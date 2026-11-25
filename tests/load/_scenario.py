@@ -78,6 +78,7 @@ KNOBS: dict[str, str] = {
     "DROP_LOAD_SAMPLE": "sample",
     "DROP_BURST_RATE": "signup_rate",
     "DROP_BURST_S": "signup_seconds",
+    "DROP_BURST_AFTER_S": "signup_after_s",
 }
 
 
@@ -477,12 +478,14 @@ class Run:
                 closes[str(drop)] = (None if row[0] is None else float(row[0]), str(row[1]), int(row[2]))
             drifts = await conn.execute(
                 text(
-                    "SELECT (data->>'driftMs')::float FROM audit_log WHERE action = 'drop.closed' "
-                    "AND entity_id = ANY(:ids)"
+                    "SELECT entity_id, (data->>'driftMs')::float, extract(epoch FROM at) * 1000 "
+                    "FROM audit_log WHERE action = 'drop.closed' AND entity_id = ANY(:ids)"
                 ),
                 {"ids": self.drops},
             )
-            drift_ms = [float(d) for (d,) in drifts if d is not None]
+            # B07: `driftMs` = the close's commit time − the deadline; `at` is when the engine wrote it
+            close_audit = {str(e): (None if d is None else float(d), float(at)) for e, d, at in drifts}
+            drift_ms = [d for d, _ in close_audit.values() if d is not None]
         accepted_bids = [b for b in self.bids if b["status"] == 201]
         times = [self.started_at + b["t"] for b in accepted_bids]
         statuses = Counter(f"{b['status']} {b.get('code') or ''}".strip() for b in self.bids)
@@ -506,7 +509,7 @@ class Run:
                 "connected": self.connected,
                 "held": held if sc.drops == 1 else round(held / sc.drops),
                 "held_total": held,
-                "unexpected_closes": dict(unexpected),
+                "unexpected_closes": {str(code): n for code, n in sorted(unexpected.items())},
                 "reconnects": sum(v["reconnects"] for v in self.viewers),
                 "resyncs": sum(v["resyncs"] for v in self.viewers),
                 "errors": dict(sum((Counter(v["errors"]) for v in self.viewers), Counter())),
@@ -530,7 +533,16 @@ class Run:
             "fanout_ms": percentiles(fanout),
             "close_ms": percentiles(close_ms),
             "engine_drift_ms": percentiles(drift_ms),
-            "drops": {d: {"status": c[1], "bids": c[2]} for d, c in closes.items()},
+            "drops": {
+                d: {
+                    "status": c[1],
+                    "bids": c[2],
+                    "drift_ms": close_audit.get(d, (None, 0.0))[0],
+                    # host time of the close's audit row (DB ms moved by the offset), for the chaos bounds
+                    "closed_host_s": (close_audit[d][1] + offset) / 1000 if d in close_audit else None,
+                }
+                for d, c in closes.items()
+            },
             "lock_queue": {
                 "max": max(self.lock_queue, default=0),
                 "mean": round(sum(self.lock_queue) / max(1, len(self.lock_queue)), 2),
@@ -579,10 +591,18 @@ class Run:
             bad_signups = self.figures["signups"]["server_errors_without_retry_after"]
             if bad_signups:
                 problems.append(f"{bad_signups} signup answers were 5xx without 503 + Retry-After")
-        hits = scan(
-            self.stack.log_files(),
-            secrets=(secrets or set()) | {t for ts in self.tokens.values() for t in ts},
-        )
+        if self.scenario.sockets:
+            viewers = self.figures["sockets"]
+            if viewers["connected"] != self.scenario.sockets:
+                problems.append(f"only {viewers['connected']} of {self.scenario.sockets} viewers connected")
+            if viewers["behind"]:
+                problems.append(f"{viewers['behind']} viewers ended behind their drop's last bid")
+            if viewers["saw_the_end"] != viewers["connected"]:
+                problems.append(
+                    f"{viewers['connected'] - viewers['saw_the_end']} viewers never saw the close"
+                )
+        known = (secrets or set()) | {t for ts in self.tokens.values() for t in ts}
+        hits = scan(self.stack.log_files(), secrets=known)
         if hits:
             problems.append(f"PII scan: {[str(h) for h in hits[:10]]}")
         return problems

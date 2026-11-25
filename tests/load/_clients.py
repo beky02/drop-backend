@@ -65,7 +65,7 @@ async def _wait_until(epoch_s: float) -> None:
 @dataclass
 class Viewer:
     drop: str
-    gateway: str
+    gateways: list[str]  # its own first; after a failure, the next one (what the LB would do)
     api: str
     address: str
     sampled: bool
@@ -79,6 +79,11 @@ class Viewer:
     errors: Counter[str] = field(default_factory=Counter)
     types: Counter[str] = field(default_factory=Counter)
     deliveries: list[tuple[float, int, int]] = field(default_factory=list)
+    failures: int = 0  # the gateway it tries is gateways[failures % len(gateways)]
+
+    @property
+    def gateway(self) -> str:
+        return self.gateways[self.failures % len(self.gateways)]
 
 
 async def _ticket(client: httpx.AsyncClient, viewer: Viewer) -> str:
@@ -129,6 +134,7 @@ async def _watch(
                 return
             viewer.errors[type(exc).__name__] += 1
         viewer.reconnects += 1
+        viewer.failures += 1  # the next try goes to the next gateway, as the LB would send it
         await asyncio.sleep(BACKOFF_S[min(attempt, len(BACKOFF_S) - 1)])
         attempt += 1
 
@@ -164,7 +170,7 @@ async def run_sockets(config: dict[str, Any]) -> None:
     viewers = [
         Viewer(
             drops[i % len(drops)],
-            gateways[i % len(gateways)],
+            gateways[i % len(gateways) :] + gateways[: i % len(gateways)],
             apis[i % len(apis)],
             pool[i % len(pool)],
             i < sample,
