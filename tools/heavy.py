@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
+import subprocess  # nosec B404 - fixed commands of our own, never a shell
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
