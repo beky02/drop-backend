@@ -22,9 +22,14 @@ every V2 screen against mocks while the backend implements task by task.
   `JOIN_CLOSED`, the bid log while LIVE, no hard stop, postpone, safer play off), every deprecation, and a
   **field → task** list for each marked item.
 - **Golden files unchanged** (B26 moves them).
-- Draft ADR-018 (phone login, sign-up token, replay mints, demo money, the age condition before paid flags),
-  ADR-019 (join while live, no spectators, lobby, bid log while live), ADR-020 (no hard stop, "Last call",
-  admin postpone), ADR-021 (safer play off in phase 1). Note the TDD/PRD sections each one changes (plan §7).
+- ~~Draft ADR-018–021~~ → **B17a** (the owner, 25 Nov 2026, plan D3): a doc-only task alongside; each V2 task
+  amends the ADR and TDD/PRD sections it changes.
+
+## Acceptance criteria (added at the plan gate, 25 Nov 2026)
+The ten rows of `plan.md` §3: every item C1–C50 in 0.13.0 with its mark and task; the drift tool reads the marks;
+the implemented view strips exactly them; today's server matches that view; both files valid as written and as
+viewed; no new required response or WS field; the CHANGELOG lists every mark, breaking item and request; 0.13.0 in
+the contract and the app; golden unchanged; `make verify` green with the reviewers' verdicts.
 
 ## Not in this task
 Any implementation. The CLAUDE.md wording changes (rule 5, rule 9, rule 11) are listed for the owner, not made.

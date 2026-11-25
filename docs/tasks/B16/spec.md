@@ -14,7 +14,7 @@ it follows; approved at its plan gate. Demo money moved to its own task, B16a, a
 - **After the demo** (O11): how a telebirr login links to a phone account (old D1) and the balance cap (old D4).
   This task keeps both answers possible: `msisdn` unique, `telebirr_open_id` nullable.
 
-**Depends on:** B17
+**Depends on:** B17, B17a (ADR-018, which criterion 4 updates)
 **Blocks:** the phone demo, and every hosted build (today the only login needs a telebirr auth code)
 **Read first:** CLAUDE.md (rules 1, 4, 5, 9, 11), `docs/v2-joint-plan.md` §3 and **Appendix A2** (the shapes), TDD
 §2.1, §2.4 and §11.1–11.2, ADR-009, ADR-010, ADR-011, `app/modules/auth/README.md`, `app/modules/users/service.py`
@@ -23,7 +23,7 @@ and `repo.py`, `app/core/handles.py`, `app/core/eligibility.py`, `app/core/phone
 
 ## Doc change (approving this spec approves it)
 PRD ("Zero sign-up… No OTP, password or form", "Standalone web + OTP" out of scope) and TDD §2.1 ("Login (no OTP,
-no password)") say the opposite. **ADR-018** (drafted in B17) replaces them: the account is the phone number,
+no password)") say the opposite. **ADR-018** (drafted in B17a) replaces them: the account is the phone number,
 proved by an SMS code; a replay of verify or sign-up mints a fresh session and never re-sends a secret; until
 phase 2 the only money is demo money, which the database refuses in production; a stronger age check (telebirr
 KYC) is a condition for paid flags in production. TDD §2.1, §11 and the PRD lines are rewritten to match.
@@ -35,7 +35,7 @@ KYC) is a condition for paid flags in production. TDD §2.1, §11 and the PRD li
 2. `POST /auth/otp/verify {phone, code}` + Idempotency-Key → `SIGNED_IN` with a Session (15-min access JWT, refresh
    token, rotation, reuse detection) or `PROFILE_REQUIRED` with a single-use sign-up token (15 min, hashed, bound
    to the number). Never 401.
-3. `POST /auth/signup {signupToken, handle, locale, newDropAlerts, isAdult: true, consentVersion}` → 201 Session:
+3. `POST /auth/signup {signupToken, handle, locale, smsReminders, isAdult: true, consentVersion}` → 201 Session:
    the account, consent and (B16a) the demo credit in one transaction. No name at sign-up: `display_name` becomes
    nullable; the claim asks for it (B23).
 4. Handles: user-chosen, the plan's O13 rules, a `lower(handle)` unique index (today's UNIQUE is case-sensitive);

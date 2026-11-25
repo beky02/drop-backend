@@ -41,4 +41,25 @@ Owned by **drop-backend**. Copied into **drop-frontend** by `pnpm contract:sync`
 - **Verify a day:** save the daily root response as `root.json`, then `python verify_daily_root.py root.json`
   (exit 0 `OK <n> drops, root <hash>`, exit 1 `FAIL: <reason>`).
 
+## What isn't built yet: the marks (B17, 0.13.0)
+
+0.13.0 holds every V2 phase-1 shape before the server builds them. Three marks say what isn't built yet
+(`tools/contract_marks.py`; `openapi.yaml` info has the client rules):
+
+| Mark | On | Means |
+|---|---|---|
+| `x-implemented: false` + `x-task: B19` | an operation, a response, a parameter, a request body, a property, a schema, a WS message (its `$defs` entry and its `ServerMessage.oneOf` entry) | Not built. A marked property is never required. Clients don't send a marked request field or parameter to the real server, and tolerate a marked response field's absence. |
+| `x-unimplemented-values: {VALUE: B16}` | an enum (`ErrorCode`, `Problem.reason`) | These values aren't produced yet |
+| `x-pending: [{task, change}]` | anything served today that changes later (a rule, a tightening, a removal) | The schema keeps today's shape; the description gives the V2 rule and what holds until the task |
+
+- **The implemented view** (`implemented_view`): the files without the marked parts. drop-backend's tests compare
+  the code with the view (the `contract` and `ws_schema` fixtures; `contract_full` / `ws_schema_full` are the files as
+  written), and `tools/contract_drift.py` takes the marked operations as the ones not served yet: a served route
+  still marked, or an unmarked one not served, is drift.
+- **A task that builds its part** removes its marks (and makes a new response field required where the shape says
+  so) in a patch bump with a changelog line naming the client fallback it retires. `python -m tools.contract_marks`
+  prints the field → task lines; the CHANGELOG lists every mark that exists (a test checks it).
+- `test_marks_are_well_formed` refuses a mark without a task, on a node that can't carry one, on a required property,
+  or one that would leave the view with a dangling reference.
+
 Rules: breaking change → minor bump while < 1.0 and a note for the frontend; additive → patch. The frontend CI fails if its generated types are older than its synced copy.

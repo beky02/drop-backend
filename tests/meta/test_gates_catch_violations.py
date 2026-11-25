@@ -115,6 +115,43 @@ def test_drift_check_accepts_contract_route() -> None:
     assert ("GET", "/drops") not in report.not_implemented
 
 
+def _contract_with(path: str, op: dict[str, object]) -> dict[str, object]:
+    """The real contract plus one operation (B17: the drift tool reads `x-implemented`)."""
+    from tools.contract_drift import load_contract
+
+    contract = load_contract()
+    contract["paths"] = {
+        **contract["paths"],
+        path: {"get": {"responses": {"200": {"description": "ok"}}, **op}},
+    }
+    return contract
+
+
+def test_drift_check_flags_a_served_route_still_marked() -> None:
+    app = create_app()
+
+    @app.get("/v1/b17-built")
+    async def built() -> list[str]:
+        return []
+
+    report = check(app, _contract_with("/b17-built", {"x-implemented": False, "x-task": "B19"}))
+    assert not report.ok
+    assert report.marked_but_served == [("GET", "/b17-built")]
+    assert ("GET", "/b17-built") not in report.not_implemented
+
+
+def test_drift_check_flags_an_unmarked_route_not_served() -> None:
+    report = check(create_app(), _contract_with("/b17-forgotten", {}))
+    assert not report.ok
+    assert report.unmarked_not_served == [("GET", "/b17-forgotten")]
+
+
+def test_drift_check_xfails_a_marked_route_not_served() -> None:
+    report = check(create_app(), _contract_with("/b17-later", {"x-implemented": False, "x-task": "B19"}))
+    assert report.ok
+    assert ("GET", "/b17-later") in report.not_implemented
+
+
 # ---------------------------------------------------------------- criterion 4: import-linter
 def _lint_with(tmp_path: Path, files: dict[str, str]) -> subprocess.CompletedProcess[str]:
     """Run lint-imports on a copy of app/ plus `files` (path -> source). The real tree is untouched."""

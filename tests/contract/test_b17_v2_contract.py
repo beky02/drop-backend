@@ -1,0 +1,445 @@
+"""B17: the V2 contract 0.13.0 holds every phase-1 shape with its mark and task (plan §3, items C1–C50).
+
+Each item names where its shape lives and the mark it must carry: `new` (`x-implemented: false` with
+its `x-task`), `value` (an enum value in `x-unimplemented-values`), `pending` (an `x-pending` entry for that
+task) or `here` (built today, so unmarked). A task that builds its part removes its marks; it then changes its
+rows here from `new`/`pending` to `here` in the same patch.
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+from typing import Any, Final
+
+import pytest
+import yaml
+
+from tests.conftest import CONTRACTS, ROOT
+from tools.contract_marks import PENDING, TASK, VALUES, all_marks, is_marked
+
+Doc = dict[str, Any]
+Check = tuple[str, tuple[str, ...], str, str | None]  # (file, path, mark kind, task)
+
+S: Final = ("components", "schemas")
+P: Final = "paths"
+
+
+def _op(path: str, method: str, *rest: str) -> tuple[str, ...]:
+    return (P, path, method, *rest)
+
+
+def _prop(schema: str, *names: str) -> tuple[str, ...]:
+    out: tuple[str, ...] = (*S, schema)
+    for name in names:
+        out = (*out, "properties", name)
+    return out
+
+
+def _ws(defn: str, *names: str) -> tuple[str, ...]:
+    out: tuple[str, ...] = ("$defs", defn)
+    for name in names:
+        out = (*out, "properties", name)
+    return out
+
+
+def _new(path: tuple[str, ...], task: str, file: str = "openapi") -> Check:
+    return (file, path, "new", task)
+
+
+def _pending(path: tuple[str, ...], task: str, file: str = "openapi") -> Check:
+    return (file, path, "pending", task)
+
+
+def _codes(task: str, *codes: str) -> list[Check]:
+    return [("openapi", (*S, "ErrorCode", code), "value", task) for code in codes]
+
+
+BIDS, REG, CLAIM = "/drops/{dropId}/bids", "/drops/{dropId}/registrations", "/awards/{dropId}/claim"
+ITEMS: Final[dict[str, list[Check]]] = {
+    "C1": [_new(_op("/config", "get"), "B18"), _new((*S, "Config"), "B18")],
+    "C2": [_new(_op("/auth/otp/request", "post"), "B16")],
+    "C3": [_new(_op("/auth/otp/verify", "post"), "B16"), _new((*S, "OtpVerifyResult"), "B16")],
+    "C4": [_new(_op("/auth/signup", "post"), "B16")],
+    "C5": [_new(_op("/handles/check", "get"), "B16")],
+    "C6": [
+        _new(_op("/handles/suggest", "get"), "B16"),
+        ("openapi", ("components", "securitySchemes", "signupToken"), "here", None),
+    ],
+    "C7": [_new(_op("/me/handle", "patch"), "B16")],
+    "C8": [_new(_op("/auth/logout", "post"), "B16")],
+    "C9": [_new(_op("/admin/users/{userId}/sessions/revoke", "post"), "B16")],
+    "C10": [
+        _new(_op("/admin/users/search", "post"), "B16a"),
+        _new(_op("/admin/users/{userId}/test-credit", "post"), "B16a"),
+    ],
+    "C11": [
+        *_codes(
+            "B16",
+            "CHANNEL_UNAVAILABLE",
+            "OTP_LOCKED",
+            "INVALID_CODE",
+            "CODE_EXPIRED",
+            "SIGNUP_TOKEN_INVALID",
+            "HANDLE_TAKEN",
+            "HANDLE_INVALID",
+            "HANDLE_CHANGE_TOO_SOON",
+            "HANDLE_LOCKED_LIVE",
+        ),
+        *[_new(_prop("Problem", f), "B16") for f in ("triesLeft", "lockedUntil", "nextChangeAt")],
+        *[
+            ("openapi", (*_prop("Problem", "reason"), v), "value", "B16")
+            for v in (
+                "TOO_SHORT",
+                "TOO_LONG",
+                "BAD_CHARACTERS",
+                "MIXED_SCRIPTS",
+                "NOT_ALLOWED",
+                "PHONE_INVALID",
+            )
+        ],
+    ],
+    "C12": [_pending((), "B16"), ("openapi", _prop("Me", "displayName"), "here", None)],
+    "C13": [
+        *[
+            _new(_prop("DropSummary", f), t)
+            for f, t in (("code", "B19"), ("joinOpen", "B20"), ("postponedFromStartAt", "B25"))
+        ],
+        *[
+            _new(_prop("DropSummary", "product", f), "B19")
+            for f in ("imageSmall", "imageMedium", "category", "referencePriceSantim")
+        ],
+        *[_new(_prop("Product", f), "B19") for f in ("imageSmall", "imageMedium", "category")],
+    ],
+    "C14": [
+        _new(_prop("Phase", "kind"), "B26"),
+        _new(_ws("phase", "kind"), "B26", "ws"),
+        _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26"),
+        _pending((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt"), "B20"),
+    ],
+    "C15": [
+        _new(_op("/admin/drops/{dropId}/postpone", "post"), "B25"),
+        (
+            "openapi",
+            (*_prop("AdminApproval", "action"), "postpone"),
+            "value",
+            "B25",
+        ),  # two admins (the owner)
+        _new(_prop("AdminApproval", "startAt"), "B25"),
+        _new(_prop("AdminDropRow", "postponedFromStartAt"), "B25"),
+    ],
+    "C16": [
+        _pending((*S, "AdminDropCreate"), "B26"),
+        _pending(_prop("AdminDropCreate", "maxDurationS"), "B26"),
+        _pending(_prop("AdminDropCreate", "minRegistrations"), "B25"),
+    ],
+    "C17": [_new(_op("/drops/by-code/{code}", "get"), "B19")],
+    "C18": [_pending((*S, "DropStatus"), "B25"), _pending(_op("/drops", "get"), "B25")],
+    "C19": [_pending(_op(REG, "post"), "B20")],
+    "C20": [
+        _new(_op(REG, "post", "requestBody"), "B20"),
+        *_codes("B20", "ENTRY_FEE_ACK_REQUIRED"),
+        _new(_prop("Me", "entryFeeAcknowledged"), "B20"),
+    ],
+    "C21": [_pending(_op(REG, "post"), "B20")],
+    "C22": [("openapi", _op(REG, "post", "responses", "503"), "here", None)],
+    "C23": [_pending(_op("/live/ticket", "post"), "B21")],
+    "C24": [
+        _new(("$defs", "lobby"), "B21", "ws"),
+        _new(("$defs", "lobbyTick"), "B21", "ws"),
+        _new(_ws("snapshot", "maxBids"), "B20", "ws"),
+        _pending(("$defs", "snapshot"), "B21", "ws"),
+    ],
+    "C25": [_new(("$defs", "lobbyFields"), "B21", "ws")],
+    "C26": [
+        _new(_ws("paused", "pausedAt"), "B21", "ws"),
+        _new(_ws("paused", "remainingMs"), "B21", "ws"),
+        _new(_ws("postponed", "startAt"), "B25", "ws"),
+        _new(_ws("postponed", "postponedFromStartAt"), "B25", "ws"),
+        _pending(("$defs", "postponed"), "B25", "ws"),
+    ],
+    "C27": [_pending(_ws("you", "freeTokens"), "B18", "ws"), _new(_ws("you", "maxBids"), "B20", "ws")],
+    "C28": [_pending((), "B21"), _pending(_op(BIDS, "post"), "B21")],
+    "C29": [
+        _new(_op(BIDS, "get", "parameters", "order"), "B19"),
+        _new(_op(BIDS, "get", "parameters", "beforeSeq"), "B19"),
+        _new(_op(BIDS, "get", "responses", "401"), "B21"),
+        _new(_op(BIDS, "get", "responses", "403"), "B21"),
+        _new(_op("/public/drops/{dropId}/log.csv", "get", "responses", "409"), "B21"),
+        _pending(_op(BIDS, "get"), "B21"),
+    ],
+    "C30": [
+        _new(_prop("MyDropState", "bids"), "B23"),
+        _new(_prop("MyDropState", "maxBids"), "B20"),
+        _new((*S, "MyBidReceipt"), "B23"),
+    ],
+    "C31": [
+        _new(_prop("DropResult", f), "B19")
+        for f in (
+            "code",
+            "endedAt",
+            "winningBid",
+            "bidderCount",
+            "winnerBidsUsed",
+            "winnerSpentSantim",
+            "winnerPhoneMask",
+        )
+    ],
+    "C32": [_new(_op("/winners", "get"), "B23"), _new((*S, "Winner"), "B23")],
+    "C33": [
+        _new(
+            _op(
+                CLAIM,
+                "post",
+                "requestBody",
+                "content",
+                "application/json",
+                "schema",
+                "properties",
+                "recipientName",
+            ),
+            "B23",
+        ),
+        *_codes("B23", "NAME_REQUIRED", "NAME_LOCKED"),
+        *[
+            _new(_prop("Claim", f), "B23")
+            for f in ("nameEditable", "detailsEditable", "confirmedAt", "showDeliveryPhoto")
+        ],
+    ],
+    "C34": [_new(_op("/awards/{dropId}/photo-consent", "put"), "B23")],
+    "C35": [
+        _new(
+            _op(
+                "/admin/claims/{dropId}",
+                "patch",
+                "requestBody",
+                "content",
+                "application/json",
+                "schema",
+                "properties",
+                "publicPhotoUrl",
+            ),
+            "B23",
+        )
+    ],
+    "C36": [
+        _pending(
+            _op("/drops/{dropId}/share", "get", "responses", "200", "content", "application/json", "schema"),
+            "B23",
+        )
+    ],
+    "C37": [
+        _new(_prop("Me", f), t)
+        for f, t in (
+            ("phoneMaskedOwn", "B22"),
+            ("verification", "B22"),
+            ("stats", "B22"),
+            ("onboarding", "B22"),
+            ("pendingClaim", "B22"),
+            ("handleChangeableAt", "B22"),
+            ("unreadNotifications", "B22"),
+        )
+    ],
+    "C38": [_new(_op("/me/drops", "get"), "B22"), _new((*S, "MyDropRow"), "B22")],
+    "C39": [_new(_op("/me/notifications", "get"), "B22"), _new((*S, "Notification"), "B22")],
+    "C40": [_new(_op("/me/notifications/read", "post"), "B22")],
+    "C41": [
+        _new(_prop("Preferences", "homeChecklistHidden"), "B22"),
+        _new(_prop("PreferencesPatch", "homeChecklistHidden"), "B22"),
+        _pending((*S, "Preferences"), "B22"),
+    ],
+    "C42": [
+        _new(_prop("LedgerEntry", f), "B24")
+        for f in ("group", "reference", "dropCode", "productName", "bidNumber")
+    ],
+    "C43": [
+        _new(_op("/wallet/ledger", "get", "parameters", "group"), "B24"),
+        _new(_op("/wallet/ledger", "get", "parameters", "q"), "B24"),
+    ],
+    "C44": [
+        _new(_op("/me/limits", "put", "responses", "409"), "B20"),
+        _new(_op("/me/break", "post", "responses", "409"), "B20"),
+        _pending(_op("/me/limits", "put"), "B20"),
+        _pending(_op("/me/break", "post"), "B20"),
+    ],
+    "C45": [
+        _pending(_prop("BidRequest", "useFreeToken"), "B18"),
+        _pending(_prop("Me", "freeTokens"), "B18"),
+        _pending(_prop("Wallet", "freeTokens"), "B18"),
+        _pending(_prop("BidAccepted", "paidWith"), "B18"),
+        _pending(_prop("AdminDropReport", "tokenBids"), "B18"),
+    ],
+    "C46": [],  # the CHANGELOG's breaking list: test_changelog_names_every_breaking_item
+    "C47": [],  # the CHANGELOG: the three test_changelog_* tests
+    "C48": [],  # the marks, the drift tool: tests/unit/test_contract_marks.py, test_routes_match_contract.py
+    "C49": [],  # 0.13.0: test_contract_valid.py::test_app_version_matches_contract; golden: `make golden`
+    "C50": [_pending((), "B18")],
+}
+
+DEPRECATED: Final = [
+    _prop("BidRequest", "useFreeToken"),
+    _prop("Me", "freeTokens"),
+    _prop("Wallet", "freeTokens"),
+    _prop("AdminDropReport", "tokenBids"),
+    _prop("AdminDropReport", "tokenFaceValueSantim"),
+    (*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"),
+    _prop("AdminDropCreate", "maxDurationS"),
+    _prop("AdminDropCreate", "minRegistrations"),
+    _prop("AdminDropRow", "minRegistrations"),
+]
+
+
+def _find(node: Any, path: tuple[str, ...]) -> Any:
+    """Walk `path`. In a `parameters` list a step is the parameter's name; for an enum, the value."""
+    for i, step in enumerate(path):
+        if isinstance(node, list):
+            named = [p for p in node if isinstance(p, dict) and p.get("name") == step]
+            node = named[0] if named else node[int(step)]
+        elif isinstance(node, dict) and step in node:
+            node = node[step]
+        elif isinstance(node, dict) and step in (node.get("enum") or []) and i == len(path) - 1:
+            return {"value": step, "of": node}
+        else:
+            raise AssertionError(f"{'/'.join(path)}: no {step!r}")
+    return node
+
+
+ITEM_IDS: Final = [f"C{n}" for n in range(1, 51)]
+
+
+def test_every_item_has_a_row() -> None:
+    assert list(ITEMS) == ITEM_IDS
+
+
+@pytest.mark.parametrize("item", ITEM_IDS)
+def test_item_is_in_the_contract(item: str, contract_full: Doc, ws_schema_full: Doc) -> None:
+    for file, path, kind, task in ITEMS[item]:
+        node = _find(contract_full if file == "openapi" else ws_schema_full, path)
+        where = f"{item} {file} {'/'.join(path)}"
+        if kind == "new":
+            assert is_marked(node) and node.get(TASK) == task, where
+        elif kind == "value":
+            assert node["of"].get(VALUES, {}).get(node["value"]) == task, where
+        elif kind == "pending":
+            assert task in [e["task"] for e in node.get(PENDING, [])], where
+        else:
+            assert not is_marked(node), where
+
+
+def test_deprecations_are_marked_deprecated(contract_full: Doc) -> None:
+    for path in DEPRECATED:
+        assert _find(contract_full, path).get("deprecated") is True, "/".join(path)
+    share = _find(
+        contract_full,
+        _op(
+            "/drops/{dropId}/share",
+            "get",
+            "responses",
+            "200",
+            "content",
+            "application/json",
+            "schema",
+            "properties",
+            "text",
+        ),
+    )
+    assert share.get("deprecated") is True
+
+
+def test_new_response_fields_are_optional(contract_full: Doc, ws_schema_full: Doc) -> None:
+    """0.13.0 adds no required field to any object 0.12.2 had, at any depth (components, inline path schemas,
+    the WS file): the server sends none of them yet. A later patch may make a built field required, so this
+    compares only while the version is 0.13.0, against 0.12.2 from git (skipped without git history)."""
+    if contract_full["info"]["version"] != "0.13.0":
+        pytest.skip("checked for 0.13.0 itself (B17)")
+    try:
+        old = yaml.safe_load(_git_show("contracts/openapi.yaml"))
+        old_ws = yaml.safe_load(_git_show("contracts/ws-events.schema.json"))
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("git history not available")
+    assert _added_required(old, contract_full) == []
+    assert _added_required(old_ws, ws_schema_full) == []
+
+
+def _git_show(path: str) -> str:
+    return subprocess.run(
+        ["git", "show", f"52d8ed6:{path}"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout
+
+
+def _added_required(old: Any, new: Any, path: str = "") -> list[str]:
+    """Names required in `new` but not in `old`, at every node both have (lists by index)."""
+    found: list[str] = []
+    if isinstance(old, dict) and isinstance(new, dict):
+        if isinstance(new.get("required"), list):
+            was = set(old.get("required") or [])
+            found += [f"{path}: {n}" for n in new["required"] if n not in was]
+        for key in set(old) & set(new):
+            found += _added_required(old[key], new[key], f"{path}/{key}")
+    elif isinstance(old, list) and isinstance(new, list):
+        for i, (a, b) in enumerate(zip(old, new, strict=False)):
+            found += _added_required(a, b, f"{path}/{i}")
+    return found
+
+
+KEY: Final = re.compile(r"^[A-Za-z0-9_$\-./{}~@+]+$")
+
+
+def _keys(node: Any, path: str = "") -> list[str]:
+    if isinstance(node, dict):
+        bad = [f"{path}/{k}" for k in node if not KEY.match(str(k)) and not str(k).startswith("/")]
+        return bad + [b for k, v in node.items() for b in _keys(v, f"{path}/{k}")]
+    if isinstance(node, list):
+        return [b for i, v in enumerate(node) for b in _keys(v, f"{path}/{i}")]
+    return []
+
+
+def test_no_stray_keys(contract_full: Doc, ws_schema_full: Doc) -> None:
+    """A comma inside a YAML flow mapping (`{ description: a, b }`) makes `b` a key: every key is a name."""
+    assert _keys(contract_full) == [] and _keys(ws_schema_full) == []
+
+
+def _changelog() -> str:
+    return (CONTRACTS / "CHANGELOG.md").read_text(encoding="utf-8")
+
+
+def _entry(version: str) -> str:
+    found = re.search(rf"^## {re.escape(version)} .*?(?=^## |\Z)", _changelog(), re.MULTILINE | re.DOTALL)
+    assert found is not None, version
+    return found.group()
+
+
+def test_changelog_lists_every_mark() -> None:
+    """Every mark that exists is on its task's line in some changelog entry (0.13.0 lists them all)."""
+    lines = _changelog().splitlines()
+    missing = []
+    for mark in all_marks():
+        owners = [line for line in lines if line.startswith(f"- **{mark.task}**")]
+        said = f"`{mark.label}` ({mark.change})" if mark.kind == "pending" else f"`{mark.label}`"
+        if not any(said in line for line in owners):
+            missing.append(f"{mark.task} {said}")
+    assert missing == []
+
+
+def test_changelog_answers_every_request() -> None:
+    entry = _entry("0.13.0")
+    answers = entry[entry.index("**Contract requests, answered by number**") :]
+    assert [n for n in (f"{i:03d}" for i in range(1, 21)) if n not in answers] == []
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "**no spectators**",
+        "**`JOIN_CLOSED` narrowed**",
+        "**the bid log while live**",
+        "**no hard stop**",
+        "**safer play off in phase 1**",
+        "**postpone**",
+        "**B21 lands together with drop-frontend's V5**",
+        "**Deprecated**",
+        "Frontend (admin)",
+    ],
+)
+def test_changelog_names_every_breaking_item(item: str) -> None:
+    assert item in _entry("0.13.0")

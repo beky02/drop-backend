@@ -196,7 +196,7 @@ Sizes follow the board: S ≈ 1–1.5 h, M ≈ 2–3 h, L ≈ 3–4 h, plus gate
 
 | ID | Task | Size | Depends | Gates and reviewers |
 |---|---|---|---|---|
-| **B17** | **V2 contract 0.13.0** (contract only): every phase-1 shape in Appendix A, CHANGELOG, `x-implemented: false` on every operation and WS message not built (the drift tool reads it) with xfail tests; ADR-018 (phone login, demo money, sign-up token, "a replay mints") and ADR-019 (join while live, no spectators, lobby) and ADR-020 (no hard stop, the 10-second phase, admin postpone) drafted; TDD/PRD conflict notes | M | tier 1 (answered); O13 for the handle pattern | contract-keeper, security-privacy; `make verify` |
+| **B17** | **V2 contract 0.13.0** (contract only): every phase-1 shape in Appendix A, CHANGELOG, `x-implemented: false` on every operation and WS message not built (the drift tool reads it) with xfail tests; ADR-018 (phone login, demo money, sign-up token, "a replay mints") and ADR-019 (join while live, no spectators, lobby) and ADR-020 (no hard stop, the 10-second phase, admin postpone) drafted (moved to B17a by the owner, 25 Nov 2026); TDD/PRD conflict notes | M | tier 1 (answered); O13 for the handle pattern | contract-keeper, security-privacy; `make verify` |
 | **B18** | **Config, CORS, server time, paid bids only:** `GET /config` (public, `max-age=60`, ETag, validated at startup: the default ladder and phases pass the guardrails; `flags.saferPlay`); CORS middleware with an origin allowlist from settings and `Access-Control-Expose-Headers: Retry-After, X-Server-Time`; `X-Server-Time` on every response; free-token fields deprecated, the flag locked OFF (the admin flags route refuses it); shared 401/403 responses, `$defs/base.type` | S | B17 | contract-keeper, security-privacy. **Phase-1 demo blocker** |
 | **B16** | **Phone login (rewritten):** otp/request (sms; voice → CHANNEL_UNAVAILABLE), otp/verify (tagged result, sign-up token), signup (handle, locale, alerts, tick, consent in the same transaction), handle check/suggest, `PATCH /me/handle`, logout, admin session revoke; `msisdn` unique, `telebirr_open_id` and `display_name` nullable; a `lower(handle)` unique index, Ethiopic handles; lockout, limits, replay-mints; the WebOTP line in the SMS template; 30/90-day refresh; `users.locale` default `en` (O8). How telebirr login links to phone accounts stays out (after the demo, O11) | L | B17, O13 | security-privacy; PII log test |
 | **B16a** | **Demo money:** the sign-up ETB 1,000 TEST_CREDIT (once per account, in the sign-up transaction); admin test-credit and user search; ledger label "Demo money" | S | B16 | ledger-money |
@@ -276,14 +276,14 @@ About 19 tasks (V11 waits), 50–70 h plus gates (about 70–95 h of session tim
 
 ## 7. Docs and decision records
 
-- **New ADR-018** (B17/B16): phone login is permanent; the sign-up token; a replay of verify or sign-up mints a
+- **New ADR-018** (B17a/B16): phone login is permanent; the sign-up token; a replay of verify or sign-up mints a
   fresh session and never re-sends a secret; demo money only where TEST_CREDIT is allowed; a stronger age check
   before paid flags in production.
-- **New ADR-019** (B17/B20/B21): join while live (ADR-F10), no watching without paying, the lobby stream, the bid
+- **New ADR-019** (B17a/B20/B21): join while live (ADR-F10), no watching without paying, the lobby stream, the bid
   log while live.
-- **New ADR-020** (B17/B26/B25): no hard stop, the 10-second "Last call" phase and why every drop still ends;
+- **New ADR-020** (B17a/B26/B25): no hard stop, the 10-second "Last call" phase and why every drop still ends;
   admin postpone with entries carried over (replaces the funding gate and its refunds).
-- **New ADR-021** (B17/B20): safer play is switched off in phase 1 (demo money only), by one server setting; the
+- **New ADR-021** (B17a/B20): safer play is switched off in phase 1 (demo money only), by one server setting; the
   code and its golden cases stay; it is decided again before real money or when Ethio Telecom asks (P5).
 - **Amend:** ADR-016 (never, in any phase, O1), ADR-009 (free tokens never, O36), ADR-003 (the entry-fee tick;
   no refund when nobody bids, O7; entries carry over on a postpone, O6), ADR-012 (the join's hold on a live drop;
@@ -363,7 +363,7 @@ create defaults to it; a real drop's own terms always win. (`starterDrop` is par
   family; PROFILE_REQUIRED returns a new token and voids the old one. Errors: 400 INVALID_CODE `{triesLeft}`;
   400 CODE_EXPIRED (also: no live code, or a used code with another key); the 3rd wrong try → 429 OTP_LOCKED.
   **Never 401.**
-- `POST /auth/signup {signupToken, handle, locale, newDropAlerts, isAdult | dob (O9), consentVersion}` +
+- `POST /auth/signup {signupToken, handle, locale, smsReminders, isAdult | dob (O9), consentVersion}` +
   Idempotency-Key → 201 Session; consent and the demo credit in the same transaction. A replay with the same key,
   token and body within 15 min → 201 with a fresh session; the same key with another body → 422 VALIDATION.
   Errors: 400 SIGNUP_TOKEN_INVALID; 409 HANDLE_TAKEN; 422 HANDLE_INVALID `{reason: TOO_SHORT | TOO_LONG |

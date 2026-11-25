@@ -10,15 +10,27 @@ from app.shared.errors import ErrorCode
 from tests.conftest import ROOT
 
 
-def test_openapi_yaml_is_valid(contract: dict[str, Any]) -> None:
+def test_openapi_yaml_is_valid(contract_full: dict[str, Any], contract: dict[str, Any]) -> None:
+    """As written and as the implemented view (B17): both are valid OpenAPI 3.1."""
+    validate(contract_full)
     validate(contract)
 
 
-def test_ws_schema_is_valid(ws_schema: dict[str, Any]) -> None:
+def test_ws_schema_is_valid(ws_schema_full: dict[str, Any], ws_schema: dict[str, Any]) -> None:
+    Draft202012Validator.check_schema(ws_schema_full)
     Draft202012Validator.check_schema(ws_schema)
 
 
+def test_marks_are_well_formed(contract_full: dict[str, Any], ws_schema_full: dict[str, Any]) -> None:
+    """B17: every mark names a task, sits on a markable node and leaves the view consistent."""
+    from tools.contract_marks import mark_problems
+
+    assert mark_problems(contract_full) == []
+    assert mark_problems(ws_schema_full) == []
+
+
 def test_error_codes_match_contract(contract: dict[str, Any]) -> None:
+    """The codes the server can answer today: the contract's enum without `x-unimplemented-values` (B17)."""
     declared = contract["components"]["schemas"]["ErrorCode"]["enum"]
     assert [c.value for c in ErrorCode] == declared
 
