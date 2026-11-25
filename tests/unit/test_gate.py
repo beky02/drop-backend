@@ -43,7 +43,9 @@ def test_exit_is_0_when_all_pass() -> None:
 def test_verify_runs_pytest_without_perf_and_every_old_step() -> None:
     by_name = {step.name: step.argv for step in gate.STEPS}
     pytest_argv = by_name["pytest"]
-    assert pytest_argv[pytest_argv.index("-m") : pytest_argv.index("-m") + 2] == ("-m", "not perf")
+    # B12 D3: nor the load and chaos tests (`make load`, `make chaos`)
+    marks = ("-m", "not perf and not load and not chaos")
+    assert pytest_argv[pytest_argv.index("-m") : pytest_argv.index("-m") + 2] == marks
     assert "--cov-fail-under=100" in pytest_argv
     assert set(by_name) == {
         "ruff",

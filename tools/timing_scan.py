@@ -109,12 +109,18 @@ def _rel_of(module: str) -> str:
     return module.replace(".", "/") + ".py"
 
 
+# The marks that keep a test out of `make verify`: `perf` (B13), `load` and `chaos` (B12, plan D3). The list
+# below is of what verify runs, so a test with one of them needs no entry.
+OFF_VERIFY_MARKS: Final = frozenset({"perf", "load", "chaos"})
+
+
 def _is_perf_mark(node: ast.AST) -> bool:
-    """The expression *is* `pytest.mark.perf` or `mark.perf`, called or not: never `perf_db`, and never a perf
-    mark inside something else (`pytest.param(..., marks=…)`, an `if … else`), which marks only part of it."""
+    """The expression *is* `pytest.mark.perf` or `mark.perf` (or `load`, `chaos`), called or not: never
+    `perf_db`, and never such a mark inside something else (`pytest.param(..., marks=…)`, an `if … else`),
+    which marks only part of it."""
     if isinstance(node, ast.Call):
         node = node.func
-    if isinstance(node, ast.Attribute) and node.attr == "perf":
+    if isinstance(node, ast.Attribute) and node.attr in OFF_VERIFY_MARKS:
         owner = node.value
         return (isinstance(owner, ast.Attribute) and owner.attr == "mark") or (
             isinstance(owner, ast.Name) and owner.id == "mark"
