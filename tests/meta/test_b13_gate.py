@@ -148,6 +148,7 @@ def test_load_and_chaos_tests_run_only_in_their_own_target(folder: str, mark: st
 def test_the_timing_scan_skips_what_verify_skips() -> None:
     scan = importlib.import_module("tools.timing_scan")
     assert {"perf", "load", "chaos"} == scan.OFF_VERIFY_MARKS
+    assert scan.NOT_IN_VERIFY == (SMOKE, "tests/load/", "tests/chaos/")
 
 
 def test_check_selects_no_perf_test() -> None:
@@ -158,7 +159,8 @@ def test_check_selects_no_perf_test() -> None:
 
 @functools.cache
 def _problems() -> dict[str, list[str]]:
-    found = {name: f for name, f in timing_scan.scan_tree(ROOT).items() if not name.startswith(SMOKE)}
+    skipped = timing_scan.NOT_IN_VERIFY
+    found = {name: f for name, f in timing_scan.scan_tree(ROOT).items() if not name.startswith(skipped)}
     return timing_scan.problems(found, TIMED)
 
 

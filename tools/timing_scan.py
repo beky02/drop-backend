@@ -112,6 +112,10 @@ def _rel_of(module: str) -> str:
 # The marks that keep a test out of `make verify`: `perf` (B13), `load` and `chaos` (B12, plan D3). The list
 # below is of what verify runs, so a test with one of them needs no entry.
 OFF_VERIFY_MARKS: Final = frozenset({"perf", "load", "chaos"})
+# Folders `make verify` never runs, left out of the scan: `tests/smoke/` skips without DROP_SMOKE=1; each
+# test in `tests/load/` and `tests/chaos/` is `load` or `chaos` (tests/meta/test_b13_gate.py checks both),
+# and their helpers are imported by those tests and fixtures only.
+NOT_IN_VERIFY: Final = ("tests/smoke/", "tests/load/", "tests/chaos/")
 
 
 def _is_perf_mark(node: ast.AST) -> bool:
@@ -586,7 +590,7 @@ def main(argv: list[str] | None = None) -> int:
         for item in bad:
             print(f"under {MARGIN:g}x: {item}")
         return 1 if bad else 0
-    found = {name: f for name, f in scan_tree(root).items() if not name.startswith("tests/smoke/")}
+    found = {name: f for name, f in scan_tree(root).items() if not name.startswith(NOT_IN_VERIFY)}
     for name in sorted(timed(found, TIMED)):
         entry = TIMED.get(name)
         margin = f"{entry.margin:.1f}x" if entry and entry.margin else ""

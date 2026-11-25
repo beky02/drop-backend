@@ -479,6 +479,41 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_claims_api.py::test_no_award_403": Timed(
         "data", "a drop meant to end with no bid; the 300 ms sleep after it never ends early"
     ),
+    "tests/_stack.py::Proc.kill": Timed(
+        "guard", "10 s for a process to go after SIGKILL: only stops a hang", 10000, 100.0
+    ),  # estimated: the OS reaps a killed process in milliseconds
+    "tests/_stack.py::Stack.close": Timed(
+        "guard",
+        "10 s for each process to stop after SIGTERM, then SIGKILL: nothing fails on it",
+        10000,
+        1000.0,
+    ),  # estimated: uvicorn stops in well under 1 s; past the bound it is killed, no test fails
+    "tests/ingress/conftest.py::_answers": Timed(
+        "guard", "a 2 s socket timeout on one local request", 2000, 300.0
+    ),
+    # measured: requests through nginx take 1-30 ms quiet (junit), listed at 10x
+    "tests/ingress/conftest.py::_until": Timed(
+        "measures",
+        "polls until a condition holds or `within` runs out: its caller gives the bound and is listed",
+    ),
+    "tests/ingress/conftest.py::edge": Timed(
+        "guard",
+        "nginx 30 s, the probe 10 s, each process 60 s, the reload 10 s: only stop a hang",
+        60000,
+        6573.0,
+    ),  # measured 657 ms for the first API process to start (25 Nov, quiet), listed at 10x
+    "tests/ingress/conftest.py::http_request": Timed(
+        "guard", "a 10 s timeout on one request through nginx", 10000, 600.0
+    ),  # measured: 30-60 ms a request quiet, listed at 10x
+    "tests/ingress/test_ingress.py::_open": Timed(
+        "guard", "a 10 s handshake timeout (and 3 s of retries while nginx frees a socket)", 10000, 100.0
+    ),  # measured: a handshake through nginx takes milliseconds quiet, listed at 10x
+    "tests/ingress/test_ingress.py::test_sockets_per_address_are_capped": Timed(
+        "guard", "a 10 s handshake timeout", 10000, 100.0
+    ),
+    "tests/ingress/test_ingress.py::test_websocket_upgrade_through_the_ingress": Timed(
+        "guard", "10 s for the handshake and for the pong", 10000, 100.0
+    ),
     "tests/integration/test_db_unreachable.py::_terminate": Timed(
         "guard",
         "waits for a terminated backend to leave pg_stat_activity: only stops a hang",
@@ -863,6 +898,12 @@ TIMED: dict[str, Timed] = {
         5000,
         232.6,
     ),  # measured: the wait with the least room
+    "tests/_stack.py::Stack.up": Timed(
+        "guard",
+        "60 s for a process to answer /healthz (an engine: to log its start): only stops a hang",
+        60000,
+        6573.0,
+    ),  # measured 657 ms for an API process to start (25 Nov, quiet; tests/ingress), listed at 10x
     "tests/unit/adapters/test_b09_review_adapter.py::_request": Timed(
         "guard",
         "a request stamped `now` must be inside the 300 s window",
