@@ -227,7 +227,7 @@
         "nextBidNumber": { "type": ["integer", "null"] },
         "nextFeeSantim": { "type": ["integer", "null"] },
         "balanceSantim": { "type": "integer" },
-        "freeTokens": { "type": "integer", "deprecated": true },
+        "freeTokens": { "type": "integer", "deprecated": true, "x-pending": [{ "task": "B18", "change": "always 0" }] },
         "maxBids": { "x-implemented": false, "x-task": "B20", "type": "integer", "minimum": 1, "maximum": 10 },
         "isLeader": { "type": "boolean" },
         "todaySpentSantim": { "type": "integer" },

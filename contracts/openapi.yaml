@@ -3172,7 +3172,11 @@ components:
           description: >-
             End of an exclusion set by DROP operations (never by POST /me/break), while in the future. Join,
             new top-up and bid answer 409 EXCLUDED until then, and a replayed top-up has no payment sheet.
-        freeTokens: { type: integer, deprecated: true, description: "Deprecated (0.13.0, paid bids only): always 0 once B18 lands" }
+        freeTokens:
+          type: integer
+          deprecated: true
+          description: "Deprecated (0.13.0, paid bids only): always 0 once B18 lands"
+          x-pending: [{ task: B18, change: "always 0" }]
         stats:
           x-implemented: false
           x-task: B22
@@ -3432,7 +3436,8 @@ components:
         paidWith:
           type: string
           enum: [BALANCE, FREE_TOKEN]
-          description: "FREE_TOKEN is deprecated (0.13.0): never sent once B18 lands, every bid is BALANCE" 
+          description: "FREE_TOKEN is deprecated (0.13.0): never sent once B18 lands, every bid is BALANCE"
+          x-pending: [{ task: B18, change: "always BALANCE" }]
         acceptedAt: { type: string, format: date-time, description: Server (database) time the bid was decided }
         deadlineAt: { type: string, format: date-time, description: The drop's deadline after this bid }
         balanceAfterSantim: { type: integer, description: After the fee; unchanged for a token bid }
@@ -3543,7 +3548,11 @@ components:
             Cap on new money (top-ups, admin credits). Refunds of money the user already had
             may push balanceSantim above it (hard ceiling 200000), so never assume balanceSantim <= cap:
             clamp progress bars. The room for a top-up is `topupRoomSantim`, not "cap - balance".
-        freeTokens: { type: integer, deprecated: true, description: "Deprecated (0.13.0, paid bids only): always 0 once B18 lands" }
+        freeTokens:
+          type: integer
+          deprecated: true
+          description: "Deprecated (0.13.0, paid bids only): always 0 once B18 lands"
+          x-pending: [{ task: B18, change: "always 0" }]
         todaySpentSantim: { type: integer }
         dailyLimitSantim: { type: integer }
         waitingTopupSantim:
@@ -3736,6 +3745,9 @@ components:
         `guardrail.registration_after_funding_gate`. publish checks them again. Times are stored to the millisecond.
         The product must exist and have at least one image.
       required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases, maxDurationS, minRegistrations]
+      x-pending:
+        - { task: B26, change: "phases take a kind (1–5 phases, the last FINAL or LAST) and resets down to 10 s" }
+        - { task: B25, change: "no T−30 rule for registration (no funding gate)" }
       additionalProperties: false
       properties:
         productId: { type: string, format: uuid }
@@ -3821,6 +3833,7 @@ components:
           minimum: 0
           deprecated: true
           description: "Free tokens used. Deprecated (0.13.0, paid bids only): always 0 once B18 lands"
+          x-pending: [{ task: B18, change: "always 0" }]
         entryFeesSantim: { type: integer, minimum: 0 }
         bidFeesSantim: { type: integer, minimum: 0 }
         feesGrossSantim: { type: integer, minimum: 0, description: entryFeesSantim + bidFeesSantim }
@@ -3834,6 +3847,7 @@ components:
           minimum: 0
           deprecated: true
           description: "What the token bids would have cost (not money). Deprecated (0.13.0): always 0 once B18 lands"
+          x-pending: [{ task: B18, change: "always 0" }]
         productCostSantim: { type: integer, minimum: 0 }
         costCountedSantim: { type: integer, minimum: 0, description: "The product cost for AWARDED and FULFILLED, else 0" }
         netSantim: { type: integer, description: feesCollectedSantim − costCountedSantim (may be negative) }

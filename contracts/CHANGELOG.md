@@ -1,5 +1,169 @@
 # Contract changelog
 
+## 0.13.0 — 2026-11-25
+Minor bump (README rule: breaking while < 1.0). B17, the V2 contract, decided by the owner (`docs/v2-joint-plan.md`
+§4, O12): **every phase-1 shape at once, before the server builds them.** Phase 1 is phone login and demo money;
+telebirr login and top-ups are phase 2. The breaking items and deprecations below are the joint plan's §4, approved
+by the owner as written (25 Nov 2026). No golden CSV changed (B26 moves `clock_cases.csv` and `phase_cases.csv` in a
+0.13.x patch). **Frontend:** sync 0.13.0 once (V0) and build every V2 screen against mocks; gate live mode and e2e
+on the marks below. **Coming from 0.5.0** (the last sync): read 0.6.0 to 0.13.0, and where two entries differ the
+newer wins.
+
+**The marks** (`openapi.yaml` info, `contracts/README.md`, `tools/contract_marks.py`). Read by drop-backend's tests
+and drift tool and by drop-frontend:
+- `x-implemented: false` with `x-task: <task>` on an operation, a response, a parameter, a request body, a property,
+  a schema or a WS message: not built yet. A marked response property is optional until its task makes it
+  required in a patch, so tolerate its absence. A marked operation answers 404 until then. **Never send a marked
+  request field or parameter to the real server**: bodies are exact (422), and an unknown query parameter is
+  silently ignored (e.g. `order=desc` before B19).
+- `x-unimplemented-values: {VALUE: <task>}` on an enum (`ErrorCode`, `Problem.reason`): values not produced yet.
+- `x-pending: [{task, change}]` on what is served today and changes later (a rule, a tightening, a removal). The
+  schema keeps today's shape (a removed request field stays, deprecated, until its task); the description gives the
+  V2 rule and what holds "until" the task.
+- Each task removes its marks in a patch (0.13.x) whose entry names the fallback it retires. The list of every mark
+  with its task is at the end of this entry. drop-backend's tests compare the code with the contract **without** the
+  marks (the implemented view), so a mark can't hide a field the server already sends.
+
+**Breaking for the mini-app** (sync before the backend deploys B21; **B21 lands together with drop-frontend's V5**,
+on both mains, because today's mini-app can't read lobby views):
+- **Frontend:** **no spectators** (B21): `POST /live/ticket` needs a session (401 without one). `sub` to a drop you
+  are registered in gives the room as today (plus `snapshot.maxBids`, B20); to a LIVE or PAUSED drop you aren't in,
+  the new `lobby` message, then `lobby.tick` (at most once a second, only on change) and the lifecycle messages,
+  never bids or `you`; to a SCHEDULED drop you aren't in, its lifecycle messages only (`started`, `cancelled`,
+  `postponed`). After a join, `sub` again. **The gap rule is for room subs only**: a lifecycle message whose seq is
+  ahead of the last lobby seq is not a gap (WS root description).
+- **Frontend:** **`JOIN_CLOSED` narrowed** (B20): a LIVE drop takes joins until its `deadlineAt` (`joinOpen` on the
+  drop), decided under the drop's lock on the server's clock; a join that meets 0:00 is JOIN_CLOSED with nothing
+  charged. Closed while PAUSED, CANCELLED or over. The join's 409 check order is FLAG_OFF → JOIN_CLOSED → ON_BREAK /
+  EXCLUDED → ENTRY_FEE_ACK_REQUIRED → INSUFFICIENT_FUNDS → LIMIT_REACHED_*; ALREADY_JOINED and replays answer first.
+  The first join of an account needs the tick: optional body `{acknowledgeNonRefundable: true}` (marked), else 409
+  ENTRY_FEE_ACK_REQUIRED; `Me.entryFeeAcknowledged`. A live join can answer 503 + `Retry-After` (now declared): retry
+  with the same key. A late join isn't in the public bid log or the day's root, like a join before the start (the
+  chain covers bids only; request 019's question).
+- **Frontend:** **the bid log while live** (B21, O5): `GET /drops/{dropId}/bids` while LIVE or PAUSED answers 401
+  without a session and 403 `NOT_REGISTERED` without a registration; public before and after. `log.csv` answers 409
+  `INVALID_STATE` until the drop ends.
+- **Frontend:** **no hard stop** (B26, O4): `DropDetail.maxDurationS` is `[integer, null]` and deprecated (null from
+  B26); a drop's last phase may reset to 0:10 ("Last call", `Phase.kind` LAST). Every drop still ends: each player has
+  at most `maxBids` bids. Don't compute or show a maximum length; use `kind`, not the phase index (5 kinds; FINAL and
+  LAST in red). Until B26 the server sends today's values (and core-ts keeps its clamp until V5a with B26's golden
+  patch).
+- **Frontend:** **safer play off in phase 1** (B20, O20): `PUT /me/limits` and `POST /me/break` answer 409
+  `FLAG_OFF` while the server's setting is off, and joins and bids never answer `LIMIT_REACHED_*` or `ON_BREAK` then
+  (spend is still counted; `EXCLUDED`, set by DROP operations, still applies). `GET /config` says
+  `flags.saferPlay: false`: hide the limits, breaks, self-exclusion and the reality check (V11).
+- **Frontend:** **postpone** (B25, O6): a postponed drop stays SCHEDULED with its new `startAt` and
+  `postponedFromStartAt`; registrations and entries carry over, nothing is refunded. WS `postponed` carries `startAt`
+  and `postponedFromStartAt` and no longer ends the drop: show the new countdown ("Moved to …"). POSTPONED stays in
+  `DropStatus` (old drops) but is no longer produced; `GET /drops` lists a postponed drop under upcoming.
+
+**New for the mini-app** (every one marked; the task in brackets):
+- `GET /config` [B18]: flags, `money.demo`, consent (version and the per-locale terms and privacy URLs, request 009),
+  the phone, OTP, handle and claim-name rules, `bid.decisionCeilingMs`, `live.minPingIntervalMs`, support, links,
+  the default drop terms (with phase kinds, no `maxDurationS`) and `minAppBuild` (a cached build below it reloads).
+  Public, `max-age=60` with an ETag. No `topup` block until phase 2 (the owner, plan D2), no safer-play keys (P5), no
+  starter drop (O2).
+- **Server time and CORS** [B18, request 010]: `X-Server-Time` (epoch ms) on every response; CORS for allowlisted
+  origins with `Access-Control-Expose-Headers: Retry-After, X-Server-Time`.
+- **Phone login** [B16]: `POST /auth/otp/request` (the same 202 whether or not the number has an account; voice →
+  409 CHANNEL_UNAVAILABLE; 429 OTP_LOCKED with `lockedUntil`), `POST /auth/otp/verify` (never 401; `result`
+  SIGNED_IN with a session or PROFILE_REQUIRED with a 15-minute single-use `signupToken`; 400 INVALID_CODE with
+  `triesLeft`, CODE_EXPIRED; the 3rd wrong try locks the number 10 minutes), `POST /auth/signup` (`isAdult: true`,
+  the 18+ tick, O9: no date of birth; consent in the same transaction; HANDLE_TAKEN, HANDLE_INVALID with `reason`),
+  `GET /handles/check`, `GET /handles/suggest` (a `Signup-Token` header or a session), `PATCH /me/handle` (once per
+  30 days, never while in a live drop), `POST /auth/logout`. **A replay of verify or sign-up mints a fresh session
+  and never re-sends a secret** (the Idempotency rule's new exception). Sessions slide 30 days with a 90-day cap.
+  `Me.displayName` is nullable (a phone account has no KYC name). `POST /auth/telebirr` is phase 2.
+- **Drops** [B19 unless named]: `code` (`DR-` + 5 Crockford), `GET /drops/by-code/{code}` (every link uses
+  `/drop?code=`), `Product.imageSmall` / `imageMedium` (request 012), `category`, `referencePriceSantim` on
+  summaries, `joinOpen` [B20], `postponedFromStartAt` [B25], `Phase.kind` [B26]; `DropStatus` carries the V2 words
+  (upcoming, live, "result coming", paused, settled, no winner, cancelled).
+- **Bids** [B21]: decided within `bid.decisionCeilingMs` (3 s) of arriving, or 503 with nothing stored; a same-key
+  repeat while the first runs gets its decision. **Every keyed route:** a repeat while the first request runs answers
+  503 + `Retry-After` at once (request 020; the top-up 503 says so). The bid log: `order=asc|desc` and `beforeSeq`
+  [B19]. `MyDropState.maxBids` [B20], `MyDropState.bids` (receipts, request 017) [B23].
+- **Results** [B19]: `DropResult.code`, `endedAt` (request 017, optional until built), `winningBid`, `bidderCount`,
+  `winnerBidsUsed`, `winnerSpentSantim`, `winnerPhoneMask` (only if the winner opted in). No end reason (every drop
+  ends on the clock); NO_WINNER entries aren't refunded (O7).
+- **Winners, claim, share** [B23]: `GET /winners` (request 011, with A7's names: `imageSmall`, `imageMedium`,
+  `deliveryPhotoUrl`; forfeited wins listed; no phone search); the claim's `recipientName` for phone accounts
+  (NAME_REQUIRED, NAME_LOCKED), `nameEditable`, `detailsEditable`, `confirmedAt`, `showDeliveryPhoto`;
+  `PUT /awards/{dropId}/photo-consent`; the share page `https://<shareHost>/d/<code>` (Open Graph, no sharer's name,
+  302 to the app; request 013) becomes `GET /drops/{dropId}/share`'s `url`.
+- **Me and the inbox** [B22]: Me `phoneMaskedOwn` (your last 3 digits), `verification`, `stats`, `onboarding`,
+  `pendingClaim`, `entryFeeAcknowledged` [B20], `handleChangeableAt` [B16], `unreadNotifications`; `GET /me/drops`
+  (Active / Finished); `GET /me/notifications` and `POST /me/notifications/read` (OUTBID one per drop, updated in
+  place; DROP_POSTPONED with the new and the old start; 90 days); `homeChecklistHidden`; drop-start SMS reminders on
+  by default (one, 15 minutes before).
+- **Ledger** [B24]: `LedgerEntry.group`, `reference`, `dropCode`, `productName`, `bidNumber`; `?group=` and `?q=`
+  (a reference prefix). `label` stays as the fallback.
+- **Copy:** the hidden-number line is "Verified · number hidden" (O15; WS `bidRow.phoneMask`, `showMaskedPhone`).
+- **New `ErrorCode`s** (marked): CHANNEL_UNAVAILABLE, OTP_LOCKED, INVALID_CODE, CODE_EXPIRED, SIGNUP_TOKEN_INVALID,
+  HANDLE_TAKEN, HANDLE_INVALID, HANDLE_CHANGE_TOO_SOON, HANDLE_LOCKED_LIVE [B16], ENTRY_FEE_ACK_REQUIRED [B20],
+  NAME_REQUIRED, NAME_LOCKED [B23]. `Problem.reason` is one field whose values are documented per code
+  (LADDER_INVALID's, HANDLE_INVALID's, PHONE_INVALID); new Problem fields `triesLeft`, `lockedUntil`,
+  `nextChangeAt`.
+
+**Deprecated** (removed only in a major bump): `BidRequest.useFreeToken` (send `false`; B18 makes it optional and
+ignored), `BidAccepted.paidWith = FREE_TOKEN` (never sent from B18), `freeTokens` on Me, Wallet and WS `you`
+(always 0 from B18), `AdminDropReport.tokenBids` and `tokenFaceValueSantim` and the compliance CSV's `free_tokens`
+rows (kept, always 0 from B18), `GET /drops/{dropId}/share`'s `text`, `maxDurationS`, `minRegistrations` (paid bids
+only, request 018; no hard stop; no funding gate).
+
+**Admin console**
+- **Frontend (admin):** **no hard stop and no funding gate**: admin create's phases take a `kind` (1–5 phases, the
+  last FINAL or LAST) and resets down to 10 s [B26]; `maxDurationS` [B26] and `minRegistrations` [B25] stay required
+  until their tasks, deprecated, and are then refused (send them until then, stop when the patch lands).
+  `GET /config` `defaultDrop` is the default to start from.
+- **Frontend (admin):** `POST /admin/drops/{dropId}/postpone {startAt}` [B25] (SCHEDULED only, any later date,
+  entries carry over, every registrant told); publish stops waiting for the T−30 gate with B25.
+- **Frontend (admin):** users [B16, B16a]: `POST /admin/users/{userId}/sessions/revoke` (SUPPORT, OPS),
+  `POST /admin/users/search {phone}` (the number in the body only; OPS, FINANCE),
+  `POST /admin/users/{userId}/test-credit {amountSantim, reason}` (OPS, FINANCE; demo money; refused in production).
+- **Frontend (admin):** the claim's `publicPhotoUrl` [B23], separate from `proof.photoUrl` (never published).
+- **Frontend (admin):** the token report fields are deprecated (always 0 from B18). Products have no admin route yet
+  (seed only): B19 adds one in an additive patch if the console needs the image sizes and category before then.
+
+**Contract requests, answered by number** (drop-frontend's `docs/contract-requests`):
+001 done (its shared 401/403 responses are tidied in B18) · 002, 003, 004, 007, 016 done in earlier versions ·
+005 → B21 (`paused.pausedAt`, `paused.remainingMs`, times with ms; a 2 s ping rule instead of a heartbeat;
+`snapshot.pausedAt` and `bid.fromSeq` exist since 0.6.0) · 006 → B18 (`$defs/base.type`; `shortfallSantim` already
+has `minimum: 1`) · 008 moot (no free tokens, no returns) · 009 → B18 (`/config` `consent`, instead of a Session
+field) · 010 → B18 (`X-Server-Time`, the CORS expose headers) · 011 → B23 (`GET /winners`, A7's field names) · 012 →
+B19 (`imageSmall`, `imageMedium`) · 013 → B23 (the https share page) · 014 → phase 2, with telebirr top-ups · 015 →
+waits with safer play (P5): no reality check in 0.13.0 · 017 → B23 (`MyDropState.bids`) and B19 (`DropResult.endedAt`,
+optional until built) · 018 → B18 (paid bids only: the deprecations above) · 019 → B20 (join while live; the phase
+kinds it relies on: B26) · 020 → B21 (the in-progress rule, written above for every keyed route).
+
+**Fixed:** `AdminDropReport.registrations` and `costCountedSantim` had a description that a comma cut short (the
+schema read part of it as a property name).
+
+**Every mark and its task** (`python -m tools.contract_marks` prints these; a test checks each mark is listed):
+
+*Not built yet* (`x-implemented: false`, `x-unimplemented-values`):
+- **B16**: `POST /auth/otp/request`, `POST /auth/otp/verify`, `POST /auth/signup`, `POST /auth/logout`, `GET /handles/check`, `GET /handles/suggest`, `PATCH /me/handle`, `POST /admin/users/{userId}/sessions/revoke`, `ErrorCode CHANNEL_UNAVAILABLE`, `ErrorCode OTP_LOCKED`, `ErrorCode INVALID_CODE`, `ErrorCode CODE_EXPIRED`, `ErrorCode SIGNUP_TOKEN_INVALID`, `ErrorCode HANDLE_TAKEN`, `ErrorCode HANDLE_INVALID`, `ErrorCode HANDLE_CHANGE_TOO_SOON`, `ErrorCode HANDLE_LOCKED_LIVE`, `Problem.triesLeft`, `Problem.lockedUntil`, `Problem.nextChangeAt`, `Problem.reason TOO_SHORT`, `Problem.reason TOO_LONG`, `Problem.reason BAD_CHARACTERS`, `Problem.reason MIXED_SCRIPTS`, `Problem.reason NOT_ALLOWED`, `Problem.reason PHONE_INVALID`, `Me.handleChangeableAt`, `OtpVerifyResult`
+- **B16a**: `POST /admin/users/search`, `POST /admin/users/{userId}/test-credit`
+- **B18**: `GET /config`, `Config`, `LocaleUrls`, `TextRule`
+- **B19**: `GET /drops/by-code/{code}`, `GET /drops/{dropId}/bids ?order`, `GET /drops/{dropId}/bids ?beforeSeq`, `Product.imageSmall`, `Product.imageMedium`, `Product.category`, `ProductCategory`, `DropSummary.code`, `DropSummary.product.imageSmall`, `DropSummary.product.imageMedium`, `DropSummary.product.category`, `DropSummary.product.referencePriceSantim`, `DropResult.code`, `DropResult.endedAt`, `DropResult.winningBid`, `DropResult.bidderCount`, `DropResult.winnerBidsUsed`, `DropResult.winnerSpentSantim`, `DropResult.winnerPhoneMask`
+- **B20**: `PUT /me/limits 409`, `POST /me/break 409`, `POST /drops/{dropId}/registrations body`, `ErrorCode ENTRY_FEE_ACK_REQUIRED`, `Me.entryFeeAcknowledged`, `DropSummary.joinOpen`, `MyDropState.maxBids`, `WS snapshot.maxBids`, `WS you.maxBids`
+- **B21**: `GET /drops/{dropId}/bids 401`, `GET /drops/{dropId}/bids 403`, `GET /public/drops/{dropId}/log.csv 409`, `WS paused.pausedAt`, `WS paused.remainingMs`, `WS lobbyFields`, `WS lobby`, `WS lobby.tick`
+- **B22**: `GET /me/drops`, `GET /me/notifications`, `POST /me/notifications/read`, `Preferences.homeChecklistHidden`, `PreferencesPatch.homeChecklistHidden`, `Me.phoneMaskedOwn`, `Me.verification`, `Me.stats`, `Me.onboarding`, `Me.pendingClaim`, `Me.unreadNotifications`, `MyDropRow`, `Notification`
+- **B23**: `POST /awards/{dropId}/claim body.recipientName`, `PUT /awards/{dropId}/photo-consent`, `GET /winners`, `PATCH /admin/claims/{dropId} body.publicPhotoUrl`, `ErrorCode NAME_REQUIRED`, `ErrorCode NAME_LOCKED`, `MyDropState.bids`, `Claim.nameEditable`, `Claim.detailsEditable`, `Claim.confirmedAt`, `Claim.showDeliveryPhoto`, `MyBidReceipt`, `Winner`
+- **B24**: `GET /wallet/ledger ?group`, `GET /wallet/ledger ?q`, `LedgerEntry.group`, `LedgerEntry.reference`, `LedgerEntry.dropCode`, `LedgerEntry.productName`, `LedgerEntry.bidNumber`
+- **B25**: `POST /admin/drops/{dropId}/postpone`, `DropSummary.postponedFromStartAt`, `WS postponed.startAt`, `WS postponed.postponedFromStartAt`
+- **B26**: `Phase.kind`, `WS phase.kind`
+
+*Changes later* (`x-pending`):
+- **B16** (changes later): `the contract` (the session's 30-day sliding refresh and 90-day cap; the phone login's replay rule); `Preferences` (locale en by default for new accounts)
+- **B18** (changes later): `the contract` (X-Server-Time on every response; CORS with Retry-After and X-Server-Time exposed); `POST /drops/{dropId}/bids` (useFreeToken optional and ignored; paidWith always BALANCE); `Me.freeTokens` (always 0); `BidRequest.useFreeToken` (optional and ignored); `BidAccepted.paidWith` (always BALANCE); `Wallet.freeTokens` (always 0); `AdminDropReport.tokenBids` (always 0); `AdminDropReport.tokenFaceValueSantim` (always 0); `WS you.freeTokens` (always 0)
+- **B19** (changes later): `GET /drops/{dropId}/share 200` (links use /drop?code=)
+- **B20** (changes later): `PUT /me/limits` (409 FLAG_OFF while safer play is off); `POST /me/break` (409 FLAG_OFF while safer play is off); `POST /drops/{dropId}/registrations` (joins while LIVE before deadlineAt; JOIN_CLOSED no longer covers 'already started'; the check order; no limit checks while safer play is off); `POST /drops/{dropId}/bids` (no ON_BREAK or LIMIT_REACHED_* while safer play is off; NO_BIDS_LEFT at the ladder's length); `DropDetail.registrationClosesAt` (joining no longer closes at the start)
+- **B21** (changes later): `the contract` (a repeat while its key's first request runs answers 503 at once on every keyed route); `POST /drops/{dropId}/bids` (decided within 3 s or 503 with nothing stored (a statement timeout on the bid)); `GET /drops/{dropId}/bids` (while LIVE/PAUSED: 401 without a session, 403 NOT_REGISTERED without a registration); `POST /live/ticket` (a session is needed: no spectator tickets (401 without one)); `GET /public/drops/{dropId}/log.csv` (409 INVALID_STATE while LIVE or PAUSED); `WS snapshot` (only for registered users on LIVE/PAUSED drops; others get the lobby)
+- **B22** (changes later): `Preferences` (smsReminders on by default for new accounts (one SMS 15 minutes before a drop))
+- **B23** (changes later): `GET /drops/{dropId}/share 200` (url is the https share page (pattern ^https://)); `POST /awards/{dropId}/claim` (the recipient's name typed at the claim for phone accounts)
+- **B25** (changes later): `GET /drops` (a postponed drop stays SCHEDULED (upcoming); POSTPONED is no longer produced); `POST /admin/drops/{dropId}/{action}` (publish no longer waits for a funding gate (start at least 30 minutes away stays B25's call)); `DropStatus` (POSTPONED is no longer produced: a postponed drop stays SCHEDULED); `AdminDropCreate` (no T−30 rule for registration (no funding gate)); `AdminDropCreate.minRegistrations` (removed: admin create refuses minRegistrations); `WS postponed` (no longer ends the drop: a new start, entries carried over)
+- **B26** (changes later): `POST /admin/drops/{dropId}/{action}` (no safety stop: resume's deadline isn't capped); `DropDetail.maxDurationS` (always null (no hard stop)); `AdminDropCreate` (phases take a kind (1–5 phases, the last FINAL or LAST) and resets down to 10 s); `AdminDropCreate.maxDurationS` (removed: admin create refuses maxDurationS); `WS resumed` (no safety stop: the deadline isn't capped)
+
 ## 0.12.2 — 2026-11-25
 Patch bump (README rule: not breaking; the rest is additive). B12 (plan D5, D6; ADR-017): a database that can't be
 reached answers 503 instead of 500; in staging and production the admin endpoints have an address of their own;
