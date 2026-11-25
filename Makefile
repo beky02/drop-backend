@@ -6,7 +6,7 @@ UV ?= uv
 # Python files changed vs HEAD plus untracked ones (used by check-changed / check).
 CHANGED_PY = $(shell { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -E '\.py$$' | grep -vE '^migrations/versions/' | sort -u | while read -r f; do [ -f "$$f" ] && echo "$$f"; done)
 
-.PHONY: help install dev up down keys admin-token flags-on flags-off check check-changed verify perf load chaos smoke-reconcile golden openapi migrate seed invariants fmt clean
+.PHONY: help install dev up down keys admin-token flags-on flags-off check check-changed verify perf load chaos smoke-reconcile golden openapi migrate seed invariants board fmt clean
 
 help: ## list targets
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -85,6 +85,9 @@ load: ## B12 load scenarios (tests/load): refuses on battery; SCENARIO=s1|s2|s3|
 
 chaos: ## B12 chaos scenarios (tests/chaos): engine leader, gateway, Postgres failover, Redis; refuses on battery (~10 min)
 	$(UV) run --frozen python -m tools.heavy chaos
+
+board: ## where every task stands (done, open, ready, waiting, parked), the backlog, drop-frontend's requests; JSON=1 for JSON
+	@$(UV) run --frozen python -m tools.board $(if $(JSON),--json)
 
 fmt: ## ruff format + autofix
 	$(UV) run --frozen ruff format .

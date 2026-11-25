@@ -24,7 +24,19 @@
         "hooks": [
           {
             "type": "command",
-            "command": "make check-changed >/dev/null 2>&1 || echo 'make check-changed failed \u2014 run make check'"
+            "command": "make check-changed >/dev/null 2>&1 || echo 'make check-changed failed — run make check'"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|compact|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && python3 -m tools.board --brief 2>/dev/null || true",
+            "timeout": 10
           }
         ]
       }

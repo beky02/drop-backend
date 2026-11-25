@@ -25,7 +25,8 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 - `entrypoints/*` wire things together; nothing imports from `entrypoints`.
 
 ## How to work
-- Use `/task <ID>` (see `.claude/commands/task.md`): plan → (approval) → implement → verify → report. One task = one branch = one PR.
+- Use `/task <ID>` (see `.claude/commands/task.md`): plan → (approval) → implement → verify → report. One task = one branch = one merge into local `main` on the owner's yes.
+- The `project-lead` agent (project manager + senior backend engineer) picks, scopes and closes tasks and keeps `docs/tasks/README.md` "Next up" and `docs/tasks/BACKLOG.md`. `/next` = what's next (read-only), `/task next` = run that one here, `/pm` = run the queue, each task in its own session. `make board` is the state of every task, worked out from git.
 - **Timing is measured by `make perf`, not `make verify`** (B13). A task that touches the bid path
   (`app/modules/bids`, `app/modules/registrations`), the engine, the gateway (`app/entrypoints/gateway.py`,
   `app/modules/live`) or the webhook runs `make perf AB=main` on AC power before its report, and the report carries
@@ -46,6 +47,7 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 - `make load [SCENARIO=s1|s2|s3|s4|k]` / `make chaos` — B12's load and chaos runs (`tests/load`, `tests/chaos`): the processes as at launch, numbers to `build/load_*.json` / `build/chaos_*.json`; refuse on battery and below 3 GiB free (`tools/heavy.py`). All load scenarios take ~70 min, chaos ~10 min
 - `make perf` — the `perf` (timing) tests without coverage; refuses on battery, marks results above load 4, writes `build/perf.json`. `make perf AB=main` alternates `main` and the working tree (`ROUNDS`, default 2) and prints both (`tools/perf.py`)
 - `make check-changed` — ruff + mypy on changed files only (runs automatically after edits via the hook)
+- `make board` — every task's state (done/open/ready/waiting/parked), BACKLOG's open rows, drop-frontend's contract requests (`tools/board.py`; `JSON=1`)
 - `make golden` — regenerate `contracts/golden/` and fail if git diff is non-empty
 - `make openapi` — dump FastAPI's schema to `build/openapi.generated.json` and diff with the contract
 - `make keys` — generate the dev-only JWT / admin / merchant / telebirr-mock keys into `tools/keys/` (gitignored; `make dev` runs it)
