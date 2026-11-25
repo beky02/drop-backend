@@ -120,6 +120,15 @@ class Scenario:
                 values[name_] = float(raw) if name_ in floats else int(raw)
         return cls(name=name, **values)
 
+    def ports_needed(self) -> int:
+        """Local ports the run's client connections take at once, all from 127.0.0.1: every viewer's socket,
+        the ticket and bid connections, and the processes' pools to Postgres and Redis (with headroom for the
+        30 s TIME_WAIT of closed ones)."""
+        tickets = 10 * self.socket_clients
+        bids = 400 * self.bid_clients
+        pools = 20 * self.apis + 14 * self.gateways + 12 * self.engines + 50
+        return self.sockets + tickets + bids + pools + 1500
+
     def phases(self) -> tuple[tuple[float, float], ...]:
         return self.steps or ((self.rate, self.seconds),)
 
@@ -646,6 +655,30 @@ def _jwt_keys(keys: KeySet) -> JwtKeys:
     return load_jwt_keys(keys.jwt_private, keys.jwt_public)
 
 
+def local_ports() -> int | None:
+    """How many local ports one address can connect from, where that is the limit: macOS gives each outgoing
+    connection its own port from `net.inet.ip.portrange` (16,384 by default), whatever the destination. Linux
+    reuses a port for another destination, so it has no such ceiling here (None)."""
+    if sys.platform != "darwin":
+        return None
+    values = []
+    for name in ("net.inet.ip.portrange.first", "net.inet.ip.portrange.last"):
+        out = subprocess.run(["sysctl", "-n", name], capture_output=True, text=True, check=False)
+        values.append(int(out.stdout.strip()))
+    return values[1] - values[0] + 1
+
+
+def fits(scenario: Scenario) -> None:
+    """Fail fast, before seeding, when this host can't open the run's connections (B12: a 20,000-viewer run on
+    macOS ran out of ports, and every bid then failed to connect)."""
+    ports = local_ports()
+    if ports is not None and scenario.ports_needed() > ports:
+        raise AssertionError(
+            f"{scenario.name} needs about {scenario.ports_needed()} local ports at once and this host has "
+            f"{ports} (net.inet.ip.portrange): lower DROP_LOAD_SOCKETS, or run it on Linux"
+        )
+
+
 async def run_scenario(
     rig: Rig,
     scenario: Scenario,
@@ -654,6 +687,7 @@ async def run_scenario(
     stack_env: Mapping[str, str] | None = None,
 ) -> Run:
     """Seed, start, connect, bid, close, measure. The processes are stopped before it returns."""
+    fits(scenario)
     stack = Stack(rig.urls, rig.keys, rig.redis_url, rig.work / "logs", env=dict(stack_env or {}))
     run = Run(scenario, rig, stack)
     stop = asyncio.Event()

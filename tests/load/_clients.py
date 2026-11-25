@@ -37,6 +37,7 @@ from websockets.exceptions import ConnectionClosed
 from tests.load._measure import poisson_offsets
 
 JSON = {"Content-Type": "application/json"}
+RETRYABLE_TRANSPORT = frozenset({"ConnectError", "ConnectTimeout"})  # before the request left the client
 BACKOFF_S = (0.5, 1.0, 2.0, 4.0, 8.0)
 FINAL = frozenset({"AWARDED", "NO_WINNER", "CANCELLED", "POSTPONED", "CLOSED"})
 
@@ -180,7 +181,8 @@ async def run_sockets(config: dict[str, Any]) -> None:
     rng.shuffle(viewers)
     stop = asyncio.Event()
     gate = asyncio.Semaphore(int(config.get("handshakes", 20)))
-    limits = httpx.Limits(max_connections=50, max_keepalive_connections=50)
+    # few ticket connections per process: each client connection takes a local port (Scenario.ports_needed)
+    limits = httpx.Limits(max_connections=10, max_keepalive_connections=10)
     async with httpx.AsyncClient(timeout=10, limits=limits) as client:
         tasks = [asyncio.create_task(_watch(v, client, gate, stop)) for v in viewers]
         deadline = time.monotonic() + float(config.get("connect_within_s", 300))
@@ -286,8 +288,10 @@ async def run_bids(config: dict[str, Any]) -> None:
                 bidder.next_bid += 1
             elif status == 409 and code in ("FEE_CHANGED", "NO_BIDS_LEFT", "INSUFFICIENT_FUNDS"):
                 return  # this bidder is done
+            elif status == 0 and code in RETRYABLE_TRANSPORT:
+                pass  # the connection never opened: nothing was sent, try this bidder again later
             elif status not in (409, 429, 503):
-                return  # a 5xx or a transport error may have committed: its bid number is unknown now
+                return  # a 5xx or a lost answer may have committed: its bid number is unknown now
             if bidder.next_bid <= 10:
                 idle[drop].append(bidder)
 
