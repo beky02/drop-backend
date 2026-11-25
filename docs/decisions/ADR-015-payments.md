@@ -83,8 +83,9 @@ most 5 an hour. A join holds the drop only `FOR SHARE` (the
 engine's start and the admin commands wait for that, other joins don't). It waits a true 50 ms in all for its
 wallet, then answers 503: `statement_timeout` on that one statement, because `lock_timeout` counts each wait of a
 chain of writers on its own (K2-3, K2-9). **One join of a user to a drop at a time** (B09l): a second one, with
-another key, finds the join gate (an advisory lock on drop and user, never waited for) taken and answers 503 at
-once, before it touches the drop. So one user's joins hold the drop for one 50 ms wait, not one each.
+any key, finds the join gate (an advisory lock on drop and user, never waited for, the join's first lock) taken and
+answers 503 at once, before it touches the key lock or the drop. So one user's joins hold the drop for one 50 ms
+wait, not one each, and none of them waits holding a connection.
 
 **Webhooks** (D16–D18, R6, X10). Verify first, on a bounded body with a read deadline.
 
@@ -167,8 +168,10 @@ messages, and exported spans keep an exception's type, never its text or the sta
   same moment can delay a bid by about N × 10 tries (N × 20 at a window edge)**. That is the bid limit's capacity
   (ADR-011), the same for every request, and the case B09c's test covers (10 accounts, one busy request each) is
   well inside it.
-- A client that sends two joins to one drop at once with different keys gets 503 for one of them (the join gate,
-  B09l), and 200 `ALREADY_JOINED` when it retries after the first one succeeded.
+- A client that sends two joins to one drop at once, with one key or two, gets 503 for one of them (the join gate,
+  B09l). Its retry after `Retry-After` gets the stored answer (the same key) or 200 `ALREADY_JOINED` (another
+  key) while registration is open; in the last second before the start it can get 409 `JOIN_CLOSED` although
+  the first one registered. Before B09l the second got its answer at once.
 - Only refunds of spends can take a balance to the ETB 2,000 ceiling (B07's known case; B12).
 - Criterion 3 depends on capacity. **Measured** (B09b, Testcontainers on a laptop, statistics taken at 50 due):
   building the queue takes 14, 73 and 109 ms at 3,000, 20,000 and 100,000 due, once per run; a claim of 24 by

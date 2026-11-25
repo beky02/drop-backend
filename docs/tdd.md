@@ -495,10 +495,10 @@ A tiny loop: `SELECT … FROM outbox WHERE published_at IS NULL ORDER BY id LIMI
 
 ```sql
 BEGIN;
-SELECT pg_advisory_xact_lock(<user, key>);    -- same-key retries run one after another, then replay (B05)
+SELECT pg_try_advisory_xact_lock(<drop, user>);  -- false: another join of this user to this drop runs → 503 (B09l)
+SELECT pg_advisory_xact_lock(<user, key>);    -- one key on two drops runs one after the other (B05)
   -- the stored response for this key, if any → return it
 SELECT … FROM drops WHERE id=$d;              -- no lock: registration already closed → JOIN_CLOSED (B05)
-SELECT pg_try_advisory_xact_lock(<drop, user>);  -- false: another join of this user to this drop runs → 503 (B09l)
 SELECT * FROM drops WHERE id=$d FOR SHARE;    -- conflicts with the engine's FOR UPDATE at start
   -- status = 'SCHEDULED' AND clock_timestamp() < start_at        else JOIN_CLOSED
   -- flag check; user_limits break / exclusion                    else ON_BREAK / EXCLUDED

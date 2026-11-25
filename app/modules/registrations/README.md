@@ -11,11 +11,13 @@ Owns `registrations`. Join with the entry fee (TDD §5.5), leave, my state in a 
 
 **Join, in one transaction** (`service.join`). Any rejection rolls everything back: no registration, ledger
 entry, counters, outbox event or stored key.
-1. Idempotency-Key replay. The request hash uses the concrete path, so one key on two drops → 422.
+0. **The join gate (B09l):** `repo.try_lock_join`, an advisory lock on (drop, user) that is never waited for,
+   the first lock taken. If another join of this user to this drop holds it, whatever its key → 503 +
+   `Retry-After: 1` at once: nothing charged or stored, the drop never touched. So one user's joins hold the drop
+   for one 50 ms wallet wait, not one each. A same-key one gets the stored answer when it retries.
+1. Idempotency-Key replay (after `lock_key`, which orders one key on two drops). The request hash uses the
+   concrete path, so one key on two drops → 422.
 2. Unlocked pre-check (`drops.peek_registration`): already closed → `JOIN_CLOSED` with no lock.
-2b. **The join gate (B09l):** `repo.try_lock_join`, an advisory lock on (drop, user) that is never waited for.
-   If another join of this user to this drop holds it → 503 + `Retry-After: 1` at once: nothing charged or
-   stored, the drop never touched. So one user's joins hold the drop for one 50 ms wallet wait, not one each.
 3. `drops.lock_for_registration` (`FOR SHARE`), then the DB clock. Open = SCHEDULED and
    `registration_opens_at <= now < start_at` (`core.schedule.registration_open`); this check decides.
 4. Paid entry with `PAID_BIDDING_ENABLED` OFF → `FLAG_OFF`. The ADR-009 trigger is the backstop for a stale read.
@@ -31,7 +33,7 @@ entry, counters, outbox event or stored key.
 9. Store the response.
 
 Lock order: drop (share) → registration → wallet → spend_counters (CLAUDE.md rule 3). Before the drop, only
-advisory locks: `lock_key` (user, key), which waits, and the join gate, which doesn't. No audit row: the global
+advisory locks: the join gate, which never waits, then `lock_key` (user, key), which does. No audit row: the global
 audit lock would serialise joins, and the ledger entry plus the registration are the record. The DB guard
 (0003 `registrations_write_guard`) makes the entry fee link write-once and refuses a link to anyone else's
 debit.

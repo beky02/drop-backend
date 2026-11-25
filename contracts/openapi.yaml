@@ -474,9 +474,9 @@ paths:
         `notCreditedReason` null, then call again with this join's **original** Idempotency-Key. Failures
         are not stored, so the retry is evaluated again and the user can never be charged twice. The top-up can
         itself be refused (e.g. TOPUP_CLOSED_FINAL_PHASE, if the user is in another drop's final phase).
-        While one join of the user to this drop is in progress, another one with a different key answers 503
-        `INTERNAL` with `Retry-After` at once (nothing charged or stored); retry it with its key. A join that
-        finds the user's wallet busy waits at most 50 ms for it, then answers the same 503.
+        While one join of the user to this drop is in progress, another one, with the same key or another,
+        answers 503 `INTERNAL` with `Retry-After` at once (nothing charged or stored); retry it with its key. A
+        join that finds the user's wallet busy waits at most 50 ms for it, then answers the same 503.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       responses:
         "201":

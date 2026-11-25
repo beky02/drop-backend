@@ -7,13 +7,20 @@ Patch bump (README rule: not breaking). B09l: wording only. No route, schema, st
 
 **Changed (same statuses, same retry rule)**
 - **`POST /drops/{dropId}/registrations`, 503:** while one join of a user to a drop is in progress, another join of
-  the same user to the same drop with a different key answers 503 `INTERNAL` with `Retry-After` at once, without
-  waiting: nothing charged or stored, retry with its key (after the first one succeeded, that retry is 200
-  `ALREADY_JOINED`). A join with the same key still waits for the first one and gets its stored answer.
-  **Frontend:** nothing to change; a double tap that sends two keys can see this 503.
-- **`POST /drops/{dropId}/bids`, 503:** each of a busy bid's tries counts against the per-user bid limit. Once that
-  is used up, the bid answers its 503 `INTERNAL` with `Retry-After` without trying again. **Frontend:** nothing to
-  change.
+  the same user to the same drop, **with the same key or another**, answers 503 `INTERNAL` with `Retry-After` at
+  once, without waiting: nothing charged or stored, retry with its key. Before 0.12.1 a same-key join waited for
+  the first one, and a join with another key queued behind it. While registration is open the retry gets the
+  stored answer (the same key, if the first one succeeded), 200 `ALREADY_JOINED` (another key, after the first one
+  succeeded), or is evaluated again (the first one failed). A join that finds the user's wallet busy waits at
+  most 50 ms for it, then answers the same 503, as since 0.10.1.
+  **Frontend:** nothing to change; a double tap can see this 503. If the retry of a double tap answers 409
+  `JOIN_CLOSED` (the start passed in that second), trust the first answer's 201, or `isRegistered` from
+  `GET /drops/{dropId}/me`.
+- **`POST /drops/{dropId}/bids`, 503:** each of a busy bid's tries counts against the per-user cap across drops
+  (see Rate limits). Once that is used up, the bid answers its 503 `INTERNAL` with `Retry-After` without trying
+  again. **Frontend:** nothing to change.
+
+No `ErrorCode` added. No golden CSV changed. No WebSocket message changed.
 
 ## 0.12.0 — 2026-11-24
 Minor bump (README rule: breaking while < 1.0). B11: the public bid log, the drop result, the daily root, support
