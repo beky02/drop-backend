@@ -16,10 +16,20 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.shared.db import FLAG_OFF_SQLSTATE, LOCK_TIMEOUT_SQLSTATE, constraint_of, sqlstate_of
+from app.shared.db import (
+    FLAG_OFF_SQLSTATE,
+    LOCK_TIMEOUT_SQLSTATE,
+    CommitOutcomeUnknownError,
+    commit_scope,
+    committed_here,
+    constraint_of,
+    sqlstate_of,
+    unavailable,
+)
 from app.shared.logging import get_logger
 
 PROBLEM_MEDIA_TYPE = "application/problem+json"
@@ -175,16 +185,50 @@ def _internal(exc: BaseException) -> JSONResponse:
     return problem_response(ProblemError(ErrorCode.INTERNAL, 500))
 
 
+def _busy() -> JSONResponse:
+    return problem_response(
+        ProblemError(ErrorCode.INTERNAL, 503, "busy, retry shortly"), headers={"Retry-After": "1"}
+    )
+
+
+def _unavailable(exc: BaseException) -> JSONResponse:
+    """B12 D5 (contract 0.12.2): the database couldn't be reached or couldn't take the work → 503 +
+    `Retry-After`, which promises that nothing was changed. So once a transaction of this request has
+    committed, it's a 500."""
+    if committed_here():
+        return _internal(exc)
+    log.warning("db_unavailable", **safe_error_fields(exc))
+    return _busy()
+
+
 async def _handle_db(request: Request, exc: Exception) -> JSONResponse:
     """DB errors no caller mapped: ADR-009 flag refusal → 409 `FLAG_OFF`; a `lock_timeout` → 503 with
-    `Retry-After` (safe to retry with the same Idempotency-Key: the transaction rolled back); else 500."""
+    `Retry-After` (safe to retry with the same Idempotency-Key: the transaction rolled back); a database that
+    can't be reached → 503 too (B12 D5); else 500."""
     state = sqlstate_of(exc) if isinstance(exc, DBAPIError) else None
     if state == FLAG_OFF_SQLSTATE:
         return problem_response(ProblemError(ErrorCode.FLAG_OFF, 409))
     if state == LOCK_TIMEOUT_SQLSTATE:
         log.warning("db_busy", **safe_error_fields(exc))
-        busy = ProblemError(ErrorCode.INTERNAL, 503, "busy, retry shortly")
-        return problem_response(busy, headers={"Retry-After": "1"})
+        return _busy()
+    if unavailable(exc):
+        return _unavailable(exc)
+    return _internal(exc)
+
+
+async def _handle_pool_timeout(_: Request, exc: Exception) -> JSONResponse:
+    """Every connection of the pool busy for `DB_POOL_TIMEOUT_S` (B12 D5): shed the request."""
+    return _unavailable(exc)
+
+
+async def _handle_os_error(_: Request, exc: Exception) -> JSONResponse:
+    """asyncpg raises a refused, reset or timed-out connect bare (B12 D5); any other OSError is a 500."""
+    return _unavailable(exc) if unavailable(exc) else _internal(exc)
+
+
+async def _handle_commit_unknown(_: Request, exc: Exception) -> JSONResponse:
+    """B12 D5: a COMMIT whose connection was lost may have committed, so never a 503."""
+    log.warning("db_commit_outcome_unknown", **safe_error_fields(exc))
     return _internal(exc)
 
 
@@ -214,12 +258,13 @@ class UnhandledErrorMiddleware:
                 started = True
             await send(message)
 
-        try:
-            await self.app(scope, receive, tracking_send)
-        except Exception as exc:
-            response = _internal(exc)
-            if not started:
-                await response(scope, receive, send)
+        with commit_scope():  # B12 D5: `committed_here()` is this request's
+            try:
+                await self.app(scope, receive, tracking_send)
+            except Exception as exc:
+                response = _internal(exc)
+                if not started:
+                    await response(scope, receive, send)
 
 
 def install_problem_handlers(app: FastAPI) -> None:
@@ -227,5 +272,8 @@ def install_problem_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, _handle_validation)
     app.add_exception_handler(StarletteHTTPException, _handle_http)
     app.add_exception_handler(DBAPIError, _handle_db)
+    app.add_exception_handler(PoolTimeoutError, _handle_pool_timeout)  # B12 D5
+    app.add_exception_handler(OSError, _handle_os_error)  # B12 D5
+    app.add_exception_handler(CommitOutcomeUnknownError, _handle_commit_unknown)  # B12 D5
     app.add_exception_handler(Exception, _handle_unexpected)
     app.add_middleware(UnhandledErrorMiddleware)

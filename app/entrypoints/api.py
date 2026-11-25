@@ -114,6 +114,36 @@ class RawPathGuard:
         await self.app(scope, receive, send)
 
 
+def _is_admin(path: str) -> bool:
+    folded = re.sub("/+", "/", path.lower())
+    return folded == ADMIN_PREFIX or folded.startswith(ADMIN_PREFIX + "/")
+
+
+class SurfaceGuard:
+    """B12 D6 (ADR-017): a `public` process answers 404 to every admin path, an `admin` process to every path
+    but the admin ones and `/healthz`. It reads the decoded path folded as `RawPathGuard` folds it (any case,
+    any run of slashes), so no spelling of an admin path reaches an admin route on a public process. `all`
+    (dev and tests) serves both."""
+
+    def __init__(self, app: ASGIApp, surface: str) -> None:
+        self.app = app
+        self.surface = surface
+
+    def _refused(self, path: str) -> bool:
+        if self.surface == "public":
+            return _is_admin(path)
+        if self.surface == "admin":
+            return not (_is_admin(path) or path == "/healthz")
+        return False
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket") and self._refused(str(scope.get("path", ""))):
+            if scope["type"] == "http":
+                await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 class NoStoreMiddleware:
     """`Cache-Control: no-store` on every per-user response (security review L7 in B04; B05 D12, L5)."""
 
@@ -159,8 +189,14 @@ def load_admin_keys(settings: Settings, jwt_keys: JwtKeys) -> JwtKeys | None:
     return admin
 
 
+def api_engine(settings: Settings) -> AsyncEngine:
+    """The app-role engine of an API process. Its wait for a free connection is bounded (B12 D5,
+    `DB_POOL_TIMEOUT_S`), so a saturated process answers 503 at once instead of holding requests for 30 s."""
+    return create_engine(settings.database_url, pool_timeout=settings.db_pool_timeout_s)
+
+
 async def build_resources(settings: Settings) -> AppResources:
-    engine = create_engine(settings.database_url)
+    engine = api_engine(settings)
     try:
         async with engine.connect() as conn:
             await assert_deployment_env(conn, settings.drop_env)
@@ -225,6 +261,12 @@ def build_v1_router() -> APIRouter:
 
 def create_app(settings: Settings | None = None, *, resources: AppResources | None = None) -> FastAPI:
     settings = settings or get_settings()
+    if settings.drop_env in ("staging", "production") and settings.api_surface == "all":
+        # B12 D6 (ADR-017): the public LB reaches public processes only, the admin ingress admin ones only
+        raise RuntimeError(
+            f"API_SURFACE must be 'public' or 'admin' in {settings.drop_env}: "
+            "one process per surface (ADR-017)"
+        )
     configure_logging(settings.log_level, settings.log_json)
     init_sentry(settings, "api")
 
@@ -270,6 +312,7 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
     install_problem_handlers(app)
     app.add_middleware(NoStoreMiddleware)
     app.add_middleware(RawPathGuard)
+    app.add_middleware(SurfaceGuard, surface=settings.api_surface)  # B12 D6, before routing
     app.add_middleware(RequestIdMiddleware)
     # Outermost (ADR-011): the client address for per-IP limits comes from X-Forwarded-For only when the peer
     # is one of TRUSTED_PROXY_IPS (the right-most untrusted hop). uvicorn runs with --no-proxy-headers, so

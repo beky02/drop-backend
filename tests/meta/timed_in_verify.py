@@ -479,6 +479,22 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_claims_api.py::test_no_award_403": Timed(
         "data", "a drop meant to end with no bid; the 300 ms sleep after it never ends early"
     ),
+    "tests/integration/test_db_unreachable.py::_terminate": Timed(
+        "guard",
+        "waits for a terminated backend to leave pg_stat_activity: only stops a hang",
+        10000,
+        33.4,
+    ),  # measured 3.3 ms on a quiet machine (25 Nov, B12), listed at 10x for a loaded run
+    "tests/integration/test_db_unreachable.py::test_a_backend_killed_while_its_request_waits_answers_503_and_the_key_works": Timed(
+        "race",
+        "finds the consent waiting on the user row before its 2 s lock_timeout would end the wait (gives up at 1.5 s)",
+        1500,
+        95.8,
+    ),  # measured 9.6 ms on a quiet machine (25 Nov, B12), listed at 10x for a loaded run
+    "tests/integration/test_db_unreachable.py::test_a_full_pool_answers_503": Timed(
+        "server",
+        "the app's own pool wait, 0.1 s so the 503 comes quickly; the test holds the pool for all of it, so nothing races it",
+    ),
     "tests/integration/test_engine_leader.py::_engine_run": Timed(
         "guard",
         "30 s for an engine task to stop",
@@ -927,6 +943,12 @@ TIMED: dict[str, Timed] = {
     ),  # junit call time
     "tests/unit/test_admin_tokens.py::test_bad_claims_are_refused": Timed(
         "data", "tokens built around `now`: their times are what is refused"
+    ),
+    "tests/unit/test_db_unavailable.py::test_pool_timeout_setting": Timed(
+        "data", "B12 D5: the setting's default and bounds; nothing waits"
+    ),
+    "tests/unit/test_db_unavailable.py::test_the_api_engine_bounds_its_pool_wait": Timed(
+        "data", "B12 D5: reads the API engine's pool timeout; nothing waits"
     ),
     "tests/unit/test_jwt.py::_claims": Timed(
         "guard",

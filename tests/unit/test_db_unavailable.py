@@ -36,7 +36,7 @@ def _dbapi(sqlstate: str | None = None, *, invalidated: bool = False) -> sa_exc.
     return sa_exc.DBAPIError("SELECT 1", {}, _DriverError(sqlstate), connection_invalidated=invalidated)
 
 
-# factories, so this module imports before the code it tests exists (tests first, strict xfail)
+# factories: each test gets its own exception
 UNAVAILABLE: dict[str, Callable[[], BaseException]] = {
     "pool_timeout": lambda: sa_exc.TimeoutError(f"QueuePool limit of size 1 overflow 0 reached {PHONE}"),
     "refused": lambda: ConnectionRefusedError(61, f"Connect call failed {PHONE}"),
@@ -63,9 +63,6 @@ NOT_UNAVAILABLE: dict[str, Callable[[], BaseException]] = {
     "no_sqlstate": lambda: _dbapi(None),
     "commit_outcome_unknown": lambda: db.CommitOutcomeUnknownError(),
 }
-TODO = pytest.mark.xfail(strict=True, reason="B12 D5: not built yet")
-# the cases that already answer 500 today: regression guards, they pass before and after D5
-ALREADY_500 = ("permission", "missing_file", "unique_violation", "no_sqlstate")
 
 
 def _app(raise_this: Callable[[], BaseException]) -> FastAPI:
@@ -99,19 +96,16 @@ def _problem_validator(contract: dict[str, Any]) -> Draft202012Validator:
     )
 
 
-@TODO
 @pytest.mark.parametrize("name", sorted(UNAVAILABLE))
 def test_unavailable_is_classified(name: str) -> None:
     assert db.unavailable(UNAVAILABLE[name]())
 
 
-@TODO
 @pytest.mark.parametrize("name", sorted(NOT_UNAVAILABLE))
 def test_other_errors_are_not_unavailable(name: str) -> None:
     assert not db.unavailable(NOT_UNAVAILABLE[name]())
 
 
-@TODO
 @pytest.mark.parametrize("name", sorted(UNAVAILABLE))
 def test_unavailable_answers_503_retry_after(name: str, contract: dict[str, Any]) -> None:
     with TestClient(_app(UNAVAILABLE[name]), raise_server_exceptions=False) as client:
@@ -125,9 +119,7 @@ def test_unavailable_answers_503_retry_after(name: str, contract: dict[str, Any]
     assert "251912345678" not in r.text and "driver text" not in r.text
 
 
-@pytest.mark.parametrize(
-    "name", [n if n in ALREADY_500 else pytest.param(n, marks=TODO) for n in sorted(NOT_UNAVAILABLE)]
-)
+@pytest.mark.parametrize("name", sorted(NOT_UNAVAILABLE))
 def test_other_errors_answer_500(name: str) -> None:
     assert isinstance(
         NOT_UNAVAILABLE[name](), BaseException
@@ -140,7 +132,6 @@ def test_other_errors_answer_500(name: str) -> None:
     assert "251912345678" not in r.text
 
 
-@TODO
 @pytest.mark.parametrize("name", sorted(UNAVAILABLE))
 def test_after_a_commit_in_the_request_it_is_500(name: str) -> None:
     """A 503 promises that nothing was changed: once a transaction of this request committed, it can't."""
@@ -152,7 +143,6 @@ def test_after_a_commit_in_the_request_it_is_500(name: str) -> None:
     assert "retry-after" not in after.headers
 
 
-@TODO
 def test_a_commit_does_not_leak_into_the_next_request() -> None:
     """In-process clients (httpx's ASGI transport) run every request in the caller's context: the flag is
     reset per request, not left to a new task's copy."""
@@ -171,7 +161,6 @@ def test_lock_timeout_and_flag_off_unchanged() -> None:
     assert (r.status_code, r.json()["code"]) == (409, "FLAG_OFF")
 
 
-@TODO
 def test_pool_timeout_setting() -> None:
     assert Settings(_env_file=None).db_pool_timeout_s == 2.0
     for bad in (0, -1, 31):
@@ -179,7 +168,6 @@ def test_pool_timeout_setting() -> None:
             Settings(_env_file=None, db_pool_timeout_s=bad)
 
 
-@TODO
 def test_the_api_engine_bounds_its_pool_wait() -> None:
     from app.entrypoints.api import api_engine
 

@@ -24,7 +24,6 @@ from tests._keys import KeySet
 from tests._processes import free_port
 
 pytestmark = pytest.mark.slow
-TODO = pytest.mark.xfail(strict=True, reason="B12 D5: not built yet")
 CONSENT = {"version": CONSENT_VERSION, "isAdult": True}
 
 
@@ -57,7 +56,6 @@ def _assert_busy(status: int, headers: object) -> None:
     assert headers["retry-after"] == "1"  # type: ignore[index]
 
 
-@TODO
 async def test_closed_port_answers_503(
     clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, api: ApiRig
 ) -> None:
@@ -65,7 +63,7 @@ async def test_closed_port_answers_503(
     dead = create_engine(f"postgresql+asyncpg://drop_app:drop@127.0.0.1:{free_port()}/drop")
     rig, lifespan = await _rig(dead, telebirr_keys, clean_db, redis_url)
     try:
-        read = await rig.client.get("/v1/drops")
+        read = await rig.client.get("/v1/drops", params={"status": "live"})
         _assert_busy(read.status_code, read.headers)
         write = await rig.client.post("/v1/me/consent", json=CONSENT, headers=rig.write_headers(session))
         _assert_busy(write.status_code, write.headers)
@@ -75,7 +73,6 @@ async def test_closed_port_answers_503(
         await dead.dispose()
 
 
-@TODO
 async def test_a_standby_refusing_writes_answers_503_and_stores_nothing(
     clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, api: ApiRig
 ) -> None:
@@ -96,7 +93,6 @@ async def test_a_standby_refusing_writes_answers_503_and_stores_nothing(
     assert (await api.me(session))["consentRequired"] is False
 
 
-@TODO
 async def test_a_backend_killed_while_its_request_waits_answers_503_and_the_key_works(
     clean_db: DbUrls, api: ApiRig, admin: AsyncEngine
 ) -> None:
@@ -114,13 +110,15 @@ async def test_a_backend_killed_while_its_request_waits_answers_503_and_the_key_
         waiting: list[int] = []
 
         async def blocked() -> bool:
-            row = await holder.execute(
-                text(
-                    "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                    "AND query ILIKE '%FROM users WHERE id%FOR NO KEY UPDATE%' AND pid <> pg_backend_pid()"
+            # a connection of its own each time: a transaction reads pg_stat_activity once and keeps that copy
+            async with admin.connect() as conn:
+                row = await conn.execute(
+                    text(
+                        "SELECT pid FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                        "AND query ILIKE '%FROM users WHERE id%FOR NO KEY UPDATE%'"
+                    )
                 )
-            )
-            waiting.extend(int(p) for (p,) in row)
+                waiting.extend(int(p) for (p,) in row)
             return bool(waiting)
 
         # the consent's lock wait ends at its 2 s lock_timeout: find the waiter well before that
@@ -133,7 +131,6 @@ async def test_a_backend_killed_while_its_request_waits_answers_503_and_the_key_
     assert again.status_code == 204, again.text
 
 
-@TODO
 async def test_a_full_pool_answers_503(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> None:
     """Every connection busy: a short wait (`DB_POOL_TIMEOUT_S`), then 503. It was 30 s, then a 500."""
     small = create_engine(clean_db.app, pool_size=1, max_overflow=0, pool_timeout=0.1)
@@ -141,16 +138,15 @@ async def test_a_full_pool_answers_503(clean_db: DbUrls, telebirr_keys: KeySet, 
     try:
         async with small.connect() as held:
             await held.execute(text("SELECT 1"))
-            r = await rig.client.get("/v1/drops")
+            r = await rig.client.get("/v1/drops", params={"status": "live"})
             _assert_busy(r.status_code, r.headers)
-        ok = await rig.client.get("/v1/drops")
+        ok = await rig.client.get("/v1/drops", params={"status": "live"})
         assert ok.status_code == 200, ok.text
     finally:
         await stop_api(rig, lifespan)
         await small.dispose()
 
 
-@TODO
 async def test_a_commit_whose_connection_is_lost_is_outcome_unknown(
     app_engine: AsyncEngine, admin: AsyncEngine
 ) -> None:
@@ -161,7 +157,6 @@ async def test_a_commit_whose_connection_is_lost_is_outcome_unknown(
     assert not db.committed_here()
 
 
-@TODO
 async def test_the_body_error_wins_over_a_lost_connection(
     app_engine: AsyncEngine, admin: AsyncEngine
 ) -> None:
@@ -173,7 +168,6 @@ async def test_the_body_error_wins_over_a_lost_connection(
             raise LookupError("the body's own error")
 
 
-@TODO
 async def test_committed_here_is_set_by_a_commit_only(app_engine: AsyncEngine) -> None:
     async def run() -> tuple[bool, bool, bool]:
         start = db.committed_here()

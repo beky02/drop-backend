@@ -18,11 +18,9 @@ from pydantic import ValidationError
 
 from app.entrypoints.api import AppResources, create_app
 from app.modules.auth.interface import load_jwt_keys
-from app.shared.config import Settings
+from app.shared.config import Env, Settings
 from app.shared.db import create_engine
 from tests._keys import APP_ID, KeySet, mock_telebirr
-
-TODO = pytest.mark.xfail(strict=True, reason="B12 D6: not built yet")
 
 ADMIN_SPELLINGS = (
     "/v1/admin",
@@ -87,7 +85,6 @@ def _not_found(response: Any) -> bool:
     return bool(response.status_code == 404 and response.json().get("code") == "NOT_FOUND")
 
 
-@TODO
 @pytest.mark.parametrize("path", ADMIN_SPELLINGS)
 @pytest.mark.parametrize("method", ["GET", "POST", "PATCH"])
 def test_a_public_process_never_reaches_an_admin_route(client_for: Any, path: str, method: str) -> None:
@@ -96,7 +93,6 @@ def test_a_public_process_never_reaches_an_admin_route(client_for: Any, path: st
     assert _not_found(client.get("/v1/admin/drops"))  # the plain spelling too: 404, not 401
 
 
-@TODO
 def test_a_public_process_serves_the_public_routes(client_for: Any) -> None:
     client = client_for("public")
     assert client.get("/healthz").status_code == 200
@@ -105,7 +101,6 @@ def test_a_public_process_serves_the_public_routes(client_for: Any) -> None:
     assert _not_found(client.get("/v1/admin/drops"))
 
 
-@TODO
 @pytest.mark.parametrize("path", PUBLIC_PATHS)
 def test_an_admin_process_serves_nothing_public(client_for: Any, path: str) -> None:
     client = client_for("admin")
@@ -113,7 +108,6 @@ def test_an_admin_process_serves_nothing_public(client_for: Any, path: str) -> N
     assert _not_found(client.post(path, json={}))
 
 
-@TODO
 def test_an_admin_process_serves_the_admin_routes(client_for: Any) -> None:
     client = client_for("admin")
     assert client.get("/healthz").status_code == 200
@@ -130,9 +124,8 @@ def test_dev_and_test_serve_both(client_for: Any) -> None:
     assert client.get("/v1/drops/not-a-uuid").status_code == 422
 
 
-@TODO
 @pytest.mark.parametrize("env", ["staging", "production"])
-def test_staging_and_production_refuse_both_on_one_process(env: str) -> None:
+def test_staging_and_production_refuse_both_on_one_process(env: Env) -> None:
     with pytest.raises(RuntimeError, match="API_SURFACE"):
         create_app(Settings.model_construct(drop_env=env, api_surface="all"))
     for surface in ("public", "admin"):
@@ -140,7 +133,6 @@ def test_staging_and_production_refuse_both_on_one_process(env: str) -> None:
         assert isinstance(app, FastAPI)
 
 
-@TODO
 def test_the_setting() -> None:
     assert Settings(_env_file=None).api_surface == "all"
     for surface in ("public", "admin", "all"):
