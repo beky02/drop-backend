@@ -1,8 +1,10 @@
 # B17 plan — the V2 contract 0.13.0, contract first
 
-**Gate:** `/task B17 auto`, but auto mode **stops here**: docs disagree (§6) and four decisions are the owner's
-(§7, D1–D4). Nothing is implemented until they are answered. My calls on the technical questions (§8) stand unless
-you object at the gate.
+**Gate:** approved by the owner, 25 Nov 2026 (`/task B17 auto` stopped at the gate: docs disagree, §6). The answers
+to §7: **D1** the three marks; **D2** no `topup` in `/config` until phase 2; **D3** the ADR drafts move to **B17a**
+and each V2 task amends the ADR and TDD/PRD sections it changes; **D4** the safer-play condition is enforced
+(staging and production refuse the paid flags at startup while safer play is off, a guard B20 adds), the age
+condition is written down. My calls (§8) stand.
 
 Scoped by the project-lead (25 Nov 2026): READY TO PLAN yes, size **L ~3–3.5 h + gates** (README said ~2.5 h, the
 joint plan §5 said M). No migration, no bid-path, engine, gateway or webhook code, so no `make perf`. Golden files
