@@ -39,9 +39,10 @@ from app.modules.live.hub import Hub
 from app.modules.live.tickets import SPECTATOR, TicketClaims, issue
 from app.shared.config import Settings
 from tests._db import DbUrls
+from tools.contract_marks import implemented_view
 
 SCHEMA = Path(__file__).resolve().parents[1] / "contracts" / "ws-events.schema.json"
-_DEFS = json.loads(SCHEMA.read_text(encoding="utf-8"))["$defs"]
+_DEFS = implemented_view(json.loads(SCHEMA.read_text(encoding="utf-8")))["$defs"]  # not built: refused (B17)
 SERVER_MESSAGE = Draft202012Validator(
     {"$ref": "#/$defs/ServerMessage", "$defs": _DEFS}, format_checker=FormatChecker()
 )

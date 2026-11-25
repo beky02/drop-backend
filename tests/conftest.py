@@ -9,6 +9,8 @@ from typing import Any
 import pytest
 import yaml
 
+from tools.contract_marks import implemented_view
+
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACTS = ROOT / "contracts"
 
@@ -25,15 +27,29 @@ if sys.platform == "darwin":
 
 
 @pytest.fixture(scope="session")
-def contract() -> dict[str, Any]:
+def contract_full() -> dict[str, Any]:
+    """`openapi.yaml` as written, marks included (B17)."""
     data: dict[str, Any] = yaml.safe_load((CONTRACTS / "openapi.yaml").read_text(encoding="utf-8"))
     return data
 
 
 @pytest.fixture(scope="session")
-def ws_schema() -> dict[str, Any]:
+def contract(contract_full: dict[str, Any]) -> dict[str, Any]:
+    """What the server does today: the contract without what is marked not built (`implemented_view`, B17).
+    Every test that compares the code with the contract reads this one."""
+    return implemented_view(contract_full)
+
+
+@pytest.fixture(scope="session")
+def ws_schema_full() -> dict[str, Any]:
     data: dict[str, Any] = json.loads((CONTRACTS / "ws-events.schema.json").read_text(encoding="utf-8"))
     return data
+
+
+@pytest.fixture(scope="session")
+def ws_schema(ws_schema_full: dict[str, Any]) -> dict[str, Any]:
+    """The WS schema without what is marked not built (B17), as `contract`."""
+    return implemented_view(ws_schema_full)
 
 
 # B13a: opt-in, every guarded wait timed against its bound (tests/_deadlines.py), before a helper is imported.

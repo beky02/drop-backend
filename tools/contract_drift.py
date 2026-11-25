@@ -5,7 +5,9 @@ Rules (docs/tasks/B01/spec.md):
   server URL already ends in `/v1`, so `/v1/drops/{dropId}` matches contract path `/drops/{dropId}`.
 - Routes outside `/v1` are allowed only if their (method, path) is listed in INFRA_OPS.
 - Routes hidden from the schema (`include_in_schema=False`) and mounted sub-apps are still checked.
-- Contract operations not yet implemented are reported separately (tests xfail them).
+- Contract operations not built yet carry `x-implemented: false` (`tools/contract_marks.py`, B17): they
+  are reported separately (tests xfail them). A marked operation that is served is drift (remove its mark),
+  and so is an unmarked one that isn't served (mark it, or serve it).
 
 CLI (used by `make openapi`): dumps the generated schema to build/openapi.generated.json and exits
 non-zero on drift.
@@ -24,6 +26,8 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 from starlette.routing import Mount
 
+from tools.contract_marks import marked_operations
+
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = ROOT / "contracts" / "openapi.yaml"
 API_PREFIX = "/v1"
@@ -40,11 +44,18 @@ Operation = tuple[str, str]  # (METHOD, contract path)
 class DriftReport:
     not_in_contract: list[Operation] = field(default_factory=list)
     unexpected_outside_v1: list[str] = field(default_factory=list)
-    not_implemented: list[Operation] = field(default_factory=list)
+    not_implemented: list[Operation] = field(default_factory=list)  # marked and not served: their tests xfail
+    marked_but_served: list[Operation] = field(default_factory=list)
+    unmarked_not_served: list[Operation] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        return not self.not_in_contract and not self.unexpected_outside_v1
+        return not (
+            self.not_in_contract
+            or self.unexpected_outside_v1
+            or self.marked_but_served
+            or self.unmarked_not_served
+        )
 
 
 def load_contract(path: Path = CONTRACT_PATH) -> dict[str, Any]:
@@ -100,10 +111,13 @@ def check(app: FastAPI, contract: dict[str, Any] | None = None) -> DriftReport:
     contract = contract if contract is not None else load_contract()
     implemented, outside = app_operations(app)
     declared = contract_operations(contract)
+    marked = marked_operations(contract)
     return DriftReport(
         not_in_contract=sorted(implemented - declared),
         unexpected_outside_v1=outside,
-        not_implemented=sorted(declared - implemented),
+        not_implemented=sorted(marked - implemented),
+        marked_but_served=sorted(marked & implemented),
+        unmarked_not_served=sorted(declared - marked - implemented),
     )
 
 
@@ -117,9 +131,13 @@ def main() -> int:
 
     report = check(app)
     print(f"wrote {out.relative_to(ROOT)}")
-    print(f"contract operations not implemented yet: {len(report.not_implemented)}")
+    print(f"contract operations not implemented yet (x-implemented: false): {len(report.not_implemented)}")
     for method, path in report.not_in_contract:
         print(f"DRIFT: {method} {API_PREFIX}{path} is served but not in contracts/openapi.yaml")
+    for method, path in report.marked_but_served:
+        print(f"DRIFT: {method} {API_PREFIX}{path} is served but still marked x-implemented: false")
+    for method, path in report.unmarked_not_served:
+        print(f"DRIFT: {method} {API_PREFIX}{path} is declared, not served and not marked")
     for op in report.unexpected_outside_v1:
         print(f"DRIFT: {op} is served outside {API_PREFIX} and is not an allowlisted infra route")
     if report.ok:
