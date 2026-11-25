@@ -56,11 +56,14 @@ def _assert_busy(status: int, headers: object) -> None:
     assert headers["retry-after"] == "1"  # type: ignore[index]
 
 
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
 async def test_closed_port_answers_503(
-    clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, api: ApiRig
+    clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, api: ApiRig, host: str
 ) -> None:
+    """`localhost` resolves to ::1 and 127.0.0.1: both refused is a bare `OSError('Multiple exceptions')`,
+    which only classifying at the connect (not by type) turns into a 503 (B12 reviews)."""
     session = await api.login()  # a real session, so the write below gets as far as the database
-    dead = create_engine(f"postgresql+asyncpg://drop_app:drop@127.0.0.1:{free_port()}/drop")
+    dead = create_engine(f"postgresql+asyncpg://drop_app:drop@{host}:{free_port()}/drop")
     rig, lifespan = await _rig(dead, telebirr_keys, clean_db, redis_url)
     try:
         read = await rig.client.get("/v1/drops", params={"status": "live"})
@@ -150,11 +153,12 @@ async def test_a_full_pool_answers_503(clean_db: DbUrls, telebirr_keys: KeySet, 
 async def test_a_commit_whose_connection_is_lost_is_outcome_unknown(
     app_engine: AsyncEngine, admin: AsyncEngine
 ) -> None:
-    with pytest.raises(db.CommitOutcomeUnknownError):
-        async with tx(app_engine) as conn:
-            pid = (await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one()
-            await _terminate(admin, int(pid))
-    assert not db.committed_here()
+    with db.commit_scope():  # as one API request
+        with pytest.raises(db.CommitOutcomeUnknownError):
+            async with tx(app_engine) as conn:
+                pid = (await conn.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+                await _terminate(admin, int(pid))
+        assert not db.committed_here()
 
 
 async def test_the_body_error_wins_over_a_lost_connection(
@@ -169,13 +173,16 @@ async def test_the_body_error_wins_over_a_lost_connection(
 
 
 async def test_committed_here_is_set_by_a_commit_only(app_engine: AsyncEngine) -> None:
-    async def run() -> tuple[bool, bool, bool]:
+    with db.commit_scope():  # as one API request
         start = db.committed_here()
         async with db.snapshot(app_engine) as conn:  # a read-only transaction changes nothing
             await conn.execute(text("SELECT 1"))
         after_read = db.committed_here()
-        async with tx(app_engine) as conn:
-            await conn.execute(text("SELECT 1"))
-        return start, after_read, db.committed_here()
 
-    assert await asyncio.create_task(run()) == (False, False, True)  # a task: its context is its own
+        async def child() -> None:  # a task started by the request: its commit is the request's
+            async with tx(app_engine) as conn:
+                await conn.execute(text("SELECT 1"))
+
+        await asyncio.create_task(child())
+        assert (start, after_read, db.committed_here()) == (False, False, True)
+    assert db.committed_here() is False  # the scope ended with the request

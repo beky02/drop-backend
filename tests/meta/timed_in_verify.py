@@ -985,6 +985,9 @@ TIMED: dict[str, Timed] = {
     "tests/unit/test_admin_tokens.py::test_bad_claims_are_refused": Timed(
         "data", "tokens built around `now`: their times are what is refused"
     ),
+    "tests/unit/test_db_unavailable.py::test_the_connect_timeout_setting": Timed(
+        "data", "B12 review: the setting's default and bounds; nothing waits"
+    ),
     "tests/unit/test_db_unavailable.py::test_pool_timeout_setting": Timed(
         "data", "B12 D5: the setting's default and bounds; nothing waits"
     ),

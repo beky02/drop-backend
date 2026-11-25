@@ -80,7 +80,7 @@ plugins = ["pydantic.mypy"]
 exclude = ["^build/", "^migrations/versions/"]
 
 [[tool.mypy.overrides]]
-module = ["testcontainers.*", "arq.*", "openapi_spec_validator.*", "jsonschema.*", "uuid_utils.*"]
+module = ["testcontainers.*", "arq.*", "openapi_spec_validator.*", "jsonschema.*", "uuid_utils.*", "asyncpg.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

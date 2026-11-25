@@ -139,3 +139,99 @@ def test_the_setting() -> None:
         assert Settings(_env_file=None, api_surface=surface).api_surface == surface
     with pytest.raises(ValidationError, match="api_surface"):
         Settings(_env_file=None, api_surface="both")
+
+
+# ------------------------------------------------------------------ B12 security review M1, M2, L6, L4
+async def _through(guard_cls: Any, scope: dict[str, Any], **kwargs: Any) -> tuple[bool, list[dict[str, Any]]]:
+    """Runs one ASGI scope through a guard: (did the app behind it run, what the guard sent)."""
+    reached: list[bool] = []
+    sent: list[dict[str, Any]] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        reached.append(True)
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "http.request", "body": b""}
+
+    async def send(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    await guard_cls(app, **kwargs)(scope, receive, send)
+    return bool(reached), sent
+
+
+def _scope(path: str, *, root_path: str = "", raw: bytes | None = None, kind: str = "http") -> dict[str, Any]:
+    """As uvicorn builds it: `path` is `root_path` + the decoded target, `raw_path` the target as sent."""
+    target = path[len(root_path) :] if root_path else path
+    return {
+        "type": kind,
+        "path": path,
+        "root_path": root_path,
+        "raw_path": raw if raw is not None else target.encode(),
+        "method": "GET",
+        "headers": [],
+    }
+
+
+@pytest.mark.parametrize("surface", ["public", "admin"])
+async def test_a_root_path_hides_nothing_from_the_surface_guard(surface: str) -> None:
+    """M2: with `--root-path /api` uvicorn sends `/api/v1/admin/drops`; Starlette routes `/v1/admin/drops`."""
+    from app.entrypoints.api import SurfaceGuard
+
+    admin_path = _scope("/api/v1/admin/drops", root_path="/api")
+    public_path = _scope("/api/v1/drops", root_path="/api")
+    health = _scope("/api/healthz", root_path="/api")
+    reached = {}
+    for name, scope in (("admin", admin_path), ("public", public_path), ("health", health)):
+        reached[name] = (await _through(SurfaceGuard, scope, surface=surface))[0]
+    if surface == "public":
+        assert reached == {"admin": False, "public": True, "health": True}
+    else:
+        assert reached == {"admin": True, "public": False, "health": True}
+
+
+async def test_a_root_path_hides_no_encoded_admin_path_from_the_raw_path_guard() -> None:
+    from app.entrypoints.api import RawPathGuard
+
+    encoded = _scope("/api/v1/admin/drops", root_path="/api", raw=b"/v1/%61dmin/drops")
+    plain = _scope("/api/v1/admin/drops", root_path="/api")
+    assert (await _through(RawPathGuard, encoded))[0] is False
+    assert (await _through(RawPathGuard, plain))[0] is True
+
+
+@pytest.mark.parametrize("surface", ["public", "admin"])
+@pytest.mark.parametrize(
+    "path", ["/v1/admin/../drops", "/v1/drops/./x", "/v1/admin/drops/..", "/v1/./admin/drops"]
+)
+async def test_dot_segments_are_refused(surface: str, path: str) -> None:
+    """M1: nginx matches with dot segments resolved but forwards them as sent; nothing here has one."""
+    from app.entrypoints.api import SurfaceGuard
+
+    reached, sent = await _through(SurfaceGuard, _scope(path), surface=surface)
+    assert reached is False
+    assert sent[0]["status"] == 404
+
+
+async def test_a_refused_websocket_is_closed_not_dropped() -> None:
+    """L6: returning without a message makes uvicorn log an error and answer 500; a close before the
+    handshake is a clean 403."""
+    from app.entrypoints.api import RawPathGuard, SurfaceGuard
+
+    for guard, kwargs, path in (
+        (SurfaceGuard, {"surface": "public"}, "/v1/admin/drops"),
+        (RawPathGuard, {}, "/v1/%61dmin/drops"),
+    ):
+        scope = _scope(path.replace("%61", "a"), raw=path.encode(), kind="websocket")
+        reached, sent = await _through(guard, scope, **kwargs)
+        assert reached is False
+        assert sent == [{"type": "websocket.close", "code": 1008}]
+
+
+def test_the_guards_404s_are_no_store(client_for: Any) -> None:
+    """Contract L6: `Cache-Control: no-store` on every response but anonymous drop reads, the guards' too."""
+    client = client_for("public")
+    r = client.get("/v1/admin/drops")
+    assert r.status_code == 404
+    assert r.headers["cache-control"] == "no-store"
+    encoded = client.get("/v1/%61dmin/drops")
+    assert encoded.headers["cache-control"] == "no-store"

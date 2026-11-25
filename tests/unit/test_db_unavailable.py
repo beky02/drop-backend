@@ -7,10 +7,15 @@ COMMIT itself is `CommitOutcomeUnknownError`: its outcome is unknown, so it stay
 
 from __future__ import annotations
 
+import asyncio
+import errno
 import socket
+import ssl
 from collections.abc import Callable
 from typing import Any
 
+import asyncpg
+import httpx
 import pytest
 import sqlalchemy.exc as sa_exc
 from fastapi import FastAPI
@@ -39,10 +44,8 @@ def _dbapi(sqlstate: str | None = None, *, invalidated: bool = False) -> sa_exc.
 # factories: each test gets its own exception
 UNAVAILABLE: dict[str, Callable[[], BaseException]] = {
     "pool_timeout": lambda: sa_exc.TimeoutError(f"QueuePool limit of size 1 overflow 0 reached {PHONE}"),
-    "refused": lambda: ConnectionRefusedError(61, f"Connect call failed {PHONE}"),
-    "reset": lambda: ConnectionResetError(54, "Connection reset by peer"),
-    "dns": lambda: socket.gaierror(8, "nodename nor servname provided"),
-    "connect_timeout": lambda: TimeoutError(),
+    "connect_refused": lambda: db.DatabaseUnreachableError("ConnectionRefusedError"),
+    "connect_timeout": lambda: db.DatabaseUnreachableError("TimeoutError"),
     "invalidated": lambda: _dbapi(invalidated=True),
     "admin_shutdown_57P01": lambda: _dbapi("57P01"),
     "crash_shutdown_57P02": lambda: _dbapi("57P02"),
@@ -57,6 +60,11 @@ UNAVAILABLE: dict[str, Callable[[], BaseException]] = {
 }
 
 NOT_UNAVAILABLE: dict[str, Callable[[], BaseException]] = {
+    # B12 reviews: a bare network error isn't the database's (it may come after an adapter's side effect)
+    "refused_elsewhere": lambda: ConnectionRefusedError(61, f"Connect call failed {PHONE}"),
+    "reset_elsewhere": lambda: ConnectionResetError(54, "Connection reset by peer"),
+    "dns_elsewhere": lambda: socket.gaierror(8, "nodename nor servname provided"),
+    "timeout_elsewhere": lambda: TimeoutError(),
     "permission": lambda: PermissionError(13, "Permission denied"),
     "missing_file": lambda: FileNotFoundError(2, "No such file"),
     "unique_violation": lambda: _dbapi("23505"),
@@ -146,7 +154,7 @@ def test_after_a_commit_in_the_request_it_is_500(name: str) -> None:
 def test_a_commit_does_not_leak_into_the_next_request() -> None:
     """In-process clients (httpx's ASGI transport) run every request in the caller's context: the flag is
     reset per request, not left to a new task's copy."""
-    with TestClient(_app(UNAVAILABLE["refused"]), raise_server_exceptions=False) as client:
+    with TestClient(_app(UNAVAILABLE["connect_refused"]), raise_server_exceptions=False) as client:
         assert client.get("/commit").json() == {"committed": True}
         assert client.get("/flag").json() == {"committed": False}
         assert client.get("/fail").status_code == 503
@@ -177,3 +185,138 @@ def test_the_api_engine_bounds_its_pool_wait() -> None:
         assert engine.pool.timeout() == 1.5  # type: ignore[attr-defined]  # QueuePool
     finally:
         engine.sync_engine.dispose()
+
+
+# ------------------------------------------------------------------ B12 review fixes
+def _scoped_app() -> FastAPI:
+    app = FastAPI()
+    install_problem_handlers(app)
+
+    @app.get("/commit")
+    async def commit() -> dict[str, bool]:
+        db.mark_committed()
+        return {"committed": db.committed_here()}
+
+    @app.get("/flag")
+    async def flag() -> dict[str, bool]:
+        return {"committed": db.committed_here()}
+
+    @app.get("/child-commit-then-unreachable")
+    async def child() -> None:
+        async def commits() -> None:
+            db.mark_committed()
+
+        await asyncio.create_task(commits())  # a child task copies the context: its commit still counts
+        raise db.DatabaseUnreachableError("ConnectionRefusedError")
+
+    @app.get("/lock-timeout-after-commit")
+    async def lock_timeout() -> None:
+        db.mark_committed()
+        raise _dbapi("55P03")
+
+    return app
+
+
+async def test_the_flag_is_per_request_in_one_task() -> None:
+    """httpx's ASGI transport runs every request in the caller's task and context: the scope, not a fresh
+    task, keeps one request's commit from the next (B12 review L7)."""
+    transport = httpx.ASGITransport(app=_scoped_app())
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+        assert (await client.get("/commit")).json() == {"committed": True}
+        assert (await client.get("/flag")).json() == {"committed": False}
+        assert db.committed_here() is False  # nothing leaked into the caller either
+
+
+def test_a_commit_in_a_child_task_counts() -> None:
+    with TestClient(_scoped_app(), raise_server_exceptions=False) as client:
+        r = client.get("/child-commit-then-unreachable")
+    assert r.status_code == 500  # not 503: something committed
+
+
+def test_a_lock_timeout_after_a_commit_is_500() -> None:
+    """B12 reviews: every 503 the database causes keeps the promise, the lock timeout's too."""
+    with TestClient(_scoped_app(), raise_server_exceptions=False) as client:
+        r = client.get("/lock-timeout-after-commit")
+    assert r.status_code == 500
+    assert "retry-after" not in r.headers
+
+
+def test_outside_a_scope_nothing_is_marked() -> None:
+    db.mark_committed()  # the engine and the worker: no request, no flag
+    assert db.committed_here() is False
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ConnectionRefusedError(61, "Connect call failed"),
+        OSError("Multiple exceptions: [Errno 61] ..., [Errno 61] ..."),  # localhost on IPv6 and IPv4
+        OSError(errno.EHOSTUNREACH, "No route to host"),
+        OSError(errno.ENETUNREACH, "Network is unreachable"),
+        OSError(errno.EADDRNOTAVAIL, "Can't assign requested address"),
+        ssl.SSLEOFError(8, "EOF occurred in violation of protocol"),
+        socket.gaierror(8, "nodename nor servname provided"),
+        TimeoutError(),
+    ],
+)
+async def test_the_connector_marks_what_reaching_the_database_failed_on(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    async def fails(**_: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(asyncpg, "connect", fails)
+    with pytest.raises(db.DatabaseUnreachableError) as caught:
+        await db._connector("postgresql+asyncpg://u:p@localhost:1/d", None, 2.0)()
+    assert caught.value.__cause__ is error
+    assert db.unavailable(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "unreachable"),
+    [("CannotConnectNowError", True), ("TooManyConnectionsError", True), ("InvalidPasswordError", False)],
+)
+async def test_the_connector_tells_not_now_from_you_are_wrong(
+    monkeypatch: pytest.MonkeyPatch, name: str, unreachable: bool
+) -> None:
+    """57P03 and 53300 are "not now" (503); a bad password is a mistake to fix, not to retry (500)."""
+    error = getattr(asyncpg.exceptions, name)("the server said no")
+
+    async def fails(**_: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(asyncpg, "connect", fails)
+    with pytest.raises(BaseException) as caught:
+        await db._connector("postgresql+asyncpg://u:p@localhost:1/d", None, 2.0)()
+    assert isinstance(caught.value, db.DatabaseUnreachableError) is unreachable
+    assert db.unavailable(caught.value) is unreachable
+
+
+async def test_the_connector_passes_the_url_and_settings_as_the_dialect_would(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def connect(**kwargs: Any) -> str:
+        seen.update(kwargs)
+        return "conn"
+
+    monkeypatch.setattr(asyncpg, "connect", connect)
+    url = "postgresql+asyncpg://drop_app:s%40cret@db.internal:6543/drop?ssl=require"
+    assert await db._connector(url, {"application_name": "x"}, 1.5)() == "conn"
+    assert seen == {
+        "host": "db.internal",
+        "port": 6543,
+        "user": "drop_app",
+        "password": "s@cret",
+        "database": "drop",
+        "ssl": "require",
+        "server_settings": {"application_name": "x"},
+        "timeout": 1.5,
+    }
+
+
+def test_the_connect_timeout_setting() -> None:
+    assert Settings(_env_file=None).db_connect_timeout_s == 2.0
+    with pytest.raises(ValueError, match="db_connect_timeout_s"):
+        Settings(_env_file=None, db_connect_timeout_s=0)

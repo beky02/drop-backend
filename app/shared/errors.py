@@ -24,6 +24,7 @@ from app.shared.db import (
     FLAG_OFF_SQLSTATE,
     LOCK_TIMEOUT_SQLSTATE,
     CommitOutcomeUnknownError,
+    DatabaseUnreachableError,
     commit_scope,
     committed_here,
     constraint_of,
@@ -209,6 +210,8 @@ async def _handle_db(request: Request, exc: Exception) -> JSONResponse:
     if state == FLAG_OFF_SQLSTATE:
         return problem_response(ProblemError(ErrorCode.FLAG_OFF, 409))
     if state == LOCK_TIMEOUT_SQLSTATE:
+        if committed_here():  # the same promise as below: once something committed, a 503 can't be given
+            return _internal(exc)
         log.warning("db_busy", **safe_error_fields(exc))
         return _busy()
     if unavailable(exc):
@@ -221,9 +224,10 @@ async def _handle_pool_timeout(_: Request, exc: Exception) -> JSONResponse:
     return _unavailable(exc)
 
 
-async def _handle_os_error(_: Request, exc: Exception) -> JSONResponse:
-    """asyncpg raises a refused, reset or timed-out connect bare (B12 D5); any other OSError is a 500."""
-    return _unavailable(exc) if unavailable(exc) else _internal(exc)
+async def _handle_unreachable(_: Request, exc: Exception) -> JSONResponse:
+    """The engine's connect couldn't reach the database (`DatabaseUnreachableError`, B12 D5). Any other
+    network error is someone else's and stays a 500 (the `Exception` handler)."""
+    return _unavailable(exc)
 
 
 async def _handle_commit_unknown(_: Request, exc: Exception) -> JSONResponse:
@@ -273,7 +277,7 @@ def install_problem_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _handle_http)
     app.add_exception_handler(DBAPIError, _handle_db)
     app.add_exception_handler(PoolTimeoutError, _handle_pool_timeout)  # B12 D5
-    app.add_exception_handler(OSError, _handle_os_error)  # B12 D5
+    app.add_exception_handler(DatabaseUnreachableError, _handle_unreachable)  # B12 D5
     app.add_exception_handler(CommitOutcomeUnknownError, _handle_commit_unknown)  # B12 D5
     app.add_exception_handler(Exception, _handle_unexpected)
     app.add_middleware(UnhandledErrorMiddleware)

@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # B12 D5: how long an API request waits for a free pool connection before it answers 503 (SQLAlchemy's own
     # default is 30 s, then a 500)
     db_pool_timeout_s: float = Field(default=2.0, gt=0, le=30)
+    # B12 review: how long an API process may take to open a database connection (asyncpg's own default is
+    # 60 s: a database that drops packets would hang requests past the ingress's 30 s)
+    db_connect_timeout_s: float = Field(default=2.0, gt=0, le=30)
     # B12 D6 (ADR-017): the routes this API process serves. `public`: all but /v1/admin/*; `admin`:
     # /v1/admin/* and /healthz only. `all` (both) is for dev and tests: the API refuses it at startup in
     # staging and production.

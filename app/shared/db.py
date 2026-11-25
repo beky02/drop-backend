@@ -12,14 +12,15 @@ Rules (CLAUDE.md 2, 3):
 
 from __future__ import annotations
 
-import socket
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from datetime import datetime
-from typing import Final
+from typing import Any, Final
 
+import asyncpg
 from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
@@ -59,6 +60,14 @@ UNAVAILABLE_SQLSTATES: Final = frozenset(
 )
 # of those, the ones that end the connection itself (a COMMIT that meets one may have committed)
 _CONNECTION_ENDED: Final = frozenset({"57P01", "57P02", "08000", "08003", "08006"})
+# the server's answers to a connect that mean "not now", not "you're wrong" (a bad password is the latter)
+_CONNECT_REFUSED: Final = frozenset({"57P01", "57P02", "57P03", "53300", "08000", "08001", "08004", "08006"})
+
+
+class DatabaseUnreachableError(ConnectionError):
+    """Connecting to the database failed: refused, reset, unreachable, a DNS or TLS failure, the connect
+    timeout, or a server starting up, shutting down or full. Only `create_engine`'s connect raises it, so a
+    503 is never given for anyone else's network error (B12 reviews: classify by where, not by type)."""
 
 
 class CommitOutcomeUnknownError(Exception):
@@ -67,26 +76,31 @@ class CommitOutcomeUnknownError(Exception):
     answer if it did commit. `tx()` raises it from the driver's error."""
 
 
-# B12 D5: whether a `tx()` committed in this context. The API resets it for each request (`commit_scope`), so
-# a 503 can keep its promise that the request changed nothing.
-_COMMITTED: ContextVar[bool] = ContextVar("drop_db_committed", default=False)
+# B12 D5: whether a `tx()` committed during this request. The API opens a scope per request (`commit_scope`),
+# so a 503 can keep its promise that the request changed nothing. The scope holds a mutable flag: a child task
+# copies the context, so a commit there is still seen by the request (B12 review).
+_COMMITTED: ContextVar[list[bool] | None] = ContextVar("drop_db_committed", default=None)
 
 
 def mark_committed() -> None:
-    """`tx()` calls it once its COMMIT has returned (tests use it to stand in for one)."""
-    _COMMITTED.set(True)
+    """`tx()` calls it once its COMMIT has returned (tests use it to stand in for one). Outside a scope (the
+    engine, the worker) it does nothing."""
+    flag = _COMMITTED.get()
+    if flag is not None:
+        flag[0] = True
 
 
 def committed_here() -> bool:
-    """Whether a `tx()` committed in this context: in the API, during this request."""
-    return _COMMITTED.get()
+    """Whether a `tx()` committed in the current scope: in the API, during this request."""
+    flag = _COMMITTED.get()
+    return flag is not None and flag[0]
 
 
 @contextmanager
 def commit_scope() -> Iterator[None]:
-    """One request's `committed_here()`: False at the start, and the caller's own value back afterwards (an
+    """One request's `committed_here()`: False at the start, and the caller's own scope back afterwards (an
     in-process client runs every request in the caller's context)."""
-    token = _COMMITTED.set(False)
+    token = _COMMITTED.set([False])
     try:
         yield
     finally:
@@ -98,18 +112,44 @@ def unavailable(exc: BaseException) -> bool:
     or timed-out connection, a full pool, a server shutting down or starting up, too many connections, or a
     standby. The statement that raised it did nothing. A COMMIT lost on the way is
     `CommitOutcomeUnknownError`, never "unavailable": it may have committed."""
-    if isinstance(exc, PoolTimeoutError):
+    if isinstance(exc, (PoolTimeoutError, DatabaseUnreachableError)):
         return True
     if isinstance(exc, DBAPIError):
         return exc.connection_invalidated or sqlstate_of(exc) in UNAVAILABLE_SQLSTATES
-    # asyncpg's connect raises these bare (SQLAlchemy doesn't wrap them); TimeoutError is its connect timeout
-    return isinstance(exc, (ConnectionError, TimeoutError, socket.gaierror))
+    return False  # a bare network error is someone else's (an adapter's): never this promise
 
 
 def _connection_ended(exc: BaseException) -> bool:
+    """At COMMIT: whether the connection went away under it. Any OSError counts: the COMMIT may have left."""
     if isinstance(exc, DBAPIError):
         return exc.connection_invalidated or sqlstate_of(exc) in _CONNECTION_ENDED
-    return isinstance(exc, (ConnectionError, TimeoutError))
+    return isinstance(exc, OSError)
+
+
+def _connector(
+    url: str, server_settings: Mapping[str, str] | None, timeout_s: float
+) -> Callable[[], Awaitable[Any]]:
+    """The engine's connect (`async_creator`): asyncpg's, with a connect timeout, and its failures to reach
+    the server raised as `DatabaseUnreachableError`. SQLAlchemy applies no URL or `connect_args` to a
+    creator, so the URL's parts and query (e.g. `ssl`) are passed here as its asyncpg dialect passes them."""
+    parsed = make_url(url)
+    options: dict[str, Any] = {**parsed.translate_connect_args(username="user"), **parsed.query}
+    if "port" in options:
+        options["port"] = int(options["port"])
+    if server_settings:
+        options["server_settings"] = dict(server_settings)
+
+    async def connect() -> Any:
+        try:
+            return await asyncpg.connect(**options, timeout=timeout_s)
+        except (OSError, TimeoutError) as exc:  # refused, reset, unreachable, DNS, TLS, "Multiple exceptions"
+            raise DatabaseUnreachableError(type(exc).__name__) from exc
+        except asyncpg.PostgresError as exc:
+            if getattr(exc, "sqlstate", None) in _CONNECT_REFUSED:
+                raise DatabaseUnreachableError(type(exc).__name__) from exc
+            raise
+
+    return connect
 
 
 _engine: AsyncEngine | None = None
@@ -121,11 +161,13 @@ def create_engine(
     pool_size: int = 10,
     max_overflow: int = 10,
     pool_timeout: float = 30.0,
+    connect_timeout: float = 10.0,
     server_settings: Mapping[str, str] | None = None,
 ) -> AsyncEngine:
     """`server_settings`: GUCs sent when each connection starts (asyncpg), e.g. the engine's lock session.
-    `pool_timeout`: how long a checkout waits for a free connection (B12 D5: the API uses
-    `DB_POOL_TIMEOUT_S`)."""
+    `pool_timeout`: how long a checkout waits for a free connection; `connect_timeout`: how long opening one
+    may take (B12: the API uses `DB_POOL_TIMEOUT_S` and `DB_CONNECT_TIMEOUT_S`, so a dead database is a
+    prompt 503). Connect failures come out as `DatabaseUnreachableError`."""
     return create_async_engine(
         url,
         pool_size=pool_size,
@@ -134,7 +176,7 @@ def create_engine(
         pool_pre_ping=True,
         isolation_level="READ COMMITTED",
         hide_parameters=True,  # rule 11: bound values (MSISDNs, names) never appear in error messages or logs
-        connect_args={"server_settings": dict(server_settings)} if server_settings else {},
+        async_creator=_connector(url, server_settings, connect_timeout),
     )
 
 

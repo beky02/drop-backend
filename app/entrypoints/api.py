@@ -92,6 +92,33 @@ def _guarded(path: str) -> bool:
     return any(folded == prefix or folded.startswith(prefix + "/") for prefix in GUARDED_PREFIXES)
 
 
+def _route_path(scope: Scope) -> str:
+    """The path the router matches: uvicorn puts `root_path` in front of `path`, and Starlette takes it off
+    again (`get_route_path`). The guards check this one too, so a `--root-path` can't hide an admin path from
+    them (B12 security review M2)."""
+    path = str(scope.get("path", ""))
+    root = str(scope.get("root_path", "") or "")
+    if not root or not path.startswith(root):
+        return path
+    rest = path[len(root) :]
+    return rest if not rest or rest.startswith("/") else path
+
+
+def _dot_segment(path: str) -> bool:
+    """A literal `.` or `..` segment: nothing the API serves has one, and nginx matches its locations with
+    them resolved but forwards them as sent (B12 security review M1)."""
+    return any(segment in (".", "..") for segment in path.split("/"))
+
+
+async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
+    """404 for HTTP; for a WebSocket, a close before the handshake (uvicorn answers 403), never a silent
+    return, which uvicorn logs as an error."""
+    if scope["type"] == "http":
+        await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+    else:
+        await send({"type": "websocket.close", "code": 1008})
+
+
 class RawPathGuard:
     """Admin and webhook routes answer only to their plain spelling (security review M1; B09d, S2-5).
 
@@ -106,10 +133,9 @@ class RawPathGuard:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] in ("http", "websocket"):
-            path = str(scope.get("path", ""))
-            if _guarded(path) and not _plain(path, scope.get("raw_path")):
-                if scope["type"] == "http":
-                    await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+            path, route = str(scope.get("path", "")), _route_path(scope)
+            if (_guarded(path) or _guarded(route)) and not _plain(route, scope.get("raw_path")):
+                await _refuse(scope, receive, send)
                 return
         await self.app(scope, receive, send)
 
@@ -129,17 +155,19 @@ class SurfaceGuard:
         self.app = app
         self.surface = surface
 
-    def _refused(self, path: str) -> bool:
+    def _refused(self, scope: Scope) -> bool:
+        if self.surface == "all":
+            return False
+        path, route = str(scope.get("path", "")), _route_path(scope)
+        if _dot_segment(path):
+            return True
         if self.surface == "public":
-            return _is_admin(path)
-        if self.surface == "admin":
-            return not (_is_admin(path) or path == "/healthz")
-        return False
+            return _is_admin(path) or _is_admin(route)
+        return not (_is_admin(route) or route == "/healthz")
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] in ("http", "websocket") and self._refused(str(scope.get("path", ""))):
-            if scope["type"] == "http":
-                await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+        if scope["type"] in ("http", "websocket") and self._refused(scope):
+            await _refuse(scope, receive, send)
             return
         await self.app(scope, receive, send)
 
@@ -192,7 +220,11 @@ def load_admin_keys(settings: Settings, jwt_keys: JwtKeys) -> JwtKeys | None:
 def api_engine(settings: Settings) -> AsyncEngine:
     """The app-role engine of an API process. Its wait for a free connection is bounded (B12 D5,
     `DB_POOL_TIMEOUT_S`), so a saturated process answers 503 at once instead of holding requests for 30 s."""
-    return create_engine(settings.database_url, pool_timeout=settings.db_pool_timeout_s)
+    return create_engine(
+        settings.database_url,
+        pool_timeout=settings.db_pool_timeout_s,
+        connect_timeout=settings.db_connect_timeout_s,
+    )
 
 
 async def build_resources(settings: Settings) -> AppResources:
@@ -310,9 +342,9 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
     app.state.settings = settings
     app.state.limits = limits_from_settings(settings)
     install_problem_handlers(app)
-    app.add_middleware(NoStoreMiddleware)
     app.add_middleware(RawPathGuard)
     app.add_middleware(SurfaceGuard, surface=settings.api_surface)  # B12 D6, before routing
+    app.add_middleware(NoStoreMiddleware)  # outside the guards: their 404s are no-store too (contract)
     app.add_middleware(RequestIdMiddleware)
     # Outermost (ADR-011): the client address for per-IP limits comes from X-Forwarded-For only when the peer
     # is one of TRUSTED_PROXY_IPS (the right-most untrusted hop). uvicorn runs with --no-proxy-headers, so
