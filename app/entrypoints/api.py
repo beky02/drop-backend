@@ -10,19 +10,31 @@ per-process windows whenever Redis is unreachable, so startup never waits for it
 a database whose `deployment.env` differs from `DROP_ENV` (B03 follow-up). Nothing is loaded at import time,
 so importing this module (contract drift, tests) has no side effects. Tests pass `resources=` to inject
 their own.
+
+B18 (contract 0.13.1): every answer carries `X-Server-Time`, the gateway's estimate of the database clock
+(`modules/live` `DbClock`: monotonic clock + the best sampled offset, the host clock until the first sample).
+The process's own resources sample it every `API_CLOCK_SYNC_S` on one pooled connection, outside any request;
+injected resources don't unless they ask (`sample_clock`), so tests that count statements see no stray query.
+CORS (Starlette's middleware) runs only with a `CORS_ORIGINS` allowlist, inside the response headers and
+outside the guards, so every problem answer is readable cross-origin.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Final
 
 from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute, iter_route_contexts
 from redis.asyncio import Redis
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
+from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -34,8 +46,10 @@ from app.modules.auth.interface import JwtKeys, load_jwt_keys
 from app.modules.auth.router import router as auth_router
 from app.modules.bids.router import router as bids_router
 from app.modules.claims.router import router as claims_router
+from app.modules.client_config.interface import router as client_config_router
 from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
+from app.modules.live.interface import DbClock, run_clock_sync
 from app.modules.live.router import router as live_router
 from app.modules.public_log.router import router as public_log_router
 from app.modules.registrations.router import router as registrations_router
@@ -66,20 +80,34 @@ GUARDED_PREFIXES = (ADMIN_PREFIX, WEBHOOKS_PREFIX)  # answer only to their plain
 # Cache-Control (B05 plan D12, security review L5): every response is `no-store` unless it is an anonymous
 # public drop read or the health check. Fails closed: a path we don't recognise (e.g. behind a root_path
 # prefix) is never cached. Drop reads also say `Vary: Authorization` (with a token they carry isRegistered).
+# B18: `GET /config` is `public, max-age=60` (its 200 and 304 only), and every public cacheable answer
+# varies on `Origin` too (a CORS answer names the origin it was for).
 _PUBLIC_DROP_READ = re.compile(r"/v1/drops(/[^/]+)?$")
+_CONFIG = re.compile(r"/v1/config$")
 _HEALTH = re.compile(r"/healthz$")
+_NO_STORE: Final = (b"cache-control", b"no-store")
+SERVER_TIME_HEADER: Final = b"x-server-time"
+# B18 (G5, contract 0.13.1): what a browser on an allowlisted origin may send and read. No credentials.
+CORS_METHODS: Final = ("GET", "POST", "PUT", "PATCH", "DELETE")
+CORS_REQUEST_HEADERS: Final = ("Authorization", "Content-Type", "Idempotency-Key", "Signup-Token")
+CORS_EXPOSED_HEADERS: Final = ("Retry-After", "X-Server-Time")
+CORS_MAX_AGE_S: Final = 600
 
 
-def _cache_headers(scope: Scope) -> list[tuple[bytes, bytes]]:
+def _cache_headers(scope: Scope, status: int) -> list[tuple[bytes, bytes]]:
     path = str(scope.get("path", ""))
     if _HEALTH.search(path):
         return []
-    public_read = scope.get("method") in ("GET", "HEAD") and _PUBLIC_DROP_READ.search(path) is not None
+    read = scope.get("method") in ("GET", "HEAD")
+    if read and _CONFIG.search(path):
+        cache = (b"cache-control", b"public, max-age=60") if status in (200, 304) else _NO_STORE
+        return [cache, (b"vary", b"Origin")]
+    public_read = read and _PUBLIC_DROP_READ.search(path) is not None
     has_token = any(k.lower() == b"authorization" for k, _ in scope.get("headers", []))
-    vary = [(b"vary", b"Authorization")] if public_read else []
+    vary = [(b"vary", b"Authorization, Origin")] if public_read else []
     if public_read and not has_token:
         return vary
-    return [(b"cache-control", b"no-store"), *vary]
+    return [_NO_STORE, *vary]
 
 
 def _plain(path: str, raw: bytes | None) -> bool:
@@ -177,24 +205,27 @@ class SurfaceGuard:
         await self.app(scope, receive, send)
 
 
-class NoStoreMiddleware:
-    """`Cache-Control: no-store` on every per-user response (security review L7 in B04; B05 D12, L5)."""
+class ResponseHeadersMiddleware:
+    """On every HTTP answer: `Cache-Control: no-store` unless it may be cached (security review L7 in B04; B05
+    D12, L5; B18 `/config`), and `X-Server-Time` (B18, G6): `now_ms()`, the database-clock estimate in epoch
+    ms, with no query. Display only: no deadline is ever read from it (rule 2)."""
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, now_ms: Callable[[], int]) -> None:
         self.app = app
+        self.now_ms = now_ms
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        extra = _cache_headers(scope)
-        if not extra:
-            await self.app(scope, receive, send)
-            return
-        replaced = {k for k, _ in extra}
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
+                extra = [
+                    *_cache_headers(scope, int(message["status"])),
+                    (SERVER_TIME_HEADER, str(self.now_ms()).encode("ascii")),
+                ]
+                replaced = {k for k, _ in extra}
                 headers = [(k, v) for k, v in message.get("headers", []) if k.lower() not in replaced]
                 message["headers"] = [*headers, *extra]
             await send(message)
@@ -210,6 +241,7 @@ class AppResources:
     owned: bool = False  # True when built here: closed at shutdown
     admin_keys: JwtKeys | None = None  # the admin identity proxy's public key (ADR-010); None → admin 401
     redis: Redis | None = None  # the rate limiter's store (B06) and the WS tickets (B08)
+    sample_clock: bool = False  # B18: sample the DB clock for X-Server-Time (True when built here)
 
 
 def load_admin_keys(settings: Settings, jwt_keys: JwtKeys) -> JwtKeys | None:
@@ -246,8 +278,33 @@ async def build_resources(settings: Settings) -> AppResources:
         await engine.dispose()
         raise
     return AppResources(
-        engine, telebirr, jwt_keys, owned=True, admin_keys=admin_keys, redis=build_redis(settings)
+        engine,
+        telebirr,
+        jwt_keys,
+        owned=True,
+        admin_keys=admin_keys,
+        redis=build_redis(settings),
+        sample_clock=True,
     )
+
+
+_DB_CLOCK_MS = text("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
+
+
+def db_clock_sampler(engine: AsyncEngine) -> Callable[[DbClock], Awaitable[None]]:
+    """One timed read of the DB clock per call (as the gateway's `DbLiveSource.sample_clock`): the pool
+    checkout and the transaction's BEGIN happen first (`SELECT 1`), so only the clock statement is timed."""
+
+    async def sample(clock: DbClock) -> None:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+
+            async def read() -> int:
+                return int((await conn.execute(_DB_CLOCK_MS)).scalar_one())
+
+            await clock.sample(read)
+
+    return sample
 
 
 def build_redis(settings: Settings) -> Redis:
@@ -270,6 +327,7 @@ MODULE_ROUTERS: tuple[APIRouter, ...] = (
     wallet_router,
     topups_router,
     claims_router,  # B10
+    client_config_router,  # B18
     public_log_router,  # B11
     support_router,  # B11
     admin_router,
@@ -296,8 +354,16 @@ def build_v1_router() -> APIRouter:
     return router
 
 
-def create_app(settings: Settings | None = None, *, resources: AppResources | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    resources: AppResources | None = None,
+    server_clock: DbClock | None = None,
+) -> FastAPI:
+    """`server_clock`: the clock `X-Server-Time` reads (tests pass one with their own wall and monotonic
+    clocks); by default a new `DbClock`, sampled while the resources are the process's own."""
     settings = settings or get_settings()
+    clock = server_clock or DbClock()
     if settings.drop_env in ("staging", "production") and settings.api_surface == "all":
         # B12 D6 (ADR-017): the public LB reaches public processes only, the admin ingress admin ones only
         raise RuntimeError(
@@ -329,11 +395,26 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
             settings.webhook_max_in_flight, settings.webhook_slot_wait_s
         )
         app.state.webhook_finished = FinishedMessages()  # B09d: replays of finished messages cost nothing
+        app.state.server_clock = clock  # B18: what X-Server-Time reads
+        stop = asyncio.Event()
+        sampler = (
+            asyncio.create_task(
+                run_clock_sync(clock, db_clock_sampler(res.engine), stop, every_s=settings.api_clock_sync_s),
+                name="api-clock-sync",
+            )
+            if res.sample_clock
+            else None
+        )
         # B12 (ADR-017): the surface this process serves, readable in its log (and a first line in every log)
         get_logger(__name__).info("api_started", surface=settings.api_surface, version=app.version)
         try:
             yield
         finally:
+            stop.set()
+            if sampler is not None:  # a sample may be waiting on the database: it holds nothing worth keeping
+                sampler.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await sampler
             if res.owned:
                 await res.telebirr.aclose()
                 await res.engine.dispose()
@@ -353,7 +434,18 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
     install_problem_handlers(app)
     app.add_middleware(RawPathGuard)
     app.add_middleware(SurfaceGuard, surface=settings.api_surface)  # B12 D6, before routing
-    app.add_middleware(NoStoreMiddleware)  # outside the guards: their 404s are no-store too (contract)
+    if settings.cors_origin_list:  # B18 (G5): outside the guards, so their problem answers are readable
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors_origin_list,
+            allow_methods=CORS_METHODS,
+            allow_headers=CORS_REQUEST_HEADERS,
+            expose_headers=CORS_EXPOSED_HEADERS,
+            allow_credentials=False,
+            max_age=CORS_MAX_AGE_S,
+        )
+    # outside the guards and CORS: their answers are no-store and carry X-Server-Time too (contract)
+    app.add_middleware(ResponseHeadersMiddleware, now_ms=clock.now_ms)
     app.add_middleware(RequestIdMiddleware)
     # Outermost (ADR-011): the client address for per-IP limits comes from X-Forwarded-For only when the peer
     # is one of TRUSTED_PROXY_IPS (the right-most untrusted hop). uvicorn runs with --no-proxy-headers, so

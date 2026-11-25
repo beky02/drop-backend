@@ -77,6 +77,7 @@ def assert_problem(r: Response, status: int, code: str) -> None:
     [
         ("GET", "/v1/drops?status=live"),
         ("GET", "/v1/drops/not-a-uuid"),
+        ("GET", "/v1/config"),  # B18
         ("POST", "/v1/auth/refresh"),
         ("GET", "/v1/me"),
         ("GET", "/v1/wallet"),

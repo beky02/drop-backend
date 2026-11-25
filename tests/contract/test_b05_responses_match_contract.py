@@ -83,6 +83,8 @@ def _uris_are_urls(body: Any) -> None:
 def _listed_codes(contract: dict[str, Any], method: str, path: str, status: int) -> set[str]:
     """The ErrorCodes an operation's response description names for this status (empty = not listed)."""
     response = _operation(contract, method, path)["responses"][str(status)]
+    if "$ref" in response:  # B18: a shared response (Unauthenticated, ConsentRequired, …) names its codes
+        response = contract["components"]["responses"][response["$ref"].rsplit("/", 1)[-1]]
     words = set(re.findall(r"\b[A-Z][A-Z_]{3,}\b", str(response.get("description", ""))))
     return words & CODES
 

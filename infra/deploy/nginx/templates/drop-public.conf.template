@@ -75,6 +75,7 @@ server {
     location = /v1/awards { return 404; }
     location = /v1/public { return 404; }
 
+    location = /v1/config        { include /etc/nginx/drop/proxy_api.conf; }  # B18: public, cacheable 60 s
     location = /v1/auth/telebirr { include /etc/nginx/drop/proxy_api.conf; }
     location = /v1/auth/refresh  { include /etc/nginx/drop/proxy_api.conf; }
     location = /v1/me            { include /etc/nginx/drop/proxy_api.conf; }
