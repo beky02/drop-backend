@@ -46,7 +46,9 @@ DEADLINE_CALLS: Final = frozenset(
     {"wait_for", "timeout", "timeout_at", "fail_after", "move_on_after", "settimeout"}
 )
 NOW_CALLS: Final = frozenset({"now", "utcnow", "today"})
-DEADLINE_KEYWORDS: Final = re.compile(r"^(timeout|within|deadline)$|_timeout(_s|_ms)?$|^timeout_(s|ms)$")
+DEADLINE_KEYWORDS: Final = re.compile(  # B18: `within_s=`, `within_ms=` (not `deadline_ms`: an epoch)
+    r"^(timeout|deadline)$|^within(_s|_ms)?$|_timeout(_s|_ms)?$|^timeout_(s|ms)$"
+)
 TIMEDELTA_KEYWORDS: Final = re.compile(r"_in$|_ago$|^deadline")
 _SHORT: Final = r"'[^']*?\b\d+(\.\d+)?\s*(ms|msecs?|milliseconds?|s|secs?|seconds?)\b[^']*'"
 INTERVAL: Final = re.compile(  # `interval '700 ms'`, `'700 ms'::interval`, `make_interval(secs => …)`

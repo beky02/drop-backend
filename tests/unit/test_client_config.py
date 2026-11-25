@@ -262,6 +262,8 @@ def test_production_refuses_placeholders(monkeypatch: pytest.MonkeyPatch, env: s
         ("TERMS_URL_EN", "https://localhost/terms", "TERMS_URL_EN must not be a local or private host"),
         ("PRIVACY_URL_AM", "https://10.0.0.5/p", "PRIVACY_URL_AM must not be a local or private host"),
         ("SUPPORT_CHAT_URL", "https://drop.local/x", "SUPPORT_CHAT_URL must not be a local or private host"),
+        ("TERMS_URL_AM", "https://legal.internal/t", "TERMS_URL_AM must not be a local or private host"),
+        ("SHARE_HOST", "s.home.arpa", f"SHARE_HOST must not be a local host in {env}"),
         ("WEB_HOST", "0.0.0.0", f"WEB_HOST must not be a local host in {env}"),  # noqa: S104 - refused
         ("SHARE_HOST", "192.168.1.20", f"SHARE_HOST must not be a local host in {env}"),
         ("SUPPORT_PHONE", "call me maybe", f"SUPPORT_PHONE must be \\+ and digits in {env}"),

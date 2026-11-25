@@ -59,6 +59,7 @@ def test_finds_every_clock_read(src: str, hit: str) -> None:
             "deadline:timeout",
         ),
         ("async def test_a(c, p):\n    await c.wait_for(p, within=5)\n", "kw:within"),
+        ("async def test_a(e, c):\n    await sampler(e, within_s=5.0)(c)\n", "kw:within_s"),  # B18
         ("def test_a(rig):\n    rig.start(webhook_read_timeout_s=0.3)\n", "kw:webhook_read_timeout_s"),
         ("def test_a(proc):\n    proc.wait(5)\n", "deadline:wait"),
         ("def test_a(proc, LIMIT):\n    proc.wait(LIMIT)\n", "deadline:wait"),

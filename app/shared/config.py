@@ -68,12 +68,12 @@ DEFAULT_DROP_PHASES: Final[tuple[DefaultPhase, ...]] = tuple(
 
 
 def _reachable(host: str | None) -> bool:
-    """B18 (security review M2): a host a phone on the internet can reach: not `localhost` or `*.local(host)`,
-    not a loopback, private, link-local, reserved or unspecified IP literal."""
+    """B18 (security review M2): a host a phone on the internet can reach: not `localhost`, not a name under a
+    local-only suffix, not a loopback, private, link-local, reserved or unspecified IP literal."""
     if not host:
         return False
     name = host.lower().strip("[]")
-    if name == "localhost" or name.endswith((".localhost", ".local")):
+    if name == "localhost" or name.endswith((".localhost", ".local", ".internal", ".home.arpa")):
         return False
     try:
         return ipaddress.ip_address(name).is_global

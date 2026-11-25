@@ -13,8 +13,8 @@ removes them in 0.13.2.
   the links. Public: the Authorization header is ignored (an expired token still gets 200); `Cache-Control: public,
   max-age=60`, a strong ETag (`If-None-Match` → 304) and `Vary: Origin`. Where each value comes from is in the
   operation's description: `flags.otpLogin` is **false until B16** serves the phone login, `flags.telebirrLogin`
-  true only where the real telebirr is wired (production, phase 2; while both are false, dev and demo builds keep
-  today's mock `POST /auth/telebirr`), `money.demo` true outside production, `flags.saferPlay` false (the safer-play setting, off in
+  true only where the real telebirr is wired (production, phase 2, or staging on telebirr's testbed; while both are
+  false, where `TELEBIRR_MODE` is mock, dev and demo builds keep today's mock `POST /auth/telebirr`), `money.demo` true outside production, `flags.saferPlay` false (the safer-play setting, off in
   phase 1). `defaultDrop` holds today's terms: entry ETB 10, the ladder ETB 2–40, **four phases** (WARMUP 5:00 from
   0, HEATING 3:00 from 20 min, HOT 1:00 from 35, FINAL 0:30 from 45): "Last call" comes with B26, which lowers the
   minimum reset to 10 s (`x-pending` B26 on `Config.defaultDrop`). `handle` and `claimName` give the rules B16 and

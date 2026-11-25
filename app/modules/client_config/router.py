@@ -33,20 +33,24 @@ async def _flags(request: Request) -> tuple[bool, bool]:
             await is_enabled_cached(engine, FlagKey.PAID_BIDDING_ENABLED),
         )
     except Exception as exc:
-        last: tuple[bool, bool] | None = getattr(request.app.state, "config_flags", None)
+        state = request.app.state
+        last: tuple[bool, bool] | None = getattr(state, "config_flags", None)
         if last is None:
             raise
-        log.warning("config_flags_stale", **safe_error_fields(exc))
+        if not getattr(state, "config_flags_stale", False):  # once per outage, not once per request
+            log.warning("config_flags_stale", **safe_error_fields(exc))
+            state.config_flags_stale = True
         return last
-    request.app.state.config_flags = pair
+    request.app.state.config_flags, request.app.state.config_flags_stale = pair, False
     return pair
 
 
 def _encoded(request: Request, flags: tuple[bool, bool]) -> tuple[bytes, str]:
     """The body and its ETag, built once per flag pair: the settings don't change while the process runs."""
-    bodies: dict[tuple[bool, bool], tuple[bytes, str]] = request.app.state.__dict__.setdefault(
-        "config_bodies", {}
-    )
+    state = request.app.state
+    bodies: dict[tuple[bool, bool], tuple[bytes, str]] | None = getattr(state, "config_bodies", None)
+    if bodies is None:
+        bodies = state.config_bodies = {}
     if flags not in bodies:
         content = encode(config_body(settings_of(request), topup=flags[0], paid_bidding=flags[1]))
         bodies[flags] = (content, etag_of(content))

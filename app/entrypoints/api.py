@@ -319,6 +319,11 @@ async def build_resources(settings: Settings) -> AppResources:
     )
 
 
+def clock_sample_bound_s(settings: Settings) -> float:
+    """The longest one DB-clock sample may take: a pool wait, a connect, and a second for the reads."""
+    return settings.db_pool_timeout_s + settings.db_connect_timeout_s + 1
+
+
 _DB_CLOCK_MS = text("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint")
 
 
@@ -431,11 +436,10 @@ def create_app(
         stop, sampler = asyncio.Event(), None
         try:
             if res.sample_clock:  # B18: the X-Server-Time estimate (display only; nothing else reads it)
-                within_s = settings.db_pool_timeout_s + settings.db_connect_timeout_s + 1
                 sampler = asyncio.create_task(
                     run_clock_sync(
                         clock,
-                        db_clock_sampler(res.engine, within_s=within_s),
+                        db_clock_sampler(res.engine, within_s=clock_sample_bound_s(settings)),
                         stop,
                         every_s=settings.api_clock_sync_s,
                     ),
@@ -446,14 +450,16 @@ def create_app(
             yield
         finally:
             stop.set()
-            if sampler is not None:  # a sample may be waiting on the database: it holds nothing worth keeping
-                sampler.cancel()
-                await asyncio.wait({sampler})  # never raises the sampler's CancelledError, lets ours through
-            if res.owned:
-                await res.telebirr.aclose()
-                await res.engine.dispose()
-                if res.redis is not None:
-                    await res.redis.aclose()
+            try:
+                if sampler is not None:  # a sample may be waiting on the database: it holds nothing to keep
+                    sampler.cancel()
+                    await asyncio.wait({sampler})  # never raises its CancelledError; lets ours through
+            finally:  # also when our own shutdown is cancelled during that wait
+                if res.owned:
+                    await res.telebirr.aclose()
+                    await res.engine.dispose()
+                    if res.redis is not None:
+                        await res.redis.aclose()
 
     app = FastAPI(
         title="DROP API",

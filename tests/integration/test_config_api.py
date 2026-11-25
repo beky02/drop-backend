@@ -10,13 +10,15 @@ from typing import Any
 
 import httpx
 import pytest
+import structlog
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.entrypoints.api import AppResources, create_app, db_clock_sampler
+from app.entrypoints.api import AppResources, clock_sample_bound_s, create_app, db_clock_sampler
 from app.modules.auth.interface import load_jwt_keys
 from app.modules.flags.interface import clear_cache as clear_flag_cache
 from app.modules.live.interface import DbClock
+from app.shared.config import Settings
 from tests._api import ApiRig, api_settings
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet, mock_telebirr
@@ -86,8 +88,11 @@ async def test_the_last_flags_on_a_database_blip(
         raise ConnectionRefusedError("the database is away")
 
     monkeypatch.setattr("app.modules.client_config.router.is_enabled_cached", unreadable)
-    stale = await api.client.get("/v1/config")
-    assert stale.status_code == 200 and stale.content == good.content
+    with structlog.testing.capture_logs() as logs:
+        for _ in range(3):
+            stale = await api.client.get("/v1/config")
+            assert stale.status_code == 200 and stale.content == good.content
+    assert [line["event"] for line in logs if line["event"] == "config_flags_stale"] == ["config_flags_stale"]
 
 
 async def test_authorization_is_ignored(api: ApiRig) -> None:
@@ -122,7 +127,7 @@ async def test_no_query_per_answer(api: ApiRig) -> None:
 async def test_the_api_samples_the_db_clock(app_engine: AsyncEngine) -> None:
     """One sample: the database clock read on its own connection, its round trip kept."""
     clock = DbClock()
-    await db_clock_sampler(app_engine, within_s=10.0)(clock)
+    await db_clock_sampler(app_engine, within_s=clock_sample_bound_s(Settings(_env_file=None)))(clock)
     assert clock.rtt_ms is not None
 
 

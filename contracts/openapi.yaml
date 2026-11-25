@@ -4048,9 +4048,9 @@ components:
             telebirrLogin:
               type: boolean
               description: >-
-                true only where the real telebirr is wired (production, phase 2). While it and `otpLogin` are both
-                false (dev and staging until B16), dev and demo builds keep today's sign-in (`POST /auth/telebirr`
-                on the telebirr mock)
+                true only where the real telebirr is wired (production, phase 2; staging on telebirr's testbed).
+                While it and `otpLogin` are both false (where `TELEBIRR_MODE` is mock, until B16), dev and demo
+                builds keep today's sign-in (`POST /auth/telebirr` on the telebirr mock)
             topup: { type: boolean, description: "TOPUP_ENABLED (false in phase 1)" }
             paidBidding: { type: boolean, description: PAID_BIDDING_ENABLED }
             saferPlay:
