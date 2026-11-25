@@ -1,0 +1,114 @@
+/* DROP V2 design tokens. Source: V2 design canvas. Light theme only. */
+/* Fonts: Inter (Latin + digits) and Noto Sans Ethiopic (Amharic). Weights 400, 600, 700; 800 only for clock digits. */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Ethiopic:wght@400;500;600;700;800&display=swap');
+
+:root {
+  /* ---------- Brand ---------- */
+  --c-indigo: #1B1A3A;          /* main text, dark surfaces, UPCOMING pill, selected toggles */
+  --c-indigo-2: #2C2B57;        /* pressed/hover of indigo surfaces */
+  --c-indigo-tint: #E9E8FF;     /* selected chip / preset background, info tone */
+  --c-mint: #22DDB0;            /* THE one main action per screen. Text on mint is indigo */
+  --c-mint-pressed: #1CC79E;    /* suggested pressed state (not in the mockups) */
+  --c-link: #067A5C;            /* text links ("See all ›", "Change") */
+
+  /* ---------- Neutrals ---------- */
+  --c-white: #FFFFFF;
+  --c-paper: #F5F6FA;           /* page background, inner rows */
+  --c-stage: #EEF1F6;           /* product illustration stage */
+  --c-line: #E3E5EE;            /* borders, 1px inset rings */
+  --c-line-soft: #EEF0F5;       /* row dividers, icon tiles, segmented track */
+  --c-line-strong: #C9CBDA;
+  --c-text: #1B1A3A;
+  --c-text-2: #3D3D5C;          /* body secondary */
+  --c-text-3: #55557A;          /* captions, helper text */
+  --c-muted: #8C8BA8;           /* chevrons, placeholders, disabled icons (not for body text) */
+  --c-disabled-bg: #ECEEF5;
+  --c-disabled-text: #5E5E7A;
+  --c-handle: #D9DBE6;          /* sheet grab handle */
+  --c-overlay: rgba(16, 17, 42, 0.45);
+
+  /* ---------- Status (use only for their meaning) ---------- */
+  --c-red: #D62F33;             /* LIVE pill, final-phase clock panel */
+  --c-red-text: #B4262A;        /* error text, final-phase phase line, Log out */
+  --c-red-tint: #FDECEC;        /* error field background, live-join warning */
+  --c-green-tint: #E3F7EC;      /* leading, success, checks */
+  --c-green-text: #11793F;
+  --c-amber-tint: #FFF3DC;      /* outbid, low balance, warnings */
+  --c-amber-text: #8A5A00;
+  --c-yellow-tint: #FFF6CC;     /* WINNERS and won states only */
+  --c-yellow-text: #8A6A00;
+  --c-yellow-strong: #FFE55C;
+
+  /* ---------- Avatar palette (initial on a colour; pick by hash of nickname) ---------- */
+  --c-avatar-1: #F27A1A; --c-avatar-1-fg: #10112A;
+  --c-avatar-2: #4C6FFF; --c-avatar-2-fg: #FFFFFF;
+  --c-avatar-3: #22DDB0; --c-avatar-3-fg: #1B1A3A;
+  --c-avatar-4: #8C5CF5; --c-avatar-4-fg: #FFFFFF;
+
+  /* ---------- Typography ---------- */
+  --font: Inter, 'Noto Sans Ethiopic', system-ui, sans-serif;
+  --fw-regular: 400;
+  --fw-semibold: 600;
+  --fw-bold: 700;          /* max weight for text */
+  --fw-clock: 800;         /* clock digits only */
+
+  /* size / line-height pairs */
+  --t-clock-live: 60px;   --lh-clock-live: 64px;   /* live room clock, letter-spacing -1px, tabular-nums */
+  --t-clock-card: 30px;   --lh-clock-card: 34px;   /* drop card live clock */
+  --t-h1: 26px;           --lh-h1: 33px;
+  --t-h2: 22px;           --lh-h2: 28px;
+  --t-h3: 20px;           --lh-h3: 26px;
+  --t-title: 18px;        --lh-title: 24px;
+  --t-body-l: 16px;       --lh-body-l: 22px;       /* main buttons */
+  --t-body: 15px;         --lh-body: 20px;         /* row titles; paragraphs use 22px */
+  --t-body-s: 14px;       --lh-body-s: 20px;
+  --t-caption: 13px;      --lh-caption: 18px;
+  --t-micro: 12px;        --lh-micro: 16px;        /* minimum size anywhere */
+
+  /* ---------- Spacing (4-pt grid) ---------- */
+  --s-1: 4px; --s-2: 6px; --s-3: 8px; --s-4: 10px; --s-5: 12px; --s-6: 14px; --s-7: 16px; --s-8: 20px; --s-9: 24px; --s-10: 32px;
+  --page-x: 16px;          /* tab screens */
+  --page-x-auth: 20px;     /* auth and sheets */
+
+  /* ---------- Radius ---------- */
+  --r-xs: 4px; --r-sm: 8px; --r-md: 12px; --r-box: 14px; --r-card: 16px; --r-btn: 18px; --r-lg: 20px; --r-sheet: 24px; --r-pill: 999px;
+
+  /* ---------- Elevation ---------- */
+  --e-1: 0 2px 8px rgba(27, 26, 58, 0.12);    /* chips, small floating */
+  --e-card: 0 2px 14px rgba(27, 26, 58, 0.08);
+  --e-float: 0 6px 16px rgba(27, 26, 58, 0.12);/* clock panel on cards */
+  --e-sheet: 0 6px 24px rgba(27, 26, 58, 0.16);/* sheets, toasts, sticky bars */
+  --ring-1: inset 0 0 0 1px var(--c-line);
+  --ring-focus: inset 0 0 0 2px var(--c-indigo);
+  --ring-error: inset 0 0 0 2px var(--c-red);
+
+  /* ---------- Sizes ---------- */
+  --frame-w: 360px;
+  --header-h: 56px;
+  --backbar-h: 56px;
+  --bottomnav-h: 64px;
+  --btn-h: 56px;           /* primary */
+  --btn-h-2: 48px;         /* secondary */
+  --tap-min: 44px;
+  --field-h: 56px;
+  --phone-field-h: 60px;
+  --otp-box-h: 56px;
+  --chip-h: 36px;
+  --pill-h: 28px;
+
+  /* ---------- Motion ---------- */
+  --m-fast: 150ms;
+  --m-base: 250ms;
+  --m-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --m-fast: 0ms; --m-base: 0ms; }
+}
+
+/* Helpers */
+.tabular { font-variant-numeric: tabular-nums; }
+.clock-live { font-size: var(--t-clock-live); line-height: var(--lh-clock-live); font-weight: var(--fw-clock); letter-spacing: -1px; font-variant-numeric: tabular-nums; }
+.btn-primary { height: var(--btn-h); border-radius: var(--r-btn); background: var(--c-mint); color: var(--c-indigo); font-size: var(--t-body-l); font-weight: var(--fw-bold); }
+.btn-primary:disabled { background: var(--c-disabled-bg); color: var(--c-disabled-text); }
+.btn-secondary { height: var(--btn-h-2); border-radius: var(--r-card); background: var(--c-white); box-shadow: inset 0 0 0 1.5px var(--c-indigo); color: var(--c-indigo); font-weight: var(--fw-bold); }

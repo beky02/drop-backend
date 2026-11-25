@@ -1,0 +1,887 @@
+{
+  "_note": "Screen map of DROP V2. designBoards are artboards on the design canvas (each has an EN twin). linksTo is taken from the prototype links in the design. Routes are suggestions. linksTo is the union over all states of the same design component (so A1–A4 share one list).",
+  "screens": [
+    {
+      "id": "A1",
+      "name": "Welcome (inside telebirr)",
+      "route": "/welcome",
+      "designComponent": "V2Auth",
+      "designBoards": [
+        "V2Auth"
+      ],
+      "copyNamespaces": [
+        "auth"
+      ],
+      "states": {
+        "step": [
+          "telebirr",
+          "phone",
+          "phoneError",
+          "code",
+          "codeError",
+          "codeResend",
+          "profile"
+        ]
+      },
+      "linksTo": [
+        "A2",
+        "A3",
+        "A4",
+        "B1",
+        "B3",
+        "I5"
+      ]
+    },
+    {
+      "id": "A2",
+      "name": "Phone number",
+      "route": "/login/phone",
+      "designComponent": "V2Auth",
+      "designBoards": [
+        "V2AuthPhone",
+        "V2AuthPhoneError"
+      ],
+      "copyNamespaces": [
+        "auth"
+      ],
+      "states": {
+        "step": [
+          "telebirr",
+          "phone",
+          "phoneError",
+          "code",
+          "codeError",
+          "codeResend",
+          "profile"
+        ]
+      },
+      "linksTo": [
+        "A1",
+        "A3",
+        "A4",
+        "B1",
+        "B3",
+        "I5"
+      ]
+    },
+    {
+      "id": "A3",
+      "name": "Enter code",
+      "route": "/login/code",
+      "designComponent": "V2Auth",
+      "designBoards": [
+        "V2AuthCode",
+        "V2AuthCodeError",
+        "V2AuthCodeResend"
+      ],
+      "copyNamespaces": [
+        "auth"
+      ],
+      "states": {
+        "step": [
+          "telebirr",
+          "phone",
+          "phoneError",
+          "code",
+          "codeError",
+          "codeResend",
+          "profile"
+        ]
+      },
+      "linksTo": [
+        "A1",
+        "A2",
+        "A4",
+        "B1",
+        "B3",
+        "I5"
+      ]
+    },
+    {
+      "id": "A4",
+      "name": "New account",
+      "route": "/signup/profile",
+      "designComponent": "V2Auth",
+      "designBoards": [
+        "V2AuthProfile"
+      ],
+      "copyNamespaces": [
+        "auth"
+      ],
+      "states": {
+        "step": [
+          "telebirr",
+          "phone",
+          "phoneError",
+          "code",
+          "codeError",
+          "codeResend",
+          "profile"
+        ]
+      },
+      "linksTo": [
+        "A1",
+        "A2",
+        "A3",
+        "B1",
+        "B3",
+        "I5"
+      ]
+    },
+    {
+      "id": "B1",
+      "name": "Home",
+      "route": "/",
+      "designComponent": "V2Home",
+      "designBoards": [
+        "V2Home",
+        "V2HomeFirst"
+      ],
+      "copyNamespaces": [
+        "home",
+        "dropCard",
+        "common"
+      ],
+      "states": {
+        "visitor": [
+          "returning",
+          "first"
+        ]
+      },
+      "linksTo": [
+        "B2",
+        "B3",
+        "B4",
+        "C1",
+        "C2",
+        "C5",
+        "F1",
+        "G1",
+        "G2",
+        "G3",
+        "G4",
+        "H0",
+        "H1",
+        "H3"
+      ]
+    },
+    {
+      "id": "B2",
+      "name": "Story explainer",
+      "route": "/stories/:id",
+      "designComponent": "V2Story",
+      "designBoards": [
+        "V2Story"
+      ],
+      "copyNamespaces": [
+        "story"
+      ],
+      "states": {},
+      "linksTo": [
+        "B1"
+      ]
+    },
+    {
+      "id": "B3",
+      "name": "Practice",
+      "route": "/practice",
+      "designComponent": "V2Practice",
+      "designBoards": [
+        "V2Practice",
+        "V2PracticeQuiz",
+        "V2PracticeDone"
+      ],
+      "copyNamespaces": [
+        "practice"
+      ],
+      "states": {
+        "step": [
+          "watch",
+          "quiz",
+          "done"
+        ]
+      },
+      "linksTo": [
+        "B1",
+        "B3b",
+        "B4",
+        "G1"
+      ]
+    },
+    {
+      "id": "B3b",
+      "name": "Practice on the live screen",
+      "route": "/practice/live",
+      "designComponent": "LiveRoom",
+      "designBoards": [
+        "A5Practice"
+      ],
+      "copyNamespaces": [
+        "liveRoomEdgeCases",
+        "resultStates"
+      ],
+      "states": {
+        "view": [
+          "first",
+          "loading",
+          "accepted",
+          "leading",
+          "outbid",
+          "phase",
+          "final",
+          "rejected",
+          "topup",
+          "allused",
+          "daily",
+          "nearlimit",
+          "reconnect",
+          "practice",
+          "practicestart"
+        ]
+      },
+      "linksTo": [
+        "B1",
+        "I2",
+        "I3"
+      ]
+    },
+    {
+      "id": "B4",
+      "name": "Starter drop",
+      "route": "/starter",
+      "designComponent": "V2Starter",
+      "designBoards": [
+        "V2Starter"
+      ],
+      "copyNamespaces": [
+        "starter"
+      ],
+      "states": {},
+      "linksTo": [
+        "B1",
+        "C2",
+        "G6"
+      ]
+    },
+    {
+      "id": "C1",
+      "name": "Drop detail",
+      "route": "/drops/:code",
+      "designComponent": "V2Detail",
+      "designBoards": [
+        "V2Detail",
+        "V2DetailLow",
+        "V2DetailJoined",
+        "A3cLive"
+      ],
+      "copyNamespaces": [
+        "dropDetail",
+        "dropCard"
+      ],
+      "states": {
+        "balance": [
+          "ok",
+          "low",
+          "joined"
+        ]
+      },
+      "linksTo": [
+        "B1",
+        "C1b",
+        "C2",
+        "C5",
+        "F1",
+        "G6",
+        "I5"
+      ]
+    },
+    {
+      "id": "C1b",
+      "name": "Bid prices sheet",
+      "route": "/drops/:code?sheet=prices",
+      "designComponent": "A3Detail",
+      "designBoards": [
+        "A3bPrices"
+      ],
+      "copyNamespaces": [
+        "bidPricesSheet"
+      ],
+      "states": {
+        "drop": [
+          "upcoming",
+          "live"
+        ],
+        "sheet": [
+          "closed",
+          "open"
+        ]
+      },
+      "linksTo": [
+        "B1",
+        "C1",
+        "C2",
+        "F1"
+      ]
+    },
+    {
+      "id": "C2",
+      "name": "Join sheet",
+      "route": "/drops/:code/join",
+      "designComponent": "V2Join",
+      "designBoards": [
+        "V2Join",
+        "V2JoinLive",
+        "V2JoinLow",
+        "V2StarterJoin"
+      ],
+      "copyNamespaces": [
+        "join"
+      ],
+      "states": {
+        "step": [
+          "pay",
+          "live",
+          "low",
+          "starter",
+          "working",
+          "done"
+        ]
+      },
+      "linksTo": [
+        "B1",
+        "B4",
+        "C1",
+        "C3",
+        "C4",
+        "C5",
+        "F1",
+        "G1",
+        "G6"
+      ]
+    },
+    {
+      "id": "C3",
+      "name": "Joining",
+      "route": "/drops/:code/join?step=working",
+      "designComponent": "V2Join",
+      "designBoards": [
+        "V2Joining"
+      ],
+      "copyNamespaces": [
+        "join"
+      ],
+      "states": {
+        "step": [
+          "pay",
+          "live",
+          "low",
+          "starter",
+          "working",
+          "done"
+        ]
+      },
+      "linksTo": [
+        "B1",
+        "B4",
+        "C1",
+        "C4",
+        "C5",
+        "F1",
+        "G1",
+        "G6"
+      ]
+    },
+    {
+      "id": "C4",
+      "name": "You're in",
+      "route": "/drops/:code/joined",
+      "designComponent": "V2Join",
+      "designBoards": [
+        "V2Joined"
+      ],
+      "copyNamespaces": [
+        "join"
+      ],
+      "states": {
+        "step": [
+          "pay",
+          "live",
+          "low",
+          "starter",
+          "working",
+          "done"
+        ]
+      },
+      "linksTo": [
+        "B1",
+        "B4",
+        "C1",
+        "C3",
+        "C5",
+        "F1",
+        "G1",
+        "G6"
+      ]
+    },
+    {
+      "id": "C5",
+      "name": "Waiting room",
+      "route": "/drops/:code/waiting",
+      "designComponent": "V2Waiting",
+      "designBoards": [
+        "V2Waiting"
+      ],
+      "copyNamespaces": [
+        "waitingRoom"
+      ],
+      "states": {},
+      "linksTo": [
+        "B3",
+        "G2",
+        "H1"
+      ]
+    },
+    {
+      "id": "F1",
+      "name": "Live room",
+      "route": "/drops/:code/live",
+      "designComponent": "V2Live",
+      "designBoards": [
+        "V2LiveJoined",
+        "V2Live",
+        "V2LiveLeading",
+        "V2LiveLoading",
+        "V2LiveFinal",
+        "V2LiveLowBal"
+      ],
+      "copyNamespaces": [
+        "liveRoom",
+        "liveRoomEdgeCases"
+      ],
+      "states": {
+        "view": [
+          "joined",
+          "outbid",
+          "leading",
+          "loading",
+          "final",
+          "lowbal"
+        ]
+      },
+      "linksTo": [
+        "C1",
+        "G2",
+        "G5",
+        "H1"
+      ]
+    },
+    {
+      "id": "G1",
+      "name": "Drops",
+      "route": "/drops",
+      "designComponent": "V2Drops",
+      "designBoards": [
+        "V2Drops"
+      ],
+      "copyNamespaces": [
+        "drops",
+        "dropCard"
+      ],
+      "states": {},
+      "linksTo": [
+        "B1",
+        "B2",
+        "C1",
+        "C2",
+        "C5",
+        "F1",
+        "G3",
+        "H0",
+        "H1",
+        "H3"
+      ]
+    },
+    {
+      "id": "G2",
+      "name": "My drops",
+      "route": "/me/drops",
+      "designComponent": "V2MyDrops",
+      "designBoards": [
+        "V2MyDrops",
+        "V2MyDropsFinished",
+        "V2MyDropsEmpty"
+      ],
+      "copyNamespaces": [
+        "myDrops"
+      ],
+      "states": {
+        "tab": [
+          "active",
+          "finished",
+          "empty"
+        ]
+      },
+      "linksTo": [
+        "B1",
+        "B3",
+        "C2",
+        "C5",
+        "F1",
+        "G1",
+        "G3",
+        "G4",
+        "H0",
+        "H1",
+        "H2",
+        "H3",
+        "H4"
+      ]
+    },
+    {
+      "id": "G3",
+      "name": "Winners",
+      "route": "/winners",
+      "designComponent": "V2Winners",
+      "designBoards": [
+        "V2Winners"
+      ],
+      "copyNamespaces": [
+        "winners"
+      ],
+      "states": {},
+      "linksTo": [
+        "B1",
+        "G1",
+        "G5",
+        "H0",
+        "H1",
+        "H3",
+        "I2"
+      ]
+    },
+    {
+      "id": "G4",
+      "name": "Result",
+      "route": "/drops/:code/result",
+      "designComponent": "V2Result",
+      "designBoards": [
+        "V2Result",
+        "D1Won",
+        "D3Cancelled",
+        "D4NoWinner"
+      ],
+      "copyNamespaces": [
+        "result",
+        "resultStates"
+      ],
+      "states": {},
+      "linksTo": [
+        "G1",
+        "G2",
+        "G5",
+        "I5"
+      ]
+    },
+    {
+      "id": "G5",
+      "name": "Bid log",
+      "route": "/drops/:code/bids",
+      "designComponent": "A8BidLog",
+      "designBoards": [
+        "A8BidLog"
+      ],
+      "copyNamespaces": [
+        "bidLog"
+      ],
+      "states": {},
+      "linksTo": [
+        "G3",
+        "I2"
+      ]
+    },
+    {
+      "id": "G6",
+      "name": "Share sheet",
+      "route": "?sheet=share",
+      "designComponent": "V2Share",
+      "designBoards": [
+        "V2Share"
+      ],
+      "copyNamespaces": [
+        "share"
+      ],
+      "states": {},
+      "linksTo": [
+        "C1"
+      ]
+    },
+    {
+      "id": "H0",
+      "name": "Me",
+      "route": "/me",
+      "designComponent": "V2Me",
+      "designBoards": [
+        "V2Me",
+        "V2MeLanguage",
+        "V2MeStates"
+      ],
+      "copyNamespaces": [
+        "me",
+        "meSmartButton"
+      ],
+      "states": {
+        "cta": [
+          "claim",
+          "live",
+          "low",
+          "topup"
+        ],
+        "sheet": [
+          "none",
+          "language"
+        ]
+      },
+      "linksTo": [
+        "A1",
+        "B1",
+        "B2",
+        "B3",
+        "F1",
+        "G1",
+        "G2",
+        "G3",
+        "H1",
+        "H2",
+        "H3",
+        "H4",
+        "I2",
+        "I3",
+        "I4",
+        "I5"
+      ]
+    },
+    {
+      "id": "H1",
+      "name": "Wallet & top up",
+      "route": "/me/wallet",
+      "designComponent": "V2Wallet",
+      "designBoards": [
+        "V2Wallet"
+      ],
+      "copyNamespaces": [
+        "wallet"
+      ],
+      "states": {},
+      "linksTo": [
+        "B1",
+        "G1",
+        "G3",
+        "H0",
+        "H1b",
+        "H2",
+        "I3"
+      ]
+    },
+    {
+      "id": "H1b",
+      "name": "telebirr hand-over",
+      "route": "(interstitial)",
+      "designComponent": "B3Telebirr",
+      "designBoards": [
+        "B3Telebirr"
+      ],
+      "copyNamespaces": [
+        "telebirrHandover"
+      ],
+      "states": {},
+      "linksTo": []
+    },
+    {
+      "id": "H2",
+      "name": "Transactions",
+      "route": "/me/transactions",
+      "designComponent": "V2Transactions",
+      "designBoards": [
+        "V2Transactions",
+        "V2TransactionsEmpty"
+      ],
+      "copyNamespaces": [
+        "transactions"
+      ],
+      "states": {
+        "empty": [
+          "no",
+          "yes"
+        ]
+      },
+      "linksTo": [
+        "B1",
+        "G1",
+        "G3",
+        "H0",
+        "H1",
+        "I5"
+      ]
+    },
+    {
+      "id": "H3",
+      "name": "Notifications",
+      "route": "/me/notifications",
+      "designComponent": "V2Notifications",
+      "designBoards": [
+        "V2Notifications",
+        "V2NotificationsEmpty"
+      ],
+      "copyNamespaces": [
+        "notifications"
+      ],
+      "states": {
+        "empty": [
+          "no",
+          "yes"
+        ]
+      },
+      "linksTo": [
+        "B1",
+        "C5",
+        "F1",
+        "G1",
+        "G3",
+        "G4",
+        "H0",
+        "H2",
+        "H4"
+      ]
+    },
+    {
+      "id": "H4",
+      "name": "Claim: confirm name & phone",
+      "route": "/claim/:prizeId",
+      "designComponent": "E1Confirm",
+      "designBoards": [
+        "E1Confirm"
+      ],
+      "copyNamespaces": [
+        "claimConfirm"
+      ],
+      "states": {},
+      "linksTo": [
+        "G4",
+        "H5"
+      ]
+    },
+    {
+      "id": "H5",
+      "name": "Claim: we'll call you",
+      "route": "/claim/:prizeId/called",
+      "designComponent": "E2CallBack",
+      "designBoards": [
+        "E2CallBack"
+      ],
+      "copyNamespaces": [
+        "claimCallBack"
+      ],
+      "states": {},
+      "linksTo": [
+        "H4",
+        "H6"
+      ]
+    },
+    {
+      "id": "H6",
+      "name": "Prize status",
+      "route": "/claim/:prizeId/status",
+      "designComponent": "E3Status",
+      "designBoards": [
+        "E3Status"
+      ],
+      "copyNamespaces": [
+        "claimStatus"
+      ],
+      "states": {},
+      "linksTo": [
+        "B1",
+        "H4",
+        "I5"
+      ]
+    },
+    {
+      "id": "I1",
+      "name": "How it works",
+      "route": "/how-it-works",
+      "designComponent": "F3HowItWorks",
+      "designBoards": [
+        "F3HowItWorks"
+      ],
+      "copyNamespaces": [
+        "howItWorks"
+      ],
+      "states": {},
+      "linksTo": [
+        "B3b",
+        "H0"
+      ]
+    },
+    {
+      "id": "I2",
+      "name": "Fairness",
+      "route": "/fairness",
+      "designComponent": "F4Fairness",
+      "designBoards": [
+        "F4Fairness"
+      ],
+      "copyNamespaces": [
+        "fairness"
+      ],
+      "states": {},
+      "linksTo": [
+        "G5",
+        "H0"
+      ]
+    },
+    {
+      "id": "I3",
+      "name": "My limits",
+      "route": "/me/limits",
+      "designComponent": "F5Limits",
+      "designBoards": [
+        "F5Limits"
+      ],
+      "copyNamespaces": [
+        "limits"
+      ],
+      "states": {},
+      "linksTo": []
+    },
+    {
+      "id": "I4",
+      "name": "Reality check",
+      "route": "(interrupt)",
+      "designComponent": "F7RealityCheck",
+      "designBoards": [
+        "F7RealityCheck"
+      ],
+      "copyNamespaces": [
+        "realityCheck"
+      ],
+      "states": {},
+      "linksTo": []
+    },
+    {
+      "id": "I5",
+      "name": "Help & support",
+      "route": "/help",
+      "designComponent": "F6Help",
+      "designBoards": [
+        "F6Help"
+      ],
+      "copyNamespaces": [
+        "help"
+      ],
+      "states": {},
+      "linksTo": [
+        "H0"
+      ]
+    }
+  ]
+}
