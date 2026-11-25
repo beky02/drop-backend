@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.12.1
+  version: 0.12.2
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -58,9 +58,12 @@ info:
       other failure (a timeout, a gateway error without a problem body) may have used it: log in again.
     - Any authenticated endpoint returns 401 `UNAUTHENTICATED` for a missing, expired or revoked token, and
       403 `FORBIDDEN` when the account is suspended or closed. Sessions also end 30 days after login.
-    - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy.
-      Nothing was changed, except where the operation says so (top-ups, webhooks): retry after that delay with the
-      same Idempotency-Key. Other unexpected errors are 500 `INTERNAL`.
+    - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy, also
+      while it can't reach its database for a moment (a database failover, or every connection busy). Nothing was
+      changed, except where the operation says so (top-ups, webhooks): retry after that delay with the same
+      Idempotency-Key. Other unexpected errors are 500 `INTERNAL`. That includes a database connection lost while
+      a change was being saved: the change may or may not have been saved, as when a response is lost, so retry
+      with the same Idempotency-Key.
     - Rate limits: over a limit → 429 `RATE_LIMITED` with `Retry-After` (whole seconds, at least 1). Nothing
       was changed or stored: retry after that delay with the same Idempotency-Key. Limited routes: bids (per
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never

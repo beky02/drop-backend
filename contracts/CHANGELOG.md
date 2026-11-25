@@ -1,5 +1,22 @@
 # Contract changelog
 
+## 0.12.2 — 2026-11-25
+Patch bump (README rule: not breaking). B12 (plan D5): wording of the 503 rule. No route, schema or header changed.
+**Frontend:** this version may be synced. Nothing to change. **Coming from 0.5.0** (the last sync): read 0.6.0 to
+0.12.2, and where two entries differ the newer wins.
+
+**Changed (same statuses, same retry rule)**
+- **Any operation, 503:** a request that can't reach the database for a moment (a database failover, or every
+  database connection busy) now answers 503 `INTERNAL` with `Retry-After`, like any other brief overload. Before
+  0.12.2 it answered 500 `INTERNAL`, and when every connection was busy it first waited up to 30 s. As with every
+  503, nothing was changed: retry after the delay with the same Idempotency-Key.
+- **Any operation, 500:** a database connection lost while a change was being saved still answers 500 `INTERNAL`:
+  the change may or may not have been saved, as when a response is lost. Retry with the same Idempotency-Key, which
+  returns the stored response if it was saved. **Frontend:** nothing to change (`POST /auth/refresh` keeps its own
+  rule: after a 500, log in again).
+
+No `ErrorCode` added. No golden CSV changed. No WebSocket message changed.
+
 ## 0.12.1 — 2026-11-24
 Patch bump (README rule: not breaking). B09l: wording only. No route, schema, status or header changed.
 **Frontend:** this version may be synced. Nothing to change. **Coming from 0.5.0** (the last sync): read 0.6.0 to
