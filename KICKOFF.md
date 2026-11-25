@@ -124,7 +124,10 @@ drop-backend/
 | B09j | A JSON body the server can't read: one declared answer, UTF-8 only (from B09h's review R-11) | B09h |
 | B10 | Awards + claims (call desk), notifications (SMS/push), share links | B07 |
 | B11 | Public log CSV + daily root hash + `tools/verify_hash_chain.py`; support cases; admin reports | B07 |
-| B12 | Hardening: load test (20k viewers, 200 bids/s), chaos (kill engine, failover), security review, observability dashboards | all |
+| B12 | Hardening: load test (20k viewers, 200 bids/s), chaos (kill engine, failover, Redis, a gateway), the ingress and the B04/B05 launch blockers, runbooks (D1 = A: the rest is B12a–c) | all |
+| B12a | Observability: OpenTelemetry metrics, dashboards and the TDD §10.2 alerts, the outbox and notifications purge (a pilot blocker) | B12 |
+| B12b | Security after B12: the gateway's column role, the deferred rate-limit items, Redis TLS and credentials, admin and secrets checklists | B12 |
+| B12c | Money and capacity after B12: the bid/refund/deadline triggers, a batched cancel if S4 needs it, the ETB 2,000 ceiling | B12 |
 
 ## 7. Definition of done (every task)
 - Acceptance criteria in the spec each map to at least one test (listed in `plan.md`).
