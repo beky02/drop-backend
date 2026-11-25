@@ -24,20 +24,23 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 25 Nov 2026, main `26f3677`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
+Updated 25 Nov 2026, main after B18's merge (`task/B18` at `c41e52f` onto `26f3677`). Order from the
+[V2 joint plan](../v2-joint-plan.md) §5, with the owner's gate task first (25 Nov 2026, through `/pm`: "Yes, next").
 
-- **In flight:** [B18](B18/spec.md) part A — planning on `task/B18`: `/config`, CORS, `X-Server-Time`, the 001/006 tidy,
-  B17's drift-CLI test, contract 0.13.1 (M, ~2 h + gates; `make perf AB=main`).
-- **Next:** B18a — paid bids only (request 018), contract 0.13.2 (spec written at B18's close). Split from B18 at its
-  gate (G1, the owner, 25 Nov 2026); demo blocker with B18.
-- **Then:** M1 [B16](B16/spec.md) phone login (L, split at scope; after B17a) → [B16a](B16a/spec.md) →
-  [B16b](B16b/spec.md); M2 [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md), one at a time (`make perf AB=main`).
-- **Alongside, own session:** [B17a](B17a/spec.md) — ADR-018–021 drafts, ADR-016 and ADR-013 amended, `docs/decisions/`
-  only: no file shared with B18 (B18a amends ADR-009). Blocks B16 and B26. One `make verify` at a time.
-- **Your asks:** start B17a (the split you approved); CLAUDE.md's
-  wording for rules 5, 9, 11 (BACKLOG §3); the AfroMessage account and sender ID → B16b; O13's blocked words → B16.
-- **Owed before launch:** BACKLOG §3 — CLAUDE.md's wording before the demo; B09l perf before paid bidding; B12's chaos
-  rerun, runbook review, load at size, the 200 bids/s call; safer play again before real money; B16 D1/D4; B21's knee.
+- **In flight:** none ([B18](B18/spec.md) closed, the owner's merge next)
+- **Next:** [B13b](B13b/spec.md) — the change-scoped gate: static steps, fast tests, the DB tests related to the diff,
+  perf only on perf paths (M, ~2 h + gates). The owner's word: every later task runs it.
+- **Then:** [B18a](B18a/spec.md) — paid bids only (018), contract 0.13.2, demo blocker; M1 [B16](B16/spec.md) phone
+  login (after B17a) → [B16a](B16a/spec.md) → [B16b](B16b/spec.md); M2 [B19](B19/spec.md) → [B26](B26/spec.md) →
+  [B20](B20/spec.md) → [B21](B21/spec.md), one at a time.
+- **Alongside, own session:** [B17a](B17a/spec.md) — ADR-018–021, ADR-016 and ADR-013, `docs/decisions/` only: no file
+  shared with B13b (B18a amends ADR-009, not in B17a's list). Blocks B16 and B26. Never two gate runs at once.
+- **Your asks:** merge `task/B18`; B13b's D1–D4 at its plan gate (how tests are picked, when the full `make verify`
+  runs); start B17a; CLAUDE.md's wording for rules 5, 9 (with B18a), 11; the AfroMessage account → B16b; O13's
+  blocked words → B16.
+- **Owed before launch:** BACKLOG §3 — B18's full `make verify` and CLAUDE.md's wording before the demo; B18's HTTP
+  perf A/B and B21's knee before the pilot; B09l perf before paid bidding; B12's chaos rerun, runbook review, load at
+  size, the 200 bids/s call; safer play again before real money; B16 D1/D4.
 - **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's V5 / V5a → B21 / B26, V14 → B25's and B26's
   admin-create patches; Ethio Telecom and telebirr → the parked phase-2 tasks, and safer play (P5).
 

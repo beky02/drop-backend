@@ -71,7 +71,19 @@ default drop terms in settings, dev placeholders refused in deployments, an exac
 
 ## Criteria ↔ evidence
 
-_(filled in after the gates)_
+All in the change-scoped gate on `c41e52f` (below), green.
+
+| # | Criterion | Evidence |
+|---|---|---|
+| AC1 | `/config`'s body and where each value comes from | `test_b18_responses_match_contract.py::test_config_matches_contract` (200 and 304 against the 0.13.1 schema and headers); `test_config_api.py::test_config_reads_settings_and_flags`, `::test_flags_follow_the_table`, `::test_the_last_flags_on_a_database_blip`; `test_client_config.py::test_defaults_are_todays_terms`, `::test_body_from_settings`, `::test_telebirr_login_and_demo_money_follow_the_deployment` |
+| AC2 | Caching, ETag, 304, Authorization ignored | `test_config_api.py::test_cache_headers_and_etag`, `::test_if_none_match`, `::test_authorization_is_ignored`; `test_client_config.py::test_if_none_match`, `::test_the_body_is_canonical_json_with_a_strong_etag`; `test_api_headers.py::test_cacheable_answers_vary_on_origin` (an error is `no-store`) |
+| AC3 | Start-up checks | `test_schedule.py::test_phases_without_a_safety_stop`, `::test_phase_kinds`; `test_schedule_props.py::test_no_safety_stop_is_the_same_rules_without_it`; `test_client_config.py::test_settings_refuse_bad_values` (18 cases), `::test_a_safety_stop_is_not_checked`, `::test_default_drop_terms_from_the_environment`, `::test_production_refuses_placeholders` (staging and production, 16 cases each); `test_shared_basics.py::test_staging_guards`; `test_text_rules.py` (45) |
+| AC4 | CORS | `test_api_headers.py::test_cors_allowlisted_origin`, `::test_cors_preflight`, `::test_cors_other_origin`, `::test_cors_on_problem_answers` (401, a guard's 404, 422, 500, 503 + Retry-After), `::test_no_cors_by_default`, `::test_a_preflight_never_skips_the_guards` (5); `test_client_config.py::test_cors_origins_refused` (11), `::test_cors_origins_without_a_default_port`, `::test_cors_origins_parsed`; `test_b18…::test_cors_rules_match_the_contract` |
+| AC5 | `X-Server-Time` everywhere, no query, the sampler | `test_api_headers.py::test_server_time_on_every_answer`, `::test_server_time_follows_the_db_clock_estimate` (injected clocks: no B13a entry); `test_config_api.py::test_no_query_per_answer` (no statement in 20 answers), `::test_the_api_samples_the_db_clock` (listed as a `server` bound), `::test_the_process_samples_at_start`, `::test_if_none_match` (a 304 carries it); `test_api_startup.py::test_lifespan_builds_resources_and_closes_them` (the process's own resources sample) |
+| AC6 | Contract 0.13.1 | `test_b17_v2_contract.py` (C1, C27, C45, C50), `::test_changelog_lists_every_mark`; `test_b18…::test_shared_auth_responses`, `::test_ws_base_declares_type`, `::test_b18s_marks_are_gone`; `test_contract_valid.py::test_app_version_matches_contract`; `make openapi`: drift OK |
+| AC7 | The drift CLI's exit codes | `test_contract_drift_cli.py::test_cli_exit_codes` |
+| AC8 | The ingress serves `/v1/config` | `tests/ingress/test_ingress.py::test_public_prefixes_reach_the_api[GET-/v1/config]` |
+| AC9 | `SAFER_PLAY_ENABLED` off, `/config` its only reader | `test_client_config.py::test_safer_play_is_off_by_default`, `::test_only_config_reads_safer_play` |
 
 ## Deviations from the plan
 
@@ -91,7 +103,49 @@ _(filled in after the gates)_
 
 ## Gates
 
-_(filled in after the gates)_
+**The full `make verify` and `make perf AB=main` were not run, at the owner's word** (through `/pm`, 25 Nov 2026:
+"test should be related to task description and the changes. we should not run the same test for every task",
+about 15 minutes for testing). A full `make verify` started at 23:09 was stopped at its pytest step, before any
+test ran. In its place, the change-scoped gate, on AC power, on `c41e52f`: a session script (not in the repo; B13b
+makes it a `make` target) that ran every step below, the commands as in `tools/gate.py`, the DB tests as one
+pytest run with the files listed after the table:
+
+| Step | Result | Time |
+|---|---|---|
+| ruff, ruff format | clean (687 files) | < 1 s |
+| mypy (app, tools, tests, migrations/env.py) | no issues | 1 s |
+| import-linter | 6 contracts kept | < 1 s |
+| contract drift (`make openapi`) | OK (17 operations still marked) | 1 s |
+| bandit | clean | 1 s |
+| pip-audit | no known vulnerabilities | 26 s |
+| `make golden` | unchanged | < 1 s |
+| `make check` | 2,760 passed, 1 skipped, 17 xfailed | 59 s |
+| every non-slow test as verify runs it (500 property examples, coverage) | green; app/core coverage 100 % | 176 s |
+| DB, Docker and nginx tests related to the diff | 1,167: 1,149 passed, 18 skipped or xfail (the marked operations), 0 failed | 601 s |
+| **Total** | **green** | **≈ 14.4 min** |
+
+The related DB tests: all of `tests/contract` (the contract changed under every response check), `tests/ingress`
+(the template), `tests/meta` (the timing scan changed); in `tests/integration` the `/config` and lifespan tests, the
+files that assert Cache-Control, Vary, Retry-After or X-Request-ID (the rewritten response-headers middleware is on
+every answer), the bid, webhook and statement-count files (the new autouse flag-cache fixture, a stray clock
+query), admin create and join (the changed `validate_phases`, `AppResources`), the PII log test; in
+`tests/concurrency` the three that assert Retry-After through the same middleware. Not run: the rest of
+`tests/integration` and `tests/concurrency`, `tests/smoke`, load, chaos.
+
+**Perf:** no file on `task/B18` is in CLAUDE.md's perf paths, so no A/B. The owner had the perf tests that pass
+through the new middleware run once, without coverage, on this tree (`pytest -p no:cov`, 23:28, AC power, 1-minute
+load 3.6 at the start and 6.9 at the end, 35 s). All three passed. For comparison, the last `make perf AB=main`
+(B12's `6cb1ffa`, load 3–4, 4 runs of main and the tree):
+
+| Test | B18 (`c41e52f`) | main in that A/B |
+|---|---|---|
+| `test_bid_http_p95_reported` (50 bids/s, 526 bids; bound 150 ms) | p50 24.9, p95 72.8, p99 125.0 ms | p50 25.6–27.8, p95 51.4–210.0, p99 107.5–368.6 ms |
+| `test_honest_bid_accepted_under_a_replay_flood` | honest bid 31.5 ms | 34.7–36.9 ms |
+| `test_honest_bid_accepted_under_a_forged_flood` | honest bid 52.1 ms | 47.2–49.9 ms |
+
+Inside main's own spread, so no run on main was needed. One run under a load near 4 can't show a change this small
+(one monotonic read and one header per answer); it only shows nothing gross. Not run: the DB-only bid p95, the
+engine, gateway, wallet-wait and reconcile perf tests (the middleware isn't in front of them).
 
 ## Reviews
 
@@ -115,8 +169,34 @@ All three on `67e11da`, before `make verify`; the fixes are `81d1539` and `650f7
   the dev origins, four text fixes; B17: ajv `strict` needs the four mark keywords registered (CHANGELOG), and
   `handleChangeableAt`'s prose said B16 (B22). Checked: 0.13.1 is a patch; openapi-typescript 7.13.0 reads `$ref`
   with a sibling `description`; 006 compiles under the frontend's ajv.
-- **Re-reads of the fixes:** _(below)_
+- **Re-reads of the fixes** (each reviewer re-read its own on `650f71f`): contract-keeper — all 4 MAJORs closed,
+  two text nits; security-privacy — every finding closed (M4's 503; its stampede left as a nit), three nits;
+  concurrency-clock — all 9 closed, two nits. Those seven nits are fixed in `c41e52f`, which no reviewer re-read
+  (BACKLOG §1). B17's `63ecf55` and `e93c3bb` were re-read by both (BACKLOG §1's B17 row closes).
 
 ## Follow-ups
 
-_(filled in at close)_
+- **B18a** (next, G1): paid bids only (request 018), contract 0.13.2, `make perf AB=main`, ledger-money and
+  contract-keeper; CLAUDE.md rule 9's wording. Its spec must say what "the admin flags route refuses
+  `FREE_TOKENS_ENABLED`" means: no admin flags route exists (`feature_flags` is written by the migrator only).
+- **B12b:** CORS headers on the ingress's own answers (400, 403, 404, 413, 429: an exact `map $http_origin` from the
+  same list, `add_header … always` in `problem.conf`, `Vary: Origin`) — security M6 — before any deployment where
+  the mini-app's origin differs from the API's (the contract says they lack them today).
+- **B19:** `/drops/by-code/{code}` joins the anonymous cacheable reads (`_PUBLIC_DROP_READ`; today it would be
+  `no-store`, which fails safe); give the anonymous drop reads' errors `no-store` (a 404 is heuristically
+  cacheable; older than B18).
+- **B21 (or the next task that changes `modules/live`):** one `sample_db_clock(engine, within_s)` in live's interface
+  for the gateway and the API (today the API has a copy): the gateway's warms up with `SELECT 1` (its timed read
+  pays the prepare) and has no time bound. `Config.bid`'s `x-pending` (the ceiling).
+- **B23:** `Config.links.shareHost`'s `x-pending` (the share page).
+- **B26:** "Last call" into `DEFAULT_DROP_PHASES` (`Config.defaultDrop`'s `x-pending`), `validate_phase_kinds` into
+  admin create, `validate_phases(…, None)` everywhere, and an upper cap on `fromS` / `resetS` once the safety stop
+  is gone.
+- **B16:** verify's `code` needs route-specific redaction (an existing BACKLOG row): its spec's PII test should post a
+  known code and assert it is in no log line and no stored key row (security, on B17's `63ecf55`).
+- **B25 (the owner's call):** postpone has no cap on how often or how far ahead, and entries are never refunded; a
+  cap or a refund window after N days? Does cancel's creator rule apply to postpone? (security, on `63ecf55`)
+- **B12c or later:** `/config` under a saturated pool: each request still waits up to `DB_POOL_TIMEOUT_S` before
+  the last flags; a single-flight refill would spare the pool (security M4's nit).
+- **V14 / the owner:** the admin console reads `/config` from the public address (the contract says so); serving it
+  on the admin surface too would change ADR-017's "admin serves `/admin/*` only".
