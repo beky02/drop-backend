@@ -8,14 +8,20 @@ from __future__ import annotations
 
 import ipaddress
 import math
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import ClassVar, Final, Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.requests import HTTPConnection
+
+from app.core.clock import DEFAULT_PHASES, Phase
+from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM, validate_ladder_santim
+from app.core.money import Santim
+from app.core.schedule import validate_phase_kinds, validate_phases
 
 Env = Literal["dev", "test", "staging", "production"]
 
@@ -31,6 +37,59 @@ def _is_dev_key(path: Path) -> bool:
 
 
 NOTIFY_LEASE_MARGIN_S: Final = 10  # B10: a send pass ends this long before its leases run out
+
+# B18 (G5): an exact browser origin as a browser sends it: lower-case http(s), a host, an optional port
+_ORIGIN: Final = re.compile(r"(https?)://([a-z0-9-]+(?:\.[a-z0-9-]+)*|\[[0-9a-f:]+\])(?::[0-9]{1,5})?")
+_HOST: Final = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::[0-9]{1,5})?")  # B18 (G4): host[:port], no scheme
+_DEFAULT_PORTS: Final = (("https", 443), ("http", 80))  # a browser never sends these in an Origin
+_SUPPORT_NUMBER: Final = re.compile(r"\+?[0-9]{3,15}")  # B18: E.164 or a short code, digits only
+
+
+PhaseKind = Literal["WARMUP", "HEATING", "HOT", "FINAL", "LAST"]  # `core.schedule.PHASE_KINDS`
+_TODAYS_KINDS: Final[tuple[PhaseKind, ...]] = ("WARMUP", "HEATING", "HOT", "FINAL")
+
+
+class DefaultPhase(BaseModel):
+    """One phase of the default drop terms (B18, G3): `GET /config` `defaultDrop.phases[]`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+
+    from_s: int
+    reset_s: int
+    kind: PhaseKind
+
+
+# Today's four phases (TDD §5.1, `core.clock.DEFAULT_PHASES`) with their kinds. "Last call" (LAST, 0:10 from
+# 60 min) needs B26's 10 s minimum reset, so it joins the defaults with B26.
+DEFAULT_DROP_PHASES: Final[tuple[DefaultPhase, ...]] = tuple(
+    DefaultPhase(from_s=p.from_s, reset_s=p.reset_s, kind=kind)
+    for p, kind in zip(DEFAULT_PHASES, _TODAYS_KINDS, strict=True)
+)
+
+
+def _reachable(host: str | None) -> bool:
+    """B18 (security review M2): a host a phone on the internet can reach: not `localhost`, not a name under a
+    local-only suffix, not a loopback, private, link-local, reserved or unspecified IP literal."""
+    if not host:
+        return False
+    name = host.lower().strip("[]")
+    if name == "localhost" or name.endswith((".localhost", ".local", ".internal", ".home.arpa")):
+        return False
+    try:
+        return ipaddress.ip_address(name).is_global
+    except ValueError:
+        return True  # a name, not an IP literal
+
+
+def _url_ok(url: str, *, https_only: bool) -> bool:
+    parts = urlsplit(url)
+    schemes = ("https",) if https_only else ("http", "https")
+    return (
+        parts.scheme in schemes
+        and bool(parts.hostname)
+        and parts.username is None
+        and not any(c.isspace() for c in url)
+    )
 
 
 class Settings(BaseSettings):
@@ -103,6 +162,43 @@ class Settings(BaseSettings):
 
     support_phone: str = ""
     public_miniapp_base_url: str = "http://localhost:3000"
+
+    # B18 `GET /config` (contract 0.13.1). Dev placeholders below; staging and production refuse them
+    # (the real values are set per deployment before the pilot, G4). Nothing personal: one body for everyone.
+    # G2: safer play (limits, breaks, self-exclusion, the reality check), off in phase 1 (O20, ADR-021). Only
+    # GET /config reads it (`flags.saferPlay`); B20 wires join, bid and the production guard to it.
+    safer_play_enabled: bool = False
+    # G5: the exact origins a browser may call this process from (CORS), comma-separated, e.g.
+    # "https://app.drop.et". Empty (the default): no CORS headers at all. No wildcard and no credentials
+    # (the API takes a Bearer header). One allowlist per process (ADR-017): the public process gets the
+    # mini-app's origin (and the console's, if it calls the public address); the admin process the console's.
+    cors_origins: str = ""
+    # G6: how often the API process re-reads the database clock for `X-Server-Time` (display only, like the
+    # gateway's `serverTime`; GATEWAY_CLOCK_SYNC_S there)
+    api_clock_sync_s: float = Field(default=10.0, ge=0.1, le=600)
+    terms_url_am: str = "http://localhost:3000/legal/terms?lang=am"
+    terms_url_en: str = "http://localhost:3000/legal/terms?lang=en"
+    privacy_url_am: str = "http://localhost:3000/legal/privacy?lang=am"
+    privacy_url_en: str = "http://localhost:3000/legal/privacy?lang=en"
+    support_calls_from: str = ""  # the number the claims desk calls winners from (`support.callsFrom`)
+    support_chat_url: str | None = None
+    web_host: str = "localhost:3000"  # the app's host: links are https://<web host>/drop?code=
+    share_host: str = "localhost:3000"  # the share page's host (B23: https://<share host>/d/<code>)
+    min_app_build: int = Field(default=0, ge=0)  # a cached app build below it reloads
+    # The phone login's numbers, served by GET /config; B16 enforces them (O10: 3 wrong tries, a 10 min lock)
+    otp_code_ttl_s: int = Field(default=300, ge=60, le=900)
+    otp_resend_after_s: int = Field(default=60, ge=10, le=600)
+    otp_max_tries: int = Field(default=3, ge=1, le=10)
+    otp_lockout_s: int = Field(default=600, ge=60, le=86_400)
+    # Served by GET /config; B21 enforces them (a bid decided within the ceiling or 503; client pings)
+    bid_decision_ceiling_ms: int = Field(default=3000, ge=500, le=30_000)
+    live_min_ping_interval_ms: int = Field(default=2000, ge=500, le=60_000)
+    # G3: the default drop terms (what the admin console's create form starts from), checked at start-up with
+    # the admin guardrails minus the safety stop. Env: JSON, e.g. DEFAULT_DROP_LADDER_SANTIM='[200,300]',
+    # DEFAULT_DROP_PHASES='[{"from_s":0,"reset_s":300,"kind":"FINAL"}]'.
+    default_drop_entry_fee_santim: int = Field(default=DEFAULT_ENTRY_FEE_SANTIM, ge=0)  # ETB 10 (O42)
+    default_drop_ladder_santim: tuple[int, ...] = DEFAULT_LADDER_SANTIM
+    default_drop_phases: tuple[DefaultPhase, ...] = DEFAULT_DROP_PHASES
 
     log_level: str = "INFO"
     log_json: bool = True
@@ -336,7 +432,89 @@ class Settings(BaseSettings):
             sink = urlsplit(self.sms_sink_url)
             if sink.scheme != "https" and sink.hostname not in ("localhost", "127.0.0.1", "::1"):
                 raise ValueError("SMS_SINK_URL must be https or on this host outside dev and test")
+        self._client_config_guards()  # B18, after the older guards (so their errors come first)
         return self
+
+    def _client_config_guards(self) -> None:
+        """B18: what `GET /config` serves and the CORS allowlist, checked at start-up (G3, G4, G5)."""
+        deployed = self.drop_env in ("staging", "production")
+        for origin in self.cors_origin_list:
+            if not _ORIGIN.fullmatch(origin):
+                raise ValueError(
+                    "CORS_ORIGINS entries must be exact origins (lower-case http(s)://host[:port], no "
+                    f"path, no wildcard): {origin!r}"
+                )
+            parts = urlsplit(origin)
+            if (parts.scheme, parts.port) in _DEFAULT_PORTS:
+                raise ValueError(f"CORS_ORIGINS entries must leave out the default port: {origin!r}")
+            if deployed and not origin.startswith("https://"):
+                raise ValueError(f"CORS_ORIGINS must be https in {self.drop_env}: {origin!r}")
+            if deployed and not _reachable(parts.hostname):
+                raise ValueError(f"CORS_ORIGINS must not be a local or private host in {self.drop_env}")
+        urls = {
+            "terms_url_am": self.terms_url_am,
+            "terms_url_en": self.terms_url_en,
+            "privacy_url_am": self.privacy_url_am,
+            "privacy_url_en": self.privacy_url_en,
+        }
+        if self.support_chat_url is not None:
+            urls["support_chat_url"] = self.support_chat_url
+        for name, url in urls.items():
+            if not _url_ok(url, https_only=deployed):
+                raise ValueError(f"{name.upper()} must be an {'https' if deployed else 'http(s)'} URL")
+        for name in ("web_host", "share_host"):
+            if not _HOST.fullmatch(getattr(self, name)):
+                raise ValueError(f"{name.upper()} must be a lower-case host[:port] (no scheme, no path)")
+        if self.otp_resend_after_s >= self.otp_code_ttl_s:
+            raise ValueError("OTP_RESEND_AFTER_S must be shorter than OTP_CODE_TTL_S")
+        self._default_drop_guards()
+        if deployed:
+            # G4: the dev placeholders never reach a deployment
+            for name in (
+                "consent_version",
+                *urls,
+                "support_phone",
+                "support_calls_from",
+                "web_host",
+                "share_host",
+            ):
+                if name not in self.model_fields_set or not getattr(self, name):
+                    raise ValueError(f"{name.upper()} must be set explicitly in {self.drop_env}")
+            for name in ("web_host", "share_host"):
+                if not _reachable(getattr(self, name).split(":")[0]):
+                    raise ValueError(f"{name.upper()} must not be a local host in {self.drop_env}")
+            for name, url in urls.items():
+                if not _reachable(urlsplit(url).hostname):
+                    raise ValueError(f"{name.upper()} must not be a local or private host in {self.drop_env}")
+            for name in ("support_phone", "support_calls_from"):
+                if not _SUPPORT_NUMBER.fullmatch(getattr(self, name)):
+                    raise ValueError(f"{name.upper()} must be + and digits in {self.drop_env}")
+            if urlsplit(self.share_url_template).netloc != self.web_host:
+                raise ValueError("SHARE_URL_TEMPLATE must link to WEB_HOST")
+
+    def _default_drop_guards(self) -> None:
+        """G3: the admin guardrails (`core.fees`, `core.schedule`) minus the safety stop, and the kinds."""
+        try:
+            ladder = validate_ladder_santim(
+                [Santim(fee) for fee in self.default_drop_ladder_santim],
+                Santim(self.default_drop_entry_fee_santim),
+            )
+        except ValueError as exc:
+            raise ValueError(f"DEFAULT_DROP_LADDER_SANTIM / _ENTRY_FEE_SANTIM: {exc}") from None
+        if ladder != "OK":
+            raise ValueError(f"the default drop terms break a fee guardrail: {ladder}")
+        phases = tuple(Phase(p.from_s, p.reset_s) for p in self.default_drop_phases)
+        check, index = validate_phases(phases, None)
+        if check != "OK":
+            raise ValueError(f"DEFAULT_DROP_PHASES break a phase guardrail: {check} (phase {index})")
+        kinds = validate_phase_kinds([p.kind for p in self.default_drop_phases])
+        if kinds != "OK":
+            raise ValueError(f"DEFAULT_DROP_PHASES break the phase-kind rule: {kinds}")
+
+    @property
+    def cors_origin_list(self) -> tuple[str, ...]:
+        """`CORS_ORIGINS` split on commas, blanks dropped."""
+        return tuple(o.strip() for o in self.cors_origins.split(",") if o.strip())
 
     @property
     def validate_outgoing(self) -> bool:

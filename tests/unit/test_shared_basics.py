@@ -87,6 +87,19 @@ def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(  # B08: the gateway's read-only role, on the primary
         "GATEWAY_DATABASE_URL", "postgresql+asyncpg://drop_readonly:s3cret@db-primary.internal:5432/drop"
     )
+    b18_deployment(monkeypatch, web_host="miniapp.drop.et")
+
+
+def b18_deployment(monkeypatch: pytest.MonkeyPatch, *, web_host: str) -> None:
+    """B18 (G4): what GET /config serves, set for a deployment (no dev placeholder)."""
+    monkeypatch.setenv("CONSENT_VERSION", "2026-11-19")
+    for name, page in (("TERMS", "terms"), ("PRIVACY", "privacy")):
+        for lang in ("am", "en"):
+            monkeypatch.setenv(f"{name}_URL_{lang.upper()}", f"https://drop.et/legal/{page}?lang={lang}")
+    monkeypatch.setenv("SUPPORT_PHONE", "+251911000000")
+    monkeypatch.setenv("SUPPORT_CALLS_FROM", "+251911000001")
+    monkeypatch.setenv("WEB_HOST", web_host)
+    monkeypatch.setenv("SHARE_HOST", "s.drop.et")
 
 
 def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -182,6 +195,30 @@ def test_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValidationError, match="SMS_SINK_URL must be https"):
         Settings(_env_file=None)
     monkeypatch.setenv("SMS_SINK_URL", "https://sms-sink.staging.internal")
+    # B18 (G4): GET /config's dev placeholders never reach a deployment
+    with pytest.raises(ValidationError, match="TERMS_URL_AM must be an https URL"):
+        Settings(_env_file=None)
+    for name in ("TERMS_URL_AM", "TERMS_URL_EN", "PRIVACY_URL_AM", "PRIVACY_URL_EN"):
+        monkeypatch.setenv(name, "https://drop.et/legal")
+    with pytest.raises(ValidationError, match="CONSENT_VERSION must be set explicitly in staging"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("CONSENT_VERSION", "2026-11-19")
+    with pytest.raises(ValidationError, match="SUPPORT_PHONE must be set explicitly in staging"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("SUPPORT_PHONE", "+251911000000")
+    with pytest.raises(ValidationError, match="SUPPORT_CALLS_FROM must be set explicitly in staging"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("SUPPORT_CALLS_FROM", "+251911000001")
+    with pytest.raises(ValidationError, match="WEB_HOST must be set explicitly in staging"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("WEB_HOST", "localhost:3000")
+    monkeypatch.setenv("SHARE_HOST", "s.staging.drop.et")
+    with pytest.raises(ValidationError, match="WEB_HOST must not be a local host in staging"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("WEB_HOST", "app.staging.drop.et")
+    with pytest.raises(ValidationError, match="SHARE_URL_TEMPLATE must link to WEB_HOST"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("WEB_HOST", "staging.miniapp.drop.et")
     assert Settings(_env_file=None).telebirr_mode == "mock"
     monkeypatch.setenv("JWT_PRIVATE_KEY_PATH", "./tools/keys/dev_es256.pem")
     with pytest.raises(ValidationError, match="must not point at tools/keys/ in staging"):

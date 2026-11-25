@@ -1,0 +1,287 @@
+"""B18: what `GET /config` serves and the settings behind it, checked at start-up (plan AC1, AC3, AC9).
+
+No database: `config_body` takes the two flags as arguments, and `Settings` is built from keyword arguments.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from app.core.text_rules import CLAIM_NAME_RULE, HANDLE_RULE
+from app.modules.client_config.service import config_body, encode, etag_of, not_modified
+from app.shared.config import DEFAULT_DROP_PHASES, Settings
+from tests.conftest import ROOT
+
+
+def _settings(**overrides: Any) -> Settings:
+    return Settings(_env_file=None, **overrides)
+
+
+def test_defaults_are_todays_terms() -> None:
+    """G3: entry ETB 10 (O42), today's ladder (ETB 2–40), today's four phases with their kinds."""
+    body = config_body(_settings(), topup=False, paid_bidding=False)
+    assert body["defaultDrop"] == {
+        "entryFeeSantim": 1000,
+        "ladderSantim": [200, 300, 500, 800, 1000, 1500, 2000, 2500, 3000, 4000],
+        "phases": [
+            {"fromS": 0, "resetS": 300, "kind": "WARMUP"},
+            {"fromS": 1200, "resetS": 180, "kind": "HEATING"},
+            {"fromS": 2100, "resetS": 60, "kind": "HOT"},
+            {"fromS": 2700, "resetS": 30, "kind": "FINAL"},
+        ],
+        "maxSpendSantim": 16_800,  # ETB 10 + ETB 158
+    }
+
+
+def test_body_from_settings() -> None:
+    settings = _settings(
+        consent_version="2026-12-01",
+        terms_url_en="https://drop.et/terms",
+        support_phone="+251911000000",
+        support_calls_from="+251911000001",
+        support_chat_url="https://t.me/drop_support",
+        web_host="app.drop.et",
+        share_host="s.drop.et",
+        min_app_build=42,
+        otp_code_ttl_s=240,
+        safer_play_enabled=True,
+    )
+    body = config_body(settings, topup=True, paid_bidding=False)
+    assert body["flags"] == {
+        "otpLogin": False,  # until B16 serves it
+        "telebirrLogin": False,  # mock telebirr: phase 1
+        "topup": True,
+        "paidBidding": False,
+        "saferPlay": True,
+    }
+    assert body["money"] == {"demo": True}
+    assert body["consent"]["currentVersion"] == "2026-12-01"
+    assert body["consent"]["termsUrl"]["en"] == "https://drop.et/terms"
+    assert body["support"] == {
+        "phone": "+251911000000",
+        "callsFrom": "+251911000001",
+        "chatUrl": "https://t.me/drop_support",
+    }
+    assert body["links"] == {"webHost": "app.drop.et", "shareHost": "s.drop.et"}
+    assert body["minAppBuild"] == 42
+    assert body["otp"] == {
+        "codeLength": 6,
+        "ttlS": 240,
+        "resendAfterS": 60,
+        "maxTries": 3,
+        "lockoutS": 600,
+        "voice": False,
+    }
+    assert body["handle"] == {"minLength": 3, "maxLength": 16, "pattern": HANDLE_RULE.pattern}
+    assert body["claimName"] == {"minLength": 3, "maxLength": 60, "pattern": CLAIM_NAME_RULE.pattern}
+    assert body["bid"] == {"decisionCeilingMs": 3000} and body["live"] == {"minPingIntervalMs": 2000}
+    assert body["phone"] == {"countryCode": "+251", "nationalLength": 9, "leadingDigits": ["9", "7"]}
+
+
+def test_telebirr_login_and_demo_money_follow_the_deployment() -> None:
+    real = Settings.model_construct(telebirr_mode="real", drop_env="production")
+    body = config_body(real, topup=False, paid_bidding=True)
+    assert body["flags"]["telebirrLogin"] is True and body["money"] == {"demo": False}
+
+
+def test_safer_play_is_off_by_default() -> None:
+    assert _settings().safer_play_enabled is False
+    assert config_body(_settings(), topup=False, paid_bidding=False)["flags"]["saferPlay"] is False
+
+
+def test_only_config_reads_safer_play() -> None:
+    """G2: until B20 wires join, bid and the production guard, `/config` is the setting's only reader."""
+    found = sorted(
+        str(path.relative_to(ROOT))
+        for path in (ROOT / "app").rglob("*.py")
+        if "safer_play_enabled" in path.read_text(encoding="utf-8")
+    )
+    assert found == ["app/modules/client_config/service.py", "app/shared/config.py"]
+
+
+def test_the_body_is_canonical_json_with_a_strong_etag() -> None:
+    body = config_body(_settings(), topup=False, paid_bidding=False)
+    content = encode(body)
+    assert json.loads(content) == body and content.isascii()
+    assert content == json.dumps(body, sort_keys=True, separators=(",", ":")).encode()  # no padding
+    assert "\\u1200" in json.loads(content)["handle"]["pattern"]  # escapes reach the app as escapes
+    tag = etag_of(content)
+    assert re.fullmatch(r'"[0-9a-f]{32}"', tag)
+    assert etag_of(encode(config_body(_settings(), topup=True, paid_bidding=False))) != tag
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (None, False),
+        ('"abc"', True),
+        ('W/"abc"', True),
+        ('"x", "abc"', True),
+        ('"x","abc"', True),
+        ("*", True),
+        ('"abd"', False),
+        ("", False),
+    ],
+)
+def test_if_none_match(header: str | None, expected: bool) -> None:
+    assert not_modified(header, '"abc"') is expected
+
+
+# ---------------------------------------------------------------- start-up checks (AC3, AC4)
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"default_drop_entry_fee_santim": 5100}, "ENTRY_OUT_OF_RANGE"),
+        ({"default_drop_entry_fee_santim": 1050}, "whole ETB"),
+        ({"default_drop_ladder_santim": (200, 100)}, "NOT_NON_DECREASING"),
+        ({"default_drop_ladder_santim": ()}, "LADDER_LENGTH"),
+        ({"default_drop_ladder_santim": (200, 400)}, "STEP_ABOVE_1_7X"),
+        ({"default_drop_phases": ()}, "PHASES_LENGTH"),
+        (
+            {"default_drop_phases": [{"from_s": 0, "reset_s": 10, "kind": "LAST"}]},
+            "RESET_BELOW_30S",  # "Last call" needs B26's 10 s minimum
+        ),
+        (
+            {"default_drop_phases": [{"from_s": 60, "reset_s": 300, "kind": "FINAL"}]},
+            "FIRST_PHASE_NOT_AT_0",
+        ),
+        (
+            {
+                "default_drop_phases": [
+                    {"from_s": 0, "reset_s": 300, "kind": "HOT"},
+                    {"from_s": 60, "reset_s": 60, "kind": "HEATING"},
+                ]
+            },
+            "KINDS_NOT_IN_ORDER",
+        ),
+        (
+            {"default_drop_phases": [{"from_s": 0, "reset_s": 300, "kind": "HOT"}]},
+            "LAST_KIND_NOT_FINAL",
+        ),
+        ({"default_drop_phases": [{"from_s": 0, "reset_s": 300, "kind": "BOOST"}]}, "kind"),
+        ({"terms_url_am": "drop.et/terms"}, "TERMS_URL_AM must be an http"),
+        ({"privacy_url_en": "ftp://drop.et/privacy"}, "PRIVACY_URL_EN must be an http"),
+        ({"support_chat_url": "https://user@chat.drop.et"}, "SUPPORT_CHAT_URL must be an http"),
+        ({"web_host": "https://app.drop.et"}, "WEB_HOST must be a lower-case host"),
+        ({"share_host": "S.drop.et"}, "SHARE_HOST must be a lower-case host"),
+        ({"otp_resend_after_s": 300}, "OTP_RESEND_AFTER_S must be shorter"),
+        ({"min_app_build": -1}, "min_app_build"),
+    ],
+)
+def test_settings_refuse_bad_values(overrides: dict[str, Any], match: str) -> None:
+    with pytest.raises(ValidationError, match=match):
+        _settings(**overrides)
+
+
+def test_a_safety_stop_is_not_checked() -> None:
+    """G3: no hard stop in phase 1's checks: a phase from 4 h on passes (today's 3 h stop would refuse it)."""
+    late = {"from_s": 14_400, "reset_s": 30, "kind": "LAST"}
+    phases = [*(p.model_dump() for p in DEFAULT_DROP_PHASES), late]
+    assert len(_settings(default_drop_phases=phases).default_drop_phases) == 5
+
+
+def test_default_drop_terms_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEFAULT_DROP_LADDER_SANTIM", "[500, 800]")
+    monkeypatch.setenv("DEFAULT_DROP_PHASES", '[{"from_s": 0, "reset_s": 120, "kind": "FINAL"}]')
+    monkeypatch.setenv("DEFAULT_DROP_ENTRY_FEE_SANTIM", "0")
+    body = config_body(Settings(_env_file=None), topup=False, paid_bidding=False)["defaultDrop"]
+    assert body == {
+        "entryFeeSantim": 0,
+        "ladderSantim": [500, 800],
+        "phases": [{"fromS": 0, "resetS": 120, "kind": "FINAL"}],
+        "maxSpendSantim": 1300,
+    }
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "*",
+        "null",
+        "https://app.drop.et/",
+        "https://app.drop.et/path",
+        "https://App.drop.et",
+        "HTTPS://app.drop.et",
+        "https://user@app.drop.et",
+        "app.drop.et",
+        "ws://app.drop.et",
+        "https://*.drop.et",
+        "https://app.drop.et?x=1",
+    ],
+)
+def test_cors_origins_refused(origin: str) -> None:
+    with pytest.raises(ValidationError, match="CORS_ORIGINS entries must be exact origins"):
+        _settings(cors_origins=f"http://localhost:3000,{origin}")
+
+
+@pytest.mark.parametrize("origin", ["https://app.drop.et:443", "http://localhost:80"])
+def test_cors_origins_without_a_default_port(origin: str) -> None:
+    """A browser never sends a default port, so such an entry could never match (security review M2)."""
+    with pytest.raises(ValidationError, match="must leave out the default port"):
+        _settings(cors_origins=origin)
+
+
+def test_cors_origins_parsed() -> None:
+    settings = _settings(cors_origins=" http://localhost:3000, https://app.drop.et:8443 ,,http://[::1]:3000")
+    assert settings.cors_origin_list == (
+        "http://localhost:3000",
+        "https://app.drop.et:8443",
+        "http://[::1]:3000",
+    )
+    assert _settings().cors_origin_list == ()  # G5: empty by default
+
+
+def _deployed(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
+    from tests.unit.test_shared_basics import _production_env
+
+    _production_env(monkeypatch)
+    monkeypatch.setenv("DROP_ENV", env)
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_production_refuses_placeholders(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
+    """G4: a deployment sets every value (https, not localhost); the dev placeholders never reach one."""
+    _deployed(monkeypatch, env)
+    assert Settings(_env_file=None).web_host == "miniapp.drop.et"
+    for name, value, match in [
+        ("CORS_ORIGINS", "http://app.drop.et", f"CORS_ORIGINS must be https in {env}"),
+        ("TERMS_URL_EN", "http://drop.et/terms", "TERMS_URL_EN must be an https URL"),
+        ("SUPPORT_CHAT_URL", "http://chat.drop.et", "SUPPORT_CHAT_URL must be an https URL"),
+        ("SHARE_HOST", "localhost:3000", f"SHARE_HOST must not be a local host in {env}"),
+        ("WEB_HOST", "app.drop.et", "SHARE_URL_TEMPLATE must link to WEB_HOST"),
+        ("SUPPORT_CALLS_FROM", "", f"SUPPORT_CALLS_FROM must be set explicitly in {env}"),
+        # security review M2: nothing a phone on the internet can't reach
+        ("CORS_ORIGINS", "https://localhost:3000", "CORS_ORIGINS must not be a local or private host"),
+        ("CORS_ORIGINS", "https://10.0.0.5", "CORS_ORIGINS must not be a local or private host"),
+        ("CORS_ORIGINS", "https://[::1]:3000", "CORS_ORIGINS must not be a local or private host"),
+        ("TERMS_URL_EN", "https://localhost/terms", "TERMS_URL_EN must not be a local or private host"),
+        ("PRIVACY_URL_AM", "https://10.0.0.5/p", "PRIVACY_URL_AM must not be a local or private host"),
+        ("SUPPORT_CHAT_URL", "https://drop.local/x", "SUPPORT_CHAT_URL must not be a local or private host"),
+        ("TERMS_URL_AM", "https://legal.internal/t", "TERMS_URL_AM must not be a local or private host"),
+        ("SHARE_HOST", "s.home.arpa", f"SHARE_HOST must not be a local host in {env}"),
+        ("WEB_HOST", "0.0.0.0", f"WEB_HOST must not be a local host in {env}"),  # noqa: S104 - refused
+        ("SHARE_HOST", "192.168.1.20", f"SHARE_HOST must not be a local host in {env}"),
+        ("SUPPORT_PHONE", "call me maybe", f"SUPPORT_PHONE must be \\+ and digits in {env}"),
+        ("SUPPORT_CALLS_FROM", "+251 911 000 001", f"SUPPORT_CALLS_FROM must be \\+ and digits in {env}"),
+    ]:
+        with monkeypatch.context() as m:
+            m.setenv(name, value)
+            with pytest.raises(ValidationError, match=match):
+                Settings(_env_file=None)
+    for name, match in [
+        ("PRIVACY_URL_AM", "PRIVACY_URL_AM must be an https URL"),  # the http placeholder
+        ("SHARE_HOST", f"SHARE_HOST must be set explicitly in {env}"),
+        ("CONSENT_VERSION", f"CONSENT_VERSION must be set explicitly in {env}"),
+        ("SUPPORT_PHONE", f"SUPPORT_PHONE must be set explicitly in {env}"),
+    ]:
+        with monkeypatch.context() as m:
+            m.delenv(name)
+            with pytest.raises(ValidationError, match=match):
+                Settings(_env_file=None)
+    monkeypatch.setenv("CORS_ORIGINS", "https://miniapp.drop.et")
+    assert Settings(_env_file=None).cors_origin_list == ("https://miniapp.drop.et",)

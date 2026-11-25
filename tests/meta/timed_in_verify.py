@@ -109,6 +109,9 @@ TIMED: dict[str, Timed] = {
         "server", "the telebirr adapter's own 5 s HTTP timeout, as production sets it"
     ),
     "tests/_notify.py::sink_sms": Timed("server", "the SMS adapter's own 5 s timeout, as production sets it"),
+    "tests/integration/test_config_api.py::test_the_api_samples_the_db_clock": Timed(
+        "server", "the DB-clock sample's own bound (B18), as production sets it"
+    ),
     "tests/_payments.py::PayRig.age_order": Timed("data", "moves an order's times into the past"),
     "tests/_processes.py::processes": Timed(
         "perf-only", "the processes rig: only the perf flood tests (and smoke) start it"

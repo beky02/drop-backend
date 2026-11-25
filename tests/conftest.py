@@ -52,6 +52,15 @@ def ws_schema(ws_schema_full: dict[str, Any]) -> dict[str, Any]:
     return implemented_view(ws_schema_full)
 
 
+@pytest.fixture(autouse=True)
+def fresh_flag_cache() -> None:
+    """B18 (contract-keeper MAJOR 1): the flags' 5 s cache is per process, so a flag one test read must never
+    answer the next one (a test would pass or fail by order, and lean on the 5 s TTL)."""
+    from app.modules.flags.interface import clear_cache
+
+    clear_cache()
+
+
 # B13a: opt-in, every guarded wait timed against its bound (tests/_deadlines.py), before a helper is imported.
 if os.environ.get("DROP_MEASURE_DEADLINES") == "1":
     from tests import _deadlines

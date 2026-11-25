@@ -289,11 +289,11 @@ async def test_cache_headers(api: ApiRig) -> None:
     session = await api.consented_session()
     anonymous = await _list(api, "upcoming")
     assert anonymous.headers.get("cache-control") is None
-    assert anonymous.headers["vary"] == "Authorization"
+    assert anonymous.headers["vary"] == "Authorization, Origin"
     anonymous_detail = await api.client.get(f"/v1/drops/{drop}")
     assert (
         anonymous_detail.headers.get("cache-control") is None
-        and anonymous_detail.headers["vary"] == "Authorization"
+        and anonymous_detail.headers["vary"] == "Authorization, Origin"
     )
     assert (await api.client.get("/healthz")).headers.get("cache-control") is None
     for resp in (

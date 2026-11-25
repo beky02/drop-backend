@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.0
+  version: 0.13.1
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -109,11 +109,20 @@ info:
       handshake over the sockets one client address may hold at once (reconnect as after any close). Nothing reached
       the API, so nothing was changed. Its 502 and 504, and its 400 or 414 for a request line or header too long to
       read, are nginx's own pages, with no problem body and no `Cache-Control`: treat a 502 or 504 as a lost answer.
-    - Server time and CORS (B18): every response carries `X-Server-Time`, the server's clock in epoch
-      milliseconds, the same database-clock estimate as the live socket's `serverTime` (the offset for countdowns
-      outside the live room: `serverTime − (sentAt + rtt/2)`). Browsers on an allowlisted origin get CORS headers:
-      requests may carry `Authorization`, `Content-Type`, `Idempotency-Key` and `Signup-Token`, and
-      `Access-Control-Expose-Headers: Retry-After, X-Server-Time` lets a mini-app on another origin read both.
+    - Server time and CORS (0.13.1): every REST answer from the API carries `X-Server-Time`, the server's clock in
+      epoch milliseconds, the same database-clock estimate as the live socket's `serverTime` (the offset for
+      countdowns outside the live room: `serverTime − (sentAt + rtt/2)`, from the lowest-round-trip answers, as with
+      `pong`). It is for display only: every deadline is decided by the server. **Never take the offset from
+      `GET /config`**: it may come from a cache (60 s), with a round trip near zero and the time it was first sent,
+      and a client can't tell. Browsers on an allowlisted origin (exact origins, a server setting for each process)
+      get CORS headers on every API answer, errors included: requests may carry `Authorization`, `Content-Type`,
+      `Idempotency-Key` and `Signup-Token` with GET, POST, PUT, PATCH or DELETE (no cookies: credentials are not
+      allowed), and `Access-Control-Expose-Headers: Retry-After, X-Server-Time` lets a mini-app on another origin
+      read both. Cross-origin, leave revalidation (`If-None-Match`, `ETag`) to the browser's own cache: the app's
+      code can't send or read those headers. The public address's allowlist holds the mini-app's origin, and the
+      admin console's if the console calls the public address from a browser (see the admin endpoints rule); the
+      admin address's holds the console's only. The ingress's own answers (below) carry neither `X-Server-Time`
+      nor CORS headers yet: a browser on another origin sees them as a network failure.
     - Rate limits: over a limit → 429 `RATE_LIMITED` with `Retry-After` (whole seconds, at least 1). Nothing
       was changed or stored: retry after that delay with the same Idempotency-Key. Limited routes: bids (per
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
@@ -131,8 +140,8 @@ info:
       and `/public/*`, per client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except anonymous `GET /drops`, `GET /drops/{dropId}` and
       `GET /drops/by-code/{code}` (requests without an Authorization header), and `GET /config` (`public,
-      max-age=60` with an ETag). The drop reads also send `Vary: Authorization`: with a token they carry the
-      per-user `isRegistered`.
+      max-age=60` with an ETag and `Vary: Origin`). The drop reads also send `Vary: Authorization, Origin`: with a
+      token they carry the per-user `isRegistered`, and a CORS answer names the origin it was for.
     - A problem's `detail` never holds a phone number, a code or a token, and no response echoes one back.
     - Admin endpoints (`/admin/*`) use `adminBearer`: an ES256 JWT issued by the admin identity proxy (VPN or IP
       allowlist + TOTP 2FA, enforced there), never by this API, and never valid as a user token or vice versa.
@@ -159,7 +168,6 @@ servers:
 security:
   - bearer: []
 x-pending:
-  - { task: B18, change: "X-Server-Time on every response; CORS with Retry-After and X-Server-Time exposed" }
   - { task: B16, change: "the session's 30-day sliding refresh and 90-day cap; the phone login's replay rule" }
   - { task: B21, change: "a repeat while its key's first request runs answers 503 at once on every keyed route" }
   - { task: B22, change: "a preferences patch that only turns notices and the mask off works without the current consent" }
@@ -181,29 +189,42 @@ tags:
 paths:
   /config:
     get:
-      x-implemented: false
-      x-task: B18
       tags: [config]
       summary: What the app needs at boot (flags, login rules, the default drop terms, links)
       description: >-
-        Public (an Authorization header is ignored), `Cache-Control: public, max-age=60` with an ETag (a matching
-        `If-None-Match` → 304). Values come from the server's settings and its feature flags. `flags` only drive what
-        the app shows: a write that a flag refuses answers 409 `FLAG_OFF` whatever this says. No strings apart from
-        the per-locale URLs: copy lives in the app. `defaultDrop` is what admin create starts from, checked at the
-        server's start with the admin guardrails; a real drop's own terms always win (read them from the drop).
-        `minAppBuild`: a cached app build below it reloads (the safety valve for breaking changes). Top-up rules
-        come with phase 2 (not here while `flags.topup` is false), and the safer-play keys come back with safer
-        play (`flags.saferPlay`, off in phase 1).
+        Public: an Authorization header is ignored (never read, so an expired token gets the same 200), and the body
+        is the same for everyone. `Cache-Control: public, max-age=60`, a strong ETag and `Vary: Origin`; an
+        `If-None-Match` holding that ETag (or `*`) → 304 without a body (cross-origin, the browser's cache sends it:
+        see the CORS rule). Its `X-Server-Time` may be up to 60 s old: never take the clock offset from it. Values come from the server's settings and
+        its feature flags (read through their 5-second cache): `flags.topup` and `flags.paidBidding` are
+        TOPUP_ENABLED and PAID_BIDDING_ENABLED, `flags.saferPlay` the safer-play setting, `flags.telebirrLogin` true
+        only where the real telebirr is wired (phase 2), `flags.otpLogin` false until the phone login is served
+        (B16), `money.demo` true everywhere but production (where demo money is refused). `flags` only drive what the
+        app shows: a write that a flag refuses answers 409 `FLAG_OFF` whatever this says. No strings apart from the
+        per-locale URLs: copy lives in the app. `defaultDrop` is what the admin console's create form starts from,
+        checked at the server's start with the admin guardrails (in phase 1 without the safety stop); admin create
+        still takes every term, and a real drop's own terms always win (read them from the drop). Until B26 admin
+        create takes phases without `kind` (drop it) and needs `maxDurationS` (at most 10800, above the last
+        `fromS`); until B25 it needs `minRegistrations`. `minAppBuild`: a
+        cached app build below it reloads (the safety valve for breaking changes). Top-up rules come with phase 2
+        (not here while `flags.topup` is false), and the safer-play keys come back with safer play
+        (`flags.saferPlay`, off in phase 1). Every value is set per deployment: a flag switched shows within about 65 s
+        (its 5 s cache, then `max-age`), a setting after the processes restart.
       security: []
       responses:
         "200":
           description: Config
           headers:
-            ETag: { description: The body's version, schema: { type: string } }
+            ETag: { description: The body's version (strong), schema: { type: string } }
+            Cache-Control: { schema: { type: string, const: "public, max-age=60" } }
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Config" }
-        "304": { description: Not modified (the ETag matched) }
+        "304":
+          description: Not modified (the ETag matched)
+          headers:
+            ETag: { description: The body's version (strong), schema: { type: string } }
+            Cache-Control: { schema: { type: string, const: "public, max-age=60" } }
 
   /auth/telebirr:
     post:
@@ -626,12 +647,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Me" }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /me/handle:
     patch:
@@ -667,12 +684,8 @@ paths:
                 properties:
                   handle: { type: string }
                   handleChangeableAt: { type: string, format: date-time, description: The next change is allowed from then }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
         "409":
           description: HANDLE_TAKEN | HANDLE_CHANGE_TOO_SOON (with `nextChangeAt`) | HANDLE_LOCKED_LIVE
           content:
@@ -708,12 +721,8 @@ paths:
                 isAdult: { type: boolean, const: true }
       responses:
         "204": { description: Recorded (also when this version was already accepted) }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (version is not the current one, isAdult missing, or Idempotency-Key reused)
@@ -742,12 +751,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Preferences" }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (empty body, unknown field, or Idempotency-Key reused)
@@ -786,12 +791,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Limits" }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
         "409":
           x-implemented: false
           x-task: B20
@@ -839,12 +840,8 @@ paths:
                 required: [breakUntil]
                 properties:
                   breakUntil: { type: string, format: date-time }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
         "409":
           x-implemented: false
           x-task: B20
@@ -889,12 +886,8 @@ paths:
                 properties:
                   items: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/MyDropRow" } }
                   nextCursor: { type: [string, "null"] }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "422":
           description: VALIDATION (unknown tab, or a cursor that is malformed or from another tab)
           content:
@@ -932,12 +925,8 @@ paths:
                   items: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/Notification" } }
                   nextCursor: { type: [string, "null"] }
                   unreadCount: { type: integer, minimum: 0 }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "422":
           description: VALIDATION (a malformed cursor)
           content:
@@ -975,12 +964,8 @@ paths:
                     upTo: { type: string, format: uuid }
       responses:
         "204": { description: Marked }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
         "422":
           description: VALIDATION (a body that isn't one of the two, or the Idempotency-Key rules)
           content:
@@ -1167,12 +1152,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/JoinResult" }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
         "404":
           description: NOT_FOUND (no such drop, or not published yet)
           content:
@@ -1203,12 +1184,8 @@ paths:
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       responses:
         "204": { description: Left (also when the user was not registered) }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
         "404":
           description: NOT_FOUND (no such drop, or not published yet)
           content:
@@ -1237,12 +1214,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MyDropState" }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404":
           description: NOT_FOUND (no such drop, or not published yet)
           content:
@@ -1271,8 +1244,8 @@ paths:
         **Decided within 3 s** (B21): a bid is decided within `GET /config` `bid.decisionCeilingMs` (3000) of
         arriving, or answered 503 with nothing stored; a same-key repeat while the first is running gets the first
         one's decision. Show "Still checking your bid…" meanwhile, never a second tap's own result.
-        **Paid bids only** (B18, request 018): free tokens are never granted, so every bid is paid from the balance;
-        `useFreeToken` is deprecated (send `false`). Until B18: `useFreeToken: true` uses the token that expires first. If none is usable (or the only one is
+        **Paid bids only** (B18a, request 018): free tokens are never granted, so every bid is paid from the balance;
+        `useFreeToken` is deprecated (send `false`). Until B18a: `useFreeToken: true` uses the token that expires first. If none is usable (or the only one is
         held by another of your bids at that moment), the bid is paid from the balance instead (at the same fee), which
         needs paid bidding on (else 409 FLAG_OFF). A token bid moves no money: it doesn't count toward the spend limits,
         `spentSantim` doesn't include it, and `balanceAfterSantim` is the unchanged balance.
@@ -1281,7 +1254,7 @@ paths:
       x-pending:
         - { task: B21, change: "decided within 3 s or 503 with nothing stored (a statement timeout on the bid)" }
         - { task: B20, change: "no ON_BREAK or LIMIT_REACHED_* while safer play is off; NO_BIDS_LEFT at the ladder's length" }
-        - { task: B18, change: "useFreeToken optional and ignored; paidWith always BALANCE" }
+        - { task: B18a, change: "useFreeToken optional and ignored; paidWith always BALANCE" }
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -1296,12 +1269,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/BidAccepted" }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
         "404":
           description: NOT_FOUND (no such drop, or not published yet)
           content:
@@ -1444,7 +1413,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DropResult" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401":
+          description: UNAUTHENTICATED (an Authorization header was sent but doesn't verify; call without one)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "403":
           description: FORBIDDEN (with a session, when the account is suspended or closed)
           content:
@@ -1497,12 +1470,8 @@ paths:
                 properties:
                   url: { type: string, format: uri }
                   text: { type: string, deprecated: true, description: Deprecated (0.13.0); the app writes its own copy }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404":
           description: NOT_FOUND (no such drop, or not published yet)
           content:
@@ -1524,12 +1493,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Wallet" }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /wallet/ledger:
     get:
@@ -1570,12 +1535,8 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/LedgerEntry" }
                   nextCursor: { type: [string, "null"] }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "422":
           description: VALIDATION (a malformed or empty cursor; omit it for the first page)
           content:
@@ -1642,12 +1603,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TopupOrder" }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
         "409":
           description: >-
             FLAG_OFF (top-ups are switched off) | EXCLUDED | ON_BREAK (with breakUntil) |
@@ -1700,12 +1657,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/TopupOrder" }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404":
           description: NOT_FOUND (no such order of this user)
           content:
@@ -1733,7 +1686,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
         "403":
           description: FORBIDDEN (not the winner of this drop, or the account is suspended or closed)
           content:
@@ -1794,7 +1747,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
         "403":
           description: CONSENT_REQUIRED | FORBIDDEN (not the winner of this drop, or the account is suspended or closed)
           content:
@@ -1835,7 +1788,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
         "403":
           description: CONSENT_REQUIRED | FORBIDDEN (not the winner of this drop, or the account is suspended or closed)
           content:
@@ -1885,7 +1838,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
         "403":
           description: >-
             CONSENT_REQUIRED (only for `show: true`) | FORBIDDEN (not the winner of this drop, or the account is
@@ -1979,12 +1932,8 @@ paths:
                 properties:
                   caseId: { type: string, format: uuid }
                   createdAt: { type: string, format: date-time }
-        "401": { $ref: "#/components/responses/Problem" }
-        "403":
-          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
-          content:
-            application/problem+json:
-              schema: { $ref: "#/components/schemas/Problem" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
         "422":
           description: >-
             VALIDATION (a body that isn't exact, a bid id that isn't the caller's, bids of another drop, an unknown
@@ -2245,7 +2194,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DropDetail" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (the admin role may not create drops)
           content:
@@ -2272,7 +2221,7 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/AdminDropRow" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (the admin role may not list drops)
           content:
@@ -2308,7 +2257,7 @@ paths:
         safety stop stop counting. resume: PAUSED → LIVE; the paused time is excluded from the phases and the safety
         stop, and the deadline becomes now + the longer of the time that was left at the pause and the current
         reset, capped at the safety stop. cancel: a SCHEDULED, PAUSED, or LIVE (before its deadline) drop →
-        CANCELLED; every entry fee and bid fee paid in it is refunded at once (until B18, every free token used in it
+        CANCELLED; every entry fee and bid fee paid in it is refunded at once (until B18a, every free token used in it
         is also given back as a new token valid for 30 days; then no bid uses one). A LIVE drop whose deadline has passed is being closed: it can't
         be paused or cancelled (409 INVALID_STATE), and its last bidder wins.
         The requester's `reason` of a pause or a cancel is shown to users (WS `paused` / `cancelled`,
@@ -2350,7 +2299,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AdminDropRow" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (the admin role may not run this command)
           content:
@@ -2437,7 +2386,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AdminDropRow" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (the admin role may not postpone)
           content:
@@ -2485,7 +2434,7 @@ paths:
                 type: array
                 maxItems: 500
                 items: { $ref: "#/components/schemas/AdminClaimRow" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (not OPS or SUPPORT)
           content:
@@ -2529,7 +2478,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (not OPS or SUPPORT)
           content:
@@ -2620,7 +2569,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Claim" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (not OPS)
           content:
@@ -2665,7 +2614,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AdminDropReport" }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (SUPPORT)
           content:
@@ -2702,7 +2651,7 @@ paths:
           content:
             text/csv:
               schema: { type: string }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (SUPPORT)
           content:
@@ -2736,7 +2685,7 @@ paths:
           period; `fees.gross_santim` (entry + bid fee debits), `fees.refunded_santim` (reversals of fee debits
           created in the period, whatever the debit's date) and `fees.net_santim`.
         - `free_tokens`: `granted`, `used`, `expired` (expired unused in the period). Deprecated (0.13.0, paid bids
-          only): the rows stay, always 0 once B18 lands.
+          only): the rows stay, always 0 once B18a lands.
         - `responsible_play`: `daily_limit_refused_users` and `monthly_limit_refused_users` (distinct users with a bid
           refused by that limit), and `daily_limit_refused_users_bp` and `monthly_limit_refused_users_bp`, their
           share of the users who tried to bid (accepted or refused); `breaks_started.24h`, `.7d`, `.30d` and
@@ -2758,7 +2707,7 @@ paths:
           content:
             text/csv:
               schema: { type: string }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (OPS, SUPPORT)
           content:
@@ -2799,7 +2748,7 @@ paths:
                     maxItems: 100
                     items: { $ref: "#/components/schemas/AdminSupportCase" }
                   nextCursor: { type: [string, "null"] }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (not SUPPORT or OPS)
           content:
@@ -2858,7 +2807,7 @@ paths:
                       status: { type: string, enum: [ACTIVE, SUSPENDED, CLOSED] }
                       createdAt: { type: string, format: date-time }
                       balanceSantim: { type: integer }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (the admin role may not search users)
           content:
@@ -2909,7 +2858,7 @@ paths:
                 properties:
                   entryId: { type: string, format: uuid }
                   balanceAfterSantim: { type: integer }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (the admin role may not credit)
           content:
@@ -2958,7 +2907,7 @@ paths:
                 reason: { type: string, minLength: 5, maxLength: 500, description: "Audited; no personal data (→ 422)" }
       responses:
         "204": { description: Revoked }
-        "401": { $ref: "#/components/responses/Problem" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
         "403":
           description: FORBIDDEN (the admin role may not revoke sessions)
           content:
@@ -3028,6 +2977,39 @@ components:
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
+    Unauthenticated:
+      description: >-
+        UNAUTHENTICATED: no access token, or one that is invalid, expired or revoked. The session is checked first,
+        so nothing was done or stored: refresh the session once (one refresh at a time) and send the request again
+        as it was, with the same Idempotency-Key and body. If the refresh answers 401, sign in again.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example: { type: "https://drop.et/problems/unauthenticated", title: Unauthenticated, status: 401, code: UNAUTHENTICATED }
+    AdminUnauthenticated:
+      description: >-
+        UNAUTHENTICATED: no admin token, or one that is invalid or expired (admin tokens come from the admin identity
+        proxy; a user token never passes). Nothing was done.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example: { type: "https://drop.et/problems/unauthenticated", title: Unauthenticated, status: 401, code: UNAUTHENTICATED }
+    ConsentRequired:
+      description: >-
+        CONSENT_REQUIRED: the user hasn't accepted the current rules. Compare `Me.currentConsentVersion` (`GET
+        /config` `consent.currentVersion`) with the version of the rules text the app ships: equal, show the rules
+        screen, `POST /me/consent` with it and send the request again; different, reload the app (see the consent
+        gate). | FORBIDDEN: the account is suspended or closed. Both are checked before anything is done.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example: { type: "https://drop.et/problems/consent-required", title: Consent required, status: 403, code: CONSENT_REQUIRED }
+    Forbidden:
+      description: FORBIDDEN (the account is suspended or closed). Nothing was done.
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+          example: { type: "https://drop.et/problems/forbidden", title: Forbidden, status: 403, code: FORBIDDEN }
     RateLimited:
       description: >-
         RATE_LIMITED: too many requests for this user, session, drop or client IP (from the API), or for this
@@ -3276,8 +3258,8 @@ components:
         freeTokens:
           type: integer
           deprecated: true
-          description: "Deprecated (0.13.0, paid bids only): always 0 once B18 lands"
-          x-pending: [{ task: B18, change: "always 0" }]
+          description: "Deprecated (0.13.0, paid bids only): always 0 once B18a lands"
+          x-pending: [{ task: B18a, change: "always 0" }]
         stats:
           x-implemented: false
           x-task: B22
@@ -3523,9 +3505,9 @@ components:
           type: boolean
           deprecated: true
           description: >-
-            Deprecated (0.13.0, paid bids only): send false. B18 makes it optional and ignored (every bid is paid
+            Deprecated (0.13.0, paid bids only): send false. B18a makes it optional and ignored (every bid is paid
             from the balance); until then true uses a free token if one is usable.
-          x-pending: [{ task: B18, change: "optional and ignored" }]
+          x-pending: [{ task: B18a, change: "optional and ignored" }]
 
     BidAccepted:
       type: object
@@ -3538,8 +3520,8 @@ components:
         paidWith:
           type: string
           enum: [BALANCE, FREE_TOKEN]
-          description: "FREE_TOKEN is deprecated (0.13.0): never sent once B18 lands, every bid is BALANCE"
-          x-pending: [{ task: B18, change: "always BALANCE" }]
+          description: "FREE_TOKEN is deprecated (0.13.0): never sent once B18a lands, every bid is BALANCE"
+          x-pending: [{ task: B18a, change: "always BALANCE" }]
         acceptedAt: { type: string, format: date-time, description: Server (database) time the bid was decided }
         deadlineAt: { type: string, format: date-time, description: The drop's deadline after this bid }
         balanceAfterSantim: { type: integer, description: After the fee; unchanged for a token bid }
@@ -3658,8 +3640,8 @@ components:
         freeTokens:
           type: integer
           deprecated: true
-          description: "Deprecated (0.13.0, paid bids only): always 0 once B18 lands"
-          x-pending: [{ task: B18, change: "always 0" }]
+          description: "Deprecated (0.13.0, paid bids only): always 0 once B18a lands"
+          x-pending: [{ task: B18a, change: "always 0" }]
         todaySpentSantim: { type: integer }
         dailyLimitSantim: { type: integer }
         waitingTopupSantim:
@@ -3949,8 +3931,8 @@ components:
           type: integer
           minimum: 0
           deprecated: true
-          description: "Free tokens used. Deprecated (0.13.0, paid bids only): always 0 once B18 lands"
-          x-pending: [{ task: B18, change: "always 0" }]
+          description: "Free tokens used. Deprecated (0.13.0, paid bids only): always 0 once B18a lands"
+          x-pending: [{ task: B18a, change: "always 0" }]
         entryFeesSantim: { type: integer, minimum: 0 }
         bidFeesSantim: { type: integer, minimum: 0 }
         feesGrossSantim: { type: integer, minimum: 0, description: entryFeesSantim + bidFeesSantim }
@@ -3963,8 +3945,8 @@ components:
           type: integer
           minimum: 0
           deprecated: true
-          description: "What the token bids would have cost (not money). Deprecated (0.13.0): always 0 once B18 lands"
-          x-pending: [{ task: B18, change: "always 0" }]
+          description: "What the token bids would have cost (not money). Deprecated (0.13.0): always 0 once B18a lands"
+          x-pending: [{ task: B18a, change: "always 0" }]
         productCostSantim: { type: integer, minimum: 0 }
         costCountedSantim: { type: integer, minimum: 0, description: "The product cost for AWARDED and FULFILLED, else 0" }
         netSantim: { type: integer, description: feesCollectedSantim − costCountedSantim (may be negative) }
@@ -4049,10 +4031,8 @@ components:
         claimDeadline: { type: string, format: date-time }
         overdue: { type: boolean, description: The deadline has passed and the claim hasn't ended }
 
-    # ---------------------------------------------------------------- V2 (0.13.0), not built yet
+    # ---------------------------------------------------------------- V2 (0.13.0; Config, LocaleUrls, TextRule built in 0.13.1)
     Config:
-      x-implemented: false
-      x-task: B18
       type: object
       description: "`GET /config` (A1). No personal data, no copy: the app has its strings."
       required: [flags, money, consent, phone, otp, handle, claimName, bid, live, support, links, defaultDrop, minAppBuild]
@@ -4064,10 +4044,15 @@ components:
           additionalProperties: false
           description: What the app shows. A write a flag refuses answers 409 FLAG_OFF whatever this says.
           properties:
-            otpLogin: { type: boolean }
-            telebirrLogin: { type: boolean, description: false in phase 1 }
-            topup: { type: boolean, description: false in phase 1 }
-            paidBidding: { type: boolean }
+            otpLogin: { type: boolean, description: "The phone login (`/auth/otp/*`): false until it is served (B16)" }
+            telebirrLogin:
+              type: boolean
+              description: >-
+                true only where the real telebirr is wired (production, phase 2; staging on telebirr's testbed).
+                While it and `otpLogin` are both false (where `TELEBIRR_MODE` is mock, until B16), dev and demo
+                builds keep today's sign-in (`POST /auth/telebirr` on the telebirr mock)
+            topup: { type: boolean, description: "TOPUP_ENABLED (false in phase 1)" }
+            paidBidding: { type: boolean, description: PAID_BIDDING_ENABLED }
             saferPlay:
               type: boolean
               description: >-
@@ -4105,14 +4090,22 @@ components:
             maxTries: { type: integer, example: 3, description: Wrong codes before the number is locked }
             lockoutS: { type: integer, example: 600 }
             voice: { type: boolean, description: Voice codes offered (false in phase 1) }
-        handle: { $ref: "#/components/schemas/TextRule" }
-        claimName: { $ref: "#/components/schemas/TextRule" }
+        handle:
+          $ref: "#/components/schemas/TextRule"
+          description: >-
+            The handle rule (B16 enforces it): 3–16 characters, Latin (A–Z, a–z) or Ethiopic letters, one script per
+            name, digits and `_`, starting with a letter, no run of 6 or more digits. The server also refuses a
+            handle taken ignoring case or on its blocked list
+        claimName:
+          $ref: "#/components/schemas/TextRule"
+          description: "The claim's recipient name (B23 enforces it): 3–60 characters, Latin or Ethiopic letters, spaces and . ' -, starting with a letter"
         bid:
           type: object
           required: [decisionCeilingMs]
           additionalProperties: false
+          x-pending: [{ task: B21, change: "the bid decision ceiling is enforced" }]
           properties:
-            decisionCeilingMs: { type: integer, example: 3000, description: "A bid is decided within this, or 503" }
+            decisionCeilingMs: { type: integer, example: 3000, description: "A bid is decided within this, or 503 (B21; until then, the bid's own rules)" }
         live:
           type: object
           required: [minPingIntervalMs]
@@ -4133,12 +4126,19 @@ components:
           additionalProperties: false
           properties:
             webHost: { type: string, example: app.drop.et, description: "The app's host (links: `https://<webHost>/drop?code=`)" }
-            shareHost: { type: string, example: s.drop.et, description: "The share page's host (`https://<shareHost>/d/<code>`)" }
+            shareHost:
+              type: string
+              example: s.drop.et
+              description: "The share page's host (`https://<shareHost>/d/<code>`). Until B23 serves it, share with `GET /drops/{dropId}/share`'s url"
+              x-pending: [{ task: B23, change: "the share page is served" }]
         defaultDrop:
           type: object
           required: [entryFeeSantim, ladderSantim, phases, maxSpendSantim]
           additionalProperties: false
-          description: The default terms admin create starts from (a real drop's own terms always win). No hard stop.
+          description: >-
+            The default terms admin create starts from (a real drop's own terms always win). No hard stop. Four phases
+            today (WARMUP, HEATING, HOT, FINAL); B26 adds "Last call" (LAST, 0:10 from 60 min)
+          x-pending: [{ task: B26, change: "a fifth default phase, LAST 0:10 from 60 min" }]
           properties:
             entryFeeSantim: { type: integer }
             ladderSantim: { type: array, minItems: 1, maxItems: 10, items: { type: integer } }
@@ -4161,8 +4161,6 @@ components:
           description: A cached app build below this reloads (the safety valve for breaking changes)
 
     LocaleUrls:
-      x-implemented: false
-      x-task: B18
       type: object
       required: [am, en]
       additionalProperties: false
@@ -4171,8 +4169,6 @@ components:
         en: { type: string, format: uri }
 
     TextRule:
-      x-implemented: false
-      x-task: B18
       type: object
       required: [minLength, maxLength, pattern]
       additionalProperties: false
@@ -4212,7 +4208,7 @@ components:
         seq: { type: integer, minimum: 1 }
         bidNumber: { type: integer, minimum: 1, maximum: 10 }
         feeSantim: { type: integer }
-        paidWith: { type: string, enum: [BALANCE, FREE_TOKEN], description: "FREE_TOKEN only for bids made before B18" }
+        paidWith: { type: string, enum: [BALANCE, FREE_TOKEN], description: "FREE_TOKEN only for bids made before B18a" }
         acceptedAt: { type: string, format: date-time }
 
     MyDropRow:

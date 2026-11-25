@@ -1,5 +1,67 @@
 # Contract changelog
 
+## 0.13.1 — 2026-11-25
+Patch bump. B18 (part A of the split the owner approved, G1): `GET /config` is served, CORS and `X-Server-Time` are
+on, and the 001 and 006 tidies. No golden CSV changed, no breaking change. **Frontend:** sync 0.13.1. B18's marks are
+gone, so live mode and e2e can call `GET /config`; the paid-bids-only marks (request 018) now carry **B18a**, which
+removes them in 0.13.2.
+
+- **Frontend:** **`GET /config` is live** (C1, request 009). Read it at boot. `consent.currentVersion` is the
+  version the server expects: compare it with the version of the rules text the app ships; equal, send it as
+  `POST /me/consent`'s `version` (and `POST /auth/signup`'s `consentVersion`, B16); different, reload (the consent
+  gate's rule: never record a version whose text the user wasn't shown). `consent.termsUrl` / `privacyUrl` give
+  the links. Public: the Authorization header is ignored (an expired token still gets 200); `Cache-Control: public,
+  max-age=60`, a strong ETag (`If-None-Match` → 304) and `Vary: Origin`. Where each value comes from is in the
+  operation's description: `flags.otpLogin` is **false until B16** serves the phone login, `flags.telebirrLogin`
+  true only where the real telebirr is wired (production, phase 2, or staging on telebirr's testbed; while both are
+  false, where `TELEBIRR_MODE` is mock, dev and demo builds keep today's mock `POST /auth/telebirr`), `money.demo` true outside production, `flags.saferPlay` false (the safer-play setting, off in
+  phase 1). `defaultDrop` holds today's terms: entry ETB 10, the ladder ETB 2–40, **four phases** (WARMUP 5:00 from
+  0, HEATING 3:00 from 20 min, HOT 1:00 from 35, FINAL 0:30 from 45): "Last call" comes with B26, which lowers the
+  minimum reset to 10 s (`x-pending` B26 on `Config.defaultDrop`). `handle` and `claimName` give the rules B16 and
+  B23 enforce (patterns in `\uXXXX` ranges, valid with the `u` and `v` flags, so also as an HTML `pattern`).
+  `bid.decisionCeilingMs` is enforced from B21 and the share page at `links.shareHost` is served from B23 (their
+  `x-pending`): until B23, share with `GET /drops/{dropId}/share`'s url.
+- **Frontend:** **`X-Server-Time` on every REST answer from the API** (request 010): epoch ms, the same database-clock
+  estimate as the socket's `serverTime`, for countdowns outside the live room (the offset as with `pong`). **Never
+  take the offset from `GET /config`**: it may come from the HTTP cache with a near-zero round trip and a time up to
+  60 s old. Display only.
+- **Frontend:** **CORS**: an exact-origin allowlist set per deployment (none by default; dev adds the app's local
+  origin). Allowed: GET, POST, PUT, PATCH, DELETE with `Authorization`, `Content-Type`, `Idempotency-Key`,
+  `Signup-Token`; no credentials. `Access-Control-Expose-Headers: Retry-After, X-Server-Time` on every API answer,
+  errors included, so a mini-app on another origin reads `Retry-After` on 429 and 503 (request 010's auth point).
+  `ETag` and `If-None-Match` are not CORS headers here: cross-origin, let the browser's cache revalidate `/config`.
+  **The ingress's own answers** (its 400, 403, 404, 413, 429) carry neither header yet: cross-origin they look like
+  a network failure (BACKLOG, B12b). The anonymous drop reads now send `Vary: Authorization, Origin`.
+- **Frontend:** 001's tidy: shared responses `Unauthenticated` (401 on user operations: refresh once, re-send as it
+  was), `AdminUnauthenticated` (401 on admin operations), `ConsentRequired` (403 CONSENT_REQUIRED | FORBIDDEN on the
+  consent-gated writes) and `Forbidden` (403 FORBIDDEN, account suspended or closed), referenced wherever an
+  operation's 401 or 403 said exactly that. The same statuses and schema as before: generated types may get new
+  names. Other 401s and 403s stay inline: the optional-bearer reads (`GET /drops`, `/drops/{dropId}`,
+  `/drops/{dropId}/result`: a token that doesn't verify → 401, call without one), admin roles, NOT_REGISTERED,
+  AGE_RESTRICTED. The `Problem` response is no longer referenced; it stays (removing it would break a client
+  that names it).
+- **Frontend:** 006: `ws-events.schema.json` `$defs/base` declares `type` (a string), so ajv's `strictRequired` can
+  be turned back on. With ajv `strict: true`, also `addKeyword` the four mark keywords (`x-implemented`, `x-task`,
+  `x-pending`, `x-unimplemented-values`), since 0.13.0: unknown keywords fail to compile.
+- **Frontend (admin):** `GET /config` `defaultDrop` is what the create form starts from; admin create still takes
+  every term. Until B26 drop each phase's `kind` (admin create refuses unknown fields) and send `maxDurationS` (at
+  most 10800, above the last `fromS`); until B25 send `minRegistrations`. The admin address doesn't serve `/config` (ADR-017: it serves `/admin/*` only): read it from the
+  public address, like the console's other non-admin calls, whose allowlist then holds the console's origin too.
+  Admin answers carry `X-Server-Time`; the admin process has its own allowlist (the console's origin only).
+
+**Contract requests answered:** 001 (the shared responses), 006, 009, 010. 018 → B18a (0.13.2).
+
+**Fixed:** the 0.13.0 notes said `Me.handleChangeableAt` [B16]; its mark (and the marks list) say B22.
+
+**New marks** (what `/config` serves before its task enforces it):
+- **B21** (changes later): `Config.bid` (the bid decision ceiling is enforced)
+- **B23** (changes later): `Config.links.shareHost` (the share page is served)
+- **B26** (changes later): `Config.defaultDrop` (a fifth default phase, LAST 0:10 from 60 min)
+
+**Marks removed** (B18): `GET /config`, `Config`, `LocaleUrls`, `TextRule`, `the contract` (X-Server-Time on every
+response; CORS with Retry-After and X-Server-Time exposed). **Re-tagged B18 → B18a**, unchanged otherwise:
+- **B18a** (changes later): `POST /drops/{dropId}/bids` (useFreeToken optional and ignored; paidWith always BALANCE); `Me.freeTokens` (always 0); `BidRequest.useFreeToken` (optional and ignored); `BidAccepted.paidWith` (always BALANCE); `Wallet.freeTokens` (always 0); `AdminDropReport.tokenBids` (always 0); `AdminDropReport.tokenFaceValueSantim` (always 0); `WS you.freeTokens` (always 0)
+
 ## 0.13.0 — 2026-11-25
 Minor bump (README rule: breaking while < 1.0). B17, the V2 contract, decided by the owner (`docs/v2-joint-plan.md`
 §4, O12): **every phase-1 shape at once, before the server builds them.** Phase 1 is phone login and demo money;
@@ -102,7 +164,7 @@ on both mains, because today's mini-app can't read lobby views):
   (kept, working, optional): the app builds `https://<links.shareHost>/d/<code>` itself, so signed-out visitors can
   share too.
 - **Me and the inbox** [B22]: Me `phoneMaskedOwn` (your last 3 digits), `verification`, `stats`, `onboarding`,
-  `pendingClaim`, `entryFeeAcknowledged` [B20], `handleChangeableAt` [B16], `unreadNotifications`; `GET /me/drops`
+  `pendingClaim`, `entryFeeAcknowledged` [B20], `handleChangeableAt` [B22], `unreadNotifications`; `GET /me/drops`
   (Active / Finished); `GET /me/notifications` and `POST /me/notifications/read` (OUTBID one per drop, updated in
   place; DROP_POSTPONED with the new and the old start; 90 days); `homeChecklistHidden`; drop-start SMS reminders on
   by default (one, 15 minutes before).

@@ -1,6 +1,6 @@
-# B18 — Config, CORS, server time, paid bids only
+# B18 — Config, CORS, server time (paid bids only moved to B18a)
 
-**Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
+**Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Plan gate 25 Nov 2026 (the owner, through `/pm`): **split** (G1) — this task is part A (`/config`, CORS, `X-Server-Time`, the 001/006 tidy, B17's drift-CLI test, contract 0.13.1); paid bids only (018) moved to B18a. G2–G6 in `plan.md` §1.
 **Depends on:** B17
 **Blocks:** the phone demo (a phone browser can't reach the API without CORS)
 **Read first:** `docs/v2-joint-plan.md` §5 (B18), Appendix A1, A6; drop-frontend requests 006, 009, 010, 018;

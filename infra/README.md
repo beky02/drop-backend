@@ -204,6 +204,12 @@ live drop's clock by Δ, and no rule in the code can catch that. So the producti
 
 - **Two surfaces:** run the API image twice, `API_SURFACE=public` behind the public LB and `API_SURFACE=admin`
   behind the admin ingress (`deploy/nginx/`). Staging and production refuse `all`.
+- **CORS (B18):** `CORS_ORIGINS` per surface, exact https origins. Public: the mini-app's origin (and the admin
+  console's, if the console calls the public address from a browser for `/config` or the drop reads). Admin: the
+  console's origin only, never the mini-app's. Empty: no CORS headers. The ingress's own answers (400, 403, 404,
+  413, 429) carry no CORS headers yet (BACKLOG, B12b).
+- **`GET /config` (B18):** set the values for each deployment before the pilot (`.env.example`): staging and
+  production refuse the dev placeholders, http, and local or private hosts.
 - **An unreachable database is a 503** (contract 0.12.2): a refused, lost or timed-out connection, a full pool, a
   server starting up or shutting down, too many connections, or a standby refusing writes answer 503 `INTERNAL`
   + `Retry-After: 1` (`db_unavailable` in the log), as long as nothing of the request had committed. A

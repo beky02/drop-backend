@@ -13,6 +13,13 @@ Phases (`validate_phases`), checked in this order, first failure wins:
    would be cut short).
 
 The result names the phase index for the per-phase rules, so the API can point at the field.
+
+`max_duration_s=None` (B18, G3) skips the three safety-stop rules (1, the per-phase `PHASE_AFTER_SAFETY_STOP`,
+5) and keeps the others in the same order: the default drop terms are checked so at start-up, and B26 (no hard
+stop) passes None everywhere.
+
+Phase kinds (`validate_phase_kinds`, joint plan A3): `PHASE_KINDS` in that order, each at most once, the last
+one FINAL or LAST, so 1–5 phases. B26 wires it into admin create; B18 checks the default drop terms with it.
 """
 
 from __future__ import annotations
@@ -28,6 +35,8 @@ from app.core.money import require_int
 MIN_RESET_S: Final = 30
 MAX_PHASES: Final = 8
 MAX_DURATION_S: Final = 10_800
+PHASE_KINDS: Final[tuple[str, ...]] = ("WARMUP", "HEATING", "HOT", "FINAL", "LAST")
+_ENDING_KINDS: Final = frozenset({"FINAL", "LAST"})
 
 PhaseCheck = Literal[
     "OK",
@@ -39,6 +48,7 @@ PhaseCheck = Literal[
     "RESET_INCREASES",
     "PHASE_AFTER_SAFETY_STOP",
 ]
+KindCheck = Literal["OK", "KINDS_LENGTH", "KIND_UNKNOWN", "KINDS_NOT_IN_ORDER", "LAST_KIND_NOT_FINAL"]
 ScheduleCheck = Literal[
     "OK",
     "START_NOT_IN_FUTURE",
@@ -48,12 +58,14 @@ ScheduleCheck = Literal[
 ]
 
 
-def validate_phases(phases: Sequence[Phase], max_duration_s: int) -> tuple[PhaseCheck, int | None]:
-    """`("OK", None)` or the first broken rule and the index of the phase that breaks it (None if global)."""
+def validate_phases(phases: Sequence[Phase], max_duration_s: int | None) -> tuple[PhaseCheck, int | None]:
+    """`("OK", None)` or the first broken rule and the index of the phase that breaks it (None if global).
+    `max_duration_s=None`: no safety stop, so its three rules are skipped."""
     for p in phases:
         require_int(p.from_s, "phase.from_s")
         require_int(p.reset_s, "phase.reset_s")
-    if not 1 <= require_int(max_duration_s, "max_duration_s") <= MAX_DURATION_S:
+    stop = None if max_duration_s is None else require_int(max_duration_s, "max_duration_s")
+    if stop is not None and not 1 <= stop <= MAX_DURATION_S:
         return "MAX_DURATION_OUT_OF_RANGE", None
     if not 1 <= len(phases) <= MAX_PHASES:
         return "PHASES_LENGTH", None
@@ -68,11 +80,26 @@ def validate_phases(phases: Sequence[Phase], max_duration_s: int) -> tuple[Phase
             return "PHASES_NOT_INCREASING", i
         if cur.reset_s > prev.reset_s:
             return "RESET_INCREASES", i
-        if cur.from_s >= max_duration_s:
+        if stop is not None and cur.from_s >= stop:
             return "PHASE_AFTER_SAFETY_STOP", i
-    if phases[0].reset_s > max_duration_s:
+    if stop is not None and phases[0].reset_s > stop:
         return "MAX_DURATION_OUT_OF_RANGE", None
     return "OK", None
+
+
+def validate_phase_kinds(kinds: Sequence[str]) -> KindCheck:
+    """'OK' or the first broken rule: 1–5 kinds, each one of `PHASE_KINDS`, strictly in that order (so each at
+    most once), the last FINAL or LAST."""
+    if not 1 <= len(kinds) <= len(PHASE_KINDS):
+        return "KINDS_LENGTH"
+    if any(kind not in PHASE_KINDS for kind in kinds):
+        return "KIND_UNKNOWN"
+    ranks = [PHASE_KINDS.index(kind) for kind in kinds]
+    if any(b <= a for a, b in pairwise(ranks)):
+        return "KINDS_NOT_IN_ORDER"
+    if kinds[-1] not in _ENDING_KINDS:
+        return "LAST_KIND_NOT_FINAL"
+    return "OK"
 
 
 def validate_schedule(registration_opens_at: int, start_at: int, now: int) -> ScheduleCheck:
