@@ -1,7 +1,7 @@
 # B26 — The clock without a hard stop, and "Last call"
 
 **Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
-**Depends on:** B17
+**Depends on:** B17, B17a (ADR-020)
 **Read first:** CLAUDE.md (rules 2, 8), `docs/v2-joint-plan.md` §3.1 O4, §3.2 O18, §5 (B26), Appendix A3; `app/core/clock.py`,
 `app/core/schedule.py`, `app/core/lifecycle.py`, the engine, `tools/gen_golden.py`, ADR-002, ADR-008, ADR-012
 

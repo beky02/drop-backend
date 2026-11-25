@@ -26,28 +26,20 @@ order, add a line under "Owner's notes" and the agent follows it.
 
 Updated 25 Nov 2026, main `52d8ed6`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
 
-- **In flight:** [B17](B17/spec.md) — plan written, waiting for your gate (D1–D4 in its plan): the V2 contract 0.13.0,
-  contract only (L, ~3–3.5 h + gates); the ADR-018–021 drafts proposed as B17a.
-- **Next:** [B18](B18/spec.md) — config, CORS, server time, paid bids only (S, ~1–1.5 h + gates). Phase-1 demo
-  blocker, first on 0.13.0.
-- **Then:**
-  - **M1, phone login (checked backend-only):** [B16](B16/spec.md) phone login (L, split at scope), then
-    [B16a](B16a/spec.md) demo money, [B16b](B16b/spec.md) AfroMessage (needs your account).
-  - **M2, the first phone demo:** [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md), never
-    beside each other or another bid-path or engine task (`make perf AB=main`). B21 lands with drop-frontend's V5, B26's golden with V5a.
-  - **M3, V2 complete:** [B22](B22/spec.md) → [B25](B25/spec.md), [B23](B23/spec.md), [B24](B24/spec.md).
-  - **Before the pilot:** [B12a](B12a/spec.md) metrics and alerts; [B12b](B12b/spec.md) security, its rate limits now
-    with the OTP routes (after B16); [B12c](B12c/spec.md) money and capacity (after B25: its refund trigger changes).
-- **Alongside, own session:** B17a — the ADR-018–021 drafts, `docs/decisions/` only (if you approve the split); risk:
-  the contract cites the ADR numbers. After B17: B18 or B16 beside B19 (other modules); each patch-bumps
-  `info.version` and B16/B19 both add migration 0013: merge in order, one `make verify` at a time.
-- **Your asks:** B17's gate (the marks' form, `/config topup`, the B17a split and who amends the ADRs and the TDD,
-  the conditions before real money); open the AfroMessage account, register the sender ID, ask
-  [sms-providers.md](../sms-providers.md)'s last questions → B16b; O13's blocked words → B16
-- **Owed before launch:** BACKLOG §3 — B09l perf (before paid bidding), B12 chaos rerun, runbook review, load at size,
-  the 200 bids/s call; safer play again before real money (P5); B16 D1/D4 after the demo (P4); B21's knee if skipped
-- **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's V5 / V5a → M2 (with B21 / B26); Ethio Telecom
-  and telebirr → the parked phase-2 tasks, and safer play (P5)
+- **In flight:** [B17](B17/spec.md) — finished on `task/B17` (contract 0.13.0, `make verify` green on `e93c3bb`), waiting
+  for your merge.
+- **Next:** [B18](B18/spec.md) — config, CORS, server time, paid bids only (S, ~1–1.5 h + gates), with B17's drift-CLI
+  exit-code test. Phase-1 demo blocker (its Blocks line), first on 0.13.0; ready once B17 is merged.
+- **Then:** M1 [B16](B16/spec.md) phone login (L, split at scope; after B17a) → [B16a](B16a/spec.md) →
+  [B16b](B16b/spec.md); M2 [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md), one at a time (`make perf AB=main`).
+- **Alongside, own session:** [B17a](B17a/spec.md) — the ADR-018–021 drafts, ADR-016 and ADR-013 amended, `docs/decisions/`
+  only: no file shared with B18 (it amends ADR-009). Blocks B16 and B26. One `make verify` at a time.
+- **Your asks:** merge `task/B17`; start B17a (the split you approved); CLAUDE.md's wording for rules 5, 9, 11
+  (BACKLOG §3); the AfroMessage account and sender ID → B16b; O13's blocked words → B16.
+- **Owed before launch:** BACKLOG §3 — CLAUDE.md's wording before the demo; B09l perf before paid bidding; B12's chaos
+  rerun, runbook review, load at size, the 200 bids/s call; safer play again before real money; B16 D1/D4; B21's knee.
+- **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's V5 / V5a → B21 / B26, V14 → B25's and B26's
+  admin-create patches; Ethio Telecom and telebirr → the parked phase-2 tasks, and safer play (P5).
 
 ## Parked
 
