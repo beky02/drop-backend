@@ -7,6 +7,7 @@ defaults, durable as production's (`fsync`, `synchronous_commit` on).
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
@@ -41,10 +42,8 @@ async def rig(
 ) -> AsyncIterator[Rig]:
     name = request.node.name.replace("[", "-").replace("]", "")
     work = ROOT / "build" / "load-runs" / name
-    work.mkdir(parents=True, exist_ok=True)
-    for old in work.glob("*"):
-        if old.is_file():
-            old.unlink()
+    shutil.rmtree(work, ignore_errors=True)  # a fresh folder: the checks read its logs, never an old run's
+    work.mkdir(parents=True)
     redis = Redis.from_url(redis_url)
     await redis.flushdb()
     await redis.aclose()

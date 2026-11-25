@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -70,11 +71,10 @@ def redis_url(redis_switch: Switch) -> str:
 
 
 def _work(request: pytest.FixtureRequest) -> Path:
+    """A fresh folder per run: the checks read its logs (leader, PII scan), never an old run's."""
     work: Path = ROOT / "build" / "chaos-runs" / str(request.node.name)
-    work.mkdir(parents=True, exist_ok=True)
-    for old in work.glob("*"):
-        if old.is_file():
-            old.unlink()
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
     return work
 
 
