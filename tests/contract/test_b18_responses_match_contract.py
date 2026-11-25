@@ -70,7 +70,9 @@ def test_shared_auth_responses(contract_full: dict[str, Any]) -> None:
     for method, path, op in _operations(contract_full):
         responses = op.get("responses", {})
         admin = path.startswith("/admin/")
+        optional = {} in op.get("security", contract_full.get("security", []))  # no token is fine there
         if "401" in responses and _ref(responses["401"]) is not None:
+            assert not optional, (method, path)  # their 401: a token that doesn't verify, call without one
             assert _ref(responses["401"]) == ("AdminUnauthenticated" if admin else "Unauthenticated"), path
         if "403" in responses:
             ref = _ref(responses["403"])

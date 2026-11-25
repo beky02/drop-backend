@@ -42,12 +42,22 @@ async def _flags(request: Request) -> tuple[bool, bool]:
     return pair
 
 
+def _encoded(request: Request, flags: tuple[bool, bool]) -> tuple[bytes, str]:
+    """The body and its ETag, built once per flag pair: the settings don't change while the process runs."""
+    bodies: dict[tuple[bool, bool], tuple[bytes, str]] = request.app.state.__dict__.setdefault(
+        "config_bodies", {}
+    )
+    if flags not in bodies:
+        content = encode(config_body(settings_of(request), topup=flags[0], paid_bidding=flags[1]))
+        bodies[flags] = (content, etag_of(content))
+    return bodies[flags]
+
+
 @router.get("/config")
 async def get_config(request: Request) -> Response:
     # display only (contract: `flags` drive what the app shows; a write a flag refuses is the truth)
-    topup, paid = await _flags(request)
-    content = encode(config_body(settings_of(request), topup=topup, paid_bidding=paid))
-    etag = etag_of(content)
+    flags = await _flags(request)
+    content, etag = _encoded(request, flags)
     if not_modified(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers={"ETag": etag})
     return Response(content, media_type="application/json", headers={"ETag": etag})

@@ -2,9 +2,10 @@
 recipient name (O16). `GET /config` serves them (B18); B16 enforces the handle rule, B23 the claim name.
 
 A rule is lengths in characters and a regular expression that **Python's `re` and JavaScript's `u` flag
-read the same way**: anchored with `^…$` (Python callers use `fullmatch`, so a trailing newline never
-passes), `\\uXXXX` ranges instead of `\\p{…}` property escapes, no lookbehind. Every character allowed is in
-the Basic Multilingual Plane, so a length is the same in code points and in UTF-16 units.
+read the same way** (and the `v` flag an HTML `pattern` compiles with): anchored with `^…$` (Python callers
+use `fullmatch`, so a trailing newline never passes), `\\uXXXX` ranges instead of `\\p{…}` property
+escapes, no lookbehind. Every character allowed is in the Basic Multilingual Plane, so a length is the same
+in code points and in UTF-16 units.
 
 - **Handle:** 3–16 characters: Latin letters A–Z/a–z **or** Ethiopic letters (one script per name), digits
   and `_`; starts with a letter; no run of 6 or more digits (a phone number never becomes a public name).
@@ -52,5 +53,6 @@ HANDLE_RULE: Final = TextRule(
 CLAIM_NAME_RULE: Final = TextRule(
     min_length=3,
     max_length=60,
-    pattern=f"^[{LATIN_LETTERS}{ETHIOPIC_LETTERS}][{LATIN_LETTERS}{ETHIOPIC_LETTERS} .'-]{{2,59}}$",
+    # `\-`, not a trailing `-`: an HTML `pattern` compiles with the `v` flag, where that `-` is an error
+    pattern=f"^[{LATIN_LETTERS}{ETHIOPIC_LETTERS}][{LATIN_LETTERS}{ETHIOPIC_LETTERS} .'\\-]{{2,59}}$",
 )

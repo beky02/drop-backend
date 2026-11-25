@@ -109,7 +109,7 @@ info:
       handshake over the sockets one client address may hold at once (reconnect as after any close). Nothing reached
       the API, so nothing was changed. Its 502 and 504, and its 400 or 414 for a request line or header too long to
       read, are nginx's own pages, with no problem body and no `Cache-Control`: treat a 502 or 504 as a lost answer.
-    - Server time and CORS (0.13.1): every response from the API carries `X-Server-Time`, the server's clock in
+    - Server time and CORS (0.13.1): every REST answer from the API carries `X-Server-Time`, the server's clock in
       epoch milliseconds, the same database-clock estimate as the live socket's `serverTime` (the offset for
       countdowns outside the live room: `serverTime − (sentAt + rtt/2)`, from the lowest-round-trip answers, as with
       `pong`). It is for display only: every deadline is decided by the server. **Never take the offset from
@@ -203,10 +203,13 @@ paths:
         app shows: a write that a flag refuses answers 409 `FLAG_OFF` whatever this says. No strings apart from the
         per-locale URLs: copy lives in the app. `defaultDrop` is what the admin console's create form starts from,
         checked at the server's start with the admin guardrails (in phase 1 without the safety stop); admin create
-        still takes every term, and a real drop's own terms always win (read them from the drop). `minAppBuild`: a
+        still takes every term, and a real drop's own terms always win (read them from the drop). Until B26 admin
+        create takes phases without `kind` (drop it) and needs `maxDurationS` (at most 10800, above the last
+        `fromS`); until B25 it needs `minRegistrations`. `minAppBuild`: a
         cached app build below it reloads (the safety valve for breaking changes). Top-up rules come with phase 2
         (not here while `flags.topup` is false), and the safer-play keys come back with safer play
-        (`flags.saferPlay`, off in phase 1). Every value is set per deployment: a change shows within 60 s.
+        (`flags.saferPlay`, off in phase 1). Every value is set per deployment: a flag switched shows within about 65 s
+        (its 5 s cache, then `max-age`), a setting after the processes restart.
       security: []
       responses:
         "200":
@@ -1410,7 +1413,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DropResult" }
-        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "401":
+          description: UNAUTHENTICATED (an Authorization header was sent but doesn't verify; call without one)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "403":
           description: FORBIDDEN (with a session, when the account is suspended or closed)
           content:
@@ -2989,9 +2996,10 @@ components:
           example: { type: "https://drop.et/problems/unauthenticated", title: Unauthenticated, status: 401, code: UNAUTHENTICATED }
     ConsentRequired:
       description: >-
-        CONSENT_REQUIRED: the user hasn't accepted the current rules: show the rules screen, then `POST /me/consent`
-        with `Me.currentConsentVersion` (`GET /config` `consent.currentVersion`) and send the request again |
-        FORBIDDEN: the account is suspended or closed. Both are checked before anything is done.
+        CONSENT_REQUIRED: the user hasn't accepted the current rules. Compare `Me.currentConsentVersion` (`GET
+        /config` `consent.currentVersion`) with the version of the rules text the app ships: equal, show the rules
+        screen, `POST /me/consent` with it and send the request again; different, reload the app (see the consent
+        gate). | FORBIDDEN: the account is suspended or closed. Both are checked before anything is done.
       content:
         application/problem+json:
           schema: { $ref: "#/components/schemas/Problem" }
@@ -4023,7 +4031,7 @@ components:
         claimDeadline: { type: string, format: date-time }
         overdue: { type: boolean, description: The deadline has passed and the claim hasn't ended }
 
-    # ---------------------------------------------------------------- V2 (0.13.0), not built yet
+    # ---------------------------------------------------------------- V2 (0.13.0; Config, LocaleUrls, TextRule built in 0.13.1)
     Config:
       type: object
       description: "`GET /config` (A1). No personal data, no copy: the app has its strings."
@@ -4037,7 +4045,12 @@ components:
           description: What the app shows. A write a flag refuses answers 409 FLAG_OFF whatever this says.
           properties:
             otpLogin: { type: boolean, description: "The phone login (`/auth/otp/*`): false until it is served (B16)" }
-            telebirrLogin: { type: boolean, description: "false in phase 1: true only where the real telebirr is wired" }
+            telebirrLogin:
+              type: boolean
+              description: >-
+                true only where the real telebirr is wired (production, phase 2). While it and `otpLogin` are both
+                false (dev and staging until B16), dev and demo builds keep today's sign-in (`POST /auth/telebirr`
+                on the telebirr mock)
             topup: { type: boolean, description: "TOPUP_ENABLED (false in phase 1)" }
             paidBidding: { type: boolean, description: PAID_BIDDING_ENABLED }
             saferPlay:
@@ -4090,8 +4103,9 @@ components:
           type: object
           required: [decisionCeilingMs]
           additionalProperties: false
+          x-pending: [{ task: B21, change: "the bid decision ceiling is enforced" }]
           properties:
-            decisionCeilingMs: { type: integer, example: 3000, description: "A bid is decided within this, or 503" }
+            decisionCeilingMs: { type: integer, example: 3000, description: "A bid is decided within this, or 503 (B21; until then, the bid's own rules)" }
         live:
           type: object
           required: [minPingIntervalMs]
@@ -4112,12 +4126,19 @@ components:
           additionalProperties: false
           properties:
             webHost: { type: string, example: app.drop.et, description: "The app's host (links: `https://<webHost>/drop?code=`)" }
-            shareHost: { type: string, example: s.drop.et, description: "The share page's host (`https://<shareHost>/d/<code>`)" }
+            shareHost:
+              type: string
+              example: s.drop.et
+              description: "The share page's host (`https://<shareHost>/d/<code>`). Until B23 serves it, share with `GET /drops/{dropId}/share`'s url"
+              x-pending: [{ task: B23, change: "the share page is served" }]
         defaultDrop:
           type: object
           required: [entryFeeSantim, ladderSantim, phases, maxSpendSantim]
           additionalProperties: false
-          description: The default terms admin create starts from (a real drop's own terms always win). No hard stop.
+          description: >-
+            The default terms admin create starts from (a real drop's own terms always win). No hard stop. Four phases
+            today (WARMUP, HEATING, HOT, FINAL); B26 adds "Last call" (LAST, 0:10 from 60 min)
+          x-pending: [{ task: B26, change: "a fifth default phase, LAST 0:10 from 60 min" }]
           properties:
             entryFeeSantim: { type: integer }
             ladderSantim: { type: array, minItems: 1, maxItems: 10, items: { type: integer } }

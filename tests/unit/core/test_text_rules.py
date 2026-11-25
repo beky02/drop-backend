@@ -86,5 +86,6 @@ def test_patterns_are_portable(rule: TextRule) -> None:
     assert rule.pattern.isascii()  # the escapes stay escapes in the JSON the app reads
     assert rule.pattern.startswith("^") and rule.pattern.endswith("$")
     assert "\\p{" not in rule.pattern and "(?<" not in rule.pattern
+    assert "-]" not in rule.pattern.replace("\\-]", "")  # a bare `-` before `]` breaks the `v` flag
     assert re.findall(r"\\u(?![0-9A-F]{4})", rule.pattern) == []
     re.compile(rule.pattern)
