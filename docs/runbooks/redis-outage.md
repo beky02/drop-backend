@@ -8,7 +8,8 @@ Exercised by `make chaos`:
 - `test_c4_redis_restart`: Redis gone for 15 s (past the gateways' 2 s grace) and back **empty**, as a restart
   without persistence leaves it. Bids went on, every drop closed on time in the database, the gateways closed
   their sockets with 1013, the viewers came back once tickets worked again (tickets answered 503 meanwhile), and
-  every viewer ended with every bid and the close.
+  every viewer ended with every bid and the close. A drop that closed during the outage reached every one of its
+  viewers within 10 s after Redis was back.
 - `test_c5_redis_pubsub_cut`: Redis cut the gateways' subscriptions while one gateway was stalled; each found
   its feed gone, resynced its sockets, and no viewer was left behind.
 

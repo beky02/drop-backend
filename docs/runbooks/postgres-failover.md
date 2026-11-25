@@ -9,12 +9,14 @@ it, so a bid the API answered 201 for survives the primary's death. With an asyn
 lose acknowledged bids, the debits of them, and the outbox rows that announced them: a fairness problem, not
 just a data problem.
 
-Exercised by `make chaos` → `test_c3_postgres_failover`: the primary is killed (SIGKILL), its synchronous
-replica promoted and the address switched. While it ran, the API answered only 201, 409, 429 and 503 (B12 D5:
-an unreachable database is 503 + `Retry-After`, never a 500), no acknowledged bid was missing on the new
-primary, both engines survived and one led again, the gateways and the relay recovered, and a drop that fell
-due during the outage closed with `closed_at = deadline_at` within 5 s after the new primary took
-connections.
+Exercised by `make chaos` → `test_c3_postgres_failover`: the primary is killed (SIGKILL), nothing answers at
+its address for 3 s, then its synchronous replica is promoted and the address switched. The API answers 201,
+409, 429 and 503 (B12 D5: an unreachable database is 503 + `Retry-After`), and 500 only for a request whose
+COMMIT was in flight (below), which the bidders retry with the same key; every answer matches what was
+stored for its key; no acknowledged bid is missing on the new primary; both engines survive and one leads
+again; the gateways and the relay recover; and a drop that falls due during the outage closes with
+`closed_at = deadline_at` within 5 s after the new primary takes connections. The numbers of the last run are
+in `docs/tasks/B12/report.md`.
 
 ## How you notice
 - The API's `db_unavailable` warnings and a wave of 503s (clients retry them with the same Idempotency-Key).
@@ -34,6 +36,11 @@ connections.
 - **The gateways** reconnect their read pool (they refuse a replica only at startup) and resync.
 - **The relay** publishes the outbox rows that were committed before the failover and not yet sent (they were
   replicated with their transactions); delivery is at least once, and clients dedupe on `seq`.
+- **One gap in "a commit survives":** the worker's payment jobs run with a 5 s `statement_timeout`. If the
+  synchronous standby stalls, a statement timeout during COMMIT ends Postgres's wait for the replica with only
+  a warning, and the COMMIT reports success: that credit is then on the old primary alone, and a failover
+  drops it. Nothing is lost for good: the order's own state is lost with it, and the reconciler applies the
+  payment again from telebirr's answer. B12c decides whether those jobs turn the timeout off for the COMMIT.
 
 ## Act
 1. Make sure the old primary is **fenced**: it must never come back as a primary (two primaries means two

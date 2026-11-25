@@ -29,6 +29,35 @@ for it, and make a cancel scale to launch size.
   overlapping their `FOR SHARE` on one SCHEDULED drop can starve a postpone or cancel (a new `FOR SHARE` doesn't
   queue behind a waiting `FOR UPDATE`; about 50 such accounts at once). Measure it, and bound it if it's real.
 
+From the B12 reviews (`docs/tasks/B12/report.md`, review tables), left for this task:
+- **Two invariants:** `spend_counter_mismatch` (each user's `spend_counters` equal the spends that weren't
+  refunded, on the Addis day and month they were charged to; S4 checks this query once, money review F6) and a
+  drop's `deadline_at` equal to the `deadline_after` of its bid with `seq = last_seq` (an early close at a stale
+  deadline passes `close_time_wrong` today, which is true by construction; concurrency review L6).
+- **A database that stops answering** (concurrency review M2): the API bounds the connect (2 s) but not a
+  statement, so packets dropped without a reset hang a request until TCP gives up, past the ingress's 30 s (a
+  504 with no problem body). Decide `command_timeout` (about 10 s, under the ingress's 30 s; a COMMIT that hits
+  it is already "outcome unknown"), and add a black-hole mode to the chaos `Switch` (accept, then forward
+  nothing) with a C3 variant on it.
+- **A COMMIT that never left** (concurrency review L3): asyncpg's `InterfaceError('connection is closed')` before
+  COMMIT is sent is "outcome unknown" (500) today, though it certainly didn't commit; it could be a 503. And test
+  an in-flight COMMIT for real (a deferred trigger that sleeps, its backend terminated meanwhile): today only the
+  never-sent case is tested.
+- **`tx()` lost SQLAlchemy's guard** (concurrency review): `await conn.begin()` isn't entered as a context, so a
+  body that called `conn.commit()` would go on in a new transaction without `lock_timeout`. No body does; a
+  guard (or a meta test) would keep it so.
+- **A read-only transaction's 25006** (contract review I4): a write inside `snapshot()` fails with the standby's
+  SQLSTATE, so it answers 503 and clients retry a programming error forever. Re-raise it as a plain error there.
+- **A 503 on every operation's contract entry** (contract review L8): the convention covers it, but 24 of 38
+  operations don't declare a 503, so the frontend's generated types lack it. Additive: a patch.
+- **One saturated drop drains a process's pool** (concurrency review, Q3): each of its bids holds a public-pool
+  connection for its 2 s lock wait, so all of that process's traffic answers 503 after 2 s. Measure it in S1 and
+  S4 at launch size; bound the bids that may wait on one drop if it's real.
+- **The worker's payment jobs and a stalled synchronous standby** (money review F10): their 5 s
+  `statement_timeout` can end the wait for the replica during COMMIT, so a credit can exist on the primary
+  alone and a failover drops it (the reconciler applies it again). Turn the timeout off for the COMMIT, or
+  accept it and say so in the runbook (it does today).
+
 ## Acceptance criteria
 1. Each trigger refuses its forged row (tests as the app role) and lets every real path through (the existing
    suites green); the bids trigger's cost is in a `make perf AB=main` table.

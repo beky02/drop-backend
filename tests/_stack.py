@@ -38,6 +38,7 @@ class Proc:
     popen: subprocess.Popen[bytes]
     log: Path
     port: int | None = None
+    killed: bool = False  # by the test (`kill()`): a chaos fault, not a crash
 
     @property
     def url(self) -> str:
@@ -52,6 +53,7 @@ class Proc:
 
     def kill(self) -> None:
         """SIGKILL: no shutdown code runs; the OS closes its sockets (Postgres ends its sessions)."""
+        self.killed = True
         self.signal(signal.SIGKILL)
         self.popen.wait(timeout=10)
 

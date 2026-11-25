@@ -37,9 +37,9 @@ P95_LIMIT_MS = 150.0  # TDD §10.1: bid API p95 (server)
 
 
 async def _finish(run: Run, name: str) -> dict[str, Any]:
+    problems = await run.check()  # first: what it counts goes into the report too
     report(name, run.figures)
     print(f"\n{name}: {run.figures['bids']}\n{table(run.figures['verdicts'])}")  # noqa: T201 - `make load` shows it
-    problems = await run.check()
     assert not problems, problems
     return run.figures
 
@@ -161,10 +161,40 @@ async def _admin(
     return await client.post(f"{api}/v1/admin/drops/{drop}/cancel", json=body, headers=headers, timeout=120)
 
 
+# B12 money review F6: each user's spend counters hold exactly the spends that weren't refunded, on the Addis
+# day and month they were charged to (a bid's accepted_at, a registration's registered_at)
+SPEND_COUNTER_MISMATCHES = """
+WITH charges AS (
+  SELECT e.user_id, b.accepted_at AS charged_at, -e.amount_santim AS santim
+  FROM ledger_entries e JOIN bids b ON b.id = e.ref_id
+  WHERE e.type = 'BID_DEBIT'
+    AND NOT EXISTS (SELECT 1 FROM ledger_entries r WHERE r.reverses_entry_id = e.id)
+  UNION ALL
+  SELECT e.user_id, g.registered_at, -e.amount_santim
+  FROM ledger_entries e JOIN registrations g ON g.drop_id = e.ref_id AND g.user_id = e.user_id
+  WHERE e.type = 'ENTRY_FEE_DEBIT'
+    AND NOT EXISTS (SELECT 1 FROM ledger_entries r WHERE r.reverses_entry_id = e.id)
+), expected AS (
+  SELECT user_id, 'D:' || to_char(charged_at AT TIME ZONE 'Africa/Addis_Ababa', 'YYYY-MM-DD') AS period,
+         sum(santim) AS santim
+  FROM charges GROUP BY 1, 2
+  UNION ALL
+  SELECT user_id, 'M:' || to_char(charged_at AT TIME ZONE 'Africa/Addis_Ababa', 'YYYY-MM'), sum(santim)
+  FROM charges GROUP BY 1, 2
+)
+SELECT count(*) FROM spend_counters c FULL JOIN expected x ON x.user_id = c.user_id AND x.period = c.period
+WHERE coalesce(c.spent_santim, 0) <> coalesce(x.santim, 0)
+"""
+
+
 async def test_s4_cancel_at_launch_size(rig: Rig) -> None:
     """B07 plan D14: a cancel runs in one transaction, holding the drop and every refunded wallet. How long,
     at 5,000 registrations (ETB 10 each) and 2,000 bidders × 5 bids, and what a second drop's bids see while
-    it runs (1,000 of its bidders are also in the cancelled drop). A batched cancel, if needed, is B12c."""
+    it runs (1,000 of its bidders are also in the cancelled drop). A batched cancel, if needed, is B12c.
+
+    The cancel must happen (B12 money review F1): `DROP_CANCEL_MAY_FAIL=1` accepts a refused one as the
+    measured result (the trigger for B12c), and then nothing of the drop may be refunded."""
+    may_fail = os.environ.get("DROP_CANCEL_MAY_FAIL") == "1"
     registrations = int(os.environ.get("DROP_CANCEL_REGISTRATIONS", "5000"))
     bidders = int(os.environ.get("DROP_CANCEL_BIDDERS", "2000"))
     shared = min(1000, bidders)
@@ -236,20 +266,36 @@ async def test_s4_cancel_at_launch_size(rig: Rig) -> None:
         await run.bid(cancel)
     finally:
         run.scrub()
-        stack.close()
+        run.close_stack()
+    phase2_bids = list(run.bids)
+    run.bids = phase1_bids + phase2_bids  # B12 money review F4: both phases are checked from here on
     async with snapshot(rig.readonly) as conn:
         status = (
             await conn.execute(text("SELECT status FROM drops WHERE id = :d"), {"d": cancelled})
         ).scalar_one()
-        rows_ = await conn.execute(
-            text(
-                "SELECT type, count(*) FROM ledger_entries WHERE type IN "
-                "('DROP_CANCEL_REFUND', 'ENTRY_FEE_REFUND') GROUP BY type"
+        counted = (
+            await conn.execute(
+                text(
+                    "SELECT (SELECT count(*) FROM ledger_entries "
+                    "        WHERE type = 'ENTRY_FEE_REFUND' AND ref_id = :d), "
+                    "       (SELECT count(*) FROM ledger_entries e JOIN bids b ON b.id = e.ref_id "
+                    "        WHERE e.type = 'DROP_CANCEL_REFUND' AND b.drop_id = :d), "
+                    "       (SELECT count(*) FROM registrations WHERE drop_id = :d), "
+                    "       (SELECT count(*) FROM bids WHERE drop_id = :d AND paid_with = 'BALANCE')"
+                ),
+                {"d": cancelled},
             )
-        )
-        refunds: dict[str, int] = {str(kind): int(n) for kind, n in rows_}
+        ).one()
+        spend_mismatches = int((await conn.execute(text(SPEND_COUNTER_MISMATCHES))).scalar_one())
+    # B12 money review F5: per drop, and against the DB's own bids (a lost answer can still have committed)
+    refunds = {
+        "ENTRY_FEE_REFUND": int(counted[0]),
+        "DROP_CANCEL_REFUND": int(counted[1]),
+        "registrations": int(counted[2]),
+        "paid_bids": int(counted[3]),
+    }
     during = [
-        b for b in run.bids if timing and timing["t_start"] <= b["t"] <= timing["t_end"] and b["status"]
+        b for b in phase2_bids if timing and timing["t_start"] <= b["t"] <= timing["t_end"] and b["status"]
     ]
     run.figures = {
         "registrations": registrations,
@@ -262,15 +308,18 @@ async def test_s4_cancel_at_launch_size(rig: Rig) -> None:
             "outcomes": {s: sum(1 for b in during if f"{b['status']} {b.get('code') or ''}".strip() == s)
                          for s in {f"{b['status']} {b.get('code') or ''}".strip() for b in during}},
         },
-        "bids": {"server_errors_without_retry_after": sum(
-            1 for b in run.bids if b["status"] >= 500 and not (b["status"] == 503 and b.get("retry_after"))
-        )},
+        "bids": run.server_errors(),
+        "spend_counter_mismatches": spend_mismatches,
     }  # fmt: skip
+    problems = await run.check()  # both phases: every answer, every acknowledged bid, every log
     report("load_s4", run.figures)
     print(f"\ns4: {run.figures}")  # noqa: T201 - `make load` shows it
-    run.bids = phase1_bids + run.bids  # every acknowledged bid of both phases is checked
-    problems = await run.check()
     assert not problems, problems
-    if status == "CANCELLED":
-        assert run.figures["refunds"].get("ENTRY_FEE_REFUND") == registrations
-        assert run.figures["refunds"].get("DROP_CANCEL_REFUND") == phase1
+    assert spend_mismatches == 0, f"{spend_mismatches} spend counters disagree with the ledger"
+    if may_fail and status != "CANCELLED":
+        assert refunds["ENTRY_FEE_REFUND"] == refunds["DROP_CANCEL_REFUND"] == 0, refunds
+        return
+    assert (timing.get("status"), status) == (200, "CANCELLED"), (timing, status)
+    assert refunds["ENTRY_FEE_REFUND"] == refunds["registrations"] == registrations, refunds
+    assert refunds["DROP_CANCEL_REFUND"] == refunds["paid_bids"], refunds
+    assert phase1 <= refunds["paid_bids"], (phase1, refunds)  # every acknowledged bid was refunded

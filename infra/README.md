@@ -125,8 +125,9 @@ serve `/v1/admin/*` and `/healthz` only and sit behind the admin ingress. Stagin
   one succeeds).
 - **Sizing.** Measured on the development laptop: one process holds 5,000 sockets at 50 bids/s with commit →
   client p95 387 ms at about a third of a core (`build/gateway_fanout.json`). Per process at most
-  `GATEWAY_MAX_SOCKETS` (20,000) sockets. B12 measured 20,000 viewers at 200 bids/s on two gateways
-  (`docs/tasks/B12/report.md`).
+  `GATEWAY_MAX_SOCKETS` (20,000) sockets. B12's load runs (`docs/tasks/B12/report.md`) connect straight to
+  the gateways, not through the ingress: at the LB a proxied WebSocket holds two connections
+  (`infra/deploy/nginx/nginx.conf` allows 16,384 a worker).
 - **Shutdown.** uvicorn closes sockets with 1012; clients reconnect (with a new ticket) to another gateway.
 
 ## Payments (B09, ADR-015)

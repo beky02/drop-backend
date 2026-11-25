@@ -16,12 +16,17 @@ database failover answered every in-flight request with 500.
    real nginx in front of real API processes. Whatever load balancer production ends up with must pass the same
    checks (`infra/deploy/nginx/README.md` lists them).
    - Public: deny by default, an allowlist of public prefixes on the normalised path, 400 for an encoded `/`,
-     `.`, `\` or NUL or for `//` in the path; bodies up to 16 KiB (8 KiB on the webhook); `X-Forwarded-For` set
-     to the peer's address (a client's own `X-Forwarded-For`, `Forwarded` and `X-Real-IP` dropped); the
-     WebSocket upgrade on `/v1/live` with a 60 s read timeout and a per-address cap on sockets; a per-address
-     limit on public bid-log reads; the telebirr webhook closed until telebirr's addresses are known.
+     `.`, `\` or NUL, for `//`, or for a `.` or `..` segment in the path (nginx matches the normalised path
+     but forwards the path as sent: only a path normalising wouldn't change may pass); bodies up to 16 KiB
+     (8 KiB on the webhook); `X-Forwarded-For` set to the peer's address (a client's own `X-Forwarded-For`,
+     `Forwarded` and `X-Real-IP` dropped) and `X-Request-ID` to the edge's own; the WebSocket upgrade on
+     `/v1/live` with a 60 s read timeout and a per-address cap on sockets; a per-address limit on public
+     bid-log reads; the telebirr webhook closed until telebirr's addresses are known.
    - Admin: a listener of its own, from allowlisted networks only (`deny all` until ops lists them), serving
      `/v1/admin/*` only.
+   - Both: the ingress's own answers are problem+json with `Cache-Control: no-store` (a 429 with
+     `Retry-After`), as the contract says; its own `nginx.conf` replaces the image's (no port-80 server, room
+     for the sockets); only `DROP_*` variables are rendered; keep-alive to the API shorter than uvicorn's.
 2. **Two surfaces of one API image** (D6 = A): `API_SURFACE` = `public` (every `/v1/admin/*` path, in any
    spelling, is 404), `admin` (everything but `/v1/admin/*` and `/healthz` is 404), or `all` (dev and tests).
    Staging and production refuse `all` at startup. The public load balancer reaches the public processes only,
@@ -29,18 +34,25 @@ database failover answered every in-flight request with 500.
    `RawPathGuard` stays: the admin surface still answers only to the plain spelling.
 3. **A 503 means nothing was changed, also for the database** (D5 = A, contract 0.12.2): a refused, lost or
    timed-out connection, a full pool, a server shutting down or starting up, too many connections, or a standby
-   that refuses writes answer 503 `INTERNAL` + `Retry-After: 1`, as a lock timeout already did. Two cases stay
+   that refuses writes answer 503 `INTERNAL` + `Retry-After: 1`, as a lock timeout already did. The engine's
+   connect itself marks what couldn't reach the database (`DatabaseUnreachableError`, within
+   `DB_CONNECT_TIMEOUT_S`, 2 s on the API), so a network error of anything else stays a 500. Two cases are
    500, because the promise wouldn't hold: a connection lost during the COMMIT itself (`tx()` raises
-   `CommitOutcomeUnknownError`: it may have committed), and any database error after a transaction of the same
-   request has committed (`db.committed_here()`, reset per request). The API waits at most `DB_POOL_TIMEOUT_S`
-   (2 s) for a pool connection, so a saturated process sheds load instead of holding requests for 30 s.
+   `CommitOutcomeUnknownError`: it may have committed), and **any 503** (a lock timeout, an unreachable
+   database, a cap) after a transaction of the same request has committed (`db.committed_here()`, one holder
+   per request that child tasks report to). The exception is a route whose contract documents a 503 after a
+   commit, and says so in code (`db.allow_busy_after_commit()`): `POST /wallet/topups` (the order may be
+   recorded) and the payment webhook (the message may have been stored and applied). The API waits at most
+   `DB_POOL_TIMEOUT_S` (2 s) for a pool connection, so a saturated process sheds load instead of holding
+   requests for 30 s.
 
 ## Consequences
 - The launch blockers of B04/B05 that need an ingress are closed for an nginx ingress; another LB needs the
   checks run against it.
 - An admin deployment is two process groups (public, admin) from one image. Sizing the admin one is small.
-- During a failover clients see 503s and retry with the same Idempotency-Key (C3: 17 of 1,982 bids answered
-  503, none 500). A refresh whose commit was lost answers 500 and its user logs in again.
+- During a failover clients see 503s and retry with the same Idempotency-Key (C3's numbers are in the B12
+  report). A request whose COMMIT was in flight answers 500; its same-key retry gets the stored answer if it
+  committed. A refresh whose commit was lost answers 500 and its user logs in again.
 - `tx()` re-raises the body's own error when its rollback fails only because the connection is gone: a
   rejection stays a rejection (found by B12's tests: the rollback's `InterfaceError` used to replace it).
 

@@ -4,9 +4,10 @@ The live gateways hold the viewers' WebSockets (`/v1/live`). They read snapshots
 `drop_readonly` and the stream from Redis; they decide nothing, so losing one costs its viewers a reconnect,
 never a bid or a result.
 
-Exercised by `make chaos` → `test_c2_gateway_killed`: one of two gateways was killed (SIGKILL) with about
-1,000 viewers on it. They got new tickets and reconnected to the other gateway with backoff, as the mini-app
-does, and every viewer ended with every bid and the close. No ticket request answered 5xx.
+Exercised by `make chaos` → `test_c2_gateway_killed`: one of two gateways is killed (SIGKILL) with about
+1,000 viewers on it. They get new tickets and reconnect to the other gateway with backoff, as the mini-app
+does, and every viewer ends with every bid and the close; a drop that falls due 2 s after the kill reaches
+every one of its viewers within 10 s. No ticket request answers 5xx.
 
 ## How you notice
 - The load balancer marks it down (`/readyz` or the TCP check), your supervisor restarts it.

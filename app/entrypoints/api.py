@@ -49,7 +49,7 @@ from app.shared.config import Settings, get_settings
 from app.shared.db import assert_deployment_env, create_engine
 from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers, problem_response
 from app.shared.json_body import JsonRoute
-from app.shared.logging import RequestIdMiddleware, configure_logging
+from app.shared.logging import RequestIdMiddleware, configure_logging, get_logger
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import TelebirrPort
 from app.shared.ratelimit import InFlightCap, QueuedCap, RateLimiter, limits_from_settings
@@ -322,6 +322,8 @@ def create_app(settings: Settings | None = None, *, resources: AppResources | No
             settings.webhook_max_in_flight, settings.webhook_slot_wait_s
         )
         app.state.webhook_finished = FinishedMessages()  # B09d: replays of finished messages cost nothing
+        # B12 (ADR-017): the surface this process serves, readable in its log (and a first line in every log)
+        get_logger(__name__).info("api_started", surface=settings.api_surface, version=app.version)
         try:
             yield
         finally:

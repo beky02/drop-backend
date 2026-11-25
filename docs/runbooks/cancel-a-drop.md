@@ -38,6 +38,11 @@ Measured by `make load` → `test_s4_cancel_at_launch_size` (B12): the cancel of
 - **409 `INVALID_STATE`**: the request expired or was used, or the drop already ended. Look at the drop's state
   first.
 - **503**: busy (a lock timeout or the database unreachable): nothing changed, repeat the same call.
+- **500**: the approval may have committed (its database connection was lost while it saved:
+  `db_commit_outcome_unknown` in the API's log). Look at the drop first (`GET /v1/admin/drops`): CANCELLED
+  means it went through, every refund with it (the cancel is one transaction). Otherwise nothing was saved:
+  repeat the approval with the same Idempotency-Key (if the request expired meanwhile, ask again). A repeat on
+  a drop that is already CANCELLED is refused (409 `INVALID_STATE`): no money moves twice either way.
 
 ## Confirm
 - `GET /v1/admin/drops` shows CANCELLED; the audit log has `drop.cancelled` with both admins.

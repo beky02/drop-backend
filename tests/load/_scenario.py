@@ -10,10 +10,15 @@
    each process's CPU and memory (`ps`).
 5. When the bidders are done, wait for every drop to close and for the viewers to see it, stop them, read the
    offset again, and compute the figures (`Run.figures`).
-6. The checks of plan §4.4 (`Run.check`): no invariant violation, every acknowledged bid in the log once, no
-   5xx but 503 with `Retry-After`, a clean PII scan.
+6. The checks of plan §4.4 (`Run.check`): no invariant violation; every acknowledged bid in the log once;
+   every answer matches what `bid_attempts` stored for its key (a 409 wrote no bid, a 503 stored nothing); no
+   5xx but 503 with `Retry-After`, and 500s only for a COMMIT lost on the way (contract 0.12.2), each retried
+   with its key; every request answered; no process died that the test didn't kill; no unhandled exception
+   in any log; a clean PII scan of every log and client output.
 
-`fault` (chaos) is an async callable the run calls once the bidding has begun, with the run itself.
+`fault` (chaos) is an async callable the run calls once the bidding has begun, with the run itself. A
+scenario's `quiet` drops have viewers and no bidders: a fault moves their deadline into itself
+(`Run.due_in`), so their close falls in it.
 """
 
 from __future__ import annotations
@@ -31,7 +36,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, fields
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -50,6 +55,7 @@ from tests._engine import wait_until
 from tests._keys import KeySet
 from tests._logscan import scan
 from tests._stack import Proc, Stack
+from tests.load._clients import unsure
 from tests.load._measure import (
     ClockSample,
     db_offset_ms,
@@ -89,6 +95,7 @@ class Scenario:
     rate: float  # bids per second, all drops together
     seconds: float  # of bidding
     drops: int = 1
+    quiet: int = 0  # more drops with viewers and no bidders (a chaos fault sets their deadline)
     apis: int = 2
     gateways: int = 2
     engines: int = 2  # a leader and a standby
@@ -140,6 +147,15 @@ class Scenario:
         return max(50, int(bids / 10 * 1.25) + 10)
 
 
+class Stored(NamedTuple):
+    """What `bid_attempts` holds for one Idempotency-Key."""
+
+    outcome: str
+    reason: str | None
+    bid: str | None
+    received_host_ms: float  # when the API received the request that stored it, on the host clock
+
+
 @dataclass
 class Rig:
     urls: DbUrls
@@ -157,7 +173,9 @@ class Run:
     rig: Rig
     stack: Stack
     drops: list[uuid.UUID] = field(default_factory=list)
+    quiet_drops: list[uuid.UUID] = field(default_factory=list)  # also in `drops`
     tokens: dict[str, list[str]] = field(default_factory=dict)
+    secrets: set[str] = field(default_factory=set)  # every token handed to a client, all phases
     next_bid: dict[str, list[int]] = field(default_factory=dict)  # each bidder's next bid number, per drop
     steps: list[dict[str, Any]] = field(default_factory=list)  # per (rate, seconds) step: when it ran
     apis: list[Proc] = field(default_factory=list)
@@ -167,6 +185,7 @@ class Run:
     bids: list[dict[str, Any]] = field(default_factory=list)
     bids_offered: int = 0
     bids_starved: int = 0
+    bids_shed: int = 0  # arrivals a bid client didn't send: its `in_flight` requests were all out
     signups: list[dict[str, Any]] = field(default_factory=list)
     connected: int = 0
     offsets: list[tuple[float, float]] = field(default_factory=list)  # (offset ms, rtt ms), before and after
@@ -177,6 +196,7 @@ class Run:
     cpu: dict[str, list[tuple[float, float]]] = field(default_factory=dict)  # name → [(cpu %, rss MiB)]
     load: list[float] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    died: list[str] = field(default_factory=list)  # processes gone at the end that the test didn't kill
     figures: dict[str, Any] = field(default_factory=dict)
 
     # ---------------------------------------------------------------- the steps
@@ -199,8 +219,20 @@ class Run:
                     min_registrations=1,
                 )
                 self.drops.append(drop)
+            for _ in range(sc.quiet):
+                drop, _ = await insert_drop(
+                    conn,
+                    product,
+                    status="SCHEDULED",
+                    start_at=now + timedelta(hours=1),
+                    entry_fee_santim=0,
+                    ladder=DEFAULT_LADDER_SANTIM,
+                    phases=((0, sc.reset_s),),
+                    min_registrations=0,
+                )
+                self.quiet_drops.append(drop)
         jwt = _jwt_keys(self.rig.keys)
-        for drop in self.drops:
+        for drop in list(self.drops):
             bidders = await make_bidders(
                 self.rig.app,
                 jwt,
@@ -213,6 +245,7 @@ class Run:
             )
             self.tokens[str(drop)] = [b.token for b in bidders]
             self.next_bid[str(drop)] = [1] * len(bidders)
+        self.drops += self.quiet_drops
 
     async def start(self) -> None:
         sc = self.scenario
@@ -226,7 +259,9 @@ class Run:
 
     def _client(self, mode: str, name: str, config: dict[str, Any]) -> subprocess.Popen[bytes]:
         path = self.rig.work / f"{name}.json"
-        path.write_text(json.dumps(config))
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # a bid config holds tokens
+        with os.fdopen(fd, "w") as config_file:
+            config_file.write(json.dumps(config))
         log = (self.rig.work / f"{name}.out").open("wb")
         env = {
             "PATH": os.environ.get("PATH", ""),
@@ -382,6 +417,7 @@ class Run:
                     signups = self._client("signups", "signups", self._signup_config(start_at))
                 if fault is not None:
                     faulted = asyncio.create_task(_after(start_at, fault, self))
+            self.secrets.update(t for tokens in self.tokens.values() for t in tokens)
             procs = [
                 self._client("bids", f"bids-{step}-{i}", self._bid_config(step, i, rate, seconds, start_at))
                 for i in range(sc.bid_clients)
@@ -394,6 +430,7 @@ class Run:
                 self.bids += [{**r, "step": step} for r in result["records"]]
                 self.bids_offered += result["offered"]
                 self.bids_starved += result["starved"]
+                self.bids_shed += result.get("shed", 0)
                 for drop, numbers in result["next"].items():
                     for position, number in enumerate(numbers):
                         self.next_bid[drop][i + position * sc.bid_clients] = number
@@ -457,6 +494,52 @@ class Run:
         for i in range(len(procs)):
             self.viewers += json.loads((self.rig.work / f"sockets-{i}.result").read_text())
 
+    async def due_in(self, drop: uuid.UUID, seconds: float) -> float:
+        """Moves a LIVE quiet drop's deadline to `seconds` from now on the DB clock (the engine arms the close
+        at its next tick) and returns that deadline in host seconds."""
+        async with tx(self.rig.app) as conn:
+            row = await conn.execute(
+                text(
+                    "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) "
+                    "+ make_interval(secs => :s) WHERE id = :d AND status = 'LIVE' "
+                    "RETURNING extract(epoch FROM deadline_at) * 1000"
+                ),
+                {"d": drop, "s": seconds},
+            )
+            deadline_db_ms = float(row.scalar_one())
+        return (deadline_db_ms + self._offset()) / 1000
+
+    def _offset(self) -> float:
+        """Host ms − DB ms, the mean of the samples so far."""
+        return sum(o for o, _ in self.offsets) / len(self.offsets) if self.offsets else 0.0
+
+    def close_stack(self) -> None:
+        """Stops the processes, first noting any that died during the run without the test killing it."""
+        self.died = sorted(p.name for p in self.stack.procs if not p.alive() and not p.killed)
+        self.stack.close()
+
+    def commit_unknown_ids(self) -> set[str]:
+        """Request ids of the APIs' `db_commit_outcome_unknown` lines: the 500 contract 0.12.2 prescribes
+        for a COMMIT whose connection was lost."""
+        return {
+            str(line.get("request_id"))
+            for proc in self.apis
+            for line in proc.lines()
+            if line.get("event") == "db_commit_outcome_unknown"
+        }
+
+    def server_errors(self) -> dict[str, int]:
+        """Bid answers ≥ 500 that aren't a 503 with `Retry-After`: those a lost COMMIT explains (its request
+        id logged `db_commit_outcome_unknown`), and the rest, which a correct run has none of."""
+        explained = self.commit_unknown_ids()
+        counts = {"commit_outcome_unknown": 0, "unexplained": 0}
+        for b in self.bids:
+            if b["status"] < 500 or (b["status"] == 503 and b.get("retry_after")):
+                continue
+            lost_commit = b["status"] == 500 and b.get("rid") in explained
+            counts["commit_outcome_unknown" if lost_commit else "unexplained"] += 1
+        return counts
+
     def scrub(self) -> None:
         """The client configs hold access tokens: they never outlive the run."""
         for path in self.rig.work.glob("bids-*.json"):  # bids-<step>-<client>.json
@@ -497,6 +580,7 @@ class Run:
             drift_ms = [d for d, _ in close_audit.values() if d is not None]
         accepted_bids = [b for b in self.bids if b["status"] == 201]
         times = [self.started_at + b["t"] for b in accepted_bids]
+        errors = self.server_errors()
         statuses = Counter(f"{b['status']} {b.get('code') or ''}".strip() for b in self.bids)
         fanout: list[float] = []
         close_ms: list[float] = []
@@ -528,16 +612,15 @@ class Run:
             "bids": {
                 "offered": self.bids_offered,
                 "starved": self.bids_starved,
+                "shed": self.bids_shed,
                 "sent": len(self.bids),
                 "outcomes": dict(statuses),
                 "achieved_per_s": per_second(times),
                 "http_ms": percentiles([b["ms"] for b in self.bids if b["status"]]),
                 "http_ms_accepted": percentiles([b["ms"] for b in accepted_bids]),
-                "server_errors_without_retry_after": sum(
-                    1
-                    for b in self.bids
-                    if b["status"] >= 500 and not (b["status"] == 503 and b.get("retry_after"))
-                ),
+                "server_errors_without_retry_after": errors["unexplained"],
+                "commit_outcome_unknown": errors["commit_outcome_unknown"],
+                "unanswered": sum(1 for b in self.bids if b["status"] == 0),
             },
             "fanout_ms": percentiles(fanout),
             "close_ms": percentiles(close_ms),
@@ -549,6 +632,8 @@ class Run:
                     "drift_ms": close_audit.get(d, (None, 0.0))[0],
                     # host time of the close's audit row (DB ms moved by the offset), for the chaos bounds
                     "closed_host_s": (close_audit[d][1] + offset) / 1000 if d in close_audit else None,
+                    # the deadline it closed at (closed_at = deadline_at), on the host clock
+                    "deadline_host_s": None if c[0] is None else (c[0] + offset) / 1000,
                 }
                 for d, c in closes.items()
             },
@@ -578,7 +663,7 @@ class Run:
 
     # ---------------------------------------------------------------- the checks (plan §4.4)
     async def check(self, *, secrets: set[str] | None = None) -> list[str]:
-        """What was wrong (empty: the run was correct)."""
+        """What was wrong (empty: the run was correct). What it counted on the way goes into `figures`."""
         problems: list[str] = []
         async with snapshot(self.rig.readonly) as conn:
             violations = await check_all(conn)
@@ -587,19 +672,43 @@ class Run:
                 text("SELECT id FROM bids WHERE drop_id = ANY(:ids)"), {"ids": self.drops}
             )
             in_log = Counter(str(bid) for (bid,) in rows)
+            rows = await conn.execute(
+                text(
+                    "SELECT idempotency_key, outcome, reason, bid_id::text, "
+                    "extract(epoch FROM received_at) * 1000 FROM bid_attempts WHERE drop_id = ANY(:ids)"
+                ),
+                {"ids": self.drops},
+            )
+            offset = self._offset()
+            stored = {str(k): Stored(str(o), r, b, float(at) + offset) for k, o, r, b, at in rows}
+            phones = [str(m) for (m,) in await conn.execute(text("SELECT msisdn FROM users"))]
         acknowledged = [b["bid"] for b in self.bids if b["status"] == 201]
         missing = [bid for bid in acknowledged if in_log[bid] != 1]
         if missing:
             problems.append(f"{len(missing)} acknowledged bids missing from the log")
         if len(set(acknowledged)) != len(acknowledged):
             problems.append("a bid id was acknowledged twice")
-        bad = self.figures["bids"]["server_errors_without_retry_after"]
-        if bad:
-            problems.append(f"{bad} bid answers were 5xx without 503 + Retry-After")
+        problems += self._answers_match(stored)
+        errors = self.server_errors()
+        if errors["unexplained"]:
+            problems.append(
+                f"{errors['unexplained']} bid answers were 5xx without 503 + Retry-After, and no lost COMMIT "
+                "explains them"
+            )
+        unanswered = Counter(str(b.get("code")) for b in self.bids if b["status"] == 0)
+        if unanswered:
+            problems.append(f"{sum(unanswered.values())} bid requests got no answer: {dict(unanswered)}")
+        if self.died:
+            problems.append(f"processes died that the test didn't kill: {self.died}")
+        unhandled = self._unhandled()
+        if unhandled:
+            problems.append(f"{unhandled} unhandled_exception lines that no lost COMMIT explains")
         if self.signups:
             bad_signups = self.figures["signups"]["server_errors_without_retry_after"]
             if bad_signups:
                 problems.append(f"{bad_signups} signup answers were 5xx without 503 + Retry-After")
+            if lost_signups := self.figures["signups"]["transport_errors"]:
+                problems.append(f"{lost_signups} signup requests got no answer")
         if self.scenario.sockets:
             viewers = self.figures["sockets"]
             if viewers["connected"] != self.scenario.sockets:
@@ -610,11 +719,55 @@ class Run:
                 problems.append(
                     f"{viewers['connected'] - viewers['saw_the_end']} viewers never saw the close"
                 )
-        known = (secrets or set()) | {t for ts in self.tokens.values() for t in ts}
-        hits = scan(self.stack.log_files(), secrets=known)
+        known = (secrets or set()) | self.secrets | {t for ts in self.tokens.values() for t in ts}
+        outputs = sorted(self.rig.work.glob("*.out"))  # what each client process printed
+        hits = scan(self.stack.log_files(), secrets=known, phones=phones, quiet=outputs)
         if hits:
             problems.append(f"PII scan: {[str(h) for h in hits[:10]]}")
+        self.figures["problems"] = problems
         return problems
+
+    def _answers_match(self, stored: Mapping[str, Stored]) -> list[str]:
+        """Plan §4.4 (B12 money review F2): each answer agrees with what `bid_attempts` stored for its key.
+        The key's last answer decides: a 201 is ACCEPTED with that bid, a 409 is REJECTED with that reason (it
+        wrote no bid), any other answer stored nothing, unless an answer for the key may have committed (a
+        500 or a lost answer, then retried with the key): then only a decision is held to it."""
+        by_key: dict[str, list[dict[str, Any]]] = {}
+        for b in self.bids:
+            by_key.setdefault(str(b["key"]), []).append(b)
+        wrong: Counter[str] = Counter()
+        replays = 0
+        for key, answers in by_key.items():
+            last, row = answers[-1], stored.get(key)
+            status = last["status"]
+            if status == 201:
+                ok = row is not None and row.outcome == "ACCEPTED" and row.bid == last["bid"]
+            elif status == 409:
+                ok = row is not None and row.outcome == "REJECTED" and row.reason == last.get("code")
+            else:
+                ok = row is None or any(unsure(a) for a in answers)
+            if not ok:
+                wrong[f"{status} {last.get('code') or ''}".strip()] += 1
+            if len(answers) > 1 and row is not None and status in (201, 409):
+                # stored before the first retry was sent: the first try committed and the retry got its answer
+                replays += row.received_host_ms < answers[1]["at"] * 1000
+        bids = self.figures.setdefault("bids", {})
+        bids["retried_with_the_same_key"] = sum(1 for answers in by_key.values() if len(answers) > 1)
+        bids["replays"] = replays
+        return [
+            f"{n} bid answers '{kind}' disagree with what bid_attempts stored for their key"
+            for kind, n in sorted(wrong.items())
+        ]
+
+    def _unhandled(self) -> int:
+        """`unhandled_exception` lines (the 500 handler's) in any process's log, but a lost COMMIT's."""
+        explained = self.commit_unknown_ids()
+        return sum(
+            1
+            for proc in self.stack.procs
+            for line in proc.lines()
+            if line.get("event") == "unhandled_exception" and str(line.get("request_id")) not in explained
+        )
 
 
 async def _after(epoch_s: float, fault: Callable[[Run], Awaitable[None]], run: Run) -> None:
@@ -713,6 +866,6 @@ async def run_scenario(
             if proc.poll() is None:
                 proc.kill()
         run.scrub()
-        stack.close()
+        run.close_stack()
     await run.compute()
     return run

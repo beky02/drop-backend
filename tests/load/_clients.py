@@ -6,7 +6,10 @@
   a final snapshot) and, for its sampled sockets, every `bid` message as (receive ms, fromSeq, seq).
 - `bids`: Poisson arrivals at `rate` per second for `seconds`, each taken by the next idle bidder of a drop
   (round-robin over the drops), sent as `POST /drops/{id}/bids` with its own Idempotency-Key and its next
-  `expectedBidNumber`. A bidder bids at most 10 times and never twice at once.
+  `expectedBidNumber`. A bidder bids at most 10 times and never twice at once. An answer that may have
+  committed (a 500, or one lost after the request left) is retried with the **same** key, as the contract
+  says, up to 3 times until one decides (201 or 409). At most `in_flight` requests at once: an arrival
+  beyond that is shed and counted, so the client never queues what the server can't take.
 - `signups`: Poisson arrivals of new users: `POST /auth/telebirr` (the mock's `test-<msisdn>` code), then
   `POST /me/consent`. A 503 or 429 with `Retry-After` is retried after that delay, at most 3 times.
 
@@ -37,7 +40,10 @@ from websockets.exceptions import ConnectionClosed
 from tests.load._measure import poisson_offsets
 
 JSON = {"Content-Type": "application/json"}
-RETRYABLE_TRANSPORT = frozenset({"ConnectError", "ConnectTimeout"})  # before the request left the client
+# before the request left the client: nothing was sent
+RETRYABLE_TRANSPORT = frozenset({"ConnectError", "ConnectTimeout", "PoolTimeout"})
+SAME_KEY_RETRIES = 3
+FINAL_409 = frozenset({"FEE_CHANGED", "NO_BIDS_LEFT", "INSUFFICIENT_FUNDS"})  # this bidder is done
 BACKOFF_S = (0.5, 1.0, 2.0, 4.0, 8.0)
 FINAL = frozenset({"AWARDED", "NO_WINNER", "CANCELLED", "POSTPONED", "CLOSED"})
 
@@ -228,8 +234,21 @@ class Bidder:
     position: int = 0  # in the config's list: the result names bidders by it, never by token
 
 
+def unsure(record: dict[str, Any]) -> bool:
+    """The request may have committed: a 500 (contract 0.12.2: a COMMIT lost on the way), or an answer lost
+    after the request left the client."""
+    status = record["status"]
+    return bool(status == 500 or (status == 0 and record.get("code") not in RETRYABLE_TRANSPORT))
+
+
 async def _bid(
-    client: httpx.AsyncClient, api: str, drop: str, bidder: Bidder, address: str, started: float
+    client: httpx.AsyncClient,
+    api: str,
+    drop: str,
+    bidder: Bidder,
+    address: str,
+    started: float,
+    key: str,
 ) -> dict[str, Any]:
     sent = now_ms()
     record: dict[str, Any] = {
@@ -237,6 +256,7 @@ async def _bid(
         "t": (sent / 1000) - started,
         "at": sent / 1000,
         "n": bidder.next_bid,
+        "key": key,  # the scenario matches each answer with what `bid_attempts` stored for it
     }
     try:
         r = await client.post(
@@ -244,12 +264,12 @@ async def _bid(
             json={"expectedBidNumber": bidder.next_bid, "useFreeToken": False},
             headers={
                 "Authorization": f"Bearer {bidder.token}",
-                "Idempotency-Key": str(uuid.uuid4()),
+                "Idempotency-Key": key,
                 "X-Forwarded-For": address,
             },
         )
     except httpx.HTTPError as exc:
-        record |= {"ms": now_ms() - sent, "status": 0, "code": type(exc).__name__}
+        record |= {"ms": round(now_ms() - sent, 2), "status": 0, "code": type(exc).__name__}
         return record
     record |= {"ms": round(now_ms() - sent, 2), "status": r.status_code}
     if r.status_code == 201:
@@ -259,6 +279,7 @@ async def _bid(
         with contextlib.suppress(ValueError):
             record["code"] = r.json().get("code")
         record["retry_after"] = r.headers.get("retry-after")
+        record["rid"] = r.headers.get("x-request-id")  # a 500 is matched with the API's log line by it
     return record
 
 
@@ -273,25 +294,38 @@ async def run_bids(config: dict[str, Any]) -> None:
     drops = list(idle)
     offsets = poisson_offsets(float(config["rate"]), float(config["seconds"]), rng)
     records: list[dict[str, Any]] = []
-    starved = 0
-    limits = httpx.Limits(max_connections=int(config.get("connections", 400)), max_keepalive_connections=400)
+    starved = shed = 0
+    connections = int(config.get("connections", 400))
+    in_flight = int(config.get("in_flight", connections))  # never more than the pool: nothing waits for it
+    limits = httpx.Limits(max_connections=connections, max_keepalive_connections=connections)
     async with httpx.AsyncClient(timeout=float(config.get("timeout_s", 30)), limits=limits) as client:
         await _wait_until(float(config["start_at"]))
         started = time.time()
         pending: set[asyncio.Task[None]] = set()
 
         async def one(i: int, drop: str, bidder: Bidder) -> None:
-            record = await _bid(client, apis[i % len(apis)], drop, bidder, pool[i % len(pool)], started)
+            api, address = apis[i % len(apis)], pool[i % len(pool)]
+            key = str(uuid.uuid4())
+            record = await _bid(client, api, drop, bidder, address, started, key)
             records.append(record)
+            maybe = unsure(record)
+            retries = 0
+            while maybe and record["status"] not in (201, 409) and retries < SAME_KEY_RETRIES:
+                retries += 1  # it may have committed: the same key gets its stored answer, or a decision now
+                await asyncio.sleep(min(float(record.get("retry_after") or 1), 5.0))
+                record = await _bid(client, api, drop, bidder, address, started, key) | {"retry": retries}
+                records.append(record)
             status, code = record["status"], record.get("code")
             if status == 201:
                 bidder.next_bid += 1
-            elif status == 409 and code in ("FEE_CHANGED", "NO_BIDS_LEFT", "INSUFFICIENT_FUNDS"):
+            elif status == 409 and code in FINAL_409:
                 return  # this bidder is done
+            elif maybe and status != 409:
+                return  # still undecided and it may have committed: its bid number is unknown now
             elif status == 0 and code in RETRYABLE_TRANSPORT:
-                pass  # the connection never opened: nothing was sent, try this bidder again later
+                pass  # nothing was sent: try this bidder again later
             elif status not in (409, 429, 503):
-                return  # a 5xx or a lost answer may have committed: its bid number is unknown now
+                return
             if bidder.next_bid <= 10:
                 idle[drop].append(bidder)
 
@@ -303,6 +337,9 @@ async def run_bids(config: dict[str, Any]) -> None:
             if not idle[drop]:
                 starved += 1
                 continue
+            if len(pending) >= in_flight:
+                shed += 1  # the server is behind: an open-loop client would only queue this
+                continue
             task = asyncio.create_task(one(i, drop, idle[drop].popleft()))
             pending.add(task)
             task.add_done_callback(pending.discard)
@@ -313,6 +350,7 @@ async def run_bids(config: dict[str, Any]) -> None:
         {
             "records": records,
             "starved": starved,
+            "shed": shed,
             "offered": len(offsets),
             "next": {drop: [b.next_bid for b in bidders] for drop, bidders in everyone.items()},
         },

@@ -5,9 +5,10 @@ Redis (ADR-012). One engine leads; a standby waits. They elect the leader with t
 advisory lock 42 (`pg_try_advisory_lock(42)`). Every action re-checks the drop under `FOR UPDATE`, so two
 engines acting at once are still safe; the lock only keeps the work in one place.
 
-Exercised by `make chaos` → `test_c1_engine_leader_killed` (SIGKILL of the leader a second before a deadline:
-the standby leads within about a second and closes the due drop with `closed_at = deadline_at`; B07's
-`tests/concurrency/test_engine_failover.py` and `tests/integration/test_engine_leader.py` cover the parts).
+Exercised by `make chaos` → `test_c1_engine_leader_killed` (SIGKILL of the leader with a drop overdue, as when
+it dies right before a deadline: the standby leads within about a second and its sweep closes the drop with
+`closed_at = deadline_at`, at most 3 s after the deadline; B07's `tests/concurrency/test_engine_failover.py`
+and `tests/integration/test_engine_leader.py` cover the parts).
 
 ## How you notice
 - `engine_work_overdue` in a standby's log (work overdue by more than 10 s; it names the pid and the role of

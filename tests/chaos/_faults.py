@@ -4,8 +4,9 @@
   drops every connection through it and refuses new ones; `retarget()` points it at another server;
   `restore()` listens again on the same port. Threads, not asyncio: it outlives each test's event loop.
 - `PostgresPair`: a primary and a **synchronous** streaming replica (D4 = A) on one Docker network, behind
-  a `Switch`. `fail_over()` kills the primary (SIGKILL), cuts the switch, promotes the replica, points the
-  switch at it and restores it: what Patroni and a VIP do, in that order.
+  a `Switch`. `fail_over()` kills the primary (SIGKILL), cuts the switch, waits `hold_s` (an outage long
+  enough for a deadline to fall in it), promotes the replica, points the switch at it and restores it: what
+  Patroni and a VIP do, in that order.
 - `leader(run)`: the engine process that holds lock 42 now, from what each engine logged.
 """
 
@@ -148,11 +149,12 @@ class PostgresPair:
                 raise AssertionError("the replica never became synchronous")
             time.sleep(0.2)
 
-    def fail_over(self) -> None:
+    def fail_over(self, hold_s: float = 0.0) -> None:
         self.timeline.append(("primary killed", time.time()))
         self.primary.get_wrapped_container().kill()  # SIGKILL: no shutdown, no last checkpoint
         self.switch.cut()
         self.timeline.append(("switch cut", time.time()))
+        time.sleep(hold_s)  # nothing answers at the address meanwhile
         out = self.replica.exec(["su-exec", "postgres", "pg_ctl", "promote", "-w", "-D", PG_DATA])
         assert out.exit_code == 0, out.output
         deadline = time.monotonic() + 60

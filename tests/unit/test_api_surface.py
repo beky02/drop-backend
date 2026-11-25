@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+import structlog
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -58,20 +59,25 @@ def _settings(keys: KeySet, **overrides: Any) -> Settings:
     return Settings(_env_file=None, **{**values, **overrides})
 
 
+def _resources(keys: KeySet) -> AppResources:
+    engine = create_engine("postgresql+asyncpg://nobody:x@127.0.0.1:1/none")  # never reached
+    return AppResources(
+        engine,
+        mock_telebirr(keys).adapter,  # never called by these requests
+        load_jwt_keys(keys.jwt_private, keys.jwt_public),
+        admin_keys=load_jwt_keys(None, keys.admin_public),
+    )
+
+
 @pytest.fixture
 def client_for(telebirr_keys: KeySet) -> Iterator[Any]:
     clients: list[TestClient] = []
 
     def build(surface: str) -> TestClient:
         settings = _settings(telebirr_keys, api_surface=surface)
-        engine = create_engine("postgresql+asyncpg://nobody:x@127.0.0.1:1/none")  # never reached
-        resources = AppResources(
-            engine,
-            mock_telebirr(telebirr_keys).adapter,  # never called by these requests
-            load_jwt_keys(telebirr_keys.jwt_private, telebirr_keys.jwt_public),
-            admin_keys=load_jwt_keys(None, telebirr_keys.admin_public),
+        client = TestClient(
+            create_app(settings, resources=_resources(telebirr_keys)), raise_server_exceptions=False
         )
-        client = TestClient(create_app(settings, resources=resources), raise_server_exceptions=False)
         client.__enter__()
         clients.append(client)
         return client
@@ -99,6 +105,17 @@ def test_a_public_process_serves_the_public_routes(client_for: Any) -> None:
     assert client.get("/v1/drops/not-a-uuid").status_code == 422  # routed: validation answers
     assert client.post("/v1/auth/refresh", json={}).status_code == 422
     assert _not_found(client.get("/v1/admin/drops"))
+
+
+@pytest.mark.parametrize("surface", ["public", "admin", "all"])
+def test_a_process_logs_the_surface_it_serves(telebirr_keys: KeySet, surface: str) -> None:
+    """ops can tell from the log which surface a process serves; and every process's log has a line, so the
+    B12 runs' PII scan can tell an empty capture from a quiet process."""
+    app = create_app(_settings(telebirr_keys, api_surface=surface), resources=_resources(telebirr_keys))
+    with structlog.testing.capture_logs() as logs, TestClient(app):  # the app set logging up: capture now
+        pass
+    started = [line for line in logs if line["event"] == "api_started"]
+    assert [(line["surface"], line["version"]) for line in started] == [(surface, "0.12.2")]
 
 
 @pytest.mark.parametrize("path", PUBLIC_PATHS)
