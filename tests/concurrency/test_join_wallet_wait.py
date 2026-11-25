@@ -137,23 +137,28 @@ BURST = 20  # one user's join + leave limit per minute (ADR-011): what one accou
 COARSE_BURST_WAIT_MS = 500.0
 
 
-async def test_one_users_joins_hold_the_drop_once(pay: PayRig) -> None:
-    await _burst_holds_the_drop_once(pay, COARSE_BURST_WAIT_MS)
+@pytest.mark.parametrize("one_key", [False, True], ids=["keys", "one_key"])
+async def test_one_users_joins_hold_the_drop_once(pay: PayRig, one_key: bool) -> None:
+    await _burst_holds_the_drop_once(pay, COARSE_BURST_WAIT_MS, one_key=one_key)
 
 
 @pytest.mark.perf
-async def test_one_users_joins_hold_the_drop_once_tight(pay: PayRig) -> None:
-    await _burst_holds_the_drop_once(pay, JOIN_GUARD_MS, report_as="join_burst")
+@pytest.mark.parametrize("one_key", [False, True], ids=["keys", "one_key"])
+async def test_one_users_joins_hold_the_drop_once_tight(pay: PayRig, one_key: bool) -> None:
+    report_as = "join_burst_one_key" if one_key else "join_burst"
+    await _burst_holds_the_drop_once(pay, JOIN_GUARD_MS, report_as=report_as, one_key=one_key)
 
 
-async def _burst_holds_the_drop_once(pay: PayRig, guard_ms: float, report_as: str | None = None) -> None:
-    """BURST joins of one user to one drop, each with its own key, all at once, while the user's wallet is
-    held: the drop is held for one join's 50 ms, not BURST of them (each one's own 50 ms, in the insert's
-    queue)."""
+async def _burst_holds_the_drop_once(
+    pay: PayRig, guard_ms: float, report_as: str | None = None, *, one_key: bool
+) -> None:
+    """BURST joins of one user to one drop, all at once, while the user's wallet is held: the drop is held for
+    one join's 50 ms, not BURST of them. Before B09l each had its own 50 ms in turn: with their own keys in
+    the insert's queue, with one key (B09l review) on the key lock, since a failed join stores nothing."""
     _, user = await pay.user()
     await pay.fund(user, 50_000)
     drop = await _open_drop(pay)
-    keys = [str(uuid.uuid4()) for _ in range(BURST)]
+    keys = [str(uuid.uuid4())] * BURST if one_key else [str(uuid.uuid4()) for _ in range(BURST)]
     async with tx(pay.engine) as holder:
         await holder.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": user})
         async with drop_probe(pay, drop) as waits:
@@ -168,10 +173,11 @@ async def _burst_holds_the_drop_once(pay: PayRig, guard_ms: float, report_as: st
     # B09l review: the longest wait alone can't tell the gate from a waiting lock (the probe gets in at each
     # hand-off); the gate turns the others away at once, a waiting lock never does
     assert turned_away >= BURST // 2, burst
-    for key in keys:
+    for key in set(keys):
         await _left_nothing(pay, user, drop, key)
     answers = [await _join(pay, user, drop, key) for key in keys]  # nothing was stored: judged again
-    assert sorted(answers) == [200] * (BURST - 1) + [201]
+    joined = [201] * BURST if one_key else [200] * (BURST - 1) + [201]  # one key: then its replays
+    assert sorted(answers) == joined
 
 
 async def test_join_waits_for_a_brief_holder(pay: PayRig) -> None:

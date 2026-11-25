@@ -2,7 +2,7 @@
 
 Lock order (CLAUDE.md rule 3): the caller holds the drop row (`FOR SHARE`) before any statement here; the
 INSERT takes the registration row; `wallet.spend` then locks the wallet and the spend counters. The one
-exception is `try_lock_join`, an advisory lock taken before the drop and never waited for (B09l).
+exception is `try_lock_join`, the join's first lock (before `lock_key` and the drop), never waited for (B09l).
 """
 
 from __future__ import annotations
@@ -77,7 +77,7 @@ _STATS: Final = text(
 
 async def try_lock_join(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> bool:
     """The join gate (B09l): True if this transaction now holds it (until it ends), False if another join of
-    this user to this drop holds it. Take it before the drop lock."""
+    this user to this drop holds it. The join's first lock: before `lock_key` and the drop."""
     params = {"ns": JOIN_LOCK_NS, "k": f"{drop_id}:{user_id}"}
     return bool((await conn.execute(_TRY_LOCK_JOIN, params)).scalar_one())
 
