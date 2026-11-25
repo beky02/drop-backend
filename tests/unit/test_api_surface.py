@@ -117,7 +117,7 @@ def test_a_process_logs_the_surface_it_serves(telebirr_keys: KeySet, surface: st
     with structlog.testing.capture_logs() as logs, TestClient(app):  # the app set logging up: capture now
         pass
     started = [line for line in logs if line["event"] == "api_started"]
-    assert [(line["surface"], line["version"]) for line in started] == [(surface, "0.13.0")]
+    assert [(line["surface"], line["version"]) for line in started] == [(surface, "0.13.1")]
 
 
 def test_the_api_drops_uvicorns_websocket_request_lines(telebirr_keys: KeySet) -> None:

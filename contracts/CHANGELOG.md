@@ -1,5 +1,47 @@
 # Contract changelog
 
+## 0.13.1 — 2026-11-25
+Patch bump. B18 (part A of the split the owner approved, G1): `GET /config` is served, CORS and `X-Server-Time` are
+on, and the 001 and 006 tidies. No golden CSV changed, no breaking change. **Frontend:** sync 0.13.1. B18's marks are
+gone, so live mode and e2e can call `GET /config`; the paid-bids-only marks (request 018) now carry **B18a**, which
+removes them in 0.13.2.
+
+- **Frontend:** **`GET /config` is live** (C1, request 009). Read it at boot: `consent.currentVersion` replaces the
+  app's build constant for `POST /me/consent` (and `POST /auth/signup`, B16), `consent.termsUrl` / `privacyUrl` give
+  the links. Public: the Authorization header is ignored (an expired token still gets 200); `Cache-Control: public,
+  max-age=60`, a strong ETag (`If-None-Match` → 304) and `Vary: Origin`. Where each value comes from is in the
+  operation's description: `flags.otpLogin` is **false until B16** serves the phone login, `flags.telebirrLogin`
+  false in phase 1, `money.demo` true outside production, `flags.saferPlay` false (the safer-play setting, off in
+  phase 1). `defaultDrop` holds today's terms: entry ETB 10, the ladder ETB 2–40, **four phases** (WARMUP 5:00 from
+  0, HEATING 3:00 from 20 min, HOT 1:00 from 35, FINAL 0:30 from 45): "Last call" comes with B26, which lowers the
+  minimum reset to 10 s. `handle` and `claimName` give the rules B16 and B23 enforce (patterns in `\uXXXX`
+  ranges, the `u` flag).
+- **Frontend:** **`X-Server-Time` on every answer from the API** (request 010): epoch ms, the same database-clock
+  estimate as the socket's `serverTime`, for countdowns outside the live room (the offset as with `pong`; take it from
+  fresh answers, never from a cached one). Display only.
+- **Frontend:** **CORS**: an exact-origin allowlist set per deployment (none by default; dev adds the app's local
+  origin). Allowed: GET, POST, PUT, PATCH, DELETE with `Authorization`, `Content-Type`, `Idempotency-Key`,
+  `Signup-Token`; no credentials. `Access-Control-Expose-Headers: Retry-After, X-Server-Time` on every API answer,
+  errors included, so a mini-app on another origin reads `Retry-After` on 429 and 503 (request 010's auth point).
+  **The ingress's own answers** (its 400, 403, 404, 413, 429) carry neither header yet: cross-origin they look like
+  a network failure (BACKLOG, B12b). The anonymous drop reads now send `Vary: Authorization, Origin`.
+- **Frontend:** 001's tidy: shared responses `Unauthenticated` (401 on user operations: refresh once, re-send as it
+  was), `AdminUnauthenticated` (401 on admin operations), `ConsentRequired` (403 CONSENT_REQUIRED | FORBIDDEN on the
+  consent-gated writes) and `Forbidden` (403 FORBIDDEN, account suspended or closed), referenced wherever an
+  operation's 401 or 403 said exactly that. The same statuses and schema as before: generated types may get new
+  names. Other 403s (admin roles, NOT_REGISTERED, AGE_RESTRICTED) stay inline.
+- **Frontend:** 006: `ws-events.schema.json` `$defs/base` declares `type` (a string), so ajv's `strictRequired` can
+  be turned back on.
+- **Frontend (admin):** `GET /config` `defaultDrop` is what the create form starts from; admin create still takes
+  every term. Admin answers carry `X-Server-Time`; the admin process has its own CORS allowlist (ADR-017: one
+  process per surface).
+
+**Contract requests answered:** 001 (the shared responses), 006, 009, 010. 018 → B18a (0.13.2).
+
+**Marks removed** (B18): `GET /config`, `Config`, `LocaleUrls`, `TextRule`, `the contract` (X-Server-Time on every
+response; CORS with Retry-After and X-Server-Time exposed). **Re-tagged B18 → B18a**, unchanged otherwise:
+- **B18a** (changes later): `POST /drops/{dropId}/bids` (useFreeToken optional and ignored; paidWith always BALANCE); `Me.freeTokens` (always 0); `BidRequest.useFreeToken` (optional and ignored); `BidAccepted.paidWith` (always BALANCE); `Wallet.freeTokens` (always 0); `AdminDropReport.tokenBids` (always 0); `AdminDropReport.tokenFaceValueSantim` (always 0); `WS you.freeTokens` (always 0)
+
 ## 0.13.0 — 2026-11-25
 Minor bump (README rule: breaking while < 1.0). B17, the V2 contract, decided by the owner (`docs/v2-joint-plan.md`
 §4, O12): **every phase-1 shape at once, before the server builds them.** Phase 1 is phone login and demo money;

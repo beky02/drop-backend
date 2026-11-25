@@ -51,13 +51,17 @@ def _pending(path: tuple[str, ...], task: str, file: str = "openapi") -> Check:
     return (file, path, "pending", task)
 
 
+def _here(path: tuple[str, ...], file: str = "openapi") -> Check:
+    return (file, path, "here", None)
+
+
 def _codes(task: str, *codes: str) -> list[Check]:
     return [("openapi", (*S, "ErrorCode", code), "value", task) for code in codes]
 
 
 BIDS, REG, CLAIM = "/drops/{dropId}/bids", "/drops/{dropId}/registrations", "/awards/{dropId}/claim"
 ITEMS: Final[dict[str, list[Check]]] = {
-    "C1": [_new(_op("/config", "get"), "B18"), _new((*S, "Config"), "B18")],
+    "C1": [_here(_op("/config", "get")), _here((*S, "Config"))],  # built by B18 (0.13.1)
     "C2": [_new(_op("/auth/otp/request", "post"), "B16")],
     "C3": [_new(_op("/auth/otp/verify", "post"), "B16"), _new((*S, "OtpVerifyResult"), "B16")],
     "C4": [_new(_op("/auth/signup", "post"), "B16")],
@@ -158,7 +162,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_ws("postponed", "postponedFromStartAt"), "B25", "ws"),
         _pending(("$defs", "postponed"), "B25", "ws"),
     ],
-    "C27": [_pending(_ws("you", "freeTokens"), "B18", "ws"), _new(_ws("you", "maxBids"), "B20", "ws")],
+    "C27": [_pending(_ws("you", "freeTokens"), "B18a", "ws"), _new(_ws("you", "maxBids"), "B20", "ws")],
     "C28": [_pending((), "B21"), _pending(_op(BIDS, "post"), "B21")],
     "C29": [
         _new(_op(BIDS, "get", "parameters", "order"), "B19"),
@@ -263,17 +267,17 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _pending(_op("/me/break", "post"), "B20"),
     ],
     "C45": [
-        _pending(_prop("BidRequest", "useFreeToken"), "B18"),
-        _pending(_prop("Me", "freeTokens"), "B18"),
-        _pending(_prop("Wallet", "freeTokens"), "B18"),
-        _pending(_prop("BidAccepted", "paidWith"), "B18"),
-        _pending(_prop("AdminDropReport", "tokenBids"), "B18"),
+        _pending(_prop("BidRequest", "useFreeToken"), "B18a"),
+        _pending(_prop("Me", "freeTokens"), "B18a"),
+        _pending(_prop("Wallet", "freeTokens"), "B18a"),
+        _pending(_prop("BidAccepted", "paidWith"), "B18a"),
+        _pending(_prop("AdminDropReport", "tokenBids"), "B18a"),
     ],
     "C46": [],  # the CHANGELOG's breaking list: test_changelog_names_every_breaking_item
     "C47": [],  # the CHANGELOG: the three test_changelog_* tests
     "C48": [],  # the marks, the drift tool: tests/unit/test_contract_marks.py, test_routes_match_contract.py
     "C49": [],  # 0.13.0: test_contract_valid.py::test_app_version_matches_contract; golden: `make golden`
-    "C50": [_pending((), "B18")],
+    "C50": [_here(())],  # built by B18 (0.13.1): no x-pending on the root for it
 }
 
 DEPRECATED: Final = [
@@ -323,7 +327,7 @@ def test_item_is_in_the_contract(item: str, contract_full: Doc, ws_schema_full: 
         elif kind == "pending":
             assert task in [e["task"] for e in node.get(PENDING, [])], where
         else:
-            assert not is_marked(node), where
+            assert not is_marked(node) and TASK not in node, where
 
 
 def test_deprecations_are_marked_deprecated(contract_full: Doc) -> None:
