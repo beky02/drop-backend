@@ -24,18 +24,18 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 25 Nov 2026, main `52d8ed6`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
+Updated 25 Nov 2026, main `26f3677`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
 
-- **In flight:** [B17](B17/spec.md) — finished on `task/B17` (contract 0.13.0, `make verify` green on `e93c3bb`), waiting
-  for your merge.
-- **Next:** [B18](B18/spec.md) — config, CORS, server time, paid bids only (S, ~1–1.5 h + gates), with B17's drift-CLI
-  exit-code test. Phase-1 demo blocker (its Blocks line), first on 0.13.0; ready once B17 is merged.
+- **In flight:** [B18](B18/spec.md) part A — planning on `task/B18`: `/config`, CORS, `X-Server-Time`, the 001/006 tidy,
+  B17's drift-CLI test, contract 0.13.1 (M, ~2 h + gates; `make perf AB=main`).
+- **Next:** B18a — paid bids only (request 018), contract 0.13.2 (spec written at B18's close). Split from B18 at its
+  gate (G1, the owner, 25 Nov 2026); demo blocker with B18.
 - **Then:** M1 [B16](B16/spec.md) phone login (L, split at scope; after B17a) → [B16a](B16a/spec.md) →
   [B16b](B16b/spec.md); M2 [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md), one at a time (`make perf AB=main`).
-- **Alongside, own session:** [B17a](B17a/spec.md) — the ADR-018–021 drafts, ADR-016 and ADR-013 amended, `docs/decisions/`
-  only: no file shared with B18 (it amends ADR-009). Blocks B16 and B26. One `make verify` at a time.
-- **Your asks:** merge `task/B17`; start B17a (the split you approved); CLAUDE.md's wording for rules 5, 9, 11
-  (BACKLOG §3); the AfroMessage account and sender ID → B16b; O13's blocked words → B16.
+- **Alongside, own session:** [B17a](B17a/spec.md) — ADR-018–021 drafts, ADR-016 and ADR-013 amended, `docs/decisions/`
+  only: no file shared with B18 (B18a amends ADR-009). Blocks B16 and B26. One `make verify` at a time.
+- **Your asks:** start B17a (the split you approved); CLAUDE.md's
+  wording for rules 5, 9, 11 (BACKLOG §3); the AfroMessage account and sender ID → B16b; O13's blocked words → B16.
 - **Owed before launch:** BACKLOG §3 — CLAUDE.md's wording before the demo; B09l perf before paid bidding; B12's chaos
   rerun, runbook review, load at size, the 200 bids/s call; safer play again before real money; B16 D1/D4; B21's knee.
 - **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's V5 / V5a → B21 / B26, V14 → B25's and B26's
