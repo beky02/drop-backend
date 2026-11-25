@@ -26,7 +26,7 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 from starlette.routing import Mount
 
-from tools.contract_marks import marked_operations
+from tools.contract_marks import all_marks, marked_operations
 
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACT_PATH = ROOT / "contracts" / "openapi.yaml"
@@ -132,6 +132,10 @@ def main() -> int:
     report = check(app)
     print(f"wrote {out.relative_to(ROOT)}")
     print(f"contract operations not implemented yet (x-implemented: false): {len(report.not_implemented)}")
+    by_task: dict[str, int] = {}
+    for mark in all_marks():
+        by_task[mark.task] = by_task.get(mark.task, 0) + 1
+    print("contract marks per task: " + ", ".join(f"{t} {n}" for t, n in sorted(by_task.items())))
     for method, path in report.not_in_contract:
         print(f"DRIFT: {method} {API_PREFIX}{path} is served but not in contracts/openapi.yaml")
     for method, path in report.marked_but_served:

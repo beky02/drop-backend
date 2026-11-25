@@ -5,6 +5,9 @@ to §7: **D1** the three marks; **D2** no `topup` in `/config` until phase 2; **
 and each V2 task amends the ADR and TDD/PRD sections it changes; **D4** the safer-play condition is enforced
 (staging and production refuse the paid flags at startup while safer play is off, a guard B20 adds), the age
 condition is written down. My calls (§8) stand.
+**After the reviews** (the owner, 25 Nov 2026): the safer-play guard is **production only** (staging keeps the paid
+flags on with demo money for the demo; my D4 text said "staging and production", which would have blocked it), and
+**postpone needs two admins**, as pause, resume and cancel (202 + `approvalId`).
 
 Scoped by the project-lead (25 Nov 2026): READY TO PLAN yes, size **L ~3–3.5 h + gates** (README said ~2.5 h, the
 joint plan §5 said M). No migration, no bid-path, engine, gateway or webhook code, so no `make perf`. Golden files

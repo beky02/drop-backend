@@ -117,7 +117,17 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26"),
         _pending((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt"), "B20"),
     ],
-    "C15": [_new(_op("/admin/drops/{dropId}/postpone", "post"), "B25")],
+    "C15": [
+        _new(_op("/admin/drops/{dropId}/postpone", "post"), "B25"),
+        (
+            "openapi",
+            (*_prop("AdminApproval", "action"), "postpone"),
+            "value",
+            "B25",
+        ),  # two admins (the owner)
+        _new(_prop("AdminApproval", "startAt"), "B25"),
+        _new(_prop("AdminDropRow", "postponedFromStartAt"), "B25"),
+    ],
     "C16": [
         _pending((*S, "AdminDropCreate"), "B26"),
         _pending(_prop("AdminDropCreate", "maxDurationS"), "B26"),
@@ -226,7 +236,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
             ("stats", "B22"),
             ("onboarding", "B22"),
             ("pendingClaim", "B22"),
-            ("handleChangeableAt", "B16"),
+            ("handleChangeableAt", "B22"),
             ("unreadNotifications", "B22"),
         )
     ],
@@ -337,8 +347,9 @@ def test_deprecations_are_marked_deprecated(contract_full: Doc) -> None:
 
 
 def test_new_response_fields_are_optional(contract_full: Doc, ws_schema_full: Doc) -> None:
-    """0.13.0 adds no required field to a schema or WS message 0.12.2 had (the server sends none of them yet).
-    A later patch may make a built field required, so this compares only while the version is 0.13.0."""
+    """0.13.0 adds no required field to any object 0.12.2 had, at any depth (components, inline path schemas,
+    the WS file): the server sends none of them yet. A later patch may make a built field required, so this
+    compares only while the version is 0.13.0, against 0.12.2 from git (skipped without git history)."""
     if contract_full["info"]["version"] != "0.13.0":
         pytest.skip("checked for 0.13.0 itself (B17)")
     try:
@@ -346,10 +357,8 @@ def test_new_response_fields_are_optional(contract_full: Doc, ws_schema_full: Do
         old_ws = yaml.safe_load(_git_show("contracts/ws-events.schema.json"))
     except (OSError, subprocess.CalledProcessError):
         pytest.skip("git history not available")
-    for name, schema in old["components"]["schemas"].items():
-        assert set(_required(contract_full["components"]["schemas"][name])) <= set(_required(schema)), name
-    for name, schema in old_ws["$defs"].items():
-        assert set(_required(ws_schema_full["$defs"][name])) <= set(_required(schema)), name
+    assert _added_required(old, contract_full) == []
+    assert _added_required(old_ws, ws_schema_full) == []
 
 
 def _git_show(path: str) -> str:
@@ -358,10 +367,18 @@ def _git_show(path: str) -> str:
     ).stdout
 
 
-def _required(schema: Doc) -> list[str]:
-    found = list(schema.get("required", []))
-    for part in schema.get("allOf", []):
-        found += part.get("required", [])
+def _added_required(old: Any, new: Any, path: str = "") -> list[str]:
+    """Names required in `new` but not in `old`, at every node both have (lists by index)."""
+    found: list[str] = []
+    if isinstance(old, dict) and isinstance(new, dict):
+        if isinstance(new.get("required"), list):
+            was = set(old.get("required") or [])
+            found += [f"{path}: {n}" for n in new["required"] if n not in was]
+        for key in set(old) & set(new):
+            found += _added_required(old[key], new[key], f"{path}/{key}")
+    elif isinstance(old, list) and isinstance(new, list):
+        for i, (a, b) in enumerate(zip(old, new, strict=False)):
+            found += _added_required(a, b, f"{path}/{i}")
     return found
 
 
@@ -398,8 +415,9 @@ def test_changelog_lists_every_mark() -> None:
     missing = []
     for mark in all_marks():
         owners = [line for line in lines if line.startswith(f"- **{mark.task}**")]
-        if not any(f"`{mark.label}`" in line for line in owners):
-            missing.append(f"{mark.task} {mark.label}")
+        said = f"`{mark.label}` ({mark.change})" if mark.kind == "pending" else f"`{mark.label}`"
+        if not any(said in line for line in owners):
+            missing.append(f"{mark.task} {said}")
     assert missing == []
 
 

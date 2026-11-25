@@ -75,6 +75,18 @@ def _strip(node: Any, path: tuple[str, ...]) -> Any:
     if isinstance(props, dict) and isinstance(out.get("required"), list):
         gone = {name for name, prop in props.items() if is_marked(prop)}
         out["required"] = [name for name in out["required"] if name not in gone]
+    parts = node.get("allOf")
+    if isinstance(parts, list) and isinstance(out.get("allOf"), list):  # a property marked in one part
+        gone = {
+            n
+            for part in parts
+            if isinstance(part, dict)
+            for n, v in (part.get("properties") or {}).items()
+            if is_marked(v)
+        }
+        for part in out["allOf"]:
+            if isinstance(part, dict) and isinstance(part.get("required"), list):
+                part["required"] = [n for n in part["required"] if n not in gone]
     if isinstance(node.get(VALUES), dict) and isinstance(out.get("enum"), list):
         out["enum"] = [v for v in out["enum"] if v not in node[VALUES]]
     if path == ("paths",):  # a path whose every operation is marked isn't served at all
@@ -149,6 +161,9 @@ def _label(doc: Doc, seg: list[str], file: str) -> str:
         if len(seg) == 2:
             return path
         method, rest = seg[2], seg[3:]
+        if method == "parameters" and rest:
+            param = doc["paths"][path]["parameters"][int(rest[0])]
+            return f"{path} {param.get('name')} ({param.get('in')})"
         head = f"{method.upper()} {path}"
         if rest[:1] == ["parameters"] and len(rest) > 1:
             param = doc["paths"][path][method]["parameters"][int(rest[1])]
@@ -252,6 +267,22 @@ def _check(
             for name in node["required"]
             if is_marked(props.get(name))
         )
+    parts = node.get("allOf")
+    if isinstance(parts, list):  # required in one part, marked in another
+        marked_names = {
+            n
+            for part in parts
+            if isinstance(part, dict)
+            for n, v in (part.get("properties") or {}).items()
+            if is_marked(v)
+        }
+        problems.extend(
+            f"{pointer}/allOf: {name} is marked, so it can't be required"
+            for part in parts
+            if isinstance(part, dict)
+            for name in part.get("required") or []
+            if name in marked_names
+        )
     for key, value in node.items():
         _check(doc, value, [*seg, key], problems, in_list=None, under_mark=under_mark or marked)
 
@@ -278,7 +309,7 @@ def _resolve(doc: Doc, ref: str) -> Any:
 
 # ---------------------------------------------------------------- the CHANGELOG's field → task lines
 def _task_key(task: str) -> tuple[int, str]:
-    return int(task[1:3]), task[3:]
+    return (int(task[1:3]), task[3:]) if TASK_ID.match(task) else (10**6, task)
 
 
 def render_changelog(found: list[Mark]) -> list[str]:
@@ -316,11 +347,13 @@ def all_marks() -> list[Mark]:
 def main() -> int:
     problems = [f"openapi.yaml {p}" for p in mark_problems(load_openapi())]
     problems += [f"ws-events.schema.json {p}" for p in mark_problems(load_ws())]
-    for line in render_changelog(all_marks()):
-        print(line)
     for problem in problems:
         print(f"MARK: {problem}", file=sys.stderr)
-    return 1 if problems else 0
+    if problems:
+        return 1
+    for line in render_changelog(all_marks()):
+        print(line)
+    return 0
 
 
 if __name__ == "__main__":

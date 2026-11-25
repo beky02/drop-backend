@@ -257,3 +257,25 @@ def test_changelog_lines_group_labels_by_task() -> None:
 
 def test_mark_is_a_value() -> None:
     assert Mark("new", "/x", "X", "B19", "openapi", None) == Mark("new", "/x", "X", "B19", "openapi", None)
+
+
+def test_view_drops_a_marked_property_required_in_an_allof_sibling() -> None:
+    doc = {
+        "allOf": [
+            {"type": "object", "required": ["a", "kind"], "properties": {"a": {"type": "string"}}},
+            {"type": "object", "properties": {"kind": {"type": "string", **NEW}}},
+        ]
+    }
+    view = implemented_view(doc)
+    assert view["allOf"][0]["required"] == ["a"] and view["allOf"][1]["properties"] == {}
+    assert any("kind is marked" in p for p in mark_problems(doc))
+
+
+def test_a_path_level_parameter_is_labelled_by_its_path() -> None:
+    doc = {"paths": {"/x/{id}": {"parameters": [{"name": "id", "in": "path", **NEW}], "get": {}}}}
+    assert [m.label for m in marks(doc, "openapi")] == ["/x/{id} id (path)"]
+
+
+def test_a_malformed_task_sorts_last_instead_of_crashing() -> None:
+    found = [Mark("new", "/a", "A", "soon", "openapi", None), Mark("new", "/b", "B", "B19", "openapi", None)]
+    assert [line.split("**")[1] for line in render_changelog(found)] == ["B19", "soon"]
