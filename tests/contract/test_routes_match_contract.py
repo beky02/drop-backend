@@ -35,8 +35,8 @@ def test_every_route_is_marked_or_served() -> None:
     assert _REPORT.unmarked_not_served == [], "contract routes neither served nor marked x-implemented: false"
 
 
-def test_contract_has_operations(contract: dict[str, Any]) -> None:
-    assert len(_OPS) == len(contract_operations(contract)) > 0
+def test_contract_has_operations(contract_full: dict[str, Any]) -> None:
+    assert len(_OPS) == len(contract_operations(contract_full)) > 0
 
 
 @pytest.mark.parametrize(("method", "path"), _OPS, ids=[f"{m} {p}" for m, p in _OPS])

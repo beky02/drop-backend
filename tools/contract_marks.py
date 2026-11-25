@@ -214,7 +214,7 @@ def _check(
     ref = node.get("$ref")
     if isinstance(ref, str) and ref.startswith("#/"):
         target_marked = is_marked(_resolve(doc, ref))
-        if marked and not target_marked:
+        if marked and in_list in ("oneOf", "anyOf") and not target_marked:  # the entry stands for its def
             problems.append(f"{pointer}: marked, but {ref} isn't")
         if not marked and not under_mark and target_marked:
             problems.append(f"{pointer}: not marked, but {ref} is (the view would lose its target)")

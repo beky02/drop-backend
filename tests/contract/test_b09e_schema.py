@@ -65,7 +65,7 @@ BOUNDS: Final = (
     "minProperties",
     "maxProperties",
 )
-NOTES: Final = {"title", "description", "example", "examples", "summary"}
+NOTES: Final = {"title", "description", "example", "examples", "summary", "deprecated", "x-pending"}  # B17
 COMPOSED: Final = ("oneOf", "allOf")
 UNDERSTOOD: Final = (
     NOTES

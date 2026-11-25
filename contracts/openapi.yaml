@@ -1,14 +1,27 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.12.2
+  version: 0.13.0
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
     (see docs/tasks/B01/spec.md). The frontend generates its types from a copy of this file.
 
-    **DROP never sends money to telebirr** (0.8.0, ADR-016): there is no return or payout. Refunds go into the DROP
-    balance.
+    **DROP never sends money to telebirr** (0.8.0, ADR-016), in any phase: there is no return or payout. Refunds go
+    into the DROP balance.
+
+    **V2 (0.13.0).** Phase 1 is phone login and demo money (`docs/v2-joint-plan.md`); telebirr login and top-ups
+    are phase 2. 0.13.0 holds every phase-1 shape at once, before the server builds them, with three marks that
+    say what isn't built yet (`tools/contract_marks.py`):
+    - `x-implemented: false` with `x-task: <task>` on an operation, a response, a parameter, a request body, a
+      property or a schema: not built yet. A marked response property is optional (absent until built). **Don't
+      send a marked request field or parameter to the real server**: bodies are exact (422), and an unknown query
+      parameter is ignored, not refused. A marked operation answers 404 until its task.
+    - `x-unimplemented-values: {VALUE: <task>}` on an enum: values not produced or accepted yet.
+    - `x-pending: [{task, change}]` on something served today that changes later (a rule, a tightening, a
+      removal). The schema keeps today's shape; the description gives the V2 rule and what holds "until" the task.
+    Each task removes its marks in a patch bump (0.13.x) with a changelog line; the CHANGELOG lists every mark with
+    its task. Without the marks (the implemented view), this file describes what the server does today.
 
     Conventions
     - Money is integer **santim** (1 ETB = 100 santim). Fields end in `Santim`.
@@ -29,7 +42,8 @@ info:
       digits. An empty body, or one with another content type or none, is refused with 422 after the session is
       checked.
     - Idempotency-Key: a retry with the same key and the same request returns the stored response (same
-      status and body, with one field excepted for top-ups, below) and changes nothing. The same key with a
+      status and body, with one field excepted for top-ups, below, and fresh sessions for the phone login, below)
+      and changes nothing. The same key with a
       different request (body, method or path) returns 422 `VALIDATION` (bid keys are their own namespace).
       Keys are scoped to the authenticated user. Only successes are stored, and
       the session and consent checks run first: a replay after the session was revoked or the rules
@@ -40,6 +54,14 @@ info:
       or is lost (a 429 records none). Retry it with the same body: another amount, or that key on another user
       route, is 422 `VALIDATION`, except on bids, whose keys are their own namespace. A replay of its stored 201
       is as stored except `telebirrPayload`, which is null unless that payment sheet is payable and allowed now.
+      **Exception: `POST /auth/otp/verify` and `POST /auth/signup`** (B16): a replay never re-sends a secret. It mints
+      a fresh session (and revokes the first one's family) or a fresh sign-up token (and voids the first), within
+      the window each operation gives.
+      **A repeat while the first request with its key is still running** answers 503 `INTERNAL` with `Retry-After`
+      at once, without waiting: nothing was changed or stored by the repeat, and the first one goes on. Retry after
+      the delay with the same key: you get the first one's stored response, or a fresh evaluation if it failed.
+      Bids differ: a same-key repeat gets the first one's decision (see that operation). Until B21 some routes
+      may make the repeat wait for the first one instead (the join already answers at once, 0.12.1).
     - Consent gate: until the current rules version is accepted (`POST /me/consent`), every authenticated
       state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
       `CONSENT_REQUIRED`. Reads still work. `Session.consentRequired` and `Me.consentRequired` say when to
@@ -47,17 +69,21 @@ info:
       mini-app ships the rules text for one version: if `currentConsentVersion` differs from its bundled
       version, it must reload (the server bumps the version only after the frontend with the new rules is
       live).
-    - Sessions: the access token (ES256 JWT) lasts `expiresIn` seconds (900). The refresh token travels in the
+    - Sessions: a session starts with the phone login (`POST /auth/otp/verify`, or `POST /auth/signup` for a new
+      number; B16) or, in phase 2, with `POST /auth/telebirr`. The access token (ES256 JWT) lasts `expiresIn`
+      seconds (900). The refresh token travels in the
       JSON body (no cookies: the mini-app is a static export) and is single-use: `POST /auth/refresh` returns a
       new one each time. Presenting an already-used refresh token revokes the whole session (every token from
       that login, including current access tokens) and returns 401. Clients must run at most one refresh at a
       time (single-flight) and never retry a refresh with the same token. If a refresh response is lost (or
-      any refresh returns 401), start over with `POST /auth/telebirr` and a fresh telebirr auth code. The one
+      any refresh returns 401), log in again (by phone; in phase 2 also with `POST /auth/telebirr` and a fresh
+      telebirr auth code). The one
       exception: a refresh answered by this API with a problem+json **429 `RATE_LIMITED` or 503 `INTERNAL`
       carrying `Retry-After` did not use the token**, so retry it once with the same token after that delay. Any
       other failure (a timeout, a gateway error without a problem body) may have used it: log in again.
     - Any authenticated endpoint returns 401 `UNAUTHENTICATED` for a missing, expired or revoked token, and
-      403 `FORBIDDEN` when the account is suspended or closed. Sessions also end 30 days after login.
+      403 `FORBIDDEN` when the account is suspended or closed. A session ends 30 days after its last refresh and
+      90 days after its login at the latest (B16; until then, 30 days after login). `POST /auth/logout` ends one.
     - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy, also
       while it can't reach its database for a moment (a database failover, or every connection busy). Nothing was
       changed, except where the operation says so (top-ups, webhooks, `POST /auth/telebirr`): retry after that
@@ -74,10 +100,16 @@ info:
       handshake over the sockets one client address may hold at once (reconnect as after any close). Nothing reached
       the API, so nothing was changed. Its 502 and 504, and its 400 or 414 for a request line or header too long to
       read, are nginx's own pages, with no problem body and no `Cache-Control`: treat a 502 or 504 as a lost answer.
+    - Server time and CORS (B18): every response carries `X-Server-Time`, the server's clock in epoch
+      milliseconds (the offset for countdowns outside the live room: `serverTime − (sentAt + rtt/2)`). Browsers on
+      an allowlisted origin get CORS headers, and `Access-Control-Expose-Headers: Retry-After, X-Server-Time`, so a
+      mini-app on another origin can read both.
     - Rate limits: over a limit → 429 `RATE_LIMITED` with `Retry-After` (whole seconds, at least 1). Nothing
       was changed or stored: retry after that delay with the same Idempotency-Key. Limited routes: bids (per
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
-      limited by the per-drop rule), `POST /auth/telebirr` (per client IP), `POST /auth/refresh` (per session;
+      limited by the per-drop rule), `POST /auth/telebirr` (per client IP), the phone login (B16:
+      `POST /auth/otp/request` per number and per client IP, `POST /auth/otp/verify` and `POST /auth/signup` per
+      client IP, `GET /handles/*` per sign-up token or user), `POST /auth/refresh` (per session;
       unknown tokens per client IP; a reused token is never limited, so reuse detection always answers),
       `/me/*` writes (per user), joining/leaving a drop (per user), `POST /wallet/topups` (per user, and at most 5 new
       orders in 15 minutes and 20 in an Addis Ababa day, so its `Retry-After` can be hours),
@@ -86,16 +118,19 @@ info:
       merchant within the size limit is never limited), `POST /live/ticket` (per user; without a session,
       per client IP), `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`
       and `/public/*`, per client address). Values are server settings and may change without a contract bump.
-    - `Cache-Control: no-store` on every response except anonymous `GET /drops` and `GET /drops/{dropId}`
-      (requests without an Authorization header). Those two also send `Vary: Authorization`: with a token they
-      carry the per-user `isRegistered`.
+    - `Cache-Control: no-store` on every response except anonymous `GET /drops`, `GET /drops/{dropId}` and
+      `GET /drops/by-code/{code}` (requests without an Authorization header), and `GET /config` (`public,
+      max-age=60` with an ETag). The drop reads also send `Vary: Authorization`: with a token they carry the
+      per-user `isRegistered`.
     - Admin endpoints (`/admin/*`) use `adminBearer`: an ES256 JWT issued by the admin identity proxy (VPN or IP
       allowlist + TOTP 2FA, enforced there), never by this API, and never valid as a user token or vice versa.
       Header `typ: at+jwt`; audience `drop-admin`; a `role` claim of ADMIN, OPS, FINANCE, SUPPORT or COMPLIANCE;
       at most 1 h between `iat` and `exp`. Missing, invalid or expired → 401 `UNAUTHENTICATED`; a role the route
       doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`). Roles: create and
       publish = ADMIN, OPS; pause, resume and cancel = ADMIN, OPS, always two different admins (one requests, another
-      approves); list = ADMIN, OPS, FINANCE, COMPLIANCE; SUPPORT has no drop routes. Reports (B11): per drop and
+      approves); postpone = ADMIN, OPS (B25 says whether it needs a second admin); list = ADMIN, OPS, FINANCE,
+      COMPLIANCE; SUPPORT has no drop routes. Users (B16, B16a): revoking a user's sessions = SUPPORT, OPS; user
+      search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per drop and
       the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
       COMPLIANCE. Support cases = SUPPORT, OPS. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
       answers 404. In staging and production the admin endpoints are served only by the admin ingress, an
@@ -111,13 +146,19 @@ servers:
     description: development (one process serves every path)
 security:
   - bearer: []
+x-pending:
+  - { task: B18, change: "X-Server-Time on every response; CORS with Retry-After and X-Server-Time exposed" }
+  - { task: B16, change: "the session's 30-day sliding refresh and 90-day cap; the phone login's replay rule" }
+  - { task: B21, change: "a repeat while its key's first request runs answers 503 at once on every keyed route" }
 tags:
+  - name: config
   - name: auth
   - name: me
   - name: drops
   - name: bids
   - name: wallet
   - name: awards
+  - name: winners
   - name: live
   - name: support
   - name: public
@@ -125,10 +166,40 @@ tags:
   - name: admin
 
 paths:
+  /config:
+    get:
+      x-implemented: false
+      x-task: B18
+      tags: [config]
+      summary: What the app needs at boot (flags, login rules, the default drop terms, links)
+      description: >-
+        Public (an Authorization header is ignored), `Cache-Control: public, max-age=60` with an ETag (a matching
+        `If-None-Match` → 304). Values come from the server's settings and its feature flags. `flags` only drive what
+        the app shows: a write that a flag refuses answers 409 `FLAG_OFF` whatever this says. No strings apart from
+        the per-locale URLs: copy lives in the app. `defaultDrop` is what admin create starts from, checked at the
+        server's start with the admin guardrails; a real drop's own terms always win (read them from the drop).
+        `minAppBuild`: a cached app build below it reloads (the safety valve for breaking changes). Top-up rules
+        come with phase 2 (not here while `flags.topup` is false), and the safer-play keys come back with safer
+        play (`flags.saferPlay`, off in phase 1).
+      security: []
+      responses:
+        "200":
+          description: Config
+          headers:
+            ETag: { description: The body's version, schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Config" }
+        "304": { description: Not modified (the ETag matched) }
+
   /auth/telebirr:
     post:
       tags: [auth]
-      summary: Exchange a telebirr mini-app auth code for a DROP session
+      summary: Exchange a telebirr mini-app auth code for a DROP session (phase 2)
+      description: >-
+        The telebirr login. Phase 1 logs in by phone (`/auth/otp/*`); `flags.telebirrLogin` in `GET /config` says
+        whether this one is offered. How a telebirr login links to an account made by phone is decided after the
+        demo.
       security: []
       requestBody:
         required: true
@@ -206,7 +277,7 @@ paths:
         "401":
           description: >-
             UNAUTHENTICATED (unknown, expired or revoked refresh token, or the account is no longer active; a
-            reused token revokes the session). Log in again with POST /auth/telebirr.
+            reused token revokes the session). Log in again (by phone, or with POST /auth/telebirr in phase 2).
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -234,6 +305,277 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
 
+  /auth/otp/request:
+    post:
+      x-implemented: false
+      x-task: B16
+      tags: [auth]
+      summary: Send a login code by SMS (A2)
+      description: >-
+        `phone` is an Ethiopian mobile number: `+2519…` or `+2517…` (E.164), or the same without `+`, or the
+        national `09…` / `07…` form; the server normalises it. **The same 202 whether or not the number has an
+        account** (no account enumeration). A repeat before `resendAvailableAt` answers the same 202 and sends
+        nothing. A code has `GET /config` `otp.codeLength` digits and lives `otp.ttlS` seconds; a new code voids the
+        last one. The SMS is in `locale` (the app sends `en` by default), at most 70 characters, and ends with a
+        blank line and `@<webHost> #<code>` (WebOTP). No Idempotency-Key. `channel: voice` → 409
+        `CHANNEL_UNAVAILABLE` (no voice codes in phase 1).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, channel, locale]
+              additionalProperties: false
+              properties:
+                phone: { type: string, minLength: 9, maxLength: 16, example: "+251911234567" }
+                channel: { type: string, enum: [sms, voice] }
+                locale: { type: string, enum: [am, en, om], description: The SMS's language }
+      responses:
+        "202":
+          description: A code is on its way, or one already is (the same answer either way)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [expiresAt, resendAvailableAt, channel]
+                additionalProperties: false
+                properties:
+                  expiresAt: { type: string, format: date-time, description: The live code expires then }
+                  resendAvailableAt: { type: string, format: date-time, description: A new code can be asked from then }
+                  channel: { type: string, enum: [sms] }
+        "409":
+          description: CHANNEL_UNAVAILABLE (that channel isn't offered; `GET /config` `otp.voice`)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (with `reason` PHONE_INVALID for a number that isn't an Ethiopian mobile, or a body that isn't exact)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429":
+          description: >-
+            RATE_LIMITED (per number or per client IP) with `Retry-After` | OTP_LOCKED with `lockedUntil` (3 wrong
+            codes locked the number for `otp.lockoutS` seconds). Nothing was sent.
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
+
+  /auth/otp/verify:
+    post:
+      x-implemented: false
+      x-task: B16
+      tags: [auth]
+      summary: Check the code; sign in, or get a sign-up token for a new number (A2)
+      description: >-
+        **Never 401.** `result` says what happened: `SIGNED_IN` with a `session` (the number has an account), or
+        `PROFILE_REQUIRED` with a `signupToken` for `POST /auth/signup` (a new number): 15 minutes, single use,
+        bound to the number (`signupExpiresAt`). A code works once. **A replay** with the same Idempotency-Key, phone
+        and code within 2 minutes never re-sends a secret: SIGNED_IN mints a fresh session and revokes the first
+        one's family; PROFILE_REQUIRED returns a new sign-up token and voids the first. The same key with another
+        body → 422 `VALIDATION`. Each wrong code counts: the 3rd wrong try in a row locks the number (429
+        `OTP_LOCKED`) for `otp.lockoutS` seconds.
+      security: []
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, code]
+              additionalProperties: false
+              properties:
+                phone: { type: string, minLength: 9, maxLength: 16 }
+                code: { type: string, pattern: "^[0-9]{4,8}$", description: "ASCII digits, `otp.codeLength` of them" }
+      responses:
+        "200":
+          description: Signed in, or a profile is needed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OtpVerifyResult" }
+        "400":
+          description: >-
+            INVALID_CODE with `triesLeft` | CODE_EXPIRED (the code expired, there is no live code for the number, or the
+            code was already used with another key: ask for a new one)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (a body that isn't exact, PHONE_INVALID, or the Idempotency-Key rules)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429":
+          description: >-
+            OTP_LOCKED with `lockedUntil` (this was the 3rd wrong try, or the number is locked) | RATE_LIMITED (per
+            client IP) with `Retry-After`
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
+
+  /auth/signup:
+    post:
+      x-implemented: false
+      x-task: B16
+      tags: [auth]
+      summary: Create the account of a verified number (A4 new account)
+      description: >-
+        Takes the sign-up token from `POST /auth/otp/verify`. Creates the account, records the consent to
+        `consentVersion` (it must be `GET /config` `consent.currentVersion`) and, where demo money is allowed, the
+        demo credit (B16a), all in one transaction: the session it returns has `consentRequired: false`. `handle`
+        follows `GET /config` `handle` (3–16 Ethiopic or Latin letters, one script per name, digits and `_`, starting
+        with a letter; no run of 6 or more digits; not on the blocked list) and is unique ignoring case. `isAdult`:
+        the 18+ tick (an account is for adults only). No name is asked here: the prize claim asks for one. **A
+        replay** with the same Idempotency-Key, token and body within 15 minutes answers 201 with a fresh session
+        (the first one's family is revoked); the same key with another body → 422 `VALIDATION`.
+      security: []
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [signupToken, handle, locale, newDropAlerts, isAdult, consentVersion]
+              additionalProperties: false
+              properties:
+                signupToken: { type: string, minLength: 1, maxLength: 512 }
+                handle: { type: string, minLength: 1, maxLength: 64 }
+                locale: { type: string, enum: [am, en, om] }
+                newDropAlerts: { type: boolean, description: The A4 "Drop alerts by SMS" switch (drop-start reminders) }
+                isAdult: { type: boolean, const: true }
+                consentVersion: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "201":
+          description: Account created, signed in
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "400":
+          description: SIGNUP_TOKEN_INVALID (unknown, expired, already used, or voided by a newer one)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: HANDLE_TAKEN (another account has it, ignoring case; `GET /handles/suggest` offers some)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >-
+            HANDLE_INVALID with `reason` (TOO_SHORT, TOO_LONG, BAD_CHARACTERS, MIXED_SCRIPTS, NOT_ALLOWED) |
+            VALIDATION (a `consentVersion` that isn't the current one, a body that isn't exact, or the Idempotency-Key
+            rules)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
+
+  /auth/logout:
+    post:
+      x-implemented: false
+      x-task: B16
+      tags: [auth]
+      summary: End this session (its refresh token and every access token of its login)
+      description: Idempotent (an unknown, used or revoked token is 204 too). No Idempotency-Key, no session needed.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              additionalProperties: false
+              properties:
+                refreshToken: { type: string, minLength: 1, maxLength: 512 }
+      responses:
+        "204": { description: Ended (or there was nothing to end) }
+        "422":
+          description: VALIDATION (a body that isn't exact)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /handles/check:
+    get:
+      x-implemented: false
+      x-task: B16
+      tags: [auth]
+      summary: Is this handle free and valid? (A4 as you type)
+      description: >-
+        Needs a `Signup-Token` header (during sign-up) or a session (renaming). Rate limited per token or user.
+        `reason` is null when `available`, else TAKEN or one of HANDLE_INVALID's reasons. A free handle isn't held:
+        sign-up or `PATCH /me/handle` can still answer HANDLE_TAKEN.
+      security: [{ signupToken: [] }, { bearer: [] }]
+      parameters:
+        - name: handle
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "200":
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [available, reason]
+                additionalProperties: false
+                properties:
+                  available: { type: boolean }
+                  reason:
+                    type: [string, "null"]
+                    enum: [TAKEN, TOO_SHORT, TOO_LONG, BAD_CHARACTERS, MIXED_SCRIPTS, NOT_ALLOWED, null]
+        "401":
+          description: UNAUTHENTICATED (no valid sign-up token or session)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (`handle` missing)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /handles/suggest:
+    get:
+      x-implemented: false
+      x-task: B16
+      tags: [auth]
+      summary: Three free handles to pick from
+      description: As `GET /handles/check` (a sign-up token or a session, rate limited). Suggestions aren't held.
+      security: [{ signupToken: [] }, { bearer: [] }]
+      responses:
+        "200":
+          description: Suggestions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [handles]
+                additionalProperties: false
+                properties:
+                  handles: { type: array, minItems: 3, maxItems: 3, items: { type: string } }
+        "401":
+          description: UNAUTHENTICATED (no valid sign-up token or session)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /me:
     get:
       tags: [me]
@@ -250,6 +592,58 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+
+  /me/handle:
+    patch:
+      x-implemented: false
+      x-task: B16
+      tags: [me]
+      summary: Change your handle (once per 30 days, never while in a live drop)
+      description: >-
+        The same rules as sign-up. Not while you are registered in a LIVE or PAUSED drop (409
+        `HANDLE_LOCKED_LIVE`), and once per 30 days (409 `HANDLE_CHANGE_TOO_SOON` with `nextChangeAt`). Past bids
+        keep the handle they were hashed with (the public log never changes). A retry with the same Idempotency-Key
+        returns the stored response.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [handle]
+              additionalProperties: false
+              properties:
+                handle: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "200":
+          description: Changed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [handle, handleChangeableAt]
+                additionalProperties: false
+                properties:
+                  handle: { type: string }
+                  handleChangeableAt: { type: string, format: date-time, description: The next change is allowed from then }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: CONSENT_REQUIRED | FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: HANDLE_TAKEN | HANDLE_CHANGE_TOO_SOON (with `nextChangeAt`) | HANDLE_LOCKED_LIVE
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: HANDLE_INVALID (with `reason`) | VALIDATION (a body that isn't exact, or the Idempotency-Key rules)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /me/consent:
     post:
@@ -325,7 +719,10 @@ paths:
         higher value becomes `pending*` and applies at `pendingEffectiveAt` (24 h later). Both limits share one
         `pendingEffectiveAt`, so a new raise restarts the wait for any pending raise. A raise to a value at or
         below the one already pending keeps the existing time. The maximums are the defaults (ETB 300/day,
-        ETB 2,000/month).
+        ETB 2,000/month). **Safer play off (phase 1):** while the server's safer-play setting is off
+        (`flags.saferPlay: false`), this answers 409 `FLAG_OFF` and joins and bids check no limits (spend is still
+        counted). Until B20 it is always on.
+      x-pending: [{ task: B20, change: "409 FLAG_OFF while safer play is off" }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -350,6 +747,13 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          x-implemented: false
+          x-task: B20
+          description: FLAG_OFF (safer play is switched off, `GET /config` `flags.saferPlay`; phase 1)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (empty body, value out of range, or Idempotency-Key reused)
@@ -365,7 +769,10 @@ paths:
         24h, 7d and 30d are breaks; 6m is the 6-month self-exclusion (6 calendar months, Addis time). A break
         never shortens an existing one (`breakUntil` is the later of the two) and can't be ended early. While it
         lasts, join, bid and a new top-up return 409 `ON_BREAK` with `breakUntil`, and a replayed top-up hands
-        out no payment sheet.
+        out no payment sheet. **Safer play off (phase 1):** while the server's safer-play setting is off, this
+        answers 409 `FLAG_OFF` and no break or self-exclusion can start (an exclusion set by DROP operations,
+        `excludedUntil`, still applies). Until B20 it is always on.
+      x-pending: [{ task: B20, change: "409 FLAG_OFF while safer play is off" }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -393,6 +800,13 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          x-implemented: false
+          x-task: B20
+          description: FLAG_OFF (safer play is switched off, `GET /config` `flags.saferPlay`; phase 1)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (unknown duration, or Idempotency-Key reused)
@@ -400,15 +814,145 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
 
+  /me/drops:
+    get:
+      x-implemented: false
+      x-task: B22
+      tags: [me]
+      summary: My drops (Active and Finished tabs)
+      description: >-
+        The caller's registrations. `active`: SCHEDULED, LIVE and PAUSED drops, live first, then the soonest start
+        (a postponed drop by its new start); `finished`: the rest, newest end first. Pages of 20; pass `nextCursor`
+        back as `cursor` with the same `tab`.
+      parameters:
+        - name: tab
+          in: query
+          required: true
+          schema: { type: string, enum: [active, finished] }
+        - name: cursor
+          in: query
+          schema: { type: string, maxLength: 200 }
+      responses:
+        "200":
+          description: Page of my drops
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                additionalProperties: false
+                properties:
+                  items: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/MyDropRow" } }
+                  nextCursor: { type: [string, "null"] }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (unknown tab, or a cursor that is malformed or from another tab)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /me/notifications:
+    get:
+      x-implemented: false
+      x-task: B22
+      tags: [me]
+      summary: The notifications inbox, newest first
+      description: >-
+        In-app notices, kept 90 days. OUTBID is one row per drop, updated in place (it becomes unread again and moves
+        to the top). WINNER_ANNOUNCED goes to the drop's players only. `unread=true` keeps the unread ones.
+        `unreadCount` is for the bell (also `Me.unreadNotifications`); refetch on focus and every 60 s (no live
+        updates in phase 1). Pages of 50; pass `nextCursor` back as `cursor`.
+      parameters:
+        - name: cursor
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: unread
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200":
+          description: Page of notifications
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, unreadCount]
+                additionalProperties: false
+                properties:
+                  items: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/Notification" } }
+                  nextCursor: { type: [string, "null"] }
+                  unreadCount: { type: integer, minimum: 0 }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (a malformed cursor)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /me/notifications/read:
+    post:
+      x-implemented: false
+      x-task: B22
+      tags: [me]
+      summary: Mark notifications read
+      description: >-
+        `{ids}` marks those (unknown or someone else's ids are ignored), or `{all: true, upTo}` marks every one up to
+        and including `upTo`, the newest id the client has seen, so a notice that arrived after the user last looked
+        stays unread. A retry with the same Idempotency-Key changes nothing more.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [ids]
+                  additionalProperties: false
+                  properties:
+                    ids: { type: array, minItems: 1, maxItems: 100, uniqueItems: true, items: { type: string, format: uuid } }
+                - type: object
+                  required: [all, upTo]
+                  additionalProperties: false
+                  properties:
+                    all: { type: boolean, const: true }
+                    upTo: { type: string, format: uuid }
+      responses:
+        "204": { description: Marked }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (account suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (a body that isn't one of the two, or the Idempotency-Key rules)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
   /drops:
     get:
       tags: [drops]
       summary: Lists for Home tabs (A2)
       description: >-
         live = LIVE, PAUSED (oldest start first); upcoming = SCHEDULED (soonest start first); results = CLOSED,
-        AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED (newest start first: every final status,
-        so a postponed drop never stays among the upcoming ones). DRAFT drops are never listed. Pages of 20; pass `nextCursor` back as `cursor` with the same `status`. The bearer token is
+        AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED (newest start first: every final status). A
+        postponed drop stays SCHEDULED with its new start and `postponedFromStartAt` (B25), so it stays among the
+        upcoming ones; until B25 the funding gate can still make one POSTPONED, listed in results. DRAFT drops are never listed. Pages of 20; pass `nextCursor` back as `cursor` with the same `status`. The bearer token is
         optional: with a valid one, every item carries `isRegistered`.
+      x-pending: [{ task: B25, change: "a postponed drop stays SCHEDULED (upcoming); POSTPONED is no longer produced" }]
       security: [{}, { bearer: [] }]
       parameters:
         - name: status
@@ -443,6 +987,44 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
           description: VALIDATION (unknown status, or a cursor that is malformed or from another status)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /drops/by-code/{code}:
+    get:
+      x-implemented: false
+      x-task: B19
+      tags: [drops]
+      summary: The drop a code names (links, the share page, typing a code)
+      description: >-
+        `code` is the drop's `code` (`DR-` and 5 Crockford base32 characters), case-insensitive, with or without
+        `DR-`; Crockford's look-alikes are read as such (O → 0, I and L → 1). Answers as `GET /drops/{dropId}`
+        (the token is optional, the same caching). Every link DROP sends uses `<webHost>/drop?code=<code>`.
+      security: [{}, { bearer: [] }]
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { type: string, minLength: 5, maxLength: 12 }
+      responses:
+        "200":
+          description: Drop
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DropDetail" }
+        "401":
+          description: UNAUTHENTICATED (a bearer token was sent but is invalid, expired or revoked)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403":
+          description: FORBIDDEN (a token was sent for a suspended or closed account)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no drop has this code, it isn't published yet, or it isn't a code)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -485,10 +1067,19 @@ paths:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     post:
       tags: [drops]
-      summary: Join the drop and pay the entry fee from DROP balance (A4)
+      summary: Join the drop and pay the entry fee from DROP balance (A4), also while it is live
       description: >-
-        Open from `registrationOpensAt` until `registrationClosesAt` (the start) while the drop is SCHEDULED. The
-        entry fee is charged once and counts toward the daily and monthly limits. After a 409 INSUFFICIENT_FUNDS
+        **V2 (B20): open until the end.** A join is accepted while the drop is SCHEDULED from `registrationOpensAt`
+        (also past `startAt`, until the engine starts it) and while it is LIVE before `deadlineAt`, decided under the
+        drop's lock on the database clock: a join that arrives as the clock hits 0:00 is JOIN_CLOSED and nothing is
+        charged. Closed while PAUSED, CANCELLED or over. A postponed drop keeps taking joins until its new start, and
+        its entries carry over (B25). `joinOpen` on the drop says whether joining is open now. A live join can
+        answer 503 when the wallet is busy: retry with the same key. **Until B20:** open from `registrationOpensAt`
+        until `registrationClosesAt` (the start) while SCHEDULED only.
+        **The entry fee is not refundable.** An account acknowledges that once, with
+        `{acknowledgeNonRefundable: true}` (until then 409 ENTRY_FEE_ACK_REQUIRED; `Me.entryFeeAcknowledged`; B20).
+        The entry fee is charged once and counts toward the daily and monthly limits (spend is counted also while
+        safer play is off, when no limit is checked). After a 409 INSUFFICIENT_FUNDS
         (A4b): top up at least max(100, shortfallSantim) and at most `Wallet.topupRoomSantim` (a preset never above
         that room) with that top-up's **own** key. If the room is less than that minimum, don't offer a new top-up:
         reopen a pending one with its key, or say what fills the room. Wait until the order is PAID with
@@ -498,7 +1089,22 @@ paths:
         While one join of the user to this drop is in progress, another one, with the same key or another,
         answers 503 `INTERNAL` with `Retry-After` at once (nothing charged or stored); retry it with its key. A
         join that finds the user's wallet busy waits at most 50 ms for it, then answers the same 503.
+      x-pending:
+        - { task: B20, change: "joins while LIVE before deadlineAt; JOIN_CLOSED no longer covers 'already started'; the check order; no limit checks while safer play is off" }
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        x-implemented: false
+        x-task: B20
+        required: false
+        description: Optional. Send it once per account, when the user ticks "the entry fee is not refundable".
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [acknowledgeNonRefundable]
+              additionalProperties: false
+              properties:
+                acknowledgeNonRefundable: { type: boolean, const: true }
       responses:
         "201":
           description: >-
@@ -527,9 +1133,13 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "409":
           description: >-
-            JOIN_CLOSED (not SCHEDULED, already started, or registration not open yet) | INSUFFICIENT_FUNDS (with
-            shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY | ON_BREAK (with breakUntil) | EXCLUDED |
-            FLAG_OFF (paid entry while paid bidding is off). Nothing was charged or stored.
+            Checked in this order (B20), the first that applies is the code: FLAG_OFF (paid entry while paid bidding
+            is off) | JOIN_CLOSED (registration not open yet, PAUSED, CANCELLED, over, or LIVE past `deadlineAt`;
+            until B20 also any drop that has started) | ON_BREAK (with breakUntil) | EXCLUDED |
+            ENTRY_FEE_ACK_REQUIRED (the account hasn't acknowledged that the entry fee isn't refundable) |
+            INSUFFICIENT_FUNDS (with shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY. While safer play
+            is off, ON_BREAK and LIMIT_REACHED_* are never answered (EXCLUDED is). ALREADY_JOINED and a replay answer
+            200/201 before all of these. Nothing was charged or stored.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -539,6 +1149,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
     delete:
       tags: [drops]
       summary: Leave before start (only if no entry fee was paid)
@@ -610,10 +1221,20 @@ paths:
         INSUFFICIENT_FUNDS stays 409 after a top-up). Use a new key per tap, and reuse it only to retry a request whose
         answer you didn't get or that answered 500. 401, 403, 404, 422, 429 and 503 are never stored: a retry is
         evaluated again. Bid keys are their own namespace: a key used on another route isn't compared with a bid's.
-        **Free tokens:** `useFreeToken: true` uses the token that expires first. If none is usable (or the only one is
+        **Decided within 3 s** (B21): a bid is decided within `GET /config` `bid.decisionCeilingMs` (3000) of
+        arriving, or answered 503 with nothing stored; a same-key repeat while the first is running gets the first
+        one's decision. Show "Still checking your bid…" meanwhile, never a second tap's own result.
+        **Paid bids only** (B18, request 018): free tokens are never granted, so every bid is paid from the balance;
+        `useFreeToken` is deprecated (send `false`). Until B18: `useFreeToken: true` uses the token that expires first. If none is usable (or the only one is
         held by another of your bids at that moment), the bid is paid from the balance instead (at the same fee), which
         needs paid bidding on (else 409 FLAG_OFF). A token bid moves no money: it doesn't count toward the spend limits,
         `spentSantim` doesn't include it, and `balanceAfterSantim` is the unchanged balance.
+        **Safer play off (phase 1, B20):** while the server's safer-play setting is off, ON_BREAK and LIMIT_REACHED_*
+        are never answered (spend is still counted); EXCLUDED is.
+      x-pending:
+        - { task: B21, change: "decided within 3 s or 503 with nothing stored (a statement timeout on the bid)" }
+        - { task: B20, change: "no ON_BREAK or LIMIT_REACHED_* while safer play is off; NO_BIDS_LEFT at the ladder's length" }
+        - { task: B18, change: "useFreeToken optional and ignored; paidWith always BALANCE" }
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -643,8 +1264,8 @@ paths:
           description: >-
             Rejected; never charged. Checked in this order, and the first that applies is the code: NOT_LIVE (not
             LIVE: not started, paused or over) | TOO_LATE (with lateByMs: how long after the deadline the server
-            decided) | ALREADY_LEADING | NOT_REGISTERED (spectator, or the registration was refunded) |
-            NO_BIDS_LEFT | FEE_CHANGED (expectedBidNumber isn't the next bid number: the UI showed a stale fee;
+            decided) | ALREADY_LEADING | NOT_REGISTERED (not registered in the drop, or the registration was
+            refunded) | NO_BIDS_LEFT (all `maxBids` bids used: the ladder's length) | FEE_CHANGED (expectedBidNumber isn't the next bid number: the UI showed a stale fee;
             refresh `GET /drops/{dropId}/me`) | EXCLUDED | ON_BREAK (with breakUntil) | INSUFFICIENT_FUNDS (with
             shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY. FLAG_OFF (paid bidding, or free
             tokens for `useFreeToken: true`, is switched off) is checked before all of these and again when the
@@ -681,15 +1302,20 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
     get:
       tags: [bids, public]
-      summary: Public bid log (paged by sequence)
+      summary: The bid log (paged by sequence); players only while the drop is live
       description: >-
-        No session needed (an Authorization header is ignored). The drop's accepted bids with `seq` greater than
-        `afterSeq`, in `seq` order, at most `limit` of them: page on with the last item's `seq`. Fewer than `limit`
+        **V2 (B21): while the drop is LIVE or PAUSED only its players read it**: without a session 401, with one but
+        no registration 403 `NOT_REGISTERED`. Before and after (SCHEDULED, and once it ends) it is public. Until
+        B21: no session needed and an Authorization header is ignored, at any status.
+        The drop's accepted bids with `seq` greater than `afterSeq`, in `seq` order, at most `limit` of them: page
+        on with the last item's `seq`. **Newest first** (B19): `order=desc` with `beforeSeq` (exclusive; omit it for
+        the newest page), paged on with the last item's `seq`; `afterSeq` with `order=desc` → 422. Fewer than `limit`
         items means the log ends there for now (a LIVE drop gets more). Each bid carries what its hash covers
         (`handle` as hashed, `bidNumber`, `acceptedAt`), its `prevHash` and its `hash`: the rows of
         `GET /public/drops/{dropId}/log.csv` (TDD §8.1). Any published drop: a SCHEDULED or POSTPONED drop has no
         bids. `phoneMask` follows the bidder's current choice (null unless they opted in).
-      security: []
+      x-pending: [{ task: B21, change: "while LIVE/PAUSED: 401 without a session, 403 NOT_REGISTERED without a registration" }]
+      security: [{}, { bearer: [] }]
       parameters:
         - name: afterSeq
           in: query
@@ -697,6 +1323,17 @@ paths:
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+        - name: order
+          in: query
+          x-implemented: false
+          x-task: B19
+          schema: { type: string, enum: [asc, desc], default: asc }
+        - name: beforeSeq
+          in: query
+          x-implemented: false
+          x-task: B19
+          description: With `order=desc` only (exclusive)
+          schema: { type: integer, minimum: 1, maximum: 9223372036854775807 }
       responses:
         "200":
           description: Bids
@@ -711,13 +1348,31 @@ paths:
                     type: array
                     maxItems: 500
                     items: { $ref: "#/components/schemas/PublicBid" }
+        "401":
+          x-implemented: false
+          x-task: B21
+          description: UNAUTHENTICATED (the drop is LIVE or PAUSED and there is no valid session)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "403":
+          x-implemented: false
+          x-task: B21
+          description: >-
+            NOT_REGISTERED (the drop is LIVE or PAUSED and you aren't registered in it) | FORBIDDEN (a suspended or
+            closed account)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "404":
           description: NOT_FOUND (no such drop, or not published yet)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
-          description: VALIDATION (dropId is not a UUID, `afterSeq` below 0, `limit` outside 1–500, not an integer)
+          description: >-
+            VALIDATION (dropId is not a UUID, `afterSeq` below 0, `limit` outside 1–500, not an integer; B19: `afterSeq`
+            with `order=desc`, `beforeSeq` without it)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -730,8 +1385,10 @@ paths:
       tags: [drops]
       summary: Result (D1-D4)
       description: >-
-        For a drop that is over: AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED or POSTPONED. Any other status is
-        409 `INVALID_STATE` (no result yet). Public without a session; with one, the response adds the caller's
+        For a drop that is over: AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED or POSTPONED (POSTPONED only
+        until B25: a postponed drop then stays SCHEDULED). Any other status is 409 `INVALID_STATE` (no result yet;
+        a LIVE drop past its `deadlineAt` reads "result coming" until `closed`). NO_WINNER: nobody bid, and the
+        entries aren't refunded. Public without a session; with one, the response adds the caller's
         `mine` and `refundedSantim`. An Authorization header that doesn't verify → 401 (call without one).
       security: [{ bearer: [] }, {}]
       responses:
@@ -766,11 +1423,16 @@ paths:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     get:
       tags: [drops]
-      summary: Deep link and share text in the user's locale
+      summary: The drop's share link (and, deprecated, a share text)
       description: >-
-        `url` opens the drop page in the mini-app (the deep link format is configurable until telebirr confirms
-        it). `text` is in the user's locale (`om` falls back to English for now) and names the product, the start
-        time (Addis) and the entry fee.
+        `url` opens the drop page in the mini-app. **V2 (B23):** `url` is the share page
+        `https://<links.shareHost>/d/<code>`: an HTML page with Open Graph tags from the drop's state (product,
+        image, start, entry fee; English by default, no sharer's name, so the preview is the same for everyone and
+        cacheable 60 s) that redirects (302) to `<links.webHost>/drop?code=<code>`. It isn't an API operation (not
+        under `/v1`). Until B23 the deep link's format is a server setting (`/drop?id=`, B19 makes it
+        `/drop?code=`), and https only outside development. `text` is deprecated (the app writes its own share
+        copy): in the user's locale (`om` falls back to English for now), it names the product, the start time
+        (Addis) and the entry fee.
       responses:
         "200":
           description: Share
@@ -779,9 +1441,12 @@ paths:
               schema:
                 type: object
                 required: [url, text]
+                x-pending:
+                  - { task: B23, change: "url is the https share page (pattern ^https://)" }
+                  - { task: B19, change: "links use /drop?code=" }
                 properties:
                   url: { type: string, format: uri }
-                  text: { type: string }
+                  text: { type: string, deprecated: true, description: Deprecated (0.13.0); the app writes its own copy }
         "401": { $ref: "#/components/responses/Problem" }
         "403":
           description: FORBIDDEN (account suspended or closed)
@@ -802,7 +1467,7 @@ paths:
   /wallet:
     get:
       tags: [wallet]
-      summary: Balance, free tokens, today's spend (F1)
+      summary: Balance, today's spend (F1)
       responses:
         "200":
           description: Wallet
@@ -824,11 +1489,24 @@ paths:
         The caller's own entries, newest first, 50 a page. Omit `cursor` for the first page and pass `nextCursor`
         back unchanged for the next (treat it as opaque); entries added meanwhile never shift the pages. `label` is
         in the user's saved locale (am, en; om gets English for now). A top-up waiting for room appears only
-        when it is credited (`Wallet.waitingTopupSantim` until then).
+        when it is credited (`Wallet.waitingTopupSantim` until then). **Filters (B24):** `group` keeps one
+        `LedgerEntry.group`; `q` keeps the entries whose `reference` starts with it, ignoring case. Both keep the
+        same cursor rules (pass them unchanged with the cursor).
       parameters:
         - name: cursor
           in: query
           schema: { type: string, maxLength: 64 }
+        - name: group
+          in: query
+          x-implemented: false
+          x-task: B24
+          schema: { type: string, enum: [TOPUP, ENTRY, BID, REFUND, OTHER] }
+        - name: q
+          in: query
+          x-implemented: false
+          x-task: B24
+          description: A reference prefix, e.g. `DRP-7K2Q9`
+          schema: { type: string, minLength: 1, maxLength: 32 }
       responses:
         "200":
           description: Entries (newest first)
@@ -857,8 +1535,9 @@ paths:
   /wallet/topups:
     post:
       tags: [wallet]
-      summary: Create a telebirr top-up order (B2/B3)
+      summary: Create a telebirr top-up order (B2/B3; phase 2)
       description: >-
+        Phase 2: top-ups are off in phase 1 (`flags.topup` false, 409 `FLAG_OFF`); phase-1 money is demo money.
         Creates an order and returns the payload for the telebirr payment sheet. We ask telebirr to take no payment
         after `payableUntil` (15 minutes after the order was created). **A top-up can't be returned to telebirr:** say so
         before the sheet opens. Nothing is credited here and the client never decides success: after the sheet
@@ -947,8 +1626,8 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "503":
           description: >-
-            INTERNAL (briefly busy, or the database couldn't be reached for a moment). This answer moved no money
-            and holds no payload. An order may already be recorded for the key, and then holds its room as Cap
+            INTERNAL (briefly busy, or the database couldn't be reached for a moment, or a request with this
+            Idempotency-Key is still in progress: B21). This answer moved no money and holds no payload. An order may already be recorded for the key, and then holds its room as Cap
             says. Retry after `Retry-After` with the same Idempotency-Key: that order is continued.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
@@ -996,8 +1675,8 @@ paths:
       description: >-
         Only the winner of the drop gets an answer. Everyone else gets 403 FORBIDDEN, also for a drop that has no
         award (not closed yet, no winner, cancelled) or doesn't exist: the answer never says which. While UNCLAIMED,
-        `recipientName` is the account's telebirr KYC name and `contactPhone` the account's own number (the prefill
-        for E1).
+        `recipientName` is the account's telebirr KYC name (null for an account made by phone, which has none: the
+        winner types it at the claim, B23) and `contactPhone` the account's own number (the prefill for E1).
       responses:
         "200":
           description: Claim
@@ -1020,8 +1699,13 @@ paths:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     post:
       tags: [awards]
-      summary: Confirm details (E1); the name comes from telebirr KYC and cannot be changed
+      summary: Confirm details (E1); for a phone account, also the recipient's name
       description: >-
+        **V2 (B23):** an account without a telebirr KYC name (made by phone) sends `recipientName` (3–60 Ethiopic or
+        Latin letters, spaces and `. ' -`; `GET /config` `claimName`): missing → 422 NAME_REQUIRED. It can be changed
+        by calling again while `nameEditable`, until DELIVERY_AGREED (then 422 NAME_LOCKED); a KYC name can't be
+        changed (`recipientName` sent → 422 NAME_LOCKED). The contact phone stays changeable while
+        `detailsEditable`. Calls are accepted until DELIVERY_AGREED, then 409 INVALID_STATE.
         The first call confirms the details: the recipient name is copied from the account's telebirr KYC name (it is
         checked against an ID at handover) and `contactPhone` is the number the call desk will call (it may differ
         from the account's number) → DETAILS_CONFIRMED (E2). Later calls change the contact phone while the status
@@ -1044,6 +1728,14 @@ paths:
                   type: string
                   pattern: "^\\+251[79][0-9]{8}$"
                   description: An Ethiopian mobile number in E.164 form (+2519… or +2517…), ASCII digits
+                recipientName:
+                  x-implemented: false
+                  x-task: B23
+                  type: string
+                  minLength: 3
+                  maxLength: 60
+                  description: Only for an account without a KYC name (`GET /config` `claimName`)
+      x-pending: [{ task: B23, change: "the recipient's name typed at the claim for phone accounts" }]
       responses:
         "200":
           description: Claim
@@ -1066,7 +1758,8 @@ paths:
         "422":
           description: >-
             VALIDATION (dropId is not a UUID, a contactPhone that isn't an Ethiopian mobile number, another field, a
-            missing or malformed Idempotency-Key, or the key was used for a different request)
+            missing or malformed Idempotency-Key, or the key was used for a different request) | NAME_REQUIRED |
+            NAME_LOCKED (B23)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1110,6 +1803,85 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Busy" }
+
+  /awards/{dropId}/photo-consent:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    put:
+      x-implemented: false
+      x-task: B23
+      tags: [awards]
+      summary: Show or hide your delivery photo on the winners page (O24)
+      description: >-
+        The winner's opt-in for the publishable delivery photo (a second photo, never the ID check's). Changeable any
+        time; `show: false` withdraws it (gone from `GET /winners` within a minute). A retry with the same
+        Idempotency-Key returns the stored response.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [show]
+              additionalProperties: false
+              properties:
+                show: { type: boolean }
+      responses:
+        "200":
+          description: Claim
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Claim" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: CONSENT_REQUIRED | FORBIDDEN (not the winner of this drop, or the account is suspended or closed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (dropId is not a UUID, a body that isn't exact, or the Idempotency-Key rules)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /winners:
+    get:
+      x-implemented: false
+      x-task: B23
+      tags: [winners]
+      summary: Recent winners (the Winners tab), newest first
+      description: >-
+        Public (an Authorization header is ignored). Drops won (AWARDED, FULFILLED, and FORFEITED: forfeited wins
+        are listed, without a photo), newest `closedAt` first, pages of 20. `q` searches the product name or the drop
+        code, never a phone number. `winnerPhoneMask` only if the winner opted in, `deliveryPhotoUrl` only while the
+        winner consents (`PUT /awards/{dropId}/photo-consent`).
+      security: []
+      parameters:
+        - name: cursor
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: q
+          in: query
+          schema: { type: string, minLength: 1, maxLength: 60 }
+      responses:
+        "200":
+          description: Page of winners
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor]
+                additionalProperties: false
+                properties:
+                  items: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Winner" } }
+                  nextCursor: { type: [string, "null"] }
+        "422":
+          description: VALIDATION (a malformed cursor)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 
   /support/cases:
     post:
@@ -1175,14 +1947,17 @@ paths:
       description: |
         Get one ticket per connection, right before connecting: it works once, within 60 s
         (`ws-events.schema.json` has the messages and close codes).
-        - No Authorization header → a spectator ticket: public messages only.
+        - **V2 (B21): a session is needed** (no watching without paying): without one, 401. A drop you are
+          registered in gives the room (snapshot, bids, `you`); a LIVE or PAUSED one you aren't in gives the lobby
+          (its clock only), and a SCHEDULED one its lifecycle messages. Until B21: no Authorization header → a
+          spectator ticket (public messages only).
         - With a session → a ticket bound to it. The connection also gets your own `you` messages for drops you
           are registered in, and is closed (4401) when the session ends or the account stops being active.
-          Consent isn't needed. An Authorization header that doesn't verify → 401 (call without one to watch
-          as a spectator).
-        - No Idempotency-Key: every call returns a new ticket. Rate limited per user (without a session, per
-          client IP).
-      security: [{ bearer: [] }, {}]
+          Consent isn't needed. An Authorization header that doesn't verify → 401.
+        - No Idempotency-Key: every call returns a new ticket. Rate limited per user (until B21, without a session,
+          per client IP).
+      x-pending: [{ task: B21, change: "a session is needed: no spectator tickets (401 without one)" }]
+      security: [{ bearer: [] }]
       responses:
         "200":
           description: Ticket
@@ -1199,8 +1974,8 @@ paths:
                   expiresAt: { type: string, format: date-time, description: Connect before this time }
         "401":
           description: >-
-            UNAUTHENTICATED: an Authorization header was sent but doesn't verify (missing, expired or revoked
-            session). Call without one to watch as a spectator.
+            UNAUTHENTICATED: no session, or an Authorization header that doesn't verify (expired or revoked session).
+            Until B21 a call without an Authorization header gets a spectator ticket.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1222,8 +1997,9 @@ paths:
         Header `seq,handle,bid_number,accepted_at,prev_hash,hash`. Row 0 is the genesis, `0,,,,,<hash_0>`, then one
         row per accepted bid in `seq` order (the same values as `GET /drops/{dropId}/bids`; times as
         `YYYY-MM-DDTHH:MM:SS.mmmZ`, hashes lowercase hex). The last row's `hash` is the drop's `finalHash`. Before
-        the drop starts (no genesis yet: SCHEDULED, POSTPONED, cancelled before the start) the header alone; a LIVE
-        drop gives the log so far.
+        the drop starts (no genesis yet: SCHEDULED, POSTPONED, cancelled before the start) the header alone.
+        **V2 (B21):** while the drop is LIVE or PAUSED, 409 `INVALID_STATE` (the log is published once the drop ends;
+        its players read `GET /drops/{dropId}/bids`). Until B21 a LIVE drop gives the log so far.
         - `hash_0 = sha256(dropId|startAt|ladderSantim|phases)` and
           `hash_n = sha256(hash_{n-1}|dropId|seq|handle|bid_number|accepted_at)`: fields joined with `|`, UTF-8;
           `ladderSantim` comma-separated, `phases` as `[[fromS,resetS],…]` without spaces, `startAt` the drop's
@@ -1231,6 +2007,7 @@ paths:
         - Check it with `python tools/verify_hash_chain.py log.csv --terms drop.json --final <finalHash>`, where
           `drop.json` is the saved body of `GET /drops/{dropId}` and `finalHash` the drop's line in the daily root
           (see `contracts/README.md`; without `--final` an OK isn't anchored to anything published).
+      x-pending: [{ task: B21, change: "409 INVALID_STATE while LIVE or PAUSED" }]
       security: []
       responses:
         "200":
@@ -1238,6 +2015,13 @@ paths:
           content:
             text/csv:
               schema: { type: string }
+        "409":
+          x-implemented: false
+          x-task: B21
+          description: INVALID_STATE (the drop is LIVE or PAUSED; the log is published once it ends)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "404":
           description: NOT_FOUND (no such drop, or not published yet)
           content:
@@ -1387,7 +2171,11 @@ paths:
     post:
       tags: [admin]
       summary: Create a drop (validates ladder and phases against guardrails)
-      description: Roles ADMIN, OPS. The drop starts as DRAFT; users see it only after publish.
+      description: >-
+        Roles ADMIN, OPS. The drop starts as DRAFT; users see it only after publish. The server gives it its `code`
+        (B19). `GET /config` `defaultDrop` holds the default terms to start from. **V2:** phases carry a `kind`
+        and resets go down to 10 s, and there is no maximum length (B26: `maxDurationS` is refused); there is no
+        funding gate (B25: `minRegistrations` is refused). Until then both stay required, as `AdminDropCreate` says.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -1447,9 +2235,10 @@ paths:
       summary: Lifecycle command. pause/resume/cancel need a second approver.
       description: >-
         publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is at least 30 minutes away (the funding
-        gate runs at T−30 min) and the product has an image (else 409 INVALID_STATE); the guardrails are checked
-        again. Once published, a drop's product, entry fee, ladder, phases and safety stop never change. publish
-        ignores `approvalId`.
+        gate runs at T−30 min; B25 removes the gate) and the product has an image (else 409 INVALID_STATE); the
+        guardrails are checked again. Once published, a drop's product, entry fee, ladder, phases and safety stop
+        never change (B26 removes the safety stop: `maxDurationS` null). publish ignores `approvalId`. To move a
+        SCHEDULED drop's start, use `POST /admin/drops/{dropId}/postpone` (B25).
         **pause, resume and cancel** (roles ADMIN, OPS) need two different admins. The first sends the command
         without `approvalId` → 202 with a PENDING `AdminApproval`; nothing changes yet, and the request expires at
         its `expiresAt`. Another admin sends the same command for the same drop with that `approvalId` → the command
@@ -1463,14 +2252,17 @@ paths:
         safety stop stop counting. resume: PAUSED → LIVE; the paused time is excluded from the phases and the safety
         stop, and the deadline becomes now + the longer of the time that was left at the pause and the current
         reset, capped at the safety stop. cancel: a SCHEDULED, PAUSED, or LIVE (before its deadline) drop →
-        CANCELLED; every entry fee and bid fee paid in it is refunded at once, and every free token used in it is
-        given back as a new token valid for 30 days. A LIVE drop whose deadline has passed is being closed: it can't
+        CANCELLED; every entry fee and bid fee paid in it is refunded at once (until B18, every free token used in it
+        is also given back as a new token valid for 30 days; then no bid uses one). A LIVE drop whose deadline has passed is being closed: it can't
         be paused or cancelled (409 INVALID_STATE), and its last bidder wins.
         The requester's `reason` of a pause or a cancel is shown to users (WS `paused` / `cancelled`,
         `DropResult.cancelReason`); the approver's `reason` is their note in the audit log. Every `reason` goes into
         the hash-chained audit log, which can't be erased: it must not contain phone numbers, runs of 7 or more
         digits (whatever separates them, after Unicode NFKC), emails (also spelled "(at)"), links, control or
         format characters, or other personal data (422).
+      x-pending:
+        - { task: B25, change: "publish no longer waits for a funding gate (start at least 30 minutes away stays B25's call)" }
+        - { task: B26, change: "no safety stop: resume's deadline isn't capped" }
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -1535,6 +2327,62 @@ paths:
             LADDER_INVALID (with `reason`) | VALIDATION (unknown action, a reason that is too short or holds personal
             data, a phase or schedule rule, an `approvalId` that is malformed, unknown, or for another drop or command,
             or Idempotency-Key reuse)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
+
+  /admin/drops/{dropId}/postpone:
+    parameters: [{ $ref: "#/components/parameters/DropId" }]
+    post:
+      x-implemented: false
+      x-task: B25
+      tags: [admin]
+      summary: Move a scheduled drop's start to a later date; entries carry over (O6)
+      description: >-
+        Roles ADMIN, OPS (B25 says whether a second admin approves). A SCHEDULED drop only (else 409 INVALID_STATE),
+        any time before it starts, to any later `startAt` (the schedule rules of admin create apply to it). The drop
+        stays SCHEDULED with the new `startAt`; `postponedFromStartAt` keeps the first start. Every registration and
+        entry fee carries over: **nothing is refunded**, and joining stays open until the new start. Every registrant
+        gets DROP_POSTPONED (an SMS by their settings, and the inbox); the live socket sends `postponed` with the new
+        start. The hash chain's genesis uses the start the drop actually starts at. A retry with the same
+        Idempotency-Key returns the stored response.
+      security: [{ adminBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [startAt]
+              additionalProperties: false
+              properties:
+                startAt: { type: string, format: date-time, description: "The new start, later than the current one" }
+      responses:
+        "200":
+          description: Postponed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminDropRow" }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (the admin role may not postpone)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such drop)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: INVALID_STATE (not SCHEDULED, or it has started)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (a `startAt` that isn't later than the current one or breaks a schedule rule, or the Idempotency-Key rules)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1672,6 +2520,17 @@ paths:
                   properties:
                     photoUrl: { type: string, format: uri, maxLength: 500, pattern: "^https://\\S+$" }
                     idChecked: { type: boolean, const: true, description: The recipient's ID matched the KYC name }
+                publicPhotoUrl:
+                  x-implemented: false
+                  x-task: B23
+                  type: string
+                  format: uri
+                  maxLength: 500
+                  pattern: "^https://\\S+$"
+                  description: >-
+                    A second, publishable delivery photo (O24), separate from `proof.photoUrl` (the ID check's, never
+                    published). Shown on `GET /winners` only while the winner consents. B23 says with which status it
+                    is sent.
                 reason:
                   type: string
                   minLength: 5
@@ -1798,7 +2657,8 @@ paths:
         - `ledger`: `<TYPE>.count` and `<TYPE>.santim` (signed sum) for every ledger type, entries created in the
           period; `fees.gross_santim` (entry + bid fee debits), `fees.refunded_santim` (reversals of fee debits
           created in the period, whatever the debit's date) and `fees.net_santim`.
-        - `free_tokens`: `granted`, `used`, `expired` (expired unused in the period).
+        - `free_tokens`: `granted`, `used`, `expired` (expired unused in the period). Deprecated (0.13.0, paid bids
+          only): the rows stay, always 0 once B18 lands.
         - `responsible_play`: `daily_limit_refused_users` and `monthly_limit_refused_users` (distinct users with a bid
           refused by that limit), and `daily_limit_refused_users_bp` and `monthly_limit_refused_users_bp`, their
           share of the users who tried to bid (accepted or refused); `breaks_started.24h`, `.7d`, `.30d` and
@@ -1873,9 +2733,162 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
 
+  /admin/users/search:
+    post:
+      x-implemented: false
+      x-task: B16a
+      tags: [admin]
+      summary: Find a user by phone number (support, demo credit)
+      description: >-
+        Roles OPS, FINANCE. The number is in the body, never in the URL, and never logged; each search is audited
+        (without the number). An Ethiopian mobile in any form `POST /auth/otp/request` takes. No match → 200 with
+        `user: null`.
+      security: [{ adminBearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              additionalProperties: false
+              properties:
+                phone: { type: string, minLength: 9, maxLength: 16 }
+      responses:
+        "200":
+          description: The user, if any
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                additionalProperties: false
+                properties:
+                  user:
+                    type: [object, "null"]
+                    required: [userId, handle, status, createdAt, balanceSantim]
+                    additionalProperties: false
+                    properties:
+                      userId: { type: string, format: uuid }
+                      handle: { type: string }
+                      status: { type: string, enum: [ACTIVE, SUSPENDED, CLOSED] }
+                      createdAt: { type: string, format: date-time }
+                      balanceSantim: { type: integer }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (the admin role may not search users)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (a body that isn't exact, or PHONE_INVALID)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /admin/users/{userId}/test-credit:
+    parameters:
+      - { $ref: "#/components/parameters/UserId" }
+    post:
+      x-implemented: false
+      x-task: B16a
+      tags: [admin]
+      summary: Add demo money to a user's balance (not where test credit is refused)
+      description: >-
+        Roles OPS, FINANCE; one admin; audited. A `TEST_CREDIT` ledger entry ("Demo money"). Refused where test
+        credit isn't allowed (the database refuses it in production: 409 FLAG_OFF). Over the balance cap → 409
+        BALANCE_CAP, nothing credited. `reason` goes into the audit log: no personal data (422). A retry with the
+        same Idempotency-Key returns the stored response.
+      security: [{ adminBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amountSantim, reason]
+              additionalProperties: false
+              properties:
+                amountSantim: { type: integer, minimum: 100, maximum: 100000 }
+                reason: { type: string, minLength: 5, maxLength: 500 }
+      responses:
+        "200":
+          description: Credited
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [entryId, balanceAfterSantim]
+                additionalProperties: false
+                properties:
+                  entryId: { type: string, format: uuid }
+                  balanceAfterSantim: { type: integer }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (the admin role may not credit)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such user)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: BALANCE_CAP (over the cap; nothing credited) | FLAG_OFF (test credit isn't allowed here)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (a body that isn't exact, a reason with personal data, or the Idempotency-Key rules)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
+
+  /admin/users/{userId}/sessions/revoke:
+    parameters:
+      - { $ref: "#/components/parameters/UserId" }
+    post:
+      x-implemented: false
+      x-task: B16
+      tags: [admin]
+      summary: End every session of a user (support, a lost phone)
+      description: >-
+        Roles SUPPORT, OPS; one admin; audited. Every refresh token and access token of the user stops working at
+        once (their live sockets close with 4401). Idempotent: a user without sessions is 204 too. Takes no body.
+      security: [{ adminBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "204": { description: Revoked }
+        "401": { $ref: "#/components/responses/Problem" }
+        "403":
+          description: FORBIDDEN (the admin role may not revoke sessions)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such user)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (userId is not a UUID, or the Idempotency-Key rules)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+    signupToken:
+      type: apiKey
+      in: header
+      name: Signup-Token
+      description: >-
+        The sign-up token from `POST /auth/otp/verify` (PROFILE_REQUIRED), for `GET /handles/*` during sign-up (B16).
+        Never logged.
     adminBearer:
       type: http
       scheme: bearer
@@ -1883,6 +2896,11 @@ components:
       description: ES256 JWT from the admin identity proxy (audience drop-admin, role claim); see info.description.
 
   parameters:
+    UserId:
+      name: userId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     DropId:
       name: dropId
       in: path
@@ -1967,6 +2985,31 @@ components:
         - AGE_RESTRICTED
         - INVALID_STATE
         - INTERNAL
+        - CHANNEL_UNAVAILABLE
+        - OTP_LOCKED
+        - INVALID_CODE
+        - CODE_EXPIRED
+        - SIGNUP_TOKEN_INVALID
+        - HANDLE_TAKEN
+        - HANDLE_INVALID
+        - HANDLE_CHANGE_TOO_SOON
+        - HANDLE_LOCKED_LIVE
+        - ENTRY_FEE_ACK_REQUIRED
+        - NAME_REQUIRED
+        - NAME_LOCKED
+      x-unimplemented-values:
+        CHANNEL_UNAVAILABLE: B16
+        OTP_LOCKED: B16
+        INVALID_CODE: B16
+        CODE_EXPIRED: B16
+        SIGNUP_TOKEN_INVALID: B16
+        HANDLE_TAKEN: B16
+        HANDLE_INVALID: B16
+        HANDLE_CHANGE_TOO_SOON: B16
+        HANDLE_LOCKED_LIVE: B16
+        ENTRY_FEE_ACK_REQUIRED: B20
+        NAME_REQUIRED: B23
+        NAME_LOCKED: B23
 
     Problem:
       type: object
@@ -1980,15 +3023,45 @@ components:
         shortfallSantim: { type: integer, minimum: 1, description: Only for INSUFFICIENT_FUNDS }
         lateByMs: { type: integer, minimum: 0, description: "Only for TOO_LATE: how long after the deadline the server decided" }
         breakUntil: { type: string, format: date-time, description: Only for ON_BREAK }
+        triesLeft:
+          x-implemented: false
+          x-task: B16
+          type: integer
+          minimum: 0
+          description: Only for INVALID_CODE
+        lockedUntil:
+          x-implemented: false
+          x-task: B16
+          type: string
+          format: date-time
+          description: Only for OTP_LOCKED
+        nextChangeAt:
+          x-implemented: false
+          x-task: B16
+          type: string
+          format: date-time
+          description: Only for HANDLE_CHANGE_TOO_SOON
         reason:
           type: string
           description: >-
-            Only for LADDER_INVALID (always present with it). NOT_WHOLE_ETB is checked first: a fee or entry fee
-            that isn't a multiple of 100 santim. Then the first guardrail the ladder or entry fee breaks, in the
-            order of golden/ladder_validation_cases.csv (whole ETB): LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50,
-            NOT_NON_DECREASING / STEP_ABOVE_1_7X (pair by pair), ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200.
+            One field, its values documented per code (0.13.0). **LADDER_INVALID** (always present with it):
+            NOT_WHOLE_ETB is checked first: a fee or entry fee that isn't a multiple of 100 santim. Then the first
+            guardrail the ladder or entry fee breaks, in the order of golden/ladder_validation_cases.csv (whole ETB):
+            LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50, NOT_NON_DECREASING / STEP_ABOVE_1_7X (pair by pair),
+            ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200. **HANDLE_INVALID** (B16, always present with it): TOO_SHORT,
+            TOO_LONG, BAD_CHARACTERS, MIXED_SCRIPTS (Ethiopic and Latin letters in one name), NOT_ALLOWED (a run of
+            6 or more digits, or a blocked word). **VALIDATION** of a phone number (B16): PHONE_INVALID. Any other
+            code carries no `reason`.
           enum: [LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50, NOT_NON_DECREASING, STEP_ABOVE_1_7X,
-                 ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200, NOT_WHOLE_ETB]
+                 ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200, NOT_WHOLE_ETB, TOO_SHORT, TOO_LONG, BAD_CHARACTERS,
+                 MIXED_SCRIPTS, NOT_ALLOWED, PHONE_INVALID]
+          x-unimplemented-values:
+            TOO_SHORT: B16
+            TOO_LONG: B16
+            BAD_CHARACTERS: B16
+            MIXED_SCRIPTS: B16
+            NOT_ALLOWED: B16
+            PHONE_INVALID: B16
         errors:
           type: array
           description: Only for VALIDATION — which fields failed (inputs are never echoed)
@@ -2012,12 +3085,23 @@ components:
     Preferences:
       type: object
       required: [locale, showMaskedPhone, remindersEnabled, smsReminders, newDropAlerts]
+      x-pending:
+        - { task: B22, change: "smsReminders on by default for new accounts (one SMS 15 minutes before a drop)" }
+        - { task: B16, change: "locale en by default for new accounts" }
       properties:
-        locale: { type: string, enum: [am, en, om] }
-        showMaskedPhone: { type: boolean, description: Opt-in; default false }
+        locale: { type: string, enum: [am, en, om], description: "en by default for a new account (B16)" }
+        showMaskedPhone:
+          type: boolean
+          description: >-
+            Opt-in; default false. On: others see the last 2 digits; off: "Verified · number hidden".
         remindersEnabled: { type: boolean }
-        smsReminders: { type: boolean }
+        smsReminders: { type: boolean, description: "Drop-start SMS reminders (one, 15 minutes before); on by default (B22)" }
         newDropAlerts: { type: boolean }
+        homeChecklistHidden:
+          x-implemented: false
+          x-task: B22
+          type: boolean
+          description: The user closed Home's "Get started" checklist
 
     PreferencesPatch:
       type: object
@@ -2029,6 +3113,10 @@ components:
         remindersEnabled: { type: boolean }
         smsReminders: { type: boolean }
         newDropAlerts: { type: boolean }
+        homeChecklistHidden:
+          x-implemented: false
+          x-task: B22
+          type: boolean
 
     Limits:
       type: object
@@ -2050,8 +3138,22 @@ components:
       properties:
         userId: { type: string, format: uuid }
         handle: { type: string, example: Selam_42 }
-        displayName: { type: string, description: "KYC name, private (only ever sent to its owner)" }
+        displayName:
+          type: [string, "null"]
+          description: "KYC name, private (only ever sent to its owner); null for an account made by phone (B16)"
         phoneMasked: { type: string, example: "+251 9•• ••• •42" }
+        phoneMaskedOwn:
+          x-implemented: false
+          x-task: B22
+          type: string
+          example: "+251 9•• ••• 642"
+          description: Your own number with its last 3 digits, for your own screens only (O15)
+        verification:
+          x-implemented: false
+          x-task: B22
+          type: string
+          enum: [SMS, TELEBIRR_KYC]
+          description: How the account was proved (SMS = a phone login; TELEBIRR_KYC from phase 2)
         kycLevel: { type: integer }
         consentVersion: { type: [string, "null"], description: The rules version this user accepted }
         consentRequired: { type: boolean, description: True while consentVersion != currentConsentVersion }
@@ -2070,7 +3172,56 @@ components:
           description: >-
             End of an exclusion set by DROP operations (never by POST /me/break), while in the future. Join,
             new top-up and bid answer 409 EXCLUDED until then, and a replayed top-up has no payment sheet.
-        freeTokens: { type: integer }
+        freeTokens: { type: integer, deprecated: true, description: "Deprecated (0.13.0, paid bids only): always 0 once B18 lands" }
+        stats:
+          x-implemented: false
+          x-task: B22
+          type: object
+          required: [dropsJoined, wins, monthWins]
+          additionalProperties: false
+          properties:
+            dropsJoined: { type: integer, minimum: 0 }
+            wins: { type: integer, minimum: 0 }
+            monthWins: { type: integer, minimum: 0, description: This Addis Ababa month }
+        onboarding:
+          x-implemented: false
+          x-task: B22
+          type: object
+          required: [dropJoined, checklistHidden]
+          additionalProperties: false
+          description: Home's 2-step "Get started" (O42)
+          properties:
+            dropJoined: { type: boolean }
+            checklistHidden: { type: boolean, description: "= preferences.homeChecklistHidden" }
+        pendingClaim:
+          x-implemented: false
+          x-task: B22
+          type: [object, "null"]
+          description: A prize waiting for the winner's action (the oldest), or null
+          required: [dropId, code, productName, status, claimDeadline]
+          additionalProperties: false
+          properties:
+            dropId: { type: string, format: uuid }
+            code: { type: string }
+            productName: { type: string }
+            status: { type: string, description: The claim's `Claim.status` }
+            claimDeadline: { type: string, format: date-time }
+        entryFeeAcknowledged:
+          x-implemented: false
+          x-task: B20
+          type: boolean
+          description: The account has acknowledged once that entry fees aren't refundable (a join sends it)
+        handleChangeableAt:
+          x-implemented: false
+          x-task: B16
+          type: string
+          format: date-time
+          description: When `PATCH /me/handle` is next allowed (in the past = now)
+        unreadNotifications:
+          x-implemented: false
+          x-task: B22
+          type: integer
+          minimum: 0
 
     Phase:
       type: object
@@ -2078,7 +3229,18 @@ components:
       additionalProperties: false
       properties:
         fromS: { type: integer, description: Seconds since start (pauses excluded) }
-        resetS: { type: integer }
+        resetS: { type: integer, description: "The clock's reset in this phase: at least 30 s, 10 s from B26" }
+        kind:
+          x-implemented: false
+          x-task: B26
+          type: string
+          enum: [WARMUP, HEATING, HOT, FINAL, LAST]
+          description: >-
+            The phase's name (B26): in this order, each at most once, the last phase FINAL or LAST, so 1–5 phases.
+            Show it by `kind`, not by index (FINAL and LAST in red; LAST is "Last call", resetting to 0:10). Never
+            hashed: the genesis hash keeps `phases` as `[[fromS,resetS],…]`. The defaults (`GET /config`
+            `defaultDrop`): Warm-up 5:00 from 0, Heating 3:00 from 20 min, Hot 1:00 from 35, Final 0:30 from 45,
+            Last call 0:10 from 60.
 
     Product:
       type: object
@@ -2088,6 +3250,24 @@ components:
         name: { type: string }
         image: { type: string, format: uri, description: "The main image (= images[0])" }
         images: { type: array, minItems: 1, items: { type: string, format: uri } }
+        imageSmall:
+          x-implemented: false
+          x-task: B19
+          type: string
+          format: uri
+          pattern: "^https://"
+          description: The main image for lists and cards (an admin-given https URL)
+        imageMedium:
+          x-implemented: false
+          x-task: B19
+          type: string
+          format: uri
+          pattern: "^https://"
+          description: The main image for the drop page
+        category:
+          x-implemented: false
+          x-task: B19
+          $ref: "#/components/schemas/ProductCategory"
         specs: { type: object, additionalProperties: { type: string } }
         condition: { type: string, enum: [NEW, USED, REFURBISHED] }
         warranty: { type: [string, "null"] }
@@ -2096,12 +3276,23 @@ components:
         retailerReference: { type: [string, "null"] }
         deliveryTerms: { type: string }
 
+    ProductCategory:
+      x-implemented: false
+      x-task: B19
+      type: string
+      enum: [PHONE, TV, APPLIANCE, AIRTIME, OTHER]
+
     DropStatus:
       type: string
       description: >-
-        DRAFT appears only in /admin/* responses; user endpoints never return a DRAFT drop. POSTPONED is final (the
-        funding gate found too few registrations and refunded every entry fee; a new date is a new drop). A drop
-        that ends goes straight to AWARDED (it had bids) or NO_WINNER, so CLOSED is reserved and not produced today.
+        DRAFT appears only in /admin/* responses; user endpoints never return a DRAFT drop. A drop that ends goes
+        straight to AWARDED (it had bids) or NO_WINNER, so CLOSED is reserved and not produced.
+        **The V2 words:** SCHEDULED → upcoming (a postponed one is SCHEDULED with `postponedFromStartAt`: "Moved to
+        …"); LIVE → live (LIVE past `deadlineAt` = "result coming" until `closed`); PAUSED → paused; AWARDED,
+        FULFILLED, FORFEITED → settled; NO_WINNER → nobody bid (entries aren't refunded); CANCELLED → cancelled
+        (everything refunded). **POSTPONED is no longer produced (B25)** and stays in the enum for old drops; until
+        B25 it is final: the funding gate found too few registrations and refunded every entry fee.
+      x-pending: [{ task: B25, change: "POSTPONED is no longer produced: a postponed drop stays SCHEDULED" }]
       enum: [DRAFT, SCHEDULED, POSTPONED, LIVE, PAUSED, CLOSED, AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED]
 
     DropSummary:
@@ -2109,12 +3300,32 @@ components:
       required: [id, status, startAt, registrationOpensAt, product, entryFeeSantim, registeredCount]
       properties:
         id: { type: string, format: uuid }
+        code:
+          x-implemented: false
+          x-task: B19
+          type: string
+          pattern: "^DR-[0-9A-HJKMNP-TV-Z]{5}$"
+          example: DR-7K2Q9
+          description: The drop's code (`DR-` and 5 Crockford base32 characters), unique and never changed
         status: { $ref: "#/components/schemas/DropStatus" }
-        startAt: { type: string, format: date-time }
+        startAt: { type: string, format: date-time, description: "The start (after a postpone, the new one)" }
+        postponedFromStartAt:
+          x-implemented: false
+          x-task: B25
+          type: [string, "null"]
+          format: date-time
+          description: The first start of a drop an admin postponed (null unless moved)
         registrationOpensAt:
           type: string
           format: date-time
           description: Joining opens here; before it the drop is visible but join answers 409 JOIN_CLOSED
+        joinOpen:
+          x-implemented: false
+          x-task: B20
+          type: boolean
+          description: >-
+            Joining is open now: SCHEDULED from `registrationOpensAt`, or LIVE before `deadlineAt` (the join itself
+            decides on the server's clock)
         deadlineAt: { type: [string, "null"], format: date-time }
         product:
           type: object
@@ -2122,6 +3333,10 @@ components:
           properties:
             name: { type: string }
             image: { type: string, format: uri }
+            imageSmall: { x-implemented: false, x-task: B19, type: string, format: uri, pattern: "^https://" }
+            imageMedium: { x-implemented: false, x-task: B19, type: string, format: uri, pattern: "^https://" }
+            category: { x-implemented: false, x-task: B19, $ref: "#/components/schemas/ProductCategory" }
+            referencePriceSantim: { x-implemented: false, x-task: B19, type: [integer, "null"] }
         entryFeeSantim: { type: integer }
         registeredCount: { type: integer }
         bidCount: { type: integer }
@@ -2137,9 +3352,21 @@ components:
             product: { $ref: "#/components/schemas/Product" }
             ladderSantim: { type: array, items: { type: integer }, minItems: 1, maxItems: 10 }
             phases: { type: array, items: { $ref: "#/components/schemas/Phase" } }
-            maxDurationS: { type: integer }
+            maxDurationS:
+              type: [integer, "null"]
+              deprecated: true
+              description: >-
+                Deprecated (0.13.0): drops have no hard stop. Null from B26 (every drop still ends: its last phase
+                resets to 0:10 and each player has at most `maxBids` bids); until then the old safety stop.
+              x-pending: [{ task: B26, change: "always null (no hard stop)" }]
             maxSpendSantim: { type: integer, description: entry + sum(ladder) }
-            registrationClosesAt: { type: string, format: date-time, description: The start time }
+            registrationClosesAt:
+              type: string
+              format: date-time
+              description: >-
+                The start time. Until B20 joining closes here; from B20 a LIVE drop takes joins until its
+                `deadlineAt` (`joinOpen`), so this is only when the drop starts.
+              x-pending: [{ task: B20, change: "joining no longer closes at the start" }]
 
     JoinResult:
       type: object
@@ -2157,6 +3384,20 @@ components:
         isRegistered: { type: boolean }
         entryPaidSantim: { type: integer }
         bidsUsed: { type: integer, minimum: 0, maximum: 10 }
+        maxBids:
+          x-implemented: false
+          x-task: B20
+          type: integer
+          minimum: 1
+          maximum: 10
+          description: The ladder's length (NO_BIDS_LEFT once bidsUsed reaches it)
+        bids:
+          x-implemented: false
+          x-task: B23
+          type: array
+          maxItems: 10
+          description: Your bid receipts in this drop, oldest first (quote a `bidId` in support cases)
+          items: { $ref: "#/components/schemas/MyBidReceipt" }
         spentSantim: { type: integer, description: entry fee + bid fees paid from the balance (token bids cost nothing) }
         nextBidNumber: { type: [integer, "null"] }
         nextFeeSantim: { type: [integer, "null"] }
@@ -2174,7 +3415,11 @@ components:
         expectedBidNumber: { type: integer, minimum: 1, maximum: 10, description: Must equal the bid number the UI showed; else FEE_CHANGED }
         useFreeToken:
           type: boolean
-          description: Use a free token if one is usable; otherwise the bid is paid from the balance
+          deprecated: true
+          description: >-
+            Deprecated (0.13.0, paid bids only): send false. B18 makes it optional and ignored (every bid is paid
+            from the balance); until then true uses a free token if one is usable.
+          x-pending: [{ task: B18, change: "optional and ignored" }]
 
     BidAccepted:
       type: object
@@ -2184,7 +3429,10 @@ components:
         seq: { type: integer, minimum: 1 }
         bidNumber: { type: integer, minimum: 1, maximum: 10 }
         feeSantim: { type: integer, description: The ladder fee of this bid number (also for a token bid) }
-        paidWith: { type: string, enum: [BALANCE, FREE_TOKEN] }
+        paidWith:
+          type: string
+          enum: [BALANCE, FREE_TOKEN]
+          description: "FREE_TOKEN is deprecated (0.13.0): never sent once B18 lands, every bid is BALANCE" 
         acceptedAt: { type: string, format: date-time, description: Server (database) time the bid was decided }
         deadlineAt: { type: string, format: date-time, description: The drop's deadline after this bid }
         balanceAfterSantim: { type: integer, description: After the fee; unchanged for a token bid }
@@ -2208,10 +3456,42 @@ components:
       additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
+        code: { x-implemented: false, x-task: B19, type: string, description: The drop's code }
         status:
           type: string
           enum: [AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED]
+          description: POSTPONED only until B25 (then a postponed drop stays SCHEDULED and has no result yet)
         winnerHandle: { type: [string, "null"], description: The handle hashed with the winning bid; null without a winner }
+        endedAt:
+          x-implemented: false
+          x-task: B19
+          type: [string, "null"]
+          format: date-time
+          description: When the drop ended (closed, or cancelled); null for a drop that never started
+        winningBid:
+          x-implemented: false
+          x-task: B19
+          type: [object, "null"]
+          description: The last bid, which won; null without a winner. There is no end reason (every drop ends on the clock)
+          required: [seq, handle, acceptedAt]
+          additionalProperties: false
+          properties:
+            seq: { type: integer, minimum: 1 }
+            handle: { type: string }
+            acceptedAt: { type: string, format: date-time }
+        bidderCount: { x-implemented: false, x-task: B19, type: integer, minimum: 0, description: Distinct bidders }
+        winnerBidsUsed: { x-implemented: false, x-task: B19, type: [integer, "null"], minimum: 1, maximum: 10 }
+        winnerSpentSantim:
+          x-implemented: false
+          x-task: B19
+          type: [integer, "null"]
+          minimum: 0
+          description: The winner's entry fee + bid fees (null without a winner)
+        winnerPhoneMask:
+          x-implemented: false
+          x-task: B19
+          type: [string, "null"]
+          description: Only if the winner opted in (`showMaskedPhone`), their current choice
         closedAt:
           type: [string, "null"]
           format: date-time
@@ -2263,7 +3543,7 @@ components:
             Cap on new money (top-ups, admin credits). Refunds of money the user already had
             may push balanceSantim above it (hard ceiling 200000), so never assume balanceSantim <= cap:
             clamp progress bars. The room for a top-up is `topupRoomSantim`, not "cap - balance".
-        freeTokens: { type: integer }
+        freeTokens: { type: integer, deprecated: true, description: "Deprecated (0.13.0, paid bids only): always 0 once B18 lands" }
         todaySpentSantim: { type: integer }
         dailyLimitSantim: { type: integer }
         waitingTopupSantim:
@@ -2297,13 +3577,33 @@ components:
         amountSantim: { type: integer, description: Signed }
         balanceAfterSantim: { type: integer }
         createdAt: { type: string, format: date-time }
-        label: { type: string, description: "Localised plain-language label, e.g. \"Bid #3 · Galaxy A17\"" }
+        label:
+          type: string
+          description: "Localised plain-language label, e.g. \"Bid #3 · Galaxy A17\" (the fallback once `group` and `reference` exist)" 
         dropId:
           type: [string, "null"]
           format: uuid
           description: >-
             The drop of a BID_DEBIT, ENTRY_FEE_DEBIT, DROP_CANCEL_REFUND or ENTRY_FEE_REFUND; null for every
             other type
+        group:
+          x-implemented: false
+          x-task: B24
+          type: string
+          enum: [TOPUP, ENTRY, BID, REFUND, OTHER]
+          description: For the history's tabs. TEST_CREDIT is TOPUP ("Demo money"), ADMIN_ADJUSTMENT is OTHER
+        reference:
+          x-implemented: false
+          x-task: B24
+          type: string
+          example: DRP-7K2Q9-B04
+          description: >-
+            A reference to quote: a bid `DRP-<code>-B<bid number, 2 digits>`, an entry `DRP-<code>-E`, a refund the
+            reference of what it refunds, demo money `DEMO-xxxxxx`, an adjustment `ADJ-xxxxxx` (telebirr `TB-…` in
+            phase 2)
+        dropCode: { x-implemented: false, x-task: B24, type: [string, "null"] }
+        productName: { x-implemented: false, x-task: B24, type: [string, "null"] }
+        bidNumber: { x-implemented: false, x-task: B24, type: [integer, "null"], minimum: 1, maximum: 10 }
 
     TopupOrder:
       type: object
@@ -2358,7 +3658,8 @@ components:
         The winner's prize claim. Status → screen: UNCLAIMED → E1 (confirm the details); DETAILS_CONFIRMED and
         CALLBACK_REQUESTED → E2 ("we'll call you"); CALLING, DELIVERY_AGREED, OUT_FOR_DELIVERY and DELIVERED → E3
         (status, with `agreedSlot` and `deliveredAt`); UNREACHABLE → G7 ("we couldn't reach you", with "call me
-        again"); FORFEITED → the prize was forfeited (the claim period ended, or the call desk ended it).
+        again"); FORFEITED → the prize was forfeited (the claim period ended, or the call desk ended it). An
+        unclaimed prize is re-dropped as a new drop.
       required: [dropId, status, recipientName, contactPhone, attempts, lastAttemptAt, agreedSlot, deliveredAt, claimDeadline, supportNumber]
       additionalProperties: false
       properties:
@@ -2368,8 +3669,32 @@ components:
           enum: [UNCLAIMED, DETAILS_CONFIRMED, CALLING, UNREACHABLE, CALLBACK_REQUESTED,
                  DELIVERY_AGREED, OUT_FOR_DELIVERY, DELIVERED, FORFEITED]
         recipientName:
-          type: string
-          description: From telebirr KYC; read-only (checked against an ID at handover). While UNCLAIMED, the account's current KYC name.
+          type: [string, "null"]
+          description: >-
+            Checked against an ID at handover. From telebirr KYC, read-only: while UNCLAIMED, the account's current
+            KYC name. An account made by phone has none: null while UNCLAIMED, then the name typed at the claim
+            (B23), changeable while `nameEditable`.
+        nameEditable:
+          x-implemented: false
+          x-task: B23
+          type: boolean
+          description: The claim may still change `recipientName` (a typed name, until DELIVERY_AGREED)
+        detailsEditable:
+          x-implemented: false
+          x-task: B23
+          type: boolean
+          description: The claim may still be posted (contact phone, name), until DELIVERY_AGREED and `claimDeadline`
+        confirmedAt:
+          x-implemented: false
+          x-task: B23
+          type: [string, "null"]
+          format: date-time
+          description: When the details were first confirmed
+        showDeliveryPhoto:
+          x-implemented: false
+          x-task: B23
+          type: boolean
+          description: The winner lets `GET /winners` show the delivery photo (`PUT /awards/{dropId}/photo-consent`)
         contactPhone:
           type: [string, "null"]
           description: >-
@@ -2402,7 +3727,9 @@ components:
         1–10 fees, each a whole ETB amount of ETB 1–50, never decreasing, each step at most 1.7× the previous, entry
         fee ETB 0–50, entry + ladder at most ETB 200. Phases (→ 422 VALIDATION): 1–8 phases, the first at fromS 0,
         fromS strictly increasing and before maxDurationS, resetS at least 30 and never increasing. maxDurationS
-        (the safety stop) is between the first resetS and 10800. Schedule (→ 422 VALIDATION): startAt at least
+        (the safety stop) is between the first resetS and 10800. **V2 (B26):** each phase has a `kind` (in order,
+        each at most once, the last FINAL or LAST: 1–5 phases), resetS at least 10, and no `maxDurationS` (refused).
+        **V2 (B25):** no funding gate, so no `minRegistrations` (refused) and no T−30 rule for registration. Schedule (→ 422 VALIDATION): startAt at least
         30 minutes in the future and registrationOpensAt at least 30 minutes before startAt (the funding gate counts
         registrations at T−30 min); both between 2000 and 2099 UTC. Their `errors[].type`:
         `guardrail.start_not_in_future`, `guardrail.start_too_soon`, `guardrail.registration_not_before_start`,
@@ -2417,8 +3744,19 @@ components:
         ladderSantim: { type: array, items: { type: integer }, maxItems: 50 }
         entryFeeSantim: { type: integer }
         phases: { type: array, items: { $ref: "#/components/schemas/Phase" }, maxItems: 50 }
-        maxDurationS: { type: integer, example: 10800 }
-        minRegistrations: { type: integer, minimum: 1, maximum: 1000000 }
+        maxDurationS:
+          type: integer
+          example: 10800
+          deprecated: true
+          description: Deprecated (0.13.0); B26 refuses it (no hard stop)
+          x-pending: [{ task: B26, change: "removed: admin create refuses maxDurationS" }]
+        minRegistrations:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+          deprecated: true
+          description: Deprecated (0.13.0); B25 refuses it (no funding gate)
+          x-pending: [{ task: B25, change: "removed: admin create refuses minRegistrations" }]
 
     AdminDropRow:
       type: object
@@ -2430,7 +3768,7 @@ components:
         productName: { type: string }
         startAt: { type: string, format: date-time }
         registeredCount: { type: integer }
-        minRegistrations: { type: integer }
+        minRegistrations: { type: integer, deprecated: true, description: "Deprecated (0.13.0): no funding gate from B25" }
         bidCount: { type: integer }
         feesCollectedSantim:
           type: integer
@@ -2472,13 +3810,17 @@ components:
           type: [string, "null"]
           format: date-time
           description: When it closed (`closedAt`), was cancelled or was postponed; null while it runs
-        registrations: { type: integer, minimum: 0, description: Every registration, refunded ones included }
+        registrations: { type: integer, minimum: 0, description: "Every registration, refunded ones included" }
         activeRegistrations: { type: integer, minimum: 0 }
         refundedRegistrations: { type: integer, minimum: 0 }
         activeBidders: { type: integer, minimum: 0, description: Distinct users with at least one bid }
         bids: { type: integer, minimum: 0 }
         balanceBids: { type: integer, minimum: 0 }
-        tokenBids: { type: integer, minimum: 0, description: Free tokens used }
+        tokenBids:
+          type: integer
+          minimum: 0
+          deprecated: true
+          description: "Free tokens used. Deprecated (0.13.0, paid bids only): always 0 once B18 lands"
         entryFeesSantim: { type: integer, minimum: 0 }
         bidFeesSantim: { type: integer, minimum: 0 }
         feesGrossSantim: { type: integer, minimum: 0, description: entryFeesSantim + bidFeesSantim }
@@ -2490,9 +3832,10 @@ components:
         tokenFaceValueSantim:
           type: integer
           minimum: 0
-          description: What the token bids would have cost (not money)
+          deprecated: true
+          description: "What the token bids would have cost (not money). Deprecated (0.13.0): always 0 once B18 lands"
         productCostSantim: { type: integer, minimum: 0 }
-        costCountedSantim: { type: integer, minimum: 0, description: The product cost for AWARDED and FULFILLED, else 0 }
+        costCountedSantim: { type: integer, minimum: 0, description: "The product cost for AWARDED and FULFILLED, else 0" }
         netSantim: { type: integer, description: feesCollectedSantim − costCountedSantim (may be negative) }
         fundingRatio:
           type: [number, "null"]
@@ -2563,3 +3906,272 @@ components:
         lastAttemptAt: { type: [string, "null"], format: date-time }
         claimDeadline: { type: string, format: date-time }
         overdue: { type: boolean, description: The deadline has passed and the claim hasn't ended }
+
+    # ---------------------------------------------------------------- V2 (0.13.0), not built yet
+    Config:
+      x-implemented: false
+      x-task: B18
+      type: object
+      description: "`GET /config` (A1). No personal data, no copy: the app has its strings."
+      required: [flags, money, consent, phone, otp, handle, claimName, bid, live, support, links, defaultDrop, minAppBuild]
+      additionalProperties: false
+      properties:
+        flags:
+          type: object
+          required: [otpLogin, telebirrLogin, topup, paidBidding, saferPlay]
+          additionalProperties: false
+          description: What the app shows. A write a flag refuses answers 409 FLAG_OFF whatever this says.
+          properties:
+            otpLogin: { type: boolean }
+            telebirrLogin: { type: boolean, description: false in phase 1 }
+            topup: { type: boolean, description: false in phase 1 }
+            paidBidding: { type: boolean }
+            saferPlay:
+              type: boolean
+              description: >-
+                false in phase 1: no limits, breaks, self-exclusion or reality check (their screens are hidden); in
+                staging and production the paid flags can't be on while it is false
+        money:
+          type: object
+          required: [demo]
+          additionalProperties: false
+          properties:
+            demo: { type: boolean, description: "The balance is demo money (phase 1): label it so, never as ETB to withdraw" }
+        consent:
+          type: object
+          required: [currentVersion, termsUrl, privacyUrl]
+          additionalProperties: false
+          properties:
+            currentVersion: { type: string, description: What `POST /auth/signup` and `POST /me/consent` expect }
+            termsUrl: { $ref: "#/components/schemas/LocaleUrls" }
+            privacyUrl: { $ref: "#/components/schemas/LocaleUrls" }
+        phone:
+          type: object
+          required: [countryCode, nationalLength, leadingDigits]
+          additionalProperties: false
+          properties:
+            countryCode: { type: string, const: "+251" }
+            nationalLength: { type: integer, const: 9 }
+            leadingDigits: { type: array, items: { type: string }, example: ["9", "7"] }
+        otp:
+          type: object
+          required: [codeLength, ttlS, resendAfterS, maxTries, lockoutS, voice]
+          additionalProperties: false
+          properties:
+            codeLength: { type: integer, example: 6 }
+            ttlS: { type: integer, example: 300 }
+            resendAfterS: { type: integer, example: 60 }
+            maxTries: { type: integer, example: 3, description: Wrong codes before the number is locked }
+            lockoutS: { type: integer, example: 600 }
+            voice: { type: boolean, description: Voice codes offered (false in phase 1) }
+        handle: { $ref: "#/components/schemas/TextRule" }
+        claimName: { $ref: "#/components/schemas/TextRule" }
+        bid:
+          type: object
+          required: [decisionCeilingMs]
+          additionalProperties: false
+          properties:
+            decisionCeilingMs: { type: integer, example: 3000, description: "A bid is decided within this, or 503" }
+        live:
+          type: object
+          required: [minPingIntervalMs]
+          additionalProperties: false
+          properties:
+            minPingIntervalMs: { type: integer, example: 2000, description: Ping the live socket at most this often }
+        support:
+          type: object
+          required: [phone, callsFrom, chatUrl]
+          additionalProperties: false
+          properties:
+            phone: { type: string, description: The DROP support line }
+            callsFrom: { type: string, description: The number the call desk calls from }
+            chatUrl: { type: [string, "null"], format: uri }
+        links:
+          type: object
+          required: [webHost, shareHost]
+          additionalProperties: false
+          properties:
+            webHost: { type: string, example: app.drop.et, description: "The app's host (links: `https://<webHost>/drop?code=`)" }
+            shareHost: { type: string, example: s.drop.et, description: "The share page's host (`https://<shareHost>/d/<code>`)" }
+        defaultDrop:
+          type: object
+          required: [entryFeeSantim, ladderSantim, phases, maxSpendSantim]
+          additionalProperties: false
+          description: The default terms admin create starts from (a real drop's own terms always win). No hard stop.
+          properties:
+            entryFeeSantim: { type: integer }
+            ladderSantim: { type: array, minItems: 1, maxItems: 10, items: { type: integer } }
+            phases:
+              type: array
+              minItems: 1
+              maxItems: 5
+              items:
+                type: object
+                required: [fromS, resetS, kind]
+                additionalProperties: false
+                properties:
+                  fromS: { type: integer }
+                  resetS: { type: integer }
+                  kind: { type: string, enum: [WARMUP, HEATING, HOT, FINAL, LAST] }
+            maxSpendSantim: { type: integer }
+        minAppBuild:
+          type: integer
+          minimum: 0
+          description: A cached app build below this reloads (the safety valve for breaking changes)
+
+    LocaleUrls:
+      x-implemented: false
+      x-task: B18
+      type: object
+      required: [am, en]
+      additionalProperties: false
+      properties:
+        am: { type: string, format: uri }
+        en: { type: string, format: uri }
+
+    TextRule:
+      x-implemented: false
+      x-task: B18
+      type: object
+      required: [minLength, maxLength, pattern]
+      additionalProperties: false
+      description: A text field's rule (lengths in characters; `pattern` a Unicode regular expression, `u` flag)
+      properties:
+        minLength: { type: integer }
+        maxLength: { type: integer }
+        pattern: { type: string }
+
+    OtpVerifyResult:
+      x-implemented: false
+      x-task: B16
+      description: "`POST /auth/otp/verify`, tagged by `result`"
+      oneOf:
+        - type: object
+          required: [result, session]
+          additionalProperties: false
+          properties:
+            result: { const: SIGNED_IN }
+            session: { $ref: "#/components/schemas/Session" }
+        - type: object
+          required: [result, signupToken, signupExpiresAt]
+          additionalProperties: false
+          properties:
+            result: { const: PROFILE_REQUIRED }
+            signupToken: { type: string, description: "For `POST /auth/signup` (single use, bound to the number)" }
+            signupExpiresAt: { type: string, format: date-time }
+
+    MyBidReceipt:
+      x-implemented: false
+      x-task: B23
+      type: object
+      required: [bidId, seq, bidNumber, feeSantim, paidWith, acceptedAt]
+      additionalProperties: false
+      properties:
+        bidId: { type: string, format: uuid }
+        seq: { type: integer, minimum: 1 }
+        bidNumber: { type: integer, minimum: 1, maximum: 10 }
+        feeSantim: { type: integer }
+        paidWith: { type: string, enum: [BALANCE, FREE_TOKEN] }
+        acceptedAt: { type: string, format: date-time }
+
+    MyDropRow:
+      x-implemented: false
+      x-task: B22
+      type: object
+      required: [dropId, code, status, postponedFromStartAt, startAt, deadlineAt, product, mine, leaderHandle, outcome]
+      additionalProperties: false
+      properties:
+        dropId: { type: string, format: uuid }
+        code: { type: string }
+        status: { $ref: "#/components/schemas/DropStatus" }
+        postponedFromStartAt: { type: [string, "null"], format: date-time }
+        startAt: { type: string, format: date-time }
+        deadlineAt: { type: [string, "null"], format: date-time }
+        product:
+          type: object
+          required: [name, imageSmall, category, referencePriceSantim]
+          additionalProperties: false
+          properties:
+            name: { type: string }
+            imageSmall: { type: string, format: uri }
+            category: { $ref: "#/components/schemas/ProductCategory" }
+            referencePriceSantim: { type: [integer, "null"] }
+        mine:
+          type: object
+          required: [bidsUsed, maxBids, spentSantim, isLeader, nextFeeSantim]
+          additionalProperties: false
+          properties:
+            bidsUsed: { type: integer, minimum: 0, maximum: 10 }
+            maxBids: { type: integer, minimum: 1, maximum: 10 }
+            spentSantim: { type: integer, minimum: 0 }
+            isLeader: { type: boolean }
+            nextFeeSantim: { type: [integer, "null"] }
+        leaderHandle: { type: [string, "null"] }
+        outcome:
+          type: [object, "null"]
+          description: Null while the drop runs
+          required: [won, refundedSantim, claimStatus]
+          additionalProperties: false
+          properties:
+            won: { type: boolean }
+            refundedSantim: { type: integer, minimum: 0, description: What came back to the balance (a cancel) }
+            claimStatus: { type: [string, "null"], description: "The prize claim's `Claim.status` when you won" }
+
+    Notification:
+      x-implemented: false
+      x-task: B22
+      type: object
+      required: [id, type, createdAt, readAt, dropId, dropCode, productName, params]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        type:
+          type: string
+          enum: [OUTBID, PRIZE_WAITING, DROP_STARTING, WINNER_ANNOUNCED, DROP_CANCELLED, DROP_POSTPONED, CLAIM_UPDATE,
+                 DEMO_CREDIT]
+          description: >-
+            OUTBID: one per drop, updated in place (unread again). DROP_STARTING: the drop starts in 15 minutes.
+            WINNER_ANNOUNCED: to the drop's players only. DROP_POSTPONED: `params.startAt` is the new start and
+            `params.previousStartAt` the old one; the entry carries over and isn't refunded. DEMO_CREDIT: demo money
+            was added (TOPUP_RECEIVED comes with phase 2). The app writes the text from `type` and `params`.
+        createdAt: { type: string, format: date-time, description: "For OUTBID: the last update" }
+        readAt: { type: [string, "null"], format: date-time }
+        dropId: { type: [string, "null"], format: uuid }
+        dropCode: { type: [string, "null"] }
+        productName: { type: [string, "null"] }
+        params:
+          type: object
+          additionalProperties: false
+          description: The type's values (only those it uses)
+          properties:
+            handle: { type: string, description: "OUTBID: who bid; WINNER_ANNOUNCED: the winner" }
+            amountSantim: { type: integer, description: "DEMO_CREDIT: how much" }
+            startAt: { type: string, format: date-time }
+            previousStartAt: { type: string, format: date-time }
+            nextFeeSantim: { type: [integer, "null"], description: "OUTBID: your next bid's fee" }
+            status: { type: string, description: "CLAIM_UPDATE: the claim's `Claim.status`" }
+
+    Winner:
+      x-implemented: false
+      x-task: B23
+      type: object
+      required: [dropId, code, productName, imageSmall, imageMedium, referencePriceSantim, category, winnerHandle,
+                 winnerPhoneMask, winnerBidsUsed, winnerSpentSantim, closedAt, deliveryPhotoUrl]
+      additionalProperties: false
+      properties:
+        dropId: { type: string, format: uuid }
+        code: { type: string }
+        productName: { type: string }
+        imageSmall: { type: string, format: uri }
+        imageMedium: { type: string, format: uri }
+        referencePriceSantim: { type: [integer, "null"] }
+        category: { $ref: "#/components/schemas/ProductCategory" }
+        winnerHandle: { type: string }
+        winnerPhoneMask: { type: [string, "null"], description: Only if the winner opted in }
+        winnerBidsUsed: { type: integer, minimum: 1, maximum: 10 }
+        winnerSpentSantim: { type: integer, minimum: 0 }
+        closedAt: { type: string, format: date-time }
+        deliveryPhotoUrl:
+          type: [string, "null"]
+          format: uri
+          description: The publishable delivery photo, only while the winner consents (never for a forfeited win)
