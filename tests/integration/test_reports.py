@@ -242,7 +242,9 @@ async def _edge_entries(clean_db: DbUrls, start: datetime, end: datetime) -> Non
     await migrator.dispose()
 
 
-async def test_compliance_totals_equal_ledger_sums_for_the_month(rig: ApiRig, clean_db: DbUrls) -> None:
+async def test_compliance_totals_equal_ledger_sums_for_the_month(
+    rig: ApiRig, clean_db: DbUrls, contract: dict[str, Any]
+) -> None:
     async with rig.engine.connect() as conn:
         now = await db_now_ms(conn)
     eat = timezone(
@@ -361,7 +363,7 @@ async def test_compliance_totals_equal_ledger_sums_for_the_month(rig: ApiRig, cl
         assert got["funding.ratio"] == f"{_ratio(fees, cost):.4f}"
     assert (got["meta.month"], got["meta.contract_version"], got["meta.complete"]) == (
         month,
-        "0.12.0",
+        str(contract["info"]["version"]),  # B09l: the contract's, never pinned here
         "false",
     )
     assert got["people.spenders_net_santim"] == str(sum(spends))

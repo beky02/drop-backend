@@ -20,6 +20,7 @@ from structlog.testing import capture_logs
 
 from app.modules.invariants.interface import check_all
 from app.modules.lifecycle.interface import start_drop
+from app.modules.registrations import repo as registrations_repo
 from app.modules.registrations.service import entry_key
 from app.shared.db import create_engine, snapshot
 from app.shared.idempotency import IDEMPOTENCY_LOCK_NS
@@ -146,7 +147,9 @@ async def _sessions(api: ApiRig, n: int, *, fund: int = 5000) -> list[dict[str, 
 
 # ------------------------------------------------------------------ criterion 3
 async def test_same_key_concurrent_one_entry(rig: ApiRig, side: AsyncEngine) -> None:
-    """Two retries with one key, forced to overlap on the registration insert: both 201, one debit."""
+    """Two requests with one key, the first held on the registration insert. B09l (the gate comes first): the
+    second answers 503 at once instead of queuing on the key lock; sent again after its `Retry-After`, it
+    replays the first one's 201. One debit."""
     (session,) = await _sessions(rig, 1)
     user = await rig.user_id(session)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
@@ -155,12 +158,19 @@ async def test_same_key_concurrent_one_entry(rig: ApiRig, side: AsyncEngine) -> 
         await holder.execute(
             text("INSERT INTO registrations (drop_id, user_id) VALUES (:d, :u)"), {"d": drop, "u": user}
         )
-        tasks = [asyncio.create_task(_join(rig, session, drop, key)) for _ in range(2)]
-        await _wait_for_lock_waiters(side, 2)  # one on the insert, one on the key lock behind it
+        first_task = asyncio.create_task(_join(rig, session, drop, key))
+        await _wait_for_lock_waiters(side, 1)  # the first one waits on the insert, holding the gate
+        second = await _join(rig, session, drop, key)
         await holder.rollback()
-        first, second = await asyncio.gather(*tasks)
-    assert first.status_code == second.status_code == 201, (first.text, second.text)
-    assert first.json() == second.json()
+        first = await first_task
+    assert (second.status_code, second.json()["code"]) == (503, "INTERNAL"), second.text
+    assert second.headers["retry-after"] == "1"
+    assert "another join" in second.json()["detail"]
+    assert first.status_code == 201, first.text
+    await asyncio.sleep(int(second.headers["retry-after"]))
+    again = await _join(rig, session, drop, key)
+    assert again.status_code == 201, again.text
+    assert again.json() == first.json()  # the stored answer
     debits = await _count(
         rig.engine,
         "SELECT count(*) FROM ledger_entries WHERE user_id = :u AND type = 'ENTRY_FEE_DEBIT'",
@@ -171,7 +181,8 @@ async def test_same_key_concurrent_one_entry(rig: ApiRig, side: AsyncEngine) -> 
 
 async def test_same_key_retries_when_already_registered_both_replay(rig: ApiRig, side: AsyncEngine) -> None:
     """Concurrency review M1: the user is already registered and two retries with one key arrive together.
-    Both must get the same 200, never 200 + 422. Forced: both wait on the key lock, then run in turn."""
+    Never 200 + 422. Forced: the key lock is held, so the first waits on it holding the gate (B09l), and the
+    second answers 503 at once. Sent again after its `Retry-After`, it replays the first one's 200."""
     (session,) = await _sessions(rig, 1)
     user = await rig.user_id(session)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
@@ -179,11 +190,16 @@ async def test_same_key_retries_when_already_registered_both_replay(rig: ApiRig,
     key = uuid.uuid4()
     async with side.begin() as holder:
         await _hold_key(holder, "user", user, key)
-        tasks = [asyncio.create_task(_join(rig, session, drop, key)) for _ in range(2)]
-        await _wait_for_lock_waiters(side, 2)
-    first, second = await asyncio.gather(*tasks)
-    assert first.status_code == second.status_code == 200, (first.text, second.text)
-    assert first.json() == second.json()
+        first_task = asyncio.create_task(_join(rig, session, drop, key))
+        await _wait_for_lock_waiters(side, 1)
+        second = await _join(rig, session, drop, key)
+    first = await first_task
+    assert (second.status_code, second.json()["code"]) == (503, "INTERNAL"), second.text
+    assert first.status_code == 200, first.text
+    await asyncio.sleep(int(second.headers["retry-after"]))
+    again = await _join(rig, session, drop, key)
+    assert again.status_code == 200, again.text
+    assert again.json() == first.json()
 
 
 async def test_same_key_leave_retries_both_204(rig: ApiRig, side: AsyncEngine) -> None:
@@ -208,14 +224,34 @@ async def test_same_key_leave_retries_both_204(rig: ApiRig, side: AsyncEngine) -
 
 
 async def test_many_keys_one_user_one_registration(rig: ApiRig) -> None:
+    """Ten keys of one user at once. B09l (D1 = A): while one of them runs, the others answer 503 at once with
+    nothing stored, or 200 once it has committed. Each 503'd key is then sent again after its `Retry-After`,
+    one at a time, as a client would: 200. One registration, one fee."""
     (session,) = await _sessions(rig, 1)
     user = await rig.user_id(session)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
-    busy: list[str] = []  # B13a (review M-d): a busy wallet's 503 under load is sent again, as in H2
-    results = await asyncio.gather(
-        *(_join_as_a_client(rig, session, drop, busy, alone=False) for _ in range(10))
-    )
-    assert sorted(r.status_code for r in results) == [200] * 9 + [201]
+    keys = [uuid.uuid4() for _ in range(10)]
+    first = await asyncio.gather(*(_join(rig, session, drop, key) for key in keys))
+    again: list[uuid.UUID] = []
+    for key, resp in zip(keys, first, strict=True):
+        if resp.status_code == 503:
+            assert (resp.json()["code"], resp.headers["retry-after"]) == ("INTERNAL", "1"), resp.text
+            await _left_nothing(rig, session, drop, key, alone=False)
+            again.append(key)
+    print(f"\nB09l: {len(again)} of 10 keys answered 503 at once")  # noqa: T201
+    results = [r for r in first if r.status_code != 503]
+    for key in again:  # one at a time, each up to JOIN_TRIES after its Retry-After (B13a M-d: under load the
+        resp = first[keys.index(key)]  # first one's own 50 ms wallet wait can run out too)
+        for _ in range(JOIN_TRIES):
+            if resp.status_code != 503:
+                break
+            await asyncio.sleep(int(resp.headers["retry-after"]))
+            resp = await _join(rig, session, drop, key)
+            if resp.status_code == 503:
+                assert (resp.json()["code"], resp.headers["retry-after"]) == ("INTERNAL", "1"), resp.text
+                await _left_nothing(rig, session, drop, key, alone=False)
+        results.append(resp)
+    assert sorted(r.status_code for r in results) == [200] * 9 + [201], [r.text for r in results]
     assert await _count(rig.engine, "SELECT count(*) FROM registrations WHERE user_id = :u", u=user) == 1
     assert await _count(rig.engine, "SELECT balance_santim FROM wallets WHERE user_id = :u", u=user) == 4000
     debits = await _count(
@@ -227,6 +263,40 @@ async def test_many_keys_one_user_one_registration(rig: ApiRig) -> None:
         rig.engine, "SELECT sum(spent_santim) FROM spend_counters WHERE user_id = :u", u=user
     )
     assert (debits, counters) == (1, 2 * FEE)  # one debit; the day and the month counter each charged once
+
+
+async def test_second_join_of_a_user_to_a_drop_is_503_at_once(rig: ApiRig, side: AsyncEngine) -> None:
+    """B09l (D1 = A): while one join of a user to a drop runs (here the test holds its gate and its key lock),
+    another join of that user to that drop, with the same key or another, answers 503 + `Retry-After` at once.
+    It never waits for the key lock or for the drop, which the test also holds `FOR UPDATE`, as the engine's
+    start would. Another user, or another drop, is unaffected."""
+    first, other = await _sessions(rig, 2)
+    user = await rig.user_id(first)
+    drop = await rig.scheduled_drop(entry_fee_santim=FEE)
+    second_drop = await rig.scheduled_drop(entry_fee_santim=FEE)
+    key = uuid.uuid4()
+    async with side.connect() as gate:
+        await gate.begin()
+        assert await registrations_repo.try_lock_join(gate, drop, user)
+        await _hold_key(gate, "user", user, key)  # as the running join does: the gate, then its key
+        async with side.connect() as start:
+            await start.begin()
+            await start.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+            with capture_logs() as logs:
+                resp = await _join(rig, first, drop, key)  # the same key
+                other_key = await _join(rig, first, drop)
+            await start.rollback()
+        for answer in (resp, other_key):
+            assert (answer.status_code, answer.json()["code"]) == (503, "INTERNAL"), answer.text
+            assert answer.headers["retry-after"] == "1"
+            assert "another join" in answer.json()["detail"]
+        assert [e for e in logs if e.get("event") == "db_busy"] == []  # not a lock wait's 503
+        await _left_nothing(rig, first, drop, key, alone=True)
+        assert (await _join(rig, other, drop)).status_code == 201  # another user, the same drop
+        assert (await _join(rig, first, second_drop)).status_code == 201  # the same user, another drop
+        assert (await _join(rig, first, drop, key)).status_code == 503  # the gate is still held
+        await gate.rollback()
+    assert (await _join(rig, first, drop, key)).status_code == 201  # nothing was stored: judged again
 
 
 async def test_many_users_join_paid_drop(rig: ApiRig, readonly_engine: AsyncEngine) -> None:

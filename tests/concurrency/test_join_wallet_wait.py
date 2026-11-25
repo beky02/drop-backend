@@ -12,13 +12,17 @@ B09c's join answered 503 in 20 of 20 trials, the old one never does.
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from datetime import timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import text
 
-from app.modules.registrations.service import entry_key, join
+from app.modules.registrations import service as registrations
+from app.modules.registrations.service import JOIN_IN_PROGRESS, entry_key, join
+from app.modules.wallet.interface import spend as wallet_spend
 from app.shared.db import tx
 from app.shared.errors import ProblemError
 from app.shared.idempotency import request_hash
@@ -48,14 +52,19 @@ async def _open_drop(pay: PayRig) -> uuid.UUID:
 
 async def _join(pay: PayRig, user: uuid.UUID, drop: uuid.UUID, key: str) -> int:
     """The join as the router runs it (its own `tx()`), below the per-user rate limit: the status."""
+    return (await _join_answer(pay, user, drop, key))[0]
+
+
+async def _join_answer(pay: PayRig, user: uuid.UUID, drop: uuid.UUID, key: str) -> tuple[int, str | None]:
+    """The status and, for a 503, its detail (the join gate's or the wallet's)."""
     req_hash = request_hash("POST", f"/drops/{drop}/registrations", None)
     try:
         async with tx(pay.engine) as conn:
-            return (await join(conn, user, drop, key, req_hash)).status_code
+            return (await join(conn, user, drop, key, req_hash)).status_code, None
     except ProblemError as exc:
         assert exc.status == 503, exc
         assert exc.retry_after == 1
-        return exc.status
+        return exc.status, exc.detail
 
 
 async def _left_nothing(pay: PayRig, user: uuid.UUID, drop: uuid.UUID, key: str) -> None:
@@ -72,11 +81,27 @@ async def test_join_wallet_wait_is_a_true_50_ms_under_a_chain(pay: PayRig) -> No
 
 
 @pytest.mark.perf
-async def test_join_wallet_wait_is_a_true_50_ms_under_a_chain_tight(pay: PayRig) -> None:
-    await _true_50_ms_under_a_chain(pay, JOIN_GUARD_MS, report_as="join_chain")
+async def test_join_wallet_wait_is_a_true_50_ms_under_a_chain_tight(
+    pay: PayRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B09l finding 4: the guard (50 + 25 ms) stays as it is; the report says which part of the hold grew, the
+    wallet wait (the join's `spend`) or the rest."""
+    spends: list[float] = []
+
+    async def timed_spend(*args: Any, **kwargs: Any) -> Any:
+        began = time.perf_counter()
+        try:
+            return await wallet_spend(*args, **kwargs)
+        finally:
+            spends.append((time.perf_counter() - began) * 1000)
+
+    monkeypatch.setattr(registrations, "spend", timed_spend)
+    await _true_50_ms_under_a_chain(pay, JOIN_GUARD_MS, report_as="join_chain", spends=spends)
 
 
-async def _true_50_ms_under_a_chain(pay: PayRig, guard_ms: float, report_as: str | None = None) -> None:
+async def _true_50_ms_under_a_chain(
+    pay: PayRig, guard_ms: float, report_as: str | None = None, spends: list[float] | None = None
+) -> None:
     _, user = await pay.user()
     await pay.fund(user, 50_000)
     drops = [await _open_drop(pay) for _ in range(TRIALS)]
@@ -95,11 +120,64 @@ async def _true_50_ms_under_a_chain(pay: PayRig, guard_ms: float, report_as: str
     print("\nB09c criterion 5: longest drop wait per join (ms)", sorted(longest), "busy", len(busy))  # noqa: T201
     if report_as:
         figures = {"max_ms": max(longest), "p50_ms": sorted(longest)[len(longest) // 2], "misses": len(busy)}
+        if spends is not None and len(spends) == len(longest):  # B09l finding 4: the hold in its two parts
+            figures["wallet_wait_max_ms"] = round(max(spends), 1)
+            figures["rest_max_ms"] = round(max(w - s for w, s in zip(longest, spends, strict=True)), 1)
         report("wallet_wait", figures, key=report_as)
     assert max(longest) < guard_ms, longest
     assert len(busy) >= MIN_MISSES, (len(busy), longest)  # the old join never misses: it waits and gets it
     for drop, key in busy:  # nothing was stored: the same key is judged again
         assert await _join(pay, user, drop, key) == 201
+
+
+# ---------------------------------------------------------------- B09l finding 1 (criterion 1)
+BURST = 20  # one user's join + leave limit per minute (ADR-011): what one account can send at once
+# B09l: `make verify`'s cap tells the gate from the queue it replaces (about BURST × 55 ms, 1.1 s, before it);
+# `make perf` keeps the tight 50 + 25 ms, as for one join under a chain.
+COARSE_BURST_WAIT_MS = 500.0
+
+
+@pytest.mark.parametrize("one_key", [False, True], ids=["keys", "one_key"])
+async def test_one_users_joins_hold_the_drop_once(pay: PayRig, one_key: bool) -> None:
+    await _burst_holds_the_drop_once(pay, COARSE_BURST_WAIT_MS, one_key=one_key)
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("one_key", [False, True], ids=["keys", "one_key"])
+async def test_one_users_joins_hold_the_drop_once_tight(pay: PayRig, one_key: bool) -> None:
+    report_as = "join_burst_one_key" if one_key else "join_burst"
+    await _burst_holds_the_drop_once(pay, JOIN_GUARD_MS, report_as=report_as, one_key=one_key)
+
+
+async def _burst_holds_the_drop_once(
+    pay: PayRig, guard_ms: float, report_as: str | None = None, *, one_key: bool
+) -> None:
+    """BURST joins of one user to one drop, all at once, while the user's wallet is held: the drop is held for
+    one join's 50 ms, not BURST of them. Before B09l each had its own 50 ms in turn: with their own keys in
+    the insert's queue, with one key (B09l review) on the key lock, since a failed join stores nothing."""
+    _, user = await pay.user()
+    await pay.fund(user, 50_000)
+    drop = await _open_drop(pay)
+    keys = [str(uuid.uuid4())] * BURST if one_key else [str(uuid.uuid4()) for _ in range(BURST)]
+    async with tx(pay.engine) as holder:
+        await holder.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": user})
+        async with drop_probe(pay, drop) as waits:
+            burst = await asyncio.gather(*(_join_answer(pay, user, drop, key) for key in keys))
+    longest = round(max(waits, default=0.0), 1)
+    turned_away = sum(detail == JOIN_IN_PROGRESS for _, detail in burst)
+    print(f"\nB09l criterion 1: {BURST} joins, longest drop wait {longest} ms, {turned_away} gate 503s")  # noqa: T201
+    if report_as:
+        report("wallet_wait", {"max_ms": longest, "gate_503s": turned_away}, key=report_as)
+    assert [status for status, _ in burst] == [503] * BURST  # the wallet is held throughout
+    assert longest < guard_ms, sorted(waits)[-5:]
+    # B09l review: the longest wait alone can't tell the gate from a waiting lock (the probe gets in at each
+    # hand-off); the gate turns the others away at once, a waiting lock never does
+    assert turned_away >= BURST // 2, burst
+    for key in set(keys):
+        await _left_nothing(pay, user, drop, key)
+    answers = [await _join(pay, user, drop, key) for key in keys]  # nothing was stored: judged again
+    joined = [201] * BURST if one_key else [200] * (BURST - 1) + [201]  # one key: then its replays
+    assert sorted(answers) == joined
 
 
 async def test_join_waits_for_a_brief_holder(pay: PayRig) -> None:

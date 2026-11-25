@@ -16,7 +16,8 @@ balancer, which carrier NAT shares between many users.
   instead of a 429. Keys are `rl:<policy>:<keyed blake2b(subject)>`: no IP or id can be read back from Redis.
 - **Redis down or slower than `REDIS_OP_TIMEOUT_MS` (100 ms)** → this process's in-memory windows, same limits,
   for 1 s, then Redis again. One warning per outage, without keys. Never unlimited, never a 500.
-- **Limits** (settings, defaults): bids 1 per 700 ms per user per drop and 10 per second per user across drops;
+- **Limits** (settings, defaults): bids 1 per 700 ms per user per drop and 10 per second per user across drops
+  (B09l: a busy wallet's retry of a bid counts there too, since each try takes the drop: ADR-015);
   login 600/min per client IP; refresh 10/min per session, and 600/min per client IP for **unknown** tokens
   only; `/me/*` writes 30/min per user; join + leave 20/min per user. Login also has a per-process cap of 64
   telebirr exchanges in flight (`TELEBIRR_MAX_IN_FLIGHT`): over it → 503 `INTERNAL` + `Retry-After: 1` before
@@ -59,6 +60,7 @@ balancer, which carrier NAT shares between many users.
   - users who haven't joined still take the drop lock to be told NOT_REGISTERED (bounded by the per-drop
     limit); an unlocked pre-read of the registration on a LIVE drop could answer them;
   - when the Redis circuit closes again, concurrent requests may each probe Redis (no single half-open
-    probe), and a subject can get one extra hit when the store switches.
+    probe), and a subject can get up to one more window when the store switches, per process: Redis and the
+    memory keep their own windows (B09l security review L2; users can't trigger a switch).
 - Rejected: per-IP limits alone (carrier NAT would block legitimate bursts), a sliding log in Redis (more
   memory and round trips for no product need), trusting `X-Forwarded-For` from anyone.

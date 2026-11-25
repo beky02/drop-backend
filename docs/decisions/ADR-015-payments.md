@@ -70,10 +70,22 @@ telebirr reported refunded: that report is written under the same wallet lock, a
 wallet: it locks it `NOWAIT`, the same one statement, so no extra round trip. On a miss the transaction rolls
 back, which frees the drop, and the bid tries again after 20 ms and after 50 ms, holding nothing in between. After
 the third miss it answers 503 with `Retry-After` and records nothing. The drop's other bids wait at most for one of
-its tries, as for any bid, so accounts that keep their own wallets busy can't hold a drop. A join holds the drop
-only `FOR SHARE` (the engine's start and the admin commands wait for that, other joins don't). It waits a true 50 ms
-in all for its wallet, then answers 503: `statement_timeout` on that one statement, because `lock_timeout` counts
-each wait of a chain of writers on its own (K2-3, K2-9).
+its tries, as for any bid, so accounts that keep their own wallets busy can't hold a drop. **Each try counts against
+the per-user cap across drops** (B09l): the request is one hit, and each retry takes another before its pause;
+refused, it answers the 503 at once. So one account's hits allow at most `RATE_LIMIT_BID_USER_COUNT` tries per
+`RATE_LIMIT_BID_USER_WINDOW_S` (10 a second) across all drops, busy wallet or not; 20 around a window edge (fixed
+windows), that many per API process while Redis is down, and a fresh window's worth each time a process switches
+between Redis and its memory (ADR-011). A try runs shortly after its hit (a pause of 20 or 50 ms and a pool
+wait), so a one-second interval of drop takes can see a few more than 20 (security review L1). A slow Redis (up to
+its 100 ms timeout) adds that to each retry: about 270 ms instead of 70 in the worst case, holding nothing. Other
+routes reach a live drop's row rarely: joins and leaves only while it is SCHEDULED, a support case's foreign key at
+most 5 an hour. A join holds the drop only `FOR SHARE` (the
+engine's start and the admin commands wait for that, other joins don't). It waits a true 50 ms in all for its
+wallet, then answers 503: `statement_timeout` on that one statement, because `lock_timeout` counts each wait of a
+chain of writers on its own (K2-3, K2-9). **One join of a user to a drop at a time** (B09l): a second one, with
+any key, finds the join gate (an advisory lock on drop and user, never waited for, the join's first lock) taken and
+answers 503 at once, before it touches the key lock or the drop. So one user's joins hold the drop for one 50 ms
+wait, not one each, and none of them waits holding a connection.
 
 **Webhooks** (D16–D18, R6, X10). Verify first, on a bounded body with a read deadline.
 
@@ -149,8 +161,17 @@ messages, and exported spans keep an exception's type, never its text or the sta
   With R13-B, those drops' other bidders would have waited instead.
 - Each try of a bid is decided when it runs. A bidder whose own wallet is busy at the very end can have a try run
   after the deadline: an honest `TOO_LATE`, recorded as that key's answer. Another bidder's wallet never holds the
-  drop while it waits, but their tries still queue like bids: a busy 503 is free and unrecorded, so how many an
-  account can send is bounded only by the bid rate limit (B09l finding 3).
+  drop while it waits, but their tries still queue like bids. A busy 503 is free and unrecorded, and each try counts
+  against the bid limit (B09l), so a busy wallet gives an account no more takes of a drop's lock than any account
+  has: 10 a second (20 around a window edge, per process while Redis is down). Each busy try holds the drop for
+  one try (3–5 ms on the development laptop), so **N accounts spending their whole allowance on one drop at the
+  same moment can delay a bid by about N × 10 tries (N × 20 at a window edge)**. That is the bid limit's capacity
+  (ADR-011), the same for every request, and the case B09c's test covers (10 accounts, one busy request each) is
+  well inside it.
+- A client that sends two joins to one drop at once, with one key or two, gets 503 for one of them (the join gate,
+  B09l). Its retry after `Retry-After` gets the stored answer (the same key) or 200 `ALREADY_JOINED` (another
+  key) while registration is open; in the last second before the start it can get 409 `JOIN_CLOSED` although
+  the first one registered. Before B09l the second got its answer at once.
 - Only refunds of spends can take a balance to the ETB 2,000 ceiling (B07's known case; B12).
 - Criterion 3 depends on capacity. **Measured** (B09b, Testcontainers on a laptop, statistics taken at 50 due):
   building the queue takes 14, 73 and 109 ms at 3,000, 20,000 and 100,000 due, once per run; a claim of 24 by

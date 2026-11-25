@@ -44,7 +44,9 @@ QUERY_CANCELED: Final = "57014"  # the statement's own `statement_timeout` ran o
 
 class WalletBusyError(ProblemError):
     """B09c: the wallet is held by another transaction and the caller won't wait (longer) for it: 503 +
-    `Retry-After`. The statement failed, so the transaction is aborted: nothing of it can be committed."""
+    `Retry-After`. The statement failed, so the transaction is aborted: nothing of it can be committed. Inside
+    a savepoint (`spend`'s default, the join's), only the savepoint is rolled back, and the transaction goes
+    on with its own `statement_timeout` (B09l finding 8)."""
 
     def __init__(self) -> None:
         super().__init__(ErrorCode.INTERNAL, 503, "busy, retry shortly", retry_after=1)

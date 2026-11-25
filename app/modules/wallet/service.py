@@ -351,7 +351,8 @@ async def spend(
     `wallet_wait_ms` (B09c, R13 = A) bounds the wait for the wallet alone, for callers that hold a drop:
     0 never waits (`NOWAIT`, no extra round trip: the bid), n > 0 waits at most n ms in all however many
     writers queue on the wallet (one extra round trip: the join). A miss raises `WalletBusyError` (503 +
-    `Retry-After`) and leaves the transaction aborted. None waits as the transaction's `lock_timeout` allows.
+    `Retry-After`) and leaves the transaction aborted; with `savepoint=True`, only the savepoint is rolled
+    back (B09l). None waits as the transaction's `lock_timeout` allows.
 
     The bid path (B06) keeps round trips out of its locked transaction with three options:
     - `limits`: the effective limits it already read (`limits.read_for_bid(...).effective(now)`);

@@ -5,9 +5,15 @@ return the response to send. Any rejection is a `ProblemError` that rolls the tr
 join writes nothing (no registration row, no ledger entry, no counters, no outbox event, no stored key).
 
 Join, in TDD §5.5 order:
-0. `lock_key` on (user, Idempotency-Key): a same-key retry waits here for the first one and then replays its
-   stored response. Without it two retries can both miss the replay, and the second loses `store` with 422
-   (concurrency review M1). It is the first lock taken; only requests with the same user and key share it;
+0. the join gate (B09l, D1 = A): `repo.try_lock_join` on (drop, user), never waited for, the first lock taken.
+   Held by another join of this user to this drop, whatever its key → 503 + Retry-After at once, nothing
+   charged or stored, the drop never touched. Without it, that user's joins all share-lock the drop and queue
+   (different keys on the INSERT, the same key on `lock_key`), each spending its own 50 ms on a busy wallet
+   in turn, so the engine's start and the admin commands waited about N × 55 ms (B09c review finding 1;
+   B09l review: the same key too, so the gate comes before `lock_key`);
+0b. `lock_key` on (user, Idempotency-Key): one key on two drops (two gates) runs one after the other, and the
+   second gets 422 from the replay. Without it two requests can both miss the replay, and the second loses
+   `store` with 422 (concurrency review M1); for one drop the gate already keeps them apart;
 1. replay a stored success for this key;
 1b. an unlocked pre-check (`drops.peek_registration`, the DB clock in the same statement): a window that is
    already closed answers `JOIN_CLOSED` without touching the drop lock. A closed window never reopens, so this
@@ -60,6 +66,8 @@ ACTIVE: Final = "ACTIVE"
 # engine's start and the admin commands wait for), in all: a chain of writers can't renew it. Then 503 +
 # Retry-After, nothing charged or stored.
 JOIN_WALLET_WAIT_MS: Final = 50
+# B09l: the 503 of a join while another join of the same user to the same drop holds the gate
+JOIN_IN_PROGRESS: Final = "another join to this drop is in progress, retry shortly"
 REFUNDED: Final = "REFUNDED"
 
 
@@ -116,7 +124,9 @@ async def _registered_event(conn: AsyncConnection, drop: DropForJoin) -> None:
 async def join(
     conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, key: str, req_hash: bytes
 ) -> StoredResponse:
-    await lock_key(conn, user_id, key)  # same-key retries run one after another (before any row lock)
+    if not await repo.try_lock_join(conn, drop_id, user_id):  # B09l: one join of a user to a drop at a time
+        raise ProblemError(ErrorCode.INTERNAL, 503, JOIN_IN_PROGRESS, retry_after=1)
+    await lock_key(conn, user_id, key)  # one key on two drops: one after the other (before any row lock)
     stored = await replay(conn, user_id, key, req_hash)
     if stored is not None:
         return stored

@@ -16,6 +16,7 @@ import asyncio
 import contextlib
 import time
 import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 import pytest
@@ -24,10 +25,13 @@ from sqlalchemy import text
 from app.modules.bids import metrics
 from app.modules.bids.service import BidCommand, place_bid
 from app.modules.lifecycle import service as lifecycle
+from app.modules.wallet.interface import WalletBusyError
 from app.shared.db import db_now_ms, tx
 from app.shared.idempotency import request_hash
 from tests._bidders import live_drop, register
-from tests._payments import PayRig
+from tests._db import DbUrls
+from tests._keys import KeySet
+from tests._payments import PayRig, pay_rig
 from tests._perf import report
 from tests._wallet_wait import DROP_WAIT_GUARD_MS, TRIALS, drop_probe, wallet_chain
 
@@ -117,7 +121,7 @@ async def _chain_never_holds_the_drop(pay: PayRig, guard_ms: float, report_as: s
             for drop in drops:
                 async with drop_probe(pay, drop) as waits:
                     with contextlib.suppress(Exception):  # 201, or busy: the drop is what is measured
-                        await place_bid(pay.engine, _cmd(user, drop))
+                        await place_bid(pay.engine, _cmd(user, drop), may_retry=None)
                 longest.append(round(max(waits, default=0.0), 1))
     print("\nB09c criterion 1: longest drop wait per trial (ms)", sorted(longest))  # noqa: T201
     busy = [t.hold_ms for t in seen if t.outcome == "BUSY"]
@@ -258,3 +262,87 @@ async def test_wallet_freed_during_a_pause_is_accepted(pay: PayRig) -> None:
         resp = await theirs  # the wallet came free while it paused
     assert resp.status_code == 201, resp.text
     assert 1 <= [t.outcome for t in seen].count("BUSY") <= 2
+    # B09l finding 7: one timing per try, numbered in order, and the request's total includes the pauses
+    assert [t.try_number for t in seen] == list(range(1, len(seen) + 1)), seen
+    accepted = seen[-1]
+    assert accepted.outcome == "ACCEPTED"
+    assert accepted.request_ms > sum(t.tx_ms for t in seen), seen  # the pauses lie between the tries
+
+
+# ---------------------------------------------------------------- B09l finding 3 (criterion 2)
+BID_USER_LIMIT = 10  # the default RATE_LIMIT_BID_USER_COUNT (ADR-011)
+
+
+@contextlib.asynccontextmanager
+async def _limited_rig(urls: DbUrls, keys: KeySet, redis_url: str) -> AsyncIterator[PayRig]:
+    """The default per-user bid count (10), over 60 s instead of 1 s: the window can't roll over while the
+    test runs, so the count of drop takes is exact and no clock is involved."""
+    async with pay_rig(
+        urls, keys, redis_url, rate_limit_bid_user_count=BID_USER_LIMIT, rate_limit_bid_user_window_s=60
+    ) as rig:
+        yield rig
+        assert await rig.violations() == []
+
+
+@pytest.mark.parametrize("burst", [False, True], ids=["sequential", "same_key_burst"])
+async def test_busy_tries_count_against_the_bid_limit(
+    clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, burst: bool
+) -> None:
+    """Every try of a bid takes the drop, and every try costs one hit of the per-user bid limit. Before B09l
+    only the request counted, so a busy wallet's 3 tries per request took the drop 30 times on 10 hits."""
+    async with _limited_rig(clean_db, telebirr_keys, redis_url) as pay:
+        ((session, user),) = await _bidders(pay, 1)
+        drop = await _drop_with(pay, user)
+        with _timings() as seen:
+            async with tx(pay.engine) as holder:
+                await holder.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": user})
+                if burst:  # one key sent at once: each passes the 700 ms interval (the same-request pass)
+                    key = uuid.uuid4()
+                    answers = list(
+                        await asyncio.gather(*(_bid(pay, session, drop, key) for _ in range(BID_USER_LIMIT)))
+                    )
+                else:
+                    answers = [await _bid(pay, session, drop) for _ in range(BID_USER_LIMIT)]
+        takes = [t for t in seen if t.lock_wait_ms is not None]  # the tries that took the drop
+        print(f"\nB09l: {len(takes)} drop takes for {len(answers)} requests")  # noqa: T201
+        assert {t.outcome for t in takes} == {"BUSY"}
+        assert len(takes) == BID_USER_LIMIT, len(takes)  # one per hit, all 10 used: before B09l 30
+        for resp in answers:
+            assert (resp.status_code, resp.json()["code"]) in {(503, "INTERNAL"), (429, "RATE_LIMITED")}
+            if resp.status_code == 503:
+                assert resp.headers["retry-after"] == "1"
+        assert await pay.count("SELECT count(*) FROM bid_attempts WHERE user_id = :u", u=user) == 0
+
+
+def _retry_gate(answer: bool, asked: list[bool]) -> Callable[[], Awaitable[bool]]:
+    async def may_retry() -> bool:
+        asked.append(answer)
+        return answer
+
+    return may_retry
+
+
+async def test_refused_retry_answers_busy_at_once(pay: PayRig) -> None:
+    """`place_bid(may_retry=…)` is asked before each retry; False ends the bid with its busy 503 at once."""
+    ((_, user),) = await _bidders(pay, 1)
+    drop = await _drop_with(pay, user)
+    refused_asked: list[bool] = []
+    allowed_asked: list[bool] = []
+    with _timings() as seen:
+        async with tx(pay.engine) as holder:
+            await holder.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": user})
+            with pytest.raises(WalletBusyError):
+                await place_bid(pay.engine, _cmd(user, drop), may_retry=_retry_gate(False, refused_asked))
+            refused = list(seen)
+            with pytest.raises(WalletBusyError):
+                await place_bid(pay.engine, _cmd(user, drop), may_retry=_retry_gate(True, allowed_asked))
+            allowed = seen[len(refused) :]
+    assert refused_asked == [False]
+    assert [(t.outcome, t.reason, t.try_number) for t in refused] == [("BUSY", "RETRY_LIMITED", 1)]
+    assert allowed_asked == [True, True]  # before each of the two retries, not after the last try
+    assert [(t.outcome, t.reason, t.try_number) for t in allowed] == [
+        ("BUSY", None, 1),
+        ("BUSY", None, 2),
+        ("BUSY", None, 3),
+    ]
+    assert await pay.count("SELECT count(*) FROM bid_attempts WHERE user_id = :u", u=user) == 0
