@@ -205,3 +205,34 @@ def test_claude_md_names_make_perf(path: str) -> None:
 
 def test_claude_md_names_the_list() -> None:
     assert "tests/meta/timed_in_verify.py" in (ROOT / "CLAUDE.md").read_text()
+
+
+# ---------------------------------------------------------------- B13b: make gate
+def test_gate_pins_its_marks() -> None:
+    """`make gate` runs what `make verify` runs, split in two: the fast tests with coverage, the slow ones
+    selected; never a `perf`, `load` or `chaos` test inside pytest."""
+    gate = importlib.import_module("tools.gate")
+    selection = importlib.import_module("tools.selection")
+    steps = {s.name: s for s in gate.scoped_steps(selection.Selection(files={"tests/x.py": ["why"]}))}
+    for name, marks in (
+        ("fast tests", "not slow and not perf and not load and not chaos"),
+        ("slow tests", "slow and not perf and not load and not chaos"),
+    ):
+        argv = steps[name].argv
+        assert argv[argv.index("-m") + 1] == marks, name
+
+
+def test_http_perf_ids_are_perf_tests() -> None:
+    selection = importlib.import_module("tools.selection")
+    for node in selection.HTTP_PERF:
+        path, _, function = node.partition("::")
+        assert "perf" in _marks(path.removesuffix(".py").replace("/", "."), function), node
+
+
+def test_claude_md_names_make_gate_and_its_perf_paths() -> None:
+    """The perf trigger is CLAUDE.md's rule; the tool's list must say the same."""
+    selection = importlib.import_module("tools.selection")
+    text = (ROOT / "CLAUDE.md").read_text()
+    assert "make gate" in text
+    for glob in [*selection.PERF_PATHS, *selection.HTTP_STACK]:
+        assert glob.removesuffix("/*") in text, glob

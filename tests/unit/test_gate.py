@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from itertools import count
 
-from tools import gate
+from tools import gate, selection
 
 
 def _steps(*names: str) -> tuple[gate.Step, ...]:
@@ -57,3 +57,87 @@ def test_verify_runs_pytest_without_perf_and_every_old_step() -> None:
         "bandit",
         "pip-audit",
     }
+
+
+# ---------------------------------------------------------------- B13b: make gate (criteria 4 and 5)
+def _chosen(**fields: object) -> selection.Selection:
+    return selection.Selection(**fields)  # type: ignore[arg-type]
+
+
+def test_scoped_steps_in_order_once_each() -> None:
+    chosen = _chosen(
+        files={"tests/integration/test_b.py": ["why"], "tests/integration/test_a.py": ["why"]},
+        perf_paths=["app/modules/bids/service.py"],
+        perf={"tests/concurrency/test_bid_perf.py::test_x": ["why"]},
+    )
+    steps = gate.scoped_steps(chosen)
+    assert [s.name for s in steps] == [
+        "ruff",
+        "format",
+        "mypy",
+        "import-linter",
+        "contract drift",
+        "golden",
+        "bandit",
+        "pip-audit",
+        "fast tests",
+        "slow tests",
+        "perf",
+    ]
+    by_name = {s.name: s for s in steps}
+    fast, slow, perf = by_name["fast tests"].argv, by_name["slow tests"].argv, by_name["perf"].argv
+    assert fast[fast.index("-m") + 1] == "not slow and not perf and not load and not chaos"
+    assert "--cov-fail-under=100" in fast and by_name["fast tests"].env == {"DROP_FAST_PROPERTIES": "0"}
+    assert slow[slow.index("-m") + 1] == "slow and not perf and not load and not chaos"
+    assert not any(arg.startswith("--cov") for arg in slow)
+    assert slow[-2:] == ("tests/integration/test_a.py", "tests/integration/test_b.py")
+    assert "--junitxml=build/gate-junit.xml" in slow  # never verify's junit file
+    assert perf[perf.index("--ab") + 1] == "main"
+    assert perf[perf.index("--select") + 1 :] == ("tests/concurrency/test_bid_perf.py::test_x",)
+    assert by_name["golden"].argv == ("make", "golden")
+
+
+def test_a_fallback_runs_every_slow_test() -> None:
+    steps = gate.scoped_steps(_chosen(full=["uv.lock: shared ground"], files={"tests/x.py": ["why"]}))
+    (slow,) = [s for s in steps if s.name == "slow tests"]
+    assert slow.argv[-1] == "junit_duration_report=call" and not slow.skip  # no file list: every slow test
+
+
+def test_skipped_steps_are_ok_and_say_why() -> None:
+    steps = gate.scoped_steps(_chosen())
+    ran: list[str] = []
+    outcomes = gate.run_all(steps, _runner({}, ran))
+    assert "slow tests" not in ran and "perf" not in ran
+    notes = {o.name: o.note for o in outcomes if o.note}
+    assert notes == {
+        "slow tests": "skipped: no slow test reaches the diff",
+        "perf": "skipped: no perf path changed",
+    }
+    assert gate.exit_code(outcomes) == 0
+    assert "skipped: no perf path changed" in gate.summary(outcomes, "make gate")
+
+
+def test_a_perf_path_no_perf_test_reaches_is_skipped() -> None:
+    steps = gate.scoped_steps(_chosen(perf_paths=["app/modules/live/hub.py"]))
+    (perf,) = [s for s in steps if s.name == "perf"]
+    assert perf.skip == "no perf test reaches app/modules/live/hub.py"
+
+
+def test_perf_required_but_not_run_is_red() -> None:
+    chosen = _chosen(perf_paths=["app/entrypoints/api.py"], perf={"tests/x.py::test_p": ["why"]})
+    ran: list[str] = []
+    outcomes = gate.run_all(gate.scoped_steps(chosen, no_perf=True), _runner({}, ran))
+    assert "perf" not in ran
+    (perf,) = [o for o in outcomes if o.name == "perf"]
+    assert (perf.code, perf.note) == (1, "NOT RUN: required (1 tests), not run (PERF=0)")
+    assert gate.exit_code(outcomes) == 1
+
+
+def test_scoped_gate_runs_every_step_after_a_failure() -> None:
+    chosen = _chosen(files={"tests/x.py": ["why"]}, perf_paths=["a.py"], perf={"tests/x.py::test_p": ["w"]})
+    steps = gate.scoped_steps(chosen)
+    ran: list[str] = []
+    outcomes = gate.run_all(steps, _runner({"mypy": 1, "slow tests": 1}, ran))
+    assert ran == [s.name for s in steps]
+    assert gate.exit_code(outcomes) == 1
+    assert "failed: mypy, slow tests" in gate.summary(outcomes, "make gate")

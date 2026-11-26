@@ -1,0 +1,590 @@
+"""`make gate` (B13b): the slow and perf tests a change reaches, and why.
+
+The owner's rules (25 Nov 2026, B13b D1 and the fallback list):
+
+- **Every slow test** when the diff touches `tests/conftest.py`, `pyproject.toml`, `uv.lock`, `migrations/`
+  or a `docker-compose*` file. A folder's own `conftest.py` selects that folder's slow tests.
+- **The import graph** (grimp), everything else in Python. A test counts for a changed file only if it imports
+  it directly, or through another module's `interface.py` (the interface imports it, transitively, inside
+  `app`). An `app/modules/<m>/` file counts as module `<m>`: a test that imports any file of `<m>` counts.
+  The walk never goes through `app.entrypoints` or a test helper, so one app change doesn't select every test
+  that builds the app through `tests/_api.py`. A changed test helper (`tests/**/_*.py`) or `tools/` file is
+  test code: it counts for the tests that import it through other helpers too, and for the tests that ask
+  for a fixture a `conftest.py` imports from it.
+- **Routes** (what the graph can't see, criterion 2): a test that drives `<m>` only over HTTP names one of
+  `<m>`'s routes. A changed `app/modules/<m>/` file selects the slow tests that name one of `<m>`'s routes,
+  in their own source or in a helper they import.
+- **Ground that isn't Python:** `contracts/` → `tests/contract`, `infra/deploy/` (nginx) → `tests/ingress`,
+  `tools/` and `tests/meta/` → `tests/meta`; `infra/postgres/` is read by `tests/_db.py` and counts as it.
+- **Perf** only when a changed Python file is on a perf path (CLAUDE.md, B13): the perf tests the same rules
+  reach from those files, and for the HTTP stack (`app/entrypoints/api.py`, the middlewares) the perf tests
+  that time an HTTP answer.
+
+`select` is pure: the changed paths and a `Tree` (the graph, the collected tests, the sources) in, a
+`Selection` out. `load_tree` and `changed_paths` read the repository.
+
+    python -m tools.selection [--base main | --diff A..B] [--not-code PATH] [--extra TEST]
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import fnmatch
+import re
+import subprocess  # nosec B404 - fixed commands of our own, never a shell
+import sys
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Final
+
+ROOT: Final = Path(__file__).resolve().parents[1]
+PACKAGES: Final = ("app", "tests", "tools")
+API_PREFIX: Final = "/v1"  # app.entrypoints.api.API_PREFIX (a unit test holds them together)
+SLOW_MARKS: Final = "slow and not perf and not load and not chaos"
+
+# The owner's short list: these run every slow test.
+FULL: Final = ("tests/conftest.py", "pyproject.toml", "uv.lock", "migrations/*", "docker-compose*")
+FOLDERS: Final = (  # (changed path glob, test folder)
+    ("contracts/*", "tests/contract/"),
+    ("infra/deploy/*", "tests/ingress/"),
+    ("tools/*", "tests/meta/"),
+    ("tests/meta/*", "tests/meta/"),
+)
+READERS: Final = (("infra/postgres/*", "tests/_db.py"),)  # data a module reads counts as that module
+
+# CLAUDE.md "How to work" (B13, B13b): a change here runs `make perf AB=main` on the perf tests it reaches.
+PERF_PATHS: Final = (
+    "app/modules/bids/*",
+    "app/modules/registrations/*",
+    "app/entrypoints/engine.py",  # the engine
+    "app/modules/lifecycle/*",  # what the engine runs: the close, the phases
+    "app/entrypoints/gateway.py",
+    "app/modules/live/*",
+    "app/modules/topups/webhooks.py",  # the webhook
+    "app/modules/topups/router.py",  # its route
+)
+HTTP_STACK: Final = (
+    "app/entrypoints/api.py",  # RawPathGuard, SurfaceGuard, GuardedCORSMiddleware, ResponseHeadersMiddleware
+    "app/shared/logging.py",  # RequestIdMiddleware
+)
+HTTP_PERF: Final = (  # the perf tests that time an HTTP answer through that stack
+    "tests/concurrency/test_bid_perf.py::test_bid_http_p95_reported",
+    "tests/concurrency/test_b09d_flood.py::test_honest_bid_accepted_under_a_replay_flood",
+    "tests/concurrency/test_b09d_flood.py::test_honest_bid_accepted_under_a_forged_flood",
+)
+
+_METHODS: Final = frozenset({"get", "post", "put", "patch", "delete"})
+
+
+@dataclass(frozen=True, slots=True)
+class Tree:
+    """What `select` reads: the import graph of app, tests and tools; the slow tests by file; the perf ids;
+    and the source of every Python file under `tests/` and `app/` (routes, fixtures)."""
+
+    imports: Mapping[str, frozenset[str]]  # module -> the modules it imports directly
+    slow: Mapping[str, int]  # slow test file -> its number of slow tests
+    perf: Sequence[str]  # perf node ids
+    sources: Mapping[str, str]  # repo path -> source
+
+
+@dataclass
+class Selection:
+    full: list[str] = field(default_factory=list)  # why every slow test runs
+    files: dict[str, list[str]] = field(default_factory=dict)  # slow test file -> why
+    perf_paths: list[str] = field(default_factory=list)  # changed files on a perf path
+    perf: dict[str, list[str]] = field(default_factory=dict)  # perf node id -> why
+    nothing: list[str] = field(default_factory=list)  # changed paths that select no slow test
+    notes: list[str] = field(default_factory=list)
+
+    def add(self, test: str, why: str) -> None:
+        reasons = self.files.setdefault(test, [])
+        if why not in reasons:
+            reasons.append(why)
+
+
+# ---------------------------------------------------------------- names
+def module_of(path: str) -> str | None:
+    """`app/x/y.py` -> `app.x.y`; a package's `__init__.py` -> the package; anything else -> None."""
+    if not path.endswith(".py") or not path.startswith(tuple(f"{p}/" for p in PACKAGES)):
+        return None
+    name = path.removesuffix(".py").replace("/", ".")
+    return name.removesuffix(".__init__")
+
+
+def path_of(module: str, tree: Tree) -> str:
+    for candidate in (module.replace(".", "/") + ".py", module.replace(".", "/") + "/__init__.py"):
+        if candidate in tree.sources or candidate in tree.slow:
+            return candidate
+    return module.replace(".", "/") + ".py"
+
+
+def app_module(name: str) -> str | None:
+    """`app.modules.bids.service` -> `app.modules.bids` (CLAUDE.md's "module")."""
+    parts = name.split(".")
+    return ".".join(parts[:3]) if len(parts) >= 3 and parts[:2] == ["app", "modules"] else None
+
+
+def is_interface(name: str) -> bool:
+    return app_module(name) is not None and name.endswith(".interface")
+
+
+def is_helper(name: str) -> bool:
+    """Test code that isn't a test file or a conftest (`tests/_api.py`, `tests/x/_y.py`)."""
+    last = name.rsplit(".", 1)[-1]
+    return name.startswith("tests.") and last.startswith("_") and last != "__init__"
+
+
+def _matches(path: str, globs: Iterable[str]) -> str | None:
+    return next((g for g in globs if fnmatch.fnmatchcase(path, g)), None)
+
+
+# ---------------------------------------------------------------- the graph
+def _module_closure(interface: str, imports: Mapping[str, frozenset[str]]) -> set[str]:
+    """What an `interface.py` reaches through modules: its module's files, the interfaces they import and
+    those modules' files, and so on. A file outside `app/modules` (`app/shared`, `app/core`, an adapter) is
+    reached when a module file imports it, and ends the walk there; `app.entrypoints` is never entered."""
+    seen: set[str] = set()
+    stack = [interface]
+    while stack:
+        current = stack.pop()
+        if current != interface and app_module(current) is None:
+            continue
+        for name in imports.get(current, frozenset()):
+            if name not in seen and name.startswith("app.") and not name.startswith("app.entrypoints"):
+                seen.add(name)
+                stack.append(name)
+    return seen
+
+
+def _helper_closure(start: str, imports: Mapping[str, frozenset[str]]) -> set[str]:
+    """`start` and the test helpers it imports, transitively through helpers."""
+    seen = {start}
+    stack = [start]
+    while stack:
+        for name in imports.get(stack.pop(), frozenset()):
+            if name not in seen and is_helper(name):
+                seen.add(name)
+                stack.append(name)
+    return seen
+
+
+def _test_files(tree: Tree) -> list[str]:
+    """Every file with a slow or perf test."""
+    return sorted({*tree.slow, *(node.split("::")[0] for node in tree.perf)})
+
+
+def graph_reasons(changed: str, tree: Tree) -> dict[str, str]:
+    """Test file -> why it counts for `changed` (a module name), by the import rules."""
+    unit = app_module(changed)
+    in_unit = (lambda n: app_module(n) == unit) if unit else (lambda n: n == changed)
+    test_code = not changed.startswith("app.")
+    found: dict[str, str] = {}
+    for path in _test_files(tree):
+        test = module_of(path)
+        if test is None:
+            continue
+        direct = tree.imports.get(test, frozenset())
+        hit = sorted(n for n in direct if in_unit(n))
+        if hit:
+            found[path] = f"imports {hit[0]}"
+            continue
+        via = sorted(
+            i
+            for i in direct
+            if is_interface(i) and not in_unit(i) and any(map(in_unit, _module_closure(i, tree.imports)))
+        )
+        if via:
+            found[path] = f"through {via[0]}"
+            continue
+        if test_code:
+            helpers = sorted(
+                h for h in _helper_closure(test, tree.imports) - {test} if changed in tree.imports.get(h, ())
+            )
+            if helpers:
+                found[path] = f"through {helpers[0]}"
+    if test_code:
+        for path, name in fixture_users(changed, tree).items():
+            found.setdefault(path, f"asks for fixture {name}")
+    return found
+
+
+# ---------------------------------------------------------------- fixtures a conftest imports
+def _conftest_imports(source: str) -> dict[str, set[str]]:
+    """Module -> the names a conftest imports from it (its fixtures, by pytest's rules)."""
+    names: dict[str, set[str]] = {}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            names.setdefault(node.module, set()).update(alias.asname or alias.name for alias in node.names)
+    return names
+
+
+def _parameters(source: str) -> set[str]:
+    """Every parameter name of every function in a file: the fixtures its tests and fixtures ask for."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            found.update(a.arg for a in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs])
+    return found
+
+
+def fixture_users(changed: str, tree: Tree) -> dict[str, str]:
+    """Test file -> a fixture it asks for that a conftest in scope imports from `changed`."""
+    found: dict[str, str] = {}
+    for conftest, source in sorted(tree.sources.items()):
+        if not conftest.endswith("conftest.py"):
+            continue
+        names = _conftest_imports(source).get(changed, set())
+        if not names:
+            continue
+        scope = conftest.removesuffix("conftest.py")
+        for path in _test_files(tree):
+            if path.startswith(scope) and path in tree.sources:
+                asked = sorted(names & _parameters(tree.sources[path]))
+                if asked:
+                    found[path] = f"{asked[0]} ({conftest})"
+    return found
+
+
+# ---------------------------------------------------------------- routes
+def routes(source: str) -> list[str]:
+    """The paths a router file serves, under `/v1`: `APIRouter(prefix=…)` and each `@router.<method>(…)`."""
+    tree = ast.parse(source)
+    prefixes: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+            call = node.value
+            if isinstance(call.func, ast.Name) and call.func.id == "APIRouter":
+                prefix = next(
+                    (
+                        k.value.value
+                        for k in call.keywords
+                        if k.arg == "prefix" and isinstance(k.value, ast.Constant)
+                    ),
+                    "",
+                )
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        prefixes[target.id] = str(prefix)
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        for deco in node.decorator_list:
+            if (
+                isinstance(deco, ast.Call)
+                and isinstance(deco.func, ast.Attribute)
+                and deco.func.attr in _METHODS
+                and isinstance(deco.func.value, ast.Name)
+                and deco.func.value.id in prefixes
+                and deco.args
+                and isinstance(deco.args[0], ast.Constant)
+            ):
+                found.append(API_PREFIX + prefixes[deco.func.value.id] + str(deco.args[0].value))
+    return found
+
+
+def route_pattern(route: str) -> re.Pattern[str]:
+    """A route as a test names it: each `{param}` is any one segment (a literal or an f-string field), and the
+    path ends there (a quote, a query or a fragment), so `/v1/drops` doesn't match `/v1/drops/{id}`."""
+    parts = re.split(r"\{[^}]*\}", route)
+    body = r"[^/\"'\s?#]+".join(re.escape(part) for part in parts)
+    return re.compile(body + r"(?=[\"'?#])")
+
+
+def module_routes(unit: str, tree: Tree) -> list[str]:
+    folder = unit.replace(".", "/") + "/"
+    found: list[str] = []
+    for path, source in sorted(tree.sources.items()):
+        if path.startswith(folder) and path.endswith(".py"):
+            found.extend(routes(source))
+    return sorted(set(found))
+
+
+Symbol = tuple[str, str]  # (helper module, a top-level name in it)
+
+
+def _helper_imports(source: str) -> dict[str, Symbol]:
+    """Local name -> the helper symbol it is, for every `from tests…_x import y [as z]` in a file."""
+    found: dict[str, Symbol] = {}
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.ImportFrom) and node.module and is_helper(node.module):
+            for alias in node.names:
+                found[alias.asname or alias.name] = (node.module, alias.name)
+    return found
+
+
+def helper_symbols(module: str, source: str) -> dict[str, tuple[str, set[Symbol]]]:
+    """A helper's top-level functions, classes and assignments: name -> (its source, the helper symbols it
+    names: its own module's and those it imports from other helpers)."""
+    parsed = ast.parse(source)
+    top: dict[str, ast.stmt] = {}
+    for node in parsed.body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            top[node.name] = node
+        elif isinstance(node, ast.Assign | ast.AnnAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    top[target.id] = node
+    imported = _helper_imports(source)
+    found: dict[str, tuple[str, set[Symbol]]] = {}
+    for name, node in top.items():  # node: a def, class or assignment
+        used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+        refs = {(module, n) for n in used if n in top and n != name} | {
+            imported[n] for n in used if n in imported
+        }
+        found[name] = (ast.get_source_segment(source, node) or "", refs)
+    return found
+
+
+def _first_route(source: str, patterns: Sequence[tuple[str, re.Pattern[str]]]) -> str | None:
+    return next((route for route, pattern in patterns if pattern.search(source)), None)
+
+
+def route_reasons(unit: str, tree: Tree) -> dict[str, str]:
+    """Test file -> the route of `unit` it names: in its own source, or in a helper function or class it
+    imports or asks for as a conftest's fixture (or one those name, through helpers)."""
+    patterns = [(route, route_pattern(route)) for route in module_routes(unit, tree)]
+    if not patterns:
+        return {}
+    symbols: dict[Symbol, tuple[str, set[Symbol]]] = {}
+    for path, source in tree.sources.items():
+        if (module := module_of(path)) is not None and is_helper(module):
+            for name, value in helper_symbols(module, source).items():
+                symbols[(module, name)] = value
+    fixtures = _conftest_fixtures(tree)
+    route_of = {symbol: _first_route(text, patterns) for symbol, (text, _) in symbols.items()}
+    grew = True
+    while grew:  # a symbol that names one that names the route names it too
+        grew = False
+        for symbol, (_, refs) in sorted(symbols.items()):
+            if route_of[symbol] is None:
+                via = next((route_of[ref] for ref in sorted(refs) if route_of.get(ref)), None)
+                if via is not None:
+                    route_of[symbol] = via
+                    grew = True
+
+    def reaches(symbol: Symbol) -> str | None:
+        return route_of.get(symbol)
+
+    found: dict[str, str] = {}
+    for path in _test_files(tree):
+        source = tree.sources.get(path, "")
+        if route := _first_route(source, patterns):
+            found[path] = f"calls {route}"
+            continue
+        asked = _parameters(source) if source else set()
+        used = set(_helper_imports(source).values()) if source else set()
+        used |= {symbol for scope, name, symbol in fixtures if path.startswith(scope) and name in asked}
+        for symbol in sorted(used):
+            if route := reaches(symbol):
+                found[path] = f"calls {route} through {symbol[0]}.{symbol[1]}"
+                break
+    return found
+
+
+def _conftest_fixtures(tree: Tree) -> list[tuple[str, str, Symbol]]:
+    """(the folder a conftest serves, a name it imports from a helper, that helper symbol)."""
+    found: list[tuple[str, str, Symbol]] = []
+    for path, source in sorted(tree.sources.items()):
+        if path.endswith("conftest.py"):
+            for name, symbol in _helper_imports(source).items():
+                found.append((path.removesuffix("conftest.py"), name, symbol))
+    return found
+
+
+# ---------------------------------------------------------------- the selection
+def select(
+    changed: Sequence[str], tree: Tree, *, not_code: Iterable[str] = (), extra: Iterable[str] = ()
+) -> Selection:
+    out = Selection()
+    skip = set(not_code)
+    perf_reach: dict[str, list[str]] = {}
+    for path in sorted(set(changed)):
+        if path in skip:
+            out.notes.append(f"{path}: counted as no code change (--not-code)")
+            continue
+        if _matches(path, FULL):
+            out.full.append(f"{path}: shared ground (every slow test)")
+            continue
+        before = len(out.files)
+        reached = _select_one(path, tree, out)
+        if path.endswith(".py") and (_matches(path, PERF_PATHS) or path in HTTP_STACK):
+            out.perf_paths.append(path)
+            for test, why in reached.items():
+                perf_reach.setdefault(test, []).append(why)
+            if path in HTTP_STACK:
+                for node in HTTP_PERF:
+                    perf_reach.setdefault(node, []).append(f"{path}: the HTTP stack")
+        if len(out.files) == before and not reached:
+            out.nothing.append(path)
+    for test in extra:
+        out.add(test, "given (--extra)")
+    out.perf = _perf(tree, perf_reach)
+    return out
+
+
+def _select_one(path: str, tree: Tree, out: Selection) -> dict[str, str]:
+    """Add what `path` selects; return every test file it reaches (slow or perf), for perf."""
+    reached: dict[str, str] = {}
+
+    def take(test: str, why: str) -> None:
+        reached.setdefault(test, f"{path}: {why}")
+        if test in tree.slow:
+            out.add(test, f"{path}: {why}")
+
+    if path.endswith("conftest.py"):  # a folder's own: that folder (tests/conftest.py is in FULL)
+        folder = path.removesuffix("conftest.py")
+        for test in _test_files(tree):
+            if test.startswith(folder):
+                take(test, f"under {folder}")
+    for glob, folder in FOLDERS:
+        if fnmatch.fnmatchcase(path, glob):
+            for test in _test_files(tree):
+                if test.startswith(folder):
+                    take(test, f"in {folder}")
+    if path in tree.slow or any(node.startswith(f"{path}::") for node in tree.perf):
+        take(path, "changed")
+    reader = _matches(path, (glob for glob, _ in READERS))
+    targets = [module for glob, helper in READERS if glob == reader and (module := module_of(helper))]
+    if (module := module_of(path)) is not None and module in tree.imports:
+        targets.append(module)
+    for target in targets:
+        prefix = "" if target == module else f"read by {path_of(target, tree)}, "
+        for test, why in graph_reasons(target, tree).items():
+            take(test, prefix + why)
+        if (unit := app_module(target)) is not None:
+            for test, why in route_reasons(unit, tree).items():
+                take(test, why)
+    return reached
+
+
+def _perf(tree: Tree, reach: Mapping[str, list[str]]) -> dict[str, list[str]]:
+    """Perf node id -> why: the perf tests in a file the perf-path changes reach, and those named outright
+    (the HTTP stack's). A full slow set doesn't widen this: perf follows the perf-path files only."""
+    chosen: dict[str, list[str]] = {}
+    for node in tree.perf:
+        whys = [*reach.get(node, []), *reach.get(node.split("::")[0], [])]
+        if whys:
+            chosen[node] = sorted(set(whys))
+    return chosen
+
+
+# ---------------------------------------------------------------- the repository
+def git(*args: str, cwd: Path = ROOT) -> str:
+    done = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)  # noqa: S603, S607  # nosec B603 B607
+    return done.stdout
+
+
+def changed_paths(*, base: str = "main", diff: str | None = None, cwd: Path = ROOT) -> list[str]:
+    """A past range's files (`A..B`), or the working tree against its merge base with `base`, untracked
+    files included."""
+    if diff is not None:
+        start, _, end = diff.partition("..")
+        return sorted(set(git("diff", "--name-only", start, end or "HEAD", cwd=cwd).split()))
+    fork = git("merge-base", base, "HEAD", cwd=cwd).strip()
+    tracked = git("diff", "--name-only", fork, cwd=cwd).split()
+    untracked = git("ls-files", "--others", "--exclude-standard", cwd=cwd).split()
+    return sorted(set(tracked) | set(untracked))
+
+
+def collect(marks: str, cwd: Path = ROOT) -> list[str]:
+    """Node ids pytest collects under `marks` (no coverage, no cache)."""
+    argv = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "--collect-only",
+        "-p",
+        "no:cacheprovider",
+        "-p",
+        "no:cov",
+        "-m",
+        marks,
+    ]
+    done = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, check=False)  # noqa: S603  # nosec B603
+    if done.returncode not in (0, 5):
+        raise RuntimeError(f"collecting {marks!r} failed (exit {done.returncode}):\n{done.stdout[-2000:]}")
+    return [line.strip() for line in done.stdout.splitlines() if "::" in line and not line.startswith(" ")]
+
+
+def load_tree(cwd: Path = ROOT) -> Tree:
+    import grimp
+
+    graph = grimp.build_graph(*PACKAGES, cache_dir=None)
+    imports = {m: frozenset(graph.find_modules_directly_imported_by(m)) for m in graph.modules}
+    slow: dict[str, int] = {}
+    for node in collect(SLOW_MARKS, cwd):
+        file = node.split("::")[0]
+        slow[file] = slow.get(file, 0) + 1
+    sources = {
+        str(p.relative_to(cwd)): p.read_text(encoding="utf-8")
+        for folder in ("app", "tests")
+        for p in (cwd / folder).rglob("*.py")
+        if "__pycache__" not in p.parts
+    }
+    return Tree(imports=imports, slow=slow, perf=collect("perf", cwd), sources=sources)
+
+
+def describe(selection: Selection, tree: Tree) -> str:
+    """What the gate picked and why, for the report."""
+    lines: list[str] = []
+    if selection.full:
+        total = sum(tree.slow.values())
+        lines.append(f"slow tests: every one ({len(tree.slow)} files, {total} tests), because")
+        lines.extend(f"  {why}" for why in selection.full)
+    else:
+        count = sum(tree.slow.get(test, 0) for test in selection.files)
+        lines.append(f"slow tests: {len(selection.files)} of {len(tree.slow)} files, {count} tests")
+    for test, whys in sorted(selection.files.items()):
+        lines.append(f"  {test}  [{tree.slow.get(test, '?')}]")
+        lines.extend(f"      {why}" for why in whys)
+    if selection.perf_paths:
+        lines.append(f"perf paths: {', '.join(selection.perf_paths)}")
+        lines.append(
+            f"perf tests: {len(selection.perf)}" + ("" if selection.perf else " (none reaches them)")
+        )
+        for node, whys in sorted(selection.perf.items()):
+            lines.append(f"  {node}")
+            lines.extend(f"      {why}" for why in whys)
+    else:
+        lines.append("perf: no perf path changed")
+    if selection.nothing:
+        lines.append("select no slow test: " + ", ".join(selection.nothing))
+    lines.extend(selection.notes)
+    return "\n".join(lines)
+
+
+def arguments(
+    argv: Sequence[str] | None = None, prog: str = "python -m tools.selection"
+) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog=prog)
+    parser.add_argument(
+        "--base", default="main", help="compare the working tree with its merge base with this"
+    )
+    parser.add_argument("--diff", help="a past range instead, A..B")
+    parser.add_argument(
+        "--not-code", action="append", default=[], help="a changed path that isn't a code change"
+    )
+    parser.add_argument("--extra", action="append", default=[], help="a slow test file or id to run as well")
+    parser.add_argument(
+        "--no-perf", action="store_true", help="(make gate) print the perf tests, don't run them"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="(make gate) print the selection and the steps"
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = arguments(argv)
+    tree = load_tree()
+    changed = changed_paths(base=args.base, diff=args.diff)
+    print(describe(select(changed, tree, not_code=args.not_code, extra=args.extra), tree))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

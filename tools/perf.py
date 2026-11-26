@@ -13,8 +13,10 @@
   that `<ref>` has, where a `_tight` id missing in `<ref>` runs under its old name there (B13 renamed them).
   The ids `<ref>` lacks run once more, on their own, after the A/B ("working-only"). Both trees run with this
   interpreter, from their own root, so each imports its own `app`. The worktree is removed afterwards.
+- `--select <id or file> …` (B13b, `make gate`): only those perf tests, on both sides of the A/B. One that
+  matches no perf test stops it (exit 2), as an empty collection does.
 
-    python -m tools.perf [--ab main] [--rounds 2]
+    python -m tools.perf [--ab main] [--rounds 2] [--select ID ...]
 """
 
 from __future__ import annotations
@@ -55,6 +57,16 @@ def parse_collected(code: int, out: str) -> list[str]:
     if code != 0:
         raise PerfError(f"collecting the perf tests failed (exit {code}):\n{out[-2000:]}")
     return ids
+
+
+def selected(ids: Sequence[str], select: Sequence[str]) -> list[str]:
+    """The collected ids `select` names: an id itself, or every id of a file. Anything it names that isn't a
+    collected perf test stops us: a typo must not shrink the run without a word."""
+    chosen = [node for node in ids if any(node == s or node.startswith(f"{s}::") for s in select)]
+    unknown = [s for s in select if not any(node == s or node.startswith(f"{s}::") for node in ids)]
+    if unknown:
+        raise PerfError(f"--select names no perf test: {', '.join(unknown)}")
+    return chosen
 
 
 def pytest_argv(ids: Sequence[str], junit: Path) -> list[str]:
@@ -259,7 +271,7 @@ class Tool:
             runs.append(self._one("working-only", 1, missing, self.root))
         return runs
 
-    def run(self, *, ab: str | None, rounds: int) -> int:
+    def run(self, *, ab: str | None, rounds: int, select: Sequence[str] = ()) -> int:
         power = self.power()
         if power == "battery":
             print("make perf: on battery, refusing (timings on battery fail on main too; plug in)")
@@ -271,6 +283,9 @@ class Tool:
             print("make perf: power source unknown: make sure the machine is plugged in")
         try:
             ids = self.collect(self.root)
+            if select:
+                ids = selected(ids, select)
+                print(f"make perf: {len(ids)} selected: {' '.join(ids)}")
         except PerfError as exc:
             print(f"make perf: {exc}")
             return 2
@@ -278,6 +293,7 @@ class Tool:
         record = {
             "commit": self.commit(self.root),
             "ab": ab,
+            "select": list(select),
             "power": power,
             "load": load,
             "loaded": load > LOAD_WARN or any(run["loaded"] for run in runs),
@@ -360,6 +376,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="make perf")
     parser.add_argument("--ab", help="a ref to compare with, alternating (e.g. main)")
     parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument("--select", nargs="+", default=[], help="these perf ids or files only (B13b)")
     args = parser.parse_args(argv)
     tool = Tool(
         root=ROOT,
@@ -370,7 +387,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         worktree=ref_worktree,
         commit=lambda cwd: git("rev-parse", "--short", "HEAD", cwd=cwd),
     )
-    return tool.run(ab=args.ab, rounds=max(1, args.rounds))
+    return tool.run(ab=args.ab, rounds=max(1, args.rounds), select=args.select)
 
 
 if __name__ == "__main__":

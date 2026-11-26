@@ -1,10 +1,17 @@
-"""`make verify` (B13): every step runs whatever happened before it, then a table, then the exit.
+"""`make verify` (B13) and `make gate` (B13b): every step runs whatever happened before it, then a table, then
+the exit.
 
-The steps are the gate's commands from before B13, with one change: pytest skips the `perf` tests, which
+`make verify`: the gate's commands from before B13, with one change: pytest skips the `perf` tests, which
 measure time and run under `make perf`, without coverage. One red step no longer hides the others (B09d's last
 run never reached contract drift, import-linter, bandit or pip-audit).
 
-    python -m tools.gate            # exit 0 only if every step passed
+`make gate` (`--scoped`, B13b): the same static steps and `make golden`, every fast test as verify runs
+them (500 property examples, app/core at 100 %), the slow tests the diff reaches (`tools/selection.py`, no
+coverage), then `make perf AB=main` on the perf tests the perf-path changes reach: after pytest, never
+alongside it.
+
+    python -m tools.gate            # make verify: exit 0 only if every step passed
+    python -m tools.gate --scoped   # make gate (see tools/selection.py for its options)
 """
 
 from __future__ import annotations
@@ -17,6 +24,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
+from tools import selection
+
 UV = os.environ.get("UV", "uv")
 
 
@@ -25,6 +34,8 @@ class Step:
     name: str
     argv: tuple[str, ...]
     env: Mapping[str, str] = field(default_factory=dict)
+    skip: str = ""  # why it needn't run: it passes without running
+    refuse: str = ""  # why a required step won't run: it fails without running
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +43,7 @@ class Outcome:
     name: str
     code: int
     seconds: float
+    note: str = ""
 
 
 Runner = Callable[[Step], int]
@@ -80,6 +92,86 @@ STEPS: tuple[Step, ...] = (
     ),
 )
 
+# ---------------------------------------------------------------- make gate (B13b)
+FAST_MARKS: Final = "not slow and not perf and not load and not chaos"
+SLOW_MARKS: Final = selection.SLOW_MARKS
+_BY_NAME = {step.name: step for step in STEPS}
+STATIC: tuple[Step, ...] = (
+    _BY_NAME["ruff"],
+    _BY_NAME["format"],
+    _BY_NAME["mypy"],
+    _BY_NAME["import-linter"],
+    _BY_NAME["contract drift"],
+    Step("golden", ("make", "golden")),
+    _BY_NAME["bandit"],
+    _BY_NAME["pip-audit"],
+)
+
+
+def scoped_steps(
+    chosen: selection.Selection, *, base: str = "main", no_perf: bool = False
+) -> tuple[Step, ...]:
+    """`make gate`'s steps for a selection: the static ones, every fast test, its slow tests, its perf."""
+    fast = Step(
+        "fast tests",  # cov scope: app/core (pyproject); the fast tests alone hold it at 100 %
+        (
+            UV,
+            "run",
+            "--frozen",
+            "pytest",
+            "-m",
+            FAST_MARKS,
+            "--junitxml=build/gate-fast-junit.xml",
+            "-o",
+            "junit_duration_report=call",
+            "--cov",
+            "--cov-report=term-missing",
+            "--cov-fail-under=100",
+        ),
+        {"DROP_FAST_PROPERTIES": "0"},
+    )
+    files = () if chosen.full else tuple(sorted(chosen.files))
+    slow = Step(
+        "slow tests",  # no coverage: the fast tests hold app/core, and coverage slows every DB test
+        (
+            UV,
+            "run",
+            "--frozen",
+            "pytest",
+            "-m",
+            SLOW_MARKS,
+            "--junitxml=build/gate-junit.xml",
+            "-o",
+            "junit_duration_report=call",
+            *files,
+        ),
+        skip="" if chosen.full or files else "no slow test reaches the diff",
+    )
+    ids = tuple(sorted(chosen.perf))
+    perf_argv = (
+        UV,
+        "run",
+        "--frozen",
+        "python",
+        "-m",
+        "tools.perf",
+        "--ab",
+        base,
+        "--rounds",
+        "2",
+        "--select",
+        *ids,
+    )
+    if not chosen.perf_paths:
+        perf = Step("perf", (), skip="no perf path changed")
+    elif not ids:
+        perf = Step("perf", (), skip=f"no perf test reaches {', '.join(chosen.perf_paths)}")
+    elif no_perf:
+        perf = Step("perf", perf_argv, refuse=f"required ({len(ids)} tests), not run (PERF=0)")
+    else:
+        perf = Step("perf", perf_argv)
+    return (*STATIC, fast, slow, perf)
+
 
 def run_step(step: Step) -> int:
     print(f"\n==> {step.name}: {' '.join(step.argv)}", flush=True)
@@ -92,6 +184,12 @@ def run_all(
 ) -> list[Outcome]:
     outcomes = []
     for step in steps:
+        if step.skip:
+            outcomes.append(Outcome(step.name, 0, 0.0, f"skipped: {step.skip}"))
+            continue
+        if step.refuse:
+            outcomes.append(Outcome(step.name, 1, 0.0, f"NOT RUN: {step.refuse}"))
+            continue
         began = clock()
         code = runner(step)
         outcomes.append(Outcome(step.name, code, round(clock() - began, 1)))
@@ -102,18 +200,47 @@ def exit_code(outcomes: Sequence[Outcome]) -> int:
     return 1 if any(o.code != 0 for o in outcomes) else 0
 
 
-def summary(outcomes: Sequence[Outcome]) -> str:
+def summary(outcomes: Sequence[Outcome], title: str = "make verify") -> str:
     width = max(len(o.name) for o in outcomes)
-    lines = ["", "make verify:"]
+    lines = ["", f"{title}:"]
     for o in outcomes:
         result = "ok" if o.code == 0 else f"FAILED (exit {o.code})"
-        lines.append(f"  {o.name:<{width}}  {result:<16} {o.seconds:>7.1f} s")
+        note = f"  {o.note}" if o.note else ""
+        lines.append(f"  {o.name:<{width}}  {result:<16} {o.seconds:>7.1f} s{note}")
     failed = [o.name for o in outcomes if o.code != 0]
     lines.append(f"  {'failed: ' + ', '.join(failed) if failed else 'all passed'}")
     return "\n".join(lines)
 
 
-def main() -> int:
+def scoped(argv: Sequence[str]) -> int:
+    args = selection.arguments(argv, prog="make gate")
+    tree = selection.load_tree()
+    changed = selection.changed_paths(base=args.base, diff=args.diff)
+    chosen = selection.select(changed, tree, not_code=args.not_code, extra=args.extra)
+    where = args.diff or f"the working tree against its merge base with {args.base}"
+    print(
+        f"make gate: {len(changed)} changed paths ({where})\n{selection.describe(chosen, tree)}", flush=True
+    )
+    steps = scoped_steps(chosen, base=args.base, no_perf=args.no_perf)
+    if args.dry_run:
+        for step in steps:
+            print(
+                f"  {step.name}: "
+                + (f"({step.skip or step.refuse}) " if step.skip or step.refuse else "")
+                + " ".join(step.argv)
+            )
+        return 0
+    began = time.monotonic()
+    outcomes = run_all(steps)
+    print(summary(outcomes, "make gate"))
+    print(f"  total {time.monotonic() - began:.0f} s")
+    return exit_code(outcomes)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--scoped"]:
+        return scoped(argv[1:])
     outcomes = run_all(STEPS)
     print(summary(outcomes))
     return exit_code(outcomes)
