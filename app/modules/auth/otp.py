@@ -369,7 +369,7 @@ async def _audit_replay(
                 action="auth.otp_replay_revoked",
                 entity="auth_session",
                 entity_id=revoked,
-                data={"reason": REPLAYED, "newSessionId": str(minted)},
+                data={"reason": REPLAYED, "replacedBy": str(minted)},  # no "session" key: PII scrub
             )
     except Exception as exc:
         log.error("auth.replay_audit_failed", session_id=str(revoked), **safe_error_fields(exc))

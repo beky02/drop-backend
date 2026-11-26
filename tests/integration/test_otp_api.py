@@ -513,18 +513,23 @@ async def test_per_number_ceiling(make_rig: Rig) -> None:
         assert (await _request(rig, OTHER, _net(2))).status_code == 202  # another number is its own
 
 
-async def test_a_stranger_filling_the_ceiling_keeps_the_owner_out_an_hour_at_most(make_rig: Rig) -> None:
-    caps = {"otp_cap_per_network_hour": 5, "otp_cap_per_network_day": 10, "otp_cap_per_number_day": 4}
+async def test_a_stranger_filling_the_ceiling_keeps_the_owner_out_an_hour_at_most(
+    make_rig: Rig, migrator_engine: AsyncEngine
+) -> None:
+    caps = {"otp_cap_per_network_hour": 4, "otp_cap_per_network_day": 4, "otp_cap_per_number_day": 4}
     async with make_rig(**caps) as rig:
-        await _spend(rig, 1, net=9)  # the owner's own code, then a stranger fills the rest
+        await _spend(rig, 1, net=9)  # the owner's own code, then a stranger fills the rest of the 4
         await _spend(rig, 3, net=1)
         held = await _request(rig, headers=_net(9))
         assert held.status_code == 429 and int(held.headers["retry-after"]) <= 3600
-        async with rig.engine.begin() as conn:  # the owner's hour passes (the stranger's sends stay recent)
+        assert (await _request(rig, headers=_net(1))).status_code == 429  # the stranger's own network too
+        owner = AuthHasher(rig.settings.auth_hash_secret).network("196.188.0.9")
+        async with migrator_engine.begin() as conn:  # the owner's hour passes; the 4 stay inside the day
             await conn.execute(
-                text("DELETE FROM otp_sends WHERE sent_at = (SELECT min(sent_at) FROM otp_sends)")
+                text("UPDATE otp_sends SET sent_at = sent_at - interval '61 minutes' WHERE net_hash = :n"),
+                {"n": owner},
             )
-        assert (await _request(rig, headers=_net(9))).status_code == 202
+        assert (await _request(rig, headers=_net(9))).status_code == 202  # the floor
 
 
 async def test_request_per_ip_limit(make_rig: Rig) -> None:
