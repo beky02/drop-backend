@@ -379,6 +379,19 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_auth_api.py::test_expired_refresh_401": Timed(
         "data", "a refresh token expired 1 ms after it was issued, already in the past"
     ),
+    # B16: the phone login's stored times moved into the past in the database (no wait, no wall clock)
+    "tests/integration/test_otp_api.py::_age_sends": Timed(
+        "data", "code sends moved an hour or a day into the past, for the rolling caps"
+    ),
+    "tests/integration/test_otp_api.py::_shift": Timed(
+        "data", "a code's expiry, resend, lock or replay window moved past its end"
+    ),
+    "tests/integration/test_otp_sweep.py::test_sweep_forgets_wrong_tries_after_a_day": Timed(
+        "data", "a code expired 1 s ago and wrong tries 25 h old, already in the past"
+    ),
+    "tests/integration/test_otp_sweep.py::test_sweep_keeps_a_lock_and_recent_wrong_tries": Timed(
+        "data", "a lock that ended 1 s ago, already in the past"
+    ),
     "tests/integration/test_b07_db_guards.py::test_adjustment_booked_after_its_approval_expired_refused": Timed(
         "data", "an approval meant to expire: the test polls the DB clock until it has"
     ),
