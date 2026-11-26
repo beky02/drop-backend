@@ -83,7 +83,11 @@ column there breaks every test). That walk is B13e's (D4). With D2 as decided, e
 requires every perf test (~15–20 min), and so will B16's (`users`).
 
 ## Gate
-`make gate` on `a4a0feb` (the final code commit), AC power, 26 Nov 2026 15:51, **all passed, 260 s**. B16's slow run
+**Final: `make gate` on `07df797` (the final code commit), 26 Nov 2026 16:14, all passed, 240 s**: the same 24 slow
+tests, 2,855 fast tests passed (1 skipped, 17 xfailed), app/core at 100 %, perf skipped (no perf path). It ran on
+**battery** (the laptop was unplugged by then); nothing else ran (B16 held), and nothing failed, so no re-run on AC.
+
+The run before the re-read's fixes: `make gate` on `a4a0feb`, AC power, 15:51, **all passed, 260 s**. B16's slow run
 overlapped its first ~2 min (15:52:58, stopped on /pm's word); nothing failed, so nothing was re-run alone.
 
 The selection it printed: 12 changed paths; slow tests 4 of 119 files, 24 of 1,899 tests:
@@ -100,7 +104,13 @@ perf: no perf path changed; select no slow test: CLAUDE.md, the docs, `tests/uni
 | perf | skipped: no perf path changed | 0 |
 
 ## Review (concurrency-clock)
-No BLOCKER. Seven MAJOR, three MINOR, all fixed in `a4a0feb` (the `tools/` owners in `b1c2904`):
+First read on `1e37988` plus the then-uncommitted `tools/` owners (`b1c2904`): no BLOCKER, seven MAJOR, three
+MINOR, all fixed in `a4a0feb`. **Re-read of `a4a0feb`: all ten closed, no new BLOCKER or MAJOR**; it re-ran each
+scenario (e.g. a trigger on `audit_log`: 18 perf tests, was 0; `idempotency_keys` NOT NULL: all 21 keyed-write test
+files, was 0 of them) and ran B16's real `0014_phone_login.py` through `select` (reads cleanly: 1,854 of 1,899 slow
+tests, every perf test: `users`, `auth_sessions`). Two new MINORs, fixed in `07df797`: **n1** a role or type
+statement inside a one-line `DO` block was dropped (now read after `BEGIN`/`THEN`/`ELSE`/`LOOP`/a dollar quote);
+**n2** an upper-case `FROM {t}` fragment with a computed table named no owner (now SQL; prose stays lower case).
 | finding | outcome |
 |---|---|
 | M1 `BID_TABLES` missed tables inside the timed paths (`audit_log` in every close, `users` in every bid, `auth_sessions` in the gateway's sweep); no test tied it to the code | **fixed**: + `users`, `audit_log`, `auth_sessions`, `products` (the close's drop lock holds it FOR SHARE), `finance_cases`, `settlement_items` (the webhook's `cases`/`settle`); `NOT_TIMED` with reasons; `test_bid_tables_hold_what_the_perf_paths_name` |
