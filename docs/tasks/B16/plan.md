@@ -1,9 +1,13 @@
 # B16 plan — phone login, part 1: sign in with an SMS code
 
-**Status:** waiting at the plan gate (26 Nov 2026). `auto`, but the owner's word is needed first: the split (§1),
-ADR-018's interim readings (§6, BACKLOG §3), CLAUDE.md rule 5's wording (§6) and whether `make perf AB=main` runs
-(§7). Branch `task/B16` in worktree `b16-aae529`, cut from `main` at `cdee4fc`, beside B13d (parallel mode).
-Scope brief: the project-lead, mode `scope B16` (26 Nov 2026).
+**Status:** approved at the plan gate by the owner (26 Nov 2026), `auto`:
+- §1 split: **B16 / B16c** as proposed.
+- §6a ADR-018's interim readings: **all four accepted** until phase 2.
+- §6b CLAUDE.md rule 5: **the wording approved** (edited once B13d's session agrees).
+- §7 perf: **`make perf AB=main` runs at the gate.**
+
+Branch `task/B16` in worktree `b16-aae529`, cut from `main` at `cdee4fc`, beside B13d (parallel mode). Scope brief:
+the project-lead, mode `scope B16` (26 Nov 2026).
 
 ## 1. Split (the owner's call)
 
