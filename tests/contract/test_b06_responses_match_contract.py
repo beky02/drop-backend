@@ -123,9 +123,7 @@ async def _bid_flows(rig: ApiRig, contract: dict[str, Any], clean_db: DbUrls, se
         await conn.execute(text("UPDATE users SET consent_version = NULL WHERE id = :u"), {"u": b.user_id})
     _check_bid(contract, await post_bid(rig.client, b, drop, 1), seen)
     _check_bid(contract, await post_bid(rig.client, a, uuid.uuid4(), 1), seen)
-    _check_bid(
-        contract, await post_bid(rig.client, a, drop, 1, key=key, use_free_token=True), seen
-    )  # reused key
+    _check_bid(contract, await post_bid(rig.client, a, drop, 2, key=key), seen)  # reused key, other body
     bad = await rig.client.post(f"/v1/drops/{drop}/bids", json={"expectedBidNumber": 0}, headers=a.headers())
     _check_bid(contract, bad, seen)
 

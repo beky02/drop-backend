@@ -107,8 +107,11 @@ class BidCommand:
     drop_id: uuid.UUID
     key: str  # the Idempotency-Key, lower-case
     expected_bid_number: int
-    use_free_token: bool  # B18a: ignored; only recorded in the attempt's `client_meta` (what the client sent)
+    use_free_token: bool | None  # B18a: ignored; recorded in the attempt's `client_meta` (None: not sent)
     request_hash: bytes
+    # B18a: the hash of the body as sent, when it differs (`useFreeToken: true`): an attempt stored before
+    # 0.13.2 was hashed that way, so its retry still replays (rule 5) instead of answering 422
+    sent_hash: bytes | None = None
 
 
 class _Rejected(Exception):  # noqa: N818 - control flow inside this module, never raised out of it
@@ -132,7 +135,7 @@ def _problem(code: ErrorCode, **extra: Any) -> ProblemError:
 
 
 def _replay(stored: repo.StoredAttempt, cmd: BidCommand) -> StoredResponse:
-    if stored.request_hash != cmd.request_hash:
+    if stored.request_hash not in (cmd.request_hash, cmd.sent_hash):
         raise ProblemError(
             ErrorCode.VALIDATION, 422, "Idempotency-Key was already used for a different request"
         )

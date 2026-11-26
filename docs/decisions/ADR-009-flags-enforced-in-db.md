@@ -71,8 +71,9 @@ bid is paid from the balance. B18a's gate (D1 = A, D2 = A, D4 = A) settles what 
 no admin flags route exists:
 
 - Migration 0013 sets the row OFF, then adds `feature_flags_free_tokens_locked`: `CHECK (key <>
-  'FREE_TOKENS_ENABLED' OR NOT enabled)`. Not even the migrator can turn it on; only a new migration could, and
-  that is a decision for the owner, not a flag change. The row stays, so 0004's `bids_free_token_flag` (never
+  'FREE_TOKENS_ENABLED' OR NOT enabled)`. Any UPDATE or upsert that turns it on fails, the migrator's too;
+  lifting the CHECK is a schema change by the table's owner (a new migration, the owner's decision), never a flag
+  switch. The row stays, so 0004's `bids_free_token_flag` (never
   edited: an applied migration) keeps refusing every `FREE_TOKEN` bid, fail closed.
 - The same migration voids every unused token (`voided_reason = 'PAID_BIDS_ONLY'`, 018 item 1). Used tokens and
   their bids keep their history; `bids` and `ledger_entries` are untouched.

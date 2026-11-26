@@ -229,7 +229,7 @@ async def test_cancel_live_drop_50_bidders_refunds_everything(rig: ApiRig) -> No
     }
     assert audit.actor_id == ADMIN_B and audit.data["requestedBy"] == str(ADMIN_A)
     assert audit.data["refunds"] == 50 + paid["BALANCE"] and audit.data["refundedSantim"] == refunds
-    assert "tokensRestored" not in audit.data  # B18a: a cancel gives no token back
+    assert "tokensRestored" not in audit.data and audit.data["tokenBidsSkipped"] == 0  # B18a: no token back
     async with snapshot(rig.engine) as conn:
         assert await check_all(conn) == []
 
@@ -347,6 +347,17 @@ async def test_cancel_gives_no_token_back_for_a_token_bid_of_history(rig: ApiRig
     async with snapshot(rig.engine) as conn:
         kinds = {v.kind for v in await check_all(conn)}
     assert not kinds & {"cancel_refund_missing", "restored_token_link", "free_token_link"}
+    skipped = await _scalar(
+        rig.engine,
+        "SELECT data->>'tokenBidsSkipped' FROM audit_log WHERE entity_id = :d AND action = 'drop.cancelled'",
+        d=drop,
+    )
+    assert skipped == "1"  # the audit row says why that bid has no refund
+    report = await rig.client.get(f"/v1/admin/reports/drops/{drop}", headers=rig.admin_headers("FINANCE"))
+    assert report.status_code == 200, report.text
+    numbers = report.json()
+    assert (numbers["bids"], numbers["balanceBids"], numbers["tokenBids"]) == (1, 0, 0)  # B18a: always 0
+    assert numbers["tokenFaceValueSantim"] == 0
 
 
 async def test_refund_gives_limit_room_back(rig: ApiRig) -> None:

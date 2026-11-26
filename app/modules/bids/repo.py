@@ -80,8 +80,9 @@ async def get(conn: AsyncConnection, user_id: uuid.UUID, key: str) -> StoredAtte
     return _stored((await conn.execute(_GET, {"u": user_id, "k": key})).first())
 
 
-def _meta(use_free_token: bool) -> str:
-    return json.dumps({"useFreeToken": use_free_token})
+def _meta(use_free_token: bool | None) -> str:
+    """What the client sent (B18a: ignored, never read; `{}` when left out)."""
+    return json.dumps({} if use_free_token is None else {"useFreeToken": use_free_token})
 
 
 async def insert_accepted(
@@ -103,7 +104,7 @@ async def insert_accepted(
     prev_hash: bytes,
     hash_: bytes,
     received_at: datetime,
-    use_free_token: bool,
+    use_free_token: bool | None,
     request_hash: bytes,
     body: Any,
     event_topic: str,
@@ -152,7 +153,7 @@ async def insert_rejected(
     reason: str,
     received_at: datetime | None,
     decided_at: datetime | None,
-    use_free_token: bool,
+    use_free_token: bool | None,
     request_hash: bytes,
     status_code: int,
     body: Any,

@@ -31,10 +31,14 @@ TOKENS += "VALUES " + ", ".join(
     )
 )
 FLAG_ON = (  # as `make flags-on` leaves a dev database
-    "UPDATE feature_flags SET enabled = true, clearance_ref = 'dev-only' WHERE key = 'FREE_TOKENS_ENABLED'"
+    "UPDATE feature_flags SET enabled = true, clearance_ref = 'dev-only', "
+    "approved_by = ARRAY[gen_random_uuid()] WHERE key = 'FREE_TOKENS_ENABLED'"
 )
 TOKENS_NOW = "SELECT right(id::text, 1), used_at IS NOT NULL, voided_reason FROM free_tokens ORDER BY id"
-FLAG = "SELECT enabled, clearance_ref FROM feature_flags WHERE key = 'FREE_TOKENS_ENABLED'"
+FLAG = (
+    "SELECT enabled, clearance_ref, approved_by IS NULL AND changed_at IS NOT NULL FROM feature_flags "
+    "WHERE key = 'FREE_TOKENS_ENABLED'"
+)
 CONSTRAINT = "SELECT count(*) FROM pg_constraint WHERE conname = 'feature_flags_free_tokens_locked'"
 
 
@@ -61,7 +65,7 @@ def test_upgrade_locks_the_flag_and_voids_unused_tokens(db_urls: DbUrls) -> None
         _admin(db_urls, TOKENS)
         _admin(db_urls, FLAG_ON)
         command.upgrade(cfg, LOCK)
-        assert _admin(db_urls, FLAG) == [(False, None)]
+        assert _admin(db_urls, FLAG) == [(False, None, True)]
         assert _admin(db_urls, TOKENS_NOW) == [
             ("1", False, "PAID_BIDS_ONLY"),
             ("2", False, "PAID_BIDS_ONLY"),
@@ -82,7 +86,7 @@ def test_downgrade_drops_the_lock_and_hands_nothing_back(db_urls: DbUrls) -> Non
         command.upgrade(cfg, LOCK)
         command.downgrade(cfg, BEFORE)
         assert _admin(db_urls, CONSTRAINT) == [(0,)]
-        assert _admin(db_urls, FLAG) == [(False, None)]
+        assert _admin(db_urls, FLAG) == [(False, None, True)]
         assert [r[2] for r in _admin(db_urls, TOKENS_NOW)] == [
             "PAID_BIDS_ONLY",
             "PAID_BIDS_ONLY",

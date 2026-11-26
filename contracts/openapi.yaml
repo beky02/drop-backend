@@ -1246,7 +1246,8 @@ paths:
         one's decision. Show "Still checking your bid…" meanwhile, never a second tap's own result.
         **Paid bids only** (request 018, 0.13.2): free tokens are never granted or spent, so every bid is paid from the
         balance at its ladder fee and needs paid bidding on. `useFreeToken` is deprecated and ignored: send `false` or
-        leave it out (true, false and absent with one Idempotency-Key are the same request).
+        leave it out (true, false and absent with one Idempotency-Key are the same request; a key first used before
+        0.13.2 matches the body it was sent with).
         **Safer play off (phase 1, B20):** while the server's safer-play setting is off, ON_BREAK and LIMIT_REACHED_*
         are never answered (spend is still counted); EXCLUDED is.
       x-pending:
@@ -1289,7 +1290,8 @@ paths:
         "422":
           description: >-
             VALIDATION (dropId is not a UUID, a body that isn't exactly BidRequest, missing or malformed
-            Idempotency-Key, or the key was used for a different request: another body or another drop)
+            Idempotency-Key, or the key was used for a different request: another `expectedBidNumber` or another
+            drop)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -3514,8 +3516,9 @@ components:
           type: string
           enum: [BALANCE, FREE_TOKEN]
           description: >-
-            Always BALANCE (paid bids only, 0.13.2). FREE_TOKEN is deprecated (0.13.0) and never sent; it stays in
-            the enum until a later major version, for clients' generated types.
+            Always BALANCE (paid bids only, 0.13.2). FREE_TOKEN is deprecated (0.13.0) and never sent for a bid
+            decided from 0.13.2 (a replay of an older one returns its stored body: test data only); it stays in the
+            enum until a later major version, for clients' generated types.
         acceptedAt: { type: string, format: date-time, description: Server (database) time the bid was decided }
         deadlineAt: { type: string, format: date-time, description: The drop's deadline after this bid }
         balanceAfterSantim: { type: integer, description: The balance after the fee }
@@ -3924,7 +3927,9 @@ components:
           type: integer
           minimum: 0
           deprecated: true
-          description: "Free tokens used. Deprecated (0.13.0, paid bids only): always 0 (0.13.2)"
+          description: >-
+            Free tokens used. Deprecated (0.13.0, paid bids only): always 0 (0.13.2). A drop with token bids from
+            before 0.13.2 (test data only) counts them in `bids`, not in `balanceBids`
         entryFeesSantim: { type: integer, minimum: 0 }
         bidFeesSantim: { type: integer, minimum: 0 }
         feesGrossSantim: { type: integer, minimum: 0, description: entryFeesSantim + bidFeesSantim }

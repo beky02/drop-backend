@@ -129,6 +129,7 @@ class Refunds:
     registrations: int
     refunds: int
     refunded_santim: int
+    token_bids_skipped: int  # B18a: FREE_TOKEN bids of data from before 0.13.2, owed nothing
 
 
 async def _refund_drop(conn: AsyncConnection, drop_id: uuid.UUID, *, with_bids: bool) -> Refunds:
@@ -144,12 +145,13 @@ async def _refund_drop(conn: AsyncConnection, drop_id: uuid.UUID, *, with_bids: 
     members = {r.user_id for r in registrations}
     if any(user not in members for user in bids):  # bid_without_registration: never refund around it
         raise RuntimeError("a bid of this drop has no ACTIVE registration")
-    refunds = refunded = 0
+    refunds = refunded = skipped = 0
     for reg in registrations:
         n, santim = await _refund_entry(conn, drop_id, reg)
         refunds, refunded = refunds + n, refunded + santim
         for bid in bids.get(reg.user_id, []):
             if bid.paid_with == "FREE_TOKEN":  # B18a: history only; it moved no money
+                skipped += 1
                 continue
             if bid.ledger_entry_id is None:  # pragma: no cover - DB CHECK: a BALANCE bid has its debit
                 raise RuntimeError("a BALANCE bid without its debit")
@@ -166,7 +168,7 @@ async def _refund_drop(conn: AsyncConnection, drop_id: uuid.UUID, *, with_bids: 
             )
             refunds, refunded = refunds + 1, refunded + int(bid.fee_santim)
         await mark_refunded(conn, drop_id, reg.user_id)  # after the entry refund (0003 guard)
-    return Refunds(len(registrations), refunds, refunded)
+    return Refunds(len(registrations), refunds, refunded, skipped)
 
 
 async def _refund_entry(
@@ -618,5 +620,6 @@ async def _cancel(
         "registrations": refunds.registrations,
         "refunds": refunds.refunds,
         "refundedSantim": refunds.refunded_santim,
+        "tokenBidsSkipped": refunds.token_bids_skipped,  # B18a: why some bids have no refund
     }
     return CommandResult("CANCELLED", "drop.cancelled", data, refunds)

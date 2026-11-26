@@ -10,7 +10,6 @@ from typing import Any, Final
 from tools.contract_marks import PENDING
 
 CONTRACTS: Final = Path(__file__).resolve().parents[2] / "contracts"
-S: Final = ("components", "schemas")
 
 
 def _schema(contract: dict[str, Any], name: str) -> dict[str, Any]:
@@ -68,7 +67,7 @@ def test_no_token_give_back_is_promised(
     cancelled = ws_schema_full["$defs"]["cancelled"]["description"]
     assert "token" not in cancelled
     action = contract_full["paths"]["/admin/drops/{dropId}/{action}"]["post"]["description"]
-    assert "free token" not in action
+    assert "token" not in action.lower()
 
 
 def test_changelog_answers_018() -> None:

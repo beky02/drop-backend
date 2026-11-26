@@ -22,10 +22,12 @@ from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.hashchain import h0, hn, iso_ms
 from app.core.limits import DEFAULT_DAILY_LIMIT_SANTIM
 from app.core.money import Santim
+from app.modules.bids.service import BidCommand, place_bid
 from app.modules.flags.interface import clear_cache as clear_flag_cache
 from app.modules.invariants.interface import check_all
 from app.modules.wallet.interface import LedgerType, RefType, credit
 from app.shared.db import db_now_ms, snapshot, tx
+from app.shared.idempotency import request_hash
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import (
     Bidder,
@@ -565,6 +567,28 @@ async def test_use_free_token_does_not_change_the_request(rig: ApiRig) -> None:
     assert (await _one(rig, drop, "SELECT count(*) AS n FROM bids WHERE drop_id = :d")).n == 1
 
 
+async def test_a_key_stored_before_0_13_2_with_true_still_replays(rig: ApiRig) -> None:
+    """Rule 5 across the deploy (B18a reviews): before 0.13.2 an attempt with `useFreeToken: true` was hashed
+    as sent. Its retry with the same key and body replays the stored answer, never a 422."""
+    drop = await live_drop(rig.engine)
+    (a,) = await _bidders(rig, drop, 1)
+    key = str(uuid.uuid4())
+    as_sent = request_hash("POST", f"/drops/{drop}/bids", {"expectedBidNumber": 1, "useFreeToken": True})
+    old = BidCommand(
+        user_id=a.user_id,
+        drop_id=drop,
+        key=key,
+        expected_bid_number=1,
+        use_free_token=True,
+        request_hash=as_sent,  # what 0.13.1 stored
+    )
+    first = await place_bid(rig.engine, old, may_retry=None)
+    assert first.status_code == 201, first.body
+    again = await post_bid(rig.client, a, drop, 1, key=key, use_free_token=True)
+    assert (again.status_code, again.json()) == (201, first.body)
+    assert (await post_bid(rig.client, a, drop, 1, key=key, use_free_token=False)).status_code == 422
+
+
 async def test_same_key_other_drop_422(rig: ApiRig) -> None:
     drop, other = await live_drop(rig.engine), await live_drop(rig.engine)
     (a,) = await _bidders(rig, drop, 1)
@@ -633,9 +657,19 @@ async def test_use_free_token_is_ignored(rig: ApiRig, use_free_token: bool | Non
     )
     assert untouched.n == 2
     (attempt,) = await _attempts(rig, a.user_id)
-    assert attempt.client_meta == {"useFreeToken": bool(use_free_token)}
+    assert attempt.client_meta == ({} if use_free_token is None else {"useFreeToken": use_free_token})
     async with snapshot(rig.engine) as conn:
         assert await check_all(conn) == []
+
+
+async def test_flag_off_is_checked_before_the_status_cache(rig: ApiRig, clean_db: DbUrls) -> None:
+    drop = await live_drop(rig.engine)
+    (a,) = await _bidders(rig, drop, 1)
+    await _set_drop(rig, drop, "UPDATE drops SET status = 'CLOSED', closed_at = deadline_at WHERE id = :d")
+    _problem(await post_bid(rig.client, a, drop, 1), "NOT_LIVE")  # now cached as final
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=False)
+    clear_flag_cache()
+    _problem(await post_bid(rig.client, a, drop, 1), "FLAG_OFF")
 
 
 # ------------------------------------------------------------------ hash chain, events
