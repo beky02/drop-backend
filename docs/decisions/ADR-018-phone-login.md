@@ -16,9 +16,10 @@ Contract 0.13.0 (B17) holds the shapes: `POST /auth/otp/request`, `/auth/otp/ver
 1. **The account is the phone number**, proved by a code sent by SMS: `users.msisdn` is unique and accounts are
    created by phone; `telebirr_open_id` and `display_name` become nullable (no KYC name at sign-up: the prize claim
    asks for one, B23). Ethiopian mobile numbers only (`GET /config` `phone`). **No account is reached without that
-   proof:** where phone login is served, the telebirr mock's sign-in (which lets any `test-<msisdn>` in) isn't, and
-   until the link is decided (9) a telebirr login never reaches or changes a phone account (no match on `msisdn`, no
-   `msisdn` overwrite). B16's plan says how.
+   proof:** on a deployment that holds phone accounts (from B16 on), whatever `OTP_LOGIN_ENABLED` says, the telebirr
+   mock's sign-in (which lets any `test-<msisdn>` in) isn't served, and until the link is decided (9) a telebirr
+   login never reaches or changes a phone account (no match on `msisdn`, no `msisdn` overwrite). B16's plan says
+   how.
 2. **The SMS provider is swappable** behind `SmsPort`; the first one is **AfroMessage** (O11's D2, after the
    comparison in `docs/sms-providers.md`; B16b builds the adapter). The provider receives every number and plain
    code: send with POST, never GET (no code in a URL log); a callback has no effect without a status lookup (its
@@ -62,8 +63,9 @@ Contract 0.13.0 (B17) holds the shapes: `POST /auth/otp/request`, `/auth/otp/ver
   is itself such a lever, by design (B17 report Follow-ups, B16).
 - **A recycled number** reaches its previous holder's account: the balance, and also their personal data (an open
   or past claim's name, contact phone and delivery place), inbox, drops, ledger and an unclaimed prize. The reverse:
-  the new holder of a suspended or closed account's number gets 403 and can never sign up. The owner accepts both
-  until phase 2 (25 Nov 2026); meanwhile support's session revoke and the account status answer a report of a lost
+  the new holder of a suspended or closed account's number gets 403 and can never sign up. The joint plan defers
+  recycled numbers to phase 2 (§8); whether both effects are acceptable until then is a question for the owner
+  (B17a report, Follow-ups). Meanwhile support's session revoke and the account status answer a report of a lost
   or changed number.
 - Refresh tokens may live in a web view's storage: the 90-day cap, reuse detection and support's session revoke
   (`POST /admin/users/{userId}/sessions/revoke`) bound the damage.

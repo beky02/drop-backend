@@ -51,9 +51,9 @@ on.
 - Phase 1 has no spend limits, breaks or reality check. That is acceptable only because its money is demo money,
   which production refuses (ADR-018). A regulator or Ethio Telecom may ask for them sooner (joint plan §8).
 - **Production can run no paid join and no bid until safer play is on:** ADR-009 gates every entry fee and bid on
-  `PAID_BIDDING_ENABLED`, every bid is paid (O36, B18a), and the guard keeps that flag off (only a free-entry
-  drop's join goes through, and it can't be bid on). The demo, and anything before P5, runs on staging. Real
-  money in production also needs a real age check first (ADR-018).
+  `PAID_BIDDING_ENABLED`, every bid is paid (O36, B18a), and the guard takes no paid play while the setting is off
+  (only a free-entry drop's join goes through, and it can't be bid on). The demo, and anything before P5, runs on
+  staging. Real money in production also needs a real age check first (ADR-018).
 - B22 suppresses drop reminders during a break or exclusion; with breaks off that matters again once they return.
 - PRD §7.2 ("on by default") and S7 say otherwise; this record replaces them until B20 rewrites them, and TDD
   §11.2 gains the setting (B20, joint plan §7). The setting isn't one of CLAUDE.md rule 9's flags.

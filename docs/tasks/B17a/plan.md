@@ -228,6 +228,16 @@ Found by the reviews (26 Nov 2026, after the gate; listed, not resolved silently
     0.13.0 (`POST /auth/otp/request`): the plain code goes "only to the SMS provider, never into a log, a notice, the
     outbox or a job's arguments". So a login code can't be retried through the worker; ADR-018 states the contract's
     rule, and B16's and B16b's plans settle how a failed code SMS is retried.
+13. **ADR-021 narrows B20's spec.** B20's spec lets its plan put the guard "at startup, the flag switch, or both";
+    ADR-021 states what the guard must hold, the owner's reason in B17 plan D4 (paid money never moves with
+    protections off): no entry fee, bid or top-up in production while the setting is off, whatever the flags say,
+    fail closed, so a startup-only or switch-only check doesn't hold it. B20's plan picks the mechanism (report,
+    Board changes).
+14. **Interim rules in ADR-018 that 0.13.0 doesn't state:** until the telebirr link is decided (O11), a telebirr
+    login never reaches or changes a phone account, and the mock sign-in isn't served where phone accounts exist;
+    the real age check must also cover accounts that only ticked. Both are safe readings of 1 and 8 that keep every
+    later answer possible; B16 builds the first, and both go to the owner with the recycled-number question
+    (report, Follow-ups).
 
 ## 6. Decisions for the owner
 

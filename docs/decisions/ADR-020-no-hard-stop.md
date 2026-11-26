@@ -50,11 +50,11 @@ refund when nobody bids (O7); after B17's reviews, postpone needs two admins, as
    B17a plan D3).
 
 ## Consequences
-- **Golden files change once, in B26:** `tools/gen_golden.py` changes and the files that encode the hard stop are
-  regenerated (never hand-edited): `clock_cases.csv` and `phase_cases.csv`, and also `resume_cases.csv` (its
-  header has `max_duration_s` and the cap at the hard stop), which the joint plan's list leaves out (B17a plan
-  §5). They ship in a 0.13.x patch; drop-frontend is told before the merge and syncs them with its V5a in the same
-  PR (CLAUDE.md rule 8).
+- **Golden files change once, in B26:** `tools/gen_golden.py` changes and the files that encode the hard stop or
+  the default phases are regenerated (never hand-edited): `clock_cases.csv` and `phase_cases.csv`, and also
+  `resume_cases.csv` (its header has `max_duration_s` and the cap at the hard stop), which the joint plan's list
+  leaves out (B17a plan §5). They ship in a 0.13.x patch; drop-frontend is told before the merge and syncs them
+  with its V5a in the same PR (CLAUDE.md rule 8).
 - A drop with many late joiners can run long. Mitigations: the 0:10 phase, pause and cancel, and B12a's metric and
   alert on drop length (joint plan §8).
 - A 0:10 reset on slow 3G: the server-synced clock, B21's 3 s bid decision ceiling, and the TOO_LATE rate watched
