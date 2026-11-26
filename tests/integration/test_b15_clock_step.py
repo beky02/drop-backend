@@ -37,6 +37,8 @@ from tests._bidders import live_drop, register
 from tests._drops import DEFAULT_PHASES as DROP_PHASES
 from tests._payments import PayRig
 
+pytestmark = pytest.mark.slow  # a database test (B13d D3: tests/meta/test_slow_marks.py)
+
 SCHEMA = "b15clock"
 STEP = timedelta(milliseconds=300)
 _SETUP = (

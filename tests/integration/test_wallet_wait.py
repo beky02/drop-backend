@@ -18,6 +18,8 @@ from app.shared.ids import uuid7
 from tests._payments import PayRig
 from tests._perf import report
 
+pytestmark = pytest.mark.slow  # a database test (B13d D3: tests/meta/test_slow_marks.py)
+
 
 async def _spend(pay: PayRig, user: uuid.UUID, wait_ms: int) -> float:
     """One bid debit with that wallet wait, rolled back: how long it took (ms)."""

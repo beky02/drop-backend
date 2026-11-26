@@ -29,18 +29,20 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 - The `project-lead` agent (project manager + senior backend engineer) picks, scopes and closes tasks and keeps `docs/tasks/README.md` "Next up" and `docs/tasks/BACKLOG.md`. `/next` = what's next (read-only), `/task next` = run that one here, `/pm` = run the queue, each task in its own session. `make board` is the state of every task, worked out from git.
 - **Every task's gate is `make gate`** (B13b): the static steps, every fast test, the slow tests the diff against
   `main` reaches (`tools/selection.py`: the import graph, the routes, the path rules; every slow test when the diff
-  touches `tests/conftest.py`, `pyproject.toml`, `uv.lock`, `migrations/` or `docker-compose*`), and perf on perf
-  paths. It prints what it picked and why, and the report quotes it. The full `make verify` runs only at the
-  owner's word. Chain mode merges on a green `make gate`, perf where the perf paths require it, and no open
-  BLOCKER or MAJOR.
+  touches `tests/conftest.py`, `pyproject.toml`, `uv.lock`, `docker-compose*`, `migrations/env.py`, `alembic.ini`
+  or a migration already on `main`; a new migration runs the migration tests and the slow tests of the code and the
+  tests that name the tables it touches, with the tables their triggers guard (every slow test when none can be
+  read), and every perf test when one is a table the bid transaction uses (B13d)), and perf on perf paths. It
+  prints what it picked and why, and the report quotes it. The full `make verify` runs only at the owner's word.
+  Chain mode merges on a green `make gate`, perf where the perf paths require it, and no open BLOCKER or MAJOR.
 - **Timing is measured by `make perf`, not `make verify`** (B13). A task that touches the bid path
   (`app/modules/bids`, `app/modules/registrations`), the engine (`app/entrypoints/engine.py`,
   `app/modules/lifecycle`), the gateway (`app/entrypoints/gateway.py`, `app/modules/live`), the webhook
   (`app/modules/topups/webhooks.py`, `app/modules/topups/router.py`) or the HTTP stack in front of them
   (`app/entrypoints/api.py` and its middlewares, `app/shared/logging.py`, `app/shared/ratelimit.py`,
-  `app/shared/json_body.py`) runs `make perf AB=main` on AC power on
-  the perf tests the change reaches (`make gate` does, as its last step, after pytest), and the report carries
-  the numbers. A new clock read or deadline in a test (B13a) is marked `perf` (or `load` / `chaos`: B12, run only
+  `app/shared/json_body.py`), or adds a migration on a table the bid transaction uses, runs `make perf AB=main`
+  on AC power on the perf tests the change reaches (`make gate` does, as its last step, after pytest), and the
+  report carries the numbers. A new clock read or deadline in a test (B13a) is marked `perf` (or `load` / `chaos`: B12, run only
   by `make load` / `make chaos`), or is listed in
   `tests/meta/timed_in_verify.py` with its bound and the worst seen under a loaded `make verify`, at least 4× apart:
   `tools/timing_scan.py` finds them, and `DROP_MEASURE_DEADLINES=1 make verify` then
