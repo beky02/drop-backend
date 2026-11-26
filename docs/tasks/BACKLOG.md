@@ -18,10 +18,15 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
 - [ ] **B13b** — review on `a56f898`: concurrency-clock 1 BLOCKER, 4 MAJOR, 4 MINOR, 2 NIT, 1 question (Q3). Fix
   `ffdcb28`, re-read on `ffdcb28`: BLOCKER 1, MAJOR 2 and MAJOR 4 closed; the re-read added 2 MINOR, 1 NIT. Not
   re-read: `013b334` (the re-read's minors: `logging.py`'s perf reach, a perf path with no perf id is red),
-  `dd23943` (CLAUDE.md names `ratelimit.py` and `json_body.py`). MAJOR 3 and MAJOR 5 open, the owner's (§3)
+  `dd23943` (CLAUDE.md names `ratelimit.py` and `json_body.py`). MAJOR 3 and MAJOR 5's `uv.lock` half open, the
+  owner's (§3); MAJOR 5's migration half done by B13d (D2)
 - [ ] **B18a** — reviews on `4957436` (assumed: the report names no commit; the last one before the fixes), per the
   report's table: ledger-money 0 BLOCKER, 0 MAJOR, 4 MINOR; contract-keeper 0, 0, 2; concurrency-clock 0, 0, 1; NITs.
   Fix `3c2ef7b`, not re-read (its static steps, fast tests and 203 slow tests ran green). MINORs 3 and 4 left (§3)
+- [ ] **B13d** — review on `1e37988` (assumed: the report names no commit; the last one before the fixes):
+  concurrency-clock 0 BLOCKER, 7 MAJOR, 3 MINOR. Fixes `b1c2904` (the `tools/` table owners) and `a4a0feb` (M1–M7,
+  m1–m3), not re-read; `make gate` green on `a4a0feb` (fast tests incl. `test_selection.py`, 24 slow tests). m2 half
+  left: [B13e](B13e/spec.md)
 
 ## 2. Waiting on someone outside this repo
 
@@ -62,10 +67,16 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   docstring) — into `docs/runbooks/` with the owner's runbook review (B12 criterion 3 below)
 - [ ] B13b: the owner's calls that hold its merge (report "Reviews", Follow-ups 1; chain mode doesn't merge with a
   MAJOR open): widen the perf paths to the bid transaction's code (drops, wallet, limits, flags, free_tokens, users,
-  `shared/db.py`, outbox, idempotency: concurrency-clock MAJOR 3); a migration or `uv.lock` change runs every perf
-  test (MAJOR 5; [B13d](B13d/spec.md)'s D2 may take it); criterion 3 (B09l took 26.5 min under load 4–8, not ~15):
-  cut the route rule's helper symbols (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or
-  keep them — before the first task that changes that code with no perf path in its diff
+  `shared/db.py`, outbox, idempotency: concurrency-clock MAJOR 3); a `uv.lock` change runs every perf test (MAJOR
+  5's other half); criterion 3 (B09l took 26.5 min under load 4–8, not ~15): cut the route rule's helper symbols
+  (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or keep them ([B13e](B13e/spec.md)'s
+  plan gate can take it) — before the first task that changes that code with no perf path in its diff
+- [x] B13b MAJOR 5, the migration half: a new migration on a table in `BID_TABLES`, an edited applied one, or one
+  `tools/selection.py` can't read runs every perf test — B13b review, B13d D2 — **B13d**
+- [ ] B13d D2's cost, the owner's to revisit: with `BID_TABLES` widened by review M1 (22 tables), nearly every
+  migration on a core table runs every perf test (~15–20 min, `make perf AB=main`, at the owner's yes in chain
+  mode); B16's 0014 (`users`) is the first — B13d report Follow-ups 2 — after B16's gate, before B19's (its
+  `drops.code` migration; assumed the next one on a core table)
 - [ ] B13b: the owner's calls on the perf trigger's minors (report "Reviews", Follow-ups 1): the reconcile's files
   (MINOR 7) and the outbox relay (MINOR 8) as perf paths; changed perf tests and perf helpers run (MINOR 6); a
   cross-session lock in `build/` for verify, gate, perf, load and chaos (Q3); optionally, perf's walk cut at
@@ -138,11 +149,17 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   Decision 3). B16's plan settles the route with `SmsPort`, B16b builds it and rewords its spec line — B17a plan §5
   conflict 12
 
-### B13d
+### B13e
+
+The spec ([B13e](B13e/spec.md)) takes B13d's Follow-ups 1 and 3; these rows go to its plan gate.
 
 - [ ] A finer fallback rule for `pyproject.toml` (a `[tool.*]` table that isn't pytest's runs no slow test), if
   shared ground stays common: five of the last nine merges touched `tests/conftest.py` or `pyproject.toml`, and so
-  would run every slow test — B13b report Follow-ups 5 — the owner's call, B13d's D3; `tools/selection.py`
+  would run every slow test — B13b report Follow-ups 5; the owner left it out of B13d (D3) — the owner's call;
+  `tools/selection.py`
+- [ ] A fixture defined inline in a `conftest.py` (not imported from a helper) isn't walked for routes or tables;
+  trigger links are one level (a trigger's own writes aren't followed) — B13d report Follow-ups 4 (inherited from
+  B13b) — `tools/selection.py`
 
 ### B19
 
@@ -265,17 +282,16 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   polls, and server-side bounds (the join's 50 ms `statement_timeout`, the 2 s `lock_timeout`, rate-limit windows,
   in-flight caps, the rigs' Redis timeouts) aren't scanned; start at the `server` entries — B13a report Follow-ups 1
   (its plan called it "B13b"; that ID went to the change-scoped gate) — no spec yet
-- [ ] `slow` on `tests/integration/test_wallet_wait.py` (10 tests), so `make check` needs no Docker, and a meta test
-  that requires `slow` on every test asking for a DB fixture — B13b report Follow-ups 2 (found in passing) — with
-  B13c (`tests/meta`), B13d if its D3 takes it, or the next task that changes the file
+- [x] `slow` on `tests/integration/test_wallet_wait.py` (10 tests), so `make check` needs no Docker, and a meta test
+  that requires `slow` on every test asking for a DB fixture — B13b report Follow-ups 2 (found in passing) — done:
+  both files (`test_b15_clock_step.py` too) and `tests/meta/test_slow_marks.py` (D3) — **B13d**
 - [ ] The next major contract version removes the free-token fields (`useFreeToken`, `Me.freeTokens`,
   `Wallet.freeTokens`, WS `you.freeTokens`, `AdminDropReport.tokenBids` / `.tokenFaceValueSantim`, `FREE_TOKEN` in
   the enums) and the CSV's `free_tokens` rows (D3 = B) — request 018, B18a report Follow-ups — with that version;
   the `free_tokens` table and `bids.paid_with = 'FREE_TOKEN'` stay as history
-- [x] Tell drop-frontend: its ADR-F10 says joins close when a drop is postponed and "the funding gate (PRD §9) is
-  still checked at the start"; O6 changes both (joins open until the new start, no funding gate from B25: ADR-019,
-  ADR-020), and V5a syncs `resume_cases.csv` with B26 too — B17a plan §5 conflicts 8 and 10 — done: /pm told
-  drop-frontend's PM session (ADR-F10, the `resume_cases.csv` regeneration, 0.13.2), 26 Nov 2026 — **B17a**
+- [ ] `make board` shows a branch with a draft `report.md` as "finished: the owner's merge is next" (B16's report
+  says "DRAFT", its gate and reviews not run, 26 Nov 2026): a report whose Status says DRAFT counts as in progress —
+  B13d's close — `tools/board.py`, with the next task that changes it
 - [ ] Seven specs' Gates still say `make verify` (B16 criterion 4, B16a, B16b, B19, B20, B25, B26): read as
   `make gate` (B13b; the full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 —
   each task's scope
