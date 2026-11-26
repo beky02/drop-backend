@@ -3,8 +3,9 @@
 **Status:** listed from B16c's plan gate (the split, B16c plan §1: the owner, 26 Nov 2026) and B16c's report
 (Follow-ups). Not approved yet: approved at its plan gate.
 **Depends on:** B16c (the O13 rule `core.handles.handle_reason`, `users_handle_lower_uq` in use, 0.13.4's B16d marks)
-**Blocks:** support's revoke before any hosted phone login (ADR-018 Consequences: it bounds a lost number's or a web
-view's refresh token); the M1 order is B16 → B16c → B16a → **B16d** → B16b ([V2 joint plan](../../v2-joint-plan.md) §5)
+**Blocks:** support's revoke before any hosted phone login (ADR-018 Consequences: it bounds a lost number's or a
+web view's refresh token); the M1 order is B16 → B16c → B16a → **B16d** → B16b
+([V2 joint plan](../../v2-joint-plan.md) §5)
 **Read first:** CLAUDE.md (rules 2, 3, 4, 5, 11), `docs/tasks/B16c/plan.md` (§4 the design, §9 conflict 3),
 `docs/tasks/B16c/report.md` (Reviews, Follow-ups), `docs/decisions/ADR-018-phone-login.md` (Consequences, "As
 built"), `contracts/openapi.yaml` 0.13.4 (every `x-task: B16d` mark: `PATCH /me/handle`,
@@ -77,11 +78,12 @@ the public log never changes. Support can end every session of a user at once.
    (`test_no_b16d_mark_left`, as B16c's), the B17 rows C7, C9 and the two C11 codes → `here`, the route xfails
    pass, the bodies checked against the schema (as `test_b16c_responses_match_contract.py`), `tools.contract_drift`
    OK.
-2. The rename (integration): each reason → 422; taken in any case → 409; your exact handle → 409; the first rename
-   right after sign-up → 200; a second within 30 days → 409 with `nextChangeAt`, after 30 days → 200 (windows
-   moved into the past on the rows, never slept; B13a); LIVE and PAUSED → 409 `HANDLE_LOCKED_LIVE`, SCHEDULED,
-   POSTPONED and ended → 200; the key replay returns the stored 200, another body 422; the consent gate 403; the
-   `/me/*` bucket 429; past bids, `bids.handle` and the public log read the same before and after; the audit row.
+2. The rename (integration): each reason → 422; taken in any case → 409; your exact handle → 409; the first
+   rename right after sign-up → 200; a second within 30 days → 409 with `nextChangeAt`, after 30 days → 200
+   (windows moved into the past on the rows, never slept; B13a); LIVE and PAUSED → 409 `HANDLE_LOCKED_LIVE`,
+   SCHEDULED, POSTPONED and ended → 200; the key replay returns the stored 200, another body 422; the consent
+   gate 403; the `/me/*` bucket 429; past bids, `bids.handle` and the public log read the same before and after;
+   the audit row.
 3. Concurrency (forced: a holder connection, `pg_locks`, barriers; B16c's style): the rename against a drop going
    LIVE (go-LIVE first → 409 `HANDLE_LOCKED_LIVE`; the rename first → the go-LIVE waits and the drop goes LIVE
    with the new handle on its registrations); against a join committed between the read and the locks → 503,
@@ -108,8 +110,9 @@ rename, PII), **concurrency-clock** (the rename's lock order against go-LIVE and
 marks, the patch kind). No money moves: no ledger-money.
 
 ## Size
-M (~1.5–2 h + gates): 2 contract operations, 2 `ErrorCode` values and one `Problem` field, no migration, the rename's
-lock design with four forced races, the revoke with two; files in `users`, `auth`, `admin` and a read in `drops`.
+M (~1.5–2 h + gates): 2 contract operations, 2 `ErrorCode` values and one `Problem` field, no migration, the
+rename's lock design with four forced races, the revoke with two; files in `users`, `auth`, `admin` and a read in
+`drops`.
 
 ## Risks
 - The rename's `FOR SHARE` on SCHEDULED drops makes the engine's go-LIVE (and an admin cancel) wait for it: bounded

@@ -1,7 +1,8 @@
 # B16c — Phone login, part 2: the account (sign-up, handles, the rename, support's revoke)
 
 **Status:** listed from B16's plan gate (the split, plan §1: the owner, 26 Nov 2026) and B16's report (Follow-ups,
-Reviews). Not approved yet: approved at its plan gate.
+Reviews). Approved at its plan gate (26 Nov 2026) and split: B16c (this part, built) and B16d (the rename and
+support's revoke); see `plan.md`.
 **Depends on:** B16 (migration 0014, the sign-up token verify issues, `start_session`)
 **Owner's input:** O13's blocked-words list (D1, at the plan gate)
 **Blocks:** a new number finishing the phone login, so `GET /config` `flags.otpLogin` can turn true (drop-frontend
