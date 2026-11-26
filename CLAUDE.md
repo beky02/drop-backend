@@ -37,7 +37,8 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
   (`app/modules/bids`, `app/modules/registrations`), the engine (`app/entrypoints/engine.py`,
   `app/modules/lifecycle`), the gateway (`app/entrypoints/gateway.py`, `app/modules/live`), the webhook
   (`app/modules/topups/webhooks.py`, `app/modules/topups/router.py`) or the HTTP stack in front of them
-  (`app/entrypoints/api.py` and its middlewares, `app/shared/logging.py`) runs `make perf AB=main` on AC power on
+  (`app/entrypoints/api.py` and its middlewares, `app/shared/logging.py`, `app/shared/ratelimit.py`,
+  `app/shared/json_body.py`) runs `make perf AB=main` on AC power on
   the perf tests the change reaches (`make gate` does, as its last step, after pytest), and the report carries
   the numbers. A new clock read or deadline in a test (B13a) is marked `perf` (or `load` / `chaos`: B12, run only
   by `make load` / `make chaos`), or is listed in
