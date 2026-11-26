@@ -5,7 +5,7 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
 
 | Route | What |
 |---|---|
-| `POST /drops/{dropId}/bids` | `{expectedBidNumber, useFreeToken}` (exact) + `Idempotency-Key` → 201 `BidAccepted`, or 409 with the first failing code: `NOT_LIVE`, `TOO_LATE` + `lateByMs`, `ALREADY_LEADING`, `NOT_REGISTERED`, `NO_BIDS_LEFT`, `FEE_CHANGED`, `EXCLUDED`, `ON_BREAK` + `breakUntil`, `INSUFFICIENT_FUNDS` + `shortfallSantim`, `LIMIT_REACHED_DAILY`/`_MONTHLY`. `FLAG_OFF` comes first (pre-check) or at payment. 401/403 (consent), 404, 422, 429, 503. |
+| `POST /drops/{dropId}/bids` | `{expectedBidNumber, useFreeToken?}` (exact; `useFreeToken` ignored since B18a) + `Idempotency-Key` → 201 `BidAccepted`, or 409 with the first failing code: `NOT_LIVE`, `TOO_LATE` + `lateByMs`, `ALREADY_LEADING`, `NOT_REGISTERED`, `NO_BIDS_LEFT`, `FEE_CHANGED`, `EXCLUDED`, `ON_BREAK` + `breakUntil`, `INSUFFICIENT_FUNDS` + `shortfallSantim`, `LIMIT_REACHED_DAILY`/`_MONTHLY`. `FLAG_OFF` comes first (pre-check) or at payment. 401/403 (consent), 404, 422, 429, 503. |
 
 **Before any transaction** (`router.py`, then `service.place_bid`):
 1. `ConsentedUserDep`; the body and the key (422).
@@ -14,9 +14,8 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
 3. `status_cache.FINAL_SEEN`: a drop this process saw CLOSED or later (from a decision under the lock) →
    `NOT_LIVE` without the lock. Only final statuses (`core.bidding.FINAL_STATUSES`) are cached: they never
    change.
-4. The 5 s flag cache: `PAID_BIDDING_ENABLED`, or `FREE_TOKENS_ENABLED` for a token bid → `FLAG_OFF`.
-5. On a pooled connection: `users.bid_identity` (handle, phone mask if opted in) and
-   `free_tokens.count_usable_now` (for the bidder's `you`).
+4. The 5 s flag cache: `PAID_BIDDING_ENABLED` → `FLAG_OFF`, for every bid (B18a: paid bids only, O36).
+5. On a pooled connection: `users.bid_identity` (handle, phone mask if opted in).
 
 **The locked transaction** (`tx()`, `lock_timeout` 2 s). Ten round trips while the drop row is held:
 1. The stored answer for (user, key), with the DB clock as `received_at` → replay it, or 422 for another body.
@@ -29,8 +28,7 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
    how much. Nobody else can hold that registration while the drop is locked, so it never waits.
 4. `core.bidding.check_drop`, `check_member`, then `limits.read_for_bid` (one unlocked read of `user_limits`,
    B04 decision 4) and `BidLimits.check_play(now)`.
-5. Token bid: `FREE_TOKENS_ENABLED` uncached, `free_tokens.use_one` (`SKIP LOCKED`, earliest expiry). None
-   usable → balance.
+5. (Until B18a, a token step: gone. Free tokens are never spent; every bid pays its ladder fee.)
 6. Balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>", now, limits=…, savepoint=False,
    fresh_key=True, wallet_wait_ms=0)`. The drop is held, so the bid never waits for its bidder's wallet (B09c,
    R13 = A): `NOWAIT`, the same one statement. A busy wallet (a top-up landing, a waiting payment credited, a
@@ -46,7 +44,7 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
    pre-check) → `FLAG_OFF`.
 7. `core.clock.new_deadline` + `phase_index`, `core.hashchain.hn` (prev = `last_bid_hash` or `genesis_hash`, or
    `h0` of the frozen terms when the start didn't set it; then stored: plan D6).
-8. `registrations.record_bid` (`bids_used`; `spent_santim` += the fee for BALANCE only: plan D4),
+8. `registrations.record_bid` (`bids_used`; `spent_santim` += the fee),
    `drops.record_bid` (seq, leader, deadline, chain head).
 9. One statement: the `bids` row, the outbox `bid` event (`drop.<id>`) and the bidder's `you` (`user.<id>`), and
    the ACCEPTED attempt with its 201 body. COMMIT.

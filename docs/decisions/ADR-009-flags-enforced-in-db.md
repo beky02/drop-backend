@@ -37,6 +37,8 @@ Rules for the trigger functions: `SET search_path = pg_catalog, pg_temp`, schema
   succeed.
 - `FREE_TOKENS_ENABLED` and `PRIZE_FULFILLMENT_ENABLED` don't move ETB and stay app-enforced. B04 may add
   the same kind of trigger on `free_tokens` / `bids` (`paid_with = 'FREE_TOKEN'`) if it wants parity.
+  (Superseded for `FREE_TOKENS_ENABLED`: the 21 Nov amendment gates token bids in the database, and the
+  26 Nov amendment locks the flag OFF.)
 
 ## Amendment: `ADMIN_ADJUSTMENT` needs an approval (21 Nov 2026) · implemented in B07 (migration 0005, ADR-013)
 Settles decision 1 in `docs/tasks/B04/report.md` (money review MEDIUM). `ADMIN_ADJUSTMENT` stays outside the
@@ -62,3 +64,21 @@ the 0002 trigger already gates. `PRIZE_FULFILLMENT_ENABLED` stays app-enforced.
 ## Amendment: no returns to telebirr (22 Nov 2026, B09g, ADR-016)
 The list above no longer has `RETURN_TO_TELEBIRR_DEBIT` or `RETURN_REVERSAL`: migration 0008 refuses both,
 whatever the flags. "Users must always be able to get money back" now means into the DROP balance.
+
+## Amendment: `FREE_TOKENS_ENABLED` is locked OFF (26 Nov 2026, B18a, O36)
+The owner removed free bids for good (`docs/v2-joint-plan.md` O36, drop-frontend's ADR-F09, request 018): every
+bid is paid from the balance. B18a's gate (D1 = A, D2 = A, D4 = A) settles what "can't be turned on" means, since
+no admin flags route exists:
+
+- Migration 0013 sets the row OFF, then adds `feature_flags_free_tokens_locked`: `CHECK (key <>
+  'FREE_TOKENS_ENABLED' OR NOT enabled)`. Any UPDATE or upsert that turns it on fails, the migrator's too;
+  lifting the CHECK is a schema change by the table's owner (a new migration, the owner's decision), never a flag
+  switch. The row stays, so 0004's `bids_free_token_flag` (never
+  edited: an applied migration) keeps refusing every `FREE_TOKEN` bid, fail closed.
+- The same migration voids every unused token (`voided_reason = 'PAID_BIDS_ONLY'`, 018 item 1). Used tokens and
+  their bids keep their history; `bids` and `ledger_entries` are untouched.
+- No code reads the flag (`FlagKey` has no such key) or grants, spends or gives back a token: the grant job, the
+  bid path's token branch and the cancel's give-back are deleted. `tools/dev_flags.py` refuses the key, so
+  `make flags-on` switches the other three.
+- The token fields stay in contract 0.13.2, deprecated, with the values they always carry (`freeTokens`,
+  `tokenBids`, `tokenFaceValueSantim` 0; `paidWith` BALANCE), until a later major version.

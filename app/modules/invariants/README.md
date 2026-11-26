@@ -24,10 +24,10 @@ nightly"). **Task:** B03.
 | `audit_hash_chain` | error | `audit_log` chain verifies (`audit.verify_chain`) |
 | `award_missing` | error | B07: AWARDED / FULFILLED / FORFEITED drops have their award, nothing else has one; NO_WINNER had no bids |
 | `close_time_wrong` | error | B07: a finished drop has `closed_at = deadline_at` (and its award agrees) |
-| `cancel_refund_missing` | error | B07: a CANCELLED drop refunded every BID_DEBIT, REFUNDED every registration, gave back every token bid's token |
+| `cancel_refund_missing` | error | B07: a CANCELLED drop refunded every BID_DEBIT and REFUNDED every registration (B18a: a token bid, history only, is owed no token back) |
 | `postpone_refund_missing` | error | B07: a POSTPONED drop REFUNDED every registration and has no bids |
 | `refund_without_cancel` | error | B07: a DROP_CANCEL_REFUND only for a CANCELLED drop, an ENTRY_FEE_REFUND only for a CANCELLED or POSTPONED one (the drop found through the refunded debit) |
-| `restored_token_link` | error | B07: a restored token replaces its owner's FREE_TOKEN bid in a CANCELLED drop |
+| `restored_token_link` | error | B07: a restored token replaces its owner's FREE_TOKEN bid in a CANCELLED drop (history: B18a restores none) |
 | `admin_adjustment_unapproved` | error | B07: every ADMIN_ADJUSTMENT has its APPROVED two-admin approval for the same user and signed amount (rows from before 0005 or written with its trigger off) |
 | `topup_credit_missing` | error | B09: a PAID top-up was credited exactly, or waits for room (WAITING) and wasn't credited; no other credit |
 | `paid_without_evidence` | error | B09: PAID rests on a verified `payment_events` row of that order (notify or query) that reported PAID for that amount |

@@ -25,7 +25,7 @@ from app.modules.bids import repo as bids_repo
 from app.modules.invariants.interface import check_all
 from app.shared.db import LOCK_TIMEOUT_SQLSTATE, create_engine, db_now_ms, snapshot, sqlstate_of, tx
 from tests._api import ApiRig, start_api, stop_api
-from tests._bidders import grant_tokens, live_drop, make_bidders, post_bid, register
+from tests._bidders import live_drop, make_bidders, post_bid, register
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
 
@@ -34,7 +34,7 @@ pytestmark = pytest.mark.slow
 
 @pytest.fixture
 async def rig(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> AsyncIterator[ApiRig]:
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
     engine = create_engine(clean_db.app, pool_size=30, max_overflow=0)
     api, lifespan = await start_api(
         engine,
@@ -269,25 +269,6 @@ async def test_same_key_two_drops_concurrent_one_bid(rig: ApiRig, side: AsyncEng
             await conn.execute(text("SELECT count(*) FROM ledger_entries WHERE type = 'BID_DEBIT'"))
         ).scalar_one()
     assert n_debits == 1
-
-
-async def test_two_token_bids_one_token(rig: ApiRig, side: AsyncEngine) -> None:
-    """Two token bids at once with one token: one uses it, the other pays from the balance (never both the
-    token, never neither). This shows the outcome, not `SKIP LOCKED` itself: a plain `FOR UPDATE` would end
-    the same way after a wait."""
-    d1, d2 = await live_drop(rig.engine), await live_drop(rig.engine)
-    (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, d1, 1)
-    async with tx(rig.engine) as conn:
-        await register(conn, d2, a.user_id, 0, await db_now_ms(conn))
-    await grant_tokens(rig.engine, a.user_id, 1)
-    async with side.connect() as holder:
-        await _hold_drops(holder, [d1, d2])
-        tasks = [asyncio.create_task(post_bid(rig.client, a, d, 1, use_free_token=True)) for d in (d1, d2)]
-        await _wait_for_waiters(side, 2)
-        await holder.rollback()
-    responses = await asyncio.gather(*tasks)
-    assert [r.status_code for r in responses] == [201, 201]
-    assert sorted(r.json()["paidWith"] for r in responses) == ["BALANCE", "FREE_TOKEN"]
 
 
 async def test_many_bidders_one_drop_seq_contiguous(rig: ApiRig, readonly_engine: AsyncEngine) -> None:

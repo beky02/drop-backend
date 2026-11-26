@@ -3,7 +3,8 @@
 - `bid_attempts`: the stored answer (request hash, status, body) is all or nothing; an accepted attempt
   answered 201 and a rejected one didn't; the table is still append-only.
 - `bids_free_token_flag`: a FREE_TOKEN bid needs `FREE_TOKENS_ENABLED` (ADR-009 amendment), checked by the
-  database, whatever the app read.
+  database, whatever the app read. Since B18a (migration 0013) that flag can never be ON, so every FREE_TOKEN
+  bid is refused, as the app role and as the migrator.
 """
 
 from __future__ import annotations
@@ -15,12 +16,12 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.shared.db import FLAG_OFF_SQLSTATE, db_now_ms, sqlstate_of, tx
 from app.shared.ids import uuid7
-from tests._db import DbUrls, insert_user, set_test_flags
+from tests._db import insert_user
 from tests._drops import insert_drop, insert_product
 
 pytestmark = pytest.mark.slow
@@ -137,9 +138,14 @@ async def test_free_token_bid_refused_while_flag_off(app_engine: AsyncEngine) ->
     assert sqlstate_of(err.value) == FLAG_OFF_SQLSTATE
 
 
-async def test_free_token_bid_allowed_when_flag_on(app_engine: AsyncEngine, clean_db: DbUrls) -> None:
-    await set_test_flags(clean_db, FREE_TOKENS_ENABLED=True)
-    async with tx(app_engine) as conn:
-        await _token_bid(conn)
-        count = (await conn.execute(text("SELECT count(*) FROM bids"))).scalar_one()
-    assert count == 1
+async def test_free_token_bid_always_refused(migrator_engine: AsyncEngine) -> None:
+    """B18a criterion 2: the flag can't be turned on (0013), so not even the migrator inserts a token bid."""
+    with pytest.raises(IntegrityError, match="feature_flags_free_tokens_locked"):
+        async with migrator_engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE feature_flags SET enabled = true WHERE key = 'FREE_TOKENS_ENABLED'")
+            )
+    with pytest.raises(DBAPIError) as err:
+        async with migrator_engine.begin() as conn:
+            await _token_bid(conn)
+    assert sqlstate_of(err.value) == FLAG_OFF_SQLSTATE

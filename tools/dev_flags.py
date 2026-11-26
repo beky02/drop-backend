@@ -20,13 +20,14 @@ from app.shared.config import get_settings
 from app.shared.db import create_engine
 
 ALLOWED_ENVS: Final = frozenset({"dev", "test"})
+# B18a: `FREE_TOKENS_ENABLED` is locked OFF in the database (migration 0013, O36): not switchable
 FLAG_KEYS: Final = (
     "TOPUP_ENABLED",
     "PAID_BIDDING_ENABLED",
-    "FREE_TOKENS_ENABLED",
     "PRIZE_FULFILLMENT_ENABLED",
 )
 PAID_FLAGS: Final = ("TOPUP_ENABLED", "PAID_BIDDING_ENABLED")
+LOCKED_OFF: Final = "FREE_TOKENS_ENABLED"
 DEV_CLEARANCE: Final = "dev-only"
 
 
@@ -34,6 +35,8 @@ async def set_flags(migrator: AsyncEngine, flags: Mapping[str, bool], *, env: st
     """Set each flag in `flags` (upsert) as the migrator. Refuses unless both envs are dev/test."""
     if env not in ALLOWED_ENVS:
         raise RuntimeError(f"dev_flags refuses to run with DROP_ENV={env!r} (allowed: dev, test)")
+    if LOCKED_OFF in flags:
+        raise ValueError(f"{LOCKED_OFF} is locked OFF for good (B18a, O36: paid bids only)")
     unknown = set(flags) - set(FLAG_KEYS)
     if unknown:
         raise ValueError(f"unknown flags: {sorted(unknown)}")
@@ -56,7 +59,7 @@ async def set_flags(migrator: AsyncEngine, flags: Mapping[str, bool], *, env: st
 async def _main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("state", choices=["on", "off"])
-    parser.add_argument("flags", nargs="*", help=f"any of {', '.join(FLAG_KEYS)} (default: all four)")
+    parser.add_argument("flags", nargs="*", help=f"any of {', '.join(FLAG_KEYS)} (default: all three)")
     args = parser.parse_args()
     settings = get_settings()
     keys = args.flags or list(FLAG_KEYS)

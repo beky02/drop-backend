@@ -43,7 +43,7 @@ SHORT = ((0, 2),)  # a 2 s reset: a drop closes soon after its last bid
 
 @pytest.fixture
 async def rig(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> AsyncIterator[ApiRig]:
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
     engine = create_engine(clean_db.app, pool_size=10, max_overflow=0)
     api, lifespan = await start_api(
         engine,

@@ -2,7 +2,7 @@
 
 2026-11-18 · Bereket · Telebirr mini-app · Status: Draft for review
 
-> **Status note (19 Nov 2026):** the design review (TDD §0) introduced an **ETB 10 entry fee**, a **one-tap bid button**, a **practice drop**, and **prize claim by phone call**. These are not yet reflected below. Until this PRD is updated, follow TDD v1.2 §0 for these points (now in v1.3). **22 Nov 2026:** there are no returns to telebirr (ADR-016); this PRD says so below. The entry fee is configurable per drop (`entry_fee_santim`, 0 = free), so both versions can be built.
+> **Status note (19 Nov 2026):** the design review (TDD §0) introduced an **ETB 10 entry fee**, a **one-tap bid button**, a **practice drop**, and **prize claim by phone call**. These are not yet reflected below. Until this PRD is updated, follow TDD v1.2 §0 for these points (now in v1.3). **22 Nov 2026:** there are no returns to telebirr (ADR-016); this PRD says so below. The entry fee is configurable per drop (`entry_fee_santim`, 0 = free), so both versions can be built. **26 Nov 2026:** paid bids only (O36, ADR-F09, request 018): there are no free bid tokens, in any phase; every bid is paid from the DROP balance. Where a section below mentions free tokens (§1.1, §4.6, §6, §7.3, §10.1, §11.2), this wins.
 
 ## 1. Product summary
 

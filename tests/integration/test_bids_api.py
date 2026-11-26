@@ -22,10 +22,12 @@ from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.hashchain import h0, hn, iso_ms
 from app.core.limits import DEFAULT_DAILY_LIMIT_SANTIM
 from app.core.money import Santim
+from app.modules.bids.service import BidCommand, place_bid
 from app.modules.flags.interface import clear_cache as clear_flag_cache
 from app.modules.invariants.interface import check_all
 from app.modules.wallet.interface import LedgerType, RefType, credit
 from app.shared.db import db_now_ms, snapshot, tx
+from app.shared.idempotency import request_hash
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import (
     Bidder,
@@ -56,7 +58,7 @@ FAST_LIMITS: dict[str, Any] = {"rate_limit_bid_interval_ms": 1, "rate_limit_bid_
 async def rig(
     app_engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str
 ) -> AsyncIterator[ApiRig]:
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
     api, lifespan = await start_api(app_engine, telebirr_keys, clean_db, redis_url, **FAST_LIMITS)
     try:
         yield api
@@ -427,28 +429,22 @@ async def test_paid_bid_flag_off_409_precheck(rig: ApiRig, clean_db: DbUrls) -> 
     assert attempt.reason == "FLAG_OFF"
 
 
-async def test_token_bid_flag_off_409(rig: ApiRig, clean_db: DbUrls) -> None:
-    """Free tokens OFF: a token bid is refused, never silently paid from the balance (plan D5)."""
+@pytest.mark.parametrize("use_free_token", [True, False, None])
+async def test_paid_flag_off_refuses_every_bid(
+    rig: ApiRig, clean_db: DbUrls, use_free_token: bool | None
+) -> None:
+    """B18a criterion 2: paid bidding OFF refuses every bid, whatever `useFreeToken` says, even for a user who
+    holds a token row: FLAG_OFF, nothing written but the attempt (and never paid from a token)."""
     drop = await live_drop(rig.engine)
     (a,) = await _bidders(rig, drop, 1)
     await grant_tokens(rig.engine, a.user_id)
-    await set_test_flags(clean_db, FREE_TOKENS_ENABLED=False)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=False)
     clear_flag_cache()
     before = await snapshot_counts(rig.engine, without=("attempts",))
-    _problem(await post_bid(rig.client, a, drop, 1, use_free_token=True), "FLAG_OFF")
+    _problem(await post_bid(rig.client, a, drop, 1, use_free_token=use_free_token), "FLAG_OFF")
     assert await snapshot_counts(rig.engine, without=("attempts",)) == before
-
-
-async def test_token_flag_off_after_precheck_never_charges_money(rig: ApiRig, clean_db: DbUrls) -> None:
-    drop = await live_drop(rig.engine)
-    (a,) = await _bidders(rig, drop, 1)
-    clear_flag_cache()
-    assert (await post_bid(rig.client, a, drop, 1, use_free_token=True)).status_code == 201  # warms the cache
-    (b,) = await _bidders(rig, drop, 1)
-    await set_test_flags(clean_db, FREE_TOKENS_ENABLED=False)  # the 5 s cache still says ON
-    before = await snapshot_counts(rig.engine, without=("attempts",))
-    _problem(await post_bid(rig.client, b, drop, 1, use_free_token=True), "FLAG_OFF")
-    assert await snapshot_counts(rig.engine, without=("attempts",)) == before
+    (attempt,) = await _attempts(rig, a.user_id)
+    assert attempt.reason == "FLAG_OFF"
 
 
 async def test_flag_off_between_precheck_and_debit_db_refuses(rig: ApiRig, clean_db: DbUrls) -> None:
@@ -477,8 +473,7 @@ async def test_unknown_or_draft_drop_404(rig: ApiRig) -> None:
 
 @pytest.mark.parametrize(
     "body",
-    [
-        {"expectedBidNumber": 1},
+    [  # B18a: `{"expectedBidNumber": 1}` alone is a valid body now (test_use_free_token_is_ignored[None])
         {"useFreeToken": False},
         {"expectedBidNumber": "1", "useFreeToken": False},
         {"expectedBidNumber": 1.0, "useFreeToken": False},
@@ -555,8 +550,43 @@ async def test_same_key_different_body_422(rig: ApiRig) -> None:
     (a,) = await _bidders(rig, drop, 1)
     key = uuid.uuid4()
     assert (await post_bid(rig.client, a, drop, 1, key=key)).status_code == 201
-    resp = await post_bid(rig.client, a, drop, 1, key=key, use_free_token=True)
+    resp = await post_bid(rig.client, a, drop, 2, key=key)
     assert resp.status_code == 422 and resp.json()["code"] == "VALIDATION"
+
+
+async def test_use_free_token_does_not_change_the_request(rig: ApiRig) -> None:
+    """B18a: `useFreeToken` is ignored, so true, false and absent with one key are one request: a replay."""
+    drop = await live_drop(rig.engine)
+    (a,) = await _bidders(rig, drop, 1)
+    key = uuid.uuid4()
+    first = await post_bid(rig.client, a, drop, 1, key=key, use_free_token=None)
+    assert first.status_code == 201, first.text
+    for sent in (True, False):
+        again = await post_bid(rig.client, a, drop, 1, key=key, use_free_token=sent)
+        assert (again.status_code, again.json()) == (201, first.json())
+    assert (await _one(rig, drop, "SELECT count(*) AS n FROM bids WHERE drop_id = :d")).n == 1
+
+
+async def test_a_key_stored_before_0_13_2_with_true_still_replays(rig: ApiRig) -> None:
+    """Rule 5 across the deploy (B18a reviews): before 0.13.2 an attempt with `useFreeToken: true` was hashed
+    as sent. Its retry with the same key and body replays the stored answer, never a 422."""
+    drop = await live_drop(rig.engine)
+    (a,) = await _bidders(rig, drop, 1)
+    key = str(uuid.uuid4())
+    as_sent = request_hash("POST", f"/drops/{drop}/bids", {"expectedBidNumber": 1, "useFreeToken": True})
+    old = BidCommand(
+        user_id=a.user_id,
+        drop_id=drop,
+        key=key,
+        expected_bid_number=1,
+        use_free_token=True,
+        request_hash=as_sent,  # what 0.13.1 stored
+    )
+    first = await place_bid(rig.engine, old, may_retry=None)
+    assert first.status_code == 201, first.body
+    again = await post_bid(rig.client, a, drop, 1, key=key, use_free_token=True)
+    assert (again.status_code, again.json()) == (201, first.body)
+    assert (await post_bid(rig.client, a, drop, 1, key=key, use_free_token=False)).status_code == 422
 
 
 async def test_same_key_other_drop_422(rig: ApiRig) -> None:
@@ -588,50 +618,48 @@ async def test_rejection_recorded_with_reason_and_times(rig: ApiRig) -> None:
     assert attempt.received_at <= attempt.decided_at
 
 
-# ------------------------------------------------------------------ free tokens
-async def test_free_token_bid(rig: ApiRig) -> None:
+# ------------------------------------------------------------------ paid bids only (B18a)
+@pytest.mark.parametrize("use_free_token", [True, False, None])
+async def test_use_free_token_is_ignored(rig: ApiRig, use_free_token: bool | None) -> None:
+    """B18a criterion 1: true, false or absent, a bid is a paid bid: one BID_DEBIT of the ladder fee,
+    `paidWith: BALANCE`, the spend counters charged. A user holding unused token rows pays all the same, and
+    the rows are untouched. The attempt records what the client sent (`client_meta`), nothing reads it."""
     drop = await live_drop(rig.engine, entry_fee_santim=1000)
     (a,) = await _bidders(rig, drop, 1, entry_fee_santim=1000)
-    later = await grant_tokens(rig.engine, a.user_id, 1, expires_in=timedelta(days=20))
-    sooner = await grant_tokens(rig.engine, a.user_id, 1, expires_in=timedelta(days=2))
+    tokens = await grant_tokens(rig.engine, a.user_id, 2)
     wallet = await _wallet(rig, a.user_id)
     counters = await _one(
         rig, drop, "SELECT sum(spent_santim) AS s FROM spend_counters WHERE user_id = :u", u=a.user_id
     )
-    resp = await post_bid(rig.client, a, drop, 1, use_free_token=True)
+    resp = await post_bid(rig.client, a, drop, 1, use_free_token=use_free_token)
     assert resp.status_code == 201, resp.text
     body = resp.json()
-    assert body["paidWith"] == "FREE_TOKEN" and body["feeSantim"] == LADDER[0]
-    assert (
-        body["balanceAfterSantim"] == wallet[0] and await _wallet(rig, a.user_id) == wallet
-    )  # no money moved
+    assert body["paidWith"] == "BALANCE" and body["feeSantim"] == LADDER[0]
+    assert body["balanceAfterSantim"] == wallet[0] - LADDER[0] == (await _wallet(rig, a.user_id))[0]
     after = await _one(
         rig, drop, "SELECT sum(spent_santim) AS s FROM spend_counters WHERE user_id = :u", u=a.user_id
     )
-    assert after.s == counters.s  # tokens don't count toward the limits (plan D4)
+    assert after.s == counters.s + 2 * LADDER[0]  # today's and this month's counter
     bid = await _one(rig, drop, "SELECT * FROM bids WHERE drop_id = :d")
-    assert bid.paid_with == "FREE_TOKEN" and bid.ledger_entry_id is None and bid.free_token_id == sooner[0]
-    token = await _one(rig, drop, "SELECT used_bid_id, used_at FROM free_tokens WHERE id = :t", t=sooner[0])
-    assert token.used_bid_id == bid.id and token.used_at == bid.accepted_at
+    assert bid.paid_with == "BALANCE" and bid.ledger_entry_id is not None and bid.free_token_id is None
+    debit = await _one(
+        rig, drop, "SELECT type, amount_santim FROM ledger_entries WHERE id = :l", l=bid.ledger_entry_id
+    )
+    assert (debit.type, debit.amount_santim) == ("BID_DEBIT", -LADDER[0])
     reg = await _one(rig, drop, "SELECT bids_used, spent_santim FROM registrations WHERE drop_id = :d")
-    assert (reg.bids_used, reg.spent_santim) == (1, 0)
-    unused = await _one(rig, drop, "SELECT used_at FROM free_tokens WHERE id = :t", t=later[0])
-    assert unused.used_at is None  # the later-expiring token is still there
+    assert (reg.bids_used, reg.spent_santim) == (1, LADDER[0])
+    untouched = await _one(
+        rig,
+        drop,
+        "SELECT count(*) AS n FROM free_tokens WHERE id = ANY(:t) AND used_at IS NULL "
+        "AND used_bid_id IS NULL",
+        t=tokens,
+    )
+    assert untouched.n == 2
+    (attempt,) = await _attempts(rig, a.user_id)
+    assert attempt.client_meta == ({} if use_free_token is None else {"useFreeToken": use_free_token})
     async with snapshot(rig.engine) as conn:
         assert await check_all(conn) == []
-
-
-async def test_token_fallback_needs_paid_bidding_flag_off(rig: ApiRig, clean_db: DbUrls) -> None:
-    """Tokens ON, paid bidding OFF, no usable token: FLAG_OFF (not INSUFFICIENT_FUNDS); nothing written."""
-    drop = await live_drop(rig.engine)
-    (a,) = await _bidders(rig, drop, 1, balance_santim=0)
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=False)
-    clear_flag_cache()
-    before = await snapshot_counts(rig.engine, without=("attempts",))
-    _problem(await post_bid(rig.client, a, drop, 1, use_free_token=True), "FLAG_OFF")
-    assert await snapshot_counts(rig.engine, without=("attempts",)) == before
-    await grant_tokens(rig.engine, a.user_id)  # with a token it still works: tokens move no money
-    assert (await post_bid(rig.client, a, drop, 1, use_free_token=True)).json()["paidWith"] == "FREE_TOKEN"
 
 
 async def test_flag_off_is_checked_before_the_status_cache(rig: ApiRig, clean_db: DbUrls) -> None:
@@ -642,18 +670,6 @@ async def test_flag_off_is_checked_before_the_status_cache(rig: ApiRig, clean_db
     await set_test_flags(clean_db, PAID_BIDDING_ENABLED=False)
     clear_flag_cache()
     _problem(await post_bid(rig.client, a, drop, 1), "FLAG_OFF")
-
-
-async def test_token_requested_none_usable_falls_back_to_balance(rig: ApiRig) -> None:
-    drop = await live_drop(rig.engine)
-    (a,) = await _bidders(rig, drop, 1)
-    expired = await grant_tokens(rig.engine, a.user_id, 1, expires_in=timedelta(days=-2))
-    voided = await grant_tokens(rig.engine, a.user_id, 1)
-    await _set_drop(rig, drop, "UPDATE free_tokens SET voided_reason = 'test' WHERE id = :t", t=voided[0])
-    body = (await post_bid(rig.client, a, drop, 1, use_free_token=True)).json()
-    assert body["paidWith"] == "BALANCE"
-    for t in (expired[0], voided[0]):
-        assert (await _one(rig, drop, "SELECT used_at FROM free_tokens WHERE id = :t", t=t)).used_at is None
 
 
 # ------------------------------------------------------------------ hash chain, events

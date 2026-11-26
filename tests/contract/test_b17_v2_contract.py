@@ -162,7 +162,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_ws("postponed", "postponedFromStartAt"), "B25", "ws"),
         _pending(("$defs", "postponed"), "B25", "ws"),
     ],
-    "C27": [_pending(_ws("you", "freeTokens"), "B18a", "ws"), _new(_ws("you", "maxBids"), "B20", "ws")],
+    "C27": [_here(_ws("you", "freeTokens"), "ws"), _new(_ws("you", "maxBids"), "B20", "ws")],  # B18a: 0.13.2
     "C28": [_pending((), "B21"), _pending(_op(BIDS, "post"), "B21")],
     "C29": [
         _new(_op(BIDS, "get", "parameters", "order"), "B19"),
@@ -266,12 +266,12 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _pending(_op("/me/limits", "put"), "B20"),
         _pending(_op("/me/break", "post"), "B20"),
     ],
-    "C45": [
-        _pending(_prop("BidRequest", "useFreeToken"), "B18a"),
-        _pending(_prop("Me", "freeTokens"), "B18a"),
-        _pending(_prop("Wallet", "freeTokens"), "B18a"),
-        _pending(_prop("BidAccepted", "paidWith"), "B18a"),
-        _pending(_prop("AdminDropReport", "tokenBids"), "B18a"),
+    "C45": [  # built by B18a (0.13.2): deprecated, fixed values, no marks
+        _here(_prop("BidRequest", "useFreeToken")),
+        _here(_prop("Me", "freeTokens")),
+        _here(_prop("Wallet", "freeTokens")),
+        _here(_prop("BidAccepted", "paidWith")),
+        _here(_prop("AdminDropReport", "tokenBids")),
     ],
     "C46": [],  # the CHANGELOG's breaking list: test_changelog_names_every_breaking_item
     "C47": [],  # the CHANGELOG: the three test_changelog_* tests

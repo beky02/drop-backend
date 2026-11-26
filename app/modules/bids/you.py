@@ -22,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.core.fees import next_fee
 from app.core.hashchain import iso_ms
 from app.core.money import Santim
-from app.modules.free_tokens.interface import count_usable
 from app.modules.limits.interface import limits_view
 from app.modules.registrations.interface import member_state
 from app.modules.wallet.interface import get_balance
@@ -37,7 +36,6 @@ def bidder_you(
     bids_used: int,
     bid_fees_santim: Santim,
     balance_santim: int,
-    free_tokens: int,
     today_spent_santim: Santim,
     daily_limit_santim: Santim,
     month_spent_santim: Santim,
@@ -56,7 +54,7 @@ def bidder_you(
         "nextBidNumber": None if fee is None else bids_used + 1,
         "nextFeeSantim": None if fee is None else int(fee),
         "balanceSantim": int(balance_santim),
-        "freeTokens": max(0, free_tokens),
+        "freeTokens": 0,  # deprecated, always 0 (B18a: paid bids only)
         "isLeader": True,
         "todaySpentSantim": int(today_spent_santim),
         "dailyLimitSantim": int(daily_limit_santim),
@@ -76,7 +74,7 @@ async def you_payload(
     seq: int,
     now: datetime,
 ) -> dict[str, Any]:
-    """`now` is the DB clock (counters are per Addis day/month; tokens expire)."""
+    """`now` is the DB clock (counters are per Addis day/month)."""
     state = await member_state(conn, drop_id, user_id, ladder)
     view = await limits_view(conn, user_id, now)
     return {
@@ -90,7 +88,7 @@ async def you_payload(
         "nextBidNumber": state.next_bid_number,
         "nextFeeSantim": None if state.next_fee_santim is None else int(state.next_fee_santim),
         "balanceSantim": int(await get_balance(conn, user_id)),
-        "freeTokens": await count_usable(conn, user_id, now),
+        "freeTokens": 0,  # deprecated, always 0 (B18a: paid bids only)
         "isLeader": leader_user_id == user_id,
         "todaySpentSantim": int(view.today_spent_santim),
         "dailyLimitSantim": int(view.limits.daily),

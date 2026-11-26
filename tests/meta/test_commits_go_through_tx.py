@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[2]
 CALL = re.compile(r"\.commit\(\)|\.begin\(\)|AUTOCOMMIT")
 ALLOWED = {
     ("app/entrypoints/engine.py", ".commit()"): "the engine's leader-lock session, not a request",
-    ("app/entrypoints/worker.py", ".commit()"): "the worker's lock session, not a request",
     ("app/modules/notifications/service.py", ".begin()"): "the notification worker's cursor, not a request",
     ("app/modules/topups/webhooks.py", "AUTOCOMMIT"): "one read outside any transaction (`_peek`)",
 }

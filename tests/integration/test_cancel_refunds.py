@@ -1,5 +1,6 @@
-"""B07 criterion 4 and the cancel's money: a cancel refunds every entry fee and bid fee, gives used free
-tokens back, and the invariants hold (TDD §5.3, PRD §4.6; plan D4–D6, D14).
+"""B07 criterion 4 and the cancel's money: a cancel refunds every entry fee and bid fee, and the invariants
+hold (TDD §5.3, PRD §4.6; plan D4–D6, D14). B18a: every bid is paid (`useFreeToken` is ignored), and a cancel
+gives no token back (paid bids only, O36).
 
 Bidders are users made in the DB (with sessions and tokens); they join and bid through the real API, so every
 debit is booked the way production books it. The cancel goes through the two-admin admin API.
@@ -40,7 +41,7 @@ FUNDS = 50_000
 
 @pytest.fixture
 async def rig(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> AsyncIterator[ApiRig]:
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
     engine = create_engine(clean_db.app, pool_size=20, max_overflow=0)
     api, lifespan = await start_api(
         engine,
@@ -118,7 +119,7 @@ _REFUNDS = (
 async def _bid_round(
     rig: ApiRig, drop: uuid.UUID, bidders: list[Bidder], n: int, seed: int
 ) -> dict[str, int]:
-    """`n` bids from random bidders (never the leader), about 20 % asking for a free token."""
+    """`n` bids from random bidders (never the leader), about 20 % sending `useFreeToken: true` (ignored)."""
     rng = random.Random(seed)  # noqa: S311 - test data, not security
     used = dict.fromkeys((b.user_id for b in bidders), 0)
     leader: uuid.UUID | None = None
@@ -138,21 +139,20 @@ async def test_cancel_live_drop_50_bidders_refunds_everything(rig: ApiRig) -> No
     drop = await _scheduled(rig.engine)
     bidders = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 50, balance_santim=FUNDS)
     users = [b.user_id for b in bidders]
-    for b in bidders[:15]:  # a few hold a free token for their token bids
+    for b in bidders[:15]:  # a few hold token rows from before B18a: never spent, never given back
         await grant_tokens(rig.engine, b.user_id, 2)
     for b in bidders:
         await _join(rig, b, drop)
     await _start_now(rig, drop)
     paid = await _bid_round(rig, drop, bidders, 150, seed=4)
-    assert paid["FREE_TOKEN"] > 0 and paid["BALANCE"] > 0
+    assert paid == {"BALANCE": 150, "FREE_TOKEN": 0}  # B18a: every bid is paid
     collected = await _fees_collected(rig, drop)
     debits = await _scalar(rig.engine, _DEBITS, d=drop)
-    assert collected == debits > 50 * ENTRY  # entries + balance bid fees (token bids move no money)
+    assert collected == debits > 50 * ENTRY  # entries + every bid fee
     tokens_before = await _scalar(
-        rig.engine,
-        "SELECT count(*) FROM free_tokens WHERE user_id = ANY(:u) AND used_at IS NULL",
-        u=users,
+        rig.engine, "SELECT count(*) FROM free_tokens WHERE user_id = ANY(:u) AND used_at IS NULL", u=users
     )
+    assert tokens_before == 30
 
     asked = await rig.command(drop, "cancel", reason="the supplier could not deliver", sub=ADMIN_A)
     assert asked.status_code == 202, asked.text
@@ -193,18 +193,11 @@ async def test_cancel_live_drop_50_bidders_refunds_everything(rig: ApiRig) -> No
         u=users,
     )
     assert spent == 0  # plan D4: the limit room is back
-    restored = await _scalar(
-        rig.engine,
-        "SELECT count(*) FROM free_tokens t JOIN bids b ON b.id = t.restores_bid_id "
-        "WHERE b.drop_id = :d AND b.paid_with = 'FREE_TOKEN' AND t.user_id = b.user_id AND t.used_at IS NULL "
-        "AND t.grant_day IS NULL AND t.expires_at > clock_timestamp() + interval '29 days'",
-        d=drop,
-    )
-    assert restored == paid["FREE_TOKEN"]
     tokens_after = await _scalar(
         rig.engine, "SELECT count(*) FROM free_tokens WHERE user_id = ANY(:u) AND used_at IS NULL", u=users
     )
-    assert tokens_after == tokens_before + paid["FREE_TOKEN"]
+    restored = await _scalar(rig.engine, "SELECT count(*) FROM free_tokens WHERE restores_bid_id IS NOT NULL")
+    assert (tokens_after, restored) == (tokens_before, 0)  # B18a: none used, none given back
     async with rig.engine.connect() as conn:
         regs = {
             (r.status, int(r.bids_used) > 0 or r.spent_santim == 0)
@@ -236,7 +229,7 @@ async def test_cancel_live_drop_50_bidders_refunds_everything(rig: ApiRig) -> No
     }
     assert audit.actor_id == ADMIN_B and audit.data["requestedBy"] == str(ADMIN_A)
     assert audit.data["refunds"] == 50 + paid["BALANCE"] and audit.data["refundedSantim"] == refunds
-    assert audit.data["tokensRestored"] == paid["FREE_TOKEN"]
+    assert "tokensRestored" not in audit.data and audit.data["tokenBidsSkipped"] == 0  # B18a: no token back
     async with snapshot(rig.engine) as conn:
         assert await check_all(conn) == []
 
@@ -309,24 +302,62 @@ async def test_cancel_paused_drop(rig: ApiRig) -> None:
         assert await check_all(conn) == []
 
 
-async def test_restored_tokens_ignore_the_3_held_cap(rig: ApiRig) -> None:
-    """Plan D5: a restored token gives back what the user had, even if they hold 3 already."""
-    drop = await _scheduled(rig.engine, entry=0)
-    a, b = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 2, balance_santim=FUNDS)
-    await grant_tokens(rig.engine, a.user_id, 1)
-    for x in (a, b):
-        await _join(rig, x, drop)
+async def _history_token_bid(admin_url: str, drop: uuid.UUID, user: uuid.UUID, token: uuid.UUID) -> uuid.UUID:
+    """A FREE_TOKEN bid as data from before B18a holds it: written as the superuser in replica mode, past
+    0004's trigger (no flag lets one in any more), with its token marked used."""
+    bid = uuid.uuid4()
+    engine = create_async_engine(admin_url)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text("SET LOCAL session_replication_role = replica"))
+            await conn.execute(
+                text(
+                    "INSERT INTO bids (id, drop_id, seq, user_id, handle, bid_number, fee_santim, paid_with, "
+                    "free_token_id, accepted_at, deadline_after, prev_hash, hash) SELECT :b, d.id, 1, :u, "
+                    "'Hist_1', 1, 200, 'FREE_TOKEN', :t, d.started_at, d.deadline_at, :h, :h "
+                    "FROM drops d WHERE d.id = :d"
+                ),
+                {"b": bid, "d": drop, "u": user, "t": token, "h": b"\x00" * 32},
+            )
+            await conn.execute(
+                text(
+                    "UPDATE free_tokens SET used_bid_id = :b, used_at = (SELECT accepted_at FROM bids "
+                    "WHERE id = :b) WHERE id = :t"
+                ),
+                {"b": bid, "t": token},
+            )
+    finally:
+        await engine.dispose()
+    return bid
+
+
+async def test_cancel_gives_no_token_back_for_a_token_bid_of_history(rig: ApiRig, clean_db: DbUrls) -> None:
+    """B18a (D4 = A): a FREE_TOKEN bid from before 0.13.2 moved no money. The cancel refunds the entry fee,
+    skips that bid and gives no token back, and the cancel invariant owes it none."""
+    drop = await _scheduled(rig.engine)
+    (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1, balance_santim=FUNDS)
+    (token,) = await grant_tokens(rig.engine, a.user_id, 1)
+    await _join(rig, a, drop)
     await _start_now(rig, drop)
-    assert (await post_bid(rig.client, a, drop, 1, use_free_token=True)).json()["paidWith"] == "FREE_TOKEN"
-    await grant_tokens(rig.engine, a.user_id, 3)  # now holds 3 usable ones again
+    await _history_token_bid(clean_db.admin, drop, a.user_id, token)
+    before = await _scalar(rig.engine, "SELECT count(*) FROM free_tokens")
     await rig.two_admins(drop, "cancel")
-    usable = await _scalar(
+    assert await _balances(rig.engine, [a.user_id]) == {a.user_id: FUNDS}  # the entry fee came back
+    assert await _scalar(rig.engine, "SELECT count(*) FROM free_tokens") == before  # no token given back
+    async with snapshot(rig.engine) as conn:
+        kinds = {v.kind for v in await check_all(conn)}
+    assert not kinds & {"cancel_refund_missing", "restored_token_link", "free_token_link"}
+    skipped = await _scalar(
         rig.engine,
-        "SELECT count(*) FROM free_tokens WHERE user_id = :u AND used_at IS NULL "
-        "AND expires_at > clock_timestamp()",
-        u=a.user_id,
+        "SELECT data->>'tokenBidsSkipped' FROM audit_log WHERE entity_id = :d AND action = 'drop.cancelled'",
+        d=drop,
     )
-    assert usable == 4
+    assert skipped == "1"  # the audit row says why that bid has no refund
+    report = await rig.client.get(f"/v1/admin/reports/drops/{drop}", headers=rig.admin_headers("FINANCE"))
+    assert report.status_code == 200, report.text
+    numbers = report.json()
+    assert (numbers["bids"], numbers["balanceBids"], numbers["tokenBids"]) == (1, 0, 0)  # B18a: always 0
+    assert numbers["tokenFaceValueSantim"] == 0
 
 
 async def test_refund_gives_limit_room_back(rig: ApiRig) -> None:
@@ -404,7 +435,7 @@ async def test_cancel_with_paid_flags_off_still_refunds(rig: ApiRig, clean_db: D
         await _join(rig, b, drop)
     await _start_now(rig, drop)
     await _bid_round(rig, drop, bidders, 3, seed=2)
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=False, FREE_TOKENS_ENABLED=False)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=False)
     await rig.two_admins(drop, "cancel")
     assert await _balances(rig.engine, [b.user_id for b in bidders]) == dict.fromkeys(
         [b.user_id for b in bidders], FUNDS

@@ -51,7 +51,7 @@ async def test_wallet_fields(pay: PayRig) -> None:
         "topupRoomSantim": 100_000,
     }
     await pay.credited(session, 10_000)
-    await grant_tokens(pay.engine, user, 2)
+    await grant_tokens(pay.engine, user, 2)  # rows from before B18a: never counted
     drop = await live_drop(pay.engine, entry_fee_santim=1000)
     async with tx(pay.engine) as conn:
         await register(conn, drop, user, 1000, await db_now_ms(conn))
@@ -62,7 +62,7 @@ async def test_wallet_fields(pay: PayRig) -> None:
     assert await pay.wallet(session) == {
         "balanceSantim": 9000,
         "balanceCapSantim": 100_000,
-        "freeTokens": 2,
+        "freeTokens": 0,
         "todaySpentSantim": 1000,
         "dailyLimitSantim": 20_000,
         "waitingTopupSantim": 0,

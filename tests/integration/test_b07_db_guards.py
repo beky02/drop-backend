@@ -10,7 +10,7 @@
 - `drops.cancel_reason` is final once set.
 - `drops_status_guard`: only the lifecycle transitions (`core.lifecycle.ALLOWED_TRANSITIONS`).
 - `free_tokens.restores_bid_id`: a restored token replaces its owner's FREE_TOKEN bid in a CANCELLED drop,
-  once.
+  once (B18a: the app restores none any more; the guard still stands, tested over history rows).
 """
 
 from __future__ import annotations
@@ -29,12 +29,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_en
 from app.core.lifecycle import ALLOWED_TRANSITIONS, STATUSES
 from app.core.money import Santim
 from app.modules.approvals.interface import approve_adjustment, request_adjustment
-from app.modules.free_tokens.interface import restore_for_bid
 from app.modules.wallet.interface import LedgerType, RefType, credit, debit, get_balance
 from app.shared.db import db_now_ms, sqlstate_of, tx
 from app.shared.errors import ProblemError
 from app.shared.ids import uuid7
-from tests._db import ADMIN_A, ADMIN_B, DbUrls, insert_user, set_test_flags
+from tests._db import ADMIN_A, ADMIN_B, DbUrls, insert_user
 from tests._drops import insert_drop, insert_product
 
 pytestmark = pytest.mark.slow
@@ -446,57 +445,81 @@ async def test_cancel_reason_only_on_a_cancelled_drop(app_engine: AsyncEngine) -
 
 
 # ------------------------------------------------------------------ restored tokens
+# B18a: the app no longer restores tokens and no FREE_TOKEN bid can be inserted (0004's trigger, the flag
+# locked OFF by 0013), but the 0005 guard still stands over `free_tokens`: these tests write a token bid as
+# history (superuser, replica mode) and the restore as raw SQL, as the app role.
+RESTORE = text(
+    "INSERT INTO free_tokens (id, user_id, granted_at, expires_at, restores_bid_id) "
+    "VALUES (:id, :u, :now, :exp, :bid) ON CONFLICT (restores_bid_id) DO NOTHING RETURNING id"
+)
+
+
+async def _restore(conn: AsyncConnection, user: uuid.UUID, bid: uuid.UUID, now: Any) -> Any:
+    params = {"id": uuid7(), "u": user, "now": now, "exp": now + timedelta(days=30), "bid": bid}
+    return (await conn.execute(RESTORE, params)).first()
+
+
 async def _token_bid(
-    conn: AsyncConnection, *, paid_with: str = "FREE_TOKEN", status: str = "CANCELLED"
+    app_engine: AsyncEngine, admin_url: str, *, paid_with: str = "FREE_TOKEN", status: str = "CANCELLED"
 ) -> Any:
-    """A FREE_TOKEN (or BALANCE) bid in a drop with `status`, inserted for the guard (no hashes checked)."""
-    user = uuid.UUID(await insert_user(conn))
-    drop, _ = await insert_drop(conn, await insert_product(conn), status="LIVE", entry_fee_santim=0)
-    now = await db_now_ms(conn)
-    await conn.execute(
-        text("INSERT INTO registrations (drop_id, user_id, registered_at) VALUES (:d, :u, :at)"),
-        {"d": drop, "u": user, "at": now},
-    )
-    token = uuid7()
-    await conn.execute(
-        text("INSERT INTO free_tokens (id, user_id, granted_at, expires_at) VALUES (:id, :u, :now, :exp)"),
-        {"id": token, "u": user, "now": now, "exp": now + timedelta(days=30)},
-    )
+    """A FREE_TOKEN (or BALANCE) bid of history in a drop with `status`, for the guard (no hashes checked)."""
+    async with tx(app_engine) as conn:
+        user = uuid.UUID(await insert_user(conn))
+        drop, _ = await insert_drop(conn, await insert_product(conn), status="LIVE", entry_fee_santim=0)
+        now = await db_now_ms(conn)
+        await conn.execute(
+            text("INSERT INTO registrations (drop_id, user_id, registered_at) VALUES (:d, :u, :at)"),
+            {"d": drop, "u": user, "at": now},
+        )
+        token = uuid7()
+        await conn.execute(
+            text(
+                "INSERT INTO free_tokens (id, user_id, granted_at, expires_at) VALUES (:id, :u, :now, :exp)"
+            ),
+            {"id": token, "u": user, "now": now, "exp": now + timedelta(days=30)},
+        )
+        ledger = None
+        if paid_with == "BALANCE":  # any ledger row satisfies the bids CHECK; enough for the token guard
+            ref = uuid.uuid4()
+            entry = await credit(
+                conn, user, Santim(5000), LedgerType.TEST_CREDIT, RefType.TEST, ref, f"f:{ref}"
+            )
+            ledger = entry.id
     bid = uuid7()
-    ledger = None
-    if paid_with == "BALANCE":  # any ledger row satisfies the bids CHECK; enough for the token guard
-        ref = uuid.uuid4()
-        entry = await credit(conn, user, Santim(5000), LedgerType.TEST_CREDIT, RefType.TEST, ref, f"f:{ref}")
-        ledger = entry.id
-    await conn.execute(
-        text(
-            "INSERT INTO bids (id, drop_id, seq, user_id, handle, bid_number, fee_santim, paid_with, "
-            "ledger_entry_id, free_token_id, accepted_at, deadline_after, prev_hash, hash) VALUES (:id, :d, "
-            "1, :u, "
-            "'Guard_1', 1, 200, :pw, :le, :ft, :now, :deadline, :h, :h)"
-        ),
-        {
-            "id": bid,
-            "d": drop,
-            "u": user,
-            "pw": paid_with,
-            "le": ledger,
-            "ft": token if paid_with == "FREE_TOKEN" else None,
-            "now": now,
-            "deadline": now + timedelta(minutes=5),
-            "h": b"\x00" * 32,
-        },
-    )
-    await conn.execute(text("UPDATE drops SET status = :s WHERE id = :d"), {"s": status, "d": drop})
+    engine = create_async_engine(admin_url)
+    try:
+        async with engine.begin() as conn:  # past 0004's flag trigger: a bid from before B18a
+            await conn.execute(text("SET LOCAL session_replication_role = replica"))
+            await conn.execute(
+                text(
+                    "INSERT INTO bids (id, drop_id, seq, user_id, handle, bid_number, fee_santim, paid_with, "
+                    "ledger_entry_id, free_token_id, accepted_at, deadline_after, prev_hash, hash) VALUES "
+                    "(:id, :d, 1, :u, 'Guard_1', 1, 200, :pw, :le, :ft, :now, :deadline, :h, :h)"
+                ),
+                {
+                    "id": bid,
+                    "d": drop,
+                    "u": user,
+                    "pw": paid_with,
+                    "le": ledger,
+                    "ft": token if paid_with == "FREE_TOKEN" else None,
+                    "now": now,
+                    "deadline": now + timedelta(minutes=5),
+                    "h": b"\x00" * 32,
+                },
+            )
+    finally:
+        await engine.dispose()
+    async with tx(app_engine) as conn:
+        await conn.execute(text("UPDATE drops SET status = :s WHERE id = :d"), {"s": status, "d": drop})
     return user, bid, now
 
 
 async def test_restore_for_a_cancelled_token_bid_once(app_engine: AsyncEngine, clean_db: DbUrls) -> None:
-    await set_test_flags(clean_db, FREE_TOKENS_ENABLED=True, PAID_BIDDING_ENABLED=True)
+    user, bid, now = await _token_bid(app_engine, clean_db.admin)
     async with tx(app_engine) as conn:
-        user, bid, now = await _token_bid(conn)
-        first = await restore_for_bid(conn, user, bid, now)
-        second = await restore_for_bid(conn, user, bid, now)
+        first = await _restore(conn, user, bid, now)
+        second = await _restore(conn, user, bid, now)
     assert first is not None and second is None  # at most one per bid
 
 
@@ -504,17 +527,17 @@ async def test_restore_for_a_cancelled_token_bid_once(app_engine: AsyncEngine, c
 async def test_restore_refused_for_the_wrong_bid(
     app_engine: AsyncEngine, clean_db: DbUrls, case: str
 ) -> None:
-    await set_test_flags(clean_db, FREE_TOKENS_ENABLED=True, PAID_BIDDING_ENABLED=True)
+    if case == "balance_bid":
+        user, bid, now = await _token_bid(app_engine, clean_db.admin, paid_with="BALANCE")
+    elif case == "drop_not_cancelled":
+        user, bid, now = await _token_bid(app_engine, clean_db.admin, status="AWARDED")
+    else:
+        _, bid, now = await _token_bid(app_engine, clean_db.admin)
+        async with tx(app_engine) as conn:
+            user = uuid.UUID(await insert_user(conn))
 
     async def restore(conn: AsyncConnection) -> None:
-        if case == "balance_bid":
-            user, bid, now = await _token_bid(conn, paid_with="BALANCE")
-        elif case == "drop_not_cancelled":
-            user, bid, now = await _token_bid(conn, status="AWARDED")
-        else:
-            _, bid, now = await _token_bid(conn)
-            user = uuid.UUID(await insert_user(conn))
-        await restore_for_bid(conn, user, bid, now)
+        await _restore(conn, user, bid, now)
 
     err = await _refused(app_engine, restore)
     assert "restored token" in str(err)

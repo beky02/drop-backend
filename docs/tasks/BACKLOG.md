@@ -19,6 +19,9 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `ffdcb28`, re-read on `ffdcb28`: BLOCKER 1, MAJOR 2 and MAJOR 4 closed; the re-read added 2 MINOR, 1 NIT. Not
   re-read: `013b334` (the re-read's minors: `logging.py`'s perf reach, a perf path with no perf id is red),
   `dd23943` (CLAUDE.md names `ratelimit.py` and `json_body.py`). MAJOR 3 and MAJOR 5 open, the owner's (§3)
+- [ ] **B18a** — reviews on `4957436` (assumed: the report names no commit; the last one before the fixes), per the
+  report's table: ledger-money 0 BLOCKER, 0 MAJOR, 4 MINOR; contract-keeper 0, 0, 2; concurrency-clock 0, 0, 1; NITs.
+  Fix `3c2ef7b`, not re-read (its static steps, fast tests and 203 slow tests ran green). MINORs 3 and 4 left (§3)
 
 ## 2. Waiting on someone outside this repo
 
@@ -40,20 +43,36 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B18: the full `make verify` (stopped before its pytest step) and `make perf AB=main`, not run at the owner's
   word (25 Nov 2026); the change-scoped gate ran instead, and the three HTTP-stack perf tests once, no A/B (report
   "Gates"). B13b ran no full `make verify` either (its D2), though it changed `tools/gate.py`, which verify runs —
-  one full `make verify` on main after B18's and B13b's merges before the demo, at the owner's word; the
+  one full `make verify` on main after B18's, B13b's and B18a's merges before the demo, at the owner's word; the
   HTTP-stack perf tests A/B against `26f3677` before the pilot
+- [ ] B18a: `make perf AB=main`, **owed at the owner's word** ("lets leave the make perf, we will handle it later",
+  26 Nov 2026, through /pm): B18a merged without it. The selection: all 18 perf tests (the bid path reaches every
+  perf file through `app.entrypoints.api`; the version bump in `api.py` adds the 6 HTTP ones), `ROUNDS=2`, ~15–20 min
+  plus up to 3 min settle, on AC power with nothing else running. The bid lost a statement (14 → 13), so no
+  slowdown is expected; that is not measured. Run it against the commit before B18a's merge as the base (`AB=`
+  that sha) once main has moved — the owner's "later", before the demo at the latest. Its full `make gate`
+  selection (1,881 of 1,883 slow tests; 390 + 203 ran, report "What ran") — the full `make verify` above covers it
+- [ ] B18a, the owner's calls on ledger-money MINORs 3 and 4 (report "Reviews", Follow-ups): revoke `drop_app`'s
+  INSERT/UPDATE on `free_tokens` in a new migration ("no grant" is code-enforced only; token test helpers then
+  write as the migrator); a `usable_free_token` invariant (an unused, unvoided row after 0013); `cancel_refund_missing`'s
+  token clause back, scoped to cancels before 0013's `changed_at` — with B12c if yes — before the pilot (assumed:
+  the report names no point)
+- [ ] B18a, before its first production deploy: `SELECT count(*) FROM free_tokens` = 0 (the report's and CSV's
+  zeros then hide no past); deploy the code with or before 0013, the old worker and engine stopped first (0013's
+  docstring) — into `docs/runbooks/` with the owner's runbook review (B12 criterion 3 below)
 - [ ] B13b: the owner's calls that hold its merge (report "Reviews", Follow-ups 1; chain mode doesn't merge with a
   MAJOR open): widen the perf paths to the bid transaction's code (drops, wallet, limits, flags, free_tokens, users,
   `shared/db.py`, outbox, idempotency: concurrency-clock MAJOR 3); a migration or `uv.lock` change runs every perf
-  test (MAJOR 5); criterion 3 (B09l took 26.5 min under load 4–8, not ~15): cut the route rule's helper symbols
-  (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or keep them — at B13b's merge
-  question; if it merges as is, before the first task that changes that code with no perf path in its diff
+  test (MAJOR 5; [B13d](B13d/spec.md)'s D2 may take it); criterion 3 (B09l took 26.5 min under load 4–8, not ~15):
+  cut the route rule's helper symbols (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or
+  keep them — before the first task that changes that code with no perf path in its diff
 - [ ] B13b: the owner's calls on the perf trigger's minors (report "Reviews", Follow-ups 1): the reconcile's files
-  (MINOR 7) and the outbox relay (MINOR 8) as perf paths; changed perf tests and perf helpers run (MINOR 6); the
-  perf numbers read before a merge: red on a loaded run, a bound against main, or chain mode stopping for you
-  (MINOR 9; chain mode merges on perf having run, first at B18a); a cross-session lock in `build/` for verify,
-  gate, perf, load and chaos (Q3); optionally, perf's walk cut at `tests._api` → `app.entrypoints.api` — the
-  report names no point; MINOR 9 before B18a's chain-mode merge
+  (MINOR 7) and the outbox relay (MINOR 8) as perf paths; changed perf tests and perf helpers run (MINOR 6); a
+  cross-session lock in `build/` for verify, gate, perf, load and chaos (Q3); optionally, perf's walk cut at
+  `tests._api` → `app.entrypoints.api` — the report names no point
+- [x] B13b MINOR 9, settled at B18a's gate (M9, the owner, 26 Nov 2026): chain mode stops for the owner when a perf
+  test is red or a metric is worse than `main` beyond the A/B's spread; otherwise it merges and the report carries
+  the numbers (written in B18a's plan §1 only) — **B18a**
 - [ ] B13b: `.claude/agents/project-lead.md:37–39` still says "`make verify` takes about 30 minutes … Both are
   required before a report", stale since `make gate` — the owner's wording (report "Not reworded", Follow-ups 4);
   until then the lead plans by the GATES line and CLAUDE.md
@@ -70,9 +89,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   015) — plan O20, P5, ADR-021 (B17a drafts it; B20's guard refuses the paid flags in production while it is off)
   — before real money (`PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` in production), or sooner if Ethio Telecom asks
 - [ ] CLAUDE.md's wording, the owner's to approve: rule 5's replay exceptions gain "a replayed OTP verify or sign-up
-  mints a new session"; rule 9 without `FREE_TOKENS_ENABLED` (O36); rule 11's copy "Verified · number hidden"
-  (drop-frontend's rule 9) — B17 report, joint plan §7 — before the demo (rule 9's text goes with B18a, which locks
-  free tokens; rule 5's with B16, which builds the replay)
+  mints a new session"; rule 11's copy "Verified · number hidden" (drop-frontend's rule 9) — B17 report, joint
+  plan §7 — before the demo (rule 5's with B16, which builds the replay)
+- [x] CLAUDE.md rule 9 without `FREE_TOKENS_ENABLED` (O36), in the owner's words (R9 at B18a's gate, 26 Nov 2026)
+  — **B18a**
 - [ ] B16 D1 (how a telebirr login links to a phone account) and D4 (the ETB 1,000 balance cap): the owner's
   call — plan O11, P4 — after the demo (M2); D1 before telebirr login is built (phase 2)
 
@@ -95,9 +115,14 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### B18a
 
-- [ ] 018: paid bids only (free-token fields deprecated, the flag locked OFF), contract 0.13.2 — plan Appendix B,
-  B18 plan G1 — in [B18a's spec](B18a/spec.md), with what "refuses `FREE_TOKENS_ENABLED`" means (B18 plan §6,
-  conflict 6: no admin flags route; `make flags-on` turns it on today): its D1
+- [x] 018: paid bids only (free-token fields deprecated, the flag locked OFF), contract 0.13.2 — plan Appendix B,
+  B18 plan G1 — its D1 = A (0013's CHECK; `tools/dev_flags.py` refuses the key) — **B18a**
+
+### B13d
+
+- [ ] A finer fallback rule for `pyproject.toml` (a `[tool.*]` table that isn't pytest's runs no slow test), if
+  shared ground stays common: five of the last nine merges touched `tests/conftest.py` or `pyproject.toml`, and so
+  would run every slow test — B13b report Follow-ups 5 — the owner's call, B13d's D3; `tools/selection.py`
 
 ### B19
 
@@ -194,10 +219,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   polls, and server-side bounds (the join's 50 ms `statement_timeout`, the 2 s `lock_timeout`, rate-limit windows,
   in-flight caps, the rigs' Redis timeouts) aren't scanned; start at the `server` entries — B13a report Follow-ups 1
   (its plan called it "B13b"; that ID went to the change-scoped gate) — no spec yet
-- [ ] `slow` on the two DB test files that lack it (`tests/integration/test_wallet_wait.py`, 10 tests;
-  `tests/integration/test_bid_round_trips.py`, 1), so `make check` needs no Docker, and a meta test that requires
-  `slow` on every test asking for a DB fixture — B13b report Follow-ups 2 (found in passing) — with B13c
-  (`tests/meta`), or the next task that changes either file
-- [ ] A finer fallback rule for `pyproject.toml` (a `[tool.*]` table that isn't pytest's runs no slow test), if
-  shared ground stays common: five of the last nine merges touched `tests/conftest.py` or `pyproject.toml`, and so
-  would run every slow test — B13b report Follow-ups 5 — the owner's call; `tools/selection.py`
+- [ ] `slow` on `tests/integration/test_wallet_wait.py` (10 tests), so `make check` needs no Docker, and a meta test
+  that requires `slow` on every test asking for a DB fixture — B13b report Follow-ups 2 (found in passing) — with
+  B13c (`tests/meta`), B13d if its D3 takes it, or the next task that changes the file
+- [x] `slow` on `tests/integration/test_bid_round_trips.py` — B13b report Follow-ups 2 — **B18a**
+- [ ] The next major contract version removes the free-token fields (`useFreeToken`, `Me.freeTokens`,
+  `Wallet.freeTokens`, WS `you.freeTokens`, `AdminDropReport.tokenBids` / `.tokenFaceValueSantim`, `FREE_TOKEN` in
+  the enums) and the CSV's `free_tokens` rows (D3 = B) — request 018, B18a report Follow-ups — with that version;
+  the `free_tokens` table and `bids.paid_with = 'FREE_TOKEN'` stay as history

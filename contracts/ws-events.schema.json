@@ -199,7 +199,7 @@
     "cancelled": {
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
-      "description": "Two admins cancelled the drop: every entry fee and bid fee paid in it is back in its owner's balance (until B18a used free tokens are also given back; then no bid uses one). reason is the admin's public reason. Refetch GET /drops/{id}/me and the wallet.",
+      "description": "Two admins cancelled the drop: every entry fee and bid fee paid in it is back in its owner's balance. reason is the admin's public reason. Refetch GET /drops/{id}/me and the wallet.",
       "required": ["type", "reason"],
       "properties": { "type": { "const": "cancelled" }, "reason": { "type": "string" } }
     },
@@ -218,7 +218,7 @@
     "you": {
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
-      "description": "Private: sent only to the signed-in user it belongs to, for a drop they are registered in: right after each snapshot (with its seq), after each of their bids and after they are outbid. seq is the bid sequence this state follows (the same seq as that bid event), so never dedupe a you against public events; apply a you only if its seq is not older than the last you applied (two bids committing close together can send them out of order). A you can arrive before the bid message it follows (bid messages may wait up to 200 ms to be coalesced). The outbid user's you is best effort: also derive \"not leading\" from bid.leaderHandle. After joining, send sub again to get yours. spentSantim = entry fee + bid fees paid from the balance (token bids cost nothing); freeTokens is deprecated (0.13.0, paid bids only: always 0 once B18a lands). The limit fields stay while safer play is off (GET /config flags.saferPlay): don't show them then.",
+      "description": "Private: sent only to the signed-in user it belongs to, for a drop they are registered in: right after each snapshot (with its seq), after each of their bids and after they are outbid. seq is the bid sequence this state follows (the same seq as that bid event), so never dedupe a you against public events; apply a you only if its seq is not older than the last you applied (two bids committing close together can send them out of order). A you can arrive before the bid message it follows (bid messages may wait up to 200 ms to be coalesced). The outbid user's you is best effort: also derive \"not leading\" from bid.leaderHandle. After joining, send sub again to get yours. spentSantim = entry fee + bid fees paid from the balance; freeTokens is deprecated (0.13.0, paid bids only): always 0 (0.13.2). The limit fields stay while safer play is off (GET /config flags.saferPlay): don't show them then.",
       "required": ["type", "isRegistered", "entryPaidSantim", "bidsUsed", "spentSantim", "nextBidNumber", "nextFeeSantim", "balanceSantim", "freeTokens", "isLeader", "todaySpentSantim", "dailyLimitSantim", "monthSpentSantim", "monthlyLimitSantim", "breakUntil"],
       "properties": {
         "type": { "const": "you" },
@@ -229,7 +229,7 @@
         "nextBidNumber": { "type": ["integer", "null"] },
         "nextFeeSantim": { "type": ["integer", "null"] },
         "balanceSantim": { "type": "integer" },
-        "freeTokens": { "type": "integer", "deprecated": true, "x-pending": [{ "task": "B18a", "change": "always 0" }] },
+        "freeTokens": { "type": "integer", "deprecated": true, "description": "Always 0 (paid bids only, 0.13.2)" },
         "maxBids": { "x-implemented": false, "x-task": "B20", "type": "integer", "minimum": 1, "maximum": 10 },
         "isLeader": { "type": "boolean" },
         "todaySpentSantim": { "type": "integer" },

@@ -15,7 +15,6 @@ from app.core.money import BALANCE_CAP_SANTIM
 from app.modules.auth.interface import CurrentUserDep
 from app.modules.bids.interface import bid_labels
 from app.modules.drops.interface import product_names
-from app.modules.free_tokens.interface import count_usable
 from app.modules.limits.interface import effective_limits, spent_now
 from app.modules.topups.interface import topups_now
 from app.modules.users.interface import locale_of
@@ -53,12 +52,11 @@ async def get_wallet(request: Request, user: CurrentUserDep) -> WalletOut:
         balance = await service.get_balance(conn, user.user_id)
         today, _month = await spent_now(conn, user.user_id, now)
         limits = await effective_limits(conn, user.user_id, now)
-        tokens = await count_usable(conn, user.user_id, now)
         topups = await topups_now(conn, user.user_id, balance, now)
     return WalletOut(
         balance_santim=int(balance),
         balance_cap_santim=int(BALANCE_CAP_SANTIM),
-        free_tokens=tokens,
+        free_tokens=0,  # deprecated, always 0 (B18a: paid bids only)
         today_spent_santim=int(today),
         daily_limit_santim=int(limits.daily_limit_santim),
         waiting_topup_santim=int(topups.waiting_santim),

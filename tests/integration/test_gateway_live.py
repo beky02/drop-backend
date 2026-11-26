@@ -82,7 +82,7 @@ class Stack:
 async def stack(
     app_engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str
 ) -> AsyncIterator[Stack]:
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
     api, lifespan = await start_api(
         app_engine,
         telebirr_keys,

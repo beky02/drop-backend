@@ -65,7 +65,6 @@ def _text(rows: list[list[str]]) -> str:
 # ------------------------------------------------------------------ criterion 1
 async def test_verifier_passes_on_real_closed_drop(rig: ApiRig, tmp_path: Path) -> None:
     ran = await ran_drop(rig, bidders=3, bids=9)
-    assert ran.token_bids > 0  # token bids are in the chain like any other
     result = (await rig.client.get(f"/v1/drops/{ran.drop_id}/result")).json()
     assert result["status"] == "AWARDED"
     final = result["finalHash"]

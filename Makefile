@@ -27,10 +27,10 @@ ROLE ?= OPS
 admin-token: keys ## dev/test only: print an admin token (ROLE=ADMIN|OPS|FINANCE|SUPPORT|COMPLIANCE, default OPS)
 	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.admin_token --role $(ROLE)
 
-flags-on: ## dev/test only: switch all four feature flags ON as the migrator (ADR-009)
+flags-on: ## dev/test only: switch the three switchable flags ON as the migrator (ADR-009; FREE_TOKENS_ENABLED is locked OFF)
 	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.dev_flags on
 
-flags-off: ## dev/test only: switch all four feature flags OFF as the migrator
+flags-off: ## dev/test only: switch the three switchable flags OFF as the migrator
 	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.dev_flags off
 
 down: ## compose down (keeps volumes)

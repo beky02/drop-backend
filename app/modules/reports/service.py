@@ -95,7 +95,7 @@ async def _report(conn: AsyncConnection, drop_id: uuid.UUID) -> tuple[dict[str, 
         "activeBidders": int(bids.bidders),
         "bids": int(bids.n),
         "balanceBids": int(bids.balance),
-        "tokenBids": int(bids.tokens),
+        "tokenBids": 0,  # deprecated, always 0 (B18a: paid bids only)
         "entryFeesSantim": entry,
         "bidFeesSantim": bid,
         "feesGrossSantim": gross,
@@ -104,7 +104,7 @@ async def _report(conn: AsyncConnection, drop_id: uuid.UUID) -> tuple[dict[str, 
         "disputeRefundsSantim": refunds[2],
         "feesRefundedSantim": refunded,
         "feesCollectedSantim": collected,
-        "tokenFaceValueSantim": int(bids.token_value),
+        "tokenFaceValueSantim": 0,  # deprecated, always 0 (B18a)
         "productCostSantim": cost,
         "costCountedSantim": counted,
         "netSantim": collected - counted,
@@ -175,7 +175,7 @@ async def compliance_csv(conn: AsyncConnection, month: str, contract_version: st
     """The monthly pack (contract `GET /admin/reports/compliance`): every metric always present."""
     start, end = _month(month)
     now = await db_now_ms(conn)
-    c = await repo.counts(conn, start, end, now)
+    c = await repo.counts(conn, start, end)
     by_type = await repo.ledger_by_type(conn, start, end)
     gross = -sum(by_type.get(t.value, (0, 0))[1] for t in FEE_DEBITS)
     refunded = await repo.fee_refunds(conn, start, end)
@@ -213,9 +213,10 @@ async def compliance_csv(conn: AsyncConnection, month: str, contract_version: st
         ("ledger", "fees.gross_santim", gross),
         ("ledger", "fees.refunded_santim", refunded),
         ("ledger", "fees.net_santim", gross - refunded),
-        ("free_tokens", "granted", int(c.tokens_granted)),
-        ("free_tokens", "used", int(c.tokens_used)),
-        ("free_tokens", "expired", int(c.tokens_expired)),
+        # deprecated rows, kept and always 0 (B18a D3 = B: paid bids only, no token granted or used)
+        ("free_tokens", "granted", 0),
+        ("free_tokens", "used", 0),
+        ("free_tokens", "expired", 0),
         ("responsible_play", "daily_limit_refused_users", int(c.daily_refused)),
         ("responsible_play", "daily_limit_refused_users_bp", share_bp(int(c.daily_refused), tried)),
         ("responsible_play", "monthly_limit_refused_users", int(c.monthly_refused)),

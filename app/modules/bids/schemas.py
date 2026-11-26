@@ -12,10 +12,11 @@ from app.shared.schemas import ApiInput, ApiModel, UtcMs
 
 
 class BidIn(ApiInput):
-    """Exact and strict: `expectedBidNumber` 1–10 as a JSON integer, `useFreeToken` a JSON boolean."""
+    """Exact and strict: `expectedBidNumber` 1–10 as a JSON integer; `useFreeToken`, if sent, a JSON boolean.
+    B18a (paid bids only, contract 0.13.2): `useFreeToken` is optional and ignored."""
 
     expected_bid_number: int = Field(ge=1, le=MAX_BIDS)
-    use_free_token: bool
+    use_free_token: bool = False
 
 
 class BidAcceptedOut(ApiModel):

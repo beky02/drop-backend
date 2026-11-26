@@ -1,5 +1,33 @@
 # Contract changelog
 
+## 0.13.2 — 2026-11-26
+Patch bump. B18a: **paid bids only** (request 018, the owner's O36: no free bids, ever). The server never grants or
+spends a free bid token; the token fields stay, deprecated since 0.13.0, with the fixed values they now always
+carry. No golden CSV changed (the ladder, the clock and the limits are unchanged), no breaking change.
+**Frontend:** sync 0.13.2. The eight B18a marks are gone, so live mode can rely on every value below.
+
+- **Frontend (mini-app):** free tokens are never granted: **send `useFreeToken: false` or leave it out** (now
+  optional; ignored; if sent it must be a boolean, else 422). True, false and absent with one Idempotency-Key are the
+  same request. Every bid is paid from the balance at its ladder fee: `BidAccepted.paidWith` is always `BALANCE`
+  (`FREE_TOKEN` stays in the enum for generated types, never sent), and with paid bidding off every bid answers 409
+  `FLAG_OFF`, whatever `useFreeToken` says. A client still sending `useFreeToken: true` is now charged the ladder
+  fee where 0.13.1 spent a token or answered `FLAG_OFF`. A key first used before 0.13.2 still matches the body it
+  was sent with, and its replay returns the stored answer (which may say `FREE_TOKEN`: test data only).
+  **Ignore `freeTokens`** on `Me`, `Wallet` and WS `you`: always `0`. WS `cancelled` and the cancel no longer give
+  tokens back (none are used).
+- **Frontend (admin):** **ignore the token report fields**: `AdminDropReport.tokenBids` and `tokenFaceValueSantim`
+  are always `0`, and the monthly compliance CSV's `free_tokens` rows (`granted`, `used`, `expired`) stay, always
+  `0` (request 018 item 6: kept, not removed). A drop with token bids from before 0.13.2 (test data only) counts
+  them in `bids` but not in `balanceBids`, so don't check `bids = balanceBids + tokenBids`. The
+  `FREE_TOKENS_ENABLED` flag is locked OFF in the database: it can't be turned on (show it as off, or not at all).
+- Unchanged: every other bid rule, order and code; `GET /config` (it never carried a token flag).
+
+**Contract requests answered:** 018 (in-contract: every item; the token fields go in a later major version).
+
+**Marks removed** (B18a, all eight): `POST /drops/{dropId}/bids`, `Me.freeTokens`, `BidRequest.useFreeToken`,
+`BidAccepted.paidWith`, `Wallet.freeTokens`, `AdminDropReport.tokenBids`, `AdminDropReport.tokenFaceValueSantim`,
+`WS you.freeTokens`.
+
 ## 0.13.1 — 2026-11-25
 Patch bump. B18 (part A of the split the owner approved, G1): `GET /config` is served, CORS and `X-Server-Time` are
 on, and the 001 and 006 tidies. No golden CSV changed, no breaking change. **Frontend:** sync 0.13.1. B18's marks are

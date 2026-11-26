@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.1
+  version: 0.13.2
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -1244,17 +1244,15 @@ paths:
         **Decided within 3 s** (B21): a bid is decided within `GET /config` `bid.decisionCeilingMs` (3000) of
         arriving, or answered 503 with nothing stored; a same-key repeat while the first is running gets the first
         one's decision. Show "Still checking your bid…" meanwhile, never a second tap's own result.
-        **Paid bids only** (B18a, request 018): free tokens are never granted, so every bid is paid from the balance;
-        `useFreeToken` is deprecated (send `false`). Until B18a: `useFreeToken: true` uses the token that expires first. If none is usable (or the only one is
-        held by another of your bids at that moment), the bid is paid from the balance instead (at the same fee), which
-        needs paid bidding on (else 409 FLAG_OFF). A token bid moves no money: it doesn't count toward the spend limits,
-        `spentSantim` doesn't include it, and `balanceAfterSantim` is the unchanged balance.
+        **Paid bids only** (request 018, 0.13.2): free tokens are never granted or spent, so every bid is paid from the
+        balance at its ladder fee and needs paid bidding on. `useFreeToken` is deprecated and ignored: send `false` or
+        leave it out (true, false and absent with one Idempotency-Key are the same request; a key first used before
+        0.13.2 matches the body it was sent with).
         **Safer play off (phase 1, B20):** while the server's safer-play setting is off, ON_BREAK and LIMIT_REACHED_*
         are never answered (spend is still counted); EXCLUDED is.
       x-pending:
         - { task: B21, change: "decided within 3 s or 503 with nothing stored (a statement timeout on the bid)" }
         - { task: B20, change: "no ON_BREAK or LIMIT_REACHED_* while safer play is off; NO_BIDS_LEFT at the ladder's length" }
-        - { task: B18a, change: "useFreeToken optional and ignored; paidWith always BALANCE" }
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -1283,9 +1281,8 @@ paths:
             decided) | ALREADY_LEADING | NOT_REGISTERED (not registered in the drop, or the registration was
             refunded) | NO_BIDS_LEFT (all `maxBids` bids used: the ladder's length) | FEE_CHANGED (expectedBidNumber isn't the next bid number: the UI showed a stale fee;
             refresh `GET /drops/{dropId}/me`) | EXCLUDED | ON_BREAK (with breakUntil) | INSUFFICIENT_FUNDS (with
-            shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY. FLAG_OFF (paid bidding, or free
-            tokens for `useFreeToken: true`, is switched off) is checked before all of these and again when the
-            fee is paid; while a flag is off it may answer even for a drop that doesn't exist. A retry with the
+            shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY. FLAG_OFF (paid bidding is switched
+            off, whatever `useFreeToken` says) is checked before all of these and again when the fee is paid; while a flag is off it may answer even for a drop that doesn't exist. A retry with the
             same Idempotency-Key returns this stored response again.
           content:
             application/problem+json:
@@ -1293,7 +1290,8 @@ paths:
         "422":
           description: >-
             VALIDATION (dropId is not a UUID, a body that isn't exactly BidRequest, missing or malformed
-            Idempotency-Key, or the key was used for a different request: another body or another drop)
+            Idempotency-Key, or the key was used for a different request: another `expectedBidNumber` or another
+            drop)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -2257,8 +2255,7 @@ paths:
         safety stop stop counting. resume: PAUSED → LIVE; the paused time is excluded from the phases and the safety
         stop, and the deadline becomes now + the longer of the time that was left at the pause and the current
         reset, capped at the safety stop. cancel: a SCHEDULED, PAUSED, or LIVE (before its deadline) drop →
-        CANCELLED; every entry fee and bid fee paid in it is refunded at once (until B18a, every free token used in it
-        is also given back as a new token valid for 30 days; then no bid uses one). A LIVE drop whose deadline has passed is being closed: it can't
+        CANCELLED; every entry fee and bid fee paid in it is refunded at once. A LIVE drop whose deadline has passed is being closed: it can't
         be paused or cancelled (409 INVALID_STATE), and its last bidder wins.
         The requester's `reason` of a pause or a cancel is shown to users (WS `paused` / `cancelled`,
         `DropResult.cancelReason`); the approver's `reason` is their note in the audit log. Every `reason` goes into
@@ -2684,8 +2681,8 @@ paths:
         - `ledger`: `<TYPE>.count` and `<TYPE>.santim` (signed sum) for every ledger type, entries created in the
           period; `fees.gross_santim` (entry + bid fee debits), `fees.refunded_santim` (reversals of fee debits
           created in the period, whatever the debit's date) and `fees.net_santim`.
-        - `free_tokens`: `granted`, `used`, `expired` (expired unused in the period). Deprecated (0.13.0, paid bids
-          only): the rows stay, always 0 once B18a lands.
+        - `free_tokens`: `granted`, `used`, `expired`. Deprecated (0.13.0, paid bids only): the rows stay, always 0
+          (0.13.2: no token is granted or used).
         - `responsible_play`: `daily_limit_refused_users` and `monthly_limit_refused_users` (distinct users with a bid
           refused by that limit), and `daily_limit_refused_users_bp` and `monthly_limit_refused_users_bp`, their
           share of the users who tried to bid (accepted or refused); `breaks_started.24h`, `.7d`, `.30d` and
@@ -3258,8 +3255,7 @@ components:
         freeTokens:
           type: integer
           deprecated: true
-          description: "Deprecated (0.13.0, paid bids only): always 0 once B18a lands"
-          x-pending: [{ task: B18a, change: "always 0" }]
+          description: "Deprecated (0.13.0, paid bids only): always 0 (0.13.2)"
         stats:
           x-implemented: false
           x-task: B22
@@ -3486,7 +3482,7 @@ components:
           maxItems: 10
           description: Your bid receipts in this drop, oldest first (quote a `bidId` in support cases)
           items: { $ref: "#/components/schemas/MyBidReceipt" }
-        spentSantim: { type: integer, description: entry fee + bid fees paid from the balance (token bids cost nothing) }
+        spentSantim: { type: integer, description: entry fee + bid fees paid from the balance }
         nextBidNumber: { type: [integer, "null"] }
         nextFeeSantim: { type: [integer, "null"] }
         isLeader:
@@ -3497,7 +3493,7 @@ components:
 
     BidRequest:
       type: object
-      required: [expectedBidNumber, useFreeToken]
+      required: [expectedBidNumber]
       additionalProperties: false
       properties:
         expectedBidNumber: { type: integer, minimum: 1, maximum: 10, description: Must equal the bid number the UI showed; else FEE_CHANGED }
@@ -3505,9 +3501,8 @@ components:
           type: boolean
           deprecated: true
           description: >-
-            Deprecated (0.13.0, paid bids only): send false. B18a makes it optional and ignored (every bid is paid
-            from the balance); until then true uses a free token if one is usable.
-          x-pending: [{ task: B18a, change: "optional and ignored" }]
+            Deprecated since 0.13.0, ignored since 0.13.2 (paid bids only): every bid is paid from the balance. Send
+            false or leave it out; if sent, it must be a boolean.
 
     BidAccepted:
       type: object
@@ -3516,15 +3511,17 @@ components:
         bidId: { type: string, format: uuid, description: The bid receipt id (quote it in support cases) }
         seq: { type: integer, minimum: 1 }
         bidNumber: { type: integer, minimum: 1, maximum: 10 }
-        feeSantim: { type: integer, description: The ladder fee of this bid number (also for a token bid) }
+        feeSantim: { type: integer, description: "The ladder fee of this bid number, paid from the balance" }
         paidWith:
           type: string
           enum: [BALANCE, FREE_TOKEN]
-          description: "FREE_TOKEN is deprecated (0.13.0): never sent once B18a lands, every bid is BALANCE"
-          x-pending: [{ task: B18a, change: "always BALANCE" }]
+          description: >-
+            Always BALANCE (paid bids only, 0.13.2). FREE_TOKEN is deprecated (0.13.0) and never sent for a bid
+            decided from 0.13.2 (a replay of an older one returns its stored body: test data only); it stays in the
+            enum until a later major version, for clients' generated types.
         acceptedAt: { type: string, format: date-time, description: Server (database) time the bid was decided }
         deadlineAt: { type: string, format: date-time, description: The drop's deadline after this bid }
-        balanceAfterSantim: { type: integer, description: After the fee; unchanged for a token bid }
+        balanceAfterSantim: { type: integer, description: The balance after the fee }
 
     PublicBid:
       type: object
@@ -3604,7 +3601,7 @@ components:
           minimum: 0
           description: >-
             For the caller, on a CANCELLED or POSTPONED drop: what came back to their DROP balance (entry fee and bid
-            fees; token bids got their tokens back); 0 with a session but no registration. Null otherwise and
+            fees); 0 with a session but no registration. Null otherwise and
             without a session.
         mine:
           type: [object, "null"]
@@ -3640,8 +3637,7 @@ components:
         freeTokens:
           type: integer
           deprecated: true
-          description: "Deprecated (0.13.0, paid bids only): always 0 once B18a lands"
-          x-pending: [{ task: B18a, change: "always 0" }]
+          description: "Deprecated (0.13.0, paid bids only): always 0 (0.13.2)"
         todaySpentSantim: { type: integer }
         dailyLimitSantim: { type: integer }
         waitingTopupSantim:
@@ -3931,8 +3927,9 @@ components:
           type: integer
           minimum: 0
           deprecated: true
-          description: "Free tokens used. Deprecated (0.13.0, paid bids only): always 0 once B18a lands"
-          x-pending: [{ task: B18a, change: "always 0" }]
+          description: >-
+            Free tokens used. Deprecated (0.13.0, paid bids only): always 0 (0.13.2). A drop with token bids from
+            before 0.13.2 (test data only) counts them in `bids`, not in `balanceBids`
         entryFeesSantim: { type: integer, minimum: 0 }
         bidFeesSantim: { type: integer, minimum: 0 }
         feesGrossSantim: { type: integer, minimum: 0, description: entryFeesSantim + bidFeesSantim }
@@ -3945,8 +3942,7 @@ components:
           type: integer
           minimum: 0
           deprecated: true
-          description: "What the token bids would have cost (not money). Deprecated (0.13.0): always 0 once B18a lands"
-          x-pending: [{ task: B18a, change: "always 0" }]
+          description: "What the token bids would have cost (not money). Deprecated (0.13.0): always 0 (0.13.2)"
         productCostSantim: { type: integer, minimum: 0 }
         costCountedSantim: { type: integer, minimum: 0, description: "The product cost for AWARDED and FULFILLED, else 0" }
         netSantim: { type: integer, description: feesCollectedSantim − costCountedSantim (may be negative) }
@@ -4208,7 +4204,7 @@ components:
         seq: { type: integer, minimum: 1 }
         bidNumber: { type: integer, minimum: 1, maximum: 10 }
         feeSantim: { type: integer }
-        paidWith: { type: string, enum: [BALANCE, FREE_TOKEN], description: "FREE_TOKEN only for bids made before B18a" }
+        paidWith: { type: string, enum: [BALANCE, FREE_TOKEN], description: "FREE_TOKEN only for bids made before 0.13.2 (test data)" }
         acceptedAt: { type: string, format: date-time }
 
     MyDropRow:

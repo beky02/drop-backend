@@ -24,21 +24,20 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 26 Nov 2026, main `747b297`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
+Updated 26 Nov 2026, main `abbbabd`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
 
-- **In flight:** [B13b](B13b/spec.md) — finished, `make gate` green; waits for your merge word (MAJOR 3 and 5 open,
-  criterion 3 not met on a bid-path diff: BACKLOG §3), so chain mode doesn't merge it.
-- **Next:** [B18a](B18a/spec.md) — paid bids only (018), contract 0.13.2 (M, ~2 h + gates, an estimate from its six
-  criteria). Demo blocker; after B13b's merge, the first task on `make gate` with perf (bid path).
-- **Then:** M1 [B16](B16/spec.md) phone login (after B17a) → [B16a](B16a/spec.md) → [B16b](B16b/spec.md); M2
+- **In flight:** [B17a](B17a/spec.md) — ready at `1059f4d` in its worktree; /pm merges it after B18a. (B18a merged at
+  your word without `make perf AB=main`, which is owed: BACKLOG §3.)
+- **Next:** [B13d](B13d/spec.md) — `make gate`: a new migration runs its tables' modules' slow tests, not all ~1,880
+  (M, ~1.5–2 h + a short gate). Your "Yes, narrow it" (26 Nov 2026, to /pm): before B16's migration runs them all.
+- **Then:** M1 [B16](B16/spec.md) phone login (after B17a, B13d) → [B16a](B16a/spec.md) → [B16b](B16b/spec.md); M2
   [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md), one at a time.
-- **Alongside, own session:** [B17a](B17a/spec.md) — ADR-018–021, ADR-016 and ADR-013, `docs/decisions/` only: no file
-  shared with B18a (B18a amends ADR-009, not in B17a's list). Blocks B16 and B26. Never two gate runs at once.
-- **Your asks:** B13b: merge as is, or widen the perf paths / cut the route rule first? B18a's D1–D4; start B17a;
-  CLAUDE.md's wording (rules 5, 9 with B18a, 11) and project-lead.md's gate prose; AfroMessage → B16b; O13 → B16.
-- **Owed before launch:** BACKLOG §3 — the demo: one full `make verify` after B18 and B13b (your word), CLAUDE.md's
-  wording; the pilot: B18's HTTP perf A/B, B21's knee; B09l perf before paid bidding; B12's chaos, runbooks, load at
-  size, 200 bids/s; safer play before real money; B16 D1/D4; B13b's gate calls at its merge.
+- **Alongside, own session:** [B16](B16/spec.md)'s scope and plan once B17a merges: no file shared with B13d's
+  `tools/selection.py` (both touch CLAUDE.md, other lines); B16's gate waits for B13d's merge. Never two gate runs at once.
+- **Your asks:** B18a: perf before the merge (~15–20 min, AC power) or merge and owe it; B13d's D1–D3 and CLAUDE.md's
+  fallback words; ledger-money MINORs 3/4; CLAUDE.md rules 5, 11, project-lead.md's gate prose; AfroMessage; O13.
+- **Owed before launch:** BACKLOG §3 — the demo: a full `make verify` after B18, B13b, B18a; B18a's perf; rules 5, 11;
+  the pilot: B18's HTTP A/B, B21's knee, B18a's production checks; B09l perf; B12's runs; safer play; B16 D1/D4.
 - **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's V5 / V5a → B21 / B26, V14 → B25's and B26's
   admin-create patches; Ethio Telecom and telebirr → the parked phase-2 tasks, and safer play (P5).
 

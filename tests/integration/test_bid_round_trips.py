@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import pytest
 from sqlalchemy import event
 
 from app.modules.bids.service import BidCommand, place_bid
@@ -14,9 +15,12 @@ from app.shared.idempotency import request_hash
 from tests._bidders import live_drop, register
 from tests._payments import PayRig
 
-# Counted on `main` at a071179 (before B09c): pre-checks (handle, tokens) plus the locked transaction. The
-# previous leader's `you` (after the response) is left out.
-ACCEPTED_BID_STATEMENTS = 14
+pytestmark = pytest.mark.slow  # a database test (B13b Follow-ups 2: `make check` needs no Docker)
+
+# Counted on `main` at a071179 (before B09c): pre-checks (handle, tokens) plus the locked transaction: 14.
+# B18a drops the token count before the lock (paid bids only): 13. The previous leader's `you` (after the
+# response) is left out.
+ACCEPTED_BID_STATEMENTS = 13
 
 
 def _cmd(user: uuid.UUID, drop: uuid.UUID) -> BidCommand:
