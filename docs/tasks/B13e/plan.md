@@ -1,8 +1,10 @@
 # B13e plan — `make gate`: a changed test helper selects the tests that use what changed
 
-**Status: waiting for the owner's answers** (D1–D4, the two BACKLOG §4 rows; §6). Chain mode (/pm, 26 Nov 2026),
-main checkout, branch `task/B13e` from `823d7aa`, alongside B16 (its worktree, `task/B16`). Not auto-approved: the
-spec has open D-decisions and isn't approved, so the plan gate stops here.
+**Status: approved by the owner, 26 Nov 2026: "Yes, as recommended"** (§6): D1 = A (computed symbols), D2 = B
+(B13f), D3 left with the owner (separate), D4 = B (B13f), BACKLOG §4 B13e row 1 (`pyproject.toml`) left, row 2's
+conftest half folded in (its trigger half left), CLAUDE.md unchanged. The split (§0) stands. Chain mode (/pm), main
+checkout, branch `task/B13e` from `823d7aa`; `main` (B16, `f42f3b7`, and its board commit `bfcbfe7`) merged in before
+the code.
 
 ## 0. Split (the project lead's scope: L, ~3–3.5 h + gate + one review round)
 /pm's pick said: if the plan finds it L, split it. The lead and this plan both find it L, so:
