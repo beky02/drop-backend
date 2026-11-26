@@ -12,14 +12,13 @@ specs (B09h–B09m, B12a–B12c, B13a). Mode `scope` greps those reports for the
 A fix made after a review, proven by a test that failed without it, that no reviewer re-read. One row per
 merge: the task, the commit the review ran on, the verdicts then, the fix commits.
 
-- [x] **B17** — reviews on `dbbe624`: security-privacy no BLOCKER, 8 MAJOR, 12 MINOR; contract-keeper no BLOCKER,
-  4 MAJOR, ~30 MINOR (re-run on `9498b4c`, which re-read the first security fixes). Not re-read: `63ecf55`
-  (contract-keeper fixes, security fixes, the owner's two answers), `e93c3bb` (drop-frontend's three fixes). Closed:
-  B18's contract-keeper and security-privacy re-read both, nothing at BLOCKER or MAJOR; their minors fixed in
-  `650f71f` **B18**
 - [ ] **B18** — reviews on `67e11da`: security-privacy 0 BLOCKER, 0 MAJOR, 7 MINOR; concurrency-clock 0, 0, 9;
   contract-keeper 0, 4 MAJOR, 9 MINOR. Fixes `81d1539` and `650f71f`, each re-read by its reviewer (all closed). Not
   re-read: `c41e52f` (the re-reads' seven nits)
+- [ ] **B13b** — review on `a56f898`: concurrency-clock 1 BLOCKER, 4 MAJOR, 4 MINOR, 2 NIT, 1 question (Q3). Fix
+  `ffdcb28`, re-read on `ffdcb28`: BLOCKER 1, MAJOR 2 and MAJOR 4 closed; the re-read added 2 MINOR, 1 NIT. Not
+  re-read: `013b334` (the re-read's minors: `logging.py`'s perf reach, a perf path with no perf id is red),
+  `dd23943` (CLAUDE.md names `ratelimit.py` and `json_body.py`). MAJOR 3 and MAJOR 5 open, the owner's (§3)
 
 ## 2. Waiting on someone outside this repo
 
@@ -40,8 +39,24 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `PAID_BIDDING_ENABLED`
 - [ ] B18: the full `make verify` (stopped before its pytest step) and `make perf AB=main`, not run at the owner's
   word (25 Nov 2026); the change-scoped gate ran instead, and the three HTTP-stack perf tests once, no A/B (report
-  "Gates") — one full `make verify` on main after B18's merge before the demo (or the first full run B13b's D2
-  rule sets, if sooner); the HTTP-stack perf tests A/B against `26f3677` before the pilot
+  "Gates"). B13b ran no full `make verify` either (its D2), though it changed `tools/gate.py`, which verify runs —
+  one full `make verify` on main after B18's and B13b's merges before the demo, at the owner's word; the
+  HTTP-stack perf tests A/B against `26f3677` before the pilot
+- [ ] B13b: the owner's calls that hold its merge (report "Reviews", Follow-ups 1; chain mode doesn't merge with a
+  MAJOR open): widen the perf paths to the bid transaction's code (drops, wallet, limits, flags, free_tokens, users,
+  `shared/db.py`, outbox, idempotency: concurrency-clock MAJOR 3); a migration or `uv.lock` change runs every perf
+  test (MAJOR 5); criterion 3 (B09l took 26.5 min under load 4–8, not ~15): cut the route rule's helper symbols
+  (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or keep them — at B13b's merge
+  question; if it merges as is, before the first task that changes that code with no perf path in its diff
+- [ ] B13b: the owner's calls on the perf trigger's minors (report "Reviews", Follow-ups 1): the reconcile's files
+  (MINOR 7) and the outbox relay (MINOR 8) as perf paths; changed perf tests and perf helpers run (MINOR 6); the
+  perf numbers read before a merge: red on a loaded run, a bound against main, or chain mode stopping for you
+  (MINOR 9; chain mode merges on perf having run, first at B18a); a cross-session lock in `build/` for verify,
+  gate, perf, load and chaos (Q3); optionally, perf's walk cut at `tests._api` → `app.entrypoints.api` — the
+  report names no point; MINOR 9 before B18a's chain-mode merge
+- [ ] B13b: `.claude/agents/project-lead.md:37–39` still says "`make verify` takes about 30 minutes … Both are
+  required before a report", stale since `make gate` — the owner's wording (report "Not reworded", Follow-ups 4);
+  until then the lead plans by the GATES line and CLAUDE.md
 - [ ] B12: one `make chaos` run on the final checks (5d34b41 made `Run.check` stricter after the recorded
   run at 75cdc50) — before launch
 - [ ] B12 criterion 3: the owner's review of `docs/runbooks/` — before launch
@@ -77,16 +92,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   expiry — B17 security-privacy fixes, report Follow-ups
 - [ ] INVALID_CODE vs CODE_EXPIRED tells a caller a code was asked for: kept (O10 stands); B16's plan writes the
   residual risk — B17 security-privacy (left)
-
-### B18
-
-- [x] 001: the shared 401/403 responses tidied — plan Appendix B **B18**
-- [x] 006: `$defs/base.type` (problem and WS base) — plan Appendix B **B18**
-- [x] 009: `/config` carries the consent version and links — plan Appendix B **B18**
-- [x] 010: `X-Server-Time` on REST and CORS exposing it — plan Appendix B **B18**
-- [x] A test of the drift CLI's exit code on B17's two new drift kinds (a served route still marked, an unmarked
-  route not served; today only the report's `ok` is tested) — B17 contract-keeper (minor) **B18**
-  (`test_contract_drift_cli.py::test_cli_exit_codes`)
 
 ### B18a
 
@@ -185,3 +190,14 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] drop-frontend's V14 admin console reads `/config` from the public address (the contract says so); serving it
   on the admin surface too would change ADR-017's "admin serves `/admin/*` only" — B18 report Follow-ups — the owner's
   call, with V14
+- [ ] **B13c:** the timing scan's blind spots: `asyncio.sleep` used to let something happen (88 calls), sleep-paced
+  polls, and server-side bounds (the join's 50 ms `statement_timeout`, the 2 s `lock_timeout`, rate-limit windows,
+  in-flight caps, the rigs' Redis timeouts) aren't scanned; start at the `server` entries — B13a report Follow-ups 1
+  (its plan called it "B13b"; that ID went to the change-scoped gate) — no spec yet
+- [ ] `slow` on the two DB test files that lack it (`tests/integration/test_wallet_wait.py`, 10 tests;
+  `tests/integration/test_bid_round_trips.py`, 1), so `make check` needs no Docker, and a meta test that requires
+  `slow` on every test asking for a DB fixture — B13b report Follow-ups 2 (found in passing) — with B13c
+  (`tests/meta`), or the next task that changes either file
+- [ ] A finer fallback rule for `pyproject.toml` (a `[tool.*]` table that isn't pytest's runs no slow test), if
+  shared ground stays common: five of the last nine merges touched `tests/conftest.py` or `pyproject.toml`, and so
+  would run every slow test — B13b report Follow-ups 5 — the owner's call; `tools/selection.py`

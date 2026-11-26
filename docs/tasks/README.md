@@ -24,22 +24,21 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 26 Nov 2026, main `747b297` (B18 merged). Order from the [V2 joint plan](../v2-joint-plan.md) §5, with the
-owner's gate task first (25 Nov 2026, through `/pm`: "Yes, next").
+Updated 26 Nov 2026, main `747b297`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
 
-- **In flight:** [B13b](B13b/spec.md) — planning, chain mode (D1–D4, the fallback list and the rules wording given up
-  front through `/pm`, 25 Nov 2026)
+- **In flight:** [B13b](B13b/spec.md) — finished, `make gate` green; waits for your merge word (MAJOR 3 and 5 open,
+  criterion 3 not met on a bid-path diff: BACKLOG §3), so chain mode doesn't merge it.
 - **Next:** [B18a](B18a/spec.md) — paid bids only (018), contract 0.13.2 (M, ~2 h + gates, an estimate from its six
-  criteria). Demo blocker; the first task to run B13b's `make gate`, plus `make perf AB=main` (bid path).
+  criteria). Demo blocker; after B13b's merge, the first task on `make gate` with perf (bid path).
 - **Then:** M1 [B16](B16/spec.md) phone login (after B17a) → [B16a](B16a/spec.md) → [B16b](B16b/spec.md); M2
   [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md), one at a time.
 - **Alongside, own session:** [B17a](B17a/spec.md) — ADR-018–021, ADR-016 and ADR-013, `docs/decisions/` only: no file
-  shared with B13b (B18a amends ADR-009, not in B17a's list). Blocks B16 and B26. Never two gate runs at once.
-- **Your asks:** start B17a; CLAUDE.md's wording for rules 5, 9 (with B18a), 11; the AfroMessage account → B16b;
-  O13's blocked words → B16.
-- **Owed before launch:** BACKLOG §3 — B18's full `make verify` (at your word, B13b D2) and CLAUDE.md's wording
-  before the demo; B18's HTTP perf A/B and B21's knee before the pilot; B09l perf before paid bidding; B12's chaos
-  rerun, runbook review, load at size, the 200 bids/s call; safer play again before real money; B16 D1/D4.
+  shared with B18a (B18a amends ADR-009, not in B17a's list). Blocks B16 and B26. Never two gate runs at once.
+- **Your asks:** B13b: merge as is, or widen the perf paths / cut the route rule first? B18a's D1–D4; start B17a;
+  CLAUDE.md's wording (rules 5, 9 with B18a, 11) and project-lead.md's gate prose; AfroMessage → B16b; O13 → B16.
+- **Owed before launch:** BACKLOG §3 — the demo: one full `make verify` after B18 and B13b (your word), CLAUDE.md's
+  wording; the pilot: B18's HTTP perf A/B, B21's knee; B09l perf before paid bidding; B12's chaos, runbooks, load at
+  size, 200 bids/s; safer play before real money; B16 D1/D4; B13b's gate calls at its merge.
 - **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's V5 / V5a → B21 / B26, V14 → B25's and B26's
   admin-create patches; Ethio Telecom and telebirr → the parked phase-2 tasks, and safer play (P5).
 
