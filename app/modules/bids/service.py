@@ -2,10 +2,11 @@
 
 **Pre-checks, no transaction and no lock** (the router has already authenticated, consent-gated and rate
 limited the request):
-1. the 5 s flag cache: `PAID_BIDDING_ENABLED`, or `FREE_TOKENS_ENABLED` for `useFreeToken: true` → `FLAG_OFF`;
+1. the 5 s flag cache: `PAID_BIDDING_ENABLED` → `FLAG_OFF`, for every bid (B18a, paid bids only, O36:
+   `useFreeToken` is ignored);
 2. the per-process final-status cache: a drop this process saw CLOSED (or later) → `NOT_LIVE` (plan D9);
-3. the bidder's handle and phone mask (`users.bid_identity`; handles never change) and the usable token
-   count for the bidder's `you`, so neither read sits in the locked transaction.
+3. the bidder's handle and phone mask (`users.bid_identity`; handles never change), so that read doesn't sit
+   in the locked transaction.
 
 **The locked transaction** (READ COMMITTED, `lock_timeout` 2 s), TDD §5.2 order:
 0. the stored answer for this Idempotency-Key, if any (and the DB clock as `received_at`);
@@ -19,15 +20,14 @@ limited the request):
 4. `core.bidding.check_member`: NOT_REGISTERED → NO_BIDS_LEFT → FEE_CHANGED; the fee is the frozen ladder's;
 5. `limits.read_for_bid` (one unlocked read of `user_limits`, B04 decision 4; under the drop lock, as the spec
    asks), then the play gate at `now`: EXCLUDED → ON_BREAK;
-6. a token bid: `FREE_TOKENS_ENABLED` (uncached) then `free_tokens.use_one` (`SKIP LOCKED`); none usable →
-   the balance, which needs `PAID_BIDDING_ENABLED` (uncached; else FLAG_OFF, never INSUFFICIENT_FUNDS);
+6. (B18a) no token step: free tokens are never spent, every bid pays from the balance;
 7. the balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>")` with those limits, no savepoint
    (this transaction rolls back on any error), no replay lookup (a fresh key) and no wait for the wallet
    (`NOWAIT`, B09c: a miss rolls back, freeing the drop, and the bid tries again after a pause, twice, then
    503 + Retry-After with nothing recorded; B09l: each retry first takes a hit of the per-user bid limit,
    `may_retry`, and if refused answers that 503 at once): wallet lock, ledger row,
    wallet, then the spend counters in one statement (INSUFFICIENT_FUNDS + `shortfallSantim`, LIMIT_REACHED_*;
-   SQLSTATE DRF01 → FLAG_OFF);
+   SQLSTATE DRF01 → FLAG_OFF: the 0002 trigger refuses the `BID_DEBIT` while paid bidding is OFF, ADR-009);
 8. `core.clock.new_deadline`, `core.hashchain.hn`; the registration and drop projections; the bid, its outbox
    `bid` event and its ACCEPTED attempt in one statement; COMMIT. Ten round trips while the drop is held.
 
@@ -65,14 +65,13 @@ from app.modules.bids.status_cache import FINAL_SEEN
 from app.modules.bids.you import bidder_you, you_payload
 from app.modules.drops.interface import DropForBid, lock_for_bid, peek_registration
 from app.modules.drops.interface import record_bid as record_drop_bid
-from app.modules.flags.interface import FlagKey, is_enabled, is_enabled_cached
-from app.modules.free_tokens.interface import count_usable_now, use_one
-from app.modules.limits.interface import BidLimits, read_for_bid, spent_now
+from app.modules.flags.interface import FlagKey, is_enabled_cached
+from app.modules.limits.interface import BidLimits, read_for_bid
 from app.modules.registrations.interface import MemberForBid
 from app.modules.registrations.interface import lock_for_bid as lock_member
 from app.modules.registrations.interface import record_bid as record_member_bid
 from app.modules.users.interface import BidIdentity, bid_identity
-from app.modules.wallet.interface import LedgerType, RefType, WalletBusyError, get_balance, spend
+from app.modules.wallet.interface import LedgerType, RefType, WalletBusyError, spend
 from app.shared.db import FLAG_OFF_SQLSTATE, constraint_of, db_now_ms, sqlstate_of, tx
 from app.shared.errors import ErrorCode, ProblemError, safe_error_fields
 from app.shared.idempotency import StoredResponse
@@ -108,7 +107,7 @@ class BidCommand:
     drop_id: uuid.UUID
     key: str  # the Idempotency-Key, lower-case
     expected_bid_number: int
-    use_free_token: bool
+    use_free_token: bool  # B18a: ignored; only recorded in the attempt's `client_meta` (what the client sent)
     request_hash: bytes
 
 
@@ -230,7 +229,6 @@ async def _accept(
     cmd: BidCommand,
     identity: BidIdentity,
     limits: BidLimits,
-    tokens_before: int,
     member: MemberForBid,
     drop: DropForBid,
     slot: BidSlot,
@@ -238,46 +236,28 @@ async def _accept(
     received_at: datetime,
 ) -> _Accepted:
     bid_id = uuid7()
-    token_id: uuid.UUID | None = None
-    if cmd.use_free_token:
-        if not await is_enabled(conn, FlagKey.FREE_TOKENS_ENABLED):  # uncached: never charge money instead
-            raise _Rejected(_problem(ErrorCode.FLAG_OFF))
-        token_id = await use_one(conn, cmd.user_id, bid_id, now)
-        if token_id is None and not await is_enabled(conn, FlagKey.PAID_BIDDING_ENABLED):
-            raise _Rejected(_problem(ErrorCode.FLAG_OFF))  # the balance fallback needs paid bidding
-    ledger_id: uuid.UUID | None = None
-    balance_fee = Santim(0)
-    if token_id is None:
-        paid = await spend(
-            conn,
-            cmd.user_id,
-            slot.fee_santim,
-            LedgerType.BID_DEBIT,
-            RefType.BID,
-            bid_id,
-            f"bid:{bid_id}",
-            now,
-            limits=limits.effective(now),  # settled at `now`: a matured raise counts
-            savepoint=False,  # any error rolls this whole transaction back
-            fresh_key=True,  # bid_id is a uuid7 made just above
-            # the drop is held: never wait for the bidder's own wallet (B09c); a miss is WalletBusyError
-            wallet_wait_ms=0,
-        )
-        if paid.entry.replayed:  # pragma: no cover - bid ids are fresh uuid7s
-            raise RuntimeError("bid ledger key already booked")
-        if paid.limits is None:  # pragma: no cover - only a replay has no snapshot, and the key is fresh
-            raise RuntimeError("spend returned no limits snapshot")
-        ledger_id, balance_fee, balance_after = (
-            paid.entry.id,
-            slot.fee_santim,
-            int(paid.entry.balance_after_santim),
-        )
-        snap = paid.limits
-        today, month = snap.today_spent_santim, snap.month_spent_santim
-    else:  # a token moves no money: balance and spend counters as they are
-        balance_after = int(await get_balance(conn, cmd.user_id))
-        today, month = await spent_now(conn, cmd.user_id, now)
-    effective = limits.effective(now)
+    effective = limits.effective(now)  # settled at `now`: a matured raise counts
+    paid = await spend(
+        conn,
+        cmd.user_id,
+        slot.fee_santim,
+        LedgerType.BID_DEBIT,
+        RefType.BID,
+        bid_id,
+        f"bid:{bid_id}",
+        now,
+        limits=effective,
+        savepoint=False,  # any error rolls this whole transaction back
+        fresh_key=True,  # bid_id is a uuid7 made just above
+        # the drop is held: never wait for the bidder's own wallet (B09c); a miss is WalletBusyError
+        wallet_wait_ms=0,
+    )
+    if paid.entry.replayed:  # pragma: no cover - bid ids are fresh uuid7s
+        raise RuntimeError("bid ledger key already booked")
+    if paid.limits is None:  # pragma: no cover - only a replay has no snapshot, and the key is fresh
+        raise RuntimeError("spend returned no limits snapshot")
+    ledger_id, balance_after = paid.entry.id, int(paid.entry.balance_after_santim)
+    today, month = paid.limits.today_spent_santim, paid.limits.month_spent_santim
 
     if drop.started_at is None or drop.deadline_at is None:  # pragma: no cover - check_drop refused it
         raise RuntimeError("a LIVE drop without started_at/deadline_at")
@@ -291,7 +271,7 @@ async def _accept(
     seq = drop.last_seq + 1
     at_iso, deadline = iso_ms(now), from_ms(deadline_ms)
     digest = bytes.fromhex(hn(prev.hex(), str(drop.id), seq, identity.handle, slot.bid_number, at_iso))
-    paid_with = "BALANCE" if token_id is None else "FREE_TOKEN"
+    paid_with = "BALANCE"  # B18a: paid bids only (O36)
     body = accepted_body(
         bid_id=bid_id,
         seq=seq,
@@ -302,7 +282,7 @@ async def _accept(
         balance_after=balance_after,
     )
 
-    await record_member_bid(conn, drop.id, cmd.user_id, slot.bid_number, balance_fee)
+    await record_member_bid(conn, drop.id, cmd.user_id, slot.bid_number, slot.fee_santim)
     await record_drop_bid(
         conn, drop, seq=seq, leader=cmd.user_id, deadline=deadline, last_hash=digest, genesis=genesis
     )
@@ -323,9 +303,8 @@ async def _accept(
         ladder=drop.ladder,
         entry_fee_santim=member.entry_fee_santim,
         bids_used=slot.bid_number,
-        bid_fees_santim=Santim(member.spent_santim + balance_fee),
+        bid_fees_santim=Santim(member.spent_santim + slot.fee_santim),
         balance_santim=balance_after,
-        free_tokens=tokens_before - (0 if token_id is None else 1),
         today_spent_santim=today,
         daily_limit_santim=effective.daily_limit_santim,
         month_spent_santim=month,
@@ -345,7 +324,6 @@ async def _accept(
         fee=int(slot.fee_santim),
         paid_with=paid_with,
         ledger_entry_id=ledger_id,
-        free_token_id=token_id,
         accepted_at=now,
         deadline_after=deadline,
         prev_hash=prev,
@@ -400,8 +378,8 @@ async def place_bid(
     default, so a new caller can't leave the count out by accident (B09l review): None retries uncounted, as
     B09c did, for tests that call the service directly."""
     # pre-checks: no transaction, no lock
-    flag = FlagKey.FREE_TOKENS_ENABLED if cmd.use_free_token else FlagKey.PAID_BIDDING_ENABLED
-    if not await is_enabled_cached(engine, flag):  # first, as the contract orders FLAG_OFF
+    # first, as the contract orders FLAG_OFF; paid bidding for every bid (B18a: `useFreeToken` is ignored)
+    if not await is_enabled_cached(engine, FlagKey.PAID_BIDDING_ENABLED):
         async with engine.connect() as conn:  # a missing/DRAFT drop: 404, never recorded (security review M2)
             await peek_registration(conn, cmd.drop_id)
         return await _record_rejection(
@@ -413,7 +391,6 @@ async def place_bid(
         )
     async with engine.connect() as conn:
         identity = await bid_identity(conn, cmd.user_id)
-        tokens_before = await count_usable_now(conn, cmd.user_id)  # for the bidder's `you` only
 
     received_at: datetime | None = None  # the first attempt's: when the request arrived
     now: datetime | None = None
@@ -475,9 +452,7 @@ async def place_bid(
             if not isinstance(slot, BidSlot):
                 raise _Rejected(_problem(ErrorCode(slot)))
             limits.check_play(now)  # 409 EXCLUDED / ON_BREAK
-            return await _accept(
-                conn, cmd, identity, limits, tokens_before, member, drop, slot, now, received_at
-            )
+            return await _accept(conn, cmd, identity, limits, member, drop, slot, now, received_at)
 
     # B09c (R13 = A): the bidder's busy wallet lets the drop go (the transaction rolled back), then the bid
     # tries again after a pause, holding nothing. After the last miss: 503 + Retry-After, nothing recorded.

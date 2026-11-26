@@ -39,8 +39,8 @@ _INSERT_ACCEPTED: Final = text(
     " (:ytopic, CAST(:ypayload AS jsonb))), "
     "b AS ("
     " INSERT INTO bids (id, drop_id, seq, user_id, handle, bid_number, fee_santim, paid_with,"
-    " ledger_entry_id, free_token_id, accepted_at, deadline_after, prev_hash, hash) VALUES (:bid, :d, :seq,"
-    " :u, :handle, :n, :fee, :paid_with, :ledger, :token, :at, :dl, :prev, :hash) RETURNING id) "
+    " ledger_entry_id, accepted_at, deadline_after, prev_hash, hash) VALUES (:bid, :d, :seq,"
+    " :u, :handle, :n, :fee, :paid_with, :ledger, :at, :dl, :prev, :hash) RETURNING id) "
     "INSERT INTO bid_attempts (id, drop_id, user_id, idempotency_key, expected_bid_number, outcome, reason,"
     " bid_id, received_at, decided_at, client_meta, request_hash, status_code, response_json) "
     "SELECT :attempt, :d, :u, :k, :n, 'ACCEPTED', NULL, b.id, :received, :at, CAST(:meta AS jsonb), :rh, 201,"
@@ -97,8 +97,7 @@ async def insert_accepted(
     bid_number: int,
     fee: int,
     paid_with: str,
-    ledger_entry_id: uuid.UUID | None,
-    free_token_id: uuid.UUID | None,
+    ledger_entry_id: uuid.UUID,
     accepted_at: datetime,
     deadline_after: datetime,
     prev_hash: bytes,
@@ -130,7 +129,6 @@ async def insert_accepted(
             "fee": fee,
             "paid_with": paid_with,
             "ledger": ledger_entry_id,
-            "token": free_token_id,
             "at": accepted_at,
             "dl": deadline_after,
             "prev": prev_hash,

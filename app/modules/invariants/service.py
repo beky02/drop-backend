@@ -220,8 +220,8 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         """,
     ),
     # B07: a CANCELLED drop gave everything back: every BID_DEBIT of its bids has its DROP_CANCEL_REFUND,
-    # every registration is REFUNDED (entry_fee_orphan checks that each paid one has its ENTRY_FEE_REFUND),
-    # every token bid has its token back
+    # every registration is REFUNDED (entry_fee_orphan checks that each paid one has its ENTRY_FEE_REFUND).
+    # B18a: a token bid (history only) is owed nothing: cancels gave tokens back until 0.13.2, none after
     "cancel_refund_missing": (
         "error",
         """
@@ -232,10 +232,6 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         UNION
         SELECT g.drop_id::text FROM registrations g JOIN drops d ON d.id = g.drop_id
         WHERE d.status = 'CANCELLED' AND g.status <> 'REFUNDED'
-        UNION
-        SELECT b.drop_id::text FROM bids b JOIN drops d ON d.id = b.drop_id
-        LEFT JOIN free_tokens t ON t.restores_bid_id = b.id
-        WHERE d.status = 'CANCELLED' AND b.paid_with = 'FREE_TOKEN' AND t.id IS NULL
         """,
     ),
     # B07: a POSTPONED drop gave every entry fee back (and never started: no bids)

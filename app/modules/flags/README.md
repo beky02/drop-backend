@@ -11,12 +11,15 @@ task. Import `app.modules.flags.interface` only.
     payload for an existing order. Crediting, refunding and returning never read it.
   - Refunds, reversals, admin adjustments and `TOPUP_CREDIT` are never gated.
   - A refusal is SQLSTATE `DRF01`. `wallet` maps it to 409 `FLAG_OFF`, and so do the problem handlers if anything slips through.
-- `FREE_TOKENS_ENABLED` and `PRIZE_FULFILLMENT_ENABLED` move no ETB and stay app-enforced.
+- `PRIZE_FULFILLMENT_ENABLED` moves no ETB and stays app-enforced.
+- **`FREE_TOKENS_ENABLED` is locked OFF** (B18a, O36: no free bids, ever; ADR-009 amendment): migration 0013's
+  `feature_flags_free_tokens_locked` refuses `enabled` for it, even as the migrator; it is not a `FlagKey` (no
+  code reads it), `tools/dev_flags.py` refuses it, and 0004's trigger still refuses every `FREE_TOKEN` bid.
 - Dev/test: `make flags-on` / `make flags-off` and `tools.dev_flags.set_flags` work as the migrator. They refuse unless both `DROP_ENV` and `deployment.env` are dev/test. Tests start with every flag OFF, and money tests use the `paid_flags_on` fixture.
 
 **B06:** `is_enabled_cached(engine, key)`: the 5 s per-process cache of TDD §11.2, for pre-checks only (a
-flag switched ON may still read OFF for 5 s). `clear_cache()` for tests. Money and token flags are enforced by
-DB triggers whatever the cache says (ADR-009 and its 0004 amendment).
+flag switched ON may still read OFF for 5 s). `clear_cache()` for tests. The money flags are enforced by DB
+triggers whatever the cache says (ADR-009).
 
 **Before switching a flag ON outside dev/test:**
 - `TOPUP_ENABLED`: B09a, B09b, B09d, B09e, B09f and B09h are merged, the launch blockers in `docs/tasks/B12/spec.md` are

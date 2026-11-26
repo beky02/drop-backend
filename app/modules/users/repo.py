@@ -128,19 +128,6 @@ async def set_preferences(conn: AsyncConnection, user_id: uuid.UUID, changes: Ma
     await conn.execute(_SET_PREFERENCES_SQL, {**params, "id": user_id})
 
 
-async def active_consented_ids(
-    conn: AsyncConnection, *, consent_version: str, after: uuid.UUID | None, limit: int
-) -> list[uuid.UUID]:
-    rows = await conn.execute(
-        text(
-            "SELECT id FROM users WHERE status = 'ACTIVE' AND consent_version = :v "
-            "AND (CAST(:after AS uuid) IS NULL OR id > CAST(:after AS uuid)) ORDER BY id LIMIT :limit"
-        ),
-        {"v": consent_version, "after": after, "limit": limit},
-    )
-    return [uuid.UUID(str(r[0])) for r in rows]
-
-
 _HANDLES_SQL: Final = text("SELECT id, handle FROM users WHERE id = ANY(:ids)")
 _LOCALE_SQL: Final = text("SELECT locale FROM users WHERE id = :id")
 _BID_IDENTITY_SQL: Final = text("SELECT handle, msisdn, show_masked_phone FROM users WHERE id = :id")

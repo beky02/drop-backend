@@ -10,11 +10,10 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
 
   New users get the handle `Name_NN`, with the base from the **first word** of the KYC name (`core.handles`) and a random NN. Insert uses `ON CONFLICT DO NOTHING`. If the open id now exists, a concurrent first login won and its row is used; otherwise the handle collided, so it retries with a wider number. KYC fields are refreshed on every login; the handle never changes.
 - `auth_state(conn, user_id)` → status + consent version. Used by `auth.current_user` and refresh.
-- `active_consented_user_ids(conn, after=, limit=)`: for batch jobs (free tokens).
 
 | Route | Gate | What |
 |---|---|---|
-| `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` + `free_tokens.count_usable`, in one REPEATABLE READ snapshot |
+| `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` (`freeTokens` is always 0 since B18a), in one REPEATABLE READ snapshot |
 | `POST /me/consent` | session | `version` must equal `CONSENT_VERSION` (else 422). Writes `consent_version`/`consent_at`. Audited once per version. 204 |
 | `PATCH /me/preferences` | consent | Subset update (strict types, no nulls, ≥ 1 field). `showMaskedPhone` changes are audited (TDD §8.2 "consent logged") |
 

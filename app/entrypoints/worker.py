@@ -13,6 +13,8 @@ B11: `publish_daily_roots` every 5 minutes (and at startup): each past Addis day
 00:05 Addis the next day (plan D2). A published day never changes, so a run that overlaps another or repeats
 is harmless (an advisory lock, then the day's PRIMARY KEY).
 
+B18a: no free-token grant job any more (paid bids only, O36: the server never grants a token).
+
 B09 payments (ADR-015, ADR-016): reconciliation (every minute), credits of payments waiting for room (every
 10 s) and the daily settlement reconcile. Each is safe to overlap (leases, row locks), and nothing is enqueued
 from a request: if Redis stops, the rows wait. No job can pay out.
@@ -33,14 +35,11 @@ from typing import Any, ClassVar, Final
 
 from arq import cron
 from arq.connections import RedisSettings
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.adapters.push import build_push
 from app.adapters.sms import build_sms
 from app.adapters.telebirr import build_telebirr
 from app.modules.claims.interface import forfeit_expired, purge_contacts
-from app.modules.free_tokens.interface import grant_daily_batch
 from app.modules.invariants.interface import check_all, report
 from app.modules.notifications.interface import NotifyConfig
 from app.modules.notifications.interface import fan_out as notify_fan_out
@@ -48,7 +47,7 @@ from app.modules.notifications.interface import send as notify_send
 from app.modules.public_log.interface import publish_daily_roots as publish_roots
 from app.modules.topups.interface import credit_waiting, reconcile, settle_accounts, watch_unverified
 from app.shared.config import get_settings
-from app.shared.db import assert_deployment_env, create_engine, db_now_ms, snapshot, tx
+from app.shared.db import assert_deployment_env, create_engine, snapshot
 from app.shared.logging import configure_logging, get_logger
 from app.shared.observability import init_sentry
 
@@ -166,52 +165,6 @@ PAYMENTS_POOL_BASE = 8
 PAYMENTS_POOL_EXTRA = 12  # pool_size + max_overflow = RECONCILE_CONCURRENCY + this
 PAYMENTS_STATEMENT_TIMEOUT_MS = "5000"  # no statement of these jobs needs more; a stuck one ends
 TELEBIRR_SPARE = 2
-
-FREE_TOKEN_GRANT_LOCK = 4_204_001  # pg advisory lock key: one grant run at a time across workers
-
-
-async def run_free_token_grant(engine: AsyncEngine, consent_version: str) -> int:
-    """Grant today's free token to every eligible user, in keyset batches (one transaction each).
-
-    `now` is read once from the DB clock, so every batch grants for the same Addis day; idempotent per day.
-    A session advisory lock keeps runs from overlapping (a long startup run and the hourly tick could
-    otherwise both count a user's tokens before either granted, and pass the 3-held cap). Needs two pool
-    connections: one holds the lock, one runs the batches.
-    """
-    async with engine.connect() as lock_conn:
-        locked = (
-            await lock_conn.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": FREE_TOKEN_GRANT_LOCK})
-        ).scalar_one()
-        await lock_conn.commit()
-        if not locked:
-            log.info("free_tokens_grant_skipped", reason="another run holds the lock")
-            return 0
-        try:
-            now = await db_now_ms(lock_conn)
-            await lock_conn.commit()
-            total, after = 0, None
-            while True:
-                async with tx(engine) as conn:
-                    batch = await grant_daily_batch(conn, now, consent_version=consent_version, after=after)
-                total += batch.granted
-                if batch.last_user_id is None:
-                    return total
-                after = batch.last_user_id
-        finally:
-            await lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": FREE_TOKEN_GRANT_LOCK})
-            await lock_conn.commit()
-
-
-async def grant_free_tokens(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
-    """Hourly (and at startup): PRD §7.3 daily free token, behind FREE_TOKENS_ENABLED, as the app role."""
-    settings = get_settings()
-    engine = create_engine(settings.database_url, pool_size=2, max_overflow=0)
-    try:
-        granted = await run_free_token_grant(engine, settings.consent_version)
-    finally:
-        await engine.dispose()
-    log.info("free_tokens_granted", granted=granted)
-    return granted
 
 
 async def reconcile_topups(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
@@ -360,7 +313,6 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     functions: ClassVar[list[Any]] = [
         nightly_invariants,
-        grant_free_tokens,
         reconcile_topups,
         credit_waiting_topups,
         reconcile_settlement,
@@ -374,8 +326,6 @@ class WorkerSettings:
     cron_jobs: ClassVar[list[Any]] = [
         cron(heartbeat, second={0}, run_at_startup=True),
         cron(nightly_invariants, hour={23}, minute={0}, second={0}),  # 02:00 Africa/Addis_Ababa (UTC+3)
-        # B04: hourly + at startup; one token per Addis day (grant_day unique), so re-runs are no-ops
-        cron(grant_free_tokens, minute={5}, second={0}, run_at_startup=True, unique=True),
         # B09. max_tries=1: the rows carry their own retry times
         cron(reconcile_topups, second={0}, run_at_startup=True, unique=True, timeout=120, max_tries=1),
         cron(credit_waiting_topups, second=set(range(0, 60, 10)), unique=True, timeout=120, max_tries=1),

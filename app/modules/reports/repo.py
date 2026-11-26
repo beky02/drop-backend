@@ -26,9 +26,7 @@ _REGISTRATIONS: Final = text(
 )
 _BIDS: Final = text(
     "SELECT count(*) AS n, count(DISTINCT user_id) AS bidders, "
-    "count(*) FILTER (WHERE paid_with = 'BALANCE') AS balance, "
-    "count(*) FILTER (WHERE paid_with = 'FREE_TOKEN') AS tokens, "
-    "coalesce(sum(fee_santim) FILTER (WHERE paid_with = 'FREE_TOKEN'), 0) AS token_value "
+    "count(*) FILTER (WHERE paid_with = 'BALANCE') AS balance "
     "FROM bids WHERE drop_id = :d"
 )
 # The drop's fee debits, reached through their links (each registration's `entry_ledger_entry_id`, each
@@ -112,10 +110,6 @@ _COUNTS: Final = text(
     "   AND outcome = 'REJECTED' AND reason = 'LIMIT_REACHED_DAILY') AS daily_refused, "
     "(SELECT count(DISTINCT user_id) FROM bid_attempts WHERE decided_at >= :s AND decided_at < :e "
     "   AND outcome = 'REJECTED' AND reason = 'LIMIT_REACHED_MONTHLY') AS monthly_refused, "
-    "(SELECT count(*) FROM free_tokens WHERE granted_at >= :s AND granted_at < :e) AS tokens_granted, "
-    "(SELECT count(*) FROM free_tokens WHERE used_at >= :s AND used_at < :e) AS tokens_used, "
-    "(SELECT count(*) FROM free_tokens WHERE expires_at >= :s AND expires_at < least(:e, :now) "
-    "   AND used_at IS NULL AND voided_reason IS NULL) AS tokens_expired, "
     "(SELECT count(*) FROM awards WHERE closed_at >= :s AND closed_at < :e) AS awards, "
     "(SELECT count(*) FROM prize_claims WHERE delivered_at >= :s AND delivered_at < :e) AS delivered, "
     "(SELECT count(*) FROM audit_log WHERE action = 'claim.forfeited' AND at >= :s AND at < :e) AS forfeited"
@@ -162,8 +156,8 @@ _ROOTS: Final = text(
 )
 
 
-async def counts(conn: AsyncConnection, start: datetime, end: datetime, now: datetime) -> Row[Any]:
-    return (await conn.execute(_COUNTS, {"s": start, "e": end, "now": now})).one()
+async def counts(conn: AsyncConnection, start: datetime, end: datetime) -> Row[Any]:
+    return (await conn.execute(_COUNTS, {"s": start, "e": end})).one()
 
 
 async def ledger_by_type(conn: AsyncConnection, start: datetime, end: datetime) -> dict[str, tuple[int, int]]:

@@ -13,7 +13,6 @@ from fastapi.responses import JSONResponse
 
 from app.modules.audit.interface import write as audit_write
 from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep
-from app.modules.free_tokens.interface import count_usable
 from app.modules.limits.interface import LimitsOut, limits_view
 from app.modules.users import service
 from app.modules.users.schemas import ConsentIn, MeOut, PreferencesOut, PreferencesPatch
@@ -34,7 +33,6 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         now = await db_now_ms(conn)
         profile = await service.get_profile(conn, user.user_id)
         view = await limits_view(conn, user.user_id, now)
-        tokens = await count_usable(conn, user.user_id, now)
     return MeOut(
         user_id=profile.user_id,
         handle=profile.handle,
@@ -48,7 +46,7 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         limits=LimitsOut.of(view),
         break_until=view.break_until,
         excluded_until=view.excluded_until,
-        free_tokens=tokens,
+        free_tokens=0,  # deprecated, always 0 (B18a: paid bids only)
     )
 
 

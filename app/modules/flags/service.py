@@ -2,9 +2,10 @@
 
 `is_enabled` reads the committed row in the caller's transaction. `is_enabled_cached` (B06) is the 5 s
 per-process cache of TDD §11.2, **for pre-checks only** (the bid path's cheap rejections before the drop
-lock): after a flag is switched ON a pre-check may still say OFF for up to 5 s. The money and token flags are
-also enforced inside the database (ADR-009 triggers: paid inserts, and since 0004 FREE_TOKEN bids), so a flag
-switched OFF stops them at once whatever a cache says. `PRIZE_FULFILLMENT_ENABLED` has no trigger.
+lock): after a flag is switched ON a pre-check may still say OFF for up to 5 s. The money flags are also
+enforced inside the database (ADR-009 triggers on paid inserts), so a flag switched OFF stops them at once
+whatever a cache says. `PRIZE_FULFILLMENT_ENABLED` has no trigger. `FREE_TOKENS_ENABLED` is not a key here: it
+is locked OFF in the database (B18a, O36, migration 0013) and no code reads it.
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ from app.shared.errors import ErrorCode, ProblemError
 class FlagKey(StrEnum):
     TOPUP_ENABLED = "TOPUP_ENABLED"
     PAID_BIDDING_ENABLED = "PAID_BIDDING_ENABLED"
-    FREE_TOKENS_ENABLED = "FREE_TOKENS_ENABLED"
     PRIZE_FULFILLMENT_ENABLED = "PRIZE_FULFILLMENT_ENABLED"
 
 

@@ -5,7 +5,8 @@ authentication and before anything else (ADR-011): a per-user cap across drops, 
 per 700 ms, where a retry with the same key passes. B09l: a busy wallet's retry takes the drop again, so each
 one first takes another hit of the per-user cap (`may_retry`, between tries, outside any transaction). The
 request hash uses the **concrete** path, so one key sent for two drops is "a different request" (422), never a
-replay of the other.
+replay of the other. B18a: `useFreeToken` is ignored, so the hash takes it as `false` whatever was sent: true,
+false and absent with one key are one request (and attempts stored before 0.13.2 with `false` still match).
 """
 
 from __future__ import annotations
@@ -26,6 +27,11 @@ from app.shared.schemas import DropIdPath
 router = APIRouter(tags=["bids"], route_class=JsonRoute)
 
 
+def _hashed(body: BidIn) -> dict[str, object]:
+    """What identifies the request: the ignored `useFreeToken` counts as `false` (B18a)."""
+    return {**body.model_dump(by_alias=True), "useFreeToken": False}
+
+
 @router.post("/drops/{dropId}/bids", status_code=201, response_model=BidAcceptedOut)
 async def place_bid(
     request: Request, drop_id: DropIdPath, key: IdempotencyKey, body: BidIn, user: ConsentedUserDep
@@ -39,7 +45,7 @@ async def place_bid(
         key=key.lower(),
         expected_bid_number=body.expected_bid_number,
         use_free_token=body.use_free_token,
-        request_hash=request_hash("POST", f"/drops/{drop_id}/bids", body.model_dump(by_alias=True)),
+        request_hash=request_hash("POST", f"/drops/{drop_id}/bids", _hashed(body)),
     )
     after = BackgroundTasks()  # the previous leader's `you`, once the response is sent
     limiter = limiter_of(request)

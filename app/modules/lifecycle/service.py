@@ -5,8 +5,8 @@ Every transition is one transaction, in this order (CLAUDE.md rules 2, 3, 6):
 1. `drops … FOR UPDATE` (the same row lock every bid takes: a bid and a transition never both decide);
 2. `now = clock_timestamp()` **after** the lock (ADR-002), then the state is checked again with
    `core.lifecycle` (an engine that lost a race, or a timer a bid made early, finds nothing to do);
-3. the writes, in the lock order drop → registration → wallet → spend_counters (users in id order) → new
-   free_tokens rows → outbox → audit (the global audit lock, last). No network calls.
+3. the writes, in the lock order drop → registration → wallet → spend_counters (users in id order) → outbox →
+   audit (the global audit lock, last). No network calls. (B18a: a cancel gives no free token back any more.)
 
 Two engines at once are safe: whichever gets the row first decides, the other one re-checks and does nothing
 (criterion 3). The functions here take the caller's connection and never commit; `run_action` and
@@ -56,7 +56,6 @@ from app.modules.drops.interface import (
     mark_resumed,
 )
 from app.modules.drops.interface import due_work as drops_due_work
-from app.modules.free_tokens.interface import restore_for_bid
 from app.modules.registrations.interface import (
     RegistrationForRefund,
     count_active,
@@ -130,15 +129,13 @@ class Refunds:
     registrations: int
     refunds: int
     refunded_santim: int
-    tokens_restored: int
 
 
-async def _refund_drop(
-    conn: AsyncConnection, drop_id: uuid.UUID, now: datetime, *, with_bids: bool
-) -> Refunds:
+async def _refund_drop(conn: AsyncConnection, drop_id: uuid.UUID, *, with_bids: bool) -> Refunds:
     """Refund every ACTIVE registration of the drop (the caller moved it to POSTPONED / CANCELLED under its
     lock): the entry fee (`ENTRY_FEE_REFUND`) and, `with_bids`, every BALANCE bid fee (`DROP_CANCEL_REFUND`,
-    each naming its `BID_DEBIT`) and a new token per FREE_TOKEN bid; then REFUNDED. Users in id order."""
+    each naming its `BID_DEBIT`); then REFUNDED. Users in id order. A FREE_TOKEN bid (only in data from
+    before B18a) moved no money and gets nothing back: no token is granted any more (O36)."""
     registrations = await lock_for_refund(conn, drop_id)
     bids: dict[uuid.UUID, list[BidForRefund]] = defaultdict(list)
     if with_bids:
@@ -147,13 +144,12 @@ async def _refund_drop(
     members = {r.user_id for r in registrations}
     if any(user not in members for user in bids):  # bid_without_registration: never refund around it
         raise RuntimeError("a bid of this drop has no ACTIVE registration")
-    refunds = refunded = tokens = 0
+    refunds = refunded = 0
     for reg in registrations:
         n, santim = await _refund_entry(conn, drop_id, reg)
         refunds, refunded = refunds + n, refunded + santim
         for bid in bids.get(reg.user_id, []):
-            if bid.paid_with == "FREE_TOKEN":
-                tokens += await restore_for_bid(conn, reg.user_id, bid.id, now) is not None
+            if bid.paid_with == "FREE_TOKEN":  # B18a: history only; it moved no money
                 continue
             if bid.ledger_entry_id is None:  # pragma: no cover - DB CHECK: a BALANCE bid has its debit
                 raise RuntimeError("a BALANCE bid without its debit")
@@ -170,7 +166,7 @@ async def _refund_drop(
             )
             refunds, refunded = refunds + 1, refunded + int(bid.fee_santim)
         await mark_refunded(conn, drop_id, reg.user_id)  # after the entry refund (0003 guard)
-    return Refunds(len(registrations), refunds, refunded, tokens)
+    return Refunds(len(registrations), refunds, refunded)
 
 
 async def _refund_entry(
@@ -204,7 +200,7 @@ async def _gate(
         await _engine_audit(conn, "drop.funding_gate", drop.id, engine_id, {**counts, "outcome": "PASS"})
         return "PASS"
     await mark_postponed(conn, drop.id, now)
-    refunds = await _refund_drop(conn, drop.id, now, with_bids=False)
+    refunds = await _refund_drop(conn, drop.id, with_bids=False)
     await enqueue(
         conn, drop_topic(drop.id), {"type": "postponed", "dropId": str(drop.id), "seq": drop.last_seq}
     )
@@ -605,10 +601,10 @@ async def _resume(
 async def _cancel(
     conn: AsyncConnection, drop: DropForLifecycle, now: datetime, ctx: CommandContext
 ) -> CommandResult:
-    """CANCELLED, then every entry fee and bid fee refunded and every used token given back (TDD §5.3, PRD
-    §4.6), in this transaction. `bids_used` / `spent_santim` stay (they never go down)."""
+    """CANCELLED, then every entry fee and bid fee refunded (TDD §5.3, PRD §4.6), in this transaction.
+    `bids_used` / `spent_santim` stay (they never go down). B18a: no token is given back (paid bids only)."""
     await mark_cancelled(conn, drop.id, ctx.reason, now)
-    refunds = await _refund_drop(conn, drop.id, now, with_bids=True)
+    refunds = await _refund_drop(conn, drop.id, with_bids=True)
     payload: dict[str, JsonValue] = {
         "type": "cancelled",
         "dropId": str(drop.id),
@@ -622,6 +618,5 @@ async def _cancel(
         "registrations": refunds.registrations,
         "refunds": refunds.refunds,
         "refundedSantim": refunds.refunded_santim,
-        "tokensRestored": refunds.tokens_restored,
     }
     return CommandResult("CANCELLED", "drop.cancelled", data, refunds)

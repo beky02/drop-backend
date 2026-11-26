@@ -27,7 +27,6 @@ from app.core.money import require_int
 FUNDING_GATE_LEAD_MS: Final = 30 * 60 * 1000  # PRD §9, TDD §5.3: the gate counts registrations at T−30 min
 PHASE_SOON_LEAD_MS: Final = 60 * 1000  # PRD §4.3: "announces the next phase 60 seconds ahead"
 CLAIM_WINDOW_MS: Final = 14 * 24 * 3600 * 1000  # PRD §4.5, TDD §5.3: 14 days to claim
-RESTORED_TOKEN_VALIDITY_MS: Final = 30 * 24 * 3600 * 1000  # TDD §5.3: tokens restored with a 30-day expiry
 
 STATUSES: Final = (
     "DRAFT",

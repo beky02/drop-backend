@@ -18,7 +18,7 @@ from app.core.money import Santim
 
 _WINNING: Final = text("SELECT id, user_id, handle, hash FROM bids WHERE drop_id = :d AND seq = :seq")
 _FOR_REFUND: Final = text(
-    "SELECT id, user_id, paid_with, ledger_entry_id, fee_santim, free_token_id, accepted_at FROM bids "
+    "SELECT id, user_id, paid_with, ledger_entry_id, fee_santim, accepted_at FROM bids "
     "WHERE drop_id = :d ORDER BY user_id, seq"
 )
 
@@ -36,15 +36,15 @@ class WinningBid:
 
 @dataclass(frozen=True, slots=True)
 class BidForRefund:
-    """A bid of a cancelled drop. BALANCE bids are refunded through their `BID_DEBIT`; FREE_TOKEN bids get a
-    token back. `accepted_at` is when the fee was charged to the spend limits."""
+    """A bid of a cancelled drop. BALANCE bids are refunded through their `BID_DEBIT`; a FREE_TOKEN bid (only
+    in data from before B18a) moved no money and gets nothing back. `accepted_at` is when the fee was charged
+    to the spend limits."""
 
     id: uuid.UUID
     user_id: uuid.UUID
     paid_with: Literal["BALANCE", "FREE_TOKEN"]
     ledger_entry_id: uuid.UUID | None
     fee_santim: Santim
-    free_token_id: uuid.UUID | None
     accepted_at: datetime
 
 
@@ -64,7 +64,6 @@ async def bids_for_refund(conn: AsyncConnection, drop_id: uuid.UUID) -> list[Bid
             paid_with=r.paid_with,
             ledger_entry_id=r.ledger_entry_id,
             fee_santim=Santim(int(r.fee_santim)),
-            free_token_id=r.free_token_id,
             accepted_at=r.accepted_at,
         )
         for r in await conn.execute(_FOR_REFUND, {"d": drop_id})
