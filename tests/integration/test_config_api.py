@@ -32,7 +32,7 @@ async def test_config_reads_settings_and_flags(api: ApiRig) -> None:
     assert resp.headers["content-type"] == "application/json"
     body = resp.json()
     assert body["flags"] == {
-        "otpLogin": False,
+        "otpLogin": True,  # B16c: the test build serves the phone login (the sink), sign-up included
         "telebirrLogin": False,
         "topup": False,
         "paidBidding": False,

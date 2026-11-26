@@ -72,7 +72,7 @@ class ErrorCode(StrEnum):
     OTP_LOCKED = "OTP_LOCKED"
     INVALID_CODE = "INVALID_CODE"
     CODE_EXPIRED = "CODE_EXPIRED"
-    SIGNUP_TOKEN_INVALID = "SIGNUP_TOKEN_INVALID"  # noqa: S105 - an error code, not a secret (B16c, 0.13.4)
+    SIGNUP_TOKEN_INVALID = "SIGNUP_TOKEN_INVALID"  # noqa: S105  # nosec B105 - an error code (B16c, 0.13.4)
     HANDLE_TAKEN = "HANDLE_TAKEN"
     HANDLE_INVALID = "HANDLE_INVALID"
 

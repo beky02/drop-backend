@@ -87,9 +87,14 @@ async def test_awarded_mine_won(rig: ApiRig) -> None:
 
 async def test_loser_mine(rig: ApiRig) -> None:
     ran = await ran_drop(rig, bidders=3, bids=8)  # the 8th bid is bidder 1's: they win
-    loser = ran.bidders[0]  # bid 3 times with free tokens: spent nothing
+    loser = ran.bidders[0]  # bid 3 times; paid bids only (B18a, O36): the ladder's first three fees
     body = await _result(rig, ran.drop_id, loser.token)
-    assert body["mine"] == {"won": False, "bidsUsed": 3, "spentSantim": 0}
+    spent = await _scalar(
+        rig, "SELECT entry_fee_santim + spent_santim FROM registrations WHERE drop_id = :d AND user_id = :u",
+        d=ran.drop_id, u=loser.user_id,
+    )  # fmt: skip
+    assert spent > 0
+    assert body["mine"] == {"won": False, "bidsUsed": 3, "spentSantim": spent}
     anonymous = await _result(rig, ran.drop_id)
     assert anonymous["mine"] is None and anonymous["refundedSantim"] is None
     assert {k: v for k, v in anonymous.items() if k != "mine"} == {
