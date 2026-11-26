@@ -471,8 +471,7 @@ async def test_unknown_or_draft_drop_404(rig: ApiRig) -> None:
 
 @pytest.mark.parametrize(
     "body",
-    [
-        {"expectedBidNumber": 1},
+    [  # B18a: `{"expectedBidNumber": 1}` alone is a valid body now (test_use_free_token_is_ignored[None])
         {"useFreeToken": False},
         {"expectedBidNumber": "1", "useFreeToken": False},
         {"expectedBidNumber": 1.0, "useFreeToken": False},
