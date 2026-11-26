@@ -2,10 +2,10 @@
 
 Lock order (concurrency review M2): the number's `otp_numbers` row first, then the first session or the
 sign-up token, then `users` (a read, and the new session's foreign-key KEY SHARE), then the new
-`auth_sessions` and `refresh_tokens` (`otp.py`). A verify takes the number's row `FOR UPDATE NOWAIT`: a second check of the
-same number while one runs answers 503 at once (lock_not_available → the shared handler's 503 + Retry-After),
-so parallel guesses can't each see the same count. Every time compared or stored is the caller's DB-clock
-`now`. Fixed statements only.
+`auth_sessions` and `refresh_tokens` (`otp.py`). A verify takes the number's row `FOR UPDATE NOWAIT`: a
+second check of the same number while one runs answers 503 at once (lock_not_available, the shared
+handler's 503 with Retry-After), so parallel guesses can't each see the same count. Every time compared or
+stored is the caller's DB-clock `now`. Fixed statements only.
 """
 
 from __future__ import annotations
