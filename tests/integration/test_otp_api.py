@@ -521,3 +521,34 @@ async def test_telebirr_login_never_reaches_a_phone_account(api: ApiRig) -> None
         sessions = (await conn.execute(text("SELECT count(*) FROM auth_sessions"))).scalar_one()
     assert [(r.id, r.telebirr_open_id, r.display_name) for r in rows] == [(user_id, None, None)]
     assert sessions == 0
+
+
+async def test_telebirr_login_never_takes_a_phone_accounts_number(api: ApiRig) -> None:
+    """A telebirr account whose telebirr number became one an account made by phone holds: 403, nothing
+    changes (the mock gives one open id per number, so this calls the users service with a real-shaped
+    identity)."""
+    from datetime import date
+
+    from app.modules.users.interface import upsert_from_telebirr
+    from app.shared.db import db_now_ms, tx
+    from app.shared.errors import ProblemError
+    from app.shared.ports import TelebirrIdentity
+
+    phone_user = await _phone_account(api.engine, OTHER)
+    identity = TelebirrIdentity(
+        open_id="real-open-id-1", msisdn=E164, name="Abebe Kebede", kyc_level=2, dob=date(1990, 1, 1)
+    )
+    async with tx(api.engine) as conn:
+        made = await upsert_from_telebirr(conn, identity, await db_now_ms(conn))
+    moved = TelebirrIdentity(
+        open_id="real-open-id-1", msisdn=OTHER, name="Abebe Kebede", kyc_level=2, dob=date(1990, 1, 1)
+    )
+    with pytest.raises(ProblemError) as caught:
+        async with tx(api.engine) as conn:
+            await upsert_from_telebirr(conn, moved, await db_now_ms(conn))
+    assert caught.value.status == 403 and caught.value.code.value == "FORBIDDEN"
+    async with api.engine.connect() as conn:
+        rows: dict[Any, Any] = {
+            r.id: r.msisdn for r in await conn.execute(text("SELECT id, msisdn FROM users"))
+        }
+    assert rows == {made.id: E164, phone_user: OTHER}  # neither number moved
