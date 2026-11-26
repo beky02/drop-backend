@@ -15,9 +15,9 @@ is harmless (an advisory lock, then the day's PRIMARY KEY).
 
 B18a: no free-token grant job any more (paid bids only, O36: the server never grants a token).
 
-B16: `purge_auth_secrets` every minute deletes the phone login's expired replay state, dead codes, idle numbers,
-sends older than 24 h and spent sign-up tokens (ADR-018 D5). Idempotent: a missed or repeated run is harmless.
-No login code ever reaches this process: the API sends it straight to the SMS port (ADR-018 D3).
+B16: `purge_auth_secrets` every minute deletes the phone login's expired replay state, dead codes, idle
+numbers, sends older than 24 h and spent sign-up tokens (ADR-018 D5). Idempotent: a missed or repeated run is
+harmless. No login code ever reaches this process: the API sends it straight to the SMS port (ADR-018 D3).
 
 B09 payments (ADR-015, ADR-016): reconciliation (every minute), credits of payments waiting for room (every
 10 s) and the daily settlement reconcile. Each is safe to overlap (leases, row locks), and nothing is enqueued
@@ -333,6 +333,7 @@ class WorkerSettings:
         forfeit_expired_claims,
         purge_claim_contacts,
         publish_daily_roots,
+        purge_auth_secrets,
     ]
     cron_jobs: ClassVar[list[Any]] = [
         cron(heartbeat, second={0}, run_at_startup=True),

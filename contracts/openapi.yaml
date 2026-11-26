@@ -95,7 +95,8 @@ info:
       90 days after its login at the latest. `POST /auth/logout` ends one.
     - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy, also
       while it can't reach its database for a moment (a database failover, or every connection busy). Nothing was
-      changed, except where the operation says so (top-ups, webhooks, `POST /auth/telebirr`): retry after that
+      changed, except where the operation says so (top-ups, webhooks, `POST /auth/telebirr`,
+      `POST /auth/otp/request`): retry after that
       delay with the same Idempotency-Key. Other unexpected errors are 500 `INTERNAL`. That includes a request that
       lost its database connection while saving a change, or after part of it was saved: the change may or may
       not have been saved, as when a response is lost, so retry with the same Idempotency-Key

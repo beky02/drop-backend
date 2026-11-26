@@ -83,6 +83,7 @@ def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEBIRR_BASE_URL", "https://telebirr.example.et")
     monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2")  # B06: the load balancer
     monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", "k" * 40)  # B06: keys the rate-limit hashes
+    monkeypatch.setenv("AUTH_HASH_SECRET", "h" * 40)  # B16: keys the phone login's hashes
     monkeypatch.setenv("LIVE_WS_URL", "wss://api.drop.et/v1/live")  # B08: handed out with tickets
     monkeypatch.setenv(  # B08: the gateway's read-only role, on the primary
         "GATEWAY_DATABASE_URL", "postgresql+asyncpg://drop_readonly:s3cret@db-primary.internal:5432/drop"
@@ -219,6 +220,9 @@ def test_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValidationError, match="SHARE_URL_TEMPLATE must link to WEB_HOST"):
         Settings(_env_file=None)
     monkeypatch.setenv("WEB_HOST", "staging.miniapp.drop.et")
+    with pytest.raises(ValidationError, match="AUTH_HASH_SECRET must be set"):  # B16
+        Settings(_env_file=None)
+    monkeypatch.setenv("AUTH_HASH_SECRET", "h" * 40)
     assert Settings(_env_file=None).telebirr_mode == "mock"
     monkeypatch.setenv("JWT_PRIVATE_KEY_PATH", "./tools/keys/dev_es256.pem")
     with pytest.raises(ValidationError, match="must not point at tools/keys/ in staging"):

@@ -1,10 +1,10 @@
 """The phone login's pure rules (B16, ADR-018 Decision 3; contract `POST /auth/otp/*`, `GET /config` `otp`).
 
-- **The code:** `CODE_LENGTH` (6) ASCII digits; the caller draws the number (`secrets.randbelow(10**6)`), so this
-  module stays pure.
-- **The SMS:** at most `SMS_MAX_CHARS` (70: one UCS-2 message, which Amharic needs) in the user's locale, ending
-  with a blank line and the WebOTP line `@<web host> #<code>`. The copy is a first draft for the owner and
-  drop-frontend to adjust (B16 report).
+- **The code:** `CODE_LENGTH` (6) ASCII digits; the caller draws the number (`secrets.randbelow(10**6)`), so
+  this module stays pure.
+- **The SMS:** at most `SMS_MAX_CHARS` (70: one UCS-2 message, which Amharic needs) in the user's locale,
+  ending with a blank line and the WebOTP line `@<web host> #<code>`. The copy is a first draft for the owner
+  and drop-frontend to adjust (B16 report).
 - **The caps** (plan §3.3): rolling windows over the sends of the last 24 hours. Per number **and client
   network**: `per_network_hour` an hour and `per_network_day` a day; per number whatever the network:
   `per_number_day`. A stranger on another network can't spend the owner's codes; the per-number ceiling bounds
@@ -49,7 +49,7 @@ def _is_code(code: str) -> bool:
 
 
 def sms_text(code: str, locale: str, web_host: str) -> str:
-    """The login SMS. ValueError for an unknown locale, a code that isn't 6 ASCII digits, or a text over 70."""
+    """The login SMS. ValueError for an unknown locale, a code not of 6 ASCII digits, or a text over 70."""
     template = _SMS.get(locale)
     if template is None:
         raise ValueError("no SMS text for this locale")
@@ -110,7 +110,7 @@ def cap_retry_at(sends: Iterable[Send], now: datetime, limits: CapLimits) -> dat
 
 
 def wrong_try(tries: int, *, max_tries: int) -> tuple[int, int, bool]:
-    """After a wrong code: (the new count, tries left, locked). The `max_tries`-th in a row locks and resets."""
+    """After a wrong code: (the new count, tries left, locked). The `max_tries`-th in a row locks, resets."""
     n = require_int(tries, "tries")
     top = require_int(max_tries, "max_tries")
     if top < 1 or not 0 <= n < top:

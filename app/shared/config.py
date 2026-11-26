@@ -488,7 +488,6 @@ class Settings(BaseSettings):
                 raise ValueError(f"{name.upper()} must be a lower-case host[:port] (no scheme, no path)")
         if self.otp_resend_after_s >= self.otp_code_ttl_s:
             raise ValueError("OTP_RESEND_AFTER_S must be shorter than OTP_CODE_TTL_S")
-        self._phone_login_guards(deployed)
         self._default_drop_guards()
         if deployed:
             # G4: the dev placeholders never reach a deployment
@@ -513,6 +512,7 @@ class Settings(BaseSettings):
                     raise ValueError(f"{name.upper()} must be + and digits in {self.drop_env}")
             if urlsplit(self.share_url_template).netloc != self.web_host:
                 raise ValueError("SHARE_URL_TEMPLATE must link to WEB_HOST")
+        self._phone_login_guards(deployed)  # B16, after B18's (so their errors come first)
 
     def _phone_login_guards(self, deployed: bool) -> None:
         """B16: the code SMS fits 70 characters with WEB_HOST; the caps widen; a real hash key deployed."""
