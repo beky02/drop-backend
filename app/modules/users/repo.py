@@ -52,6 +52,16 @@ async def find_by_open_id_for_update(conn: AsyncConnection, open_id: str) -> Row
     ).first()
 
 
+async def find_by_msisdn(conn: AsyncConnection, msisdn: str) -> Row[Any] | None:
+    """B16: the account holding this number (`users_msisdn_uq`): the phone login and the telebirr guard."""
+    return (
+        await conn.execute(
+            text("SELECT id, status, consent_version, telebirr_open_id FROM users WHERE msisdn = :m"),
+            {"m": msisdn},
+        )
+    ).first()
+
+
 async def insert_user(
     conn: AsyncConnection,
     *,
@@ -63,7 +73,8 @@ async def insert_user(
     kyc_level: int,
     dob: date | None,
 ) -> bool:
-    """True if inserted; False on a unique conflict (open id taken by a concurrent login, or handle taken)."""
+    """True if inserted; False on a unique conflict (open id taken by a concurrent login, handle taken or,
+    B16, the number held by another account)."""
     inserted = (
         await conn.execute(
             text(

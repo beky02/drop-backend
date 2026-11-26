@@ -5,6 +5,10 @@
 - **Refresh:** lock the session, then the token. A token presented a second time is **reuse**: the whole
   session is revoked, an audit row is written, the transaction **commits**, and only then is 401 raised (so
   the revocation sticks). Every access token of the session dies with it: `current_user` checks the session.
+- **Logout** (B16): an unused token's session is revoked (`LOGOUT`); a used one ends its family as reuse
+  detection does; an unknown or revoked one is a no-op. Same lock order as a refresh: session, then token.
+- `start_session` mints a session (= refresh family) and its first token inside the caller's transaction: the
+  telebirr login and the phone login (`otp.py`) both use it.
 - Logs carry ids and outcome codes only (rule 11): never the auth code, tokens, MSISDN or name.
 """
 
@@ -14,10 +18,10 @@ import uuid
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Final
 
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.modules.audit.interface import write as audit_write
 from app.modules.auth import repo
@@ -33,6 +37,7 @@ from app.shared.ports import TelebirrAuthError, TelebirrError, TelebirrPort
 log = get_logger(__name__)
 
 REUSE_DETECTED: Final = "REUSE_DETECTED"
+LOGOUT: Final = "LOGOUT"
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +48,27 @@ class IssuedSession:
     consent_required: bool
 
 
-def _issue(
+async def start_session(
+    conn: AsyncConnection, settings: Settings, user_id: uuid.UUID, now: datetime
+) -> tuple[uuid.UUID, str]:
+    """A new session (= refresh family) and its first refresh token, in the caller's transaction (lock order:
+    the user before `auth_sessions`, before `refresh_tokens`). Returns (session id, the plain refresh
+    token)."""
+    session_id = uuid7()
+    await repo.create_session(conn, session_id, user_id, now)
+    refresh = new_refresh_token()
+    await repo.insert_refresh_token(
+        conn,
+        token_id=uuid7(),
+        session_id=session_id,
+        token_hash=refresh_token_hash(refresh),
+        issued_at=now,
+        expires_at=now + timedelta(seconds=settings.refresh_token_ttl_s),
+    )
+    return session_id, refresh
+
+
+def issue(
     keys: JwtKeys,
     settings: Settings,
     user_id: uuid.UUID,
@@ -85,22 +110,12 @@ async def login(
         async with tx(engine) as conn:
             now = await db_now_ms(conn)
             user = await upsert_from_telebirr(conn, identity, now)
-            session_id = uuid7()
-            await repo.create_session(conn, session_id, user.id, now)
-            refresh = new_refresh_token()
-            await repo.insert_refresh_token(
-                conn,
-                token_id=uuid7(),
-                session_id=session_id,
-                token_hash=refresh_token_hash(refresh),
-                issued_at=now,
-                expires_at=now + timedelta(seconds=settings.refresh_token_ttl_s),
-            )
+            session_id, refresh = await start_session(conn, settings, user.id, now)
     except ProblemError as exc:
         log.info("auth.login_refused", code=exc.code.value)
         raise
     log.info("auth.login", user_id=str(user.id), session_id=str(session_id), new_user=user.created)
-    return _issue(keys, settings, user.id, session_id, refresh, user.consent_version)
+    return issue(keys, settings, user.id, session_id, refresh, user.consent_version)
 
 
 async def refresh_token_state(engine: AsyncEngine, token: str) -> tuple[uuid.UUID, bool] | None:
@@ -161,7 +176,33 @@ async def refresh(engine: AsyncEngine, keys: JwtKeys, settings: Settings, token:
         raise ProblemError(ErrorCode.UNAUTHENTICATED, 401, "refresh token is not valid")
     user_id, sid, new_token, consent = issued
     log.info("auth.refresh", user_id=str(user_id), session_id=str(sid))
-    return _issue(keys, settings, user_id, sid, new_token, consent)
+    return issue(keys, settings, user_id, sid, new_token, consent)
+
+
+async def logout(engine: AsyncEngine, token: str) -> None:
+    """B16: end this token's session. Idempotent; never raises for an unknown, used or revoked token."""
+    token_hash = refresh_token_hash(token)
+    outcome = "UNKNOWN_TOKEN"
+    session_id: uuid.UUID | None = None
+    reused_by: uuid.UUID | None = None
+    async with tx(engine) as conn:
+        session_id = await repo.session_id_for_token(conn, token_hash)
+        if session_id is not None:
+            session = await repo.lock_session(conn, session_id)  # lock order: session, then token
+            current = await repo.lock_token(conn, token_hash)
+            now = await db_now_ms(conn)
+            if session.revoked_at is not None:
+                outcome = "SESSION_REVOKED"
+            elif current.used_at is not None:  # an old copy: end the family, as reuse detection does
+                outcome = REUSE_DETECTED
+                await repo.revoke_session(conn, session_id, REUSE_DETECTED, now)
+                reused_by = session.user_id
+            else:
+                outcome = LOGOUT
+                await repo.revoke_session(conn, session_id, LOGOUT, now)
+    if reused_by is not None and session_id is not None:
+        await _audit_reuse(engine, reused_by, session_id)
+    log.info("auth.logout", outcome=outcome, session_id=None if session_id is None else str(session_id))
 
 
 async def _audit_reuse(engine: AsyncEngine, user_id: uuid.UUID, session_id: uuid.UUID) -> None:

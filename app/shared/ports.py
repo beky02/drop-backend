@@ -200,3 +200,12 @@ def get_telebirr(conn: HTTPConnection) -> TelebirrPort:
     if not isinstance(port, TelebirrPort):
         raise RuntimeError("app.state.telebirr is not set (create_app lifespan not run?)")
     return port
+
+
+def get_sms(conn: HTTPConnection) -> SmsPort:
+    """FastAPI dependency (B16): the SMS adapter the API entrypoint wired (`app.state.sms`) for login codes.
+    The plain code goes from the request straight to it, never into the outbox or a job (ADR-018 D3)."""
+    port = getattr(conn.app.state, "sms", None)
+    if not isinstance(port, SmsPort):
+        raise RuntimeError("app.state.sms is not set (create_app lifespan not run?)")
+    return port

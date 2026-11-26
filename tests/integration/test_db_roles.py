@@ -29,6 +29,7 @@ ALL_TABLES = (
     "webhook_messages", "idempotency_claims",
     "notifications", "notice_fanouts", "notification_cursor",  # B10 (0011)
     "daily_roots", "daily_root_drops", "support_cases",  # B11 (0012)
+    "otp_numbers", "otp_sends", "signup_tokens",  # B16 (0014)
 )  # fmt: skip
 BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, references or stored responses
     "payment_events", "topup_orders", "return_refunds", "settlement_items", "idempotency_keys",
@@ -37,7 +38,10 @@ BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, ref
     "prize_claims", "claim_contact_attempts", "admin_idempotency_keys",
     "support_cases",  # B11 (0012): a case without its message
 )  # fmt: skip
-NOT_READ = ("idempotency_claims",)  # B09d (0010): drop_readonly reads none of it
+NOT_READ = (
+    "idempotency_claims",  # B09d (0010): drop_readonly reads none of it
+    "otp_numbers", "otp_sends", "signup_tokens",  # B16 (0014): hashes of secrets, a number
+)  # fmt: skip
 
 
 def _sqlstate(err: DBAPIError) -> str | None:
@@ -164,6 +168,9 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
     assert app["return_refunds"] == "SELECT"  # B09g (0008): retired, like wallet_returns
     assert app["webhook_messages"] == "INSERT,SELECT"  # B09d (0010): UPDATE only by column, forward only
     assert app["support_cases"] == "INSERT,SELECT"  # B11 (0012): no handling (UPDATE) before a task adds it
+    for t in ("otp_numbers", "signup_tokens"):  # B16 (0014): codes and tokens change, the sweep deletes
+        assert app[t] == "DELETE,INSERT,SELECT,UPDATE", t
+    assert app["otp_sends"] == "DELETE,INSERT,SELECT"  # B16: kept 24 h for the caps, never changed
     assert set(app) == set(ALL_TABLES)
     assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())
 

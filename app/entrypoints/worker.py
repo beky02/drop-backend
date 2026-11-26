@@ -15,6 +15,10 @@ is harmless (an advisory lock, then the day's PRIMARY KEY).
 
 B18a: no free-token grant job any more (paid bids only, O36: the server never grants a token).
 
+B16: `purge_auth_secrets` every minute deletes the phone login's expired replay state, dead codes, idle numbers,
+sends older than 24 h and spent sign-up tokens (ADR-018 D5). Idempotent: a missed or repeated run is harmless.
+No login code ever reaches this process: the API sends it straight to the SMS port (ADR-018 D3).
+
 B09 payments (ADR-015, ADR-016): reconciliation (every minute), credits of payments waiting for room (every
 10 s) and the daily settlement reconcile. Each is safe to overlap (leases, row locks), and nothing is enqueued
 from a request: if Redis stops, the rows wait. No job can pay out.
@@ -39,6 +43,7 @@ from arq.connections import RedisSettings
 from app.adapters.push import build_push
 from app.adapters.sms import build_sms
 from app.adapters.telebirr import build_telebirr
+from app.modules.auth.interface import purge_expired_logins
 from app.modules.claims.interface import forfeit_expired, purge_contacts
 from app.modules.invariants.interface import check_all, report
 from app.modules.notifications.interface import NotifyConfig
@@ -230,6 +235,12 @@ async def purge_claim_contacts(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -
     return await purge_contacts(ctx["jobs_engine"])
 
 
+async def purge_auth_secrets(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """B16, every minute: the phone login's replay state, dead codes, idle numbers, sends older than 24 h and
+    spent sign-up tokens are deleted once they expire (ADR-018 D5). Logs counts only."""
+    return (await purge_expired_logins(ctx["jobs_engine"])).total
+
+
 NOTIFY_POOL = 4  # the tick runs one step at a time and never holds a connection while it sends
 
 
@@ -350,6 +361,7 @@ class WorkerSettings:
             max_tries=1,
         ),
         cron(forfeit_expired_claims, second={30}, unique=True, timeout=120, max_tries=1),
+        cron(purge_auth_secrets, second={40}, unique=True, timeout=60, max_tries=1),  # B16
         # 04:10 Africa/Addis_Ababa
         cron(purge_claim_contacts, hour={1}, minute={10}, second={0}, unique=True, timeout=600, max_tries=1),
         # B11: every 5 minutes; a day is due from 00:05 Africa/Addis_Ababa (21:05 UTC) the next day, by the DB

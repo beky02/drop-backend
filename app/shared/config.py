@@ -21,11 +21,13 @@ from starlette.requests import HTTPConnection
 from app.core.clock import DEFAULT_PHASES, Phase
 from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM, validate_ladder_santim
 from app.core.money import Santim
+from app.core.otp import max_web_host_length
 from app.core.schedule import validate_phase_kinds, validate_phases
 
 Env = Literal["dev", "test", "staging", "production"]
 
 DEV_RATE_LIMIT_KEY: Final = "dev-only-rate-limit-key"
+DEV_AUTH_HASH_SECRET: Final = "dev-only-auth-hash-secret"  # noqa: S105 - dev only; refused when deployed
 
 # Dev-only keys live here (`make keys`); production refuses any key path inside it.
 DEV_KEYS_DIR: Final = Path(__file__).resolve().parents[2] / "tools" / "keys"
@@ -117,8 +119,9 @@ class Settings(BaseSettings):
     jwt_issuer: str = "drop-api"
     jwt_audience: str = "drop-miniapp"
     access_token_ttl_s: int = Field(default=900, ge=60, le=3600)  # TDD §2.1: 15 min
-    refresh_token_ttl_s: int = Field(default=7 * 24 * 3600, ge=3600, le=30 * 24 * 3600)  # 7 d, sliding
-    session_max_age_s: int = Field(default=30 * 24 * 3600, ge=3600, le=90 * 24 * 3600)  # absolute, per login
+    # B16 (O34): each refresh token lives 30 days (sliding); a session ends 90 days after its login at most
+    refresh_token_ttl_s: int = Field(default=30 * 24 * 3600, ge=3600, le=30 * 24 * 3600)  # 30 d, sliding
+    session_max_age_s: int = Field(default=90 * 24 * 3600, ge=3600, le=90 * 24 * 3600)  # absolute, per login
 
     # Admin tokens (B05, ADR-010): issued by the admin identity proxy (VPN/IP allowlist + TOTP 2FA), only
     # verified here, with a key that is never the user-token key. None → every /admin route answers 401.
@@ -190,6 +193,16 @@ class Settings(BaseSettings):
     otp_resend_after_s: int = Field(default=60, ge=10, le=600)
     otp_max_tries: int = Field(default=3, ge=1, le=10)
     otp_lockout_s: int = Field(default=600, ge=60, le=86_400)
+    # B16 (plan §3): the phone login. ON by default (it moves no money); OFF → /auth/otp/* answer 404.
+    otp_login_enabled: bool = True
+    # HMAC key for the numbers, codes, sign-up tokens, networks and replay keys the phone login stores
+    # (ADR-018 Decisions 3–5): a database dump alone gives none of them. From the secret store outside dev
+    # and test; rotating it voids every live code and sign-up token.
+    auth_hash_secret: str = Field(default=DEV_AUTH_HASH_SECRET, repr=False)
+    # Code SMS caps (plan §3.3), rolling: per number and client network an hour and 24 h, per number 24 h
+    otp_cap_per_network_hour: int = Field(default=5, ge=1, le=100)
+    otp_cap_per_network_day: int = Field(default=10, ge=1, le=500)
+    otp_cap_per_number_day: int = Field(default=20, ge=1, le=1000)
     # Served by GET /config; B21 enforces them (a bid decided within the ceiling or 503; client pings)
     bid_decision_ceiling_ms: int = Field(default=3000, ge=500, le=30_000)
     live_min_ping_interval_ms: int = Field(default=2000, ge=500, le=60_000)
@@ -227,6 +240,14 @@ class Settings(BaseSettings):
     rate_limit_refresh_ip_count: int = Field(default=600, ge=1)
     rate_limit_refresh_ip_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_refresh_session_count: int = Field(default=10, ge=1)
+    # B16: the phone login per client IP (generous: carrier NAT shares one address; the per-number caps and
+    # the lock do the real work), and logout
+    rate_limit_otp_request_ip_count: int = Field(default=120, ge=1)
+    rate_limit_otp_request_ip_window_s: int = Field(default=600, ge=1, le=86_400)
+    rate_limit_otp_verify_ip_count: int = Field(default=300, ge=1)
+    rate_limit_otp_verify_ip_window_s: int = Field(default=600, ge=1, le=86_400)
+    rate_limit_logout_ip_count: int = Field(default=120, ge=1)
+    rate_limit_logout_ip_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_refresh_session_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_me_writes_count: int = Field(default=30, ge=1)  # /me/* writes, one bucket per user
     rate_limit_me_writes_window_s: int = Field(default=60, ge=1, le=3600)
@@ -467,6 +488,7 @@ class Settings(BaseSettings):
                 raise ValueError(f"{name.upper()} must be a lower-case host[:port] (no scheme, no path)")
         if self.otp_resend_after_s >= self.otp_code_ttl_s:
             raise ValueError("OTP_RESEND_AFTER_S must be shorter than OTP_CODE_TTL_S")
+        self._phone_login_guards(deployed)
         self._default_drop_guards()
         if deployed:
             # G4: the dev placeholders never reach a deployment
@@ -491,6 +513,27 @@ class Settings(BaseSettings):
                     raise ValueError(f"{name.upper()} must be + and digits in {self.drop_env}")
             if urlsplit(self.share_url_template).netloc != self.web_host:
                 raise ValueError("SHARE_URL_TEMPLATE must link to WEB_HOST")
+
+    def _phone_login_guards(self, deployed: bool) -> None:
+        """B16: the code SMS fits 70 characters with WEB_HOST; the caps widen; a real hash key deployed."""
+        if len(self.web_host) > max_web_host_length():
+            raise ValueError(f"WEB_HOST must be at most {max_web_host_length()} characters (the code SMS)")
+        if not self.otp_cap_per_network_hour <= self.otp_cap_per_network_day <= self.otp_cap_per_number_day:
+            raise ValueError("OTP caps must widen: OTP_CAP_PER_NETWORK_HOUR ≤ _DAY ≤ OTP_CAP_PER_NUMBER_DAY")
+        if deployed and (
+            "auth_hash_secret" not in self.model_fields_set
+            or self.auth_hash_secret == DEV_AUTH_HASH_SECRET
+            or len(self.auth_hash_secret) < 32
+        ):
+            raise ValueError(f"AUTH_HASH_SECRET must be set (32+ characters) in {self.drop_env}")
+
+    @property
+    def mock_login_served(self) -> bool:
+        """ADR-018 Decision 1 (the owner, 26 Nov 2026): the telebirr mock's sign-in (any `test-<msisdn>`
+        gets in) is served only by dev and test builds, whatever OTP_LOGIN_ENABLED says.
+
+        The real telebirr's sign-in is served wherever it is wired."""
+        return self.telebirr_mode == "real" or self.drop_env in ("dev", "test")
 
     def _default_drop_guards(self) -> None:
         """G3: the admin guardrails (`core.fees`, `core.schedule`) minus the safety stop, and the kinds."""

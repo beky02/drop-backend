@@ -6,7 +6,8 @@ Every route under `/v1` must exist in `contracts/openapi.yaml` (tests/contract).
 Startup (lifespan) builds the process resources: the app-role engine, the JWT keys, the telebirr adapter
 (by `TELEBIRR_MODE`) and the Redis client behind the rate limiter (B06; the limiter falls back to
 per-process windows whenever Redis is unreachable, so startup never waits for it) and the WebSocket tickets
-(B08: `POST /live/ticket` answers 503 while Redis is unreachable). It also refuses to serve
+(B08: `POST /live/ticket` answers 503 while Redis is unreachable) and, B16, the SMS adapter the phone login
+sends its codes through (`SMS_MODE`; the code goes from the request straight to it). It also refuses to serve
 a database whose `deployment.env` differs from `DROP_ENV` (B03 follow-up). Nothing is loaded at import time,
 so importing this module (contract drift, tests) has no side effects. Tests pass `resources=` to inject
 their own.
@@ -38,6 +39,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
+from app.adapters.sms import build_sms
 from app.adapters.telebirr import build_telebirr
 from app.modules.admin.claims_router import router as admin_claims_router
 from app.modules.admin.router import router as admin_router
@@ -70,7 +72,7 @@ from app.shared.logging import (
     quiet_websocket_request_lines,
 )
 from app.shared.observability import init_sentry, init_tracing
-from app.shared.ports import TelebirrPort
+from app.shared.ports import SmsPort, TelebirrPort
 from app.shared.ratelimit import InFlightCap, QueuedCap, RateLimiter, limits_from_settings
 
 API_PREFIX = "/v1"
@@ -273,6 +275,7 @@ class AppResources:
     admin_keys: JwtKeys | None = None  # the admin identity proxy's public key (ADR-010); None → admin 401
     redis: Redis | None = None  # the rate limiter's store (B06) and the WS tickets (B08)
     sample_clock: bool = False  # B18: sample the DB clock for X-Server-Time (True when built here)
+    sms: SmsPort | None = None  # B16: the login codes' SMS (None → the phone login's request answers 500)
 
 
 def load_admin_keys(settings: Settings, jwt_keys: JwtKeys) -> JwtKeys | None:
@@ -316,6 +319,7 @@ async def build_resources(settings: Settings) -> AppResources:
         admin_keys=admin_keys,
         redis=build_redis(settings),
         sample_clock=True,
+        sms=build_sms(settings),
     )
 
 
@@ -419,6 +423,7 @@ def create_app(
         app.state.engine, app.state.telebirr, app.state.jwt_keys = res.engine, res.telebirr, res.jwt_keys
         app.state.admin_keys = res.admin_keys
         app.state.redis = res.redis  # B08: WebSocket tickets (None → POST /live/ticket answers 503)
+        app.state.sms = res.sms  # B16: the phone login's codes
         app.state.limiter = RateLimiter(
             res.redis,
             op_timeout_s=settings.redis_op_timeout_ms / 1000,
@@ -457,13 +462,15 @@ def create_app(
             finally:  # also when our own shutdown is cancelled during that wait
                 if res.owned:
                     await res.telebirr.aclose()
+                    if res.sms is not None:
+                        await res.sms.aclose()
                     await res.engine.dispose()
                     if res.redis is not None:
                         await res.redis.aclose()
 
     app = FastAPI(
         title="DROP API",
-        version="0.13.2",
+        version="0.13.3",
         docs_url="/docs" if settings.drop_env != "production" else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.drop_env != "production" else None,

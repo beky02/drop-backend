@@ -5,22 +5,43 @@ telebirr exchanges in flight (503 + `Retry-After`; the code was not sent). Refre
 without a lock first, so a 429 never uses it. An unknown token is limited per client IP, an unused token of
 a live session per session, and a used token (reuse) is never limited, so reuse detection always fires and one
 client behind a shared carrier-NAT address can't lock the others out of refreshing.
+
+B16, the phone login (plan §3.3–3.7): `POST /auth/otp/request`, `POST /auth/otp/verify` (404 while
+`OTP_LOGIN_ENABLED` is off) and `POST /auth/logout`, each limited per client IP before anything is used. The
+phone is normalised here (422 `PHONE_INVALID`); verify's Idempotency-Key must be a UUIDv4 (the key is half a
+credential there). `POST /auth/telebirr` answers 404 where the mock's sign-in isn't served (ADR-018 D1:
+dev and test builds only). No phone, code, token or key is logged or echoed.
 """
 
 from __future__ import annotations
 
+import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.responses import JSONResponse
 
-from app.modules.auth import service
+from app.core.phone import normalize_msisdn
+from app.modules.auth import otp, service
 from app.modules.auth.deps import jwt_keys_of
-from app.modules.auth.schemas import RefreshIn, SessionOut, TelebirrLoginIn
-from app.shared.config import settings_of
+from app.modules.auth.schemas import (
+    LogoutIn,
+    OtpRequestIn,
+    OtpRequestOut,
+    OtpVerifyIn,
+    ProfileRequiredOut,
+    RefreshIn,
+    SessionOut,
+    SignedInOut,
+    TelebirrLoginIn,
+)
+from app.shared.config import Settings, settings_of
 from app.shared.db import engine_of
+from app.shared.errors import ErrorCode, ProblemError
+from app.shared.idempotency import IdempotencyKey
 from app.shared.json_body import JsonRoute
-from app.shared.ports import TelebirrPort, get_telebirr
-from app.shared.ratelimit import InFlightCap, client_ip, enforce, limits_of
+from app.shared.ports import SmsPort, TelebirrPort, get_sms, get_telebirr
+from app.shared.ratelimit import InFlightCap, Policy, client_ip, enforce, limits_of
 
 router = APIRouter(prefix="/auth", tags=["auth"], route_class=JsonRoute)
 
@@ -34,7 +55,13 @@ def _out(issued: service.IssuedSession) -> SessionOut:
     )
 
 
-@router.post("/telebirr", response_model=SessionOut)
+def _mock_login_served(request: Request) -> None:
+    """ADR-018 Decision 1: where TELEBIRR_MODE is mock, only dev and test builds serve this sign-in."""
+    if not settings_of(request).mock_login_served:
+        raise ProblemError(ErrorCode.NOT_FOUND, 404)
+
+
+@router.post("/telebirr", response_model=SessionOut, dependencies=[Depends(_mock_login_served)])
 async def login_with_telebirr(
     request: Request, body: TelebirrLoginIn, telebirr: Annotated[TelebirrPort, Depends(get_telebirr)]
 ) -> SessionOut:
@@ -67,3 +94,82 @@ async def refresh_session(request: Request, body: RefreshIn) -> SessionOut:
         engine_of(request), jwt_keys_of(request), settings_of(request), body.refresh_token
     )
     return _out(issued)
+
+
+# ---------------------------------------------------------------- B16: the phone login
+def _otp_enabled(request: Request) -> None:
+    if not settings_of(request).otp_login_enabled:
+        raise ProblemError(ErrorCode.NOT_FOUND, 404)
+
+
+def _policy(settings: Settings, name: str) -> Policy:
+    """B16's per-IP policies, built here from the settings (`app/shared/ratelimit.py` stays as it is)."""
+    count = getattr(settings, f"rate_limit_{name}_count")
+    window_s = getattr(settings, f"rate_limit_{name}_window_s")
+    return Policy(name, count, window_s * 1000)
+
+
+def _phone(raw: str) -> str:
+    try:
+        return normalize_msisdn(raw)
+    except ValueError:
+        raise ProblemError(
+            ErrorCode.VALIDATION, 422, "not an Ethiopian mobile number", reason="PHONE_INVALID"
+        ) from None
+
+
+def _v4(key: str) -> str:
+    """Verify's key is half a credential (ADR-018 D5): a random v4 only (0.13.3)."""
+    parsed = uuid.UUID(key)
+    if parsed.version != 4 or parsed.variant != uuid.RFC_4122:
+        raise ProblemError(ErrorCode.VALIDATION, 422, "Idempotency-Key must be a random (version 4) UUID")
+    return str(parsed)
+
+
+@router.post(
+    "/otp/request",
+    status_code=202,
+    response_model=OtpRequestOut,
+    dependencies=[Depends(_otp_enabled)],
+)
+async def request_code(
+    request: Request, body: OtpRequestIn, sms: Annotated[SmsPort, Depends(get_sms)]
+) -> OtpRequestOut:
+    settings = settings_of(request)
+    if body.channel != "sms":
+        raise ProblemError(ErrorCode.CHANNEL_UNAVAILABLE, 409, "codes are sent by SMS only")
+    msisdn = _phone(body.phone)
+    network = client_ip(request)
+    await enforce(request, _policy(settings, "otp_request_ip"), network)
+    times = await otp.request_code(
+        engine_of(request), settings, sms, msisdn=msisdn, locale=body.locale, network=network
+    )
+    return OtpRequestOut(expires_at=times.expires_at, resend_available_at=times.resend_at)
+
+
+@router.post(
+    "/otp/verify",
+    response_model=SignedInOut | ProfileRequiredOut,
+    dependencies=[Depends(_otp_enabled)],
+)
+async def verify_code(request: Request, body: OtpVerifyIn, key: IdempotencyKey) -> JSONResponse:
+    settings = settings_of(request)
+    msisdn = _phone(body.phone)
+    checked = _v4(key)
+    await enforce(request, _policy(settings, "otp_verify_ip"), client_ip(request))
+    outcome = await otp.verify_code(
+        engine_of(request), jwt_keys_of(request), settings, msisdn=msisdn, code=body.code, key=checked
+    )
+    out: SignedInOut | ProfileRequiredOut
+    if isinstance(outcome, otp.SignedIn):
+        out = SignedInOut(session=_out(outcome.session))
+    else:
+        out = ProfileRequiredOut(signup_token=outcome.signup_token, signup_expires_at=outcome.expires_at)
+    return JSONResponse(out.model_dump(mode="json", by_alias=True))
+
+
+@router.post("/logout", status_code=204, response_class=Response)
+async def logout(request: Request, body: LogoutIn) -> Response:
+    await enforce(request, _policy(settings_of(request), "logout_ip"), client_ip(request))
+    await service.logout(engine_of(request), body.refresh_token)
+    return Response(status_code=204)

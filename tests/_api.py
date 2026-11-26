@@ -11,6 +11,9 @@ admin API. Times are on the DB clock.
 B06: the app gets the session's Testcontainers Redis for its rate limiter. Each rig flushes it first (limits
 never leak between tests) and clears the 5 s flag cache, so a flag switched by a test is seen at once.
 `overrides` set any setting (e.g. low limits for the rate-limit tests).
+
+B16: the app gets an in-memory SMS port (`rig.sms`, `tests/_sms.py`): `otp_request` / `otp_verify` call the
+phone login, `phone_session` signs an existing account in by code, `rig.sms.last_code(e164)` reads the code.
 """
 
 from __future__ import annotations
@@ -40,10 +43,12 @@ from app.shared.db import db_now_ms, tx
 from tests._db import ADMIN_A, ADMIN_B, DbUrls
 from tests._drops import insert_product
 from tests._keys import APP_ID, KeySet, MockTelebirrRig, mock_telebirr
+from tests._sms import FakeSms
 from tools.admin_token import DEV_ADMIN_ID, load_signing_key, mint_admin_token
 
 CONSENT_VERSION = "2026-11-19"
 MSISDN = "251912345642"
+E164 = "+" + MSISDN  # B16: the normalised form the phone login stores and the SMS port gets
 
 
 def api_settings(keys: KeySet, urls: DbUrls, **overrides: Any) -> Settings:
@@ -73,12 +78,36 @@ class ApiRig:
     engine: AsyncEngine
     admin_signer: ec.EllipticCurvePrivateKey | None = field(default=None, repr=False)
     redis: Redis | None = None
+    sms: FakeSms = field(default_factory=FakeSms)
 
     async def login(self, msisdn: str = MSISDN, suffix: str = "") -> dict[str, Any]:
         resp = await self.client.post("/v1/auth/telebirr", json={"authCode": f"test-{msisdn}{suffix}"})
         assert resp.status_code == 200, resp.text
         body: dict[str, Any] = resp.json()
         return body
+
+    # ------------------------------------------------------------------ B16: the phone login
+    async def otp_request(
+        self, phone: str = E164, locale: str = "en", channel: str = "sms"
+    ) -> httpx.Response:
+        body = {"phone": phone, "channel": channel, "locale": locale}
+        return await self.client.post("/v1/auth/otp/request", json=body)
+
+    async def otp_verify(
+        self, code: str, phone: str = E164, key: uuid.UUID | str | None = None
+    ) -> httpx.Response:
+        headers = {"Idempotency-Key": str(key or uuid.uuid4())}
+        return await self.client.post(
+            "/v1/auth/otp/verify", json={"phone": phone, "code": code}, headers=headers
+        )
+
+    async def phone_session(self, phone: str = E164) -> dict[str, Any]:
+        """Sign the account holding `phone` (E.164) in by code; returns the Session."""
+        assert (await self.otp_request(phone)).status_code == 202
+        resp = await self.otp_verify(self.sms.last_code(phone), phone)
+        assert resp.status_code == 200 and resp.json()["result"] == "SIGNED_IN", resp.text
+        session: dict[str, Any] = resp.json()["session"]
+        return session
 
     @staticmethod
     def bearer(session: dict[str, Any]) -> dict[str, str]:
@@ -245,14 +274,15 @@ async def start_api(
         if flush_redis:
             await redis.flushdb()
     clear_flag_cache()
-    resources = AppResources(engine, rig.adapter, jwt_keys, admin_keys=admin_keys, redis=redis)
+    sms = FakeSms()
+    resources = AppResources(engine, rig.adapter, jwt_keys, admin_keys=admin_keys, redis=redis, sms=sms)
     app = create_app(settings, resources=resources)
     lifespan = app.router.lifespan_context(app)
     await lifespan.__aenter__()
     transport = httpx.ASGITransport(app=app, client=client)
     http = httpx.AsyncClient(transport=transport, base_url="http://api")
     signer = load_signing_key(keys.admin_private)
-    return ApiRig(http, rig, settings, jwt_keys, engine, admin_signer=signer, redis=redis), lifespan
+    return ApiRig(http, rig, settings, jwt_keys, engine, admin_signer=signer, redis=redis, sms=sms), lifespan
 
 
 async def stop_api(rig: ApiRig, lifespan: Any) -> None:

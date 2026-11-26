@@ -33,6 +33,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "reminders_enabled",
         "sms_reminders",
         "new_drop_alerts",
+        "handle_changed_at",  # B16 (0014)
     },
     "user_limits": {
         "user_id",
@@ -332,6 +333,38 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
     "daily_roots": {"day", "root_hash", "drop_count", "published_at"},
     "daily_root_drops": {"day", "drop_id", "final_hash", "status", "ended_at"},
     "support_cases": {"id", "user_id", "category", "drop_id", "bid_ids", "message", "status", "created_at"},
+    # B16 (migration 0014)
+    "otp_numbers": {
+        "phone_hash",
+        "code_hash",
+        "code_expires_at",
+        "code_used_at",
+        "resend_at",
+        "wrong_tries",
+        "locked_until",
+        "replay_key_hash",
+        "replay_body_hash",
+        "replay_until",
+        "replay_session_id",
+        "replay_signup_token_id",
+        "updated_at",
+    },
+    "otp_sends": {"id", "phone_hash", "net_hash", "sent_at"},
+    "signup_tokens": {
+        "id",
+        "token_hash",
+        "phone_hash",
+        "msisdn",
+        "created_at",
+        "expires_at",
+        "used_at",
+        "voided_at",
+        "user_id",
+        "replay_key_hash",
+        "replay_body_hash",
+        "replay_until",
+        "replay_session_id",
+    },
 }
 
 LEFTOVERS_SQL = """

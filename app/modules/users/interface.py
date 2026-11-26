@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from app.modules.users.service import (
+    Account,
     AuditEvent,
     AuthState,
     BidIdentity,
@@ -11,6 +12,7 @@ from app.modules.users.service import (
     Preferences,
     Profile,
     UserRecord,
+    account_for_msisdn,
     active_user_ids,
     alert_audience,
     auth_state,
@@ -25,6 +27,7 @@ from app.modules.users.service import (
 )
 
 __all__ = [
+    "Account",
     "AuditEvent",
     "AuthState",
     "BidIdentity",
@@ -33,6 +36,7 @@ __all__ = [
     "Preferences",
     "Profile",
     "UserRecord",
+    "account_for_msisdn",
     "active_user_ids",
     "alert_audience",
     "auth_state",
