@@ -66,3 +66,7 @@ selection can miss what a migration breaks elsewhere.
 - **D2:** fold B13b MAJOR 5 here, in this form: a migration touching a table a perf-path module owns runs that
   module's perf tests (`make perf AB=main`, ~15–20 min when it reaches all 18).
 - **D3:** fold the finer `pyproject.toml` rule and the `slow` marks row (both BACKLOG §4), or leave them.
+- **D4:** fold the near-full selection on bid-path diffs, or leave it: B18a's diff reached 1,881 of 1,883 slow tests
+  without its migration (`tools/dev_flags.py` alone 110 files, `users/router.py` 91), because the test helpers
+  (`tests/_bidders.py`, `tests/_db.py`, `tests/_api.py`) import nearly everything. A narrower walk through the
+  helpers, or leave it (the owner's question to /pm, 26 Nov 2026).
