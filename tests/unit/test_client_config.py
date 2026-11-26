@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -20,6 +20,27 @@ from tests.conftest import ROOT
 
 def _settings(**overrides: Any) -> Settings:
     return Settings(_env_file=None, **overrides)
+
+
+@pytest.mark.parametrize(
+    ("env", "sms", "enabled", "served"),
+    [
+        ("dev", "sink", True, True),
+        ("test", "sink", True, True),
+        ("test", "sink", False, False),
+        ("staging", "sink", True, False),  # the sink would hand out codes: no phone login there
+        ("staging", "gateway", True, True),
+        ("production", "gateway", True, True),
+        ("production", "gateway", False, False),
+    ],
+)
+def test_otp_login_follows_otp_login_served(env: str, sms: str, enabled: bool, served: bool) -> None:
+    """B16c criterion 7: `flags.otpLogin` is exactly `Settings.otp_login_served` (sign-up is served)."""
+    settings = Settings.model_construct(
+        drop_env=cast(Any, env), sms_mode=cast(Any, sms), otp_login_enabled=enabled
+    )
+    assert settings.otp_login_served is served
+    assert config_body(settings, topup=False, paid_bidding=False)["flags"]["otpLogin"] is served
 
 
 def test_defaults_are_todays_terms() -> None:
@@ -53,7 +74,7 @@ def test_body_from_settings() -> None:
     )
     body = config_body(settings, topup=True, paid_bidding=False)
     assert body["flags"] == {
-        "otpLogin": False,  # until B16c serves sign-up
+        "otpLogin": True,  # B16c: served in dev and test (the sink), with sign-up
         "telebirrLogin": False,  # mock telebirr: phase 1
         "topup": True,
         "paidBidding": False,

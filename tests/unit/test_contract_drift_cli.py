@@ -36,7 +36,8 @@ def test_cli_exit_codes(
     assert "DRIFT: GET /v1/config is served but still marked x-implemented: false" in capsys.readouterr().out
 
     unmarked = copy.deepcopy(REAL)
-    signup = unmarked["paths"]["/auth/signup"]["post"]
-    assert signup.pop("x-implemented") is False and signup.pop("x-task") == "B16c"
+    search = unmarked["paths"]["/admin/users/search"]["post"]
+    assert search.pop("x-implemented") is False and search.pop("x-task") == "B16a"
     assert _run(monkeypatch, tmp_path, unmarked) == 1
-    assert "DRIFT: POST /v1/auth/signup is declared, not served and not marked" in capsys.readouterr().out
+    drift = "DRIFT: POST /v1/admin/users/search is declared, not served and not marked"
+    assert drift in capsys.readouterr().out

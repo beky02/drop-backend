@@ -7,6 +7,7 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from app.core.handles import HandleReason
 from app.modules.limits.interface import LimitsOut
 from app.modules.users.service import Preferences
 from app.shared.schemas import ApiInput, ApiModel, UtcMs
@@ -51,6 +52,19 @@ class PreferencesOut(ApiModel):
             sms_reminders=prefs.sms_reminders,
             new_drop_alerts=prefs.new_drop_alerts,
         )
+
+
+class HandleCheckOut(ApiModel):
+    """B16c, `GET /handles/check`."""
+
+    available: bool
+    reason: HandleReason | Literal["TAKEN"] | None
+
+
+class HandleSuggestOut(ApiModel):
+    """B16c, `GET /handles/suggest`: three free handles."""
+
+    handles: list[str] = Field(min_length=3, max_length=3)
 
 
 class MeOut(ApiModel):

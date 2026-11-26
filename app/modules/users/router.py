@@ -1,21 +1,35 @@
-"""`GET /me`, `POST /me/consent`, `PATCH /me/preferences`.
+"""`GET /me`, `POST /me/consent`, `PATCH /me/preferences`; B16c: `GET /handles/check`, `GET /handles/suggest`.
 
 `/me` and `/me/consent` need a session but not consent (the consent screen calls them). Preferences are a
 write, so they are consent-gated (plan D3). Writes lock the `users` row, replay a stored response for a
 repeated Idempotency-Key, store the new one, and write audit last. Writes are rate limited per user (one
 `/me/*` bucket, B06) before any transaction.
+
+The handle routes take a sign-up token or a session (`auth.interface.handle_caller`, which also rate limits
+them) and only read: the O13 rule (`core.handles.handle_reason`) first, then whether another account holds the
+handle ignoring case (the caller's own handle counts only spelled exactly so). Nothing is held.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request, Response
+from typing import Annotated
+
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
 
+from app.core.handles import handle_reason
 from app.modules.audit.interface import write as audit_write
-from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep
+from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep, HandleCallerDep
 from app.modules.limits.interface import LimitsOut, limits_view
 from app.modules.users import service
-from app.modules.users.schemas import ConsentIn, MeOut, PreferencesOut, PreferencesPatch
+from app.modules.users.schemas import (
+    ConsentIn,
+    HandleCheckOut,
+    HandleSuggestOut,
+    MeOut,
+    PreferencesOut,
+    PreferencesPatch,
+)
 from app.shared.config import settings_of
 from app.shared.db import db_now_ms, engine_of, snapshot, tx
 from app.shared.errors import ErrorCode, ProblemError
@@ -105,3 +119,26 @@ async def patch_preferences(
                 data=dict(event.data),
             )
     return out
+
+
+# ---------------------------------------------------------------- B16c: handles
+@router.get("/handles/check", tags=["auth"], response_model=HandleCheckOut)
+async def check_handle(
+    request: Request,
+    caller: HandleCallerDep,
+    handle: Annotated[str, Query(min_length=1, max_length=64)],
+) -> HandleCheckOut:
+    reason = handle_reason(handle)
+    if reason is None:
+        async with engine_of(request).connect() as conn:
+            if await service.handle_taken(conn, handle, caller=caller.user_id):
+                return HandleCheckOut(available=False, reason="TAKEN")
+        return HandleCheckOut(available=True, reason=None)
+    return HandleCheckOut(available=False, reason=reason)
+
+
+@router.get("/handles/suggest", tags=["auth"], response_model=HandleSuggestOut)
+async def suggest_handles(request: Request, caller: HandleCallerDep) -> HandleSuggestOut:
+    async with engine_of(request).connect() as conn:
+        handles = await service.suggest_handles(conn)
+    return HandleSuggestOut(handles=handles)

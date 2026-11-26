@@ -78,7 +78,7 @@ class ClaimView:
 
     drop_id: uuid.UUID
     status: str
-    recipient_name: str
+    recipient_name: str | None  # B16c: None for an account made by phone until B23 asks for the name
     contact_phone: str | None
     attempts: int
     last_attempt_at: datetime | None
@@ -328,6 +328,10 @@ async def confirm_details(
         raise _refused(step, before)
     if locked.claim is None:
         who = await claim_identity(conn, user_id)
+        if who.display_name is None:  # B16c: an account made by phone has no KYC name; B23 asks for one
+            raise ProblemError(
+                ErrorCode.VALIDATION, 422, "a recipient name is needed for this account (not taken yet)"
+            )
         await repo.insert(conn, drop_id, who.display_name, contact_phone, now)
         await _follow(conn, locked, step.status)
         own = contact_phone == who.msisdn

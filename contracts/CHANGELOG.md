@@ -1,5 +1,62 @@
 # Contract changelog
 
+## 0.13.4 — 2026-11-26
+Patch bump. B16c, part 1 of the split the owner approved (26 Nov 2026): **a new number makes its account**.
+`POST /auth/signup`, `GET /handles/check` and `GET /handles/suggest` are served, and `GET /config` `flags.otpLogin`
+is true where the phone login is served. The rename (`PATCH /me/handle`) and support's session revoke are B16d's,
+so their marks now carry **B16d**. No golden CSV changed. The one tightening is on an operation no client calls
+yet (sign-up's key, below), so nothing changes for a client that follows 0.13.3. **Frontend:** sync 0.13.4.
+
+- **Frontend (mini-app):**
+  - **`flags.otpLogin`** is true where the phone login is served: `OTP_LOGIN_ENABLED` (on by default), and outside
+    dev and test builds only with a real SMS provider (B16b). Dev and e2e builds get `true` now: switch the entry
+    to the phone login there. Where it is false, `/auth/otp/*` and `POST /auth/signup` answer 404. **A staging
+    build on the telebirr mock still has no sign-in until B16b** (a real SMS provider); 0.13.3 said until B16c.
+  - **`POST /auth/signup`** as 0.13.0 describes it: the sign-up token, a handle, `locale`, `smsReminders`,
+    `isAdult: true` and `consentVersion` (`GET /config` `consent.currentVersion`) make the account, its consent and
+    its session in one transaction (201 `Session`, `consentRequired` false). **Its `Idempotency-Key` must be a
+    version-4 UUID** (`IdempotencyKeyV4`, as on verify): any other is 422 `VALIDATION`. A replay with the same key,
+    token and body within 15 minutes answers 201 with a fresh session and revokes the first one's family, only while
+    that family is live and the account ACTIVE; otherwise 400 `SIGNUP_TOKEN_INVALID`. The same key with another body
+    is 422 `VALIDATION`. A failed sign-up (409 `HANDLE_TAKEN`, 422) stores nothing: the token stays usable and the
+    same key may be retried with a new handle. A second sign-up with the same token while one runs answers 503 at
+    once (retry with the same key). 404 where the phone login isn't served. **No demo credit at sign-up yet**
+    (B16a): a new account's balance is 0 (an `x-pending` on the operation).
+  - **The handle rule** (`GET /config` `handle`): 422 `HANDLE_INVALID` with `reason`, checked in this order:
+    `TOO_SHORT` (< 3), `TOO_LONG` (> 16; more than 64 is a `VALIDATION`), `BAD_CHARACTERS` (anything but ASCII
+    Latin letters, Ethiopic letters, ASCII digits and `_`, or a first character that isn't a letter; the server
+    never trims or changes a handle), `MIXED_SCRIPTS`, `NOT_ALLOWED` (6 or more digits anywhere in the handle; the
+    blocked-words list is empty for the demo, the owner's D1). Handles are unique ignoring case (409
+    `HANDLE_TAKEN`). **The digit rule is tighter than 0.13.1's** (the owner, 26 Nov 2026): "no run of 6" let a
+    number split by `_` through (`T09112_23344`), so it is now at most 5 digits in all, in the server and in
+    `GET /config`'s `handle.pattern` (its lookahead is `(?!(?:[^0-9]*[0-9]){6})`). An input filter that reads the
+    pattern follows; one that copied the rule should take the new one.
+  - **The `handle` and `claimName` patterns in `GET /config` changed** (same rule, exact letters): Ethiopic letters
+    are now exactly the assigned letters of the four Ethiopic blocks. The 0.13.1 ranges also let 51 unassigned code
+    points through (U+1249, U+2D97, U+AB07 …), which no keyboard types but the bid log can't take. An input filter
+    that reads the pattern needs no change; one that copied the ranges should take the new ones.
+  - **`GET /handles/check`** and **`GET /handles/suggest`**: a `Signup-Token` header (a live, unused token; using it
+    there doesn't use it up) or a session; an `Authorization` header is read first. 401 without either. Per client
+    IP, then per token or user (429 `RATE_LIMITED`). Check: `reason` null when available, else the rule's reason,
+    else `TAKEN` (another account holds it ignoring case, or it is exactly your own handle). Suggest: three
+    different free handles that pass the rule (a Latin word, `_` and 2–4 digits, e.g. `Falcon_42`). Nothing is
+    held. A suspended or closed account's session is 403 on both.
+- **Admin console:** nothing yet (support's session revoke is B16d).
+- Unchanged: every money, drop and bid rule; the WS schema.
+
+**Contract requests answered:** none.
+
+**Marks removed** (B16c): `POST /auth/signup`, `GET /handles/check`, `GET /handles/suggest`,
+`ErrorCode SIGNUP_TOKEN_INVALID`, `ErrorCode HANDLE_TAKEN`, `ErrorCode HANDLE_INVALID`, `Problem.reason TOO_SHORT`,
+`Problem.reason TOO_LONG`, `Problem.reason BAD_CHARACTERS`, `Problem.reason MIXED_SCRIPTS`,
+`Problem.reason NOT_ALLOWED`.
+
+**Marks added** (`python -m tools.contract_marks`):
+- **B16a** (changes later): `POST /auth/signup` (the demo credit, where demo money is allowed, in the sign-up transaction)
+
+**Marks moved to B16d** (`python -m tools.contract_marks`):
+- **B16d**: `PATCH /me/handle`, `POST /admin/users/{userId}/sessions/revoke`, `ErrorCode HANDLE_CHANGE_TOO_SOON`, `ErrorCode HANDLE_LOCKED_LIVE`, `Problem.nextChangeAt`
+
 ## 0.13.3 — 2026-11-26
 Patch bump. B16, part 1 of the split the owner approved (26 Nov 2026): **signing in with an SMS code** is served.
 Sign-up, the handle routes, the rename and the admin session revoke are B16c's, so their marks now carry **B16c**.

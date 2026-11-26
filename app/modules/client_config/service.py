@@ -5,7 +5,8 @@ Every value comes from the process's settings, except `flags.topup` and `flags.p
 the same for every caller (nothing personal, no time), so its ETag changes only when a setting or a flag does.
 
 Where the other flags come from (plan §6, conflict 5):
-- `otpLogin`: false until B16c serves sign-up (B16 serves the code, but a new number couldn't finish).
+- `otpLogin`: `Settings.otp_login_served` (B16c: sign-up is served, so a new number can finish): on, and
+  outside dev and test only with a real SMS provider.
 - `telebirrLogin`: `TELEBIRR_MODE=real` (phase 2): false in phase 1; the mock's sign-in: dev and test only.
 - `saferPlay`: `SAFER_PLAY_ENABLED` (G2, off in phase 1).
 - `money.demo`: not production, the deployments where the database allows TEST_CREDIT (migration 0001).
@@ -36,7 +37,7 @@ def config_body(settings: Settings, *, topup: bool, paid_bidding: bool) -> dict[
     entry = settings.default_drop_entry_fee_santim
     return {
         "flags": {
-            "otpLogin": False,
+            "otpLogin": settings.otp_login_served,
             "telebirrLogin": settings.telebirr_mode == "real",
             "topup": topup,
             "paidBidding": paid_bidding,

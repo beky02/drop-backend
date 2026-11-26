@@ -1,7 +1,8 @@
 # modules/auth
 
 The phone login (B16: an SMS code), telebirr auth-code login, ES256 access tokens, refresh rotation with reuse
-detection, logout, and the consent gate. **Task:** B04, B16 · **Status:** done (sign-up and handles: B16c).
+detection, logout, sign-up, and the consent gate. **Task:** B04, B16, B16c · **Status:** done (the rename and
+support's revoke: B16d).
 Import `app.modules.auth.interface` only.
 
 | Route | What |
@@ -33,7 +34,7 @@ Import `app.modules.auth.interface` only.
     `make admin-token ROLE=OPS`.
 - `OptionalUserDep` (B05): no Authorization header → `None`; a header that doesn't verify → 401. For public
   reads that add per-user fields (`isRegistered`).
-- Not here yet: "sign out other sessions" (B16c: support's revoke), accepting a previous JWT key during rotation.
+- Not here yet: "sign out other sessions" (B16d: support's revoke), accepting a previous JWT key during rotation.
 
 **B06 rate limits** (ADR-011): `POST /auth/telebirr` per client IP, then a per-process cap on telebirr exchanges
 in flight (`service.login(..., exchange_slot=)`: 503 + `Retry-After` before the call). `POST /auth/refresh` per
@@ -62,8 +63,8 @@ socket to its session and checks it at connect and every `GATEWAY_SESSION_RECHEC
 - **Lock order:** `otp_numbers` → {the first `auth_sessions` row | `signup_tokens`} → `users` (read, then the new
   session's foreign-key KEY SHARE) → new `auth_sessions` → `refresh_tokens`. A refresh or logout of the old family
   takes session → token, so a replay's revoke waits for it, never the reverse. `now` is read after each lock and
-  the replay window re-checked. **B16c:** an admin revoke takes `users` `FOR NO KEY UPDATE` (never `FOR UPDATE`)
-  before sessions; sign-up never locks `otp_numbers` after a token.
+  the replay window re-checked. **B16d:** an admin revoke takes `users` `FOR NO KEY UPDATE` (never `FOR UPDATE`)
+  before sessions. **B16c:** sign-up never locks `otp_numbers` (below).
 - A replay that revokes writes `auth.otp_replay_revoked` to the audit log (its own transaction, after the commit).
 - **Sweep** (`interface.purge_expired_logins`, the worker's `purge_auth_secrets` every minute): expired replay
   state, dead codes, rows with nothing live (wrong tries are kept a day), sends older than 24 h, spent tokens.
@@ -74,3 +75,21 @@ socket to its session and checks it at connect and every `GATEWAY_SESSION_RECHEC
   refuses (403) a number another account holds.
 - Logs: outcome codes and ids only; never the number, the code, a token, the sign-up token or the key
   (`tests/integration/test_no_pii_in_logs.py::test_phone_login_logs_contain_no_pii`).
+
+**B16c, the account** (ADR-018 "As built" for B16c; contract 0.13.4) — `signup.py`, `signup_repo.py`, `deps.py`:
+
+| Route | What |
+|---|---|
+| `POST /auth/signup {signupToken, handle, locale, smsReminders, isAdult, consentVersion}` + a UUIDv4 Idempotency-Key | The same 404 as `/auth/otp/*`; per client IP. One tx: the token `FOR UPDATE NOWAIT` (a parallel sign-up with it → 503 at once), the replay (15 min: mint and revoke `REPLAYED`; another body → 422), then the handle rule (422 `HANDLE_INVALID` + `reason`) and the consent version (422), the account (`users.create_phone_account`: 409 `HANDLE_TAKEN`, the token stays live; the number holding an account → 400), the session, the token used (its number NULL, the replay state as HMACs), the number's other live tokens voided (`SKIP LOCKED`), the audit rows `user.consent_accepted` and `user.signed_up` last (B16a's demo credit before them) → 201 `Session`, `consentRequired` false |
+| `GET /handles/*` (users router) | `interface.handle_caller`: per client IP, then an `Authorization` header (`current_user`) or a `Signup-Token` header (a live, unused token, an unlocked read: checking doesn't use it up), else 401; then per token or user id (never the token) |
+
+- **Lock order (sign-up):** `signup_tokens` → {the first `auth_sessions` row, a replay} → `users` (the insert;
+  a replay reads it, then the new session's foreign-key KEY SHARE, which waits behind a `users FOR UPDATE`) →
+  the new `auth_sessions` → `refresh_tokens` → the number's other tokens (`SKIP LOCKED`, never waited for) →
+  `audit_log`. Never `otp_numbers`: a verify replay takes `otp_numbers` → `signup_tokens`.
+- **The sweep** deletes a used token's row once both its expiry and its replay window (sign-up + 15 min, always
+  the later) have passed.
+- `hashing.py`: `signup_key` (token, key) and `signup_body` (token, key, body hash), bound to the token since its
+  number is dropped at use. `otp.audit_replay(..., action=)` writes both replays' audit rows.
+- `settings_policy(settings, name)`: a rate-limit policy from `RATE_LIMIT_<NAME>_*` (`signup_ip`, `handles_ip`,
+  `handles`; B16's own), so `app/shared/ratelimit.py` doesn't change.

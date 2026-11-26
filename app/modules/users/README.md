@@ -1,7 +1,7 @@
 # modules/users
 
 Owns `users`, **including the preference columns** (plan D4: `modules/preferences` is folded in here).
-**Task:** B04 · **Status:** done. Import `app.modules.users.interface` only.
+**Task:** B04, B16, B16c · **Status:** done (the rename: B16d). Import `app.modules.users.interface` only.
 
 - `upsert_from_telebirr(conn, identity, now)`. It is keyed on `telebirr_open_id`, and it refuses **before writing anything**:
   - 401 `UNAUTHENTICATED`: the MSISDN isn't an Ethiopian mobile number. It is stored E.164 via `core.phone.normalize_msisdn`.
@@ -39,10 +39,28 @@ own response, the SMS / push port). `alert_audience(...)`: keyset of ACTIVE, con
 **B16** (ADR-018 Decision 1, migration 0014): the account is the phone number. `users.msisdn` is unique
 (`users_msisdn_uq`), `telebirr_open_id` and `display_name` are nullable (an account made by phone has neither),
 handles are unique ignoring case (`users_handle_lower_uq`), `locale` defaults to `en` (O8), and
-`handle_changed_at` waits for B16c's rename. `account_for_msisdn` gives the phone login the account holding a
+`handle_changed_at` waits for B16d's rename. `account_for_msisdn` gives the phone login the account holding a
 number. `upsert_from_telebirr` matches on the open id only, never on the number, and answers 403 `FORBIDDEN`
 (nothing written) when telebirr's number belongs to another account, new or changed. `display_name` can be NULL
-from here on: `claim_identity` must handle it before B16c's sign-up makes the first such account (B16c).
+from here on (B16c handles it, below).
 `users_msisdn_uq` makes `msisdn` a key column: an `update_kyc` that changes a number takes a `FOR UPDATE` row
 lock, which holds that user's bid, join and session inserts (their foreign-key checks) until the login commits
 (rare; phase 2's telebirr login).
+
+**B16c, sign-up and handles** (ADR-018 "As built" for B16c):
+- `create_phone_account(conn, msisdn=, handle=, locale=, sms_reminders=, consent_version=, now=)`: the account a
+  sign-up makes (no open id, no name, KYC 0, the consent at `now`, `handle_changed_at` NULL: the first rename
+  may come at once, the owner's D2), in auth's sign-up transaction. `INSERT … ON CONFLICT DO NOTHING`: the
+  number holding an account → None (auth's 400); the handle taken in any case (`users_handle_lower_uq` or 0001's
+  plain `UNIQUE`) → 409 `HANDLE_TAKEN`.
+- `handle_taken(conn, handle, caller=)` and `suggest_handles(conn)`: `GET /handles/check` and `/handles/suggest`
+  (served by this router, `tags: [auth]`). The O13 rule is `core.handles.handle_reason`; taken is any other
+  account's handle in any case, or exactly the caller's own. Suggestions draw `Word_NN` (`core.handles`) and keep
+  three free ones (one `lower(handle) = ANY(…)` read a round). Nothing is held.
+- `claim_identity` answers `display_name` None for an account made by phone (it has no KYC name; B23 asks the
+  winner), and `notification_contacts` `open_id` None (no telebirr push reaches it): before B16c both wrote the
+  text "None".
+- **For B16d's rename:** an UPDATE of `handle` is a key update in Postgres (0001's plain `UNIQUE` on `handle`; the
+  `lower()` index alone wouldn't be): it takes the row's `FOR UPDATE` lock and holds that user's join, bid and
+  session inserts (their foreign-key KEY SHARE) until the commit. 0014's note that the old `UNIQUE` "costs
+  nothing" isn't true for a rename.

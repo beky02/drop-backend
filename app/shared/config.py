@@ -260,6 +260,14 @@ class Settings(BaseSettings):
     rate_limit_otp_verify_site_window_s: int = Field(default=600, ge=1, le=86_400)
     rate_limit_logout_ip_count: int = Field(default=120, ge=1)
     rate_limit_logout_ip_window_s: int = Field(default=60, ge=1, le=3600)
+    # B16c: sign-up per client IP (each one needs a fresh verified number: generous for carrier NAT); the
+    # handle routes per client IP first (an unknown sign-up token costs a lookup), then per token or user
+    rate_limit_signup_ip_count: int = Field(default=120, ge=1)
+    rate_limit_signup_ip_window_s: int = Field(default=600, ge=1, le=86_400)
+    rate_limit_handles_ip_count: int = Field(default=600, ge=1)
+    rate_limit_handles_ip_window_s: int = Field(default=60, ge=1, le=3600)
+    rate_limit_handles_count: int = Field(default=60, ge=1)
+    rate_limit_handles_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_refresh_session_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_me_writes_count: int = Field(default=30, ge=1)  # /me/* writes, one bucket per user
     rate_limit_me_writes_window_s: int = Field(default=60, ge=1, le=3600)

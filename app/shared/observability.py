@@ -14,6 +14,7 @@ _REDACTED_HEADERS = frozenset(
         "proxy-authorization",
         "cookie",
         "idempotency-key",
+        "signup-token",  # B16c: a credential on /handles/* (security review N2)
         "x-forwarded-for",
         "x-real-ip",
         "forwarded",

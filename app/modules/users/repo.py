@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping
-from datetime import date
+from datetime import date, datetime
 from typing import Any, Final
 
 from sqlalchemy import Row, text
@@ -93,6 +93,54 @@ async def insert_user(
         )
     ).first()
     return inserted is not None
+
+
+async def insert_phone_account(
+    conn: AsyncConnection,
+    *,
+    user_id: uuid.UUID,
+    msisdn: str,
+    handle: str,
+    locale: str,
+    sms_reminders: bool,
+    consent_version: str,
+    now: datetime,
+) -> bool:
+    """B16c: an account made by sign-up (no open id, no name, KYC 0, consent at `now`, `handle_changed_at`
+    NULL: the first rename may come at once, D2). True if inserted; False on a unique conflict (the number
+    holds an account, or the handle is taken in any case)."""
+    inserted = (
+        await conn.execute(
+            text(
+                "INSERT INTO users (id, msisdn, handle, kyc_level, locale, sms_reminders, consent_version, "
+                "consent_at) VALUES (:id, :m, :h, 0, :l, :s, :v, :now) ON CONFLICT DO NOTHING RETURNING id"
+            ),
+            {
+                "id": user_id,
+                "m": msisdn,
+                "h": handle,
+                "l": locale,
+                "s": sms_reminders,
+                "v": consent_version,
+                "now": now,
+            },
+        )
+    ).first()
+    return inserted is not None
+
+
+_HANDLE_HOLDER_SQL: Final = text("SELECT id, handle FROM users WHERE lower(handle) = lower(:h)")
+_TAKEN_AMONG_SQL: Final = text("SELECT lower(handle) AS taken FROM users WHERE lower(handle) = ANY(:hs)")
+
+
+async def handle_holder(conn: AsyncConnection, handle: str) -> Row[Any] | None:
+    """B16c: the account holding `handle` ignoring case (`users_handle_lower_uq`)."""
+    return (await conn.execute(_HANDLE_HOLDER_SQL, {"h": handle})).first()
+
+
+async def taken_among(conn: AsyncConnection, lowered: list[str]) -> set[str]:
+    """B16c: which of these lower-cased handles an account holds (any case)."""
+    return {str(r.taken) for r in await conn.execute(_TAKEN_AMONG_SQL, {"hs": lowered})}
 
 
 async def update_kyc(

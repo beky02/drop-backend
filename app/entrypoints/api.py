@@ -470,7 +470,7 @@ def create_app(
 
     app = FastAPI(
         title="DROP API",
-        version="0.13.3",
+        version="0.13.4",
         docs_url="/docs" if settings.drop_env != "production" else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.drop_env != "production" else None,
