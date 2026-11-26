@@ -1,6 +1,6 @@
 """`make gate` (B13b): the slow and perf tests a change reaches, and why.
 
-The owner's rules (25 Nov 2026, B13b D1 and the fallback list; 26 Nov 2026, B13d D1–D5):
+The owner's rules (25 Nov 2026, B13b D1 and the fallback list; 26 Nov 2026, B13d D1–D5 and B13e D1):
 
 - **Every slow test** when the diff touches `tests/conftest.py`, `pyproject.toml`, `uv.lock`,
   `docker-compose*`, `migrations/env.py`, `alembic.ini` or a migration already on `main` (edited, deleted or
@@ -19,12 +19,33 @@ The owner's rules (25 Nov 2026, B13b D1 and the fallback list; 26 Nov 2026, B13d
   it directly, or through another module's `interface.py` (the interface imports it, transitively, inside
   `app`). An `app/modules/<m>/` file counts as module `<m>`: a test that imports any file of `<m>` counts.
   The walk never goes through `app.entrypoints` or a test helper, so one app change doesn't select every test
-  that builds the app through `tests/_api.py`. A changed test helper (`tests/**/_*.py`) or `tools/` file is
-  test code: it counts for the tests that import it through other helpers too, and for the tests that ask
-  for a fixture a `conftest.py` imports from it.
+  that builds the app through `tests/_api.py`.
+- **A test helper (`tests/**/_*.py`) or `tools/` file, by symbol** (B13e D1). Its top-level names (a `def` or
+  `class` with its decorators, an assignment's names, each name an import binds, the names a top-level
+  `if`/`try` binds) are compared at the base and the head by their AST: the ones that differ changed, with the
+  module-level variables a changed one writes (`global`, `X[k] = …`, `X.f(…)`, a decorator `@app.post(…)`),
+  and the decorated ones when their order changed. Comments, blank lines, docstrings and moved code are no
+  code change: no slow test, and the selection says so (a module that reads its own `__doc__` excepted). A
+  change outside any symbol (an `if`, a call, `from __future__`), a new or deleted file, or one that doesn't
+  parse counts whole: every importer, as before, and every user. The symbol walk goes backwards from what
+  changed, to a fixed point, through every Python file under `tests/` and `tools/`: a symbol counts when it
+  reads one that does (a name of its file, what an import binds, inside a function too: `set_test_flags`'s
+  `tools.dev_flags`), an attribute of a module imported as a name (`_bidders.post_bid`; the module as a whole
+  when the name is used bare), a fixture its parameters, its class's fixture methods or a `usefixtures("…")`
+  it holds ask for (by name, wherever defined), a module a string names (a process it starts,
+  `"tools.telebirr_mock_server:app"`; `importlib.import_module("tests._x")`; a monkeypatch target) or a script
+  a path names (`ROOT / "tools" / "x.py"`); and module state counts when a symbol that writes it does (review
+  M1: the handlers a decorator registers on `app`). A slow test file counts when it imports one (anywhere in
+  the file; `*` is all), or asks for one as a fixture that a conftest above it binds, defines inline or
+  imports under its `name=` (a parameter, `usefixtures("…")`, `getfixturevalue("…")`), or a conftest above it
+  has one as an autouse fixture or a top-level `pytest_*` hook. Not seen: `setattr` on another module
+  (`tests/_deadlines.py`'s opt-in wraps, installed by `tests/conftest.py`), names reached through computed
+  strings or `getattr`, a class's methods apart (a class is one symbol), a hook defined inside a conditional
+  block. A changed path without both versions counts whole (`select` without `edits`).
 - **Routes** (what the graph can't see, criterion 2): a test that drives `<m>` only over HTTP names one of
   `<m>`'s routes. A changed `app/modules/<m>/` file selects the slow tests that name one of `<m>`'s routes,
-  in their own source or in a helper they import.
+  in their own source or through a symbol they use (the symbol walk's links, forwards: helpers, `tools/`,
+  conftests and their inline fixtures, fixtures' parameters).
 - **Ground that isn't Python:** `contracts/` → `tests/contract`, `infra/deploy/` (nginx) → `tests/ingress`,
   `tools/` and `tests/meta/` → `tests/meta`; `infra/postgres/` is read by `tests/_db.py` and counts as it.
 - **Perf** only when a changed Python file is on a perf path (CLAUDE.md, B13): the perf tests the same rules
@@ -41,10 +62,12 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import fnmatch
 import re
 import subprocess  # nosec B404 - fixed commands of our own, never a shell
 import sys
+from collections import deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -328,6 +351,727 @@ def fixture_users(changed: str, tree: Tree) -> dict[str, str]:
     return found
 
 
+# ---------------------------------------------------------------- symbols (B13e)
+Symbol = tuple[str, str]  # (module, a top-level name in it); the name `*` is the whole module
+WHOLE: Final = "*"
+# What an import binds: (module, name); (module, "") the module itself; (module, "*") for `*`.
+Target = tuple[str, str]
+_FIXTURE_LOOKUPS: Final = frozenset({"usefixtures", "getfixturevalue"})  # a fixture asked for by its name
+# A module a string names: what a process runs (uvicorn's `"tools.telebirr_mock_server:app"`, `-m tools.x`),
+# an `importlib.import_module("tests._x")`, a monkeypatch target (`"tests._db.DATA_TABLES"`).
+_NAMED_MODULE: Final = re.compile(r"(?:tests|tools)(?:\.\w+)+(?::\w+)?")
+# Methods that only read what they're called on: any other method called on a module-level variable writes it.
+_READ_ONLY_METHODS: Final = frozenset(
+    {
+        "get",
+        "keys",
+        "values",
+        "items",
+        "copy",
+        "count",
+        "index",
+        "format",
+        "join",
+        "split",
+        "rsplit",
+        "startswith",
+        "endswith",
+        "lower",
+        "upper",
+        "strip",
+        "lstrip",
+        "rstrip",
+        "encode",
+        "decode",
+        "match",
+        "fullmatch",
+        "search",
+        "sub",
+        "subn",
+        "findall",
+        "finditer",
+        "read_text",
+        "read_bytes",
+        "exists",
+        "is_file",
+        "is_dir",
+        "joinpath",
+        "relative_to",
+        "resolve",
+        "glob",
+        "rglob",
+        "iterdir",
+        "with_name",
+        "with_suffix",
+    }
+)
+_COMPOUND: Final = (ast.If, ast.Try, ast.TryStar, ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While)
+
+
+def is_carrier(name: str) -> bool:
+    """Code whose change is read by symbol (B13e D1): a test helper or a `tools/` module."""
+    return is_helper(name) or name.startswith("tools.")
+
+
+@dataclass(frozen=True, slots=True)
+class Edit:
+    """A changed file's source at the base and at the head (None: it isn't there)."""
+
+    before: str | None
+    after: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Module:
+    """A Python file as the symbol walk reads it. Its top-level names are what a `def` or `class` defines
+    (decorators in), what an assignment binds, and each name an import binds."""
+
+    code: Mapping[str, tuple[str, ...]]  # name -> its statements' AST (no docstrings, no positions)
+    text: Mapping[str, str]  # name -> its source (the route and table rules read it)
+    reads: Mapping[str, frozenset[Symbol]]  # name -> the symbols its code reads
+    asks: Mapping[str, frozenset[str]]  # a fixture (by the name defining it) -> the fixtures it asks for
+    writes: Mapping[str, frozenset[str]]  # name -> the module-level variables its code writes
+    imports: frozenset[str]  # the names an import binds
+    fixtures: Mapping[str, str]  # fixture name -> the name defining it
+    autouse: frozenset[str]  # the names defining an autouse fixture
+    hooks: frozenset[str]  # its top-level `pytest_*` functions: a conftest's act on every test below it
+    decorated: tuple[str, ...]  # its definitions a decorator registers on a module variable, in order
+    rest: tuple[str, ...]  # every other top-level statement's AST (the module docstring left out)
+    uses: frozenset[Symbol]  # every symbol the file reads, anywhere (a test file's uses)
+    asked: frozenset[str]  # every fixture the file asks for: a parameter, `usefixtures`, `getfixturevalue`
+
+
+def _is_docstring(node: ast.stmt) -> bool:
+    return (
+        isinstance(node, ast.Expr)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    )
+
+
+def _code(node: ast.AST) -> str:
+    """Its AST, no docstrings, no positions: a comment, a blank line or a move changes nothing."""
+    node = copy.deepcopy(node)
+    for inner in ast.walk(node):
+        if (
+            isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+            and inner.body
+            and _is_docstring(inner.body[0])
+        ):
+            inner.body = inner.body[1:] or [ast.Pass()]
+    return ast.dump(node)
+
+
+def _fixture(node: ast.stmt) -> tuple[str, bool] | None:
+    """(the fixture's name, autouse) for a `@pytest.fixture` or `@pytest_asyncio.fixture` function."""
+    if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        return None
+    for deco in node.decorator_list:
+        call = deco if isinstance(deco, ast.Call) else None
+        target = call.func if call is not None else deco
+        last = (
+            target.attr
+            if isinstance(target, ast.Attribute)
+            else target.id
+            if isinstance(target, ast.Name)
+            else None
+        )
+        if last != "fixture":
+            continue
+        keywords = {k.arg: k.value for k in call.keywords} if call is not None else {}
+        name = keywords.get("name")
+        autouse = keywords.get("autouse")
+        return (
+            name.value if isinstance(name, ast.Constant) and isinstance(name.value, str) else node.name,
+            isinstance(autouse, ast.Constant) and autouse.value is True,
+        )
+    return None
+
+
+def _absolute(module: str | None, package: str, level: int) -> str:
+    if level == 0:
+        return module or ""
+    parts = package.split(".")
+    base = parts[: len(parts) - (level - 1)] if level > 1 else parts
+    return ".".join([*base, *([module] if module else [])])
+
+
+def _bound(
+    node: ast.Import | ast.ImportFrom, package: str, modules: frozenset[str]
+) -> list[tuple[str, Target, ast.alias]]:
+    """(the local name, what it binds, the alias) for each name an import binds; `*` for a star import."""
+    if isinstance(node, ast.Import):
+        return [
+            (alias.asname, (alias.name, ""), alias)
+            if alias.asname
+            else (alias.name.split(".")[0], (alias.name.split(".")[0], ""), alias)
+            for alias in node.names
+        ]
+    source = _absolute(node.module, package, node.level)
+    found: list[tuple[str, Target, ast.alias]] = []
+    for alias in node.names:
+        if alias.name == "*":
+            found.append(("*", (source, WHOLE), alias))
+        elif f"{source}.{alias.name}" in modules:  # `from tests import _bidders`: the module
+            found.append((alias.asname or alias.name, (f"{source}.{alias.name}", ""), alias))
+        else:
+            found.append((alias.asname or alias.name, (source, alias.name), alias))
+    return found
+
+
+def _names_read(
+    node: ast.AST,
+    module: str,
+    top: Mapping[str, Target | None],
+    package: str,
+    modules: frozenset[str],
+) -> set[Symbol]:
+    """The symbols `node` reads: a top-level name of its file (`top`: name -> what an import binds it to, None
+    for a name the file defines) as that name, an import inside `node` as what it binds, and a module bound
+    to a name by the attribute it reads (`_bidders.post_bid`), or whole when the name is used bare."""
+    local: dict[str, list[Target]] = {}
+    out: set[Symbol] = set()
+    for inner in ast.walk(node):
+        if isinstance(inner, ast.Import | ast.ImportFrom) and inner is not node:
+            for name, target, _ in _bound(inner, package, modules):
+                if target[1]:
+                    out.add(target)  # a name imported here (or `*`): read, used or not
+                if name != "*":
+                    local.setdefault(name, []).append(target)
+    parents = {id(child): parent for parent in ast.walk(node) for child in ast.iter_child_nodes(parent)}
+    seen: set[str] = set()
+    for inner in ast.walk(node):
+        if not isinstance(inner, ast.Name):
+            continue
+        name = inner.id
+        targets = list(local.get(name, ()))
+        if name in top:
+            out.add((module, name))
+            bound = top[name]
+            if bound is not None and not bound[1]:
+                targets.append(bound)
+        for target_module, target_name in targets:
+            if target_name:
+                continue
+            seen.add(name)
+            attrs: list[str] = []
+            current: ast.AST = inner
+            while isinstance(parent := parents.get(id(current)), ast.Attribute) and parent.value is current:
+                attrs.append(parent.attr)
+                current = parent
+            at = target_module
+            while attrs and f"{at}.{attrs[0]}" in modules:
+                at = f"{at}.{attrs.pop(0)}"
+            out.add((at, attrs[0] if attrs else WHOLE))
+    out |= {
+        (target[0], WHOLE)
+        for name, targets in local.items()
+        for target in targets
+        if not target[1] and name not in seen
+    }
+    for inner in ast.walk(
+        node
+    ):  # a module a string names, or a script a path names (`ROOT / "tools" / "x.py"`)
+        if isinstance(inner, ast.Constant) and isinstance(inner.value, str):
+            out |= _string_names(inner.value, modules)
+        elif isinstance(inner, ast.BinOp) and isinstance(inner.op, ast.Div):
+            out |= _script_named(inner, modules)
+    return out
+
+
+def _string_names(value: str, modules: frozenset[str]) -> set[Symbol]:
+    """`"tools.x:app"` -> (tools.x, app); `"tests._db.DATA_TABLES"` -> (tests._db, DATA_TABLES); a module
+    alone -> the module as a whole; `"tools/x.py"` -> tools.x as a whole."""
+    if value.endswith(".py") and (module := module_of(value)) in modules:
+        return {(module, WHOLE)}
+    if not _NAMED_MODULE.fullmatch(value):
+        return set()
+    dotted, _, attr = value.partition(":")
+    parts = dotted.split(".")
+    for at in range(len(parts), 1, -1):
+        if (module := ".".join(parts[:at])) in modules:
+            return {(module, parts[at] if at < len(parts) else attr or WHOLE)}
+    return set()
+
+
+def _script_named(node: ast.BinOp, modules: frozenset[str]) -> set[Symbol]:
+    """A path built with `/` whose last parts are strings naming a file under `tests/` or `tools/`."""
+    parts: list[ast.expr] = []
+    current: ast.expr = node
+    while isinstance(current, ast.BinOp) and isinstance(current.op, ast.Div):
+        parts.insert(0, current.right)
+        current = current.left
+    parts.insert(0, current)
+    strings: list[str] = []
+    for part in reversed(parts):
+        if not (isinstance(part, ast.Constant) and isinstance(part.value, str)):
+            break
+        strings.insert(0, part.value)
+    path = "/".join(strings)
+    found: set[Symbol] = set()
+    while path.endswith(".py"):
+        if (module := module_of(path)) in modules:
+            found.add((module, WHOLE))
+            break
+        if "/" not in path:
+            break
+        path = path.split("/", 1)[1]
+    return found
+
+
+def _variables_written(node: ast.AST, variables: set[str]) -> set[str]:
+    """The module-level variables `node` writes: `global`, `X[k] = …`, `X.a = …`, `del X[k]`, `X.f(…)`."""
+    found: set[str] = set()
+
+    def root(expr: ast.expr) -> str | None:
+        while isinstance(expr, ast.Subscript | ast.Attribute):
+            expr = expr.value
+        return expr.id if isinstance(expr, ast.Name) and expr.id in variables else None
+
+    for inner in ast.walk(node):
+        if isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            found.update(n for n in map(_registry, inner.decorator_list) if n in variables)  # `@app.get(…)`
+        if isinstance(inner, ast.Global):
+            found.update(inner.names)
+        elif isinstance(inner, ast.Subscript | ast.Attribute) and isinstance(inner.ctx, ast.Store | ast.Del):
+            found.update(n for n in [root(inner.value)] if n)
+        elif (
+            isinstance(inner, ast.Call)
+            and isinstance(inner.func, ast.Attribute)
+            and inner.func.attr not in _READ_ONLY_METHODS
+        ):
+            found.update(n for n in [root(inner.func.value)] if n)  # `@app.post(…)` registers on `app`
+    return found
+
+
+def _registry(decorator: ast.expr) -> str | None:
+    """The name a decorator registers on: `app` for `@app.get("/x")` or `@app.on_event`; None for
+    `@pytest.fixture` (an import), `@dataclass`, `@staticmethod`."""
+    expr = decorator.func if isinstance(decorator, ast.Call) else decorator
+    if not isinstance(expr, ast.Attribute):
+        return None
+    while isinstance(expr, ast.Attribute | ast.Subscript | ast.Call):
+        expr = expr.func if isinstance(expr, ast.Call) else expr.value
+    return expr.id if isinstance(expr, ast.Name) else None
+
+
+def _lookups(node: ast.AST) -> set[str]:
+    """The fixtures `usefixtures("…")` and `getfixturevalue("…")` name in `node`."""
+    return {
+        a.value
+        for inner in ast.walk(node)
+        if isinstance(inner, ast.Call)
+        and isinstance(inner.func, ast.Attribute)
+        and inner.func.attr in _FIXTURE_LOOKUPS
+        for a in inner.args
+        if isinstance(a, ast.Constant) and isinstance(a.value, str)
+    }
+
+
+def _compound_names(node: ast.stmt) -> list[str]:
+    """The names a top-level `if`/`try`/`with`/`for` binds at module level (`try: from x import y`), not
+    inside the functions and classes it defines."""
+    found: list[str] = []
+    stack: list[ast.AST] = list(ast.iter_child_nodes(node))
+    while stack:
+        inner = stack.pop()
+        if isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            found.append(inner.name)
+            continue
+        if isinstance(inner, ast.Import | ast.ImportFrom):
+            found += [a.asname or a.name.split(".")[0] for a in inner.names if a.name != "*"]
+            continue
+        if isinstance(inner, ast.Name) and isinstance(inner.ctx, ast.Store):
+            found.append(inner.id)
+        stack.extend(ast.iter_child_nodes(inner))
+    return sorted(set(found))
+
+
+def _fixtures_asked(node: ast.AST) -> set[str]:
+    """Every parameter of every function in `node`, and every name `usefixtures`/`getfixturevalue` get."""
+    found: set[str] = set()
+    for inner in ast.walk(node):
+        if isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef):
+            found.update(a.arg for a in [*inner.args.posonlyargs, *inner.args.args, *inner.args.kwonlyargs])
+        elif (
+            isinstance(inner, ast.Call)
+            and isinstance(inner.func, ast.Attribute)
+            and inner.func.attr in _FIXTURE_LOOKUPS
+        ):
+            found.update(
+                a.value for a in inner.args if isinstance(a, ast.Constant) and isinstance(a.value, str)
+            )
+    return found
+
+
+def read_module(
+    module: str,
+    source: str,
+    *,
+    package: str | None = None,
+    modules: frozenset[str] = frozenset(),
+    compare: bool = False,
+) -> Module:
+    """`source` as the symbol walk reads it (raises SyntaxError). `modules`: every module name in the tree, so
+    `from tests import _bidders` is read as the module. `compare`: keep each name's AST (to compare)."""
+
+    def dump(node: ast.AST) -> str:
+        return _code(node) if compare else ""
+
+    parsed = ast.parse(source)
+    package = module.rpartition(".")[0] if package is None else package
+    documented = bool(parsed.body) and _is_docstring(parsed.body[0])
+    body = parsed.body[1:] if documented else parsed.body
+    nodes: dict[str, list[ast.stmt]] = {}
+    code: dict[str, list[str]] = {}
+    bound: dict[str, Target] = {}
+    rest: list[str] = []
+    star: set[Symbol] = set()
+    variables: set[str] = set()
+    if documented and any(isinstance(n, ast.Name) and n.id == "__doc__" for n in ast.walk(parsed)):
+        rest.append(dump(parsed.body[0]))  # it reads its own docstring (a usage text)
+    registered: list[tuple[str, set[str]]] = []  # their order is code: a route table, a registry
+    for node in body:
+        if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+            rest.append(dump(node))  # how the whole file compiles
+            continue
+        if isinstance(node, ast.Import | ast.ImportFrom):
+            for name, target, alias in _bound(node, package, modules):
+                if name == "*":
+                    star.add(target)
+                    rest.append(dump(node))
+                    continue
+                one = (
+                    ast.Import(names=[alias])
+                    if isinstance(node, ast.Import)
+                    else ast.ImportFrom(module=node.module, names=[alias], level=node.level)
+                )
+                bound[name] = target
+                code.setdefault(name, []).append(ast.dump(one) if compare else "")
+                nodes.setdefault(name, []).append(node)
+            continue
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            names = [node.name]
+            if registries := {n for n in map(_registry, node.decorator_list) if n}:
+                registered.append((node.name, registries))
+        elif isinstance(node, _COMPOUND):  # outside any symbol, and its names are top-level names too
+            rest.append(dump(node))
+            for name in _compound_names(node):
+                code.setdefault(name, []).append(dump(node))
+                nodes.setdefault(name, []).append(node)
+                variables.add(name)
+            continue
+        elif isinstance(node, ast.Assign | ast.AnnAssign | ast.AugAssign):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [
+                n.id
+                for t in targets
+                for n in ast.walk(t)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+            ]
+            variables.update(names)
+        else:
+            names = []
+        if not names:  # an `if`, a call, `if __name__ == "__main__":`, `x.y = …`: outside any symbol
+            rest.append(dump(node))
+            continue
+        for name in names:
+            code.setdefault(name, []).append(dump(node))
+            nodes.setdefault(name, []).append(node)
+    variables |= {name for n in ast.walk(parsed) if isinstance(n, ast.Global) for name in n.names}
+    decorated = [name for name, registries in registered if registries & variables]
+    top: dict[str, Target | None] = {name: bound.get(name) for name in [*code, *variables]}
+    reads: dict[str, frozenset[Symbol]] = {}
+    writes: dict[str, frozenset[str]] = {}
+    asks: dict[str, frozenset[str]] = {}
+    fixtures: dict[str, str] = {}
+    autouse: set[str] = set()
+    for name, statements in nodes.items():
+        if name in bound:
+            target = bound[name]
+            reads[name] = frozenset({target} if target[1] else set())
+            continue
+        found: set[Symbol] = set(star)
+        written: set[str] = set()
+        asked: set[str] = set()
+        for node in statements:
+            found |= _names_read(node, module, top, package, modules)
+            written |= _variables_written(node, variables)
+            asked |= _lookups(node)  # `PAID = pytest.mark.usefixtures("paid_flags_on")`
+            methods = node.body if isinstance(node, ast.ClassDef) else [node]
+            for method in methods:  # a fixture, or a class's fixture methods
+                if (fixture := _fixture(method)) is not None and isinstance(
+                    method, ast.FunctionDef | ast.AsyncFunctionDef
+                ):
+                    if method is node:
+                        fixtures[fixture[0]] = name
+                        if fixture[1]:
+                            autouse.add(name)
+                    arguments = [*method.args.posonlyargs, *method.args.args, *method.args.kwonlyargs]
+                    asked |= {a.arg for a in arguments}
+        if asked:
+            asks[name] = frozenset(asked)
+        reads[name] = frozenset(found - {(module, name)})
+        writes[name] = frozenset(written - {name})
+    uses = _names_read(parsed, module, {}, package, modules) | star
+    lines = source.splitlines(keepends=True)
+    return Module(
+        code={name: tuple(dumps) for name, dumps in code.items()},
+        text={
+            name: "".join("".join(lines[n.lineno - 1 : n.end_lineno]) for n in statements)
+            for name, statements in nodes.items()
+        },
+        reads=reads,
+        asks=asks,
+        writes=writes,
+        imports=frozenset(bound),
+        fixtures=fixtures,
+        autouse=frozenset(autouse),
+        hooks=frozenset(
+            node.name
+            for node in body
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name.startswith("pytest_")
+        ),
+        decorated=tuple(decorated),
+        rest=tuple(rest),
+        uses=frozenset(uses),
+        asked=frozenset(_fixtures_asked(parsed)),
+    )
+
+
+def changed_symbols(module: str, edit: Edit) -> tuple[frozenset[str] | None, str]:
+    """The top-level names of `module` whose code differs between the base and the head, with the
+    module-level variables a changed one writes (B13e D1); or None, and why the whole file counts."""
+    if edit.before is None:
+        return None, "a new file"
+    if edit.after is None:
+        return None, "deleted"
+    try:
+        before = read_module(module, edit.before, compare=True)
+        after = read_module(module, edit.after, compare=True)
+    except SyntaxError:
+        return None, "it doesn't parse"
+    if before.rest != after.rest:
+        return None, "a top-level statement outside any symbol changed"
+    names = {n for n in before.code.keys() | after.code.keys() if before.code.get(n) != after.code.get(n)}
+    both = set(before.decorated) & set(after.decorated)
+    order = [[n for n in side.decorated if n in both] for side in (before, after)]
+    if order[0] != order[1]:  # decorated definitions moved: what they register comes in another order
+        names |= both
+    names |= {w for n in sorted(names) for side in (before, after) for w in side.writes.get(n, ())}
+    return frozenset(names), ""
+
+
+@dataclass(frozen=True, slots=True)
+class SymbolGraph:
+    """Every Python file under `tests/` and `tools/` as `read_module` reads it, and how pytest hands out
+    fixtures: a fixture's name -> the functions defining it and the conftest names binding it."""
+
+    modules: Mapping[str, Module]
+    paths: Mapping[str, str]  # module -> its path
+    providers: Mapping[str, frozenset[Symbol]]
+    conftests: Mapping[str, str]  # the folder a conftest serves ("tests/ingress/") -> its module
+
+    def reads(self, symbol: Symbol) -> frozenset[Symbol]:
+        """What `symbol` reads: its code's names, and the fixtures its parameters ask for (by name, wherever
+        defined: never narrower than pytest)."""
+        module = self.modules.get(symbol[0])
+        if module is None:
+            return frozenset()
+        found = set(module.reads.get(symbol[1], ()))
+        for name in module.asks.get(symbol[1], ()):
+            found |= self.providers.get(name, frozenset())
+        return frozenset(found)
+
+    def shown(self, symbol: Symbol) -> Symbol:
+        """An imported name shown as what it imports (`tests.conftest.api` -> `tests._api.api`)."""
+        seen: set[Symbol] = set()
+        while symbol not in seen and (module := self.modules.get(symbol[0])) and symbol[1] in module.imports:
+            seen.add(symbol)
+            target = next(iter(module.reads.get(symbol[1], ())), None)
+            if target is None:
+                break
+            symbol = target
+        return symbol
+
+    def uses(self, path: str) -> list[tuple[Symbol, str]]:
+        """What a test file uses, and how: what it imports (by name, anywhere in the file), the fixtures it
+        asks for that a conftest above it binds, and those conftests' autouse fixtures."""
+        module = self.modules.get(module_of(path) or "")
+        if module is None:
+            return []
+        found = [(symbol, f"imports {_label(symbol)}") for symbol in sorted(module.uses)]
+        above = sorted(folder for folder in self.conftests if path.startswith(folder))
+        handed = {folder: self._fixtures_of(self.conftests[folder]) for folder in above}
+        for name in sorted(module.asked):
+            for folder in above:
+                if (at := handed[folder].get(name)) is not None:
+                    found.append(
+                        ((self.conftests[folder], at), f"asks for fixture {name} ({folder}conftest.py)")
+                    )
+        for folder in above:
+            conftest = self.conftests[folder]
+            for name in sorted(self.modules[conftest].code):
+                if self._autouse((conftest, name)):
+                    found.append(((conftest, name), f"autouse fixture {name} ({folder}conftest.py)"))
+            for name in sorted(self.modules[conftest].hooks):
+                found.append(((conftest, name), f"hook {name} ({folder}conftest.py)"))
+        return found
+
+    def _fixtures_of(self, conftest: str) -> dict[str, str]:
+        """A conftest's fixtures by the name a test asks for -> the conftest name holding it: its own names,
+        its inline fixtures, and an imported one under its `@pytest.fixture(name=…)`."""
+        read = self.modules[conftest]
+        handed = {name: name for name in read.code}
+        handed.update(read.fixtures)
+        for name in sorted(read.imports):
+            target = self.shown((conftest, name))
+            if (source := self.modules.get(target[0])) is not None:
+                handed.update({fixture: name for fixture, at in source.fixtures.items() if at == target[1]})
+        return handed
+
+    def _autouse(self, symbol: Symbol) -> bool:
+        target = self.shown(symbol)
+        module = self.modules.get(target[0])
+        return module is not None and target[1] in module.autouse
+
+
+def _label(symbol: Symbol) -> str:
+    return symbol[0] if symbol[1] == WHOLE else f"{symbol[0]}.{symbol[1]}"
+
+
+_GRAPHS: dict[int, tuple[Tree, SymbolGraph]] = {}
+
+
+def symbol_graph(tree: Tree) -> SymbolGraph:
+    """The tree's symbol graph, built once per tree (a `Tree`'s mappings are read, never changed)."""
+    cached = _GRAPHS.get(id(tree))
+    if cached is not None and cached[0] is tree:
+        return cached[1]
+    paths = {module: path for path in sorted(tree.sources) if (module := module_of(path)) is not None}
+    known = frozenset(paths)
+    modules: dict[str, Module] = {}
+    for module, path in paths.items():
+        if module.split(".")[0] not in ("tests", "tools"):
+            continue
+        package = module if path.endswith("__init__.py") else module.rpartition(".")[0]
+        try:
+            modules[module] = read_module(module, tree.sources[path], package=package, modules=known)
+        except SyntaxError:
+            continue
+    providers: dict[str, set[Symbol]] = {}
+    conftests: dict[str, str] = {}
+    for module, read in modules.items():
+        for fixture, name in read.fixtures.items():
+            providers.setdefault(fixture, set()).add((module, name))
+        if paths[module].endswith("conftest.py"):
+            conftests[paths[module].removesuffix("conftest.py")] = module
+            for name in read.code:
+                providers.setdefault(name, set()).add((module, name))
+    graph = SymbolGraph(
+        modules=modules,
+        paths={module: paths[module] for module in modules},
+        providers={name: frozenset(found) for name, found in providers.items()},
+        conftests=conftests,
+    )
+    if len(_GRAPHS) >= 8:
+        _GRAPHS.clear()
+    _GRAPHS[id(tree)] = (tree, graph)
+    return graph
+
+
+def reached_symbols(
+    graph: SymbolGraph, changes: Mapping[str, frozenset[str] | None]
+) -> dict[Symbol, Symbol | None]:
+    """Every symbol a change reaches -> the symbol it reads that brought it there (None: it changed).
+    `changes`: a module -> its changed names, or None for the whole file. Backwards through reads, to a fixed
+    point."""
+    users: dict[Symbol, set[Symbol]] = {}
+    whole_users: dict[str, set[Symbol]] = {}
+    named: dict[str, set[str]] = {}
+    for module, read in graph.modules.items():
+        for name in read.code:
+            symbol = (module, name)
+            for target in graph.reads(symbol):
+                if target[1] == WHOLE:
+                    whole_users.setdefault(target[0], set()).add(symbol)
+                else:
+                    users.setdefault(target, set()).add(symbol)
+                    named.setdefault(target[0], set()).add(target[1])
+            for variable in read.writes.get(name, ()):  # review M1: what it writes changes with it
+                users.setdefault(symbol, set()).add((module, variable))
+    why: dict[Symbol, Symbol | None] = {}
+    queue: deque[Symbol] = deque()
+    seeds: set[Symbol] = set()
+    for module, names in sorted(changes.items()):
+        if names is None:
+            whole = graph.modules.get(module)
+            names = frozenset(whole.code if whole else ()) | frozenset(named.get(module, ()))
+            package, _, last = module.rpartition(".")
+            if package:  # `from tests import _engine` reads as a name of `tests` once the file is gone
+                seeds.add((package, last))
+            seeds.add((module, WHOLE))  # and `import tests._engine as e` reads it as a whole
+        seeds |= {(module, name) for name in names}
+    for symbol in sorted(seeds):
+        why[symbol] = None
+        queue.append(symbol)
+    entered: set[str] = set()
+    while queue:
+        symbol = queue.popleft()
+        nxt = sorted(users.get(symbol, ()))
+        if symbol[0] not in entered:
+            entered.add(symbol[0])
+            nxt += sorted(whole_users.get(symbol[0], ()))
+        for user in nxt:
+            if user not in why:
+                why[user] = symbol
+                queue.append(user)
+    return why
+
+
+def _hops(symbol: Symbol, why: Mapping[Symbol, Symbol | None], graph: SymbolGraph) -> list[str]:
+    """How `symbol` reaches a change, the change last; imported names skipped (but a changed one)."""
+    hops: list[Symbol] = []
+    current: Symbol | None = symbol
+    while current is not None and current not in hops:
+        hops.append(current)
+        current = why.get(current)
+
+    def imported(hop: Symbol) -> bool:
+        module = graph.modules.get(hop[0])
+        return module is not None and hop[1] in module.imports
+
+    shown = [hop for i, hop in enumerate(hops) if i == len(hops) - 1 or not imported(hop)]
+    return [_label(hop) for hop in shown]
+
+
+def symbol_reasons(changes: Mapping[str, frozenset[str] | None], tree: Tree) -> dict[str, str]:
+    """Test file -> how it uses what changed (B13e): a symbol the change reaches, by import, a fixture it asks
+    for, or an autouse fixture of a conftest above it. `changes` as `reached_symbols`'."""
+    graph = symbol_graph(tree)
+    why = reached_symbols(graph, changes)
+    whole = {module for module, names in changes.items() if names is None}
+    touched = {symbol[0] for symbol in why} | whole
+    found: dict[str, str] = {}
+    for path in _test_files(tree):
+        for symbol, how in graph.uses(path):
+            if symbol in why:
+                hops = _hops(symbol, why, graph)
+                if how.startswith("imports ") and hops[:1] == [_label(symbol)]:
+                    hops = hops[1:]  # the import names it already
+                if len(hops) > 6:
+                    hops = [*hops[:2], "…", *hops[-3:]]
+                found[path] = how + "".join(f" → {hop}" for hop in hops) + " (changed)"
+                break
+            if symbol[0] in whole:
+                found[path] = how
+                break
+            if symbol[1] == WHOLE and symbol[0] in touched:
+                found[path] = f"{how}, the module as a whole"
+                break
+    return found
+
+
 # ---------------------------------------------------------------- routes
 def routes(source: str) -> list[str]:
     """The paths a router file serves, under `/v1`: `APIRouter(prefix=…)` and each `@router.<method>(…)`."""
@@ -383,50 +1127,13 @@ def module_routes(unit: str, tree: Tree) -> list[str]:
     return sorted(set(found))
 
 
-Symbol = tuple[str, str]  # (helper module, a top-level name in it)
-
-
-def _helper_imports(source: str) -> dict[str, Symbol]:
-    """Local name -> the helper symbol it is, for every `from tests…_x import y [as z]` in a file."""
-    found: dict[str, Symbol] = {}
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.ImportFrom) and node.module and is_helper(node.module):
-            for alias in node.names:
-                found[alias.asname or alias.name] = (node.module, alias.name)
-    return found
-
-
-def helper_symbols(module: str, source: str) -> dict[str, tuple[str, set[Symbol]]]:
-    """A helper's top-level functions, classes and assignments: name -> (its source, the helper symbols it
-    names: its own module's and those it imports from other helpers)."""
-    parsed = ast.parse(source)
-    top: dict[str, ast.stmt] = {}
-    for node in parsed.body:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            top[node.name] = node
-        elif isinstance(node, ast.Assign | ast.AnnAssign):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                if isinstance(target, ast.Name):
-                    top[target.id] = node
-    imported = _helper_imports(source)
-    found: dict[str, tuple[str, set[Symbol]]] = {}
-    for name, node in top.items():  # node: a def, class or assignment
-        used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
-        refs = {(module, n) for n in used if n in top and n != name} | {
-            imported[n] for n in used if n in imported
-        }
-        found[name] = (ast.get_source_segment(source, node) or "", refs)
-    return found
-
-
 def _first_route(source: str, patterns: Sequence[tuple[str, re.Pattern[str]]]) -> str | None:
     return next((route for route, pattern in patterns if pattern.search(source)), None)
 
 
 def route_reasons(unit: str, tree: Tree) -> dict[str, str]:
-    """Test file -> the route of `unit` it names: in its own source, or in a helper function or class it
-    imports or asks for as a conftest's fixture (or one those name, through helpers)."""
+    """Test file -> the route of `unit` it names: in its own source, or through a symbol it uses (B13e: the
+    symbol walk's uses, forwards)."""
     patterns = [(route, route_pattern(route)) for route in module_routes(unit, tree)]
     return naming_reasons(patterns, tree, "calls")
 
@@ -438,56 +1145,47 @@ def naming_reasons(
     text: Callable[[str], str] = lambda source: source,
     own: Callable[[str], str] | None = None,
 ) -> dict[str, str]:
-    """Test file -> `<verb> <the first pattern's name it matches>`: in its own `text`, or in that of a helper
-    function or class it imports or asks for as a conftest's fixture (or one those name, through helpers). The
-    route rule (B13b) and the table rule (B13d D5)."""
+    """Test file -> `<verb> <the first pattern's name it matches>`: in its own `text`, or in that of a symbol
+    it uses (what it imports, a fixture it asks for, a conftest's autouse fixture) or one that symbol reads,
+    through helpers, `tools/`, conftests (their inline fixtures too: B13e) and fixtures' parameters. The route
+    rule (B13b) and the table rule (B13d D5)."""
     if not patterns:
         return {}
-    symbols: dict[Symbol, tuple[str, set[Symbol]]] = {}
-    for path, source in tree.sources.items():
-        if (module := module_of(path)) is not None and is_helper(module):
-            for name, value in helper_symbols(module, source).items():
-                symbols[(module, name)] = value
-    fixtures = _conftest_fixtures(tree)
+    graph = symbol_graph(tree)
+    tests = _test_files(tree)
     own_text = own or text
-    route_of = {symbol: _first_route(text(body), patterns) for symbol, (body, _) in symbols.items()}
+    named: dict[Symbol, str | None] = {}
+    for module, read in graph.modules.items():
+        if not module.rpartition(".")[2].startswith("test_"):  # test files are read whole, below
+            for name, body in read.text.items():
+                named[(module, name)] = _first_route(text(body), patterns)
     grew = True
-    while grew:  # a symbol that names one that names the route names it too
+    while grew:  # a symbol that reads one that names it names it too
         grew = False
-        for symbol, (_, refs) in sorted(symbols.items()):
-            if route_of[symbol] is None:
-                via = next((route_of[ref] for ref in sorted(refs) if route_of.get(ref)), None)
+        for symbol in sorted(named):
+            if named[symbol] is None:
+                via = next(
+                    (hit for target in sorted(graph.reads(symbol)) if (hit := _named_by(target, named))), None
+                )
                 if via is not None:
-                    route_of[symbol] = via
+                    named[symbol] = via
                     grew = True
-
-    def reaches(symbol: Symbol) -> str | None:
-        return route_of.get(symbol)
-
     found: dict[str, str] = {}
-    for path in _test_files(tree):
-        source = tree.sources.get(path, "")
-        if route := _first_route(own_text(source), patterns):
+    for path in tests:
+        if route := _first_route(own_text(tree.sources.get(path, "")), patterns):
             found[path] = f"{verb} {route}"
             continue
-        asked = _parameters(source) if source else set()
-        used = set(_helper_imports(source).values()) if source else set()
-        used |= {symbol for scope, name, symbol in fixtures if path.startswith(scope) and name in asked}
-        for symbol in sorted(used):
-            if route := reaches(symbol):
-                found[path] = f"{verb} {route} through {symbol[0]}.{symbol[1]}"
+        for symbol, _ in graph.uses(path):
+            if route := _named_by(symbol, named):
+                found[path] = f"{verb} {route} through {_label(graph.shown(symbol))}"
                 break
     return found
 
 
-def _conftest_fixtures(tree: Tree) -> list[tuple[str, str, Symbol]]:
-    """(the folder a conftest serves, a name it imports from a helper, that helper symbol)."""
-    found: list[tuple[str, str, Symbol]] = []
-    for path, source in sorted(tree.sources.items()):
-        if path.endswith("conftest.py"):
-            for name, symbol in _helper_imports(source).items():
-                found.append((path.removesuffix("conftest.py"), name, symbol))
-    return found
+def _named_by(symbol: Symbol, named: Mapping[Symbol, str | None]) -> str | None:
+    if symbol[1] == WHOLE:
+        return next((hit for (module, _), hit in sorted(named.items()) if module == symbol[0] and hit), None)
+    return named.get(symbol)
 
 
 # ---------------------------------------------------------------- tables (B13d)
@@ -890,10 +1588,13 @@ def select(
     added: Iterable[str] = (),
     not_code: Iterable[str] = (),
     extra: Iterable[str] = (),
+    edits: Mapping[str, Edit] | None = None,
 ) -> Selection:
     """`added`: the changed paths that don't exist at the base. A migration not in it is one already on the
-    base (edited, deleted or renamed), so by default every changed migration runs every slow test."""
+    base (edited, deleted or renamed), so by default every changed migration runs every slow test. `edits`: a
+    changed helper's or `tools/` file's source at the base and the head (B13e); one without counts whole."""
     out = Selection()
+    edits = edits or {}
     skip = set(not_code)
     new = set(added)
     perf_whys: dict[str, list[str]] = {}
@@ -919,7 +1620,7 @@ def select(
             out.full.append(f"{path}: Python the migrations can import: every slow test")
             continue
         before = len(out.files)
-        reached = _select_one(path, tree, out)
+        reached = _select_one(path, tree, out, edits.get(path))
         if path.endswith(".py") and (_matches(path, PERF_PATHS) or path in HTTP_STACK):
             out.perf_paths.append(path)
             for node, why in perf_reasons(path, tree).items():
@@ -1090,7 +1791,7 @@ def _select_migration(path: str, tree: Tree, out: Selection) -> dict[str, str]:
     return _migration_perf(path, read, tree, out)
 
 
-def _select_one(path: str, tree: Tree, out: Selection) -> dict[str, str]:
+def _select_one(path: str, tree: Tree, out: Selection, edit: Edit | None = None) -> dict[str, str]:
     """Add what `path` selects; return every test file it reaches (slow or perf), for perf."""
     reached: dict[str, str] = {}
 
@@ -1113,7 +1814,22 @@ def _select_one(path: str, tree: Tree, out: Selection) -> dict[str, str]:
         take(path, "changed")
     reader = _matches(path, (glob for glob, _ in READERS))
     targets = [module for glob, helper in READERS if glob == reader and (module := module_of(helper))]
-    if (module := module_of(path)) is not None and module in tree.imports:
+    module = module_of(path)
+    if module is not None and is_carrier(module) and edit is not None:  # B13e: by symbol
+        names, why = changed_symbols(module, edit)
+        if names is not None:
+            for test, reason in symbol_reasons({module: names}, tree).items():
+                take(test, reason)
+            if not names:
+                out.notes.append(f"{path}: no code change (comments, blank lines, docstrings or moved code)")
+            return reached
+        for test, reason in symbol_reasons({module: None}, tree).items():
+            take(test, f"{why}, every user: {reason}")
+        if module in tree.imports:
+            for test, reason in graph_reasons(module, tree).items():
+                take(test, f"{why}, every importer: {reason}")
+        return reached
+    if module is not None and module in tree.imports:
         targets.append(module)
     for target in targets:
         prefix = "" if target == module else f"read by {path_of(target, tree)}, "
@@ -1149,6 +1865,39 @@ def changed_paths(
 
 def added_paths(*, base: str = "main", diff: str | None = None, cwd: Path = ROOT) -> list[str]:
     return changed_paths(base=base, diff=diff, cwd=cwd, only_added=True)
+
+
+def _shown_at(revision: str, path: str, cwd: Path) -> str | None:
+    """`path` as it is at `revision`, or None when it isn't there."""
+    argv = ["git", "show", f"{revision}:{path}"]
+    done = subprocess.run(  # noqa: S603  # nosec B603 B607
+        argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", check=False
+    )
+    return done.stdout if done.returncode == 0 else None
+
+
+def edits_of(
+    paths: Iterable[str], *, base: str = "main", diff: str | None = None, cwd: Path = ROOT
+) -> dict[str, Edit]:
+    """A changed helper's or `tools/` file's source at the start and at the end (B13e): a past range's
+    (`A..B`), or the merge base with `base` and the working tree."""
+    if diff is not None:
+        start, _, end = diff.partition("..")
+        end = end or "HEAD"
+    else:
+        start, end = git("merge-base", base, "HEAD", cwd=cwd).strip(), ""
+    found: dict[str, Edit] = {}
+    for path in paths:
+        module = module_of(path)
+        if module is None or not is_carrier(module):
+            continue
+        if end:
+            after = _shown_at(end, path, cwd)
+        else:
+            file = cwd / path
+            after = file.read_text(encoding="utf-8") if file.is_file() else None
+        found[path] = Edit(before=_shown_at(start, path, cwd), after=after)
+    return found
 
 
 def collect(marks: str, cwd: Path = ROOT) -> list[str]:
@@ -1250,7 +1999,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     tree = load_tree()
     changed = changed_paths(base=args.base, diff=args.diff)
     added = added_paths(base=args.base, diff=args.diff)
-    print(describe(select(changed, tree, added=added, not_code=args.not_code, extra=args.extra), tree))
+    edits = edits_of(changed, base=args.base, diff=args.diff)
+    chosen = select(changed, tree, added=added, not_code=args.not_code, extra=args.extra, edits=edits)
+    print(describe(chosen, tree))
     return 0
 
 
