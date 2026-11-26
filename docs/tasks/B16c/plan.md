@@ -1,6 +1,9 @@
 # B16c plan — phone login, part 2: the account
 
-**Status:** waiting for the owner at the plan gate (`auto`, but D1, D2 and the split are the owner's: §6).
+**Status:** approved at the plan gate by the owner (26 Nov 2026), `auto`:
+- **D1:** no blocked words for the demo: `NOT_ALLOWED` covers runs of 6+ digits only (the list file exists, empty).
+- **D2:** the first rename is allowed right after sign-up (`handle_changed_at` NULL at sign-up).
+- **The split:** B16c (this plan) now; **B16d** (the rename and support's revoke) after B16a, before B16b.
 Branch `task/B16c` in worktree `b16c-2547eb`, cut from `main` at `bfcbfe7`, beside B13e (parallel mode). Scope
 brief: the project-lead, mode `scope B16c` (26 Nov 2026): READY TO PLAN yes, size **L** for the whole spec.
 
