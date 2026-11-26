@@ -2,7 +2,7 @@
 
 2026-11-18 · Bereket · Telebirr mini-app · Status: Draft for review
 
-> **Status note (19 Nov 2026):** the design review (TDD §0) introduced an **ETB 10 entry fee**, a **one-tap bid button**, a **practice drop**, and **prize claim by phone call**. These are not yet reflected below. Until this PRD is updated, follow TDD v1.2 §0 for these points (now in v1.3). **22 Nov 2026:** there are no returns to telebirr (ADR-016); this PRD says so below. The entry fee is configurable per drop (`entry_fee_santim`, 0 = free), so both versions can be built. **26 Nov 2026:** paid bids only (O36, ADR-F09, request 018): there are no free bid tokens, in any phase; every bid is paid from the DROP balance. Where a section below mentions free tokens (§1.1, §4.6, §6, §7.3, §10.1, §11.2), this wins.
+> **Status note (19 Nov 2026):** the design review (TDD §0) introduced an **ETB 10 entry fee**, a **one-tap bid button**, a **practice drop**, and **prize claim by phone call**. These are not yet reflected below. Until this PRD is updated, follow TDD v1.2 §0 for these points (now in v1.3). **22 Nov 2026:** there are no returns to telebirr (ADR-016); this PRD says so below. The entry fee is configurable per drop (`entry_fee_santim`, 0 = free), so both versions can be built. **26 Nov 2026:** paid bids only (O36, ADR-F09, request 018): there are no free bid tokens, in any phase; every bid is paid from the DROP balance. Where a section below mentions free tokens (§1.1, §4.6, §6, §7.3, §10.1, §11.2), this wins. **26 Nov 2026 (B16c):** the way in is a phone number and an SMS code, permanently and in production too (ADR-018); §1.1 (Channel), §5.1 (principle 1), §7.1 (item 6) and §7.2 (18+) are rewritten to it.
 
 ## 1. Product summary
 
@@ -14,7 +14,7 @@
 
 | Topic          | v2 decision                                                                                                                                      | Replaces                                                                               |
 |----------------|--------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------|
-| Channel        | Telebirr mini-app (H5). Telebirr login and payment. SMS and telebirr push for notifications only.                                                | Standalone web + OTP + React Native (PRD v1); SMS/VAS channel (Ethio Telecom proposal) |
+| Channel        | Telebirr mini-app (H5). **Login with a phone number and an SMS code** (ADR-018: permanent, production too); telebirr login and payments come in phase 2. SMS and telebirr push for notifications only. | Standalone web + OTP + React Native (PRD v1); SMS/VAS channel (Ethio Telecom proposal); telebirr-only login (PRD v2.0 draft) |
 | Joining        | Free registration before the auction starts; registration closes at start.                                                                       | Paid participation fee (proposal)                                                      |
 | Bid fee        | **Gentle rising ladder**, 10 bids max per user per auction. Default ETB 2, 3, 5, 8, 10, 15, 20, 25, 30, 40 (**max ETB 158 per auction**).        | Flat ETB 5 (PRD v1); ETB 1 → 3,000 (demo); 1 → 1,280 doubling (proposal)               |
 | Clock          | **Step-down timer**: each bid resets the clock; the reset length shrinks in phases (5:00 → 3:00 → 1:00 → 0:30).                                  | 10-second reset (PRD v1, demo); undefined step-down (proposal)                         |
@@ -191,7 +191,7 @@ If a drop is cancelled after it starts (product problem, system fault, regulator
 
 ### 5.1 UX principles
 
-1.  **Zero sign-up.** The user is already in telebirr: open the mini-app and you're in. No OTP, password or form.
+1.  **Quick sign-up.** A phone number and a 6-digit SMS code. A new number then picks a handle, ticks 18+ and accepts the rules on one screen (A4), and is signed in. No password and no name: the prize claim asks for a name (ADR-018; this replaces "zero sign-up, no OTP", which assumed a telebirr login).
 
 2.  **One screen, one job, one big button.** Every screen has exactly one primary action.
 
@@ -385,11 +385,11 @@ No marketing pushes between 11 PM and 7 AM, and never more than 3 marketing mess
 
 5.  **Real winners.** A winners page shows the pseudonym, product, date and delivery photo (with consent).
 
-6.  **One person, one account.** Accounts are tied to the telebirr KYC identity; duplicates are detected and merged or blocked.
+6.  **One person, one account.** An account is a phone number proved by an SMS code, and a number holds one account (ADR-018); duplicates are detected and blocked. Accounts are tied to the telebirr KYC identity once phase 2's telebirr login links to them (how: decided after the demo).
 
 ### 7.2 Responsible play (on by default)
 
-- **18+ only**, checked against telebirr KYC date of birth where available, otherwise by self-declaration plus a restriction to Level 2.
+- **18+ only**: a tick at sign-up (O9; no date of birth). A real age check (telebirr KYC or another), covering the accounts that only ticked, is a condition before paid bidding or top-ups go on in production (ADR-018 Decision 8).
 
 - **Per-drop cap:** 10 bids and ETB 158.
 

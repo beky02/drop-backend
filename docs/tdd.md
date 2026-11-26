@@ -669,7 +669,9 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 
 | Threat | Control |
 | --- | --- |
-| Multiple accounts to get more than 10 bids | One account per telebirr KYC identity; device fingerprint plus MSISDN clustering; manual review queue |
+| Multiple accounts to get more than 10 bids | One account per phone number proved by an SMS code (ADR-018, `users_msisdn_uq`), and per telebirr KYC identity once phase 2's telebirr login links to accounts; device fingerprint plus MSISDN clustering; manual review queue |
+| Phone login abuse (guessing codes, SMS pumping, locking a stranger out) | 6-digit codes that work once, 3 wrong tries lock the number for 10 min (O10); codes capped per number and client network with a floor, per-IP and per-IPv6-site limits; the sign-up token is single use, 15 min, hashed; a replay mints and revokes, never re-sends (ADR-018 "As built" 3–5) |
+| A handle that impersonates, offends or leaks a number | The O13 rule (`core.handles.handle_reason`): one script per name, no run of 6+ digits, the owner's blocked words (empty for the demo), unique ignoring case; past bids keep the handle they were hashed with |
 | Staff or insider bidding | Staff MSISDN/ID blocklist; monthly audit of winners against the staff and supplier list |
 | Bots and scripted bidding | Rate limits, ws-ticket binding, signals such as press-and-hold duration and interaction cadence, anomaly scoring; suspension + refund review |
 | Collusion (friends taking turns) | Allowed within the rules (each person is capped at 10 bids); monitor clusters for multi-accounting |
@@ -751,11 +753,11 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 
 ### 11.1 Environments
 
-`local` (mock telebirr, test credits) → `staging` (telebirr testbed/UAT app, synthetic users) → `production` (in-country). Production data never leaves production; staging uses generated data only. `TEST_CREDIT` ledger entries are **rejected by a DB check in production**.
+`local` (mock telebirr, test credits, the phone login with the SMS sink) → `staging` (telebirr testbed/UAT app, synthetic users; the phone login only with a real SMS provider, B16b) → `production` (in-country). Production data never leaves production; staging uses generated data only. `TEST_CREDIT` ledger entries are **rejected by a DB check in production**.
 
 ### 11.2 Feature flags
 
-Stored in `feature_flags`, cached for 5 s, and checked on the server before every guarded action. Turning on `TOPUP_ENABLED`, `PAID_BIDDING_ENABLED` or `PRIZE_FULFILLMENT_ENABLED` requires two admin approvals plus a `clearance_ref`; each change is written to `audit_log` and announced on the ops channel.
+Stored in `feature_flags`, cached for 5 s, and checked on the server before every guarded action. Turning on `TOPUP_ENABLED`, `PAID_BIDDING_ENABLED` or `PRIZE_FULFILLMENT_ENABLED` requires two admin approvals plus a `clearance_ref`; each change is written to `audit_log` and announced on the ops channel. The phone login is a setting, not a flag (it moves no money): `OTP_LOGIN_ENABLED` (on by default), served outside dev and test only with a real SMS provider (`Settings.otp_login_served`), which `GET /config` `flags.otpLogin` reports (ADR-018; B16, B16c).
 
 ### 11.3 Milestones (solo founder + 1–2 contractors, estimate)
 

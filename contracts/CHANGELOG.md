@@ -25,6 +25,10 @@ yet (sign-up's key, below), so nothing changes for a client that follows 0.13.3.
     Latin letters, Ethiopic letters, ASCII digits and `_`, or a first character that isn't a letter; the server
     never trims or changes a handle), `MIXED_SCRIPTS`, `NOT_ALLOWED` (a run of 6 or more digits; the blocked-words
     list is empty for the demo, the owner's D1). Handles are unique ignoring case (409 `HANDLE_TAKEN`).
+  - **The `handle` and `claimName` patterns in `GET /config` changed** (same rule, exact letters): Ethiopic letters
+    are now exactly the assigned letters of the four Ethiopic blocks. The 0.13.1 ranges also let 51 unassigned code
+    points through (U+1249, U+2D97, U+AB07 …), which no keyboard types but the bid log can't take. An input filter
+    that reads the pattern needs no change; one that copied the ranges should take the new ones.
   - **`GET /handles/check`** and **`GET /handles/suggest`**: a `Signup-Token` header (a live, unused token; using it
     there doesn't use it up) or a session; an `Authorization` header is read first. 401 without either. Per client
     IP, then per token or user (429 `RATE_LIMITED`). Check: `reason` null when available, else the rule's reason,
