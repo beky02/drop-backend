@@ -83,17 +83,20 @@ async def lock_number(conn: AsyncConnection, phone_hash: bytes, *, nowait: bool 
 
 
 async def lock_or_create_number(conn: AsyncConnection, phone_hash: bytes, now: datetime) -> NumberRow:
-    await conn.execute(
-        text(
-            "INSERT INTO otp_numbers (phone_hash, updated_at) VALUES (:p, :now) "
-            "ON CONFLICT (phone_hash) DO NOTHING"
-        ),
-        {"p": phone_hash, "now": now},
-    )
-    row = await lock_number(conn, phone_hash)
-    if row is None:  # pragma: no cover - the row was just inserted, or another transaction's committed one
-        raise RuntimeError("otp_numbers row vanished")
-    return row
+    """The number's row, created if missing, locked. A row the sweep deletes between the insert (a conflict:
+    it existed) and the lock is created again, so a request never fails on that race."""
+    for _ in range(3):
+        await conn.execute(
+            text(
+                "INSERT INTO otp_numbers (phone_hash, updated_at) VALUES (:p, :now) "
+                "ON CONFLICT (phone_hash) DO NOTHING"
+            ),
+            {"p": phone_hash, "now": now},
+        )
+        row = await lock_number(conn, phone_hash)
+        if row is not None:
+            return row
+    raise RuntimeError("otp_numbers row vanished three times")  # pragma: no cover - the sweep: once a minute
 
 
 async def set_code(
