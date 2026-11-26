@@ -201,7 +201,8 @@ paths:
         its feature flags (read through their 5-second cache): `flags.topup` and `flags.paidBidding` are
         TOPUP_ENABLED and PAID_BIDDING_ENABLED, `flags.saferPlay` the safer-play setting, `flags.telebirrLogin` true
         only where the real telebirr is wired (phase 2), `flags.otpLogin` true where the phone login is served
-        whole (`OTP_LOGIN_ENABLED`, and outside dev and test builds only with a real SMS provider; 0.13.4), `money.demo` true everywhere but production (where demo money is refused). `flags` only drive what the
+        whole (`OTP_LOGIN_ENABLED`, and outside dev and test builds only with a real SMS provider; 0.13.4),
+        `money.demo` true everywhere but production (where demo money is refused). `flags` only drive what the
         app shows: a write that a flag refuses answers 409 `FLAG_OFF` whatever this says. No strings apart from the
         per-locale URLs: copy lives in the app. `defaultDrop` is what the admin console's create form starts from,
         checked at the server's start with the admin guardrails (in phase 1 without the safety stop); admin create
@@ -516,12 +517,14 @@ paths:
 
   /auth/signup:
     post:
+      x-pending: [{ task: B16a, change: "the demo credit, where demo money is allowed, in the sign-up transaction" }]
       tags: [auth]
       summary: Create the account of a verified number (A4 new account)
       description: >-
-        Takes the sign-up token from `POST /auth/otp/verify`. Creates the account, records the consent to
-        `consentVersion` (it must be `GET /config` `consent.currentVersion`) and, where demo money is allowed, the
-        demo credit (B16a), all in one transaction: the session it returns has `consentRequired: false`. `handle`
+        Takes the sign-up token from `POST /auth/otp/verify`. Creates the account and records the consent to
+        `consentVersion` (it must be `GET /config` `consent.currentVersion`) in one transaction: the session it
+        returns has `consentRequired: false`. A new account's balance is 0 until B16a adds the demo credit (where
+        demo money is allowed) to this transaction. `handle`
         follows `GET /config` `handle` (3–16 Ethiopic or Latin letters, one script per name, digits and `_`, starting
         with a letter; no run of 6 or more digits; not on the blocked list) and is unique ignoring case. `isAdult`:
         the 18+ tick (an account is for adults only). No name is asked here: the prize claim asks for one. **A
@@ -591,8 +594,9 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503":
           description: >-
-            INTERNAL with `Retry-After`: another sign-up with this token is running (retry with the same key: you get
-            a fresh session if it succeeded) | the server is briefly busy (nothing was changed)
+            INTERNAL with `Retry-After`: another sign-up with this token is running (retry with the same key: if the
+            running one was yours, with that key and body, and succeeded, you get a fresh session; otherwise 400) |
+            the server is briefly busy (nothing was changed)
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -635,10 +639,10 @@ paths:
       description: >-
         Needs a `Signup-Token` header (during sign-up: a live, unused token) or a session (renaming); an
         `Authorization` header is read first, and one that doesn't verify is 401 whatever the other says. Rate
-        limited per client IP and per token or user. `reason` is null when `available`, else TAKEN or one of
-        HANDLE_INVALID's reasons, in that order of checks: the rule first. TAKEN: another account holds it ignoring
-        case, or it is exactly your own handle (a change of case only of your own handle is available). A free
-        handle isn't held: sign-up or `PATCH /me/handle` can still answer HANDLE_TAKEN.
+        limited per client IP and per token or user. A suspended or closed account's session is 403. `reason` is
+        null when `available`, else the rule's reason (one of HANDLE_INVALID's, checked first), else TAKEN: another
+        account holds it ignoring case, or it is exactly your own handle (a change of case only of your own handle is
+        available). A free handle isn't held: sign-up or `PATCH /me/handle` can still answer HANDLE_TAKEN.
       security: [{ signupToken: [] }, { bearer: [] }]
       parameters:
         - name: handle
@@ -664,8 +668,9 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "422":
-          description: VALIDATION (`handle` missing)
+          description: VALIDATION (`handle` missing, empty or longer than 64 characters)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -676,8 +681,9 @@ paths:
       tags: [auth]
       summary: Three free handles to pick from
       description: >-
-        As `GET /handles/check` (a sign-up token or a session, rate limited). Three different handles that follow
-        the rule and were free ignoring case when read (Latin, `Word_NN`). Suggestions aren't held.
+        As `GET /handles/check` (a sign-up token or a session, rate limited; a suspended or closed account's session
+        is 403). Three different handles that follow the rule and were free ignoring case when read: a Latin word,
+        `_` and 2–4 digits (e.g. `Falcon_42`). Suggestions aren't held.
       security: [{ signupToken: [] }, { bearer: [] }]
       responses:
         "200":
@@ -689,12 +695,13 @@ paths:
                 required: [handles]
                 additionalProperties: false
                 properties:
-                  handles: { type: array, minItems: 3, maxItems: 3, items: { type: string } }
+                  handles: { type: array, minItems: 3, maxItems: 3, uniqueItems: true, items: { type: string } }
         "401":
           description: UNAUTHENTICATED (no valid sign-up token or session)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "429": { $ref: "#/components/responses/RateLimited" }
 
   /me:
@@ -4145,9 +4152,9 @@ components:
         handle:
           $ref: "#/components/schemas/TextRule"
           description: >-
-            The handle rule (sign-up and `GET /handles/check` enforce it; the rename too, B16d): 3–16 characters, Latin (A–Z, a–z) or Ethiopic letters, one script per
-            name, digits and `_`, starting with a letter, no run of 6 or more digits. The server also refuses a
-            handle taken ignoring case or on its blocked list
+            The handle rule (sign-up and `GET /handles/check` enforce it; the rename too, B16d): 3–16 characters,
+            Latin (A–Z, a–z) or Ethiopic letters, one script per name, digits and `_`, starting with a letter, no run
+            of 6 or more digits. The server also refuses a handle taken ignoring case or on its blocked list
         claimName:
           $ref: "#/components/schemas/TextRule"
           description: "The claim's recipient name (B23 enforces it): 3–60 characters, Latin or Ethiopic letters, spaces and . ' -, starting with a letter"

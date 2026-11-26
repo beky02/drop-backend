@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
+from sqlalchemy import text
 
 from tests._api import ApiRig
 from tests._signup import account_with_handle, signup_body, signup_token
@@ -44,20 +45,33 @@ async def test_b16c_bodies_match_contract(api: ApiRig, contract: dict[str, Any])
     assert (await get(SUGGEST, with_token)).status_code == 200
     assert (await get(SUGGEST, {})).status_code == 401
 
-    for handle in ("ab", "Selamሰላም", "Selam123456"):
-        assert (await post(signup_body(token, handle))).json()["code"] == "HANDLE_INVALID"
+    reasons = [
+        ("ab", "TOO_SHORT"),
+        ("A" * 17, "TOO_LONG"),
+        ("1abc", "BAD_CHARACTERS"),
+        ("Selamሰላም", "MIXED_SCRIPTS"),
+        ("Selam123456", "NOT_ALLOWED"),
+    ]
+    for handle, reason in reasons:  # the schema doesn't require `reason`: check it is there and right
+        invalid = (await post(signup_body(token, handle))).json()
+        assert (invalid["code"], invalid.get("reason")) == ("HANDLE_INVALID", reason)
     assert (await post(signup_body(token, consentVersion="old"))).status_code == 422
     assert (await post(signup_body(token, "TAKEN_1"))).status_code == 409
     assert (await post(signup_body(token), "0190c5a0-0000-7000-8000-00000000000a")).status_code == 422
     key = uuid.uuid4()
     made = await post(signup_body(token), key)
     assert made.status_code == 201
-    assert (await post(signup_body(token), key)).status_code == 201  # the replay
+    remade = await post(signup_body(token), key)  # the replay: it revokes `made`'s family
+    assert remade.status_code == 201
     assert (await post(signup_body(token, "Other_1"), key)).status_code == 422
     assert (await post(signup_body(token))).status_code == 400  # used, another key
-    session = made.json()
+    session = remade.json()
     assert (await get(CHECK, api.bearer(session), handle="Selam_42")).json()["reason"] == "TAKEN"
     assert (await get(SUGGEST, api.bearer(session))).status_code == 200
+    async with api.engine.begin() as conn:  # a closed account's session: 403 on both
+        await conn.execute(text("UPDATE users SET status = 'CLOSED' WHERE handle = 'Selam_42'"))
+    assert (await get(CHECK, api.bearer(session), handle="Abebe_1")).status_code == 403
+    assert (await get(SUGGEST, api.bearer(session))).status_code == 403
 
     statuses = set()
     for method, path, resp in seen:
@@ -70,7 +84,9 @@ async def test_b16c_bodies_match_contract(api: ApiRig, contract: dict[str, Any])
         (SIGNUP, 422),
         (CHECK, 200),
         (CHECK, 401),
+        (CHECK, 403),
         (CHECK, 422),
         (SUGGEST, 200),
         (SUGGEST, 401),
+        (SUGGEST, 403),
     }

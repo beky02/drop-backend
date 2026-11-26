@@ -10,7 +10,8 @@ yet (sign-up's key, below), so nothing changes for a client that follows 0.13.3.
 - **Frontend (mini-app):**
   - **`flags.otpLogin`** is true where the phone login is served: `OTP_LOGIN_ENABLED` (on by default), and outside
     dev and test builds only with a real SMS provider (B16b). Dev and e2e builds get `true` now: switch the entry
-    to the phone login there. Where it is false, `/auth/otp/*` and `POST /auth/signup` answer 404.
+    to the phone login there. Where it is false, `/auth/otp/*` and `POST /auth/signup` answer 404. **A staging
+    build on the telebirr mock still has no sign-in until B16b** (a real SMS provider); 0.13.3 said until B16c.
   - **`POST /auth/signup`** as 0.13.0 describes it: the sign-up token, a handle, `locale`, `smsReminders`,
     `isAdult: true` and `consentVersion` (`GET /config` `consent.currentVersion`) make the account, its consent and
     its session in one transaction (201 `Session`, `consentRequired` false). **Its `Idempotency-Key` must be a
@@ -19,7 +20,8 @@ yet (sign-up's key, below), so nothing changes for a client that follows 0.13.3.
     that family is live and the account ACTIVE; otherwise 400 `SIGNUP_TOKEN_INVALID`. The same key with another body
     is 422 `VALIDATION`. A failed sign-up (409 `HANDLE_TAKEN`, 422) stores nothing: the token stays usable and the
     same key may be retried with a new handle. A second sign-up with the same token while one runs answers 503 at
-    once (retry with the same key). 404 where the phone login isn't served.
+    once (retry with the same key). 404 where the phone login isn't served. **No demo credit at sign-up yet**
+    (B16a): a new account's balance is 0 (an `x-pending` on the operation).
   - **The handle rule** (`GET /config` `handle`): 422 `HANDLE_INVALID` with `reason`, checked in this order:
     `TOO_SHORT` (< 3), `TOO_LONG` (> 16; more than 64 is a `VALIDATION`), `BAD_CHARACTERS` (anything but ASCII
     Latin letters, Ethiopic letters, ASCII digits and `_`, or a first character that isn't a letter; the server
@@ -33,7 +35,8 @@ yet (sign-up's key, below), so nothing changes for a client that follows 0.13.3.
     there doesn't use it up) or a session; an `Authorization` header is read first. 401 without either. Per client
     IP, then per token or user (429 `RATE_LIMITED`). Check: `reason` null when available, else the rule's reason,
     else `TAKEN` (another account holds it ignoring case, or it is exactly your own handle). Suggest: three
-    different free handles that pass the rule (`Word_NN`, Latin). Nothing is held.
+    different free handles that pass the rule (a Latin word, `_` and 2–4 digits, e.g. `Falcon_42`). Nothing is
+    held. A suspended or closed account's session is 403 on both.
 - **Admin console:** nothing yet (support's session revoke is B16d).
 - Unchanged: every money, drop and bid rule; the WS schema.
 
@@ -43,6 +46,9 @@ yet (sign-up's key, below), so nothing changes for a client that follows 0.13.3.
 `ErrorCode SIGNUP_TOKEN_INVALID`, `ErrorCode HANDLE_TAKEN`, `ErrorCode HANDLE_INVALID`, `Problem.reason TOO_SHORT`,
 `Problem.reason TOO_LONG`, `Problem.reason BAD_CHARACTERS`, `Problem.reason MIXED_SCRIPTS`,
 `Problem.reason NOT_ALLOWED`.
+
+**Marks added** (`python -m tools.contract_marks`):
+- **B16a** (changes later): `POST /auth/signup` (the demo credit, where demo money is allowed, in the sign-up transaction)
 
 **Marks moved to B16d** (`python -m tools.contract_marks`):
 - **B16d**: `PATCH /me/handle`, `POST /admin/users/{userId}/sessions/revoke`, `ErrorCode HANDLE_CHANGE_TOO_SOON`, `ErrorCode HANDLE_LOCKED_LIVE`, `Problem.nextChangeAt`

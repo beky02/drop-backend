@@ -65,7 +65,10 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C1": [_here(_op("/config", "get")), _here((*S, "Config"))],  # built by B18 (0.13.1)
     "C2": [_here(_op("/auth/otp/request", "post"))],  # built by B16 (0.13.3)
     "C3": [_here(_op("/auth/otp/verify", "post")), _here((*S, "OtpVerifyResult"))],  # B16 (0.13.3)
-    "C4": [_here(_op("/auth/signup", "post"))],  # built by B16c (0.13.4)
+    "C4": [  # built by B16c (0.13.4); B16a adds the demo credit
+        _here(_op("/auth/signup", "post")),
+        _pending(_op("/auth/signup", "post"), "B16a"),
+    ],
     "C5": [_here(_op("/handles/check", "get"))],  # B16c (0.13.4)
     "C6": [
         _here(_op("/handles/suggest", "get")),  # B16c (0.13.4)

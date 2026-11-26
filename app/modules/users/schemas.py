@@ -7,6 +7,7 @@ from typing import Literal, Self
 
 from pydantic import Field, model_validator
 
+from app.core.handles import HandleReason
 from app.modules.limits.interface import LimitsOut
 from app.modules.users.service import Preferences
 from app.shared.schemas import ApiInput, ApiModel, UtcMs
@@ -57,7 +58,7 @@ class HandleCheckOut(ApiModel):
     """B16c, `GET /handles/check`."""
 
     available: bool
-    reason: Literal["TAKEN", "TOO_SHORT", "TOO_LONG", "BAD_CHARACTERS", "MIXED_SCRIPTS", "NOT_ALLOWED"] | None
+    reason: HandleReason | Literal["TAKEN"] | None
 
 
 class HandleSuggestOut(ApiModel):
