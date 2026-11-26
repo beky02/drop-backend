@@ -8,10 +8,11 @@ read alike.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 import pytest
 
-from app.core.text_rules import CLAIM_NAME_RULE, HANDLE_RULE, TextRule
+from app.core.text_rules import CLAIM_NAME_RULE, ETHIOPIC_LETTERS, HANDLE_RULE, TextRule
 
 LONG_LATIN = "A" + "b" * 15  # 16
 LONG_ETHIOPIC = "ሰ" * 16
@@ -89,3 +90,22 @@ def test_patterns_are_portable(rule: TextRule) -> None:
     assert "-]" not in rule.pattern.replace("\\-]", "")  # a bare `-` before `]` breaks the `v` flag
     assert re.findall(r"\\u(?![0-9A-F]{4})", rule.pattern) == []
     re.compile(rule.pattern)
+
+
+ETHIOPIC_BLOCKS = ((0x1200, 0x137F), (0x1380, 0x139F), (0x2D80, 0x2DDF), (0xAB00, 0xAB2F))
+
+
+def test_ethiopic_letters_are_exactly_the_assigned_letters() -> None:
+    """B16c: the four Ethiopic blocks' letters (category `Lo`) and nothing else: no punctuation, numerals,
+    marks or unassigned code points, which `hashchain.is_canonical_handle` refuses (a bid would then fail)."""
+    letter = re.compile(f"[{ETHIOPIC_LETTERS}]")
+    for low, high in ETHIOPIC_BLOCKS:
+        for code in range(low, high + 1):
+            char = chr(code)
+            assert bool(letter.fullmatch(char)) == (unicodedata.category(char) == "Lo"), hex(code)
+
+
+@pytest.mark.parametrize("code", [0x1249, 0x12D7, 0x2D97, 0xAB07, 0xAB27])
+def test_unassigned_ethiopic_code_points_are_refused(code: int) -> None:
+    assert not HANDLE_RULE.matches(f"ሰ{chr(code)}ም")
+    assert not CLAIM_NAME_RULE.matches(f"ሰላ{chr(code)}ም")

@@ -1,4 +1,5 @@
-"""Public pseudonyms (`Selam_42`): the KYC first name plus a number (TDD §4 `users.handle`, B04).
+"""Public pseudonyms (`Selam_42`): the KYC first name plus a number (TDD §4 `users.handle`, B04), and the O13
+rule a handle a person picks must follow (B16c).
 
 Only the **first word** of the KYC name is used, never the surname: a handle is shown to every bidder and in
 the public bid log. Letters and combining marks only (Latin, Ethiopic, …), NFC, first letter upper-cased,
@@ -7,15 +8,34 @@ at most `HANDLE_BASE_MAX` characters; `Player` when nothing usable is left. Ever
 
 The number is chosen by the caller (random, `suffix_range(attempt)` grows the range after collisions), so this
 module stays pure.
+
+**B16c, the O13 rule** (`handle_reason`): what sign-up, `GET /handles/check` and the rename (B16d) refuse, as
+the contract's `Problem.reason` for HANDLE_INVALID, in its order:
+- `TOO_SHORT` (< 3 code points), `TOO_LONG` (> 16);
+- `BAD_CHARACTERS`: anything but ASCII Latin letters, Ethiopic letters (`text_rules.ETHIOPIC_LETTERS`), ASCII
+  digits and `_`, or a first character that isn't a letter;
+- `MIXED_SCRIPTS`: Latin and Ethiopic letters in one name;
+- `NOT_ALLOWED`: a run of 6+ digits, or a blocked word (`blocked_handles`).
+
+Nothing is trimmed or normalised: a handle the rule allows is NFC already and canonical for the bid log. With
+no blocked words it says yes exactly when `text_rules.HANDLE_RULE` (what `GET /config` serves the app) does.
+Telebirr-made handles (`Name_NN`) aren't re-checked: the rule is for handles a person picks.
+
+**Suggestions** (`GET /handles/suggest`): `suggestion(word, number)` → `Word_NN` from `SUGGESTION_WORDS`, the
+number from `suggestion_number_range(attempt)` (2 digits, then 3, then 4: never a 6-digit run, never over 16).
 """
 
 from __future__ import annotations
 
+import re
 import unicodedata
-from typing import Final
+from collections.abc import Set
+from typing import Final, Literal
 
+from app.core.blocked_handles import BLOCKED_HANDLE_WORDS
 from app.core.hashchain import is_canonical_handle
 from app.core.money import require_int
+from app.core.text_rules import ETHIOPIC_LETTERS, HANDLE_RULE, LATIN_LETTERS
 
 HANDLE_BASE_MAX: Final = 12
 FALLBACK_BASE: Final = "Player"
@@ -64,3 +84,84 @@ def make_handle(base: str, number: int) -> str:
     if not is_canonical_handle(handle):  # pragma: no cover - letters, `_` and digits are always canonical
         raise ValueError("handle is not canonical")
     return handle
+
+
+# ---------------------------------------------------------------- B16c: the O13 rule
+HandleReason = Literal["TOO_SHORT", "TOO_LONG", "BAD_CHARACTERS", "MIXED_SCRIPTS", "NOT_ALLOWED"]
+
+_ALLOWED: Final = re.compile(f"[{LATIN_LETTERS}{ETHIOPIC_LETTERS}][{LATIN_LETTERS}{ETHIOPIC_LETTERS}0-9_]*")
+_LATIN: Final = re.compile(f"[{LATIN_LETTERS}]")
+_ETHIOPIC: Final = re.compile(f"[{ETHIOPIC_LETTERS}]")
+_SIX_DIGITS: Final = re.compile("[0-9]{6}")
+
+
+def handle_reason(handle: str, blocked: Set[str] = BLOCKED_HANDLE_WORDS) -> HandleReason | None:
+    """None when `handle` follows O13, else the first reason it breaks (the contract's order)."""
+    if type(handle) is not str:
+        raise TypeError("handle must be str")
+    if len(handle) < HANDLE_RULE.min_length:
+        return "TOO_SHORT"
+    if len(handle) > HANDLE_RULE.max_length:
+        return "TOO_LONG"
+    if _ALLOWED.fullmatch(handle) is None:
+        return "BAD_CHARACTERS"
+    if _LATIN.search(handle) is not None and _ETHIOPIC.search(handle) is not None:
+        return "MIXED_SCRIPTS"
+    if _SIX_DIGITS.search(handle) is not None:
+        return "NOT_ALLOWED"
+    folded = handle.casefold().replace("_", "")
+    if any(word in folded for word in blocked):
+        return "NOT_ALLOWED"
+    return None
+
+
+# ---------------------------------------------------------------- B16c: suggestions
+SUGGESTION_WORDS: Final[tuple[str, ...]] = (
+    "Lion",
+    "Falcon",
+    "Eagle",
+    "Gelada",
+    "Ibex",
+    "Zebra",
+    "Cheetah",
+    "Leopard",
+    "Kestrel",
+    "Acacia",
+    "Buna",
+    "Teff",
+    "Tana",
+    "Abay",
+    "Nile",
+    "Entoto",
+    "Simien",
+    "Axum",
+    "Lalibela",
+    "Harar",
+    "Gondar",
+    "River",
+    "Comet",
+    "Star",
+)
+SUGGESTION_MIN_DIGITS: Final = 2
+SUGGESTION_MAX_DIGITS: Final = 4  # a word of ≤ 11 letters + `_` + 4 digits ≤ 16, and never a 6-digit run
+SUGGESTION_ATTEMPTS_PER_WIDTH: Final = 2
+
+
+def suggestion_number_range(attempt: int) -> tuple[int, int]:
+    """Inclusive range for a suggestion's number on round `attempt` (0-based): 10–99 twice, then 100–999
+    twice, then 1000–9999."""
+    n = require_int(attempt, "attempt")
+    if n < 0:
+        raise ValueError("attempt must be >= 0")
+    digits = min(SUGGESTION_MIN_DIGITS + n // SUGGESTION_ATTEMPTS_PER_WIDTH, SUGGESTION_MAX_DIGITS)
+    return 10 ** (digits - 1), 10**digits - 1
+
+
+def suggestion(word_index: int, number: int) -> str:
+    """`SUGGESTION_WORDS[word_index]` + `_` + `number` (10–9999), e.g. `Falcon_42`."""
+    i, n = require_int(word_index, "word_index"), require_int(number, "number")
+    if not 0 <= i < len(SUGGESTION_WORDS):
+        raise ValueError("word_index out of range")
+    if not 10 ** (SUGGESTION_MIN_DIGITS - 1) <= n < 10**SUGGESTION_MAX_DIGITS:
+        raise ValueError("number out of range")
+    return f"{SUGGESTION_WORDS[i]}_{n}"
