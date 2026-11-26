@@ -239,12 +239,29 @@ def test_claude_md_names_make_gate_and_its_perf_paths() -> None:
         assert glob.removesuffix("/*") in text, glob
 
 
+def test_claude_md_states_the_fallback_list() -> None:
+    """B13d: the slow-test fallback is CLAUDE.md's rule (the owner's words, 26 Nov 2026); the tool's list
+    must say the same."""
+    selection = importlib.import_module("tools.selection")
+    text = " ".join((ROOT / "CLAUDE.md").read_text().split())
+    for glob in selection.FULL:
+        assert f"`{glob}`" in text, glob
+    assert "a migration already on `main`" in text
+    assert "a new migration runs the migration tests" in text
+
+
+@pytest.fixture(scope="module")
+def real_tree() -> Any:
+    """The real tree, once for this file's slow tests (it collects the whole suite twice)."""
+    return importlib.import_module("tools.selection").load_tree()
+
+
 @pytest.mark.slow  # it collects the whole suite twice (tools/selection.py's load_tree)
-def test_every_perf_path_reaches_its_perf_tests() -> None:
+def test_every_perf_path_reaches_its_perf_tests(real_tree: Any) -> None:
     """concurrency-clock (B13b review, BLOCKER 1, MAJOR 2), on the real tree: every perf path reaches perf
     tests by the graph (not by the every-perf-test fail-safe), and these pairs hold."""
     selection = importlib.import_module("tools.selection")
-    tree = selection.load_tree()
+    tree = real_tree
     files = sorted(
         str(p.relative_to(ROOT)) for p in (ROOT / "app").rglob("*.py") if "__pycache__" not in p.parts
     )
@@ -267,3 +284,17 @@ def test_every_perf_path_reaches_its_perf_tests() -> None:
     assert "tests/concurrency/test_bid_perf.py" in {
         node.split("::")[0] for node in selection.perf_reasons("app/modules/registrations/service.py", tree)
     }  # the bid takes the registration lock through registrations.interface
+
+
+@pytest.mark.slow  # load_tree
+def test_a_new_migration_reaches_its_own_tests(real_tree: Any) -> None:
+    """B13d criterion 2 on the real tree: 0013 as if new runs its own test and the migration tests, not by the
+    every-slow-test fallback, and (D2: `feature_flags`, `bids` are the bid transaction's) every perf test."""
+    selection = importlib.import_module("tools.selection")
+    path = "migrations/versions/0013_paid_bids_only.py"
+    chosen = selection.select([path], real_tree, added=[path])
+    assert chosen.full == []
+    assert "tests/integration/test_b18a_migration.py" in chosen.files
+    assert set(selection.migration_tests(real_tree)) <= set(chosen.files)
+    assert "tests/integration/test_flags_in_db.py" in chosen.files
+    assert chosen.perf_paths == [path] and set(chosen.perf) == set(real_tree.perf)
