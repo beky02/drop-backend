@@ -138,6 +138,7 @@ SOURCES = {
     ),
     "app/modules/bids/service.py": 'PLACE = "INSERT INTO bids (id) VALUES (:id)"\n',
     "app/modules/flags/service.py": "READ = \"SELECT enabled FROM feature_flags WHERE key = 'X'\"\n",
+    "tools/dev_flags.py": 'ON = "UPDATE feature_flags SET enabled = true"\n',
     "tests/integration/test_migrations.py": "from tests._db import alembic_config\n",
     "tests/integration/test_guards.py": (
         'async def test_a(conn):\n    await conn.execute("INSERT INTO users (id) VALUES (1)")\n'
@@ -651,6 +652,7 @@ def test_a_trigger_link_selects_the_guarded_tables_code_and_perf() -> None:
         "  + bids (a trigger on it reads feature_flags)",
         "  named by app/modules/bids/ (bids)",
         "  named by app/modules/flags/ (feature_flags)",
+        "  named by tools/dev_flags.py (feature_flags)",
     ]
     assert chosen.files["tests/integration/test_flags.py"] == [
         f"{NEW}: feature_flags → app/modules/flags/: imports app.modules.flags.interface"
@@ -709,6 +711,7 @@ def test_code_owners_by_sql() -> None:
         "app/shared/idempotency.py": {"idempotency_keys"},
         "app/modules/reports/": {"users", "wallets", "idempotency_keys"},
     }
+    assert s.table_owners({"feature_flags"}, TREE)["tools/dev_flags.py"] == {"feature_flags"}
 
 
 def test_describe_names_the_migration() -> None:
@@ -722,7 +725,7 @@ def test_describe_names_the_migration() -> None:
 def _real_tree() -> s.Tree:
     sources = {
         str(p.relative_to(s.ROOT)): p.read_text(encoding="utf-8")
-        for folder in ("app", "migrations")
+        for folder in ("app", "tools", "migrations")
         for p in (s.ROOT / folder).rglob("*.py")
         if "__pycache__" not in p.parts
     }

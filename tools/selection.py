@@ -143,7 +143,8 @@ _METHODS: Final = frozenset({"get", "post", "put", "patch", "delete"})
 @dataclass(frozen=True, slots=True)
 class Tree:
     """What `select` reads: the import graph of app, tests and tools; the slow tests by file; the perf ids;
-    and the source of every Python file under `tests/` and `app/` (routes, fixtures)."""
+    and the source of every Python file under `app/`, `tests/`, `tools/` and `migrations/` (routes, fixtures,
+    SQL)."""
 
     imports: Mapping[str, frozenset[str]]  # module -> the modules it imports directly
     slow: Mapping[str, int]  # slow test file -> its number of slow tests
@@ -754,12 +755,13 @@ def code_owner(path: str) -> str:
 
 
 def table_owners(tables: Iterable[str], tree: Tree) -> dict[str, set[str]]:
-    """Owner (a module folder or a file outside the modules) -> the tables its SQL names, worked out from the
-    sources (B13d D1). A name it computes and can't tell counts as every table."""
+    """Owner (a module folder, or a file outside the modules: `app/shared/…`, `tools/dev_flags.py`) -> the
+    tables its SQL names, worked out from the sources (B13d D1). A name it computes and can't tell counts as
+    every table."""
     wanted = set(tables)
     owners: dict[str, set[str]] = {}
     for path, source in sorted(tree.sources.items()):
-        if not (path.startswith("app/") and path.endswith(".py")):
+        if not (path.startswith(("app/", "tools/")) and path.endswith(".py")):
             continue
         found = strings(source)
         named: set[str] = set()
@@ -1055,7 +1057,7 @@ def load_tree(cwd: Path = ROOT) -> Tree:
         slow[file] = slow.get(file, 0) + 1
     sources = {
         str(p.relative_to(cwd)): p.read_text(encoding="utf-8")
-        for folder in ("app", "tests", "migrations")
+        for folder in ("app", "tests", "tools", "migrations")
         for p in (cwd / folder).rglob("*.py")
         if "__pycache__" not in p.parts
     }
