@@ -1,7 +1,8 @@
 # B17a plan — the V2 decision records: ADR-018 to ADR-021, ADR-016 and ADR-013 amended
 
-**Gate:** waiting for the owner. `/task B17a auto` stops here because the spec isn't approved yet (it is approved at
-this gate), docs disagree (§5) and four choices are the owner's (§6, D1–D4).
+**Gate:** **approved by the owner, 26 Nov 2026: "Approve as recommended"**, so D1–D4 are each (a), §5's proposed
+readings stand and my calls (§7) stand. (`/task B17a auto` stopped here: the spec is approved at this gate, docs
+disagree (§5) and four choices were the owner's (§6).)
 Run in parallel with B18a (the owner, 26 Nov 2026: "we need to run 2 task parallelly that do not conflict"), in the
 worktree `.claude/worktrees/b17a-576988` on `task/B17a` from `main` `abbbabd`.
 
