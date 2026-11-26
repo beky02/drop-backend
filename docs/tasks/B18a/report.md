@@ -76,7 +76,8 @@ concurrency + 1,230 core/golden): all passed (on battery, alongside each other: 
 
 ## Reviews
 
-Run after the targeted tests, not alongside them. **No BLOCKER, no MAJOR.**
+Run after the targeted tests, not alongside them, on `4957436`; their fixes (`3c2ef7b`) were not re-read by a
+reviewer (the 203 slow tests above cover them). **No BLOCKER, no MAJOR.**
 
 | Reviewer | Finding | What was done |
 |---|---|---|
