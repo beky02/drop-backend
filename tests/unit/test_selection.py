@@ -332,8 +332,22 @@ def test_a_changed_perf_test_file_is_named() -> None:
     chosen = pick("tests/concurrency/test_perf.py")
     assert chosen.perf == {}
     assert chosen.notes == [
-        "tests/concurrency/test_perf.py: a changed perf test file, not run (no perf path changed): 1"
+        "tests/concurrency/test_perf.py: a changed perf test file, 1 perf tests, "
+        "not run (no perf path changed)"
     ]
+    helper = pick("tests/_engine.py")
+    assert helper.notes == [
+        "tests/_engine.py: test code perf tests use, 1 perf tests, not run (no perf path changed)"
+    ]
+
+
+def test_logging_reaches_the_engine_and_gateway_perf_too() -> None:
+    chosen = pick("app/shared/logging.py")
+    assert set(chosen.perf) == {*s.HTTP_PERF}  # the fake tree's perf files have other names
+    assert s.ALSO_PERF["app/shared/logging.py"] == (
+        "tests/concurrency/test_engine_close_latency.py",
+        "tests/concurrency/test_gateway_fanout_load.py",
+    )
 
 
 def test_readme_on_a_perf_path_needs_no_perf() -> None:

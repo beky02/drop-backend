@@ -117,10 +117,11 @@ def test_skipped_steps_are_ok_and_say_why() -> None:
     assert "skipped: no perf path changed" in gate.summary(outcomes, "make gate")
 
 
-def test_a_perf_path_no_perf_test_reaches_is_skipped() -> None:
+def test_a_perf_path_with_no_perf_id_is_red() -> None:
+    """concurrency-clock re-read: never green without the perf a perf path requires."""
     steps = gate.scoped_steps(_chosen(perf_paths=["app/modules/live/hub.py"]))
     (perf,) = [s for s in steps if s.name == "perf"]
-    assert perf.skip == "no perf test reaches app/modules/live/hub.py"
+    assert (perf.skip, perf.refuse) == ("", "no perf test collected for app/modules/live/hub.py")
 
 
 def test_a_replayed_range_refuses_perf() -> None:

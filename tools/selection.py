@@ -80,6 +80,13 @@ HTTP_PERF: Final = (  # the perf tests that time an HTTP answer through that sta
     "tests/concurrency/test_bid_wallet_wait.py::test_final_second_bid_is_not_decided_by_anothers_wallet",
     "tests/concurrency/test_bid_wallet_wait.py::test_busy_wallet_is_503_records_nothing_and_the_key_works_after_tight",
 )
+# The HTTP stack file every process logs through: its perf tests and the engine's and the gateway's.
+ALSO_PERF: Final = {
+    "app/shared/logging.py": (
+        "tests/concurrency/test_engine_close_latency.py",
+        "tests/concurrency/test_gateway_fanout_load.py",
+    ),
+}
 # A test starts these as processes (`python -m app.entrypoints.engine`, `uvicorn …gateway:app`):
 # no import shows them, the name in its source does.
 STARTED: Final = re.compile(r"\bapp\.entrypoints\.(api|engine|gateway|worker)\b")
@@ -410,7 +417,7 @@ def select(
 ) -> Selection:
     out = Selection()
     skip = set(not_code)
-    perf_reach: dict[str, list[str]] = {}
+    perf_whys: dict[str, list[str]] = {}
     for path in sorted(set(changed)):
         if path in skip:
             out.notes.append(f"{path}: counted as no code change (--not-code)")
@@ -423,16 +430,25 @@ def select(
         if path.endswith(".py") and (_matches(path, PERF_PATHS) or path in HTTP_STACK):
             out.perf_paths.append(path)
             for node, why in perf_reasons(path, tree).items():
-                perf_reach.setdefault(node, []).append(f"{path}: {why}")
-        elif (changed_perf := sorted(n for n in tree.perf if n.split("::")[0] == path)) and not out.full:
-            out.notes.append(
-                f"{path}: a changed perf test file, not run (no perf path changed): {len(changed_perf)}"
-            )
+                perf_whys.setdefault(node, []).append(f"{path}: {why}")
+        elif (module := module_of(path)) is not None and module.startswith("tests.") and not out.full:
+            files = sorted({n.split("::")[0] for n in tree.perf})
+            mine = [n for n in tree.perf if n.split("::")[0] == path]
+            reach = [
+                n
+                for n in tree.perf
+                if n.split("::")[0] in {f for f in files if module in perf_reach(f, tree)}
+            ]
+            if mine or reach:
+                what = "a changed perf test file" if mine else "test code perf tests use"
+                out.notes.append(
+                    f"{path}: {what}, {len(mine or reach)} perf tests, not run (no perf path changed)"
+                )
         if len(out.files) == before and not reached:
             out.nothing.append(path)
     for test in extra:
         out.add(test, "given (--extra)")
-    out.perf = {node: sorted(set(whys)) for node, whys in sorted(perf_reach.items())}
+    out.perf = {node: sorted(set(whys)) for node, whys in sorted(perf_whys.items())}
     return out
 
 
@@ -473,7 +489,12 @@ def perf_reasons(path: str, tree: Tree) -> dict[str, str]:
     test). Another perf path: the perf tests whose reach holds it. Nothing reaches it (a deleted file, a
     process no test starts): every perf test, never none."""
     if path in HTTP_STACK:
-        return {node: "the HTTP stack" for node in tree.perf if node in HTTP_PERF}
+        also = ALSO_PERF.get(path, ())
+        return {
+            node: "the HTTP stack" if node in HTTP_PERF else "logged by the engine or the gateway"
+            for node in tree.perf
+            if node in HTTP_PERF or node.split("::")[0] in also
+        }
     module = module_of(path)
     files = sorted({node.split("::")[0] for node in tree.perf})
     hit = {f for f in files if module is not None and module in perf_reach(f, tree)}

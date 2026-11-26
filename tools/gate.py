@@ -166,8 +166,10 @@ def scoped_steps(
     )
     if not chosen.perf_paths:
         perf = Step("perf", (), skip="no perf path changed")
-    elif not ids:
-        perf = Step("perf", (), skip=f"no perf test reaches {', '.join(chosen.perf_paths)}")
+    elif (
+        not ids
+    ):  # selection runs every perf test when the graph reaches none: this is a collection gone wrong
+        perf = Step("perf", (), refuse=f"no perf test collected for {', '.join(chosen.perf_paths)}")
     elif no_perf:
         perf = Step("perf", perf_argv, refuse=f"required ({len(ids)} tests), not run (PERF=0)")
     elif replay:  # perf compares the working tree with the base, not the range's end with its start
