@@ -1,5 +1,5 @@
 B13e criterion 5: B13d's selection (main bfcbfe7's tools/selection.py) against B13e's on the same tree
-(task/B13e the review fixes's working tree, collected 26 Nov 2026), by the script in the report. Slow tests only.
+(task/B13e's working tree after the review fixes, 787971f, collected 26 Nov 2026), by the script in the report. Slow tests only.
 'uses of the changed files': what the dropped test file uses from the changed carriers (none of it reached).
 
 
