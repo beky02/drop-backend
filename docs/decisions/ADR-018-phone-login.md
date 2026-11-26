@@ -58,7 +58,8 @@ Contract 0.13.0 (B17) holds the shapes: `POST /auth/otp/request`, `/auth/otp/ver
 ## Consequences
 - PRD §1.1 (Channel), §5.1 ("Zero sign-up"), §7.1 ("Accounts are tied to the telebirr KYC identity") and §7.2 ("18+
   only, checked against telebirr KYC… restriction to Level 2"), and TDD §2.1, §8.3 ("One account per telebirr KYC
-  identity") and §11 say otherwise; this record replaces them until B16 rewrites them (its criterion 4).
+  identity") and §11 say otherwise; this record replaces them until they are rewritten (TDD §2.1 by B16; the rest
+  by B16c, after the split).
 - Every SMS costs money: B16 caps codes per number and per client IP, limits verify and sign-up per client IP, and a
   resend waits 60 s. The caps must not let a stranger keep a number's owner out for long; the 10-minute lock (O10)
   is itself such a lever, by design (B17 report Follow-ups, B16).
@@ -72,8 +73,8 @@ Contract 0.13.0 (B17) holds the shapes: `POST /auth/otp/request`, `/auth/otp/ver
   (`POST /admin/users/{userId}/sessions/revoke`) bound the damage.
 - No number, code, token or sign-up token in any log line (CLAUDE.md rule 11; B16's PII log test covers the new
   routes). CLAUDE.md rule 5's wording of the replay exception is the owner's to approve (BACKLOG §3).
-- telebirr login (`POST /auth/telebirr`) is phase 2; today's mock sign-in serves dev and demo builds only until B16
-  serves the phone login (0.13.1's `/config`), then 1 applies.
+- telebirr login (`POST /auth/telebirr`) is phase 2. From B16 on, the mock's sign-in is served by dev and test
+  builds only (1; the owner, 26 Nov 2026): a staging build on the mock has no way in until B16c serves sign-up.
 - Production mustn't take real money before the age check exists (8) and safer play is back on (ADR-021). Only the
   second has a guard: no code stops the first, which rests with whoever switches the flags (the migrator, ADR-009).
 

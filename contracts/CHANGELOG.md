@@ -3,27 +3,33 @@
 ## 0.13.3 — 2026-11-26
 Patch bump. B16, part 1 of the split the owner approved (26 Nov 2026): **signing in with an SMS code** is served.
 Sign-up, the handle routes, the rename and the admin session revoke are B16c's, so their marks now carry **B16c**.
-No golden CSV changed, no breaking change for a client that follows 0.13.2. **Frontend:** sync 0.13.3.
+No golden CSV changed. **Breaking only for a staging build on the telebirr mock** (below: its sign-in answers 404
+until B16c); nothing else changes for a client that follows 0.13.2. **Frontend:** sync 0.13.3.
 
 - **Frontend (mini-app):** `POST /auth/otp/request`, `POST /auth/otp/verify` and `POST /auth/logout` are live, as
-  0.13.0 describes them. `GET /config` `flags.otpLogin` **stays false until B16c** serves sign-up (a new number's
-  verify answers `PROFILE_REQUIRED` with a sign-up token that nothing takes yet), so keep today's entry until then;
-  dev and e2e may call the three routes now.
-  - **Verify's `Idempotency-Key` must be a version-4 UUID** (random): any other version is 422 `VALIDATION`. The
-    contract already asked for v4 from the client; on this route the key is half a credential.
+  0.13.0 describes them, with the 0.13.3 rules below. `GET /config` `flags.otpLogin` **stays false until B16c**
+  serves sign-up (a new number's verify answers `PROFILE_REQUIRED` with a sign-up token that nothing takes yet), so
+  dev builds keep today's entry until then; dev and e2e may call the three routes now. Both `/auth/otp/*` routes
+  answer **404** where the phone login is switched off (`OTP_LOGIN_ENABLED`, on by default).
+  - **Verify's `Idempotency-Key` must be a version-4 UUID** (random, RFC 4122 variant; parameter
+    `IdempotencyKeyV4`): any other is 422 `VALIDATION`. The contract already asked for v4 from the client; on this
+    route the key is half a credential.
   - The same key with the same phone and another code within the 2-minute replay window is 422 `VALIDATION` and
     **counts as a wrong try** (the replay is no way around the 3-try lock).
   - A second verify of the same number while one is running answers 503 `INTERNAL` with `Retry-After` at once.
   - **Code caps**, per number and client network (an IPv4 address or an IPv6 /64): 5 an hour and 10 in 24 hours,
     rolling; per number 20 in 24 hours whatever the network; and per client IP. A repeat inside
     `resendAvailableAt` isn't counted. 429 `RATE_LIMITED` carries `Retry-After`; 429 `OTP_LOCKED` carries
-    `lockedUntil`. A 503 on request means the SMS couldn't be handed over: nothing counted, resend at once after
-    `Retry-After`.
+    `lockedUntil` and `Retry-After`. A 503 on request means the SMS couldn't be handed over: a new code is live and
+    may still arrive, the last one is void, nothing was counted, so ask again after `Retry-After` (the request's
+    503 is written out, no longer the shared `Busy`).
   - **Sessions now slide 30 days with a 90-day cap** (O34): each refresh token lives 30 days, and a session ends 90
     days after its login at the latest (0.13.2: 7 and 30).
   - New accounts default to `locale: en` (O8), also the ones a telebirr login creates.
 - **`POST /auth/telebirr`** (dev builds, phase 2): where `TELEBIRR_MODE` is mock it is served only by dev and test
-  builds; staging answers **404** (ADR-018 Decision 1: no account without the SMS proof). A telebirr login matches on
+  builds; staging answers **404** (ADR-018 Decision 1: no account without the SMS proof; the owner, 26 Nov 2026).
+  **Breaking for a staging build on the mock:** it has no sign-in until B16c serves sign-up and turns `otpLogin` on,
+  so demo on a dev build until then. A telebirr login matches on
   telebirr's open id only: if telebirr's number belongs to another account (one made by phone), it answers **403
   `FORBIDDEN`** and nothing is created or changed. A right code for a number held by an account a telebirr login made
   signs in to that account (the account is the number; ADR-018).

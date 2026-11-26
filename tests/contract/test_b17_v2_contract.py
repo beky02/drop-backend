@@ -323,6 +323,11 @@ def test_item_is_in_the_contract(item: str, contract_full: Doc, ws_schema_full: 
             assert not is_marked(node) and TASK not in node, where
 
 
+def test_no_b16_mark_left() -> None:
+    """B16 (0.13.3) built its part and retagged the rest B16c: no mark of either file names B16 any more."""
+    assert "B16" not in {mark.task for mark in all_marks()}
+
+
 def test_deprecations_are_marked_deprecated(contract_full: Doc) -> None:
     for path in DEPRECATED:
         assert _find(contract_full, path).get("deprecated") is True, "/".join(path)

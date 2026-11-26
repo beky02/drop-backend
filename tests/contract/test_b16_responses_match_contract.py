@@ -66,8 +66,10 @@ async def test_b16_bodies_match_contract(api: ApiRig, contract: dict[str, Any]) 
 
     locked = "+251912000124"
     await post(REQUEST, {"phone": locked, "channel": "sms", "locale": "en"})
+    locked_wrong = f"{(int(api.sms.last_code(locked)) + 1) % 1_000_000:06d}"
     for _ in range(3):
-        await post(VERIFY, {"phone": locked, "code": wrong}, key())
+        await post(VERIFY, {"phone": locked, "code": locked_wrong}, key())
+    assert (await post(VERIFY, {"phone": locked, "code": locked_wrong}, key())).status_code == 429
     lock = await post(REQUEST, {"phone": locked, "channel": "sms", "locale": "en"})
     assert lock.status_code == 429 and lock.json()["code"] == "OTP_LOCKED"
     _ms(lock.json()["lockedUntil"])
@@ -113,6 +115,7 @@ async def test_b16_bodies_match_contract(api: ApiRig, contract: dict[str, Any]) 
         (VERIFY, 400),
         (VERIFY, 403),
         (VERIFY, 422),
+        (VERIFY, 429),
         (LOGOUT, 204),
         (LOGOUT, 422),
         (TELEBIRR, 403),

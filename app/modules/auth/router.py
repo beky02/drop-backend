@@ -15,10 +15,9 @@ dev and test builds only). No phone, code, token or key is logged or echoed.
 
 from __future__ import annotations
 
-import uuid
-from typing import Annotated
+from typing import Annotated, Final
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.core.phone import normalize_msisdn
@@ -38,7 +37,6 @@ from app.modules.auth.schemas import (
 from app.shared.config import Settings, settings_of
 from app.shared.db import engine_of
 from app.shared.errors import ErrorCode, ProblemError
-from app.shared.idempotency import IdempotencyKey
 from app.shared.json_body import JsonRoute
 from app.shared.ports import SmsPort, TelebirrPort, get_sms, get_telebirr
 from app.shared.ratelimit import InFlightCap, Policy, client_ip, enforce, limits_of
@@ -118,12 +116,12 @@ def _phone(raw: str) -> str:
         ) from None
 
 
-def _v4(key: str) -> str:
-    """Verify's key is half a credential (ADR-018 D5): a random v4 only (0.13.3)."""
-    parsed = uuid.UUID(key)
-    if parsed.version != 4 or parsed.variant != uuid.RFC_4122:
-        raise ProblemError(ErrorCode.VALIDATION, 422, "Idempotency-Key must be a random (version 4) UUID")
-    return str(parsed)
+# Verify's key is half a credential (ADR-018 D5): a random v4 (RFC 4122 variant) only, contract
+# `IdempotencyKeyV4` (0.13.3). Anything else is the usual header 422.
+UUID_V4_PATTERN: Final = (
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
+)
+IdempotencyKeyV4 = Annotated[str, Header(alias="Idempotency-Key", pattern=UUID_V4_PATTERN)]
 
 
 @router.post(
@@ -152,13 +150,12 @@ async def request_code(
     response_model=SignedInOut | ProfileRequiredOut,
     dependencies=[Depends(_otp_enabled)],
 )
-async def verify_code(request: Request, body: OtpVerifyIn, key: IdempotencyKey) -> JSONResponse:
+async def verify_code(request: Request, body: OtpVerifyIn, key: IdempotencyKeyV4) -> JSONResponse:
     settings = settings_of(request)
     msisdn = _phone(body.phone)
-    checked = _v4(key)
     await enforce(request, _policy(settings, "otp_verify_ip"), client_ip(request))
     outcome = await otp.verify_code(
-        engine_of(request), jwt_keys_of(request), settings, msisdn=msisdn, code=body.code, key=checked
+        engine_of(request), jwt_keys_of(request), settings, msisdn=msisdn, code=body.code, key=key
     )
     out: SignedInOut | ProfileRequiredOut
     if isinstance(outcome, otp.SignedIn):

@@ -56,7 +56,7 @@ info:
       or is lost (a 429 records none). Retry it with the same body: another amount, or that key on another user
       route, is 422 `VALIDATION`, except on bids, whose keys are their own namespace. A replay of its stored 201
       is as stored except `telebirrPayload`, which is null unless that payment sheet is payable and allowed now.
-      **Exception: `POST /auth/otp/verify` (B16) and `POST /auth/signup` (B16c)**: a replay never re-sends a secret. It mints
+      **Exception: `POST /auth/otp/verify` and `POST /auth/signup` (B16c)**: a replay never re-sends a secret. It mints
       a fresh session (and revokes the first one's family) or a fresh sign-up token (and voids the first), within
       the window each operation gives, and only while the first one's session family is still live (not logged
       out, revoked or ended by reuse detection) and the account is ACTIVE; otherwise it answers as a spent code or
@@ -392,26 +392,43 @@ paths:
                   expiresAt: { type: string, format: date-time, description: The live code expires then }
                   resendAvailableAt: { type: string, format: date-time, description: A new code can be asked from then }
                   channel: { type: string, enum: [sms] }
+        "404":
+          description: NOT_FOUND (the phone login is switched off on this deployment, `OTP_LOGIN_ENABLED`)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "409":
           description: CHANNEL_UNAVAILABLE (that channel isn't offered; `GET /config` `otp.voice`)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
-          description: VALIDATION (with `reason` PHONE_INVALID for a number that isn't an Ethiopian mobile, or a body that isn't exact)
+          description: >-
+            VALIDATION (with `reason` PHONE_INVALID for a `phone` of 9–16 characters that isn't an Ethiopian mobile;
+            without a reason for a body that isn't exact)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429":
           description: >-
-            RATE_LIMITED (per number or per client IP) with `Retry-After` | OTP_LOCKED with `lockedUntil` (3 wrong
-            codes locked the number for `otp.lockoutS` seconds). Nothing was sent.
+            RATE_LIMITED (per number and client network, per number, or per client IP) with `Retry-After` |
+            OTP_LOCKED with `lockedUntil` and `Retry-After` (3 wrong codes locked the number for `otp.lockoutS`
+            seconds). Nothing was sent.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503":
+          description: >-
+            INTERNAL: the SMS couldn't be handed over: a new code is live and may still arrive, the last one is
+            void, nothing was counted and the resend wait is lifted, so ask again after `Retry-After` | the server
+            is briefly busy (nothing was changed)
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /auth/otp/verify:
     post:
@@ -431,7 +448,7 @@ paths:
         minutes is 422 `VALIDATION` too, and counts as a wrong try. A repeat while the first request with its key
         (or any other check of this number's code) is still running answers 503 at once.
       security: []
-      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKeyV4" }]
       requestBody:
         required: true
         content:
@@ -461,6 +478,11 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (the phone login is switched off on this deployment, `OTP_LOGIN_ENABLED`)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "403":
           description: FORBIDDEN (a right code, but the account is suspended or closed; no session, no token)
           content:
@@ -473,8 +495,8 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "429":
           description: >-
-            OTP_LOCKED with `lockedUntil` (this was the 3rd wrong try, or the number is locked) | RATE_LIMITED (per
-            client IP) with `Retry-After`
+            OTP_LOCKED with `lockedUntil` and `Retry-After` (this was the 3rd wrong try, or the number is locked) |
+            RATE_LIMITED (per client IP) with `Retry-After`
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -2970,6 +2992,15 @@ components:
         type: string
         format: uuid
         pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    IdempotencyKeyV4:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: "A random (version 4, RFC 4122) UUID only (0.13.3): on these routes the key is half a credential"
+      schema:
+        type: string
+        format: uuid
+        pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
 
   headers:
     RetryAfter:
@@ -4044,7 +4075,8 @@ components:
               description: >-
                 true only where the real telebirr is wired (production, phase 2; staging on telebirr's testbed).
                 Where `TELEBIRR_MODE` is mock it is false, and only dev and test builds serve the mock's sign-in
-                (`POST /auth/telebirr` on the telebirr mock, 0.13.3); anywhere else the way in is the phone login
+                (`POST /auth/telebirr` on the telebirr mock, 0.13.3). Elsewhere the way in is the phone login once
+                `otpLogin` is true (B16c); until then a staging build on the mock has no sign-in
             topup: { type: boolean, description: "TOPUP_ENABLED (false in phase 1)" }
             paidBidding: { type: boolean, description: PAID_BIDDING_ENABLED }
             saferPlay:
