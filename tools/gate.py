@@ -225,7 +225,10 @@ def scoped(argv: Sequence[str]) -> int:
     tree = selection.load_tree()
     changed = selection.changed_paths(base=args.base, diff=args.diff)
     added = selection.added_paths(base=args.base, diff=args.diff)  # B13d: a new migration, not an applied one
-    chosen = selection.select(changed, tree, added=added, not_code=args.not_code, extra=args.extra)
+    edits = selection.edits_of(changed, base=args.base, diff=args.diff)  # B13e: a helper's change, by symbol
+    chosen = selection.select(
+        changed, tree, added=added, not_code=args.not_code, extra=args.extra, edits=edits
+    )
     where = args.diff or f"the working tree against its merge base with {args.base}"
     print(
         f"make gate: {len(changed)} changed paths ({where})\n{selection.describe(chosen, tree)}", flush=True

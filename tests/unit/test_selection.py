@@ -993,3 +993,475 @@ def test_added_paths_and_renames(tmp_path: Path) -> None:
         "migrations/versions/0002_c.py",  # added, but not in the fake tree's sources
         "migrations/versions/0003_new.py",
     ]
+
+
+# ---------------------------------------------------------------- B13e: a helper's change, by symbol
+# Its own small tree: helpers that use each other (by name, as a module, inside a function), `tools/` code,
+# a conftest that imports fixtures and one that defines them (one autouse), and the tests that use them.
+B13E_SOURCES = {
+    "tests/conftest.py": (
+        "from tests._api import api\nfrom tests._db import app_engine, clean_db, paid_flags_on\n"
+    ),
+    "tests/_db.py": '''"""Fixtures."""
+import pytest
+
+from tests._other import helper
+
+_PG: list[str] = []
+DATA_TABLES = ("users", "wallets")
+
+
+def pg_url():
+    _PG.append("url")
+    return "url"
+
+
+def postgres_log():
+    return _PG[0]
+
+
+async def admin_truncate(url):
+    await helper(f"TRUNCATE {', '.join(DATA_TABLES)}")
+
+
+@pytest.fixture
+async def clean_db(db_urls):
+    await admin_truncate(db_urls)
+    yield db_urls
+
+
+@pytest.fixture
+async def app_engine(clean_db):
+    yield 1
+
+
+async def set_test_flags(urls, **flags):
+    from tools.dev_flags import set_flags
+
+    await set_flags(urls, flags)
+
+
+@pytest.fixture
+async def paid_flags_on(clean_db):
+    await set_test_flags(clean_db, PAID=True)
+    return clean_db
+
+
+async def insert_user(conn):
+    await conn.execute("INSERT INTO users (id) VALUES (1)")
+''',
+    "tests/_other.py": "async def helper(sql):\n    return sql\n",
+    "tests/_api.py": """import pytest
+
+from tests._db import insert_user
+
+
+@pytest.fixture
+async def api(app_engine):
+    yield ApiRig()
+
+
+class ApiRig:
+    async def login(self):
+        return await insert_user(None)
+
+
+def api_settings():
+    return {}
+""",
+    "tests/_bidders.py": """from tests import _engine
+from tests._api import ApiRig
+
+
+async def live_drop(api):
+    return 1
+
+
+async def post_bid(api, drop_id):
+    return await api.client.post(f"/v1/drops/{drop_id}/bids")
+
+
+async def wait_closed():
+    await _engine.wait_until(1)
+""",
+    "tests/_engine.py": """TIMEOUT = 5
+
+
+async def wait_until(x):
+    return x < TIMEOUT
+
+
+def start():
+    return "/v1/health"
+""",
+    "tools/__init__.py": "",
+    "tools/dev_flags.py": """FLAG_KEYS = ("PAID",)
+
+
+async def set_flags(engine, flags, env="dev"):
+    assert set(flags) <= set(FLAG_KEYS)
+
+
+if __name__ == "__main__":
+    print(FLAG_KEYS)
+""",
+    "tools/seed.py": (
+        "from tools.dev_flags import set_flags\n\n\nasync def seed(e):\n    await set_flags(e, {})\n"
+    ),
+    "tests/ingress/conftest.py": (
+        "import pytest\n\nfrom tests._engine import start\n\n\n"
+        "@pytest.fixture\ndef edge():\n    return start()\n"
+    ),
+    "tests/smoke/conftest.py": (
+        "import pytest\n\nfrom tests._db import postgres_log\n\n\n@pytest.fixture(autouse=True)\n"
+        'def log_check():\n    yield\n    assert postgres_log() == ""\n'
+    ),
+    "app/modules/health/router.py": (
+        'from fastapi import APIRouter\nrouter = APIRouter()\n\n@router.get("/health")\n'
+        "async def health() -> None: ...\n"
+    ),
+    "tests/integration/test_users.py": (
+        "from tests._db import insert_user\n\n\nasync def test_a(conn):\n    await insert_user(conn)\n"
+    ),
+    "tests/integration/test_engine.py": "async def test_a(app_engine):\n    pass\n",
+    "tests/integration/test_paid.py": (
+        'import pytest\n\n\n@pytest.mark.usefixtures("paid_flags_on")\nasync def test_a(conn):\n    pass\n'
+    ),
+    "tests/integration/test_flag_keys.py": (
+        "from tools.dev_flags import FLAG_KEYS\n\n\ndef test_a():\n    assert FLAG_KEYS\n"
+    ),
+    "tests/integration/test_seeded.py": (
+        "from tools.seed import seed\n\n\nasync def test_a(conn):\n    await seed(conn)\n"
+    ),
+    "tests/integration/test_bid_http.py": (
+        "from tests._bidders import post_bid\n\n\nasync def test_a(api):\n    await post_bid(api, 1)\n"
+    ),
+    "tests/integration/test_close.py": (
+        "from tests._bidders import wait_closed\n\n\nasync def test_a():\n    await wait_closed()\n"
+    ),
+    "tests/integration/test_settings.py": (
+        "from tests._api import api_settings\n\n\ndef test_a():\n    assert api_settings() == {}\n"
+    ),
+    "tests/integration/test_alias.py": "from tests import _engine\n\n\ndef test_a():\n    _engine.start()\n",
+    "tests/integration/test_bare.py": "from tests import _engine\n\n\ndef test_a():\n    run(_engine)\n",
+    "tests/integration/test_star.py": "from tests._engine import *\n\n\ndef test_a():\n    start()\n",
+    "tests/ingress/test_edge.py": "def test_a(edge):\n    assert edge\n",
+    "tests/smoke/test_smoke.py": "def test_a():\n    pass\n",
+}
+B13E_IMPORTS: Mapping[str, frozenset[str]] = {
+    name: frozenset(deps)
+    for name, deps in {
+        "tests._db": {"tests._other"},
+        "tests._other": set(),
+        "tests._api": {"tests._db"},
+        "tests._bidders": {"tests._api", "tests._engine"},
+        "tests._engine": set(),
+        "tests.conftest": {"tests._api", "tests._db"},
+        "tests.ingress.conftest": {"tests._engine"},
+        "tests.smoke.conftest": {"tests._db"},
+        "tools.dev_flags": set(),
+        "tools.seed": {"tools.dev_flags"},
+        "tests.integration.test_users": {"tests._db"},
+        "tests.integration.test_engine": set(),
+        "tests.integration.test_paid": set(),
+        "tests.integration.test_flag_keys": {"tools.dev_flags"},
+        "tests.integration.test_seeded": {"tools.seed"},
+        "tests.integration.test_bid_http": {"tests._bidders"},
+        "tests.integration.test_close": {"tests._bidders"},
+        "tests.integration.test_settings": {"tests._api"},
+        "tests.integration.test_alias": {"tests._engine"},
+        "tests.integration.test_bare": {"tests._engine"},
+        "tests.integration.test_star": {"tests._engine"},
+        "tests.ingress.test_edge": set(),
+        "tests.smoke.test_smoke": set(),
+    }.items()
+}
+B13E_TREE = s.Tree(
+    imports=B13E_IMPORTS,
+    slow={path: 1 for path in B13E_SOURCES if path.rpartition("/")[2].startswith("test_")},
+    perf=(),
+    sources=B13E_SOURCES,
+)
+
+
+def edited(path: str, old: str, new: str, *, tree: s.Tree = B13E_TREE) -> s.Selection:
+    """`path` changed: its base had `old` where the head has `new`."""
+    after = tree.sources[path]
+    assert after.count(new) == 1, new
+    return s.select([path], tree, edits={path: s.Edit(before=after.replace(new, old), after=after)})
+
+
+def test_helper_function_selects_its_users_only() -> None:
+    """Criterion 1: `insert_user` changed: the test that imports it, and the tests that ask for `api` (its rig
+    calls it); not the other importers of `tests/_db.py` or `tests/_api.py`."""
+    chosen = edited("tests/_db.py", "VALUES (2)", "VALUES (1)")
+    assert chosen.files == {
+        "tests/integration/test_users.py": ["tests/_db.py: imports tests._db.insert_user (changed)"],
+        "tests/integration/test_bid_http.py": [
+            "tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._api.ApiRig → "
+            "tests._db.insert_user (changed)"
+        ],
+    }
+
+
+def test_helper_symbol_through_another_helper() -> None:
+    """Criterion 1: `_engine.wait_until` reaches `_bidders.wait_closed` (`from tests import _engine`, read by
+    attribute); a bare module name or a star import counts for the module as a whole."""
+    chosen = edited("tests/_engine.py", "return x <= TIMEOUT", "return x < TIMEOUT")
+    assert chosen.files == {
+        "tests/integration/test_close.py": [
+            "tests/_engine.py: imports tests._bidders.wait_closed → tests._engine.wait_until (changed)"
+        ],
+        "tests/integration/test_bare.py": ["tests/_engine.py: imports tests._engine, the module as a whole"],
+        "tests/integration/test_star.py": ["tests/_engine.py: imports tests._engine, the module as a whole"],
+    }
+
+
+def test_inline_conftest_fixture_reaches_its_tests() -> None:
+    """Criterion 1 and BACKLOG §4 (the conftest half): `_engine.start` reaches the ingress test through the
+    fixture its folder's conftest defines inline, and the test that reads it by attribute."""
+    chosen = edited("tests/_engine.py", 'return "/v1/health/"', 'return "/v1/health"')
+    assert chosen.files["tests/ingress/test_edge.py"] == [
+        "tests/_engine.py: asks for fixture edge (tests/ingress/conftest.py) → tests.ingress.conftest.edge → "
+        "tests._engine.start (changed)"
+    ]
+    assert chosen.files["tests/integration/test_alias.py"] == [
+        "tests/_engine.py: imports tests._engine.start (changed)"
+    ]
+    assert "tests/integration/test_close.py" not in chosen.files
+
+
+def test_helper_constant_selects_the_users_of_its_readers() -> None:
+    """Criterion 1: a module-level constant counts through the functions that read it."""
+    chosen = edited("tests/_engine.py", "TIMEOUT = 4", "TIMEOUT = 5")
+    assert chosen.files["tests/integration/test_close.py"] == [
+        "tests/_engine.py: imports tests._bidders.wait_closed → tests._engine.wait_until → "
+        "tests._engine.TIMEOUT (changed)"
+    ]
+    assert "tests/ingress/test_edge.py" not in chosen.files  # `start` doesn't read it
+
+
+def test_helper_change_outside_any_symbol_reaches_every_importer() -> None:
+    """Criterion 1: a top-level statement that binds no name: every user of the file and every importer, as
+    before B13e, with the reason."""
+    path = "tools/dev_flags.py"
+    chosen = edited(path, "    print(FLAG_KEYS, env)", "    print(FLAG_KEYS)")
+    assert chosen.files["tests/integration/test_flag_keys.py"] == [
+        f"{path}: a top-level statement outside any symbol changed, every user: imports "
+        "tools.dev_flags.FLAG_KEYS (changed)",
+        f"{path}: a top-level statement outside any symbol changed, every importer: imports tools.dev_flags",
+    ]
+    assert {"tests/integration/test_seeded.py", "tests/integration/test_paid.py"} <= set(chosen.files)
+
+
+def test_deleted_or_new_helper_reaches_every_importer() -> None:
+    """Criterion 1: a deleted helper (its importers would fail) and a new one count whole."""
+    path = "tests/_engine.py"
+    sources = {k: v for k, v in B13E_SOURCES.items() if k != path}
+    tree = s.Tree(imports=B13E_IMPORTS, slow=B13E_TREE.slow, perf=(), sources=sources)
+    gone = s.select([path], tree, edits={path: s.Edit(before=B13E_SOURCES[path], after=None)})
+    assert gone.files["tests/integration/test_alias.py"][0] == (
+        "tests/_engine.py: deleted, every user: imports tests._engine (changed)"
+    )
+    assert (
+        gone.files["tests/integration/test_bare.py"][0]
+        == "tests/_engine.py: deleted, every user: imports tests._engine (changed)"
+    )
+    assert {"tests/integration/test_close.py", "tests/ingress/test_edge.py"} <= set(gone.files)
+    new = s.select([path], B13E_TREE, edits={path: s.Edit(before=None, after=B13E_SOURCES[path])})
+    assert new.files["tests/integration/test_star.py"][0].startswith(
+        "tests/_engine.py: a new file, every user:"
+    )
+
+
+def test_decorator_change_counts() -> None:
+    chosen = edited(
+        "tests/_db.py",
+        '@pytest.fixture(scope="module")\nasync def app_engine',
+        "@pytest.fixture\nasync def app_engine",
+    )
+    assert set(chosen.files) == {"tests/integration/test_engine.py", "tests/integration/test_bid_http.py"}
+
+
+def test_comment_or_docstring_only_change_selects_nothing() -> None:
+    """D1: comments, blank lines, docstrings and moved code aren't code: no slow test, and it says so."""
+    path = "tests/_engine.py"
+    after = B13E_SOURCES[path]
+    before = '"""The engine helpers."""\n# a comment\n' + after.replace(
+        "def start():\n", 'def start():\n    """Start it."""\n\n'
+    ).replace('    return "/v1/health"\n', '    return "/v1/health"  # the route\n')
+    moved = after.replace("TIMEOUT = 5\n", "") + "\n\nTIMEOUT = 5\n"
+    for base in (before, moved):
+        chosen = s.select([path], B13E_TREE, edits={path: s.Edit(before=base, after=after)})
+        assert chosen.files == {}
+        assert chosen.nothing == [path]
+        assert chosen.notes == [f"{path}: no code change (comments, blank lines, docstrings or moved code)"]
+
+
+def test_import_line_selects_the_readers_of_its_names() -> None:
+    """D1: an import counts for the names it binds: `insert_user` from elsewhere reaches `ApiRig`, `api`."""
+    chosen = edited(
+        "tests/_api.py", "from tests._other import insert_user", "from tests._db import insert_user"
+    )
+    assert chosen.files == {
+        "tests/integration/test_bid_http.py": [
+            "tests/_api.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._api.ApiRig → "
+            "tests._api.insert_user (changed)"
+        ]
+    }  # not test_settings: `api_settings` reads none of it
+
+
+def test_usefixtures_and_autouse_count() -> None:
+    """Lead risk 1: a fixture named in `usefixtures("…")`, and a conftest's autouse fixture, are uses."""
+    paid = edited(
+        "tests/_db.py", "    await set_flags(urls, dict(flags))", "    await set_flags(urls, flags)"
+    )
+    assert paid.files["tests/integration/test_paid.py"] == [
+        "tests/_db.py: asks for fixture paid_flags_on (tests/conftest.py) → tests._db.paid_flags_on → "
+        "tests._db.set_test_flags (changed)"
+    ]
+    log = edited("tests/_db.py", "    return _PG[-1]", "    return _PG[0]")
+    assert log.files == {
+        "tests/smoke/test_smoke.py": [
+            "tests/_db.py: autouse fixture log_check (tests/smoke/conftest.py) → "
+            "tests.smoke.conftest.log_check → tests._db.postgres_log (changed)"
+        ]
+    }
+
+
+def test_fixture_parameters_link_fixtures() -> None:
+    """Lead risk 4: `app_engine` asks for `clean_db` only by its parameter (pytest links them by name)."""
+    chosen = edited(
+        "tests/_db.py",
+        "    await admin_truncate(db_urls)\n    yield 1",
+        "    await admin_truncate(db_urls)\n    yield db_urls",
+    )
+    assert chosen.files["tests/integration/test_engine.py"] == [
+        "tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → "
+        "tests._db.clean_db (changed)"
+    ]
+    assert "tests/integration/test_users.py" not in chosen.files
+
+
+def test_module_state_writer_reaches_its_readers() -> None:
+    """Lead risk 5: `pg_url` fills `_PG`, which `postgres_log` reads: a change to the writer counts for the
+    state, so for its readers."""
+    assert s.changed_symbols(
+        "tests._db",
+        s.Edit(
+            before=B13E_SOURCES["tests/_db.py"].replace('_PG.append("url")', '_PG.append("u")'),
+            after=B13E_SOURCES["tests/_db.py"],
+        ),
+    ) == (frozenset({"pg_url", "_PG"}), "")
+    chosen = edited("tests/_db.py", '_PG.append("u")', '_PG.append("url")')
+    assert chosen.files == {
+        "tests/smoke/test_smoke.py": [
+            "tests/_db.py: autouse fixture log_check (tests/smoke/conftest.py) → "
+            "tests.smoke.conftest.log_check → tests._db.postgres_log → tests._db._PG (changed)"
+        ]
+    }
+
+
+def test_function_local_import_selects_the_function_users() -> None:
+    """Criterion 2: `tools/dev_flags.py`'s `set_flags`, imported inside `set_test_flags`: the tests on that
+    function and the fixture built on it, and `tools/seed.py`'s users; not every importer of `tests/_db.py`,
+    nor the test that imports only `FLAG_KEYS`."""
+    path = "tools/dev_flags.py"
+    chosen = edited(path, "    assert set(flags) < set(FLAG_KEYS)", "    assert set(flags) <= set(FLAG_KEYS)")
+    assert set(chosen.files) == {"tests/integration/test_paid.py", "tests/integration/test_seeded.py"}
+    assert chosen.files["tests/integration/test_paid.py"] == [
+        f"{path}: asks for fixture paid_flags_on (tests/conftest.py) → tests._db.paid_flags_on → "
+        "tests._db.set_test_flags → tools.dev_flags.set_flags (changed)"
+    ]
+    assert chosen.files["tests/integration/test_seeded.py"] == [
+        f"{path}: imports tools.seed.seed → tools.dev_flags.set_flags (changed)"
+    ]
+    keys = edited(path, 'FLAG_KEYS = ("PAID", "TOPUP")', 'FLAG_KEYS = ("PAID",)')
+    assert set(keys.files) == {
+        "tests/integration/test_flag_keys.py",
+        "tests/integration/test_paid.py",
+        "tests/integration/test_seeded.py",
+    }
+
+
+def test_without_an_edit_a_helper_keeps_file_reach() -> None:
+    """`select` without `edits` (or a path not in them) reads the file whole, as before B13e."""
+    chosen = s.select(["tests/_api.py"], B13E_TREE)
+    assert chosen.files["tests/integration/test_settings.py"] == ["tests/_api.py: imports tests._api"]
+    assert chosen.files["tests/integration/test_close.py"] == ["tests/_api.py: through tests._bidders"]
+
+
+def test_changed_symbols_reads_the_code_not_the_text() -> None:
+    before = "import a\nfrom b import c, d\n\n\n@deco\ndef f():\n    '''Doc.'''\n    return c\n\nX = 1\n"
+    assert s.changed_symbols("tests._x", s.Edit(before, before.replace("'''Doc.'''", "'''Other.'''"))) == (
+        frozenset(),
+        "",
+    )
+    assert s.changed_symbols("tests._x", s.Edit(before, before.replace("c, d", "c, e"))) == (
+        frozenset({"d", "e"}),
+        "",
+    )
+    assert s.changed_symbols("tests._x", s.Edit(before, before.replace("@deco", "@other"))) == (
+        frozenset({"f"}),
+        "",
+    )
+    assert s.changed_symbols("tests._x", s.Edit(before, before + "run()\n")) == (
+        None,
+        "a top-level statement outside any symbol changed",
+    )
+    assert s.changed_symbols("tests._x", s.Edit(before, "def (")) == (None, "it doesn't parse")
+
+
+def test_route_rule_through_an_inline_conftest_fixture() -> None:
+    """BACKLOG §4 (the conftest half): the route rule reads a conftest's inline fixture and what it calls."""
+    path = "app/modules/health/router.py"
+    tree = s.Tree(
+        imports={**B13E_IMPORTS, "app.modules.health.router": frozenset()},
+        slow=B13E_TREE.slow,
+        perf=(),
+        sources=B13E_SOURCES,
+    )
+    chosen = s.select([path], tree)
+    assert chosen.files["tests/ingress/test_edge.py"] == [
+        f"{path}: calls /v1/health through tests.ingress.conftest.edge"
+    ]
+    assert chosen.files["tests/integration/test_alias.py"] == [
+        f"{path}: calls /v1/health through tests._engine.start"
+    ]
+    assert chosen.files["tests/integration/test_bare.py"] == [
+        f"{path}: calls /v1/health through tests._engine"
+    ]
+
+
+def test_edits_of_reads_both_versions(tmp_path: Path) -> None:
+    """`edits_of`: a changed helper's or `tools/` file's source at the merge base and in the working tree, or
+    both ends of a range; a file that isn't there is None. Other paths aren't read."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tests" / "_a.py").write_text("A = 1\n")
+    (tmp_path / "tools" / "gone.py").write_text("G = 1\n")
+    (tmp_path / "tests" / "test_x.py").write_text("X = 1\n")
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    _git(tmp_path, "switch", "-q", "-c", "task")
+    (tmp_path / "tests" / "_a.py").write_text("A = 2\n")
+    (tmp_path / "tools" / "gone.py").unlink()
+    (tmp_path / "tools" / "new.py").write_text("N = 1\n")
+    paths = ["tests/_a.py", "tests/test_x.py", "tools/gone.py", "tools/new.py", "docs/x.md"]
+    assert s.edits_of(paths, cwd=tmp_path) == {
+        "tests/_a.py": s.Edit("A = 1\n", "A = 2\n"),
+        "tools/gone.py": s.Edit("G = 1\n", None),
+        "tools/new.py": s.Edit(None, "N = 1\n"),
+    }
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "task")
+    assert s.edits_of(paths, diff="main..task", cwd=tmp_path) == s.edits_of(paths, cwd=tmp_path)
+
+
+def test_docstring_states_the_symbol_rule() -> None:
+    """Criterion 6."""
+    text = " ".join((s.__doc__ or "").split()).lower()
+    assert "by symbol" in text
+    assert "a change outside any symbol" in text
+    assert "no code change" in text
