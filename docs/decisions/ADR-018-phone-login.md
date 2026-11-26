@@ -1,7 +1,8 @@
 # ADR-018 — Phone login: the account is a phone number proved by an SMS code
 
 Nov 26, 2026 · B17a (V2 joint plan O8, O9, O10, O11, O34, O35, P4; the owner, 25 Nov 2026; B17 plan D4) · Status:
-accepted, built by B16 (login), B16a (demo money) and B16b (the AfroMessage adapter); B16 updates it as it builds
+accepted, built by B16 (the code: done, 0.13.3, see "As built"), B16c (sign-up and handles), B16a (demo money)
+and B16b (the AfroMessage adapter); each updates it as it builds
 
 ## Context
 Today the only way in is a telebirr auth code (TDD §2.1 "Login (no OTP, no password)"; PRD §1.1 replaced v1's
@@ -83,3 +84,44 @@ Contract 0.13.0 (B17) holds the shapes: `POST /auth/otp/request`, `/auth/otp/ver
 - **A replay that returns the stored session** (the usual Idempotency rule): it would keep a live secret in the
   append-only key tables. Minting stores none, and revoking the first family makes a stolen replay visible: the
   first holder is logged out.
+
+## As built · 26 Nov 2026 (B16, contract 0.13.3): signing in with a code
+B16 was split at its plan gate (the owner, 26 Nov 2026): **B16** serves the code (`POST /auth/otp/request`,
+`/auth/otp/verify`, `/auth/logout`); **B16c** serves sign-up, the handle rules, `/handles/*`, `PATCH /me/handle`,
+the admin session revoke and `/config` `flags.otpLogin` true. What B16 built, Decision by Decision:
+- **1, the owner's interim readings (accepted 26 Nov 2026, until phase 2):** a telebirr login matches on
+  `telebirr_open_id` only, never on `msisdn`; if telebirr's number belongs to another account, a new telebirr
+  account or a changed number answers 403 `FORBIDDEN` and nothing is written. The telebirr mock's sign-in is served
+  only by `dev` and `test` builds (`Settings.mock_login_served`; staging answers 404), whatever `OTP_LOGIN_ENABLED`
+  says. **The other direction** (not written above; the owner's reading): a right code for a number an account made
+  by telebirr holds signs in to that account, since the account is the number. The real age check covers the
+  accounts that only ticked (8), and a recycled number's two effects stand until phase 2 (Consequences).
+- **2, the route of the code SMS:** the plain code goes from the request straight to `SmsPort`, after the
+  commit (no network inside a transaction), never into the outbox, a notice or a job. A send that fails answers
+  503: a second transaction lifts the resend wait and uncounts it, and the code stays live (it may still arrive).
+  So a failed code SMS is retried by the user's resend, never by the worker; B16b's adapter may retry inside
+  `send_sms`. The API process wires the adapter (`AppResources.sms`, `build_sms`).
+- **3, the code:** `otp_numbers` (migration 0014), one row per number, keyed by an HMAC of the E.164 number:
+  no plain number is stored for someone who never signed up. The code is stored as an HMAC bound to the number,
+  with `AUTH_HASH_SECRET` (the secret store outside dev and test; a dump alone gives nothing back). The 3rd wrong
+  try in a row locks the number and voids the code; tries carry across new codes, reset on a right code and are
+  forgotten a day after the last one. A verify takes the number's row `FOR UPDATE NOWAIT`: a parallel check
+  answers 503 at once, so racing guesses can't each see the same count. **The caps** keep the spec's 5 codes an
+  hour and 10 a day **per number and client network** (an IPv4 address or an IPv6 /64), rolling, plus 20 a day
+  per number whatever the network (the SMS bill): a stranger on another network can't spend the owner's codes.
+  Residual: a stranger behind the owner's own carrier-NAT address shares the owner's count. Per client IP:
+  request, verify and logout (settings, built in the auth module). **INVALID_CODE vs CODE_EXPIRED** tells a caller
+  whether a live code exists for a number (someone asked in the last 5 minutes), never whether it has an account,
+  and learning it costs a counted try.
+- **4, the sign-up token:** issued by verify (32 random bytes, an HMAC stored, bound to the number, 15 minutes,
+  `signup_tokens`). The table keeps the plain `msisdn` until the row is deleted at expiry, because sign-up
+  (B16c) creates the account with it.
+- **5, the replay:** verify's replay state (an HMAC of the key and number, another of the key, number and
+  code, the window's end and what it minted) lives on the number's row and is cleared when the window ends; the
+  worker's `purge_auth_secrets` deletes expired replay state, dead codes, idle rows, sends older than 24 h and
+  spent sign-up tokens every minute. A replay revokes the first family with the new reason `REPLAYED`. **The same
+  key with another code is 422 and counts as a wrong try.** **The key must be a UUIDv4** on verify (B16c: sign-up
+  too): it is half a credential there, and a client following the contract already sends one.
+- **6:** `REFRESH_TOKEN_TTL_S` 30 days, `SESSION_MAX_AGE_S` 90 days; `users.locale` defaults to `en`.
+- **9:** `users.msisdn` is unique, `telebirr_open_id` and `display_name` nullable (`users_msisdn_uq`,
+  `users_handle_lower_uq` for B16c's handles).
