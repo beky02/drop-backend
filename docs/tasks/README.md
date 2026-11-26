@@ -26,8 +26,8 @@ order, add a line under "Owner's notes" and the agent follows it.
 
 Updated 26 Nov 2026, main `abbbabd`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
 
-- **In flight:** [B18a](B18a/spec.md) — finished, no BLOCKER or MAJOR; `make perf AB=main` not run: your perf answer,
-  then your merge. [B17a](B17a/spec.md) — its worktree (records at `5215ea6`); /pm merges it after B18a.
+- **In flight:** [B17a](B17a/spec.md) — ready at `1059f4d` in its worktree; /pm merges it after B18a. (B18a merged at
+  your word without `make perf AB=main`, which is owed: BACKLOG §3.)
 - **Next:** [B13d](B13d/spec.md) — `make gate`: a new migration runs its tables' modules' slow tests, not all ~1,880
   (M, ~1.5–2 h + a short gate). Your "Yes, narrow it" (26 Nov 2026, to /pm): before B16's migration runs them all.
 - **Then:** M1 [B16](B16/spec.md) phone login (after B17a, B13d) → [B16a](B16a/spec.md) → [B16b](B16b/spec.md); M2
