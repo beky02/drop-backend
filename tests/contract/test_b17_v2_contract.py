@@ -65,33 +65,27 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C1": [_here(_op("/config", "get")), _here((*S, "Config"))],  # built by B18 (0.13.1)
     "C2": [_here(_op("/auth/otp/request", "post"))],  # built by B16 (0.13.3)
     "C3": [_here(_op("/auth/otp/verify", "post")), _here((*S, "OtpVerifyResult"))],  # B16 (0.13.3)
-    "C4": [_new(_op("/auth/signup", "post"), "B16c")],  # B16's split (0.13.3): B16c
-    "C5": [_new(_op("/handles/check", "get"), "B16c")],
+    "C4": [_here(_op("/auth/signup", "post"))],  # built by B16c (0.13.4)
+    "C5": [_here(_op("/handles/check", "get"))],  # B16c (0.13.4)
     "C6": [
-        _new(_op("/handles/suggest", "get"), "B16c"),
+        _here(_op("/handles/suggest", "get")),  # B16c (0.13.4)
         ("openapi", ("components", "securitySchemes", "signupToken"), "here", None),
     ],
-    "C7": [_new(_op("/me/handle", "patch"), "B16c")],
+    "C7": [_new(_op("/me/handle", "patch"), "B16d")],  # B16c's split (0.13.4): B16d
     "C8": [_here(_op("/auth/logout", "post"))],  # built by B16 (0.13.3)
-    "C9": [_new(_op("/admin/users/{userId}/sessions/revoke", "post"), "B16c")],
+    "C9": [_new(_op("/admin/users/{userId}/sessions/revoke", "post"), "B16d")],
     "C10": [
         _new(_op("/admin/users/search", "post"), "B16a"),
         _new(_op("/admin/users/{userId}/test-credit", "post"), "B16a"),
     ],
     "C11": [
-        *_codes(
-            "B16c",
-            "SIGNUP_TOKEN_INVALID",
-            "HANDLE_TAKEN",
-            "HANDLE_INVALID",
-            "HANDLE_CHANGE_TOO_SOON",
-            "HANDLE_LOCKED_LIVE",
-        ),
+        *_codes(None, "SIGNUP_TOKEN_INVALID", "HANDLE_TAKEN", "HANDLE_INVALID"),  # B16c (0.13.4)
+        *_codes("B16d", "HANDLE_CHANGE_TOO_SOON", "HANDLE_LOCKED_LIVE"),
         *_codes(None, "CHANNEL_UNAVAILABLE", "OTP_LOCKED", "INVALID_CODE", "CODE_EXPIRED"),  # B16 (0.13.3)
         *[_here(_prop("Problem", f)) for f in ("triesLeft", "lockedUntil")],  # B16 (0.13.3)
-        _new(_prop("Problem", "nextChangeAt"), "B16c"),
+        _new(_prop("Problem", "nextChangeAt"), "B16d"),
         *[
-            ("openapi", (*_prop("Problem", "reason"), v), "value", "B16c")
+            ("openapi", (*_prop("Problem", "reason"), v), "value", None)  # B16c (0.13.4)
             for v in ("TOO_SHORT", "TOO_LONG", "BAD_CHARACTERS", "MIXED_SCRIPTS", "NOT_ALLOWED")
         ],
         ("openapi", (*_prop("Problem", "reason"), "PHONE_INVALID"), "value", None),  # B16 (0.13.3)
@@ -326,6 +320,11 @@ def test_item_is_in_the_contract(item: str, contract_full: Doc, ws_schema_full: 
 def test_no_b16_mark_left() -> None:
     """B16 (0.13.3) built its part and retagged the rest B16c: no mark of either file names B16 any more."""
     assert "B16" not in {mark.task for mark in all_marks()}
+
+
+def test_no_b16c_mark_left() -> None:
+    """B16c (0.13.4) built its part and retagged the rename and the revoke B16d: no mark names B16c."""
+    assert "B16c" not in {mark.task for mark in all_marks()}
 
 
 def test_deprecations_are_marked_deprecated(contract_full: Doc) -> None:
