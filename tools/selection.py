@@ -69,12 +69,15 @@ MIGRATIONS: Final = "migrations/versions/*.py"
 # every file that runs the migrations itself.
 MIGRATION_TESTS: Final = ("tests/integration/test_db_roles.py",)
 RUNS_MIGRATIONS: Final = re.compile(r"\balembic_config\b|^from alembic import", re.MULTILINE)
-# B13d D2 (the owner, 26 Nov 2026): a new migration touching one of these runs every perf test. The bid's and
-# the join's transaction (CLAUDE.md rule 3's lock order, the idempotency answer, the outbox, the flags its
-# triggers read), the webhook's tables and the engine close's.
+# B13d D2 (the owner, 26 Nov 2026): a migration touching one of these runs every perf test: the tables the
+# timed paths use. The bid's and the join's transaction (CLAUDE.md rule 3's lock order, the bidder's handle,
+# the idempotency answer, the outbox, the flags its triggers read), the engine close's (the drop lock holds
+# its product FOR SHARE; its audit row), the gateway's session sweep, and the webhook's. A unit test holds
+# every table the perf paths' code names to this or `NOT_TIMED` (review M1).
 BID_TABLES: Final = frozenset(
     {
         "drops",
+        "products",
         "registrations",
         "wallets",
         "spend_counters",
@@ -82,16 +85,26 @@ BID_TABLES: Final = frozenset(
         "ledger_entries",
         "bids",
         "bid_attempts",
+        "users",
         "idempotency_keys",
         "idempotency_claims",
         "outbox",
         "feature_flags",
+        "awards",
+        "audit_log",
+        "auth_sessions",
         "webhook_messages",
         "payment_events",
         "topup_orders",
-        "awards",
+        "finance_cases",
+        "settlement_items",
     }
 )
+NOT_TIMED: Final = {  # named by a perf path module's code, outside its timed paths
+    "admin_idempotency_keys": "the admin routes' replay store (app/shared/idempotency.py)",
+    "deployment": "read when a process starts (app/shared/db.py); its trigger on ledger_entries is a link",
+    "refresh_tokens": "the auth refresh route (the gateway imports auth for its session sweep)",
+}
 FOLDERS: Final = (  # (changed path glob, test folder)
     ("contracts/*", "tests/contract/"),
     ("infra/deploy/*", "tests/ingress/"),
@@ -419,6 +432,7 @@ def naming_reasons(
     tree: Tree,
     verb: str,
     text: Callable[[str], str] = lambda source: source,
+    own: Callable[[str], str] | None = None,
 ) -> dict[str, str]:
     """Test file -> `<verb> <the first pattern's name it matches>`: in its own `text`, or in that of a helper
     function or class it imports or asks for as a conftest's fixture (or one those name, through helpers). The
@@ -431,6 +445,7 @@ def naming_reasons(
             for name, value in helper_symbols(module, source).items():
                 symbols[(module, name)] = value
     fixtures = _conftest_fixtures(tree)
+    own_text = own or text
     route_of = {symbol: _first_route(text(body), patterns) for symbol, (body, _) in symbols.items()}
     grew = True
     while grew:  # a symbol that names one that names the route names it too
@@ -448,7 +463,7 @@ def naming_reasons(
     found: dict[str, str] = {}
     for path in _test_files(tree):
         source = tree.sources.get(path, "")
-        if route := _first_route(text(source), patterns):
+        if route := _first_route(own_text(source), patterns):
             found[path] = f"{verb} {route}"
             continue
         asked = _parameters(source) if source else set()
@@ -474,11 +489,12 @@ def _conftest_fixtures(tree: Tree) -> list[tuple[str, str, Symbol]]:
 # ---------------------------------------------------------------- tables (B13d)
 _HOLE: Final = "\x00"  # a computed part of a string: `\x00<its index>\x00`
 _NAME: Final = r'(?:public\.)?"?(?:[A-Za-z0-9_]|\x00\d+\x00)+"?'
+# a list of names; an alias only before a comma (`FROM a x, b y`), so a keyword is never taken for one
+_LIST: Final = rf"({_NAME}(?:(?:\s+(?:AS\s+)?[A-Za-z_]\w*)?\s*,\s*{_NAME})*)"
 _AT_TABLE: Final = re.compile(  # where SQL names a table
     r"\b(?:CREATE\s+(?:UNLOGGED\s+)?TABLE(?:\s+IF\s+NOT\s+EXISTS)?|ALTER\s+TABLE(?:\s+IF\s+EXISTS)?"
-    r"|DROP\s+TABLE(?:\s+IF\s+EXISTS)?|INSERT\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?|REFERENCES"
-    r"|FROM|JOIN|ON(?:\s+TABLE)?|RENAME\s+TO|LOCK(?:\s+TABLE)?)\s+(?:ONLY\s+)?"
-    rf"({_NAME}(?:\s*,\s*{_NAME})*)",
+    r"|DROP\s+TABLE(?:\s+IF\s+EXISTS)?|INSERT\s+INTO|MERGE\s+INTO|UPDATE|DELETE\s+FROM|TRUNCATE(?:\s+TABLE)?"
+    r"|REFERENCES|FROM|JOIN|USING|ON(?:\s+TABLE)?|RENAME\s+TO|LOCK(?:\s+TABLE)?)\s+(?:ONLY\s+)?" + _LIST,
     re.IGNORECASE,
 )
 _CREATED: Final = re.compile(
@@ -487,22 +503,37 @@ _CREATED: Final = re.compile(
     re.IGNORECASE,
 )
 _FUNCTION: Final = re.compile(  # a function and its body (`$$ … $$` or `$tag$ … $tag$`)
-    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?(\w+)\s*\(.*?\$(\w*)\$(.*?)\$\2\$",
+    rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+({_NAME})\s*\(.*?\$(\w*)\$(.*?)\$\2\$",
     re.IGNORECASE | re.DOTALL,
 )
 _FUNCTION_CHANGED: Final = re.compile(
-    r"\b(?:CREATE(?:\s+OR\s+REPLACE)?|DROP|ALTER)\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?(?:public\.)?(\w+)",
+    rf"\b(?:CREATE(?:\s+OR\s+REPLACE)?|DROP|ALTER)\s+FUNCTION\s+(?:IF\s+EXISTS\s+)?({_NAME})",
     re.IGNORECASE,
 )
 _TRIGGER: Final = re.compile(  # a trigger's table and the function it runs
     rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\s+.*?\bON\s+({_NAME})\s"
-    r".*?\bEXECUTE\s+(?:FUNCTION|PROCEDURE)\s+(?:public\.)?(\w+)",
+    rf".*?\bEXECUTE\s+(?:FUNCTION|PROCEDURE)\s+({_NAME})",
     re.IGNORECASE | re.DOTALL,
 )
+_GLOBAL: Final = re.compile(  # a statement that reaches past any one table: it can't be told (review M5)
+    r"(?:^|;)\s*(?:ALTER\s+(?:ROLE|USER|GROUP|DATABASE|SYSTEM|DEFAULT\s+PRIVILEGES|TYPE|DOMAIN|EXTENSION"
+    r"|SCHEMA|SEQUENCE|POLICY|VIEW)|CREATE\s+(?:OR\s+REPLACE\s+)?(?:EXTENSION|TYPE|DOMAIN|ROLE|USER|GROUP"
+    r"|SCHEMA|SEQUENCE|COLLATION|CAST|POLICY|RULE|VIEW|MATERIALIZED\s+VIEW)|DROP\s+(?:EXTENSION|TYPE|DOMAIN"
+    r"|ROLE|USER|GROUP|SCHEMA|SEQUENCE|POLICY|RULE|VIEW|MATERIALIZED\s+VIEW)|(?:GRANT|REVOKE)\b[^;]*?\bON\s+"
+    r"(?:SCHEMA|DATABASE|ALL\s+(?:TABLES|SEQUENCES|FUNCTIONS|ROUTINES)))\b"
+    r"|\bEXECUTE\s+(?!FUNCTION\b|PROCEDURE\b|ON\b)",  # dynamic SQL in a DO block or a function
+    re.IGNORECASE | re.MULTILINE,
+)
+_SQL: Final = re.compile(  # a string that is a statement (prose with a hole after "from" is not)
+    r"^\s*\(?\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|LOCK|MERGE|COPY)\b",
+    re.IGNORECASE,
+)
+_GRANT: Final = re.compile(r"^\s*(?:GRANT|REVOKE)\b", re.IGNORECASE)
 _OP_SQL: Final = frozenset({"execute"})  # its SQL is a string, read with the others
 _OP_NO_TABLE: Final = frozenset({"get_bind", "get_context", "f", "inline_literal", "run_async", "invoke"})
 _OP_NEW_TABLE: Final = {"create_table": 0, "rename_table": 1}  # the argument that names a new table
 _COPIES: Final = frozenset({"tuple", "list", "sorted", "set", "frozenset", "reversed"})
+_HOLES: Final = re.compile(f"{_HOLE}(\\d+){_HOLE}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -637,7 +668,7 @@ def _spellings(name: str, found: Strings) -> set[str] | None:
     in it can't be told."""
     name = name.strip('"')
     name = name[len("public.") :] if name.lower().startswith("public.") else name
-    holes = re.findall(f"{_HOLE}(\\d+){_HOLE}", name)
+    holes = _HOLES.findall(name)
     if not holes:
         return {name.lower()}
     if len(holes) > 1:
@@ -645,36 +676,47 @@ def _spellings(name: str, found: Strings) -> set[str] | None:
     values = _values(found.holes[int(holes[0])], found)
     if values is None:
         return None
-    before, _, after = re.sub(f"{_HOLE}\\d+{_HOLE}", _HOLE, name).partition(_HOLE)
+    before, _, after = _HOLES.sub(_HOLE, name).partition(_HOLE)
     return {f"{before}{value}{after}".lower() for value in values}
 
 
+def _shown(text: str) -> str:
+    return " ".join(_HOLES.sub("{…}", text).split())[:60]
+
+
 def _names_at(pattern: re.Pattern[str], text: str, found: Strings) -> tuple[set[str], list[str]]:
-    """Every name `pattern`'s groups catch in `text`, and the ones that can't be told."""
+    """Every name `pattern`'s groups catch in `text` (a list's aliases dropped), and the ones that can't be
+    told."""
     names: set[str] = set()
     unread: list[str] = []
     for match in pattern.finditer(text):
         for group in match.groups():
-            for name in re.split(r"\s*,\s*", group or ""):
-                if not name:
+            for piece in re.split(r"\s*,\s*", group or ""):
+                if not piece.split():
                     continue
-                spelled = _spellings(name, found)
+                spelled = _spellings(piece.split()[0], found)
                 if spelled is None:
-                    unread.append(" ".join(re.sub(f"{_HOLE}\\d+{_HOLE}", "{…}", match.group(0)).split())[:60])
+                    unread.append(_shown(match.group(0)))
                 else:
                     names |= spelled
     return names, unread
 
 
 def _op_strings(args: Sequence[ast.expr], found: Strings) -> set[str]:
-    """Every string an `op.*` helper's arguments hold or name (`sa.Column("x")`, a module constant)."""
+    """Every string an `op.*` helper's arguments hold or name (`sa.Column("x")`, a module constant), and the
+    table of a dotted one (`sa.ForeignKey("users.id")`: review M3)."""
     out: set[str] = set()
     for arg in args:
         for node in ast.walk(arg):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                out.add(node.value.lower())
+                values = {node.value}
             elif isinstance(node, ast.Name):
-                out |= {v.lower() for v in _values(node, found) or set()}
+                values = _values(node, found) or set()
+            else:
+                continue
+            for value in values:
+                value = value.lower().removeprefix("public.")
+                out |= {value, value.split(".")[0]}
     return out
 
 
@@ -705,7 +747,8 @@ class TableRead:
 
 
 def migration_tables(source: str, known: set[str]) -> TableRead:
-    """The tables a migration touches, from its SQL strings and its `op.*` helpers (not its prose)."""
+    """The tables a migration touches, from its SQL strings and its `op.*` helpers (not its prose). A
+    statement past any one table (a role, a type, a schema's grants, dynamic SQL) can't be told."""
     found = strings(source)
     names: set[str] = set()
     unread: list[str] = []
@@ -714,7 +757,10 @@ def migration_tables(source: str, known: set[str]) -> TableRead:
         read, cannot = _names_at(_AT_TABLE, text, found)
         names |= read
         unread += cannot
-        functions |= {m.lower() for m in _FUNCTION_CHANGED.findall(text)}
+        unread += [_shown(text[m.start() :].lstrip(";")) for m in _GLOBAL.finditer(text)]
+        changed, cannot = _names_at(_FUNCTION_CHANGED, text, found)
+        functions |= changed
+        unread += cannot
     for helper, args in found.op_calls:
         if helper in _OP_SQL or helper in _OP_NO_TABLE:
             continue
@@ -726,25 +772,39 @@ def migration_tables(source: str, known: set[str]) -> TableRead:
 
 
 def trigger_links(tree: Tree) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
-    """From every migration in the tree: (a table -> the tables whose trigger functions read it, a function ->
-    the tables its triggers are on). One level: what a trigger's own writes fire isn't followed."""
+    """From every migration in the tree: (a table -> the tables whose functions read it, a function -> the
+    tables whose DDL calls it: a trigger's `ON t`, a CHECK in `CREATE TABLE t`). One level: what a trigger's
+    own writes fire isn't followed."""
     known = known_tables(tree)
     reads: dict[str, set[str]] = {}
-    guards: dict[str, set[str]] = {}
+    uses: dict[str, set[str]] = {}
+    texts: list[tuple[str, Strings]] = []
     for source in _migration_sources(tree).values():
         found = strings(source)
         for text in found.texts:
+            texts.append((text, found))
             for match in _FUNCTION.finditer(text):
                 body = _names_at(_AT_TABLE, match.group(3), found)[0] & known
-                reads.setdefault(match.group(1).lower(), set()).update(body)
-            for match in _TRIGGER.finditer(text):
-                tables = _spellings(match.group(1), found) or set()
-                guards.setdefault(match.group(2).lower(), set()).update(tables & known)
+                for name in _spellings(match.group(1), found) or set():
+                    reads.setdefault(name, set()).update(body)
+    for text, found in texts:
+        if _GRANT.match(text):
+            continue
+        defined = {n for m in _FUNCTION.finditer(text) for n in _spellings(m.group(1), found) or set()}
+        named: set[str] | None = None
+        for function in sorted(reads.keys() - defined):
+            if re.search(rf"\b{re.escape(function)}\s*\(", text, re.IGNORECASE):
+                named = _names_at(_AT_TABLE, text, found)[0] & known if named is None else named
+                uses.setdefault(function, set()).update(named)
+        for match in _TRIGGER.finditer(text):
+            tables = _spellings(match.group(1), found) or set()
+            for function in _spellings(match.group(2), found) or set():
+                uses.setdefault(function, set()).update(tables & known)
     links: dict[str, set[str]] = {}
     for function, tables in reads.items():
         for table in tables:
-            links.setdefault(table, set()).update(guards.get(function, set()) - {table})
-    return links, guards
+            links.setdefault(table, set()).update(uses.get(function, set()) - {table})
+    return links, uses
 
 
 def code_owner(path: str) -> str:
@@ -756,8 +816,8 @@ def code_owner(path: str) -> str:
 
 def table_owners(tables: Iterable[str], tree: Tree) -> dict[str, set[str]]:
     """Owner (a module folder, or a file outside the modules: `app/shared/…`, `tools/dev_flags.py`) -> the
-    tables its SQL names, worked out from the sources (B13d D1). A name it computes and can't tell counts as
-    every table."""
+    tables its SQL names, worked out from the sources (B13d D1). A statement whose table it computes and can't
+    tell counts as every table (prose with a hole doesn't: review M7)."""
     wanted = set(tables)
     owners: dict[str, set[str]] = {}
     for path, source in sorted(tree.sources.items()):
@@ -767,29 +827,46 @@ def table_owners(tables: Iterable[str], tree: Tree) -> dict[str, set[str]]:
         named: set[str] = set()
         for text in found.texts:
             read, unread = _names_at(_AT_TABLE, text, found)
-            named |= wanted if unread else read & wanted
+            named |= wanted if unread and _SQL.match(text) else read & wanted
         if named:
             owners.setdefault(code_owner(path), set()).update(named)
     return owners
 
 
-def sql_text(source: str) -> str:
-    """A file's (or a helper symbol's) strings, without its docstrings and comments: what its SQL says."""
+def importing_units(module: str, tree: Tree) -> set[str]:
+    """The modules (`app.modules.<m>`) with a file that imports `module` directly."""
+    return {
+        unit
+        for name, deps in tree.imports.items()
+        if module in deps and (unit := app_module(name)) is not None
+    }
+
+
+def _tables_named(source: str, wanted: set[str], *, whole_file: bool) -> str:
+    """The tables of `wanted` a test file's (or a helper symbol's) SQL names, one per line: computed names
+    resolved from the file; in a whole file, a statement whose table it can't tell names every one."""
     try:
-        return "\n".join(strings(source).texts)
+        found = strings(source)
     except SyntaxError:
-        return source
-
-
-def table_pattern(table: str) -> re.Pattern[str]:
-    keyword = r"INSERT\s+INTO|UPDATE|DELETE\s+FROM|FROM|JOIN|TABLE|ON|REFERENCES|TRUNCATE"
-    return re.compile(rf"\b(?:{keyword})\s+(?:ONLY\s+)?(?:public\.)?\"?{re.escape(table)}\b", re.IGNORECASE)
+        return ""
+    named: set[str] = set()
+    for text in found.texts:
+        read, unread = _names_at(_AT_TABLE, text, found)
+        named |= wanted if unread and whole_file and _SQL.match(text) else read & wanted
+    return "\n".join(sorted(named))
 
 
 def table_reasons(tables: Iterable[str], tree: Tree) -> dict[str, str]:
     """Test file -> a table it names in its SQL: its own, or a helper function's it uses (B13d D5)."""
-    patterns = [(table, table_pattern(table)) for table in sorted(tables)]
-    return naming_reasons(patterns, tree, "names table", sql_text)
+    wanted = set(tables)
+    patterns = [(table, re.compile(rf"^{re.escape(table)}$", re.MULTILINE)) for table in sorted(wanted)]
+    return naming_reasons(
+        patterns,
+        tree,
+        "names table",
+        lambda source: _tables_named(source, wanted, whole_file=False),
+        own=lambda source: _tables_named(source, wanted, whole_file=True),
+    )
 
 
 def migration_tests(tree: Tree) -> list[str]:
@@ -828,9 +905,14 @@ def select(
                 out.full.append(
                     f"{path}: a migration already on the base (edited, deleted or renamed): every slow test"
                 )
-                continue
-            for node, why in _select_migration(path, tree, out).items():
+                perf = _migration_perf(path, read_migration(path, tree), tree, out)
+            else:
+                perf = _select_migration(path, tree, out)
+            for node, why in perf.items():
                 perf_whys.setdefault(node, []).append(why)
+            continue
+        if fnmatch.fnmatchcase(path, "migrations/*.py"):  # what the migrations import (review m3)
+            out.full.append(f"{path}: Python the migrations can import: every slow test")
             continue
         before = len(out.files)
         reached = _select_one(path, tree, out)
@@ -910,42 +992,79 @@ def perf_reasons(path: str, tree: Tree) -> dict[str, str]:
     return {node: "reached by its perf test file" for node in tree.perf if node.split("::")[0] in hit}
 
 
-def _select_migration(path: str, tree: Tree, out: Selection) -> dict[str, str]:
-    """Add what a new migration selects (B13d); return its perf node ids and why (D2)."""
+@dataclass(frozen=True, slots=True)
+class MigrationRead:
+    """What a migration touches: its own tables, those its DDL links to (and why), or why it can't be told."""
+
+    tables: frozenset[str] = frozenset()
+    via: Mapping[str, frozenset[str]] = field(default_factory=dict)  # a linked table -> what links it
+    unread: str = ""
+
+    @property
+    def every(self) -> frozenset[str]:
+        return self.tables | frozenset(self.via)
+
+
+def read_migration(path: str, tree: Tree) -> MigrationRead:
     source = tree.sources.get(path)
     if source is None:
-        out.full.append(f"{path}: a new migration whose source isn't in the tree: every slow test")
-        return {}
+        return MigrationRead(unread="its source isn't in the tree (deleted)")
     read = migration_tables(source, known_tables(tree))
     if read.unread:
-        out.full.append(f"{path}: a table name it can't tell ({read.unread[0]}): every slow test")
-        return {}
-    links, guards = trigger_links(tree)
-    via: dict[str, set[str]] = {}  # a linked table -> what links it
+        return MigrationRead(unread=f"a name it can't tell ({read.unread[0]})")
+    links, uses = trigger_links(tree)
+    via: dict[str, set[str]] = {}
     for table in read.tables:
         for linked in links.get(table, set()) - read.tables:
-            via.setdefault(linked, set()).add(f"a trigger on it reads {table}")
-    for function in read.functions:
-        for linked in guards.get(function, set()) - read.tables:
-            via.setdefault(linked, set()).add(f"its trigger runs {function}()")
-    tables = set(read.tables) | set(via)
-    if not tables:
-        out.full.append(f"{path}: names no table a migration creates: every slow test")
+            via.setdefault(linked, set()).add(f"a function its DDL calls reads {table}")
+    for function in sorted(read.functions):
+        if not uses.get(function):
+            return MigrationRead(unread=f"{function}() is called by no table's DDL it can see")
+        for linked in uses[function] - read.tables:
+            via.setdefault(linked, set()).add(f"its DDL calls {function}()")
+    if not read.tables and not via:
+        return MigrationRead(unread="it names no table a migration creates")
+    return MigrationRead(read.tables, {t: frozenset(w) for t, w in via.items()})
+
+
+def _migration_perf(path: str, read: MigrationRead, tree: Tree, out: Selection) -> dict[str, str]:
+    """D2: every perf test when a table it touches is the bid transaction's, or when that can't be told
+    (review M2: never none on a migration it can't read)."""
+    bid = sorted(read.every & BID_TABLES)
+    if read.unread:
+        why = f"{path}: {read.unread}: every perf test"
+    elif bid:
+        why = f"{path}: touches {', '.join(bid)}, of the bid transaction: every perf test"
+    else:
         return {}
+    out.perf_paths.append(path)
+    return dict.fromkeys(tree.perf, why)
+
+
+def _select_migration(path: str, tree: Tree, out: Selection) -> dict[str, str]:
+    """Add what a new migration selects (B13d); return its perf node ids and why (D2)."""
+    read = read_migration(path, tree)
+    if read.unread:
+        out.full.append(f"{path}: {read.unread}: every slow test")
+        return _migration_perf(path, read, tree, out)
+    tables = set(read.every)
     owners = table_owners(tables, tree)
+    shared: dict[str, set[str]] = {}  # a module that imports a file outside the modules that names a table
+    for owner in sorted(owners):
+        if not owner.endswith("/") and owner.startswith("app/") and (module := module_of(owner)) is not None:
+            for unit in importing_units(module, tree):  # review M6: the routes of the modules that use it
+                shared.setdefault(unit.replace(".", "/") + "/", set()).add(owner)
     lines = [f"touches {', '.join(sorted(read.tables)) or 'no table itself'}"]
-    lines += [f"  + {table} ({'; '.join(sorted(whys))})" for table, whys in sorted(via.items())]
+    lines += [f"  + {table} ({'; '.join(sorted(whys))})" for table, whys in sorted(read.via.items())]
     lines += [f"  named by {owner} ({', '.join(sorted(named))})" for owner, named in sorted(owners.items())]
+    lines += [f"  through {owner}: {', '.join(sorted(via))}" for owner, via in sorted(shared.items())]
     out.migrations[path] = lines
 
     def take(test: str, why: str) -> None:
         if test in tree.slow:
             out.add(test, f"{path}: {why}")
 
-    for test in migration_tests(tree):
-        take(test, "a migration test")
-    for owner, named in sorted(owners.items()):
-        label = f"{', '.join(sorted(named))} → {owner}"
+    def code(owner: str, label: str) -> None:
         if owner.endswith("/"):
             unit = owner.removesuffix("/").replace("/", ".")
             for test, why in graph_reasons(unit, tree).items():
@@ -955,14 +1074,16 @@ def _select_migration(path: str, tree: Tree, out: Selection) -> dict[str, str]:
         elif (module := module_of(owner)) is not None:
             for test, why in graph_reasons(module, tree).items():
                 take(test, f"{label}: {why}")
+
+    for test in migration_tests(tree):
+        take(test, "a migration test")
+    for owner, named in sorted(owners.items()):
+        code(owner, f"{', '.join(sorted(named))} → {owner}")
+    for owner, via in sorted(shared.items()):
+        code(owner, f"{', '.join(sorted(via))} → {owner}")
     for test, why in table_reasons(tables, tree).items():
         take(test, why)
-    bid = sorted(tables & BID_TABLES)
-    if not bid:
-        return {}
-    out.perf_paths.append(path)
-    why = f"{path}: touches {', '.join(bid)}, of the bid transaction: every perf test"
-    return dict.fromkeys(tree.perf, why)
+    return _migration_perf(path, read, tree, out)
 
 
 def _select_one(path: str, tree: Tree, out: Selection) -> dict[str, str]:

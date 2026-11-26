@@ -26,7 +26,8 @@ IMPORTS: Mapping[str, frozenset[str]] = {
         "app.modules.wallet.repo": set(),
         "app.modules.bids.interface": {"app.modules.bids.service"},
         "app.modules.bids.service": {"app.modules.wallet.interface", "app.shared.config"},
-        "app.modules.bids.router": {"app.modules.bids.service"},
+        "app.modules.bids.router": {"app.modules.bids.service", "app.shared.idempotency"},
+        "app.shared.idempotency": set(),
         "app.modules.drops.interface": {"app.shared.db"},
         "app.entrypoints.api": {"app.modules.bids.router", "app.modules.wallet.interface"},
         "tests._api": {"app.entrypoints.api", "app.modules.wallet.interface", "tests._db"},
@@ -139,6 +140,8 @@ SOURCES = {
     "app/modules/bids/service.py": 'PLACE = "INSERT INTO bids (id) VALUES (:id)"\n',
     "app/modules/flags/service.py": "READ = \"SELECT enabled FROM feature_flags WHERE key = 'X'\"\n",
     "tools/dev_flags.py": 'ON = "UPDATE feature_flags SET enabled = true"\n',
+    "tools/timing_scan.py": 'def why(caller: str) -> str:\n    return f"reached from {caller}"\n',
+    "app/shared/idempotency.py": 'STORE = "INSERT INTO idempotency_keys (k) VALUES (:k)"\n',
     "tests/integration/test_migrations.py": "from tests._db import alembic_config\n",
     "tests/integration/test_guards.py": (
         'async def test_a(conn):\n    await conn.execute("INSERT INTO users (id) VALUES (1)")\n'
@@ -152,7 +155,10 @@ from alembic import op
 APPEND_ONLY = ("bids",)
 UPGRADE = (
     "CREATE TABLE users (id uuid PRIMARY KEY)",
-    "CREATE TABLE wallets (user_id uuid REFERENCES users)",
+    "CREATE FUNCTION positive(x int) RETURNS boolean LANGUAGE sql AS $$ SELECT x > 0 $$",
+    "CREATE TABLE wallets (user_id uuid REFERENCES users, balance int CHECK (positive(balance)))",
+    "CREATE TABLE idempotency_keys (k text PRIMARY KEY)",
+    "CREATE TABLE notes (id uuid PRIMARY KEY)",
     "CREATE TABLE bids (id uuid PRIMARY KEY, user_id uuid REFERENCES users)",
     "CREATE TABLE feature_flags (key text PRIMARY KEY, enabled boolean NOT NULL)",
     """
@@ -528,29 +534,60 @@ def test_a_new_table_nothing_names_runs_the_migration_tests() -> None:
     ("source", "reason"),
     [
         (
+            'def upgrade() -> None:\n    op.execute("SELECT 1")\n',
+            "it names no table a migration creates",
+        ),
+        (
             'def upgrade() -> None:\n    op.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")\n',
-            "names no table a migration creates: every slow test",
+            "a name it can't tell (CREATE EXTENSION IF NOT EXISTS pgcrypto)",
         ),
         (
             "from migrations.names import TABLES\n\n"
             'GRANTS = [f"GRANT SELECT ON {t} TO drop_readonly" for t in TABLES]\n',
-            "a table name it can't tell (ON {…}): every slow test",
+            "a name it can't tell (ON {…})",
         ),
         (
             'def upgrade(table: str) -> None:\n    op.execute(f"ALTER TABLE {table} ADD COLUMN x int")\n',
-            "a table name it can't tell (ALTER TABLE {…}): every slow test",
+            "a name it can't tell (ALTER TABLE {…})",
         ),
         (
             "import sqlalchemy as sa\n\n\ndef upgrade() -> None:\n"
             '    op.add_column("nowhere", sa.Column("x", sa.Text()))\n',
-            "a table name it can't tell (op.add_column(…) names no table a migration creates): "
-            "every slow test",
+            "a name it can't tell (op.add_column(…) names no table a migration creates)",
+        ),
+        (  # review M5: a statement past any one table, beside one that names a table
+            "UPGRADE = (\"ALTER ROLE drop_app SET lock_timeout = '50ms'\", "
+            '"ALTER TABLE notes ADD COLUMN y int")\n',
+            "a name it can't tell (ALTER ROLE drop_app SET lock_timeout = '50ms')",
+        ),
+        (
+            'UPGRADE = ("REVOKE SELECT ON ALL TABLES IN SCHEMA public FROM x", '
+            '"ALTER TABLE notes ADD COLUMN y int")\n',
+            "a name it can't tell (REVOKE SELECT ON ALL TABLES IN SCHEMA public FROM x)",
+        ),
+        (
+            "UPGRADE = (\"DO $$ BEGIN EXECUTE format('TRUNCATE %I', 'notes'); END $$\", "
+            '"ALTER TABLE notes ADD COLUMN y int")\n',
+            "a name it can't tell (EXECUTE format('TRUNCATE %I', 'notes'); END $$)",
+        ),
+        (  # review M5: a function no table's DDL calls
+            'UPGRADE = ("CREATE OR REPLACE FUNCTION lonely() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$", '
+            '"ALTER TABLE notes ADD COLUMN y int")\n',
+            "lonely() is called by no table's DDL it can see",
+        ),
+        (  # review M4: a function name it computes and can't tell
+            "from migrations.names import NAME\n\n"
+            'UPGRADE = (f"DROP FUNCTION IF EXISTS {NAME}()", "ALTER TABLE notes ADD COLUMN y int")\n',
+            "a name it can't tell (DROP FUNCTION IF EXISTS {…})",
         ),
     ],
 )
-def test_new_migration_it_cant_read_runs_every_slow_test(source: str, reason: str) -> None:
+def test_new_migration_it_cant_read_runs_every_slow_and_perf_test(source: str, reason: str) -> None:
+    """Review M2: when its tables can't be told, neither can whether one is the bid transaction's."""
     chosen = new_migration(source)
-    assert chosen.full == [f"{NEW}: {reason}"]
+    assert chosen.full == [f"{NEW}: {reason}: every slow test"]
+    assert chosen.perf_paths == [NEW] and set(chosen.perf) == set(PERF)
+    assert chosen.perf[PERF[0]] == [f"{NEW}: {reason}: every perf test"]
 
 
 def test_applied_migration_runs_every_slow_test() -> None:
@@ -562,6 +599,31 @@ def test_applied_migration_runs_every_slow_test() -> None:
     ]
     assert pick(NEW).full == [
         f"{NEW}: a migration already on the base (edited, deleted or renamed): every slow test"
+    ]
+
+
+def test_applied_migration_decides_perf_by_its_tables() -> None:
+    """Review M2: an edited applied migration runs every perf test on a table of the bid transaction (0001
+    creates `bids`), or when it can't be read (a deleted one), and none otherwise."""
+    applied = "migrations/versions/0001_initial.py"
+    chosen = pick(applied)
+    assert chosen.perf_paths == [applied] and set(chosen.perf) == set(PERF)
+    gone = "migrations/versions/0000_gone.py"
+    assert pick(gone).perf[PERF[0]] == [f"{gone}: its source isn't in the tree (deleted): every perf test"]
+    notes = "migrations/versions/0001b_notes.py"
+    tree = s.Tree(
+        imports=IMPORTS,
+        slow=SLOW,
+        perf=PERF,
+        sources={**SOURCES, notes: 'X = "ALTER TABLE notes ADD y int"\n'},
+    )
+    assert s.select([notes], tree).perf == {}
+
+
+def test_other_python_under_migrations_runs_every_slow_test() -> None:
+    """Review m3: a module the migrations import changes them all."""
+    assert pick("migrations/names.py").full == [
+        "migrations/names.py: Python the migrations can import: every slow test"
     ]
 
 
@@ -583,6 +645,19 @@ def test_migration_tables_reads_sql_not_prose() -> None:
     )
     read = s.migration_tables(source, known)
     assert read.tables == {"users", "drops"} and read.unread == ()
+
+
+def test_migration_tables_merge_using_and_aliased_lists() -> None:
+    """Review m1."""
+    known = {"users", "wallets", "bids", "drops", "notes", "feature_flags"}
+    source = (
+        "UPGRADE = (\n"
+        '    "MERGE INTO wallets w USING users u ON u.id = w.user_id WHEN MATCHED THEN DELETE",\n'
+        '    "DELETE FROM bids USING drops d WHERE d.id = bids.drop_id",\n'
+        '    "SELECT 1 FROM notes n, feature_flags AS f WHERE f.key = n.key",\n'
+        ")\n"
+    )
+    assert s.migration_tables(source, known).tables == known
 
 
 def test_migration_tables_computed_names() -> None:
@@ -614,6 +689,17 @@ def test_migration_tables_op_helpers() -> None:
     assert s.migration_tables(source, known).tables == {"users", "wallets"}
 
 
+def test_op_helper_foreign_keys() -> None:
+    """Review M3: `sa.ForeignKey("users.id")` names `users`, as `REFERENCES users` does."""
+    known = {"users", "drops", "otp_codes"}
+    source = (
+        "import sqlalchemy as sa\n\n\ndef upgrade() -> None:\n"
+        '    op.create_table("otp_codes", sa.Column("user_id", sa.Uuid(), sa.ForeignKey("users.id")),\n'
+        '        sa.ForeignKeyConstraint(["drop_id"], ["public.drops.id"]))\n'
+    )
+    assert s.migration_tables(source, known).tables == known
+
+
 def test_known_tables_include_created_and_renamed() -> None:
     tree = s.Tree(
         imports={},
@@ -628,15 +714,22 @@ def test_known_tables_include_created_and_renamed() -> None:
             "app/x.py": 'Q = "CREATE TABLE not_a_migration (id int)"\n',
         },
     )
-    assert s.known_tables(tree) == {"users", "wallets", "bids", "feature_flags", "offers", "purses"}
+    assert s.known_tables(tree) == {
+        *("users", "wallets", "bids", "feature_flags", "idempotency_keys", "notes", "offers", "purses")
+    }
 
 
 def test_trigger_links() -> None:
     """0001's trigger on `bids` runs `require_feature_flag()`, whose body reads `feature_flags`. A `{t}`
-    trigger table resolves too (`forbid_mutation` reads no table, so it links nothing)."""
-    links, guards = s.trigger_links(TREE)
+    trigger table resolves too (`forbid_mutation` reads no table, so it links nothing), and a CHECK's function
+    is called by its table's DDL (`positive()`, review M5)."""
+    links, uses = s.trigger_links(TREE)
     assert links == {"feature_flags": {"bids"}}
-    assert guards == {"require_feature_flag": {"bids"}, "forbid_mutation": {"bids"}}
+    assert uses == {
+        "require_feature_flag": {"bids"},
+        "forbid_mutation": {"bids"},
+        "positive": {"wallets", "users"},  # the CREATE TABLE that calls it: its REFERENCES too
+    }
 
 
 def test_a_trigger_link_selects_the_guarded_tables_code_and_perf() -> None:
@@ -649,7 +742,7 @@ def test_a_trigger_link_selects_the_guarded_tables_code_and_perf() -> None:
     chosen = new_migration(source)
     assert chosen.migrations[NEW] == [
         "touches feature_flags",
-        "  + bids (a trigger on it reads feature_flags)",
+        "  + bids (a function its DDL calls reads feature_flags)",
         "  named by app/modules/bids/ (bids)",
         "  named by app/modules/flags/ (feature_flags)",
         "  named by tools/dev_flags.py (feature_flags)",
@@ -679,16 +772,56 @@ def test_redefined_function_adds_its_tables() -> None:
     chosen = new_migration(source)
     assert chosen.migrations[NEW][:2] == [
         "touches no table itself",
-        "  + bids (its trigger runs require_feature_flag())",
+        "  + bids (its DDL calls require_feature_flag())",
     ]
     assert "tests/integration/test_bids.py" in chosen.files
 
 
+def test_a_function_named_by_a_computed_name() -> None:
+    """Review M4: `ALTER FUNCTION {name}()` over a tuple of the file is that function."""
+    source = (
+        'FUNCTIONS = ("require_feature_flag",)\n'
+        'UPGRADE = tuple(f"ALTER FUNCTION {name}() SET search_path = pg_catalog" for name in FUNCTIONS)\n'
+    )
+    chosen = new_migration(source)
+    assert chosen.migrations[NEW][1] == "  + bids (its DDL calls require_feature_flag())"
+    assert chosen.perf_paths == [NEW]
+
+
+def test_a_check_function_selects_its_table() -> None:
+    """Review M5: replacing the function a CHECK calls changes that table's writes."""
+    source = (
+        'UPGRADE = ("CREATE OR REPLACE FUNCTION positive(x int) RETURNS boolean LANGUAGE sql '
+        'AS $$ SELECT x >= 0 $$",)\n'
+    )
+    chosen = new_migration(source)
+    assert chosen.migrations[NEW][1:3] == [
+        "  + users (its DDL calls positive())",
+        "  + wallets (its DDL calls positive())",
+    ]
+    assert "tests/integration/test_wallet.py" in chosen.files
+
+
+def test_a_table_only_shared_code_names_selects_the_modules_using_it() -> None:
+    """Review M6: `idempotency_keys` is named only by `app/shared/idempotency.py`; the bids router imports it,
+    so the tests that bid over HTTP (every keyed write) run too."""
+    chosen = new_migration('UPGRADE = ("ALTER TABLE idempotency_keys ADD COLUMN x int NOT NULL",)\n')
+    assert chosen.migrations[NEW][-1] == "  through app/modules/bids/: app/shared/idempotency.py"
+    assert (
+        f"{NEW}: app/shared/idempotency.py → app/modules/bids/: calls /v1/drops/{{dropId}}/bids"
+        in chosen.files["tests/integration/test_http.py"]
+    )
+
+
 def test_migration_on_other_tables_runs_no_perf() -> None:
     """Criterion 3 (D2): only a table of the bid transaction makes a migration a perf path."""
-    chosen = new_migration(ALTER_USERS)
-    assert (chosen.perf_paths, chosen.perf) == ([], {})
-    assert "users" not in s.BID_TABLES and {"bids", "ledger_entries", "wallets"} <= s.BID_TABLES
+    chosen = new_migration('UPGRADE = ("ALTER TABLE notes ADD COLUMN y int",)\n')
+    assert (chosen.full, chosen.perf_paths, chosen.perf) == ([], [], {})
+    assert set(chosen.files) == MIGRATION_TESTS
+    on_users = new_migration(ALTER_USERS)
+    assert on_users.perf_paths == [NEW]  # the bid reads the bidder's handle (review M1)
+    assert {"users", "bids", "ledger_entries", "wallets", "audit_log"} <= s.BID_TABLES
+    assert not s.BID_TABLES & s.NOT_TIMED.keys()
 
 
 def test_code_owners_by_sql() -> None:
@@ -705,6 +838,7 @@ def test_code_owners_by_sql() -> None:
         },
     )
     owners = s.table_owners({"users", "wallets", "idempotency_keys"}, tree)
+    assert "tools/timing_scan.py" not in owners  # prose with a hole isn't SQL (review M7)
     assert owners == {
         "app/modules/users/": {"users"},
         "app/modules/wallet/": {"wallets"},
@@ -718,7 +852,27 @@ def test_describe_names_the_migration() -> None:
     chosen = new_migration(ALTER_USERS)
     shown = s.describe(chosen, s.Tree(imports=IMPORTS, slow=SLOW, perf=PERF, sources=SOURCES))
     assert f"  new migration {NEW}:\n    touches users\n      named by app/modules/users/ (users)" in shown
-    assert "perf: no perf path changed" in shown
+    assert f"perf paths: {NEW}" in shown
+
+
+def test_tests_name_tables_through_computed_names() -> None:
+    """Review m2: a test file's own computed names resolve; one it can't tell names every table."""
+    tree = s.Tree(
+        imports=IMPORTS,
+        slow={**SLOW, "tests/integration/test_t1.py": 1, "tests/integration/test_t2.py": 1},
+        perf=PERF,
+        sources={
+            **SOURCES,
+            "tests/integration/test_t1.py": 'TABLES = ("notes",)\nQ = f"TRUNCATE {\', \'.join(TABLES)}"\n',
+            "tests/integration/test_t2.py": (
+                'async def test_a(conn, table):\n    await conn.execute(f"SELECT 1 FROM {table}")\n'
+            ),
+        },
+    )
+    assert s.table_reasons({"notes"}, tree) == {
+        "tests/integration/test_t1.py": "names table notes",
+        "tests/integration/test_t2.py": "names table notes",
+    }
 
 
 # ---------------------------------------------------------------- B13d on the real repository
@@ -737,18 +891,44 @@ def test_every_created_table_is_named_by_code() -> None:
     code that uses it (or this test says which)."""
     tree = _real_tree()
     known = s.known_tables(tree)
-    named = set().union(*s.table_owners(known, tree).values())
+    owners = s.table_owners(known, tree)
+    named = set().union(*(tables for tables in owners.values() if tables != known))  # review M7
     assert known - named == set()
-    assert known >= s.BID_TABLES
+    assert known >= s.BID_TABLES | s.NOT_TIMED.keys()
+
+
+def test_bid_tables_hold_what_the_perf_paths_name() -> None:
+    """Review M1: every table the code a perf path imports names is in `BID_TABLES` or, with a reason, in
+    `NOT_TIMED`. A new table there fails here until someone decides."""
+    import grimp
+
+    graph = grimp.build_graph("app", cache_dir=None)
+    imports = {m: frozenset(graph.find_modules_directly_imported_by(m)) for m in graph.modules}
+    tree = _real_tree()
+    starts = {s.module_of(p) for p in tree.sources if s._matches(p, s.PERF_PATHS)}
+    reach = set().union(*(s._closure(m, imports) for m in starts if m is not None))
+    code = {path: tree.sources[path] for m in reach if (path := s.path_of(m, tree)) in tree.sources}
+    migrations = s._migration_sources(tree)
+    known = s.known_tables(tree)
+    sub = s.Tree(imports={}, slow={}, perf=(), sources={**code, **migrations})
+    named = set().union(*s.table_owners(known, sub).values())
+    assert named - s.BID_TABLES - s.NOT_TIMED.keys() == set()
 
 
 def test_every_applied_migration_reads() -> None:
-    """The reading holds on the real migrations: each one names a table, and nothing it computes is unread."""
+    """The reading holds on the real migrations: each names a table, and nothing it computes is unread; only
+    0001's schema and database grants reach past its tables."""
     tree = _real_tree()
     known = s.known_tables(tree)
     for path, source in s._migration_sources(tree).items():
         read = s.migration_tables(source, known)
-        assert read.tables and read.unread == (), path
+        assert read.tables, path
+        if path.endswith("0001_initial.py"):
+            assert read.unread and all("SCHEMA" in u or "EXECUTE format" in u for u in read.unread), (
+                read.unread
+            )
+        else:
+            assert read.unread == (), path
     links, _ = s.trigger_links(tree)
     assert {"bids", "ledger_entries"} <= links["feature_flags"]  # require_feature_flag() (0002, 0004)
 
