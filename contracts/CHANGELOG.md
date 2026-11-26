@@ -10,19 +10,25 @@ until B16c); nothing else changes for a client that follows 0.13.2. **Frontend:*
   0.13.0 describes them, with the 0.13.3 rules below. `GET /config` `flags.otpLogin` **stays false until B16c**
   serves sign-up (a new number's verify answers `PROFILE_REQUIRED` with a sign-up token that nothing takes yet), so
   dev builds keep today's entry until then; dev and e2e may call the three routes now. Both `/auth/otp/*` routes
-  answer **404** where the phone login is switched off (`OTP_LOGIN_ENABLED`, on by default).
+  answer **404** where the phone login isn't served: `OTP_LOGIN_ENABLED` off (it is on by default), or a staging
+  or production build whose codes would go to the test sink, which lists what it got (a real SMS provider, B16b,
+  serves them there).
   - **Verify's `Idempotency-Key` must be a version-4 UUID** (random, RFC 4122 variant; parameter
     `IdempotencyKeyV4`): any other is 422 `VALIDATION`. The contract already asked for v4 from the client; on this
     route the key is half a credential.
   - The same key with the same phone and another code within the 2-minute replay window is 422 `VALIDATION` and
-    **counts as a wrong try** (the replay is no way around the 3-try lock).
+    **counts as a wrong try** (the replay is no way around the 3-try lock). A new code voids the last one's
+    replay: a replay after asking for a new code is checked against the new code.
   - A second verify of the same number while one is running answers 503 `INTERNAL` with `Retry-After` at once.
   - **Code caps**, per number and client network (an IPv4 address or an IPv6 /64): 5 an hour and 10 in 24 hours,
-    rolling; per number 20 in 24 hours whatever the network; and per client IP. A repeat inside
-    `resendAvailableAt` isn't counted. 429 `RATE_LIMITED` carries `Retry-After`; 429 `OTP_LOCKED` carries
-    `lockedUntil` and `Retry-After`. A 503 on request means the SMS couldn't be handed over: a new code is live and
-    may still arrive, the last one is void, nothing was counted, so ask again after `Retry-After` (the request's
-    503 is written out, no longer the shared `Busy`).
+    rolling; per number 20 in 24 hours whatever the network, except that a network with no code to the number in
+    the last hour always gets one more, so a stranger can keep the owner out an hour at most; and per client IP and
+    IPv6 site (/48). A repeat inside `resendAvailableAt` isn't counted. 429 `RATE_LIMITED` carries `Retry-After`;
+    429 `OTP_LOCKED` carries `lockedUntil` and `Retry-After`. A 503 on request means the SMS couldn't be handed
+    over: ask again after `Retry-After` (the request's 503 is written out, no longer the shared `Busy`).
+  - **Verify budgets:** per client IP, per IPv6 site, and 6 checks of one number from one network in 10 minutes,
+    whatever they answer (429 `RATE_LIMITED`): polling for someone's next code costs a stranger many networks.
+  - `POST /auth/logout` may answer 503 (`Busy`, nothing changed).
   - **Sessions now slide 30 days with a 90-day cap** (O34): each refresh token lives 30 days, and a session ends 90
     days after its login at the latest (0.13.2: 7 and 30).
   - New accounts default to `locale: en` (O8), also the ones a telebirr login creates.

@@ -109,7 +109,8 @@ def committed_here() -> bool:
 def allow_busy_after_commit() -> None:
     """For a route whose contract says its 503 may come after part of it was saved (`POST /wallet/topups`: the
     order may be recorded; the payment webhook: the message may have been stored and applied): there a 503
-    stays a 503 after a commit. Called at the top of the route."""
+    stays a 503 after a commit. Called at the top of the route, or (B16's code request) right before the one
+    503 the contract documents, once its compensation has committed."""
     scope = _SCOPE.get()
     if scope is not None:
         scope.busy_after_commit = True

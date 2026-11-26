@@ -82,16 +82,13 @@ async def lock_number(conn: AsyncConnection, phone_hash: bytes, *, nowait: bool 
     return None if found is None else _row(found)
 
 
-async def lock_or_create_number(conn: AsyncConnection, phone_hash: bytes, now: datetime) -> NumberRow:
+async def lock_or_create_number(conn: AsyncConnection, phone_hash: bytes) -> NumberRow:
     """The number's row, created if missing, locked. A row the sweep deletes between the insert (a conflict:
     it existed) and the lock is created again, so a request never fails on that race."""
     for _ in range(3):
         await conn.execute(
-            text(
-                "INSERT INTO otp_numbers (phone_hash, updated_at) VALUES (:p, :now) "
-                "ON CONFLICT (phone_hash) DO NOTHING"
-            ),
-            {"p": phone_hash, "now": now},
+            text("INSERT INTO otp_numbers (phone_hash) VALUES (:p) ON CONFLICT (phone_hash) DO NOTHING"),
+            {"p": phone_hash},
         )
         row = await lock_number(conn, phone_hash)
         if row is not None:
@@ -281,7 +278,7 @@ async def lock_signup_token(conn: AsyncConnection, token_id: uuid.UUID) -> Signu
 async def void_signup_token(conn: AsyncConnection, token_id: uuid.UUID, now: datetime) -> None:
     await conn.execute(
         text(
-            "UPDATE signup_tokens SET voided_at = :now "
+            "UPDATE signup_tokens SET voided_at = :now, msisdn = NULL "
             "WHERE id = :id AND used_at IS NULL AND voided_at IS NULL"
         ),
         {"now": now, "id": token_id},
@@ -310,15 +307,15 @@ async def sweep(conn: AsyncConnection, now: datetime) -> Swept:
     replays = await conn.execute(
         text(
             "UPDATE otp_numbers SET replay_key_hash = NULL, replay_body_hash = NULL, replay_until = NULL, "
-            "replay_session_id = NULL, replay_signup_token_id = NULL, updated_at = :now "
-            "WHERE replay_until <= :now"
+            "replay_session_id = NULL, replay_signup_token_id = NULL WHERE replay_until <= :now"
         ),
         {"now": now},
     )
     codes = await conn.execute(
         text(
-            "UPDATE otp_numbers SET code_hash = NULL, code_expires_at = NULL, code_used_at = NULL, "
-            "updated_at = :now WHERE code_expires_at <= :now"
+            # updated_at untouched: it says when the number last asked or checked (wrong tries are kept a day)
+            "UPDATE otp_numbers SET code_hash = NULL, code_expires_at = NULL, code_used_at = NULL "
+            "WHERE code_expires_at <= :now"
         ),
         {"now": now},
     )

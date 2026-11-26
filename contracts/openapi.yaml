@@ -128,8 +128,9 @@ info:
       was changed or stored: retry after that delay with the same Idempotency-Key. Limited routes: bids (per
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
       limited by the per-drop rule), `POST /auth/telebirr` (per client IP), the phone login
-      (`POST /auth/otp/request` per number and client network, per number and per client IP,
-      `POST /auth/otp/verify` and `POST /auth/logout` per client IP; B16c: `POST /auth/signup` per client IP,
+      (`POST /auth/otp/request` per number and client network, per number, per client IP and per IPv6 site;
+      `POST /auth/otp/verify` per client IP, per IPv6 site and per number and network; `POST /auth/logout` per
+      client IP; B16c: `POST /auth/signup` per client IP,
       `GET /handles/*` per sign-up token or user; B16a:
       `POST /admin/users/search` per admin), `POST /auth/refresh` (per session;
       unknown tokens per client IP; a reused token is never limited, so reuse detection always answers),
@@ -361,10 +362,11 @@ paths:
         blank line and `@<webHost> #<code>` (WebOTP). No Idempotency-Key. `channel: voice` → 409
         `CHANNEL_UNAVAILABLE` (no voice codes in phase 1). The same 202 also for a suspended or closed account's
         number. Limits (server settings): per number and client network (an IPv4 address or an IPv6 /64) 5 codes an
-        hour and 10 in 24 hours, rolling; per number 20 in 24 hours whatever the network (so a stranger elsewhere
-        can't spend the owner's codes); per client IP; a repeat inside `resendAvailableAt` isn't counted. A 503 means
-        the SMS couldn't be handed over: nothing was counted and the resend wait is lifted, so ask again after
-        `Retry-After` (the code may still arrive). The code is stored hashed; its plain value goes only to the SMS provider, never into a log, a notice,
+        hour and 10 in 24 hours, rolling; per number 20 in 24 hours whatever the network, except that a network
+        with no code to the number in the last hour always gets one more (within its own 5 and 10), so a stranger
+        who fills the 20 from elsewhere keeps the owner out an hour at most; per client IP and per IPv6 site (/48);
+        a repeat inside `resendAvailableAt` isn't counted. A 503 means the SMS couldn't be handed over: ask again
+        after `Retry-After` (the resend wait is lifted). The code is stored hashed; its plain value goes only to the SMS provider, never into a log, a notice,
         the outbox or a job's arguments.
       security: []
       requestBody:
@@ -393,7 +395,9 @@ paths:
                   resendAvailableAt: { type: string, format: date-time, description: A new code can be asked from then }
                   channel: { type: string, enum: [sms] }
         "404":
-          description: NOT_FOUND (the phone login is switched off on this deployment, `OTP_LOGIN_ENABLED`)
+          description: >-
+            NOT_FOUND (the phone login isn't served on this deployment: `OTP_LOGIN_ENABLED` is off, or outside dev and
+            test builds the codes would go to a test sink rather than a real SMS provider)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -421,9 +425,10 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "503":
           description: >-
-            INTERNAL: the SMS couldn't be handed over: a new code is live and may still arrive, the last one is
-            void, nothing was counted and the resend wait is lifted, so ask again after `Retry-After` | the server
-            is briefly busy (nothing was changed)
+            INTERNAL: the SMS couldn't be handed over, so ask again after `Retry-After` (the resend wait is
+            lifted): either surely not sent (the new code is void and wasn't counted) or perhaps sent (a timeout:
+            the new code stays live and counted, and may still arrive); either way the last code is void | the
+            server is briefly busy (nothing was changed)
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -445,8 +450,10 @@ paths:
         `otp.lockoutS` seconds. A right code for a suspended or closed account → 403 FORBIDDEN, with no session and
         no token. **The Idempotency-Key must be a version-4 UUID here** (random: on this route it is half of a
         credential), else 422 `VALIDATION`. The same key with the same phone but another code within those 2
-        minutes is 422 `VALIDATION` too, and counts as a wrong try. A repeat while the first request with its key
-        (or any other check of this number's code) is still running answers 503 at once.
+        minutes is 422 `VALIDATION` too, and counts as a wrong try. A new code voids the last one's replay: a
+        replay after asking for a new code is checked against the new code (a wrong try if it differs). A repeat
+        while the first request with its key (or any other check of this number's code) is still running
+        answers 503 at once.
       security: []
       parameters: [{ $ref: "#/components/parameters/IdempotencyKeyV4" }]
       requestBody:
@@ -479,7 +486,9 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "404":
-          description: NOT_FOUND (the phone login is switched off on this deployment, `OTP_LOGIN_ENABLED`)
+          description: >-
+            NOT_FOUND (the phone login isn't served on this deployment: `OTP_LOGIN_ENABLED` is off, or outside dev and
+            test builds the codes would go to a test sink rather than a real SMS provider)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -496,7 +505,8 @@ paths:
         "429":
           description: >-
             OTP_LOCKED with `lockedUntil` and `Retry-After` (this was the 3rd wrong try, or the number is locked) |
-            RATE_LIMITED (per client IP) with `Retry-After`
+            RATE_LIMITED with `Retry-After` (per client IP, per IPv6 site, or per number and client network: 6
+            checks of one number from one network in 10 minutes, whatever they answer)
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -598,6 +608,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /handles/check:
     get:

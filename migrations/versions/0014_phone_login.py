@@ -21,12 +21,17 @@ Create Date: 2026-11-26
 - **`otp_sends`:** one row per code SMS sent (the number's and the client network's HMACs), kept 24 h, for the
   rolling caps (plan §3.3).
 - **`signup_tokens`:** a new number's sign-up token (its HMAC only), bound to the number, 15 minutes, single
-  use; the plain `msisdn` is kept because sign-up creates the account with it, and the row is deleted at
-  expiry. B16c's sign-up replay state lives here too.
+  use; the plain `msisdn` is kept because sign-up creates the account with it; a token voided (a replay
+  issued a newer one) or used drops it at once, and the row is deleted at expiry (security review MINOR 4).
+  B16c's sign-up replay state lives here too.
 - Grants: `drop_app` reads and writes the three (the sweep deletes); `drop_readonly` gets none of them (hashes
   of secrets and a number).
 - `lock_timeout` 2 s: the `users` ALTERs take an ACCESS EXCLUSIVE lock that every join's and bid's foreign-key
-  check waits on; behind a long transaction this fails (retry the deploy) rather than queue them all.
+  check waits on; behind a long transaction this fails (retry the deploy) rather than queue them all. Both
+  tables are locked first, `auth_sessions` before `users`, the order every authenticated read takes them in
+  (`current_user`, the refresh, the gateway's session check), so the deploy can't deadlock with one
+  (concurrency review M1). The wider `revoke_reason` CHECK is added `NOT VALID`: a superset can't fail an old
+  row, so it needs no scan under the lock.
 - Downgrade: a `REPLAYED` session becomes `LOGOUT` (it was ended for its holder); restoring NOT NULL fails
   while accounts made by phone exist (a downgrade can't hold them).
 
@@ -61,6 +66,7 @@ def _replay_all_or_none() -> str:
 
 UPGRADE: tuple[str, ...] = (
     "SET LOCAL lock_timeout = '2s'",
+    "LOCK TABLE auth_sessions, users IN ACCESS EXCLUSIVE MODE",  # the authenticated reads' order
     # ------------------------------------------------------------------ users
     "ALTER TABLE users ALTER COLUMN telebirr_open_id DROP NOT NULL",
     "ALTER TABLE users ALTER COLUMN display_name DROP NOT NULL",
@@ -71,15 +77,15 @@ UPGRADE: tuple[str, ...] = (
     # ------------------------------------------------------------------ sessions
     "ALTER TABLE auth_sessions DROP CONSTRAINT auth_sessions_revoke_reason_check",
     f"ALTER TABLE auth_sessions ADD CONSTRAINT auth_sessions_revoke_reason_check "
-    f"CHECK (revoke_reason IN ({REASONS}))",
+    f"CHECK (revoke_reason IN ({REASONS})) NOT VALID",
     # ------------------------------------------------------------------ sign-up tokens
     f"""
     CREATE TABLE signup_tokens (
       id uuid PRIMARY KEY,
       token_hash bytea NOT NULL UNIQUE {_hash("token_hash")},  -- HMAC of the token, never the token
       phone_hash bytea NOT NULL {_hash("phone_hash")},
-      msisdn text NOT NULL CHECK (msisdn ~ '^\\+251[79][0-9]{{8}}$'),  -- the account's number at sign-up
-      created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+      msisdn text CHECK (msisdn ~ '^\\+251[79][0-9]{{8}}$'),  -- the account's number; NULL once voided or
+      used created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
       expires_at timestamptz NOT NULL,
       used_at timestamptz,
       voided_at timestamptz,                    -- a replayed verify issued a newer one
@@ -124,6 +130,9 @@ UPGRADE: tuple[str, ...] = (
       sent_at timestamptz NOT NULL
     )
     """,
+    # the sweep's token DELETE checks this foreign key (ON DELETE SET NULL) without a scan (concurrency N4)
+    "CREATE INDEX otp_numbers_replay_token_idx ON otp_numbers (replay_signup_token_id) "
+    "WHERE replay_signup_token_id IS NOT NULL",
     "CREATE INDEX otp_sends_phone_idx ON otp_sends (phone_hash, sent_at)",
     "CREATE INDEX otp_sends_sent_idx ON otp_sends (sent_at)",
     # ------------------------------------------------------------------ grants

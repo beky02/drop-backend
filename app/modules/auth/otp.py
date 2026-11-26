@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.hashchain import iso_ms
 from app.core.otp import DAY, CapLimits, Send, cap_retry_at, format_code, sms_text, wrong_try
+from app.modules.audit.interface import write as audit_write
 from app.modules.auth import otp_repo, repo
 from app.modules.auth.hashing import AuthHasher, equal
 from app.modules.auth.otp_repo import NumberRow, Swept
@@ -40,7 +41,7 @@ from app.modules.auth.tokens import JwtKeys, new_refresh_token
 from app.modules.users.interface import account_for_msisdn, auth_state
 from app.shared.config import Settings
 from app.shared.db import allow_busy_after_commit, db_now_ms, tx
-from app.shared.errors import ErrorCode, ProblemError
+from app.shared.errors import ErrorCode, ProblemError, safe_error_fields
 from app.shared.ids import uuid7
 from app.shared.logging import get_logger
 from app.shared.ports import SmsPort, SmsUnavailable
@@ -110,8 +111,10 @@ async def request_code(
     h = hasher(settings)
     phone_hash, net_hash = h.phone(msisdn), h.network(network)
     async with tx(engine) as conn:
-        now = await db_now_ms(conn)
-        row = await otp_repo.lock_or_create_number(conn, phone_hash, now)
+        row = await otp_repo.lock_or_create_number(conn, phone_hash)
+        now = await db_now_ms(
+            conn
+        )  # after the lock: a wait can't shorten a code's life (as the refresh does)
         if row.locked_until is not None and row.locked(now):
             raise _locked(row.locked_until, now)
         if (
@@ -177,6 +180,7 @@ class _Minted:
     session_id: uuid.UUID
     refresh: str = field(repr=False)
     consent_version: str | None
+    revoked: uuid.UUID | None = None  # a replay: the first family it revoked (REPLAYED)
 
 
 async def verify_code(
@@ -229,7 +233,10 @@ async def verify_code(
         result="SIGNED_IN",
         user_id=str(result.user_id),
         session_id=str(result.session_id),
+        revoked_session_id=None if result.revoked is None else str(result.revoked),
     )
+    if result.revoked is not None:  # a stolen replay shows up here (security review NIT)
+        await _audit_replay(engine, result.user_id, result.revoked, result.session_id)
     return SignedIn(
         issue(keys, settings, result.user_id, result.session_id, result.refresh, result.consent_version)
     )
@@ -315,6 +322,9 @@ async def _replay(
     """A lost answer asked again: mint, never re-send (ADR-018 D5). Raises CODE_EXPIRED where it may not."""
     if row.replay_session_id is not None:
         session = await repo.lock_session(conn, row.replay_session_id)
+        now = await db_now_ms(conn)  # after the session lock (a refresh may hold it): re-check the window
+        if not row.replay_open(now):
+            raise _expired()
         state = await auth_state(conn, session.user_id)
         live = (
             session.revoked_at is None
@@ -327,16 +337,39 @@ async def _replay(
         await repo.revoke_session(conn, session.id, REPLAYED, now)
         session_id, refresh = await start_session(conn, settings, session.user_id, now)
         await otp_repo.retarget_replay(conn, row.phone_hash, now=now, session_id=session_id)
-        return _Minted(session.user_id, session_id, refresh, state.consent_version if state else None)
+        return _Minted(
+            session.user_id, session_id, refresh, state.consent_version if state else None, revoked=session.id
+        )
     if row.replay_signup_token_id is not None:
         first = await otp_repo.lock_signup_token(conn, row.replay_signup_token_id)
-        if first is None or not first.usable(now):
+        now = await db_now_ms(conn)  # after the token lock: re-check the window
+        if first is None or not first.usable(now) or not row.replay_open(now):
             raise _expired()
         await otp_repo.void_signup_token(conn, first.id, now)
         token_id, profile = await _new_signup_token(conn, h, row.phone_hash, msisdn, now)
         await otp_repo.retarget_replay(conn, row.phone_hash, now=now, signup_token_id=token_id)
         return profile
     raise _expired()  # a replay of a 403: nothing to mint
+
+
+async def _audit_replay(
+    engine: AsyncEngine, user_id: uuid.UUID, revoked: uuid.UUID, minted: uuid.UUID
+) -> None:
+    """In its own transaction after the commit, as the refresh's reuse audit: a busy global audit lock never
+    rolls a sign-in back, and a failure here never turns it into a 500."""
+    try:
+        async with tx(engine) as conn:
+            await audit_write(
+                conn,
+                actor_type="USER",
+                actor_id=user_id,
+                action="auth.otp_replay_revoked",
+                entity="auth_session",
+                entity_id=revoked,
+                data={"reason": REPLAYED, "newSessionId": str(minted)},
+            )
+    except Exception as exc:
+        log.error("auth.replay_audit_failed", session_id=str(revoked), **safe_error_fields(exc))
 
 
 # ---------------------------------------------------------------- the sweep
