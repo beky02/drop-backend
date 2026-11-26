@@ -1,0 +1,72 @@
+# ADR-020 — No hard stop, the 0:10 "Last call", admin postpone instead of the funding gate
+
+Nov 26, 2026 · B17a (V2 joint plan O4, O6, O7, O18, O28: the owner, 25 Nov 2026; B17a plan D2, D3: the owner,
+26 Nov 2026) · Status: accepted, built by B26 (the clock, "Last call") and B25 (postpone, no funding gate)
+
+## Context
+A drop has a safety stop today: it can't run longer than `max_duration_s` (3 hours by default), and the leader at
+the stop wins (PRD §4.3; TDD §5.1 `new_deadline = min(max(current_deadline, now + reset_s), hard_stop)`, with
+`hard_stop = started_at + paused_total_s + max_duration_s`; ADR-008). The shortest reset is 30 s (PRD §4.3). At
+T−30 minutes the engine's funding gate counts registrations and, below `min_registrations`, moves the drop to
+POSTPONED, refunds every entry fee, and users join again for a new time (PRD §9, TDD §3.2 and §5.3).
+
+On 25 Nov 2026 the owner answered the joint plan's questions: **no maximum length and no safety stop at all**;
+drops are forced to end by the clock instead, with a last phase that resets to 0:10 (O4), called "Last call" and
+starting from 60 minutes (O18); **no automatic funding gate**: an admin postpones a drop by hand, any time before it
+starts, to any later date, everyone who joined is told, and **entries carry over and aren't refunded** (O6); no
+refund when nobody bids (O7); after B17's reviews, postpone needs two admins, as pause, resume and cancel.
+
+## Decision
+1. **No hard stop** (O4, B26): `maxDurationS` is null and deprecated; the `min(…, hard_stop)` clamp leaves
+   `core.clock`, the engine and the sweeper, and resume's deadline isn't capped. A bid still never shortens the
+   clock: `new_deadline = max(current_deadline, now + reset_s)`. Admins can still pause or cancel (ADR-013).
+2. **"Last call"** (O4, O18, B26): a fifth phase kind, `LAST`, red like FINAL, resetting the clock to 0:10. The
+   default phases are Warm-up 5:00 from 0, Heating 3:00 from 20 min, Hot 1:00 from 35, Final 0:30 from 45 and Last
+   call 0:10 from 60. 10 s rather than the owner's first 3 s, so a bid sent on slow 3G still arrives in time; the
+   minimum reset drops from 30 s to 10 s. `Phase.kind` is WARMUP, HEATING, HOT, FINAL or LAST, in order, each at
+   most once, 1–5 phases, **the last one FINAL or LAST**: Last call is the default, not required (the owner,
+   26 Nov 2026, B17a plan D2). `kind` is never hashed: `hash_0` keeps `phases` as `[[fromS,resetS],…]`, so every
+   genesis hash and `hash_chain_cases.csv` stay as they are.
+3. **Why every drop still ends.** The deadline moves only when a bid is accepted; each bid moves it to at most
+   that bid's time plus its phase's reset; a player has at most `maxBids` (10) bids. So a drop has at most 10 bids
+   per registration and ends at most its longest reset (5:00 with the defaults) after the last of them. This is a
+   bound in bids, not in time: joins stay open while LIVE (ADR-019) and registrations have no cap, so every late
+   joiner raises it. B26's property tests check that every drop ends and that a bid never shortens the clock.
+4. **No funding gate** (O6, B25): the engine's T−30 gate and its entry refunds go; `min_registrations` is unused,
+   and admin create refuses `minRegistrations` from B25 (in a patch with drop-frontend's V14 admin console).
+5. **Admin postpone** (O6, B25): `POST /admin/drops/{dropId}/postpone {startAt, reason}` moves a SCHEDULED drop,
+   any time before it starts, to any later start (admin create's schedule rules apply to it). The drop stays
+   SCHEDULED with the new `startAt`; `postponedFromStartAt` keeps the first start. Every registration and entry fee
+   carries over and **nothing is refunded**; joining stays open until the new start. Every registrant gets
+   DROP_POSTPONED (an SMS by their settings, and the inbox) saying the entry carries over and isn't refunded (O28:
+   drop-frontend drafts the copy, the owner approves its money lines). The WS `postponed` message carries the new
+   start and no longer ends the drop; `POSTPONED` stays in `DropStatus` for old drops but is no longer produced.
+   The hash chain's genesis uses the start the drop actually starts at. **It needs two admins** (the owner, 25 Nov
+   2026): the flow is ADR-013's (its amendment). Whether postpone gets a cap (how often, how far ahead) or a refund
+   window, and whether cancel's creator rule applies to it, are open for B25's gate (the owner, 26 Nov 2026,
+   B17a plan D3).
+
+## Consequences
+- **Golden files change once, in B26:** `tools/gen_golden.py` changes and `clock_cases.csv` and `phase_cases.csv`
+  are regenerated (never hand-edited), shipped in a 0.13.x patch; drop-frontend is told before the merge and syncs
+  it with its V5a in the same PR (CLAUDE.md rule 8).
+- A drop with many late joiners can run long. Mitigations: the 0:10 phase, pause and cancel, and B12a's metric and
+  alert on drop length (joint plan §8).
+- A 0:10 reset on slow 3G: the server-synced clock, B21's 3 s bid decision ceiling, and the TOO_LATE rate watched
+  per phase.
+- A player who can't make the new date loses the entry (O6): the postpone message and the join sheet say so
+  plainly (O28).
+- Without the gate, a drop with too few bidders for its prize still runs (PRD §10.2's cost-overrun risk, whose
+  mitigation was the gate): an admin postpones it by hand instead, and a NO_WINNER drop's entries aren't refunded
+  (O7, ADR-003's amendment).
+- Breaking for clients (0.13.0): `maxDurationS` null, the fifth kind (use `kind`, not the phase index), a postponed
+  drop staying SCHEDULED. The admin console's V14 lands with B25 and B26.
+- PRD §4.3 (the safety stop, the 30 s minimum), §9 (the funding gate) and §10.2, TDD §3.2, §5.1 and §5.3, ADR-003,
+  ADR-008 and ADR-012 say otherwise; this record replaces them until B25 and B26 amend them.
+
+## Rejected
+- **A safety stop of any length:** the owner wants none (O4); pause and cancel remain.
+- **A 3 s last phase** (the owner's first suggestion): a bid on slow 3G would often arrive too late.
+- **An automatic funding gate with refunds** (today's T−30 gate): replaced by an admin's postpone (O6).
+- **Refunding entries on a postpone, or asking players to join again for the new date** (TDD v1.1's POSTPONED):
+  entries carry over (O6).

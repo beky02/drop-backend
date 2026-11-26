@@ -38,3 +38,14 @@ crediting the same money back.
 - Refunding only payments over the limit: the same risk for one rare case.
 - Holding those for finance: the user's money would wait for a person.
 - Crediting above the limit: a balance could then reach ETB 2,000 and jam a drop's refunds (B09 M-B1).
+
+## Amendment · 26 Nov 2026 (B17a, V2 joint plan O1): never, in any phase
+Asked about later phases, the owner said there is no refund to telebirr in this phase and **never, in any phase**
+(O1, 25 Nov 2026). No later phase brings returns back: this record stands for good.
+- **The balance stays in DROP.** During an exclusion it waits there and can be spent again when the exclusion ends,
+  so long exclusions are no longer one of finance's by-hand cases above (B17a plan D1, the owner, 26 Nov 2026).
+- **Finance's by-hand cases outside DROP** (B09f, not built) stay for closed or suspended accounts, legal or
+  regulator orders, and payments that can't stop waiting: closing an account is a finance case outside DROP (O1).
+- **A postpone refunds nothing from B25** (O6, 25 Nov 2026; ADR-020): its entries carry over to the new start.
+  Refunds of a cancelled drop, of a dispute, and (until B25) of the T−30 funding gate still go into the DROP
+  balance.
