@@ -2,7 +2,8 @@
 
 **Status:** asked for by the owner (through `/pm`, 25 Nov 2026: "test should be related to task description and the
 changes. we should not run the same test for every task", about 15 minutes for testing; asked to run it next: "Yes,
-next"). Spec written at B18's close. Not approved yet: approved at its plan gate (D1–D4).
+next"). Spec written at B18's close. Approved at its plan gate: the owner's D1–D4 given through `/pm` (25 Nov
+2026), plan auto-approved in chain mode.
 **Depends on:** B13a
 **Blocks:** nothing formally. Every later task runs the gate, so this sets the cost of each of them. Runs before
 [B18a](../B18a/spec.md) by the owner's word.

@@ -12,7 +12,7 @@ the reviewers review it. Never end a task without saying what comes next.
 
 **Chain mode.** When `/pm` started this session (its first message says so): run as `auto`, and the owner's
 answers in that message count as gate answers. Stop only where auto mode stops (below); then ask and end your
-turn, since `/pm` hears of you only when your turn ends. Step 6 merges without asking when `make verify` is
+turn, since `/pm` hears of you only when your turn ends. Step 6 merges without asking when `make gate` is
 green, `make perf AB=main` ran where required, and no BLOCKER or MAJOR is open. Never start another task. The
 first sentence of your last message is the outcome: "<ID> done, merged into main `<sha>`.", "<ID> waiting for
 you: <question>." or "<ID> blocked: <why>."
@@ -42,18 +42,21 @@ needs a breaking contract change, a golden CSV changes, or something irreversibl
    Commit `<ID>: plan`.
 3. **Implement** on branch `task/<ID>`: tests first for `app/core`, money, locking and engine code; small
    commits `<ID>: <what>`.
-4. **Verify**: run `make verify` on AC power (check `pmset -g batt`, `df -h`, `uptime` first). Fix until
-   green. If the task touches the bid path, the engine, the gateway or the webhook, also run
-   `make perf AB=main` on AC power and put the numbers in the report (B13): timing is never judged from
-   `make verify`. For changes touching wallet, registrations, bids, engine, telebirr, auth or privacy, run the
-   reviewer agents (`ledger-money`, `concurrency-clock`, `security-privacy`, `contract-keeper` as relevant;
-   the lead's panel) and address findings. Run reviewers before or after `make verify`, never alongside it:
-   they load the machine and its timing guards fail. One `make verify` on the final commit.
+4. **Verify**: run `make gate` on AC power (check `pmset -g batt`, `df -h`, `uptime` first): the static steps,
+   every fast test, the slow tests the diff reaches, and, when the task touches a perf path (the bid path, the
+   engine, the gateway, the webhook, the HTTP stack: CLAUDE.md "How to work"), `make perf AB=main` on the perf
+   tests it reaches, after pytest (B13, B13b). Fix until green. Put the gate's selection, its table and the perf
+   numbers in the report: timing is never judged from `make verify` or the gate's pytest. The full
+   `make verify` runs only at the owner's word. For changes touching wallet, registrations, bids, engine,
+   telebirr, auth or privacy, run the reviewer agents (`ledger-money`, `concurrency-clock`, `security-privacy`,
+   `contract-keeper` as relevant; the lead's panel) and address findings. Run reviewers before or after
+   `make gate`, never alongside it: they load the machine and its timing guards fail. One `make gate` on the
+   final commit.
 5. **Report** → `docs/tasks/<ID>/report.md`: what changed, criteria ↔ evidence (test output, numbers),
    deviations, follow-ups, and every gate that didn't run. Then launch `project-lead` with mode `close <ID>`
    in the foreground, and check its edits (`git diff --stat`): only `docs/tasks/BACKLOG.md`, README's Next up,
    and any new follow-up spec. Undo anything else. Commit `<ID> report`.
-6. **Finish.** Tell the owner briefly: what was built, the evidence (verify, perf), the findings fixed or
+6. **Finish.** Tell the owner briefly: what was built, the evidence (gate, perf), the findings fixed or
    left, **Next:** the lead's pick in one line, and **Your asks**. Then ask one question: "Merge `task/<ID>`
    into main?" ("Merge" / "Not yet"); in chain mode, merge when the rule above holds. On a yes:
    `git switch main`, `git merge --no-ff task/<ID> -m "Merge task/<ID>: <summary>"`, then `make check`. A

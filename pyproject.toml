@@ -35,6 +35,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "import-linter>=2.1",
+    "grimp==3.20",  # B13b: the import graph `make gate` selects tests by; already locked behind import-linter
     "bandit>=1.8",
     "pip-audit>=2.7",
     "pyyaml>=6.0",

@@ -285,3 +285,62 @@ def test_an_untagged_file_in_the_tree_is_not_gathered(tmp_path: Path) -> None:
 def test_an_odd_number_of_rounds_is_named(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _tool(tmp_path, Runs()).run(ab="main", rounds=1)
     assert "ABBA needs an even number" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- B13b criterion 4: --select
+ID_OTHER = "tests/concurrency/test_x.py::test_other"
+
+
+def test_select_runs_the_same_ids_on_both_sides(tmp_path: Path) -> None:
+    """`make gate` passes the perf tests a change reaches; the ref and the tree run those and nothing else."""
+    runs = Runs()
+    tool = _tool(
+        tmp_path,
+        runs,
+        ids=[ID_KEPT, ID_OTHER, ID_NEW],
+        ref_collects=[ID_KEPT, ID_OTHER],
+    )
+    assert tool.run(ab="main", rounds=2, select=[ID_KEPT]) == 0
+    assert [(cwd.name, _ids(argv)) for argv, cwd in runs.calls] == [
+        ("ref", [ID_KEPT]),
+        ("tree", [ID_KEPT]),
+        ("tree", [ID_KEPT]),
+        ("ref", [ID_KEPT]),
+    ]
+    assert _record(tmp_path)["select"] == [ID_KEPT]
+
+
+def test_select_takes_a_file_for_its_perf_tests(tmp_path: Path) -> None:
+    runs = Runs()
+    tool = _tool(tmp_path, runs, ids=[ID_KEPT, ID_OTHER, ID_NEW])
+    assert tool.run(ab=None, rounds=1, select=["tests/concurrency/test_x.py"]) == 0
+    assert [_ids(argv) for argv, _ in runs.calls] == [[ID_KEPT, ID_OTHER]]
+
+
+def test_select_matching_nothing_refuses(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A typo must not shrink the run without a word, nor (empty) run the whole suite."""
+    tool = _tool(tmp_path, _never, ids=[ID_KEPT, ID_NEW])
+    assert tool.run(ab="main", rounds=2, select=[ID_KEPT, "tests/concurrency/test_x.py::test_gone"]) == 2
+    assert "names no perf test: tests/concurrency/test_x.py::test_gone" in capsys.readouterr().out
+    assert perf.selected([ID_KEPT, ID_NEW], [ID_NEW]) == [ID_NEW]
+
+
+def test_settle_waits_for_the_load_then_runs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """B13b: right after the gate's slow tests the load is still up; perf waits, bounded, before timing."""
+    slept: list[float] = []
+    runs = Runs()
+    tool = _tool(tmp_path, runs, loads=[6.0, 5.0, 3.0, 1.0, 1.0])
+    tool.sleep = slept.append
+    assert tool.run(ab=None, rounds=1, settle=60) == 0
+    assert slept == [5.0, 5.0]
+    assert "waited 10 s for the load to settle: 3.0" in capsys.readouterr().out
+    assert _record(tmp_path)["load"] == 3.0
+
+
+def test_settle_gives_up_after_its_bound(tmp_path: Path) -> None:
+    slept: list[float] = []
+    tool = _tool(tmp_path, Runs(), loads=[9.0] * 10)
+    tool.sleep = slept.append
+    assert tool.run(ab=None, rounds=1, settle=10) == 0
+    assert slept == [5.0, 5.0]
+    assert _record(tmp_path)["loaded"] is True

@@ -137,7 +137,9 @@ LEAVE IN THE BACKLOG:
 - <row> — <reason>
 CONTRACT: <operations and schemas, bump kind, frontend note, requests answered> | none
 SCHEMA: <new migration NNNN_<name>, tables> | none
-GATES: make verify · make perf AB=main: <required, why | not required> · load/chaos: <scenario | none>
+GATES: make gate (the slow tests the diff reaches; make verify only at the owner's word) · make perf AB=main:
+  <required (a perf path: the bid path, engine, gateway, webhook, HTTP stack), why | not required> ·
+  load/chaos: <scenario | none>
 REVIEW PANEL (expected): <ledger-money | concurrency-clock | security-privacy | contract-keeper, each with its
   reason: the paths or rules it touches> | none
 DOC CONFLICTS (for plan.md): <conflict, sources> | none

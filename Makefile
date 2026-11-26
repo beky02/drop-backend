@@ -6,7 +6,7 @@ UV ?= uv
 # Python files changed vs HEAD plus untracked ones (used by check-changed / check).
 CHANGED_PY = $(shell { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -E '\.py$$' | grep -vE '^migrations/versions/' | sort -u | while read -r f; do [ -f "$$f" ] && echo "$$f"; done)
 
-.PHONY: help install dev up down keys admin-token flags-on flags-off check check-changed verify perf load chaos smoke-reconcile golden openapi migrate seed invariants board fmt clean
+.PHONY: help install dev up down keys admin-token flags-on flags-off check check-changed verify gate perf load chaos smoke-reconcile golden openapi migrate seed invariants board fmt clean
 
 help: ## list targets
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -50,8 +50,15 @@ check: ## fast gate (~5 s): ruff, mypy on changed, unit + golden + contract test
 	DROP_FAST_PROPERTIES=1 $(UV) run --frozen pytest -m "not slow and not perf"  # properties at 100 examples; verify runs 500
 	$(UV) run --frozen lint-imports
 
-verify: ## full gate, no timing tests (B13): ruff, mypy, all tests but `perf`, app/core 100% coverage, contract drift, import-linter, bandit, pip-audit; every step runs, then a table
+verify: ## full gate, no timing tests (B13; B13b: at the owner's word): ruff, mypy, all tests but `perf`, app/core 100% coverage, contract drift, import-linter, bandit, pip-audit; every step runs, then a table
 	UV=$(UV) $(UV) run --frozen python -m tools.gate
+
+# B13b: NOT_CODE="a b" counts paths as no code change (the owner's word, one run); EXTRA="tests/x.py" adds slow
+# tests; DIFF=A..B replays a past range; BASE (default main); PERF=0 prints the perf tests and stays red; DRY=1
+gate: ## change-scoped gate (B13b): static steps, every fast test, the slow tests the diff reaches, perf only on perf paths
+	UV=$(UV) $(UV) run --frozen python -m tools.gate --scoped $(if $(BASE),--base $(BASE)) $(if $(DIFF),--diff $(DIFF)) \
+		$(foreach p,$(NOT_CODE),--not-code $(p)) $(foreach t,$(EXTRA),--extra $(t)) \
+		$(if $(filter 0,$(PERF)),--no-perf) $(if $(DRY),--dry-run)
 
 ROUNDS ?= 2
 perf: ## timing tests without coverage (B13); refuses on battery, warns above load 4, writes build/perf.json; AB=main compares with a ref, ROUNDS times

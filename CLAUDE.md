@@ -27,9 +27,19 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 ## How to work
 - Use `/task <ID>` (see `.claude/commands/task.md`): plan → (approval) → implement → verify → report. One task = one branch = one merge into local `main` on the owner's yes.
 - The `project-lead` agent (project manager + senior backend engineer) picks, scopes and closes tasks and keeps `docs/tasks/README.md` "Next up" and `docs/tasks/BACKLOG.md`. `/next` = what's next (read-only), `/task next` = run that one here, `/pm` = run the queue, each task in its own session. `make board` is the state of every task, worked out from git.
+- **Every task's gate is `make gate`** (B13b): the static steps, every fast test, the slow tests the diff against
+  `main` reaches (`tools/selection.py`: the import graph, the routes, the path rules; every slow test when the diff
+  touches `tests/conftest.py`, `pyproject.toml`, `uv.lock`, `migrations/` or `docker-compose*`), and perf on perf
+  paths. It prints what it picked and why, and the report quotes it. The full `make verify` runs only at the
+  owner's word. Chain mode merges on a green `make gate`, perf where the perf paths require it, and no open
+  BLOCKER or MAJOR.
 - **Timing is measured by `make perf`, not `make verify`** (B13). A task that touches the bid path
-  (`app/modules/bids`, `app/modules/registrations`), the engine, the gateway (`app/entrypoints/gateway.py`,
-  `app/modules/live`) or the webhook runs `make perf AB=main` on AC power before its report, and the report carries
+  (`app/modules/bids`, `app/modules/registrations`), the engine (`app/entrypoints/engine.py`,
+  `app/modules/lifecycle`), the gateway (`app/entrypoints/gateway.py`, `app/modules/live`), the webhook
+  (`app/modules/topups/webhooks.py`, `app/modules/topups/router.py`) or the HTTP stack in front of them
+  (`app/entrypoints/api.py` and its middlewares, `app/shared/logging.py`, `app/shared/ratelimit.py`,
+  `app/shared/json_body.py`) runs `make perf AB=main` on AC power on
+  the perf tests the change reaches (`make gate` does, as its last step, after pytest), and the report carries
   the numbers. A new clock read or deadline in a test (B13a) is marked `perf` (or `load` / `chaos`: B12, run only
   by `make load` / `make chaos`), or is listed in
   `tests/meta/timed_in_verify.py` with its bound and the worst seen under a loaded `make verify`, at least 4× apart:
@@ -43,7 +53,8 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 ## Commands
 - `make dev` — docker compose (postgres, redis, telebirr-mock) + api, gateway, engine, worker with reload
 - `make check` — ruff, mypy (strict) on changed files, unit tests, golden tests, import-linter (~5 s)
-- `make verify` — full gate: all tests but `perf`, `load` and `chaos` (incl. Testcontainers integration + concurrency), contract drift, WS schema, invariants, bandit/pip-audit. Every step runs even after one fails, then a table (`tools/gate.py`)
+- `make gate` — the change-scoped gate, every task's gate (B13b): ruff, mypy, import-linter, contract drift, `make golden`, bandit/pip-audit, every non-slow test as verify runs them (500 property examples, app/core at 100 %), the slow tests the diff against `main` reaches (no coverage), then `make perf AB=main` on the perf tests a perf-path change reaches. Prints what it picked and why; every step runs, then a table (`tools/gate.py --scoped`). `EXTRA=` adds tests the graph can't see, `DIFF=A..B` replays a range, `DRY=1` only prints
+- `make verify` — the full gate, at the owner's word (B13b): all tests but `perf`, `load` and `chaos` (incl. Testcontainers integration + concurrency), contract drift, WS schema, invariants, bandit/pip-audit. Every step runs even after one fails, then a table (`tools/gate.py`)
 - `make load [SCENARIO=s1|s2|s3|s4|k]` / `make chaos` — B12's load and chaos runs (`tests/load`, `tests/chaos`): the processes as at launch, numbers to `build/load_*.json` / `build/chaos_*.json`; refuse on battery and below 3 GiB free (`tools/heavy.py`). All load scenarios take ~70 min, chaos ~10 min
 - `make perf` — the `perf` (timing) tests without coverage; refuses on battery, marks results above load 4, writes `build/perf.json`. `make perf AB=main` alternates `main` and the working tree (`ROUNDS`, default 2) and prints both (`tools/perf.py`)
 - `make check-changed` — ruff + mypy on changed files only (runs automatically after edits via the hook)
