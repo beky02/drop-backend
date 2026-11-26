@@ -14,8 +14,9 @@ Rules of the chain:
 - One task at a time, in this checkout, with no worktree: `/task` switches branches here, and two `make verify`
   runs on one laptop fail each other's timing guards. This session runs no git command and no gate while a
   task session works.
-- A task session merges its own branch into local `main` when `make verify` is green, `make perf AB=main` ran
-  where required and no BLOCKER or MAJOR is open (`/task`, chain mode). Never push.
+- A task session merges its own branch into local `main` when `make gate` is green, `make perf AB=main` ran
+  where required and no BLOCKER or MAJOR is open (`/task`, chain mode; B13b). The full `make verify` runs only
+  at the owner's word. Never push.
 - Anything that is the owner's call stops the chain: an open D-decision nobody answered, a doc conflict, a
   breaking contract change, a golden change, an open BLOCKER, a red gate after its attempts, a merge conflict.
 
@@ -26,7 +27,7 @@ Rules of the chain:
    Otherwise tell the owner what is in the way and stop.
 2. **Pick.** Launch `project-lead` with mode `next` in the foreground.
    - OPEN names a finished branch: merge it (`git merge --no-ff`, then `make check`) if its report shows a green
-     `make verify` and no open BLOCKER or MAJOR. Otherwise stop and ask.
+     `make gate` (perf where required) and no open BLOCKER or MAJOR. Otherwise stop and ask.
    - OPEN names a task in progress: it is the pick, resumed.
    - No NEXT: stop, and list the owner's asks and what is waiting.
    - The pick needs owner decisions at its gate (its spec's open D-decisions, OWNER DECISIONS, an ask that names
