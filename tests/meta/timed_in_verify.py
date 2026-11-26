@@ -380,6 +380,9 @@ TIMED: dict[str, Timed] = {
         "data", "a refresh token expired 1 ms after it was issued, already in the past"
     ),
     # B16: the phone login's stored times moved into the past in the database (no wait, no wall clock)
+    "tests/unit/core/test_otp.py::test_the_ceiling_frees_up_before_the_floor": Timed(
+        "data", "pure caps arithmetic on fixed datetimes: no clock is read"
+    ),
     "tests/integration/test_otp_api.py::_age_sends": Timed(
         "data", "code sends moved an hour or a day into the past, for the rolling caps"
     ),

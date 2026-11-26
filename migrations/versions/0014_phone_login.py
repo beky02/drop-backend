@@ -84,8 +84,8 @@ UPGRADE: tuple[str, ...] = (
       id uuid PRIMARY KEY,
       token_hash bytea NOT NULL UNIQUE {_hash("token_hash")},  -- HMAC of the token, never the token
       phone_hash bytea NOT NULL {_hash("phone_hash")},
-      msisdn text CHECK (msisdn ~ '^\\+251[79][0-9]{{8}}$'),  -- the account's number; NULL once voided or
-      used created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+      msisdn text CHECK (msisdn ~ '^\\+251[79][0-9]{{8}}$'),  -- the account's number; NULL once spent
+      created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
       expires_at timestamptz NOT NULL,
       used_at timestamptz,
       voided_at timestamptz,                    -- a replayed verify issued a newer one

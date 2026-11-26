@@ -596,8 +596,13 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
         second["refreshToken"],
         profile.json()["signupToken"],
     ]
-    for secret in secrets:
-        assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"
+    for (
+        secret
+    ) in secrets:  # a code is 6 digits: only a 6-digit run on its own counts (timestamps hold others)
+        found = (
+            re.search(rf"(?<![0-9]){re.escape(secret)}(?![0-9])", out) if secret.isdigit() else secret in out
+        )
+        assert not found, f"PII/secret leaked into logs: {secret[:6]}…"
     async with api.engine.connect() as conn:
         stored = " ".join(
             [

@@ -78,3 +78,21 @@ def test_deployed_needs_a_real_hash_key(monkeypatch: pytest.MonkeyPatch, env: st
 
 def test_the_hash_key_never_shows_in_a_repr() -> None:
     assert "dev-only-auth-hash-secret" not in repr(_settings())
+
+
+@pytest.mark.parametrize(
+    ("env", "sms", "served"),
+    [
+        ("dev", "sink", True),
+        ("test", "sink", True),
+        ("staging", "sink", False),  # the sink lists every message: it would hand out login codes
+        ("staging", "gateway", True),
+        ("production", "gateway", True),
+    ],
+)
+def test_phone_login_needs_a_real_sms_provider_when_deployed(env: str, sms: str, served: bool) -> None:
+    """Security review MAJOR 2."""
+    on = Settings.model_construct(drop_env=cast(Any, env), sms_mode=cast(Any, sms), otp_login_enabled=True)
+    assert on.otp_login_served is served
+    off = Settings.model_construct(drop_env=cast(Any, env), sms_mode=cast(Any, sms), otp_login_enabled=False)
+    assert off.otp_login_served is False

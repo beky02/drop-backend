@@ -192,14 +192,25 @@ async def test_flag_off_routes_404(make_rig: Rig) -> None:
 
 
 async def test_sms_failure_answers_503_and_frees_resend(api: ApiRig) -> None:
+    """Surely not sent (security review MINOR 2): the code is void, the send uncounted, a new one at once."""
     api.sms.fail_next = 1
     resp = await _request(api)
     assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
     assert resp.json()["code"] == "INTERNAL"
     async with api.engine.connect() as conn:
         assert (await conn.execute(text("SELECT count(*) FROM otp_sends"))).scalar_one() == 0  # uncounted
+    assert (await _row(api)).code_hash is None  # nothing undeliverable stays live to guess
     assert (await _request(api)).status_code == 202  # at once: the resend wait was lifted
     assert len(api.sms.sent) == 1
+
+
+async def test_sms_maybe_sent_keeps_the_code_and_the_count(api: ApiRig) -> None:
+    """A timeout after the request went out: the code may arrive, so it stays live and counted."""
+    api.sms.fail_next, api.sms.maybe_sent = 1, True
+    assert (await _request(api)).status_code == 503
+    async with api.engine.connect() as conn:
+        assert (await conn.execute(text("SELECT count(*) FROM otp_sends"))).scalar_one() == 1
+    assert (await _verify(api, api.sms.last_code(E164))).json()["result"] == "PROFILE_REQUIRED"
 
 
 async def test_code_and_tokens_stored_hashed(api: ApiRig) -> None:
@@ -371,6 +382,13 @@ async def test_replay_signed_in_mints_and_revokes_first(api: ApiRig) -> None:
     async with api.engine.connect() as conn:
         reasons = (await conn.execute(text("SELECT revoke_reason FROM auth_sessions ORDER BY id"))).scalars()
         assert list(reasons) == ["REPLAYED", None]
+    async with api.engine.connect() as conn:  # a stolen replay shows up in the audit log
+        audited = (
+            await conn.execute(
+                text("SELECT count(*) FROM audit_log WHERE action = 'auth.otp_replay_revoked'")
+            )
+        ).scalar_one()
+    assert audited == 1
     third = (await _verify(api, code, key=key)).json()["session"]  # again inside the window: revokes the 2nd
     assert await _refresh(api, third) == 200
     resp = await api.client.get("/v1/me", headers=api.bearer(second))
@@ -383,8 +401,8 @@ async def test_replay_profile_required_reissues_token_and_voids_first(api: ApiRi
     replay = (await _verify(api, code, key=key)).json()
     assert replay["result"] == "PROFILE_REQUIRED" and replay["signupToken"] != first["signupToken"]
     async with api.engine.connect() as conn:
-        rows = (await conn.execute(text("SELECT voided_at FROM signup_tokens ORDER BY id"))).all()
-    assert [r.voided_at is not None for r in rows] == [True, False]
+        rows = (await conn.execute(text("SELECT voided_at, msisdn FROM signup_tokens ORDER BY id"))).all()
+    assert [(r.voided_at is not None, r.msisdn) for r in rows] == [(True, None), (False, E164)]  # MINOR 4
 
 
 async def test_replay_after_window_is_expired(api: ApiRig) -> None:
@@ -427,17 +445,18 @@ async def test_replay_with_other_code_is_422_and_counts(api: ApiRig) -> None:
 
 
 async def test_same_key_in_flight_answers_503(api: ApiRig) -> None:
-    """While another check of the number holds its row, a verify answers 503 at once (FOR UPDATE NOWAIT)."""
-    code = await _code(api)
+    """While another check of the number holds its row, a verify answers 503 at once (FOR UPDATE NOWAIT); its
+    retry with the same key is a fresh evaluation (nothing was stored)."""
+    code, key = await _code(api), uuid.uuid4()
     phone_hash = AuthHasher(api.settings.auth_hash_secret).phone(E164)
     async with api.engine.connect() as holder:
         await holder.execute(
             text("SELECT 1 FROM otp_numbers WHERE phone_hash = :p FOR UPDATE"), {"p": phone_hash}
         )
-        resp = await _verify(api, code)
+        resp = await _verify(api, code, key=key)
         await holder.rollback()
     assert resp.status_code == 503 and resp.headers["retry-after"] == "1"
-    assert (await _verify(api, code)).status_code == 200  # nothing was used
+    assert (await _verify(api, code, key=key)).status_code == 200  # nothing was used
 
 
 async def test_signup_token_stored_hashed_bound_to_number(api: ApiRig) -> None:
@@ -482,14 +501,30 @@ async def test_other_network_still_gets_a_code(api: ApiRig) -> None:
 
 
 async def test_per_number_ceiling(make_rig: Rig) -> None:
-    async with make_rig(
-        otp_cap_per_network_hour=1, otp_cap_per_network_day=1, otp_cap_per_number_day=3
-    ) as rig:
-        for net in (1, 2, 3):
-            await _spend(rig, 1, net=net)
-        capped = await _request(rig, headers=_net(4))
+    """The ceiling holds a network that already had a code this hour; one that had none still gets one (the
+    floor: security review MAJOR 1)."""
+    caps = {"otp_cap_per_network_hour": 2, "otp_cap_per_network_day": 2, "otp_cap_per_number_day": 3}
+    async with make_rig(**caps) as rig:
+        await _spend(rig, 2, net=1)
+        await _spend(rig, 1, net=2)  # the number's 3 are spent
+        capped = await _request(rig, headers=_net(2))  # network 2 had one this hour: the ceiling holds it
         assert capped.status_code == 429 and capped.json()["code"] == "RATE_LIMITED"
-        assert (await _request(rig, OTHER, _net(4))).status_code == 202  # another number is its own
+        assert (await _request(rig, headers=_net(3))).status_code == 202  # a fresh network: the floor
+        assert (await _request(rig, OTHER, _net(2))).status_code == 202  # another number is its own
+
+
+async def test_a_stranger_filling_the_ceiling_keeps_the_owner_out_an_hour_at_most(make_rig: Rig) -> None:
+    caps = {"otp_cap_per_network_hour": 5, "otp_cap_per_network_day": 10, "otp_cap_per_number_day": 4}
+    async with make_rig(**caps) as rig:
+        await _spend(rig, 1, net=9)  # the owner's own code, then a stranger fills the rest
+        await _spend(rig, 3, net=1)
+        held = await _request(rig, headers=_net(9))
+        assert held.status_code == 429 and int(held.headers["retry-after"]) <= 3600
+        async with rig.engine.begin() as conn:  # the owner's hour passes (the stranger's sends stay recent)
+            await conn.execute(
+                text("DELETE FROM otp_sends WHERE sent_at = (SELECT min(sent_at) FROM otp_sends)")
+            )
+        assert (await _request(rig, headers=_net(9))).status_code == 202
 
 
 async def test_request_per_ip_limit(make_rig: Rig) -> None:
@@ -499,6 +534,19 @@ async def test_request_per_ip_limit(make_rig: Rig) -> None:
         limited = await _request(rig, "+251912009999")
         assert limited.status_code == 429 and limited.json()["code"] == "RATE_LIMITED"
         assert (await _request(rig, "+251912009999", _net(9))).status_code == 202
+
+
+async def test_verify_per_number_and_network_counts_every_answer(make_rig: Rig) -> None:
+    """Security review MAJOR 1(b): polling one number from one network with codes (CODE_EXPIRED included) is
+    capped there, so a stranger can't wait for the owner's next code and lock it; another network isn't."""
+    async with make_rig(rate_limit_otp_verify_number_net_count=2) as rig:
+        for _ in range(2):
+            assert (await _verify(rig, "123456", net=1)).json()["code"] == "CODE_EXPIRED"
+        limited = await _verify(rig, "123456", net=1)
+        assert limited.status_code == 429 and limited.json()["code"] == "RATE_LIMITED"
+        code = await _code(rig)
+        assert (await _verify(rig, code, net=2)).json()["result"] == "PROFILE_REQUIRED"
+        assert (await _verify(rig, "123456", OTHER, net=1)).json()["code"] == "CODE_EXPIRED"  # another number
 
 
 async def test_verify_per_ip_limit(make_rig: Rig) -> None:
