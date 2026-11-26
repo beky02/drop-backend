@@ -49,8 +49,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   26 Nov 2026, through /pm): B18a merged without it. The selection: all 18 perf tests (the bid path reaches every
   perf file through `app.entrypoints.api`; the version bump in `api.py` adds the 6 HTTP ones), `ROUNDS=2`, ~15–20 min
   plus up to 3 min settle, on AC power with nothing else running. The bid lost a statement (14 → 13), so no
-  slowdown is expected; that is not measured. Run it against the commit before B18a's merge as the base (`AB=`
-  that sha) once main has moved — the owner's "later", before the demo at the latest. Its full `make gate`
+  slowdown is expected; that is not measured. Run it with `AB=abbbabd` (main before B18a's merge; main has moved
+  since) — the owner's "later", before the demo at the latest. Its full `make gate`
   selection (1,881 of 1,883 slow tests; 390 + 203 ran, report "What ran") — the full `make verify` above covers it
 - [ ] B18a, the owner's calls on ledger-money MINORs 3 and 4 (report "Reviews", Follow-ups): revoke `drop_app`'s
   INSERT/UPDATE on `free_tokens` in a new migration ("no grant" is code-enforced only; token test helpers then
@@ -70,9 +70,6 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   (MINOR 7) and the outbox relay (MINOR 8) as perf paths; changed perf tests and perf helpers run (MINOR 6); a
   cross-session lock in `build/` for verify, gate, perf, load and chaos (Q3); optionally, perf's walk cut at
   `tests._api` → `app.entrypoints.api` — the report names no point
-- [x] B13b MINOR 9, settled at B18a's gate (M9, the owner, 26 Nov 2026): chain mode stops for the owner when a perf
-  test is red or a metric is worse than `main` beyond the A/B's spread; otherwise it merges and the report carries
-  the numbers (written in B18a's plan §1 only) — **B18a**
 - [ ] B13b: `.claude/agents/project-lead.md:37–39` still says "`make verify` takes about 30 minutes … Both are
   required before a report", stale since `make gate` — the owner's wording (report "Not reworded", Follow-ups 4);
   until then the lead plans by the GATES line and CLAUDE.md
@@ -86,13 +83,22 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B21: the capacity knee (B12 scenario K) re-measured with lobby connections, if B21 doesn't run it — B21
   spec, plan §8 — before the pilot (the plan names no point; B12's own K is owed before launch)
 - [ ] Safer play decided again (limits, breaks, self-exclusion, reality check: `SAFER_PLAY_ENABLED`, request
-  015) — plan O20, P5, ADR-021 (B17a drafts it; B20's guard refuses the paid flags in production while it is off)
-  — before real money (`PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` in production), or sooner if Ethio Telecom asks
+  015) — plan O20, P5, ADR-021 Decision 5 (B20's guard refuses the paid flags in production while it is off).
+  Before it is turned on, the reality check (O19, request 015) and the safer-play `/config` keys (a contract patch)
+  are built, else turning it on lifts the guard with no reality check; turning it off again once people played with
+  it on is the owner's call, running breaks and self-exclusions then unhonoured (ADR-021 Decision 6, B17a D4) —
+  before real money (`PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` in production), or sooner if Ethio Telecom asks
+- [ ] A real age check (telebirr KYC or another), covering the accounts that only ticked 18+, before
+  `PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` go on in production — ADR-018 Decision 8 (B17 D4: written down, not
+  enforced; no code stops it, so it rests with whoever switches the flags, the migrator, ADR-009) — before real money
+- [ ] The owner's word on ADR-018's interim readings (B17a plan §5 conflict 14): until B16's old D1, a telebirr login
+  never reaches or changes a phone account and the mock sign-in isn't served where phone accounts exist; the age
+  check covers the accounts that only ticked; and whether a recycled number's two effects are acceptable until phase
+  2 (the previous holder's balance and personal data reach the new holder; a suspended or closed number's new holder
+  is locked out), which the joint plan (§8) states only as "handled in phase 2" — before B16's plan gate
 - [ ] CLAUDE.md's wording, the owner's to approve: rule 5's replay exceptions gain "a replayed OTP verify or sign-up
   mints a new session"; rule 11's copy "Verified · number hidden" (drop-frontend's rule 9) — B17 report, joint
   plan §7 — before the demo (rule 5's with B16, which builds the replay)
-- [x] CLAUDE.md rule 9 without `FREE_TOKENS_ENABLED` (O36), in the owner's words (R9 at B18a's gate, 26 Nov 2026)
-  — **B18a**
 - [ ] B16 D1 (how a telebirr login links to a phone account) and D4 (the ETB 1,000 balance cap): the owner's
   call — plan O11, P4 — after the demo (M2); D1 before telebirr login is built (phase 2)
 
@@ -112,11 +118,25 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   expiry — B17 security-privacy fixes, report Follow-ups
 - [ ] INVALID_CODE vs CODE_EXPIRED tells a caller a code was asked for: kept (O10 stands); B16's plan writes the
   residual risk — B17 security-privacy (left)
+- [ ] No account without the SMS proof: on a deployment that holds phone accounts (from B16 on), whatever
+  `OTP_LOGIN_ENABLED` says, the telebirr mock's sign-in (any `test-<msisdn>` gets in) isn't served, and until B16's
+  old D1 a telebirr login never reaches or changes a phone account (no match on `msisdn`, no `msisdn` overwrite);
+  B16's plan says how, a test proves both — ADR-018 Decision 1, B17a security-privacy
+- [ ] A replayed verify's code check counts toward the 3-wrong-tries lock (O10), so the replay path is no way around
+  it — B17a security-privacy (left for B16)
+- [ ] Refuse an `Idempotency-Key` that isn't a UUIDv4 on `/auth/otp/verify` and `/auth/signup`? The key works like a
+  credential there (ADR-018 Decision 5) — B17a security-privacy (to consider) — B16's plan decides; a contract change
+  if yes
+- [ ] The plain code never takes the notification pipeline (outbox → notice → worker): never in a log, a notice, an
+  outbox row or a job's arguments; the PII test (criterion 3) also covers `/auth/otp/request` — ADR-018 Decision 3,
+  0.13.0, B17a security-privacy
 
-### B18a
+### B16b
 
-- [x] 018: paid bids only (free-token fields deprecated, the flag locked OFF), contract 0.13.2 — plan Appendix B,
-  B18 plan G1 — its D1 = A (0013's CHECK; `tools/dev_flags.py` refuses the key) — **B18a**
+- [ ] How a failed code SMS is retried: B16b's spec ("Retries through the notifications worker") and the joint plan's
+  B16b row send it through the worker, but the plain code can't go into a job or the outbox (0.13.0, ADR-018
+  Decision 3). B16's plan settles the route with `SmsPort`, B16b builds it and rewords its spec line — B17a plan §5
+  conflict 12
 
 ### B13d
 
@@ -138,7 +158,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 - [ ] 019: join while live (the phase kinds it relies on come from B26) — plan Appendix B
 - [ ] The safer-play guard, **production only** (the owner, 25 Nov 2026): production refuses `PAID_BIDDING_ENABLED`
-  / `TOPUP_ENABLED` while safer play is off; staging keeps the paid flags on with demo money — B17 plan D4, ADR-021
+  / `TOPUP_ENABLED` while safer play is off; staging keeps the paid flags on with demo money. It must hold a
+  property: in production (fail closed: a deployment not known to be dev, test or staging), a process whose setting
+  is off takes no entry fee, bid or top-up, whatever the flag rows say and whichever changed first; a check at
+  startup alone or at the flag switch alone doesn't hold it (B20's spec allows either); tests for both orders — B17
+  plan D4, ADR-021 Decision 4, B17a security-privacy, plan §5 conflict 13
 - [ ] WS `snapshot.maxBids` and `you.maxBids` (marked B20), and `registered` sent after a late join while LIVE —
   B17 contract-keeper — in B20's spec
 
@@ -170,20 +194,36 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 ### B25
 
 - [ ] The two-admin postpone (the owner, 25 Nov 2026): 202 + `approvalId`, `AdminApproval.action` `postpone` with
-  `startAt`, the approvals guard's new kind — B17 report, 0.13.0 — in B25's spec; ADR-013's text is B17a's
+  `startAt` — B17 report, 0.13.0, ADR-013's amendment (B17a) — in B25's spec
+- [ ] The migration: `admin_approvals`' closed `kind` CHECK takes `postpone`, the requested start is stored and joins
+  the columns 0005's write guard keeps unchanged, so the approver's start is bound in the database, not only in
+  code — ADR-013's amendment, B17a contract-keeper — B25's plan (a new migration)
+- [ ] The approver sends a reason of their own (5–500, audited, the personal-data check, not shown to users), and the
+  start is checked again at approval on the database clock (still later than the current start, admin create's
+  schedule rules); the approver applies the requested start, never another — ADR-013's amendment, B17a reviews
+- [ ] `AdminDropRow.pendingApprovals`' description widened to postpone requests (it names pause, resume and cancel;
+  `AdminApproval` already says pending postpones are listed), in B25's 0.13.x patch — B17a contract-keeper, plan §5
+  conflict 11
 - [ ] Admin create's request changes (B26 refuses `maxDurationS`, B25 refuses `minRegistrations`) land in patches together
   with drop-frontend's V14 admin console — B17 contract-keeper (lockstep) — B26 first, then B25
 - [ ] The owner's call: postpone has no cap on how often or how far ahead, and entries are never refunded; a cap, or
-  a refund window after N days? Does cancel's creator rule apply to postpone? — B18 security-privacy (on `63ecf55`) —
-  at B25's gate
+  a refund window after N days? Does cancel's creator rule (D29) apply to postpone? With neither, two admins can
+  postpone a drop again and again while its entry fees stay held — B18 security-privacy (on `63ecf55`), ADR-013's
+  amendment (open for B25's gate, B17a D3) — at B25's gate
 
 ### B26
 
-- [ ] concurrency-clock didn't read 0.13.0's A3–A6 wording (optional in B17, not run): B26's and B20's reviews read
-  the clock and join text they build — B17 plan §9, report Reviews
+- [ ] concurrency-clock didn't read 0.13.0's A3–A6 wording (optional in B17, not run), nor ADR-019 and ADR-020 (B17a
+  plan §7: contract-keeper and security-privacy only): B26's and B20's reviews read the clock and join text they
+  build — B17 plan §9, report Reviews
 - [ ] "Last call" (LAST 0:10 from 60 min) into `DEFAULT_DROP_PHASES` and `Config.defaultDrop`'s `x-pending` removed;
   `validate_phase_kinds` into admin create; `validate_phases(…, None)` everywhere; an upper cap on `fromS` / `resetS`
   once the safety stop is gone — B18 report Follow-ups, plan §6 conflict 1
+- [ ] `resume_cases.csv` regenerated too: its header has `max_duration_s=10800` and `min(…, hard_stop)`, and its row
+  `capped_at_hard_stop` encodes the stop O4 removes; B26's spec (Scope), the joint plan and CHANGELOG 0.13.0 name only
+  `clock_cases.csv` and `phase_cases.csv`. drop-frontend ships the same file (`contracts/golden/`): it was told (/pm,
+  26 Nov 2026) and its V5a syncs all three; the owner is told at B26 (CLAUDE.md rule 8) — ADR-020 Consequences, B17a
+  contract-keeper, plan §5 conflict 10
 
 ### B12a
 
@@ -207,6 +247,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `/config` under a saturated pool: each request still waits up to `DB_POOL_TIMEOUT_S` before it serves the last
   flags; a single-flight refill would spare the pool — B18 security-privacy (M4's nit)
 
+### B09f (parked)
+
+- [ ] G3 loses "long exclusion": the balance waits in DROP, spendable when the exclusion ends; finance's by-hand
+  payout stays for closed or suspended accounts and legal or regulator orders — ADR-016's amendment (B17a D1 = a,
+  the owner, 26 Nov 2026) — at B09f's scope, when the owner unparks it
+
 ### No task yet
 
 - [ ] 014: the top-up's final status (`mayStillBePaid`) — plan Appendix B — phase 2, with telebirr top-ups
@@ -222,8 +268,14 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `slow` on `tests/integration/test_wallet_wait.py` (10 tests), so `make check` needs no Docker, and a meta test
   that requires `slow` on every test asking for a DB fixture — B13b report Follow-ups 2 (found in passing) — with
   B13c (`tests/meta`), B13d if its D3 takes it, or the next task that changes the file
-- [x] `slow` on `tests/integration/test_bid_round_trips.py` — B13b report Follow-ups 2 — **B18a**
 - [ ] The next major contract version removes the free-token fields (`useFreeToken`, `Me.freeTokens`,
   `Wallet.freeTokens`, WS `you.freeTokens`, `AdminDropReport.tokenBids` / `.tokenFaceValueSantim`, `FREE_TOKEN` in
   the enums) and the CSV's `free_tokens` rows (D3 = B) — request 018, B18a report Follow-ups — with that version;
   the `free_tokens` table and `bids.paid_with = 'FREE_TOKEN'` stay as history
+- [x] Tell drop-frontend: its ADR-F10 says joins close when a drop is postponed and "the funding gate (PRD §9) is
+  still checked at the start"; O6 changes both (joins open until the new start, no funding gate from B25: ADR-019,
+  ADR-020), and V5a syncs `resume_cases.csv` with B26 too — B17a plan §5 conflicts 8 and 10 — done: /pm told
+  drop-frontend's PM session (ADR-F10, the `resume_cases.csv` regeneration, 0.13.2), 26 Nov 2026 — **B17a**
+- [ ] Seven specs' Gates still say `make verify` (B16 criterion 4, B16a, B16b, B19, B20, B25, B26): read as
+  `make gate` (B13b; the full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 —
+  each task's scope

@@ -24,20 +24,19 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 26 Nov 2026, main `abbbabd`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
+Updated 26 Nov 2026, main `8012444`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
 
-- **In flight:** [B17a](B17a/spec.md) — ready at `1059f4d` in its worktree; /pm merges it after B18a. (B18a merged at
-  your word without `make perf AB=main`, which is owed: BACKLOG §3.)
+- **In flight:** none
 - **Next:** [B13d](B13d/spec.md) — `make gate`: a new migration runs its tables' modules' slow tests, not all ~1,880
   (M, ~1.5–2 h + a short gate). Your "Yes, narrow it" (26 Nov 2026, to /pm): before B16's migration runs them all.
-- **Then:** M1 [B16](B16/spec.md) phone login (after B17a, B13d) → [B16a](B16a/spec.md) → [B16b](B16b/spec.md); M2
+- **Then:** M1 [B16](B16/spec.md) phone login (after B13d) → [B16a](B16a/spec.md) → [B16b](B16b/spec.md); M2
   [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md), one at a time.
-- **Alongside, own session:** [B16](B16/spec.md)'s scope and plan once B17a merges: no file shared with B13d's
+- **Alongside, own session:** [B16](B16/spec.md)'s scope and plan (B17a merged): no file shared with B13d's
   `tools/selection.py` (both touch CLAUDE.md, other lines); B16's gate waits for B13d's merge. Never two gate runs at once.
-- **Your asks:** B18a: perf before the merge (~15–20 min, AC power) or merge and owe it; B13d's D1–D3 and CLAUDE.md's
-  fallback words; ledger-money MINORs 3/4; CLAUDE.md rules 5, 11, project-lead.md's gate prose; AfroMessage; O13.
+- **Your asks:** B13d's D1–D4, CLAUDE.md's fallback words; ADR-018's interim rules, recycled numbers (before B16's
+  plan); B18a's perf (`AB=abbbabd`, ~20 min); ledger-money MINORs 3/4; rules 5, 11, project-lead.md; AfroMessage; O13.
 - **Owed before launch:** BACKLOG §3 — the demo: a full `make verify` after B18, B13b, B18a; B18a's perf; rules 5, 11;
-  the pilot: B18's HTTP A/B, B21's knee, B18a's production checks; B09l perf; B12's runs; safer play; B16 D1/D4.
+  the pilot: B18's HTTP A/B, B21's knee, B18a's prod checks; real money: safer play, an age check; B09l; B12; B16 D1/D4.
 - **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's V5 / V5a → B21 / B26, V14 → B25's and B26's
   admin-create patches; Ethio Telecom and telebirr → the parked phase-2 tasks, and safer play (P5).
 
