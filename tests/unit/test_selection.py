@@ -570,6 +570,16 @@ def test_a_new_table_nothing_names_runs_the_migration_tests() -> None:
             '"ALTER TABLE notes ADD COLUMN y int")\n',
             "a name it can't tell (EXECUTE format('TRUNCATE %I', 'notes'); END $$)",
         ),
+        (  # review n1: the same inside a one-line DO block
+            "UPGRADE = (\"DO $$ BEGIN ALTER ROLE drop_app SET lock_timeout = '50ms'; END $$\", "
+            '"ALTER TABLE notes ADD COLUMN y int")\n',
+            "a name it can't tell (ALTER ROLE drop_app SET lock_timeout = '50ms'; END $$)",
+        ),
+        (
+            "UPGRADE = (\"DO $$ BEGIN IF true THEN CREATE TYPE mood AS ENUM ('ok'); END IF; END $$\", "
+            '"ALTER TABLE notes ADD COLUMN y int")\n',
+            "a name it can't tell (CREATE TYPE mood AS ENUM ('ok'); END IF; END $$)",
+        ),
         (  # review M5: a function no table's DDL calls
             'UPGRADE = ("CREATE OR REPLACE FUNCTION lonely() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$", '
             '"ALTER TABLE notes ADD COLUMN y int")\n',
@@ -835,6 +845,8 @@ def test_code_owners_by_sql() -> None:
             **SOURCES,
             "app/shared/idempotency.py": 'Q = "INSERT INTO idempotency_keys (k) VALUES (:k)"\n',
             "app/modules/reports/build.py": 'def q(t: str) -> str:\n    return f"SELECT count(*) FROM {t}"\n',
+            # review n2: an upper-case fragment with a computed table is SQL too
+            "app/modules/support/repo.py": 'def frm(t: str) -> str:\n    return f" FROM {t} x "\n',
         },
     )
     owners = s.table_owners({"users", "wallets", "idempotency_keys"}, tree)
@@ -844,6 +856,7 @@ def test_code_owners_by_sql() -> None:
         "app/modules/wallet/": {"wallets"},
         "app/shared/idempotency.py": {"idempotency_keys"},
         "app/modules/reports/": {"users", "wallets", "idempotency_keys"},
+        "app/modules/support/": {"users", "wallets", "idempotency_keys"},
     }
     assert s.table_owners({"feature_flags"}, TREE)["tools/dev_flags.py"] == {"feature_flags"}
 

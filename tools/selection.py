@@ -515,18 +515,18 @@ _TRIGGER: Final = re.compile(  # a trigger's table and the function it runs
     rf".*?\bEXECUTE\s+(?:FUNCTION|PROCEDURE)\s+({_NAME})",
     re.IGNORECASE | re.DOTALL,
 )
-_GLOBAL: Final = re.compile(  # a statement that reaches past any one table: it can't be told (review M5)
-    r"(?:^|;)\s*(?:ALTER\s+(?:ROLE|USER|GROUP|DATABASE|SYSTEM|DEFAULT\s+PRIVILEGES|TYPE|DOMAIN|EXTENSION"
+_GLOBAL: Final = re.compile(  # a statement that reaches past any one table: it can't be told (review M5, n1)
+    r"(?:^|;|\b(?:BEGIN|THEN|ELSE|LOOP)\b|\$\w*\$)\s*((?:ALTER\s+(?:ROLE|USER|GROUP|DATABASE|SYSTEM|DEFAULT\s+PRIVILEGES|TYPE|DOMAIN|EXTENSION"
     r"|SCHEMA|SEQUENCE|POLICY|VIEW)|CREATE\s+(?:OR\s+REPLACE\s+)?(?:EXTENSION|TYPE|DOMAIN|ROLE|USER|GROUP"
     r"|SCHEMA|SEQUENCE|COLLATION|CAST|POLICY|RULE|VIEW|MATERIALIZED\s+VIEW)|DROP\s+(?:EXTENSION|TYPE|DOMAIN"
     r"|ROLE|USER|GROUP|SCHEMA|SEQUENCE|POLICY|RULE|VIEW|MATERIALIZED\s+VIEW)|(?:GRANT|REVOKE)\b[^;]*?\bON\s+"
-    r"(?:SCHEMA|DATABASE|ALL\s+(?:TABLES|SEQUENCES|FUNCTIONS|ROUTINES)))\b"
-    r"|\bEXECUTE\s+(?!FUNCTION\b|PROCEDURE\b|ON\b)",  # dynamic SQL in a DO block or a function
+    r"(?:SCHEMA|DATABASE|ALL\s+(?:TABLES|SEQUENCES|FUNCTIONS|ROUTINES)))\b)"
+    r"|\b(EXECUTE\s+(?!FUNCTION\b|PROCEDURE\b|ON\b))",  # dynamic SQL in a DO block or a function
     re.IGNORECASE | re.MULTILINE,
 )
-_SQL: Final = re.compile(  # a string that is a statement (prose with a hole after "from" is not)
-    r"^\s*\(?\s*(?:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|LOCK|MERGE|COPY)\b",
-    re.IGNORECASE,
+_SQL: Final = re.compile(  # a statement, or an upper-case fragment (prose with a hole after "from" is not)
+    r"^\s*\(?\s*(?:(?i:SELECT|INSERT|UPDATE|DELETE|WITH|CREATE|ALTER|DROP|TRUNCATE|GRANT|REVOKE|LOCK|MERGE"
+    r"|COPY)|FROM|JOIN|INTO|USING|ON)\b"
 )
 _GRANT: Final = re.compile(r"^\s*(?:GRANT|REVOKE)\b", re.IGNORECASE)
 _OP_SQL: Final = frozenset({"execute"})  # its SQL is a string, read with the others
@@ -757,7 +757,7 @@ def migration_tables(source: str, known: set[str]) -> TableRead:
         read, cannot = _names_at(_AT_TABLE, text, found)
         names |= read
         unread += cannot
-        unread += [_shown(text[m.start() :].lstrip(";")) for m in _GLOBAL.finditer(text)]
+        unread += [_shown(text[m.start(m.lastindex or 0) :]) for m in _GLOBAL.finditer(text)]
         changed, cannot = _names_at(_FUNCTION_CHANGED, text, found)
         functions |= changed
         unread += cannot
