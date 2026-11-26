@@ -1,9 +1,14 @@
 # B18a plan — paid bids only (request 018), contract 0.13.2
 
-**Waiting for the owner's gate** (chain mode, `/pm`, 26 Nov 2026). The spec has four open decisions (D1–D4) and asks
-for the owner's words for CLAUDE.md rule 9, and §6 lists doc conflicts. Under `auto` a plan with open D-decisions
-stops at this gate. Each D below has my recommendation; the design in §3 is written for the recommended answers,
-and §3.6 says what changes for the others.
+**Approved by the owner, 26 Nov 2026, in this session:** "Except long testing all approved". Every recommendation in
+§1 stands: **S** one task, **D1** A, **D2** A, **D3** B, **D4** A, **R9** the text below, **N1** the notes, **M9**
+the rule below. **Except long testing:** the ~35–55 min `make gate` and `make perf AB=main` of §5 don't run. They
+are replaced by §5a (the static steps, the fast tests, the slow tests of the files this task changes, one short
+`make perf` of the bid perf test); the report says what didn't run, and BACKLOG §3 carries it as owed.
+
+(The gate as it was asked:) the spec has four open decisions (D1–D4) and asks for the owner's words for CLAUDE.md
+rule 9, and §6 lists doc conflicts. Each D below has my recommendation; the design in §3 is written for the
+recommended answers, and §3.6 says what changes for the others.
 
 **The lead's scope** (project-lead, mode scope): READY TO PLAN yes; size **L, ~3 h + gates**; a split proposed (S
 below); review panel ledger-money, contract-keeper, and concurrency-clock if the cancel's give-back goes here
@@ -152,6 +157,18 @@ dependency.
   marks, the deprecations, CHANGELOG answering 018), **concurrency-clock** (the cancel transaction in
   `app/modules/lifecycle` loses its token rows; the bid's lock set only shrinks).
 - Merge (chain mode, B13b): a green `make gate`, `make perf AB=main` run, no open BLOCKER or MAJOR, and M9's rule.
+
+## 5a. What runs instead (the owner's "except long testing")
+- The static steps of `make gate` (ruff, format, mypy strict, import-linter, contract drift, `make openapi`,
+  golden, bandit, pip-audit) and the fast tests (`make check`'s unit, golden, contract-static ones): ~3 min.
+- The slow tests of the files this task changes or adds, named in the report: `test_bids_api.py`,
+  `test_paid_bids_only.py`, `test_cancel_refunds.py`, `test_b06_db_guards.py`, `test_b07_db_guards.py`,
+  `test_migrations.py`, `test_reports.py`, `test_wallet_api.py`, `test_invariants.py`, `test_bid_round_trips.py`,
+  `test_flags_in_db.py`, `test_auth_api.py` (`/me`), `test_gateway_live.py` (`you`), the contract tests that call
+  the API (`test_b04`, `test_b06`, `test_b07`, `test_b08_ws`, `test_b17`, `test_b18`): ~8–12 min.
+- `make perf` on `tests/concurrency/test_bid_perf.py` once (no A/B): ~1–3 min.
+- Not run, owed (BACKLOG §3): the full `make gate` selection (1,881 slow tests) and `make perf AB=main`.
+- Merge: these green and no open BLOCKER or MAJOR, at the owner's word (as B18 merged without its A/B).
 
 ## 6. Conflicts between docs (none resolved silently)
 1. **`docs/prd.md` (v2.0) and `docs/tdd.md` still describe free tokens** (PRD §1.1 "Free bids", §4.6 "free
