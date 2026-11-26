@@ -27,6 +27,10 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   concurrency-clock 0 BLOCKER, 7 MAJOR, 3 MINOR. Fixes `b1c2904` (the `tools/` table owners) and `a4a0feb` (M1–M7,
   m1–m3), not re-read; `make gate` green on `a4a0feb` (fast tests incl. `test_selection.py`, 24 slow tests). m2 half
   left: [B13e](B13e/spec.md)
+- [ ] **B16** — reviews on `183f0bc`–`5e2e396`: contract-keeper 0 BLOCKER, 1 MAJOR, 4 MINOR, NITs; security-privacy
+  0, 2 MAJOR, 4 MINOR, NITs; concurrency-clock 0, 0 MAJOR, 4 MINOR, 7 NIT. Fixes `c72f768`, `6e9cc48`, `688d393`,
+  `a266852`, `5706329`, `93e21c1`, `d41f5fb`, and after the slow run `b9b60c2`; none re-read by a reviewer. No
+  BLOCKER or MAJOR open (security MAJOR 1's residual: the owner's, §3)
 
 ## 2. Waiting on someone outside this repo
 
@@ -38,6 +42,11 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   the questions at the end of `docs/sms-providers.md`) — plan O11, 25 Nov 2026 — unblocks B16b and M1's real SMS
 - [ ] Ethio Telecom's word on safer play: limits, breaks, self-exclusion and the reality check are off in phase 1
   (the owner, O20: "we will add if Ethio Telecom asked us") — plan O20 — decides P5 (§3) and request 015
+- [ ] drop-frontend syncs contract 0.13.3: verify's Idempotency-Key a random UUIDv4 (422 otherwise), sessions slide
+  30 days with a 90-day cap, `locale` defaults to `en`, `/auth/otp/*` answer 404 where the phone login isn't
+  served, `POST /auth/telebirr` answers 404 for the mock outside dev and test, `flags.otpLogin` false until B16c
+  (told by /pm, 26 Nov 2026) — B16 report Follow-ups, CHANGELOG 0.13.3 — before its phone sign-in calls the served
+  routes
 
 ## 3. Owed runs and the owner's reviews
 
@@ -71,12 +80,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   5's other half); criterion 3 (B09l took 26.5 min under load 4–8, not ~15): cut the route rule's helper symbols
   (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or keep them ([B13e](B13e/spec.md)'s
   plan gate can take it) — before the first task that changes that code with no perf path in its diff
-- [x] B13b MAJOR 5, the migration half: a new migration on a table in `BID_TABLES`, an edited applied one, or one
-  `tools/selection.py` can't read runs every perf test — B13b review, B13d D2 — **B13d**
 - [ ] B13d D2's cost, the owner's to revisit: with `BID_TABLES` widened by review M1 (22 tables), nearly every
   migration on a core table runs every perf test (~15–20 min, `make perf AB=main`, at the owner's yes in chain
-  mode); B16's 0014 (`users`) is the first — B13d report Follow-ups 2 — after B16's gate, before B19's (its
-  `drops.code` migration; assumed the next one on a core table)
+  mode); B16's 0014 (`users`) is the first: `make gate DRY=1` selected ~1,854 of 1,899 slow tests and every perf
+  test, not run (the B16 row below) — B13d report Follow-ups 2 — before B19's gate (its `drops.code` migration;
+  assumed the next one on a core table)
 - [ ] B13b: the owner's calls on the perf trigger's minors (report "Reviews", Follow-ups 1): the reconcile's files
   (MINOR 7) and the outbox relay (MINOR 8) as perf paths; changed perf tests and perf helpers run (MINOR 6); a
   cross-session lock in `build/` for verify, gate, perf, load and chaos (Q3); optionally, perf's walk cut at
@@ -102,52 +110,48 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] A real age check (telebirr KYC or another), covering the accounts that only ticked 18+, before
   `PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` go on in production — ADR-018 Decision 8 (B17 D4: written down, not
   enforced; no code stops it, so it rests with whoever switches the flags, the migrator, ADR-009) — before real money
-- [ ] The owner's word on ADR-018's interim readings (B17a plan §5 conflict 14): until B16's old D1, a telebirr login
-  never reaches or changes a phone account and the mock sign-in isn't served where phone accounts exist; the age
-  check covers the accounts that only ticked; and whether a recycled number's two effects are acceptable until phase
-  2 (the previous holder's balance and personal data reach the new holder; a suspended or closed number's new holder
-  is locked out), which the joint plan (§8) states only as "handled in phase 2" — before B16's plan gate
-- [ ] CLAUDE.md's wording, the owner's to approve: rule 5's replay exceptions gain "a replayed OTP verify or sign-up
-  mints a new session"; rule 11's copy "Verified · number hidden" (drop-frontend's rule 9) — B17 report, joint
-  plan §7 — before the demo (rule 5's with B16, which builds the replay)
+- [ ] CLAUDE.md's wording, the owner's to approve: rule 11's copy "Verified · number hidden" (drop-frontend's rule 9)
+  — B17 report, joint plan §7 — before the demo (rule 5's replay exception: approved and applied by B16, `5e2e396`)
 - [ ] B16 D1 (how a telebirr login links to a phone account) and D4 (the ETB 1,000 balance cap): the owner's
   call — plan O11, P4 — after the demo (M2); D1 before telebirr login is built (phase 2)
+- [ ] B16: `make gate` and `make perf AB=main`, **owed at the owner's word** ("lets step testing and move to other
+  process to end it", 26 Nov 2026; on battery, perf refuses there): B16 merged without them (`f42f3b7`). `make gate
+  DRY=1` on `6f1b6b8`: ~1,854 of 1,899 slow tests (0014 on `users` and `auth_sessions`, B13d D2) and all 18 perf
+  tests (`api.py`, the migration), ~15 min then ~15–20 min on AC power, alone on the machine. B16's slow set ran
+  once on `c106803` (276 of 278, on battery); the two fixes in `b9b60c2` (`otp.py`'s replay audit key, a test's
+  caps) are both in `tests/integration/test_otp_api.py`, re-run green on `f2c6d5b` (53 passed, /pm at the owner's
+  word, 26 Nov 2026). Run on `main` with `make gate DIFF=823d7aa..f42f3b7` and `make perf AB=823d7aa` (main before
+  B16's merge) — before the demo at the latest
+- [ ] B16 security-privacy MAJOR 1's residual, **accepted by the owner until before real money** (26 Nov 2026): a
+  stranger with many networks can still lock a number (O10) or hold it at the per-number ceiling; one behind the
+  owner's carrier-NAT address shares the owner's counts; the full fixes (tries counted per network, or a verify
+  bound to its request) change O10 or ADR-018 D3 — ADR-018 "As built" 3, B16 report Follow-ups — before real money
+- [ ] The OTP SMS text in Amharic and Afaan Oromo (`app/core/otp.py`), for the owner and drop-frontend to check —
+  B16 report Follow-ups — before a non-English code SMS goes out through B16b
 
 ## 4. Follow-ups by the task that should take them
 
 drop-frontend's contract requests (`../drop-frontend/docs/contract-requests/`) go to the task the V2 joint plan
 names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
-### B16
+### B16c
 
-- [ ] Redact verify's `code` on `/auth/otp/verify` (the body keeps `{phone, code}`, the contract-keeper's call
-  against security's rename), route-specific: the PII test posts a known code and asserts it is in no log line and
-  no stored key row — B17 security-privacy MAJOR 3, B18 security-privacy (on `63ecf55`)
-- [ ] The OTP caps can't be used to keep a number's owner out: per number and per client IP, a repeat inside
-  `resendAvailableAt` not counted — B17 security-privacy (left) — next to B12b's rate-limit row
-- [ ] The replay state (verify, sign-up) kept with the code or token, hashed with a server secret, deleted at
-  expiry — B17 security-privacy fixes, report Follow-ups
-- [ ] INVALID_CODE vs CODE_EXPIRED tells a caller a code was asked for: kept (O10 stands); B16's plan writes the
-  residual risk — B17 security-privacy (left)
-- [ ] No account without the SMS proof: on a deployment that holds phone accounts (from B16 on), whatever
-  `OTP_LOGIN_ENABLED` says, the telebirr mock's sign-in (any `test-<msisdn>` gets in) isn't served, and until B16's
-  old D1 a telebirr login never reaches or changes a phone account (no match on `msisdn`, no `msisdn` overwrite);
-  B16's plan says how, a test proves both — ADR-018 Decision 1, B17a security-privacy
-- [ ] A replayed verify's code check counts toward the 3-wrong-tries lock (O10), so the replay path is no way around
-  it — B17a security-privacy (left for B16)
-- [ ] Refuse an `Idempotency-Key` that isn't a UUIDv4 on `/auth/otp/verify` and `/auth/signup`? The key works like a
-  credential there (ADR-018 Decision 5) — B17a security-privacy (to consider) — B16's plan decides; a contract change
-  if yes
-- [ ] The plain code never takes the notification pipeline (outbox → notice → worker): never in a log, a notice, an
-  outbox row or a job's arguments; the PII test (criterion 3) also covers `/auth/otp/request` — ADR-018 Decision 3,
-  0.13.0, B17a security-privacy
+The spec ([B16c](B16c/spec.md)) takes B16's Follow-ups (the account half) and the sign-up halves of B16's rows (the
+replay state, the UUIDv4 key).
 
 ### B16b
 
-- [ ] How a failed code SMS is retried: B16b's spec ("Retries through the notifications worker") and the joint plan's
-  B16b row send it through the worker, but the plain code can't go into a job or the outbox (0.13.0, ADR-018
-  Decision 3). B16's plan settles the route with `SmsPort`, B16b builds it and rewords its spec line — B17a plan §5
-  conflict 12
+- [ ] Reword B16b's spec line "Retries through the notifications worker": settled by B16 (plan §3.3, ADR-018 "As
+  built" 2): the plain code goes only from the request to `SmsPort`; a failed code SMS is retried by the user
+  (resend), the adapter may retry inside `send_sms`; notices may still use the worker — B17a plan §5 conflict 12 —
+  at B16b's scope
+- [ ] `SmsUnavailable.maybe_sent` in the AfroMessage adapter: set on a timeout or an unclear 2xx (the code stays live
+  and counted), unset on a refusal (the code is voided) — B16 security-privacy MINOR 2 — B16b
+- [ ] A global hourly SMS budget (all numbers, all networks) before a paid provider sends — ADR-018 "As built" 3 —
+  B16b, before the first paid send
+- [ ] Outside dev and test the phone login is served only with a real SMS provider (`otp_login_served`, the owner,
+  26 Nov 2026): a staging or hosted phone demo waits for B16b and B16c — B16 security-privacy MAJOR 2 — B16b's
+  spec names it under Blocks
 
 ### B13e
 
@@ -282,16 +286,12 @@ The spec ([B13e](B13e/spec.md)) takes B13d's Follow-ups 1 and 3; these rows go t
   polls, and server-side bounds (the join's 50 ms `statement_timeout`, the 2 s `lock_timeout`, rate-limit windows,
   in-flight caps, the rigs' Redis timeouts) aren't scanned; start at the `server` entries — B13a report Follow-ups 1
   (its plan called it "B13b"; that ID went to the change-scoped gate) — no spec yet
-- [x] `slow` on `tests/integration/test_wallet_wait.py` (10 tests), so `make check` needs no Docker, and a meta test
-  that requires `slow` on every test asking for a DB fixture — B13b report Follow-ups 2 (found in passing) — done:
-  both files (`test_b15_clock_step.py` too) and `tests/meta/test_slow_marks.py` (D3) — **B13d**
 - [ ] The next major contract version removes the free-token fields (`useFreeToken`, `Me.freeTokens`,
   `Wallet.freeTokens`, WS `you.freeTokens`, `AdminDropReport.tokenBids` / `.tokenFaceValueSantim`, `FREE_TOKEN` in
   the enums) and the CSV's `free_tokens` rows (D3 = B) — request 018, B18a report Follow-ups — with that version;
   the `free_tokens` table and `bids.paid_with = 'FREE_TOKEN'` stay as history
 - [ ] `make board` shows a branch with a draft `report.md` as "finished: the owner's merge is next" (B16's report
-  says "DRAFT", its gate and reviews not run, 26 Nov 2026): a report whose Status says DRAFT counts as in progress —
+  said "DRAFT", its gate and reviews not run, 26 Nov 2026): a report whose Status says DRAFT counts as in progress —
   B13d's close — `tools/board.py`, with the next task that changes it
-- [ ] Seven specs' Gates still say `make verify` (B16 criterion 4, B16a, B16b, B19, B20, B25, B26): read as
-  `make gate` (B13b; the full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 —
-  each task's scope
+- [ ] Six specs' Gates still say `make verify` (B16a, B16b, B19, B20, B25, B26): read as `make gate` (B13b; the
+  full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's scope
