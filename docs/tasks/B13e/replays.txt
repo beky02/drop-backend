@@ -1,5 +1,5 @@
 B13e criterion 5: B13d's selection (main bfcbfe7's tools/selection.py) against B13e's on the same tree
-(task/B13e e920a7d's working tree, collected 26 Nov 2026), by the script in the report. Slow tests only.
+(task/B13e the review fixes's working tree, collected 26 Nov 2026), by the script in the report. Slow tests only.
 'uses of the changed files': what the dropped test file uses from the changed carriers (none of it reached).
 
 
@@ -9,7 +9,7 @@ B13e criterion 5: B13d's selection (main bfcbfe7's tools/selection.py) against B
   tools/dev_flags.py: FLAG_KEYS, LOCKED_OFF, _main, set_flags
 
 ## B18a (paid bids only)
-69 changed paths; B13d: 125 files, 1985 tests; B13e: 125 files, 1985 tests (of 126 files, 1987 tests); 22.6 s for both
+69 changed paths; B13d: 125 files, 1985 tests; B13e: 125 files, 1985 tests (of 126 files, 1987 tests); 22.9 s for both
   changed slow test files: 16; dropped by B13e: none
   dropped: 0 files (0 tests); added: 0 files (0 tests)
 
@@ -20,7 +20,7 @@ B13e criterion 5: B13d's selection (main bfcbfe7's tools/selection.py) against B
   tools/selection.py: NOT_TIMED
 
 ## B16 (phone login, part 1)
-65 changed paths; B13d: 126 files, 1987 tests; B13e: 125 files, 1985 tests (of 126 files, 1987 tests); 18.4 s for both
+65 changed paths; B13d: 126 files, 1987 tests; B13e: 125 files, 1985 tests (of 126 files, 1987 tests); 18.6 s for both
   changed slow test files: 12; dropped by B13e: none
   dropped: 1 files (2 tests); added: 0 files (0 tests)
     - tests/integration/test_containers_smoke.py [2]: B13d: tests/_db.py: asks for fixture pg_url (tests/conftest.py)
@@ -36,9 +36,9 @@ tests/_db.py: file-wide 124 files, 1979 tests; 32 symbols; per symbol: max 1978,
     db_urls: 122 files, 1976 tests
     alembic_config: 122 files, 1976 tests
     …
-    insert_paid_topup_order: 6 files, 161 tests
-    seed_paid_order: 4 files, 125 tests
-    postgres_log: 1 files, 6 tests
+    insert_paid_topup_order: 7 files, 164 tests
+    seed_paid_order: 5 files, 128 tests
+    postgres_log: 2 files, 9 tests
 
 tests/_api.py: file-wide 96 files, 1500 tests; 8 symbols; per symbol: max 1503, median 1389, zero for 0
     CONSENT_VERSION: 97 files, 1503 tests
@@ -50,9 +50,9 @@ tests/_api.py: file-wide 96 files, 1500 tests; 8 symbols; per symbol: max 1503, 
     …
     E164: 93 files, 1389 tests
     ApiRig: 93 files, 1389 tests
-    api: 27 files, 404 tests
+    api: 28 files, 407 tests
 
-tests/_bidders.py: file-wide 50 files, 730 tests; 10 symbols; per symbol: max 738, median 608, zero for 1
+tests/_bidders.py: file-wide 50 files, 730 tests; 10 symbols; per symbol: max 738, median 608, zero for 0
     register: 50 files, 738 tests
     start_drop: 49 files, 733 tests
     live_drop: 49 files, 733 tests
@@ -60,31 +60,31 @@ tests/_bidders.py: file-wide 50 files, 730 tests; 10 symbols; per symbol: max 73
     Bidder: 38 files, 608 tests
     post_bid: 35 files, 588 tests
     …
-    snapshot_counts: 4 files, 89 tests
-    _SNAPSHOT_SQL: 4 files, 89 tests
-    CONSENT_VERSION: 0 files, 0 tests
+    snapshot_counts: 5 files, 92 tests
+    _SNAPSHOT_SQL: 5 files, 92 tests
+    CONSENT_VERSION: 1 files, 3 tests
 
-tools/dev_flags.py: file-wide 121 files, 1962 tests; 7 symbols; per symbol: max 1440, median 1440, zero for 2
+tools/dev_flags.py: file-wide 121 files, 1962 tests; 7 symbols; per symbol: max 1440, median 1440, zero for 0
     set_flags: 82 files, 1440 tests
     LOCKED_OFF: 82 files, 1440 tests
     FLAG_KEYS: 82 files, 1440 tests
     DEV_CLEARANCE: 82 files, 1440 tests
     ALLOWED_ENVS: 82 files, 1440 tests
-    _main: 0 files, 0 tests
+    _main: 1 files, 3 tests
     …
     ALLOWED_ENVS: 82 files, 1440 tests
-    _main: 0 files, 0 tests
-    PAID_FLAGS: 0 files, 0 tests
+    _main: 1 files, 3 tests
+    PAID_FLAGS: 1 files, 3 tests
 
 tests/_payments.py: file-wide 32 files, 465 tests; 4 symbols; per symbol: max 468, median 468, zero for 0
     pay_rig: 33 files, 468 tests
     PayRig: 33 files, 468 tests
     PAYMENT_HOOK: 33 files, 468 tests
-    pay: 29 files, 435 tests
+    pay: 30 files, 438 tests
     …
     PayRig: 33 files, 468 tests
     PAYMENT_HOOK: 33 files, 468 tests
-    pay: 29 files, 435 tests
+    pay: 30 files, 438 tests
 
 tests/_drops.py: file-wide 103 files, 1611 tests; 7 symbols; per symbol: max 1505, median 889, zero for 0
     insert_product: 101 files, 1505 tests
@@ -92,11 +92,11 @@ tests/_drops.py: file-wide 103 files, 1611 tests; 7 symbols; per symbol: max 150
     phases_json: 60 files, 889 tests
     insert_drop: 60 files, 889 tests
     DEFAULT_PHASES: 60 files, 889 tests
-    status_path: 3 files, 117 tests
+    status_path: 4 files, 120 tests
     …
     DEFAULT_PHASES: 60 files, 889 tests
-    status_path: 3 files, 117 tests
-    move_status: 3 files, 117 tests
+    status_path: 4 files, 120 tests
+    move_status: 4 files, 120 tests
 
 tests/_keys.py: file-wide 96 files, 1500 tests; 7 symbols; per symbol: max 1503, median 1389, zero for 0
     telebirr_keys: 97 files, 1503 tests
@@ -204,7 +204,7 @@ tests/_keys.py: file-wide 96 files, 1500 tests; 7 symbols; per symbol: max 1503,
     - tests/integration/test_outbox_relay.py [7]: B13d: tests/_bidders.py: imports tests._bidders
         uses of the changed files: tests._bidders.live_drop
     + tests/integration/test_b09e_replayed_sheet.py [16]: tests/_bidders.py: imports tests.integration.test_b09_review_sheets._forbid → tests._bidders.register (changed)
-    + tests/meta/test_b13_gate.py [3]: tests/_bidders.py: imports tests.concurrency.test_b09d_flood, the module as a whole
+    + tests/meta/test_b13_gate.py [3]: tests/_bidders.py: imports tests._bidders, the module as a whole
 
 # one symbol: tests/_api.py stop_api: changed ['stop_api']
 
@@ -220,7 +220,7 @@ tests/_keys.py: file-wide 96 files, 1500 tests; 7 symbols; per symbol: max 1503,
         uses of the changed files: tests._api.api_settings
     - tests/smoke/test_reconcile_smoke.py [1]: B13d: tests/_api.py: imports tests._api
         uses of the changed files: tests._api.CONSENT_VERSION
-    + tests/meta/test_b13_gate.py [3]: tests/_api.py: imports tests.concurrency.test_bid_perf, the module as a whole
+    + tests/meta/test_b13_gate.py [3]: tests/_api.py: imports tests._api, the module as a whole
 
 # one symbol: tests/_db.py DATA_TABLES, one line (B13f changes this one): changed ['DATA_TABLES']
 
@@ -242,4 +242,4 @@ tests/_keys.py: file-wide 96 files, 1500 tests; 7 symbols; per symbol: max 1503,
         uses of the changed files: none
     - tests/integration/test_migrations.py [9]: B13d: tests/_db.py: imports tests._db
         uses of the changed files: tests._db.DbUrls, tests._db.alembic_config
-    + tests/meta/test_b13_gate.py [3]: tests/_db.py: imports tests.concurrency.test_bid_perf, the module as a whole
+    + tests/meta/test_b13_gate.py [3]: tests/_db.py: imports tests._api, the module as a whole

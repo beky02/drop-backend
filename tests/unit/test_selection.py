@@ -1496,3 +1496,186 @@ def test_docstring_states_the_symbol_rule() -> None:
     assert "by symbol" in text
     assert "a change outside any symbol" in text
     assert "no code change" in text
+
+
+# ---------------------------------------------------------------- B13e: the review's findings
+def tiny(sources: Mapping[str, str]) -> s.Tree:
+    """A tree of just `sources`; every `test_*.py` in it is a slow test file of one test."""
+    slow = {path: 1 for path in sources if path.rpartition("/")[2].startswith("test_")}
+    return s.Tree(imports={}, slow=slow, perf=(), sources=sources)
+
+
+def changed(tree: s.Tree, path: str, before: str) -> s.Selection:
+    return s.select([path], tree, edits={path: s.Edit(before=before, after=tree.sources[path])})
+
+
+SINK = """from fastapi import FastAPI
+from pydantic import BaseModel
+
+app = FastAPI()
+
+
+class Sms(BaseModel):
+    text: str
+    locale: str = "am"
+
+
+@app.post("/messages")
+async def receive(sms: Sms) -> None:
+    return None
+"""
+
+
+def test_a_decorated_handler_reaches_the_users_of_its_app() -> None:
+    """Review M1: `@app.post(…)` registers `receive` on `app`; a change to `Sms` reaches `receive`, so `app`,
+    so the helper that serves it (`tools/sms_sink.py`, `tests/_notify.py`)."""
+    tree = tiny(
+        {
+            "tools/sink.py": SINK,
+            "tests/_notify.py": "import tools.sink as sink\n\n\ndef sink_sms():\n    return sink.app\n",
+            "tests/integration/test_sms.py": "from tests._notify import sink_sms\n",
+            "tests/integration/test_other.py": "from tools.sink import Sms\n",
+        }
+    )
+    chosen = changed(tree, "tools/sink.py", SINK.replace('locale: str = "am"', 'locale: str = "en"'))
+    assert chosen.files["tests/integration/test_sms.py"] == [
+        "tools/sink.py: imports tests._notify.sink_sms → tools.sink.app → tools.sink.receive → "
+        "tools.sink.Sms "
+        "(changed)"
+    ]
+    assert "tests/integration/test_other.py" in chosen.files
+
+
+def test_future_import_counts_whole() -> None:
+    """Review m1: `from __future__ import annotations` is how the whole file compiles."""
+    after = "from __future__ import annotations\n\nX = 1\n"
+    assert s.changed_symbols("tests._x", s.Edit("X = 1\n", after)) == (
+        None,
+        "a top-level statement outside any symbol changed",
+    )
+
+
+def test_a_name_bound_inside_a_top_level_block_links() -> None:
+    """Review m2: `try: from tests._x import foo` binds a top-level name a function reads."""
+    tree = tiny(
+        {
+            "tests/_x.py": "def foo():\n    return 1\n",
+            "tests/_y.py": (
+                "try:\n    from tests._x import foo\nexcept ImportError:\n    foo = None\n\n\n"
+                "def bar():\n    return foo()\n"
+            ),
+            "tests/integration/test_bar.py": "from tests._y import bar\n",
+        }
+    )
+    chosen = changed(tree, "tests/_x.py", "def foo():\n    return 2\n")
+    assert chosen.files == {
+        "tests/integration/test_bar.py": [
+            "tests/_x.py: imports tests._y.bar → tests._y.foo → tests._x.foo (changed)"
+        ]
+    }
+
+
+def test_a_script_run_by_its_path_counts() -> None:
+    """Review m3: `ROOT / "tools" / "verify.py"` run as a process reads that file as a whole."""
+    tree = tiny(
+        {
+            "tools/verify.py": "def main():\n    return 0\n",
+            "tests/_log.py": 'VERIFY = ROOT / "tools" / "verify.py"\n\n\ndef run():\n    return VERIFY\n',
+            "tests/integration/test_log.py": "from tests._log import run\n",
+        }
+    )
+    chosen = changed(tree, "tools/verify.py", "def main():\n    return 1\n")
+    assert chosen.files == {
+        "tests/integration/test_log.py": [
+            "tools/verify.py: imports tests._log.run → tests._log.VERIFY → tools.verify.main (changed)"
+        ]
+    }
+    assert s._string_names("tools/verify.py", frozenset({"tools.verify"})) == {("tools.verify", "*")}
+    assert s._string_names("tools.verify.main", frozenset({"tools.verify"})) == {("tools.verify", "main")}
+    assert s._string_names("tools.verify:main", frozenset({"tools.verify"})) == {("tools.verify", "main")}
+
+
+def test_pytest_mechanisms_the_walk_reads() -> None:
+    """Review NITs: a folder conftest's hook; a helper class's fixture methods; a fixture imported under its
+    `name=`; a `usefixtures` mark a helper holds; a module alias bound twice."""
+    tree = tiny(
+        {
+            "tests/_h.py": (
+                "import pytest\n\n\ndef helper():\n    return 1\n\n\n"
+                "@pytest.fixture(name='rig')\ndef _rig():\n"
+                "    return helper()\n\n\nMARK = pytest.mark.usefixtures('rig')\n\n\nclass Base:\n"
+                "    @pytest.fixture\n    def setup(self, rig):\n        return rig\n"
+            ),
+            "tests/_other.py": "def start():\n    return 2\n",
+            "tests/_two.py": (
+                "def a(flag):\n    if flag:\n        from tests import _h as h\n    else:\n"
+                "        from tests import _other as h\n    return h.helper() + h.start()\n"
+            ),
+            "tests/hooked/conftest.py": (
+                "from tests._h import helper\n\n\ndef pytest_runtest_setup(item):\n    helper()\n"
+            ),
+            "tests/hooked/test_hooked.py": "def test_a():\n    pass\n",
+            "tests/named/conftest.py": "from tests._h import _rig\n",
+            "tests/named/test_named.py": "def test_a(rig):\n    pass\n",
+            "tests/integration/test_marked.py": (
+                "from tests._h import MARK\n\n\n@MARK\ndef test_a():\n    pass\n"
+            ),
+            "tests/integration/test_class.py": (
+                "from tests._h import Base\n\n\nclass TestA(Base):\n    pass\n"
+            ),
+            "tests/integration/test_two.py": "from tests._two import a\n",
+            "tests/integration/test_none.py": "def test_a():\n    pass\n",
+        }
+    )
+    after = tree.sources["tests/_h.py"]
+    chosen = changed(tree, "tests/_h.py", after.replace("return 1", "return 0"))
+    assert set(chosen.files) == {
+        "tests/hooked/test_hooked.py",
+        "tests/named/test_named.py",
+        "tests/integration/test_marked.py",
+        "tests/integration/test_class.py",
+        "tests/integration/test_two.py",
+    }
+    assert chosen.files["tests/hooked/test_hooked.py"] == [
+        "tests/_h.py: hook pytest_runtest_setup (tests/hooked/conftest.py) → "
+        "tests.hooked.conftest.pytest_runtest_setup → tests._h.helper (changed)"
+    ]
+    assert chosen.files["tests/named/test_named.py"] == [
+        "tests/_h.py: asks for fixture rig (tests/named/conftest.py) → tests._h._rig → "
+        "tests._h.helper (changed)"
+    ]
+    other = changed(tree, "tests/_other.py", "def start():\n    return 3\n")
+    assert set(other.files) == {"tests/integration/test_two.py"}  # `h` is either module: both count
+
+
+def test_a_deleted_helper_imported_as_a_module_counts() -> None:
+    """Review NIT: `import tests._x as x` in a helper; `tests/_x.py` deleted: its users count."""
+    tree = tiny(
+        {
+            "tests/_y.py": "import tests._x as x\n\n\ndef bar():\n    return x\n",
+            "tests/integration/test_bar.py": "from tests._y import bar\n",
+        }
+    )
+    path = "tests/_x.py"
+    chosen = s.select([path], tree, edits={path: s.Edit(before="def foo():\n    return 1\n", after=None)})
+    assert chosen.files == {
+        "tests/integration/test_bar.py": [
+            "tests/_x.py: deleted, every user: imports tests._y.bar → tests._x (changed)"
+        ]
+    }
+
+
+def test_moved_decorated_definitions_and_a_read_docstring_are_code() -> None:
+    """Review NITs: decorated definitions in another order register in another order; a module that reads its
+    own `__doc__` (a usage text) changes with it."""
+    first = '@app.get("/a")\ndef a():\n    pass\n\n\n@app.get("/{x}")\ndef b():\n    pass\n'
+    swapped = '@app.get("/{x}")\ndef b():\n    pass\n\n\n@app.get("/a")\ndef a():\n    pass\n'
+    assert s.changed_symbols("tools.x", s.Edit(first, swapped)) == (frozenset({"a", "b"}), "")
+    assert s.changed_symbols("tools.x", s.Edit(first, first + "\n\ndef c():\n    pass\n")) == (
+        frozenset({"c"}),
+        "",
+    )
+    usage = '"""Usage: x."""\n\n\ndef main():\n    print(__doc__)\n'
+    assert s.changed_symbols("tools.x", s.Edit(usage, usage.replace("Usage: x.", "Usage: y.")))[0] is None
+    plain = '"""About x."""\n\n\ndef main():\n    pass\n'
+    assert s.changed_symbols("tools.x", s.Edit(plain, plain.replace("x.", "y."))) == (frozenset(), "")
