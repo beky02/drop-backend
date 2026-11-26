@@ -1384,6 +1384,37 @@ def test_function_local_import_selects_the_function_users() -> None:
     }
 
 
+def test_a_process_a_helper_starts_counts() -> None:
+    """A helper that starts `tools/` code as a process (`"tools.mock:app"` for uvicorn) reads it: no import
+    shows it (`tests/_stack.py`, `tests/_processes.py` and `tools.telebirr_mock_server`)."""
+    sources = {
+        **B13E_SOURCES,
+        "tools/mock.py": "def create():\n    return 1\n\n\napp = create()\n\n\ndef other():\n    return 2\n",
+        "tests/_stack.py": 'def start():\n    return ["uvicorn", "tools.mock:app"]\n',
+        "tests/integration/test_stack.py": "from tests._stack import start\n\n\ndef test_a():\n    start()\n",
+    }
+    tree = s.Tree(
+        imports=B13E_IMPORTS,
+        slow={**B13E_TREE.slow, "tests/integration/test_stack.py": 1},
+        perf=(),
+        sources=sources,
+    )
+    path = "tools/mock.py"
+    after = sources[path]
+    changed = s.select(
+        [path], tree, edits={path: s.Edit(before=after.replace("return 1", "return 0"), after=after)}
+    )
+    assert changed.files == {
+        "tests/integration/test_stack.py": [
+            f"{path}: imports tests._stack.start → tools.mock.app → tools.mock.create (changed)"
+        ]
+    }
+    other = s.select(
+        [path], tree, edits={path: s.Edit(before=after.replace("return 2", "return 3"), after=after)}
+    )
+    assert other.files == {}
+
+
 def test_without_an_edit_a_helper_keeps_file_reach() -> None:
     """`select` without `edits` (or a path not in them) reads the file whole, as before B13e."""
     chosen = s.select(["tests/_api.py"], B13E_TREE)

@@ -30,8 +30,9 @@ The owner's rules (25 Nov 2026, B13b D1 and the fallback list; 26 Nov 2026, B13d
   `tools/`: a symbol counts when it reads one that does (a name of its file, what an import binds, inside a
   function too: `set_test_flags`'s `tools.dev_flags`), an attribute of a module imported as a name
   (`_bidders.post_bid`; the module as a whole when the name is used bare), or a fixture its parameters ask for
-  (by name, wherever defined). A slow test file counts when it imports one (anywhere in the file; `*` is all),
-  or asks for one as a fixture that a conftest above it binds or defines inline (a parameter,
+  (by name, wherever defined), or a module a string names (a process it starts:
+  `"tools.telebirr_mock_server:app"`). A slow test file counts when it imports one (anywhere in the file; `*`
+  is all), or asks for one as a fixture that a conftest above it binds or defines inline (a parameter,
   `usefixtures("…")`, `getfixturevalue("…")`), or a conftest above it has one as an autouse fixture. Not seen:
   `setattr` on another module (`tests/_deadlines.py`'s opt-in wraps, installed by `tests/conftest.py`), names
   reached by string (`importlib`, `getattr`), a class's methods apart (a class is one symbol). A changed path
@@ -348,10 +349,11 @@ def fixture_users(changed: str, tree: Tree) -> dict[str, str]:
 # ---------------------------------------------------------------- symbols (B13e)
 Symbol = tuple[str, str]  # (module, a top-level name in it); the name `*` is the whole module
 WHOLE: Final = "*"
-Target = tuple[
-    str, str
-]  # what an import binds: (module, name); (module, "") the module; (module, "*") for `*`
+# What an import binds: (module, name); (module, "") the module itself; (module, "*") for `*`.
+Target = tuple[str, str]
 _FIXTURE_LOOKUPS: Final = frozenset({"usefixtures", "getfixturevalue"})  # a fixture asked for by its name
+# A module a string names: what a process runs (uvicorn's `"tools.telebirr_mock_server:app"`, `-m tools.x`).
+_NAMED_MODULE: Final = re.compile(r"(?:tests|tools)(?:\.\w+)+(?::\w+)?")
 
 
 def is_carrier(name: str) -> bool:
@@ -508,6 +510,15 @@ def _names_read(
                 at = f"{at}.{attrs.pop(0)}"
             out.add((at, attrs[0] if attrs else WHOLE))
     out |= {(target[0], WHOLE) for name, target in local.items() if not target[1] and name not in seen}
+    for inner in ast.walk(node):  # a process it starts: the module (and attribute) a string names
+        if (
+            isinstance(inner, ast.Constant)
+            and isinstance(inner.value, str)
+            and _NAMED_MODULE.fullmatch(inner.value)
+        ):
+            name, _, attr = inner.value.partition(":")
+            if name in modules:
+                out.add((name, attr or WHOLE))
     return out
 
 
