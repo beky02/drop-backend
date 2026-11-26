@@ -1,8 +1,14 @@
 # B13d plan — `make gate`: a new migration runs its own tables' tests, not every slow test
 
-**Waiting on the owner's plan gate** (chain mode: `/pm` started this session with no answers given up front; the spec
-has open decisions D1–D4, the lead proposed D5). Each section below states the recommended answer the plan is built
-on, and the other options.
+**Approved at the plan gate** (26 Nov 2026, the owner in this session, after "Let's discuss"). Every recommended answer:
+- **D1** = worked out each run (from the SQL in `app/`; trigger links from the migrations).
+- **D2** = the bid transaction's tables (plus the webhook's and the engine close's) run every perf test.
+- **D3** = fold in the `slow` mark on `test_wallet_wait.py` and the meta test; the `pyproject.toml` rule stays out.
+- **D4** = a follow-up B13e (the walk through the test helpers, `tests/_db.py` included).
+- **D5** = through the helper functions (the route rule's walk).
+- **CLAUDE.md wording** = approved as written in §3.
+
+The sections below were written before the answers. Each states its recommended answer, which is now the decision.
 
 ## 1. What this gives, measured first (prototype on `main` `cdee4fc`, 117 slow files, 1,881 slow tests)
 The rule below ran against the real tree (`load_tree()`, a scratch script, not committed). Slow tests selected:
