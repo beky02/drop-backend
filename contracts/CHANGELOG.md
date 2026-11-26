@@ -4,7 +4,8 @@
 Patch bump. B16, part 1 of the split the owner approved (26 Nov 2026): **signing in with an SMS code** is served.
 Sign-up, the handle routes, the rename and the admin session revoke are B16c's, so their marks now carry **B16c**.
 No golden CSV changed. **Breaking only for a staging build on the telebirr mock** (below: its sign-in answers 404
-until B16c); nothing else changes for a client that follows 0.13.2. **Frontend:** sync 0.13.3.
+until B16c); none runs today (the owner, 26 Nov 2026, so a patch). Nothing else changes for a client that follows
+0.13.2. **Frontend:** sync 0.13.3.
 
 - **Frontend (mini-app):** `POST /auth/otp/request`, `POST /auth/otp/verify` and `POST /auth/logout` are live, as
   0.13.0 describes them, with the 0.13.3 rules below. `GET /config` `flags.otpLogin` **stays false until B16c**

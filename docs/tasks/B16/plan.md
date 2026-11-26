@@ -5,6 +5,10 @@
 - §6a ADR-018's interim readings: **all four accepted** until phase 2.
 - §6b CLAUDE.md rule 5: **the wording approved** (edited once B13d's session agrees).
 - §7 perf: **`make perf AB=main` runs at the gate.**
+- After the reviews (the owner, 26 Nov 2026): **contract 0.13.3 stays a patch** (no staging build runs on the
+  telebirr mock); **the residual lockout risk is accepted until before real money** (a BACKLOG row); **outside
+  dev and test the phone login runs only with a real SMS provider** (a staging phone demo waits for B16b);
+  **`make gate` (~15 min) then `make perf AB=main` (~15–20 min)**, alone on the machine.
 
 Branch `task/B16` in worktree `b16-aae529`, cut from `main` at `cdee4fc`, beside B13d (parallel mode). Scope brief:
 the project-lead, mode `scope B16` (26 Nov 2026).
