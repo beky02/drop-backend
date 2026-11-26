@@ -107,9 +107,12 @@ reviewer (the 203 slow tests above cover them). **No BLOCKER, no MAJOR.**
 
 ## Not run (owed)
 
-- **The full `make gate` selection** (1,881 of 1,883 slow tests: the migration selects every one) and **`make perf
-  AB=main`** (all 18 perf tests): at the owner's word, and the laptop was on battery (`make perf` refuses). Owed
-  in BACKLOG §3, before the demo's full verify. The bid path only lost a statement (13, measured by
+- **The full `make gate` selection** (1,881 of 1,883 slow tests: the migration selects every one): at the owner's
+  word ("except long testing"); the demo's full `make verify` covers it (BACKLOG §3).
+- **`make perf AB=main`** (all 18 perf tests, `ROUNDS=2`, ~15–20 min, AC power): asked before the merge; the
+  owner answered, through /pm: "lets leave the make perf, we will handle it later" (26 Nov 2026). B18a merged
+  without it; owed in BACKLOG §3 with its selection and minutes. The laptop was on battery all session (`make perf`
+  refuses there). The bid path only lost a statement (13, measured by
   `test_bid_round_trips`), so no slowdown is expected; that is an expectation, not a measurement.
 
 ## Follow-ups

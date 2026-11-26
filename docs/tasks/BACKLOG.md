@@ -45,10 +45,13 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   "Gates"). B13b ran no full `make verify` either (its D2), though it changed `tools/gate.py`, which verify runs —
   one full `make verify` on main after B18's, B13b's and B18a's merges before the demo, at the owner's word; the
   HTTP-stack perf tests A/B against `26f3677` before the pilot
-- [ ] B18a: `make perf AB=main` (all 18 perf tests, ~15–20 min, AC power; the bid lost a statement, 14 → 13, so no
-  slowdown is expected, not measured) — before B18a's merge (the owner to /pm, 26 Nov 2026: perf is needed for
-  bid-path tasks, B18a named; ask first), else before the demo. Its full `make gate` selection (1,881 of 1,883 slow
-  tests; 390 + 203 ran, report "What ran") — the full `make verify` above covers it
+- [ ] B18a: `make perf AB=main`, **owed at the owner's word** ("lets leave the make perf, we will handle it later",
+  26 Nov 2026, through /pm): B18a merged without it. The selection: all 18 perf tests (the bid path reaches every
+  perf file through `app.entrypoints.api`; the version bump in `api.py` adds the 6 HTTP ones), `ROUNDS=2`, ~15–20 min
+  plus up to 3 min settle, on AC power with nothing else running. The bid lost a statement (14 → 13), so no
+  slowdown is expected; that is not measured. Run it against the commit before B18a's merge as the base (`AB=`
+  that sha) once main has moved — the owner's "later", before the demo at the latest. Its full `make gate`
+  selection (1,881 of 1,883 slow tests; 390 + 203 ran, report "What ran") — the full `make verify` above covers it
 - [ ] B18a, the owner's calls on ledger-money MINORs 3 and 4 (report "Reviews", Follow-ups): revoke `drop_app`'s
   INSERT/UPDATE on `free_tokens` in a new migration ("no grant" is code-enforced only; token test helpers then
   write as the migrator); a `usable_free_token` invariant (an unused, unvoided row after 0013); `cancel_refund_missing`'s
