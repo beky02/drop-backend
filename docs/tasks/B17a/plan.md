@@ -214,6 +214,21 @@ the final commit, the two reviews and a criterion → line checklist in the repo
 9. **Wording:** the spec's "not in `/config`" for ADR-021 means the guard: the setting itself is in `/config` as
    `flags.saferPlay`.
 
+Found by the reviews (26 Nov 2026, after the gate; listed, not resolved silently; none needs an owner choice):
+
+10. **A third golden file.** The joint plan (§1, §2 rule 10, the B26 row, V5a), CHANGELOG 0.13.0 and B26's spec say
+    B26 regenerates `clock_cases.csv` and `phase_cases.csv`. `contracts/golden/resume_cases.csv` also encodes the
+    hard stop (its header has `max_duration_s=10800` and `min(…, hard_stop)`; row `capped_at_hard_stop`), and O4
+    removes it, so B26 regenerates it too. ADR-020 names all three; B26's scope and drop-frontend (it ships the same
+    file) are told through /pm (report, Board changes).
+11. **`AdminDropRow.pendingApprovals`** says "pause, resume and cancel requests"; `AdminApproval` says 202 responses
+    and `pendingApprovals` carry postpone requests too (B25). ADR-013's amendment follows `AdminApproval` and says
+    B25's patch widens the field's description.
+12. **SMS retries vs the plain code.** The joint plan's B16b row: "retries through the notifications worker";
+    0.13.0 (`POST /auth/otp/request`): the plain code goes "only to the SMS provider, never into a log, a notice, the
+    outbox or a job's arguments". So a login code can't be retried through the worker; ADR-018 states the contract's
+    rule, and B16's and B16b's plans settle how a failed code SMS is retried.
+
 ## 6. Decisions for the owner
 
 - **D1 — ADR-016's exception list under O1** (conflict 2). (a) **Recommended:** O1's words decide it: finance's

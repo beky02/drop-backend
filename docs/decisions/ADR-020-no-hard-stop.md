@@ -20,18 +20,21 @@ refund when nobody bids (O7); after B17's reviews, postpone needs two admins, as
 1. **No hard stop** (O4, B26): `maxDurationS` is null and deprecated; the `min(…, hard_stop)` clamp leaves
    `core.clock`, the engine and the sweeper, and resume's deadline isn't capped. A bid still never shortens the
    clock: `new_deadline = max(current_deadline, now + reset_s)`. Admins can still pause or cancel (ADR-013).
-2. **"Last call"** (O4, O18, B26): a fifth phase kind, `LAST`, red like FINAL, resetting the clock to 0:10. The
+2. **"Last call"** (O4, O18, B26): a fifth phase kind, `LAST`, red like FINAL, resetting the clock, by default to
+   0:10 (a drop's own `resetS` wins). The
    default phases are Warm-up 5:00 from 0, Heating 3:00 from 20 min, Hot 1:00 from 35, Final 0:30 from 45 and Last
    call 0:10 from 60. 10 s rather than the owner's first 3 s, so a bid sent on slow 3G still arrives in time; the
    minimum reset drops from 30 s to 10 s. `Phase.kind` is WARMUP, HEATING, HOT, FINAL or LAST, in order, each at
    most once, 1–5 phases, **the last one FINAL or LAST**: Last call is the default, not required (the owner,
    26 Nov 2026, B17a plan D2). `kind` is never hashed: `hash_0` keeps `phases` as `[[fromS,resetS],…]`, so every
    genesis hash and `hash_chain_cases.csv` stay as they are.
-3. **Why every drop still ends.** The deadline moves only when a bid is accepted; each bid moves it to at most
-   that bid's time plus its phase's reset; a player has at most `maxBids` (10) bids. So a drop has at most 10 bids
-   per registration and ends at most its longest reset (5:00 with the defaults) after the last of them. This is a
-   bound in bids, not in time: joins stay open while LIVE (ADR-019) and registrations have no cap, so every late
-   joiner raises it. B26's property tests check that every drop ends and that a bid never shortens the clock.
+3. **Why every drop still ends.** The deadline moves only when a bid is accepted or two admins resume a paused
+   drop, each time to at most that moment plus the drop's longest reset (a resume: the longer of the time left at
+   the pause and the current reset). Paused time doesn't count, and a paused drop waits for two admins to resume
+   or cancel it. A player has at most `maxBids` (10) bids. So, counting live time only, a drop has at most 10 bids
+   per registration and ends at most its longest reset (5:00 with the defaults) after the last bid or resume. This
+   is a bound in bids, not in time: joins stay open while LIVE (ADR-019) and registrations have no cap, so every
+   late joiner raises it. B26's property tests check that every drop ends and that a bid never shortens the clock.
 4. **No funding gate** (O6, B25): the engine's T−30 gate and its entry refunds go; `min_registrations` is unused,
    and admin create refuses `minRegistrations` from B25 (in a patch with drop-frontend's V14 admin console).
 5. **Admin postpone** (O6, B25): `POST /admin/drops/{dropId}/postpone {startAt, reason}` moves a SCHEDULED drop,
@@ -47,22 +50,26 @@ refund when nobody bids (O7); after B17's reviews, postpone needs two admins, as
    B17a plan D3).
 
 ## Consequences
-- **Golden files change once, in B26:** `tools/gen_golden.py` changes and `clock_cases.csv` and `phase_cases.csv`
-  are regenerated (never hand-edited), shipped in a 0.13.x patch; drop-frontend is told before the merge and syncs
-  it with its V5a in the same PR (CLAUDE.md rule 8).
+- **Golden files change once, in B26:** `tools/gen_golden.py` changes and the files that encode the hard stop are
+  regenerated (never hand-edited): `clock_cases.csv` and `phase_cases.csv`, and also `resume_cases.csv` (its
+  header has `max_duration_s` and the cap at the hard stop), which the joint plan's list leaves out (B17a plan
+  §5). They ship in a 0.13.x patch; drop-frontend is told before the merge and syncs them with its V5a in the same
+  PR (CLAUDE.md rule 8).
 - A drop with many late joiners can run long. Mitigations: the 0:10 phase, pause and cancel, and B12a's metric and
   alert on drop length (joint plan §8).
 - A 0:10 reset on slow 3G: the server-synced clock, B21's 3 s bid decision ceiling, and the TOO_LATE rate watched
   per phase.
 - A player who can't make the new date loses the entry (O6): the postpone message and the join sheet say so
-  plainly (O28).
+  plainly (O28). With no cap yet, two admins can postpone a drop again and again while every entry fee stays
+  held: B25's gate weighs a cap or a refund window (5).
 - Without the gate, a drop with too few bidders for its prize still runs (PRD §10.2's cost-overrun risk, whose
   mitigation was the gate): an admin postpones it by hand instead, and a NO_WINNER drop's entries aren't refunded
-  (O7, ADR-003's amendment).
+  (O7; ADR-003 is amended by B25).
 - Breaking for clients (0.13.0): `maxDurationS` null, the fifth kind (use `kind`, not the phase index), a postponed
   drop staying SCHEDULED. The admin console's V14 lands with B25 and B26.
-- PRD §4.3 (the safety stop, the 30 s minimum), §9 (the funding gate) and §10.2, TDD §3.2, §5.1 and §5.3, ADR-003,
-  ADR-008 and ADR-012 say otherwise; this record replaces them until B25 and B26 amend them.
+- PRD §1.1 (Clock) and §4.1 rule 5 (four phases), §4.3 (the safety stop, the 30 s minimum), §9 (the funding gate)
+  and §10.2, TDD §3.2, §5.1 and §5.3, ADR-003, ADR-008 and ADR-012 say otherwise; this record replaces them until
+  B25 and B26 amend them.
 
 ## Rejected
 - **A safety stop of any length:** the owner wants none (O4); pause and cancel remain.

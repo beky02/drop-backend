@@ -62,22 +62,28 @@ approval" and `NEEDS_APPROVAL`, without saying how they fit. The ADR-009 amendme
 ## Amendment · 26 Nov 2026 (B17a, contract 0.13.0): postpone is a two-admin command · built by B25
 After B17's reviews the owner decided (25 Nov 2026) that postponing a drop (ADR-020, O6) needs two different admins,
 as pause, resume and cancel do. Contract 0.13.0 holds it (`POST /admin/drops/{dropId}/postpone`, `AdminApproval`).
-- **A path of its own**, not a fifth `{action}`, because its body differs: `{startAt, reason, approvalId?}` (B17
-  plan §8). Roles ADMIN and OPS.
+- **A path of its own**, not a fifth `{action}`, because its body differs (B17 plan §8): `{startAt, reason,
+  approvalId?}` (0.13.0). Roles ADMIN and OPS.
 - **The flow above, with the start in the request:** admin A sends `{startAt, reason}` → **202** with a PENDING
   `AdminApproval` whose `action` is `postpone` and whose `startAt` is the requested start; nothing changes yet.
-  Admin B sends the same `startAt` with that `approvalId` → in one transaction, as in step 2, the drop moves to that
-  start → **200 `AdminDropRow`**. Another `startAt` than the request's → 422; approving your own request → 409
-  `NEEDS_APPROVAL`. The approver applies exactly the start that was asked for.
+  Admin B sends the same `startAt`, a `reason` of their own (their audit note, under the same check) and that
+  `approvalId` → in one transaction, as in step 2, with the checks run again then on the database clock (the start
+  must still be later than the current one and meet admin create's schedule rules), the drop moves to that start →
+  **200 `AdminDropRow`**. Another `startAt` than the request's → 422; approving your own request → 409
+  `NEEDS_APPROVAL`. The approver applies the start that was asked for, never another.
 - **The request rules hold:** one PENDING request per (drop, kind, requester); expiry after `ADMIN_APPROVAL_TTL_S`;
   SUPERSEDED once another one is applied; 409 `INVALID_STATE` for a drop that isn't SCHEDULED or has started, a
-  request of yours already pending, or an approval that expired, was used or was set aside. `pendingApprovals`
-  lists pending postpones too.
+  request of yours already pending, or an approval that expired, was used or was set aside. `AdminApproval` says
+  pending postpones are among `AdminDropRow.pendingApprovals`; that field's own description still names pause,
+  resume and cancel only, and B25's patch widens it.
 - **The reason** is required (5–500 characters), goes into the hash-chained audit log and is refused when it holds
   personal data (the same check), but, unlike a pause's or a cancel's, **it isn't shown to users**: the postpone
   message says the new date.
 - **No money moves:** entries carry over (ADR-020), so the transaction holds no refunds.
-- `admin_approvals` and its write guard take the new kind and the requested start; B25's plan says whether that
-  needs a migration. Until B25 the path isn't served: today's `/{action}` route answers it 422 or 401.
+- **A new migration (B25):** the `kind` CHECK of `admin_approvals` is closed and its write guard names the columns
+  that never change (0005), so the new kind and the requested start go in, and the start joins those columns: the
+  binding holds in the database, not only in code. Until B25 the path isn't served: today's `/{action}` route
+  answers it 422 or 401.
 - **Open for B25's gate** (the owner, 26 Nov 2026, B17a plan D3): whether the creator rule (D29, cancel's) applies
-  to postpone, and whether postpone gets a cap (how often, how far ahead) or a refund window.
+  to postpone, and whether postpone gets a cap (how often, how far ahead) or a refund window. With neither, two
+  admins can postpone a drop again and again while its entry fees stay held (ADR-020).

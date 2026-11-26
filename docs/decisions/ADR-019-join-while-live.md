@@ -34,9 +34,10 @@ the room (joint plan §1, §4; contract 0.13.0's breaking list, approved by the 
    `postponed`), then the lobby once it starts; an ended drop gives its snapshot to anyone. After a join, `sub`
    again for the room. The gap rule is for room subs only.
 4. **The bid log while live is for players only** (O5, B21): `GET /drops/{dropId}/bids` while LIVE or PAUSED
-   answers 401 without a session and 403 `NOT_REGISTERED` without a registration; `log.csv` answers 409
-   `INVALID_STATE` until the drop ends. Before and after, both are public, so anyone can still verify every bid
-   once a drop is over.
+   answers 401 without a session and 403 `NOT_REGISTERED` without a registration, and is public before the start
+   and after the end. `log.csv` answers 409 `INVALID_STATE` until the drop ends (SCHEDULED, LIVE, PAUSED; a drop
+   cancelled before its start gives the header alone) and is public once it ends, so anyone can still verify every
+   bid once a drop is over.
 5. **A late join is not in the public bid log or the day's root**, like a join before the start: the hash chain
    covers bids only (TDD §8.1; request 019's question, B17 plan §8).
 
@@ -50,9 +51,10 @@ the room (joint plan §1, §4; contract 0.13.0's breaking list, approved by the 
 - The registered count can grow until the deadline, and each late joiner brings up to 10 more bids: every drop
   still ends, bounded in bids, not in time (ADR-020).
 - Every browsing user may hold a lobby socket: the lobby is a projection of the drop's existing feed (no new Redis
-  traffic), at most 10 subs per socket (`GATEWAY_MAX_SUBSCRIPTIONS`), and B21 re-measures the gateway's capacity
-  knee with lobby connections (or BACKLOG §3 owes it).
-- TDD §0 row 7, §3.2's line on spectators, §5.5 and §6, and PRD §1.1 (Joining), say otherwise; this record replaces
+  traffic), at most 10 subs per socket by default (`GATEWAY_MAX_SUBSCRIPTIONS`), and B21 re-measures the
+  gateway's capacity knee with lobby connections (or BACKLOG §3 owes it).
+- TDD §0 row 7, §3.2's line on spectators, §5.5 and §6, and PRD §1.1 (Joining), §4.1 rule 1 ("Join for free
+  before the drop starts") and §4.4 ("registered before the start") say otherwise; this record replaces
   them until B20 and B21 rewrite them. drop-frontend's ADR-F10 still says joining closes when a drop is postponed
   and that the funding gate is checked at the start; ADR-020 changes both (drop-frontend's record to amend).
 
