@@ -66,6 +66,12 @@ def test_b04_writes_are_gated_and_exemptions_exist() -> None:
 OPTIONAL_SESSION = {("POST", "/v1/live/ticket")}
 # B09: telebirr calls these. The signature is the authentication (tests/integration/test_payment_webhook.py).
 WEBHOOKS = {("POST", "/v1/webhooks/telebirr/payment")}
+# B16: the phone login. No user yet (request, verify), or the refresh token is the credential (logout).
+PHONE_LOGIN = {
+    ("POST", "/v1/auth/otp/request"),
+    ("POST", "/v1/auth/otp/verify"),
+    ("POST", "/v1/auth/logout"),
+}
 
 
 def test_writes_without_any_session_are_only_the_auth_ones() -> None:
@@ -80,6 +86,7 @@ def test_writes_without_any_session_are_only_the_auth_ones() -> None:
     assert anonymous == {
         ("POST", "/v1/auth/telebirr"),
         ("POST", "/v1/auth/refresh"),
+        *PHONE_LOGIN,
         *WEBHOOKS,
         *OPTIONAL_SESSION,
     }

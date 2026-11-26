@@ -104,6 +104,10 @@ NOT_TIMED: Final = {  # named by a perf path module's code, outside its timed pa
     "admin_idempotency_keys": "the admin routes' replay store (app/shared/idempotency.py)",
     "deployment": "read when a process starts (app/shared/db.py); its trigger on ledger_entries is a link",
     "refresh_tokens": "the auth refresh route (the gateway imports auth for its session sweep)",
+    # B16: the phone login's own tables; no bid, join, engine or gateway transaction reads or writes them
+    "otp_numbers": "the phone login's code rows (the auth module the gateway imports)",
+    "otp_sends": "the phone login's SMS caps (the auth module the gateway imports)",
+    "signup_tokens": "the phone login's sign-up tokens (the auth module the gateway imports)",
 }
 FOLDERS: Final = (  # (changed path glob, test folder)
     ("contracts/*", "tests/contract/"),

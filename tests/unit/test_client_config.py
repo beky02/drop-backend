@@ -53,7 +53,7 @@ def test_body_from_settings() -> None:
     )
     body = config_body(settings, topup=True, paid_bidding=False)
     assert body["flags"] == {
-        "otpLogin": False,  # until B16 serves it
+        "otpLogin": False,  # until B16c serves sign-up
         "telebirrLogin": False,  # mock telebirr: phase 1
         "topup": True,
         "paidBidding": False,

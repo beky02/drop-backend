@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,7 @@ from app.entrypoints.worker import (
     forfeit_expired_claims,
     notifications_tick,
     publish_daily_roots,
+    purge_auth_secrets,
     purge_claim_contacts,
     reconcile_settlement,
     reconcile_topups,
@@ -154,3 +156,9 @@ def test_daily_roots_every_5_minutes_first_chance_0005_addis() -> None:
     assert {b - a for a, b in pairwise(runs)} == {timedelta(minutes=5)}
     assert any((r.hour, r.minute) == (21, 5) for r in runs)  # 00:05 in Addis Ababa (UTC+3)
     assert job.run_at_startup
+
+
+def test_b16_sweep_runs_every_minute() -> None:
+    """ADR-018 D5: the phone login's expired secrets are deleted within a minute of expiring."""
+    runs = _runs(_job(purge_auth_secrets), 3)
+    assert [(b - a).total_seconds() for a, b in itertools.pairwise(runs)] == [60.0, 60.0]

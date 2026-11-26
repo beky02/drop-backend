@@ -163,8 +163,13 @@ class TelebirrPort(Protocol):
 
 
 class SmsUnavailable(Exception):  # noqa: N818 - reads better at call sites than ...Error
-    """The SMS could not be handed to the gateway (down, timed out, refused, or none configured). Safe to
-    retry: nothing was sent. Fixed message, never the number or the text."""
+    """The SMS could not be handed to the gateway (down, timed out, refused, or none configured). Fixed
+    message, never the number or the text. `maybe_sent` (B16, security review MINOR 2): the gateway may have
+    taken it anyway (a timeout after the request went out); False means it surely wasn't sent."""
+
+    def __init__(self, message: str, *, maybe_sent: bool = False) -> None:
+        super().__init__(message)
+        self.maybe_sent = maybe_sent
 
 
 class PushUnavailable(Exception):  # noqa: N818
@@ -199,4 +204,13 @@ def get_telebirr(conn: HTTPConnection) -> TelebirrPort:
     port = getattr(conn.app.state, "telebirr", None)
     if not isinstance(port, TelebirrPort):
         raise RuntimeError("app.state.telebirr is not set (create_app lifespan not run?)")
+    return port
+
+
+def get_sms(conn: HTTPConnection) -> SmsPort:
+    """FastAPI dependency (B16): the SMS adapter the API entrypoint wired (`app.state.sms`) for login codes.
+    The plain code goes from the request straight to it, never into the outbox or a job (ADR-018 D3)."""
+    port = getattr(conn.app.state, "sms", None)
+    if not isinstance(port, SmsPort):
+        raise RuntimeError("app.state.sms is not set (create_app lifespan not run?)")
     return port

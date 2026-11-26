@@ -99,13 +99,32 @@ Everything runs **in Ethiopia** (data localisation, Proc. 1321/2024): Ethio Tele
 
 > Exact endpoint names, field names and signing details must come from Ethio Telecom's developer portal (`developer.ethiotelecom.et`) and the onboarding pack for **mini-app** merchants. The flow below is the shape to build to; isolate it behind a `TelebirrAdapter` interface with a **mock implementation** so development isn't blocked on onboarding.
 
-### 2.1 Login (no OTP, no password)
+### 2.1 Login (a phone number and an SMS code; ADR-018, B16)
 
-1. When the mini-app opens, it calls the telebirr JS bridge to request user authorization, which returns a short-lived **auth code**.
-2. The client sends `POST /v1/auth/telebirr {authCode}`.
-3. The backend exchanges the code server-to-server (using the app secret / fabric token) for the user's **telebirr open id**, MSISDN, name and, where available, KYC level and date of birth.
-4. The backend upserts the `users` row keyed on `telebirr_open_id` and issues a **DROP session**: a 15-min access JWT plus a 7-day refresh token, stored as an httpOnly cookie where the WebView supports it, otherwise in memory.
-5. On first login, the consent screen (18+, rules, privacy) must be accepted before any write API is allowed.
+Phone login is the permanent way in, in production too (the owner, 25 Nov 2026; ADR-018 replaces "no OTP, no
+password"). The SMS provider sits behind `SmsPort` (AfroMessage first, B16b).
+
+1. `POST /v1/auth/otp/request {phone, channel: sms, locale}`: the backend normalises the Ethiopian mobile number
+   (`+2519…` / `+2517…`), stores an HMAC of a fresh 6-digit code (5 minutes; a new code voids the last), and after
+   the commit hands the SMS to `SmsPort`. The same 202 whether or not the number has an account; a repeat before
+   `resendAvailableAt` (60 s) sends nothing. Caps per number and client network (5 an hour, 10 a day, rolling),
+   per number (20 a day) and per client IP. No voice codes in phase 1.
+2. `POST /v1/auth/otp/verify {phone, code}` with an Idempotency-Key (a UUIDv4): `SIGNED_IN` with a session for the
+   account that holds the number, or `PROFILE_REQUIRED` with a sign-up token (15 minutes, single use, bound to the
+   number) for a new one. The 3rd wrong try in a row locks the number for 10 minutes. A replay of a lost answer
+   mints a fresh session and revokes the first (rule 5's exception), never re-sends a secret.
+3. A new number signs up with `POST /v1/auth/signup` (B16c): a handle, the locale, the 18+ tick and the consent,
+   in one transaction; the session it returns needs no consent screen.
+4. The **DROP session**: a 15-min access JWT and a refresh token, both in the JSON body (no cookies: the app is a
+   static export). The refresh token is single-use and slides 30 days; a session ends 90 days after its login at
+   the latest (O34). `POST /v1/auth/logout` ends one.
+5. Until the current consent version is accepted, every write API answers `CONSENT_REQUIRED`.
+
+**telebirr login is phase 2** (after Ethio Telecom accepts the proposal): the mini-app's JS bridge returns an auth
+code, `POST /v1/auth/telebirr {authCode}` exchanges it server-to-server for the open id, MSISDN, name and KYC
+fields, and the backend finds the account by `telebirr_open_id`. How it links to an account made by phone is
+decided after the demo (O11); until then it never reaches or changes one (ADR-018 Decision 1), and the telebirr
+mock's sign-in is served only by dev and test builds.
 
 ### 2.2 Top-up
 

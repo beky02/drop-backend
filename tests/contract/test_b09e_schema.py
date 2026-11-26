@@ -94,7 +94,11 @@ WEBHOOK_BODY: Final[Doc] = {
     "content": {JSON: {"schema": {"type": "object", "additionalProperties": True}}},
 }
 RETRY_AFTER_SCHEMA: Final[Doc] = {"type": "integer", "minimum": 1}
-REASONS: Final = [*(code for code in get_args(LadderCheck) if code != "OK"), "NOT_WHOLE_ETB"]
+REASONS: Final = [
+    *(code for code in get_args(LadderCheck) if code != "OK"),
+    "NOT_WHOLE_ETB",
+    "PHONE_INVALID",
+]  # B16
 PROBLEM: Final[Doc] = {
     "type": "object",
     "required": sorted(ProblemError(ErrorCode.INTERNAL, 500).body()),
@@ -107,6 +111,8 @@ PROBLEM: Final[Doc] = {
         "shortfallSantim": {"type": "integer", "minimum": 1},
         "lateByMs": {"type": "integer", "minimum": 0},
         "breakUntil": {"type": "string", "format": "date-time"},
+        "triesLeft": {"type": "integer", "minimum": 0},  # B16 (0.13.3)
+        "lockedUntil": {"type": "string", "format": "date-time"},
         "reason": {"type": "string", "enum": REASONS},
         "errors": {
             "type": "array",

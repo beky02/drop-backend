@@ -25,7 +25,7 @@ async def test_mock_auth_code_gives_session_and_me_defaults(api: ApiRig) -> None
     me = await api.me(session)
     assert me["phoneMasked"] == "+251 9•• ••• •42"
     assert me["preferences"] == {
-        "locale": "am",
+        "locale": "en",  # B16 (O8): English by default
         "showMaskedPhone": False,
         "remindersEnabled": True,
         "smsReminders": False,
@@ -203,13 +203,36 @@ async def test_auth_and_me_responses_are_not_cacheable(api: ApiRig) -> None:
 
 
 async def test_session_has_an_absolute_lifetime(api: ApiRig) -> None:
+    """B16 (O34): a session ends 90 days after its login at the latest (0.13.2: 30)."""
     a = await api.login()
     async with api.engine.begin() as conn:
         await conn.execute(
-            text("UPDATE auth_sessions SET created_at = clock_timestamp() - interval '31 days'")
+            text("UPDATE auth_sessions SET created_at = clock_timestamp() - interval '91 days'")
         )
     assert (await _refresh(api, a["refreshToken"]))[0] == 401
     assert await _count(api.engine, "SELECT count(*) FROM auth_sessions WHERE revoked_at IS NOT NULL") == 0
+
+
+async def test_session_ends_90_days_after_login(api: ApiRig) -> None:
+    """B16 (O34): 60 days after login a session still refreshes (it slid); the cap is 90."""
+    a = await api.login()
+    async with api.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE auth_sessions SET created_at = clock_timestamp() - interval '60 days'")
+        )
+    assert (await _refresh(api, a["refreshToken"]))[0] == 200
+
+
+async def test_refresh_slides_30_days(api: ApiRig) -> None:
+    """B16 (O34): each refresh token lives 30 days from its issue (0.13.2: 7)."""
+    a = await api.login()
+    assert (await _refresh(api, a["refreshToken"]))[0] == 200
+    lives = await _count(
+        api.engine,
+        "SELECT extract(epoch FROM max(expires_at - issued_at))::int FROM refresh_tokens "
+        "WHERE used_at IS NULL",
+    )
+    assert lives == 30 * 24 * 3600
 
 
 async def test_reuse_revocation_survives_a_busy_audit_lock(api: ApiRig) -> None:

@@ -538,3 +538,79 @@ async def test_b10_flows_log_no_pii(
     for secret in secrets:
         assert secret not in out, f"PII leaked into logs: {secret[:6]}…"
     structlog.reset_defaults()
+
+
+async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.CaptureFixture[str]) -> None:
+    """B16 criterion 3 (BACKLOG §4 B16; ADR-018 D3, D5): request, a wrong and a right verify, a replay, a
+    replay with another code, a failed SMS, the lock and logout. No log line carries the number in any
+    spelling, a code, a token, the sign-up token or the Idempotency-Key, and no stored row keeps a plain code
+    or key."""
+    configure_logging("DEBUG", json=True)
+    capsys.readouterr()
+    log = get_logger("test")
+    log.debug("flow_start")
+    e164 = "+" + MSISDN
+    new_number = "+251912000555"
+    c = api.client
+    await api.login()  # the telebirr mock makes the account for MSISDN, so its code signs in
+    assert (await api.otp_request(e164)).status_code == 202
+    code = api.sms.last_code(e164)
+    wrong = f"{(int(code) + 1) % 1_000_000:06d}"
+    key = uuid.uuid4()
+    assert (await api.otp_verify(wrong, e164, key=uuid.uuid4())).status_code == 400
+    signed = await api.otp_verify(code, e164, key=key)
+    assert signed.status_code == 200, signed.text
+    replayed = await api.otp_verify(code, e164, key=key)
+    assert replayed.status_code == 200
+    assert (await api.otp_verify(wrong, e164, key=key)).status_code == 422  # the key with another code
+    assert (await api.otp_request(new_number)).status_code == 202
+    new_code = api.sms.last_code(new_number)
+    profile = await api.otp_verify(new_code, new_number)
+    assert profile.json()["result"] == "PROFILE_REQUIRED"
+    api.sms.fail_next = 1
+    assert (await api.otp_request("+251912000556")).status_code == 503
+    other = "+251912000557"
+    assert (await api.otp_request(other)).status_code == 202
+    for _ in range(3):
+        await api.otp_verify(f"{(int(api.sms.last_code(other)) + 1) % 1_000_000:06d}", other)
+    assert (await api.otp_request(other)).status_code == 429  # locked
+    await api.otp_request("0912 not a number")
+    first, second = signed.json()["session"], replayed.json()["session"]
+    assert (await c.post("/v1/auth/logout", json={"refreshToken": second["refreshToken"]})).status_code == 204
+    log.debug("flow_end")
+
+    out = capsys.readouterr().out
+    assert '"event": "flow_end"' in out and '"event": "auth.otp_verify"' in out
+    assert '"event": "auth.otp_request"' in out and '"event": "auth.logout"' in out
+    secrets = [
+        *_msisdn_spellings(MSISDN),
+        *_msisdn_spellings(new_number[1:]),
+        *_msisdn_spellings(other[1:]),
+        code,
+        wrong,
+        new_code,
+        str(key),
+        first["accessToken"],
+        first["refreshToken"],
+        second["accessToken"],
+        second["refreshToken"],
+        profile.json()["signupToken"],
+    ]
+    for (
+        secret
+    ) in secrets:  # a code is 6 digits: only a 6-digit run on its own counts (timestamps hold others)
+        found = (
+            re.search(rf"(?<![0-9]){re.escape(secret)}(?![0-9])", out) if secret.isdigit() else secret in out
+        )
+        assert not found, f"PII/secret leaked into logs: {secret[:6]}…"
+    async with api.engine.connect() as conn:
+        stored = " ".join(
+            [
+                str(r)
+                for table in ("otp_numbers", "otp_sends", "signup_tokens", "idempotency_keys", "audit_log")
+                for r in (await conn.execute(text(f"SELECT * FROM {table}"))).all()
+            ]
+        )
+    for secret in (code, wrong, new_code, str(key), profile.json()["signupToken"], first["refreshToken"]):
+        assert secret not in stored, f"a plain secret was stored: {secret[:6]}…"
+    structlog.reset_defaults()
