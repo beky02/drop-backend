@@ -43,6 +43,14 @@ IMPORTS: Mapping[str, frozenset[str]] = {
         "tests.ingress.test_ingress": set(),
         "tests.meta.test_gates": set(),
         "tests.concurrency.test_perf": {"app.modules.bids.service", "tests._bidders"},
+        "tests.concurrency.test_close": {"tests._engine"},
+        "tests.concurrency.test_fanout": {"tests._db"},
+        "tests._engine": {"app.entrypoints.engine"},
+        "app.entrypoints.engine": {"app.modules.lifecycle.interface"},
+        "app.modules.lifecycle.interface": {"app.modules.lifecycle.service"},
+        "app.modules.lifecycle.service": {"app.modules.wallet.interface"},
+        "app.entrypoints.gateway": {"app.modules.live.hub"},
+        "app.modules.live.hub": set(),
         "tools.dev_flags": set(),
     }.items()
 }
@@ -64,9 +72,9 @@ SLOW = {
 }
 PERF = (
     "tests/concurrency/test_perf.py::test_bid_p95",
-    "tests/concurrency/test_bid_perf.py::test_bid_http_p95_reported",
-    "tests/concurrency/test_b09d_flood.py::test_honest_bid_accepted_under_a_replay_flood",
-    "tests/concurrency/test_b09d_flood.py::test_honest_bid_accepted_under_a_forged_flood",
+    "tests/concurrency/test_close.py::test_close_p95",
+    "tests/concurrency/test_fanout.py::test_fanout_p95",
+    *s.HTTP_PERF,
 )
 SOURCES = {
     "tests/conftest.py": "from tests._api import api\nfrom tests._db import clean_db\n",
@@ -96,6 +104,7 @@ SOURCES = {
     ),
     "tests/integration/test_fixture_only.py": "async def test_a(clean_db):\n    pass\n",
     "tests/concurrency/test_perf.py": "from tests._bidders import post_bid\n",
+    "tests/concurrency/test_fanout.py": 'GATEWAY = "app.entrypoints.gateway:app"  # uvicorn runs it\n',
 }
 TREE = s.Tree(imports=IMPORTS, slow=SLOW, perf=PERF, sources=SOURCES)
 
@@ -289,11 +298,42 @@ def test_perf_only_for_perf_paths() -> None:
 
 
 def test_http_stack_selects_the_http_perf_tests() -> None:
+    """The owner's example: an `api.py` middleware change reaches the tests that time an HTTP answer, not
+    every perf test that happens to build the app."""
     for path in s.HTTP_STACK:
         chosen = pick(path)
         assert chosen.perf_paths == [path]
         assert set(chosen.perf) == set(s.HTTP_PERF), path
     assert "tests/concurrency/test_perf.py::test_bid_p95" not in pick("app/entrypoints/api.py").perf
+
+
+def test_perf_reach_walks_helpers_entrypoints_and_started_processes() -> None:
+    """concurrency-clock BLOCKER 1, MAJOR 2: perf has none of the slow tests' cuts. The close test reaches the
+    engine through `tests._engine`, and lifecycle and wallet through the engine; the fanout test starts the
+    gateway as a process, which only its source names."""
+    assert set(pick("app/entrypoints/engine.py").perf) == {"tests/concurrency/test_close.py::test_close_p95"}
+    assert "tests/concurrency/test_close.py::test_close_p95" in pick("app/modules/lifecycle/service.py").perf
+    assert set(pick("app/modules/live/hub.py").perf) == {"tests/concurrency/test_fanout.py::test_fanout_p95"}
+    assert set(pick("app/entrypoints/gateway.py").perf) == {
+        "tests/concurrency/test_fanout.py::test_fanout_p95"
+    }
+
+
+def test_a_perf_path_nothing_reaches_runs_every_perf_test() -> None:
+    """Never a perf path with no perf: a deleted file, or one no test reaches, runs every perf test."""
+    chosen = pick("app/modules/registrations/gone.py")
+    assert set(chosen.perf) == set(PERF)
+    assert chosen.perf[PERF[0]] == [
+        "app/modules/registrations/gone.py: no perf test reaches it: every perf test"
+    ]
+
+
+def test_a_changed_perf_test_file_is_named() -> None:
+    chosen = pick("tests/concurrency/test_perf.py")
+    assert chosen.perf == {}
+    assert chosen.notes == [
+        "tests/concurrency/test_perf.py: a changed perf test file, not run (no perf path changed): 1"
+    ]
 
 
 def test_readme_on_a_perf_path_needs_no_perf() -> None:
@@ -303,12 +343,6 @@ def test_readme_on_a_perf_path_needs_no_perf() -> None:
 def test_a_full_slow_set_doesnt_widen_perf() -> None:
     chosen = pick("uv.lock", "app/entrypoints/api.py")
     assert chosen.full and set(chosen.perf) == set(s.HTTP_PERF)
-
-
-def test_a_perf_path_no_perf_test_reaches_is_named() -> None:
-    chosen = pick("app/modules/live/hub.py")
-    assert (chosen.perf_paths, chosen.perf) == (["app/modules/live/hub.py"], {})
-    assert "perf tests: 0 (none reaches them)" in s.describe(chosen, TREE)
 
 
 @pytest.mark.parametrize(

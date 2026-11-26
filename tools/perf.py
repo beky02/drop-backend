@@ -15,8 +15,10 @@
   interpreter, from their own root, so each imports its own `app`. The worktree is removed afterwards.
 - `--select <id or file> …` (B13b, `make gate`): only those perf tests, on both sides of the A/B. One that
   matches no perf test stops it (exit 2), as an empty collection does.
+- `--settle <s>` (B13b, `make gate`: right after its pytest step): first wait up to that long, in 5 s steps,
+  for the 1-minute load to fall to 4 or below.
 
-    python -m tools.perf [--ab main] [--rounds 2] [--select ID ...]
+    python -m tools.perf [--ab main] [--rounds 2] [--select ID ...] [--settle 180]
 """
 
 from __future__ import annotations
@@ -223,6 +225,18 @@ class Tool:
     collect: Callable[[Path], list[str]]
     worktree: Callable[[str], AbstractContextManager[Path]]
     commit: Callable[[Path], str]
+    sleep: Callable[[float], None] = time.sleep
+
+    def settle(self, seconds: float) -> float:
+        """The load after waiting up to `seconds` for it to fall to `LOAD_WARN` or below."""
+        load, waited = self.load(), 0.0
+        while load > LOAD_WARN and waited < seconds:
+            self.sleep(5.0)
+            waited += 5.0
+            load = self.load()
+        if waited:
+            print(f"make perf: waited {waited:.0f} s for the load to settle: {load:.1f}")
+        return load
 
     def _one(self, tree: str, round_: int, ids: Sequence[str], cwd: Path) -> dict[str, Any]:
         junit = cwd / JUNIT
@@ -271,12 +285,12 @@ class Tool:
             runs.append(self._one("working-only", 1, missing, self.root))
         return runs
 
-    def run(self, *, ab: str | None, rounds: int, select: Sequence[str] = ()) -> int:
+    def run(self, *, ab: str | None, rounds: int, select: Sequence[str] = (), settle: float = 0.0) -> int:
         power = self.power()
         if power == "battery":
             print("make perf: on battery, refusing (timings on battery fail on main too; plug in)")
             return 2
-        load = self.load()
+        load = self.settle(settle) if settle else self.load()
         if load > LOAD_WARN:
             print(f"make perf: load {load:.1f} is above {LOAD_WARN}: the numbers are marked loaded")
         if power == "unknown":
@@ -377,6 +391,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--ab", help="a ref to compare with, alternating (e.g. main)")
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--select", nargs="+", default=[], help="these perf ids or files only (B13b)")
+    parser.add_argument("--settle", type=float, default=0.0, help="wait up to this long for load <= 4 (B13b)")
     args = parser.parse_args(argv)
     tool = Tool(
         root=ROOT,
@@ -387,7 +402,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         worktree=ref_worktree,
         commit=lambda cwd: git("rev-parse", "--short", "HEAD", cwd=cwd),
     )
-    return tool.run(ab=args.ab, rounds=max(1, args.rounds), select=args.select)
+    return tool.run(ab=args.ab, rounds=max(1, args.rounds), select=args.select, settle=args.settle)
 
 
 if __name__ == "__main__":

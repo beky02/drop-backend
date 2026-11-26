@@ -123,6 +123,19 @@ def test_a_perf_path_no_perf_test_reaches_is_skipped() -> None:
     assert perf.skip == "no perf test reaches app/modules/live/hub.py"
 
 
+def test_a_replayed_range_refuses_perf() -> None:
+    """concurrency-clock NIT 11: `DIFF=A..B` picks from the range, perf would time the working tree."""
+    chosen = _chosen(perf_paths=["app/modules/bids/service.py"], perf={"tests/x.py::test_p": ["why"]})
+    (perf,) = [s for s in gate.scoped_steps(chosen, replay=True) if s.name == "perf"]
+    assert perf.refuse == "required (1 tests), not run for a replayed range (DIFF)"
+
+
+def test_perf_waits_for_the_load_after_the_slow_tests() -> None:
+    chosen = _chosen(perf_paths=["app/modules/bids/service.py"], perf={"tests/x.py::test_p": ["why"]})
+    (perf,) = [s for s in gate.scoped_steps(chosen) if s.name == "perf"]
+    assert perf.argv[perf.argv.index("--settle") + 1] == "180"
+
+
 def test_perf_required_but_not_run_is_red() -> None:
     chosen = _chosen(perf_paths=["app/entrypoints/api.py"], perf={"tests/x.py::test_p": ["why"]})
     ran: list[str] = []

@@ -68,12 +68,21 @@ PERF_PATHS: Final = (
 HTTP_STACK: Final = (
     "app/entrypoints/api.py",  # RawPathGuard, SurfaceGuard, GuardedCORSMiddleware, ResponseHeadersMiddleware
     "app/shared/logging.py",  # RequestIdMiddleware
+    "app/shared/ratelimit.py",  # the webhook's QueuedCap, the bid route's limit (a Redis round trip)
+    "app/shared/json_body.py",  # JsonRoute: every route's body
 )
 HTTP_PERF: Final = (  # the perf tests that time an HTTP answer through that stack
     "tests/concurrency/test_bid_perf.py::test_bid_http_p95_reported",
     "tests/concurrency/test_b09d_flood.py::test_honest_bid_accepted_under_a_replay_flood",
     "tests/concurrency/test_b09d_flood.py::test_honest_bid_accepted_under_a_forged_flood",
+    # concurrency-clock (B13b review, MAJOR 4): HTTP bids timed through the in-process app
+    "tests/concurrency/test_bid_wallet_wait.py::test_colluding_busy_wallets_never_make_an_honest_bid_too_late",
+    "tests/concurrency/test_bid_wallet_wait.py::test_final_second_bid_is_not_decided_by_anothers_wallet",
+    "tests/concurrency/test_bid_wallet_wait.py::test_busy_wallet_is_503_records_nothing_and_the_key_works_after_tight",
 )
+# A test starts these as processes (`python -m app.entrypoints.engine`, `uvicorn …gateway:app`):
+# no import shows them, the name in its source does.
+STARTED: Final = re.compile(r"\bapp\.entrypoints\.(api|engine|gateway|worker)\b")
 
 _METHODS: Final = frozenset({"get", "post", "put", "patch", "delete"})
 
@@ -413,17 +422,64 @@ def select(
         reached = _select_one(path, tree, out)
         if path.endswith(".py") and (_matches(path, PERF_PATHS) or path in HTTP_STACK):
             out.perf_paths.append(path)
-            for test, why in reached.items():
-                perf_reach.setdefault(test, []).append(why)
-            if path in HTTP_STACK:
-                for node in HTTP_PERF:
-                    perf_reach.setdefault(node, []).append(f"{path}: the HTTP stack")
+            for node, why in perf_reasons(path, tree).items():
+                perf_reach.setdefault(node, []).append(f"{path}: {why}")
+        elif (changed_perf := sorted(n for n in tree.perf if n.split("::")[0] == path)) and not out.full:
+            out.notes.append(
+                f"{path}: a changed perf test file, not run (no perf path changed): {len(changed_perf)}"
+            )
         if len(out.files) == before and not reached:
             out.nothing.append(path)
     for test in extra:
         out.add(test, "given (--extra)")
-    out.perf = _perf(tree, perf_reach)
+    out.perf = {node: sorted(set(whys)) for node, whys in sorted(perf_reach.items())}
     return out
+
+
+def _closure(start: str, imports: Mapping[str, frozenset[str]]) -> set[str]:
+    """Everything `start` imports, transitively, through anything (helpers and entrypoints too)."""
+    seen = {start}
+    stack = [start]
+    while stack:
+        for name in imports.get(stack.pop(), frozenset()):
+            if name not in seen:
+                seen.add(name)
+                stack.append(name)
+    return seen
+
+
+def perf_reach(perf_file: str, tree: Tree) -> set[str]:
+    """What a perf test file runs: its whole import closure, and the entrypoints its test code starts as
+    processes (named in a source, `STARTED`) with theirs. Perf is few tests and costly to miss, so its walk
+    has none of the slow tests' cuts."""
+    module = module_of(perf_file)
+    if module is None:
+        return set()
+    reach = _closure(module, tree.imports)
+    started = {
+        f"app.entrypoints.{m}"
+        for name in reach
+        if name.startswith("tests.")
+        for m in STARTED.findall(tree.sources.get(path_of(name, tree), ""))
+    }
+    for entry in started - reach:
+        reach |= _closure(entry, tree.imports)
+    return reach
+
+
+def perf_reasons(path: str, tree: Tree) -> dict[str, str]:
+    """Perf node id -> why, for a changed file on a perf path. The HTTP stack: the tests that time an HTTP
+    answer through it (`HTTP_PERF`; everything runs through it, so its import closure would be every perf
+    test). Another perf path: the perf tests whose reach holds it. Nothing reaches it (a deleted file, a
+    process no test starts): every perf test, never none."""
+    if path in HTTP_STACK:
+        return {node: "the HTTP stack" for node in tree.perf if node in HTTP_PERF}
+    module = module_of(path)
+    files = sorted({node.split("::")[0] for node in tree.perf})
+    hit = {f for f in files if module is not None and module in perf_reach(f, tree)}
+    if not hit:
+        return dict.fromkeys(tree.perf, "no perf test reaches it: every perf test")
+    return {node: "reached by its perf test file" for node in tree.perf if node.split("::")[0] in hit}
 
 
 def _select_one(path: str, tree: Tree, out: Selection) -> dict[str, str]:
@@ -459,17 +515,6 @@ def _select_one(path: str, tree: Tree, out: Selection) -> dict[str, str]:
             for test, why in route_reasons(unit, tree).items():
                 take(test, why)
     return reached
-
-
-def _perf(tree: Tree, reach: Mapping[str, list[str]]) -> dict[str, list[str]]:
-    """Perf node id -> why: the perf tests in a file the perf-path changes reach, and those named outright
-    (the HTTP stack's). A full slow set doesn't widen this: perf follows the perf-path files only."""
-    chosen: dict[str, list[str]] = {}
-    for node in tree.perf:
-        whys = [*reach.get(node, []), *reach.get(node.split("::")[0], [])]
-        if whys:
-            chosen[node] = sorted(set(whys))
-    return chosen
 
 
 # ---------------------------------------------------------------- the repository

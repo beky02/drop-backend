@@ -109,7 +109,7 @@ STATIC: tuple[Step, ...] = (
 
 
 def scoped_steps(
-    chosen: selection.Selection, *, base: str = "main", no_perf: bool = False
+    chosen: selection.Selection, *, base: str = "main", no_perf: bool = False, replay: bool = False
 ) -> tuple[Step, ...]:
     """`make gate`'s steps for a selection: the static ones, every fast test, its slow tests, its perf."""
     fast = Step(
@@ -159,6 +159,8 @@ def scoped_steps(
         base,
         "--rounds",
         "2",
+        "--settle",  # right after the slow tests the load is still up (concurrency-clock, B13b)
+        "180",
         "--select",
         *ids,
     )
@@ -168,6 +170,10 @@ def scoped_steps(
         perf = Step("perf", (), skip=f"no perf test reaches {', '.join(chosen.perf_paths)}")
     elif no_perf:
         perf = Step("perf", perf_argv, refuse=f"required ({len(ids)} tests), not run (PERF=0)")
+    elif replay:  # perf compares the working tree with the base, not the range's end with its start
+        perf = Step(
+            "perf", perf_argv, refuse=f"required ({len(ids)} tests), not run for a replayed range (DIFF)"
+        )
     else:
         perf = Step("perf", perf_argv)
     return (*STATIC, fast, slow, perf)
@@ -221,7 +227,7 @@ def scoped(argv: Sequence[str]) -> int:
     print(
         f"make gate: {len(changed)} changed paths ({where})\n{selection.describe(chosen, tree)}", flush=True
     )
-    steps = scoped_steps(chosen, base=args.base, no_perf=args.no_perf)
+    steps = scoped_steps(chosen, base=args.base, no_perf=args.no_perf, replay=args.diff is not None)
     if args.dry_run:
         for step in steps:
             print(

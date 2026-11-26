@@ -14,6 +14,7 @@ timing tests moved to `make perf`.
 
 from __future__ import annotations
 
+import fnmatch
 import functools
 import importlib
 from pathlib import Path
@@ -236,3 +237,33 @@ def test_claude_md_names_make_gate_and_its_perf_paths() -> None:
     assert "make gate" in text
     for glob in [*selection.PERF_PATHS, *selection.HTTP_STACK]:
         assert glob.removesuffix("/*") in text, glob
+
+
+@pytest.mark.slow  # it collects the whole suite twice (tools/selection.py's load_tree)
+def test_every_perf_path_reaches_its_perf_tests() -> None:
+    """concurrency-clock (B13b review, BLOCKER 1, MAJOR 2), on the real tree: every perf path reaches perf
+    tests by the graph (not by the every-perf-test fail-safe), and these pairs hold."""
+    selection = importlib.import_module("tools.selection")
+    tree = selection.load_tree()
+    files = sorted(
+        str(p.relative_to(ROOT)) for p in (ROOT / "app").rglob("*.py") if "__pycache__" not in p.parts
+    )
+    for glob in selection.PERF_PATHS:
+        sample = next(f for f in files if fnmatch.fnmatchcase(f, glob) and not f.endswith("__init__.py"))
+        whys = selection.perf_reasons(sample, tree)
+        assert whys and "every perf test" not in " ".join(whys.values()), (glob, sample)
+    pairs = {
+        "app/entrypoints/engine.py": "tests/concurrency/test_engine_close_latency.py",
+        "app/modules/lifecycle/service.py": "tests/concurrency/test_engine_close_latency.py",
+        "app/entrypoints/gateway.py": "tests/concurrency/test_gateway_fanout_load.py",
+        "app/modules/live/hub.py": "tests/concurrency/test_gateway_fanout_load.py",
+        "app/modules/topups/webhooks.py": "tests/concurrency/test_b09d_flood.py",
+        "app/modules/registrations/service.py": "tests/concurrency/test_join_wallet_wait.py",
+        "app/modules/bids/service.py": "tests/concurrency/test_bid_perf.py",
+    }
+    for path, perf_file in pairs.items():
+        reached = {node.split("::")[0] for node in selection.perf_reasons(path, tree)}
+        assert perf_file in reached, (path, perf_file)
+    assert "tests/concurrency/test_bid_perf.py" in {
+        node.split("::")[0] for node in selection.perf_reasons("app/modules/registrations/service.py", tree)
+    }  # the bid takes the registration lock through registrations.interface
