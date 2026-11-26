@@ -15,14 +15,15 @@ the contract's `Problem.reason` for HANDLE_INVALID, in its order:
 - `BAD_CHARACTERS`: anything but ASCII Latin letters, Ethiopic letters (`text_rules.ETHIOPIC_LETTERS`), ASCII
   digits and `_`, or a first character that isn't a letter;
 - `MIXED_SCRIPTS`: Latin and Ethiopic letters in one name;
-- `NOT_ALLOWED`: a run of 6+ digits, or a blocked word (`blocked_handles`).
+- `NOT_ALLOWED`: 6 or more digits anywhere (the owner, 26 Nov 2026: O13's "no run of 6" let a number
+  split by `_` through), or a blocked word (`blocked_handles`).
 
 Nothing is trimmed or normalised: a handle the rule allows is NFC already and canonical for the bid log. With
 no blocked words it says yes exactly when `text_rules.HANDLE_RULE` (what `GET /config` serves the app) does.
 Telebirr-made handles (`Name_NN`) aren't re-checked: the rule is for handles a person picks.
 
 **Suggestions** (`GET /handles/suggest`): `suggestion(word, number)` → `Word_NN` from `SUGGESTION_WORDS`, the
-number from `suggestion_number_range(attempt)` (2 digits, then 3, then 4: never a 6-digit run, never over 16).
+number from `suggestion_number_range(attempt)` (2 digits, then 3, then 4: never 6 digits, never over 16).
 """
 
 from __future__ import annotations
@@ -92,7 +93,7 @@ HandleReason = Literal["TOO_SHORT", "TOO_LONG", "BAD_CHARACTERS", "MIXED_SCRIPTS
 _ALLOWED: Final = re.compile(f"[{LATIN_LETTERS}{ETHIOPIC_LETTERS}][{LATIN_LETTERS}{ETHIOPIC_LETTERS}0-9_]*")
 _LATIN: Final = re.compile(f"[{LATIN_LETTERS}]")
 _ETHIOPIC: Final = re.compile(f"[{ETHIOPIC_LETTERS}]")
-_SIX_DIGITS: Final = re.compile("[0-9]{6}")
+HANDLE_MAX_DIGITS: Final = 5  # a 6th digit anywhere is NOT_ALLOWED: a phone number never becomes a name
 
 
 def handle_reason(handle: str, blocked: Set[str] = BLOCKED_HANDLE_WORDS) -> HandleReason | None:
@@ -107,7 +108,7 @@ def handle_reason(handle: str, blocked: Set[str] = BLOCKED_HANDLE_WORDS) -> Hand
         return "BAD_CHARACTERS"
     if _LATIN.search(handle) is not None and _ETHIOPIC.search(handle) is not None:
         return "MIXED_SCRIPTS"
-    if _SIX_DIGITS.search(handle) is not None:
+    if sum(c in "0123456789" for c in handle) > HANDLE_MAX_DIGITS:
         return "NOT_ALLOWED"
     folded = handle.casefold().replace("_", "")
     if any(word in folded for word in blocked):
@@ -143,7 +144,7 @@ SUGGESTION_WORDS: Final[tuple[str, ...]] = (
     "Star",
 )
 SUGGESTION_MIN_DIGITS: Final = 2
-SUGGESTION_MAX_DIGITS: Final = 4  # a word of ≤ 11 letters + `_` + 4 digits ≤ 16, and never a 6-digit run
+SUGGESTION_MAX_DIGITS: Final = 4  # a word of ≤ 11 letters + `_` + 4 digits ≤ 16, and never 6 digits
 SUGGESTION_ATTEMPTS_PER_WIDTH: Final = 2
 
 

@@ -8,7 +8,8 @@ escapes, no lookbehind. Every character allowed is in the Basic Multilingual Pla
 in code points and in UTF-16 units.
 
 - **Handle:** 3–16 characters: Latin letters A–Z/a–z **or** Ethiopic letters (one script per name), digits
-  and `_`; starts with a letter; no run of 6 or more digits (a phone number never becomes a public name).
+  and `_`; starts with a letter; at most 5 digits in all (a phone number never becomes a public name, not even
+  split by `_`: the owner, 26 Nov 2026; O13 said "no run of 6").
   The server also refuses a handle taken ignoring case, or on the owner's blocked list (B16c:
   `handles.handle_reason`, which agrees with this rule when the list is empty; not expressible here).
 - **Claim name:** 3–60 characters: Latin or Ethiopic letters, spaces and `. ' -`; starts with a letter.
@@ -58,7 +59,7 @@ def _script(letters: str) -> str:
 HANDLE_RULE: Final = TextRule(
     min_length=3,
     max_length=16,
-    pattern=f"^(?!.*[0-9]{{6}})(?:{_script(LATIN_LETTERS)}|{_script(ETHIOPIC_LETTERS)})$",
+    pattern=f"^(?!(?:[^0-9]*[0-9]){{6}})(?:{_script(LATIN_LETTERS)}|{_script(ETHIOPIC_LETTERS)})$",
 )
 CLAIM_NAME_RULE: Final = TextRule(
     min_length=3,

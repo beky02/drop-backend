@@ -89,7 +89,17 @@ def test_six_digit_run(handle: str) -> None:
     assert handle_reason(handle, NONE) == "NOT_ALLOWED"
 
 
-@pytest.mark.parametrize("handle", ["a12345", "a12345_12345", "ab12345c1234"])
+@pytest.mark.parametrize(
+    "handle",
+    ["T09112_23344", "Call_0911_22334", "a1b2c3d4e5f6", "a12345_1", "ab12345c1", "ሰ1_2_3_4_5_6"],
+)
+def test_six_digits_anywhere(handle: str) -> None:
+    """The owner (26 Nov 2026, security review M1): at most 5 digits in all, so a number split by `_` or
+    letters never becomes a public name either."""
+    assert handle_reason(handle, NONE) == "NOT_ALLOWED"
+
+
+@pytest.mark.parametrize("handle", ["a12345", "a1_2_3_4_5", "ab12c345", "ሰ_12345", "Selam_42"])
 def test_five_digits_pass(handle: str) -> None:
     assert handle_reason(handle, NONE) is None
 
@@ -117,12 +127,12 @@ def test_reason_order() -> None:
     assert handle_reason("1", NONE) == "TOO_SHORT"  # short and a bad first character
     assert handle_reason("-" * 20, NONE) == "TOO_LONG"
     assert handle_reason("aሰ-", NONE) == "BAD_CHARACTERS"  # bad character and mixed scripts
-    assert handle_reason("aሰ123456", NONE) == "MIXED_SCRIPTS"  # mixed scripts and a 6-digit run
+    assert handle_reason("aሰ123456", NONE) == "MIXED_SCRIPTS"  # mixed scripts and 6 digits
     assert handle_reason("Bad123456", frozenset({"bad"})) == "NOT_ALLOWED"
 
 
 def test_the_demo_list_is_empty() -> None:
-    """D1 (the owner, 26 Nov 2026): no blocked words for the demo; only runs of 6+ digits are NOT_ALLOWED."""
+    """D1 (the owner, 26 Nov 2026): no blocked words for the demo; only 6+ digits are NOT_ALLOWED."""
     assert not BLOCKED_HANDLE_WORDS
     assert handle_reason("Selam_42") is None
 

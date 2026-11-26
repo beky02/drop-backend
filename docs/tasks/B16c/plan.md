@@ -3,6 +3,9 @@
 **Status:** approved at the plan gate by the owner (26 Nov 2026), `auto`:
 - **D1:** no blocked words for the demo: `NOT_ALLOWED` covers runs of 6+ digits only (the list file exists, empty).
 - **D2:** the first rename is allowed right after sign-up (`handle_changed_at` NULL at sign-up).
+- **After the security review (M1):** at most 5 digits in a handle in all (O13's "no run of 6" let a number split
+  by `_` through).
+- **Gates:** `make gate` now, `make perf AB=main` owed (§7).
 - **The split:** B16c (this plan) now; **B16d** (the rename and support's revoke) after B16a, before B16b.
 Branch `task/B16c` in worktree `b16c-2547eb`, cut from `main` at `bfcbfe7`, beside B13e (parallel mode). Scope
 brief: the project-lead, mode `scope B16c` (26 Nov 2026): READY TO PLAN yes, size **L** for the whole spec.
@@ -193,7 +196,8 @@ order, `handle_caller`) and the users README (`create_phone_account`, handles, t
 - **Tests:** the files in §2; `tests/unit/test_contract_drift_cli.py` (its example of a marked operation moves
   to B16a's `/admin/users/search`); `tests/meta/test_write_routes_gated.py` (`POST /v1/auth/signup` joins
   `PHONE_LOGIN`).
-- **No migration** (0014 holds every column; the lead confirmed it). **Not touched:** `app/entrypoints/api.py`,
+- **No migration** (0014 holds every column; the lead confirmed it). **Touched only for the version string:**
+  `app/entrypoints/api.py` (`version="0.13.4"`; corrected after the concurrency review, MINOR 5). **Not touched:**
   `app/shared/ratelimit.py`, `app/modules/{bids,registrations,lifecycle,live}`, `tools/selection.py` (no new
   table), `docs/tasks/README.md`, `docs/tasks/BACKLOG.md` (B13e's session keeps them).
 - No new dependency.
@@ -211,8 +215,11 @@ order, `handle_caller`) and the users README (`create_phone_account`, handles, t
 - **`make gate`**, alone on the machine after B13e's handshake. auth, users, `app/shared/config.py` and
   `app/core` fan out widely until B13e merges; `make gate DRY=1` at the start of verify says how many and the
   owner hears the minutes first if it is over ~15 min.
-- **`make perf AB=main`: not required.** No perf-path file changes (§5: no `api.py`, no `ratelimit.py`, nothing
-  under bids, registrations, lifecycle or live); the gate prints its perf selection and the report quotes it.
+- **`make perf AB=main`: required by the gate's rule, owed at the owner's word.** `api.py` changes only in its
+  version string (0.13.4), but it is on the HTTP stack, so `make gate` selects the 6 HTTP perf tests (~10 min).
+  The owner (26 Nov 2026): `make gate` now (`PERF=0`), perf owed. Nothing under bids, registrations, lifecycle,
+  live or `ratelimit.py` changes. (The plan said "not required" at first: corrected after the concurrency
+  review, MINOR 5.)
 - **Reviews** (before or after the gate, never alongside): security-privacy (a new account path, the
   `Signup-Token` credential, the plain number while a token lives, PII in logs), concurrency-clock (the token and
   handle races, the replay's lock order, the sweep, the 15-minute window on the DB clock), contract-keeper

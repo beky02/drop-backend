@@ -5,7 +5,7 @@
 Latin letters, Ethiopic letters, ASCII digits): `tests/unit/core/test_blocked_handles.py`. A change to this
 list is a task with its tests (the frontend can't see it: `GET /config` serves only the pattern).
 
-**Empty for the demo** (the owner, 26 Nov 2026): `NOT_ALLOWED` covers runs of 6 or more digits only.
+**Empty for the demo** (the owner, 26 Nov 2026): `NOT_ALLOWED` covers 6 or more digits only.
 """
 
 from __future__ import annotations

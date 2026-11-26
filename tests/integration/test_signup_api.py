@@ -120,10 +120,11 @@ async def test_signup_makes_account_consent_preference_and_session(api: ApiRig) 
     async with api.engine.connect() as conn:
         audit = (
             await conn.execute(
-                text("SELECT action, data FROM audit_log WHERE entity_id = :u"), {"u": user.id}
+                text("SELECT action, data FROM audit_log WHERE entity_id = :u ORDER BY id"), {"u": user.id}
             )
         ).all()
     assert [(a.action, a.data) for a in audit] == [
+        ("user.consent_accepted", {"version": api.settings.consent_version, "isAdult": True}),
         (
             "user.signed_up",
             {
@@ -132,7 +133,7 @@ async def test_signup_makes_account_consent_preference_and_session(api: ApiRig) 
                 "locale": "om",
                 "smsReminders": False,
             },
-        )
+        ),
     ]
     assert await _refresh(api, session) == 200
 
@@ -265,6 +266,33 @@ async def test_non_v4_key_is_422(api: ApiRig, key: str | None) -> None:
     resp = await api.client.post("/v1/auth/signup", json=signup_body(token), headers=headers)
     assert resp.status_code == 422 and resp.json()["code"] == "VALIDATION"
     assert (await _token_row(api, token)).used_at is None
+
+
+async def test_other_live_tokens_of_the_number_are_voided(api: ApiRig) -> None:
+    """Security review M2: a second verify minutes later leaves two live tokens; once one signs up, the other
+    could only answer 400, so it is voided and its number dropped at once."""
+    first = await signup_token(api)
+    async with api.engine.begin() as conn:  # the resend wait is over
+        await conn.execute(text("UPDATE otp_numbers SET resend_at = clock_timestamp()"))
+    second = await signup_token(api)
+    assert (await _token_row(api, second)).msisdn == NEW
+    assert (await signup(api, signup_body(first))).status_code == 201
+    other = await _token_row(api, second)
+    assert other.voided_at is not None and other.msisdn is None and other.used_at is None
+    resp = await signup(api, signup_body(second, "Other_1"))
+    assert resp.status_code == 400 and resp.json()["code"] == "SIGNUP_TOKEN_INVALID"
+
+
+async def test_replay_after_a_consent_bump_still_mints(make_rig: Callable[..., Any], api: ApiRig) -> None:
+    """Security and concurrency NIT: the replay is checked before the consent version, so a lost 201 asked
+    again after the rules changed mints (with `consentRequired` true) instead of a 422."""
+    token, key = await signup_token(api), uuid.uuid4()
+    body = signup_body(token)
+    assert (await signup(api, body, key)).status_code == 201
+    async with make_rig(consent_version="2026-12-31") as bumped:
+        resp = await signup(bumped, body, key)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["consentRequired"] is True
 
 
 async def test_number_got_an_account_meanwhile_is_400(api: ApiRig) -> None:

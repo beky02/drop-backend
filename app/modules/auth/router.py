@@ -13,8 +13,8 @@ credential there). `POST /auth/telebirr` answers 404 where the mock's sign-in is
 dev and test builds only). No phone, code, token or key is logged or echoed.
 
 B16c: `POST /auth/signup` (`signup.py`), behind the same 404, per client IP, a UUIDv4 key; the handle rule
-(422 `HANDLE_INVALID` + `reason`) and the consent version (422 `VALIDATION`) are checked before any
-transaction.
+(422 `HANDLE_INVALID` + `reason`) and the consent version (422 `VALIDATION`) are checked there, after the
+replay (a lost 201 asked again across a consent bump still mints).
 """
 
 from __future__ import annotations
@@ -24,7 +24,6 @@ from typing import Annotated, Final
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse
 
-from app.core.handles import handle_reason
 from app.core.phone import normalize_msisdn
 from app.modules.auth import otp, service, signup
 from app.modules.auth.deps import jwt_keys_of, settings_policy
@@ -188,13 +187,6 @@ async def verify_code(request: Request, body: OtpVerifyIn, key: IdempotencyKeyV4
 async def sign_up(request: Request, body: SignupIn, key: IdempotencyKeyV4) -> SessionOut:
     settings = settings_of(request)
     await enforce(request, _policy(settings, "signup_ip"), client_ip(request))
-    reason = handle_reason(body.handle)
-    if reason is not None:
-        raise ProblemError(
-            ErrorCode.HANDLE_INVALID, 422, "this handle doesn't follow the rules", reason=reason
-        )
-    if body.consent_version != settings.consent_version:
-        raise ProblemError(ErrorCode.VALIDATION, 422, "these are not the current rules; reload them")
     kept = body.model_dump(mode="json", by_alias=True, exclude={"signup_token"})
     issued = await signup.signup(
         engine_of(request),

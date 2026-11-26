@@ -526,7 +526,7 @@ paths:
         returns has `consentRequired: false`. A new account's balance is 0 until B16a adds the demo credit (where
         demo money is allowed) to this transaction. `handle`
         follows `GET /config` `handle` (3–16 Ethiopic or Latin letters, one script per name, digits and `_`, starting
-        with a letter; no run of 6 or more digits; not on the blocked list) and is unique ignoring case. `isAdult`:
+        with a letter; at most 5 digits in all; not on the blocked list) and is unique ignoring case. `isAdult`:
         the 18+ tick (an account is for adults only). No name is asked here: the prize claim asks for one. **A
         replay** with the same Idempotency-Key, token and body within 15 minutes answers 201 with a fresh session
         (the first one's family is revoked), only while that family is live and the account ACTIVE; otherwise 400
@@ -3189,8 +3189,8 @@ components:
             guardrail the ladder or entry fee breaks, in the order of golden/ladder_validation_cases.csv (whole ETB):
             LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50, NOT_NON_DECREASING / STEP_ABOVE_1_7X (pair by pair),
             ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200. **HANDLE_INVALID** (always present with it): TOO_SHORT,
-            TOO_LONG, BAD_CHARACTERS, MIXED_SCRIPTS (Ethiopic and Latin letters in one name), NOT_ALLOWED (a run of
-            6 or more digits, or a blocked word). **VALIDATION** of a phone number: PHONE_INVALID. Any other
+            TOO_LONG, BAD_CHARACTERS, MIXED_SCRIPTS (Ethiopic and Latin letters in one name), NOT_ALLOWED (6 or
+            more digits anywhere in the handle, or a blocked word). **VALIDATION** of a phone number: PHONE_INVALID. Any other
             code carries no `reason`.
           enum: [LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50, NOT_NON_DECREASING, STEP_ABOVE_1_7X,
                  ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200, NOT_WHOLE_ETB, TOO_SHORT, TOO_LONG, BAD_CHARACTERS,
@@ -4153,8 +4153,9 @@ components:
           $ref: "#/components/schemas/TextRule"
           description: >-
             The handle rule (sign-up and `GET /handles/check` enforce it; the rename too, B16d): 3–16 characters,
-            Latin (A–Z, a–z) or Ethiopic letters, one script per name, digits and `_`, starting with a letter, no run
-            of 6 or more digits. The server also refuses a handle taken ignoring case or on its blocked list
+            Latin (A–Z, a–z) or Ethiopic letters, one script per name, digits and `_`, starting with a letter, at
+            most 5 digits in all (0.13.4: a phone number split by `_` was let through by "no run of 6"). The server
+            also refuses a handle taken ignoring case or on its blocked list
         claimName:
           $ref: "#/components/schemas/TextRule"
           description: "The claim's recipient name (B23 enforces it): 3–60 characters, Latin or Ethiopic letters, spaces and . ' -, starting with a letter"

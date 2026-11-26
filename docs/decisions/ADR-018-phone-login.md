@@ -144,20 +144,26 @@ the admin session revoke and `/config` `flags.otpLogin` true. What B16 built, De
 ## As built · 26 Nov 2026 (B16c, contract 0.13.4): making the account
 B16c was split at its plan gate (the owner, 26 Nov 2026): **B16c** serves sign-up, the handle rule, `/handles/*`
 and `/config` `flags.otpLogin`; **B16d** serves the rename (`PATCH /me/handle`) and support's session revoke.
-The owner's answers: no blocked words for the demo (O13's list is empty: `NOT_ALLOWED` is a run of 6+ digits
-only), and the first rename may come right after sign-up (`handle_changed_at` NULL at sign-up).
+The owner's answers: no blocked words for the demo (O13's list is empty), the first rename may come right after
+sign-up (`handle_changed_at` NULL at sign-up), and, after the security review's M1, **at most 5 digits in a
+handle** in all (O13's "no run of 6+ digits" let a number split by `_` through: `T09112_23344`).
 - **4, sign-up** (`POST /auth/signup`, `app/modules/auth/signup.py`): one transaction. The token's row is taken
   `FOR UPDATE NOWAIT` by its HMAC (a second sign-up with the token while one runs answers 503 at once); then
   the account (the token's number, the handle, `locale`, `smsReminders`, the consent at `consentVersion`, which
-  must be the current one; no name, no open id, KYC 0), the session, the token used with its number dropped
-  (`signup_tokens.msisdn` NULL) and the audit row `user.signed_up`, last. A taken handle (either unique index,
-  any case) is 409 and rolls everything back, so the token stays usable. The number already holding an account
-  (a telebirr login, or another live token of the same number) is 400 `SIGNUP_TOKEN_INVALID`, never 500. B16a's
-  demo credit goes into this transaction, before the audit row. **Sealing the number into the token: not
-  done.** The plain number sits ≤ 15 minutes in a table only `drop_app` reads, goes NULL at use or void and the
-  row is deleted at expiry, while every account's number is in `users.msisdn` in plain anyway; sealing would
-  protect only numbers that verified and never signed up (against WAL and backups), for a new secret with
-  rotation and a change to verify's token. A BACKLOG row, before launch.
+  must be the current one, checked after the replay; no name, no open id, KYC 0), the session, the token used
+  with its number dropped (`signup_tokens.msisdn` NULL), the number's other live tokens voided with their
+  numbers (`SKIP LOCKED`), and the audit rows `user.consent_accepted` (as `POST /me/consent` writes it) and
+  `user.signed_up`, last. A taken handle (either unique index, any case) is 409 and rolls everything back, so
+  the token stays usable. The number already holding an account (a telebirr login, or another live token of
+  the same number) is 400 `SIGNUP_TOKEN_INVALID`, never 500. B16a's demo credit goes into this transaction,
+  before the audit rows. **Sealing the number into the token: not done.** The plain number sits in a table only
+  `drop_app` reads, goes NULL at use or void and the row is deleted at expiry (by the worker's sweep), while
+  every account's number is in `users.msisdn` in plain anyway; sealing would protect only numbers that
+  verified and never signed up, against a dump, the WAL and backups (so `hashing.py`'s "a dump alone gives
+  nothing back" doesn't hold for them yet). It needs no new secret: AES-GCM under a key derived (HKDF) from
+  the 256-bit sign-up token, which only the client holds; but the ciphertext needs its own `bytea` column
+  (migration 0015: 0014's `msisdn` CHECK holds only a number). A BACKLOG row, before launch (security review
+  M2).
 - **5, the sign-up replay:** the replay state lives on the token's row: an HMAC of the token and the key
   (`drop.signup.key.v1`), another of the token, the key and the body's hash (`drop.signup.body.v1`), the window's
   end (sign-up + 15 minutes, always after the token's own expiry, so the sweep keeps the row through it) and the
@@ -168,15 +174,15 @@ only), and the first rename may come right after sign-up (`handle_changed_at` NU
   `refresh_tokens` → `audit_log`; never `otp_numbers`.
 - **The handle rule (O13)** is `core.handles.handle_reason`, in the contract's order: `TOO_SHORT`, `TOO_LONG`,
   `BAD_CHARACTERS` (anything but ASCII Latin letters, Ethiopic letters, ASCII digits and `_`, or a first
-  character that isn't a letter; nothing is trimmed or normalised), `MIXED_SCRIPTS`, `NOT_ALLOWED` (a run of 6+
-  digits, or a word of `core.blocked_handles`, matched inside the handle casefolded without `_`). With no blocked
+  character that isn't a letter; nothing is trimmed or normalised), `MIXED_SCRIPTS`, `NOT_ALLOWED` (6 or more
+  digits anywhere, or a word of `core.blocked_handles`, matched inside the handle casefolded without `_`). With no blocked
   words it agrees with `GET /config`'s `handle` pattern (a property test). **The served pattern changed:**
   Ethiopic letters are now exactly the assigned letters of the four Ethiopic blocks; the old ranges let 51
   unassigned code points through, which the bid log's canonical-handle check refuses. Telebirr-made handles
   aren't re-checked.
 - **`GET /handles/check` and `/handles/suggest`** read only: a `Signup-Token` header (a live, unused token; using
-  it doesn't use it up) or a session (an `Authorization` header is read first), per client IP and then per token
-  or user. TAKEN is another account's handle in any case, or exactly your own (a change of case of your own is
+  it doesn't use it up) or a session (an `Authorization` header is read first; a suspended or closed account's
+  is 403), per client IP and then per token or user. TAKEN is another account's handle in any case, or exactly your own (a change of case of your own is
   free). Suggestions are `Word_NN` from a fixed Latin word list (2–4 digits), free when read.
 - **`flags.otpLogin`** is `Settings.otp_login_served`: true in dev and test, and elsewhere only with a real SMS
   provider (B16b). With the split it is true before support's revoke exists (B16d), which is fine while only dev

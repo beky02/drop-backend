@@ -17,8 +17,9 @@ from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 _LOCK_NOWAIT_SQL: Final = text(
-    "SELECT id, msisdn, expires_at, used_at, voided_at, user_id, replay_key_hash, replay_body_hash, "
-    "replay_until, replay_session_id FROM signup_tokens WHERE token_hash = :h FOR UPDATE NOWAIT"
+    "SELECT id, phone_hash, msisdn, expires_at, used_at, voided_at, user_id, replay_key_hash, "
+    "replay_body_hash, replay_until, replay_session_id FROM signup_tokens WHERE token_hash = :h "
+    "FOR UPDATE NOWAIT"
 )
 _PEEK_SQL: Final = text(
     "SELECT id, used_at IS NULL AND voided_at IS NULL AND expires_at > clock_timestamp() AS live "
@@ -29,6 +30,7 @@ _PEEK_SQL: Final = text(
 @dataclass(frozen=True, slots=True)
 class SignupToken:
     id: uuid.UUID
+    phone_hash: bytes
     msisdn: str | None = field(repr=False)  # NULL once used or voided
     expires_at: datetime
     used_at: datetime | None
@@ -53,6 +55,7 @@ def _bytes(value: Any) -> bytes | None:
 def _row(r: Row[Any]) -> SignupToken:
     return SignupToken(
         id=r.id,
+        phone_hash=bytes(r.phone_hash),
         msisdn=r.msisdn,
         expires_at=r.expires_at,
         used_at=r.used_at,
@@ -106,6 +109,21 @@ async def use(
             "s": session_id,
             "id": token_id,
         },
+    )
+
+
+async def void_others(conn: AsyncConnection, token_id: uuid.UUID, phone_hash: bytes, now: datetime) -> None:
+    """The number's other live tokens (a second verify minutes later leaves two) can only answer 400 once it
+    holds an account: void them and drop their numbers now (security review M2). `SKIP LOCKED`: one held by
+    another sign-up or a verify replay is left alone (that one fails on the number, or is voided itself), so
+    this never waits on another token's row."""
+    await conn.execute(
+        text(
+            "UPDATE signup_tokens SET voided_at = :now, msisdn = NULL WHERE id IN ("
+            "SELECT id FROM signup_tokens WHERE phone_hash = :p AND id <> :id AND used_at IS NULL "
+            "AND voided_at IS NULL FOR UPDATE SKIP LOCKED)"
+        ),
+        {"now": now, "p": phone_hash, "id": token_id},
     )
 
 

@@ -25,8 +25,12 @@ yet (sign-up's key, below), so nothing changes for a client that follows 0.13.3.
   - **The handle rule** (`GET /config` `handle`): 422 `HANDLE_INVALID` with `reason`, checked in this order:
     `TOO_SHORT` (< 3), `TOO_LONG` (> 16; more than 64 is a `VALIDATION`), `BAD_CHARACTERS` (anything but ASCII
     Latin letters, Ethiopic letters, ASCII digits and `_`, or a first character that isn't a letter; the server
-    never trims or changes a handle), `MIXED_SCRIPTS`, `NOT_ALLOWED` (a run of 6 or more digits; the blocked-words
-    list is empty for the demo, the owner's D1). Handles are unique ignoring case (409 `HANDLE_TAKEN`).
+    never trims or changes a handle), `MIXED_SCRIPTS`, `NOT_ALLOWED` (6 or more digits anywhere in the handle; the
+    blocked-words list is empty for the demo, the owner's D1). Handles are unique ignoring case (409
+    `HANDLE_TAKEN`). **The digit rule is tighter than 0.13.1's** (the owner, 26 Nov 2026): "no run of 6" let a
+    number split by `_` through (`T09112_23344`), so it is now at most 5 digits in all, in the server and in
+    `GET /config`'s `handle.pattern` (its lookahead is `(?!(?:[^0-9]*[0-9]){6})`). An input filter that reads the
+    pattern follows; one that copied the rule should take the new one.
   - **The `handle` and `claimName` patterns in `GET /config` changed** (same rule, exact letters): Ethiopic letters
     are now exactly the assigned letters of the four Ethiopic blocks. The 0.13.1 ranges also let 51 unassigned code
     points through (U+1249, U+2D97, U+AB07 …), which no keyboard types but the bid log can't take. An input filter

@@ -80,12 +80,13 @@ socket to its session and checks it at connect and every `GATEWAY_SESSION_RECHEC
 
 | Route | What |
 |---|---|
-| `POST /auth/signup {signupToken, handle, locale, smsReminders, isAdult, consentVersion}` + a UUIDv4 Idempotency-Key | The same 404 as `/auth/otp/*`; per client IP. The handle rule (422 `HANDLE_INVALID` + `reason`) and the consent version (422) before any transaction. One tx: the token `FOR UPDATE NOWAIT` (a parallel sign-up with it → 503 at once), the replay (15 min: mint and revoke `REPLAYED`; another body → 422), then the account (`users.create_phone_account`: 409 `HANDLE_TAKEN`, the token stays live; the number holding an account → 400), the session, the token used (its number NULL, the replay state as HMACs), the audit row `user.signed_up` last (B16a's demo credit before it) → 201 `Session`, `consentRequired` false |
+| `POST /auth/signup {signupToken, handle, locale, smsReminders, isAdult, consentVersion}` + a UUIDv4 Idempotency-Key | The same 404 as `/auth/otp/*`; per client IP. One tx: the token `FOR UPDATE NOWAIT` (a parallel sign-up with it → 503 at once), the replay (15 min: mint and revoke `REPLAYED`; another body → 422), then the handle rule (422 `HANDLE_INVALID` + `reason`) and the consent version (422), the account (`users.create_phone_account`: 409 `HANDLE_TAKEN`, the token stays live; the number holding an account → 400), the session, the token used (its number NULL, the replay state as HMACs), the number's other live tokens voided (`SKIP LOCKED`), the audit rows `user.consent_accepted` and `user.signed_up` last (B16a's demo credit before them) → 201 `Session`, `consentRequired` false |
 | `GET /handles/*` (users router) | `interface.handle_caller`: per client IP, then an `Authorization` header (`current_user`) or a `Signup-Token` header (a live, unused token, an unlocked read: checking doesn't use it up), else 401; then per token or user id (never the token) |
 
-- **Lock order (sign-up):** `signup_tokens` → {the first `auth_sessions` row, a replay} → `users` (the insert; a
-  replay only reads it) → the new `auth_sessions` → `refresh_tokens` → `audit_log`. Never `otp_numbers`: a
-  verify replay takes `otp_numbers` → `signup_tokens`.
+- **Lock order (sign-up):** `signup_tokens` → {the first `auth_sessions` row, a replay} → `users` (the insert;
+  a replay reads it, then the new session's foreign-key KEY SHARE, which waits behind a `users FOR UPDATE`) →
+  the new `auth_sessions` → `refresh_tokens` → the number's other tokens (`SKIP LOCKED`, never waited for) →
+  `audit_log`. Never `otp_numbers`: a verify replay takes `otp_numbers` → `signup_tokens`.
 - **The sweep** deletes a used token's row once both its expiry and its replay window (sign-up + 15 min, always
   the later) have passed.
 - `hashing.py`: `signup_key` (token, key) and `signup_body` (token, key, body hash), bound to the token since its

@@ -43,6 +43,8 @@ def test_handles_allowed(handle: str) -> None:
         ("ሰላምabc", "two scripts"),
         ("abc123456", "a run of 6 digits"),
         ("ab123456c", "a run of 6 digits inside"),
+        ("T09112_23344", "6+ digits split by _ (B16c: at most 5 in all)"),
+        ("a1b2c3d4e5f6", "6 digits split by letters"),
         ("abc 12", "a space"),
         ("abc-1", "a hyphen"),
         ("Café", "a Latin letter outside A–Z"),

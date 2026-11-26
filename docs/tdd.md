@@ -671,7 +671,7 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 | --- | --- |
 | Multiple accounts to get more than 10 bids | One account per phone number proved by an SMS code (ADR-018, `users_msisdn_uq`), and per telebirr KYC identity once phase 2's telebirr login links to accounts; device fingerprint plus MSISDN clustering; manual review queue |
 | Phone login abuse (guessing codes, SMS pumping, locking a stranger out) | 6-digit codes that work once, 3 wrong tries lock the number for 10 min (O10); codes capped per number and client network with a floor, per-IP and per-IPv6-site limits; the sign-up token is single use, 15 min, hashed; a replay mints and revokes, never re-sends (ADR-018 "As built" 3–5) |
-| A handle that impersonates, offends or leaks a number | The O13 rule (`core.handles.handle_reason`): one script per name, no run of 6+ digits, the owner's blocked words (empty for the demo), unique ignoring case; past bids keep the handle they were hashed with |
+| A handle that impersonates, offends or leaks a number | The O13 rule (`core.handles.handle_reason`): one script per name, at most 5 digits in all (no phone number, even split by `_`), the owner's blocked words (empty for the demo), unique ignoring case; past bids keep the handle they were hashed with |
 | Staff or insider bidding | Staff MSISDN/ID blocklist; monthly audit of winners against the staff and supplier list |
 | Bots and scripted bidding | Rate limits, ws-ticket binding, signals such as press-and-hold duration and interaction cadence, anomaly scoring; suspension + refund review |
 | Collusion (friends taking turns) | Allowed within the rules (each person is capped at 10 bids); monitor clusters for multi-accounting |

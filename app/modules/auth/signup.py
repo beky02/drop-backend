@@ -1,6 +1,5 @@
 """`POST /auth/signup` (B16c, ADR-018 Decisions 4–5; plan §3.3): a verified new number makes its account.
 
-The route has checked the handle (O13, `core.handles.handle_reason`) and the consent version before this runs.
 One transaction (READ COMMITTED), in this order:
 1. The token's row by its HMAC, `FOR UPDATE NOWAIT`: a second sign-up with the token while one runs answers
    503 at once. `now` from the DB clock after the lock.
@@ -9,16 +8,23 @@ One transaction (READ COMMITTED), in this order:
    is live and the account ACTIVE: revoked `REPLAYED`, a fresh session minted, the replay retargeted to it.
    Otherwise 400. A used token with another key is 400. Only successes keep replay state: a key whose first
    try failed (409, 422) is simply evaluated again with its new body.
-3. Unused, unexpired and not voided, else 400 `SIGNUP_TOKEN_INVALID`; the number already holding an account
-   (a telebirr login or another token got there first) is 400 too.
+3. Unused, unexpired and not voided, else 400 `SIGNUP_TOKEN_INVALID`; then the handle (O13,
+   `core.handles.handle_reason`: 422 `HANDLE_INVALID` + `reason`) and the consent version (422), after the
+   replay so a lost 201 asked again across a consent bump still mints; the number already holding an account
+   (a telebirr login or another token got there first) is 400.
 4. The account (`users.create_phone_account`: the handle unique ignoring case → 409 `HANDLE_TAKEN`, and the
    transaction rolls back, so the token stays live), with its consent and its `smsReminders` switch.
-5. The session (`start_session`). 6. The token used: its number dropped, the replay state kept (HMACs only).
-7. The audit row last (`user.signed_up`; the audit lock is global). **B16a's demo credit goes before it.**
+5. The session (`start_session`). 6. The token used: its number dropped, the replay state kept (HMACs only);
+   the number's other live tokens voided with their numbers (`SKIP LOCKED`: one in another sign-up is left to
+   fail on the number, never waited for). 7. The audit rows last (`user.consent_accepted`, as
+   `POST /me/consent` writes it, and `user.signed_up`; the audit lock is global). **B16a's demo credit goes
+   before them.**
 
 **Lock order:** `signup_tokens` → {the first `auth_sessions` row, a replay} → `users` (the insert; a replay
-only reads it) → the new `auth_sessions` → `refresh_tokens` → `audit_log`. Never `otp_numbers` (a verify
-replay takes `otp_numbers` → `signup_tokens`). A refresh or logout of the first family takes session → token
+reads it, then takes the new session's foreign-key KEY SHARE, so it waits behind a `users FOR UPDATE`: B16d's
+rename, an `update_kyc` that changes the number) → the new `auth_sessions` → `refresh_tokens` → the number's
+other tokens (`SKIP LOCKED`) → `audit_log`. Never `otp_numbers` (a verify replay takes `otp_numbers` →
+`signup_tokens`). A refresh or logout of the first family takes session → token
 and never the sign-up token, so a replay's revoke waits for it, never the reverse.
 
 Logs carry outcome codes and ids only: never the number, the sign-up token, the handle or the Idempotency-Key.
@@ -33,6 +39,7 @@ from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.core.handles import handle_reason
 from app.modules.audit.interface import write as audit_write
 from app.modules.auth import repo, signup_repo
 from app.modules.auth.hashing import equal
@@ -68,6 +75,17 @@ class _Minted:
     refresh: str = field(repr=False)
     consent_version: str | None
     revoked: uuid.UUID | None = None  # a replay: the first family it revoked (REPLAYED)
+
+
+def _check_body(settings: Settings, body: SignupBody) -> None:
+    """The handle rule (O13) and the consent version: after the replay, before anything is written."""
+    reason = handle_reason(body.handle)
+    if reason is not None:
+        raise ProblemError(
+            ErrorCode.HANDLE_INVALID, 422, "this handle doesn't follow the rules", reason=reason
+        )
+    if body.consent_version != settings.consent_version:
+        raise ProblemError(ErrorCode.VALIDATION, 422, "these are not the current rules; reload them")
 
 
 def _invalid() -> ProblemError:
@@ -111,6 +129,7 @@ async def signup(
                 raise _invalid()
             else:
                 outcome = "SIGN_UP"
+                _check_body(settings, body)
                 minted = await _create(conn, settings, row, row.msisdn, body, now, key_hash, body_mac)
     except ProblemError as exc:
         log.info("auth.signup", outcome=outcome, problem=exc.code.value)
@@ -162,8 +181,18 @@ async def _create(
         replay_until=now + SIGNUP_REPLAY_WINDOW,
         session_id=session_id,
     )
+    await signup_repo.void_others(conn, row.id, row.phone_hash, now)  # they could only answer 400 now
     # B16a: the demo credit goes here, in this transaction (ADR-018 Decision 4)
-    await audit_write(  # last: the audit lock is global
+    await audit_write(  # last: the audit lock is global; the consent as POST /me/consent records it
+        conn,
+        actor_type="USER",
+        actor_id=user_id,
+        action="user.consent_accepted",
+        entity="user",
+        entity_id=user_id,
+        data={"version": body.consent_version, "isAdult": True},
+    )
+    await audit_write(
         conn,
         actor_type="USER",
         actor_id=user_id,
