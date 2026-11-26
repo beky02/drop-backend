@@ -203,6 +203,9 @@ class Settings(BaseSettings):
     otp_cap_per_network_hour: int = Field(default=5, ge=1, le=100)
     otp_cap_per_network_day: int = Field(default=10, ge=1, le=500)
     otp_cap_per_number_day: int = Field(default=20, ge=1, le=1000)
+    # a network under this many sends to the number in the last hour passes the per-number ceiling (security
+    # review MAJOR 1: a stranger filling the ceiling from elsewhere keeps the owner out an hour at most)
+    otp_cap_network_floor_hour: int = Field(default=1, ge=1, le=100)
     # Served by GET /config; B21 enforces them (a bid decided within the ceiling or 503; client pings)
     bid_decision_ceiling_ms: int = Field(default=3000, ge=500, le=30_000)
     live_min_ping_interval_ms: int = Field(default=2000, ge=500, le=60_000)
@@ -246,6 +249,15 @@ class Settings(BaseSettings):
     rate_limit_otp_request_ip_window_s: int = Field(default=600, ge=1, le=86_400)
     rate_limit_otp_verify_ip_count: int = Field(default=300, ge=1)
     rate_limit_otp_verify_ip_window_s: int = Field(default=600, ge=1, le=86_400)
+    # Security review MAJOR 1(b), MINOR 1: checks of one number from one network (its /64, and its IPv6 /48),
+    # every answer counted, so polling for the owner's next code to lock it costs a stranger many networks;
+    # and an IPv6 site's (/48) budget across numbers, so rotating /64s doesn't multiply the per-IP ones
+    rate_limit_otp_verify_number_net_count: int = Field(default=6, ge=1)
+    rate_limit_otp_verify_number_net_window_s: int = Field(default=600, ge=1, le=86_400)
+    rate_limit_otp_request_site_count: int = Field(default=600, ge=1)
+    rate_limit_otp_request_site_window_s: int = Field(default=600, ge=1, le=86_400)
+    rate_limit_otp_verify_site_count: int = Field(default=1500, ge=1)
+    rate_limit_otp_verify_site_window_s: int = Field(default=600, ge=1, le=86_400)
     rate_limit_logout_ip_count: int = Field(default=120, ge=1)
     rate_limit_logout_ip_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_refresh_session_window_s: int = Field(default=60, ge=1, le=3600)
@@ -526,6 +538,12 @@ class Settings(BaseSettings):
             or len(self.auth_hash_secret) < 32
         ):
             raise ValueError(f"AUTH_HASH_SECRET must be set (32+ characters) in {self.drop_env}")
+
+    @property
+    def otp_login_served(self) -> bool:
+        """`OTP_LOGIN_ENABLED`, and the codes go to a real SMS provider outside dev and test (security review
+        MAJOR 2: the dev sink lists every message it got, so a staging sink would hand out login codes)."""
+        return self.otp_login_enabled and (self.drop_env in ("dev", "test") or self.sms_mode == "gateway")
 
     @property
     def mock_login_served(self) -> bool:

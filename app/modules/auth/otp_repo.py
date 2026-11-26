@@ -130,6 +130,18 @@ async def free_resend(conn: AsyncConnection, phone_hash: bytes, code_hash: bytes
     )
 
 
+async def void_code(conn: AsyncConnection, phone_hash: bytes, code_hash: bytes, now: datetime) -> None:
+    """The SMS surely wasn't sent: the code is void (nothing undeliverable stays live to guess) and a new one
+    may be asked at once (only if this code is still the live one)."""
+    await conn.execute(
+        text(
+            "UPDATE otp_numbers SET code_hash = NULL, code_expires_at = NULL, code_used_at = NULL, "
+            "resend_at = :now, updated_at = :now WHERE phone_hash = :p AND code_hash = :c"
+        ),
+        {"now": now, "p": phone_hash, "c": code_hash},
+    )
+
+
 async def record_wrong_try(
     conn: AsyncConnection, phone_hash: bytes, *, tries: int, locked_until: datetime | None, now: datetime
 ) -> None:

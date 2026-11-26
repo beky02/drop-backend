@@ -112,9 +112,31 @@ def test_other_networks_dont_count_toward_this_ones() -> None:
 
 
 def test_the_number_ceiling_counts_every_network() -> None:
-    mine = _sends(100, 200, same=True)
+    """This network had one code in the last hour, and other networks filled the ceiling: it waits for the
+    earlier of the ceiling freeing up and its own hour passing (the floor)."""
+    mine = _sends(30, 200, same=True)
     others = _sends(*(1 + i for i in range(18)), same=False)
-    assert cap_retry_at([*mine, *others], NOW, LIMITS) == NOW + timedelta(hours=24) - timedelta(minutes=200)
+    assert cap_retry_at([*mine, *others], NOW, LIMITS) == NOW + timedelta(minutes=30)
+
+
+def test_the_ceiling_frees_up_before_the_floor() -> None:
+    mine = _sends(59, same=True)  # this network's hour ends in 1 min…
+    others = _sends(*(24 * 60 - 0.5, *(1 + i for i in range(18))), same=False)  # …the ceiling in 30 s
+    assert cap_retry_at([*mine, *others], NOW, LIMITS) == NOW + timedelta(seconds=30)
+
+
+def test_a_network_under_its_floor_passes_the_ceiling() -> None:
+    """Security review MAJOR 1: a stranger who filled the number's 20 from other networks can't keep the
+    owner's network (no code in the last hour) out."""
+    others = _sends(*(1 + 3 * i for i in range(20)), same=False)
+    assert cap_retry_at(others, NOW, LIMITS) is None
+    mine_earlier = _sends(61, 120, same=True)  # older than an hour: still under the floor
+    assert cap_retry_at([*mine_earlier, *others], NOW, LIMITS) is None
+
+
+def test_the_floor_never_lifts_the_networks_own_caps() -> None:
+    day = _sends(*(90 + 60 * i for i in range(10)))  # this network spent its 10 a day, none in the last hour
+    assert cap_retry_at(day, NOW, LIMITS) is not None
 
 
 def test_older_than_a_day_never_counts() -> None:
@@ -128,6 +150,10 @@ def test_limits_must_be_positive_and_ordered() -> None:
         CapLimits(per_network_hour=5, per_network_day=4, per_number_day=20)
     with pytest.raises(ValueError):
         CapLimits(per_network_hour=5, per_network_day=10, per_number_day=9)
+    with pytest.raises(ValueError):
+        CapLimits(per_network_hour=2, per_network_day=10, per_number_day=20, network_floor_hour=3)
+    with pytest.raises(ValueError):
+        CapLimits(per_network_hour=2, per_network_day=10, per_number_day=20, network_floor_hour=0)
 
 
 @given(

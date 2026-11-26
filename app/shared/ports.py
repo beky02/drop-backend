@@ -163,8 +163,13 @@ class TelebirrPort(Protocol):
 
 
 class SmsUnavailable(Exception):  # noqa: N818 - reads better at call sites than ...Error
-    """The SMS could not be handed to the gateway (down, timed out, refused, or none configured). Safe to
-    retry: nothing was sent. Fixed message, never the number or the text."""
+    """The SMS could not be handed to the gateway (down, timed out, refused, or none configured). Fixed
+    message, never the number or the text. `maybe_sent` (B16, security review MINOR 2): the gateway may have
+    taken it anyway (a timeout after the request went out); False means it surely wasn't sent."""
+
+    def __init__(self, message: str, *, maybe_sent: bool = False) -> None:
+        super().__init__(message)
+        self.maybe_sent = maybe_sent
 
 
 class PushUnavailable(Exception):  # noqa: N818

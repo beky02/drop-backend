@@ -5,10 +5,12 @@
 - **The SMS:** at most `SMS_MAX_CHARS` (70: one UCS-2 message, which Amharic needs) in the user's locale,
   ending with a blank line and the WebOTP line `@<web host> #<code>`. The copy is a first draft for the owner
   and drop-frontend to adjust (B16 report).
-- **The caps** (plan §3.3): rolling windows over the sends of the last 24 hours. Per number **and client
-  network**: `per_network_hour` an hour and `per_network_day` a day; per number whatever the network:
-  `per_number_day`. A stranger on another network can't spend the owner's codes; the per-number ceiling bounds
-  the SMS bill. `cap_retry_at` → None (allowed) or when the next code may be sent.
+- **The caps** (plan §3.3, security review MAJOR 1): rolling windows over the sends of the last 24 hours. Per
+  number **and client network**: `per_network_hour` an hour and `per_network_day` a day. Per number whatever
+  the network: `per_number_day`, the SMS bill's ceiling, **except** that a network with fewer than
+  `network_floor_hour` sends to the number in the last hour may always have one more (within its own caps): a
+  stranger who fills the ceiling from other networks can't keep the owner's network out for more than an hour.
+  `cap_retry_at` → None (allowed) or when the next code may be sent.
 - **The lock** (O10): the `max_tries`-th wrong try in a row locks the number; the count starts again after.
 """
 
@@ -72,13 +74,16 @@ class CapLimits:
     per_network_hour: int
     per_network_day: int
     per_number_day: int
+    network_floor_hour: int = 1
 
     def __post_init__(self) -> None:
-        for name in ("per_network_hour", "per_network_day", "per_number_day"):
+        for name in ("per_network_hour", "per_network_day", "per_number_day", "network_floor_hour"):
             if require_int(getattr(self, name), name) < 1:
                 raise ValueError(f"{name} must be at least 1")
         if not self.per_network_hour <= self.per_network_day <= self.per_number_day:
             raise ValueError("caps must widen: an hour ≤ a day per network ≤ a day per number")
+        if self.network_floor_hour > self.per_network_hour:
+            raise ValueError("the network floor can't exceed the network's own hourly cap")
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,8 +108,12 @@ def cap_retry_at(sends: Iterable[Send], now: datetime, limits: CapLimits) -> dat
     found = [
         _retry(mine, now, HOUR, limits.per_network_hour),
         _retry(mine, now, DAY, limits.per_network_day),
-        _retry([s.sent_at for s in every], now, DAY, limits.per_number_day),
     ]
+    ceiling = _retry([s.sent_at for s in every], now, DAY, limits.per_number_day)
+    if ceiling is not None:
+        # the ceiling holds only while this network is at its floor; it opens at the earlier of the two
+        floor = _retry(mine, now, HOUR, limits.network_floor_hour)
+        found.append(None if floor is None else min(ceiling, floor))
     hit = [t for t in found if t is not None]
     return max(hit) if hit else None
 

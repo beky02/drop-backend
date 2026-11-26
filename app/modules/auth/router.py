@@ -39,7 +39,7 @@ from app.shared.db import engine_of
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.json_body import JsonRoute
 from app.shared.ports import SmsPort, TelebirrPort, get_sms, get_telebirr
-from app.shared.ratelimit import InFlightCap, Policy, client_ip, enforce, limits_of
+from app.shared.ratelimit import InFlightCap, Policy, client_ip, client_site, enforce, limits_of
 
 router = APIRouter(prefix="/auth", tags=["auth"], route_class=JsonRoute)
 
@@ -96,7 +96,8 @@ async def refresh_session(request: Request, body: RefreshIn) -> SessionOut:
 
 # ---------------------------------------------------------------- B16: the phone login
 def _otp_enabled(request: Request) -> None:
-    if not settings_of(request).otp_login_enabled:
+    """404 while OTP_LOGIN_ENABLED is off, and outside dev and test while codes would go to the sink."""
+    if not settings_of(request).otp_login_served:
         raise ProblemError(ErrorCode.NOT_FOUND, 404)
 
 
@@ -139,6 +140,8 @@ async def request_code(
     msisdn = _phone(body.phone)
     network = client_ip(request)
     await enforce(request, _policy(settings, "otp_request_ip"), network)
+    if (site := client_site(request)) is not None:  # an IPv6 site: rotating /64s doesn't multiply the budget
+        await enforce(request, _policy(settings, "otp_request_site"), site)
     times = await otp.request_code(
         engine_of(request), settings, sms, msisdn=msisdn, locale=body.locale, network=network
     )
@@ -153,7 +156,18 @@ async def request_code(
 async def verify_code(request: Request, body: OtpVerifyIn, key: IdempotencyKeyV4) -> JSONResponse:
     settings = settings_of(request)
     msisdn = _phone(body.phone)
-    await enforce(request, _policy(settings, "otp_verify_ip"), client_ip(request))
+    network, site = client_ip(request), client_site(request)
+    await enforce(request, _policy(settings, "otp_verify_ip"), network)
+    if site is not None:
+        await enforce(request, _policy(settings, "otp_verify_site"), site)
+    # one number from one network (and one IPv6 site), every answer counted: polling for the owner's next code
+    # to lock it with 3 wrong tries costs many networks (security review MAJOR 1(b)); the subject is the
+    # number's HMAC, never the number
+    number = otp.hasher(settings).phone(msisdn).hex()
+    per_number = _policy(settings, "otp_verify_number_net")
+    await enforce(request, per_number, f"{number}|{network}")
+    if site is not None:
+        await enforce(request, per_number, f"{number}|{site}")
     outcome = await otp.verify_code(
         engine_of(request), jwt_keys_of(request), settings, msisdn=msisdn, code=body.code, key=key
     )

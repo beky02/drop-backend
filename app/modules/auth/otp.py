@@ -80,6 +80,7 @@ def cap_limits(settings: Settings) -> CapLimits:
         per_network_hour=settings.otp_cap_per_network_hour,
         per_network_day=settings.otp_cap_per_network_day,
         per_number_day=settings.otp_cap_per_number_day,
+        network_floor_hour=settings.otp_cap_network_floor_hour,
     )
 
 
@@ -152,12 +153,16 @@ async def request_code(
         await sms.send_sms(
             msisdn, sms_text(code, locale, settings.web_host), purpose=SMS_PURPOSE, locale=locale
         )
-    except SmsUnavailable:
+    except SmsUnavailable as exc:
         async with tx(engine) as conn:
-            await otp_repo.free_resend(conn, phone_hash, code_hash, await db_now_ms(conn))
-            await otp_repo.delete_send(conn, send_id)
-        log.warning("auth.otp_request", outcome="SMS_UNAVAILABLE")
-        allow_busy_after_commit()  # the contract's request 503: the code stays live, nothing is counted
+            later = await db_now_ms(conn)
+            if exc.maybe_sent:  # it may arrive (and was likely billed): the code stays live and counted
+                await otp_repo.free_resend(conn, phone_hash, code_hash, later)
+            else:  # surely not sent: void it (security review MINOR 2) and uncount it
+                await otp_repo.void_code(conn, phone_hash, code_hash, later)
+                await otp_repo.delete_send(conn, send_id)
+        log.warning("auth.otp_request", outcome="SMS_UNAVAILABLE", maybe_sent=exc.maybe_sent)
+        allow_busy_after_commit()  # the contract's request 503, after the compensation only
         raise ProblemError(
             ErrorCode.INTERNAL, 503, "the code could not be sent: ask again", retry_after=1
         ) from None
