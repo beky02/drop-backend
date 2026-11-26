@@ -66,9 +66,33 @@ On battery (73 %, `make perf` refuses there), load 3.5–19 (another session's h
 
 Total about 9 minutes of test time.
 
+**After the reviews' fixes** (`3c2ef7b`): the static steps again (all ok, timing scan exit 0), every fast test (green,
+app/core 100 %, 2 min 25 s), and the 203 slow tests those fixes touch (`test_bids_api`, `test_cancel_refunds`,
+`test_b18a_migration`, `test_migrations`, `test_paid_bids_only`, `test_b06`/`test_b07_responses_match_contract`,
+`test_admin_lifecycle_api`, `test_engine_lifecycle`, `test_bid_round_trips`, `test_no_pii_in_logs`,
+`test_invariants`): **203 passed** in 2 min 17 s. The reviewers also ran tests of their own while reviewing
+(ledger-money 142, contract-keeper ~300 fast + 159 slow contract + 142 integration, concurrency-clock 62
+concurrency + 1,230 core/golden): all passed (on battery, alongside each other: nothing about timing).
+
 ## Reviews
 
-REVIEWS_PLACEHOLDER
+Run after the targeted tests, not alongside them. **No BLOCKER, no MAJOR.**
+
+| Reviewer | Finding | What was done |
+|---|---|---|
+| ledger-money, contract-keeper | MINOR: an attempt stored before 0.13.2 with `useFreeToken: true` no longer matched its own retry (422 instead of the stored answer; rule 5) | **Fixed:** `BidCommand.sent_hash` (the body's hash as sent, only for `true`) is accepted too; `test_a_key_stored_before_0_13_2_with_true_still_replays`; the contract says a pre-0.13.2 key "matches the body it was sent with" |
+| ledger-money | MINOR: `test_flag_off_is_checked_before_the_status_cache` deleted by mistake | **Restored** as it was |
+| ledger-money | MINOR: dropping `cancel_refund_missing`'s token clause also stops catching drops cancelled *before* 0.13.2 that never got their token back; nothing audits "no grant" | **Left, BACKLOG** (owner's call): a `usable_free_token` invariant (any unused, unvoided row after 0013), and the old clause scoped to cancels before the lock (0013 now always stamps `changed_at`, so the time is there) |
+| ledger-money | MINOR: `drop_app` still has INSERT/UPDATE on `free_tokens`: "no grant" is enforced by code only | **Left, BACKLOG** (owner's call): revoke them in a migration; the token test helpers then write as the migrator |
+| concurrency-clock, ledger-money | MINOR / NIT: 0013 held ACCESS EXCLUSIVE on `feature_flags` (read by every paid-insert trigger) across the token void, with no `lock_timeout`; `approved_by` left set | **Fixed:** the void first, the flag row next (always stamped, `approved_by` cleared), the ALTER last behind `SET LOCAL lock_timeout = '2s'` |
+| concurrency-clock, ledger-money | NIT: old code still running after 0013 could grant or give back a token | **Noted** in 0013's docstring: deploy the code with or before it, stop the old worker and engine first |
+| concurrency-clock | NIT: a replay of a pre-0.13.2 token bid returns `paidWith: FREE_TOKEN` | **Fixed** (wording): `paidWith` and the CHANGELOG say so |
+| concurrency-clock | NIT: "not even the migrator … only a new migration" is too strong (the table's owner can drop the CHECK) | **Fixed** in 0013 and ADR-009: a schema change by the owner, never a flag switch |
+| ledger-money | NIT: `client_meta` couldn't tell a left-out field from `false` | **Fixed:** `{}` when left out |
+| ledger-money | NIT: the cancel's audit row didn't say why a history token bid has no refund | **Fixed:** `tokenBidsSkipped`; the history cancel test checks it (1) and the admin drop report's zeros (AC4's promised report test) |
+| ledger-money, contract-keeper | NIT / MINOR: for a drop with history token bids, `bids` ≠ `balanceBids + tokenBids`; past months' CSV rows read 0 | **Fixed** (wording): `tokenBids` and the CHANGELOG's admin note say so. Before release: confirm production has no `free_tokens` rows (follow-up) |
+| contract-keeper | NITs: the 422 text ("another body"), a stale `# reused key` comment, an unused constant, a weak test guard, the CHANGELOG not saying a stale `true` is now charged | **Fixed** |
+| contract-keeper | NIT: "free-token bids move no money" left in `MyDropState`/admin texts | Left: still true of the history it describes |
 
 ## Deviations from the plan
 
@@ -89,6 +113,12 @@ REVIEWS_PLACEHOLDER
 
 ## Follow-ups
 
+- **Before release:** `SELECT count(*) FROM free_tokens` = 0 in production (it never had the flag on), so the
+  report and CSV zeros state no past; deploy B18a's code with or before 0013 and stop the old worker and engine first.
+- **The owner's calls (ledger-money MINORs 3 and 4):** revoke `drop_app`'s INSERT/UPDATE on `free_tokens`; a
+  `usable_free_token` invariant, and `cancel_refund_missing`'s token clause back for cancels before the lock time.
+- **B13b MINOR 9** is settled by the owner's M9 (plan §1): chain mode stops for the owner when a perf test is red
+  or a metric is worse than `main` beyond the A/B's spread; otherwise it merges and the report carries the numbers.
 - drop-frontend: sync 0.13.2; request 018's front matter → `in-contract` (their file).
 - The token fields and `FREE_TOKEN` in the enums go in the next major version (018); the `free_tokens` table and
   `bids.paid_with = 'FREE_TOKEN'` stay as history.
