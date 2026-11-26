@@ -18,11 +18,14 @@ from app.modules.users.service import (
     auth_state,
     bid_identity,
     claim_identity,
+    create_phone_account,
     get_profile,
+    handle_taken,
     handles_of,
     locale_of,
     notification_contacts,
     public_identities,
+    suggest_handles,
     upsert_from_telebirr,
 )
 
@@ -42,10 +45,13 @@ __all__ = [
     "auth_state",
     "bid_identity",
     "claim_identity",
+    "create_phone_account",
     "get_profile",
+    "handle_taken",
     "handles_of",
     "locale_of",
     "notification_contacts",
     "public_identities",
+    "suggest_handles",
     "upsert_from_telebirr",
 ]

@@ -452,6 +452,8 @@ async def _jobs(
             result.error(type(exc).__name__)
             continue
         to = contact.msisdn if r.channel == "SMS" else contact.open_id
+        if to is None:  # pragma: no cover - `_skip_reason` skips a push without an open id
+            raise RuntimeError("a push notice without an open id")
         jobs.append(
             _Job(
                 r.id,
@@ -522,8 +524,8 @@ def _skip_reason(
         info = drops.get(row.drop_id)
         if info is None or info.status != "SCHEDULED" or info.start_at <= now:
             return "DROP_NOT_SCHEDULED"
-    if row.channel == "PUSH" and not push_available:
-        return "NO_CHANNEL"
+    if row.channel == "PUSH" and (not push_available or contact.open_id is None):
+        return "NO_CHANNEL"  # B16c: an account made by phone has no telebirr open id to push to
     if row.marketing and (not contact.consented or row.user_id in restricted):
         return "OPTED_OUT"  # also a break or an exclusion taken after the alert was queued
     refund = require_int(_params(row).get("refundSantim", 0), "refundSantim")

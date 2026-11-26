@@ -19,7 +19,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.eligibility import age_gate
-from app.core.handles import handle_base, make_handle, suffix_range
+from app.core.handles import (
+    SUGGESTION_WORDS,
+    handle_base,
+    make_handle,
+    suffix_range,
+    suggestion,
+    suggestion_number_range,
+)
 from app.core.limits import addis_date
 from app.core.phone import mask_msisdn, normalize_msisdn, public_phone_mask
 from app.modules.users import repo
@@ -178,6 +185,78 @@ async def account_for_msisdn(conn: AsyncConnection, msisdn: str) -> Account | No
     return None if row is None else Account(row.id, row.status, row.consent_version)
 
 
+# ---------------------------------------------------------------- B16c: sign-up and handles
+async def create_phone_account(
+    conn: AsyncConnection,
+    *,
+    msisdn: str,
+    handle: str,
+    locale: str,
+    sms_reminders: bool,
+    consent_version: str,
+    now: datetime,
+) -> uuid.UUID | None:
+    """B16c: the account a sign-up makes for a verified number (E.164), with its consent and its switch, in
+    the caller's transaction. `handle` already passed the O13 rule (`core.handles.handle_reason`). Returns the
+    new user id, or None when the number already holds an account (the caller's 400). Raises 409
+    `HANDLE_TAKEN` when another account holds the handle in any case (either unique index); nothing is
+    written then."""
+    user_id = uuid7()
+    if await repo.insert_phone_account(
+        conn,
+        user_id=user_id,
+        msisdn=msisdn,
+        handle=handle,
+        locale=locale,
+        sms_reminders=sms_reminders,
+        consent_version=consent_version,
+        now=now,
+    ):
+        return user_id
+    if await repo.find_by_msisdn(conn, msisdn) is not None:
+        return None
+    raise ProblemError(ErrorCode.HANDLE_TAKEN, 409, "another account has this handle")
+
+
+async def handle_taken(conn: AsyncConnection, handle: str, *, caller: uuid.UUID | None = None) -> bool:
+    """B16c (`GET /handles/check`): an account holds `handle` ignoring case. For a signed-in `caller`, their
+    own handle counts as taken only spelled exactly so (a change of case of your own handle is free)."""
+    holder = await repo.handle_holder(conn, handle)
+    if holder is None:
+        return False
+    return holder.id != caller or str(holder.handle) == handle
+
+
+SUGGESTIONS: Final = 3
+SUGGESTION_DRAWS: Final = 8  # candidates drawn per round
+SUGGESTION_ROUNDS: Final = 10
+
+
+async def suggest_handles(
+    conn: AsyncConnection, *, randbelow: Callable[[int], int] = secrets.randbelow
+) -> list[str]:
+    """B16c (`GET /handles/suggest`): three different handles that pass O13 and are free ignoring case when
+    read. Nothing is held. The number widens after rounds with too few free ones
+    (`suggestion_number_range`)."""
+    picked: list[str] = []
+    seen: set[str] = set()
+    for attempt in range(SUGGESTION_ROUNDS):
+        low, high = suggestion_number_range(attempt)
+        drawn: dict[str, str] = {}
+        for _ in range(SUGGESTION_DRAWS):
+            handle = suggestion(randbelow(len(SUGGESTION_WORDS)), low + randbelow(high - low + 1))
+            if handle.lower() not in seen:
+                drawn.setdefault(handle.lower(), handle)
+        taken = await repo.taken_among(conn, sorted(drawn))
+        for lowered, handle in drawn.items():
+            seen.add(lowered)
+            if lowered not in taken and len(picked) < SUGGESTIONS:
+                picked.append(handle)
+        if len(picked) == SUGGESTIONS:
+            return picked
+    raise RuntimeError("could not find three free handles")  # pragma: no cover - 24 words × 9,000 numbers
+
+
 async def auth_state(conn: AsyncConnection, user_id: uuid.UUID) -> AuthState | None:
     row = await repo.auth_state(conn, user_id)
     return None if row is None else AuthState(row.status, row.consent_version)
@@ -298,9 +377,10 @@ async def active_user_ids(conn: AsyncConnection, user_ids: Iterable[uuid.UUID]) 
 @dataclass(frozen=True, slots=True)
 class ClaimIdentity:
     """The winner's telebirr KYC name and own number (B10: E1's prefill and the claim's recipient name). Only
-    for the user themself, or the call desk: never shown to other users (TDD §8.2)."""
+    for the user themself, or the call desk: never shown to other users (TDD §8.2). `display_name` is None for
+    an account made by phone (B16c): it has no KYC name, and the claim asks for one (B23)."""
 
-    display_name: str = field(repr=False)
+    display_name: str | None = field(repr=False)
     msisdn: str = field(repr=False)
 
 
@@ -308,17 +388,18 @@ async def claim_identity(conn: AsyncConnection, user_id: uuid.UUID) -> ClaimIden
     row = await repo.claim_identity(conn, user_id)
     if row is None:
         raise LookupError("no such user")
-    return ClaimIdentity(str(row.display_name), str(row.msisdn))
+    return ClaimIdentity(None if row.display_name is None else str(row.display_name), str(row.msisdn))
 
 
 @dataclass(frozen=True, slots=True)
 class NotifyContact:
     """Where and how to reach a user (B10 sender). `msisdn` and `open_id` go straight to the SMS / push port
-    and are never stored or logged. `consented`: accepted the version the caller asked about."""
+    and are never stored or logged. `consented`: accepted the version the caller asked about. `open_id` is
+    None for an account made by phone (B16c): no telebirr push reaches it."""
 
     user_id: uuid.UUID
     msisdn: str = field(repr=False)
-    open_id: str = field(repr=False)
+    open_id: str | None = field(repr=False)
     locale: str
     active: bool
     consented: bool
@@ -338,7 +419,7 @@ async def notification_contacts(
         r.id: NotifyContact(
             r.id,
             str(r.msisdn),
-            str(r.telebirr_open_id),
+            None if r.telebirr_open_id is None else str(r.telebirr_open_id),
             str(r.locale),
             r.status == "ACTIVE",
             r.consent_version == consent_version,

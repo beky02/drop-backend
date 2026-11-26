@@ -53,6 +53,19 @@ class PreferencesOut(ApiModel):
         )
 
 
+class HandleCheckOut(ApiModel):
+    """B16c, `GET /handles/check`."""
+
+    available: bool
+    reason: Literal["TAKEN", "TOO_SHORT", "TOO_LONG", "BAD_CHARACTERS", "MIXED_SCRIPTS", "NOT_ALLOWED"] | None
+
+
+class HandleSuggestOut(ApiModel):
+    """B16c, `GET /handles/suggest`: three free handles."""
+
+    handles: list[str] = Field(min_length=3, max_length=3)
+
+
 class MeOut(ApiModel):
     user_id: uuid.UUID
     handle: str

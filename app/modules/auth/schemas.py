@@ -58,3 +58,13 @@ class ProfileRequiredOut(ApiModel):
 
 class LogoutIn(ApiInput):
     refresh_token: str = Field(min_length=1, max_length=512, repr=False)
+
+
+# ---------------------------------------------------------------- B16c: sign-up
+class SignupIn(ApiInput):
+    signup_token: str = Field(min_length=1, max_length=512, repr=False)
+    handle: str = Field(min_length=1, max_length=64)  # the O13 rule is checked by the route (HANDLE_INVALID)
+    locale: Locale
+    sms_reminders: bool
+    is_adult: Literal[True]
+    consent_version: str = Field(min_length=1, max_length=64)

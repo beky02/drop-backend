@@ -239,7 +239,7 @@ async def verify_code(
         revoked_session_id=None if result.revoked is None else str(result.revoked),
     )
     if result.revoked is not None:  # a stolen replay shows up here (security review NIT)
-        await _audit_replay(engine, result.user_id, result.revoked, result.session_id)
+        await audit_replay(engine, result.user_id, result.revoked, result.session_id)
     return SignedIn(
         issue(keys, settings, result.user_id, result.session_id, result.refresh, result.consent_version)
     )
@@ -355,18 +355,24 @@ async def _replay(
     raise _expired()  # a replay of a 403: nothing to mint
 
 
-async def _audit_replay(
-    engine: AsyncEngine, user_id: uuid.UUID, revoked: uuid.UUID, minted: uuid.UUID
+async def audit_replay(
+    engine: AsyncEngine,
+    user_id: uuid.UUID,
+    revoked: uuid.UUID,
+    minted: uuid.UUID,
+    *,
+    action: str = "auth.otp_replay_revoked",
 ) -> None:
     """In its own transaction after the commit, as the refresh's reuse audit: a busy global audit lock never
-    rolls a sign-in back, and a failure here never turns it into a 500."""
+    rolls a sign-in back, and a failure here never turns it into a 500. B16c's sign-up replay uses it too
+    (`auth.signup_replay_revoked`)."""
     try:
         async with tx(engine) as conn:
             await audit_write(
                 conn,
                 actor_type="USER",
                 actor_id=user_id,
-                action="auth.otp_replay_revoked",
+                action=action,
                 entity="auth_session",
                 entity_id=revoked,
                 data={"reason": REPLAYED, "replacedBy": str(minted)},  # no "session" key: PII scrub

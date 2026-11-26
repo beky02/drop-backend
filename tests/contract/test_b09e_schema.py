@@ -27,6 +27,7 @@ import httpx
 import pytest
 
 from app.core.fees import LadderCheck
+from app.core.handles import HandleReason
 from app.entrypoints.api import create_app
 from app.shared.db import db_now_ms, tx
 from app.shared.errors import ErrorCode, ProblemError
@@ -97,6 +98,7 @@ RETRY_AFTER_SCHEMA: Final[Doc] = {"type": "integer", "minimum": 1}
 REASONS: Final = [
     *(code for code in get_args(LadderCheck) if code != "OK"),
     "NOT_WHOLE_ETB",
+    *get_args(HandleReason),  # B16c (0.13.4)
     "PHONE_INVALID",
 ]  # B16
 PROBLEM: Final[Doc] = {

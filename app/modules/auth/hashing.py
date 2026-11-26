@@ -3,8 +3,8 @@
 HMAC-SHA256 with `AUTH_HASH_SECRET` and a domain prefix per use, so a value hashed for one use never matches
 another, and a database dump alone gives nothing back: a 6-digit code hashed without a secret falls to 10⁶
 tries. Inputs are the normalised E.164 number, the code, the sign-up token, the client network (an IPv4
-address or an IPv6 /64) and the Idempotency-Key, lower-cased. Nothing here is logged; the hasher's repr
-shows no key.
+address or an IPv6 /64), the Idempotency-Key, lower-cased, and (B16c) sign-up's body hash. Nothing here is
+logged; the hasher's repr shows no key.
 """
 
 from __future__ import annotations
@@ -51,6 +51,15 @@ class AuthHasher:
     def verify_body(self, msisdn: str, key: str, code: str) -> bytes:
         """Verify's replay: the key, the number and the code together (the replay itself)."""
         return self._mac("drop.otp.verify.body.v1", msisdn, key.lower(), code)
+
+    def signup_key(self, token: str, key: str) -> bytes:
+        """B16c, sign-up's replay: the key on this token (a match with another body: 422). Bound to the token,
+        since the token's number is dropped once it is used."""
+        return self._mac("drop.signup.key.v1", token, key.lower())
+
+    def signup_body(self, token: str, key: str, body_hash: bytes) -> bytes:
+        """B16c, sign-up's replay: the key, the token and the body (`idempotency.request_hash`) together."""
+        return self._mac("drop.signup.body.v1", token, key.lower(), body_hash.hex())
 
 
 def equal(a: bytes | None, b: bytes) -> bool:

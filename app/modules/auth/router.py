@@ -11,6 +11,10 @@ B16, the phone login (plan §3.3–3.7): `POST /auth/otp/request`, `POST /auth/o
 phone is normalised here (422 `PHONE_INVALID`); verify's Idempotency-Key must be a UUIDv4 (the key is half a
 credential there). `POST /auth/telebirr` answers 404 where the mock's sign-in isn't served (ADR-018 D1:
 dev and test builds only). No phone, code, token or key is logged or echoed.
+
+B16c: `POST /auth/signup` (`signup.py`), behind the same 404, per client IP, a UUIDv4 key; the handle rule
+(422 `HANDLE_INVALID` + `reason`) and the consent version (422 `VALIDATION`) are checked before any
+transaction.
 """
 
 from __future__ import annotations
@@ -20,9 +24,10 @@ from typing import Annotated, Final
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse
 
+from app.core.handles import handle_reason
 from app.core.phone import normalize_msisdn
-from app.modules.auth import otp, service
-from app.modules.auth.deps import jwt_keys_of
+from app.modules.auth import otp, service, signup
+from app.modules.auth.deps import jwt_keys_of, settings_policy
 from app.modules.auth.schemas import (
     LogoutIn,
     OtpRequestIn,
@@ -32,11 +37,13 @@ from app.modules.auth.schemas import (
     RefreshIn,
     SessionOut,
     SignedInOut,
+    SignupIn,
     TelebirrLoginIn,
 )
 from app.shared.config import Settings, settings_of
 from app.shared.db import engine_of
 from app.shared.errors import ErrorCode, ProblemError
+from app.shared.idempotency import request_hash
 from app.shared.json_body import JsonRoute
 from app.shared.ports import SmsPort, TelebirrPort, get_sms, get_telebirr
 from app.shared.ratelimit import InFlightCap, Policy, client_ip, client_site, enforce, limits_of
@@ -103,9 +110,7 @@ def _otp_enabled(request: Request) -> None:
 
 def _policy(settings: Settings, name: str) -> Policy:
     """B16's per-IP policies, built here from the settings (`app/shared/ratelimit.py` stays as it is)."""
-    count = getattr(settings, f"rate_limit_{name}_count")
-    window_s = getattr(settings, f"rate_limit_{name}_window_s")
-    return Policy(name, count, window_s * 1000)
+    return settings_policy(settings, name)
 
 
 def _phone(raw: str) -> str:
@@ -177,6 +182,30 @@ async def verify_code(request: Request, body: OtpVerifyIn, key: IdempotencyKeyV4
     else:
         out = ProfileRequiredOut(signup_token=outcome.signup_token, signup_expires_at=outcome.expires_at)
     return JSONResponse(out.model_dump(mode="json", by_alias=True))
+
+
+@router.post("/signup", status_code=201, response_model=SessionOut, dependencies=[Depends(_otp_enabled)])
+async def sign_up(request: Request, body: SignupIn, key: IdempotencyKeyV4) -> SessionOut:
+    settings = settings_of(request)
+    await enforce(request, _policy(settings, "signup_ip"), client_ip(request))
+    reason = handle_reason(body.handle)
+    if reason is not None:
+        raise ProblemError(
+            ErrorCode.HANDLE_INVALID, 422, "this handle doesn't follow the rules", reason=reason
+        )
+    if body.consent_version != settings.consent_version:
+        raise ProblemError(ErrorCode.VALIDATION, 422, "these are not the current rules; reload them")
+    kept = body.model_dump(mode="json", by_alias=True, exclude={"signup_token"})
+    issued = await signup.signup(
+        engine_of(request),
+        jwt_keys_of(request),
+        settings,
+        token=body.signup_token,
+        key=key,
+        body=signup.SignupBody(body.handle, body.locale, body.sms_reminders, body.consent_version),
+        body_hash=request_hash("POST", "/auth/signup", kept),
+    )
+    return _out(issued)
 
 
 @router.post("/logout", status_code=204, response_class=Response)

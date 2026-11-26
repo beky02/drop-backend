@@ -39,4 +39,5 @@ def test_cli_exit_codes(
     search = unmarked["paths"]["/admin/users/search"]["post"]
     assert search.pop("x-implemented") is False and search.pop("x-task") == "B16a"
     assert _run(monkeypatch, tmp_path, unmarked) == 1
-    assert "DRIFT: POST /v1/admin/users/search is declared, not served and not marked" in capsys.readouterr().out
+    drift = "DRIFT: POST /v1/admin/users/search is declared, not served and not marked"
+    assert drift in capsys.readouterr().out
