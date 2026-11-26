@@ -1,5 +1,45 @@
 # Contract changelog
 
+## 0.13.3 — 2026-11-26
+Patch bump. B16, part 1 of the split the owner approved (26 Nov 2026): **signing in with an SMS code** is served.
+Sign-up, the handle routes, the rename and the admin session revoke are B16c's, so their marks now carry **B16c**.
+No golden CSV changed, no breaking change for a client that follows 0.13.2. **Frontend:** sync 0.13.3.
+
+- **Frontend (mini-app):** `POST /auth/otp/request`, `POST /auth/otp/verify` and `POST /auth/logout` are live, as
+  0.13.0 describes them. `GET /config` `flags.otpLogin` **stays false until B16c** serves sign-up (a new number's
+  verify answers `PROFILE_REQUIRED` with a sign-up token that nothing takes yet), so keep today's entry until then;
+  dev and e2e may call the three routes now.
+  - **Verify's `Idempotency-Key` must be a version-4 UUID** (random): any other version is 422 `VALIDATION`. The
+    contract already asked for v4 from the client; on this route the key is half a credential.
+  - The same key with the same phone and another code within the 2-minute replay window is 422 `VALIDATION` and
+    **counts as a wrong try** (the replay is no way around the 3-try lock).
+  - A second verify of the same number while one is running answers 503 `INTERNAL` with `Retry-After` at once.
+  - **Code caps**, per number and client network (an IPv4 address or an IPv6 /64): 5 an hour and 10 in 24 hours,
+    rolling; per number 20 in 24 hours whatever the network; and per client IP. A repeat inside
+    `resendAvailableAt` isn't counted. 429 `RATE_LIMITED` carries `Retry-After`; 429 `OTP_LOCKED` carries
+    `lockedUntil`. A 503 on request means the SMS couldn't be handed over: nothing counted, resend at once after
+    `Retry-After`.
+  - **Sessions now slide 30 days with a 90-day cap** (O34): each refresh token lives 30 days, and a session ends 90
+    days after its login at the latest (0.13.2: 7 and 30).
+  - New accounts default to `locale: en` (O8), also the ones a telebirr login creates.
+- **`POST /auth/telebirr`** (dev builds, phase 2): where `TELEBIRR_MODE` is mock it is served only by dev and test
+  builds; staging answers **404** (ADR-018 Decision 1: no account without the SMS proof). A telebirr login matches on
+  telebirr's open id only: if telebirr's number belongs to another account (one made by phone), it answers **403
+  `FORBIDDEN`** and nothing is created or changed. A right code for a number held by an account a telebirr login made
+  signs in to that account (the account is the number; ADR-018).
+- Unchanged: every money, drop and bid rule; the WS schema.
+
+**Contract requests answered:** none.
+
+**Marks removed** (B16): `POST /auth/otp/request`, `POST /auth/otp/verify`, `POST /auth/logout`, `OtpVerifyResult`,
+`Problem.triesLeft`, `Problem.lockedUntil`, `ErrorCode CHANNEL_UNAVAILABLE`, `ErrorCode OTP_LOCKED`,
+`ErrorCode INVALID_CODE`, `ErrorCode CODE_EXPIRED`, `Problem.reason PHONE_INVALID`, and the `x-pending` entries
+`the contract` (the session's 30-day sliding refresh and 90-day cap; the phone login's replay rule) and
+`Preferences` (locale en by default for new accounts).
+
+**Marks moved to B16c** (`python -m tools.contract_marks`):
+- **B16c**: `POST /auth/signup`, `GET /handles/check`, `GET /handles/suggest`, `PATCH /me/handle`, `POST /admin/users/{userId}/sessions/revoke`, `ErrorCode SIGNUP_TOKEN_INVALID`, `ErrorCode HANDLE_TAKEN`, `ErrorCode HANDLE_INVALID`, `ErrorCode HANDLE_CHANGE_TOO_SOON`, `ErrorCode HANDLE_LOCKED_LIVE`, `Problem.nextChangeAt`, `Problem.reason TOO_SHORT`, `Problem.reason TOO_LONG`, `Problem.reason BAD_CHARACTERS`, `Problem.reason MIXED_SCRIPTS`, `Problem.reason NOT_ALLOWED`
+
 ## 0.13.2 — 2026-11-26
 Patch bump. B18a: **paid bids only** (request 018, the owner's O36: no free bids, ever). The server never grants or
 spends a free bid token; the token fields stay, deprecated since 0.13.0, with the fixed values they now always

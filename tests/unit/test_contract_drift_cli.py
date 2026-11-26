@@ -36,9 +36,7 @@ def test_cli_exit_codes(
     assert "DRIFT: GET /v1/config is served but still marked x-implemented: false" in capsys.readouterr().out
 
     unmarked = copy.deepcopy(REAL)
-    otp = unmarked["paths"]["/auth/otp/request"]["post"]
-    assert otp.pop("x-implemented") is False and otp.pop("x-task") == "B16"
+    signup = unmarked["paths"]["/auth/signup"]["post"]
+    assert signup.pop("x-implemented") is False and signup.pop("x-task") == "B16c"
     assert _run(monkeypatch, tmp_path, unmarked) == 1
-    assert (
-        "DRIFT: POST /v1/auth/otp/request is declared, not served and not marked" in capsys.readouterr().out
-    )
+    assert "DRIFT: POST /v1/auth/signup is declared, not served and not marked" in capsys.readouterr().out

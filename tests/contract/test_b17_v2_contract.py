@@ -55,55 +55,48 @@ def _here(path: tuple[str, ...], file: str = "openapi") -> Check:
     return (file, path, "here", None)
 
 
-def _codes(task: str, *codes: str) -> list[Check]:
+def _codes(task: str | None, *codes: str) -> list[Check]:
+    """`task` None: built (the value is in no `x-unimplemented-values`)."""
     return [("openapi", (*S, "ErrorCode", code), "value", task) for code in codes]
 
 
 BIDS, REG, CLAIM = "/drops/{dropId}/bids", "/drops/{dropId}/registrations", "/awards/{dropId}/claim"
 ITEMS: Final[dict[str, list[Check]]] = {
     "C1": [_here(_op("/config", "get")), _here((*S, "Config"))],  # built by B18 (0.13.1)
-    "C2": [_new(_op("/auth/otp/request", "post"), "B16")],
-    "C3": [_new(_op("/auth/otp/verify", "post"), "B16"), _new((*S, "OtpVerifyResult"), "B16")],
-    "C4": [_new(_op("/auth/signup", "post"), "B16")],
-    "C5": [_new(_op("/handles/check", "get"), "B16")],
+    "C2": [_here(_op("/auth/otp/request", "post"))],  # built by B16 (0.13.3)
+    "C3": [_here(_op("/auth/otp/verify", "post")), _here((*S, "OtpVerifyResult"))],  # B16 (0.13.3)
+    "C4": [_new(_op("/auth/signup", "post"), "B16c")],  # B16's split (0.13.3): B16c
+    "C5": [_new(_op("/handles/check", "get"), "B16c")],
     "C6": [
-        _new(_op("/handles/suggest", "get"), "B16"),
+        _new(_op("/handles/suggest", "get"), "B16c"),
         ("openapi", ("components", "securitySchemes", "signupToken"), "here", None),
     ],
-    "C7": [_new(_op("/me/handle", "patch"), "B16")],
-    "C8": [_new(_op("/auth/logout", "post"), "B16")],
-    "C9": [_new(_op("/admin/users/{userId}/sessions/revoke", "post"), "B16")],
+    "C7": [_new(_op("/me/handle", "patch"), "B16c")],
+    "C8": [_here(_op("/auth/logout", "post"))],  # built by B16 (0.13.3)
+    "C9": [_new(_op("/admin/users/{userId}/sessions/revoke", "post"), "B16c")],
     "C10": [
         _new(_op("/admin/users/search", "post"), "B16a"),
         _new(_op("/admin/users/{userId}/test-credit", "post"), "B16a"),
     ],
     "C11": [
         *_codes(
-            "B16",
-            "CHANNEL_UNAVAILABLE",
-            "OTP_LOCKED",
-            "INVALID_CODE",
-            "CODE_EXPIRED",
+            "B16c",
             "SIGNUP_TOKEN_INVALID",
             "HANDLE_TAKEN",
             "HANDLE_INVALID",
             "HANDLE_CHANGE_TOO_SOON",
             "HANDLE_LOCKED_LIVE",
         ),
-        *[_new(_prop("Problem", f), "B16") for f in ("triesLeft", "lockedUntil", "nextChangeAt")],
+        *_codes(None, "CHANNEL_UNAVAILABLE", "OTP_LOCKED", "INVALID_CODE", "CODE_EXPIRED"),  # B16 (0.13.3)
+        *[_here(_prop("Problem", f)) for f in ("triesLeft", "lockedUntil")],  # B16 (0.13.3)
+        _new(_prop("Problem", "nextChangeAt"), "B16c"),
         *[
-            ("openapi", (*_prop("Problem", "reason"), v), "value", "B16")
-            for v in (
-                "TOO_SHORT",
-                "TOO_LONG",
-                "BAD_CHARACTERS",
-                "MIXED_SCRIPTS",
-                "NOT_ALLOWED",
-                "PHONE_INVALID",
-            )
+            ("openapi", (*_prop("Problem", "reason"), v), "value", "B16c")
+            for v in ("TOO_SHORT", "TOO_LONG", "BAD_CHARACTERS", "MIXED_SCRIPTS", "NOT_ALLOWED")
         ],
+        ("openapi", (*_prop("Problem", "reason"), "PHONE_INVALID"), "value", None),  # B16 (0.13.3)
     ],
-    "C12": [_pending((), "B16"), ("openapi", _prop("Me", "displayName"), "here", None)],
+    "C12": [_here(()), ("openapi", _prop("Me", "displayName"), "here", None)],  # B16 built the session rule
     "C13": [
         *[
             _new(_prop("DropSummary", f), t)
