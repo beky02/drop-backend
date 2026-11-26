@@ -107,9 +107,11 @@ async def test_stored_hashes_are_32_bytes(app_engine: AsyncEngine, clean_db: DbU
 
 # ---------------------------------------------------------------- on the migration database
 async def _as_admin(url: str, sql: str) -> list[Any]:
+    """As the superuser, without triggers (the append-only ones refuse a TRUNCATE's cascade)."""
     engine = create_async_engine(url)
     try:
         async with engine.begin() as conn:
+            await conn.execute(text("SET LOCAL session_replication_role = replica"))
             result = await conn.execute(text(sql))
             return [tuple(r) for r in result.all()] if result.returns_rows else []
     finally:

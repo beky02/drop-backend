@@ -98,8 +98,9 @@ async def _shift(rig: ApiRig, column: str, seconds: int, phone: str = E164) -> N
         )
 
 
-async def _age_sends(rig: ApiRig, seconds: int) -> None:
-    async with rig.engine.begin() as conn:
+async def _age_sends(migrator: AsyncEngine, seconds: int) -> None:
+    """As the migrator: the app role may insert and delete sends, never change one (migration 0014)."""
+    async with migrator.begin() as conn:
         await conn.execute(
             text("UPDATE otp_sends SET sent_at = sent_at - make_interval(secs => :s)"), {"s": seconds}
         )
@@ -455,20 +456,20 @@ async def _spend(rig: ApiRig, n: int, net: int, phone: str = E164) -> None:
         await _shift(rig, "resend_at", 61, phone)
 
 
-async def test_five_codes_an_hour_per_number_and_network(api: ApiRig) -> None:
+async def test_five_codes_an_hour_per_number_and_network(api: ApiRig, migrator_engine: AsyncEngine) -> None:
     await _spend(api, 5, net=1)
     capped = await _request(api, headers=_net(1))
     assert capped.status_code == 429 and capped.json()["code"] == "RATE_LIMITED"
     assert 1 <= int(capped.headers["retry-after"]) <= 3600
-    await _age_sends(api, 3600)
+    await _age_sends(migrator_engine, 3600)
     assert (await _request(api, headers=_net(1))).status_code == 202
 
 
-async def test_ten_codes_a_day_per_number_and_network(api: ApiRig) -> None:
+async def test_ten_codes_a_day_per_number_and_network(api: ApiRig, migrator_engine: AsyncEngine) -> None:
     await _spend(api, 5, net=1)
-    await _age_sends(api, 3600)
+    await _age_sends(migrator_engine, 3600)
     await _spend(api, 5, net=1)
-    await _age_sends(api, 3600)
+    await _age_sends(migrator_engine, 3600)
     capped = await _request(api, headers=_net(1))
     assert capped.status_code == 429 and int(capped.headers["retry-after"]) > 3600
 

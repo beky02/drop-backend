@@ -6,6 +6,7 @@ import uuid
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.modules.auth.interface import purge_expired_logins
 from tests._api import E164, ApiRig
@@ -33,7 +34,9 @@ async def test_sweep_keeps_what_is_live(api: ApiRig) -> None:
     assert await _count(api, "signup_tokens") == 1 and await _count(api, "otp_sends") == 1
 
 
-async def test_sweep_deletes_expired_codes_tokens_and_replay_state(api: ApiRig) -> None:
+async def test_sweep_deletes_expired_codes_tokens_and_replay_state(
+    api: ApiRig, migrator_engine: AsyncEngine
+) -> None:
     assert (await api.otp_request()).status_code == 202
     code = api.sms.last_code(E164)
     assert (await api.otp_verify(code)).status_code == 200  # a sign-up token and replay state
@@ -47,7 +50,8 @@ async def test_sweep_deletes_expired_codes_tokens_and_replay_state(api: ApiRig) 
         "UPDATE signup_tokens SET expires_at = expires_at - interval '16 minutes', "
         "created_at = created_at - interval '16 minutes'",
     )
-    await _age(api, "UPDATE otp_sends SET sent_at = sent_at - interval '25 hours'")
+    async with migrator_engine.begin() as conn:  # the app role never changes a send (migration 0014)
+        await conn.execute(text("UPDATE otp_sends SET sent_at = sent_at - interval '25 hours'"))
     swept = await purge_expired_logins(api.engine)
     assert (swept.replays, swept.codes, swept.numbers, swept.sends, swept.signup_tokens) == (1, 1, 1, 1, 1)
     for table in ("otp_numbers", "otp_sends", "signup_tokens"):

@@ -56,7 +56,7 @@ class PreferencesOut(ApiModel):
 class MeOut(ApiModel):
     user_id: uuid.UUID
     handle: str
-    display_name: str
+    display_name: str | None  # B16: None for an account made by phone (contract `Me.displayName`)
     phone_masked: str
     kyc_level: int
     consent_version: str | None

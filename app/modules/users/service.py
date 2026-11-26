@@ -70,7 +70,7 @@ class Preferences:
 class Profile:
     user_id: uuid.UUID
     handle: str
-    display_name: str = field(repr=False)
+    display_name: str | None = field(repr=False)  # B16: None for an account made by phone (no KYC name)
     phone_masked: str
     kyc_level: int
     status: str
