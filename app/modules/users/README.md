@@ -43,3 +43,6 @@ handles are unique ignoring case (`users_handle_lower_uq`), `locale` defaults to
 number. `upsert_from_telebirr` matches on the open id only, never on the number, and answers 403 `FORBIDDEN`
 (nothing written) when telebirr's number belongs to another account, new or changed. `display_name` can be NULL
 from here on: `claim_identity` must handle it before B16c's sign-up makes the first such account (B16c).
+`users_msisdn_uq` makes `msisdn` a key column: an `update_kyc` that changes a number takes a `FOR UPDATE` row
+lock, which holds that user's bid, join and session inserts (their foreign-key checks) until the login commits
+(rare; phase 2's telebirr login).

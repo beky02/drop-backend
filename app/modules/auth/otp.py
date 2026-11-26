@@ -14,8 +14,11 @@
   wrong → counted (the 3rd in a row locks for `OTP_LOCKOUT_S` and voids the code); right → used, tries reset,
   and the account holding the number signs in (403 if it isn't ACTIVE), or a new number gets a sign-up token
   (15 min, single use, hashed, bound to the number). A count is committed before its error is raised.
-- **Lock order:** `otp_numbers` → `users` → `auth_sessions` → `refresh_tokens` (a refresh takes session →
-  token, so a replay's revoke waits for it, never the reverse).
+- **Lock order** (concurrency review M2): `otp_numbers` → {the first `auth_sessions` row | `signup_tokens`} →
+  `users` (a plain read, then the new session's foreign-key KEY SHARE) → the new `auth_sessions` →
+  `refresh_tokens`. A refresh or logout takes session → token and never `otp_numbers`, so a replay's revoke
+  waits for it, never the reverse. **For B16c:** an admin revoke takes `users` `FOR NO KEY UPDATE`, never
+  `FOR UPDATE`, before sessions; sign-up never locks `otp_numbers` after a token.
 - Logs carry outcome codes and ids only: never the number, the code, a token or the Idempotency-Key.
 """
 

@@ -51,16 +51,20 @@ socket to its session and checks it at connect and every `GATEWAY_SESSION_RECHEC
 
 | Route | What |
 |---|---|
-| `POST /auth/otp/request {phone, channel, locale}` | 404 while `OTP_LOGIN_ENABLED` is off; `voice` → 409; per-IP limit. One tx on the number's `otp_numbers` row (`FOR UPDATE`): locked → 429 `OTP_LOCKED`; a live code inside its resend wait → the same 202, nothing sent; the rolling caps (`core.otp`, `otp_sends`) → 429; else a new code. `users` is never read. After the commit the SMS goes straight to `SmsPort`; a failure lifts the resend wait, uncounts the send and answers 503 |
-| `POST /auth/otp/verify {phone, code}` + a UUIDv4 Idempotency-Key | Per-IP limit. The number's row `FOR UPDATE NOWAIT` (a parallel check → 503 at once). The replay first (2 min: mint and revoke `REPLAYED`, or re-issue the sign-up token and void the first; the key with another code is 422 and a counted try), then the code (wrong → counted, the 3rd locks; right → the account's session, 403 for an account that isn't ACTIVE, or a sign-up token). Counts commit before the error is raised |
+| `POST /auth/otp/request {phone, channel, locale}` | 404 unless `Settings.otp_login_served` (on, and outside dev and test only with a real SMS provider: the sink lists what it got); `voice` → 409; per-IP and per-IPv6-site limits. One tx on the number's `otp_numbers` row (`FOR UPDATE`): locked → 429 `OTP_LOCKED`; a live code inside its resend wait → the same 202, nothing sent; the rolling caps (`core.otp`, `otp_sends`: per number and network, a per-number ceiling a network under its hourly floor passes) → 429; else a new code. `users` is never read. After the commit the SMS goes straight to `SmsPort`; a failure lifts the resend wait and answers 503: surely not sent → the code is void and uncounted; maybe sent (`SmsUnavailable.maybe_sent`) → it stays live and counted |
+| `POST /auth/otp/verify {phone, code}` + a UUIDv4 Idempotency-Key | Per-IP, per-IPv6-site and per-(number, network) limits (6 checks in 10 min, every answer counted). The number's row `FOR UPDATE NOWAIT` (a parallel check → 503 at once). The replay first (2 min: mint and revoke `REPLAYED`, or re-issue the sign-up token and void the first; the key with another code is 422 and a counted try), then the code (wrong → counted, the 3rd locks; right → the account's session, 403 for an account that isn't ACTIVE, or a sign-up token). Counts commit before the error is raised |
 | `POST /auth/logout {refreshToken}` | Per-IP limit. Session, then token: unused → `LOGOUT`; used → the family ends as reuse would (audited); unknown or revoked → 204 |
 
 - **Stored:** HMAC-SHA256 with `AUTH_HASH_SECRET` and a domain per use (`hashing.py`): the number (the row's key),
   the code (bound to the number), the client network, the sign-up token and the two replay hashes. The plain code
   exists only in the request, on its way to `SmsPort`. `signup_tokens.msisdn` is plain (sign-up makes the account
   with it) and deleted at expiry.
-- **Lock order:** `otp_numbers` → `users` → `auth_sessions` → `refresh_tokens`. A refresh of the old family takes
-  session → token, so a replay's revoke waits for it, never the reverse.
+- **Lock order:** `otp_numbers` → {the first `auth_sessions` row | `signup_tokens`} → `users` (read, then the new
+  session's foreign-key KEY SHARE) → new `auth_sessions` → `refresh_tokens`. A refresh or logout of the old family
+  takes session → token, so a replay's revoke waits for it, never the reverse. `now` is read after each lock and
+  the replay window re-checked. **B16c:** an admin revoke takes `users` `FOR NO KEY UPDATE` (never `FOR UPDATE`)
+  before sessions; sign-up never locks `otp_numbers` after a token.
+- A replay that revokes writes `auth.otp_replay_revoked` to the audit log (its own transaction, after the commit).
 - **Sweep** (`interface.purge_expired_logins`, the worker's `purge_auth_secrets` every minute): expired replay
   state, dead codes, rows with nothing live (wrong tries are kept a day), sends older than 24 h, spent tokens.
 - `start_session(conn, settings, user_id, now)` mints a session for both logins; `issue(...)` signs its access
