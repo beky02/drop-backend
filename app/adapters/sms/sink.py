@@ -19,14 +19,16 @@ class SinkSms:
         body = {"to": msisdn, "text": text, "locale": locale, "purpose": purpose}
         try:
             resp = await self._client.post("/messages", json=body)
-        except httpx.HTTPError:
+        except (httpx.ConnectError, httpx.ConnectTimeout):  # never reached it: surely not sent
             raise SmsUnavailable("the SMS sink could not be reached") from None
+        except httpx.HTTPError:  # the request may have gone out (a read or write timeout, a dropped answer)
+            raise SmsUnavailable("the SMS sink did not answer", maybe_sent=True) from None
         if resp.status_code != 202:
             raise SmsUnavailable("the SMS sink refused the message")
         try:
             queued = resp.json()["queued"]
-        except (ValueError, KeyError, TypeError):
-            raise SmsUnavailable("the SMS sink answered something else") from None
+        except (ValueError, KeyError, TypeError):  # it took the message (202) but answered oddly
+            raise SmsUnavailable("the SMS sink answered something else", maybe_sent=True) from None
         return f"sink-{queued}"
 
     async def aclose(self) -> None:

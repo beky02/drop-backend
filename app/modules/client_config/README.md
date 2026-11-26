@@ -7,7 +7,7 @@ for everyone: no session, nothing personal, no time. Import `app.modules.client_
   hosts, `minAppBuild`, the OTP numbers B16 enforces, the bid ceiling and ping interval B21 enforces, the default
   drop terms) and two feature flags (`TOPUP_ENABLED`, `PAID_BIDDING_ENABLED`) through the flags' 5 s cache.
   `flags.saferPlay` is the `SAFER_PLAY_ENABLED` setting (G2: only this route reads it until B20). `handle` and
-  `claimName` are `core.text_rules` (B16 and B23 enforce them). Where `otpLogin`, `telebirrLogin` and
+  `claimName` are `core.text_rules` (B16c and B23 enforce them). Where `otpLogin`, `telebirrLogin` and
   `money.demo` come from: `service.py`.
 - **Checked at start-up** (`Settings`): the default drop terms pass today's admin guardrails minus the safety stop
   (`core.fees`, `core.schedule.validate_phases(…, None)`, `validate_phase_kinds`); staging and production refuse

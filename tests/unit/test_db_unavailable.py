@@ -278,14 +278,18 @@ def test_a_route_that_documents_a_503_after_a_commit_keeps_it(what: str) -> None
 
 
 def test_the_documenting_routes_opt_in() -> None:
-    """The two routes whose contract documents a 503 after a commit, and only those, call the opt-in."""
+    """The routes whose contract documents a 503 after a commit, and only those, call the opt-in (B16: the
+    code request, once its SMS couldn't be handed over)."""
     root = Path(__file__).resolve().parents[2] / "app"
     call = re.compile(r"^\s*(db\.)?allow_busy_after_commit\(\)", re.M)
     calls = {
         str(path.relative_to(root)): len(call.findall(path.read_text(encoding="utf-8")))
         for path in root.rglob("*.py")
     }
-    assert {path: n for path, n in calls.items() if n} == {"modules/topups/router.py": 2}
+    assert {path: n for path, n in calls.items() if n} == {
+        "modules/topups/router.py": 2,
+        "modules/auth/otp.py": 1,
+    }
 
 
 def test_outside_a_scope_nothing_is_marked() -> None:

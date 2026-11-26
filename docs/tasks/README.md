@@ -24,20 +24,21 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 26 Nov 2026, main `cdee4fc` (B13d merges next). Order from the [V2 joint plan](../v2-joint-plan.md) §5.
+Updated 26 Nov 2026, main `f42f3b7` (B16 merged). M1 order: B16 → B16c → B16a → B16b ([V2 joint
+plan](../v2-joint-plan.md) §5).
 
-- **In flight:** [B16](B16/spec.md) part 1 (sign in with a code) — gate, own worktree: merge main after B13d, then
-  `make gate` (near full until B13e) and `make perf AB=main` (0014 on `users`, B13d D2), reviews, report.
-- **Next:** [B16](B16/spec.md) — finish it (M; code done, gate and reviews left). M1 of the demo, in progress; its
-  close writes B16c's spec.
-- **Then:** B16c — sign-up, handles (spec at B16's close; O13's words); [B16a](B16a/spec.md) — demo money, after B16c;
-  [B16b](B16b/spec.md) — AfroMessage; M2 [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md).
-- **Alongside, own session:** [B13e](B13e/spec.md) — a helper change selects its symbols' users (M, ~2 h + gate):
-  `tools/selection.py` and its tests only; its gate after B16's gate and perf, before B16c's. Risk: CLAUDE.md lines.
-- **Your asks:** merge B13d; B13e's plan gate (D1–D3); B16's merge after its gate; O13's blocked words (B16c); B18a's
-  perf (`AB=abbbabd`, ~20 min); D2's cost after B16; ledger-money MINORs 3/4; rule 11, project-lead.md; AfroMessage.
-- **Owed before launch:** BACKLOG §3 — the demo: a full `make verify` after B18, B13b, B18a; B18a's perf; rule 11;
-  the pilot: B18's HTTP A/B, B21's knee, B18a's prod checks; real money: safer play, an age check; B09l; B12; B16 D1/D4.
+- **In flight:** [B13e](B13e/spec.md) — plan gate (main checkout, `task/B13e`): the plan waits for D1–D4 and the two
+  §4 rows, and proposes B13f (the table side) from criteria 3 and 4.
+- **Next:** [B16c](B16c/spec.md) — the account: sign-up and its replay, the O13 handles, the rename, support's revoke,
+  `otpLogin` (M, ~2 h + gates). It blocks B16a and the phone demo; it can start now, in its own worktree.
+- **Then:** [B16a](B16a/spec.md) — demo money in B16c's sign-up; [B16b](B16b/spec.md) — AfroMessage (waits on the
+  sender ID; any hosted phone login needs it); M2 [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md).
+- **Alongside, own session:** B16c beside B13e: no shared files (B13e is `tools/selection.py` and its tests); B13e's
+  merge of main meets B16's 4 `NOT_TIMED` lines. One gate at a time: B13e's, B16's owed run, then B16c's.
+- **Your asks:** B13e's plan gate (D1–D4, the two §4 rows); B16's owed `make gate` + `make perf AB=823d7aa` (~15 +
+  ~20 min, AC power); B16c D1, D2; the am/om SMS copy; rule 11; B18a's perf; D2's cost; MINORs 3/4; AfroMessage.
+- **Owed before launch:** BACKLOG §3 — the demo: B16's gate and perf, B18a's perf, one full `make verify`, rule 11;
+  the pilot: B18's HTTP A/B, B21's knee; real money: B16's lockout residual, safer play, age check, B09l; launch: B12.
 - **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's V5 / V5a → B21 / B26, V14 → B25's and B26's
   admin-create patches; Ethio Telecom and telebirr → the parked phase-2 tasks, and safer play (P5).
 

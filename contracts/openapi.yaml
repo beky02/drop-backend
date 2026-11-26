@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.2
+  version: 0.13.3
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -56,7 +56,7 @@ info:
       or is lost (a 429 records none). Retry it with the same body: another amount, or that key on another user
       route, is 422 `VALIDATION`, except on bids, whose keys are their own namespace. A replay of its stored 201
       is as stored except `telebirrPayload`, which is null unless that payment sheet is payable and allowed now.
-      **Exception: `POST /auth/otp/verify` and `POST /auth/signup`** (B16): a replay never re-sends a secret. It mints
+      **Exception: `POST /auth/otp/verify` and `POST /auth/signup` (B16c)**: a replay never re-sends a secret. It mints
       a fresh session (and revokes the first one's family) or a fresh sign-up token (and voids the first), within
       the window each operation gives, and only while the first one's session family is still live (not logged
       out, revoked or ended by reuse detection) and the account is ACTIVE; otherwise it answers as a spent code or
@@ -79,7 +79,7 @@ info:
       version, it must reload (the server bumps the version only after the frontend with the new rules is
       live).
     - Sessions: a session starts with the phone login (`POST /auth/otp/verify`, or `POST /auth/signup` for a new
-      number; B16) or, in phase 2, with `POST /auth/telebirr`. The access token (ES256 JWT) lasts `expiresIn`
+      number, B16c) or, in phase 2, with `POST /auth/telebirr`. The access token (ES256 JWT) lasts `expiresIn`
       seconds (900). The refresh token travels in the
       JSON body (no cookies: the mini-app is a static export) and is single-use: `POST /auth/refresh` returns a
       new one each time. Presenting an already-used refresh token revokes the whole session (every token from
@@ -92,10 +92,11 @@ info:
       other failure (a timeout, a gateway error without a problem body) may have used it: log in again.
     - Any authenticated endpoint returns 401 `UNAUTHENTICATED` for a missing, expired or revoked token, and
       403 `FORBIDDEN` when the account is suspended or closed. A session ends 30 days after its last refresh and
-      90 days after its login at the latest (B16; until then, 30 days after login). `POST /auth/logout` ends one.
+      90 days after its login at the latest. `POST /auth/logout` ends one.
     - Any operation may return 503 `INTERNAL` with `Retry-After` (seconds) when the server is briefly busy, also
       while it can't reach its database for a moment (a database failover, or every connection busy). Nothing was
-      changed, except where the operation says so (top-ups, webhooks, `POST /auth/telebirr`): retry after that
+      changed, except where the operation says so (top-ups, webhooks, `POST /auth/telebirr`,
+      `POST /auth/otp/request`): retry after that
       delay with the same Idempotency-Key. Other unexpected errors are 500 `INTERNAL`. That includes a request that
       lost its database connection while saving a change, or after part of it was saved: the change may or may
       not have been saved, as when a response is lost, so retry with the same Idempotency-Key
@@ -126,9 +127,11 @@ info:
     - Rate limits: over a limit → 429 `RATE_LIMITED` with `Retry-After` (whole seconds, at least 1). Nothing
       was changed or stored: retry after that delay with the same Idempotency-Key. Limited routes: bids (per
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
-      limited by the per-drop rule), `POST /auth/telebirr` (per client IP), the phone login (B16:
-      `POST /auth/otp/request` per number and per client IP, `POST /auth/otp/verify` and `POST /auth/signup` per
-      client IP, `GET /handles/*` per sign-up token or user, `POST /auth/logout` per client IP; B16a:
+      limited by the per-drop rule), `POST /auth/telebirr` (per client IP), the phone login
+      (`POST /auth/otp/request` per number and client network, per number, per client IP and per IPv6 site;
+      `POST /auth/otp/verify` per client IP, per IPv6 site and per number and network; `POST /auth/logout` per
+      client IP; B16c: `POST /auth/signup` per client IP,
+      `GET /handles/*` per sign-up token or user; B16a:
       `POST /admin/users/search` per admin), `POST /auth/refresh` (per session;
       unknown tokens per client IP; a reused token is never limited, so reuse detection always answers),
       `/me/*` writes (per user), joining/leaving a drop (per user), `POST /wallet/topups` (per user, and at most 5 new
@@ -150,7 +153,7 @@ info:
       doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`). Roles: create and
       publish = ADMIN, OPS; pause, resume and cancel = ADMIN, OPS, always two different admins (one requests, another
       approves); postpone = ADMIN, OPS, also two different admins (B25); list = ADMIN, OPS, FINANCE,
-      COMPLIANCE; SUPPORT has no drop routes. Users (B16, B16a): revoking a user's sessions = SUPPORT, OPS; user
+      COMPLIANCE; SUPPORT has no drop routes. Users (B16c, B16a): revoking a user's sessions = SUPPORT, OPS; user
       search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per drop and
       the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
       COMPLIANCE. Support cases = SUPPORT, OPS. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
@@ -168,7 +171,6 @@ servers:
 security:
   - bearer: []
 x-pending:
-  - { task: B16, change: "the session's 30-day sliding refresh and 90-day cap; the phone login's replay rule" }
   - { task: B21, change: "a repeat while its key's first request runs answers 503 at once on every keyed route" }
   - { task: B22, change: "a preferences patch that only turns notices and the mask off works without the current consent" }
 tags:
@@ -199,7 +201,7 @@ paths:
         its feature flags (read through their 5-second cache): `flags.topup` and `flags.paidBidding` are
         TOPUP_ENABLED and PAID_BIDDING_ENABLED, `flags.saferPlay` the safer-play setting, `flags.telebirrLogin` true
         only where the real telebirr is wired (phase 2), `flags.otpLogin` false until the phone login is served
-        (B16), `money.demo` true everywhere but production (where demo money is refused). `flags` only drive what the
+        whole (B16c, with sign-up), `money.demo` true everywhere but production (where demo money is refused). `flags` only drive what the
         app shows: a write that a flag refuses answers 409 `FLAG_OFF` whatever this says. No strings apart from the
         per-locale URLs: copy lives in the app. `defaultDrop` is what the admin console's create form starts from,
         checked at the server's start with the admin guardrails (in phase 1 without the safety stop); admin create
@@ -233,7 +235,9 @@ paths:
       description: >-
         The telebirr login. Phase 1 logs in by phone (`/auth/otp/*`); `flags.telebirrLogin` in `GET /config` says
         whether this one is offered. How a telebirr login links to an account made by phone is decided after the
-        demo.
+        demo; until then a telebirr login never reaches or changes one (0.13.3, ADR-018): it matches on telebirr's
+        open id only, never on the phone number. Where `TELEBIRR_MODE` is mock (any `test-<number>` signs in), this
+        route is served only by dev and test builds: elsewhere it answers 404.
       security: []
       requestBody:
         required: true
@@ -259,7 +263,13 @@ paths:
         "403":
           description: >-
             AGE_RESTRICTED (telebirr KYC date of birth is under 18, or there is no date of birth and the KYC
-            level is below 2; no account is created) | FORBIDDEN (account suspended or closed)
+            level is below 2; no account is created) | FORBIDDEN (account suspended or closed, or telebirr's number
+            belongs to another account, e.g. one made by phone: nothing is created or changed)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (the telebirr mock's sign-in, outside dev and test builds)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -341,8 +351,6 @@ paths:
 
   /auth/otp/request:
     post:
-      x-implemented: false
-      x-task: B16
       tags: [auth]
       summary: Send a login code by SMS (A2)
       description: >-
@@ -353,9 +361,12 @@ paths:
         last one. The SMS is in `locale` (the app sends `en` by default), at most 70 characters, and ends with a
         blank line and `@<webHost> #<code>` (WebOTP). No Idempotency-Key. `channel: voice` → 409
         `CHANNEL_UNAVAILABLE` (no voice codes in phase 1). The same 202 also for a suspended or closed account's
-        number. Limits per number (B16: 5 codes an hour, 10 a day, a repeat inside `resendAvailableAt` not counted)
-        and per client IP; B16 sets them so that a stranger asking for codes can't keep the number's owner out for
-        long. The code is stored hashed; its plain value goes only to the SMS provider, never into a log, a notice,
+        number. Limits (server settings): per number and client network (an IPv4 address or an IPv6 /64) 5 codes an
+        hour and 10 in 24 hours, rolling; per number 20 in 24 hours whatever the network, except that a network
+        with no code to the number in the last hour always gets one more (within its own 5 and 10), so a stranger
+        who fills the 20 from elsewhere keeps the owner out an hour at most; per client IP and per IPv6 site (/48);
+        a repeat inside `resendAvailableAt` isn't counted. A 503 means the SMS couldn't be handed over: ask again
+        after `Retry-After` (the resend wait is lifted). The code is stored hashed; its plain value goes only to the SMS provider, never into a log, a notice,
         the outbox or a job's arguments.
       security: []
       requestBody:
@@ -383,31 +394,49 @@ paths:
                   expiresAt: { type: string, format: date-time, description: The live code expires then }
                   resendAvailableAt: { type: string, format: date-time, description: A new code can be asked from then }
                   channel: { type: string, enum: [sms] }
+        "404":
+          description: >-
+            NOT_FOUND (the phone login isn't served on this deployment: `OTP_LOGIN_ENABLED` is off, or outside dev and
+            test builds the codes would go to a test sink rather than a real SMS provider)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
         "409":
           description: CHANNEL_UNAVAILABLE (that channel isn't offered; `GET /config` `otp.voice`)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
-          description: VALIDATION (with `reason` PHONE_INVALID for a number that isn't an Ethiopian mobile, or a body that isn't exact)
+          description: >-
+            VALIDATION (with `reason` PHONE_INVALID for a `phone` of 9–16 characters that isn't an Ethiopian mobile;
+            without a reason for a body that isn't exact)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429":
           description: >-
-            RATE_LIMITED (per number or per client IP) with `Retry-After` | OTP_LOCKED with `lockedUntil` (3 wrong
-            codes locked the number for `otp.lockoutS` seconds). Nothing was sent.
+            RATE_LIMITED (per number and client network, per number, or per client IP) with `Retry-After` |
+            OTP_LOCKED with `lockedUntil` and `Retry-After` (3 wrong codes locked the number for `otp.lockoutS`
+            seconds). Nothing was sent.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503":
+          description: >-
+            INTERNAL: the SMS couldn't be handed over, so ask again after `Retry-After` (the resend wait is
+            lifted): either surely not sent (the new code is void and wasn't counted) or perhaps sent (a timeout:
+            the new code stays live and counted, and may still arrive); either way the last code is void | the
+            server is briefly busy (nothing was changed)
+          headers:
+            Retry-After: { $ref: "#/components/headers/RetryAfter" }
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /auth/otp/verify:
     post:
-      x-implemented: false
-      x-task: B16
       tags: [auth]
       summary: Check the code; sign in, or get a sign-up token for a new number (A2)
       description: >-
@@ -419,9 +448,14 @@ paths:
         that token is unused. Otherwise the replay answers 400 CODE_EXPIRED. The same key with another body → 422
         `VALIDATION`. Each wrong code counts: the 3rd wrong try in a row locks the number (429 `OTP_LOCKED`) for
         `otp.lockoutS` seconds. A right code for a suspended or closed account → 403 FORBIDDEN, with no session and
-        no token.
+        no token. **The Idempotency-Key must be a version-4 UUID here** (random: on this route it is half of a
+        credential), else 422 `VALIDATION`. The same key with the same phone but another code within those 2
+        minutes is 422 `VALIDATION` too, and counts as a wrong try. A new code voids the last one's replay: a
+        replay after asking for a new code is checked against the new code (a wrong try if it differs). A repeat
+        while the first request with its key (or any other check of this number's code) is still running
+        answers 503 at once.
       security: []
-      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKeyV4" }]
       requestBody:
         required: true
         content:
@@ -437,7 +471,7 @@ paths:
                   pattern: "^[0-9]{6}$"
                   description: >-
                     The code from the SMS: `GET /config` `otp.codeLength` (6) ASCII digits. Never logged: the server
-                    redacts this field on this route (B16), although `code` is a readable name elsewhere.
+                    redacts this field on this route, although `code` is a readable name elsewhere.
       responses:
         "200":
           description: Signed in, or a profile is needed
@@ -448,6 +482,13 @@ paths:
           description: >-
             INVALID_CODE with `triesLeft` | CODE_EXPIRED (the code expired, there is no live code for the number, or the
             code was already used with another key, or a replay that may no longer mint: ask for a new one)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: >-
+            NOT_FOUND (the phone login isn't served on this deployment: `OTP_LOGIN_ENABLED` is off, or outside dev and
+            test builds the codes would go to a test sink rather than a real SMS provider)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -463,8 +504,9 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "429":
           description: >-
-            OTP_LOCKED with `lockedUntil` (this was the 3rd wrong try, or the number is locked) | RATE_LIMITED (per
-            client IP) with `Retry-After`
+            OTP_LOCKED with `lockedUntil` and `Retry-After` (this was the 3rd wrong try, or the number is locked) |
+            RATE_LIMITED with `Retry-After` (per client IP, per IPv6 site, or per number and client network: 6
+            checks of one number from one network in 10 minutes, whatever they answer)
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
           content:
@@ -475,7 +517,7 @@ paths:
   /auth/signup:
     post:
       x-implemented: false
-      x-task: B16
+      x-task: B16c
       tags: [auth]
       summary: Create the account of a verified number (A4 new account)
       description: >-
@@ -541,8 +583,6 @@ paths:
 
   /auth/logout:
     post:
-      x-implemented: false
-      x-task: B16
       tags: [auth]
       summary: End this session (its refresh token and every access token of its login)
       description: >-
@@ -568,11 +608,12 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /handles/check:
     get:
       x-implemented: false
-      x-task: B16
+      x-task: B16c
       tags: [auth]
       summary: Is this handle free and valid? (A4 as you type)
       description: >-
@@ -614,7 +655,7 @@ paths:
   /handles/suggest:
     get:
       x-implemented: false
-      x-task: B16
+      x-task: B16c
       tags: [auth]
       summary: Three free handles to pick from
       description: As `GET /handles/check` (a sign-up token or a session, rate limited). Suggestions aren't held.
@@ -653,7 +694,7 @@ paths:
   /me/handle:
     patch:
       x-implemented: false
-      x-task: B16
+      x-task: B16c
       tags: [me]
       summary: Change your handle (once per 30 days, never while in a live drop)
       description: >-
@@ -2883,7 +2924,7 @@ paths:
       - { $ref: "#/components/parameters/UserId" }
     post:
       x-implemented: false
-      x-task: B16
+      x-task: B16c
       tags: [admin]
       summary: End every session of a user (support, a lost phone)
       description: >-
@@ -2929,7 +2970,7 @@ components:
       in: header
       name: Signup-Token
       description: >-
-        The sign-up token from `POST /auth/otp/verify` (PROFILE_REQUIRED), for `GET /handles/*` during sign-up (B16).
+        The sign-up token from `POST /auth/otp/verify` (PROFILE_REQUIRED), for `GET /handles/*` during sign-up (B16c).
         In this header only (a token in a query string is refused); using it there doesn't use it up. Never logged.
     adminBearer:
       type: http
@@ -2962,6 +3003,15 @@ components:
         type: string
         format: uuid
         pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    IdempotencyKeyV4:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: "A random (version 4, RFC 4122) UUID only (0.13.3): on these routes the key is half a credential"
+      schema:
+        type: string
+        format: uuid
+        pattern: "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
 
   headers:
     RetryAfter:
@@ -3073,15 +3123,11 @@ components:
         - NAME_REQUIRED
         - NAME_LOCKED
       x-unimplemented-values:
-        CHANNEL_UNAVAILABLE: B16
-        OTP_LOCKED: B16
-        INVALID_CODE: B16
-        CODE_EXPIRED: B16
-        SIGNUP_TOKEN_INVALID: B16
-        HANDLE_TAKEN: B16
-        HANDLE_INVALID: B16
-        HANDLE_CHANGE_TOO_SOON: B16
-        HANDLE_LOCKED_LIVE: B16
+        SIGNUP_TOKEN_INVALID: B16c
+        HANDLE_TAKEN: B16c
+        HANDLE_INVALID: B16c
+        HANDLE_CHANGE_TOO_SOON: B16c
+        HANDLE_LOCKED_LIVE: B16c
         ENTRY_FEE_ACK_REQUIRED: B20
         NAME_REQUIRED: B23
         NAME_LOCKED: B23
@@ -3099,20 +3145,16 @@ components:
         lateByMs: { type: integer, minimum: 0, description: "Only for TOO_LATE: how long after the deadline the server decided" }
         breakUntil: { type: string, format: date-time, description: Only for ON_BREAK }
         triesLeft:
-          x-implemented: false
-          x-task: B16
           type: integer
           minimum: 0
           description: Only for INVALID_CODE
         lockedUntil:
-          x-implemented: false
-          x-task: B16
           type: string
           format: date-time
           description: Only for OTP_LOCKED
         nextChangeAt:
           x-implemented: false
-          x-task: B16
+          x-task: B16c
           type: string
           format: date-time
           description: Only for HANDLE_CHANGE_TOO_SOON
@@ -3123,20 +3165,19 @@ components:
             NOT_WHOLE_ETB is checked first: a fee or entry fee that isn't a multiple of 100 santim. Then the first
             guardrail the ladder or entry fee breaks, in the order of golden/ladder_validation_cases.csv (whole ETB):
             LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50, NOT_NON_DECREASING / STEP_ABOVE_1_7X (pair by pair),
-            ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200. **HANDLE_INVALID** (B16, always present with it): TOO_SHORT,
+            ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200. **HANDLE_INVALID** (B16c, always present with it): TOO_SHORT,
             TOO_LONG, BAD_CHARACTERS, MIXED_SCRIPTS (Ethiopic and Latin letters in one name), NOT_ALLOWED (a run of
-            6 or more digits, or a blocked word). **VALIDATION** of a phone number (B16): PHONE_INVALID. Any other
+            6 or more digits, or a blocked word). **VALIDATION** of a phone number: PHONE_INVALID. Any other
             code carries no `reason`.
           enum: [LADDER_LENGTH, FEE_NOT_POSITIVE, FEE_ABOVE_50, NOT_NON_DECREASING, STEP_ABOVE_1_7X,
                  ENTRY_OUT_OF_RANGE, TOTAL_ABOVE_200, NOT_WHOLE_ETB, TOO_SHORT, TOO_LONG, BAD_CHARACTERS,
                  MIXED_SCRIPTS, NOT_ALLOWED, PHONE_INVALID]
           x-unimplemented-values:
-            TOO_SHORT: B16
-            TOO_LONG: B16
-            BAD_CHARACTERS: B16
-            MIXED_SCRIPTS: B16
-            NOT_ALLOWED: B16
-            PHONE_INVALID: B16
+            TOO_SHORT: B16c
+            TOO_LONG: B16c
+            BAD_CHARACTERS: B16c
+            MIXED_SCRIPTS: B16c
+            NOT_ALLOWED: B16c
         errors:
           type: array
           description: Only for VALIDATION — which fields failed (inputs are never echoed)
@@ -3162,9 +3203,8 @@ components:
       required: [locale, showMaskedPhone, remindersEnabled, smsReminders, newDropAlerts]
       x-pending:
         - { task: B22, change: "smsReminders on by default for accounts not made by sign-up (sign-up sets it from its switch)" }
-        - { task: B16, change: "locale en by default for new accounts" }
       properties:
-        locale: { type: string, enum: [am, en, om], description: "en by default for a new account (B16)" }
+        locale: { type: string, enum: [am, en, om], description: "en by default for a new account" }
         showMaskedPhone:
           type: boolean
           description: >-
@@ -3173,7 +3213,7 @@ components:
         smsReminders:
           type: boolean
           description: >-
-            Drop-start SMS reminders (one, 15 minutes before a drop you joined): set by sign-up's switch (B16), on by
+            Drop-start SMS reminders (one, 15 minutes before a drop you joined): set by sign-up's switch (B16c), on by
             default for other new accounts (B22)
         newDropAlerts: { type: boolean }
         homeChecklistHidden:
@@ -3219,7 +3259,7 @@ components:
         handle: { type: string, example: Selam_42 }
         displayName:
           type: [string, "null"]
-          description: "KYC name, private (only ever sent to its owner); null for an account made by phone (B16)"
+          description: "KYC name, private (only ever sent to its owner); null for an account made by phone (B16c)"
         phoneMasked: { type: string, pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$", example: "+251 9•• ••• •42" }
         phoneMaskedOwn:
           x-implemented: false
@@ -4040,13 +4080,14 @@ components:
           additionalProperties: false
           description: What the app shows. A write a flag refuses answers 409 FLAG_OFF whatever this says.
           properties:
-            otpLogin: { type: boolean, description: "The phone login (`/auth/otp/*`): false until it is served (B16)" }
+            otpLogin: { type: boolean, description: "The phone login (`/auth/otp/*`): false until it is served whole (B16c, with sign-up)" }
             telebirrLogin:
               type: boolean
               description: >-
                 true only where the real telebirr is wired (production, phase 2; staging on telebirr's testbed).
-                While it and `otpLogin` are both false (where `TELEBIRR_MODE` is mock, until B16), dev and demo
-                builds keep today's sign-in (`POST /auth/telebirr` on the telebirr mock)
+                Where `TELEBIRR_MODE` is mock it is false, and only dev and test builds serve the mock's sign-in
+                (`POST /auth/telebirr` on the telebirr mock, 0.13.3). Elsewhere the way in is the phone login once
+                `otpLogin` is true (B16c); until then a staging build on the mock has no sign-in
             topup: { type: boolean, description: "TOPUP_ENABLED (false in phase 1)" }
             paidBidding: { type: boolean, description: PAID_BIDDING_ENABLED }
             saferPlay:
@@ -4089,7 +4130,7 @@ components:
         handle:
           $ref: "#/components/schemas/TextRule"
           description: >-
-            The handle rule (B16 enforces it): 3–16 characters, Latin (A–Z, a–z) or Ethiopic letters, one script per
+            The handle rule (B16c enforces it): 3–16 characters, Latin (A–Z, a–z) or Ethiopic letters, one script per
             name, digits and `_`, starting with a letter, no run of 6 or more digits. The server also refuses a
             handle taken ignoring case or on its blocked list
         claimName:
@@ -4175,8 +4216,6 @@ components:
         pattern: { type: string }
 
     OtpVerifyResult:
-      x-implemented: false
-      x-task: B16
       description: "`POST /auth/otp/verify`, tagged by `result`"
       oneOf:
         - type: object

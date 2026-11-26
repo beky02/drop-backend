@@ -1,7 +1,8 @@
 # modules/auth
 
-telebirr auth-code login, ES256 access tokens, refresh rotation with reuse detection, and the consent gate.
-**Task:** B04 · **Status:** done. Import `app.modules.auth.interface` only.
+The phone login (B16: an SMS code), telebirr auth-code login, ES256 access tokens, refresh rotation with reuse
+detection, logout, and the consent gate. **Task:** B04, B16 · **Status:** done (sign-up and handles: B16c).
+Import `app.modules.auth.interface` only.
 
 | Route | What |
 |---|---|
@@ -12,7 +13,7 @@ telebirr auth-code login, ES256 access tokens, refresh rotation with reuse detec
   - `verify_access_token` pins `ES256`, the `kid`, the `typ`, the issuer and the audience (strict: a single string), and requires every claim.
   - Admin tokens (B05) use another audience and another key: see below.
   - Expiry uses the app clock (5 s leeway): token lifetimes are not auction logic.
-- **Refresh token:** 32 random bytes, base64url, sliding 7 days per token, and the session ends 30 days after login (`SESSION_MAX_AGE_S`). Only its sha256 is stored. Reuse is strict, with no grace window: clients must refresh single-flight (contract note).
+- **Refresh token:** 32 random bytes, base64url, sliding 30 days per token (`REFRESH_TOKEN_TTL_S`), and the session ends 90 days after login (`SESSION_MAX_AGE_S`; B16, O34). Only its sha256 is stored. Reuse is strict, with no grace window: clients must refresh single-flight (contract note).
 - **Reuse:** the revocation commits on its own; the audit row is written in a second transaction, so a busy audit lock can't undo it. `now` is read after the session and token locks (`FOR NO KEY UPDATE`).
 - **Dependencies** (`interface`):
   - `CurrentUserDep`: valid token, live session, `ACTIVE` user. Else 401, or 403 `FORBIDDEN`. Costs one small read on its own connection.
@@ -32,7 +33,7 @@ telebirr auth-code login, ES256 access tokens, refresh rotation with reuse detec
     `make admin-token ROLE=OPS`.
 - `OptionalUserDep` (B05): no Authorization header → `None`; a header that doesn't verify → 401. For public
   reads that add per-user fields (`isRegistered`).
-- Not here yet: rate limits on `/auth/*` (plan D5, with B06's limiter), logout / "sign out other sessions", accepting a previous JWT key during rotation.
+- Not here yet: "sign out other sessions" (B16c: support's revoke), accepting a previous JWT key during rotation.
 
 **B06 rate limits** (ADR-011): `POST /auth/telebirr` per client IP, then a per-process cap on telebirr exchanges
 in flight (`service.login(..., exchange_slot=)`: 503 + `Retry-After` before the call). `POST /auth/refresh` per
@@ -45,3 +46,31 @@ that are not revoked, are within `SESSION_MAX_AGE_S` of their login on the DB cl
 (`users.interface.active_user_ids`). One statement per batch, reads only. The live gateway binds each signed-in
 socket to its session and checks it at connect and every `GATEWAY_SESSION_RECHECK_S`: a WebSocket outlives its
 15-minute access token, and a refresh-token reuse must close it (4401).
+
+**B16, the phone login** (ADR-018 and its "As built"; contract 0.13.3) — `otp.py`, `otp_repo.py`, `hashing.py`:
+
+| Route | What |
+|---|---|
+| `POST /auth/otp/request {phone, channel, locale}` | 404 unless `Settings.otp_login_served` (on, and outside dev and test only with a real SMS provider: the sink lists what it got); `voice` → 409; per-IP and per-IPv6-site limits. One tx on the number's `otp_numbers` row (`FOR UPDATE`): locked → 429 `OTP_LOCKED`; a live code inside its resend wait → the same 202, nothing sent; the rolling caps (`core.otp`, `otp_sends`: per number and network, a per-number ceiling a network under its hourly floor passes) → 429; else a new code. `users` is never read. After the commit the SMS goes straight to `SmsPort`; a failure lifts the resend wait and answers 503: surely not sent → the code is void and uncounted; maybe sent (`SmsUnavailable.maybe_sent`) → it stays live and counted |
+| `POST /auth/otp/verify {phone, code}` + a UUIDv4 Idempotency-Key | Per-IP, per-IPv6-site and per-(number, network) limits (6 checks in 10 min, every answer counted). The number's row `FOR UPDATE NOWAIT` (a parallel check → 503 at once). The replay first (2 min: mint and revoke `REPLAYED`, or re-issue the sign-up token and void the first; the key with another code is 422 and a counted try), then the code (wrong → counted, the 3rd locks; right → the account's session, 403 for an account that isn't ACTIVE, or a sign-up token). Counts commit before the error is raised |
+| `POST /auth/logout {refreshToken}` | Per-IP limit. Session, then token: unused → `LOGOUT`; used → the family ends as reuse would (audited); unknown or revoked → 204 |
+
+- **Stored:** HMAC-SHA256 with `AUTH_HASH_SECRET` and a domain per use (`hashing.py`): the number (the row's key),
+  the code (bound to the number), the client network, the sign-up token and the two replay hashes. The plain code
+  exists only in the request, on its way to `SmsPort`. `signup_tokens.msisdn` is plain (sign-up makes the account
+  with it) and deleted at expiry.
+- **Lock order:** `otp_numbers` → {the first `auth_sessions` row | `signup_tokens`} → `users` (read, then the new
+  session's foreign-key KEY SHARE) → new `auth_sessions` → `refresh_tokens`. A refresh or logout of the old family
+  takes session → token, so a replay's revoke waits for it, never the reverse. `now` is read after each lock and
+  the replay window re-checked. **B16c:** an admin revoke takes `users` `FOR NO KEY UPDATE` (never `FOR UPDATE`)
+  before sessions; sign-up never locks `otp_numbers` after a token.
+- A replay that revokes writes `auth.otp_replay_revoked` to the audit log (its own transaction, after the commit).
+- **Sweep** (`interface.purge_expired_logins`, the worker's `purge_auth_secrets` every minute): expired replay
+  state, dead codes, rows with nothing live (wrong tries are kept a day), sends older than 24 h, spent tokens.
+- `start_session(conn, settings, user_id, now)` mints a session for both logins; `issue(...)` signs its access
+  token after the commit.
+- **ADR-018 Decision 1:** `POST /auth/telebirr` answers 404 where the mock's sign-in isn't served
+  (`Settings.mock_login_served`: dev and test only); `users.upsert_from_telebirr` matches on the open id only and
+  refuses (403) a number another account holds.
+- Logs: outcome codes and ids only; never the number, the code, a token, the sign-up token or the key
+  (`tests/integration/test_no_pii_in_logs.py::test_phone_login_logs_contain_no_pii`).

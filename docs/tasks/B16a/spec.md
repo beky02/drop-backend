@@ -1,7 +1,7 @@
 # B16a — Demo money
 
 **Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate. It is B16's former part 2.
-**Depends on:** B16
+**Depends on:** B16, B16c (its credit goes in B16c's sign-up transaction; B16's split, 26 Nov 2026)
 **Read first:** `docs/tasks/B16/spec.md` (history), `docs/v2-joint-plan.md` §5 (B16a); `app/modules/wallet`, migration 0001's
 TEST_CREDIT guard, ADR-010
 

@@ -5,8 +5,8 @@ Every value comes from the process's settings, except `flags.topup` and `flags.p
 the same for every caller (nothing personal, no time), so its ETag changes only when a setting or a flag does.
 
 Where the other flags come from (plan §6, conflict 5):
-- `otpLogin`: false until B16 serves the phone login (true would send the app to routes that answer 404).
-- `telebirrLogin`: `TELEBIRR_MODE=real` (phase 2): false in phase 1, while the dev mock serves today's app.
+- `otpLogin`: false until B16c serves sign-up (B16 serves the code, but a new number couldn't finish).
+- `telebirrLogin`: `TELEBIRR_MODE=real` (phase 2): false in phase 1; the mock's sign-in: dev and test only.
 - `saferPlay`: `SAFER_PLAY_ENABLED` (G2, off in phase 1).
 - `money.demo`: not production, the deployments where the database allows TEST_CREDIT (migration 0001).
 """

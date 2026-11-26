@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Final
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.eligibility import age_gate
@@ -22,6 +23,7 @@ from app.core.handles import handle_base, make_handle, suffix_range
 from app.core.limits import addis_date
 from app.core.phone import mask_msisdn, normalize_msisdn, public_phone_mask
 from app.modules.users import repo
+from app.shared.db import constraint_of
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
 from app.shared.ports import TelebirrIdentity
@@ -29,6 +31,7 @@ from app.shared.ports import TelebirrIdentity
 MAX_HANDLE_ATTEMPTS: Final = 25
 DISPLAY_NAME_MAX: Final = 200
 ACTIVE: Final = "ACTIVE"
+MSISDN_UNIQUE: Final = "users_msisdn_uq"  # migration 0014
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +40,15 @@ class UserRecord:
     handle: str
     consent_version: str | None
     created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Account:
+    """B16: the account holding a phone number (the phone login signs in to it, ADR-018 Decision 1)."""
+
+    id: uuid.UUID
+    status: str
+    consent_version: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,7 +70,7 @@ class Preferences:
 class Profile:
     user_id: uuid.UUID
     handle: str
-    display_name: str = field(repr=False)
+    display_name: str | None = field(repr=False)  # B16: None for an account made by phone (no KYC name)
     phone_masked: str
     kyc_level: int
     status: str
@@ -91,7 +103,9 @@ async def upsert_from_telebirr(
 
     - 401 `UNAUTHENTICATED` if telebirr's MSISDN isn't an Ethiopian mobile number;
     - 403 `AGE_RESTRICTED` per `core.eligibility.age_gate` (no row is created for a refused newcomer);
-    - 403 `FORBIDDEN` for a SUSPENDED or CLOSED account.
+    - 403 `FORBIDDEN` for a SUSPENDED or CLOSED account, or (B16, ADR-018 Decision 1) when telebirr's number
+      belongs to another account, e.g. one made by phone: a telebirr login matches on the open id only, never
+      on the number, and never takes or overwrites another account's number. Nothing is written.
 
     New users get a handle `Name_NN` (random NN; the range widens after collisions). KYC fields are
     refreshed on every login; the handle never changes.
@@ -106,6 +120,8 @@ async def upsert_from_telebirr(
 
     existing = await repo.find_by_open_id_for_update(conn, identity.open_id)
     if existing is None:
+        if await repo.find_by_msisdn(conn, msisdn) is not None:
+            raise _number_taken()
         base = handle_base(name)
         for attempt in range(MAX_HANDLE_ATTEMPTS):
             low, high = suffix_range(attempt)
@@ -126,14 +142,40 @@ async def upsert_from_telebirr(
             existing = await repo.find_by_open_id_for_update(conn, identity.open_id)
             if existing is not None:  # a concurrent first login won; fall through to the update path
                 break
+            if await repo.find_by_msisdn(conn, msisdn) is not None:  # an account took the number meanwhile
+                raise _number_taken()
         else:  # pragma: no cover - 25 collisions across 2-6 digit ranges
             raise RuntimeError("could not allocate a unique handle")
     if existing.status != ACTIVE:
         raise ProblemError(ErrorCode.FORBIDDEN, 403, "account is not active")
-    await repo.update_kyc(
-        conn, existing.id, msisdn=msisdn, display_name=name, kyc_level=identity.kyc_level, dob=identity.dob
-    )
+    holder = await repo.find_by_msisdn(conn, msisdn)
+    if holder is not None and holder.id != existing.id:
+        raise _number_taken()
+    try:
+        await repo.update_kyc(
+            conn,
+            existing.id,
+            msisdn=msisdn,
+            display_name=name,
+            kyc_level=identity.kyc_level,
+            dob=identity.dob,
+        )
+    except IntegrityError as exc:  # another account took the number between the check and the update
+        if constraint_of(exc) == MSISDN_UNIQUE:
+            raise _number_taken() from None
+        raise
     return UserRecord(existing.id, existing.handle, existing.consent_version, created=False)
+
+
+def _number_taken() -> ProblemError:
+    """B16 (ADR-018 D1, until the telebirr link is decided after the demo): another account's number."""
+    return ProblemError(ErrorCode.FORBIDDEN, 403, "this phone number belongs to another account")
+
+
+async def account_for_msisdn(conn: AsyncConnection, msisdn: str) -> Account | None:
+    """B16: the account holding `msisdn` (E.164), however it was made: the phone login signs in to it."""
+    row = await repo.find_by_msisdn(conn, msisdn)
+    return None if row is None else Account(row.id, row.status, row.consent_version)
 
 
 async def auth_state(conn: AsyncConnection, user_id: uuid.UUID) -> AuthState | None:

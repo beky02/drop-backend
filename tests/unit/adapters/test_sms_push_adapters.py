@@ -49,11 +49,20 @@ def _down(request: httpx.Request) -> httpx.Response:
     raise httpx.ConnectError(f"cannot reach {NUMBER}")
 
 
-@pytest.mark.parametrize("handler", [_refused, _not_json, _down])
-async def test_sink_failures_are_sms_unavailable_without_pii(handler: object) -> None:
+def _read_timeout(request: httpx.Request) -> httpx.Response:
+    raise httpx.ReadTimeout(f"no answer for {NUMBER}")
+
+
+@pytest.mark.parametrize(
+    ("handler", "maybe_sent"),
+    [(_refused, False), (_not_json, True), (_down, False), (_read_timeout, True)],
+)
+async def test_sink_failures_are_sms_unavailable_without_pii(handler: object, maybe_sent: bool) -> None:
+    """B16 (security review MINOR 2): `maybe_sent` says whether the sink may have taken it anyway."""
     sms = SinkSms("http://sink", timeout_s=1.0, transport=_failing(handler))
     with pytest.raises(SmsUnavailable) as caught:
         await sms.send_sms(NUMBER, TEXT, purpose="REMINDER_15M", locale="en")
+    assert caught.value.maybe_sent is maybe_sent
     assert NUMBER not in str(caught.value) and TEXT not in str(caught.value)
     assert caught.value.__cause__ is None or NUMBER not in str(caught.value.__cause__)
     await sms.aclose()
@@ -62,8 +71,9 @@ async def test_sink_failures_are_sms_unavailable_without_pii(handler: object) ->
 async def test_gateway_placeholder_fails_closed() -> None:
     gateway = GatewaySms()
     assert isinstance(gateway, SmsPort)
-    with pytest.raises(SmsUnavailable, match="no SMS gateway"):
+    with pytest.raises(SmsUnavailable, match="no SMS gateway") as caught:
         await gateway.send_sms(NUMBER, TEXT, purpose="RESULT_WON", locale="am")
+    assert caught.value.maybe_sent is False  # surely not sent: a login code is voided
     await gateway.aclose()
 
 

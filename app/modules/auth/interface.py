@@ -19,6 +19,7 @@ from app.modules.auth.deps import (
     current_user,
     optional_user,
 )
+from app.modules.auth.otp import purge_expired as purge_expired_logins
 from app.modules.auth.sessions import live_sessions
 from app.modules.auth.tokens import (
     AccessClaims,
@@ -45,6 +46,7 @@ __all__ = [
     "live_sessions",
     "load_jwt_keys",
     "optional_user",
+    "purge_expired_logins",
     "require_admin_roles",
     "verify_access_token",
     "verify_admin_token",
