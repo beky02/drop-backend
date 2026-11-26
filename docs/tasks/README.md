@@ -24,21 +24,21 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 26 Nov 2026, main `747b297`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
+Updated 26 Nov 2026, main `abbbabd`. Order from the [V2 joint plan](../v2-joint-plan.md) §5.
 
-- **In flight:** [B13b](B13b/spec.md) — finished, `make gate` green; waits for your merge word (MAJOR 3 and 5 open,
-  criterion 3 not met on a bid-path diff: BACKLOG §3), so chain mode doesn't merge it.
-- **Next:** [B18a](B18a/spec.md) — paid bids only (018), contract 0.13.2 (M, ~2 h + gates, an estimate from its six
-  criteria). Demo blocker; after B13b's merge, the first task on `make gate` with perf (bid path).
+- **In flight:** [B18a](B18a/spec.md) — planning (scoped: L, ~3 h + gates; a split into B18a / B18b proposed for
+  the plan gate).
+- **Next:** B18b (if you split B18a) — lock `FREE_TOKENS_ENABLED` (D1, migration 0013), void granted tokens (D2),
+  delete the token code (D4), ADR-009, rule 9 (M, ~1.5 h + gates). Demo: rule 9's wording is owed before it.
 - **Then:** M1 [B16](B16/spec.md) phone login (after B17a) → [B16a](B16a/spec.md) → [B16b](B16b/spec.md); M2
   [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md), one at a time.
 - **Alongside, own session:** [B17a](B17a/spec.md) — ADR-018–021, ADR-016 and ADR-013, `docs/decisions/` only: no file
   shared with B18a (B18a amends ADR-009, not in B17a's list). Blocks B16 and B26. Never two gate runs at once.
-- **Your asks:** B13b: merge as is, or widen the perf paths / cut the route rule first? B18a's D1–D4; start B17a;
-  CLAUDE.md's wording (rules 5, 9 with B18a, 11) and project-lead.md's gate prose; AfroMessage → B16b; O13 → B16.
+- **Your asks:** B18a's split, D1–D4 and rule 9's text; B13b MINOR 9 (how perf numbers gate a chain-mode merge)
+  before B18a merges; start B17a; CLAUDE.md rules 5, 11 and project-lead.md's gate prose; AfroMessage → B16b; O13 → B16.
 - **Owed before launch:** BACKLOG §3 — the demo: one full `make verify` after B18 and B13b (your word), CLAUDE.md's
   wording; the pilot: B18's HTTP perf A/B, B21's knee; B09l perf before paid bidding; B12's chaos, runbooks, load at
-  size, 200 bids/s; safer play before real money; B16 D1/D4; B13b's gate calls at its merge.
+  size, 200 bids/s; safer play before real money; B16 D1/D4; B13b's MAJOR 3/5 before a bid-transaction diff with no perf path.
 - **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's V5 / V5a → B21 / B26, V14 → B25's and B26's
   admin-create patches; Ethio Telecom and telebirr → the parked phase-2 tasks, and safer play (P5).
 
