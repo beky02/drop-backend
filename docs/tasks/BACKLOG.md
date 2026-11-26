@@ -31,6 +31,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   the same reviewer (all closed); the re-read added n1 MINOR, n2 NIT. Not re-read: `ef76fc2` (n1: a decorator
   registers on its object whatever the method; n2: only a registration's order is code); `make gate` green on
   `ef76fc2`. The same re-read closed B13d's `07df797` (n1, n2), so B13d's row is gone; its two NITs left: §4 B13f
+- [ ] **B16c** — reviews on `98ea306`: contract-keeper 0 BLOCKER, 1 MAJOR, 4 MINOR, 6 NIT; security-privacy 0, 0,
+  3 MINOR, 3 NIT; concurrency-clock 0, 0, 5 MINOR, 3 NIT. Fixes `3178226` (contract-keeper's) and `619ced9` (the
+  rest, with the owner's 5-digit cap), none re-read by a reviewer; `make gate` on `3e462e8`: 1,898 of 1,901 slow
+  tests passed first time, the 2 failures (B16c's config test, B18a's stale result test) and bandit fixed in
+  `2f198ab` and re-run green. Merged `4140155`. No BLOCKER or MAJOR open; security MINOR 2's sealing, MINOR 3 and
+  NIT 1 left as rows (§3, §4)
 
 ## 2. Waiting on someone outside this repo
 
@@ -44,9 +50,16 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   (the owner, O20: "we will add if Ethio Telecom asked us") — plan O20 — decides P5 (§3) and request 015
 - [ ] drop-frontend syncs contract 0.13.3: verify's Idempotency-Key a random UUIDv4 (422 otherwise), sessions slide
   30 days with a 90-day cap, `locale` defaults to `en`, `/auth/otp/*` answer 404 where the phone login isn't
-  served, `POST /auth/telebirr` answers 404 for the mock outside dev and test, `flags.otpLogin` false until B16c
-  (told by /pm, 26 Nov 2026) — B16 report Follow-ups, CHANGELOG 0.13.3 — before its phone sign-in calls the served
-  routes
+  served, `POST /auth/telebirr` answers 404 for the mock outside dev and test, `flags.otpLogin` false (true from
+  0.13.4: the row below) (told by /pm, 26 Nov 2026) — B16 report Follow-ups, CHANGELOG 0.13.3 — before its phone
+  sign-in calls the served routes
+- [ ] drop-frontend syncs contract 0.13.4: sign-up served (its Idempotency-Key a random UUIDv4, 422 otherwise; the
+  15-minute replay; 503 for the same token in flight; 404 where the phone login isn't served), `flags.otpLogin`
+  true in dev and test, the handle rule's reasons in order, at most 5 digits and only assigned Ethiopic letters in
+  `handle.pattern` (and `claimName`'s letters), `/handles/check` and `/handles/suggest` with a `Signup-Token`
+  header or a session (403 for a suspended or closed account), suggestions a Latin word + `_` + 2–4 digits, no demo
+  credit at sign-up until B16a (balance 0); a staging build on the telebirr mock has no sign-in until B16b (told by
+  /pm, 27 Nov 2026) — B16c report Follow-ups, CHANGELOG 0.13.4 — before its phone sign-up calls the served routes
 
 ## 3. Owed runs and the owner's reviews
 
@@ -128,16 +141,29 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   bound to its request) change O10 or ADR-018 D3 — ADR-018 "As built" 3, B16 report Follow-ups — before real money
 - [ ] The OTP SMS text in Amharic and Afaan Oromo (`app/core/otp.py`), for the owner and drop-frontend to check —
   B16 report Follow-ups — before a non-English code SMS goes out through B16b
+- [ ] B16c: `make perf AB=main` on the 6 HTTP perf tests, **owed at the owner's word** (26 Nov 2026): only
+  `app/entrypoints/api.py`'s version string changed (0.13.4); nothing under bids, registrations, lifecycle, live or
+  `ratelimit.py`. `make gate` ran without it (PERF=0). ~10 min on AC power, alone on the machine; run on `main` with
+  `make perf AB=5af0b63` (main before B16c's merge `4140155`), or inside B16's owed run if that runs after this
+  merge (`AB=823d7aa` then spans B16 and B16c) — before the demo at the latest
+- [ ] The owner's call on impersonation: reserved names (`DROP_Support`, `Telebirr`, `Admin`, `Official`) refused at
+  sign-up and rename, apart from O13's blocked words (empty for the demo, B16c D1), and look-alike handles
+  (`SeIam_42` beside `Selam_42`: a skeleton column and index, a migration) — B16c security-privacy NIT 1 — before
+  launch; B16d's plan gate takes the reserved list if the owner gives it now (its D1)
 
 ## 4. Follow-ups by the task that should take them
 
 drop-frontend's contract requests (`../drop-frontend/docs/contract-requests/`) go to the task the V2 joint plan
 names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
-### B16c
+### B16a
 
-The spec ([B16c](B16c/spec.md)) takes B16's Follow-ups (the account half) and the sign-up halves of B16's rows (the
-replay state, the UUIDv4 key).
+- [ ] The demo credit goes into `app/modules/auth/signup.py`'s transaction between the token's use and the audit
+  rows (B16c plan §3.3, steps 6–7), a sign-up replay credits nothing again; the `x-pending` (B16a) on
+  `POST /auth/signup` comes off with its CHANGELOG line — B16c contract-keeper MAJOR 1 — B16a
+- [ ] The contract version out of `app/entrypoints/api.py` (`version="0.13.4"`), so a contract bump selects no HTTP
+  perf test (B16c's did, for one string) — B16c concurrency-clock MINOR 5, report Follow-ups — B16a's plan gate (it
+  bumps the contract next, before B16d), else B16d's (its spec names it)
 
 ### B16b
 
@@ -150,8 +176,17 @@ replay state, the UUIDv4 key).
 - [ ] A global hourly SMS budget (all numbers, all networks) before a paid provider sends — ADR-018 "As built" 3 —
   B16b, before the first paid send
 - [ ] Outside dev and test the phone login is served only with a real SMS provider (`otp_login_served`, the owner,
-  26 Nov 2026): a staging or hosted phone demo waits for B16b and B16c — B16 security-privacy MAJOR 2 — B16b's
-  spec names it under Blocks
+  26 Nov 2026): a staging or hosted phone demo waits for B16b and B16d (support's revoke first: ADR-018
+  Consequences, the M1 order; B16c is done) — B16 security-privacy MAJOR 2 — B16b's spec names it under Blocks
+- [ ] The public ingress allowlist (`infra/deploy/nginx/templates/drop-public.conf.template`, deny by default)
+  lists none of the phone login's paths: `/v1/auth/otp/*`, `/v1/auth/logout`, `/v1/auth/signup`, `/v1/handles/*`
+  (`/v1/me/handle` is under `/v1/me/`), with its ingress tests — B16c security-privacy MINOR 3, plan §8 — before
+  any hosted phone login (B16b)
+
+### B16d
+
+The spec ([B16d](B16d/spec.md)) takes B16c's plan §4 (the rename, support's revoke) and the rest of B16c's criteria
+4, 5, 6 and 8.
 
 ### B13f
 
@@ -168,8 +203,8 @@ The spec ([B13f](B13f/spec.md)) takes B13e's Follow-up 1 (criteria 3 and 4, D2 =
   block's statement is unread; `LEFT JOIN {t}` and `WHERE … FROM {t}` fragments aren't read as SQL; none in the
   tree today — B13e report Follow-ups 3 — the table rule's SQL reading
 - [ ] Method-level reach for a class: `ApiRig` is one symbol, so any `tests/_api.py` name reaches ~1,389 slow tests
-  (the `api` fixture alone 404) — B13e report Follow-ups 2 — only if B16c's, B16a's or B19's gate shows a
-  `tests/_api.py` change at near-full reach
+  (the `api` fixture alone 404) — B13e report Follow-ups 2 — only if B16a's or B19's gate shows a `tests/_api.py`
+  change at near-full reach (B16c changed no `tests/_api.py`)
 - [ ] The walk's named gaps (the docstring's "Not seen"): `setattr` on another module (`tests/_deadlines.py`'s
   wraps, only under `DROP_MEASURE_DEADLINES=1`), names through computed strings or `getattr`, a pytest hook inside
   a conditional block; none misses a test today — B13e report Follow-ups 4 — when one does
@@ -262,8 +297,9 @@ The spec ([B13f](B13f/spec.md)) takes B13e's Follow-up 1 (criteria 3 and 4, D2 =
 
 ### B12b
 
-- [ ] The rate-limit work covers the OTP routes too (`/auth/otp/request`, `/auth/otp/verify`, `/auth/signup`),
-  next to B16's own per-number and per-IP caps — plan §5 — take after B16 merges
+- [ ] The rate-limit work covers the OTP routes too (`/auth/otp/request`, `/auth/otp/verify`, `/auth/signup`,
+  `/handles/check`, `/handles/suggest`), next to B16's own per-number and per-IP caps — plan §5 — take after B16
+  merges
 - [ ] The claim's `{contactPhone}` request hash in `idempotency_keys` (append-only, since B10): an HMAC with a server
   secret, so the key table can't be matched against phone numbers — B17 security-privacy (left, pre-existing)
 - [ ] CORS headers on the ingress's own answers (400, 403, 404, 413, 429): an exact `map $http_origin` from the same
@@ -301,8 +337,13 @@ The spec ([B13f](B13f/spec.md)) takes B13e's Follow-up 1 (criteria 3 and 4, D2 =
   the `free_tokens` table and `bids.paid_with = 'FREE_TOKEN'` stay as history
 - [ ] `make board` shows a branch with a draft `report.md` as "finished: the owner's merge is next":
   `tools/board.py:211` counts any `report.md`. B16's said "DRAFT" and its Gates "(filled in" before its gate (26 Nov
-  2026); B16c's does today (Status `GATE_STATUS`, Gates `GATES`, its gate not run). A report whose Status says DRAFT
-  or whose Gates section is still a placeholder counts as in progress — B13d's close, B13e report Follow-ups 5
-  (/pm) — `tools/board.py`, with the next task that changes it
+  2026); B16c's did too before its gate (Status `GATE_STATUS`, Gates `GATES`, 27 Nov 2026). A report whose Status
+  says DRAFT or whose Gates section is still a placeholder counts as in progress — B13d's close, B13e report
+  Follow-ups 5 (/pm) — `tools/board.py`, with the next task that changes it
+- [ ] Seal the sign-up token's number: AES-GCM with a key derived from the token (HKDF, no new secret), a `bytea`
+  column on `signup_tokens` (migration 0015), so the table holds no plain number while a token lives (≤ 15 min,
+  NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
+- [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
+  skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
 - [ ] Six specs' Gates still say `make verify` (B16a, B16b, B19, B20, B25, B26): read as `make gate` (B13b; the
   full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's scope
