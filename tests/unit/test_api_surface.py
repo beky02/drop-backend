@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 import structlog
+import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -25,6 +27,9 @@ from app.shared.db import create_engine
 from app.shared.logging import WebSocketRequestLineFilter
 from tests._keys import APP_ID, KeySet, mock_telebirr
 
+CONTRACT_VERSION = yaml.safe_load(
+    (Path(__file__).resolve().parents[2] / "contracts" / "openapi.yaml").read_text(encoding="utf-8")
+)["info"]["version"]
 ADMIN_SPELLINGS = (
     "/v1/admin",
     "/v1/admin/drops",
@@ -117,7 +122,8 @@ def test_a_process_logs_the_surface_it_serves(telebirr_keys: KeySet, surface: st
     with structlog.testing.capture_logs() as logs, TestClient(app):  # the app set logging up: capture now
         pass
     started = [line for line in logs if line["event"] == "api_started"]
-    assert [(line["surface"], line["version"]) for line in started] == [(surface, "0.13.1")]
+    assert [(line["surface"], line["version"]) for line in started] == [(surface, app.version)]
+    assert app.version == CONTRACT_VERSION  # held to the contract (test_contract_valid checks the same)
 
 
 def test_the_api_drops_uvicorns_websocket_request_lines(telebirr_keys: KeySet) -> None:

@@ -62,7 +62,9 @@ async def test_flags_on_switches_the_other_three(clean_db: DbUrls, migrator_engi
     assert set(FLAG_KEYS) == {"TOPUP_ENABLED", "PAID_BIDDING_ENABLED", "PRIZE_FULFILLMENT_ENABLED"}
     await set_test_flags(clean_db, **dict.fromkeys(FLAG_KEYS, True))
     async with migrator_engine.connect() as conn:
-        rows = dict((await conn.execute(text("SELECT key, enabled FROM feature_flags"))).all())
+        rows: dict[str, bool] = {
+            str(k): bool(e) for k, e in await conn.execute(text("SELECT key, enabled FROM feature_flags"))
+        }
     assert rows == {**dict.fromkeys(FLAG_KEYS, True), LOCKED_OFF: False}
 
 
