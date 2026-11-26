@@ -1,11 +1,15 @@
-"""B13b criteria 1 and 4: `make gate`'s selection is a pure function of the changed paths and the tree.
+"""B13b criteria 1 and 4, B13d criteria 1 and 3: `make gate`'s selection is a pure function of the changed
+paths and the tree.
 
-A small fake tree: two modules (`bids` uses `wallet` through its interface), a shared file, an entrypoint,
-test helpers, a conftest that hands out a fixture, a router, and the slow and perf tests that use them."""
+A small fake tree: modules (`bids` uses `wallet` through its interface; `users`, `flags`), a shared file, an
+entrypoint, test helpers, a conftest that hands out a fixture, a router, an applied migration with a trigger
+function, and the slow and perf tests that use them."""
 
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Mapping
+from pathlib import Path
 
 import pytest
 
@@ -52,6 +56,17 @@ IMPORTS: Mapping[str, frozenset[str]] = {
         "app.entrypoints.gateway": {"app.modules.live.hub"},
         "app.modules.live.hub": set(),
         "tools.dev_flags": set(),
+        # B13d
+        "app.modules.users.interface": {"app.modules.users.repo"},
+        "app.modules.users.repo": set(),
+        "app.modules.flags.interface": {"app.modules.flags.service"},
+        "app.modules.flags.service": set(),
+        "tests.integration.test_users": {"app.modules.users.interface"},
+        "tests.integration.test_flags": {"app.modules.flags.interface"},
+        "tests.integration.test_migrations": {"tests._db"},
+        "tests.integration.test_db_roles": {"tests._db"},
+        "tests.integration.test_guards": set(),
+        "tests.integration.test_seeded": {"tests._db"},
     }.items()
 }
 SLOW = {
@@ -69,6 +84,12 @@ SLOW = {
     "tests/ingress/test_ingress.py": 1,
     "tests/meta/test_gates.py": 1,
     "tests/concurrency/test_perf.py": 1,
+    "tests/integration/test_users.py": 2,
+    "tests/integration/test_flags.py": 1,
+    "tests/integration/test_migrations.py": 3,
+    "tests/integration/test_db_roles.py": 2,
+    "tests/integration/test_guards.py": 1,
+    "tests/integration/test_seeded.py": 1,
 }
 PERF = (
     "tests/concurrency/test_perf.py::test_bid_p95",
@@ -85,7 +106,11 @@ SOURCES = {
         '    return await api.client.post(f"/v1/drops/{drop_id}/bids")\n'
     ),
     "tests/_api.py": 'async def api():\n    yield 1\n\nclass ApiRig:\n    path = "/v1/me"\n',
-    "tests/_db.py": "def clean_db():\n    return 1\n",
+    "tests/_db.py": (
+        "def clean_db():\n    return 1\n\n"
+        "def alembic_config(url):\n    return url\n\n"
+        'async def insert_user(conn):\n    await conn.execute("INSERT INTO users (id) VALUES (1)")\n'
+    ),
     "app/modules/bids/router.py": (
         "from fastapi import APIRouter\n"
         'router = APIRouter(tags=["bids"])\n\n'
@@ -105,8 +130,55 @@ SOURCES = {
     "tests/integration/test_fixture_only.py": "async def test_a(clean_db):\n    pass\n",
     "tests/concurrency/test_perf.py": "from tests._bidders import post_bid\n",
     "tests/concurrency/test_fanout.py": 'GATEWAY = "app.entrypoints.gateway:app"  # uvicorn runs it\n',
+    # B13d: the SQL the code and the tests hold, and an applied migration
+    "app/modules/users/repo.py": 'ROW = "SELECT id FROM users WHERE id = :id"\n',
+    "app/modules/wallet/repo.py": (
+        '"""Prose isn\'t SQL: this module never reads FROM users."""\n'
+        'DEBIT = "UPDATE wallets SET balance_santim = balance_santim - :amount"\n'
+    ),
+    "app/modules/bids/service.py": 'PLACE = "INSERT INTO bids (id) VALUES (:id)"\n',
+    "app/modules/flags/service.py": "READ = \"SELECT enabled FROM feature_flags WHERE key = 'X'\"\n",
+    "tests/integration/test_migrations.py": "from tests._db import alembic_config\n",
+    "tests/integration/test_guards.py": (
+        'async def test_a(conn):\n    await conn.execute("INSERT INTO users (id) VALUES (1)")\n'
+    ),
+    "tests/integration/test_seeded.py": (
+        "from tests._db import insert_user\n\nasync def test_a(conn):\n    await insert_user(conn)\n"
+    ),
+    "migrations/versions/0001_initial.py": '''"""Initial. Prose: DROP TABLE drops is not read."""
+from alembic import op
+
+APPEND_ONLY = ("bids",)
+UPGRADE = (
+    "CREATE TABLE users (id uuid PRIMARY KEY)",
+    "CREATE TABLE wallets (user_id uuid REFERENCES users)",
+    "CREATE TABLE bids (id uuid PRIMARY KEY, user_id uuid REFERENCES users)",
+    "CREATE TABLE feature_flags (key text PRIMARY KEY, enabled boolean NOT NULL)",
+    """
+    CREATE FUNCTION require_feature_flag() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      PERFORM 1 FROM public.feature_flags f WHERE f.key = TG_ARGV[0] AND f.enabled;
+      RETURN NEW;
+    END $$
+    """,
+    "CREATE TRIGGER bids_paid_flag BEFORE INSERT ON bids FOR EACH ROW "
+    "EXECUTE FUNCTION require_feature_flag('PAID_BIDDING_ENABLED')",
+    *(
+        f"CREATE TRIGGER {t}_append_only BEFORE UPDATE OR DELETE ON {t} "
+        "FOR EACH ROW EXECUTE FUNCTION forbid_mutation()"
+        for t in APPEND_ONLY
+    ),
+)
+
+
+def upgrade() -> None:
+    for stmt in UPGRADE:
+        op.execute(stmt)
+''',
 }
 TREE = s.Tree(imports=IMPORTS, slow=SLOW, perf=PERF, sources=SOURCES)
+MIGRATION_TESTS = {"tests/integration/test_migrations.py", "tests/integration/test_db_roles.py"}
+NEW = "migrations/versions/0002_new.py"
 
 
 def pick(*changed: str, tree: s.Tree = TREE, **kwargs: object) -> s.Selection:
@@ -158,12 +230,15 @@ def test_entrypoint_file_selects_its_direct_importers() -> None:
 
 
 def test_shared_ground_selects_every_slow_test() -> None:
+    """B13d: `migrations/` left the list; `migrations/env.py` and `alembic.ini` joined it."""
     for path in (
         "tests/conftest.py",
         "pyproject.toml",
         "uv.lock",
-        "migrations/versions/0013_x.py",
         "docker-compose.yml",
+        "docker-compose.test.yml",
+        "migrations/env.py",
+        "alembic.ini",
     ):
         chosen = pick(path, "docs/x.md")
         assert chosen.full == [f"{path}: shared ground (every slow test)"], path
@@ -282,7 +357,7 @@ def test_not_code_and_extra_are_printed() -> None:
 
 def test_describe_names_every_file_and_why() -> None:
     shown = s.describe(pick("app/modules/wallet/service.py"), TREE)
-    assert "slow tests: 3 of 14 files, 6 tests" in shown
+    assert "slow tests: 3 of 20 files, 6 of 35 tests" in shown
     assert "tests/integration/test_bids.py  [2]" in shown
     assert "through app.modules.bids.interface" in shown
     assert "perf: no perf path changed" in shown
@@ -391,3 +466,334 @@ def test_module_names() -> None:
     assert s.app_module("app.shared.config") is None
     assert s.is_helper("tests._api") and s.is_helper("tests.concurrency._flood_client")
     assert not s.is_helper("tests.integration.test_x") and not s.is_helper("tests.__init__")
+
+
+# ---------------------------------------------------------------- B13d: a new migration
+def new_migration(source: str, *more: str, path: str = NEW) -> s.Selection:
+    """A diff that adds the migration `source` at `path` (and changes `more`)."""
+    tree = s.Tree(imports=IMPORTS, slow=SLOW, perf=PERF, sources={**SOURCES, path: source})
+    return s.select([path, *more], tree, added=[path])
+
+
+ALTER_USERS = '''"""Adds a nickname. Prose isn't read: ALTER TABLE wallets, FROM bids."""
+from alembic import op
+
+
+def upgrade() -> None:
+    op.execute("ALTER TABLE users ADD COLUMN nickname text")  # a comment: UPDATE wallets
+'''
+
+
+def test_new_migration_selects_its_tables_code_and_tests() -> None:
+    """Criterion 1: altering `users` runs the migration tests, the users module's slow tests, and the tests
+    that name `users` in their SQL (their own, or a helper's they call: D5), and no other module's."""
+    chosen = new_migration(ALTER_USERS)
+    assert chosen.full == []
+    assert set(chosen.files) == {
+        *MIGRATION_TESTS,
+        "tests/integration/test_users.py",
+        "tests/integration/test_guards.py",
+        "tests/integration/test_seeded.py",
+    }
+    assert chosen.files["tests/integration/test_users.py"] == [
+        f"{NEW}: users → app/modules/users/: imports app.modules.users.interface"
+    ]
+    assert chosen.files["tests/integration/test_guards.py"] == [f"{NEW}: names table users"]
+    assert chosen.files["tests/integration/test_seeded.py"] == [
+        f"{NEW}: names table users through tests._db.insert_user"
+    ]
+    assert chosen.migrations[NEW] == ["touches users", "  named by app/modules/users/ (users)"]
+
+
+def test_new_migration_selects_the_migration_tests() -> None:
+    """`MIGRATION_TESTS` by name, and every slow test file that runs the migrations (`alembic_config`)."""
+    chosen = new_migration(ALTER_USERS)
+    assert s.migration_tests(TREE) == sorted(MIGRATION_TESTS)
+    for test in MIGRATION_TESTS:
+        assert chosen.files[test] == [f"{NEW}: a migration test"]
+
+
+def test_a_new_table_nothing_names_runs_the_migration_tests() -> None:
+    source = (
+        "import sqlalchemy as sa\nfrom alembic import op\n\n\ndef upgrade() -> None:\n"
+        '    op.create_table("otp_codes", sa.Column("id", sa.Uuid(), primary_key=True))\n'
+    )
+    chosen = new_migration(source)
+    assert chosen.full == [] and set(chosen.files) == MIGRATION_TESTS
+    assert chosen.migrations[NEW] == ["touches otp_codes"]
+
+
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        (
+            'def upgrade() -> None:\n    op.execute("CREATE EXTENSION IF NOT EXISTS pgcrypto")\n',
+            "names no table a migration creates: every slow test",
+        ),
+        (
+            "from migrations.names import TABLES\n\n"
+            'GRANTS = [f"GRANT SELECT ON {t} TO drop_readonly" for t in TABLES]\n',
+            "a table name it can't tell (ON {…}): every slow test",
+        ),
+        (
+            'def upgrade(table: str) -> None:\n    op.execute(f"ALTER TABLE {table} ADD COLUMN x int")\n',
+            "a table name it can't tell (ALTER TABLE {…}): every slow test",
+        ),
+        (
+            "import sqlalchemy as sa\n\n\ndef upgrade() -> None:\n"
+            '    op.add_column("nowhere", sa.Column("x", sa.Text()))\n',
+            "a table name it can't tell (op.add_column(…) names no table a migration creates): "
+            "every slow test",
+        ),
+    ],
+)
+def test_new_migration_it_cant_read_runs_every_slow_test(source: str, reason: str) -> None:
+    chosen = new_migration(source)
+    assert chosen.full == [f"{NEW}: {reason}"]
+
+
+def test_applied_migration_runs_every_slow_test() -> None:
+    """A migration that exists at the base (not in `added`): edited, deleted or renamed. `select` without
+    `added` treats every changed migration so, so nothing narrows by accident."""
+    applied = "migrations/versions/0001_initial.py"
+    assert pick(applied, added=[NEW]).full == [
+        f"{applied}: a migration already on the base (edited, deleted or renamed): every slow test"
+    ]
+    assert pick(NEW).full == [
+        f"{NEW}: a migration already on the base (edited, deleted or renamed): every slow test"
+    ]
+
+
+def test_other_migrations_files_select_nothing() -> None:
+    chosen = pick("migrations/script.py.mako", "migrations/README")
+    assert (chosen.full, chosen.files) == ([], {})
+    assert chosen.nothing == ["migrations/README", "migrations/script.py.mako"]
+
+
+def test_migration_tables_reads_sql_not_prose() -> None:
+    known = {"users", "wallets", "bids", "drops"}
+    source = (
+        '"""ALTER TABLE wallets in the docstring."""\n'
+        "def upgrade() -> None:\n"
+        '    """INSERT INTO bids in a function\'s docstring."""\n'
+        '    op.execute("UPDATE public.users SET x = 1 FROM drops d WHERE d.id = users.drop_id")'
+        "  # DELETE FROM bids\n"
+        '    op.execute("TRUNCATE notes, users")\n'
+    )
+    read = s.migration_tables(source, known)
+    assert read.tables == {"users", "drops"} and read.unread == ()
+
+
+def test_migration_tables_computed_names() -> None:
+    """`ON {t}` is the string constants `t` is bound to in the file: a tuple, a dict, a loop, a join."""
+    known = {"users", "wallets", "bids", "drops", "feature_flags"}
+    source = (
+        'APPEND_ONLY = ("bids",)\n'
+        'READ = {"wallets": "id, balance_santim"}\n'
+        'MORE = APPEND_ONLY + ("drops",)\n'
+        "UPGRADE = (\n"
+        '    *(f"REVOKE ALL ON {t} FROM PUBLIC" for t in MORE),\n'
+        '    *(f"GRANT SELECT ({cols}) ON {table} TO drop_readonly" for table, cols in READ.items()),\n'
+        "    f\"TRUNCATE {', '.join(('users',))}\",\n"
+        "    \"SELECT 1 FROM public.\" + 'feature_flags',\n"
+        ")\n"
+    )
+    read = s.migration_tables(source, known)
+    assert read.tables == {"bids", "drops", "wallets", "users", "feature_flags"} and read.unread == ()
+
+
+def test_migration_tables_op_helpers() -> None:
+    known = {"users", "wallets"}
+    source = (
+        "import sqlalchemy as sa\nfrom alembic import op\n\nTABLE = 'wallets'\n\n\ndef upgrade() -> None:\n"
+        '    op.add_column("users", sa.Column("nickname", sa.Text()))\n'
+        '    op.create_index("wallets_idx", TABLE, ["user_id"])\n'
+        "    conn = op.get_bind()\n"
+    )
+    assert s.migration_tables(source, known).tables == {"users", "wallets"}
+
+
+def test_known_tables_include_created_and_renamed() -> None:
+    tree = s.Tree(
+        imports={},
+        slow={},
+        perf=(),
+        sources={
+            **SOURCES,
+            NEW: (
+                'X = ("ALTER TABLE bids RENAME TO offers",)\n'
+                'def upgrade() -> None:\n    op.rename_table("wallets", "purses")\n'
+            ),
+            "app/x.py": 'Q = "CREATE TABLE not_a_migration (id int)"\n',
+        },
+    )
+    assert s.known_tables(tree) == {"users", "wallets", "bids", "feature_flags", "offers", "purses"}
+
+
+def test_trigger_links() -> None:
+    """0001's trigger on `bids` runs `require_feature_flag()`, whose body reads `feature_flags`. A `{t}`
+    trigger table resolves too (`forbid_mutation` reads no table, so it links nothing)."""
+    links, guards = s.trigger_links(TREE)
+    assert links == {"feature_flags": {"bids"}}
+    assert guards == {"require_feature_flag": {"bids"}, "forbid_mutation": {"bids"}}
+
+
+def test_a_trigger_link_selects_the_guarded_tables_code_and_perf() -> None:
+    """B13d's risk: a migration on `feature_flags` changes what a bid does (the trigger on `bids` reads it),
+    so it runs bids' slow tests; and both tables are the bid transaction's, so every perf test (D2)."""
+    source = (
+        "def upgrade() -> None:\n"
+        "    op.execute(\"UPDATE feature_flags SET enabled = false WHERE key = 'X'\")\n"
+    )
+    chosen = new_migration(source)
+    assert chosen.migrations[NEW] == [
+        "touches feature_flags",
+        "  + bids (a trigger on it reads feature_flags)",
+        "  named by app/modules/bids/ (bids)",
+        "  named by app/modules/flags/ (feature_flags)",
+    ]
+    assert chosen.files["tests/integration/test_flags.py"] == [
+        f"{NEW}: feature_flags → app/modules/flags/: imports app.modules.flags.interface"
+    ]
+    assert chosen.files["tests/integration/test_bids.py"] == [
+        f"{NEW}: bids → app/modules/bids/: imports app.modules.bids.interface"
+    ]
+    assert (
+        f"{NEW}: bids → app/modules/bids/: calls /v1/drops/{{dropId}}/bids"
+        in chosen.files["tests/integration/test_http.py"]
+    )
+    assert "tests/integration/test_users.py" not in chosen.files
+    assert chosen.perf_paths == [NEW] and set(chosen.perf) == set(PERF)
+    assert chosen.perf[PERF[0]] == [
+        f"{NEW}: touches bids, feature_flags, of the bid transaction: every perf test"
+    ]
+
+
+def test_redefined_function_adds_its_tables() -> None:
+    source = (
+        'UPGRADE = ("""CREATE OR REPLACE FUNCTION require_feature_flag() RETURNS trigger '
+        'LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$""",)\n'
+    )
+    chosen = new_migration(source)
+    assert chosen.migrations[NEW][:2] == [
+        "touches no table itself",
+        "  + bids (its trigger runs require_feature_flag())",
+    ]
+    assert "tests/integration/test_bids.py" in chosen.files
+
+
+def test_migration_on_other_tables_runs_no_perf() -> None:
+    """Criterion 3 (D2): only a table of the bid transaction makes a migration a perf path."""
+    chosen = new_migration(ALTER_USERS)
+    assert (chosen.perf_paths, chosen.perf) == ([], {})
+    assert "users" not in s.BID_TABLES and {"bids", "ledger_entries", "wallets"} <= s.BID_TABLES
+
+
+def test_code_owners_by_sql() -> None:
+    """D1: worked out each run. A module folder, or a file outside the modules; prose doesn't count; a name a
+    file computes and can't tell counts as every table."""
+    tree = s.Tree(
+        imports={},
+        slow={},
+        perf=(),
+        sources={
+            **SOURCES,
+            "app/shared/idempotency.py": 'Q = "INSERT INTO idempotency_keys (k) VALUES (:k)"\n',
+            "app/modules/reports/build.py": 'def q(t: str) -> str:\n    return f"SELECT count(*) FROM {t}"\n',
+        },
+    )
+    owners = s.table_owners({"users", "wallets", "idempotency_keys"}, tree)
+    assert owners == {
+        "app/modules/users/": {"users"},
+        "app/modules/wallet/": {"wallets"},
+        "app/shared/idempotency.py": {"idempotency_keys"},
+        "app/modules/reports/": {"users", "wallets", "idempotency_keys"},
+    }
+
+
+def test_describe_names_the_migration() -> None:
+    chosen = new_migration(ALTER_USERS)
+    shown = s.describe(chosen, s.Tree(imports=IMPORTS, slow=SLOW, perf=PERF, sources=SOURCES))
+    assert f"  new migration {NEW}:\n    touches users\n      named by app/modules/users/ (users)" in shown
+    assert "perf: no perf path changed" in shown
+
+
+# ---------------------------------------------------------------- B13d on the real repository
+def _real_tree() -> s.Tree:
+    sources = {
+        str(p.relative_to(s.ROOT)): p.read_text(encoding="utf-8")
+        for folder in ("app", "migrations")
+        for p in (s.ROOT / folder).rglob("*.py")
+        if "__pycache__" not in p.parts
+    }
+    return s.Tree(imports={}, slow={}, perf=(), sources=sources)
+
+
+def test_every_created_table_is_named_by_code() -> None:
+    """D1: a table no code names would select only the migration tests; a migration that adds one must add the
+    code that uses it (or this test says which)."""
+    tree = _real_tree()
+    known = s.known_tables(tree)
+    named = set().union(*s.table_owners(known, tree).values())
+    assert known - named == set()
+    assert known >= s.BID_TABLES
+
+
+def test_every_applied_migration_reads() -> None:
+    """The reading holds on the real migrations: each one names a table, and nothing it computes is unread."""
+    tree = _real_tree()
+    known = s.known_tables(tree)
+    for path, source in s._migration_sources(tree).items():
+        read = s.migration_tables(source, known)
+        assert read.tables and read.unread == (), path
+    links, _ = s.trigger_links(tree)
+    assert {"bids", "ledger_entries"} <= links["feature_flags"]  # require_feature_flag() (0002, 0004)
+
+
+def test_migration_tests_exist() -> None:
+    for test in s.MIGRATION_TESTS:
+        assert (s.ROOT / test).is_file(), test
+
+
+# ---------------------------------------------------------------- B13d: added, not applied
+def _git(cwd: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_added_paths_and_renames(tmp_path: Path) -> None:
+    """An edited and a renamed migration are applied (the old path shows as changed); a new one is added."""
+    versions = tmp_path / "migrations" / "versions"
+    versions.mkdir(parents=True)
+    for name in ("0001_a.py", "0002_b.py"):
+        (versions / name).write_text(f"# {name}\n" * 20)
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    _git(tmp_path, "switch", "-q", "-c", "task")
+    (versions / "0001_a.py").write_text("# edited\n")
+    _git(tmp_path, "mv", "migrations/versions/0002_b.py", "migrations/versions/0002_c.py")
+    (versions / "0003_new.py").write_text("# new\n")
+    changed = s.changed_paths(cwd=tmp_path)
+    added = s.added_paths(cwd=tmp_path)
+    assert changed == [
+        "migrations/versions/0001_a.py",
+        "migrations/versions/0002_b.py",
+        "migrations/versions/0002_c.py",
+        "migrations/versions/0003_new.py",
+    ]
+    assert added == ["migrations/versions/0002_c.py", "migrations/versions/0003_new.py"]
+    _git(tmp_path, "add", ".")
+    _git(tmp_path, "commit", "-q", "-m", "task")
+    assert s.added_paths(diff="main..task", cwd=tmp_path) == added
+    chosen = s.select(changed, TREE, added=added)
+    assert [why.split(":")[0] for why in chosen.full] == [
+        "migrations/versions/0001_a.py",
+        "migrations/versions/0002_b.py",
+        "migrations/versions/0002_c.py",  # added, but not in the fake tree's sources
+        "migrations/versions/0003_new.py",
+    ]
