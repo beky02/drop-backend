@@ -13,7 +13,6 @@ from app.core.lifecycle import (
     FINAL_STATUSES,
     FUNDING_GATE_LEAD_MS,
     PHASE_SOON_LEAD_MS,
-    RESTORED_TOKEN_VALIDITY_MS,
     STATUSES,
     PhaseSoon,
     can_transition,
@@ -38,7 +37,6 @@ def test_constants_follow_the_docs() -> None:
     assert FUNDING_GATE_LEAD_MS == 30 * MIN  # PRD §9, TDD §5.3: the gate runs at T−30 min
     assert PHASE_SOON_LEAD_MS == MIN  # PRD §4.3: the next phase is announced 60 s ahead
     assert CLAIM_WINDOW_MS == 14 * 24 * 60 * MIN  # PRD §4.5, TDD §5.3: 14 days to claim
-    assert RESTORED_TOKEN_VALIDITY_MS == 30 * 24 * 60 * MIN  # TDD §5.3: restored with a 30-day expiry
 
 
 # ------------------------------------------------------------------ transitions (mirrors migration 0005)

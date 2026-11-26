@@ -170,15 +170,10 @@ async def test_drop_report_equals_ledger(rig: ApiRig) -> None:
     assert report["netSantim"] == report["feesCollectedSantim"] - cost
     assert report["fundingRatio"] == _ratio(report["feesCollectedSantim"], cost)
     (counts,) = await _rows(
-        rig,
-        "SELECT count(*) AS n, count(DISTINCT user_id) AS u, "
-        "count(*) FILTER (WHERE paid_with = 'FREE_TOKEN') AS tok, "
-        "coalesce(sum(fee_santim) FILTER (WHERE paid_with = 'FREE_TOKEN'), 0) AS tv "
-        "FROM bids WHERE drop_id = :d",
-        d=ran.drop_id,
+        rig, "SELECT count(*) AS n, count(DISTINCT user_id) AS u FROM bids WHERE drop_id = :d", d=ran.drop_id
     )
-    assert (report["bids"], report["activeBidders"], report["tokenBids"]) == (counts.n, counts.u, counts.tok)
-    assert report["balanceBids"] == counts.n - counts.tok and report["tokenFaceValueSantim"] == counts.tv
+    assert (report["bids"], report["activeBidders"], report["balanceBids"]) == (counts.n, counts.u, counts.n)
+    assert (report["tokenBids"], report["tokenFaceValueSantim"]) == (0, 0)  # B18a: deprecated, always 0
     assert (report["registrations"], report["activeRegistrations"], report["refundedRegistrations"]) == (
         4,
         4,

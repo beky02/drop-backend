@@ -153,9 +153,9 @@ async def test_b06_flows_log_no_pii(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """B06: accepted, rejected and replayed bids, token bids, the rate limits (429) and a Redis outage
-    warning: no MSISDN, name, token, client IP or rate-limit key in the logs."""
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    """B06: accepted, rejected and replayed bids, `useFreeToken: true` (ignored since B18a), the rate limits
+    (429) and a Redis outage warning: no MSISDN, name, token, client IP or rate-limit key in the logs."""
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
     rig, lifespan = await start_api(
         app_engine,
         telebirr_keys,
@@ -228,7 +228,7 @@ async def test_b07_flows_log_no_pii(
         async def publish(self, channel: str, message: str) -> None:
             raise ConnectionError("redis is down")
 
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
     rig, lifespan = await start_api(app_engine, telebirr_keys, clean_db, redis_url)
     try:
         configure_logging("DEBUG", json=True)

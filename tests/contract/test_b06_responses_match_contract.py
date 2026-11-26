@@ -133,7 +133,7 @@ async def _bid_flows(rig: ApiRig, contract: dict[str, Any], clean_db: DbUrls, se
 async def test_bid_bodies_match_contract(
     make_rig: Callable[..., Any], contract: dict[str, Any], clean_db: DbUrls
 ) -> None:
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
     seen: set[str] = set()
     async with make_rig(rate_limit_bid_interval_ms=1, rate_limit_bid_user_count=10_000) as rig:
         await _bid_flows(rig, contract, clean_db, seen)

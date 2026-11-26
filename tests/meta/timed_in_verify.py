@@ -636,9 +636,6 @@ TIMED: dict[str, Timed] = {
         5000,
         68.4,
     ),  # measured: the wait with the least room
-    "tests/integration/test_free_tokens.py::test_cap_of_three_and_expired_or_used_dont_count": Timed(
-        "data", "tokens expired 1 ms after their grant, already in the past"
-    ),
     "tests/integration/test_gateway_feed.py::test_feed_reconnects_without_reusing_a_broken_connection": Timed(
         "guard",
         "a new feed connection within 10 s",

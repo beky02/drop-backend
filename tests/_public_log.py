@@ -21,7 +21,7 @@ from app.core.hashchain import hn
 from app.modules.lifecycle.interface import close_due, run_action
 from app.shared.db import create_engine, tx
 from tests._api import ApiRig, start_api, stop_api
-from tests._bidders import Bidder, grant_tokens, live_drop, make_bidders, post_bid
+from tests._bidders import Bidder, live_drop, make_bidders, post_bid
 from tests._db import DbUrls, set_test_flags
 from tests._drops import insert_drop, insert_product
 from tests._keys import KeySet
@@ -35,8 +35,8 @@ LONG = ((0, 600),)  # a drop that won't close during the test
 
 @asynccontextmanager
 async def log_rig(clean_db: DbUrls, keys: KeySet, redis_url: str, **overrides: Any) -> AsyncIterator[ApiRig]:
-    """The API with paid bidding and free tokens ON and no bid rate limits in the way."""
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    """The API with paid bidding ON and no bid rate limits in the way."""
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
     engine = create_engine(clean_db.app, pool_size=10, max_overflow=0)
     settings: dict[str, Any] = {
         "rate_limit_bid_interval_ms": 1,
@@ -56,23 +56,16 @@ class RanDrop:
     drop_id: uuid.UUID
     bidders: list[Bidder]
     bids: int
-    token_bids: int
 
 
-async def bid_round_robin(rig: ApiRig, drop: uuid.UUID, bidders: list[Bidder], n: int) -> int:
-    """`n` bids, bidders taking turns (never the leader twice); the first bidder pays with free tokens.
-    Returns how many were token bids."""
+async def bid_round_robin(rig: ApiRig, drop: uuid.UUID, bidders: list[Bidder], n: int) -> None:
+    """`n` bids, bidders taking turns (never the leader twice), every one paid (B18a: paid bids only)."""
     used = dict.fromkeys((b.user_id for b in bidders), 0)
-    tokens = 0
     for i in range(n):
         bidder = bidders[i % len(bidders)]
-        resp = await post_bid(
-            rig.client, bidder, drop, used[bidder.user_id] + 1, use_free_token=i % len(bidders) == 0
-        )
+        resp = await post_bid(rig.client, bidder, drop, used[bidder.user_id] + 1)
         assert resp.status_code == 201, resp.text
         used[bidder.user_id] += 1
-        tokens += resp.json()["paidWith"] == "FREE_TOKEN"
-    return tokens
 
 
 async def close(rig: ApiRig, drop: uuid.UUID, *, within_s: float = 20) -> str:
@@ -95,7 +88,7 @@ async def ran_drop(
     finish: bool = True,
     prefix: str = "Log",
 ) -> RanDrop:
-    """A LIVE drop with `bids` real bids (some with free tokens), closed when `finish`."""
+    """A LIVE drop with `bids` real bids, closed when `finish`."""
     drop = await live_drop(
         rig.engine,
         phases=RESETS if finish else LONG,
@@ -112,11 +105,10 @@ async def ran_drop(
         prefix=prefix,
         show_masked_phone=show_masked_phone,
     )
-    await grant_tokens(rig.engine, people[0].user_id, 3)
-    tokens = await bid_round_robin(rig, drop, people, bids)
+    await bid_round_robin(rig, drop, people, bids)
     if finish:
         assert await close(rig, drop) == "AWARDED"
-    return RanDrop(drop, people, bids, tokens)
+    return RanDrop(drop, people, bids)
 
 
 async def no_winner_drop(rig: ApiRig) -> uuid.UUID:

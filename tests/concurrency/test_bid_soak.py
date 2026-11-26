@@ -3,8 +3,9 @@
 Through the real API in-process (auth, consent, rate limits, pre-checks, the locked transaction), real limits
 (700 ms per user per drop). Each user loops: think 0.2–2 s, bid with its own idea of its next bid number
 (≈10 % deliberately stale), refetch `GET /drops/{id}/me` after a FEE_CHANGED, stop after NO_BIDS_LEFT or
-INSUFFICIENT_FUNDS. ≈20 % hold two free tokens and use them on ≈30 % of their bids; ≈5 % are funded for one
-bid only. Paid entry (ETB 10). `DROP_SOAK_S` (default 60) shortens it for local loops.
+INSUFFICIENT_FUNDS. ≈20 % hold two token rows from before B18a and send `useFreeToken: true` on ≈30 % of their
+bids (ignored: every bid is paid); ≈5 % are funded for one bid only. Paid entry (ETB 10). `DROP_SOAK_S`
+(default 60) shortens it for local loops.
 
 Afterwards: `invariants.check_all` is clean, and explicitly: seqs are exactly 1..n; nobody has more bids
 than the ladder; every BALANCE bid has exactly one BID_DEBIT of its fee and every BID_DEBIT a bid; nobody
@@ -54,7 +55,7 @@ LADDER = DEFAULT_LADDER_SANTIM
 
 @pytest.fixture
 async def rig(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> AsyncIterator[ApiRig]:
-    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True, FREE_TOKENS_ENABLED=True)
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
     engine = create_engine(clean_db.app, pool_size=30, max_overflow=0)
     api, lifespan = await start_api(engine, telebirr_keys, clean_db, redis_url)
     try:

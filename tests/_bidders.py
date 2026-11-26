@@ -196,6 +196,7 @@ async def register(
 async def grant_tokens(
     engine: AsyncEngine, user_id: uuid.UUID, count: int = 1, *, expires_in: timedelta = timedelta(days=30)
 ) -> list[uuid.UUID]:
+    """Unused token rows, as data from before B18a holds them (nothing grants a token any more, O36)."""
     ids = [uuid7() for _ in range(count)]
     async with tx(engine) as conn:
         now = await db_now_ms(conn)
@@ -222,14 +223,14 @@ async def post_bid(
     drop_id: uuid.UUID,
     bid_number: int,
     *,
-    use_free_token: bool = False,
+    use_free_token: bool | None = False,
     key: uuid.UUID | str | None = None,
 ) -> httpx.Response:
-    return await client.post(
-        f"/v1/drops/{drop_id}/bids",
-        json={"expectedBidNumber": bid_number, "useFreeToken": use_free_token},
-        headers=bidder.headers(key),
-    )
+    """`use_free_token=None` leaves the field out (optional and ignored since B18a, contract 0.13.2)."""
+    body: dict[str, object] = {"expectedBidNumber": bid_number}
+    if use_free_token is not None:
+        body["useFreeToken"] = use_free_token
+    return await client.post(f"/v1/drops/{drop_id}/bids", json=body, headers=bidder.headers(key))
 
 
 _SNAPSHOT_SQL: dict[str, str] = {
