@@ -23,14 +23,14 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
 - [ ] **B18a** — reviews on `4957436` (assumed: the report names no commit; the last one before the fixes), per the
   report's table: ledger-money 0 BLOCKER, 0 MAJOR, 4 MINOR; contract-keeper 0, 0, 2; concurrency-clock 0, 0, 1; NITs.
   Fix `3c2ef7b`, not re-read (its static steps, fast tests and 203 slow tests ran green). MINORs 3 and 4 left (§3)
-- [ ] **B13d** — review on `1e37988` (assumed: the report names no commit; the last one before the fixes):
-  concurrency-clock 0 BLOCKER, 7 MAJOR, 3 MINOR. Fixes `b1c2904` (the `tools/` table owners) and `a4a0feb` (M1–M7,
-  m1–m3), not re-read; `make gate` green on `a4a0feb` (fast tests incl. `test_selection.py`, 24 slow tests). m2 half
-  left: [B13e](B13e/spec.md)
 - [ ] **B16** — reviews on `183f0bc`–`5e2e396`: contract-keeper 0 BLOCKER, 1 MAJOR, 4 MINOR, NITs; security-privacy
   0, 2 MAJOR, 4 MINOR, NITs; concurrency-clock 0, 0 MAJOR, 4 MINOR, 7 NIT. Fixes `c72f768`, `6e9cc48`, `688d393`,
   `a266852`, `5706329`, `93e21c1`, `d41f5fb`, and after the slow run `b9b60c2`; none re-read by a reviewer. No
   BLOCKER or MAJOR open (security MAJOR 1's residual: the owner's, §3)
+- [ ] **B13e** — review on `88d42d9`: concurrency-clock 0 BLOCKER, 1 MAJOR, 3 MINOR, 9 NIT. Fix `787971f`, re-read by
+  the same reviewer (all closed); the re-read added n1 MINOR, n2 NIT. Not re-read: `ef76fc2` (n1: a decorator
+  registers on its object whatever the method; n2: only a registration's order is code); `make gate` green on
+  `ef76fc2`. The same re-read closed B13d's `07df797` (n1, n2), so B13d's row is gone; its two NITs left: §4 B13f
 
 ## 2. Waiting on someone outside this repo
 
@@ -78,8 +78,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   MAJOR open): widen the perf paths to the bid transaction's code (drops, wallet, limits, flags, free_tokens, users,
   `shared/db.py`, outbox, idempotency: concurrency-clock MAJOR 3); a `uv.lock` change runs every perf test (MAJOR
   5's other half); criterion 3 (B09l took 26.5 min under load 4–8, not ~15): cut the route rule's helper symbols
-  (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or keep them ([B13e](B13e/spec.md)'s
-  plan gate can take it) — before the first task that changes that code with no perf path in its diff
+  (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or keep them (left with the
+  owner at B13e's plan gate: D3, 26 Nov 2026) — before the first task that changes that code with no perf path in its diff
 - [ ] B13d D2's cost, the owner's to revisit: with `BID_TABLES` widened by review M1 (22 tables), nearly every
   migration on a core table runs every perf test (~15–20 min, `make perf AB=main`, at the owner's yes in chain
   mode); B16's 0014 (`users`) is the first: `make gate DRY=1` selected ~1,854 of 1,899 slow tests and every perf
@@ -153,17 +153,26 @@ replay state, the UUIDv4 key).
   26 Nov 2026): a staging or hosted phone demo waits for B16b and B16c — B16 security-privacy MAJOR 2 — B16b's
   spec names it under Blocks
 
-### B13e
+### B13f
 
-The spec ([B13e](B13e/spec.md)) takes B13d's Follow-ups 1 and 3; these rows go to its plan gate.
+The spec ([B13f](B13f/spec.md)) takes B13e's Follow-up 1 (criteria 3 and 4, D2 = B and D4 = B). These rows, all
+`tools/selection.py`, go to its plan gate.
 
 - [ ] A finer fallback rule for `pyproject.toml` (a `[tool.*]` table that isn't pytest's runs no slow test), if
   shared ground stays common: five of the last nine merges touched `tests/conftest.py` or `pyproject.toml`, and so
-  would run every slow test — B13b report Follow-ups 5; the owner left it out of B13d (D3) — the owner's call;
-  `tools/selection.py`
-- [ ] A fixture defined inline in a `conftest.py` (not imported from a helper) isn't walked for routes or tables;
-  trigger links are one level (a trigger's own writes aren't followed) — B13d report Follow-ups 4 (inherited from
-  B13b) — `tools/selection.py`
+  would run every slow test — B13b report Follow-ups 5; the owner left it out of B13d (D3) and B13e (26 Nov 2026) —
+  the owner's call
+- [ ] Trigger links are one level (a trigger's own writes aren't followed: `trigger_links`) — B13d report
+  Follow-ups 4 (inherited from B13b); its inline-conftest half done by B13e — the migration rule
+- [ ] B13d `07df797`'s two NITs, left by B13e's concurrency-clock re-read: an inline `/* */` comment before a DO
+  block's statement is unread; `LEFT JOIN {t}` and `WHERE … FROM {t}` fragments aren't read as SQL; none in the
+  tree today — B13e report Follow-ups 3 — the table rule's SQL reading
+- [ ] Method-level reach for a class: `ApiRig` is one symbol, so any `tests/_api.py` name reaches ~1,389 slow tests
+  (the `api` fixture alone 404) — B13e report Follow-ups 2 — only if B16c's, B16a's or B19's gate shows a
+  `tests/_api.py` change at near-full reach
+- [ ] The walk's named gaps (the docstring's "Not seen"): `setattr` on another module (`tests/_deadlines.py`'s
+  wraps, only under `DROP_MEASURE_DEADLINES=1`), names through computed strings or `getattr`, a pytest hook inside
+  a conditional block; none misses a test today — B13e report Follow-ups 4 — when one does
 
 ### B19
 
@@ -290,8 +299,10 @@ The spec ([B13e](B13e/spec.md)) takes B13d's Follow-ups 1 and 3; these rows go t
   `Wallet.freeTokens`, WS `you.freeTokens`, `AdminDropReport.tokenBids` / `.tokenFaceValueSantim`, `FREE_TOKEN` in
   the enums) and the CSV's `free_tokens` rows (D3 = B) — request 018, B18a report Follow-ups — with that version;
   the `free_tokens` table and `bids.paid_with = 'FREE_TOKEN'` stay as history
-- [ ] `make board` shows a branch with a draft `report.md` as "finished: the owner's merge is next" (B16's report
-  said "DRAFT", its gate and reviews not run, 26 Nov 2026): a report whose Status says DRAFT counts as in progress —
-  B13d's close — `tools/board.py`, with the next task that changes it
+- [ ] `make board` shows a branch with a draft `report.md` as "finished: the owner's merge is next":
+  `tools/board.py:211` counts any `report.md`. B16's said "DRAFT" and its Gates "(filled in" before its gate (26 Nov
+  2026); B16c's does today (Status `GATE_STATUS`, Gates `GATES`, its gate not run). A report whose Status says DRAFT
+  or whose Gates section is still a placeholder counts as in progress — B13d's close, B13e report Follow-ups 5
+  (/pm) — `tools/board.py`, with the next task that changes it
 - [ ] Six specs' Gates still say `make verify` (B16a, B16b, B19, B20, B25, B26): read as `make gate` (B13b; the
   full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's scope
