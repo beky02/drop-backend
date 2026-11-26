@@ -435,7 +435,7 @@ class Module:
     fixtures: Mapping[str, str]  # fixture name -> the name defining it
     autouse: frozenset[str]  # the names defining an autouse fixture
     hooks: frozenset[str]  # its top-level `pytest_*` functions: a conftest's act on every test below it
-    decorated: tuple[str, ...]  # its decorated top-level definitions, in order (a route table, a registry)
+    decorated: tuple[str, ...]  # its definitions a decorator registers on a module variable, in order
     rest: tuple[str, ...]  # every other top-level statement's AST (the module docstring left out)
     uses: frozenset[Symbol]  # every symbol the file reads, anywhere (a test file's uses)
     asked: frozenset[str]  # every fixture the file asks for: a parameter, `usefixtures`, `getfixturevalue`
@@ -629,6 +629,8 @@ def _variables_written(node: ast.AST, variables: set[str]) -> set[str]:
         return expr.id if isinstance(expr, ast.Name) and expr.id in variables else None
 
     for inner in ast.walk(node):
+        if isinstance(inner, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            found.update(n for n in map(_registry, inner.decorator_list) if n in variables)  # `@app.get(…)`
         if isinstance(inner, ast.Global):
             found.update(inner.names)
         elif isinstance(inner, ast.Subscript | ast.Attribute) and isinstance(inner.ctx, ast.Store | ast.Del):
@@ -640,6 +642,17 @@ def _variables_written(node: ast.AST, variables: set[str]) -> set[str]:
         ):
             found.update(n for n in [root(inner.func.value)] if n)  # `@app.post(…)` registers on `app`
     return found
+
+
+def _registry(decorator: ast.expr) -> str | None:
+    """The name a decorator registers on: `app` for `@app.get("/x")` or `@app.on_event`; None for
+    `@pytest.fixture` (an import), `@dataclass`, `@staticmethod`."""
+    expr = decorator.func if isinstance(decorator, ast.Call) else decorator
+    if not isinstance(expr, ast.Attribute):
+        return None
+    while isinstance(expr, ast.Attribute | ast.Subscript | ast.Call):
+        expr = expr.func if isinstance(expr, ast.Call) else expr.value
+    return expr.id if isinstance(expr, ast.Name) else None
 
 
 def _lookups(node: ast.AST) -> set[str]:
@@ -717,7 +730,7 @@ def read_module(
     variables: set[str] = set()
     if documented and any(isinstance(n, ast.Name) and n.id == "__doc__" for n in ast.walk(parsed)):
         rest.append(dump(parsed.body[0]))  # it reads its own docstring (a usage text)
-    decorated: list[str] = []  # their order is code: a route table, a registry
+    registered: list[tuple[str, set[str]]] = []  # their order is code: a route table, a registry
     for node in body:
         if isinstance(node, ast.ImportFrom) and node.module == "__future__":
             rest.append(dump(node))  # how the whole file compiles
@@ -739,8 +752,8 @@ def read_module(
             continue
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             names = [node.name]
-            if node.decorator_list:
-                decorated.append(node.name)
+            if registries := {n for n in map(_registry, node.decorator_list) if n}:
+                registered.append((node.name, registries))
         elif isinstance(node, _COMPOUND):  # outside any symbol, and its names are top-level names too
             rest.append(dump(node))
             for name in _compound_names(node):
@@ -766,6 +779,7 @@ def read_module(
             code.setdefault(name, []).append(dump(node))
             nodes.setdefault(name, []).append(node)
     variables |= {name for n in ast.walk(parsed) if isinstance(n, ast.Global) for name in n.names}
+    decorated = [name for name, registries in registered if registries & variables]
     top: dict[str, Target | None] = {name: bound.get(name) for name in [*code, *variables]}
     reads: dict[str, frozenset[Symbol]] = {}
     writes: dict[str, frozenset[str]] = {}

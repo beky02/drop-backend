@@ -1523,6 +1523,15 @@ class Sms(BaseModel):
 @app.post("/messages")
 async def receive(sms: Sms) -> None:
     return None
+
+
+def listed():
+    return []
+
+
+@app.get("/messages")
+async def list_messages() -> list[str]:
+    return listed()
 """
 
 
@@ -1544,6 +1553,11 @@ def test_a_decorated_handler_reaches_the_users_of_its_app() -> None:
         "(changed)"
     ]
     assert "tests/integration/test_other.py" in chosen.files
+    get = changed(tree, "tools/sink.py", SINK.replace("return []", "return [1]"))  # re-review n1: `@app.get`
+    assert get.files["tests/integration/test_sms.py"] == [
+        "tools/sink.py: imports tests._notify.sink_sms → tools.sink.app → tools.sink.list_messages → "
+        "tools.sink.listed (changed)"
+    ]
 
 
 def test_future_import_counts_whole() -> None:
@@ -1668,9 +1682,14 @@ def test_a_deleted_helper_imported_as_a_module_counts() -> None:
 def test_moved_decorated_definitions_and_a_read_docstring_are_code() -> None:
     """Review NITs: decorated definitions in another order register in another order; a module that reads its
     own `__doc__` (a usage text) changes with it."""
-    first = '@app.get("/a")\ndef a():\n    pass\n\n\n@app.get("/{x}")\ndef b():\n    pass\n'
-    swapped = '@app.get("/{x}")\ndef b():\n    pass\n\n\n@app.get("/a")\ndef a():\n    pass\n'
-    assert s.changed_symbols("tools.x", s.Edit(first, swapped)) == (frozenset({"a", "b"}), "")
+    first = 'app = App()\n\n\n@app.get("/a")\ndef a():\n    pass\n\n\n@app.get("/{x}")\ndef b():\n    pass\n'
+    swapped = (
+        'app = App()\n\n\n@app.get("/{x}")\ndef b():\n    pass\n\n\n@app.get("/a")\ndef a():\n    pass\n'
+    )
+    fixtures = "@pytest.fixture\ndef a():\n    pass\n\n\n@dataclass\nclass B:\n    x: int\n"
+    moved = "@dataclass\nclass B:\n    x: int\n\n\n@pytest.fixture\ndef a():\n    pass\n"
+    assert s.changed_symbols("tests._x", s.Edit(fixtures, moved)) == (frozenset(), "")  # re-review n2
+    assert s.changed_symbols("tools.x", s.Edit(first, swapped)) == (frozenset({"a", "b", "app"}), "")
     assert s.changed_symbols("tools.x", s.Edit(first, first + "\n\ndef c():\n    pass\n")) == (
         frozenset({"c"}),
         "",
