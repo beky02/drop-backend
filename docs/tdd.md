@@ -11,6 +11,8 @@ Nov 18, 2026 · @Bereket · Companion to *DROP — PRD v2.0*
 
 **Version 1.3 · 22 Nov 2026.** One decision: **DROP never sends money to telebirr** (ADR-016). §2.3, §3.4, §4, §7, §10.3 and §11 are updated. Where an older section or task document still mentions returns or refunds to telebirr, this wins.
 
+**Note · 26 Nov 2026 (B18a).** **Paid bids only** (O36, request 018, ADR-009's amendment): no free bid token is granted, spent or given back; `FREE_TOKENS_ENABLED` is locked OFF in the database (migration 0013). The `free_tokens` table (§4) stays for its history. Where §5.2 (the token pre-check and branch) or §5.3 (tokens restored on cancel) say otherwise, this wins.
+
 The mini-app is built as a **Next.js static export** (`output: 'export'`) and served as flat files to the telebirr WebView. That rules out dynamic route segments without `generateStaticParams`, cookies, rewrites, Server Actions and default image optimisation. So routes use query parameters (`/drop?id=…`), and all data is fetched on the client. Sections 1.3 and 12 below are updated; each repo's kickoff pack (`KICKOFF.md`) has its own repository structure.
 
 ## 0. Changes in v1.1 (design review)

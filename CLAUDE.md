@@ -13,7 +13,7 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 6. **Commit first, broadcast second** via the `outbox` table. Never publish to Redis from inside a request handler.
 7. **Contract first.** Change `contracts/openapi.yaml` / `ws-events.schema.json` before code; `make verify` fails on drift. Bump `contracts/CHANGELOG.md`.
 8. **Golden CSVs are law.** `app/core` must pass every row in `contracts/golden/`. Never hand-edit them; change `tools/gen_golden.py` and regenerate (and tell the user — the frontend uses the same files).
-9. **Feature flags are enforced server-side**, default OFF (`TOPUP_ENABLED`, `PAID_BIDDING_ENABLED`, `FREE_TOKENS_ENABLED`, `PRIZE_FULFILLMENT_ENABLED`). With paid flags off, no ETB can move, even via direct API calls.
+9. **Feature flags are enforced server-side**, default OFF (`TOPUP_ENABLED`, `PAID_BIDDING_ENABLED`, `PRIZE_FULFILLMENT_ENABLED`). With paid flags off, no ETB can move, even via direct API calls. **No free bids** (O36): every bid is paid from the balance; `FREE_TOKENS_ENABLED` is locked OFF in the database and no code grants or spends a token (ADR-009).
 10. **No bots, no house bidding, ever** in this repo. Practice drops live only in the frontend.
 11. **Privacy.** Never return another user's full MSISDN. `phoneMask` (`+251 9•• ••• •NN`) only if that user opted in (`show_masked_phone`, default false). Never log tokens, PINs, full phone numbers or telebirr payloads with personal data.
 
