@@ -14,6 +14,7 @@ timing tests moved to `make perf`.
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import functools
 import importlib
@@ -298,3 +299,41 @@ def test_a_new_migration_reaches_its_own_tests(real_tree: Any) -> None:
     assert set(selection.migration_tests(real_tree)) <= set(chosen.files)
     assert "tests/integration/test_flags_in_db.py" in chosen.files
     assert chosen.perf_paths == [path] and set(chosen.perf) == set(real_tree.perf)
+
+
+def _touched(source: str, name: str) -> str:
+    """`source` with one more statement at the end of its top-level function `name` (a base where only that
+    symbol differs)."""
+    node = next(n for n in ast.parse(source).body if getattr(n, "name", None) == name)
+    lines = source.splitlines(keepends=True)
+    end = node.end_lineno or node.lineno
+    return "".join([*lines[:end], "    pass\n", *lines[end:]])
+
+
+@pytest.mark.slow  # load_tree
+def test_a_helper_symbol_reaches_its_users_on_the_real_tree(real_tree: Any) -> None:
+    """B13e criterion 2 on the real tree: `tools/dev_flags.py`'s `set_flags` (imported inside
+    `set_test_flags`) reaches the tests on `paid_flags_on` (by `usefixtures` too) and `tools/seed.py`, not
+    every importer of `tests/_db.py`; one `tests/_bidders.py` and one `tests/_api.py` function reach fewer
+    files than their file does."""
+    selection = importlib.import_module("tools.selection")
+
+    def one(path: str, name: str) -> Any:
+        after = real_tree.sources[path]
+        edit = selection.Edit(before=_touched(after, name), after=after)
+        names, _ = selection.changed_symbols(selection.module_of(path), edit)
+        assert names is not None and name in names  # and the module state it writes
+        return selection.select([path], real_tree, edits={path: edit})
+
+    for path, name in (
+        ("tools/dev_flags.py", "set_flags"),
+        ("tests/_bidders.py", "snapshot_counts"),
+        ("tests/_api.py", "api"),
+    ):
+        chosen = one(path, name)
+        whole = selection.select([path], real_tree)
+        assert chosen.full == [] and len(chosen.files) < len(whole.files), path  # it may also find others
+    flags = one("tools/dev_flags.py", "set_flags")
+    assert "tests/integration/test_join_api.py" in flags.files  # usefixtures("paid_flags_on")
+    assert "tests/integration/test_invariants.py" in flags.files  # tools.seed
+    assert "tests/ingress/test_ingress.py" not in flags.files  # db_urls only: no flags, no cleanup
