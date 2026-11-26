@@ -544,7 +544,9 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
     """B16 criterion 3 (BACKLOG §4 B16; ADR-018 D3, D5): request, a wrong and a right verify, a replay, a
     replay with another code, a failed SMS, the lock and logout. No log line carries the number in any
     spelling, a code, a token, the sign-up token or the Idempotency-Key, and no stored row keeps a plain code
-    or key."""
+    or key. B16c criterion 8: check and suggest with the `Signup-Token` header (and a token in a query
+    string), a sign-up's 422 and 409, the sign-up, its replay and the same key with another body; the used
+    token's row keeps no number."""
     configure_logging("DEBUG", json=True)
     capsys.readouterr()
     log = get_logger("test")
@@ -576,12 +578,39 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
     assert (await api.otp_request(other)).status_code == 429  # locked
     await api.otp_request("0912 not a number")
     first, second = signed.json()["session"], replayed.json()["session"]
+    # B16c: the handle routes and sign-up with the new number's token
+    token, signup_key = profile.json()["signupToken"], uuid.uuid4()
+    taken = (await api.me(second))["handle"]
+    with_token = {"Signup-Token": token}
+    assert (
+        await c.get("/v1/handles/check", params={"handle": "Selam_42"}, headers=with_token)
+    ).status_code == 200
+    assert (await c.get("/v1/handles/suggest", headers=with_token)).status_code == 200
+    in_query = await c.get("/v1/handles/check", params={"handle": "Selam_42", "signupToken": token})
+    assert in_query.status_code == 401
+    body = {
+        "signupToken": token,
+        "handle": "Selam_42",
+        "locale": "en",
+        "smsReminders": True,
+        "isAdult": True,
+        "consentVersion": api.settings.consent_version,
+    }
+    keyed = {"Idempotency-Key": str(signup_key)}
+    assert (await c.post("/v1/auth/signup", json={**body, "handle": "ab"}, headers=keyed)).status_code == 422
+    assert (await c.post("/v1/auth/signup", json={**body, "handle": taken}, headers=keyed)).status_code == 409
+    made = await c.post("/v1/auth/signup", json=body, headers=keyed)
+    assert made.status_code == 201, made.text
+    remade = await c.post("/v1/auth/signup", json=body, headers=keyed)
+    assert remade.status_code == 201
+    assert (await c.post("/v1/auth/signup", json={**body, "locale": "am"}, headers=keyed)).status_code == 422
     assert (await c.post("/v1/auth/logout", json={"refreshToken": second["refreshToken"]})).status_code == 204
     log.debug("flow_end")
 
     out = capsys.readouterr().out
     assert '"event": "flow_end"' in out and '"event": "auth.otp_verify"' in out
     assert '"event": "auth.otp_request"' in out and '"event": "auth.logout"' in out
+    assert '"event": "auth.signup"' in out
     secrets = [
         *_msisdn_spellings(MSISDN),
         *_msisdn_spellings(new_number[1:]),
@@ -595,6 +624,11 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
         second["accessToken"],
         second["refreshToken"],
         profile.json()["signupToken"],
+        str(signup_key),
+        made.json()["accessToken"],
+        made.json()["refreshToken"],
+        remade.json()["accessToken"],
+        remade.json()["refreshToken"],
     ]
     for (
         secret
@@ -611,6 +645,24 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
                 for r in (await conn.execute(text(f"SELECT * FROM {table}"))).all()
             ]
         )
-    for secret in (code, wrong, new_code, str(key), profile.json()["signupToken"], first["refreshToken"]):
+        stored_tokens = (
+            await conn.execute(text("SELECT * FROM signup_tokens WHERE used_at IS NOT NULL"))
+        ).all()
+    assert stored_tokens  # the sign-up's token, used
+    plain = (
+        code,
+        wrong,
+        new_code,
+        str(key),
+        token,
+        str(signup_key),
+        first["refreshToken"],
+        made.json()["refreshToken"],
+    )
+    for secret in plain:
         assert secret not in stored, f"a plain secret was stored: {secret[:6]}…"
+    for spelling in _msisdn_spellings(new_number[1:]):  # B16c: a used token's row keeps no number
+        assert spelling not in " ".join(str(r) for r in stored_tokens), (
+            f"the token kept a number: {spelling[:6]}…"
+        )
     structlog.reset_defaults()
