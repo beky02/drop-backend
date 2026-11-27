@@ -1176,7 +1176,9 @@ def naming_reasons(
     tests = _test_files(tree)
     named: dict[Symbol, str | None] = {}
     for module, read in graph.modules.items():
-        if not module.rpartition(".")[2].startswith("test_"):  # test files are read whole, below
+        # test files are read whole, below (B13f: only under `tests/`, where pytest collects;
+        # `tools/test_credit.py` is a tool)
+        if not (module.startswith("tests.") and module.rpartition(".")[2].startswith("test_")):
             for name, body in read.text.items():
                 named[(module, name)] = _first_route(text(body, read), patterns)
     grew = True

@@ -1966,3 +1966,26 @@ def test_docstring_states_the_table_rules() -> None:
     assert "a `truncate` in a helper names no table" in text
     assert "a `data_tables`-only change" in text
     assert "every table the migrations create but the three the cleanup reseeds" in text
+
+
+def test_a_tool_named_like_a_test_is_read_as_code() -> None:
+    """A `tools/test_*.py` module (B16a's `tools/test_credit.py`) isn't a test file (pytest collects `tests/`
+    only): the naming walk reads its SQL like any tool's."""
+    user = "tests/integration/test_credit_user.py"
+    tree = s.Tree(
+        imports={
+            **B13F_TREE.imports,
+            "tools.test_kit": frozenset(),
+            "tests.integration.test_credit_user": frozenset(),
+        },
+        slow={**B13F_TREE.slow, user: 1},
+        perf=(),
+        sources={
+            **B13F_SOURCES,
+            "tools/test_kit.py": (
+                'async def credit(conn):\n    await conn.execute("UPDATE wallets SET b = 1")\n'
+            ),
+            user: "from tools.test_kit import credit\n\n\nasync def test_a(conn):\n    await credit(conn)\n",
+        },
+    )
+    assert s.table_reasons({"wallets"}, tree)[user] == "names table wallets through tools.test_kit.credit"
