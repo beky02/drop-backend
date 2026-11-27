@@ -14,7 +14,13 @@ Rules for callers (B06 bid, B07 engine, B08 gateway):
   `floor(extract(epoch FROM ts) * 1000)::bigint`; a plain `::bigint` cast *rounds*, `to_ms` *floors*.
 - **Pauses.** `paused_total_ms` counts completed pauses only. While a drop is PAUSED, pass
   `now = paused_at` so the phase and next-phase time stay frozen. A resume (B07) adds the pause to the total
-  and sets the deadline with `resume_deadline` (TDD §5.3, capped at the hard stop: B02 plan C8).
+  and sets the deadline with `resume_deadline` (TDD §5.3).
+- **No hard stop** (B26, ADR-020, O4): no maximum length and no safety stop. A bid never shortens the clock
+  and a drop still ends, because each registration has at most `maxBids` (10) bids and the deadline moves only
+  on an accepted bid or a resume, each time to at most that moment plus the longest reset. The bound is in
+  bids, not time (ADR-020 §3): registrations have no cap, so each late joiner (joins while LIVE, B20) raises
+  it.
+  `drops.max_duration_s` is stored (0016: unused) and never read here.
 """
 
 from __future__ import annotations
@@ -40,12 +46,12 @@ DEFAULT_PHASES: Final[tuple[Phase, ...]] = (
     Phase(1200, 180),  # heating 3:00 from 20 min
     Phase(2100, 60),  # hot 1:00 from 35 min
     Phase(2700, 30),  # final 0:30 from 45 min
+    Phase(3600, 10),  # Last call 0:10 from 60 min (ADR-020, O4/O18)
 )
-DEFAULT_MAX_DURATION_S: Final = 10_800  # 3 h safety stop
 
 
 def require_phases(phases: Sequence[Phase]) -> None:
-    """Non-empty, integer fields, positive resets. (Ordering and the 30 s minimum are admin guardrails.)"""
+    """Non-empty, integer fields, positive resets. (Ordering and the 10 s minimum are admin guardrails.)"""
     if not phases:
         raise ValueError("phases must not be empty")
     for p in phases:
@@ -90,19 +96,9 @@ def bid_now(clock: int, floor: int | None) -> tuple[int, int]:
     return (floor, floor - clock) if floor > clock else (clock, 0)
 
 
-def hard_stop(started_at: int, paused_total_ms: int, max_duration_s: int) -> int:
-    """The safety stop: `max_duration_s` of live time after the start. Pauses push it later."""
-    require_int(started_at, "started_at")
-    if require_int(paused_total_ms, "paused_total_ms") < 0:
-        raise ValueError("paused_total_ms must be >= 0")
-    if require_int(max_duration_s, "max_duration_s") <= 0:
-        raise ValueError("max_duration_s must be > 0")
-    return started_at + paused_total_ms + max_duration_s * MS_PER_S
-
-
-def start_deadline(started_at: int, phases: Sequence[Phase], max_duration_s: int) -> int:
-    """`deadline_at` when the drop goes LIVE (TDD §5.3): the first reset, capped at the safety stop."""
-    return min(started_at + reset_seconds(0, phases) * MS_PER_S, hard_stop(started_at, 0, max_duration_s))
+def start_deadline(started_at: int, phases: Sequence[Phase]) -> int:
+    """`deadline_at` when the drop goes LIVE (TDD §5.3): the first reset."""
+    return require_int(started_at, "started_at") + reset_seconds(0, phases) * MS_PER_S
 
 
 def new_deadline(
@@ -111,25 +107,21 @@ def new_deadline(
     current_deadline: int,
     now: int,
     phases: Sequence[Phase],
-    max_duration_s: int,
 ) -> tuple[int, int]:
-    """(reset_s, deadline) after a bid accepted at `now`.
+    """(reset_s, deadline) after a bid accepted at `now`: `max(current, now + reset)`.
 
-    `max(current, …)`: a bid never shortens the clock, even right after a phase change.
-    `min(…, hard_stop)`: the safety stop always wins.
+    `max(current, …)`: a bid never shortens the clock, even right after a phase change. There is no hard stop
+    (B26, ADR-020): nothing caps the result.
 
-    Preconditions, which make "never shortens" hold; violating one raises ValueError rather than returning
-    a deadline that a caller might write: `now < current_deadline` (else the bid is TOO_LATE and must have
-    been rejected before this call) and `current_deadline <= hard_stop`.
+    Precondition, which makes "never shortens" hold; violating it raises ValueError rather than returning a
+    deadline that a caller might write: `now < current_deadline` (else the bid is TOO_LATE and must have been
+    rejected before this call).
     """
     require_int(current_deadline, "current_deadline")
     reset_s = reset_seconds(elapsed_since_start_ms(started_at, paused_total_ms, now), phases)
-    stop = hard_stop(started_at, paused_total_ms, max_duration_s)
-    if current_deadline > stop:
-        raise ValueError("current_deadline is after the hard stop")
     if now >= current_deadline:
         raise ValueError("bid at or after the deadline is TOO_LATE; reject it before calling new_deadline")
-    return reset_s, min(max(current_deadline, now + reset_s * MS_PER_S), stop)
+    return reset_s, max(current_deadline, now + reset_s * MS_PER_S)
 
 
 def resume_deadline(
@@ -139,38 +131,33 @@ def resume_deadline(
     deadline_at: int,
     now: int,
     phases: Sequence[Phase],
-    max_duration_s: int,
 ) -> tuple[int, int]:
     """(paused_total_ms, deadline) when a drop paused at `paused_at` resumes at `now` (TDD §5.3, B07).
 
-    - the total grows by the whole pause, `now - paused_at`: phases and the hard stop count live time only;
+    - the total grows by the whole pause, `now - paused_at`: phases count live time only;
     - the reset is the one of the phase the drop was paused in (live time stood still, so it is also the phase
       at `now` with the new total);
-    - deadline = min(now + max(time left at the pause, reset), the new hard stop): nobody loses time, and the
-      safety stop still wins (B02 plan C8: uncapped, the next bid would shorten the clock).
+    - deadline = now + max(time left at the pause, reset): nobody loses time. Uncapped since B26 (ADR-020: no
+      hard stop).
 
     The result is never earlier than `deadline_at`, and leaves at least the time that was left at the pause.
-    Preconditions (ValueError): `started_at <= paused_at <= now`, and `deadline_at` within the hard stop.
+    Preconditions (ValueError): `started_at <= paused_at <= now`.
     """
     require_int(deadline_at, "deadline_at")
     if require_int(paused_at, "paused_at") < require_int(started_at, "started_at"):
         raise ValueError("paused_at is before started_at")
     if require_int(now, "now") < paused_at:
         raise ValueError("now is before paused_at")
-    if deadline_at > hard_stop(started_at, paused_total_ms, max_duration_s):
-        raise ValueError("deadline_at is after the hard stop")
     total = paused_total_ms + (now - paused_at)
     live_at_pause = elapsed_since_start_ms(started_at, paused_total_ms, paused_at)
     reset_ms = reset_seconds(live_at_pause, phases) * MS_PER_S
     left_ms = max(deadline_at - paused_at, 0)
-    return total, min(now + max(left_ms, reset_ms), hard_stop(started_at, total, max_duration_s))
+    return total, now + max(left_ms, reset_ms)
 
 
-def next_phase_at(
-    started_at: int, paused_total_ms: int, now: int, phases: Sequence[Phase], max_duration_s: int
-) -> int | None:
-    """When the next phase boundary is reached (assuming no further pause), or None if there is none
-    before the hard stop. The phase that applies from then on is `phase_index` at that moment.
+def next_phase_at(started_at: int, paused_total_ms: int, now: int, phases: Sequence[Phase]) -> int | None:
+    """When the next phase boundary is reached (assuming no further pause), or None if no later phase
+    exists. The phase that applies from then on is `phase_index` at that moment.
 
     Feeds `snapshot.nextPhaseAt` and the `phase.soon` event (TDD §6.2).
     """
@@ -179,8 +166,7 @@ def next_phase_at(
     upcoming = [p.from_s * MS_PER_S for p in phases if p.from_s * MS_PER_S > elapsed]
     if not upcoming:
         return None
-    at = started_at + paused_total_ms + min(upcoming)
-    return at if at < hard_stop(started_at, paused_total_ms, max_duration_s) else None
+    return started_at + paused_total_ms + min(upcoming)
 
 
 def require_aware(dt: datetime) -> None:

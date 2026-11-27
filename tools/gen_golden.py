@@ -19,15 +19,18 @@ from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "contracts" / "golden"
 
-DEFAULT_PHASES = [  # (from_s elapsed since start, reset_s)
-    (0, 300),
-    (1200, 180),
-    (2100, 60),
-    (2700, 30),
+DEFAULT_PHASES = [  # (from_s elapsed since start, reset_s); B26 (ADR-020, O4/O18): no hard stop, "Last call"
+    (0, 300),  # Warm-up 5:00
+    (1200, 180),  # Heating 3:00 from 20 min
+    (2100, 60),  # Hot 1:00 from 35 min
+    (2700, 30),  # Final 0:30 from 45 min
+    (3600, 10),  # Last call 0:10 from 60 min
 ]
+# The hash-chain cases' drop keeps the four phases it was hashed with: `kind` is never hashed and the genesis
+# hashes stay as they are (ADR-020 §2), so hash_chain_cases.csv and daily_root_cases.csv don't change with B26.
+HASH_CASE_PHASES = [(0, 300), (1200, 180), (2100, 60), (2700, 30)]
 DEFAULT_LADDER_ETB = [2, 3, 5, 8, 10, 15, 20, 25, 30, 40]
 DEFAULT_ENTRY_ETB = 10
-MAX_DURATION_S = 10_800
 
 
 # ---------------------------------------------------------------- clock
@@ -41,12 +44,12 @@ def reset_seconds(elapsed_ms: int, phases=DEFAULT_PHASES) -> int:
 
 
 def new_deadline(started_at: int, paused_total_ms: int, current_deadline: int, now: int,
-                 phases=DEFAULT_PHASES, max_duration_s: int = MAX_DURATION_S) -> tuple[int, int]:
-    """Deadline after an accepted bid at `now`. Returns (reset_s, new_deadline). All ms."""
+                 phases=DEFAULT_PHASES) -> tuple[int, int]:
+    """Deadline after an accepted bid at `now`. Returns (reset_s, new_deadline). All ms.
+    A bid never shortens the clock; there is no hard stop (B26, ADR-020)."""
     elapsed = (now - started_at) - paused_total_ms
     r = reset_seconds(elapsed, phases)
-    hard_stop = started_at + paused_total_ms + max_duration_s * 1000
-    return r, min(max(current_deadline, now + r * 1000), hard_stop)
+    return r, max(current_deadline, now + r * 1000)
 
 
 def clock_cases():
@@ -65,23 +68,26 @@ def clock_cases():
     add("never_shorten", 0, 1_500_000, 1_210_000, "phase 2 reset 3:00 would be earlier than current; keep current")
     add("hot_reset", 0, 2_130_000, 2_120_000, "phase 3 reset 1:00")
     add("final_reset", 0, 2_710_000, 2_705_000, "phase 4 reset 0:30")
-    add("final_late", 0, 7_000_000, 6_999_000, "phase 4 later in drop")
+    add("final_late", 0, 3_610_000, 3_599_999, "still phase 4 at 59:59.999")
+    add("last_call_boundary", 0, 3_620_000, 3_600_000, "phase 5 starts exactly at 60:00; current deadline later so kept")
+    add("last_call_reset", 0, 3_610_000, 3_605_000, "phase 5 (Last call) reset 0:10")
+    add("last_call_late", 0, 7_000_000, 6_999_000, "phase 5 later in drop")
     add("paused_shifts_phase", 300_000, 1_450_000, 1_400_000, "5 min paused: elapsed 18:20 -> phase 1")
-    add("hard_stop_caps", 0, 10_790_000, 10_785_000, "near 3h safety stop: capped at 10_800_000")
-    add("hard_stop_with_pause", 600_000, 11_390_000, 11_385_000, "pause extends hard stop by 10 min")
+    add("paused_delays_last_call", 300_000, 3_860_000, 3_850_000, "5 min paused: elapsed 59:10 -> still phase 4")
+    add("no_hard_stop", 0, 10_799_000, 10_795_000, "5 s before the old 3h stop: a full 0:10, past it (O4)")
+    add("no_hard_stop_after_pause", 600_000, 11_399_000, 11_395_000, "10 min paused, 5 s before the old stop: past it")
     return rows
 
 
 def resume_deadline(started_at: int, paused_total_ms: int, paused_at: int, deadline_at: int, now: int,
-                    phases=DEFAULT_PHASES, max_duration_s: int = MAX_DURATION_S) -> tuple[int, int]:
-    """B07 (TDD §5.3, capped at the hard stop: B02 C8). A drop paused at `paused_at` resumes at `now`.
+                    phases=DEFAULT_PHASES) -> tuple[int, int]:
+    """B07 (TDD §5.3; uncapped since B26, ADR-020). A drop paused at `paused_at` resumes at `now`.
     Returns (paused_total_ms after, deadline after). The reset is the one of the phase the drop was paused in
     (paused time is excluded, so the phase stands still). All ms."""
     total = paused_total_ms + (now - paused_at)
     remaining = max(deadline_at - paused_at, 0)
     r = reset_seconds(paused_at - started_at - paused_total_ms, phases)
-    hard_stop = started_at + total + max_duration_s * 1000
-    return total, min(now + max(remaining, r * 1000), hard_stop)
+    return total, now + max(remaining, r * 1000)
 
 
 def resume_cases():
@@ -100,8 +106,10 @@ def resume_cases():
     add("second_pause_adds_up", 300_000, 1_400_000, 1_450_000, 1_700_000, "5 min already paused, 18:20 live at the pause: warm-up 5:00")
     add("deadline_passed_while_paused", 0, 2_750_000, 2_760_000, 2_900_000, "final phase, 10 s left; the old deadline passed while paused")
     add("same_ms_resume", 0, 600_000, 610_000, 600_000, "resumed in the same ms: nothing paused, still a full reset")
-    add("capped_at_hard_stop", 0, 10_790_000, 10_795_000, 10_800_000, "10 s of live time before the safety stop: capped")
-    add("capped_after_earlier_pauses", 600_000, 11_380_000, 11_390_000, 11_500_000, "pauses push the stop: capped at it")
+    add("last_call_full_reset", 0, 3_650_000, 3_655_000, 3_700_000, "Last call, 5 s left: resume gives a full 0:10")
+    add("final_frozen_before_last_call", 0, 3_599_000, 3_605_000, 3_700_000, "paused 1 s before Last call: the final 0:30 applies")
+    add("no_cap_at_old_stop", 0, 10_795_000, 10_800_000, 10_900_000, "paused 5 s before the old 3h stop: uncapped, 0:10 (O4)")
+    add("no_cap_after_earlier_pauses", 600_000, 11_395_000, 11_400_000, 11_500_000, "10 min already paused: uncapped too")
     return rows
 
 
@@ -115,7 +123,8 @@ def phase_index(elapsed_ms: int, phases=DEFAULT_PHASES) -> int:
 
 def phase_cases():
     rows = []
-    for elapsed_ms in [0, 59_999, 1_199_999, 1_200_000, 2_099_999, 2_100_000, 2_699_999, 2_700_000, 10_000_000]:
+    for elapsed_ms in [0, 59_999, 1_199_999, 1_200_000, 2_099_999, 2_100_000, 2_699_999, 2_700_000, 3_599_999,
+                       3_600_000, 10_000_000]:
         rows.append(dict(elapsed_ms=elapsed_ms, expected_phase_index=phase_index(elapsed_ms),
                          expected_reset_s=reset_seconds(elapsed_ms)))
     return rows
@@ -198,7 +207,7 @@ def limits_cases():
 
 
 # ---------------------------------------------------------------- hash chain
-def h0(drop_id: str, start_at_iso: str, ladder_santim: list[int], phases=DEFAULT_PHASES) -> str:
+def h0(drop_id: str, start_at_iso: str, ladder_santim: list[int], phases=HASH_CASE_PHASES) -> str:
     canon = "|".join([drop_id, start_at_iso, ",".join(map(str, ladder_santim)),
                       json.dumps([list(p) for p in phases], separators=(",", ":"))])
     return hashlib.sha256(canon.encode()).hexdigest()
@@ -264,12 +273,13 @@ if __name__ == "__main__":
     _ap = argparse.ArgumentParser(description="Generate contracts/golden/*.csv")
     _ap.add_argument("--out", type=Path, default=OUT, help="output dir (default: contracts/golden)")
     OUT = _ap.parse_args().out.resolve()
-    write("clock_cases.csv", clock_cases(),
-          "phases=[(0,300),(1200,180),(2100,60),(2700,30)] max_duration_s=10800; new=min(max(cur,now+reset),hard_stop)")
-    write("phase_cases.csv", phase_cases(), "phase index and reset by elapsed ms (pauses already excluded)")
+    phases = "[" + ",".join(f"({f},{r})" for f, r in DEFAULT_PHASES) + "]"
+    write("clock_cases.csv", clock_cases(), f"phases={phases} no hard stop; new=max(cur,now+reset)")
+    write("phase_cases.csv", phase_cases(),
+          f"phases={phases} phase index and reset by elapsed ms (pauses already excluded)")
     write("resume_cases.csv", resume_cases(),
-          "phases=[(0,300),(1200,180),(2100,60),(2700,30)] max_duration_s=10800; "
-          "total=paused_total+(now-paused_at); new=min(now+max(deadline-paused_at,reset_at_pause),hard_stop(total))")
+          f"phases={phases} no hard stop; "
+          "total=paused_total+(now-paused_at); new=now+max(deadline-paused_at,reset_at_pause)")
     write("fee_ladder_cases.csv", fee_ladder_cases(), "default ladder ETB 2,3,5,8,10,15,20,25,30,40; entry ETB 10")
     write("ladder_validation_cases.csv", ladder_validation_cases(),
           "guardrails: 1-10 bids, fee 1..50 ETB, non-decreasing, step<=1.7x, entry 0..50, entry+ladder<=200 ETB")

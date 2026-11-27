@@ -11,8 +11,8 @@ epoch milliseconds, like `core.clock`.
 - **Admin commands** (plan D10): pause needs LIVE before the deadline; resume needs PAUSED; cancel needs
   SCHEDULED, PAUSED, or LIVE before the deadline. Once the deadline has passed the drop is ending and its
   last bidder wins: neither a pause nor a cancel may take that away.
-- **`phase.soon`** (PRD §4.3): the next phase boundary before the safety stop, announced once, at most 60 s
-  ahead.
+- **`phase.soon`** (PRD §4.3): the next phase boundary, announced once, at most 60 s ahead (no safety stop
+  hides one since B26, ADR-020).
 """
 
 from __future__ import annotations
@@ -156,14 +156,13 @@ def _next_boundary(
     paused_total_ms: int,
     now: int,
     phases: Sequence[Phase],
-    max_duration_s: int,
     announced_index: int,
 ) -> tuple[int, int] | None:
-    """(phase index, absolute ms) of the next boundary before the safety stop not announced yet, or None."""
+    """(phase index, absolute ms) of the next boundary not announced yet, or None."""
     if require_int(announced_index, "announced_index") < 0:
         raise ValueError("announced_index must be >= 0")
     require_phases(phases)
-    at = next_phase_at(started_at, paused_total_ms, now, phases, max_duration_s)
+    at = next_phase_at(started_at, paused_total_ms, now, phases)
     if at is None:
         return None
     index = phase_index(at - started_at - paused_total_ms, phases)
@@ -177,12 +176,11 @@ def phase_soon_due_at(
     paused_total_ms: int,
     now: int,
     phases: Sequence[Phase],
-    max_duration_s: int,
     announced_index: int,
 ) -> int | None:
     """When the next `phase.soon` is due (the boundary − 60 s; possibly already past), or None if there is
     nothing left to announce."""
-    found = _next_boundary(started_at, paused_total_ms, now, phases, max_duration_s, announced_index)
+    found = _next_boundary(started_at, paused_total_ms, now, phases, announced_index)
     return None if found is None else found[1] - PHASE_SOON_LEAD_MS
 
 
@@ -191,14 +189,13 @@ def phase_soon(
     paused_total_ms: int,
     now: int,
     phases: Sequence[Phase],
-    max_duration_s: int,
     announced_index: int,
 ) -> PhaseSoon | None:
-    """The `phase.soon` to send now: the next boundary before the safety stop, if it is at most 60 s away
-    and its phase index is above `announced_index` (`drops.phase_soon_index`). A boundary that already passed
-    is never announced; after a resume the caller lowers `announced_index` to the current phase, so a
-    boundary the pause moved is announced again."""
-    found = _next_boundary(started_at, paused_total_ms, now, phases, max_duration_s, announced_index)
+    """The `phase.soon` to send now: the next boundary, if it is at most 60 s away and its phase index is
+    above `announced_index` (`drops.phase_soon_index`). A boundary that already passed is never announced;
+    after a resume the caller lowers `announced_index` to the current phase, so a boundary the pause moved is
+    announced again."""
+    found = _next_boundary(started_at, paused_total_ms, now, phases, announced_index)
     if found is None:
         return None
     index, at = found

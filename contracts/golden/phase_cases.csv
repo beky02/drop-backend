@@ -1,4 +1,4 @@
-# phase index and reset by elapsed ms (pauses already excluded)
+# phases=[(0,300),(1200,180),(2100,60),(2700,30),(3600,10)] phase index and reset by elapsed ms (pauses already excluded)
 elapsed_ms,expected_phase_index,expected_reset_s
 0,0,300
 59999,0,300
@@ -8,4 +8,6 @@ elapsed_ms,expected_phase_index,expected_reset_s
 2100000,2,60
 2699999,2,60
 2700000,3,30
-10000000,3,30
+3599999,3,30
+3600000,4,10
+10000000,4,10

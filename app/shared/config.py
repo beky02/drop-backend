@@ -56,7 +56,7 @@ _SUPPORT_NUMBER: Final = re.compile(r"\+?[0-9]{3,15}")  # B18: E.164 or a short 
 
 
 PhaseKind = Literal["WARMUP", "HEATING", "HOT", "FINAL", "LAST"]  # `core.schedule.PHASE_KINDS`
-_TODAYS_KINDS: Final[tuple[PhaseKind, ...]] = ("WARMUP", "HEATING", "HOT", "FINAL")
+_DEFAULT_KINDS: Final[tuple[PhaseKind, ...]] = ("WARMUP", "HEATING", "HOT", "FINAL", "LAST")
 
 
 class DefaultPhase(BaseModel):
@@ -69,11 +69,11 @@ class DefaultPhase(BaseModel):
     kind: PhaseKind
 
 
-# Today's four phases (TDD §5.1, `core.clock.DEFAULT_PHASES`) with their kinds. "Last call" (LAST, 0:10 from
-# 60 min) needs B26's 10 s minimum reset, so it joins the defaults with B26.
+# The five default phases (`core.clock.DEFAULT_PHASES`) with their kinds, "Last call" (LAST, 0:10 from 60 min)
+# the last (ADR-020, O4/O18; B26a, with the 10 s minimum reset).
 DEFAULT_DROP_PHASES: Final[tuple[DefaultPhase, ...]] = tuple(
     DefaultPhase(from_s=p.from_s, reset_s=p.reset_s, kind=kind)
-    for p, kind in zip(DEFAULT_PHASES, _TODAYS_KINDS, strict=True)
+    for p, kind in zip(DEFAULT_PHASES, _DEFAULT_KINDS, strict=True)
 )
 
 

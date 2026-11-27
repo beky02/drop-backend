@@ -8,15 +8,15 @@ from typing import Any
 
 import pytest
 
-from app.core.clock import DEFAULT_PHASES, Phase
+from app.core.clock import Phase
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.hashchain import ChainCheck, ChainRow, h0, hn, verify_chain
-from tests.golden._golden import comment_value, rows
+from tests.golden._golden import HASH_CASE_PHASES, comment_value, rows
 
 GOLDEN = "hash_chain_cases.csv"
 DROP = comment_value(GOLDEN, "drop_id")
 START = comment_value(GOLDEN, "start_at")
-GENESIS = h0(DROP, START, DEFAULT_LADDER_SANTIM, DEFAULT_PHASES)
+GENESIS = h0(DROP, START, DEFAULT_LADDER_SANTIM, HASH_CASE_PHASES)
 
 
 def golden_rows() -> list[ChainRow]:
@@ -39,7 +39,7 @@ def check(chain: list[ChainRow], genesis: str = GENESIS, **terms: Any) -> ChainC
         "drop_id": DROP,
         "start_at_iso": START,
         "ladder_santim": DEFAULT_LADDER_SANTIM,
-        "phases": DEFAULT_PHASES,
+        "phases": HASH_CASE_PHASES,
         "genesis_hash": genesis,
         "rows": chain,
     }
@@ -84,7 +84,7 @@ def test_genesis_must_match_the_terms() -> None:
         {"drop_id": "0192f3a0-0000-7000-8000-000000000002"},
         {"start_at_iso": "2026-12-01T17:00:00.001Z"},
         {"ladder_santim": DEFAULT_LADDER_SANTIM[:9]},
-        {"phases": (*DEFAULT_PHASES[:3], Phase(2700, 31))},
+        {"phases": (*HASH_CASE_PHASES[:3], Phase(2700, 31))},
     ],
     ids=["drop", "start", "ladder", "phases"],
 )

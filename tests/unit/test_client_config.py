@@ -44,7 +44,8 @@ def test_otp_login_follows_otp_login_served(env: str, sms: str, enabled: bool, s
 
 
 def test_defaults_are_todays_terms() -> None:
-    """G3: entry ETB 10 (O42), today's ladder (ETB 2–40), today's four phases with their kinds."""
+    """G3: entry ETB 10 (O42), today's ladder (ETB 2–40), the five default phases with their kinds: Last call
+    (LAST 0:10 from 60 min) since B26a (ADR-020, O18)."""
     body = config_body(_settings(), topup=False, paid_bidding=False)
     assert body["defaultDrop"] == {
         "entryFeeSantim": 1000,
@@ -54,6 +55,7 @@ def test_defaults_are_todays_terms() -> None:
             {"fromS": 1200, "resetS": 180, "kind": "HEATING"},
             {"fromS": 2100, "resetS": 60, "kind": "HOT"},
             {"fromS": 2700, "resetS": 30, "kind": "FINAL"},
+            {"fromS": 3600, "resetS": 10, "kind": "LAST"},
         ],
         "maxSpendSantim": 16_800,  # ETB 10 + ETB 158
     }
@@ -164,8 +166,8 @@ def test_if_none_match(header: str | None, expected: bool) -> None:
         ({"default_drop_ladder_santim": (200, 400)}, "STEP_ABOVE_1_7X"),
         ({"default_drop_phases": ()}, "PHASES_LENGTH"),
         (
-            {"default_drop_phases": [{"from_s": 0, "reset_s": 10, "kind": "LAST"}]},
-            "RESET_BELOW_30S",  # "Last call" needs B26's 10 s minimum
+            {"default_drop_phases": [{"from_s": 0, "reset_s": 9, "kind": "LAST"}]},
+            "RESET_BELOW_30S",  # below B26a's 10 s minimum (the code keeps its old name until B26b)
         ),
         (
             {"default_drop_phases": [{"from_s": 60, "reset_s": 300, "kind": "FINAL"}]},
@@ -200,10 +202,10 @@ def test_settings_refuse_bad_values(overrides: dict[str, Any], match: str) -> No
 
 
 def test_a_safety_stop_is_not_checked() -> None:
-    """G3: no hard stop in phase 1's checks: a phase from 4 h on passes (today's 3 h stop would refuse it)."""
-    late = {"from_s": 14_400, "reset_s": 30, "kind": "LAST"}
-    phases = [*(p.model_dump() for p in DEFAULT_DROP_PHASES), late]
-    assert len(_settings(default_drop_phases=phases).default_drop_phases) == 5
+    """G3: no hard stop in the checks: Last call from 4 h on passes (the old 3 h stop would refuse it)."""
+    late = {"from_s": 14_400, "reset_s": 10, "kind": "LAST"}
+    phases = [*(p.model_dump() for p in DEFAULT_DROP_PHASES[:4]), late]
+    assert _settings(default_drop_phases=phases).default_drop_phases[-1].from_s == 14_400
 
 
 def test_default_drop_terms_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:

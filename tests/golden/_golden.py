@@ -11,7 +11,12 @@ from pathlib import Path
 
 import pytest
 
+from app.core.clock import Phase
+
 GOLDEN = Path(__file__).resolve().parents[2] / "contracts" / "golden"
+# hash_chain_cases.csv: its drop keeps the four phases it was hashed with (gen_golden HASH_CASE_PHASES):
+# B26a's Last call joined the defaults, not this file (ADR-020 §2: genesis hashes stay as they are).
+HASH_CASE_PHASES: tuple[Phase, ...] = (Phase(0, 300), Phase(1200, 180), Phase(2100, 60), Phase(2700, 30))
 
 
 def _lines(name: str) -> list[str]:

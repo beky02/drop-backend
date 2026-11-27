@@ -1,10 +1,10 @@
-"""`app.core.schedule`: phase, safety-stop and schedule guardrails for admin drop creation (B05 D4, D6)."""
+"""`app.core.schedule`: phase, `maxDurationS` and schedule guardrails for admin drop creation (B05 D4, D6)."""
 
 from __future__ import annotations
 
 import pytest
 
-from app.core.clock import DEFAULT_MAX_DURATION_S, DEFAULT_PHASES, Phase
+from app.core.clock import DEFAULT_PHASES, Phase
 from app.core.lifecycle import FUNDING_GATE_LEAD_MS as GATE
 from app.core.schedule import (
     MAX_DURATION_S,
@@ -23,27 +23,30 @@ def P(*pairs: tuple[int, int]) -> tuple[Phase, ...]:  # noqa: N802 - reads like 
 
 
 def test_constants_follow_the_prd() -> None:
-    assert MIN_RESET_S == 30  # PRD §4.3: "30 seconds is the minimum reset"
-    assert MAX_DURATION_S == DEFAULT_MAX_DURATION_S == 10_800  # "cannot run longer than 3 hours"
+    assert MIN_RESET_S == 10  # B26a (ADR-020, PRD §4.3): Last call's 0:10 is the minimum reset
+    assert MAX_DURATION_S == 10_800  # admin create's `maxDurationS` bound until B26b (no longer a stop)
     assert MAX_PHASES == 8
 
 
 def test_default_phases_are_valid() -> None:
-    assert validate_phases(DEFAULT_PHASES, DEFAULT_MAX_DURATION_S) == ("OK", None)
+    assert validate_phases(DEFAULT_PHASES, MAX_DURATION_S) == ("OK", None)  # five, Last call 0:10 last
+    assert validate_phases(DEFAULT_PHASES, None) == ("OK", None)
 
 
 @pytest.mark.parametrize(
     ("phases", "max_duration_s", "expected"),
     [
         (P((0, 300)), 10_800, ("OK", None)),
-        (P((0, 30)), 30, ("OK", None)),  # the smallest drop: one 30 s phase, a 30 s safety stop
+        (P((0, 30)), 30, ("OK", None)),
+        (P((0, 10)), 10, ("OK", None)),  # the smallest drop: one 10 s phase (B26a), a 10 s maxDurationS
+        (P((0, 300), (3600, 10)), 10_800, ("OK", None)),  # a 10 s Last call
         (P((0, 300), (1200, 300)), 10_800, ("OK", None)),  # equal resets are not "increasing"
         (P(*((i * 60, 300 - i * 10) for i in range(8))), 10_800, ("OK", None)),  # 8 phases
         ((), 10_800, ("PHASES_LENGTH", None)),
         (P(*((i * 60, 300) for i in range(9))), 10_800, ("PHASES_LENGTH", None)),
         (P((10, 300)), 10_800, ("FIRST_PHASE_NOT_AT_0", 0)),
-        (P((0, 29)), 10_800, ("RESET_BELOW_30S", 0)),
-        (P((0, 300), (1200, 29)), 10_800, ("RESET_BELOW_30S", 1)),
+        (P((0, 9)), 10_800, ("RESET_BELOW_30S", 0)),  # below MIN_RESET_S (10 s since B26a; old name)
+        (P((0, 300), (1200, 9)), 10_800, ("RESET_BELOW_30S", 1)),
         (P((0, 300), (0, 180)), 10_800, ("PHASES_NOT_INCREASING", 1)),
         (P((0, 300), (1200, 180), (600, 60)), 10_800, ("PHASES_NOT_INCREASING", 2)),
         (P((0, 180), (1200, 300)), 10_800, ("RESET_INCREASES", 1)),
@@ -67,11 +70,11 @@ def test_checks_run_in_a_fixed_order() -> None:
     assert validate_phases((), 0) == ("MAX_DURATION_OUT_OF_RANGE", None)
     assert validate_phases(P((5, 10)), 10_800) == ("FIRST_PHASE_NOT_AT_0", 0)
     # inside one phase: reset minimum, then ordering, then step-down, then the safety stop
-    assert validate_phases(P((0, 300), (0, 10)), 10_800) == ("RESET_BELOW_30S", 1)
+    assert validate_phases(P((0, 300), (0, 9)), 10_800) == ("RESET_BELOW_30S", 1)
     assert validate_phases(P((0, 300), (0, 400)), 10_800) == ("PHASES_NOT_INCREASING", 1)
     assert validate_phases(P((0, 300), (20_000, 400)), 10_800) == ("RESET_INCREASES", 1)
     # an earlier phase's problem wins over a later one's
-    assert validate_phases(P((0, 300), (60, 10), (30, 10)), 10_800) == ("RESET_BELOW_30S", 1)
+    assert validate_phases(P((0, 300), (60, 9), (30, 9)), 10_800) == ("RESET_BELOW_30S", 1)
 
 
 @pytest.mark.parametrize("bad", [1.5, "60", True, None])
@@ -146,8 +149,9 @@ def test_schedule_times_must_be_ints(bad: object) -> None:
         ((), ("PHASES_LENGTH", None)),
         (P(*((i * 60, 300) for i in range(9))), ("PHASES_LENGTH", None)),
         (P((10, 300)), ("FIRST_PHASE_NOT_AT_0", 0)),
-        (P((0, 29)), ("RESET_BELOW_30S", 0)),
-        (P((0, 300), (1200, 29)), ("RESET_BELOW_30S", 1)),
+        (P((0, 9)), ("RESET_BELOW_30S", 0)),
+        (P((0, 300), (1200, 9)), ("RESET_BELOW_30S", 1)),
+        (P((0, 300), (3600, 10)), ("OK", None)),  # Last call's 0:10 (B26a)
         (P((0, 300), (0, 180)), ("PHASES_NOT_INCREASING", 1)),
         (P((0, 180), (1200, 300)), ("RESET_INCREASES", 1)),
     ],

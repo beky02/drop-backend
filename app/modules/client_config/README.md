@@ -9,7 +9,7 @@ for everyone: no session, nothing personal, no time. Import `app.modules.client_
   `flags.saferPlay` is the `SAFER_PLAY_ENABLED` setting (G2: only this route reads it until B20). `handle` and
   `claimName` are `core.text_rules` (B16c and B23 enforce them). Where `otpLogin`, `telebirrLogin` and
   `money.demo` come from: `service.py`.
-- **Checked at start-up** (`Settings`): the default drop terms pass today's admin guardrails minus the safety stop
+- **Checked at start-up** (`Settings`): the default drop terms (five phases, Last call last: B26a) pass today's admin guardrails without `maxDurationS`
   (`core.fees`, `core.schedule.validate_phases(…, None)`, `validate_phase_kinds`); staging and production refuse
   the dev placeholders.
 - **Caching:** canonical JSON, a strong ETag (SHA-256), `If-None-Match` → 304. `Cache-Control: public,

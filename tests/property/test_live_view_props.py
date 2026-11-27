@@ -26,7 +26,6 @@ def _view(
         closed_at=T0 + 5_000,
         now=now,
         phases=phases,
-        max_duration_s=10_800,
     )
     return (got.deadline_at, got.paused_at, got.phase_index, got.reset_s, got.next_phase_at)
 

@@ -3,23 +3,26 @@
 Times are integer epoch milliseconds (like `core.clock`); the caller floors the DB clock with `to_ms`.
 
 Phases (`validate_phases`), checked in this order, first failure wins:
-1. `MAX_DURATION_OUT_OF_RANGE`: the safety stop is 1..10800 s (PRD: "cannot run longer than 3 hours").
+1. `MAX_DURATION_OUT_OF_RANGE`: admin create's `maxDurationS` is 1..10800 s (the old safety stop: stored, but
+   the clock ignores it since B26a, ADR-020; B26b refuses the field).
 2. `PHASES_LENGTH`: 1..8 phases.
 3. `FIRST_PHASE_NOT_AT_0`: the clock starts in a phase.
-4. Phase by phase, in list order: `RESET_BELOW_30S` (PRD: "30 seconds is the minimum reset"),
-   `PHASES_NOT_INCREASING` (`from_s` strictly increasing), `RESET_INCREASES` (the clock steps down, never
-   up), `PHASE_AFTER_SAFETY_STOP` (a phase that would never start).
+4. Phase by phase, in list order: `RESET_BELOW_30S` (below `MIN_RESET_S`, 10 s since B26: "Last call"
+   resets to 0:10, ADR-020; the code keeps its old name, the API's `guardrail.reset_below_30s`, until B26b
+   renames it with admin create's changes), `PHASES_NOT_INCREASING` (`from_s` strictly increasing),
+   `RESET_INCREASES` (the clock steps down, never up), `PHASE_AFTER_SAFETY_STOP` (a phase that would never
+   start).
 5. `MAX_DURATION_OUT_OF_RANGE` again if the first reset doesn't fit in the safety stop (the first deadline
    would be cut short).
 
 The result names the phase index for the per-phase rules, so the API can point at the field.
 
 `max_duration_s=None` (B18, G3) skips the three safety-stop rules (1, the per-phase `PHASE_AFTER_SAFETY_STOP`,
-5) and keeps the others in the same order: the default drop terms are checked so at start-up, and B26 (no hard
-stop) passes None everywhere.
+5) and keeps the others in the same order: the default drop terms are checked so at start-up. The clock has no
+hard stop since B26a (ADR-020); admin create still checks `maxDurationS` until B26b passes None everywhere.
 
 Phase kinds (`validate_phase_kinds`, joint plan A3): `PHASE_KINDS` in that order, each at most once, the last
-one FINAL or LAST, so 1–5 phases. B26 wires it into admin create; B18 checks the default drop terms with it.
+one FINAL or LAST, so 1–5 phases. B26b wires it into admin create; B18 checks the default drop terms with it.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ from app.core.clock import Phase
 from app.core.lifecycle import FUNDING_GATE_LEAD_MS
 from app.core.money import require_int
 
-MIN_RESET_S: Final = 30
+MIN_RESET_S: Final = 10  # B26 (ADR-020): Last call's 0:10; 30 s before
 MAX_PHASES: Final = 8
 MAX_DURATION_S: Final = 10_800
 PHASE_KINDS: Final[tuple[str, ...]] = ("WARMUP", "HEATING", "HOT", "FINAL", "LAST")

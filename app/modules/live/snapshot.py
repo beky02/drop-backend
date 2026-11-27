@@ -74,7 +74,6 @@ def build_snapshot(
         closed_at=_ms(view.closed_at),
         now=to_ms(view.now),
         phases=view.phases,
-        max_duration_s=view.max_duration_s,
     )
     leader = None if status == "CANCELLED" or view.leader_user_id is None else view.leader_user_id
     leader_identity = None if leader is None else identities.get(leader)

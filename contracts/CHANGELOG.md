@@ -1,5 +1,63 @@
 # Contract changelog
 
+## 0.13.11 — 2026-11-27
+Patch bump. B26a, part 1 of B26's split (27 Nov 2026, the owner's standing approval): **no hard stop, and "Last
+call"** in the clock, as 0.13.0 described them (ADR-020, O4/O18). A drop has no maximum length: a bid sets
+`max(current, now + reset)` and a resume `now + max(time left, reset)`, uncapped; the shortest reset is 10 s and the
+default phases end in Last call (LAST 0:10 from 60 min). Every drop still ends: each player has at most `maxBids`
+bids, so the bound is in bids, not time (ADR-020 §3), and each late joiner raises it (joins while LIVE: B20). **Three
+golden CSVs are regenerated** (the owner, 27 Nov 2026: "Yes A"). No operation, `ErrorCode` or schema
+shape changes. **Frontend:** sync 0.13.11 in V5a's PR (drop-frontend's **F37**, which waits for this half of B26;
+`Phase.kind` and `maxDurationS: null` are B26b's):
+- **A sync that must stop before this patch** (F23b's, to 0.13.10) takes drop-backend at `b35ab73` (0.13.10, main
+  before B26a's merge): `CONTRACTS_SRC` at a checkout of that commit. Otherwise ship that sync and F37 as one PR:
+  syncing 0.13.11 fails `core-ts`' and the mocks' golden tests until F37's changes are in.
+- **golden:** `clock_cases.csv`, `phase_cases.csv` and `resume_cases.csv` (from `tools/gen_golden.py`): no hard
+  stop, five default phases `[(0,300),(1200,180),(2100,60),(2700,30),(3600,10)]`. Columns are unchanged; the
+  header comments no longer carry `max_duration_s=` (and `phase_cases.csv` now declares `phases=` before its old
+  text). Rows: **clock 11 → 15, phase 9 → 11, resume 8 → 10**. `hard_stop_caps`, `hard_stop_with_pause`,
+  `capped_at_hard_stop` and `capped_after_earlier_pauses` are gone; `final_late` moved to 59:59.999; new rows cover
+  Last call and runs past the old 3 h stop; `phase_cases.csv`'s `10000000` row now expects phase 4, 10 s (was
+  3, 30 s). `core-ts` drops `hardStop()` (its export too) and the `min(…)`; tests that parse `max_duration_s=` from
+  a header, pin four phases or the old `phase_cases.csv` comment, or count rows need the new values; a mocks
+  fixture that builds phases from `clock_cases.csv`'s header and appends LAST gets five phases already (and no
+  `max_duration_s`);
+- **`hash_chain_cases.csv` and `daily_root_cases.csv` are unchanged:** their drop keeps the four phases it was
+  hashed with, `[(0,300),(1200,180),(2100,60),(2700,30)]` (`contracts/README.md`), not today's five defaults: pin
+  those if a test reads it;
+- the generated marks table (`implemented.gen.ts`) loses the three B26 `x-pending` entries below, and the other B26
+  marks become **B26b**.
+
+- **Frontend (mini-app):**
+  - Nothing caps the countdown at 3 h of live time: read `deadlineAt` as sent (the live client already does).
+  - A reset can be under 30 s in any phase (10 s minimum); `GET /config` `defaultDrop.phases` has five, the last
+    LAST. Don't infer Last call from a short reset or from index 4: `kind` comes with B26b.
+- **Frontend (admin):** admin create takes resets down to 10 s. 9 s → 422 `guardrail.reset_below_30s` ("a reset must be
+  at least 10 s"; the type keeps its old name until B26b renames it with V14). `maxDurationS` is still required and
+  range-checked (every `fromS` below it), but the clock ignores it: a drop runs past it. Resume's deadline is never
+  capped.
+- **Server (no client change):** migration 0016 drops `drops`' hard-stop CHECK (no replacement guard: pause and
+  cancel, and B12a's drop-length alert before the pilot); `max_duration_s` stays, unused.
+- Unchanged: every money, bid and join rule; the ladder; the genesis hash (`kind` is never hashed).
+
+**Deploy order:** between drops (migration 0016 refuses while a drop is LIVE or PAUSED), the migration, then the
+server, and no mixed server versions while a drop runs. No `minAppBuild` bump: no deployed client clamps the deadline
+(the live client shows the server's `deadlineAt`; only the practice sim runs the clock maths), so the pairing with F37
+is for the golden sync, not the runtime. **Don't roll the server back below 0.13.11 while a drop that ran past its old
+stop (`startedAt + pausedTotalMs + maxDurationS`: the drop's own `maxDurationS`, which can be under 3 h) is LIVE or
+PAUSED:** the older server refuses every bid and resume on it (a 500) until it ends; cancel it first. A client that
+still clamps would show 0:00 at that drop's own `maxDurationS`.
+
+**Contract requests answered:** none.
+
+**Marks removed** (B26a): `POST /admin/drops/{dropId}/{action}` (pending: no safety stop: resume's deadline isn't
+capped), `Config.defaultDrop` (pending: a fifth default phase, LAST 0:10 from 60 min), `WS resumed` (pending: no
+safety stop: the deadline isn't capped). No B26 mark is left.
+
+**Marks moved to B26b** (`python -m tools.contract_marks`):
+- **B26b**: `Phase.kind`, `WS phase.kind`
+- **B26b** (changes later): `DropDetail.maxDurationS` (always null); `AdminDropCreate` (phases take a kind (1–5 phases, the last FINAL or LAST); fromS and resetS get upper caps); `AdminDropCreate.maxDurationS` (removed: admin create refuses maxDurationS)
+
 ## 0.13.10 — 2026-11-27
 Patch bump. B23a, part a of B23's split (the project-lead's split, the owner's standing approval, 27 Nov 2026):
 **the Winners tab's list** (`GET /winners`) is served, as 0.13.0 described it, with a `503` it lacked (the

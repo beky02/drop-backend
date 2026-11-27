@@ -200,7 +200,7 @@ async def test_pause_5_min_then_resume_excludes_paused_time(rig: ApiRig) -> None
     now_r = to_ms(paused.paused_at) + audit.data["pausedMs"]  # the DB clock of the resume
     assert 300_000 <= resumed.paused_total_ms == audit.data["pausedMs"] < 300_000 + 60_000
     expected = resume_deadline(
-        to_ms(paused.started_at), 0, to_ms(paused.paused_at), to_ms(paused.deadline_at), now_r, phases, 10_800
+        to_ms(paused.started_at), 0, to_ms(paused.paused_at), to_ms(paused.deadline_at), now_r, phases
     )
     assert (resumed.paused_total_ms, to_ms(resumed.deadline_at)) == expected
     resp = await post_bid(rig.client, bidder, drop, 1)
@@ -222,7 +222,6 @@ async def test_pause_5_min_then_resume_excludes_paused_time(rig: ApiRig) -> None
             to_ms(resumed.deadline_at),
             accepted,
             phases,
-            10_800,
         )[1]
     )
     async with snapshot(rig.engine) as conn:

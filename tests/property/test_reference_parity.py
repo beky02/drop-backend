@@ -12,10 +12,8 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from app.core.clock import (
-    DEFAULT_MAX_DURATION_S,
     DEFAULT_PHASES,
     Phase,
-    hard_stop,
     new_deadline,
     phase_index,
     reset_seconds,
@@ -47,7 +45,7 @@ def test_core_defaults_match_reference() -> None:
     assert tuple(Phase(*p) for p in ref.DEFAULT_PHASES) == DEFAULT_PHASES
     assert list(DEFAULT_LADDER_SANTIM) == [f * 100 for f in ref.DEFAULT_LADDER_ETB]
     assert DEFAULT_ENTRY_FEE_SANTIM == ref.DEFAULT_ENTRY_ETB * 100
-    assert DEFAULT_MAX_DURATION_S == ref.MAX_DURATION_S
+    assert not hasattr(ref, "MAX_DURATION_S")  # B26a (ADR-020): no hard stop in the reference either
 
 
 @PROPERTY
@@ -63,41 +61,38 @@ def test_parity_phase_index(elapsed: int, phases: list[Phase]) -> None:
 
 
 @st.composite
-def bid_moments(draw: st.DrawFn) -> tuple[int, int, int, int, list[Phase], int]:
-    """The valid domain of new_deadline: now < current_deadline <= hard_stop (else it raises)."""
+def bid_moments(draw: st.DrawFn) -> tuple[int, int, int, int, list[Phase]]:
+    """The valid domain of new_deadline: now < current_deadline (else it raises); no hard stop (B26a), so
+    deadlines up to a day of live time."""
     started = draw(st.integers(0, 2_000_000_000_000))
     paused = draw(st.integers(0, 10_000_000))
-    max_s = draw(st.integers(1, 20_000))
     phases = list(draw(st.one_of(valid_phases(), step_down_phases(), any_phases())))
-    stop = hard_stop(started, paused, max_s)
-    cur = draw(st.integers(started - 1_000_000, stop))
+    cur = draw(st.integers(started - 1_000_000, started + paused + 86_400_000))
     now = draw(st.integers(cur - 2_000_000, cur - 1))
-    return started, paused, cur, now, phases, max_s
+    return started, paused, cur, now, phases
 
 
 @PROPERTY
 @given(bid_moments())
-def test_parity_new_deadline(case: tuple[int, int, int, int, list[Phase], int]) -> None:
+def test_parity_new_deadline(case: tuple[int, int, int, int, list[Phase]]) -> None:
     assert new_deadline(*case) == ref.new_deadline(*case)
 
 
 @st.composite
-def resume_moments(draw: st.DrawFn) -> tuple[int, int, int, int, int, list[Phase], int]:
-    """The valid domain of resume_deadline (B07): started_at <= paused_at <= now, deadline <= hard stop."""
+def resume_moments(draw: st.DrawFn) -> tuple[int, int, int, int, int, list[Phase]]:
+    """The valid domain of resume_deadline (B07): started_at <= paused_at <= now; uncapped (B26a)."""
     started = draw(st.integers(0, 2_000_000_000_000))
     paused = draw(st.integers(0, 10_000_000))
-    max_s = draw(st.integers(1, 20_000))
     phases = list(draw(st.one_of(valid_phases(), step_down_phases(), any_phases())))
-    stop = hard_stop(started, paused, max_s)
-    paused_at = draw(st.integers(started, stop + 1_000_000))
-    deadline = draw(st.integers(started - 1_000_000, stop))
+    paused_at = draw(st.integers(started, started + paused + 86_400_000))
+    deadline = draw(st.integers(started - 1_000_000, paused_at + 3_600_000))
     now = draw(st.integers(paused_at, paused_at + 20_000_000))
-    return started, paused, paused_at, deadline, now, phases, max_s
+    return started, paused, paused_at, deadline, now, phases
 
 
 @PROPERTY
 @given(resume_moments())
-def test_parity_resume_deadline(case: tuple[int, int, int, int, int, list[Phase], int]) -> None:
+def test_parity_resume_deadline(case: tuple[int, int, int, int, int, list[Phase]]) -> None:
     assert resume_deadline(*case) == ref.resume_deadline(*case)
 
 

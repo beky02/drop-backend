@@ -1,4 +1,4 @@
-# phases=[(0,300),(1200,180),(2100,60),(2700,30)] max_duration_s=10800; total=paused_total+(now-paused_at); new=min(now+max(deadline-paused_at,reset_at_pause),hard_stop(total))
+# phases=[(0,300),(1200,180),(2100,60),(2700,30),(3600,10)] no hard stop; total=paused_total+(now-paused_at); new=now+max(deadline-paused_at,reset_at_pause)
 case,started_at_ms,paused_total_ms,paused_at_ms,deadline_at_ms,now_ms,expected_paused_total_ms,expected_deadline_ms,note
 short_left_full_reset,0,0,600000,610000,900000,300000,1200000,10 s left in warm-up: resume gives a full 5:00
 long_left_kept,0,0,1300000,1550000,1600000,300000,1850000,heating (3:00) with 4:10 left from a warm-up bid: keep 4:10
@@ -6,5 +6,7 @@ phase_frozen_at_pause,0,0,1199000,1210000,1499000,300000,1799000,paused 1 s befo
 second_pause_adds_up,0,300000,1400000,1450000,1700000,600000,2000000,"5 min already paused, 18:20 live at the pause: warm-up 5:00"
 deadline_passed_while_paused,0,0,2750000,2760000,2900000,150000,2930000,"final phase, 10 s left; the old deadline passed while paused"
 same_ms_resume,0,0,600000,610000,600000,0,900000,"resumed in the same ms: nothing paused, still a full reset"
-capped_at_hard_stop,0,0,10790000,10795000,10800000,10000,10810000,10 s of live time before the safety stop: capped
-capped_after_earlier_pauses,0,600000,11380000,11390000,11500000,720000,11520000,pauses push the stop: capped at it
+last_call_full_reset,0,0,3650000,3655000,3700000,50000,3710000,"Last call, 5 s left: resume gives a full 0:10"
+final_frozen_before_last_call,0,0,3599000,3605000,3700000,101000,3730000,paused 1 s before Last call: the final 0:30 applies
+no_cap_at_old_stop,0,0,10795000,10800000,10900000,105000,10910000,"paused 5 s before the old 3h stop: uncapped, 0:10 (O4)"
+no_cap_after_earlier_pauses,0,600000,11395000,11400000,11500000,705000,11510000,10 min already paused: uncapped too

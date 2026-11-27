@@ -9,6 +9,7 @@ from app.core.clock import DEFAULT_PHASES, Phase
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.hashchain import h0, hn, is_canonical_handle, iso_ms
 from app.core.money import Santim
+from tests.golden._golden import HASH_CASE_PHASES
 
 DROP = "0192f3a0-0000-7000-8000-000000000001"
 START = "2026-12-01T17:00:00.000Z"
@@ -91,7 +92,8 @@ def test_canonical_strings_are_pinned() -> None:
     )
     genesis = f"{DROP}|{START}|{ladder}|{phases}"
     assert (
-        h0(DROP, START, DEFAULT_LADDER_SANTIM, DEFAULT_PHASES) == hashlib.sha256(genesis.encode()).hexdigest()
+        h0(DROP, START, DEFAULT_LADDER_SANTIM, HASH_CASE_PHASES)
+        == hashlib.sha256(genesis.encode()).hexdigest()
     )
     first = f"{PREV}|{DROP}|1|Abel_77|1|{AT}"
     assert hn(PREV, DROP, 1, "Abel_77", 1, AT) == hashlib.sha256(first.encode()).hexdigest()
