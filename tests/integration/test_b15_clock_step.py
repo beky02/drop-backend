@@ -211,10 +211,8 @@ async def test_deadline_and_phase_use_the_bid_time(pay: PayRig, clock: FakeClock
     """Guard (unchanged by B15): each bid's deadline and phase are computed at its own `accepted_at`, and
     `deadline_after` never goes down."""
     run = await _step_back_run(pay, clock)
-    drop = await pay.one(
-        "SELECT started_at, paused_total_ms, max_duration_s FROM drops WHERE id = :d", d=run.drop
-    )
-    started, paused, max_s = to_ms(drop.started_at), int(drop.paused_total_ms), int(drop.max_duration_s)
+    drop = await pay.one("SELECT started_at, paused_total_ms FROM drops WHERE id = :d", d=run.drop)
+    started, paused = to_ms(drop.started_at), int(drop.paused_total_ms)
     phases = tuple(Phase(f, r) for f, r in DROP_PHASES)
     events = [
         p if isinstance(p, dict) else json.loads(p)
@@ -227,7 +225,7 @@ async def test_deadline_and_phase_use_the_bid_time(pay: PayRig, clock: FakeClock
     previous = to_ms(run.start_deadline)
     for bid, event, body in zip(run.bids, events, run.bodies, strict=True):
         at = to_ms(bid.accepted_at)
-        _, expected = new_deadline(started, paused, previous, at, phases, max_s)
+        _, expected = new_deadline(started, paused, previous, at, phases)
         assert to_ms(bid.deadline_after) == expected >= previous
         assert event["phaseIndex"] == phase_index(elapsed_since_start_ms(started, paused, at), phases)
         assert event["bid"]["at"] == body["acceptedAt"] == iso_ms(bid.accepted_at)

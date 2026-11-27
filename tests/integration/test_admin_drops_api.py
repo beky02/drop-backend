@@ -146,8 +146,8 @@ async def test_create_keys_are_per_admin(api: ApiRig) -> None:
 
 
 PHASE_RULES: list[tuple[str, dict[str, Any], list[str | int], str]] = [
-    ("reset_below_30s", {"phases": [{"fromS": 0, "resetS": 29}]}, ["body", "phases", 0, "resetS"],
-     "reset_below_30s"),
+    ("reset_below_10s", {"phases": [{"fromS": 0, "resetS": 9}]}, ["body", "phases", 0, "resetS"],
+     "reset_below_30s"),  # B26a: the minimum is 10 s; the type keeps its old name until B26b
     ("first_not_at_0", {"phases": [{"fromS": 10, "resetS": 300}]}, ["body", "phases", 0, "fromS"],
      "first_phase_not_at_0"),
     ("reset_increases", {"phases": [{"fromS": 0, "resetS": 60}, {"fromS": 600, "resetS": 300}]},
@@ -174,6 +174,17 @@ async def test_create_phase_rules_422(
         {"loc": loc, "msg": resp.json()["errors"][0]["msg"], "type": f"guardrail.{kind}"}
     ]
     assert await _counts(api) == before
+
+
+async def test_create_reset_minimum_is_10_s(api: ApiRig) -> None:
+    """B26a (ADR-020): Last call's 0:10 is the shortest reset admin create takes; 9 s is refused with the
+    message saying so."""
+    nine = await _create(api, await api.drop_body(phases=[{"fromS": 0, "resetS": 9}]))
+    assert nine.status_code == 422 and nine.json()["errors"][0]["msg"] == "a reset must be at least 10 s"
+    phases = [{"fromS": 0, "resetS": 300}, {"fromS": 2700, "resetS": 30}, {"fromS": 3600, "resetS": 10}]
+    ten = await _create(api, await api.drop_body(phases=phases))
+    assert ten.status_code == 201, ten.text
+    assert ten.json()["phases"] == phases
 
 
 async def test_create_schedule_rules_422(api: ApiRig) -> None:

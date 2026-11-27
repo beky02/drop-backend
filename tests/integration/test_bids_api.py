@@ -213,9 +213,10 @@ async def test_deadline_reset_follows_the_phase(rig: ApiRig) -> None:
     assert [(e["phaseIndex"], e["resetS"]) for e in events] == [(0, 300), (1, 180)]
 
 
-async def test_deadline_capped_at_safety_stop(rig: ApiRig) -> None:
+async def test_deadline_not_capped_past_three_hours(rig: ApiRig) -> None:
+    """B26a (ADR-020, O4): no safety stop. 10 s of live time before the old 3 h stop, the clock at 5 s: the
+    final phase's full 30 s, past the old stop (before B26a it was cut to the stop)."""
     drop = await live_drop(rig.engine)
-    # 10 s of live time left before the 3 h safety stop, the clock at 5 s, the final phase resets to 30 s
     await _set_drop(
         rig,
         drop,
@@ -224,10 +225,13 @@ async def test_deadline_capped_at_safety_stop(rig: ApiRig) -> None:
         "deadline_at = date_trunc('milliseconds', clock_timestamp()) + interval '5 s' WHERE id = :d",
     )
     (a,) = await _bidders(rig, drop, 1)
-    body = (await post_bid(rig.client, a, drop, 1)).json()
-    started = await _one(rig, drop, "SELECT started_at FROM drops WHERE id = :d")
-    assert to_ms_iso(body["deadlineAt"]) == to_ms(started.started_at) + 10_800_000  # the hard stop, not +30 s
-    assert to_ms_iso(body["deadlineAt"]) - to_ms_iso(body["acceptedAt"]) < 30_000
+    resp = await post_bid(rig.client, a, drop, 1)
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    started = await _one(rig, drop, "SELECT started_at, deadline_at FROM drops WHERE id = :d")
+    assert to_ms_iso(body["deadlineAt"]) - to_ms_iso(body["acceptedAt"]) == 30_000  # a full reset
+    assert to_ms_iso(body["deadlineAt"]) > to_ms(started.started_at) + 10_800_000  # past the old stop
+    assert to_ms_iso(body["deadlineAt"]) == to_ms(started.deadline_at)  # stored as sent
 
 
 # ------------------------------------------------------------------ criteria 3 and 4

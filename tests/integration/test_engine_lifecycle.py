@@ -1,7 +1,8 @@
 """B07: the engine's transitions end to end on the real DB: funding gate, postpone with refunds, start, close
-(award / no winner / safety stop), `phase.soon`, the sweeper, and the audit rows (TDD §3.2, §5.3).
+(award / no winner; no safety stop since B26a, ADR-020), `phase.soon`, the sweeper, and the audit rows (TDD
+§3.2, §5.3).
 
-Drops are inserted on the DB clock with short resets (the admin guardrails would refuse < 30 s; the engine
+Drops are inserted on the DB clock with short resets (the admin guardrails would refuse < 10 s; the engine
 treats them the same way) and the engine runs in-process (`tests/_engine.running_engine`: real ticks and
 timers).
 Bids go through the real API.
@@ -13,7 +14,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -293,7 +294,7 @@ async def test_start_at_start_at(rig: ApiRig, ws_schema: Any) -> None:
     row = await _row(rig.engine, drop)
     phases = tuple(Phase(int(p["from_s"]), int(p["reset_s"])) for p in row.phases)
     assert row.status == "LIVE" and row.started_at >= row.start_at
-    assert row.deadline_at == from_ms(start_deadline(to_ms(row.started_at), phases, row.max_duration_s))
+    assert row.deadline_at == from_ms(start_deadline(to_ms(row.started_at), phases))
     expected_h0 = h0(
         str(drop), iso_ms(row.start_at), tuple(Santim(int(f)) for f in row.fee_ladder_santim), phases
     )
@@ -359,22 +360,23 @@ async def test_close_not_due_returns_the_deadline(rig: ApiRig) -> None:
     assert row.status == "LIVE" and await _events(rig.engine, f"drop.{drop}") == []
 
 
-async def test_close_at_safety_stop(rig: ApiRig) -> None:
-    """The hard stop caps every deadline (TDD §5.1): reaching it is reaching the deadline, the leader wins."""
+async def test_no_close_at_max_duration(rig: ApiRig) -> None:
+    """B26a (ADR-020, O4): no hard stop. A drop's stored `max_duration_s` (3 s here) caps nothing: the start
+    gives the full 60 s reset, a bid buys a full reset, and the closer finds nothing due at the old stop."""
     drop = await _drop(
         rig.engine, start_in=timedelta(seconds=-1), phases=((0, 60),), max_duration_s=3, min_registrations=0
     )
     (a,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1)
     await start_drop_now(rig.engine, drop)
     row = await _row(rig.engine, drop)
-    assert row.deadline_at == row.started_at + timedelta(seconds=3)  # 60 s reset, capped at the 3 s stop
-    assert (await post_bid(rig.client, a, drop, 1)).status_code == 201
+    assert row.deadline_at == row.started_at + timedelta(seconds=60)  # was capped at the 3 s stop
+    resp = await post_bid(rig.client, a, drop, 1)
+    assert resp.status_code == 201, resp.text
+    accepted = datetime.fromisoformat(resp.json()["acceptedAt"])
     row = await _row(rig.engine, drop)
-    assert row.deadline_at == row.started_at + timedelta(seconds=3)  # still capped
-    await wait_until(
-        lambda: _closes(rig.engine, drop), within=20, what="the close at the safety stop"
-    )  # ~3 s planned
-    assert await _status(rig.engine, drop) == "AWARDED"
+    assert row.deadline_at == accepted + timedelta(seconds=60) > row.started_at + timedelta(seconds=3)
+    result = await close_due(rig.engine, drop)  # the closer, whenever it runs before the deadline
+    assert (result.closed, result.status, result.deadline_at) == (False, "LIVE", row.deadline_at)
 
 
 async def start_drop_now(engine: AsyncEngine, drop: uuid.UUID) -> None:
@@ -525,15 +527,18 @@ async def test_phase_soon_again_after_a_resume_moves_the_boundary(rig: ApiRig) -
     assert at[1] == iso_ms(from_ms(moved)) and at[1] > at[0]
 
 
-async def test_no_phase_soon_past_the_safety_stop(rig: ApiRig) -> None:
-    async with tx(rig.engine) as conn:
-        drop, _ = await insert_drop(
-            conn,
-            await insert_product(conn),
-            start_in=timedelta(seconds=-1),
-            max_duration_s=1000,
-            min_registrations=0,
-        )
-    await start_drop_now(rig.engine, drop)
-    outcome = await run_action(rig.engine, "phase_soon", drop)
-    assert outcome.result == "NOTHING"  # 20:00 is after the 16:40 safety stop: never announced
+async def test_phase_soon_past_three_hours(rig: ApiRig) -> None:
+    """B26a (ADR-020): no safety stop hides a boundary. A phase from 4 h of live time is announced 60 s ahead
+    (before B26a, 0001's 3 h stop made it "NOTHING")."""
+    drop = await live_drop(
+        rig.engine,
+        phases=((0, 300), (14_400, 60)),
+        started_ago=timedelta(hours=4) - timedelta(seconds=30),
+        deadline_in=timedelta(minutes=5),
+    )
+    assert (await run_action(rig.engine, "phase_soon", drop)).result == "DONE"
+    ((payload, _),) = await _phase_soons(rig.engine, drop)
+    event = payload if isinstance(payload, dict) else json.loads(payload)
+    row = await _row(rig.engine, drop)
+    assert (event["nextPhaseIndex"], event["newResetS"]) == (1, 60)
+    assert event["at"] == iso_ms(row.started_at + timedelta(hours=4))
