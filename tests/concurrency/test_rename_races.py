@@ -164,6 +164,46 @@ async def test_join_committed_between_read_and_locks_is_503(api: ApiRig) -> None
     assert retried.status_code == 200, retried.text
 
 
+async def test_a_join_in_flight_at_the_user_lock_is_503(api: ApiRig) -> None:
+    """Concurrency review MINOR 4a: a join's INSERT not committed yet holds KEY SHARE on the user's row; the
+    rename's `FOR UPDATE` waits for it, then the re-read sees the registration → 503, nothing changed."""
+    (bidder,) = await _bidders(api)
+    other = await _scheduled_drop(api.engine)
+    async with api.engine.connect() as holder:  # as a join between its INSERT and its commit
+        await holder.execute(
+            text(
+                "INSERT INTO registrations (drop_id, user_id, registered_at) "
+                "VALUES (:d, :u, date_trunc('milliseconds', clock_timestamp()))"
+            ),
+            {"d": other, "u": bidder.user_id},
+        )
+        rename = asyncio.create_task(_rename(api, bidder, "Kebede_8"))
+        await _until_waiting(api.engine, 1)  # the rename's FOR UPDATE waits on the join's KEY SHARE
+        await holder.commit()
+        resp = await rename
+    assert resp.status_code == 503 and resp.headers.get("retry-after") == "1", resp.text
+    assert await _user(api.engine, bidder.user_id) == (bidder.handle, None)
+
+
+async def test_a_join_after_the_user_lock_waits_and_both_succeed(api: ApiRig) -> None:
+    """Concurrency review MINOR 4b: a join that comes after the rename's user lock waits on the row (its
+    INSERT's KEY SHARE) and commits after the rename: no deadlock, both succeed."""
+    (bidder,) = await _bidders(api)
+    other = await _scheduled_drop(api.engine)
+    async with api.engine.connect() as holder:
+        await _hold_audit(holder)
+        rename = asyncio.create_task(_rename(api, bidder, "Kebede_8"))
+        await _until_waiting(api.engine, 1)  # renamed, holding the user's row, waiting on the audit lock
+        join = asyncio.create_task(
+            api.client.post(f"/v1/drops/{other}/registrations", headers=bidder.headers())
+        )
+        await _until_waiting(api.engine, 2)  # the join's INSERT waits on the user's row
+        await holder.rollback()
+        renamed, joined = await rename, await join
+    assert renamed.status_code == 200, renamed.text
+    assert joined.status_code == 201, joined.text
+
+
 async def test_two_renames_to_one_handle_any_case(api: ApiRig) -> None:
     first, second = await _bidders(api, 2)
     async with api.engine.connect() as holder:
@@ -214,7 +254,6 @@ async def test_a_rename_sure_to_fail_takes_no_drop_lock(api: ApiRig, why: str) -
     handle, code = REFUSALS[why]
     async with api.engine.connect() as holder:  # the drop busy (the engine starting it, say)
         await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
-        resp = await _rename(api, bidder, handle)  # answered while the holder still holds the drop
-        assert await _waiters(api.engine) == 0
-        await holder.rollback()
+        resp = await _rename(api, bidder, handle)  # answered while the holder still holds the drop: a
+        await holder.rollback()  # regression would wait on it for the 2 s lock_timeout, then answer 503
     assert (resp.status_code, _code(resp)) == (409, code), resp.text

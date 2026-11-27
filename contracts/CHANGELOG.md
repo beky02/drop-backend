@@ -14,8 +14,9 @@ CSV or WS change. **Frontend:** sync 0.13.8:
 - **Frontend (mini-app):** **`PATCH /me/handle {handle}`** + Idempotency-Key, after consent (403
   `CONSENT_REQUIRED` before), in the `/me/*` writes' rate limit (429) → 200 `{handle, handleChangeableAt}`.
   - The rule is sign-up's (`Config.handle`): 422 `HANDLE_INVALID` with `reason`.
-  - **409 `HANDLE_LOCKED_LIVE`** while you are registered in a LIVE or PAUSED drop (a SCHEDULED or POSTPONED
-    drop you joined doesn't lock it; a SCHEDULED one waits for the rename to finish before it starts).
+  - **409 `HANDLE_LOCKED_LIVE`** while you are registered in a LIVE or PAUSED drop, or in the minute before a
+    SCHEDULED drop you joined starts (so a bid sent at the start never carries a handle given up a moment
+    before). Earlier, a SCHEDULED or POSTPONED drop you joined doesn't lock it.
   - **409 `HANDLE_TAKEN`**: another account holds it ignoring case, or it is exactly your own handle (as
     `GET /handles/check` answers TAKEN).
   - **409 `HANDLE_CHANGE_TOO_SOON` with `nextChangeAt`** (date-time, always present with it): once per 30 days on

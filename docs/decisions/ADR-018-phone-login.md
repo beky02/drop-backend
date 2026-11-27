@@ -265,8 +265,10 @@ goes with the look-alike check before launch, and D2 (a case-only change counts 
   and session inserts until the commit) → `now` → your own handle, the 30 days → the registrations read again (a
   join committed meanwhile → 503 `Retry-After`, nothing changed) → the UPDATE (a unique violation → 409) → the
   stored 200 → the audit row `user.handle_changed` (the new and the old handle) last. Errors aren't stored.
-- **What it bounds:** no drop of the user goes LIVE under a rename (a go-LIVE waits for its `FOR SHARE`), and no
-  bid waits on one. Past bids keep `bids.handle`; the public log and its hashes never change. B16d's revoke and
+- **What it bounds:** no drop of the user goes LIVE under a rename, and no rename commits in the minute before a
+  drop the user joined starts (409 `HANDLE_LOCKED_LIVE`: a bid reads its identity before its drop lock, so a bid
+  at the start never hashes a handle given up a moment before); a go-LIVE never waits on a rename, and a bid
+  only in the 503 window. Past bids keep `bids.handle`; the public log and its hashes never change. B16d's revoke and
   the rename take turns on the `users` row (no cycle: users README).
 - **Left for launch** (BACKLOG §3): reserved names (`DROP_Support`, `Telebirr`, …) and the look-alike check (D1);
   a handle given up by a rename is free for anyone at once (D3, the owner's standing approval, 27 Nov 2026), so

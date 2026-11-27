@@ -81,15 +81,19 @@ drop of the user can go LIVE under a rename and no join slips past it:
    handle refuse (409): a rename sure to fail never takes a drop lock, so a loop of them can't starve a go-LIVE
    (security review M1);
 2. the others (SCHEDULED, POSTPONED) `FOR SHARE` in id order (`drops.interface.lock_for_registration`, the join's
-   lock; drop first, rule 3), each status re-checked (409 if it went LIVE): a go-LIVE, pause or cancel of them
-   waits for the rename;
+   lock; drop first, rule 3), each status re-checked (409 if it went LIVE): a pause, cancel or funding gate of
+   them waits for the rename;
 3. `lock_for_rename`: the user's row **`FOR UPDATE`** (the key update's lock, taken before the clock read);
-4. `now` (the DB clock); exactly the current handle → 409 `HANDLE_TAKEN`; `core.handles.next_handle_change`
-   (`handle_changed_at` + 30 days, NULL = never renamed) → 409 `HANDLE_CHANGE_TOO_SOON` + `nextChangeAt`;
+4. `now` (the DB clock); a held drop starting within a minute (`START_MARGIN_MS`, or due and not started) →
+   409 `HANDLE_LOCKED_LIVE` (concurrency review MINOR 1: a bid reads its identity before its drop lock, so a
+   rename committing as a drop starts would let a bid hash the old handle); exactly the current handle → 409
+   `HANDLE_TAKEN`; `core.handles.next_handle_change` (`handle_changed_at` + 30 days, NULL = never renamed) → 409
+   `HANDLE_CHANGE_TOO_SOON` + `nextChangeAt`;
 5. 1's reads again: an ACTIVE registration in a drop not held in 2 (a join committed between 1 and 3) → 503
    `Retry-After: 1`, nothing changed;
 6. `set_handle` (`handle`, `handle_changed_at = now`); a unique violation (`users_handle_lower_uq`,
-   `users_handle_key`: another account, any case) → 409 `HANDLE_TAKEN`;
+   `users_handle_key`: another account, any case) → 409 `HANDLE_TAKEN`; two users swapping handles at once may
+   deadlock in the unique checks → 503;
 7. store the 200 (`handleChangeableAt` = now + 30 days) → audit last. Errors aren't stored under the key.
 
 A change of case only of your own handle counts as the rename (the owner's D2). Past bids keep `bids.handle`
@@ -98,8 +102,15 @@ commit on. A freed handle is free for anyone at once (D3, the owner's standing a
 is a before-launch row in BACKLOG §3, beside reserved names and look-alikes).
 
 How it takes turns (no cycle): a join of the user waits on the row lock (its INSERT's KEY SHARE) while holding
-its own drop `FOR SHARE`, which the rename never asks for; a go-LIVE waits on the rename's `FOR SHARE`; a bid
-never waits on a rename (the rename takes `users` only once every drop of the user that could be live is
-held or refused); B16d's revoke (`lock_account`, `FOR NO KEY UPDATE`, then the user's `auth_sessions`)
+its own drop `FOR SHARE`, which the rename never asks for (up to the rename's remaining waits, each ≤ the 2 s
+`lock_timeout`: rare, the user renaming and joining at once); a go-LIVE never waits on a rename (none holds a
+drop in the minute before its start, and a rename holds a drop for a few lock waits at most); a bid waits on a
+rename only in the 503 window (the renamer's own bid, or its rejected-attempt row, on a drop joined meanwhile),
+for the rename's remaining statements; B16d's revoke (`lock_account`, `FOR NO KEY UPDATE`, then the user's `auth_sessions`)
 conflicts with `FOR UPDATE` both ways and takes turns: the rename never touches `auth_sessions` and the revoke
 never touches `drops`. The user's own login, refresh or sign-in session insert waits for the rename's commit.
+
+The re-read in 5 is final because every ACTIVE registration is made by an INSERT, whose foreign-key check
+takes KEY SHARE on the user's row and so waits for the rename's `FOR UPDATE` (concurrency review NIT 7). A
+change that makes ACTIVE registrations another way (an `UPDATE registrations SET drop_id`, say, for V2's
+"postpone keeps entries") must lock the user's row too, or the rename must read again under another lock.

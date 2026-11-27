@@ -727,8 +727,9 @@ paths:
       summary: Change your handle (once per 30 days, never while in a live drop)
       description: >-
         The same rule as sign-up (`Config.handle`, 422 `HANDLE_INVALID` with `reason`). Not while you are registered
-        in a LIVE or PAUSED drop (409 `HANDLE_LOCKED_LIVE`; a SCHEDULED or POSTPONED drop you joined doesn't lock
-        it, and a SCHEDULED one can't start until the rename is done), and once per 30 days on the server's clock (409
+        in a LIVE or PAUSED drop, or in the minute before a SCHEDULED drop you joined starts (409
+        `HANDLE_LOCKED_LIVE`; earlier, a SCHEDULED or POSTPONED drop you joined doesn't lock it), and once per 30
+        days on the server's clock (409
         `HANDLE_CHANGE_TOO_SOON` with `nextChangeAt`); the first rename after sign-up may come at once. Taken
         ignoring case by another account, or exactly your own handle, is 409 `HANDLE_TAKEN` (as `GET
         /handles/check` answers TAKEN). **A change of case only of your own handle (`selam_42` → `Selam_42`) is a

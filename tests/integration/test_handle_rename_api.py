@@ -74,11 +74,13 @@ async def _age_rename(engine: AsyncEngine, user_id: uuid.UUID, by: timedelta) ->
         )
 
 
-async def _drop_in(engine: AsyncEngine, user_id: uuid.UUID, status: str) -> uuid.UUID:
+async def _drop_in(
+    engine: AsyncEngine, user_id: uuid.UUID, status: str, start_in: timedelta = timedelta(hours=2)
+) -> uuid.UUID:
     """A free drop the user joined while it was SCHEDULED, then walked to `status`."""
     async with tx(engine) as conn:
         product = await insert_product(conn)
-        drop, _ = await insert_drop(conn, product, entry_fee_santim=0)
+        drop, _ = await insert_drop(conn, product, entry_fee_santim=0, start_in=start_in)
         await register(conn, drop, user_id, 0, await db_now_ms(conn))
         await move_status(conn, drop, status)
     return drop
@@ -186,6 +188,28 @@ async def test_scheduled_postponed_and_ended_do_not(api: ApiRig, status: str) ->
     await _drop_in(api.engine, bidder.user_id, status)
     resp = await _rename(api, bidder, "Kebede_8")
     assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize(
+    ("start_in", "status"),
+    [
+        (timedelta(seconds=-5), 409),  # due, not started yet
+        (timedelta(seconds=30), 409),  # within a minute
+        (timedelta(minutes=2), 200),
+    ],
+)
+async def test_a_drop_you_joined_starting_within_a_minute_locks_it(
+    api: ApiRig, start_in: timedelta, status: int
+) -> None:
+    """Concurrency review MINOR 1: a bid at the start reads its identity before its drop lock, so no rename
+    commits in the minute before a joined drop's start."""
+    bidder = await _bidder(api)
+    await _drop_in(api.engine, bidder.user_id, "SCHEDULED", start_in=start_in)
+    resp = await _rename(api, bidder, "Kebede_8")
+    assert resp.status_code == status, resp.text
+    if status == 409:
+        assert _code(resp) == "HANDLE_LOCKED_LIVE"
+        assert await _user(api.engine, bidder.user_id) == (bidder.handle, None)
 
 
 async def test_a_live_drop_you_did_not_join_does_not_lock_it(api: ApiRig) -> None:

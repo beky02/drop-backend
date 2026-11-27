@@ -41,6 +41,11 @@ A case-only change of your own handle (`selam_42` → `Selam_42`) passes the uni
 **counts as the rename** (D2). Past bids keep `bids.handle`; the public log and its hashes never change (rule 4):
 nothing outside `users.handle` is written.
 
+**After the reviews** (report §3): refusals sure to fail come before any drop lock (security M1), the rule
+after the replay (N3), and no rename in the minute before a joined drop's start (concurrency MINOR 1), so a
+go-LIVE never waits on a rename; the bounds below that say otherwise (a go-LIVE waiting, "no bid waits") are
+corrected in the users README (concurrency MINOR 2, 3).
+
 **Why no cycle** (concurrency):
 - *Join* (`try_lock_join` → `lock_key` → drop `FOR SHARE` → registration INSERT, whose FK takes KEY SHARE on
   `users`). A join to a drop the rename locked shares the drop lock; its KEY SHARE waits for the rename's commit.
