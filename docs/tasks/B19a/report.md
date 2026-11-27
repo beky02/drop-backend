@@ -56,6 +56,10 @@ The tests for each criterion are in `plan.md` §2. What ran (no slow test ran bu
 ## Gates
 - **`make check`** on `16504db`: green (3,222 passed, 1 skipped, 8 xfailed; ruff, mypy, golden, import-linter: 6
   contracts kept).
+- **After merging `main` (B16d, `57d731b`, contract 0.13.6)** into the branch (`9d45980`; conflicts only in
+  `info.version`, kept 0.13.7, and the CHANGELOG, 0.13.7 above 0.13.6): `make check` green (3,227 passed, 1
+  skipped, 7 xfailed), `make openapi` (contract drift OK), `tools.contract_marks` OK, `tests/contract -m "not
+  slow"` passed.
 - **Every fast test with coverage** (the gate's fast step, `-m "not slow and not perf and not load and not
   chaos" --cov --cov-fail-under=100`) on `1cf114c`: passed, 100 % (`app/core/drop_codes.py` included); re-run on
   the fast files after each review's fixes.
