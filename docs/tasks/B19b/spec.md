@@ -1,7 +1,8 @@
 # B19b — Results and the bid log's order
 
 **Status:** split from B19 at its plan gate by the owner (27 Nov 2026, "Split"); B19a (codes and the catalogue)
-built first. Proposed; its plan gate is to come.
+built first. **Built** on `task/B19b` (27 Nov 2026, contract 0.13.9): plan auto-approved under the owner's standing
+approval; `plan.md`, `report.md`.
 **Depends on:** B19a
 **Blocks:** B23 (winners read the winner's bids and spend); drop-frontend's result and winners screens (V2)
 **Read first:** `docs/tasks/B19/spec.md`, `docs/tasks/B19a/report.md` (Follow-ups 1), `docs/v2-joint-plan.md`
