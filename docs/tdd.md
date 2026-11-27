@@ -414,6 +414,15 @@ Claim rule: after **2 attempts with no answer** (at least 2 h apart), the status
 
 *B10 (migration 0011, plan D1–D3, D13):* NO_ANSWERs count within a round of calls (since the details were confirmed or the last "call me again") after its last REACHED; BUSY doesn't count; WRONG_NUMBER makes the claim UNREACHABLE at once. The SMS goes to the account's own number, once a round. At the deadline only an UNCLAIMED or UNREACHABLE award is forfeited; a winner waiting for our call is shown as overdue to Ops. `awards.fulfilment_status` is UNCLAIMED → CLAIMED → FULFILLED, or FORFEITED, in step with the claim and the drop. The contact phone is deleted by setting it to NULL (with the agreed place) 90 days after the claim ended, delivered or forfeited; the row, the proof and the attempts stay. Triggers refuse any other change, and the read-only role can't read the phone or the place.
 
+*B19a (migration 0015, contract 0.13.7):* every drop has a public **code**, `drops.code` = `DR-` + 5 Crockford base32
+characters (`0-9A-HJKMNP-TV-Z`), NOT NULL and UNIQUE. The database gives it on insert (`DEFAULT drop_code()`: 25
+random bits from `gen_random_uuid()`, drawn again while taken), DRAFT included, and a trigger (`BEFORE UPDATE OF
+code`) refuses any change, so no bid's or engine's UPDATE ever runs it. `GET /drops/by-code/{code}` reads it in
+any case, with or without `DR-`, O as 0 and I or L as 1 (`app/core/drop_codes.py`), and every link uses
+`/drop?code=`. `products.category` (PHONE | TV | APPLIANCE | AIRTIME | OTHER, NOT NULL, default OTHER) and
+`products.image_small` / `image_medium` (nullable https URLs: request 012's 160 px and 720 px WebP sizes, set in
+the catalogue) are served on `Product` and `DropSummary.product`.
+
 ## 5. Auction engine
 
 ### 5.1 Clock maths

@@ -6,18 +6,18 @@ Create Date: 2026-11-27
 
 0001–0014 are committed, so they are never edited (CLAUDE.md).
 
-- **`drops.code`:** `DR-` and 5 Crockford base32 characters (`app/core/drop_codes.py`), NOT NULL, UNIQUE, given by
-  the database on insert (`DEFAULT drop_code()`), and never changed after it, DRAFT included (the contract:
-  "unique and never changed"). `drop_code()` draws 25 bits of `gen_random_uuid()` (a CSPRNG, built in since PG 13)
-  and draws again while the code is in use. A code isn't a secret (drop pages are public), but it isn't guessable
-  from creation order either. Two inserts that draw the same unused code at once (about 1 in 33 million) → the
-  unique index refuses the second (a 500; the admin create's retry with the same Idempotency-Key makes a new one).
-  Every existing drop gets one here, row by row through the same function.
-- **`drops_code_frozen`:** `BEFORE UPDATE OF code`, like 0005's `drops_cancel_reason_frozen`: only an UPDATE that
-  names `code` fires it, so the bid's, the engine's and the admin commands' updates never run it (no work on the
-  bid path; 0003's `guard_drop_terms`, which runs on every UPDATE, is left alone).
-- **`products.category`:** PHONE | TV | APPLIANCE | AIRTIME | OTHER (`ProductCategory`), NOT NULL, `OTHER` for every
-  existing product (the owner, 27 Nov 2026: D6).
+- **`drops.code`:** `DR-` and 5 Crockford base32 characters (`app/core/drop_codes.py`), NOT NULL, UNIQUE,
+  given by the database on insert (`DEFAULT drop_code()`), and never changed after it, DRAFT included (the
+  contract: "unique and never changed"). `drop_code()` draws 25 bits of `gen_random_uuid()` (a CSPRNG,
+  built in since PG 13) and draws again while the code is in use. A code isn't a secret (drop pages are
+  public), but it isn't guessable from creation order either. Two inserts that draw the same unused code at
+  once (about 1 in 33 million) → the unique index refuses the second (a 500; the admin create's retry with
+  the same Idempotency-Key makes a new one). Every existing drop gets one here, row by row, the same way.
+- **`drops_code_frozen`:** `BEFORE UPDATE OF code`, like 0005's `drops_cancel_reason_frozen`: only an UPDATE
+  that names `code` fires it, so the bid's, the engine's and the admin commands' updates never run it (no work
+  on the bid path; 0003's `guard_drop_terms`, which runs on every UPDATE, is left alone).
+- **`products.category`:** PHONE | TV | APPLIANCE | AIRTIME | OTHER (`ProductCategory`), NOT NULL, `OTHER` for
+  every existing product (the owner, 27 Nov 2026: D6).
 - **`products.image_small` / `image_medium`:** request 012's two sizes, nullable, https only (the contract's
   pattern; `images` keeps 0003's http(s)), at most 2,048 characters like `images`.
 - Grants: `drop_app` executes `drop_code()` (a column DEFAULT runs as the inserting role); `PUBLIC` doesn't.
@@ -66,11 +66,12 @@ UPGRADE: tuple[str, ...] = (
     _https("image_small"),
     _https("image_medium"),
     # ------------------------------------------------------------------ drops.code
-    f"""
+    # the alphabet written out (no f-string in SQL); tests/unit/core/test_drop_codes.py checks it
+    """
     CREATE FUNCTION drop_code() RETURNS text
     LANGUAGE plpgsql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
     DECLARE
-      alphabet constant text := '{ALPHABET}';
+      alphabet constant text := '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
       raw bytea;
       bits bigint;
       candidate text;
@@ -91,8 +92,8 @@ UPGRADE: tuple[str, ...] = (
     "REVOKE EXECUTE ON FUNCTION drop_code() FROM PUBLIC",
     "GRANT EXECUTE ON FUNCTION drop_code() TO drop_app",
     "ALTER TABLE drops ADD COLUMN code text",
-    # one row at a time, so each draw sees the codes already given (the backfill trips no guard: 0003's compares
-    # the terms, 0005's are `UPDATE OF status` / `cancel_reason`)
+    # one row at a time, so each draw sees the codes already given (the backfill trips no guard: 0003's
+    # compares the terms, 0005's are `UPDATE OF status` / `cancel_reason`)
     """
     DO $$
     DECLARE r record;
