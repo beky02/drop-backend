@@ -22,7 +22,7 @@ The result names the phase index for the per-phase rules, so the API can point a
 hard stop since B26a (ADR-020); admin create still checks `maxDurationS` until B26b passes None everywhere.
 
 Phase kinds (`validate_phase_kinds`, joint plan A3): `PHASE_KINDS` in that order, each at most once, the last
-one FINAL or LAST, so 1–5 phases. B26 wires it into admin create; B18 checks the default drop terms with it.
+one FINAL or LAST, so 1–5 phases. B26b wires it into admin create; B18 checks the default drop terms with it.
 """
 
 from __future__ import annotations
