@@ -15,21 +15,38 @@ from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 _DROP: Final = text(
-    "SELECT d.id, d.status, d.start_at, d.fee_ladder_santim, d.phases, d.last_seq, d.genesis_hash, "
+    "SELECT d.id, d.code, d.status, d.start_at, d.fee_ladder_santim, d.phases, d.last_seq, d.genesis_hash, "
     "d.last_bid_hash, d.closed_at, d.cancel_reason FROM drops d JOIN products p ON p.id = d.product_id "
     "WHERE d.id = :id AND d.status <> 'DRAFT' AND cardinality(p.images) > 0"
 )
-# UNIQUE (drop_id, seq) serves both reads.
+# UNIQUE (drop_id, seq) serves every page: oldest first forwards, newest first backwards (B19b).
 _BIDS_PAGE: Final = text(
     "SELECT seq, user_id, handle, bid_number, accepted_at, prev_hash, hash FROM bids "
     "WHERE drop_id = :d AND seq > :after ORDER BY seq LIMIT :n"
 )
+_BIDS_PAGE_DESC: Final = text(
+    "SELECT seq, user_id, handle, bid_number, accepted_at, prev_hash, hash FROM bids "
+    "WHERE drop_id = :d AND seq <= :upto ORDER BY seq DESC LIMIT :n"
+)
 _ALL_BIDS: Final = text(
     "SELECT seq, handle, bid_number, accepted_at, prev_hash, hash FROM bids WHERE drop_id = :d ORDER BY seq"
 )
+# The award, its bid and the winner's registration (B19b: `winningBid`, `winnerBidsUsed`,
+# `winnerSpentSantim`). Every winner has a registration (a bid needs one); the LEFT JOIN keeps `winnerHandle`
+# even on a broken row.
 _AWARD: Final = text(
-    "SELECT a.winner_user_id, b.handle FROM awards a JOIN bids b ON b.id = a.winning_bid_id "
+    "SELECT a.winner_user_id, b.handle, b.seq, b.accepted_at, "
+    "r.bids_used, r.entry_fee_santim, r.spent_santim FROM awards a JOIN bids b ON b.id = a.winning_bid_id "
+    "LEFT JOIN registrations r ON r.drop_id = a.drop_id AND r.user_id = a.winner_user_id "
     "WHERE a.drop_id = :d"
+)
+# B19b: distinct bidders (`bids_drop_user_idx`, index only), read only for a drop with bids; the cancel's
+# time by the daily roots' own rule (`_ENDED_IN`: the first `drop.cancelled` audit row;
+# `audit_log_entity_idx`), read only for a drop cancelled after its start (security review MINOR 1: the
+# result read is uncapped).
+_BIDDER_COUNT: Final = text("SELECT count(DISTINCT user_id) FROM bids WHERE drop_id = :d")
+_CANCELLED_AT: Final = text(
+    "SELECT min(at) FROM audit_log WHERE entity = 'drop' AND entity_id = :d AND action = 'drop.cancelled'"
 )
 _REGISTRATION: Final = text(
     "SELECT bids_used, entry_fee_santim, spent_santim FROM registrations WHERE drop_id = :d AND user_id = :u"
@@ -45,12 +62,26 @@ async def bids_page(conn: AsyncConnection, drop_id: uuid.UUID, after_seq: int, l
     return list((await conn.execute(_BIDS_PAGE, {"d": drop_id, "after": after_seq, "n": limit})).all())
 
 
+async def bids_page_desc(conn: AsyncConnection, drop_id: uuid.UUID, upto: int, limit: int) -> list[Row[Any]]:
+    """Bids with seq <= `upto`, newest first."""
+    return list((await conn.execute(_BIDS_PAGE_DESC, {"d": drop_id, "upto": upto, "n": limit})).all())
+
+
 async def all_bids(conn: AsyncConnection, drop_id: uuid.UUID) -> list[Row[Any]]:
     return list((await conn.execute(_ALL_BIDS, {"d": drop_id})).all())
 
 
 async def award(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
     return (await conn.execute(_AWARD, {"d": drop_id})).first()
+
+
+async def bidder_count(conn: AsyncConnection, drop_id: uuid.UUID) -> int:
+    return int((await conn.execute(_BIDDER_COUNT, {"d": drop_id})).scalar_one())
+
+
+async def cancelled_at(conn: AsyncConnection, drop_id: uuid.UUID) -> datetime | None:
+    found: datetime | None = (await conn.execute(_CANCELLED_AT, {"d": drop_id})).scalar_one()
+    return found
 
 
 async def registration(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> Row[Any] | None:

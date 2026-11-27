@@ -28,6 +28,13 @@ from tests._public_log import (
 pytestmark = pytest.mark.slow
 FIELDS = {
     "dropId",
+    "code",  # B19b's seven (0.13.9)
+    "endedAt",
+    "winningBid",
+    "bidderCount",
+    "winnerBidsUsed",
+    "winnerSpentSantim",
+    "winnerPhoneMask",
     "status",
     "winnerHandle",
     "closedAt",

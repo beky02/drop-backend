@@ -76,6 +76,22 @@ async def test_b11_bodies_match_contract(rig: ApiRig, contract: dict[str, Any]) 
     _json(contract, "GET", BIDS, await c.get(f"/v1/drops/{d}/bids", params={"afterSeq": 1, "limit": 1}), seen)
     _json(contract, "GET", BIDS, await c.get(f"/v1/drops/{uuid.uuid4()}/bids"), seen)  # 404
     _json(contract, "GET", BIDS, await c.get(f"/v1/drops/{d}/bids", params={"limit": 0}), seen)  # 422
+    # B19b: newest first, and a mix (422)
+    _json(contract, "GET", BIDS, await c.get(f"/v1/drops/{d}/bids", params={"order": "desc"}), seen)
+    _json(
+        contract,
+        "GET",
+        BIDS,
+        await c.get(f"/v1/drops/{d}/bids", params={"order": "desc", "beforeSeq": 3, "limit": 1}),
+        seen,
+    )
+    _json(
+        contract,
+        "GET",
+        BIDS,
+        await c.get(f"/v1/drops/{d}/bids", params={"order": "desc", "afterSeq": 0}),
+        seen,
+    )  # 422
     assert _csv_header(await c.get(f"/v1/public/drops/{d}/log.csv")) == list(CSV_COLUMNS)
     _json(contract, "GET", LOG, await c.get(f"/v1/public/drops/{uuid.uuid4()}/log.csv"), seen)  # 404
     _json(contract, "GET", LOG, await c.get("/v1/public/drops/nope/log.csv"), seen)  # 422
