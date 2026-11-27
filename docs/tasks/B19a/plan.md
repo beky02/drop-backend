@@ -110,7 +110,7 @@ One migration, every new column (/pm rule 5: renumbered 0016 if B16d needs a mig
   one `{code}`"; `.env.example` changed. A deployment still setting `{drop_id}` refuses to start (fails closed;
   staging's setting must change with this merge: in the report).
 - `app/entrypoints/api.py` (mine alone): `_PUBLIC_DROP_READ` also matches `/v1/drops/by-code/[^/]+`, and
-  `_cache_headers` gives a public read `no-store` unless its status is 2xx/304 (B18 follow-up: a 404 is
+  `_cache_headers` gives a public read `no-store` unless its status is 200 (B18 follow-up: a 404 is
   heuristically cacheable).
 - `tools/seed.py`: categories and both image sizes on the seed products; the summary prints the codes.
 
@@ -126,7 +126,9 @@ answer needs it in B19a (then `POST /admin/products`, ~45 min more, its own cont
 ### 3.5 Locking, clock, flags, money
 
 None. No lock order changes (the by-code read is an unlocked snapshot read like `GET /drops/{id}`), no clock read,
-no flag, no money path. The migration's new column on `drops` is never written by the bid transaction.
+no flag, no money path. The migration's new column on `drops` is never written by the bid transaction, and its
+trigger never fires there; the bid's UPDATE (never HOT: it changes `deadline_at`) adds one entry to
+`drops_code_uq` and checks `drops_code_valid` (concurrency review MINOR 2), measured by `make perf AB=main`.
 
 ### 3.6 B19b (only if D1 keeps one task)
 

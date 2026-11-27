@@ -14,9 +14,12 @@ Create Date: 2026-11-27
   once (about 1 in 33 million) → the unique index refuses the second (a 500; the admin create's retry with
   the same Idempotency-Key makes a new one). It gives up after `MAX_DRAWS` (32) codes in use (security review
   N4). Every existing drop gets one here, row by row, the same way.
-- **`drops_code_frozen`:** `BEFORE UPDATE OF code`, like 0005's `drops_cancel_reason_frozen`: only an UPDATE
-  that names `code` fires it, so the bid's, the engine's and the admin commands' updates never run it (no work
-  on the bid path; 0003's `guard_drop_terms`, which runs on every UPDATE, is left alone).
+- **`drops_code_frozen`:** `BEFORE UPDATE OF code`, like 0005's `drops_cancel_reason_frozen`: only an
+  UPDATE that names `code` fires it, so the bid's, the engine's and the admin commands' updates never run it
+  (0003's `guard_drop_terms`, which runs on every UPDATE, is left alone). The bid's UPDATE still pays a little
+  (concurrency review MINOR 2): it changes `deadline_at`, which `drops_live_deadline_idx` covers, so it is
+  never a HOT update and adds an entry to `drops_code_uq` too, and every UPDATE checks `drops_code_valid`. A
+  few µs against the bid's 5 ms p95: `make perf AB=main` measures it (B19a report).
 - **`products.category`:** PHONE | TV | APPLIANCE | AIRTIME | OTHER (`ProductCategory`), NOT NULL, `OTHER` for
   every existing product (the owner, 27 Nov 2026: D6).
 - **`products.image_small` / `image_medium`:** request 012's two sizes, nullable, https only (the contract's
@@ -24,7 +27,15 @@ Create Date: 2026-11-27
   2,048 characters like `images`.
 - Grants: `drop_app` executes `drop_code()` (a column DEFAULT runs as the inserting role); `PUBLIC` doesn't.
 - `lock_timeout` 2 s, `drops` then `products` in ACCESS EXCLUSIVE mode, the order every drop read and publish
-  takes them in: behind a long transaction the deploy fails (retry it) rather than queue every bid behind it.
+  takes them in (concurrency review MINOR 1: admin create locks its product FOR SHARE before inserting the
+  drop, so a create at the moment of the deploy can deadlock with it; Postgres finds that within its 1 s
+  `deadlock_timeout` and either side retries: the deploy, or the create with the same Idempotency-Key). Each
+  lock wait is bounded on its own, so behind a long transaction the deploy fails (retry it) after at most 2 s
+  on each table; bids queue behind its request for that long.
+- **Never while a drop runs** (concurrency review MINOR 3): with both tables held, the migration refuses
+  (55006 `object_in_use`) if any drop is LIVE or PAUSED. Every bid waits on `drops` while it runs, and a bid's
+  time is the database clock after its lock (rule 2), so a bid sent before the deadline could be refused as
+  late. Apply it between drops.
 - Downgrade drops all of it.
 
 Runs as `drop_migrator`; statements one by one (asyncpg prepares each).
@@ -64,6 +75,14 @@ def _https(col: str) -> str:
 UPGRADE: tuple[str, ...] = (
     "SET LOCAL lock_timeout = '2s'",
     "LOCK TABLE drops, products IN ACCESS EXCLUSIVE MODE",
+    """
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM public.drops WHERE status IN ('LIVE', 'PAUSED')) THEN
+        RAISE EXCEPTION 'a drop is live or paused: apply 0015 between drops' USING ERRCODE = 'object_in_use';
+      END IF;
+    END $$
+    """,
     # ------------------------------------------------------------------ products
     "ALTER TABLE products ADD COLUMN category text NOT NULL DEFAULT 'OTHER'",
     "ALTER TABLE products ADD CONSTRAINT products_category_valid CHECK (category IN ("
@@ -105,6 +124,9 @@ UPGRADE: tuple[str, ...] = (
     "REVOKE EXECUTE ON FUNCTION drop_code() FROM PUBLIC",
     "GRANT EXECUTE ON FUNCTION drop_code() TO drop_app",
     "ALTER TABLE drops ADD COLUMN code text",
+    # the index first (NULLs never conflict): each draw's NOT EXISTS is an index probe, and the backfill is
+    # unique as it goes (concurrency review NIT 4)
+    "CREATE UNIQUE INDEX drops_code_uq ON drops (code)",
     # one row at a time, so each draw sees the codes already given (the backfill trips no guard: 0003's
     # compares the terms, 0005's are `UPDATE OF status` / `cancel_reason`)
     """
@@ -119,7 +141,6 @@ UPGRADE: tuple[str, ...] = (
     "ALTER TABLE drops ALTER COLUMN code SET DEFAULT public.drop_code()",
     "ALTER TABLE drops ALTER COLUMN code SET NOT NULL",
     f"ALTER TABLE drops ADD CONSTRAINT drops_code_valid CHECK (code ~ '{CODE_PATTERN}')",
-    "CREATE UNIQUE INDEX drops_code_uq ON drops (code)",
     """
     CREATE FUNCTION forbid_drop_code_change() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$

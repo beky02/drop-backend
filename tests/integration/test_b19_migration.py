@@ -242,6 +242,26 @@ def test_upgrade_backfills_every_drop(db_urls: DbUrls) -> None:
         command.downgrade(cfg, "base")
 
 
+@pytest.mark.parametrize("status", ["LIVE", "PAUSED"])
+def test_upgrade_refuses_while_a_drop_runs(db_urls: DbUrls, status: str) -> None:
+    """Concurrency review MINOR 3: every bid would wait on `drops` while 0015 ran (and be refused late)."""
+    cfg = alembic_config(db_urls.mig_db_migrator)
+    command.upgrade(cfg, BEFORE)
+    try:
+        _admin(db_urls, _PRODUCT)
+        _admin(db_urls, _DROPS)
+        _admin(db_urls, f"UPDATE drops SET status = '{status}' WHERE id = (SELECT min(id) FROM drops)")
+        with pytest.raises(Exception, match="apply 0015 between drops"):
+            command.upgrade(cfg, CODES)
+        assert _admin(db_urls, "SELECT version_num FROM alembic_version") == [(BEFORE,)]
+        _admin(db_urls, f"UPDATE drops SET status = 'CANCELLED' WHERE status = '{status}'")
+        command.upgrade(cfg, CODES)  # between drops it applies
+        assert _admin(db_urls, "SELECT count(DISTINCT code) FROM drops") == [(900,)]
+    finally:
+        _admin(db_urls, "TRUNCATE products CASCADE")
+        command.downgrade(cfg, "base")
+
+
 def test_downgrade_drops_the_columns(db_urls: DbUrls) -> None:
     cfg = alembic_config(db_urls.mig_db_migrator)
     command.upgrade(cfg, CODES)
