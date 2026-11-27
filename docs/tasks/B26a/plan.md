@@ -1,8 +1,10 @@
 # B26a plan — the clock without a hard stop, and "Last call" in the defaults
 
 **auto-approved** (chain mode, started by /pm), except **two owner asks** (§6.1): the golden diff (CLAUDE.md
-rule 8) and the removed protection (0016 drops the database's hard-stop CHECK). Every other plan-gate answer is the
-recommended one, taken under **the owner's standing approval (27 Nov 2026)** and listed in §6.2.
+rule 8) and the removed protection (0016 drops the database's hard-stop CHECK). **The owner answered both on
+27 Nov 2026: "Yes A"** — the golden diff as shown, the CHECK dropped, no replacement guard (B12c's optional row
+stays optional). Every other plan-gate answer is the recommended one, taken under **the owner's standing approval
+(27 Nov 2026)** and listed in §6.2.
 
 Branch `task/B26a` from main `820bbeb` (contract 0.13.8, migration head 0015), in its own worktree. Alongside:
 **B19b** (its own worktree; contract 0.13.9, merges first; /pm's brief kept B26a out of
