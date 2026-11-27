@@ -385,9 +385,13 @@ async def test_by_code_draft_and_unknown_are_404(api: ApiRig) -> None:
     assert PATTERN.fullmatch(draft["code"])  # the DRAFT has its code, but users can't read it
     taken = {draft["code"], await _code_of(api, await api.scheduled_drop(entry_fee_santim=0))}
     unknown = next(c for c in ("DR-00000", "DR-00001") if c not in taken)
-    for code in (draft["code"], unknown):
-        resp = await api.client.get(f"/v1/drops/by-code/{code}")
-        assert (resp.status_code, resp.json()["code"]) == (404, "NOT_FOUND"), code
+    answers = [
+        await api.client.get(f"/v1/drops/by-code/{code}") for code in (draft["code"], unknown, "7K2QU")
+    ]
+    for resp in answers:  # security review N3: a DRAFT's code, an unknown one and a non-code look the same
+        assert (resp.status_code, resp.json()["code"]) == (404, "NOT_FOUND")
+        assert resp.json() == answers[0].json()
+        assert (resp.headers["cache-control"], resp.headers["vary"]) == ("no-store", "Authorization, Origin")
 
 
 async def test_by_code_hides_a_product_with_no_image(api: ApiRig) -> None:

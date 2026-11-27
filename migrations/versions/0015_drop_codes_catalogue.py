@@ -12,14 +12,16 @@ Create Date: 2026-11-27
   built in since PG 13) and draws again while the code is in use. A code isn't a secret (drop pages are
   public), but it isn't guessable from creation order either. Two inserts that draw the same unused code at
   once (about 1 in 33 million) → the unique index refuses the second (a 500; the admin create's retry with
-  the same Idempotency-Key makes a new one). Every existing drop gets one here, row by row, the same way.
+  the same Idempotency-Key makes a new one). It gives up after `MAX_DRAWS` (32) codes in use (security review
+  N4). Every existing drop gets one here, row by row, the same way.
 - **`drops_code_frozen`:** `BEFORE UPDATE OF code`, like 0005's `drops_cancel_reason_frozen`: only an UPDATE
   that names `code` fires it, so the bid's, the engine's and the admin commands' updates never run it (no work
   on the bid path; 0003's `guard_drop_terms`, which runs on every UPDATE, is left alone).
 - **`products.category`:** PHONE | TV | APPLIANCE | AIRTIME | OTHER (`ProductCategory`), NOT NULL, `OTHER` for
   every existing product (the owner, 27 Nov 2026: D6).
 - **`products.image_small` / `image_medium`:** request 012's two sizes, nullable, https only (the contract's
-  pattern; `images` keeps 0003's http(s)), at most 2,048 characters like `images`.
+  pattern; `images` keeps 0003's http(s)), plain ASCII with a host (`HTTPS_URL`, security review N2), at most
+  2,048 characters like `images`.
 - Grants: `drop_app` executes `drop_code()` (a column DEFAULT runs as the inserting role); `PUBLIC` doesn't.
 - `lock_timeout` 2 s, `drops` then `products` in ACCESS EXCLUSIVE mode, the order every drop read and publish
   takes them in: behind a long transaction the deploy fails (retry it) rather than queue every bid behind it.
@@ -46,10 +48,16 @@ CATEGORIES: Final = ("PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER")  # = contra
 MAX_URL: Final = 2048
 
 
+# An https URL of plain ASCII with a host (security review N2): no quotes, brackets, spaces, controls, bidi or
+# zero-width characters, and no empty host, so the value is safe in CSS `url()` or an attribute too.
+HTTPS_URL: Final = r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~%/:@!$&*+,;=?-]*$"
+MAX_DRAWS: Final = 32  # drop_code() gives up after this many codes in use (never near: 33.5 million exist)
+
+
 def _https(col: str) -> str:
     return (
         f"ALTER TABLE products ADD CONSTRAINT products_{col}_https "
-        rf"CHECK ({col} ~ '^https://\S+$' AND length({col}) <= {MAX_URL})"
+        f"CHECK ({col} ~ '{HTTPS_URL}' AND length({col}) <= {MAX_URL})"
     )
 
 
@@ -75,8 +83,13 @@ UPGRADE: tuple[str, ...] = (
       raw bytea;
       bits bigint;
       candidate text;
+      draws int := 0;
     BEGIN
       LOOP
+        draws := draws + 1;
+        IF draws > 32 THEN  -- MAX_DRAWS: never spin holding the inserting transaction
+          RAISE EXCEPTION 'no free drop code after 32 draws' USING ERRCODE = 'unique_violation';
+        END IF;
         raw := uuid_send(gen_random_uuid());  -- bytes 0-3 of a version-4 UUID are all random
         bits := (get_byte(raw, 0)::bigint << 24) | (get_byte(raw, 1) << 16) | (get_byte(raw, 2) << 8)
                 | get_byte(raw, 3);

@@ -63,9 +63,11 @@ async def get_drop_by_code(
     request: Request, code: Annotated[str, Path()], user: OptionalUserDep
 ) -> JSONResponse:
     """B19a: as `GET /drops/{dropId}`. Every string that isn't a published drop's code is 404 (no length check
-    here: the contract answers a non-code 404, never 422)."""
+    on the parameter: the contract answers a non-code 404, never 422), a non-code before the database is
+    touched (security review N1: no pool connection for junk)."""
+    canonical = service.public_code(code)
     async with snapshot(engine_of(request)) as conn:
-        return await _detail(conn, await service.get_public_by_code(conn, code), user)
+        return await _detail(conn, await service.get_public_by_code(conn, canonical), user)
 
 
 @router.get("/drops/{dropId}", response_model=DropDetailOut)

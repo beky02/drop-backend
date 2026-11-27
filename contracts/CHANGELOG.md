@@ -16,7 +16,9 @@ without `category`, and "every size is `image`" where the catalogue gives the si
   - **`GET /drops/by-code/{code}`** answers as `GET /drops/{dropId}` (optional token → `isRegistered`, 401 for a
     bad token, the same caching). It reads the code case-insensitively, with or without `DR-` (`DR7K2Q9` too),
     with O read as 0 and I or L as 1. A DRAFT, an unknown code or anything that isn't a code (another length, U,
-    other punctuation) is 404 `NOT_FOUND`, never 422. Open a `/drop?code=` link with it.
+    other punctuation) is 404 `NOT_FOUND`, never 422. Open a `/drop?code=` link with it. **Paths are logged:**
+    send typed text only once it reads as a code (normalise it in the client), never a phone number or other
+    text someone typed into the code box (the ingress masks a path that isn't code-shaped).
   - **Links:** `GET /drops/{dropId}/share`'s `url` is `<webHost>/drop?code=<code>` (was `/drop?id=<uuid>`): read
     `code` from the link; an old `?id=` link still opens with `GET /drops/{dropId}`. The share page is B23's.
   - **`Product.category`** and **`DropSummary.product.category`** (PHONE | TV | APPLIANCE | AIRTIME | OTHER) are

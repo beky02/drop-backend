@@ -242,11 +242,19 @@ async def get_public(conn: AsyncConnection, drop_id: uuid.UUID) -> DropView:
     return _view(row)
 
 
-async def get_public_by_code(conn: AsyncConnection, raw: str) -> DropView:
-    """B19a: the published drop `raw` names (any spelling `core.drop_codes.parse` reads), or 404 `NOT_FOUND`:
-    an unknown code, a DRAFT's and a string that isn't a code all look the same (never 422: the contract)."""
+def public_code(raw: str) -> str:
+    """B19a: the canonical code `raw` spells (any spelling `core.drop_codes.parse` reads), or 404 `NOT_FOUND`
+    before any database work (never 422: the contract). Its 404 is the same as an unknown code's."""
     code = parse_code(raw)
-    row = None if code is None else await repo.get_public_by_code(conn, code)
+    if code is None:
+        raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
+    return code
+
+
+async def get_public_by_code(conn: AsyncConnection, code: str) -> DropView:
+    """B19a: the published drop with this canonical code (`public_code`), or 404 `NOT_FOUND`: an unknown code
+    and a DRAFT's look the same."""
+    row = await repo.get_public_by_code(conn, code)
     if row is None:
         raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
     return _view(row)

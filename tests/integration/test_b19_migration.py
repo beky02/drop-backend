@@ -96,7 +96,22 @@ async def test_category_defaults_to_other_and_is_checked(app_engine: AsyncEngine
 @pytest.mark.parametrize("column", ["image_small", "image_medium"])
 @pytest.mark.parametrize(
     "url",
-    ["http://cdn.drop.example/a.webp", "https://", "https://a b.webp", "ftp://x", "https://x/" + "a" * 2040],
+    [
+        "http://cdn.drop.example/a.webp",
+        "https://",
+        "https:///x.webp",  # no host
+        "https://cdn.drop.example",  # no path
+        "https://a b.webp",
+        "https://x/a b.webp",
+        'https://x/a.webp"><b>',  # security review N2: nothing an attribute or CSS url() would break on
+        "https://x/a.webp')",
+        "https://x/\u202ea.webp",  # a bidi override
+        "https://x/\u200ba.webp",  # zero width
+        "https://x/\ta.webp",
+        "ftp://x/a.webp",
+        "javascript:alert(1)//https://x/",
+        "https://x/" + "a" * 2039,  # 2,049 characters
+    ],
 )
 async def test_image_sizes_must_be_https(app_engine: AsyncEngine, column: str, url: str) -> None:
     with pytest.raises(IntegrityError, match=f"products_{column}_https"):
@@ -111,6 +126,11 @@ async def test_image_sizes_take_https_urls(app_engine: AsyncEngine) -> None:
     async with app_engine.begin() as conn:
         await insert_product(
             conn, image_small="https://cdn.drop.example/a-160.webp", image_medium="https://x/" + "a" * 2038
+        )
+        await insert_product(
+            conn,
+            image_small="https://cdn.drop.example:8443/p/a%20b-160.webp?v=2&w=160",
+            image_medium="https://cdn-2.drop.example/p/a_b~c-720.webp",
         )
 
 

@@ -1101,8 +1101,10 @@ paths:
         `code` is the drop's `code` (`DR-` and 5 Crockford base32 characters), case-insensitive, with or without
         `DR-` (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9` and `DR7K2Q9` name the same drop); Crockford's look-alikes are read
         as such (O → 0, I and L → 1). Answers as `GET /drops/{dropId}` (the token is optional, the same caching).
-        Anything else in the path (another length, U, a space or other punctuation) isn't a code: 404, never 422.
-        Every link DROP sends uses `<webHost>/drop?code=<code>`.
+        Anything else in the path (another length, U, a space or other punctuation) isn't a code: 404, never 422,
+        and answered without a database read. Paths are logged: send what was typed only once it reads as a code
+        (normalise it first), never other typed text such as a phone number; the ingress logs a path that isn't
+        code-shaped as `/v1/drops/by-code/-`. Every link DROP sends uses `<webHost>/drop?code=<code>`.
       security: [{}, { bearer: [] }]
       parameters:
         - name: code
