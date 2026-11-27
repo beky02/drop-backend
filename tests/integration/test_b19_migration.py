@@ -197,8 +197,8 @@ _DROPS = (
     "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, phases, "
     "max_duration_s, min_registrations, entry_fee_santim) SELECT gen_random_uuid(), "
     "'00000000-0000-4000-8000-000000000001', s, "
-    "date_trunc('milliseconds', now()) + make_interval(days => i), "
-    "date_trunc('milliseconds', now()) + make_interval(days => i + 1), ARRAY[100, 200], "
+    "date_trunc('milliseconds', now()) + i * interval '1 day', "
+    "date_trunc('milliseconds', now()) + (i + 1) * interval '1 day', ARRAY[100, 200], "
     '\'[{"from_s": 0, "reset_s": 300}]\', 10800, 2, 1000 '
     "FROM generate_series(1, 300) AS i, unnest(ARRAY['DRAFT', 'SCHEDULED', 'CANCELLED']) AS s"
 )
