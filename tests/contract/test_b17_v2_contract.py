@@ -154,8 +154,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C27": [_here(_ws("you", "freeTokens"), "ws"), _new(_ws("you", "maxBids"), "B20", "ws")],  # B18a: 0.13.2
     "C28": [_pending((), "B21"), _pending(_op(BIDS, "post"), "B21")],
     "C29": [
-        _new(_op(BIDS, "get", "parameters", "order"), "B19b"),  # B19a's split (0.13.7): B19b
-        _new(_op(BIDS, "get", "parameters", "beforeSeq"), "B19b"),
+        _here(_op(BIDS, "get", "parameters", "order")),  # built by B19b (0.13.9)
+        _here(_op(BIDS, "get", "parameters", "beforeSeq")),
         _new(_op(BIDS, "get", "responses", "401"), "B21"),
         _new(_op(BIDS, "get", "responses", "403"), "B21"),
         _new(_op("/public/drops/{dropId}/log.csv", "get", "responses", "409"), "B21"),
@@ -167,7 +167,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new((*S, "MyBidReceipt"), "B23"),
     ],
     "C31": [
-        _new(_prop("DropResult", f), "B19b")  # B19a's split (0.13.7): B19b
+        _here(_prop("DropResult", f))  # built by B19b (0.13.9)
         for f in (
             "code",
             "endedAt",
@@ -423,6 +423,18 @@ def test_no_b19_mark_left() -> None:
     """B19a (0.13.7) built the code and the catalogue, and retagged the results and the bid log's order
     B19b: no mark names B19."""
     assert "B19" not in {mark.task for mark in all_marks()}
+
+
+def test_no_b19b_mark_left() -> None:
+    """B19b (0.13.9) built the result's V2 fields and the bid log's order: no mark names B19b."""
+    assert "B19b" not in {mark.task for mark in all_marks()}
+
+
+def test_b19b_result_fields_required(contract_full: Doc) -> None:
+    """B19b (plan D1): the seven fields are required, as every other `DropResult` field (it is exact)."""
+    result = _find(contract_full, (*S, "DropResult"))
+    assert set(result["required"]) == set(result["properties"])
+    assert result["additionalProperties"] is False
 
 
 def _changelog() -> str:
