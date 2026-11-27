@@ -125,14 +125,24 @@ async def revoke_session(conn: AsyncConnection, session_id: uuid.UUID, reason: s
     )
 
 
+# B16d: support's revoke. The lock first (in id order), so `now` is read after any refresh, logout or replay
+# holding one of the rows has committed; then the UPDATE, a statement of its own with a fresh READ COMMITTED
+# snapshot, which also sees a session committed while the lock waited (a replay's or a sign-in's).
+_LOCK_USER_SESSIONS: Final = text(
+    "SELECT id FROM auth_sessions WHERE user_id = :u AND revoked_at IS NULL ORDER BY id FOR NO KEY UPDATE"
+)
 _REVOKE_USER_SESSIONS: Final = text(
     "UPDATE auth_sessions SET revoked_at = :now, revoke_reason = :r WHERE user_id = :u AND revoked_at IS NULL"
 )
 
 
+async def lock_user_sessions(conn: AsyncConnection, user_id: uuid.UUID) -> None:
+    """B16d: the user's sessions not revoked yet, `FOR NO KEY UPDATE` in id order."""
+    await conn.execute(_LOCK_USER_SESSIONS, {"u": user_id})
+
+
 async def revoke_user_sessions(conn: AsyncConnection, user_id: uuid.UUID, reason: str, now: datetime) -> int:
-    """B16d: revoke every session of the user not revoked yet (`auth_sessions_user_idx`); how many. A session
-    row another transaction holds (a refresh, a logout) is waited for and re-read (READ COMMITTED)."""
+    """B16d: revoke every session of the user not revoked yet; how many."""
     result = await conn.execute(_REVOKE_USER_SESSIONS, {"u": user_id, "r": reason, "now": now})
     return int(result.rowcount)
 

@@ -2,8 +2,8 @@
 session of a user (a lost phone). SUPPORT and OPS only, one admin, audited with the reason and the count.
 
 The accounts: telebirr logins of `tests/_api.py`'s number (each login is a session of one account) and a
-phone login of the same account (`api.phone_session()`). Nothing here is timed (B13a): the gateway's session
-check is called, never waited for.
+phone login of the same account (`api.phone_session()`). The gateway's session check is called, never waited
+for; the socket test's waits are the gateway helpers' hang guards (`tests/meta/timed_in_verify.py`, B13a).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.modules.auth.interface import live_sessions
 from tests._api import ApiRig, start_api, stop_api
 from tests._db import DbUrls
-from tests._gateway import running_gateway, user_claims
+from tests._gateway import running_gateway
 from tests._keys import KeySet
 from tools.admin_token import DEV_ADMIN_ID
 
@@ -316,11 +316,12 @@ async def test_the_users_socket_closes_4401_at_the_next_check(
             await live.send({"type": "ping", "t0": 1})
             await live.wait_for(lambda m: m["type"] == "pong")
         assert await gw.hub.recheck_sessions() == 0
+        spare = (await api.client.post("/v1/live/ticket", headers=api.bearer(session))).json()["ticket"]
         assert (await _revoke(api, user_id)).status_code == 204
         assert await gw.hub.recheck_sessions() == 1
         assert await mine.wait_closed() == 4401
         await theirs.send({"type": "ping", "t0": 2})
         await theirs.wait_for(lambda m: m["type"] == "pong")
-        # a ticket bound to the revoked session is refused at connect
-        late = await gw.client(await user_claims(api.engine, user_id))
+        # a ticket minted before the revoke and redeemed after it is refused at connect
+        late = await gw.client(ticket=spare)
         assert await late.wait_closed() == 4401

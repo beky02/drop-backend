@@ -8,6 +8,8 @@ user's own bid, forced where the order matters (B16c's style: a holder connectio
   waits on the row and answers 401 once the revoke commits.
 - **The user's bid:** a revoke in flight holds the `users` row `FOR NO KEY UPDATE` (and its sessions); the
   bid's foreign-key KEY SHARE on that row isn't blocked, so the bid is accepted while the revoke still waits.
+- **A sign-in while the revoke waits** on a session row: the phone login's session insert passes the revoke's
+  `users` lock and commits; the revoke's UPDATE, a statement of its own after the lock, ends it too.
 
 No clock read or deadline here (B13a): the waits are counted in `pg_locks` by iterations, bounded on the
 server by the 2 s `lock_timeout`.
@@ -26,7 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.modules.audit.interface import AUDIT_LOCK_KEY
-from tests._api import ApiRig
+from tests._api import E164, ApiRig
 from tests._bidders import live_drop, make_bidders, post_bid
 
 pytestmark = pytest.mark.slow
@@ -41,7 +43,9 @@ async def _waiters(engine: AsyncEngine) -> int:
                 await probe.execute(
                     text(
                         "SELECT count(*) FROM pg_locks WHERE NOT granted "
-                        "AND locktype IN ('tuple', 'transactionid', 'relation', 'advisory')"
+                        "AND locktype IN ('tuple', 'transactionid', 'relation', 'advisory') "
+                        "AND (database IS NULL "
+                        "OR database = (SELECT oid FROM pg_database WHERE datname = current_database()))"
                     )
                 )
             ).scalar_one()
@@ -104,6 +108,17 @@ async def test_revoke_waits_for_a_refresh_and_ends_its_new_token(api: ApiRig) ->
     assert (await _refresh(api, rotated)).status_code == 401  # the new token died with its session
     assert (await api.client.get("/v1/me", headers=api.bearer(rotated))).status_code == 401
     assert await _revoked(api, user_id) == ["ADMIN"]
+    async with api.engine.connect() as conn:  # `now` was read after the rotation committed (review MINOR 1)
+        after = (
+            await conn.execute(
+                text(
+                    "SELECT s.revoked_at >= max(t.issued_at) FROM auth_sessions s "
+                    "JOIN refresh_tokens t ON t.session_id = s.id WHERE s.id = :s GROUP BY s.revoked_at"
+                ),
+                {"s": _session_id(session)},
+            )
+        ).scalar_one()
+    assert after is True
 
 
 async def test_a_refresh_waits_for_a_revoke_in_flight_then_is_401(api: ApiRig) -> None:
@@ -141,3 +156,27 @@ async def test_a_revoke_in_flight_never_blocks_the_users_bid(api: ApiRig) -> Non
     assert revoked.status_code == 204, revoked.text
     after = await post_bid(api.client, bidder, drop, 2)
     assert after.status_code == 401, after.text
+
+
+async def test_a_sign_in_while_the_revoke_waits_is_ended_too(api: ApiRig) -> None:
+    """Security review m1: a session committed while the revoke waits on another session's row (a refresh, a
+    replay) is in the UPDATE's own snapshot, so the 204 leaves no session of the user live."""
+    first = await api.consented_session()
+    user_id = await api.user_id(first)
+    assert (await api.otp_request()).status_code == 202  # the code is sent before the race
+    code = api.sms.last_code(E164)
+    async with api.engine.connect() as holder:  # the first session's row held, as a refresh in flight
+        await holder.execute(
+            text("SELECT 1 FROM auth_sessions WHERE id = :s FOR NO KEY UPDATE"), {"s": _session_id(first)}
+        )
+        revoke = asyncio.create_task(_revoke(api, user_id))
+        await _until_waiting(api.engine, 1)  # the revoke waits on that row, past its users lock
+        signed = await api.otp_verify(code)  # KEY SHARE on users: not blocked; commits its session
+        assert signed.status_code == 200 and signed.json()["result"] == "SIGNED_IN", signed.text
+        await holder.rollback()
+        revoked = await revoke
+    assert revoked.status_code == 204, revoked.text
+    late = signed.json()["session"]
+    assert (await _refresh(api, late)).status_code == 401
+    assert (await api.client.get("/v1/me", headers=api.bearer(late))).status_code == 401
+    assert await _revoked(api, user_id) == ["ADMIN", "ADMIN"]

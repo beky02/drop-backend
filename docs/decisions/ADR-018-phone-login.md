@@ -235,12 +235,14 @@ goes with the look-alike check before launch, and D2 (a case-only change counts 
 - **The route** (`app/modules/admin/users_router.py`, beside B16a's): `POST /admin/users/{userId}/sessions/revoke
   {reason}` + an admin-scope Idempotency-Key, SUPPORT and OPS, one admin; the reason checked for personal data
   (`audited_reason`). One transaction: the key → `users` **`FOR NO KEY UPDATE`** (`users.lock_account`; never
-  `FOR UPDATE`, so the user's bids, joins and session inserts pass) → `now` after the lock → every session of the
-  user not revoked yet → `ADMIN` (0002's reason; `auth.revoke_user_sessions`) → the stored 204 → the audit row
-  `user.sessions_revoked` (the reason and the count) last. 404 for no such user (nothing stored), 204 with nothing
-  to revoke. No migration.
-- **What it bounds:** every refresh token of the user is dead at the commit (a refresh holding a session row
-  finishes first and its new token dies with the session), every access token on its next request, a socket
-  ticket at connect, an open socket at the gateway's next session check (≤ `GATEWAY_SESSION_RECHECK_S`, 60 s).
-  **Not bounded:** a sign-in after the revoke keeps its session: whoever holds the number gets a code, so a lost
-  number also needs its SIM blocked; support revokes again once it is (the contract says so).
+  `FOR UPDATE`, so the user's bids, joins and session inserts pass) → the user's sessions `FOR NO KEY UPDATE` →
+  `now` after those locks → every session of the user not revoked yet → `ADMIN` (0002's reason; a statement of
+  its own, `auth.revoke_user_sessions`) → the stored 204 → the audit row `user.sessions_revoked` (the reason and
+  the count) last. 404 for no such user (nothing stored), 204 with nothing to revoke. No migration.
+- **What it bounds:** every refresh token of the sessions it revoked is dead at the commit (a refresh holding a
+  session row finishes first and its new token dies with the session; a session committed while the revoke
+  waited is revoked too), every access token of them on its next request, a socket ticket at connect, an open
+  socket at the gateway's next session check (≤ `GATEWAY_SESSION_RECHECK_S`, 60 s). **Not bounded:** a sign-in
+  that completes while the revoke finishes, or after it, may keep its session: whoever holds the number gets a
+  code, so a lost number also needs its SIM blocked; support revokes again once it is (the contract says so).
+  No per-admin limit on the revoke (the search has one): the owner's call (BACKLOG).

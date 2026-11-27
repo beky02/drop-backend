@@ -38,14 +38,24 @@ async def test_b16d_bodies_match_contract(api: ApiRig, contract: dict[str, Any])
     assert (await post(uuid.uuid4(), {"reason": WHY}, api.admin_headers("OPS"))).status_code == 404
     assert (await post("nope", {"reason": WHY}, api.admin_headers("OPS"))).status_code == 422
     assert (await post(user_id, {"reason": "abc"}, api.admin_headers("OPS"))).status_code == 422
+    busy_key = uuid.uuid4()
     async with api.engine.connect() as holder:  # the account busy past the 2 s lock_timeout: 503
         await holder.execute(text("SELECT 1 FROM users WHERE id = :u FOR UPDATE"), {"u": user_id})
-        busy = await post(user_id, {"reason": WHY}, api.admin_headers("OPS"))
+        busy = await post(user_id, {"reason": WHY}, api.admin_headers("OPS", key=busy_key))
         await holder.rollback()
     assert busy.status_code == 503 and "retry-after" in busy.headers, busy.text
+    async with api.engine.connect() as conn:  # nothing stored or audited by the 503
+        stored = (await conn.execute(text("SELECT count(*) FROM admin_idempotency_keys"))).scalar_one()
+        audited = (
+            await conn.execute(text("SELECT count(*) FROM audit_log WHERE action = 'user.sessions_revoked'"))
+        ).scalar_one()
+    assert (stored, audited) == (1, 1)  # the first 204's only
+    assert (await post(user_id, {"reason": WHY}, api.admin_headers("OPS", key=busy_key))).status_code == 204
 
     statuses = set()
     for resp in seen:
         check(contract, "POST", REVOKE, resp)
         statuses.add(resp.status_code)
+        if resp.status_code != 204:  # B04's `check` reads the body, not its type
+            assert resp.headers["content-type"].startswith("application/problem+json"), resp.status_code
     assert statuses == {204, 401, 403, 404, 422, 503}

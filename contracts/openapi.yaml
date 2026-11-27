@@ -2952,11 +2952,12 @@ paths:
       tags: [admin]
       summary: End every session of a user (support, a lost phone)
       description: >-
-        Roles SUPPORT, OPS; one admin; audited with its `reason` and how many sessions it ended. Every refresh
-        token and access token of the user stops working at once; their live sockets close with 4401 within about
-        a minute (the socket's session check). A sign-in that completes after the revoke keeps its new session
-        (revoke again). Idempotent: a user without sessions is 204 too, and a retry with the same Idempotency-Key
-        returns the stored answer (the same key with another body or user is 422 `VALIDATION`).
+        Roles SUPPORT, OPS; one admin; audited with its `reason` and how many sessions it revoked. Every refresh
+        token and access token of the user's sessions stops working at once; their live sockets close with 4401
+        within about a minute (the socket's session check). A sign-in that completes while the revoke finishes,
+        or after it, may keep its new session (revoke again). Idempotent: a user without sessions is 204 too,
+        and a retry with the same Idempotency-Key returns the stored answer (the same key with another body or
+        user is 422 `VALIDATION`).
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -2983,7 +2984,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
-          description: VALIDATION (userId is not a UUID, a reason that is too short or holds personal data, or the Idempotency-Key rules)
+          description: VALIDATION (userId is not a UUID, a body that isn't exact, a reason under 5 or over 500 characters or holding personal data, or the Idempotency-Key rules)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }

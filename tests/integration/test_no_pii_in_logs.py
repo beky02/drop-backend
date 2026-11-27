@@ -608,8 +608,14 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
     assert (await c.post("/v1/auth/logout", json={"refreshToken": second["refreshToken"]})).status_code == 204
     # B16d: support's revoke of the new account's sessions, and its replay; the reason is never logged
     new_user = (await api.me(remade.json()))["userId"]
-    revoke_key, revoke_reason = uuid.uuid4(), "lost phone, case Kebede-Zq"
+    revoke_key, revoke_reason = uuid.uuid4(), "lost phone, support case QX-ZB"
     revoke_headers = api.admin_headers("SUPPORT", key=revoke_key)
+    with_number = await c.post(  # a reason holding the number: 422, never echoed or logged
+        f"/v1/admin/users/{new_user}/sessions/revoke",
+        json={"reason": f"lost phone {new_number}"},
+        headers=api.admin_headers("SUPPORT"),
+    )
+    assert with_number.status_code == 422 and new_number not in with_number.text
     for _ in range(2):
         revoked = await c.post(
             f"/v1/admin/users/{new_user}/sessions/revoke",

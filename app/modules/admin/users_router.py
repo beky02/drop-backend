@@ -2,8 +2,9 @@
 finds the account holding a number and adds demo money to it. `/v1/admin/users/{userId}/sessions/revoke`
 (B16d, contract 0.13.6): support ends every session of a user (a lost phone).
 
-Roles OPS and FINANCE, one admin each (no approval: ADR-013's two admins are for drop commands), reached only
-through the admin ingress (ADR-010, ADR-017). Every other role → 403.
+Search and test credit: roles OPS and FINANCE; the revoke: SUPPORT and OPS (below). One admin each (no
+approval: ADR-013's two admins are for drop commands), reached only through the admin ingress (ADR-010,
+ADR-017). Every other role → 403.
 
 **Search** (a read: no Idempotency-Key). The number comes in the body, in any form the phone login takes
 (422 `PHONE_INVALID`), and is never logged, kept or echoed: the audit row (`user.searched`) holds the admin,
@@ -22,12 +23,13 @@ nothing written or stored, so a retry is evaluated afresh. The wallet waits as `
 
 **Session revoke** (B16d): roles SUPPORT and OPS (`SupportDesk`), one admin, an admin-scope
 Idempotency-Key. One transaction, lock order: the admin's key → the `users` row **`FOR NO KEY UPDATE`**, never
-`FOR UPDATE` (the user's bid, join and session inserts take KEY SHARE on it and pass) → the user's
-`auth_sessions` rows (a refresh or logout holding one finishes first; the UPDATE re-reads it) →
-`admin_idempotency_keys` → the audit row last (`user.sessions_revoked`, the reason and the count). `now` is
-read after the `users` lock. No such user → 404, nothing stored. 204 also when nothing was live. A sign-in
-committed after the UPDATE keeps its new session (support revokes again). Sockets close at the gateway's next
-session check (4401); no gateway change.
+`FOR UPDATE` (the user's bid, join and session inserts take KEY SHARE on it and pass; a telebirr login and the
+user's `/me/*` writes take turns with it) → the user's `auth_sessions` rows `FOR NO KEY UPDATE` (a refresh,
+logout or replay holding one finishes first) → `now` → the UPDATE (its own snapshot: a session committed while
+the lock waited is ended too) → `admin_idempotency_keys` → the audit row last (`user.sessions_revoked`, the
+reason and the count). No such user → 404, nothing stored. 204 also when nothing was live. A sign-in that
+completes while the revoke finishes, or after it, may keep its new session (support revokes again). Sockets
+close at the gateway's next session check (4401); no gateway change.
 """
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ from app.modules.auth.interface import AdminPrincipal, AdminRole, require_admin_
 from app.modules.users.interface import auth_state, lock_account, lookup_by_msisdn
 from app.modules.wallet.interface import demo_credit, get_balance
 from app.shared.config import Settings, settings_of
-from app.shared.db import db_now_ms, engine_of, tx
+from app.shared.db import engine_of, tx
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.idempotency import IdempotencyKey, lock_key, replay, request_hash, store
 from app.shared.ids import uuid7
@@ -171,8 +173,7 @@ async def revoke_sessions(
             return Response(status_code=stored.status_code)
         if await lock_account(conn, user_id) is None:  # FOR NO KEY UPDATE: never stalls the user's bids
             raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such user")
-        now = await db_now_ms(conn)  # after the lock (rule 2)
-        ended = await revoke_user_sessions(conn, user_id, now)
+        ended = await revoke_user_sessions(conn, user_id)  # sessions locked, then the DB clock, then ended
         await store(conn, admin.admin_id, key, req_hash, 204, None, scope="admin")
         await audit_write(  # last: the global audit lock
             conn,

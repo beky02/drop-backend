@@ -25,7 +25,7 @@ answer (counts). Its lock design stays the spec's (B16c plan §4). This plan's �
 | # | Criterion (B16d's share) | Test(s) |
 |---|---|---|
 | 1 | Contract 0.13.6: the revoke served (its marks off, `503` listed, the conventions' Users line untagged); the rename's marks retagged **B16e**; no B16d mark left; C9 → `here`, C7 / C11's two codes / `nextChangeAt` → B16e; the route xfail gone; the bodies against the schema; drift OK | `tests/contract/test_b17_v2_contract.py` (C7, C9, C11 rows; `test_no_b16d_mark_left`), `tests/contract/test_routes_match_contract.py` (the revoke's xfail now passes), `tests/unit/test_contract_drift_cli.py` (the "declared, not served" example moves to `PATCH /me/handle`), `tests/contract/test_b16d_responses_match_contract.py::test_b16d_bodies_match_contract` (204, 401, 403, 404, 422), `make openapi` / `tools.contract_drift` |
-| 3 | Concurrency, forced (a holder connection, `pg_locks`): the revoke against a refresh of the same family (the refresh holds the session first; the revoke waits; the refresh's new token is dead after the revoke's commit) and against the user's bid (`users FOR NO KEY UPDATE` held by a revoke in flight; the bid's KEY SHARE isn't blocked: it answers 201 while the revoke still waits) | `tests/concurrency/test_session_revoke_races.py::test_revoke_waits_for_a_refresh_and_ends_its_new_token`, `::test_revoke_first_then_refresh_is_401`, `::test_a_revoke_in_flight_never_blocks_the_users_bid` |
+| 3 | Concurrency, forced (a holder connection, `pg_locks`): the revoke against a refresh of the same family (the refresh holds the session first; the revoke waits; the refresh's new token is dead after the revoke's commit) and against the user's bid (`users FOR NO KEY UPDATE` held by a revoke in flight; the bid's KEY SHARE isn't blocked: it answers 201 while the revoke still waits) | `tests/concurrency/test_session_revoke_races.py::test_revoke_waits_for_a_refresh_and_ends_its_new_token`, `::test_a_refresh_waits_for_a_revoke_in_flight_then_is_401`, `::test_a_revoke_in_flight_never_blocks_the_users_bid`, `::test_a_sign_in_while_the_revoke_waits_is_ended_too` (added for security review m1) |
 | 4 | SUPPORT and OPS 204; ADMIN, FINANCE, COMPLIANCE 403; a user token 401, none 401; unknown user 404; non-UUID 422; reason too short, too long, with personal data, extra field 422; audited (`user.sessions_revoked`, the admin, the reason, the count); every session `ADMIN` with `revoked_at`; every refresh and access token of the user fails afterwards (`/auth/refresh` 401, `/me` 401, `/live/ticket` 401); `recheck_sessions` closes the user's socket 4401; 204 with nothing to revoke (count 0); the key replay (stored 204, no second audit row, a login made after the first call is untouched), the key with another body or another user 422; other users' sessions untouched | `tests/integration/test_admin_sessions_revoke.py` (one test per line; the socket one runs the real gateway and calls `hub.recheck_sessions()` itself) |
 | 5 | No number, token, Idempotency-Key or reason text in any log line | `tests/integration/test_no_pii_in_logs.py::test_phone_login_logs_contain_no_pii` (the revoke added to its flow; its key and reason in the secrets list) |
 | 6 | The READMEs, ADR-018 and the TDD read as built | review (contract-keeper, security-privacy) |
@@ -54,6 +54,10 @@ default 2 s `lock_timeout`):
 3. `now = db_now_ms(conn)` after the lock (rule 2: `revoked_at` is a timestamp, not a deadline);
 4. `auth.interface.revoke_user_sessions(conn, user_id, now)`: `UPDATE auth_sessions SET revoked_at = :now,
    revoke_reason = 'ADMIN' WHERE user_id = :u AND revoked_at IS NULL` (`auth_sessions_user_idx`) → the row count.
+   **Changed after the reviews** (concurrency-clock MINOR 1, security-privacy m1): `revoke_user_sessions(conn,
+   user_id)` first locks the user's sessions `FOR NO KEY UPDATE` in id order, reads `now` after those locks,
+   then runs the UPDATE as a statement of its own (a fresh snapshot: a session committed while the lock waited
+   is revoked too).
    Every session not already revoked, an expired one included (it is dead anyway; the count is "sessions
    ended"). A refresh or logout holding a session row (`FOR NO KEY UPDATE`) finishes first; the UPDATE then
    re-reads the row (READ COMMITTED) and revokes it, so the refresh's new token dies with its session;
@@ -63,8 +67,8 @@ Then one log line `admin.sessions_revoked` (admin id, user id, count; never the 
 
 **Lock order:** admin key (advisory) → `users` (`FOR NO KEY UPDATE`) → `auth_sessions` rows → `admin_idempotency_keys`
 → `audit_log`. Against the others that touch these: a refresh / logout takes session → token (never `users`); a
-verify replay takes `otp_numbers` → the first session → `users` KEY SHARE (no conflict with `FOR NO KEY UPDATE`);
-sign-up never holds a session before `users`; a telebirr login's `users FOR NO KEY UPDATE` waits for the revoke
+verify or sign-up replay takes `otp_numbers` / `signup_tokens` → the first session → `users` KEY SHARE (no
+conflict with `FOR NO KEY UPDATE`); a telebirr login's `users FOR NO KEY UPDATE` waits for the revoke
 (or the revoke for it), then inserts its session after: no cycle. No drop, wallet or registration lock, no
 network call.
 
@@ -108,10 +112,10 @@ The PRD describes neither (the scope's conflict 5): no PRD change.
 - **No `make perf`**: no perf-path file changes (bids, registrations, lifecycle, live, the engine, the gateway, the
   webhook, `api.py`, `logging.py`, `ratelimit.py`, `json_body.py`), and the owner kept the perf paths (MAJOR 3).
   The laptop is on battery now; perf would refuse anyway.
-- **B13a:** no new clock read or deadline in a test: the races poll `pg_locks` by iterations (the server's 2 s
-  `lock_timeout` is the bound), the socket test calls `hub.recheck_sessions()` itself and waits through the
-  listed `LiveClient` helpers' own bounds. `tools/timing_scan.py` (in `tests/meta/test_b13_gate.py`) confirms; any
-  find is listed in `tests/meta/timed_in_verify.py` or reworked.
+- **B13a:** the races poll `pg_locks` by iterations (the server's 2 s `lock_timeout` is the bound). The socket
+  test calls `hub.recheck_sessions()` itself, but it calls the `LiveClient` helpers that measure, so it is listed
+  in `tests/meta/timed_in_verify.py` (a guard, measured with `DROP_MEASURE_DEADLINES=1`; corrected after the
+  reviews: the first version of this line said no listing was needed).
 - **Reviews** (before or after `make gate`, never alongside): security-privacy (an admin route that ends sessions,
   its roles, the audited reason, the ticket window, PII), concurrency-clock (`FOR NO KEY UPDATE` against bid, join,
   session KEY SHARE, refresh, login; the two races), contract-keeper (the marks served and retagged, the 503, the

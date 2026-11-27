@@ -95,20 +95,25 @@ socket to its session and checks it at connect and every `GATEWAY_SESSION_RECHEC
   `handles`; B16's own), so `app/shared/ratelimit.py` doesn't change.
 
 **B16d, support's session revoke** (ADR-018 "As built" for B16d; contract 0.13.6) — `sessions.py`:
-`revoke_user_sessions(conn, user_id, now)` sets `revoked_at = now`, `revoke_reason = 'ADMIN'` on every session of
-the user not revoked yet (an expired one too: it was dead already) and returns how many, in the caller's
-transaction. The route is admin's (`POST /admin/users/{userId}/sessions/revoke`, SUPPORT and OPS).
+`revoke_user_sessions(conn, user_id)` locks the user's sessions not revoked yet (`FOR NO KEY UPDATE`, id order),
+reads `now` after those locks, then sets `revoked_at = now`, `revoke_reason = 'ADMIN'` on every session of the
+user not revoked yet (an expired one too: it was dead already) in a statement of its own, and returns how many,
+in the caller's transaction. The route is admin's (`POST /admin/users/{userId}/sessions/revoke`, SUPPORT and OPS).
 - **Lock order:** the admin's key (advisory) → `users` `FOR NO KEY UPDATE` (`users.interface.lock_account`;
   never `FOR UPDATE`, which would hold the user's bid, join and session inserts, B16 concurrency review M2) →
-  `now` → the user's `auth_sessions` rows (the UPDATE) → `admin_idempotency_keys` → `audit_log`. A refresh or
-  logout holding a session row (session → token) finishes first; the UPDATE re-reads the row and revokes it, so a
-  token the refresh just issued dies with its session. A verify replay (`otp_numbers` → its session → `users`
-  KEY SHARE) and sign-up never wait on the revoke's `users` lock; a telebirr login's `users FOR NO KEY UPDATE`
-  waits for it (or it for the login), and takes no session row first: no cycle.
+  the user's `auth_sessions` rows (`FOR NO KEY UPDATE`) → `now` → the UPDATE → `admin_idempotency_keys` →
+  `audit_log`. A refresh, logout or replay holding a session row (session → token) finishes first, so a token a
+  refresh just issued dies with its session and `revoked_at` is never before its rotation. The UPDATE's own
+  snapshot also takes a session committed while the lock waited (a replay's new family, a phone sign-in); one
+  committed after it (a sign-in that completes while the revoke finishes) is not ended: support revokes again. A
+  verify or sign-up replay (`otp_numbers` / `signup_tokens` → its session → `users` KEY SHARE) and a phone
+  sign-in never wait on the revoke's `users` lock; a telebirr login's `users FOR NO KEY UPDATE` waits for it (or
+  it for the login), and takes no session row first: no cycle.
 - **After the commit:** access tokens fail on the next request (`deps.current_user` reads `session_is_live`),
   refresh and logout of those families answer 401 / 204, `/live/ticket` 401, a ticket minted before is refused at
   connect and open sockets close 4401 at the gateway's next `recheck_sessions` (`live_sessions`). A login
-  committed after the UPDATE keeps its new session (support revokes again).
+  committed after the UPDATE's snapshot keeps its new session (support revokes again).
 - Tests: `tests/integration/test_admin_sessions_revoke.py`, `tests/concurrency/test_session_revoke_races.py`
-  (a refresh first, the revoke first, the user's bid passing a revoke in flight),
+  (a refresh first, the revoke first, the user's bid passing a revoke in flight, a phone sign-in committed while
+  the revoke waits),
   `tests/unit/auth/test_session_revoke_sql.py` (the statements pinned).
