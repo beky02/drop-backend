@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -122,6 +123,18 @@ async def revoke_session(conn: AsyncConnection, session_id: uuid.UUID, reason: s
         ),
         {"now": now, "r": reason, "id": session_id},
     )
+
+
+_REVOKE_USER_SESSIONS: Final = text(
+    "UPDATE auth_sessions SET revoked_at = :now, revoke_reason = :r WHERE user_id = :u AND revoked_at IS NULL"
+)
+
+
+async def revoke_user_sessions(conn: AsyncConnection, user_id: uuid.UUID, reason: str, now: datetime) -> int:
+    """B16d: revoke every session of the user not revoked yet (`auth_sessions_user_idx`); how many. A session
+    row another transaction holds (a refresh, a logout) is waited for and re-read (READ COMMITTED)."""
+    result = await conn.execute(_REVOKE_USER_SESSIONS, {"u": user_id, "r": reason, "now": now})
+    return int(result.rowcount)
 
 
 async def session_is_live(conn: AsyncConnection, session_id: uuid.UUID, user_id: uuid.UUID) -> bool:

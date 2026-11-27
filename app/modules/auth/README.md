@@ -1,8 +1,8 @@
 # modules/auth
 
 The phone login (B16: an SMS code), telebirr auth-code login, ES256 access tokens, refresh rotation with reuse
-detection, logout, sign-up, and the consent gate. **Task:** B04, B16, B16c · **Status:** done (the rename and
-support's revoke: B16d).
+detection, logout, sign-up, support's session revoke, and the consent gate. **Task:** B04, B16, B16c, B16d ·
+**Status:** done (the rename: B16e, in `modules/users`).
 Import `app.modules.auth.interface` only.
 
 | Route | What |
@@ -34,7 +34,7 @@ Import `app.modules.auth.interface` only.
     `make admin-token ROLE=OPS`.
 - `OptionalUserDep` (B05): no Authorization header → `None`; a header that doesn't verify → 401. For public
   reads that add per-user fields (`isRegistered`).
-- Not here yet: "sign out other sessions" (B16d: support's revoke), accepting a previous JWT key during rotation.
+- Not here yet: a user's own "sign out other sessions", accepting a previous JWT key during rotation.
 
 **B06 rate limits** (ADR-011): `POST /auth/telebirr` per client IP, then a per-process cap on telebirr exchanges
 in flight (`service.login(..., exchange_slot=)`: 503 + `Retry-After` before the call). `POST /auth/refresh` per
@@ -63,8 +63,8 @@ socket to its session and checks it at connect and every `GATEWAY_SESSION_RECHEC
 - **Lock order:** `otp_numbers` → {the first `auth_sessions` row | `signup_tokens`} → `users` (read, then the new
   session's foreign-key KEY SHARE) → new `auth_sessions` → `refresh_tokens`. A refresh or logout of the old family
   takes session → token, so a replay's revoke waits for it, never the reverse. `now` is read after each lock and
-  the replay window re-checked. **B16d:** an admin revoke takes `users` `FOR NO KEY UPDATE` (never `FOR UPDATE`)
-  before sessions. **B16c:** sign-up never locks `otp_numbers` (below).
+  the replay window re-checked. **B16d:** support's revoke takes `users` `FOR NO KEY UPDATE` (never `FOR UPDATE`)
+  before the sessions (below). **B16c:** sign-up never locks `otp_numbers` (below).
 - A replay that revokes writes `auth.otp_replay_revoked` to the audit log (its own transaction, after the commit).
 - **Sweep** (`interface.purge_expired_logins`, the worker's `purge_auth_secrets` every minute): expired replay
   state, dead codes, rows with nothing live (wrong tries are kept a day), sends older than 24 h, spent tokens.
@@ -93,3 +93,22 @@ socket to its session and checks it at connect and every `GATEWAY_SESSION_RECHEC
   number is dropped at use. `otp.audit_replay(..., action=)` writes both replays' audit rows.
 - `settings_policy(settings, name)`: a rate-limit policy from `RATE_LIMIT_<NAME>_*` (`signup_ip`, `handles_ip`,
   `handles`; B16's own), so `app/shared/ratelimit.py` doesn't change.
+
+**B16d, support's session revoke** (ADR-018 "As built" for B16d; contract 0.13.6) — `sessions.py`:
+`revoke_user_sessions(conn, user_id, now)` sets `revoked_at = now`, `revoke_reason = 'ADMIN'` on every session of
+the user not revoked yet (an expired one too: it was dead already) and returns how many, in the caller's
+transaction. The route is admin's (`POST /admin/users/{userId}/sessions/revoke`, SUPPORT and OPS).
+- **Lock order:** the admin's key (advisory) → `users` `FOR NO KEY UPDATE` (`users.interface.lock_account`;
+  never `FOR UPDATE`, which would hold the user's bid, join and session inserts, B16 concurrency review M2) →
+  `now` → the user's `auth_sessions` rows (the UPDATE) → `admin_idempotency_keys` → `audit_log`. A refresh or
+  logout holding a session row (session → token) finishes first; the UPDATE re-reads the row and revokes it, so a
+  token the refresh just issued dies with its session. A verify replay (`otp_numbers` → its session → `users`
+  KEY SHARE) and sign-up never wait on the revoke's `users` lock; a telebirr login's `users FOR NO KEY UPDATE`
+  waits for it (or it for the login), and takes no session row first: no cycle.
+- **After the commit:** access tokens fail on the next request (`deps.current_user` reads `session_is_live`),
+  refresh and logout of those families answer 401 / 204, `/live/ticket` 401, a ticket minted before is refused at
+  connect and open sockets close 4401 at the gateway's next `recheck_sessions` (`live_sessions`). A login
+  committed after the UPDATE keeps its new session (support revokes again).
+- Tests: `tests/integration/test_admin_sessions_revoke.py`, `tests/concurrency/test_session_revoke_races.py`
+  (a refresh first, the revoke first, the user's bid passing a revoke in flight),
+  `tests/unit/auth/test_session_revoke_sql.py` (the statements pinned).

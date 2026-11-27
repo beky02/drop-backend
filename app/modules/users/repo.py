@@ -173,6 +173,14 @@ async def auth_state(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | No
     ).first()
 
 
+_LOCK_ACCOUNT_SQL: Final = text("SELECT status, consent_version FROM users WHERE id = :id FOR NO KEY UPDATE")
+
+
+async def lock_account(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | None:
+    """B16d: the user's row `FOR NO KEY UPDATE` (never FOR UPDATE: see above), or None for no such user."""
+    return (await conn.execute(_LOCK_ACCOUNT_SQL, {"id": user_id})).first()
+
+
 async def profile(conn: AsyncConnection, user_id: uuid.UUID, *, for_update: bool = False) -> Row[Any]:
     sql = _PROFILE_FOR_UPDATE_SQL if for_update else _PROFILE_SQL
     return (await conn.execute(sql, {"id": user_id})).one()

@@ -1,4 +1,5 @@
-"""Whether sessions are still live, for connections that outlive their access token (B08: the live gateway).
+"""Whether sessions are still live, for connections that outlive their access token (B08: the live gateway),
+and support's revoke of every session of a user (B16d).
 
 A WebSocket lasts hours; its access token 15 minutes. The gateway binds each signed-in socket to its session
 and asks here, at connect and then every `GATEWAY_SESSION_RECHECK_S`, whether the session is still live:
@@ -12,12 +13,16 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterable
+from datetime import datetime
 from typing import Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.modules.auth import repo
 from app.modules.users.interface import active_user_ids
+
+ADMIN: Final = "ADMIN"  # 0002's revoke_reason for support's revoke (B16d)
 
 _LIVE: Final = text(
     "SELECT id, user_id FROM auth_sessions WHERE id = ANY(:ids) AND revoked_at IS NULL "
@@ -36,3 +41,13 @@ async def live_sessions(
     live = [(r.id, r.user_id) for r in rows if (r.id, r.user_id) in wanted]
     active = await active_user_ids(conn, [u for _, u in live])
     return {s for s, u in live if u in active}
+
+
+async def revoke_user_sessions(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> int:
+    """B16d (`POST /admin/users/{userId}/sessions/revoke`): end every session of `user_id` not ended yet
+    (`ADMIN`, `revoked_at = now`), in the caller's transaction; returns how many. The caller holds the user's
+    row `FOR NO KEY UPDATE` first (`users.interface.lock_account`) and read `now` after it. Each session's
+    refresh tokens die with it (a refresh checks `revoked_at` under the session lock); access tokens fail at
+    the next request (`deps.current_user`), sockets at the gateway's next check (`live_sessions`). An expired
+    session not revoked yet is counted too: it was dead already."""
+    return await repo.revoke_user_sessions(conn, user_id, ADMIN, now)

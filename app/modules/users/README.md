@@ -1,7 +1,7 @@
 # modules/users
 
 Owns `users`, **including the preference columns** (plan D4: `modules/preferences` is folded in here).
-**Task:** B04, B16, B16c · **Status:** done (the rename: B16d). Import `app.modules.users.interface` only.
+**Task:** B04, B16, B16c, B16d · **Status:** done (the rename: B16e). Import `app.modules.users.interface` only.
 
 - `upsert_from_telebirr(conn, identity, now)`. It is keyed on `telebirr_open_id`, and it refuses **before writing anything**:
   - 401 `UNAUTHENTICATED`: the MSISDN isn't an Ethiopian mobile number. It is stored E.164 via `core.phone.normalize_msisdn`.
@@ -61,7 +61,11 @@ lock, which holds that user's bid, join and session inserts (their foreign-key c
 - `claim_identity` answers `display_name` None for an account made by phone (it has no KYC name; B23 asks the
   winner), and `notification_contacts` `open_id` None (no telebirr push reaches it): before B16c both wrote the
   text "None".
-- **For B16d's rename:** an UPDATE of `handle` is a key update in Postgres (0001's plain `UNIQUE` on `handle`; the
+- **For B16e's rename** (B16d's split, the owner, 27 Nov 2026): an UPDATE of `handle` is a key update in Postgres (0001's plain `UNIQUE` on `handle`; the
   `lower()` index alone wouldn't be): it takes the row's `FOR UPDATE` lock and holds that user's join, bid and
   session inserts (their foreign-key KEY SHARE) until the commit. 0014's note that the old `UNIQUE` "costs
   nothing" isn't true for a rename.
+
+**B16d:** `lock_account(conn, user_id) -> AuthState | None`: the user's row `FOR NO KEY UPDATE` (never `FOR UPDATE`,
+so the user's bid, join and session inserts' KEY SHARE pass), or None for no such user. Support's session revoke
+takes it first (`modules/auth` README, B16d).
