@@ -194,6 +194,25 @@ async def test_a_live_drop_you_did_not_join_does_not_lock_it(api: ApiRig) -> Non
     assert (await _rename(api, bidder, "Kebede_8")).status_code == 200
 
 
+async def test_the_error_order(api: ApiRig) -> None:
+    """The contract's order when several apply: the rule, LOCKED_LIVE, your own handle, TOO_SOON, another
+    account's (contract-keeper MINOR 3)."""
+    await account_with_handle(api.engine, "Abebe_7")
+    live = await _bidder(api)
+    await _drop_in(api.engine, live.user_id, "LIVE")
+    invalid = await _rename(api, live, "ab")
+    assert (invalid.status_code, _code(invalid)) == (422, "HANDLE_INVALID")  # the rule before LOCKED_LIVE
+    own_live = await _rename(api, live, live.handle)
+    assert (own_live.status_code, _code(own_live)) == (409, "HANDLE_LOCKED_LIVE")  # before your own handle
+
+    recent = await _bidder(api)
+    assert (await _rename(api, recent, "Kebede_8")).status_code == 200
+    own_soon = await _rename(api, recent, "Kebede_8")
+    assert (own_soon.status_code, _code(own_soon)) == (409, "HANDLE_TAKEN")  # your own before TOO_SOON
+    taken_soon = await _rename(api, recent, "abebe_7")
+    assert (taken_soon.status_code, _code(taken_soon)) == (409, "HANDLE_CHANGE_TOO_SOON")  # before another's
+
+
 # ---------------------------------------------------------------- the key, the gate, the audit row
 async def test_key_replay_and_another_body(api: ApiRig) -> None:
     bidder = await _bidder(api)

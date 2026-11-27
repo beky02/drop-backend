@@ -64,10 +64,13 @@ async def test_b16e_bodies_match_contract(api: ApiRig, contract: dict[str, Any])
         "HANDLE_INVALID",
         "TOO_SHORT",
     )
-    assert (await patch({"handle": "Kebede_8", "x": 1}, renamer.headers())).status_code == 422
-    assert (await patch({"handle": "Kebede_8"}, {"Idempotency-Key": str(uuid.uuid4())})).status_code == 401
+    inexact = await patch({"handle": "Kebede_8", "x": 1}, renamer.headers())
+    assert (inexact.status_code, inexact.json()["code"]) == (422, "VALIDATION")
+    anonymous = await patch({"handle": "Kebede_8"}, {"Idempotency-Key": str(uuid.uuid4())})
+    assert (anonymous.status_code, anonymous.json()["code"]) == (401, "UNAUTHENTICATED")
     unconsented = await api.login()
-    assert (await patch({"handle": "Kebede_11"}, api.write_headers(unconsented))).status_code == 403
+    gated = await patch({"handle": "Kebede_11"}, api.write_headers(unconsented))
+    assert (gated.status_code, gated.json()["code"]) == (403, "CONSENT_REQUIRED")
     busy_key = uuid.uuid4()
     async with api.engine.connect() as holder:  # the account busy past the 2 s lock_timeout: 503
         await holder.execute(text("SELECT 1 FROM users WHERE id = :u FOR UPDATE"), {"u": busy.user_id})

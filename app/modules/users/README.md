@@ -8,7 +8,7 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
   - 403 `AGE_RESTRICTED`: `core.eligibility.age_gate` fails. A DOB under 18, or no DOB and KYC < 2, on the Addis date of the DB clock. No row is created for a refused newcomer.
   - 403 `FORBIDDEN`: the account is SUSPENDED or CLOSED.
 
-  New users get the handle `Name_NN`, with the base from the **first word** of the KYC name (`core.handles`) and a random NN. Insert uses `ON CONFLICT DO NOTHING`. If the open id now exists, a concurrent first login won and its row is used; otherwise the handle collided, so it retries with a wider number. KYC fields are refreshed on every login; the handle never changes.
+  New users get the handle `Name_NN`, with the base from the **first word** of the KYC name (`core.handles`) and a random NN. Insert uses `ON CONFLICT DO NOTHING`. If the open id now exists, a concurrent first login won and its row is used; otherwise the handle collided, so it retries with a wider number. KYC fields are refreshed on every login; a login never changes the handle (only the user's rename does, B16e below).
 - `auth_state(conn, user_id)` → status + consent version. Used by `auth.current_user` and refresh.
 
 | Route | Gate | What |

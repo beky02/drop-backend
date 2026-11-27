@@ -115,7 +115,7 @@ async def upsert_from_telebirr(
       on the number, and never takes or overwrites another account's number. Nothing is written.
 
     New users get a handle `Name_NN` (random NN; the range widens after collisions). KYC fields are
-    refreshed on every login; the handle never changes.
+    refreshed on every login; a login never changes the handle (only the user's rename does, B16e).
     """
     try:
         msisdn = normalize_msisdn(identity.msisdn)
@@ -364,7 +364,8 @@ async def locale_of(conn: AsyncConnection, user_id: uuid.UUID) -> str:
 @dataclass(frozen=True, slots=True)
 class BidIdentity:
     """What other users see of a bidder (B06): the public handle and, only if they opted in, the masked
-    number (`+251 9•• ••• •NN`), else None ("number hidden"). Handles never change once created."""
+    number (`+251 9•• ••• •NN`), else None ("number hidden"). A handle never changes while its user is
+    registered in a LIVE or PAUSED drop (B16e's rename refuses then), so a live room's names hold."""
 
     handle: str
     phone_mask: str | None
