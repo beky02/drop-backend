@@ -40,12 +40,13 @@ _AWARD: Final = text(
     "LEFT JOIN registrations r ON r.drop_id = a.drop_id AND r.user_id = a.winner_user_id "
     "WHERE a.drop_id = :d"
 )
-# B19b: distinct bidders (`bids_drop_user_idx`) and the cancel's time, the daily roots' own rule (`_ENDED_IN`:
-# the first `drop.cancelled` audit row; `audit_log_entity_idx`). One statement for the uncapped result read.
-_RESULT_FACTS: Final = text(
-    "SELECT (SELECT count(DISTINCT b.user_id) FROM bids b WHERE b.drop_id = :d) AS bidder_count, "
-    "(SELECT min(a.at) FROM audit_log a WHERE a.entity = 'drop' AND a.entity_id = :d "
-    "AND a.action = 'drop.cancelled') AS cancelled_at"
+# B19b: distinct bidders (`bids_drop_user_idx`, index only), read only for a drop with bids; the cancel's
+# time by the daily roots' own rule (`_ENDED_IN`: the first `drop.cancelled` audit row;
+# `audit_log_entity_idx`), read only for a drop cancelled after its start (security review MINOR 1: the
+# result read is uncapped).
+_BIDDER_COUNT: Final = text("SELECT count(DISTINCT user_id) FROM bids WHERE drop_id = :d")
+_CANCELLED_AT: Final = text(
+    "SELECT min(at) FROM audit_log WHERE entity = 'drop' AND entity_id = :d AND action = 'drop.cancelled'"
 )
 _REGISTRATION: Final = text(
     "SELECT bids_used, entry_fee_santim, spent_santim FROM registrations WHERE drop_id = :d AND user_id = :u"
@@ -74,8 +75,13 @@ async def award(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
     return (await conn.execute(_AWARD, {"d": drop_id})).first()
 
 
-async def result_facts(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any]:
-    return (await conn.execute(_RESULT_FACTS, {"d": drop_id})).one()
+async def bidder_count(conn: AsyncConnection, drop_id: uuid.UUID) -> int:
+    return int((await conn.execute(_BIDDER_COUNT, {"d": drop_id})).scalar_one())
+
+
+async def cancelled_at(conn: AsyncConnection, drop_id: uuid.UUID) -> datetime | None:
+    found: datetime | None = (await conn.execute(_CANCELLED_AT, {"d": drop_id})).scalar_one()
+    return found
 
 
 async def registration(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> Row[Any] | None:

@@ -169,15 +169,20 @@ def format_log_csv(genesis: str | None, rows: list[LogRow]) -> str:
 
 
 # ------------------------------------------------------------------ the result (D1–D4; B19b)
+def has_cancel_time(drop: PublicDrop) -> bool:
+    """A drop cancelled after its start (it has a chain): its `endedAt` is the cancel's audit time."""
+    return drop.status == "CANCELLED" and drop.genesis_hash is not None
+
+
 def ended_at(drop: PublicDrop, cancelled_at: datetime | None) -> datetime | None:
-    """`DropResult.endedAt` (B19b), the daily roots' rule (`repo._ENDED_IN`): `closed_at` for a drop the clock
-    ended; the first `drop.cancelled` audit time for one cancelled after its start (it has a chain); else None
-    (POSTPONED, or cancelled before the start)."""
+    """`DropResult.endedAt` (B19b), the daily roots' rule (`repo._ENDED_IN`), for drops with a chain only:
+    `closed_at` for a drop the clock ended; the first `drop.cancelled` audit time for one cancelled after its
+    start; else None (POSTPONED, or cancelled before the start)."""
+    if drop.genesis_hash is None:
+        return None
     if drop.status in CLOSED_STATUSES:
         return drop.closed_at
-    if drop.status == "CANCELLED" and drop.genesis_hash is not None:
-        return cancelled_at
-    return None
+    return cancelled_at if has_cancel_time(drop) else None
 
 
 WINNER_FIELDS: Final = ("winningBid", "winnerBidsUsed", "winnerSpentSantim", "winnerPhoneMask")
@@ -185,8 +190,11 @@ WINNER_FIELDS: Final = ("winningBid", "winnerBidsUsed", "winnerSpentSantim", "wi
 
 def _winner(award: Any | None, mask: str | None) -> dict[str, Any]:
     """The winner's public fields (B19b), all None without an award. The bid figures are the winner's
-    registration, as their own `mine` shows them: entry fee + bid fees, before any refund (a won drop is
-    never refunded)."""
+    registration, as their own `mine` shows them: entry fee + bid fees, gross (`spent_santim` never goes
+    down). No cancel or postpone refund reaches a won drop (only SCHEDULED, LIVE or PAUSED drops are
+    cancelled); a later dispute refund isn't subtracted (money review MINOR 1, 2). A winner without a
+    registration (a broken row) leaves the two figures None: the invariants `bid_without_registration` and
+    `award_winner_wrong` report it, not this uncapped public read (security review NIT 1)."""
     if award is None:
         return dict.fromkeys(WINNER_FIELDS)
     registered = award.bids_used is not None
@@ -206,7 +214,8 @@ async def result(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID |
     if drop.status not in RESULT_STATUSES:
         raise ProblemError(ErrorCode.INVALID_STATE, 409, "the drop isn't over yet")
     award = await repo.award(conn, drop_id)
-    facts = await repo.result_facts(conn, drop_id)
+    bidders = await repo.bidder_count(conn, drop_id) if drop.last_seq > 0 else 0
+    cancel_time = await repo.cancelled_at(conn, drop_id) if has_cancel_time(drop) else None
     mask: str | None = None
     if award is not None:
         ident = (await public_identities(conn, [award.winner_user_id])).get(award.winner_user_id)
@@ -224,7 +233,7 @@ async def result(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID |
         if drop.status in REFUND_STATUSES:
             bids = await repo.my_bid_ids(conn, drop_id, user_id)
             refunded = int((await drop_refunds(conn, drop_id, [user_id], bids)).get(user_id, 0))
-    ended = ended_at(drop, facts.cancelled_at)
+    ended = ended_at(drop, cancel_time)
     return {
         "dropId": str(drop.id),
         "code": drop.code,
@@ -232,7 +241,7 @@ async def result(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID |
         "winnerHandle": None if award is None else award.handle,
         "endedAt": None if ended is None else iso_ms(ended),
         **_winner(award, mask),
-        "bidderCount": int(facts.bidder_count),
+        "bidderCount": bidders,
         "closedAt": None if drop.closed_at is None else iso_ms(drop.closed_at),
         "totalBids": drop.last_seq,
         "finalHash": drop.final_hash,

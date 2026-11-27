@@ -97,11 +97,23 @@ def test_ended_at_cancelled_after_start_is_the_cancel() -> None:
 
 @pytest.mark.parametrize(
     "drop",
-    [_drop("CANCELLED", genesis=None), _drop("POSTPONED", genesis=None), _drop("POSTPONED")],
-    ids=["cancelled-before-start", "postponed", "postponed-with-genesis"],
+    [
+        _drop("CANCELLED", genesis=None),
+        _drop("POSTPONED", genesis=None),
+        _drop("POSTPONED"),
+        _drop("AWARDED", closed_at=CLOSED_AT, genesis=None),  # no chain: not in a daily root (_ENDED_IN)
+    ],
+    ids=["cancelled-before-start", "postponed", "postponed-with-genesis", "closed-without-chain"],
 )
 def test_ended_at_never_started_is_none(drop: service.PublicDrop) -> None:
     assert service.ended_at(drop, CANCELLED_AT) is None
+
+
+def test_cancel_time_read_only_after_a_start() -> None:
+    """Security review MINOR 1: the audit read runs only where `endedAt` needs it."""
+    assert service.has_cancel_time(_drop("CANCELLED"))
+    assert not service.has_cancel_time(_drop("CANCELLED", genesis=None))
+    assert not any(service.has_cancel_time(_drop(s)) for s in ("AWARDED", "NO_WINNER", "POSTPONED"))
 
 
 def test_no_winner_fields_are_all_none() -> None:

@@ -17,8 +17,9 @@ B19b mark is left.
     - `winningBid {seq, handle, acceptedAt}`: the last bid, which won (`seq` = `totalBids`; `handle` as hashed with
       the bid, = `winnerHandle`, so a later rename doesn't change it); null without a winner.
     - `bidderCount`: distinct bidders (accounts with at least one accepted bid); 0 without bids.
-    - `winnerBidsUsed` (1–10) and `winnerSpentSantim` (entry fee + bid fees, the winner's own `mine.spentSantim`):
-      null without a winner (NO_WINNER, CANCELLED, POSTPONED).
+    - `winnerBidsUsed` (1–10) and `winnerSpentSantim` (entry fee + bid fees, the winner's own `mine.spentSantim`,
+      before any refund: a later dispute refund isn't subtracted): null without a winner (NO_WINNER, CANCELLED,
+      POSTPONED).
     - `winnerPhoneMask`: only if the winner opted in (`showMaskedPhone`), their **current** choice (an opt-out hides
       it at once, as on `PublicBid.phoneMask`); null otherwise and without a winner.
   - **`GET /drops/{dropId}/bids?order=desc`**: newest first, `beforeSeq` (exclusive) to page on with the last

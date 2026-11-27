@@ -34,6 +34,15 @@ _SPENT_IN_LEDGER = (
     "(type = 'ENTRY_FEE_DEBIT' AND ref_id = :d) OR "
     "(type = 'BID_DEBIT' AND ref_id IN (SELECT id FROM bids WHERE drop_id = :d AND user_id = :u)))"
 )
+# Money review NIT 1: those debits, how many, and whether any ledger row reverses one
+_DEBITS = (
+    "WITH debit AS (SELECT id, type FROM ledger_entries WHERE user_id = :u AND ("
+    "(type = 'ENTRY_FEE_DEBIT' AND ref_id = :d) OR "
+    "(type = 'BID_DEBIT' AND ref_id IN (SELECT id FROM bids WHERE drop_id = :d AND user_id = :u)))) "
+    "SELECT count(*) FILTER (WHERE type = 'BID_DEBIT') AS bid_debits, "
+    "(SELECT count(*) FROM ledger_entries r WHERE r.reverses_entry_id IN (SELECT id FROM debit)) AS reversed "
+    "FROM debit"
+)
 _CANCELLED_AT = (
     "SELECT min(at) FROM audit_log WHERE entity = 'drop' AND entity_id = :d AND action = 'drop.cancelled'"
 )
@@ -63,6 +72,19 @@ async def _bids(rig: ApiRig, drop: uuid.UUID, **params: Any) -> list[dict[str, A
 async def _scalar(rig: ApiRig, sql: str, **params: object) -> Any:
     async with rig.engine.connect() as conn:
         return (await conn.execute(text(sql), params)).scalar_one()
+
+
+async def _assert_spend(rig: ApiRig, body: dict[str, Any], winner_id: uuid.UUID, entry_fee: int) -> None:
+    """`winnerSpentSantim` is exactly the entry fee + the ladder's first `winnerBidsUsed` fees, = the winner's
+    ledger debits for the drop, one BID_DEBIT a bid, none of them reversed (money review NIT 1)."""
+    drop = uuid.UUID(body["dropId"])
+    ladder = await _scalar(rig, "SELECT fee_ladder_santim FROM drops WHERE id = :d", d=drop)
+    used = body["winnerBidsUsed"]
+    assert body["winnerSpentSantim"] == entry_fee + sum(int(f) for f in ladder[:used])
+    assert body["winnerSpentSantim"] == await _scalar(rig, _SPENT_IN_LEDGER, u=winner_id, d=drop)
+    async with rig.engine.connect() as conn:
+        debits = (await conn.execute(text(_DEBITS), {"u": winner_id, "d": drop})).one()
+    assert (debits.bid_debits, debits.reversed) == (used, 0)
 
 
 def _winner_fields(body: dict[str, Any]) -> dict[str, Any]:
@@ -97,8 +119,7 @@ async def test_awarded_result_fields(rig: ApiRig) -> None:
 
     assert body["bidderCount"] == 3
     assert body["winnerBidsUsed"] == 3
-    spent_in_ledger = await _scalar(rig, _SPENT_IN_LEDGER, u=winner.user_id, d=ran.drop_id)
-    assert body["winnerSpentSantim"] == spent_in_ledger > 1000  # the entry fee and three ladder fees
+    await _assert_spend(rig, body, winner.user_id, entry_fee=1000)
     assert body["winnerPhoneMask"] is not None and MASK.match(body["winnerPhoneMask"])
     assert body["winnerPhoneMask"] == newest["phoneMask"]  # the same reading as the bid log's
 
@@ -117,9 +138,7 @@ async def test_winner_spend_equals_ledger_without_entry_fee(rig: ApiRig) -> None
     winner = ran.bidders[0]
     body = await _result(rig, ran.drop_id)
     assert body["winnerBidsUsed"] == 3 and body["bidderCount"] == 2
-    assert (
-        body["winnerSpentSantim"] == await _scalar(rig, _SPENT_IN_LEDGER, u=winner.user_id, d=ran.drop_id) > 0
-    )
+    await _assert_spend(rig, body, winner.user_id, entry_fee=0)
 
 
 async def test_winner_mask_follows_current_choice(rig: ApiRig) -> None:
@@ -279,3 +298,16 @@ async def test_order_mixing_422(rig: ApiRig, query: str, param: str) -> None:
     body = resp.json()
     assert (resp.status_code, body["code"]) == (422, "VALIDATION"), resp.text
     assert ["query", param] in [e["loc"] for e in body["errors"]], body
+
+
+async def test_order_422_echoes_nothing(rig: ApiRig) -> None:
+    """Security review NIT 3: no rejected value comes back in a 422."""
+    drop = await live_drop(rig.engine)
+    for query, sentinel in (
+        ("order=zzSENTINEL", "zzSENTINEL"),
+        ("order=desc&beforeSeq=987654321987654321987", "987654321987654321987"),
+        ("order=desc&afterSeq=424242", "424242"),
+        ("beforeSeq=737373", "737373"),
+    ):
+        resp = await rig.client.get(f"/v1/drops/{drop}/bids?{query}")
+        assert resp.status_code == 422 and sentinel not in resp.text, resp.text

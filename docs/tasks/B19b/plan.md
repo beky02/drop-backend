@@ -43,7 +43,7 @@ REPEATABLE READ, READ ONLY `snapshot()`.
 | `winningBid` | `{seq, handle, acceptedAt}` of the award's bid (`awards.winning_bid_id`): `handle` as hashed with the bid (= `winnerHandle`); null without an award. |
 | `bidderCount` | `count(DISTINCT user_id)` from `bids` (D3; `bids_drop_user_idx`); 0 without bids. |
 | `winnerBidsUsed` | the winner's `registrations.bids_used`; null without an award. |
-| `winnerSpentSantim` | the winner's `entry_fee_santim + spent_santim` (D5): the same figure as their own `mine.spentSantim`, before any refund (a won drop is never refunded); null without an award. |
+| `winnerSpentSantim` | the winner's `entry_fee_santim + spent_santim` (D5): the same figure as their own `mine.spentSantim`, gross: before any refund (no cancel or postpone refund reaches a won drop; a later dispute refund isn't subtracted: money review MINOR 1, 2); null without an award. |
 | `winnerPhoneMask` | `users.interface.public_identities([winner])` → `core.phone.public_phone_mask`: only if the winner opted in, their **current** choice (as `PublicBid.phoneMask`); null without an award. |
 
 An award exists only for AWARDED, FULFILLED and FORFEITED (a CANCELLED drop is never awarded: `core.lifecycle`
@@ -51,8 +51,9 @@ cancels only SCHEDULED, LIVE, PAUSED), so the winner fields follow the award row
 
 **Statements** (the result read has no in-flight cap: keep it small). Today: the drop, the award, the caller's
 registration and refunds. After: the drop (gains `code`); the award joined with its bid and the winner's
-registration (one statement, replacing `_AWARD`); one statement for `bidderCount` and the cancel time (two scalar
-subqueries); and `public_identities` only when there is a winner. So two statements more for an anonymous read,
+registration (one statement, replacing `_AWARD`); `bidderCount` only for a drop with bids and the cancel time only
+for a drop cancelled after its start (security review MINOR 1); and `public_identities` only when there is a
+winner. So two statements more for an anonymous read,
 none of them a scan beyond one drop's bids (index-only on `bids_drop_user_idx`) or one drop's audit rows
 (`audit_log_entity_idx`).
 
