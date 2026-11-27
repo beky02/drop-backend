@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 [ -f .env ] || { cp .env.example .env; echo "created .env from .env.example"; }
 
 uv run --frozen python -m tools.dev_keys  # dev-only JWT / merchant / telebirr-mock keys (idempotent)
+uv run --frozen python -m tools.dev_preflight  # B27: settings load, key paths are files; else stop here
 DROP_UID="$(id -u)" DROP_GID="$(id -g)" docker compose up -d --wait postgres redis telebirr-mock sms-sink
 
 pids=()

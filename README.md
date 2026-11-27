@@ -15,6 +15,9 @@ make dev        # postgres, redis, telebirr-mock, sms-sink + api :8000, gateway 
 
 `make dev` creates `.env` from `.env.example` if it's missing. Ctrl-C stops the four processes;
 `make down` stops the containers.
+Before Docker starts it checks that the settings load and every `*_KEY_PATH` names a readable file
+(`tools/dev_preflight.py`); a failure names the variable and the fix (`make keys`). A local Postgres already on
+5432? Set `POSTGRES_HOST_PORT=5433` in `.env` and the same port in its four database URLs.
 
 ## Gates
 ```bash
