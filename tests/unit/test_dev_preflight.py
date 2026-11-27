@@ -27,7 +27,9 @@ def keys(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture
-def dev_env(monkeypatch: pytest.MonkeyPatch, keys: Path) -> pytest.MonkeyPatch:
+def dev_env(monkeypatch: pytest.MonkeyPatch, keys: Path, tmp_path: Path) -> pytest.MonkeyPatch:
+    monkeypatch.chdir(tmp_path)  # no `.env` here: the port check reads the environment only
+    monkeypatch.delenv("POSTGRES_HOST_PORT", raising=False)
     monkeypatch.setenv("DROP_ENV", "dev")
     monkeypatch.delenv("TELEBIRR_MODE", raising=False)
     for name, file in KEY_FILES.items():
@@ -103,3 +105,50 @@ def test_settings_error_hides_values(dev_env: pytest.MonkeyPatch, capsys: pytest
     assert code == 1
     assert "refresh_token_ttl_s" in out
     assert "s3cret" not in out
+
+
+def test_key_pasted_as_path_is_not_printed(
+    dev_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], keys: Path
+) -> None:
+    """Security review MINOR 2: a PEM pasted where its path belongs is never echoed."""
+    pem = (keys / "merchant_dev_private.pem").read_text(encoding="utf-8")
+    dev_env.setenv("TELEBIRR_PRIVATE_KEY_PATH", pem)
+    code, out = _run(capsys)
+    assert code == 1
+    assert "TELEBIRR_PRIVATE_KEY_PATH=<not a path" in out
+    assert "-----BEGIN" not in out
+    assert pem.splitlines()[1] not in out
+
+
+def test_unparsable_json_setting_hides_value(
+    dev_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Security review MINOR 1: a non-JSON value for a list setting exits 1 with no traceback, no value."""
+    dev_env.setenv("DEFAULT_DROP_LADDER_SANTIM", "[s3cret")
+    code, out = _run(capsys)
+    assert code == 1
+    assert "default_drop_ladder_santim" in out
+    assert "s3cret" not in out
+
+
+@pytest.mark.parametrize("port", ["0.0.0.0:5432", "abc", "123456"])
+def test_bad_postgres_host_port_fails(
+    dev_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], port: str
+) -> None:
+    dev_env.setenv("POSTGRES_HOST_PORT", port)
+    code, out = _run(capsys)
+    assert code == 1
+    assert "POSTGRES_HOST_PORT must be a port number" in out
+
+
+def test_bad_postgres_host_port_in_env_file_fails(
+    dev_env: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    dev_env.delenv("POSTGRES_HOST_PORT", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("POSTGRES_HOST_PORT=0.0.0.0:5432\n", encoding="utf-8")
+    assert dev_preflight.problems(lambda: Settings(_env_file=None), env_file) == [
+        "POSTGRES_HOST_PORT must be a port number (e.g. 5433)"
+    ]
+    env_file.write_text("POSTGRES_HOST_PORT=5433\n", encoding="utf-8")
+    assert dev_preflight.problems(lambda: Settings(_env_file=None), env_file) == []
