@@ -65,10 +65,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C1": [_here(_op("/config", "get")), _here((*S, "Config"))],  # built by B18 (0.13.1)
     "C2": [_here(_op("/auth/otp/request", "post"))],  # built by B16 (0.13.3)
     "C3": [_here(_op("/auth/otp/verify", "post")), _here((*S, "OtpVerifyResult"))],  # B16 (0.13.3)
-    "C4": [  # built by B16c (0.13.4); B16a adds the demo credit
-        _here(_op("/auth/signup", "post")),
-        _pending(_op("/auth/signup", "post"), "B16a"),
-    ],
+    "C4": [_here(_op("/auth/signup", "post"))],  # built by B16c (0.13.4), its demo credit by B16a (0.13.5)
     "C5": [_here(_op("/handles/check", "get"))],  # B16c (0.13.4)
     "C6": [
         _here(_op("/handles/suggest", "get")),  # B16c (0.13.4)
@@ -77,9 +74,9 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C7": [_new(_op("/me/handle", "patch"), "B16d")],  # B16c's split (0.13.4): B16d
     "C8": [_here(_op("/auth/logout", "post"))],  # built by B16 (0.13.3)
     "C9": [_new(_op("/admin/users/{userId}/sessions/revoke", "post"), "B16d")],
-    "C10": [
-        _new(_op("/admin/users/search", "post"), "B16a"),
-        _new(_op("/admin/users/{userId}/test-credit", "post"), "B16a"),
+    "C10": [  # built by B16a (0.13.5)
+        _here(_op("/admin/users/search", "post")),
+        _here(_op("/admin/users/{userId}/test-credit", "post")),
     ],
     "C11": [
         *_codes(None, "SIGNUP_TOKEN_INVALID", "HANDLE_TAKEN", "HANDLE_INVALID"),  # B16c (0.13.4)
@@ -328,6 +325,11 @@ def test_no_b16_mark_left() -> None:
 def test_no_b16c_mark_left() -> None:
     """B16c (0.13.4) built its part and retagged the rename and the revoke B16d: no mark names B16c."""
     assert "B16c" not in {mark.task for mark in all_marks()}
+
+
+def test_no_b16a_mark_left() -> None:
+    """B16a (0.13.5) built the demo credit and the two admin user operations: no mark names B16a."""
+    assert "B16a" not in {mark.task for mark in all_marks()}
 
 
 def test_deprecations_are_marked_deprecated(contract_full: Doc) -> None:

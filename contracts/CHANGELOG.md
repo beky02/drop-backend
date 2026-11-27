@@ -1,5 +1,39 @@
 # Contract changelog
 
+## 0.13.5 — 2026-11-27
+Patch bump. B16a: **demo money**. Every new phone account starts with demo money where demo money is allowed, and
+the admin console gets the user search and the test credit, both as B17 described them in 0.13.0. No schema,
+`ErrorCode` or WS change; no golden CSV changed. Nothing changes for a client that follows 0.13.4, apart from the
+balance a new account starts with and one label. **Frontend:** sync 0.13.5.
+
+- **Frontend (mini-app):**
+  - **`POST /auth/signup`** credits the new account demo money in its own transaction, where demo money is
+    allowed (`GET /config` `money.demo` true: every deployment but production): a `TEST_CREDIT` entry, once per
+    account, and a replay credits nothing again. The amount is a server setting, **ETB 1,000 by default, which is
+    the balance cap**, so a new account's top-up room (`topupRoomSantim`) is 0 until it spends. In production a
+    new account starts at 0, as before. The `x-pending` (B16a) is off.
+  - **The `TEST_CREDIT` label** in `GET /wallet/ledger` is now **"Demo money"** (was "Test credit") in English
+    and Afaan Oromo (which shows the English); the Amharic stays "የሙከራ ገንዘብ" for the copy review. `group` and
+    `reference` stay B24's.
+- **Frontend (admin, V14):** both operations as 0.13.0 describes them, roles OPS and FINANCE, one admin:
+  - **`POST /admin/users/search {phone, reason}`**: the number in the body in any form `POST /auth/otp/request`
+    takes (422 `VALIDATION` with `reason: PHONE_INVALID` otherwise), never in the URL. 200 `{user}`, or `user:
+    null` when no account holds the number. Each search is audited with the admin, the `reason` and the matched
+    user id (or none), never the number. Limited per admin (429 `RATE_LIMITED` + `Retry-After`).
+  - **`POST /admin/users/{userId}/test-credit {amountSantim, reason}`** + Idempotency-Key: 200 `{entryId,
+    balanceAfterSantim}`, a `TEST_CREDIT` entry ("Demo money"), audited. 409 `BALANCE_CAP` over the cap (nothing
+    credited: **an account fresh from sign-up is already at the cap**), 409 `FLAG_OFF` where demo money isn't
+    allowed (production), 404 `NOT_FOUND` for no such user, 422 for a reason with personal data, 503 + `Retry-After`
+    when the balance is busy. A replay with the same key returns the stored answer.
+- Unchanged: every drop, bid and other money rule; the WS schema.
+- **Server (no client change):** the API's version is read from this file's `info.version` (B16c concurrency-clock
+  MINOR 5), so a contract bump no longer edits `app/entrypoints/api.py`.
+
+**Contract requests answered:** none.
+
+**Marks removed** (B16a): `POST /auth/signup` (pending: the demo credit), `POST /admin/users/search`,
+`POST /admin/users/{userId}/test-credit`. No B16a mark is left.
+
 ## 0.13.4 — 2026-11-26
 Patch bump. B16c, part 1 of the split the owner approved (26 Nov 2026): **a new number makes its account**.
 `POST /auth/signup`, `GET /handles/check` and `GET /handles/suggest` are served, and `GET /config` `flags.otpLogin`
