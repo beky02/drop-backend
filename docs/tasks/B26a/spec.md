@@ -2,7 +2,7 @@
 
 **Status:** split from B26 at its plan gate (27 Nov 2026), on the project-lead's and /pm's proposal, under the
 owner's standing approval (27 Nov 2026: "take the recommended plan answers, the split included"). B26b (admin create
-and the views) follows after B19b. Approved at its plan gate (`docs/tasks/B26a/plan.md`).
+and the views) follows. Approved at its plan gate (`docs/tasks/B26a/plan.md`).
 **Depends on:** B17, B17a (ADR-020)
 **Blocks:** B20 (join while live), B26b; drop-frontend's V5a (it syncs this patch's golden CSVs in the same PR)
 **Read first:** `docs/tasks/B26/spec.md`, ADR-020, ADR-008, ADR-002, CLAUDE.md rules 2 and 8,
@@ -23,7 +23,7 @@ default phases end in "Last call" (LAST 0:10 from 60 min). Every drop still ends
 - The callers: `app/modules/lifecycle/service.py`, `app/modules/bids/service.py`, `app/modules/live/snapshot.py`,
   `tools/seed.py` (its calls; its insert leaves `max_duration_s` to the column default), and
   `app/shared/config.py` (`DEFAULT_DROP_PHASES` with LAST). One message line in `app/modules/drops/service.py`
-  (`RESET_BELOW_30S`: "at least 10 s"), told to B19b, whose file it is.
+  (`RESET_BELOW_30S`: "at least 10 s"), told to B19b first.
 - Migration `0016`: drop 0001's hard-stop CHECK on `drops`. `max_duration_s` stays `NOT NULL DEFAULT 10800`,
   stored and no longer enforced (a column comment says so).
 - `tools/gen_golden.py`: no hard stop, five default phases; `clock_cases.csv`, `phase_cases.csv` and

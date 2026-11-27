@@ -3,7 +3,7 @@
 **Status:** split from B26 at its plan gate (27 Nov 2026, the owner's standing approval); B26a (the clock, Last
 call in the defaults, migration 0016) built first. Proposed; its plan gate is to come. Timed with drop-frontend's
 V14 admin console (BACKLOG §4: admin create's request changes land in patches together with V14, B26 before B25).
-**Depends on:** B26a, B19b (it changes `app/modules/drops/service.py`, B19b's)
+**Depends on:** B26a
 **Read first:** `docs/tasks/B26/spec.md`, `docs/tasks/B26a/report.md`, ADR-020 §2, `contracts/openapi.yaml`
 (every `x-task: B26b` mark and every B26b `x-pending`), `app/modules/drops`, `app/modules/admin`, `tools/seed.py`
 

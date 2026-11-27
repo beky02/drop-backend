@@ -5,7 +5,8 @@ rule 8) and the removed protection (0016 drops the database's hard-stop CHECK). 
 recommended one, taken under **the owner's standing approval (27 Nov 2026)** and listed in §6.2.
 
 Branch `task/B26a` from main `820bbeb` (contract 0.13.8, migration head 0015), in its own worktree. Alongside:
-**B19b** (its own worktree; contract 0.13.9, merges first, owns `app/modules/drops/service.py`). Scope brief: the
+**B19b** (its own worktree; contract 0.13.9, merges first; /pm's brief kept B26a out of
+`app/modules/drops/service.py` for it, though B19b changed only `app/modules/public_log`). Scope brief: the
 project-lead (`scope B26`, as B26a), READY TO PLAN yes, M at the top end (~2–2.5 h + gates). Specs:
 `docs/tasks/B26a/spec.md` (this task) and `docs/tasks/B26b/spec.md` (the rest of B26, after B19b).
 
