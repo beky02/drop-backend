@@ -57,6 +57,37 @@ reads answer with `code`.
 **Marks moved to B19b** (`python -m tools.contract_marks`):
 - **B19b**: `GET /drops/{dropId}/bids ?order`, `GET /drops/{dropId}/bids ?beforeSeq`, `DropResult.code`, `DropResult.endedAt`, `DropResult.winningBid`, `DropResult.bidderCount`, `DropResult.winnerBidsUsed`, `DropResult.winnerSpentSantim`, `DropResult.winnerPhoneMask`
 
+## 0.13.6 — 2026-11-27
+Patch bump. B16d: **support's session revoke** is served, as 0.13.0 described it. The owner split B16d (27 Nov
+2026): the handle rename (`PATCH /me/handle`) is **B16e**'s now, so its marks carry B16e. No schema, `ErrorCode` or
+WS change; no golden CSV changed. Nothing changes for the mini-app's behaviour; the admin console gets one
+operation. **Frontend:** sync 0.13.6: the generated marks table (`implemented.gen.ts`) retags `PATCH /me/handle`
+B16d → B16e and drops the revoke's row, so `scripts/sync-contracts.test.mjs`'s check of `"PATCH /me/handle":
+"B16d"` needs the new tag.
+
+- **Frontend (admin, V14):** **`POST /admin/users/{userId}/sessions/revoke {reason}`** + Idempotency-Key, roles
+  SUPPORT and OPS (ADMIN, FINANCE and COMPLIANCE → 403), one admin: 204, empty. It ends every session of the user
+  at once: their refresh tokens answer 401 from then on, their access tokens 401 on the next request, and their
+  live sockets close with 4401 at the server's next session check (within about a minute). 204 also when the user
+  has no live session. Audited with the admin, the `reason` and how many sessions it revoked (one past its
+  90 days that was never revoked counts too). 404 `NOT_FOUND` for no
+  such user, 422 `VALIDATION` for a `userId` that isn't a UUID or a `reason` shorter than 5, longer than 500 or
+  holding personal data (a phone number, a long digit run, an email, a link), 503 + `Retry-After` when the
+  account is busy for a moment (nothing changed; retry with the same key). A replay with the same key returns
+  the stored 204 and ends nothing new; the same key with another reason or another user is 422. **A sign-in that
+  completes while the revoke finishes, or after it, may keep its new session**: revoke again (whoever holds the
+  number can sign in with a code, so a lost number needs its SIM blocked too).
+- **Frontend (mini-app):** nothing changes. A revoked user's app sees what a refresh-token reuse already gives:
+  401 on refresh (back to the phone login) and the socket's 4401.
+- Unchanged: every money, drop, bid and handle rule; the WS schema.
+
+**Contract requests answered:** none.
+
+**Marks removed** (B16d): `POST /admin/users/{userId}/sessions/revoke`. No B16d mark is left.
+
+**Marks moved to B16e** (`python -m tools.contract_marks`):
+- **B16e**: `PATCH /me/handle`, `ErrorCode HANDLE_CHANGE_TOO_SOON`, `ErrorCode HANDLE_LOCKED_LIVE`, `Problem.nextChangeAt`
+
 ## 0.13.5 — 2026-11-27
 Patch bump. B16a: **demo money**. Every new phone account starts with demo money where demo money is allowed, and
 the admin console gets the user search and the test credit, both as B17 described them in 0.13.0. No schema,

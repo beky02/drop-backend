@@ -546,7 +546,8 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
     spelling, a code, a token, the sign-up token or the Idempotency-Key, and no stored row keeps a plain code
     or key. B16c criterion 8: check and suggest with the `Signup-Token` header (and a token in a query
     string), a sign-up's 422 and 409, the sign-up, its replay and the same key with another body; the used
-    token's row keeps no number."""
+    token's row keeps no number. B16d criterion 5: support's session revoke and its replay log neither the
+    reason, the key nor the admin token."""
     configure_logging("DEBUG", json=True)
     capsys.readouterr()
     log = get_logger("test")
@@ -605,12 +606,30 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
     assert remade.status_code == 201
     assert (await c.post("/v1/auth/signup", json={**body, "locale": "am"}, headers=keyed)).status_code == 422
     assert (await c.post("/v1/auth/logout", json={"refreshToken": second["refreshToken"]})).status_code == 204
+    # B16d: support's revoke of the new account's sessions, and its replay; the reason is never logged
+    new_user = (await api.me(remade.json()))["userId"]
+    revoke_key, revoke_reason = uuid.uuid4(), "lost phone, support case QX-ZB"
+    revoke_headers = api.admin_headers("SUPPORT", key=revoke_key)
+    with_number = await c.post(  # a reason holding the number: 422, never echoed or logged
+        f"/v1/admin/users/{new_user}/sessions/revoke",
+        json={"reason": f"lost phone {new_number}"},
+        headers=api.admin_headers("SUPPORT"),
+    )
+    assert with_number.status_code == 422 and new_number not in with_number.text
+    for _ in range(2):
+        revoked = await c.post(
+            f"/v1/admin/users/{new_user}/sessions/revoke",
+            json={"reason": revoke_reason},
+            headers=revoke_headers,
+        )
+        assert revoked.status_code == 204, revoked.text
     log.debug("flow_end")
 
     out = capsys.readouterr().out
     assert '"event": "flow_end"' in out and '"event": "auth.otp_verify"' in out
     assert '"event": "auth.otp_request"' in out and '"event": "auth.logout"' in out
     assert '"event": "auth.signup"' in out
+    assert '"event": "admin.sessions_revoked"' in out
     secrets = [
         *_msisdn_spellings(MSISDN),
         *_msisdn_spellings(new_number[1:]),
@@ -629,6 +648,9 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
         made.json()["refreshToken"],
         remade.json()["accessToken"],
         remade.json()["refreshToken"],
+        str(revoke_key),
+        revoke_reason,
+        revoke_headers["Authorization"].removeprefix("Bearer "),
     ]
     for (
         secret

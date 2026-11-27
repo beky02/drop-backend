@@ -278,6 +278,14 @@ async def auth_state(conn: AsyncConnection, user_id: uuid.UUID) -> AuthState | N
     return None if row is None else AuthState(row.status, row.consent_version)
 
 
+async def lock_account(conn: AsyncConnection, user_id: uuid.UUID) -> AuthState | None:
+    """B16d (support's session revoke): the user's row `FOR NO KEY UPDATE`, never `FOR UPDATE`, so the user's
+    bid, join and session inserts (their foreign-key KEY SHARE on the row) are never blocked by it; None for
+    no such user. Serialises with the user's own `/me/*` writes and a telebirr login's refresh of the row."""
+    row = await repo.lock_account(conn, user_id)
+    return None if row is None else AuthState(row.status, row.consent_version)
+
+
 def _profile(row: Any) -> Profile:
     return Profile(
         user_id=row.id,

@@ -71,19 +71,19 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_op("/handles/suggest", "get")),  # B16c (0.13.4)
         ("openapi", ("components", "securitySchemes", "signupToken"), "here", None),
     ],
-    "C7": [_new(_op("/me/handle", "patch"), "B16d")],  # B16c's split (0.13.4): B16d
+    "C7": [_new(_op("/me/handle", "patch"), "B16e")],  # B16c's split (0.13.4): B16d; B16d's (0.13.6): B16e
     "C8": [_here(_op("/auth/logout", "post"))],  # built by B16 (0.13.3)
-    "C9": [_new(_op("/admin/users/{userId}/sessions/revoke", "post"), "B16d")],
+    "C9": [_here(_op("/admin/users/{userId}/sessions/revoke", "post"))],  # built by B16d (0.13.6)
     "C10": [  # built by B16a (0.13.5)
         _here(_op("/admin/users/search", "post")),
         _here(_op("/admin/users/{userId}/test-credit", "post")),
     ],
     "C11": [
         *_codes(None, "SIGNUP_TOKEN_INVALID", "HANDLE_TAKEN", "HANDLE_INVALID"),  # B16c (0.13.4)
-        *_codes("B16d", "HANDLE_CHANGE_TOO_SOON", "HANDLE_LOCKED_LIVE"),
+        *_codes("B16e", "HANDLE_CHANGE_TOO_SOON", "HANDLE_LOCKED_LIVE"),  # B16d's split (0.13.6)
         *_codes(None, "CHANNEL_UNAVAILABLE", "OTP_LOCKED", "INVALID_CODE", "CODE_EXPIRED"),  # B16 (0.13.3)
         *[_here(_prop("Problem", f)) for f in ("triesLeft", "lockedUntil")],  # B16 (0.13.3)
-        _new(_prop("Problem", "nextChangeAt"), "B16d"),
+        _new(_prop("Problem", "nextChangeAt"), "B16e"),
         *[
             ("openapi", (*_prop("Problem", "reason"), v), "value", None)  # B16c (0.13.4)
             for v in ("TOO_SHORT", "TOO_LONG", "BAD_CHARACTERS", "MIXED_SCRIPTS", "NOT_ALLOWED")
@@ -332,6 +332,12 @@ def test_no_b16c_mark_left() -> None:
 def test_no_b16a_mark_left() -> None:
     """B16a (0.13.5) built the demo credit and the two admin user operations: no mark names B16a."""
     assert "B16a" not in {mark.task for mark in all_marks()}
+
+
+def test_no_b16d_mark_left() -> None:
+    """B16d (0.13.6) built support's session revoke and retagged the rename B16e (the owner's split, 27 Nov
+    2026): no mark names B16d."""
+    assert "B16d" not in {mark.task for mark in all_marks()}
 
 
 def test_deprecations_are_marked_deprecated(contract_full: Doc) -> None:

@@ -117,7 +117,8 @@ password"). The SMS provider sits behind `SmsPort` (AfroMessage first, B16b).
    in one transaction; the session it returns needs no consent screen.
 4. The **DROP session**: a 15-min access JWT and a refresh token, both in the JSON body (no cookies: the app is a
    static export). The refresh token is single-use and slides 30 days; a session ends 90 days after its login at
-   the latest (O34). `POST /v1/auth/logout` ends one.
+   the latest (O34). `POST /v1/auth/logout` ends one; support ends every session of a user at once
+   (`POST /v1/admin/users/{userId}/sessions/revoke`, B16d: a lost phone).
 5. Until the current consent version is accepted, every write API answers `CONSENT_REQUIRED`.
 
 **telebirr login is phase 2** (after Ethio Telecom accepts the proposal): the mini-app's JS bridge returns an auth

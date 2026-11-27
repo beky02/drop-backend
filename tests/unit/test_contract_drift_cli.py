@@ -36,8 +36,8 @@ def test_cli_exit_codes(
     assert "DRIFT: GET /v1/config is served but still marked x-implemented: false" in capsys.readouterr().out
 
     unmarked = copy.deepcopy(REAL)
-    revoke = unmarked["paths"]["/admin/users/{userId}/sessions/revoke"]["post"]
-    assert revoke.pop("x-implemented") is False and revoke.pop("x-task") == "B16d"
+    history = unmarked["paths"]["/me/drops"]["get"]  # B22's: marked long after B16e serves the rename
+    assert history.pop("x-implemented") is False and history.pop("x-task") == "B22"
     assert _run(monkeypatch, tmp_path, unmarked) == 1
-    drift = "DRIFT: POST /v1/admin/users/{userId}/sessions/revoke is declared, not served and not marked"
+    drift = "DRIFT: GET /v1/me/drops is declared, not served and not marked"
     assert drift in capsys.readouterr().out

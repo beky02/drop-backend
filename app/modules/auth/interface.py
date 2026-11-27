@@ -23,7 +23,7 @@ from app.modules.auth.deps import (
     optional_user,
 )
 from app.modules.auth.otp import purge_expired as purge_expired_logins
-from app.modules.auth.sessions import live_sessions
+from app.modules.auth.sessions import live_sessions, revoke_user_sessions
 from app.modules.auth.tokens import (
     AccessClaims,
     InvalidTokenError,
@@ -54,6 +54,7 @@ __all__ = [
     "optional_user",
     "purge_expired_logins",
     "require_admin_roles",
+    "revoke_user_sessions",
     "verify_access_token",
     "verify_admin_token",
 ]

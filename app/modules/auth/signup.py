@@ -25,7 +25,7 @@ One transaction (READ COMMITTED), in this order:
    writes it, and `user.signed_up`; the audit lock is global).
 
 **Lock order:** `signup_tokens` → {the first `auth_sessions` row, a replay} → `users` (the insert; a replay
-reads it, then takes the new session's foreign-key KEY SHARE, so it waits behind a `users FOR UPDATE`: B16d's
+reads it, then takes the new session's foreign-key KEY SHARE, so it waits behind a `users FOR UPDATE`: B16e's
 rename, an `update_kyc` that changes the number) → the new `auth_sessions` → `refresh_tokens` → the number's
 other tokens (`SKIP LOCKED`) → the new account's `wallets` row (an empty `FOR UPDATE` read, the insert, then
 `FOR UPDATE`: nobody else can hold it, the account isn't committed) → `ledger_entries` → `audit_log`. Never
