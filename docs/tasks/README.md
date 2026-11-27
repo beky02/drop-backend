@@ -24,22 +24,23 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 27 Nov 2026, main `d337806` (contract 0.13.7, migration head 0015). M1 left: B16e → B16b. M2: B19 split
-into B19a (done) and B19b; B20, B22, B24, B25 need B19a only, B23 needs B19b; B26 → B20 → B21.
+Updated 27 Nov 2026, main `eb58a2e` (contract 0.13.7, 0.13.8 with B16e's merge; migration head 0015). M1 left:
+B16b (the sender ID). M2: B19b → B23; B26 → B20 → B21, B22, B25.
 
-- **In flight:** none
-- **Next:** [B16e](B16e/spec.md) — the rename, `PATCH /me/handle` (M, ~1.5–2 h + gates), main checkout, chain
-  mode. M1's order (B16d → B16e → B16b; D1, D2 answered); its plan gate asks B13b MAJOR 3 again (`users`).
-- **Then:** [B19b](B19b/spec.md) — results and the bid log's order (blocks B23; MAJOR 3 again); [B26](B26/spec.md) —
-  no hard stop, "Last call" (blocks B20 → B21, B22, B25; golden). [B16b](B16b/spec.md) when the sender ID comes.
-- **Alongside, own session:** [B27](B27/spec.md) — `make dev` starts: key paths checked early, mock defaults, the
-  Postgres port (S, worktree). No contract, migration or shared file; drop-frontend's real-backend e2e waits on it.
-- **Your asks:** B27's D1, D2 and B16e's MAJOR 3 at their plan gates; a Parked line for B19 (split into B19a, B19b:
-  the board shows it ready); your word on the owed gates (B16d + B19a: one `make gate DIFF=12a1bd2..d337806`).
-- **Owed before launch:** BACKLOG §3 — demo: B16/B16d/B19a gates, B16/B16c/B16a/B18a/B19a perf, a full `make verify`,
-  rule 11; staging: B19a's deploy; pilot: B18 A/B, B21 knee; real money: B16 residual, safer play, age, B09l; B12.
-- **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's 0.13.4–0.13.7 syncs (all told; 0.13.7 with
-  B19a's deploy) → its sign-up, V14, code links; V5 / V5a → B21 / B26; V14 → B25's, B26's admin create.
+- **In flight:** none. [B16e](B16e/spec.md) (the rename, 0.13.8) is finished, its merge pending; [B27](B27/spec.md)
+  is merged: drop-frontend's real-backend e2e (F26a smoke, F27) can run on your `.env` (right key paths, or none).
+- **Next:** [B19b](B19b/spec.md) — results (`endedAt`, the winning bid, the winner's spend) and the bid log's order
+  (M, ~2 h + gates: two operations, `public_log`, no migration). Your order; blocks B23 and V2's result screens.
+- **Then:** [B26](B26/spec.md) — no hard stop, "Last call" (blocks B20 → B21, B22, B25; golden: yours);
+  [B16b](B16b/spec.md) when the AfroMessage sender ID comes.
+- **Alongside, own session:** none — B24 and B26 bump the contract (`info.version`, CHANGELOG) as B19b does; B12a–c
+  are unsized.
+- **Your asks:** merge B16e; B19b's plan gate (B13b MAJOR 3 again; which result fields are required); your word on
+  one `make gate DIFF=12a1bd2..<B16e's merge>` (B16d, B19a, B27, B16e; ~30+ min); B27's `make dev`, empty key path.
+- **Owed before launch:** BACKLOG §3 — demo: that gate, B16's, B16/B16c/B16a/B18a/B19a perf, a full `make verify`,
+  rule 11; staging: B19a's deploy; pilot: B18 A/B, B21 knee; launch: reserved names, look-alikes, freed handles; B12.
+- **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's 0.13.4–0.13.8 syncs (0.13.8 not told yet;
+  0.13.7 with B19a's deploy) → its sign-up, V14, code links, rename; V5 / V5a → B21 / B26; V14 → B25, B26.
 
 ## Parked
 
@@ -51,5 +52,6 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
 - [B09f](B09f/spec.md), [B09i](B09i/spec.md), [B09k](B09k/spec.md), [B09m](B09m/spec.md) — deferred: telebirr
   payments are phase 2, after Ethio Telecom accepts the proposal and the demo, the owner, 23 Nov 2026
   (confirmed 25 Nov 2026). `TOPUP_ENABLED` stays OFF.
+- [B19](B19/spec.md) — superseded: split into B19a (merged d337806) and B19b, the owner, 27 Nov 2026.
 - The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3).
   No drop `kind`, eligibility, `starterDrop` config, Home card or airtime prize in phase 1.

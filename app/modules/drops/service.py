@@ -759,6 +759,13 @@ async def running(conn: AsyncConnection) -> list[RunningDrop]:
     ]
 
 
+async def not_ended(conn: AsyncConnection) -> dict[uuid.UUID, str]:
+    """B16e: the status of every drop that hasn't ended (SCHEDULED, POSTPONED, LIVE, PAUSED), without a lock
+    (the rename's read; it locks what it keeps with `lock_for_registration` and reads again after its user
+    lock)."""
+    return {r.id: str(r.status) for r in await repo.not_ended(conn)}
+
+
 async def product_names(conn: AsyncConnection, drop_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, str]:
     """The product of each drop (B09 wallet history labels). Unknown ids are left out."""
     if not drop_ids:

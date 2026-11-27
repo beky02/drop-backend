@@ -383,6 +383,9 @@ TIMED: dict[str, Timed] = {
     "tests/unit/core/test_otp.py::test_the_ceiling_frees_up_before_the_floor": Timed(
         "data", "pure caps arithmetic on fixed datetimes: no clock is read"
     ),
+    "tests/integration/test_handle_rename_api.py::_age_rename": Timed(
+        "data", "the last rename moved 1 min short of 30 days, then 1 min past, into the past"
+    ),
     "tests/integration/test_otp_api.py::_age_sends": Timed(
         "data", "code sends moved an hour or a day into the past, for the rolling caps"
     ),

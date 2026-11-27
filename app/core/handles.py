@@ -22,6 +22,9 @@ Nothing is trimmed or normalised: a handle the rule allows is NFC already and ca
 no blocked words it says yes exactly when `text_rules.HANDLE_RULE` (what `GET /config` serves the app) does.
 Telebirr-made handles (`Name_NN`) aren't re-checked: the rule is for handles a person picks.
 
+**B16e, the rename's 30 days** (`next_handle_change`): a handle may change once per 30 days (O13), on integer
+ms of the database clock; never renamed (`handle_changed_at` NULL, as sign-up leaves it) means at once.
+
 **Suggestions** (`GET /handles/suggest`): `suggestion(word, number)` → `Word_NN` from `SUGGESTION_WORDS`, the
 number from `suggestion_number_range(attempt)` (2 digits, then 3, then 4: never 6 digits, never over 16).
 """
@@ -166,3 +169,22 @@ def suggestion(word_index: int, number: int) -> str:
     if not 10 ** (SUGGESTION_MIN_DIGITS - 1) <= n < 10**SUGGESTION_MAX_DIGITS:
         raise ValueError("number out of range")
     return f"{SUGGESTION_WORDS[i]}_{n}"
+
+
+# ---------------------------------------------------------------- B16e: the rename's 30 days
+HANDLE_CHANGE_INTERVAL_MS: Final = 30 * 86_400_000  # O13: once per 30 days
+
+
+def next_handle_change(changed_at_ms: int | None, now_ms: int) -> int | None:
+    """None when a rename is allowed at `now_ms`: never renamed, or at least 30 days since `changed_at_ms`.
+    Else the instant (ms) from which it is (the contract's `Problem.nextChangeAt`)."""
+    now = require_int(now_ms, "now_ms")
+    if changed_at_ms is None:
+        return None
+    allowed_from = require_int(changed_at_ms, "changed_at_ms") + HANDLE_CHANGE_INTERVAL_MS
+    return None if now >= allowed_from else allowed_from
+
+
+def handle_changeable_at(now_ms: int) -> int:
+    """When the next rename is allowed after one at `now_ms` (the 200's `handleChangeableAt`)."""
+    return require_int(now_ms, "now_ms") + HANDLE_CHANGE_INTERVAL_MS

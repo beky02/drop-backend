@@ -1,7 +1,7 @@
 # B20 — Join while live, the entry-fee tick, the safer-play setting
 
 **Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
-**Depends on:** B19, B26
+**Depends on:** B19a, B26
 **Read first:** CLAUDE.md (rules 2–5), `docs/v2-joint-plan.md` §3.1 O3 and O20, §5 (B20), Appendix A4; request 019;
 `app/modules/registrations`, `app/modules/bids`, `app/modules/limits`, TDD §5.2, §5.5, ADR-003, ADR-012, ADR-019 and
 ADR-021 (B17a)

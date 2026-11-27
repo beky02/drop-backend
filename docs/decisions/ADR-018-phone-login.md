@@ -2,8 +2,8 @@
 
 Nov 26, 2026 · B17a (V2 joint plan O8, O9, O10, O11, O34, O35, P4; the owner, 25 Nov 2026; B17 plan D4) · Status:
 accepted, built by B16 (the code: done, 0.13.3, see "As built"), B16c (sign-up and the handles: done, 0.13.4),
-B16a (demo money: done, 0.13.5), B16d (support's revoke: done, 0.13.6), B16e (the rename; split from B16d by the
-owner, 27 Nov 2026) and B16b (the AfroMessage adapter); each updates it as it builds
+B16a (demo money: done, 0.13.5), B16d (support's revoke: done, 0.13.6), B16e (the rename: done, 0.13.8; split
+from B16d by the owner, 27 Nov 2026) and B16b (the AfroMessage adapter); each updates it as it builds
 
 ## Context
 Today the only way in is a telebirr auth code (TDD §2.1 "Login (no OTP, no password)"; PRD §1.1 replaced v1's
@@ -143,7 +143,8 @@ the admin session revoke and `/config` `flags.otpLogin` true. What B16 built, De
 
 ## As built · 26 Nov 2026 (B16c, contract 0.13.4): making the account
 B16c was split at its plan gate (the owner, 26 Nov 2026): **B16c** serves sign-up, the handle rule, `/handles/*`
-and `/config` `flags.otpLogin`; **B16d** serves the rename (`PATCH /me/handle`) and support's session revoke.
+and `/config` `flags.otpLogin`; **B16d** serves the rename (`PATCH /me/handle`) and support's session revoke
+(split again at B16d's plan gate: the rename is **B16e**'s, below).
 The owner's answers: no blocked words for the demo (O13's list is empty), the first rename may come right after
 sign-up (`handle_changed_at` NULL at sign-up), and, after the security review's M1, **at most 5 digits in a
 handle** in all (O13's "no run of 6+ digits" let a number split by `_` through: `T09112_23344`).
@@ -246,3 +247,29 @@ goes with the look-alike check before launch, and D2 (a case-only change counts 
   that completes while the revoke finishes, or after it, may keep its session: whoever holds the number gets a
   code, so a lost number also needs its SIM blocked; support revokes again once it is (the contract says so).
   No per-admin limit on the revoke (the search has one): the owner's call (BACKLOG).
+
+## As built · 27 Nov 2026 (B16e, contract 0.13.8): the handle rename
+`PATCH /me/handle {handle}` + a user-scope Idempotency-Key, consent-gated, in the `/me/*` writes' limit → 200
+`{handle, handleChangeableAt}` (`app/modules/users/rename.py`). No migration (0014's `handle_changed_at`,
+`users_handle_lower_uq`; 0001's `users_handle_key`), no setting: the 30 days are O13's constant in
+`core.handles` (`next_handle_change`).
+- **The rule:** sign-up's (`handle_reason`, 422 `HANDLE_INVALID`); taken by another account in any case, or
+  exactly your own → 409 `HANDLE_TAKEN`; once per 30 days on the DB clock, the first rename after sign-up at once
+  → 409 `HANDLE_CHANGE_TOO_SOON` + `nextChangeAt`; never while registered (ACTIVE) in a LIVE or PAUSED drop →
+  409 `HANDLE_LOCKED_LIVE`. A case-only change of your own handle is a rename (the owner's D2).
+- **One transaction:** the key → the replay (a stored 200 wins over a rule changed since) → the rule → an
+  unlocked read of the user's ACTIVE registrations in drops not ended (409 if one is LIVE or PAUSED) → unlocked
+  refusals (your own handle, the 30 days, another account's: no drop lock for a rename sure to fail) → the
+  others `FOR SHARE` in id order (re-checked) → `users` **`FOR
+  UPDATE`** (an UPDATE of `handle` is a key update: it takes this lock anyway, and holds the user's join, bid
+  and session inserts until the commit) → `now` → your own handle, the 30 days → the registrations read again (a
+  join committed meanwhile → 503 `Retry-After`, nothing changed) → the UPDATE (a unique violation → 409) → the
+  stored 200 → the audit row `user.handle_changed` (the new and the old handle) last. Errors aren't stored.
+- **What it bounds:** no drop of the user goes LIVE under a rename, and no rename commits in the minute before a
+  drop the user joined starts (409 `HANDLE_LOCKED_LIVE`: a bid reads its identity before its drop lock, so a bid
+  at the start never hashes a handle given up a moment before); a go-LIVE never waits on a rename, and a bid
+  only in the 503 window. Past bids keep `bids.handle`; the public log and its hashes never change. B16d's revoke and
+  the rename take turns on the `users` row (no cycle: users README).
+- **Left for launch** (BACKLOG §3): reserved names (`DROP_Support`, `Telebirr`, …) and the look-alike check (D1);
+  a handle given up by a rename is free for anyone at once (D3, the owner's standing approval, 27 Nov 2026), so
+  an old public-log row can show a handle someone else holds now: whether to hold freed handles goes with D1.

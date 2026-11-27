@@ -1,4 +1,5 @@
-"""`GET /me`, `POST /me/consent`, `PATCH /me/preferences`; B16c: `GET /handles/check`, `GET /handles/suggest`.
+"""`GET /me`, `POST /me/consent`, `PATCH /me/preferences`; B16c: `GET /handles/check`, `GET /handles/suggest`;
+B16e: `PATCH /me/handle` (the rename, `rename.py`).
 
 `/me` and `/me/consent` need a session but not consent (the consent screen calls them). Preferences are a
 write, so they are consent-gated (plan D3). Writes lock the `users` row, replay a stored response for a
@@ -21,10 +22,12 @@ from app.core.handles import handle_reason
 from app.modules.audit.interface import write as audit_write
 from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep, HandleCallerDep
 from app.modules.limits.interface import LimitsOut, limits_view
-from app.modules.users import service
+from app.modules.users import rename, service
 from app.modules.users.schemas import (
     ConsentIn,
     HandleCheckOut,
+    HandleIn,
+    HandleOut,
     HandleSuggestOut,
     MeOut,
     PreferencesOut,
@@ -33,7 +36,7 @@ from app.modules.users.schemas import (
 from app.shared.config import settings_of
 from app.shared.db import db_now_ms, engine_of, snapshot, tx
 from app.shared.errors import ErrorCode, ProblemError
-from app.shared.idempotency import IdempotencyKey, replay, request_hash, store
+from app.shared.idempotency import IdempotencyKey, lock_key, replay, request_hash, store
 from app.shared.json_body import JsonRoute
 from app.shared.ratelimit import enforce, limits_of
 
@@ -118,6 +121,43 @@ async def patch_preferences(
                 entity_id=event.entity_id,
                 data=dict(event.data),
             )
+    return out
+
+
+# ---------------------------------------------------------------- B16e: the rename
+@router.patch("/me/handle", response_model=HandleOut)
+async def patch_handle(
+    request: Request, body: HandleIn, key: IdempotencyKey, user: ConsentedUserDep
+) -> HandleOut | JSONResponse:
+    """Under the key's lock: the replay first (a stored 200 is returned even if the rule changed since:
+    rule 5, review N3), then O13's rule, then `rename.rename` (its module doc has the lock order). The 200 is
+    stored under the key and the audit row written last; an error is never stored, so a retry decides
+    again."""
+    await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
+    req_hash = request_hash("PATCH", "/me/handle", body.model_dump(mode="json", by_alias=True))
+    async with tx(engine_of(request)) as conn:
+        await lock_key(conn, user.user_id, key)  # before any row lock (as the join)
+        stored = await replay(conn, user.user_id, key, req_hash)
+        if stored is not None:
+            return JSONResponse(stored.body, status_code=stored.status_code)
+        reason = handle_reason(body.handle)
+        if reason is not None:
+            raise ProblemError(
+                ErrorCode.HANDLE_INVALID, 422, "this handle doesn't follow the rules", reason=reason
+            )
+        renamed = await rename.rename(conn, user.user_id, body.handle)
+        out = HandleOut(handle=renamed.handle, handle_changeable_at=renamed.changeable_at)
+        await store(conn, user.user_id, key, req_hash, 200, out.model_dump(mode="json", by_alias=True))
+        event = renamed.event
+        await audit_write(
+            conn,
+            actor_type="USER",
+            actor_id=user.user_id,
+            action=event.action,
+            entity=event.entity,
+            entity_id=event.entity_id,
+            data=dict(event.data),
+        )
     return out
 
 

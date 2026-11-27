@@ -73,6 +73,8 @@ async def _me_write(rig: ApiRig, bidder: Bidder, route: str) -> httpx.Response:
         return await rig.client.patch("/v1/me/preferences", json={"smsReminders": True}, headers=h)
     if route == "me_limits":
         return await rig.client.put("/v1/me/limits", json={"dailyLimitSantim": 20_000}, headers=h)
+    if route == "me_handle":  # B16e: the rename shares the bucket
+        return await rig.client.patch("/v1/me/handle", json={"handle": "Kebede_8"}, headers=h)
     return await rig.client.post("/v1/me/break", json={"duration": "24h"}, headers=h)
 
 
@@ -168,7 +170,7 @@ async def test_refresh_session_over_limit_and_the_token_still_works(make_rig: Ri
         assert (await rig.client.post("/v1/auth/refresh", json={"refreshToken": new})).status_code == 200
 
 
-@pytest.mark.parametrize("route", ["me_consent", "me_preferences", "me_limits", "me_break"])
+@pytest.mark.parametrize("route", ["me_consent", "me_preferences", "me_limits", "me_break", "me_handle"])
 async def test_me_writes_over_limit(make_rig: Rig, route: str) -> None:
     async with make_rig(rate_limit_me_writes_count=1) as rig:
         a = await _bidder(rig)

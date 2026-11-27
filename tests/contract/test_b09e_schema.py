@@ -115,6 +115,7 @@ PROBLEM: Final[Doc] = {
         "breakUntil": {"type": "string", "format": "date-time"},
         "triesLeft": {"type": "integer", "minimum": 0},  # B16 (0.13.3)
         "lockedUntil": {"type": "string", "format": "date-time"},
+        "nextChangeAt": {"type": "string", "format": "date-time"},  # B16e (0.13.8)
         "reason": {"type": "string", "enum": REASONS},
         "errors": {
             "type": "array",

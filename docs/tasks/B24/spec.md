@@ -1,7 +1,7 @@
 # B24 — Ledger presentation
 
 **Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
-**Depends on:** B19
+**Depends on:** B19a
 **Read first:** `docs/v2-joint-plan.md` §5 (B24), Appendix A9; `app/modules/wallet`, `app/core/ledger_labels.py`
 
 ## Goal

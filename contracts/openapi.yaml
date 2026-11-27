@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.7
+  version: 0.13.8
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -723,15 +723,23 @@ paths:
 
   /me/handle:
     patch:
-      x-implemented: false
-      x-task: B16e
       tags: [me]
       summary: Change your handle (once per 30 days, never while in a live drop)
       description: >-
-        The same rules as sign-up. Not while you are registered in a LIVE or PAUSED drop (409
-        `HANDLE_LOCKED_LIVE`), and once per 30 days (409 `HANDLE_CHANGE_TOO_SOON` with `nextChangeAt`). Past bids
-        keep the handle they were hashed with (the public log never changes). A retry with the same Idempotency-Key
-        returns the stored response.
+        The same rule as sign-up (`Config.handle`, 422 `HANDLE_INVALID` with `reason`). Not while you are registered
+        in a LIVE or PAUSED drop, or in the minute before a SCHEDULED drop you joined starts (409
+        `HANDLE_LOCKED_LIVE`; earlier, a SCHEDULED or POSTPONED drop you joined doesn't lock it), and once per 30
+        days on the server's clock (409
+        `HANDLE_CHANGE_TOO_SOON` with `nextChangeAt`); the first rename after sign-up may come at once. Taken
+        ignoring case by another account, or exactly your own handle, is 409 `HANDLE_TAKEN` (as `GET
+        /handles/check` answers TAKEN). **A change of case only of your own handle (`selam_42` → `Selam_42`) is a
+        rename: the 30 days start.** A retry with the key of a 200 returns it first; then, in this order: the
+        rule, LOCKED_LIVE, your own handle, TOO_SOON, another account's. Past bids keep the handle they were
+        hashed with (the public log and the bid list never change); new bids, the live room, `GET /me` and a
+        drop's `winnerHandle` show the new one. A retry with the same Idempotency-Key returns the
+        stored 200 (the same key with another body is 422); an error is never stored, so a retry decides again.
+        503 + `Retry-After` when you joined a drop while the rename ran, or the account is busy for a moment:
+        nothing changed, retry with the same key.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -768,6 +776,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /me/consent:
     post:
@@ -3155,8 +3164,6 @@ components:
         - NAME_REQUIRED
         - NAME_LOCKED
       x-unimplemented-values:
-        HANDLE_CHANGE_TOO_SOON: B16e
-        HANDLE_LOCKED_LIVE: B16e
         ENTRY_FEE_ACK_REQUIRED: B20
         NAME_REQUIRED: B23
         NAME_LOCKED: B23
@@ -3182,11 +3189,9 @@ components:
           format: date-time
           description: Only for OTP_LOCKED
         nextChangeAt:
-          x-implemented: false
-          x-task: B16e
           type: string
           format: date-time
-          description: Only for HANDLE_CHANGE_TOO_SOON
+          description: "Only for HANDLE_CHANGE_TOO_SOON (always present with it): when the next rename is allowed"
         reason:
           type: string
           description: >-
@@ -4156,7 +4161,7 @@ components:
         handle:
           $ref: "#/components/schemas/TextRule"
           description: >-
-            The handle rule (sign-up and `GET /handles/check` enforce it; the rename too, B16e): 3–16 characters,
+            The handle rule (sign-up, `GET /handles/check` and the rename, `PATCH /me/handle`, enforce it): 3–16 characters,
             Latin (A–Z, a–z) or Ethiopic letters, one script per name, digits and `_`, starting with a letter, at
             most 5 digits in all (0.13.4: a phone number split by `_` was let through by "no run of 6"). The server
             also refuses a handle taken ignoring case or on its blocked list
