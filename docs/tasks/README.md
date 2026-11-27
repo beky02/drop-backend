@@ -24,22 +24,21 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 27 Nov 2026, main `9ec9ae5` (contract 0.13.9, migration head 0015). M1 left: B16b (the sender ID). M2:
-B23 (split); B26a → B20 → B21, B22, B25; B26b.
+Updated 27 Nov 2026, main `b35ab73` (contract 0.13.10, migration head 0015). M1 left: B16b (the sender ID). M2:
+B26a → B20 → B21 (B26b with V14). M3: B22 → B25; B23b–e; B24.
 
-- **In flight:** B26a — plan gate, own worktree (0.13.10, migration 0016): waits for you on the golden diff and the
-  dropped hard-stop CHECK.
-- **Next:** [B23](B23/spec.md) part a (B23a, proposed) — `GET /winners`, no photo or delivery status (M, ~1.5–2 h
-  + gates, assumed). Your order; B19b is merged. Beside B26a: `public_log` only, contract 0.13.11 after B26a's.
-- **Then:** [B20](B20/spec.md) — join while live, once B26a merges (blocks B21, B22, B25); B23's next parts
-  (`MyDropState.bids`: bid path, perf; the photo; the claim's name; the share page); B26b with V14.
-- **Alongside, own session:** none (B26a and B23a are the two sessions).
-- **Your asks:** at B26a's gate, the golden diff (3 CSVs) and dropping `drops`' hard-stop CHECK; delete `.env`'s two
-  empty key-path lines (main's `make check` is red until then); B23's split at its gate, and request 022 in or later.
-- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..9ec9ae5`, B16's, B16/B16c/B16a/B18a/B19a perf,
+- **In flight:** B26a — review, own worktree (migration 0016, contract 0.13.11); your two plan-gate answers are in.
+- **Next:** [B24](B24/spec.md) — ledger presentation: `group`, `reference`, `dropCode`, `productName`, `bidNumber`,
+  `?group=&q=` (M, ~1.5 h + gates). Beside B26a: wallet only, no migration or perf path; contract 0.13.12.
+- **Then:** [B20](B20/spec.md) — join while live, once B26a merges (blocks B21, B22, B25); [B23e](B23e/spec.md) —
+  the share page, after B26a (shares `config.py`); [B23b](B23b/spec.md), [B23d](B23d/spec.md), [B23c](B23c/spec.md).
+- **Alongside, own session:** none (B26a and B24 are the two sessions).
+- **Your asks:** park B23 as split (a Parked line like B19's); B26a's merge once its report and gates are in;
+  delete `.env`'s two empty key-path lines (main's `make check` is red until then).
+- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..b35ab73`, B16's, B16/B16c/B16a/B18a/B19a perf,
   a full `make verify`, rule 11; staging: B19a's deploy; pilot: B18 A/B, B21 knee; launch: handles; B12.
-- **Waiting on others:** drop-frontend's V5a sync of B26a's golden patch → B26a's merge; its 0.13.9 sync (told 27
-  Nov 2026); V14 → B26b, B25; AfroMessage sender ID → B16b; requests 021, 022 (proposed) → B22, B23.
+- **Waiting on others:** drop-frontend's V5a sync of B26a's golden patch → B26a's merge; its 0.13.9 and 0.13.10
+  syncs (told 27 Nov 2026); V14 → B26b, B25; AfroMessage sender ID → B16b; request 021 (proposed) → B22.
 
 ## Parked
 
