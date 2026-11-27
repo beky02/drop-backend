@@ -1969,8 +1969,8 @@ def test_docstring_states_the_table_rules() -> None:
 
 
 def test_a_tool_named_like_a_test_is_read_as_code() -> None:
-    """A `tools/test_*.py` module (B16a's `tools/test_credit.py`) isn't a test file (pytest collects `tests/`
-    only): the naming walk reads its SQL like any tool's."""
+    """A `tools/test_*.py` module isn't a test file (pytest collects `tests/` only): the naming walk reads its
+    SQL like any tool's."""
     user = "tests/integration/test_credit_user.py"
     tree = s.Tree(
         imports={
