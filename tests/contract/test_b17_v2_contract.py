@@ -93,7 +93,10 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C12": [_here(()), ("openapi", _prop("Me", "displayName"), "here", None)],  # B16 built the session rule
     "C13": [
         _here(_prop("DropSummary", "code")),  # built by B19a (0.13.7)
-        *[_new(_prop("DropSummary", f), t) for f, t in (("joinOpen", "B20"), ("postponedFromStartAt", "B25"))],
+        *[
+            _new(_prop("DropSummary", f), t)
+            for f, t in (("joinOpen", "B20"), ("postponedFromStartAt", "B25"))
+        ],
         *[
             _here(_prop("DropSummary", "product", f))  # B19a (0.13.7)
             for f in ("imageSmall", "imageMedium", "category", "referencePriceSantim")
@@ -332,8 +335,8 @@ def test_no_b16a_mark_left() -> None:
 
 
 def test_no_b19_mark_left() -> None:
-    """B19a (0.13.7) built the code and the catalogue and retagged the results and the bid log's order B19b: no
-    mark names B19."""
+    """B19a (0.13.7) built the code and the catalogue, and retagged the results and the bid log's order
+    B19b: no mark names B19."""
     assert "B19" not in {mark.task for mark in all_marks()}
 
 
