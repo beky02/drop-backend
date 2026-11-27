@@ -108,16 +108,17 @@ _SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
 def read_contract_version(text: str) -> str:
     """`info.version` of the contract's text: the `version:` key directly under the top-level `info:` block
     (its first child's indent), never one nested deeper or in another block. A line scan, not a YAML load, so
-    `create_app` stays cheap. No such key, or one that isn't `x.y.z` → ValueError."""
+    `create_app` stays cheap; comment lines and a comment after `info:` are skipped. No such key, or one that
+    isn't `x.y.z` → ValueError."""
     lines = iter(text.splitlines())
     for line in lines:
-        if line.rstrip() == "info:":
+        if line.split("#", 1)[0].rstrip() == "info:":
             break
     else:
         raise ValueError("the contract has no top-level info block")
     indent: str | None = None
     for line in lines:
-        if not line.strip():
+        if not line.strip() or line.lstrip().startswith("#"):
             continue
         lead = line[: len(line) - len(line.lstrip(" "))]
         if not lead:

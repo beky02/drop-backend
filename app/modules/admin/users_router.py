@@ -11,7 +11,8 @@ account by its number → its balance → the audit row last (the global audit l
 
 **Test credit.** Refused where demo money isn't allowed (`Settings.demo_money`, production) with 409
 `FLAG_OFF` before any transaction; a database that refuses it anyway answers the same (`wallet.demo_credit`).
-Then, in one transaction (lock order: the admin's key → the wallet → the audit row): the admin-scope
+Then, in one transaction (lock order: the admin's key → the wallet → `ledger_entries` (its foreign-key KEY
+SHARE on the `users` row) → `admin_idempotency_keys` → the audit row): the admin-scope
 Idempotency-Key (`lock_key`, `replay`), the account (404), `wallet.demo_credit` under a fresh server-made
 ledger key (`test-credit:<ref>`: the client's key never reaches the ledger; the key store makes it once per
 key), the stored answer, and the audit row last (`user.test_credited`). Over the cap: 409 `BALANCE_CAP`,

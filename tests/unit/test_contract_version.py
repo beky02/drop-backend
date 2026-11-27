@@ -35,6 +35,12 @@ def test_only_the_info_blocks_own_version_counts() -> None:
     assert read_contract_version(text) == "1.2.3"
 
 
+def test_comments_are_skipped() -> None:
+    """Concurrency-clock NIT 5: a comment after `info:` or at any indent inside the block is no key."""
+    text = "info:  # the API\n# a note at column 0\n  title: DROP API\n    # deeper\n  version: 4.5.6\n"
+    assert read_contract_version(text) == "4.5.6"
+
+
 @pytest.mark.parametrize(
     "text",
     [

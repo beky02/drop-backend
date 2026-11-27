@@ -45,6 +45,11 @@ async def _entries(api: ApiRig, user_id: uuid.UUID) -> list[int]:
         return [int(v) for v in (await conn.execute(sql, {"u": user_id})).scalars()]
 
 
+async def _rows(api: ApiRig, sql: str) -> int:
+    async with api.engine.connect() as conn:
+        return int((await conn.execute(text(sql))).scalar_one())
+
+
 async def _waiters(engine: AsyncEngine, locktype: str) -> int:
     async with engine.connect() as probe:
         sql = text("SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = :t")
@@ -74,6 +79,8 @@ async def test_same_key_twice_at_once_books_once(api: ApiRig) -> None:
     assert (first.status_code, second.status_code) == (200, 200), (first.text, second.text)
     assert first.json() == second.json()
     assert await _entries(api, user_id) == [5000]
+    assert await _rows(api, "SELECT count(*) FROM admin_idempotency_keys") == 1
+    assert await _rows(api, "SELECT count(*) FROM audit_log WHERE action = 'user.test_credited'") == 1
 
 
 async def test_two_credits_past_the_cap_one_wins(api: ApiRig) -> None:
@@ -89,3 +96,5 @@ async def test_two_credits_past_the_cap_one_wins(api: ApiRig) -> None:
     assert sorted(r.status_code for r in answers) == [200, 409], [r.text for r in answers]
     assert [r.json()["code"] for r in answers if r.status_code == 409] == ["BALANCE_CAP"]
     assert await _entries(api, user_id) == [amount]
+    assert await _rows(api, "SELECT count(*) FROM admin_idempotency_keys") == 1  # the loser stored nothing
+    assert await _rows(api, "SELECT count(*) FROM audit_log WHERE action = 'user.test_credited'") == 1

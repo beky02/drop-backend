@@ -27,10 +27,10 @@ One transaction (READ COMMITTED), in this order:
 **Lock order:** `signup_tokens` → {the first `auth_sessions` row, a replay} → `users` (the insert; a replay
 reads it, then takes the new session's foreign-key KEY SHARE, so it waits behind a `users FOR UPDATE`: B16d's
 rename, an `update_kyc` that changes the number) → the new `auth_sessions` → `refresh_tokens` → the number's
-other tokens (`SKIP LOCKED`) → the new account's `wallets` row (inserted, then `FOR UPDATE`: nobody else can
-hold it, the account isn't committed) → `ledger_entries` → `audit_log`. Never `otp_numbers` (a verify
-replay takes `otp_numbers` → `signup_tokens`). A refresh or logout of the first family takes session → token
-and never the sign-up token, so a replay's revoke waits for it, never the reverse.
+other tokens (`SKIP LOCKED`) → the new account's `wallets` row (an empty `FOR UPDATE` read, the insert, then
+`FOR UPDATE`: nobody else can hold it, the account isn't committed) → `ledger_entries` → `audit_log`. Never
+`otp_numbers` (a verify replay takes `otp_numbers` → `signup_tokens`). A refresh or logout of the first family
+takes session → token and never the sign-up token, so a replay's revoke waits for it, never the reverse.
 
 Logs carry outcome codes and ids only: never the number, the sign-up token, the handle or the Idempotency-Key.
 """
