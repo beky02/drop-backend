@@ -8,8 +8,12 @@ current choice, as the live snapshot shows it: `users.public_identities`).
 
 from __future__ import annotations
 
+import base64
+import binascii
 import csv
 import io
+import json
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -20,7 +24,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.core.clock import Phase
+from app.core.clock import Phase, from_ms, to_ms
+from app.core.drop_codes import parse as parse_code
 from app.core.hashchain import ChainRow, daily_root, iso_ms, verify_chain
 from app.core.limits import addis_date
 from app.core.money import Santim
@@ -248,6 +253,103 @@ async def result(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID |
         "cancelReason": drop.cancel_reason,
         "refundedSantim": refunded,
         "mine": mine,
+    }
+
+
+# ------------------------------------------------------------------ winners (B23a)
+WINNERS_PAGE: Final = 20
+CURSOR_MAX_LEN: Final = 200  # the contract's maxLength
+Q_MAX_LEN: Final = 60
+_CURSOR_MS_MAX: Final = 4_102_444_800_000  # 2100-01-01: no `closed_at` in a cursor is later
+_LIKE_SPECIALS: Final = str.maketrans({"\\": "\\\\", "%": "\\%", "_": "\\_"})
+_CONTROL: Final = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+
+
+def _invalid(name: str, msg: str, kind: str) -> ProblemError:
+    return ProblemError(
+        ErrorCode.VALIDATION, 422, msg, errors=[{"loc": ["query", name], "msg": msg, "type": kind}]
+    )
+
+
+def encode_winners_cursor(closed_at: datetime, drop_id: uuid.UUID) -> str:
+    """The page's last item as an opaque keyset position. `closed_at` is millisecond-aligned (the closer sets
+    it so), so the position is exact."""
+    raw = json.dumps({"c": to_ms(closed_at), "i": str(drop_id)}, separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode()).rstrip(b"=").decode("ascii")
+
+
+def decode_winners_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+    """The keyset position, or 422 `VALIDATION` (`loc: [query, cursor]`) for anything this server didn't
+    make."""
+    if len(cursor) > CURSOR_MAX_LEN:
+        raise _invalid("cursor", "cursor is malformed", "cursor")
+    try:
+        data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        if not isinstance(data, dict) or set(data) != {"c", "i"} or type(data["c"]) is not int:
+            raise ValueError("cursor fields")
+        if not 0 <= data["c"] <= _CURSOR_MS_MAX or type(data["i"]) is not str:
+            raise ValueError("cursor values")
+        return from_ms(data["c"]), uuid.UUID(data["i"])
+    except (ValueError, TypeError, OverflowError, binascii.Error, UnicodeDecodeError):
+        raise _invalid("cursor", "cursor is malformed", "cursor") from None
+
+
+def winners_search(q: str) -> tuple[str, str | None]:
+    """`q` as (an ILIKE pattern of the product name, the canonical drop code or None), or 422 `VALIDATION`
+    (`loc: [query, q]`) when it is empty after trimming, too long or holds a control character (Postgres
+    can't take a NUL: it would be a 500). The pattern escapes `\\`, `%` and `_` so they match themselves;
+    the code is read as `GET /drops/by-code/{code}` reads it. Nothing here can reach a phone number (O23)."""
+    text_ = q.strip()
+    if not text_ or len(text_) > Q_MAX_LEN or _CONTROL.search(text_):
+        raise _invalid("q", "q must be 1-60 characters with no control character", "q")
+    return f"%{text_.translate(_LIKE_SPECIALS)}%", parse_code(text_)
+
+
+def _winner_item(row: Any, mask: str | None) -> dict[str, Any]:
+    return {
+        "dropId": str(row.id),
+        "code": row.code,
+        "productName": row.name,
+        "image": row.image,
+        "imageSmall": row.image_small,
+        "imageMedium": row.image_medium,
+        "referencePriceSantim": None
+        if row.reference_price_santim is None
+        else int(row.reference_price_santim),
+        "category": row.category,
+        "winnerHandle": row.handle,
+        "winnerPhoneMask": mask,
+        "winnerBidsUsed": int(row.bids_used),
+        "winnerSpentSantim": int(row.entry_fee_santim) + int(row.spent_santim),  # gross, as `DropResult`'s
+        "closedAt": iso_ms(row.closed_at),
+        "deliveryPhotoUrl": None,  # B23c: the publishable photo, only while the winner consents
+    }
+
+
+async def winners(
+    conn: AsyncConnection,
+    *,
+    after: tuple[datetime, uuid.UUID] | None = None,
+    search: tuple[str, str | None] | None = None,
+    limit: int = WINNERS_PAGE,
+) -> dict[str, Any]:
+    """`GET /winners`' page: `Winner` items newest `closedAt` first and the next cursor (null on the last
+    page). The figures are the result's (B19b: the registration's gross spend, before any refund); the mask
+    is read now through `public_identities` (the winner's current opt-in, rule 11); never a photo yet
+    (B23c)."""
+    if not 1 <= limit <= WINNERS_PAGE:
+        raise ValueError("1 <= limit <= 20")
+    rows = await repo.winners(conn, after=after, search=search, limit=limit + 1)
+    page = rows[:limit]
+    masks = await public_identities(conn, (r.winner_user_id for r in page))
+    items = [
+        _winner_item(r, ident.phone_mask if (ident := masks.get(r.winner_user_id)) is not None else None)
+        for r in page
+    ]
+    last = page[-1] if len(rows) > limit else None
+    return {
+        "items": items,
+        "nextCursor": None if last is None else encode_winners_cursor(last.closed_at, last.id),
     }
 
 

@@ -53,6 +53,30 @@ _REGISTRATION: Final = text(
 )
 _MY_BIDS: Final = text("SELECT id FROM bids WHERE drop_id = :d AND user_id = :u")
 
+# B23a: `GET /winners`. Drops won (O23: forfeited ones too), with their product, the award, its bid (the
+# handle hashed with it) and the winner's registration (the result's figures, B19b); newest `closed_at`
+# first, ties by id. The inner join leaves out a broken award without a registration (the invariants report
+# it). `q` reads only the product's name and the drop's code, never a `users` column (O23: no search by
+# phone). Four fixed statements (with or without the cursor, with or without `q`), as `drops/repo.py`'s
+# `_LIST`. No index serves the order: fine at demo scale (plan §5).
+_WINNERS_HEAD: Final = (
+    "SELECT d.id, d.code, d.closed_at, p.name, p.images[1] AS image, p.image_small, p.image_medium, "
+    "p.reference_price_santim, p.category, a.winner_user_id, b.handle, r.bids_used, r.entry_fee_santim, "
+    "r.spent_santim FROM drops d JOIN products p ON p.id = d.product_id JOIN awards a ON a.drop_id = d.id "
+    "JOIN bids b ON b.id = a.winning_bid_id "
+    "JOIN registrations r ON r.drop_id = a.drop_id AND r.user_id = a.winner_user_id "
+    "WHERE d.status IN ('AWARDED', 'FULFILLED', 'FORFEITED') AND cardinality(p.images) > 0 "
+)
+_WINNERS_AFTER: Final = "AND (d.closed_at, d.id) < (:after_closed, :after_id) "
+_WINNERS_Q: Final = "AND (p.name ILIKE :pattern ESCAPE '\\' OR d.code = :code) "
+_WINNERS_TAIL: Final = "ORDER BY d.closed_at DESC, d.id DESC LIMIT :n"
+_WINNERS: Final = {
+    (False, False): text(_WINNERS_HEAD + _WINNERS_TAIL),
+    (True, False): text(_WINNERS_HEAD + _WINNERS_AFTER + _WINNERS_TAIL),
+    (False, True): text(_WINNERS_HEAD + _WINNERS_Q + _WINNERS_TAIL),
+    (True, True): text(_WINNERS_HEAD + _WINNERS_AFTER + _WINNERS_Q + _WINNERS_TAIL),
+}
+
 
 async def public_drop(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
     return (await conn.execute(_DROP, {"id": drop_id})).first()
@@ -90,6 +114,24 @@ async def registration(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.
 
 async def my_bid_ids(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> list[uuid.UUID]:
     return [r.id for r in await conn.execute(_MY_BIDS, {"d": drop_id, "u": user_id})]
+
+
+async def winners(
+    conn: AsyncConnection,
+    *,
+    after: tuple[datetime, uuid.UUID] | None,
+    search: tuple[str, str | None] | None,
+    limit: int,
+) -> list[Row[Any]]:
+    """At most `limit` won drops, newest `closed_at` first, after the `(closed_at, id)` keyset position; with
+    `search` = (an ILIKE pattern of the product name, the canonical code or None), those matching either."""
+    params: dict[str, Any] = {"n": limit}
+    if after is not None:
+        params |= {"after_closed": after[0], "after_id": after[1]}
+    if search is not None:
+        params |= {"pattern": search[0], "code": search[1]}
+    statement = _WINNERS[(after is not None, search is not None)]
+    return list((await conn.execute(statement, params)).all())
 
 
 # ------------------------------------------------------------------ daily roots (plan §2.2)
