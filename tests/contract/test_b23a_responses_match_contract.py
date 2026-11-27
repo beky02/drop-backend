@@ -65,9 +65,9 @@ async def test_b23a_bodies_match_contract(rig: ApiRig, clean_db: DbUrls, contrac
         check(contract, "GET", WINNERS, await c.get("/v1/winners", params=params), seen)
 
     app = getattr(c, "_transport").app  # noqa: B009 - the in-process app behind the test client
-    async with AsyncExitStack() as held:
+    async with AsyncExitStack() as held:  # its own cap (security review MINOR 2), made by the reads above
         for _ in range(rig.settings.public_log_max_in_flight):
-            await held.enter_async_context(app.state.public_log_in_flight.slot())
+            await held.enter_async_context(app.state.winners_in_flight.slot())
         check(contract, "GET", WINNERS, await c.get("/v1/winners"), seen)
 
     assert seen == {

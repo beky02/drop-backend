@@ -85,8 +85,6 @@ def assert_problem(r: Response, status: int, code: str) -> None:
         ("GET", f"/v1/awards/{uuid.UUID(int=1)}"),
         ("POST", "/v1/support/cases"),
         ("POST", "/v1/live/ticket"),
-        ("GET", "/v1/winners"),  # B23a
-        ("GET", "/v1/winners?q=galaxy&cursor=x"),
         ("GET", "/v1/drops?status=live%2F"),  # an escape in the query, not the path, is the API's to judge
         ("GET", "/v1/drops?status=live&x=/../"),  # so is a dot segment there
     ],
@@ -429,8 +427,12 @@ def test_public_log_reads_are_limited_per_address(fresh: Edge) -> None:
     """B11 follow-up 4: per-address limits for the public log at the edge, answered as the contract's 429
     (problem+json, `Retry-After`). A bid on that path isn't one."""
     drop = uuid.UUID(int=7)
-    reads = [fresh.request("GET", f"/v1/drops/{drop}/bids") for _ in range(LOG_READS_BURST + 2)]
-    assert [r.from_api for r in reads[: LOG_READS_BURST + 1]] == [True] * (LOG_READS_BURST + 1)
+    # B23a: the winners list reaches the API, and counts as a log read (nginx's own zone isn't flushed between
+    # tests, so the reach check is here, in this window, not in the allowlist test)
+    winners = fresh.request("GET", "/v1/winners?q=galaxy&cursor=x")
+    assert winners.from_api and winners.status == 422, (winners.status, winners.body[:200])
+    reads = [fresh.request("GET", f"/v1/drops/{drop}/bids") for _ in range(LOG_READS_BURST + 1)]
+    assert [r.from_api for r in reads[:LOG_READS_BURST]] == [True] * LOG_READS_BURST
     assert_problem(reads[-1], 429, "RATE_LIMITED")
     assert int(reads[-1].headers["retry-after"]) >= 1
     for path in ("/v1/public/hash/daily/2026-11-25", f"/v1/public/drops/{drop}/log.csv", "/v1/winners?q=a"):
