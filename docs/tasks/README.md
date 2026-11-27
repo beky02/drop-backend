@@ -24,19 +24,21 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 27 Nov 2026, main `d337806` (contract 0.13.7, migration head 0015). M1 left: B16e → B16b. M2: B19 split
-into B19a (done) and B19b; B20, B22, B24, B25 need B19a only, B23 needs B19b; B26 → B20 → B21.
+Updated 27 Nov 2026, main `ed772ba` (contract 0.13.7, migration head 0015). M1 left: B16e → B16b. M2: B19b → B23;
+B26 → B20 → B21, B22, B25.
 
-- **In flight:** none
-- **Next:** [B16e](B16e/spec.md) — the rename, `PATCH /me/handle` (M, ~1.5–2 h + gates), main checkout, chain
-  mode. M1's order (B16d → B16e → B16b; D1, D2 answered); its plan gate asks B13b MAJOR 3 again (`users`).
-- **Then:** [B19b](B19b/spec.md) — results and the bid log's order (blocks B23; MAJOR 3 again); [B26](B26/spec.md) —
-  no hard stop, "Last call" (blocks B20 → B21, B22, B25; golden). [B16b](B16b/spec.md) when the sender ID comes.
-- **Alongside, own session:** [B27](B27/spec.md) — `make dev` starts: key paths checked early, mock defaults, the
-  Postgres port (S, worktree). No contract, migration or shared file; drop-frontend's real-backend e2e waits on it.
-- **Your asks:** B27's D1, D2 and B16e's MAJOR 3 at their plan gates; your word on the owed gates (B16d + B19a: one `make gate DIFF=12a1bd2..d337806`).
+- **In flight:** [B16e](B16e/spec.md) — planning (the rename, `PATCH /me/handle`, contract 0.13.8, no migration;
+  M, ~2 h + gates), main checkout, chain mode.
+- **Next:** [B19b](B19b/spec.md) — results and the bid log's order (M). Blocks B23; its gate asks B13b MAJOR 3 again
+  (`modules/public_log`).
+- **Then:** [B26](B26/spec.md) — no hard stop, "Last call" (blocks B20 → B21, B22, B25; golden: yours);
+  [B16b](B16b/spec.md) when the AfroMessage sender ID comes.
+- **Alongside, own session:** [B27](B27/spec.md) — `make dev` starts (worktree). No contract, migration or users
+  file; shares `app/shared/config.py` and `.env.example` (B16e adds no setting: the 30 days stay a constant).
+- **Your asks:** B16e's plan gate: B13b MAJOR 3 (recommended: keep the perf paths, the `users` diff quoted) and
+  a freed handle's reuse if the plan raises it; your word on the owed gates (B16d + B19a + B16e: one `make gate`).
 - **Owed before launch:** BACKLOG §3 — demo: B16/B16d/B19a gates, B16/B16c/B16a/B18a/B19a perf, a full `make verify`,
-  rule 11; staging: B19a's deploy; pilot: B18 A/B, B21 knee; real money: B16 residual, safer play, age, B09l; B12.
+  rule 11; staging: B19a's deploy; pilot: B18 A/B, B21 knee; launch: reserved names and look-alikes; B12.
 - **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's 0.13.4–0.13.7 syncs (all told; 0.13.7 with
   B19a's deploy) → its sign-up, V14, code links; V5 / V5a → B21 / B26; V14 → B25's, B26's admin create.
 
