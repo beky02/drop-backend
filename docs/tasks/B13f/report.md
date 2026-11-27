@@ -47,7 +47,26 @@ unchanged and passing.
 | the folded `:128` prose | §Replays (a new migration on `ledger_entries`); `test_every_created_table_is_named_by_code` still green |
 
 ## Replays (criterion 6)
-(filled in below)
+`main`'s selection (B13e, `tools/selection.py` at `d96a5ed`) against B13f's (`d1571d1`), on the same tree (this
+branch: 131 slow test files, 2,079 slow tests) and the same paths. The script is `docs/tasks/B13f/replay.py.txt`
+(64 s, one `load_tree`); its output `replays.txt` names every file either rule selects and the other doesn't, with
+the reason. The spec's B13e numbers (118 files, 1,848) were on B13e's tree (126 files, 1,987); on today's tree `main`
+gives 123 files, 1,940 for the same one-line change.
+
+| Change | main (B13e) | B13f | Dropped / added, and why |
+|---|---|---|---|
+| a new table's `DATA_TABLES` line (`+otp_sends`, B16's first) | 123 files, 1,940 | **11, 263** | −115 files (1,700 tests), each a `clean_db` user that `main` reached only through `admin_truncate → DATA_TABLES` (the chains are in `replays.txt`); +3 migration tests `main` didn't run (`test_migrations.py` 9, `test_b09g_migration.py` 12, `test_b18a_migration.py` 2: they run the migrations, not the cleanup). Kept: the 5 that name `otp_sends` (`test_otp_api.py` 53, `test_invariants.py` 49, `test_idempotency.py` 9, `test_no_pii_in_logs.py` 8, `test_otp_sweep.py` 4), the migration tests (`test_db_roles.py` 105, `test_b16_migration.py` 9 and the 3 above), and `tests/meta/test_b13_gate.py` (3: `tools/selection.py` names `"tests/_db.py"`, B13e's string rule, so the selection's own real-tree tests count) |
+| a line removed (`-extra`, B13e's replay) | 123, 1,940 | **8, 198** | −118 (1,765); +the same 3 migration tests; `test_idempotency.py` and `test_invariants.py` kept: their own SQL has a computed table they can't tell, which names every table (B13d's whole-file rule) |
+| `DATA_TABLES` and `admin_truncate` both changed | 123, 1,940 | 123, 1,940 | none: another changed symbol keeps B13e's rule |
+| B16's merge, `f42f3b7^1..f42f3b7` (65 paths: app code, 0014, `_api` ×4, `DATA_TABLES`, a new `_sms.py`) | 130, 2,077 | 129, 2,073 | −`test_engine_leader.py` (4): `main` reached it only through `admin_truncate → DATA_TABLES`; nothing else B16 changed reaches it |
+| B16c's merge, `4140155^1..4140155` (55 paths, a new `_signup.py`) | 119, 1,901 | 119, 1,901 | none |
+| a new migration on `wallets` (D4) | 81, 1,387 | 81, 1,387 | none: `main` couldn't read `admin_truncate`'s `TRUNCATE {…}`; B13f reads it and skips it |
+| a new migration on `ledger_entries` (the `:128` prose) | 97, 1,721 | 97, 1,721 | none: `tools/selection.py` is no longer named as an owner (its migration lines lose it), and its importers come through other owners |
+| D1, before the ask (plan §6): a new migration on each of the 9 tables a `tools/` file names | — | — | the `tools/` owner's file-wide reach adds no test for any; D1 = A keeps it |
+
+**B13b's floor holds:** every changed slow test file in both merges stays selected (12 in B16, 9 in B16c). Criteria 1
+and 2 change no real-tree selection, as the plan expected: `admin_truncate` is the only helper naming tables through a
+constant, and D4 takes it out.
 
 ## Review
 **concurrency-clock** on `4cb5e16` (the panel the lead named; read-only, fast unit tests and small probes on tiny
@@ -69,12 +88,88 @@ defaults are the identity, as `main`'s `own or text`); after the `:128` reword `
 `tools/dev_flags.py` and `tools/seed.py`. No nondeterminism.
 
 ## Gate
-(filled in below)
+**`make gate` on `de7e5e7` (the code as `d1571d1`, plus the replays and this draft), 27 Nov 2026 07:48–07:52, all
+passed, 234 s**, on AC power, 12 cores, load ~5 (a browser, no tests), 20 GiB free; cleared with B16a's session
+before ("starting gate now") and after ("gate ended").
+
+```
+make gate: 7 changed paths (the working tree against its merge base with main)
+slow tests: 2 of 131 files, 8 of 2079 tests
+  tests/meta/test_b13_gate.py  [3]
+      tests/meta/test_data_tables.py: in tests/meta/
+      tools/selection.py: in tests/meta/
+      tools/selection.py: imports tools.gate, the module as a whole
+  tests/meta/test_gates_catch_violations.py  [5]
+      tests/meta/test_data_tables.py: in tests/meta/
+      tools/selection.py: in tests/meta/
+perf: no perf path changed
+
+  ruff ok 0.1 s · format ok 0.1 s · mypy ok 3.7 s · import-linter ok 4.1 s · contract drift ok 2.7 s · golden ok 0.1 s
+  bandit ok 4.5 s · pip-audit ok 17.7 s · fast tests ok 175.9 s · slow tests ok 25.2 s · perf skipped (no perf path)
+```
+3,098 fast tests passed (1 skipped, 11 xfailed), `app/core` at 100 %; the 8 slow tests passed. Log:
+`build/b13f-gate.log`. The new meta test is among the fast tests (~2 s with pytest's start).
 
 ## Deviations from the plan
+- **The `TRUNCATE` skip is the cleanup's only** (review m1), where the plan (and the spec's wording, "a `TRUNCATE` in
+  a helper") took every helper. D4 was decided about `admin_truncate`, the only helper that truncates; another
+  helper's `TRUNCATE` can fail on a new foreign key or truncate guard, so it names its tables. Today's selection is
+  the same either way.
+- **D2 keeps `DATA_TABLES`' other readers** (plan §2.3, on purpose): the spec named the migration tests and the
+  namers; the walk without the cleanup adds `tests/meta/test_b13_gate.py` (3) on the real tree.
+- **Taken after the plan:** the `tools/test_*.py` naming fix (found checking B16a's new tool).
+- **The meta test imports `tests._db`** (the lead suggested reading it by AST): it checks the value the `TRUNCATE`
+  really runs, and a third test holds the selection's AST reading to it.
+- `naming_reasons`' `text` now takes the source, its file and the symbol (`own` the test file's source); the route
+  rule passes the identity as before.
+- **Size M**, as the lead scoped it (the spec said S).
 
 ## Follow-ups
+1. `known_tables` never takes out a table an upgrade drops, or the old name of one it renames (none today: every
+   `DROP TABLE` is in a downgrade): the meta test fails loudly then, and its message says to teach it.
+2. `_with_constants`' scoping is rough (review n1: a class attribute or a comprehension name shadows; `with … as`,
+   `except … as`, `:=`, a function-level import don't); never narrower than `main`.
+3. `tests/_claims.py` `counts` names its tables through a parameter or a default tuple, which the helper rule can't
+   read (older than B13f): a test that counts `prize_claims` through it names that table only if its own SQL does.
+4. `table_owners` reads table names from strings that aren't SQL (the `:128` kind: "on <table>" in prose), so such a
+   string makes its file an owner; harmless over-reach.
+5. BACKLOG §4's B13f rows stay as they were (the `pyproject.toml` rule, the owner's call; one-level trigger links;
+   B13d `07df797`'s two NITs; `ApiRig` method-level reach; the walk's named gaps).
 
 ## Board changes for the merge
+The project lead's close (`close B13f`, 27 Nov 2026), written here instead of on the board: B16a's session keeps
+`docs/tasks/README.md` and `BACKLOG.md` in this parallel run; /pm applies these after `task/B13f` merges.
+
+**README "## Next up"** (every other line is B16a's session's):
+- Updated line: `Updated 27 Nov 2026, main \`<B13f merge sha>\` (B13f merged).`; the M1 order sentence stays.
+- **Alongside, own session:** the B13f bullet becomes `none. B19 (migration 0015) bumps the contract, as B16a and
+  B16d do (info.version, CHANGELOG), and shares app/modules/admin with B16a.`
+- **Your asks:** "B13f D1" goes (answered 27 Nov 2026: D1 = A).
+
+**BACKLOG**
+- §1, add: `- [ ] **B13f** — review on \`4cb5e16\`: concurrency-clock 0 BLOCKER, 0 MAJOR, 1 MINOR, 4 NIT; fixed in
+  \`d1571d1\` (m1: only \`admin_truncate\`'s TRUNCATE names no table; n3, n4 fixed; n1, n2 stated), not re-read;
+  \`make gate\` green on \`de7e5e7\` (234 s). No BLOCKER or MAJOR open`
+- §1, the B13e row: "its two NITs left: §4 B13f" → "§4 `tools/selection.py`".
+- §4: the heading `### B13f` becomes `### tools/selection.py (no task yet: the next task that changes it)`; its intro
+  paragraph goes (B13f is done); its five rows stay as they are. Under it, add:
+  - `- [ ] \`known_tables\` keeps a table an upgrade drops and a renamed table's old name, so
+    \`tests/meta/test_data_tables.py\` fails loudly (never a miss) — B13f review n2 — when the first drop or rename
+    lands`
+  - `- [ ] \`_with_constants\`' scoping is looser than Python's (class attributes, comprehension names, \`with/except
+    … as\`, \`:=\`, a function-level import); never narrower than main — B13f review n1 — the table rule`
+  - `- [ ] \`tests/_claims.py\` \`counts\` names its tables through \`*tables\` and a default tuple, which the helper
+    rule can't read (older than B13f) — B13f report Follow-ups — with the walk's named gaps`
+  - `- [ ] \`table_owners\` reads "on <table>" in a string that isn't SQL (the old :128 kind) as SQL, so prose makes
+    its file an owner; over-reach only — B13f report Follow-ups — the table rule's SQL reading`
+- §4 "No task yet", the sealing row: "(migration 0015)" → "(a new migration)" (B19 is named for 0015).
+- §3: nothing (B13f owes no run); rows ticked 0, removed 0.
+
+**Next** (the lead): when B16a merges, B16d (the README's M1 order and B16d's Blocks line; M; its D1, reserved names,
+open for its plan gate); then B19 / 0015 in the main checkout, not alongside (both change the contract); B19's plan
+gate takes the §3 row on B13d D2 (a migration on `drops` runs every perf test). If B19 is meant to go before B16d,
+an Owner's note in the README should say so (it departs from the M1 order).
 
 ## Gates that didn't run
+- `make verify`: at the owner's word only. `make perf`: not required (no perf path). `make load` / `make chaos`: not
+  touched.
