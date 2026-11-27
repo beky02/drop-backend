@@ -24,18 +24,19 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 27 Nov 2026, main `4140155` (B16c merged). M1 order: B16 → B16c → B16a → B16d → B16b ([V2 joint
+Updated 27 Nov 2026, main `d96a5ed`. M1 order: B16 → B16c → B16a → B16d → B16b ([V2 joint
 plan](../v2-joint-plan.md) §5).
 
-- **In flight:** none.
-- **Next:** [B16a](B16a/spec.md) — demo money in B16c's sign-up, the admin test credit and user search (M, ~2 h +
-  gates; no migration assumed). The phone demo (M1) needs it; ready now. Main checkout, chain mode.
+- **In flight:** [B16a](B16a/spec.md) — planning (`task/B16a`, main checkout, chain mode). Scoped L (~2.5–3 h),
+  split proposed: part 1 the sign-up credit (+ the version out of `api.py`), part 2 (B16e) the admin routes.
+- **Next:** B16a part 2 (B16e, if the split is taken) — admin user search, test credit, `make test-credit` (M,
+  ~1.5 h + gates). V14's admin console and topping up demo accounts need it; M1's sign-up doesn't.
 - **Then:** [B16d](B16d/spec.md) — the rename and support's revoke (M); [B16b](B16b/spec.md) — AfroMessage (waits
   on the sender ID); M2 [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md).
 - **Alongside, own session:** [B13f](B13f/spec.md) — `make gate`'s table rules (S, ~1 h + gates), in a worktree:
-  `tools/selection.py` and its tests, none of B16a's files; its ~4 min gate before or after B16a's, never during.
-- **Your asks:** B16a's plan gate (`make gate` for its spec's `make verify`, perf for `api.py`'s version); B13f D1;
-  B16c's perf (`make perf AB=5af0b63`, ~10 min) or inside B16's owed run; B16d D1 (reserved names); rule 11.
+  `tools/selection.py` and its tests (B16a keeps that file out of its diff); gates one after the other, never both.
+- **Your asks:** B16a's plan gate (the split; `make gate` for its spec's `make verify`; the version out of `api.py`,
+  perf AB=main required either way); B13f D1; B16c's perf (owed); B16d D1 (reserved names); rule 11.
 - **Owed before launch:** BACKLOG §3 — the demo: B16's gate + perf, B16c's and B18a's perf, a full `make verify`,
   rule 11; the pilot: B18's A/B, B21's knee; real money: B16's residual, safer play, age check, B09l; launch: B12.
 - **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's 0.13.4 sync (told 27 Nov 2026) → its
