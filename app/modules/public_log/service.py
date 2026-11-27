@@ -33,12 +33,14 @@ from app.shared.errors import ErrorCode, ProblemError
 from app.shared.logging import get_logger
 
 PAGE_MAX: Final = 500
+SEQ_MAX: Final = 2**63 - 1  # bigint: the newest page's bound (B19b)
 CSV_COLUMNS: Final = ("seq", "handle", "bid_number", "accepted_at", "prev_hash", "hash")
 RESULT_STATUSES: Final = frozenset(
     {"AWARDED", "NO_WINNER", "FULFILLED", "FORFEITED", "CANCELLED", "POSTPONED"}
 )
 REFUND_STATUSES: Final = frozenset({"CANCELLED", "POSTPONED"})
 WON_STATUSES: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})
+CLOSED_STATUSES: Final = WON_STATUSES | {"NO_WINNER"}  # ended by the clock: `closed_at` (B19b's `endedAt`)
 
 log = get_logger(__name__)
 
@@ -50,6 +52,7 @@ def _hex(value: bytes | memoryview | None) -> str | None:
 @dataclass(frozen=True, slots=True)
 class PublicDrop:
     id: uuid.UUID
+    code: str
     status: str
     start_at: datetime
     ladder: tuple[Santim, ...]
@@ -77,6 +80,7 @@ async def public_drop(conn: AsyncConnection, drop_id: uuid.UUID) -> PublicDrop:
         raise ProblemError(ErrorCode.NOT_FOUND, 404)
     return PublicDrop(
         id=row.id,
+        code=row.code,
         status=row.status,
         start_at=row.start_at,
         ladder=tuple(Santim(int(f)) for f in row.fee_ladder_santim),
@@ -91,13 +95,29 @@ async def public_drop(conn: AsyncConnection, drop_id: uuid.UUID) -> PublicDrop:
 
 # ------------------------------------------------------------------ the log
 async def bids_page(
-    conn: AsyncConnection, drop_id: uuid.UUID, after_seq: int, limit: int
+    conn: AsyncConnection,
+    drop_id: uuid.UUID,
+    after_seq: int,
+    limit: int,
+    *,
+    newest_first: bool = False,
+    before_seq: int | None = None,
 ) -> list[dict[str, Any]]:
-    """`PublicBid` JSON for bids with seq > `after_seq`, in seq order, at most `limit` (1..500)."""
+    """`PublicBid` JSON, at most `limit` (1..500): oldest first, bids with seq > `after_seq`; newest first
+    (B19b), bids with seq < `before_seq` (exclusive; None: the newest page). The router answers a mix with 422
+    before this runs: here it is a caller bug."""
     if not 1 <= limit <= PAGE_MAX or after_seq < 0:
         raise ValueError("after_seq >= 0 and 1 <= limit <= 500")
+    if newest_first and after_seq != 0:
+        raise ValueError("after_seq is for oldest first only")
+    if before_seq is not None and (not newest_first or not 1 <= before_seq <= SEQ_MAX):
+        raise ValueError("before_seq is for newest first only, 1..2**63-1")
     await public_drop(conn, drop_id)
-    rows = await repo.bids_page(conn, drop_id, after_seq, limit)
+    if newest_first:
+        upto = SEQ_MAX if before_seq is None else before_seq - 1
+        rows = await repo.bids_page_desc(conn, drop_id, upto, limit)
+    else:
+        rows = await repo.bids_page(conn, drop_id, after_seq, limit)
     masks = await public_identities(conn, (r.user_id for r in rows))
     return [
         {
@@ -148,13 +168,58 @@ def format_log_csv(genesis: str | None, rows: list[LogRow]) -> str:
     return out.getvalue()
 
 
-# ------------------------------------------------------------------ the result (D1–D4)
+# ------------------------------------------------------------------ the result (D1–D4; B19b)
+def has_cancel_time(drop: PublicDrop) -> bool:
+    """A drop cancelled after its start (it has a chain): its `endedAt` is the cancel's audit time."""
+    return drop.status == "CANCELLED" and drop.genesis_hash is not None
+
+
+def ended_at(drop: PublicDrop, cancelled_at: datetime | None) -> datetime | None:
+    """`DropResult.endedAt` (B19b), the daily roots' rule (`repo._ENDED_IN`), for drops with a chain only:
+    `closed_at` for a drop the clock ended; the first `drop.cancelled` audit time for one cancelled after its
+    start; else None (POSTPONED, or cancelled before the start)."""
+    if drop.genesis_hash is None:
+        return None
+    if drop.status in CLOSED_STATUSES:
+        return drop.closed_at
+    return cancelled_at if has_cancel_time(drop) else None
+
+
+WINNER_FIELDS: Final = ("winningBid", "winnerBidsUsed", "winnerSpentSantim", "winnerPhoneMask")
+
+
+def _winner(award: Any | None, mask: str | None) -> dict[str, Any]:
+    """The winner's public fields (B19b), all None without an award. The bid figures are the winner's
+    registration, as their own `mine` shows them: entry fee + bid fees, gross (`spent_santim` never goes
+    down). No cancel or postpone refund reaches a won drop (only SCHEDULED, LIVE or PAUSED drops are
+    cancelled); a later dispute refund isn't subtracted (money review MINOR 1, 2). A winner without a
+    registration (a broken row) leaves the two figures None: the invariants `bid_without_registration` and
+    `award_winner_wrong` report it, not this uncapped public read (security review NIT 1)."""
+    if award is None:
+        return dict.fromkeys(WINNER_FIELDS)
+    registered = award.bids_used is not None
+    bid = {"seq": int(award.seq), "handle": award.handle, "acceptedAt": iso_ms(award.accepted_at)}
+    return {
+        "winningBid": bid,
+        "winnerBidsUsed": int(award.bids_used) if registered else None,
+        "winnerSpentSantim": int(award.entry_fee_santim) + int(award.spent_santim) if registered else None,
+        "winnerPhoneMask": mask,
+    }
+
+
 async def result(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID | None) -> dict[str, Any]:
-    """`DropResult` JSON. 404 like every public read; 409 INVALID_STATE before the drop is over (D4)."""
+    """`DropResult` JSON. 404 like every public read; 409 INVALID_STATE before the drop is over (D4). The
+    winner's mask is read now (`public_identities`: their current opt-in, rule 11), never from a copy."""
     drop = await public_drop(conn, drop_id)
     if drop.status not in RESULT_STATUSES:
         raise ProblemError(ErrorCode.INVALID_STATE, 409, "the drop isn't over yet")
     award = await repo.award(conn, drop_id)
+    bidders = await repo.bidder_count(conn, drop_id) if drop.last_seq > 0 else 0
+    cancel_time = await repo.cancelled_at(conn, drop_id) if has_cancel_time(drop) else None
+    mask: str | None = None
+    if award is not None:
+        ident = (await public_identities(conn, [award.winner_user_id])).get(award.winner_user_id)
+        mask = None if ident is None else ident.phone_mask
     mine: dict[str, Any] | None = None
     refunded: int | None = None
     if user_id is not None:
@@ -168,10 +233,15 @@ async def result(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID |
         if drop.status in REFUND_STATUSES:
             bids = await repo.my_bid_ids(conn, drop_id, user_id)
             refunded = int((await drop_refunds(conn, drop_id, [user_id], bids)).get(user_id, 0))
+    ended = ended_at(drop, cancel_time)
     return {
         "dropId": str(drop.id),
+        "code": drop.code,
         "status": drop.status,
         "winnerHandle": None if award is None else award.handle,
+        "endedAt": None if ended is None else iso_ms(ended),
+        **_winner(award, mask),
+        "bidderCount": bidders,
         "closedAt": None if drop.closed_at is None else iso_ms(drop.closed_at),
         "totalBids": drop.last_seq,
         "finalHash": drop.final_hash,

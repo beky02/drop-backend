@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.8
+  version: 0.13.9
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -1405,10 +1405,13 @@ paths:
         no registration 403 `NOT_REGISTERED`. Before and after (SCHEDULED, and once it ends) it is public. Until
         B21: no session needed and an Authorization header is ignored, at any status.
         The drop's accepted bids with `seq` greater than `afterSeq`, in `seq` order, at most `limit` of them: page
-        on with the last item's `seq`. **Newest first** (B19b): `order=desc` with `beforeSeq` (exclusive; omit it for
-        the newest page), paged on with the last item's `seq`; `afterSeq` with `order=desc` → 422. Fewer than `limit`
-        items means the log ends there for now (a LIVE drop gets more). Each bid carries what its hash covers
-        (`handle` as hashed, `bidNumber`, `acceptedAt`), its `prevHash` and its `hash`: the rows of
+        on with the last item's `seq`. **Newest first:** `order=desc` with `beforeSeq` (exclusive; omit it for the
+        newest page), in descending `seq` order, paged on with the last item's `seq` as the next `beforeSeq`. Don't
+        mix them: any `afterSeq` with `order=desc` (even 0), or `beforeSeq` without `order=desc`, is 422. Fewer than
+        `limit` items means the log ends there for now (oldest first: a LIVE drop gets more; newest first: the first
+        bid was reached). A LIVE drop's newest-first pages have no gaps (a later bid only adds a newer seq). Each bid
+        carries what its hash covers (`handle` as hashed, `bidNumber`, `acceptedAt`), its `prevHash` and its `hash`:
+        the rows of
         `GET /public/drops/{dropId}/log.csv` (TDD §8.1). Any published drop: a SCHEDULED or POSTPONED drop has no
         bids. `phoneMask` follows the bidder's current choice (null unless they opted in).
       x-pending: [{ task: B21, change: "while LIVE/PAUSED: 401 without a session, 403 NOT_REGISTERED without a registration; security becomes an optional bearer" }]
@@ -1416,20 +1419,20 @@ paths:
       parameters:
         - name: afterSeq
           in: query
+          description: >-
+            Oldest first only (exclusive). The default is for `order=asc`: never send `afterSeq` with `order=desc`
+            (even 0, 422)
           schema: { type: integer, minimum: 0, maximum: 9223372036854775807, default: 0 }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
         - name: order
           in: query
-          x-implemented: false
-          x-task: B19b
+          description: "`asc` (oldest first, with `afterSeq`) or `desc` (newest first, with `beforeSeq`)"
           schema: { type: string, enum: [asc, desc], default: asc }
         - name: beforeSeq
           in: query
-          x-implemented: false
-          x-task: B19b
-          description: With `order=desc` only (exclusive)
+          description: With `order=desc` only (exclusive); omit it for the newest page
           schema: { type: integer, minimum: 1, maximum: 9223372036854775807 }
       responses:
         "200":
@@ -1468,8 +1471,9 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
           description: >-
-            VALIDATION (dropId is not a UUID, `afterSeq` below 0, `limit` outside 1–500, not an integer; B19b: `afterSeq`
-            with `order=desc`, `beforeSeq` without it)
+            VALIDATION (dropId is not a UUID, `afterSeq` below 0, `beforeSeq` below 1, `limit` outside 1–500, not an
+            integer, `order` not `asc` or `desc`; `afterSeq` with `order=desc`, `beforeSeq` without it: `errors[].loc`
+            names the parameter)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -3604,27 +3608,31 @@ components:
 
     DropResult:
       type: object
-      required: [dropId, status, winnerHandle, closedAt, totalBids, finalHash, cancelReason, refundedSantim, mine]
+      required:
+        [dropId, code, status, winnerHandle, endedAt, winningBid, bidderCount, winnerBidsUsed, winnerSpentSantim,
+         winnerPhoneMask, closedAt, totalBids, finalHash, cancelReason, refundedSantim, mine]
       additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
-        code: { x-implemented: false, x-task: B19b, type: string, description: The drop's code }
+        code:
+          type: string
+          pattern: "^DR-[0-9A-HJKMNP-TV-Z]{5}$"
+          example: DR-7K2Q9
+          description: The drop's code, as `DropSummary.code`
         status:
           type: string
           enum: [AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED]
           description: POSTPONED only until B25 (then a postponed drop stays SCHEDULED and has no result yet)
         winnerHandle: { type: [string, "null"], description: The handle hashed with the winning bid; null without a winner }
         endedAt:
-          x-implemented: false
-          x-task: B19b
           type: [string, "null"]
           format: date-time
           description: >-
-            When the drop ended (closed, or cancelled); null for a drop that never started. Its Africa/Addis_Ababa day
-            is the daily root (`GET /public/hash/daily/{date}`) that holds `finalHash`.
+            When the drop ended: `closedAt` for a drop that closed (AWARDED, NO_WINNER, FULFILLED, FORFEITED), the time
+            of the cancel for a drop cancelled after its start; null for a drop that never started (POSTPONED, or
+            cancelled before its start). Its Africa/Addis_Ababa day is the daily root (`GET /public/hash/daily/{date}`)
+            that holds `finalHash`, and it equals that root's `drops[].endedAt` for this drop.
         winningBid:
-          x-implemented: false
-          x-task: B19b
           type: [object, "null"]
           description: >-
             The last bid, which won; null without a winner. There is no end reason: a drop ends when its clock runs
@@ -3632,23 +3640,34 @@ components:
           required: [seq, handle, acceptedAt]
           additionalProperties: false
           properties:
-            seq: { type: integer, minimum: 1 }
-            handle: { type: string }
-            acceptedAt: { type: string, format: date-time }
-        bidderCount: { x-implemented: false, x-task: B19b, type: integer, minimum: 0, description: Distinct bidders }
-        winnerBidsUsed: { x-implemented: false, x-task: B19b, type: [integer, "null"], minimum: 1, maximum: 10 }
+            seq: { type: integer, minimum: 1, description: "The drop's last bid: `totalBids`" }
+            handle:
+              type: string
+              description: >-
+                The handle hashed with the bid, as `DropResult.winnerHandle` and the bid log (a later rename doesn't
+                change it; `DropSummary.winnerHandle` shows the current handle since 0.13.8)
+            acceptedAt: { type: string, format: date-time, description: Server (database) time the bid was decided }
+        bidderCount:
+          type: integer
+          minimum: 0
+          description: Distinct bidders (accounts with at least one accepted bid in this drop); 0 without bids
+        winnerBidsUsed:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 10
+          description: The winner's bids in this drop (null without a winner)
         winnerSpentSantim:
-          x-implemented: false
-          x-task: B19b
           type: [integer, "null"]
           minimum: 0
-          description: The winner's entry fee + bid fees (null without a winner)
+          description: >-
+            The winner's entry fee + bid fees paid from the balance, as their own `mine.spentSantim`: before any
+            refund (a later dispute refund isn't subtracted). Null without a winner
         winnerPhoneMask:
-          x-implemented: false
-          x-task: B19b
           type: [string, "null"]
           pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$"
-          description: Only if the winner opted in (`showMaskedPhone`), their current choice
+          description: >-
+            Only if the winner opted in (`showMaskedPhone`), their current choice (an opt-out hides it at once); null
+            otherwise and without a winner
         closedAt:
           type: [string, "null"]
           format: date-time
