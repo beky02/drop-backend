@@ -29,8 +29,78 @@ def test_refuses_outside_dev_and_test(
         monkeypatch.delenv("DROP_ENV", raising=False)
     else:
         monkeypatch.setenv("DROP_ENV", env)
-    assert demo_credit.main(["--phone", PHONE, "--amount-etb", "100"]) == 2
+    monkeypatch.setenv("PHONE", PHONE)
+    assert demo_credit.main(["--amount-etb", "100"]) == 2
     assert "dev/test only" in capsys.readouterr().err
+
+
+def test_needs_phone_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Never a command-line argument (security-privacy NIT 2: `ps` and shell history would show it)."""
+    monkeypatch.setenv("DROP_ENV", "dev")
+    monkeypatch.delenv("PHONE", raising=False)
+    assert demo_credit.main(["--amount-etb", "100"]) == 2
+    assert "set PHONE" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        demo_credit.main(["--phone", PHONE, "--amount-etb", "100"])
+
+
+def test_success_prints_no_number(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Any
+) -> None:
+    """Security-privacy NIT 4: `main`'s own output, from the success line to its error text."""
+    monkeypatch.setenv("DROP_ENV", "dev")
+    monkeypatch.setenv("PHONE", PHONE)
+    monkeypatch.setenv("DROP_API_URL", "http://127.0.0.1:1")
+    key = tmp_path / "admin_dev_es256.pem"
+    key.write_text("unused")
+    monkeypatch.setattr(demo_credit, "DEV_ADMIN_KEY", key)
+    monkeypatch.setattr(demo_credit, "load_signing_key", lambda path: None)
+    monkeypatch.setattr(demo_credit, "mint_admin_token", lambda signer, **claims: "tok")
+    seen: list[tuple[str, str, int]] = []
+
+    async def run(api_url: str, token: str, phone: str, amount_santim: int) -> demo_credit.Credited:
+        seen.append((api_url, phone, amount_santim))
+        return demo_credit.Credited(USER, "Selam_42", 150_050)
+
+    monkeypatch.setattr(demo_credit, "_run", run)
+    assert demo_credit.main(["--amount-etb", "500"]) == 0
+    out = capsys.readouterr()
+    assert seen == [("http://127.0.0.1:1", PHONE, 50_000)]
+    assert out.out.strip() == f"credited ETB 500.00 to Selam_42 ({USER}); balance ETB 1,500.50"
+    assert "912345678" not in out.out + out.err
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (httpx.ConnectError("refused"), "can't be reached"),
+        (httpx.ReadTimeout("slow"), "may have gone through"),
+    ],
+)
+def test_transport_errors_are_plain(
+    error: Exception,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Any,
+) -> None:
+    """Ledger-money NIT 1: a timeout may follow a booked credit, so it never says "can't be reached"."""
+    monkeypatch.setenv("DROP_ENV", "dev")
+    monkeypatch.setenv("PHONE", PHONE)
+    key = tmp_path / "admin_dev_es256.pem"
+    key.write_text("unused")
+    monkeypatch.setattr(demo_credit, "DEV_ADMIN_KEY", key)
+    monkeypatch.setattr(demo_credit, "load_signing_key", lambda path: None)
+    monkeypatch.setattr(demo_credit, "mint_admin_token", lambda signer, **claims: "tok")
+
+    async def run(*args: Any) -> demo_credit.Credited:
+        raise error
+
+    monkeypatch.setattr(demo_credit, "_run", run)
+    assert demo_credit.main(["--amount-etb", "5"]) == 1
+    assert message in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("etb", "santim"), [(1, 100), (500, 50_000), (1000, 100_000)])

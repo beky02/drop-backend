@@ -132,6 +132,7 @@ async def test_signup_makes_account_consent_preference_and_session(api: ApiRig) 
                 "isAdult": True,
                 "locale": "om",
                 "smsReminders": False,
+                "demoCreditSantim": 100_000,  # B16a: the sign-up credit
             },
         ),
     ]

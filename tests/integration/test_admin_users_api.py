@@ -160,6 +160,17 @@ async def test_credit_same_key_other_body_is_422(api: ApiRig) -> None:
     assert len(await _ledger(api, user_id)) == 1
 
 
+async def test_credit_same_key_same_body_other_user_is_422(api: ApiRig) -> None:
+    """The stored answer is bound to the user in the path: a key reused for another account never replays the
+    first account's 200 (a false success with nothing credited)."""
+    first, key = await _account(api), uuid.uuid4()
+    other = await api.user_id(await api.consented_session("251912000123"))
+    assert (await _credit(api, first, 5000, key=key)).status_code == 200
+    reused = await _credit(api, other, 5000, key=key)
+    assert reused.status_code == 422 and reused.json()["code"] == "VALIDATION"
+    assert await _ledger(api, other) == []
+
+
 async def test_credit_over_the_cap_is_409_nothing_written(api: ApiRig) -> None:
     user_id, key = await _account(api), uuid.uuid4()
     assert (await _credit(api, user_id, BALANCE_CAP_SANTIM - 100)).status_code == 200

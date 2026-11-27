@@ -1,10 +1,12 @@
-"""B16a (plan §2 criterion 4): the admin test credit at once, twice. The outcomes don't depend on the order
-the two requests reach the locks, so nothing is timed or forced (B13a):
+"""B16a (plan §2 criterion 4): the admin test credit twice at once, with the overlap forced (ledger-money
+MINOR 2): a holder connection takes the lock both requests need, both are seen waiting in `pg_locks`, then the
+holder lets go, as B16c's `test_signup_races.py` does.
 
-- The same Idempotency-Key twice at once: the admin key's lock (`lock_key`) serialises them, the second
-  replays the first's stored answer, and one entry is booked.
-- Two keys whose credits together pass the cap, on an account with no wallet yet: the wallet's insert and its
-  `FOR UPDATE` serialise them, so one is 200 and the other 409 `BALANCE_CAP`, never a balance over the cap.
+- The same Idempotency-Key twice: the holder takes the admin key's advisory lock (`idempotency.lock_key`).
+  Both wait on it; then one books and stores, the other replays the stored answer: one entry.
+- Two keys whose credits together pass the cap, on an account with no wallet yet: the holder inserts the
+  wallet row (uncommitted). Both requests' `create_wallet` waits on it; then the wallet's `FOR UPDATE`
+  serialises them: one 200, one 409 `BALANCE_CAP`, never a balance over the cap.
 """
 
 from __future__ import annotations
@@ -15,9 +17,12 @@ import uuid
 import httpx
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.money import BALANCE_CAP_SANTIM
+from app.shared.idempotency import IDEMPOTENCY_LOCK_NS
 from tests._api import ApiRig
+from tools.admin_token import DEV_ADMIN_ID
 
 pytestmark = pytest.mark.slow
 
@@ -40,20 +45,47 @@ async def _entries(api: ApiRig, user_id: uuid.UUID) -> list[int]:
         return [int(v) for v in (await conn.execute(sql, {"u": user_id})).scalars()]
 
 
+async def _waiters(engine: AsyncEngine, locktype: str) -> int:
+    async with engine.connect() as probe:
+        sql = text("SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = :t")
+        return int((await probe.execute(sql, {"t": locktype})).scalar_one())
+
+
+async def _until_waiting(engine: AsyncEngine, count: int, locktype: str) -> None:
+    for _ in range(100):  # the requests' lock waits are bounded on the server side (the 2 s lock_timeout)
+        if await _waiters(engine, locktype) >= count:
+            return
+        await asyncio.sleep(0.01)
+    pytest.fail(f"the requests never both waited on the holder's {locktype} lock")
+
+
 async def test_same_key_twice_at_once_books_once(api: ApiRig) -> None:
     user_id, key = await api.user_id(await api.consented_session()), uuid.uuid4()
-    first, second = await asyncio.gather(_credit(api, user_id, 5000, key), _credit(api, user_id, 5000, key))
+    async with api.engine.connect() as holder:
+        held = await holder.begin()
+        await holder.execute(
+            text("SELECT pg_advisory_xact_lock(:ns, hashtext(:k))"),
+            {"ns": IDEMPOTENCY_LOCK_NS, "k": f"admin:{DEV_ADMIN_ID}:{str(key).lower()}"},
+        )
+        both = [asyncio.create_task(_credit(api, user_id, 5000, key)) for _ in range(2)]
+        await _until_waiting(api.engine, 2, "advisory")
+        await held.commit()
+    first, second = await asyncio.gather(*both)
     assert (first.status_code, second.status_code) == (200, 200), (first.text, second.text)
     assert first.json() == second.json()
     assert await _entries(api, user_id) == [5000]
 
 
 async def test_two_credits_past_the_cap_one_wins(api: ApiRig) -> None:
-    user_id = await api.user_id(await api.consented_session())
+    user_id = await api.user_id(await api.consented_session())  # a telebirr login: no wallet yet
     amount = BALANCE_CAP_SANTIM // 2 + 100  # either fits alone, both together pass the cap
-    answers = await asyncio.gather(
-        _credit(api, user_id, amount, uuid.uuid4()), _credit(api, user_id, amount, uuid.uuid4())
-    )
+    async with api.engine.connect() as holder:
+        held = await holder.begin()
+        await holder.execute(text("INSERT INTO wallets (user_id) VALUES (:u)"), {"u": user_id})
+        both = [asyncio.create_task(_credit(api, user_id, amount, uuid.uuid4())) for _ in range(2)]
+        await _until_waiting(api.engine, 2, "transactionid")
+        await held.commit()
+    answers = await asyncio.gather(*both)
     assert sorted(r.status_code for r in answers) == [200, 409], [r.text for r in answers]
     assert [r.json()["code"] for r in answers if r.status_code == 409] == ["BALANCE_CAP"]
     assert await _entries(api, user_id) == [amount]

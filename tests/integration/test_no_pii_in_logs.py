@@ -668,10 +668,18 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
     structlog.reset_defaults()
 
 
-async def test_admin_user_routes_log_no_number(api: ApiRig, capsys: pytest.CaptureFixture[str]) -> None:
-    """B16a criterion 5: the admin user search (found, none, an invalid number, a reason with a number) and
-    the test credit (200, its replay, 409): no log line carries a searched number in any spelling, and no
-    stored row keeps one outside `users` (the audit row holds the reason and the match's id only)."""
+async def test_admin_user_routes_log_no_number(
+    api: ApiRig,
+    capsys: pytest.CaptureFixture[str],
+    app_engine: AsyncEngine,
+    clean_db: DbUrls,
+    telebirr_keys: KeySet,
+    redis_url: str,
+) -> None:
+    """B16a criterion 5: the admin user search (found, none, an invalid number, a reason with a number, the
+    per-admin 429) and the test credit (200, its replay, 409): no log line carries a searched number in any
+    spelling, and no stored row keeps one outside `users` (the audit row holds the reason and the match's id
+    only)."""
     configure_logging("DEBUG", json=True)
     capsys.readouterr()
     log = get_logger("test")
@@ -695,6 +703,17 @@ async def test_admin_user_routes_log_no_number(api: ApiRig, capsys: pytest.Captu
         headers = api.admin_headers("OPS", key=key if status == 200 else None)
         resp = await c.post(path, json={"amountSantim": amount, "reason": why}, headers=headers)
         assert resp.status_code == status, resp.text
+    limited, lifespan = await start_api(
+        app_engine, telebirr_keys, clean_db, redis_url, rate_limit_admin_search_count=1
+    )
+    try:  # the per-admin limit's 429, with the number in the body
+        for status in (200, 429):
+            resp = await limited.client.post(
+                "/v1/admin/users/search", json={"phone": f"+{MSISDN}", "reason": why}, headers=read
+            )
+            assert resp.status_code == status, resp.text
+    finally:
+        await stop_api(limited, lifespan)
     log.debug("flow_end")
 
     out = capsys.readouterr().out

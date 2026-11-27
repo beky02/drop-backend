@@ -120,6 +120,8 @@ async def credit_demo_money(
         entry = await demo_credit(
             conn, user_id, Santim(body.amount_santim), ref_id=ref_id, idem_key=f"test-credit:{ref_id}"
         )
+        if entry.replayed:  # a fresh uuid7 key already booked: never store or audit it as a new credit
+            raise RuntimeError("a fresh test-credit ledger key was already booked")
         out: dict[str, Any] = DemoCreditOut(
             entry_id=entry.id, balance_after_santim=int(entry.balance_after_santim)
         ).model_dump(mode="json", by_alias=True)

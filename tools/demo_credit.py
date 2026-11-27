@@ -1,7 +1,10 @@
 """Dev/test only: add demo money to the account holding a number, through the admin API (B16a).
 
     make test-credit PHONE=0912345678 AMOUNT=500     # ETB 500 (whole birr) to that account
-    uv run python -m tools.demo_credit --phone 0912345678 --amount-etb 500 [--api-url http://localhost:8000]
+    PHONE=0912345678 uv run python -m tools.demo_credit --amount-etb 500 [--api-url http://localhost:8000]
+
+The number comes from the `PHONE` environment variable, never the command line (`ps` would show it); the API
+from `--api-url`, else `DROP_API_URL`, else `http://localhost:8000`.
 
 Refuses unless `DROP_ENV` is dev or test. It mints a 15-minute OPS token with the dev admin key (`make keys`,
 as `make admin-token` does), finds the account with `POST /v1/admin/users/search`, then credits it with
@@ -96,10 +99,10 @@ def _etb(santim: int) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
-    parser.add_argument("--phone", required=True, help="the account's number, in any form the login takes")
     parser.add_argument("--amount-etb", type=int, required=True, help=f"whole birr, 1..{MAX_ETB}")
-    parser.add_argument("--api-url", default=os.environ.get("API_URL", DEFAULT_API_URL))
+    parser.add_argument("--api-url", default=os.environ.get("DROP_API_URL", DEFAULT_API_URL))
     args = parser.parse_args(argv)
+    phone = os.environ.get("PHONE", "")
     env = os.environ.get("DROP_ENV")
     if env not in ("dev", "test"):
         print(f"test-credit is dev/test only (DROP_ENV={env!r})", file=sys.stderr)
@@ -108,6 +111,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         amount_santim = etb_to_santim(args.amount_etb)
     except ValueError as exc:
         print(f"test-credit: {exc}", file=sys.stderr)
+        return 2
+    if not phone:
+        print(
+            "test-credit: set PHONE to the account's number (make test-credit PHONE=… AMOUNT=…)",
+            file=sys.stderr,
+        )
         return 2
     if not DEV_ADMIN_KEY.is_file():
         print("test-credit: no dev admin key (run `make keys`)", file=sys.stderr)
@@ -122,12 +131,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         audience=settings.admin_jwt_audience,
     )
     try:
-        done = asyncio.run(_run(args.api_url, token, args.phone, amount_santim))
+        done = asyncio.run(_run(args.api_url, token, phone, amount_santim))
     except DemoCreditError as exc:
         print(f"test-credit: {exc}", file=sys.stderr)
         return 1
-    except httpx.HTTPError:
+    except httpx.ConnectError:
         print(f"test-credit: the API at {args.api_url} can't be reached (`make dev`)", file=sys.stderr)
+        return 1
+    except httpx.HTTPError:  # e.g. a timeout after the server booked it: a re-run would credit again
+        print(
+            "test-credit: no answer from the API; the credit may have gone through, so check the balance "
+            "(the admin search shows it) before running again",
+            file=sys.stderr,
+        )
         return 1
     balance = _etb(done.balance_after_santim)
     print(f"credited {_etb(amount_santim)} to {done.handle} ({done.user_id}); balance {balance}")

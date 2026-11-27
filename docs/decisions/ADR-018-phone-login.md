@@ -152,7 +152,9 @@ handle** in all (O13's "no run of 6+ digits" let a number split by `_` through: 
   the account (the token's number, the handle, `locale`, `smsReminders`, the consent at `consentVersion`, which
   must be the current one, checked after the replay; no name, no open id, KYC 0), the session, the token used
   with its number dropped (`signup_tokens.msisdn` NULL), the number's other live tokens voided with their
-  numbers (`SKIP LOCKED`), and the audit rows `user.consent_accepted` (as `POST /me/consent` writes it) and
+  numbers (`SKIP LOCKED`; a token skipped there, held by another sign-up or a verify replay, or one a verify
+  mints at that moment, which can't see the uncommitted account, keeps its number until the sweep deletes it
+  at expiry, and can only answer 400: B16a security-privacy NIT 5, the sealing row covers it), and the audit rows `user.consent_accepted` (as `POST /me/consent` writes it) and
   `user.signed_up`, last. A taken handle (either unique index, any case) is 409 and rolls everything back, so
   the token stays usable. The number already holding an account (a telebirr login, or another live token of
   the same number) is 400 `SIGNUP_TOKEN_INVALID`, never 500. B16a's demo credit goes into this transaction,

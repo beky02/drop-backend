@@ -215,6 +215,7 @@ async def _create(
             "isAdult": True,
             "locale": body.locale,
             "smsReminders": body.sms_reminders,
+            "demoCreditSantim": settings.signup_credit_santim,  # B16a: what this sign-up credited (0: none)
         },
     )
     return _Minted(user_id, session_id, refresh, body.consent_version)

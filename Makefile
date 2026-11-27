@@ -28,7 +28,7 @@ admin-token: keys ## dev/test only: print an admin token (ROLE=ADMIN|OPS|FINANCE
 	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.admin_token --role $(ROLE)
 
 test-credit: ## dev/test only: add demo money (AMOUNT whole ETB) to the account holding PHONE, through the admin API (B16a)
-	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.demo_credit --phone "$(PHONE)" --amount-etb "$(AMOUNT)"
+	@set -a; [ -f .env ] && . ./.env; set +a; PHONE="$(PHONE)" $(UV) run --frozen python -m tools.demo_credit --amount-etb "$(AMOUNT)"
 
 flags-on: ## dev/test only: switch the three switchable flags ON as the migrator (ADR-009; FREE_TOKENS_ENABLED is locked OFF)
 	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.dev_flags on
