@@ -67,6 +67,19 @@ class HandleSuggestOut(ApiModel):
     handles: list[str] = Field(min_length=3, max_length=3)
 
 
+class HandleIn(ApiInput):
+    """B16e, `PATCH /me/handle`: the O13 rule is checked after (422 `HANDLE_INVALID` + `reason`)."""
+
+    handle: str = Field(min_length=1, max_length=64)
+
+
+class HandleOut(ApiModel):
+    """B16e: the new handle and when the next rename is allowed."""
+
+    handle: str
+    handle_changeable_at: UtcMs
+
+
 class MeOut(ApiModel):
     user_id: uuid.UUID
     handle: str

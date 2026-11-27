@@ -547,7 +547,8 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
     or key. B16c criterion 8: check and suggest with the `Signup-Token` header (and a token in a query
     string), a sign-up's 422 and 409, the sign-up, its replay and the same key with another body; the used
     token's row keeps no number. B16d criterion 5: support's session revoke and its replay log neither the
-    reason, the key nor the admin token."""
+    reason, the key nor the admin token. B16e criterion 4: a rename, its replay and the same key with another
+    handle log neither the key nor a token."""
     configure_logging("DEBUG", json=True)
     capsys.readouterr()
     log = get_logger("test")
@@ -623,6 +624,16 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
             headers=revoke_headers,
         )
         assert revoked.status_code == 204, revoked.text
+    # B16e: a rename (a fresh session of the first account), its replay, and the key with another handle
+    renamer = await api.consented_session()
+    rename_key = uuid.uuid4()
+    rename_headers = {**api.bearer(renamer), "Idempotency-Key": str(rename_key)}
+    for _ in range(2):
+        renamed = await c.patch("/v1/me/handle", json={"handle": "Kebede_8"}, headers=rename_headers)
+        assert renamed.status_code == 200, renamed.text
+    assert (
+        await c.patch("/v1/me/handle", json={"handle": "Kebede_9"}, headers=rename_headers)
+    ).status_code == 422
     log.debug("flow_end")
 
     out = capsys.readouterr().out
@@ -651,6 +662,9 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
         str(revoke_key),
         revoke_reason,
         revoke_headers["Authorization"].removeprefix("Bearer "),
+        str(rename_key),
+        renamer["accessToken"],
+        renamer["refreshToken"],
     ]
     for (
         secret
@@ -680,6 +694,7 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
         str(signup_key),
         first["refreshToken"],
         made.json()["refreshToken"],
+        str(rename_key),
     )
     for secret in plain:
         assert secret not in stored, f"a plain secret was stored: {secret[:6]}…"

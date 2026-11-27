@@ -75,6 +75,8 @@ class ErrorCode(StrEnum):
     SIGNUP_TOKEN_INVALID = "SIGNUP_TOKEN_INVALID"  # noqa: S105  # nosec B105 - an error code (B16c, 0.13.4)
     HANDLE_TAKEN = "HANDLE_TAKEN"
     HANDLE_INVALID = "HANDLE_INVALID"
+    HANDLE_CHANGE_TOO_SOON = "HANDLE_CHANGE_TOO_SOON"  # B16e (0.13.8)
+    HANDLE_LOCKED_LIVE = "HANDLE_LOCKED_LIVE"
 
 
 def problem_type(code: ErrorCode) -> str:

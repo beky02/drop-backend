@@ -181,6 +181,24 @@ async def lock_account(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | 
     return (await conn.execute(_LOCK_ACCOUNT_SQL, {"id": user_id})).first()
 
 
+# B16e: the rename's user lock. An UPDATE of `handle` is a key update (0001's plain UNIQUE), so it takes this
+# `FOR UPDATE` lock anyway; the rename takes it first, before its clock read and its re-read of the user's
+# registrations, and holds the user's join, bid and session inserts (their foreign-key KEY SHARE) from then
+# on.
+_LOCK_FOR_RENAME_SQL: Final = text("SELECT handle, handle_changed_at FROM users WHERE id = :id FOR UPDATE")
+_SET_HANDLE_SQL: Final = text("UPDATE users SET handle = :h, handle_changed_at = :now WHERE id = :id")
+
+
+async def lock_for_rename(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any]:
+    """B16e: the user's `handle` and `handle_changed_at`, the row `FOR UPDATE` (see above)."""
+    return (await conn.execute(_LOCK_FOR_RENAME_SQL, {"id": user_id})).one()
+
+
+async def set_handle(conn: AsyncConnection, user_id: uuid.UUID, handle: str, now: datetime) -> None:
+    """B16e: the rename (an IntegrityError on `users_handle_lower_uq` / `users_handle_key`: taken)."""
+    await conn.execute(_SET_HANDLE_SQL, {"h": handle, "now": now, "id": user_id})
+
+
 async def profile(conn: AsyncConnection, user_id: uuid.UUID, *, for_update: bool = False) -> Row[Any]:
     sql = _PROFILE_FOR_UPDATE_SQL if for_update else _PROFILE_SQL
     return (await conn.execute(sql, {"id": user_id})).one()

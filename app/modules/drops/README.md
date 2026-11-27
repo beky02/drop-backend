@@ -1,7 +1,7 @@
 # modules/drops
 
 Owns `drops` and `products`. Public drop list and detail, share links, admin create (guardrails) and publish,
-and the drop locks join/leave take. **Task:** B05, B19a (codes and the catalogue) · **Status:** done. Import
+and the drop locks join/leave take. **Task:** B05, B19a (codes and the catalogue), B16e (one read) · **Status:** done. Import
 `app.modules.drops.interface` only.
 
 | Route | What |
@@ -42,7 +42,10 @@ summary too. Products still come from the seed or SQL (no admin route; the owner
   closed window never reopens, so a rejection here is final, and late joins never queue on the drop row at the
   start (B05 race test).
 - `lock_for_registration`: `FOR SHARE` (TDD §5.5). It conflicts with the engine's `FOR UPDATE` at start. Read
-  the DB clock after it.
+  the DB clock after it. B16e's rename (`modules/users`) takes it too, on each SCHEDULED or POSTPONED drop the
+  renaming user joined, in id order, so none of them goes LIVE under a rename.
+- `not_ended` (B16e): `{id: status}` of every SCHEDULED, POSTPONED, LIVE and PAUSED drop, **unlocked** (the
+  rename reads it, then the user's registrations among them, before its locks and again after its user lock).
 
 Statuses and the `drops` CHECKs come from migrations 0001/0003. `start_at` never changes after publish: a
 postponed drop is rescheduled as a **new** drop (plan D14, B07).

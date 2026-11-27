@@ -70,6 +70,11 @@ _RUNNING: Final = text(
     "SELECT id, phases, started_at, paused_at, paused_total_ms, status FROM drops "
     "WHERE status IN ('LIVE', 'PAUSED') AND started_at IS NOT NULL"
 )
+# B16e: the drops that haven't ended (one may still be or become LIVE), unlocked: the rename reads them, then
+# the user's ACTIVE registrations among them (`registrations.registered_among`).
+_NOT_ENDED: Final = text(
+    "SELECT id, status FROM drops WHERE status IN ('SCHEDULED', 'POSTPONED', 'LIVE', 'PAUSED')"
+)
 _PRODUCT_NAMES: Final = text(
     "SELECT d.id, p.name FROM drops d JOIN products p ON p.id = d.product_id WHERE d.id = ANY(:ids)"
 )
@@ -343,6 +348,10 @@ async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str,
 
 async def running(conn: AsyncConnection) -> list[Row[Any]]:
     return list((await conn.execute(_RUNNING)).all())
+
+
+async def not_ended(conn: AsyncConnection) -> list[Row[Any]]:
+    return list((await conn.execute(_NOT_ENDED)).all())
 
 
 async def product_names(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> list[Row[Any]]:

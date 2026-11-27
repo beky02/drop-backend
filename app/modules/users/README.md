@@ -1,7 +1,7 @@
 # modules/users
 
 Owns `users`, **including the preference columns** (plan D4: `modules/preferences` is folded in here).
-**Task:** B04, B16, B16c, B16d · **Status:** done (the rename: B16e). Import `app.modules.users.interface` only.
+**Task:** B04, B16, B16c, B16d, B16e · **Status:** done. Import `app.modules.users.interface` only.
 
 - `upsert_from_telebirr(conn, identity, now)`. It is keyed on `telebirr_open_id`, and it refuses **before writing anything**:
   - 401 `UNAUTHENTICATED`: the MSISDN isn't an Ethiopian mobile number. It is stored E.164 via `core.phone.normalize_msisdn`.
@@ -16,6 +16,7 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
 | `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` (`freeTokens` is always 0 since B18a), in one REPEATABLE READ snapshot |
 | `POST /me/consent` | session | `version` must equal `CONSENT_VERSION` (else 422). Writes `consent_version`/`consent_at`. Audited once per version. 204 |
 | `PATCH /me/preferences` | consent | Subset update (strict types, no nulls, ≥ 1 field). `showMaskedPhone` changes are audited (TDD §8.2 "consent logged") |
+| `PATCH /me/handle` | consent | B16e, the rename (`rename.py`, below): O13's rule, once per 30 days, never while in a LIVE or PAUSED drop → 200 `{handle, handleChangeableAt}`. Audited `user.handle_changed` (the new and the old handle) |
 
 Writes run in one tx: lock the `users` row (`FOR NO KEY UPDATE`, so join/bid inserts that reference the user are never blocked) → Idempotency-Key replay → change → store the response → audit last.
 
@@ -61,11 +62,41 @@ lock, which holds that user's bid, join and session inserts (their foreign-key c
 - `claim_identity` answers `display_name` None for an account made by phone (it has no KYC name; B23 asks the
   winner), and `notification_contacts` `open_id` None (no telebirr push reaches it): before B16c both wrote the
   text "None".
-- **For B16e's rename** (B16d's split, the owner, 27 Nov 2026): an UPDATE of `handle` is a key update in Postgres (0001's plain `UNIQUE` on `handle`; the
-  `lower()` index alone wouldn't be): it takes the row's `FOR UPDATE` lock and holds that user's join, bid and
-  session inserts (their foreign-key KEY SHARE) until the commit. 0014's note that the old `UNIQUE` "costs
-  nothing" isn't true for a rename.
+- **The rename's key update:** an UPDATE of `handle` is a key update in Postgres (0001's plain `UNIQUE` on
+  `handle`; the `lower()` index alone wouldn't be): it takes the row's `FOR UPDATE` lock and holds that user's
+  join, bid and session inserts (their foreign-key KEY SHARE) until the commit. 0014's note that the old
+  `UNIQUE` "costs nothing" isn't true for a rename (B16e uses it, below).
 
 **B16d:** `lock_account(conn, user_id) -> AuthState | None`: the user's row `FOR NO KEY UPDATE` (never `FOR UPDATE`,
 so the user's bid, join and session inserts' KEY SHARE pass), or None for no such user. Support's session revoke
 takes it first (`modules/auth` README, B16d).
+
+**B16e, the rename** (`PATCH /me/handle`, `rename.py`; ADR-018 "As built" for B16e, contract 0.13.8). Before
+the transaction: the `/me/*` bucket, then O13's rule (`core.handles.handle_reason`: 422 `HANDLE_INVALID` +
+`reason`). In it: `lock_key` → `replay` → then, so that no drop of the user can go LIVE under a rename and no
+join slips past it:
+1. unlocked, the drops not ended (`drops.interface.not_ended`) and the user's ACTIVE registrations among them
+   (`registrations.interface.registered_among`); one LIVE or PAUSED → 409 `HANDLE_LOCKED_LIVE`;
+2. the others (SCHEDULED, POSTPONED) `FOR SHARE` in id order (`drops.interface.lock_for_registration`, the join's
+   lock; drop first, rule 3), each status re-checked (409 if it went LIVE): a go-LIVE, pause or cancel of them
+   waits for the rename;
+3. `lock_for_rename`: the user's row **`FOR UPDATE`** (the key update's lock, taken before the clock read);
+4. `now` (the DB clock); exactly the current handle → 409 `HANDLE_TAKEN`; `core.handles.next_handle_change`
+   (`handle_changed_at` + 30 days, NULL = never renamed) → 409 `HANDLE_CHANGE_TOO_SOON` + `nextChangeAt`;
+5. 1's reads again: an ACTIVE registration in a drop not held in 2 (a join committed between 1 and 3) → 503
+   `Retry-After: 1`, nothing changed;
+6. `set_handle` (`handle`, `handle_changed_at = now`); a unique violation (`users_handle_lower_uq`,
+   `users_handle_key`: another account, any case) → 409 `HANDLE_TAKEN`;
+7. store the 200 (`handleChangeableAt` = now + 30 days) → audit last. Errors aren't stored under the key.
+
+A change of case only of your own handle counts as the rename (the owner's D2). Past bids keep `bids.handle`
+and the public log its hashes (rule 4); `bid_identity` / `public_identities` read the new handle from the
+commit on. A freed handle is free for anyone at once (D3, the owner's standing approval: holding freed handles
+is a before-launch row in BACKLOG §3, beside reserved names and look-alikes).
+
+How it takes turns (no cycle): a join of the user waits on the row lock (its INSERT's KEY SHARE) while holding
+its own drop `FOR SHARE`, which the rename never asks for; a go-LIVE waits on the rename's `FOR SHARE`; a bid
+never waits on a rename (the rename takes `users` only once every drop of the user that could be live is
+held or refused); B16d's revoke (`lock_account`, `FOR NO KEY UPDATE`, then the user's `auth_sessions`)
+conflicts with `FOR UPDATE` both ways and takes turns: the rename never touches `auth_sessions` and the revoke
+never touches `drops`. The user's own login, refresh or sign-in session insert waits for the rename's commit.
