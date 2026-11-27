@@ -15,6 +15,10 @@ The owner's rules (25 Nov 2026, B13b D1 and the fallback list; 26 Nov 2026, B13d
   or file outside the modules whose SQL names it, worked out each run. A trigger link: a touched table named
   in a trigger function's body adds the tables that function guards, and so does redefining or dropping the
   function. A test names a table in its own SQL or through a helper function it uses (the route rule's walk).
+  A helper's SQL is read with its file's module-level constants (B13f: `FROM {TABLE}`, `TABLE` a top-level
+  name it doesn't bind or take as a parameter), and a `TRUNCATE` in a helper names no table (D4: it fails only
+  on a table that is gone, and that must change `DATA_TABLES`); the cleanup's literal `DELETE`/`INSERT` of the
+  three tables it reseeds still name them.
 - **The import graph** (grimp), everything else in Python. A test counts for a changed file only if it imports
   it directly, or through another module's `interface.py` (the interface imports it, transitively, inside
   `app`). An `app/modules/<m>/` file counts as module `<m>`: a test that imports any file of `<m>` counts.
@@ -42,6 +46,11 @@ The owner's rules (25 Nov 2026, B13b D1 and the fallback list; 26 Nov 2026, B13d
   (`tests/_deadlines.py`'s opt-in wraps, installed by `tests/conftest.py`), names reached through computed
   strings or `getattr`, a class's methods apart (a class is one symbol), a hook defined inside a conditional
   block. A changed path without both versions counts whole (`select` without `edits`).
+- **A `DATA_TABLES`-only change** (B13f D2): when the only changed symbol of `tests/_db.py` is `DATA_TABLES`
+  and both versions read, the migration tests, the slow tests that name a table it adds or removes, and the
+  readers of `DATA_TABLES` other than the cleanup (`admin_truncate`, the walk never enters it); another
+  changed symbol, or a value it can't read, keeps the symbol rule. `tests/meta/test_data_tables.py` (fast)
+  holds `DATA_TABLES` to every table the migrations create but the three the cleanup reseeds (`RESEEDED`).
 - **Routes** (what the graph can't see, criterion 2): a test that drives `<m>` only over HTTP names one of
   `<m>`'s routes. A changed `app/modules/<m>/` file selects the slow tests that name one of `<m>`'s routes,
   in their own source or through a symbol they use (the symbol walk's links, forwards: helpers, `tools/`,
@@ -125,7 +134,8 @@ BID_TABLES: Final = frozenset(
 )
 NOT_TIMED: Final = {  # named by a perf path module's code, outside its timed paths
     "admin_idempotency_keys": "the admin routes' replay store (app/shared/idempotency.py)",
-    "deployment": "read when a process starts (app/shared/db.py); its trigger on ledger_entries is a link",
+    # B13f: no SQL keyword before a table's name here, or this file reads as code that names it
+    "deployment": "read when a process starts (app/shared/db.py); a ledger_entries trigger reads it (a link)",
     "refresh_tokens": "the auth refresh route (the gateway imports auth for its session sweep)",
     # B16: the phone login's own tables; no bid, join, engine or gateway transaction reads or writes them
     "otp_numbers": "the phone login's code rows (the auth module the gateway imports)",
@@ -139,6 +149,11 @@ FOLDERS: Final = (  # (changed path glob, test folder)
     ("tests/meta/*", "tests/meta/"),
 )
 READERS: Final = (("infra/postgres/*", "tests/_db.py"),)  # data a module reads counts as that module
+# B13f D2 (the owner, 26 Nov 2026): the list of tables the cleanup truncates before and after every DB test,
+# the cleanup itself, and the tables it deletes and reseeds instead (`DATA_TABLES` is every other table).
+DATA_TABLES_AT: Final = ("tests/_db.py", "DATA_TABLES")
+CLEANUP: Final = "admin_truncate"
+RESEEDED: Final = frozenset({"feature_flags", "deployment", "notification_cursor"})
 
 # CLAUDE.md "How to work" (B13, B13b): a change here runs `make perf AB=main` on the perf tests it reaches.
 PERF_PATHS: Final = (
@@ -439,6 +454,7 @@ class Module:
     rest: tuple[str, ...]  # every other top-level statement's AST (the module docstring left out)
     uses: frozenset[Symbol]  # every symbol the file reads, anywhere (a test file's uses)
     asked: frozenset[str]  # every fixture the file asks for: a parameter, `usefixtures`, `getfixturevalue`
+    constants: Mapping[str, frozenset[str]] = field(default_factory=dict)  # B13f: `module_constants`
 
 
 def _is_docstring(node: ast.stmt) -> bool:
@@ -836,6 +852,7 @@ def read_module(
         rest=tuple(rest),
         uses=frozenset(uses),
         asked=frozenset(_fixtures_asked(parsed)),
+        constants=_constants(parsed),
     )
 
 
@@ -981,11 +998,13 @@ def symbol_graph(tree: Tree) -> SymbolGraph:
 
 
 def reached_symbols(
-    graph: SymbolGraph, changes: Mapping[str, frozenset[str] | None]
+    graph: SymbolGraph,
+    changes: Mapping[str, frozenset[str] | None],
+    cut: frozenset[Symbol] = frozenset(),
 ) -> dict[Symbol, Symbol | None]:
     """Every symbol a change reaches -> the symbol it reads that brought it there (None: it changed).
     `changes`: a module -> its changed names, or None for the whole file. Backwards through reads, to a fixed
-    point."""
+    point, never into a symbol of `cut` (B13f D2: the cleanup)."""
     users: dict[Symbol, set[Symbol]] = {}
     whole_users: dict[str, set[Symbol]] = {}
     named: dict[str, set[str]] = {}
@@ -1023,7 +1042,7 @@ def reached_symbols(
             entered.add(symbol[0])
             nxt += sorted(whole_users.get(symbol[0], ()))
         for user in nxt:
-            if user not in why:
+            if user not in why and user not in cut:
                 why[user] = symbol
                 queue.append(user)
     return why
@@ -1045,11 +1064,13 @@ def _hops(symbol: Symbol, why: Mapping[Symbol, Symbol | None], graph: SymbolGrap
     return [_label(hop) for hop in shown]
 
 
-def symbol_reasons(changes: Mapping[str, frozenset[str] | None], tree: Tree) -> dict[str, str]:
+def symbol_reasons(
+    changes: Mapping[str, frozenset[str] | None], tree: Tree, cut: frozenset[Symbol] = frozenset()
+) -> dict[str, str]:
     """Test file -> how it uses what changed (B13e): a symbol the change reaches, by import, a fixture it asks
-    for, or an autouse fixture of a conftest above it. `changes` as `reached_symbols`'."""
+    for, or an autouse fixture of a conftest above it. `changes` and `cut` as `reached_symbols`'."""
     graph = symbol_graph(tree)
-    why = reached_symbols(graph, changes)
+    why = reached_symbols(graph, changes, cut)
     whole = {module for module, names in changes.items() if names is None}
     touched = {symbol[0] for symbol in why} | whole
     found: dict[str, str] = {}
@@ -1142,23 +1163,22 @@ def naming_reasons(
     patterns: Sequence[tuple[str, re.Pattern[str]]],
     tree: Tree,
     verb: str,
-    text: Callable[[str], str] = lambda source: source,
-    own: Callable[[str], str] | None = None,
+    text: Callable[[str, Module], str] = lambda source, _module: source,
+    own: Callable[[str], str] = lambda source: source,
 ) -> dict[str, str]:
-    """Test file -> `<verb> <the first pattern's name it matches>`: in its own `text`, or in that of a symbol
-    it uses (what it imports, a fixture it asks for, a conftest's autouse fixture) or one that symbol reads,
-    through helpers, `tools/`, conftests (their inline fixtures too: B13e) and fixtures' parameters. The route
-    rule (B13b) and the table rule (B13d D5)."""
+    """Test file -> `<verb> <the first pattern's name it matches>`: in its own `own` text, or in the `text`
+    of a symbol (its source, and the file it's in) it uses (what it imports, a fixture it asks for, a
+    conftest's autouse fixture) or one that symbol reads, through helpers, `tools/`, conftests (their inline
+    fixtures too: B13e) and fixtures' parameters. The route rule (B13b) and the table rule (B13d D5)."""
     if not patterns:
         return {}
     graph = symbol_graph(tree)
     tests = _test_files(tree)
-    own_text = own or text
     named: dict[Symbol, str | None] = {}
     for module, read in graph.modules.items():
         if not module.rpartition(".")[2].startswith("test_"):  # test files are read whole, below
             for name, body in read.text.items():
-                named[(module, name)] = _first_route(text(body), patterns)
+                named[(module, name)] = _first_route(text(body, read), patterns)
     grew = True
     while grew:  # a symbol that reads one that names it names it too
         grew = False
@@ -1172,7 +1192,7 @@ def naming_reasons(
                     grew = True
     found: dict[str, str] = {}
     for path in tests:
-        if route := _first_route(own_text(tree.sources.get(path, "")), patterns):
+        if route := _first_route(own(tree.sources.get(path, "")), patterns):
             found[path] = f"{verb} {route}"
             continue
         for symbol, _ in graph.uses(path):
@@ -1365,6 +1385,70 @@ def _union(parts: Sequence[set[str] | None]) -> set[str] | None:
     return set().union(*(part for part in parts if part is not None))
 
 
+def _constants(parsed: ast.Module) -> dict[str, frozenset[str]]:
+    """The strings each top-level name of a file can be (B13f): what a top-level assignment binds (inside
+    a top-level `if`/`try`/`with`/`for` too, never inside a `def` or a `class`), read with the file's other
+    top-level names. A name whose value can't be told from the file is left out."""
+    top = Strings(texts=[], holes=[], bindings={}, op_calls=[])
+    stack: list[ast.stmt] = list(parsed.body)
+    while stack:
+        node = stack.pop()
+        pairs: list[tuple[ast.expr, ast.expr]] = []
+        if isinstance(node, ast.Assign):
+            pairs = [(target, node.value) for target in node.targets]
+        elif isinstance(node, ast.AnnAssign | ast.AugAssign) and node.value is not None:
+            pairs = [(node.target, node.value)]  # `X += (…)` adds to what `X` can be
+        elif isinstance(node, ast.For | ast.AsyncFor):
+            pairs = [(node.target, node.iter)]
+        for target, value in pairs:
+            for bound in ast.walk(target):
+                if isinstance(bound, ast.Name):
+                    top.bindings.setdefault(bound.id, []).append(value)
+        if isinstance(node, _COMPOUND):
+            for child in ast.iter_child_nodes(node):
+                if isinstance(child, ast.stmt):
+                    stack.append(child)
+                elif isinstance(child, ast.ExceptHandler):
+                    stack.extend(child.body)
+    found: dict[str, frozenset[str]] = {}
+    for name in top.bindings:
+        values = _values(ast.Name(id=name, ctx=ast.Load()), top)
+        if values is not None:
+            found[name] = frozenset(values)
+    return found
+
+
+def module_constants(source: str) -> dict[str, frozenset[str]]:
+    """`_constants` of a file's source (raises SyntaxError)."""
+    return _constants(ast.parse(source))
+
+
+def _local_names(source: str) -> set[str]:
+    """Every parameter of every function or lambda in `source`: inside it, a name of its file means them."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            arguments = node.args
+            found.update(a.arg for a in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs])
+            found.update(a.arg for a in (arguments.vararg, arguments.kwarg) if a is not None)
+    return found
+
+
+def _with_constants(source: str, found: Strings, constants: Mapping[str, frozenset[str]]) -> Strings:
+    """`found` (a symbol's strings) with its file's top-level names it doesn't bind itself: a name it assigns,
+    loops over or takes as a parameter is its own (Python's scoping)."""
+    if not found.holes or not constants:
+        return found
+    own = set(found.bindings) | _local_names(source)
+    bindings: dict[str, list[ast.expr]] = {
+        name: [ast.Tuple(elts=[ast.Constant(value=v) for v in sorted(values)], ctx=ast.Load())]
+        for name, values in constants.items()
+        if name not in own
+    }
+    bindings.update(found.bindings)
+    return Strings(texts=found.texts, holes=found.holes, bindings=bindings, op_calls=found.op_calls)
+
+
 def _spellings(name: str, found: Strings) -> set[str] | None:
     """A name as SQL wrote it -> the names it can be (`public.` and quotes off, lower case); None when a hole
     in it can't be told."""
@@ -1386,12 +1470,16 @@ def _shown(text: str) -> str:
     return " ".join(_HOLES.sub("{…}", text).split())[:60]
 
 
-def _names_at(pattern: re.Pattern[str], text: str, found: Strings) -> tuple[set[str], list[str]]:
+def _names_at(
+    pattern: re.Pattern[str], text: str, found: Strings, skip: re.Pattern[str] | None = None
+) -> tuple[set[str], list[str]]:
     """Every name `pattern`'s groups catch in `text` (a list's aliases dropped), and the ones that can't be
-    told."""
+    told; a match `skip` matches the start of names none."""
     names: set[str] = set()
     unread: list[str] = []
     for match in pattern.finditer(text):
+        if skip is not None and skip.match(match.group(0)):
+            continue
         for group in match.groups():
             for piece in re.split(r"\s*,\s*", group or ""):
                 if not piece.split():
@@ -1544,29 +1632,46 @@ def importing_units(module: str, tree: Tree) -> set[str]:
     }
 
 
-def _tables_named(source: str, wanted: set[str], *, whole_file: bool) -> str:
+_TRUNCATE: Final = re.compile(r"TRUNCATE\b", re.IGNORECASE)
+
+
+def _tables_named(
+    source: str,
+    wanted: set[str],
+    *,
+    whole_file: bool,
+    constants: Mapping[str, frozenset[str]] | None = None,
+    truncate: bool = True,
+) -> str:
     """The tables of `wanted` a test file's (or a helper symbol's) SQL names, one per line: computed names
-    resolved from the file; in a whole file, a statement whose table it can't tell names every one."""
+    resolved from the file (a symbol's, with its file's `constants`: B13f); in a whole file, a statement whose
+    table it can't tell names every one. `truncate=False`: a `TRUNCATE` names none (B13f D4)."""
     try:
         found = strings(source)
+        if constants is not None:
+            found = _with_constants(source, found, constants)
     except SyntaxError:
         return ""
+    skip = None if truncate else _TRUNCATE
     named: set[str] = set()
     for text in found.texts:
-        read, unread = _names_at(_AT_TABLE, text, found)
+        read, unread = _names_at(_AT_TABLE, text, found, skip)
         named |= wanted if unread and whole_file and _SQL.match(text) else read & wanted
     return "\n".join(sorted(named))
 
 
 def table_reasons(tables: Iterable[str], tree: Tree) -> dict[str, str]:
-    """Test file -> a table it names in its SQL: its own, or a helper function's it uses (B13d D5)."""
+    """Test file -> a table it names in its SQL: its own, or a helper function's it uses (B13d D5), a helper's
+    read with its file's constants and its `TRUNCATE`s naming none (B13f D4 = B)."""
     wanted = set(tables)
     patterns = [(table, re.compile(rf"^{re.escape(table)}$", re.MULTILINE)) for table in sorted(wanted)]
     return naming_reasons(
         patterns,
         tree,
         "names table",
-        lambda source: _tables_named(source, wanted, whole_file=False),
+        lambda source, module: _tables_named(
+            source, wanted, whole_file=False, constants=module.constants, truncate=False
+        ),
         own=lambda source: _tables_named(source, wanted, whole_file=True),
     )
 
@@ -1578,6 +1683,59 @@ def migration_tests(tree: Tree) -> list[str]:
         for path in tree.slow
         if path in MIGRATION_TESTS or RUNS_MIGRATIONS.search(tree.sources.get(path, ""))
     )
+
+
+# ---------------------------------------------------------------- `DATA_TABLES` (B13f D2)
+def data_table_names(source: str | None) -> frozenset[str] | None:
+    """`DATA_TABLES` as `tests/_db.py`'s source spells it; None when it isn't there or can't be told."""
+    if source is None:
+        return None
+    try:
+        return module_constants(source).get(DATA_TABLES_AT[1])
+    except SyntaxError:
+        return None
+
+
+def data_tables_check(names: Sequence[str], tree: Tree) -> list[str]:
+    """What is wrong with `DATA_TABLES` (`names`) against the tree's migrations: the selection trusts it to be
+    every table they create but `RESEEDED` (D2 = B: a `DATA_TABLES`-only change runs only the tests naming its
+    tables). Empty when it is."""
+    created = known_tables(tree)
+    listed = [name.lower() for name in names]
+    problems: list[str] = []
+    if repeated := sorted({name for name in listed if listed.count(name) > 1}):
+        problems.append(f"listed twice: {', '.join(repeated)}")
+    if missing := sorted(created - set(listed) - RESEEDED):
+        problems.append(
+            f"a migration creates it, DATA_TABLES lacks it: {', '.join(missing)} (add it, or to RESEEDED "
+            "when the cleanup reseeds it; known_tables never takes out a table an upgrade drops: teach it)"
+        )
+    if unknown := sorted(set(listed) - created):
+        problems.append(f"no migration creates it: {', '.join(unknown)} (a typo, or a table gone)")
+    if reseeded := sorted(set(listed) & RESEEDED):
+        problems.append(f"the cleanup reseeds it, so it isn't truncated: {', '.join(reseeded)}")
+    return problems
+
+
+def _data_tables_only(path: str, names: frozenset[str], edit: Edit, tree: Tree) -> dict[str, str] | None:
+    """D2 = B: when the only changed symbol of `tests/_db.py` is `DATA_TABLES` and both versions read, the
+    migration tests, the tests naming a table it adds or removes, and the readers of `DATA_TABLES` other than
+    the cleanup (the walk never enters `admin_truncate`). None: B13e's rule."""
+    module, variable = module_of(DATA_TABLES_AT[0]), DATA_TABLES_AT[1]
+    if path != DATA_TABLES_AT[0] or module is None or names != {variable}:
+        return None
+    before, after = data_table_names(edit.before), data_table_names(edit.after)
+    if before is None or after is None:
+        return None
+    added = [f"+{name}" for name in sorted(after - before)]
+    changed = ", ".join([*added, *(f"-{name}" for name in sorted(before - after))])
+    label = f"{variable} only ({changed or 'its order'})"
+    found = dict.fromkeys(migration_tests(tree), f"{label}: a migration test")
+    for test, why in table_reasons(before ^ after, tree).items():
+        found.setdefault(test, f"{label}: {why}")
+    for test, why in symbol_reasons({module: names}, tree, cut=frozenset({(module, CLEANUP)})).items():
+        found.setdefault(test, f"{label}: {why}")
+    return found
 
 
 # ---------------------------------------------------------------- the selection
@@ -1817,6 +1975,14 @@ def _select_one(path: str, tree: Tree, out: Selection, edit: Edit | None = None)
     module = module_of(path)
     if module is not None and is_carrier(module) and edit is not None:  # B13e: by symbol
         names, why = changed_symbols(module, edit)
+        if names is not None and (only := _data_tables_only(path, names, edit, tree)) is not None:
+            for test, reason in only.items():  # B13f D2 = B
+                take(test, reason)
+            out.notes.append(
+                f"{path}: only {DATA_TABLES_AT[1]} changed: the migration tests and the tests naming the "
+                "tables it adds or removes (B13f D2)"
+            )
+            return reached
         if names is not None:
             for test, reason in symbol_reasons({module: names}, tree).items():
                 take(test, reason)
