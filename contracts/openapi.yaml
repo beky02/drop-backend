@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.5
+  version: 0.13.7
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -141,10 +141,11 @@ info:
       merchant within the size limit is never limited), `POST /live/ticket` (per user; without a session,
       per client IP), `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`
       and `/public/*`, per client address). Values are server settings and may change without a contract bump.
-    - `Cache-Control: no-store` on every response except anonymous `GET /drops`, `GET /drops/{dropId}` and
-      `GET /drops/by-code/{code}` (requests without an Authorization header), and `GET /config` (`public,
-      max-age=60` with an ETag and `Vary: Origin`). The drop reads also send `Vary: Authorization, Origin`: with a
-      token they carry the per-user `isRegistered`, and a CORS answer names the origin it was for.
+    - `Cache-Control: no-store` on every response except the 200s of anonymous `GET /drops`, `GET /drops/{dropId}`
+      and `GET /drops/by-code/{code}` (requests without an Authorization header), and the 200s and 304s of
+      `GET /config` (`public, max-age=60` with an ETag and `Vary: Origin`). Their errors (a 404 included) are
+      `no-store` too. The drop reads also send `Vary: Authorization, Origin`: with a token they carry the per-user
+      `isRegistered`, and a CORS answer names the origin it was for.
     - A problem's `detail` never holds a phone number, a code or a token, and no response echoes one back.
     - Admin endpoints (`/admin/*`) use `adminBearer`: an ES256 JWT issued by the admin identity proxy (VPN or IP
       allowlist + TOTP 2FA, enforced there), never by this API, and never valid as a user token or vice versa.
@@ -1094,14 +1095,14 @@ paths:
 
   /drops/by-code/{code}:
     get:
-      x-implemented: false
-      x-task: B19
       tags: [drops]
       summary: The drop a code names (links, the share page, typing a code)
       description: >-
         `code` is the drop's `code` (`DR-` and 5 Crockford base32 characters), case-insensitive, with or without
-        `DR-`; Crockford's look-alikes are read as such (O → 0, I and L → 1). Answers as `GET /drops/{dropId}`
-        (the token is optional, the same caching). Every link DROP sends uses `<webHost>/drop?code=<code>`.
+        `DR-` (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9` and `DR7K2Q9` name the same drop); Crockford's look-alikes are read
+        as such (O → 0, I and L → 1). Answers as `GET /drops/{dropId}` (the token is optional, the same caching).
+        Anything else in the path (another length, U, a space or other punctuation) isn't a code: 404, never 422.
+        Every link DROP sends uses `<webHost>/drop?code=<code>`.
       security: [{}, { bearer: [] }]
       parameters:
         - name: code
@@ -1392,7 +1393,7 @@ paths:
         no registration 403 `NOT_REGISTERED`. Before and after (SCHEDULED, and once it ends) it is public. Until
         B21: no session needed and an Authorization header is ignored, at any status.
         The drop's accepted bids with `seq` greater than `afterSeq`, in `seq` order, at most `limit` of them: page
-        on with the last item's `seq`. **Newest first** (B19): `order=desc` with `beforeSeq` (exclusive; omit it for
+        on with the last item's `seq`. **Newest first** (B19b): `order=desc` with `beforeSeq` (exclusive; omit it for
         the newest page), paged on with the last item's `seq`; `afterSeq` with `order=desc` → 422. Fewer than `limit`
         items means the log ends there for now (a LIVE drop gets more). Each bid carries what its hash covers
         (`handle` as hashed, `bidNumber`, `acceptedAt`), its `prevHash` and its `hash`: the rows of
@@ -1410,12 +1411,12 @@ paths:
         - name: order
           in: query
           x-implemented: false
-          x-task: B19
+          x-task: B19b
           schema: { type: string, enum: [asc, desc], default: asc }
         - name: beforeSeq
           in: query
           x-implemented: false
-          x-task: B19
+          x-task: B19b
           description: With `order=desc` only (exclusive)
           schema: { type: integer, minimum: 1, maximum: 9223372036854775807 }
       responses:
@@ -1455,7 +1456,7 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
           description: >-
-            VALIDATION (dropId is not a UUID, `afterSeq` below 0, `limit` outside 1–500, not an integer; B19: `afterSeq`
+            VALIDATION (dropId is not a UUID, `afterSeq` below 0, `limit` outside 1–500, not an integer; B19b: `afterSeq`
             with `order=desc`, `beforeSeq` without it)
           content:
             application/problem+json:
@@ -1520,8 +1521,8 @@ paths:
         `https://<links.shareHost>/d/<code>` (exactly that: no query, so nothing about the sharer): an HTML page with Open Graph tags from the drop's state (product,
         image, start, entry fee; English by default, no sharer's name, so the preview is the same for everyone and
         cacheable 60 s) that redirects (302) to `<links.webHost>/drop?code=<code>`. It isn't an API operation (not
-        under `/v1`). Until B23 the deep link's format is a server setting (`/drop?id=`, B19 makes it
-        `/drop?code=`), and https only outside development. `text` is deprecated (the app writes its own share
+        under `/v1`). Until B23 `url` is the deep link `<links.webHost>/drop?code=<code>` (since B19a; it was
+        `/drop?id=`), its format a server setting, https only outside development. `text` is deprecated (the app writes its own share
         copy): in the user's locale (`om` falls back to English for now), it names the product, the start time
         (Addis) and the entry fee.
       responses:
@@ -1534,7 +1535,6 @@ paths:
                 required: [url, text]
                 x-pending:
                   - { task: B23, change: "url is the share page, https://<shareHost>/d/DR-XXXXX with no query (no sharer id)" }
-                  - { task: B19, change: "links use /drop?code=" }
                 properties:
                   url: { type: string, format: uri }
                   text: { type: string, deprecated: true, description: Deprecated (0.13.0); the app writes its own copy }
@@ -2246,7 +2246,8 @@ paths:
       summary: Create a drop (validates ladder and phases against guardrails)
       description: >-
         Roles ADMIN, OPS. The drop starts as DRAFT; users see it only after publish. The server gives it its `code`
-        (B19). `GET /config` `defaultDrop` holds the default terms to start from. **V2:** phases carry a `kind`
+        at once (the 201 carries it; never changed). The product (`productId`) comes from DROP's catalogue, which
+        has no admin route yet: its `category` and image sizes are set there. `GET /config` `defaultDrop` holds the default terms to start from. **V2:** phases carry a `kind`
         and resets go down to 10 s, and there is no maximum length (B26: `maxDurationS` is refused); there is no
         funding gate (B25: `minRegistrations` is refused). Until then both stay required, as `AdminDropCreate` says.
       security: [{ adminBearer: [] }]
@@ -3384,30 +3385,27 @@ components:
 
     Product:
       type: object
-      required: [id, name, image, images, condition]
+      required: [id, name, image, images, category, condition]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
         image: { type: string, format: uri, description: "The main image (= images[0])" }
         images: { type: array, minItems: 1, items: { type: string, format: uri } }
         imageSmall:
-          x-implemented: false
-          x-task: B19
           type: string
           format: uri
           pattern: "^https://"
-          description: A thumbnail of the main image, for lists (an admin-given https URL; `image` when absent)
+          description: >-
+            The main image 160 px wide (WebP), for thumbnails and lists. Given by DROP's catalogue as an https URL;
+            the server doesn't resize or check the size. Absent when the catalogue has none: show `image`.
         imageMedium:
-          x-implemented: false
-          x-task: B19
           type: string
           format: uri
           pattern: "^https://"
-          description: The main image for cards and the drop page (`image` when absent)
-        category:
-          x-implemented: false
-          x-task: B19
-          $ref: "#/components/schemas/ProductCategory"
+          description: >-
+            The main image 720 px wide (WebP), for cards and the drop page. Given by DROP's catalogue as an https
+            URL; the server doesn't resize or check the size. Absent when the catalogue has none: show `image`.
+        category: { $ref: "#/components/schemas/ProductCategory" }
         specs: { type: object, additionalProperties: { type: string } }
         condition: { type: string, enum: [NEW, USED, REFURBISHED] }
         warranty: { type: [string, "null"] }
@@ -3417,9 +3415,8 @@ components:
         deliveryTerms: { type: string }
 
     ProductCategory:
-      x-implemented: false
-      x-task: B19
       type: string
+      description: The product's kind, for filters and icons. OTHER for anything else (and every product made before 0.13.7)
       enum: [PHONE, TV, APPLIANCE, AIRTIME, OTHER]
 
     DropStatus:
@@ -3437,16 +3434,16 @@ components:
 
     DropSummary:
       type: object
-      required: [id, status, startAt, registrationOpensAt, product, entryFeeSantim, registeredCount]
+      required: [id, code, status, startAt, registrationOpensAt, product, entryFeeSantim, registeredCount]
       properties:
         id: { type: string, format: uuid }
         code:
-          x-implemented: false
-          x-task: B19
           type: string
           pattern: "^DR-[0-9A-HJKMNP-TV-Z]{5}$"
           example: DR-7K2Q9
-          description: The drop's code (`DR-` and 5 Crockford base32 characters), unique and never changed
+          description: >-
+            The drop's code (`DR-` and 5 Crockford base32 characters), unique and never changed, given when the
+            drop is made: `GET /drops/by-code/{code}` reads it back, and every link uses it
         status: { $ref: "#/components/schemas/DropStatus" }
         startAt: { type: string, format: date-time, description: "The start (after a postpone, the new one)" }
         postponedFromStartAt:
@@ -3469,14 +3466,14 @@ components:
         deadlineAt: { type: [string, "null"], format: date-time }
         product:
           type: object
-          required: [name, image]
+          required: [name, image, category, referencePriceSantim]
           properties:
             name: { type: string }
             image: { type: string, format: uri }
-            imageSmall: { x-implemented: false, x-task: B19, type: string, format: uri, pattern: "^https://" }
-            imageMedium: { x-implemented: false, x-task: B19, type: string, format: uri, pattern: "^https://" }
-            category: { x-implemented: false, x-task: B19, $ref: "#/components/schemas/ProductCategory" }
-            referencePriceSantim: { x-implemented: false, x-task: B19, type: [integer, "null"] }
+            imageSmall: { type: string, format: uri, pattern: "^https://", description: "As `Product.imageSmall` (160 px)" }
+            imageMedium: { type: string, format: uri, pattern: "^https://", description: "As `Product.imageMedium` (720 px)" }
+            category: { $ref: "#/components/schemas/ProductCategory" }
+            referencePriceSantim: { type: [integer, "null"], description: "As `Product.referencePriceSantim`" }
         entryFeeSantim: { type: integer }
         registeredCount: { type: integer }
         bidCount: { type: integer }
@@ -3599,7 +3596,7 @@ components:
       additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
-        code: { x-implemented: false, x-task: B19, type: string, description: The drop's code }
+        code: { x-implemented: false, x-task: B19b, type: string, description: The drop's code }
         status:
           type: string
           enum: [AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED]
@@ -3607,7 +3604,7 @@ components:
         winnerHandle: { type: [string, "null"], description: The handle hashed with the winning bid; null without a winner }
         endedAt:
           x-implemented: false
-          x-task: B19
+          x-task: B19b
           type: [string, "null"]
           format: date-time
           description: >-
@@ -3615,7 +3612,7 @@ components:
             is the daily root (`GET /public/hash/daily/{date}`) that holds `finalHash`.
         winningBid:
           x-implemented: false
-          x-task: B19
+          x-task: B19b
           type: [object, "null"]
           description: >-
             The last bid, which won; null without a winner. There is no end reason: a drop ends when its clock runs
@@ -3626,17 +3623,17 @@ components:
             seq: { type: integer, minimum: 1 }
             handle: { type: string }
             acceptedAt: { type: string, format: date-time }
-        bidderCount: { x-implemented: false, x-task: B19, type: integer, minimum: 0, description: Distinct bidders }
-        winnerBidsUsed: { x-implemented: false, x-task: B19, type: [integer, "null"], minimum: 1, maximum: 10 }
+        bidderCount: { x-implemented: false, x-task: B19b, type: integer, minimum: 0, description: Distinct bidders }
+        winnerBidsUsed: { x-implemented: false, x-task: B19b, type: [integer, "null"], minimum: 1, maximum: 10 }
         winnerSpentSantim:
           x-implemented: false
-          x-task: B19
+          x-task: B19b
           type: [integer, "null"]
           minimum: 0
           description: The winner's entry fee + bid fees (null without a winner)
         winnerPhoneMask:
           x-implemented: false
-          x-task: B19
+          x-task: B19b
           type: [string, "null"]
           pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$"
           description: Only if the winner opted in (`showMaskedPhone`), their current choice

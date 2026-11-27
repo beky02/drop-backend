@@ -1,5 +1,50 @@
 # Contract changelog
 
+## 0.13.7 — 2026-11-27
+Patch bump. B19a, part 1 of the split the owner approved (27 Nov 2026): **drop codes and the catalogue**. Every
+drop has its code, `GET /drops/by-code/{code}` is served, links use `/drop?code=`, and products carry a category
+and two image sizes, as 0.13.0 described them. The result fields and the bid log's order are B19b's, so their marks
+now carry **B19b**. No golden CSV, `ErrorCode` or WS change. **Frontend:** sync 0.13.7.
+
+**Retires:** the mini-app's fallbacks for a drop without `code` (links by id, no by-code lookup), for a product
+without `category`, and "every size is `image`" where the catalogue gives the sizes.
+
+- **Frontend (mini-app):**
+  - **`DropSummary.code`** (so also `DropDetail`, every `GET /drops` item and admin create's 201) is always sent
+    and now **required**: `DR-` + 5 Crockford base32 characters (`^DR-[0-9A-HJKMNP-TV-Z]{5}$`), given when the
+    drop is made (a DRAFT has one), unique, never changed. Every drop made before 0.13.7 got one.
+  - **`GET /drops/by-code/{code}`** answers as `GET /drops/{dropId}` (optional token → `isRegistered`, 401 for a
+    bad token, the same caching). It reads the code case-insensitively, with or without `DR-` (`DR7K2Q9` too),
+    with O read as 0 and I or L as 1. A DRAFT, an unknown code or anything that isn't a code (another length, U,
+    other punctuation) is 404 `NOT_FOUND`, never 422. Open a `/drop?code=` link with it.
+  - **Links:** `GET /drops/{dropId}/share`'s `url` is `<webHost>/drop?code=<code>` (was `/drop?id=<uuid>`): read
+    `code` from the link; an old `?id=` link still opens with `GET /drops/{dropId}`. The share page is B23's.
+  - **`Product.category`** and **`DropSummary.product.category`** (PHONE | TV | APPLIANCE | AIRTIME | OTHER) are
+    always sent and **required**; every product made before 0.13.7 is OTHER. `DropSummary.product.referencePriceSantim`
+    is always sent (nullable) and **required**, as on `Product`.
+  - **`imageSmall`** (160 px wide, WebP) and **`imageMedium`** (720 px wide, WebP) on `Product` and
+    `DropSummary.product` (request 012): https URLs from DROP's catalogue, **left out when the catalogue has none**
+    (show `image` then). The server doesn't resize or check the size.
+  - **Caching:** the anonymous drop reads' errors (404, 422, 401, 403) are now `no-store`; only their 200s may be
+    cached (`info.description`). Before 0.13.7 an anonymous 404 went out without `Cache-Control`.
+- **Frontend (admin):** admin create's 201 carries the new drop's `code` and its product's category and sizes.
+  Products still have no admin route (seed and SQL only, the owner, 27 Nov 2026); one comes as its own task if the
+  console needs it.
+- Unchanged: every money, bid and join rule; `DropStatus`'s V2 words (in its description since 0.13.0).
+- **Server (no client change):** `SHARE_URL_TEMPLATE` takes `{code}` instead of `{drop_id}` (a deployment with the
+  old placeholder refuses to start); migration 0015 (`drops.code`, `products.category`, `image_small`,
+  `image_medium`).
+
+**Contract requests answered:** 012 (built). 017's `endedAt` is B19b's.
+
+**Marks removed** (B19a): `GET /drops/by-code/{code}`, `Product.imageSmall`, `Product.imageMedium`,
+`Product.category`, `ProductCategory`, `DropSummary.code`, `DropSummary.product.imageSmall`,
+`DropSummary.product.imageMedium`, `DropSummary.product.category`, `DropSummary.product.referencePriceSantim`,
+`GET /drops/{dropId}/share 200` (pending: links use /drop?code=). No B19 mark is left.
+
+**Marks moved to B19b** (`python -m tools.contract_marks`):
+- **B19b**: `GET /drops/{dropId}/bids ?order`, `GET /drops/{dropId}/bids ?beforeSeq`, `DropResult.code`, `DropResult.endedAt`, `DropResult.winningBid`, `DropResult.bidderCount`, `DropResult.winnerBidsUsed`, `DropResult.winnerSpentSantim`, `DropResult.winnerPhoneMask`
+
 ## 0.13.5 — 2026-11-27
 Patch bump. B16a: **demo money**. Every new phone account starts with demo money where demo money is allowed, and
 the admin console gets the user search and the test credit, both as B17 described them in 0.13.0. No schema,
