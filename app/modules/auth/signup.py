@@ -16,16 +16,21 @@ One transaction (READ COMMITTED), in this order:
    transaction rolls back, so the token stays live), with its consent and its `smsReminders` switch.
 5. The session (`start_session`). 6. The token used: its number dropped, the replay state kept (HMACs only);
    the number's other live tokens voided with their numbers (`SKIP LOCKED`: one in another sign-up is left to
-   fail on the number, never waited for). 7. The audit rows last (`user.consent_accepted`, as
-   `POST /me/consent` writes it, and `user.signed_up`; the audit lock is global). **B16a's demo credit goes
-   before them.**
+   fail on the number, never waited for). 7. **B16a: the demo money** where it is allowed
+   (`Settings.signup_credit_santim`, 0 in production and when `SIGNUP_TEST_CREDIT_SANTIM` is 0): a
+   `TEST_CREDIT` through `wallet.demo_credit`, ledger key `signup:demo-credit` and ref the user, so once per
+   account (UNIQUE `(user_id, idempotency_key)`); a replay never gets here. A database that refuses it
+   anyway (it disagrees with `DROP_ENV`, which start-up refuses) is 409 `FLAG_OFF`: nothing is made, the
+   token stays live (fails closed). 8. The audit rows last (`user.consent_accepted`, as `POST /me/consent`
+   writes it, and `user.signed_up`; the audit lock is global).
 
 **Lock order:** `signup_tokens` → {the first `auth_sessions` row, a replay} → `users` (the insert; a replay
 reads it, then takes the new session's foreign-key KEY SHARE, so it waits behind a `users FOR UPDATE`: B16d's
 rename, an `update_kyc` that changes the number) → the new `auth_sessions` → `refresh_tokens` → the number's
-other tokens (`SKIP LOCKED`) → `audit_log`. Never `otp_numbers` (a verify replay takes `otp_numbers` →
-`signup_tokens`). A refresh or logout of the first family takes session → token
-and never the sign-up token, so a replay's revoke waits for it, never the reverse.
+other tokens (`SKIP LOCKED`) → the new account's `wallets` row (an empty `FOR UPDATE` read, the insert, then
+`FOR UPDATE`: nobody else can hold it, the account isn't committed) → `ledger_entries` → `audit_log`. Never
+`otp_numbers` (a verify replay takes `otp_numbers` → `signup_tokens`). A refresh or logout of the first family
+takes session → token and never the sign-up token, so a replay's revoke waits for it, never the reverse.
 
 Logs carry outcome codes and ids only: never the number, the sign-up token, the handle or the Idempotency-Key.
 """
@@ -40,6 +45,7 @@ from typing import Final
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.handles import handle_reason
+from app.core.money import Santim
 from app.modules.audit.interface import write as audit_write
 from app.modules.auth import repo, signup_repo
 from app.modules.auth.hashing import equal
@@ -48,6 +54,7 @@ from app.modules.auth.service import IssuedSession, issue, start_session
 from app.modules.auth.signup_repo import SignupToken
 from app.modules.auth.tokens import JwtKeys
 from app.modules.users.interface import auth_state, create_phone_account
+from app.modules.wallet.interface import demo_credit
 from app.shared.config import Settings
 from app.shared.db import db_now_ms, tx
 from app.shared.errors import ErrorCode, ProblemError
@@ -56,6 +63,7 @@ from app.shared.logging import get_logger
 log = get_logger(__name__)
 
 SIGNUP_REPLAY_WINDOW: Final = timedelta(minutes=15)  # contract: a replay within 15 minutes
+DEMO_CREDIT_KEY: Final = "signup:demo-credit"  # B16a: the sign-up credit's ledger key, once per account
 
 
 @dataclass(frozen=True, slots=True)
@@ -182,7 +190,10 @@ async def _create(
         session_id=session_id,
     )
     await signup_repo.void_others(conn, row.id, row.phone_hash, now)  # they could only answer 400 now
-    # B16a: the demo credit goes here, in this transaction (ADR-018 Decision 4)
+    if settings.signup_credit_santim:  # B16a: demo money, in this transaction (ADR-018 Decisions 4, 7)
+        await demo_credit(
+            conn, user_id, Santim(settings.signup_credit_santim), ref_id=user_id, idem_key=DEMO_CREDIT_KEY
+        )
     await audit_write(  # last: the audit lock is global; the consent as POST /me/consent records it
         conn,
         actor_type="USER",
@@ -204,6 +215,7 @@ async def _create(
             "isAdult": True,
             "locale": body.locale,
             "smsReminders": body.sms_reminders,
+            "demoCreditSantim": settings.signup_credit_santim,  # B16a: what this sign-up credited (0: none)
         },
     )
     return _Minted(user_id, session_id, refresh, body.consent_version)

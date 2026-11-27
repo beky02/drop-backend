@@ -40,6 +40,15 @@ async def ledger_page(
 
 
 QUERY_CANCELED: Final = "57014"  # the statement's own `statement_timeout` ran out (55P03: NOWAIT missed)
+CHECK_VIOLATION: Final = "23514"
+# 0001's `reject_test_credit_outside_test()` (fail closed outside dev, test and staging). Other triggers raise
+# `check_violation` too, so the guard's own message (an applied migration: it never changes) tells it apart.
+DEMO_MONEY_REFUSED: Final = "TEST_CREDIT is not allowed"
+
+
+def is_demo_money_refusal(exc: DBAPIError) -> bool:
+    """B16a: the database refused a `TEST_CREDIT` row because this deployment allows no demo money."""
+    return sqlstate_of(exc) == CHECK_VIOLATION and DEMO_MONEY_REFUSED in str(exc.orig)
 
 
 class WalletBusyError(ProblemError):

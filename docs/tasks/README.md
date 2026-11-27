@@ -24,22 +24,24 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 27 Nov 2026, main `4140155` (B16c merged). M1 order: B16 → B16c → B16a → B16d → B16b ([V2 joint
-plan](../v2-joint-plan.md) §5).
+Updated 27 Nov 2026, main `fdd4adb` (B13f merged; B16a finished on `task/B16a`). M1 order: B16 → B16c → B16a →
+B16d → B16b ([V2 joint plan](../v2-joint-plan.md) §5).
 
-- **In flight:** none.
-- **Next:** [B16a](B16a/spec.md) — demo money in B16c's sign-up, the admin test credit and user search (M, ~2 h +
-  gates; no migration assumed). The phone demo (M1) needs it; ready now. Main checkout, chain mode.
-- **Then:** [B16d](B16d/spec.md) — the rename and support's revoke (M); [B16b](B16b/spec.md) — AfroMessage (waits
-  on the sender ID); M2 [B19](B19/spec.md) → [B26](B26/spec.md) → [B20](B20/spec.md) → [B21](B21/spec.md).
-- **Alongside, own session:** [B13f](B13f/spec.md) — `make gate`'s table rules (S, ~1 h + gates), in a worktree:
-  `tools/selection.py` and its tests, none of B16a's files; its ~4 min gate before or after B16a's, never during.
-- **Your asks:** B16a's plan gate (`make gate` for its spec's `make verify`, perf for `api.py`'s version); B13f D1;
-  B16c's perf (`make perf AB=5af0b63`, ~10 min) or inside B16's owed run; B16d D1 (reserved names); rule 11.
-- **Owed before launch:** BACKLOG §3 — the demo: B16's gate + perf, B16c's and B18a's perf, a full `make verify`,
-  rule 11; the pilot: B18's A/B, B21's knee; real money: B16's residual, safer play, age check, B09l; launch: B12.
-- **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's 0.13.4 sync (told 27 Nov 2026) → its
-  phone sign-up; V5 / V5a → B21 / B26, V14 → B25's, B26's admin create; Ethio Telecom, telebirr → phase 2.
+- **In flight:** none (B16a's merge first).
+- **Next:** [B16d](B16d/spec.md) — the rename (`PATCH /me/handle`) and support's session revoke (M, ~2 h + gates).
+  M1's next, and support's revoke comes before any hosted phone login (its Blocks line).
+- **Then:** [B19](B19/spec.md) — drop codes, categories, image sizes, results (migration 0015; §3's B13d D2 row
+  before its gate); [B26](B26/spec.md) — no hard stop, "Last call". [B16b](B16b/spec.md) when the sender ID comes.
+- **Alongside, own session:** none. B19 (migration 0015) and B26 bump the contract, as B16d does (`info.version`,
+  CHANGELOG); B16b waits on its sender ID.
+- **Your asks:** B16a's merge; B16d's plan gate (D1 reserved names now or before launch, D2 a case-only rename);
+  B16c's `3178226`: contract-keeper's re-read or your word (BACKLOG §1); the demo's owed runs (§3); rule 11.
+- **Owed before launch:** BACKLOG §3 — the demo: B16's gate + perf, one quiet perf for B16c + B16a, B18a's perf, a
+  full `make verify`, rule 11; the pilot: B18's A/B, B21's knee; real money: B16's residual, safer play, age
+  check, B09l; launch: B12, reserved and look-alike names.
+- **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's 0.13.4 sync (told 27 Nov 2026) and 0.13.5
+  sync (not told yet) → its phone sign-up, V14's demo top-up; V5 / V5a → B21 / B26, V14 → B25's, B26's admin
+  create; Ethio Telecom, telebirr → phase 2.
 
 ## Parked
 

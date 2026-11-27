@@ -30,13 +30,23 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
 - [ ] **B13e** — review on `88d42d9`: concurrency-clock 0 BLOCKER, 1 MAJOR, 3 MINOR, 9 NIT. Fix `787971f`, re-read by
   the same reviewer (all closed); the re-read added n1 MINOR, n2 NIT. Not re-read: `ef76fc2` (n1: a decorator
   registers on its object whatever the method; n2: only a registration's order is code); `make gate` green on
-  `ef76fc2`. The same re-read closed B13d's `07df797` (n1, n2), so B13d's row is gone; its two NITs left: §4 B13f
+  `ef76fc2`. The same re-read closed B13d's `07df797` (n1, n2), so B13d's row is gone; its two NITs left: §4
+  `tools/selection.py`
 - [ ] **B16c** — reviews on `98ea306`: contract-keeper 0 BLOCKER, 1 MAJOR, 4 MINOR, 6 NIT; security-privacy 0, 0,
   3 MINOR, 3 NIT; concurrency-clock 0, 0, 5 MINOR, 3 NIT. Fixes `3178226` (contract-keeper's) and `619ced9` (the
-  rest, with the owner's 5-digit cap), none re-read by a reviewer; `make gate` on `3e462e8`: 1,898 of 1,901 slow
-  tests passed first time, the 2 failures (B16c's config test, B18a's stale result test) and bandit fixed in
+  rest, with the owner's 5-digit cap). `619ced9` re-read by security-privacy in B16a (its D5, 27 Nov 2026): holds.
+  `3178226` not re-read: contract-keeper's re-read or the owner's word. `make gate` on `3e462e8`: 1,898 of 1,901
+  slow tests passed first time, the 2 failures (B16c's config test, B18a's stale result test) and bandit fixed in
   `2f198ab` and re-run green. Merged `4140155`. No BLOCKER or MAJOR open; security MINOR 2's sealing, MINOR 3 and
   NIT 1 left as rows (§3, §4)
+- [ ] **B13f** — review on `4cb5e16`: concurrency-clock 0 BLOCKER, 0 MAJOR, 1 MINOR, 4 NIT; fixed in
+  `d1571d1` (m1: only `admin_truncate`'s TRUNCATE names no table; n3, n4 fixed; n1, n2 stated), not re-read;
+  `make gate` green on `de7e5e7` (234 s). No BLOCKER or MAJOR open
+- [ ] **B16a** — reviews before the fixes, on `2ed0a7f` (assumed: the report names no commit; the last one before
+  them), concurrency-clock's after `640204d` (its races were forced by then): ledger-money 0 BLOCKER, 0 MAJOR, 2
+  MINOR, NITs; security-privacy 0, 0, 0, NITs; contract-keeper 0, 0, 1 MINOR, NITs; concurrency-clock 0, 0, 0, NITs.
+  Fixes `243f65e`, `640204d`, `c620aee`, `0217883`, none re-read by a reviewer; `make gate` green on `0217883`
+  (2,149 s, perf included, loaded). No BLOCKER or MAJOR open; concurrency-clock's three left NITs in §4
 
 ## 2. Waiting on someone outside this repo
 
@@ -58,8 +68,14 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   true in dev and test, the handle rule's reasons in order, at most 5 digits and only assigned Ethiopic letters in
   `handle.pattern` (and `claimName`'s letters), `/handles/check` and `/handles/suggest` with a `Signup-Token`
   header or a session (403 for a suspended or closed account), suggestions a Latin word + `_` + 2–4 digits, no demo
-  credit at sign-up until B16a (balance 0); a staging build on the telebirr mock has no sign-in until B16b (told by
-  /pm, 27 Nov 2026) — B16c report Follow-ups, CHANGELOG 0.13.4 — before its phone sign-up calls the served routes
+  credit at sign-up (balance 0; 0.13.5 adds it, the row below); a staging build on the telebirr mock has no sign-in
+  until B16b (told by /pm, 27 Nov 2026) — B16c report Follow-ups, CHANGELOG 0.13.4 — before its phone sign-up calls
+  the served routes
+- [ ] drop-frontend syncs contract 0.13.5: a new account starts at ETB 1,000 (the cap, so `topupRoomSantim` 0) as one
+  `TEST_CREDIT` labelled "Demo money" where `money.demo` (0 in production); sign-up's 409 may be `FLAG_OFF`; V14's
+  `POST /admin/users/search` and `POST /admin/users/{userId}/test-credit` served (a fresh account is at the cap: 409
+  `BALANCE_CAP`). Not told yet (assumed: the report names no message) — B16a report Follow-ups, CHANGELOG 0.13.5 —
+  before its sign-up shows the balance and V14 tops up demo accounts
 
 ## 3. Owed runs and the owner's reviews
 
@@ -125,8 +141,9 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   enforced; no code stops it, so it rests with whoever switches the flags, the migrator, ADR-009) — before real money
 - [ ] CLAUDE.md's wording, the owner's to approve: rule 11's copy "Verified · number hidden" (drop-frontend's rule 9)
   — B17 report, joint plan §7 — before the demo (rule 5's replay exception: approved and applied by B16, `5e2e396`)
-- [ ] B16 D1 (how a telebirr login links to a phone account) and D4 (the ETB 1,000 balance cap): the owner's
-  call — plan O11, P4 — after the demo (M2); D1 before telebirr login is built (phase 2)
+- [ ] B16 D1 (how a telebirr login links to a phone account) and D4 (the ETB 1,000 balance cap, and with it B16a's
+  sign-up amount `SIGNUP_TEST_CREDIT_SANTIM`, ETB 1,000 = the cap by default): the owner's call — plan O11, P4, B16a
+  report Follow-ups — after the demo (M2); D1 before telebirr login is built (phase 2)
 - [ ] B16: `make gate` and `make perf AB=main`, **owed at the owner's word** ("lets step testing and move to other
   process to end it", 26 Nov 2026; on battery, perf refuses there): B16 merged without them (`f42f3b7`). `make gate
   DRY=1` on `6f1b6b8`: ~1,854 of 1,899 slow tests (0014 on `users` and `auth_sessions`, B13d D2) and all 18 perf
@@ -145,7 +162,9 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `app/entrypoints/api.py`'s version string changed (0.13.4); nothing under bids, registrations, lifecycle, live or
   `ratelimit.py`. `make gate` ran without it (PERF=0). ~10 min on AC power, alone on the machine; run on `main` with
   `make perf AB=5af0b63` (main before B16c's merge `4140155`), or inside B16's owed run if that runs after this
-  merge (`AB=823d7aa` then spans B16 and B16c) — before the demo at the latest
+  merge (`AB=823d7aa` then spans B16 and B16c). **B16a** joins it: its gate ran the same 6 tests A/B, all passed but
+  loaded (7.5–17.7, other sessions open), judged no measurable cost (report "Gates"); run after B16a's merge,
+  `AB=5af0b63` spans B16c, B13f (no perf path) and B16a — before the demo at the latest
 - [ ] The owner's call on impersonation: reserved names (`DROP_Support`, `Telebirr`, `Admin`, `Official`) refused at
   sign-up and rename, apart from O13's blocked words (empty for the demo, B16c D1), and look-alike handles
   (`SeIam_42` beside `Selam_42`: a skeleton column and index, a migration) — B16c security-privacy NIT 1 — before
@@ -158,12 +177,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### B16a
 
-- [ ] The demo credit goes into `app/modules/auth/signup.py`'s transaction between the token's use and the audit
+- [x] The demo credit goes into `app/modules/auth/signup.py`'s transaction between the token's use and the audit
   rows (B16c plan §3.3, steps 6–7), a sign-up replay credits nothing again; the `x-pending` (B16a) on
-  `POST /auth/signup` comes off with its CHANGELOG line — B16c contract-keeper MAJOR 1 — B16a
-- [ ] The contract version out of `app/entrypoints/api.py` (`version="0.13.4"`), so a contract bump selects no HTTP
-  perf test (B16c's did, for one string) — B16c concurrency-clock MINOR 5, report Follow-ups — B16a's plan gate (it
-  bumps the contract next, before B16d), else B16d's (its spec names it)
+  `POST /auth/signup` comes off with its CHANGELOG line — B16c contract-keeper MAJOR 1 — **B16a**
+- [x] The contract version out of `app/entrypoints/api.py` (`version="0.13.4"`), so a contract bump selects no HTTP
+  perf test (B16c's did, for one string) — B16c concurrency-clock MINOR 5, report Follow-ups — **B16a**
+  (`contract_version()`, read from `contracts/openapi.yaml`)
 
 ### B16b
 
@@ -188,10 +207,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 The spec ([B16d](B16d/spec.md)) takes B16c's plan §4 (the rename, support's revoke) and the rest of B16c's criteria
 4, 5, 6 and 8.
 
-### B13f
+- [ ] Read B16d's spec against what B16a built: its Gates' "0.13.5 changes `app/entrypoints/api.py`'s version
+  string" no longer holds (B16a reads the version from the contract, so a bump changes no perf path; perf only if a
+  perf-path file changes, as `make gate` says); Read first names 0.13.4 (now 0.13.5); the revoke
+  `/admin/users/{userId}/sessions/revoke` sits beside B16a's `app/modules/admin/users_router.py` (the search, the
+  test credit) as well as `support_router.py` — B16a's close — B16d's scope
 
-The spec ([B13f](B13f/spec.md)) takes B13e's Follow-up 1 (criteria 3 and 4, D2 = B and D4 = B). These rows, all
-`tools/selection.py`, go to its plan gate.
+### tools/selection.py (no task yet: the next task that changes it)
 
 - [ ] A finer fallback rule for `pyproject.toml` (a `[tool.*]` table that isn't pytest's runs no slow test), if
   shared ground stays common: five of the last nine merges touched `tests/conftest.py` or `pyproject.toml`, and so
@@ -203,11 +225,22 @@ The spec ([B13f](B13f/spec.md)) takes B13e's Follow-up 1 (criteria 3 and 4, D2 =
   block's statement is unread; `LEFT JOIN {t}` and `WHERE … FROM {t}` fragments aren't read as SQL; none in the
   tree today — B13e report Follow-ups 3 — the table rule's SQL reading
 - [ ] Method-level reach for a class: `ApiRig` is one symbol, so any `tests/_api.py` name reaches ~1,389 slow tests
-  (the `api` fixture alone 404) — B13e report Follow-ups 2 — only if B16a's or B19's gate shows a `tests/_api.py`
-  change at near-full reach (B16c changed no `tests/_api.py`)
+  (the `api` fixture alone 404) — B13e report Follow-ups 2 — only if B19's gate shows a `tests/_api.py` change at
+  near-full reach (B16c and B16a changed no `tests/_api.py`; B16a's 1,936 of 2,133 slow tests came from the routes
+  rule: every test that logs in or makes a drop through `tests/_api.py` names an `auth`, `admin`, `users` or
+  `wallet` route, B16a report "Gates")
 - [ ] The walk's named gaps (the docstring's "Not seen"): `setattr` on another module (`tests/_deadlines.py`'s
   wraps, only under `DROP_MEASURE_DEADLINES=1`), names through computed strings or `getattr`, a pytest hook inside
   a conditional block; none misses a test today — B13e report Follow-ups 4 — when one does
+- [ ] `known_tables` keeps a table an upgrade drops and a renamed table's old name, so
+  `tests/meta/test_data_tables.py` fails loudly (never a miss) — B13f review n2 — when the first drop or rename
+  lands
+- [ ] `_with_constants`' scoping is looser than Python's (class attributes, comprehension names, `with/except
+  … as`, `:=`, a function-level import); never narrower than main — B13f review n1 — the table rule
+- [ ] `tests/_claims.py` `counts` names its tables through `*tables` and a default tuple, which the helper
+  rule can't read (older than B13f) — B13f report Follow-ups — with the walk's named gaps
+- [ ] `table_owners` reads "on <table>" in a string that isn't SQL (the old :128 kind) as SQL, so prose makes
+  its file an owner; over-reach only — B13f report Follow-ups — the table rule's SQL reading
 
 ### B19
 
@@ -341,9 +374,17 @@ The spec ([B13f](B13f/spec.md)) takes B13e's Follow-up 1 (criteria 3 and 4, D2 =
   says DRAFT or whose Gates section is still a placeholder counts as in progress — B13d's close, B13e report
   Follow-ups 5 (/pm) — `tools/board.py`, with the next task that changes it
 - [ ] Seal the sign-up token's number: AES-GCM with a key derived from the token (HKDF, no new secret), a `bytea`
-  column on `signup_tokens` (migration 0015), so the table holds no plain number while a token lives (≤ 15 min,
+  column on `signup_tokens` (a new migration), so the table holds no plain number while a token lives (≤ 15 min,
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
 - [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
   skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
-- [ ] Six specs' Gates still say `make verify` (B16a, B16b, B19, B20, B25, B26): read as `make gate` (B13b; the
-  full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's scope
+- [ ] Five specs' Gates still say `make verify` (B16b, B19, B20, B25, B26; B16a's reworded at its plan): read as
+  `make gate` (B13b; the full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 —
+  each task's scope
+- [ ] `contract_version()` lives in `app/entrypoints/api.py` (`:137`), an HTTP-stack perf path, so a change to the
+  reader alone runs the 6 HTTP perf tests; a module outside the perf paths would not — B16a concurrency-clock NIT
+  (left) — the next task that changes `api.py`
+- [ ] Sign-up's credit on a new wallet runs two redundant statements (`credit()` left as it is; not a perf path);
+  the cap race in `tests/concurrency/test_admin_credit_races.py` has its `FOR UPDATE` step woken by one commit rather
+  than held — B16a concurrency-clock NITs (left) — the next task that changes `signup.py`'s credit or
+  `wallet.credit` (B12c, if it does)

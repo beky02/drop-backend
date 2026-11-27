@@ -18,15 +18,20 @@ The process's own resources sample it every `API_CLOCK_SYNC_S` on one pooled con
 injected resources don't unless they ask (`sample_clock`), so tests that count statements see no stray query.
 CORS (Starlette's middleware) runs only with a `CORS_ORIGINS` allowlist, inside the response headers and
 outside the guards, so every problem answer is readable cross-origin.
+
+B16a: the API's version is the contract's `info.version`, read from `contracts/openapi.yaml` (the image ships
+it) at the first `create_app`, so a contract bump never edits this file.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
 from fastapi import APIRouter, FastAPI
@@ -44,6 +49,7 @@ from app.adapters.telebirr import build_telebirr
 from app.modules.admin.claims_router import router as admin_claims_router
 from app.modules.admin.router import router as admin_router
 from app.modules.admin.support_router import router as admin_support_router
+from app.modules.admin.users_router import router as admin_users_router
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
 from app.modules.auth.router import router as auth_router
 from app.modules.bids.router import router as bids_router
@@ -95,6 +101,42 @@ CORS_REQUEST_HEADERS: Final = ("Authorization", "Content-Type", "Idempotency-Key
 CORS_EXPOSED_HEADERS: Final = ("Retry-After", "X-Server-Time")
 CORS_MAX_AGE_S: Final = 600
 CLOCK_SYNC_TASK: Final = "api-clock-sync"
+CONTRACT_PATH: Final = Path(__file__).resolve().parents[2] / "contracts" / "openapi.yaml"
+_SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+
+def read_contract_version(text: str) -> str:
+    """`info.version` of the contract's text: the `version:` key directly under the top-level `info:` block
+    (its first child's indent), never one nested deeper or in another block. A line scan, not a YAML load, so
+    `create_app` stays cheap; comment lines and a comment after `info:` are skipped. No such key, or one that
+    isn't `x.y.z` → ValueError."""
+    lines = iter(text.splitlines())
+    for line in lines:
+        if line.split("#", 1)[0].rstrip() == "info:":
+            break
+    else:
+        raise ValueError("the contract has no top-level info block")
+    indent: str | None = None
+    for line in lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        lead = line[: len(line) - len(line.lstrip(" "))]
+        if not lead:
+            break  # the next top-level key: the info block ended
+        if indent is None:
+            indent = lead
+        if lead == indent and line.lstrip(" ").startswith("version:"):
+            value = line.split(":", 1)[1].strip().strip("'\"")
+            if _SEMVER.fullmatch(value) is None:
+                raise ValueError("the contract's info.version is not x.y.z")
+            return value
+    raise ValueError("the contract's info block has no version")
+
+
+@functools.cache
+def contract_version(path: Path = CONTRACT_PATH) -> str:
+    """The contract's `info.version` (B16a), read once per process."""
+    return read_contract_version(path.read_text(encoding="utf-8"))
 
 
 def _cache_headers(scope: Scope, status: int) -> list[tuple[bytes, bytes]]:
@@ -375,6 +417,7 @@ MODULE_ROUTERS: tuple[APIRouter, ...] = (
     admin_router,
     admin_claims_router,  # B10
     admin_support_router,  # B11
+    admin_users_router,  # B16a
     reports_router,  # B11
 )
 
@@ -470,7 +513,7 @@ def create_app(
 
     app = FastAPI(
         title="DROP API",
-        version="0.13.4",
+        version=contract_version(),
         docs_url="/docs" if settings.drop_env != "production" else None,
         redoc_url=None,
         openapi_url="/openapi.json" if settings.drop_env != "production" else None,

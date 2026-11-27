@@ -40,7 +40,8 @@ own response, the SMS / push port). `alert_audience(...)`: keyset of ACTIVE, con
 (`users_msisdn_uq`), `telebirr_open_id` and `display_name` are nullable (an account made by phone has neither),
 handles are unique ignoring case (`users_handle_lower_uq`), `locale` defaults to `en` (O8), and
 `handle_changed_at` waits for B16d's rename. `account_for_msisdn` gives the phone login the account holding a
-number. `upsert_from_telebirr` matches on the open id only, never on the number, and answers 403 `FORBIDDEN`
+number; B16a's `lookup_by_msisdn` gives the admin user search its id, handle, status and creation time (no
+number, name or birth date). `upsert_from_telebirr` matches on the open id only, never on the number, and answers 403 `FORBIDDEN`
 (nothing written) when telebirr's number belongs to another account, new or changed. `display_name` can be NULL
 from here on (B16c handles it, below).
 `users_msisdn_uq` makes `msisdn` a key column: an `update_kyc` that changes a number takes a `FOR UPDATE` row

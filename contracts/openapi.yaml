@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.4
+  version: 0.13.5
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -131,7 +131,7 @@ info:
       (`POST /auth/otp/request` per number and client network, per number, per client IP and per IPv6 site;
       `POST /auth/otp/verify` per client IP, per IPv6 site and per number and network; `POST /auth/logout` per
       client IP; `POST /auth/signup` per client IP;
-      `GET /handles/*` per client IP and per sign-up token or user; B16a:
+      `GET /handles/*` per client IP and per sign-up token or user;
       `POST /admin/users/search` per admin), `POST /auth/refresh` (per session;
       unknown tokens per client IP; a reused token is never limited, so reuse detection always answers),
       `/me/*` writes (per user), joining/leaving a drop (per user), `POST /wallet/topups` (per user, and at most 5 new
@@ -153,7 +153,7 @@ info:
       doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`). Roles: create and
       publish = ADMIN, OPS; pause, resume and cancel = ADMIN, OPS, always two different admins (one requests, another
       approves); postpone = ADMIN, OPS, also two different admins (B25); list = ADMIN, OPS, FINANCE,
-      COMPLIANCE; SUPPORT has no drop routes. Users (B16d, B16a): revoking a user's sessions = SUPPORT, OPS; user
+      COMPLIANCE; SUPPORT has no drop routes. Users: revoking a user's sessions (B16d) = SUPPORT, OPS; user
       search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per drop and
       the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
       COMPLIANCE. Support cases = SUPPORT, OPS. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
@@ -517,14 +517,16 @@ paths:
 
   /auth/signup:
     post:
-      x-pending: [{ task: B16a, change: "the demo credit, where demo money is allowed, in the sign-up transaction" }]
       tags: [auth]
       summary: Create the account of a verified number (A4 new account)
       description: >-
         Takes the sign-up token from `POST /auth/otp/verify`. Creates the account and records the consent to
         `consentVersion` (it must be `GET /config` `consent.currentVersion`) in one transaction: the session it
-        returns has `consentRequired: false`. A new account's balance is 0 until B16a adds the demo credit (where
-        demo money is allowed) to this transaction. `handle`
+        returns has `consentRequired: false`. **Demo money** (0.13.5): where demo money is allowed (`GET /config`
+        `money.demo`: every deployment but production), the same transaction credits the new account demo money (a
+        `TEST_CREDIT` entry, "Demo money" in the history), once per account; a replay credits nothing again. The
+        amount is a server setting: ETB 1,000 by default, which is the balance cap. In production a new account
+        starts at 0. `handle`
         follows `GET /config` `handle` (3–16 Ethiopic or Latin letters, one script per name, digits and `_`, starting
         with a letter; at most 5 digits in all; not on the blocked list) and is unique ignoring case. `isAdult`:
         the 18+ tick (an account is for adults only). No name is asked here: the prize claim asks for one. **A
@@ -573,8 +575,9 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "409":
           description: >-
-            HANDLE_TAKEN (another account has it, ignoring case; `GET /handles/suggest` offers some). The token stays
-            usable
+            HANDLE_TAKEN (another account has it, ignoring case; `GET /handles/suggest` offers some) | FLAG_OFF (this
+            deployment's database refuses demo money: a misconfiguration the server refuses at start-up; nothing is
+            made). The token stays usable
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -2826,8 +2829,6 @@ paths:
 
   /admin/users/search:
     post:
-      x-implemented: false
-      x-task: B16a
       tags: [admin]
       summary: Find a user by phone number (support, demo credit)
       description: >-
@@ -2888,15 +2889,14 @@ paths:
     parameters:
       - { $ref: "#/components/parameters/UserId" }
     post:
-      x-implemented: false
-      x-task: B16a
       tags: [admin]
       summary: Add demo money to a user's balance (not where test credit is refused)
       description: >-
         Roles OPS, FINANCE; one admin; audited. A `TEST_CREDIT` ledger entry ("Demo money"). Refused where test
         credit isn't allowed (the database refuses it in production: 409 FLAG_OFF). Over the balance cap → 409
-        BALANCE_CAP, nothing credited. `reason` goes into the audit log: no personal data (422). A retry with the
-        same Idempotency-Key returns the stored response.
+        BALANCE_CAP, nothing credited: an account fresh from sign-up holds ETB 1,000 by default, the cap, until it
+        spends. `reason` goes into the audit log: no personal data (422). A retry with the same Idempotency-Key
+        returns the stored response.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:

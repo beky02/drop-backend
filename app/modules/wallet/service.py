@@ -27,6 +27,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any, Final
 
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.money import BALANCE_CAP_SANTIM, BALANCE_HARD_CEILING_SANTIM, Santim, require_int
@@ -489,6 +490,26 @@ async def credit(
         idem_key=idem_key,
         reverses=reverses,
     )
+
+
+async def demo_credit(
+    conn: AsyncConnection, user_id: uuid.UUID, amount: Santim, *, ref_id: uuid.UUID, idem_key: str
+) -> LedgerEntry:
+    """Demo money (B16a, ADR-018 Decision 7): a `TEST_CREDIT` (ref `TEST`), "Demo money" in the history, under
+    the ETB 1,000 cap (`BALANCE_CAP`, 409). Idempotent on `idem_key`, which the caller derives on the server:
+    sign-up's `signup:demo-credit` (ref the user: once per account), an admin's `test-credit:<ref>` (a fresh
+    ref; the admin's Idempotency-Key store makes it once per key).
+
+    The database refuses `TEST_CREDIT` outside dev, test and staging (0001's guard, fail closed). That refusal
+    is 409 `FLAG_OFF`, with the transaction aborted, so nothing of the caller's transaction can commit.
+    Callers check `Settings.demo_money` first: a refusal here means the database and `DROP_ENV` disagree,
+    which start-up refuses (`assert_deployment_env`)."""
+    try:
+        return await credit(conn, user_id, amount, LedgerType.TEST_CREDIT, RefType.TEST, ref_id, idem_key)
+    except DBAPIError as exc:
+        if repo.is_demo_money_refusal(exc):
+            raise ProblemError(ErrorCode.FLAG_OFF, 409, "demo money isn't allowed here") from None
+        raise
 
 
 # Refunds of a spend: the debit types `spend()` books, and the refund type that gives each back (B07).

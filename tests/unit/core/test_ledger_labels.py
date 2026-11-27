@@ -42,6 +42,13 @@ def test_without_the_parts() -> None:
     assert ledger_label("TOPUP_CREDIT", "en", bid_number=2, product="x") == "Top-up from telebirr"
 
 
+def test_test_credit_is_demo_money() -> None:
+    """B16a: TEST_CREDIT is the demo money sign-up and admins credit (the spec's label)."""
+    assert ledger_label("TEST_CREDIT", "en") == "Demo money"
+    assert ledger_label("TEST_CREDIT", "om") == "Demo money"
+    assert ledger_label("TEST_CREDIT", "en", bid_number=2, product="x") == "Demo money"
+
+
 def test_unknown_type_refused() -> None:
     with pytest.raises(ValueError):
         ledger_label("MYSTERY", "en")

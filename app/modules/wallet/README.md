@@ -49,6 +49,11 @@ Rules:
 - Each entry carries `wallet_version` (1, 2, 3 … per user = `wallets.version` after it): the ledger order,
   independent of the wall clock.
 - `TEST_CREDIT` is rejected by a DB trigger unless `deployment.env` is dev/test/staging (plan K6).
+- **B16a `demo_credit(conn, user, amount, ref_id=…, idem_key=…)`**: demo money, the one way a `TEST_CREDIT` goes
+  in outside tests and the seed (ref `TEST`, capped). Sign-up books `signup:demo-credit` (ref the user: once per
+  account), the admin test credit `test-credit:<fresh ref>`. The guard's refusal (`repo.is_demo_money_refusal`:
+  `check_violation` with the guard's own message) is 409 `FLAG_OFF`, the transaction aborted; callers check
+  `Settings.demo_money` first.
 - Every `BID_DEBIT` must have exactly one bid; `modules/invariants` checks this and the rest nightly.
 - `registrations.spent_santim` holds **bid fees only**; the contract's `spentSantim` is
   `entry_fee_santim + spent_santim`.

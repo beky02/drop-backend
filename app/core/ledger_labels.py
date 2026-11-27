@@ -16,7 +16,7 @@ _EN: Final[dict[str, str]] = {
     "DROP_CANCEL_REFUND": "Refund for bid",
     "DISPUTE_REFUND": "Refund after your report",
     "ADMIN_ADJUSTMENT": "Balance correction",
-    "TEST_CREDIT": "Test credit",
+    "TEST_CREDIT": "Demo money",  # B16a: the demo money of sign-up and the admin test credit
 }
 _AM: Final[dict[str, str]] = {
     "TOPUP_CREDIT": "ከቴሌብር የተሞላ",

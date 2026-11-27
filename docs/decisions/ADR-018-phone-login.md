@@ -2,8 +2,8 @@
 
 Nov 26, 2026 · B17a (V2 joint plan O8, O9, O10, O11, O34, O35, P4; the owner, 25 Nov 2026; B17 plan D4) · Status:
 accepted, built by B16 (the code: done, 0.13.3, see "As built"), B16c (sign-up and the handles: done, 0.13.4),
-B16d (the rename and support's revoke), B16a (demo money) and B16b (the AfroMessage adapter); each updates it as
-it builds
+B16a (demo money: done, 0.13.5), B16d (the rename and support's revoke) and B16b (the AfroMessage adapter); each
+updates it as it builds
 
 ## Context
 Today the only way in is a telebirr auth code (TDD §2.1 "Login (no OTP, no password)"; PRD §1.1 replaced v1's
@@ -152,11 +152,13 @@ handle** in all (O13's "no run of 6+ digits" let a number split by `_` through: 
   the account (the token's number, the handle, `locale`, `smsReminders`, the consent at `consentVersion`, which
   must be the current one, checked after the replay; no name, no open id, KYC 0), the session, the token used
   with its number dropped (`signup_tokens.msisdn` NULL), the number's other live tokens voided with their
-  numbers (`SKIP LOCKED`), and the audit rows `user.consent_accepted` (as `POST /me/consent` writes it) and
+  numbers (`SKIP LOCKED`; a token skipped there, held by another sign-up or a verify replay, or one a verify
+  mints at that moment, which can't see the uncommitted account, keeps its number until the sweep deletes it
+  at expiry, and can only answer 400: B16a security-privacy NIT 5, the sealing row covers it), and the audit rows `user.consent_accepted` (as `POST /me/consent` writes it) and
   `user.signed_up`, last. A taken handle (either unique index, any case) is 409 and rolls everything back, so
   the token stays usable. The number already holding an account (a telebirr login, or another live token of
   the same number) is 400 `SIGNUP_TOKEN_INVALID`, never 500. B16a's demo credit goes into this transaction,
-  before the audit rows. **Sealing the number into the token: not done.** The plain number sits in a table only
+  before the audit rows (see "As built", B16a). **Sealing the number into the token: not done.** The plain number sits in a table only
   `drop_app` reads, goes NULL at use or void and the row is deleted at expiry (by the worker's sweep), while
   every account's number is in `users.msisdn` in plain anyway; sealing would protect only numbers that
   verified and never signed up, against a dump, the WAL and backups (so `hashing.py`'s "a dump alone gives
@@ -191,3 +193,37 @@ handle** in all (O13's "no run of 6+ digits" let a number split by `_` through: 
   (the claim view shows `recipientName: null`, and confirming a claim answers 422 until B23 asks for the name),
   and `notification_contacts` a None open id (a PUSH notice to it is skipped `NO_CHANNEL`). Before, both wrote
   the text "None".
+
+## As built · 27 Nov 2026 (B16a, contract 0.13.5): demo money
+The owner approved one task (no split) at its plan gate (27 Nov 2026), and confirmed that a fresh account sits at
+the ETB 1,000 cap (O11), so an admin credit to it is 409 `BALANCE_CAP` until it spends.
+- **4 and 7, the sign-up credit** (`app/modules/auth/signup.py`, `_create`): after the other tokens are voided
+  and before the audit rows, `wallet.demo_credit` books `Settings.signup_credit_santim` as a `TEST_CREDIT`
+  (ledger key `signup:demo-credit`, ref `TEST` = the user id), so it is once per account by
+  `UNIQUE (user_id, idempotency_key)`; a replay never reaches it. `SIGNUP_TEST_CREDIT_SANTIM` defaults to
+  100,000 (ETB 1,000, the cap), 0 turns it off, and the config refuses anything above the cap (every sign-up
+  would be 409 `BALANCE_CAP`). Lock order: … the number's other tokens → the new account's `wallets` row
+  (inserted, then `FOR UPDATE`; nobody else can hold it) → `ledger_entries` → `audit_log`; `user.signed_up`
+  records `demoCreditSantim` (0: none). No migration.
+- **7, where demo money is allowed:** `Settings.demo_money` (dev, test, staging; `GET /config` `money.demo`
+  reads it too). Production decides on it before any insert: sign-up credits nothing and answers as before (no
+  error); the admin credit is 409 `FLAG_OFF`. 0001's guard stays the backstop (fail closed, `deployment.env`):
+  `wallet.demo_credit` turns its refusal (`check_violation` with the guard's own message; other triggers' keep
+  their 500) into 409 `FLAG_OFF`, so a database that disagrees with `DROP_ENV` (start-up refuses that) makes a
+  sign-up fail whole: no account, the token still live. **Not chosen:** a savepoint that signs up without the
+  credit (two round trips on every sign-up, for a case start-up refuses, and it would hide a misconfigured
+  database).
+- **The admin routes** (`app/modules/admin/users_router.py`): OPS and FINANCE, one admin. **Search**
+  `{phone, reason}`: the number in the body in any form the login takes (422 `PHONE_INVALID`), limited per admin
+  (`RATE_LIMIT_ADMIN_SEARCH_*`, 30 per 10 minutes, keyed on the admin), audited `user.searched` with the reason
+  and the match's id (or none), never the number; 200 `{user}` or `user: null`. **Test credit**
+  `{amountSantim, reason}` + Idempotency-Key: the admin's key (`lock_key`, `replay`), the account (404), then
+  `wallet.demo_credit` under a fresh server key (`test-credit:<ref>`), the stored answer and the audit row
+  `user.test_credited` last. Both reasons are checked for personal data (`admin.schemas.audited_reason`).
+- **"Demo money"** is `TEST_CREDIT`'s history label in English and Afaan Oromo (`core.ledger_labels`); the
+  Amharic stays "የሙከራ ገንዘብ" for the copy review.
+- **`make test-credit PHONE=… AMOUNT=…`** (`tools/demo_credit.py`, dev and test only): a dev OPS token, the
+  search, then the credit, through the admin API; it prints the user id, the handle and the balance, never the
+  number.
+- **The contract version** is read from `contracts/openapi.yaml`'s `info.version` (`api.contract_version`), so
+  a contract bump no longer edits `app/entrypoints/api.py` (B16c concurrency-clock MINOR 5).
