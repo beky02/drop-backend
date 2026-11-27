@@ -4,8 +4,19 @@
 Patch bump. B19b, part 2 of B19's split (the owner, 27 Nov 2026): **the result's V2 fields and the bid log's order**
 are served, as 0.13.0 described them. `DropResult` gains seven fields, all now **required** (nullable where they can
 be absent); the bid log reads newest first. No `ErrorCode`, golden CSV or WS change. **Frontend:** sync 0.13.9:
-the generated marks table (`implemented.gen.ts`) loses the two parameters and the seven `DropResult` properties; no
-B19b mark is left.
+- the generated marks table (`implemented.gen.ts`) loses the two parameters and the seven `DropResult` properties;
+  no B19b mark is left. So `packages/api/src/implemented.test.ts`'s marked-query case
+  (`GET /drops/{dropId}/bids?order`) needs another marked parameter (e.g. `GET /wallet/ledger?group`, B24);
+- every `DropResult` mock (`packages/api/src/mocks/areas/drops/fixtures.ts`, `noWinner` included) needs all seven
+  fields, `winnerPhoneMask: null` included, or the typed fixtures and `mocks/contract.test.ts`'s `required` check
+  fail;
+- the bids mock (`mocks/areas/bids/handlers.ts`) should serve `order=desc`, `beforeSeq` and the mix 422s below.
+
+**Retires** (once the server answers 0.13.9): tolerating the seven fields' absence; F10b's "the day's hash can't be
+shown" for a cancelled drop (`fairness-view.ts`'s `dayOf`: use `endedAt`); never sending `order` / `beforeSeq`.
+
+**Deploy order:** server first. A server older than 0.13.9 silently ignores `order=desc` and `beforeSeq` (an unknown
+query parameter) and answers oldest first, so read newest first only once the server answers 0.13.9.
 
 - **Frontend (mini-app):**
   - **`GET /drops/{dropId}/result`** always sends (each one required):
@@ -15,7 +26,8 @@ B19b mark is left.
       Its Africa/Addis_Ababa day is the daily root that holds `finalHash`, and it equals that root's
       `drops[].endedAt` for the drop (request 017: a cancelled drop's day hash can now be shown).
     - `winningBid {seq, handle, acceptedAt}`: the last bid, which won (`seq` = `totalBids`; `handle` as hashed with
-      the bid, = `winnerHandle`, so a later rename doesn't change it); null without a winner.
+      the bid, = `DropResult.winnerHandle`, so a later rename doesn't change it; `DropSummary.winnerHandle` shows the
+      current handle since 0.13.8); null without a winner.
     - `bidderCount`: distinct bidders (accounts with at least one accepted bid); 0 without bids.
     - `winnerBidsUsed` (1–10) and `winnerSpentSantim` (entry fee + bid fees, the winner's own `mine.spentSantim`,
       before any refund: a later dispute refund isn't subtracted): null without a winner (NO_WINNER, CANCELLED,
@@ -25,9 +37,12 @@ B19b mark is left.
   - **`GET /drops/{dropId}/bids?order=desc`**: newest first, `beforeSeq` (exclusive) to page on with the last
     item's `seq`; omit `beforeSeq` for the newest page. A page shorter than `limit` reached the first bid.
     **422 `VALIDATION`** (with `errors[].loc` naming the parameter) for any `afterSeq` with `order=desc` (even
-    `afterSeq=0`), for `beforeSeq` without `order=desc` (absent or `asc`), for an `order` other than `asc` / `desc`
+    `afterSeq=0`: `afterSeq`'s `default: 0` is for `order=asc`, so a client that fills in defaults must not send it
+    with `desc`), for `beforeSeq` without `order=desc` (absent or `asc`), for an `order` other than `asc` / `desc`
     and for `beforeSeq` below 1. `order=asc` (the default) is unchanged.
-- **Frontend (admin):** nothing changes.
+- **Frontend (admin):** nothing changes. `DropResult.endedAt` is not `AdminDropReport.endedAt`: the public one is
+  null for POSTPONED and for a drop cancelled before its start (no chain, so no daily root), where the report's is
+  set.
 - Unchanged: every money, bid and join rule; the log's rows and hashes; `winnerHandle`, `closedAt`, `totalBids`,
   `finalHash`, `mine` and `refundedSantim`.
 

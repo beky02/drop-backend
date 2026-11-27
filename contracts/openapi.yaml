@@ -1409,8 +1409,9 @@ paths:
         newest page), in descending `seq` order, paged on with the last item's `seq` as the next `beforeSeq`. Don't
         mix them: any `afterSeq` with `order=desc` (even 0), or `beforeSeq` without `order=desc`, is 422. Fewer than
         `limit` items means the log ends there for now (oldest first: a LIVE drop gets more; newest first: the first
-        bid was reached). A LIVE drop's newest-first pages have no gaps (a later bid only adds a newer seq). Each bid carries what its hash covers
-        (`handle` as hashed, `bidNumber`, `acceptedAt`), its `prevHash` and its `hash`: the rows of
+        bid was reached). A LIVE drop's newest-first pages have no gaps (a later bid only adds a newer seq). Each bid
+        carries what its hash covers (`handle` as hashed, `bidNumber`, `acceptedAt`), its `prevHash` and its `hash`:
+        the rows of
         `GET /public/drops/{dropId}/log.csv` (TDD §8.1). Any published drop: a SCHEDULED or POSTPONED drop has no
         bids. `phoneMask` follows the bidder's current choice (null unless they opted in).
       x-pending: [{ task: B21, change: "while LIVE/PAUSED: 401 without a session, 403 NOT_REGISTERED without a registration; security becomes an optional bearer" }]
@@ -1418,7 +1419,9 @@ paths:
       parameters:
         - name: afterSeq
           in: query
-          description: Oldest first only (exclusive); not with `order=desc`
+          description: >-
+            Oldest first only (exclusive). The default is for `order=asc`: never send `afterSeq` with `order=desc`
+            (even 0, 422)
           schema: { type: integer, minimum: 0, maximum: 9223372036854775807, default: 0 }
         - name: limit
           in: query
@@ -3638,7 +3641,11 @@ components:
           additionalProperties: false
           properties:
             seq: { type: integer, minimum: 1, description: "The drop's last bid: `totalBids`" }
-            handle: { type: string, description: "The handle hashed with the bid (as `winnerHandle` and the bid log)" }
+            handle:
+              type: string
+              description: >-
+                The handle hashed with the bid, as `DropResult.winnerHandle` and the bid log (a later rename doesn't
+                change it; `DropSummary.winnerHandle` shows the current handle since 0.13.8)
             acceptedAt: { type: string, format: date-time, description: Server (database) time the bid was decided }
         bidderCount:
           type: integer
