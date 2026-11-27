@@ -96,9 +96,12 @@ Run before the gate, on `6c5ba1e`–`771382f` (read-only; no slow test run durin
    `drop.cancelled` audit row for a cancelled drop that had started: no migration) and the bid log's `order` /
    `beforeSeq`. Its marks carry `x-task: B19b`. It changes `modules/public_log` with no perf path, so BACKLOG §3's
    B13b row ("widen the perf paths to the bid transaction's code") is due before it.
-2. **drop-frontend:** sync 0.13.7, paired with this deploy (the CHANGELOG's deploy order); its V14 answer on an
-   admin product route (asked 27 Nov; none yet) decides whether a B19c is written. Also ask whether the console
-   wants `code` on `AdminDropRow` (contract-keeper NIT 6).
+2. **drop-frontend:** sync 0.13.7, paired with this deploy (the CHANGELOG's deploy order). Its answer on an admin
+   product route (27 Nov 2026, its PM session): **not now**. V14 (its F11) waits until after F36, the V2
+   acceptance pass; whether the console makes products (a product library, an evidence upload) is the owner's
+   call at F11's scope, and would come as a contract request then. So there is no B19c now. (It first read admin
+   create as taking the product fields inline, from my question's wording; corrected with it: `productId` only,
+   the owner's D5.) At F11's scope, ask whether the console wants `code` on `AdminDropRow` (contract-keeper NIT 6).
 3. **Staging:** `SHARE_URL_TEMPLATE` must change from `…/drop?id={drop_id}` to `…/drop?code={code}` with this
    deploy, or the API refuses to start.
 4. Span attributes (`http.target`, `url.path`) keep a typed by-code path unredacted (`app/shared/observability.py`
@@ -107,7 +110,7 @@ Run before the gate, on `6c5ba1e`–`771382f` (read-only; no slow test run durin
 5. B22 / B23 plans: their `MyDropRow.product.imageSmall` and `Winner.imageSmall/imageMedium` are required and
    nullable (0.13.0), where `Product` and `DropSummary.product` leave a missing size out: align or say so
    (contract-keeper NIT 5).
-6. Before an admin product route (B19c): a CDN host allowlist for the image URLs (security NIT 2).
+6. Before any admin product route (F11's scope): a CDN host allowlist for the image URLs (security NIT 2).
 
 ## Board changes for the merge
 For /pm to fold in (B16d keeps the board files in this parallel run):
@@ -115,13 +118,21 @@ For /pm to fold in (B16d keeps the board files in this parallel run):
   next on M2's line (B19 → B26 → B20 → B21); B20, B22, B24 and B25 need B19a only, B23 needs B19b.
 - **BACKLOG §4 "### B19":** "012: imageSmall / imageMedium" done (B19a); "`/drops/by-code/{code}` joins the
   anonymous cacheable reads … errors `no-store`" done (B19a); "017, part: `endedAt`" → B19b; "An admin product
-  route if V14 needs …" stays open as B19c, waiting on drop-frontend's answer (asked 27 Nov 2026).
+  route if V14 needs …" closed: drop-frontend, 27 Nov 2026, not before its F11 scope (after F36); a contract
+  request then if the owner wants products made from the console.
 - **BACKLOG §4:** "Five specs' Gates still say `make verify`": B19's read as `make gate` (B19a's spec says so);
   four left (B16b, B20, B25, B26). "`contract_version()` lives in `app/entrypoints/api.py`": done (B19a, moved
   to `app/shared/contract_version.py`).
-- **BACKLOG §3:** "B13d D2's cost … before B19's gate": the owner accepted it for 0015 (27 Nov 2026, "Yes, run
-  it"); the row stays for the next migration on a core table.
+- **BACKLOG §3, owed at the owner's word** ("We will make any make runs, let move to other processes", 27 Nov
+  2026, relayed by /pm and read as no long `make` runs): B19a's **`make gate`** (`DIFF=main..task/B19a`: 2,025 of
+  2,181 slow tests, ~30 min) and **`make perf AB=main`** on all 18 perf tests (~15–20 min + settle; base
+  `12a1bd2`, or main after B16d's merge), on AC power, alone on the machine. The perf run must quote
+  `test_bid_tx_p95_under_5ms_at_200_per_s` and `test_bid_http_p95_reported` (concurrency review MINOR 2: the bid
+  UPDATE's extra index entry and CHECK). B19a merged without them.
+- **BACKLOG §3:** "B13d D2's cost … before B19's gate": the owner accepted it for 0015 at the plan gate (27 Nov
+  2026, "Yes, run it"), then deferred the run (above); the row stays for the next migration on a core table.
 - **BACKLOG §2:** drop-frontend: sync 0.13.7 with the deploy order (Follow-ups 2).
-- **New rows:** Follow-ups 3 (staging's `SHARE_URL_TEMPLATE`), 4 (span attributes, B12a), 5 (B22/B23 size
-  convention), 6 (a CDN allowlist before B19c).
+- **New rows:** Follow-ups 3 (staging's `SHARE_URL_TEMPLATE`, and apply 0015 between drops: it refuses while one
+  is LIVE or PAUSED), 4 (span attributes, B12a), 5 (B22/B23 size convention), 6 (a CDN allowlist before any admin
+  product route).
 - Specs that name B19 as a dependency (B20, B21, B22, B23, B24, B25): B19a for all but B23 (B19b), so the board shows them waiting on the right part.

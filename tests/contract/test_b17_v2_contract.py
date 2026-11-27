@@ -334,12 +334,6 @@ def test_no_b16a_mark_left() -> None:
     assert "B16a" not in {mark.task for mark in all_marks()}
 
 
-def test_no_b19_mark_left() -> None:
-    """B19a (0.13.7) built the code and the catalogue, and retagged the results and the bid log's order
-    B19b: no mark names B19."""
-    assert "B19" not in {mark.task for mark in all_marks()}
-
-
 def test_deprecations_are_marked_deprecated(contract_full: Doc) -> None:
     for path in DEPRECATED:
         assert _find(contract_full, path).get("deprecated") is True, "/".join(path)
@@ -411,6 +405,12 @@ def _keys(node: Any, path: str = "") -> list[str]:
 def test_no_stray_keys(contract_full: Doc, ws_schema_full: Doc) -> None:
     """A comma inside a YAML flow mapping (`{ description: a, b }`) makes `b` a key: every key is a name."""
     assert _keys(contract_full) == [] and _keys(ws_schema_full) == []
+
+
+def test_no_b19_mark_left() -> None:
+    """B19a (0.13.7) built the code and the catalogue, and retagged the results and the bid log's order
+    B19b: no mark names B19."""
+    assert "B19" not in {mark.task for mark in all_marks()}
 
 
 def _changelog() -> str:
