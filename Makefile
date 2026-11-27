@@ -6,7 +6,7 @@ UV ?= uv
 # Python files changed vs HEAD plus untracked ones (used by check-changed / check).
 CHANGED_PY = $(shell { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -E '\.py$$' | grep -vE '^migrations/versions/' | sort -u | while read -r f; do [ -f "$$f" ] && echo "$$f"; done)
 
-.PHONY: help install dev up down keys admin-token flags-on flags-off check check-changed verify gate perf load chaos smoke-reconcile golden openapi migrate seed invariants board fmt clean
+.PHONY: help install dev up down keys admin-token test-credit flags-on flags-off check check-changed verify gate perf load chaos smoke-reconcile golden openapi migrate seed invariants board fmt clean
 
 help: ## list targets
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -26,6 +26,9 @@ keys: ## generate dev-only JWT, admin, merchant and telebirr-mock keys into tool
 ROLE ?= OPS
 admin-token: keys ## dev/test only: print an admin token (ROLE=ADMIN|OPS|FINANCE|SUPPORT|COMPLIANCE, default OPS)
 	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.admin_token --role $(ROLE)
+
+test-credit: ## dev/test only: add demo money (AMOUNT whole ETB) to the account holding PHONE, through the admin API (B16a)
+	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.demo_credit --phone "$(PHONE)" --amount-etb "$(AMOUNT)"
 
 flags-on: ## dev/test only: switch the three switchable flags ON as the migrator (ADR-009; FREE_TOKENS_ENABLED is locked OFF)
 	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.dev_flags on

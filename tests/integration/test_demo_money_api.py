@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.money import BALANCE_CAP_SANTIM
 from app.modules.auth import signup as signup_module
 from app.modules.auth.hashing import AuthHasher
+from app.shared.config import Settings
 from app.shared.errors import ErrorCode, ProblemError
 from tests._api import ApiRig, start_api, stop_api
 from tests._db import DbUrls
@@ -174,6 +175,14 @@ async def test_database_refusal_makes_no_account(api: ApiRig) -> None:
     assert resp.json()["code"] == "FLAG_OFF"
     assert await _user_id(api) is None and await _wallet_rows(api) == 0
     assert not await _token_used(api, token)
+
+
+async def test_signup_in_production_credits_nothing(api: ApiRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where demo money isn't allowed (`Settings.demo_money` false: production), no credit and no error."""
+    monkeypatch.setattr(Settings, "demo_money", property(lambda self: False))
+    resp = await signup(api, signup_body(await signup_token(api)))
+    assert resp.status_code == 201, resp.text
+    assert await _balance(api, resp.json()) == 0 and await _wallet_rows(api) == 0
 
 
 async def test_telebirr_login_gets_no_credit(api: ApiRig) -> None:
