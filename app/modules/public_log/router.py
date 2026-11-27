@@ -3,10 +3,11 @@
 
 Public reads in one REPEATABLE READ, READ ONLY snapshot each. The result takes an optional session (like
 `GET /drops`): with one it adds the caller's `mine` and `refundedSantim`; a header that doesn't verify is 401.
-The log routes ignore any Authorization header. `Cache-Control: no-store` comes from the app's middleware (the
-contract's rule; caching the immutable ones is B12's). The two log reads share a per-process cap
-(`PUBLIC_LOG_MAX_IN_FLIGHT`, over it 503): they never hold the pool connections bids need, and a CSV is built
-after its connection is released, in a thread (security review S1).
+The log routes ignore any Authorization header. The bid log reads oldest first (`afterSeq`) or newest first
+(`order=desc`, `beforeSeq`: B19b); mixing them is 422 before any connection is taken. `Cache-Control:
+no-store` comes from the app's middleware (the contract's rule; caching the immutable ones is B12's). The two
+log reads share a per-process cap (`PUBLIC_LOG_MAX_IN_FLIGHT`, over it 503): they never hold the pool
+connections bids need, and a CSV is built after its connection is released, in a thread (security review S1).
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import date
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -29,7 +30,7 @@ from app.shared.schemas import DropIdPath
 
 router = APIRouter(route_class=JsonRoute)
 
-SEQ_MAX: Final = 2**63 - 1  # bigint
+SEQ_MAX: Final = service.SEQ_MAX  # bigint
 _DATE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
@@ -40,15 +41,40 @@ def _cap(request: Request) -> InFlightCap:
     return cap
 
 
+def _mixed(name: str, msg: str) -> ProblemError:
+    return ProblemError(
+        ErrorCode.VALIDATION,
+        422,
+        msg,
+        errors=[{"loc": ["query", name], "msg": msg, "type": "page_order"}],
+    )
+
+
+def _newest_first(order: str, after_seq: int | None, before_seq: int | None) -> bool:
+    """B19b (plan D2): `afterSeq` pages oldest first, `beforeSeq` newest first; any mix is 422, even an
+    `afterSeq=0` sent with `order=desc` (a sent parameter is told from an absent one by its None default)."""
+    newest = order == "desc"
+    if newest and after_seq is not None:
+        raise _mixed("afterSeq", "afterSeq is for order=asc; page order=desc with beforeSeq")
+    if not newest and before_seq is not None:
+        raise _mixed("beforeSeq", "beforeSeq needs order=desc")
+    return newest
+
+
 @router.get("/drops/{dropId}/bids", tags=["bids", "public"])
 async def list_bids(
     request: Request,
     drop_id: DropIdPath,
-    after_seq: Annotated[int, Query(alias="afterSeq", ge=0, le=SEQ_MAX)] = 0,
+    after_seq: Annotated[int | None, Query(alias="afterSeq", ge=0, le=SEQ_MAX)] = None,
     limit: Annotated[int, Query(ge=1, le=service.PAGE_MAX)] = 100,
+    order: Annotated[Literal["asc", "desc"], Query()] = "asc",
+    before_seq: Annotated[int | None, Query(alias="beforeSeq", ge=1, le=SEQ_MAX)] = None,
 ) -> JSONResponse:
+    newest = _newest_first(order, after_seq, before_seq)
     async with _cap(request).slot(), snapshot(engine_of(request)) as conn:
-        items = await service.bids_page(conn, drop_id, after_seq, limit)
+        items = await service.bids_page(
+            conn, drop_id, after_seq or 0, limit, newest_first=newest, before_seq=before_seq
+        )
     return JSONResponse({"items": items})
 
 
