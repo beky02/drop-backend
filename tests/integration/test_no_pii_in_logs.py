@@ -694,8 +694,7 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
         str(signup_key),
         first["refreshToken"],
         made.json()["refreshToken"],
-        str(rename_key),
-    )
+    )  # B16e's key is stored as every /me write's is (idempotency_keys): only never logged
     for secret in plain:
         assert secret not in stored, f"a plain secret was stored: {secret[:6]}…"
     for spelling in _msisdn_spellings(new_number[1:]):  # B16c: a used token's row keeps no number

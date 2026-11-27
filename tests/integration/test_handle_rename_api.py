@@ -42,7 +42,14 @@ async def _rename(
 
 
 async def _bidder(rig: ApiRig, drop: uuid.UUID | None = None) -> Bidder:
+    """A consented user whose handle follows O13 (letters only: `make_bidders`' hex suffix can hold more than
+    five digits, which the rule refuses before anything else)."""
     (bidder,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1, prefix="Renamer")
+    bidder.handle = "Ren_" + "".join(chr(ord("a") + int(c, 16)) for c in bidder.user_id.hex[-8:])
+    async with rig.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE users SET handle = :h WHERE id = :u"), {"h": bidder.handle, "u": bidder.user_id}
+        )
     return bidder
 
 
@@ -157,7 +164,7 @@ async def test_second_rename_within_30_days_then_after(api: ApiRig) -> None:
     later = await _rename(api, bidder, "Kebede_9")
     assert later.status_code == 200, later.text
     after = await _user(api.engine, bidder.user_id)
-    assert after.handle == "Kebede_9" and after.handle_changed_at > aged + INTERVAL
+    assert after.handle == "Kebede_9" and after.handle_changed_at > changed_at  # the 30 days start again
 
 
 # ---------------------------------------------------------------- never while live
@@ -215,9 +222,10 @@ async def test_an_error_is_not_stored_under_the_key(api: ApiRig) -> None:
     bidder = await _bidder(api)
     key = uuid.uuid4()
     assert (await _rename(api, bidder, "Abebe_7", key)).status_code == 409
-    retried = await _rename(api, bidder, "Abebe_8", key)  # the 409 wasn't stored: the key decides again
-    assert retried.status_code == 422  # …but another body under one key is still refused
-    assert (await _rename(api, bidder, "Abebe_7", key)).status_code == 409
+    retried = await _rename(api, bidder, "Abebe_8", key)  # the 409 left nothing under the key: a new request
+    assert retried.status_code == 200, retried.text
+    again = await _rename(api, bidder, "Abebe_7", key)  # now the key holds the 200: another body is refused
+    assert (again.status_code, _code(again)) == (422, "VALIDATION"), again.text
 
 
 async def test_consent_gate_403(api: ApiRig) -> None:
