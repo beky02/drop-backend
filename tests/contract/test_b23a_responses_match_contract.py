@@ -1,4 +1,4 @@
-"""B23a (contract 0.13.11) vs `contracts/openapi.yaml` beyond path drift, as the B05 file does: every answer
+"""B23a (contract 0.13.10) vs `contracts/openapi.yaml` beyond path drift, as the B05 file does: every answer
 of `GET /winners` validates against the schema its status declares (200 with a mask and without, with sizes
 and without, an empty page, a search; 422; 503), problem codes are the listed ones, and the page size is the
 contract's."""

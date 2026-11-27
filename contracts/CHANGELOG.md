@@ -1,11 +1,11 @@
 # Contract changelog
 
-## 0.13.x (B23a) — 2026-11-27
+## 0.13.10 — 2026-11-27
 Patch bump. B23a, part a of B23's split (the project-lead's split, the owner's standing approval, 27 Nov 2026):
 **the Winners tab's list** (`GET /winners`) is served, as 0.13.0 described it, with a `503` it lacked (the
 operation answered 404 until now, so no client relied on its responses). `Winner` keeps its 14 required fields;
 its descriptions now say how each is read, and `code` gains `DropSummary.code`'s pattern. `deliveryPhotoUrl` is
-always null until B23c. No `ErrorCode`, golden CSV or WS change. **Frontend:** sync 0.13.11:
+always null until B23c. No `ErrorCode`, golden CSV or WS change. **Frontend:** sync 0.13.10:
 - the generated marks table (`implemented.gen.ts`) loses `GET /winners` and `Winner`, gains
   `Winner.deliveryPhotoUrl` (pending B23c), and retags every other B23 mark to its part (below). Four tests pin
   what changes:
@@ -15,17 +15,17 @@ always null until B23c. No `ErrorCode`, golden CSV or WS change. **Frontend:** s
   - `packages/api/src/mocks/areas/winners/operations.ts` declares errors `{422, 429}`: add `503: ["INTERNAL"]`, or
     `mocks/contract.test.ts`'s "exactly the ones the contract declares" fails;
   - `e2e/live-backend.smoke.ts` (F26a) expects the "Recent winners" region hidden against drop-backend: against a
-    0.13.11 server with a won drop it shows;
+    0.13.10 server with a won drop it shows;
 - the winners mock (`mocks/areas/winners/handlers.ts`) should match a code **exactly**, read leniently (as
   `GET /drops/by-code/{code}`: `dr-7k2q9`, `7K2Q9`; today it matches any part of a code), trim `q`, and serve the
   422s and the 503 below and `deliveryPhotoUrl: null`.
 
-**Retires** (once the server answers 0.13.11): the live-mode hiding of the winners sections (Home's "Recent
+**Retires** (once the server answers 0.13.10): the live-mode hiding of the winners sections (Home's "Recent
 winners", the smoke test above): `GET /winners` answers. (F04a's strip from `GET /drops?status=results` is already
 gone: F26a's Home reads `GET /winners`.)
 
 **Deploy order:** the server and the public ingress first. The reference ingress is deny-by-default (ADR-017):
-0.13.11's template routes `/v1/winners` (with the public log reads' per-address limit); an older ingress answers
+0.13.10's template routes `/v1/winners` (with the public log reads' per-address limit); an older ingress answers
 its own 404, as an older server does. Home's strip hides on a failed read; F31's Winners tab should treat a 404 as
 "not yet".
 

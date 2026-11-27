@@ -1,7 +1,7 @@
 # modules/public_log
 
 The public bid log, the drop result, the winners list and the daily roots (TDD §7.4, §8.1). **Task:** B11, B19b
-(the result's V2 fields, the log newest first; contract 0.13.9), B23a (`GET /winners`; contract 0.13.11) ·
+(the result's V2 fields, the log newest first; contract 0.13.9), B23a (`GET /winners`; contract 0.13.10) ·
 **Status:** done.
 Import `app.modules.public_log.interface` only. Owns `daily_roots` and `daily_root_drops` (migration 0012,
 append-only); reads `drops`, `bids`, `awards`, `registrations`, `audit_log` the way `modules/invariants` does (plan

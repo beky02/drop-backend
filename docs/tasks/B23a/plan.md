@@ -7,7 +7,8 @@ included.
 Branch `task/B23a` from main `ebcdb1c` (contract 0.13.9, migration head 0015), in worktree `b23a-0fb489`.
 Alongside: B26a (no hard stop, its own worktree; owns migration 0016, the golden files and contract 0.13.10, and
 merges first). Shared files with B26a: `contracts/openapi.yaml` (different sections), `info.version`,
-`contracts/CHANGELOG.md` (written as "0.13.x (B23a)" until B26a merges; B23a takes **0.13.11**), and
+`contracts/CHANGELOG.md` (written as "0.13.x (B23a)" until B26a merges; B23a takes **0.13.11**; **renumbered
+0.13.10** at /pm's word, 27 Nov 2026: B23a merges first, B26a takes 0.13.11 above it), and
 `tests/contract/test_b17_v2_contract.py` (B26a is told before it is edited). Scope brief: the project-lead's pick,
 relayed by /pm: B23a, M (~1.5–2 h + gates), no migration, no perf path.
 
@@ -67,7 +68,7 @@ Four fixed variants (with or without the cursor, with or without `q`), as `drops
 - **Authorization header:** ignored (`security: []`): no auth dependency, so a header that doesn't verify is
   still 200.
 
-### 1.2 The contract (0.13.11, patch)
+### 1.2 The contract (0.13.10, patch; planned as 0.13.11)
 - `GET /winners`: `x-implemented` / `x-task` removed; description: the order and ties, the cursor rule, `q`'s
   reading (name substring, exact code, never a phone), the handle as hashed with the bid; `503` (`Busy`: the public
   log's cap) added; `422` says "a malformed cursor, or a `q` that is empty after trimming or has a control
@@ -81,7 +82,7 @@ Four fixed variants (with or without the cursor, with or without `q`), as `drops
   `Claim.showDeliveryPhoto`, `publicPhotoUrl`), B23d (`recipientName`, `NAME_REQUIRED`, `NAME_LOCKED`,
   `Claim.nameEditable` / `detailsEditable` / `confirmedAt`, the claim's pending entry), B23e (the share page's two
   pending entries). No mark names B23 afterwards.
-- `info.version` 0.13.11; CHANGELOG entry (marks removed, marks moved, frontend sync notes, request 011 part).
+- `info.version` 0.13.10 (planned 0.13.11); CHANGELOG entry (marks removed, marks moved, frontend sync notes, request 011 part).
 - No `ErrorCode`, WS, golden CSV or migration change.
 
 ### 1.3 Files

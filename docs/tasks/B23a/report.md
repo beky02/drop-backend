@@ -28,12 +28,12 @@ parallel with B26a (handshake for every slow run). Plan auto-approved under **th
 - **Ingress** (`infra/deploy/nginx/templates/drop-public.conf.template`, its README): `location = /v1/winners` with
   the public log reads' per-address limit (`$drop_log_read_key`) and `error_log … emerg` (`?q=` is free text).
 - **Redaction** (`app/shared/redaction.py`): a `q=` query value is scrubbed like `code=` (logs, Sentry).
-- **Contract 0.13.11** (patch; CHANGELOG heading "0.13.x (B23a)" until the merge order is known). **Version rule:
-  `info.version` never goes backwards on main, so whichever of B23a and B26a merges first takes 0.13.10.** If B26a
-  merges first (the plan), only the heading becomes "0.13.11". If B23a merges first, change 0.13.11 → 0.13.10 in
-  `contracts/openapi.yaml:4`, the CHANGELOG heading and its "0.13.11" mentions, `app/modules/public_log/README.md`,
-  `tests/contract/test_b17_v2_contract.py` (three comments), `tests/contract/test_b23a_responses_match_contract.py`
-  (docstring) and this report; B26a then takes 0.13.11. `/winners` and
+- **Contract 0.13.10** (patch). Planned as 0.13.11 after B26a's 0.13.10; **renumbered 0.13.10** at /pm's word (27
+  Nov 2026) because B23a merges first and `info.version` never goes backwards on main. Changed in
+  `contracts/openapi.yaml:4`, the CHANGELOG heading (`## 0.13.10 — 2026-11-27`) and its mentions,
+  `app/modules/public_log/README.md`, `tests/contract/test_b17_v2_contract.py` (three comments),
+  `tests/contract/test_b23a_responses_match_contract.py` (docstring), the plan and this report. B26a takes 0.13.11
+  above it. `/winners` and
   `Winner` unmarked and described; the 503; `Winner.code`'s pattern; `Winner.deliveryPhotoUrl` pending B23c; the
   rate-limit list names `GET /winners`; **every other B23 mark retagged** B23b / B23c / B23d / B23e (the split, D1).
   No `ErrorCode`, WS, golden CSV or migration change.
@@ -134,7 +134,7 @@ delivery fields).
    (e.g. `parse_float` that raises). No task yet.
 5. **`DropResult`'s award join** (security NIT 3, optional): `_AWARD` lacks `b.user_id = a.winner_user_id`, as
    `/winners` now has. A broken row only. No task yet.
-6. **drop-frontend:** sync 0.13.11 (the CHANGELOG's four tests and the mock). Request 011's status: part, the list
+6. **drop-frontend:** sync 0.13.10 (the CHANGELOG's four tests and the mock). Request 011's status: part, the list
    (the photo B23c). 013 → B23e, 017's receipts → B23b. 022 stays proposed.
 
 ## Board changes for the merge
@@ -152,14 +152,14 @@ project-lead's close (read-only, 27 Nov 2026), with the reviews on `6c1aebb`.
   span and Sentry half (B12a), NIT 3's `_AWARD` half (B23c); money MINOR 1's repo-wide half (§4, no task yet)
 
 **BACKLOG §2, add:**
-- [ ] drop-frontend syncs contract 0.13.11 (0.13.10 if B23a merges before B26a: §1's version rule): the generated
+- [ ] drop-frontend syncs contract 0.13.10 (B23a; B26a's patch is 0.13.11): the generated
   marks table loses `GET /winners` and `Winner`, gains `Winner.deliveryPhotoUrl` (B23c), retags every other B23 mark
   to B23b–B23e; four tests (`implemented.test.ts`'s and `sync-contracts.test.mjs`'s `"GET /winners": "B23"` case,
   the winners mock's errors gain `503: ["INTERNAL"]`, `e2e/live-backend.smoke.ts` shows "Recent winners" against a
   server with a won drop); the winners mock matches a code exactly (read leniently), trims `q`, serves the 422s, the
   503 and `deliveryPhotoUrl: null`; F31 treats a 404 as "not yet"; deploy order: the server and the ingress first.
   Request 011: the list in contract (the photo consent B23c's); 013 → B23e, 017's receipts → B23b, 022 stays
-  proposed — told by /pm, <date> — B23a report §7.6, CHANGELOG 0.13.11 — before its Winners tab reads the served
+  proposed — told by /pm, <date> — B23a report §7.6, CHANGELOG 0.13.10 — before its Winners tab reads the served
   list
 
 **BACKLOG §3, edit:**
@@ -232,10 +232,10 @@ project-lead's close (read-only, 27 Nov 2026), with the reviews on `6c1aebb`.
 **README "Next up"** (Parked and Owner's notes unchanged):
 
 ```
-Updated <d Mon yyyy>, main `<B23a merge>` (contract <0.13.10 | 0.13.11>, migration head 0015). M1 left: B16b (the
+Updated <d Mon yyyy>, main `<B23a merge>` (contract 0.13.10, migration head 0015). M1 left: B16b (the
 sender ID). M2: B26a → B20 → B21 (B26b with V14). M3: B22 → B25; B23b–e; B24.
 
-- **In flight:** B26a — plan gate, own worktree (migration 0016, the next contract patch): waits for you on the
+- **In flight:** B26a — plan gate, own worktree (migration 0016, contract 0.13.11): waits for you on the
   golden diff and the dropped hard-stop CHECK.
 - **Next:** [B23e](B23e/spec.md) — the share page `/d/{code}` and its ingress route (M, ~2 h + gates, assumed).
   Your order (B23's parts); the only one ready with no migration beside B26a's 0016.
