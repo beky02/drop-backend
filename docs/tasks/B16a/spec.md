@@ -19,4 +19,6 @@ never hold demo money (the database already refuses TEST_CREDIT outside dev/test
 - `make test-credit PHONE=… AMOUNT=…` (dev tool).
 
 ## Gates
-`make verify`; ledger-money review.
+`make gate` (B13b; the owner, 27 Nov 2026, at the plan gate: the full `make verify` only at the owner's word),
+then `make perf AB=main` (`api.py`); ledger-money, security-privacy, contract-keeper and concurrency-clock
+reviews.

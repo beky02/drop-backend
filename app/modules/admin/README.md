@@ -1,6 +1,6 @@
 # modules/admin
 
-Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B10 (the claims call desk), B11 (support cases) ·
+Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B10 (the claims call desk), B11 (support cases), B16a (users: search, demo money) ·
 **Status:** done. Reached only through the admin ingress (`infra/README.md`, ADR-010).
 
 | Route | Roles | What |
@@ -14,6 +14,8 @@ Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B
 | `POST /admin/claims/{dropId}/attempts` | OPS, SUPPORT | Log a call (`modules/claims`). Audited (`claim.attempt_logged`) |
 | `PATCH /admin/claims/{dropId}` | OPS | Slot, out for delivery, delivered, forfeited. Audited (`claim.updated` / `claim.forfeited`) |
 | `GET /admin/support/cases` | SUPPORT, OPS | B11 (`support_router.py`): cases newest first, 100 a page (`modules/support`). The rows carry users' messages: no other role |
+| `POST /admin/users/search` | OPS, FINANCE | B16a (`users_router.py`): `{phone, reason}`, the number in the body only, any form the login takes (422 `PHONE_INVALID`) → 200 `{user}` (id, handle, status, created, balance) or `user: null`. Per admin (`RATE_LIMIT_ADMIN_SEARCH_*`, 429). Audited `user.searched` (the reason, the match's id or none, never the number). No Idempotency-Key |
+| `POST /admin/users/{userId}/test-credit` | OPS, FINANCE | B16a: `{amountSantim 100..100000, reason}` + Idempotency-Key → 200 `{entryId, balanceAfterSantim}`, a `TEST_CREDIT` through `wallet.demo_credit` (a fresh server ledger key). 409 `FLAG_OFF` where demo money isn't allowed (`Settings.demo_money`, or the database's guard), 409 `BALANCE_CAP` (nothing stored), 404. One admin; audited `user.test_credited` last |
 
 B11 reports (`/admin/reports/*`) live in `modules/reports`.
 

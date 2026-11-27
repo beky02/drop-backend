@@ -666,3 +666,47 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
             f"the token kept a number: {spelling[:6]}…"
         )
     structlog.reset_defaults()
+
+
+async def test_admin_user_routes_log_no_number(api: ApiRig, capsys: pytest.CaptureFixture[str]) -> None:
+    """B16a criterion 5: the admin user search (found, none, an invalid number, a reason with a number) and
+    the test credit (200, its replay, 409): no log line carries a searched number in any spelling, and no
+    stored row keeps one outside `users` (the audit row holds the reason and the match's id only)."""
+    configure_logging("DEBUG", json=True)
+    capsys.readouterr()
+    log = get_logger("test")
+    log.debug("flow_start")
+    user_id = await api.user_id(await api.consented_session())  # the account holding MSISDN
+    nobody, invalid = "251912000666", "0812345678"
+    c = api.client
+    read = api.admin_headers("FINANCE")
+    del read["Idempotency-Key"]
+    why = "demo account for the pilot"
+    for phone in (f"+{MSISDN}", f"0{MSISDN[3:]}", f"+{nobody}", nobody[3:], invalid):
+        resp = await c.post("/v1/admin/users/search", json={"phone": phone, "reason": why}, headers=read)
+        assert resp.status_code in (200, 422), resp.text
+    personal = await c.post(
+        "/v1/admin/users/search", json={"phone": f"+{MSISDN}", "reason": f"for 0{MSISDN[3:]}"}, headers=read
+    )
+    assert personal.status_code == 422
+    key = uuid.uuid4()
+    path = f"/v1/admin/users/{user_id}/test-credit"
+    for amount, status in ((90_000, 200), (90_000, 200), (20_000, 409)):
+        headers = api.admin_headers("OPS", key=key if status == 200 else None)
+        resp = await c.post(path, json={"amountSantim": amount, "reason": why}, headers=headers)
+        assert resp.status_code == status, resp.text
+    log.debug("flow_end")
+
+    out = capsys.readouterr().out
+    assert '"event": "flow_end"' in out and '"event": "admin.user_search"' in out
+    assert '"event": "admin.test_credit"' in out
+    for spelling in (*_msisdn_spellings(MSISDN), *_msisdn_spellings(nobody), invalid, invalid[1:]):
+        assert spelling not in out, f"a number leaked into logs: {spelling[:6]}…"
+    rows: list[str] = []
+    async with api.engine.connect() as conn:
+        for table in ("audit_log", "admin_idempotency_keys", "ledger_entries", "wallets"):
+            rows += [str(r) for r in (await conn.execute(text(f"SELECT * FROM {table}"))).all()]
+    stored = " ".join(rows)
+    for spelling in (*_msisdn_spellings(MSISDN)[:3], *_msisdn_spellings(nobody)[:3], invalid):
+        assert spelling not in stored, f"a number was stored: {spelling[:6]}…"
+    structlog.reset_defaults()
