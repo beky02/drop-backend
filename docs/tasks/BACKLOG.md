@@ -415,6 +415,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### No task yet
 
+- [ ] The tests read the developer's `.env`: `Settings` has `env_file=".env"` (`app/shared/config.py:106`) and
+  `tests/conftest.py` only `setdefault`s four variables (its line 17, "Tests never read the developer's .env", doesn't
+  hold), so a line B27's validator refuses (`TELEBIRR_PRIVATE_KEY_PATH=` / `TELEBIRR_PUBLIC_KEY_PATH=`, set but empty)
+  turns `make check` red in the main checkout (worktrees have no `.env`). Build `Settings` with `_env_file=None` under
+  pytest (or no `env_file` when `DROP_ENV=test`), with a test that a broken `.env` in the working directory changes
+  nothing — B27 follow-up (/pm, 27 Nov 2026) — the next task that changes `tests/conftest.py` or `Settings`' loading;
+  not beside B26a (both reach every test; a `tests/conftest.py` change selects every slow test in `make gate`)
 - [ ] 014: the top-up's final status (`mayStillBePaid`) — plan Appendix B — phase 2, with telebirr top-ups
 - [ ] 015: the reality-check flag — plan Appendix B — waits with safer play (P5, §3); the shape agreed in topic 4
   is kept for then

@@ -24,23 +24,22 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 27 Nov 2026, main `eb58a2e` (contract 0.13.7, 0.13.8 with B16e's merge; migration head 0015). M1 left:
-B16b (the sender ID). M2: B19b → B23; B26 → B20 → B21, B22, B25.
+Updated 27 Nov 2026, main `e96ebc5` (contract 0.13.8, migration head 0015). M1 left: B16b (the sender ID). M2:
+B19b → B23; B26a → B20 → B21, B22, B25.
 
-- **In flight:** none. [B16e](B16e/spec.md) (the rename, 0.13.8) is finished, its merge pending; [B27](B27/spec.md)
-  is merged: drop-frontend's real-backend e2e (F26a smoke, F27) can run on your `.env` (right key paths, or none).
+- **In flight:** none.
 - **Next:** [B19b](B19b/spec.md) — results (`endedAt`, the winning bid, the winner's spend) and the bid log's order
-  (M, ~2 h + gates: two operations, `public_log`, no migration). Your order; blocks B23 and V2's result screens.
-- **Then:** [B26](B26/spec.md) — no hard stop, "Last call" (blocks B20 → B21, B22, B25; golden: yours);
-  [B16b](B16b/spec.md) when the AfroMessage sender ID comes.
-- **Alongside, own session:** none — B24 and B26 bump the contract (`info.version`, CHANGELOG) as B19b does; B12a–c
-  are unsized.
-- **Your asks:** merge B16e; B19b's plan gate (B13b MAJOR 3 again; which result fields are required); your word on
-  one `make gate DIFF=12a1bd2..<B16e's merge>` (B16d, B19a, B27, B16e; ~30+ min); B27's `make dev`, empty key path.
-- **Owed before launch:** BACKLOG §3 — demo: that gate, B16's, B16/B16c/B16a/B18a/B19a perf, a full `make verify`,
-  rule 11; staging: B19a's deploy; pilot: B18 A/B, B21 knee; launch: reserved names, look-alikes, freed handles; B12.
-- **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's 0.13.4–0.13.8 syncs (0.13.8 not told yet;
-  0.13.7 with B19a's deploy) → its sign-up, V14, code links, rename; V5 / V5a → B21 / B26; V14 → B25, B26.
+  (M, ~2 h + gates: two operations, `public_log`, `drops/service.py`, no migration). Your order; blocks B23.
+- **Then:** [B20](B20/spec.md) — join while live, once B26a merges (blocks B21, B22, B25); [B23](B23/spec.md) —
+  winners and the share page, after B19b; B26b (admin create without `maxDurationS`) after B19b, with V14.
+- **Alongside, own session:** B26a — no hard stop, "Last call", migration 0016 (0001's CHECK), golden (M, ~2 h +
+  gates, a worktree): no code shared with B19b; contract version and CHANGELOG chain (B19b 0.13.9 first).
+- **Your asks:** delete `.env`'s two empty key-path lines (after one `make dev`: B27's §3 row); split B26 into
+  B26a/B26b; at B26a's gate, the golden diff (3 CSVs) and dropping `drops`' hard-stop CHECK.
+- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..8ba1971`, B16's, B16/B16c/B16a/B18a/B19a perf,
+  a full `make verify`, rule 11; staging: B19a's deploy; pilot: B18 A/B, B21 knee; launch: handles; B12.
+- **Waiting on others:** drop-frontend's V5a sync of B26a's golden patch → B26a's merge; V14 → B26b, B25;
+  AfroMessage sender ID → B16b; requests 021, 022 (proposed) → B22, B23.
 
 ## Parked
 
