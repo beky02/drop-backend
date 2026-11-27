@@ -19,12 +19,17 @@ Create Date: 2026-11-27
 - **`drops.max_duration_s` stays** `NOT NULL DEFAULT 10800 CHECK (> 0)`: admin create still takes and stores it
   until B26b, and the views read it; nothing enforces it any more. A column comment says so. 0003's
   `guard_drop_terms` (`<>`) stays right: the column is never NULL.
-- No refusal while a drop is LIVE: dropping a CHECK is a catalogue change (a brief ACCESS EXCLUSIVE lock on
-  `drops`, bounded by the 2 s `lock_timeout`; bids queue behind it for at most that long), and the old code
-  still clamps at the stop, so it runs against the new schema too. **Deploy order: migrate, then the code**
-  (the new code against the old schema would 500 a bid whose deadline passes the old stop).
-- Downgrade re-adds the CHECK under the same name, `NOT VALID` (a drop that ran past the old stop would fail
-  validation; new writes are checked again), and drops the comment.
+- **Never while a drop runs** (concurrency review MINOR 1, as 0015): `lock_timeout` 2 s, `drops` in ACCESS
+  EXCLUSIVE mode first (the lock `DROP CONSTRAINT` needs; while it waits behind a reader, every bid's
+  `FOR UPDATE` queues behind it, and a bid's time is the database clock after its lock, rule 2), then 55006
+  `object_in_use` if any drop is LIVE or PAUSED. Apply it between drops.
+- **Deploy order: migrate, then the code**, and no mixed versions while a drop runs (concurrency review MINOR 3):
+  the old code raises on a deadline past its drop's own `max_duration_s` (not only 3 h: a drop's stored value can
+  be shorter), so a bid or a resume an old process handles on such a drop answers 500 until it ends. Roll the code
+  back only between drops, or cancel such a drop first.
+- **Downgrade** (concurrency review MINOR 2): refuses (55006) while a drop runs or while any drop breaks the old
+  rule, then restores the CHECK under the same name, **VALID**, and drops the comment. (A `NOT VALID` CHECK still
+  applies to every UPDATE of an old row: a drop that ran past its stop could never be closed or fulfilled.)
 
 Runs as `drop_migrator`; statements one by one (asyncpg prepares each).
 """
@@ -43,8 +48,23 @@ depends_on: str | Sequence[str] | None = None
 HARD_STOP = "drops_check1"  # the name Postgres gave 0001's unnamed CHECK (its second over several columns)
 COLUMN_NOTE = "unused since 0016 (B26, ADR-020): no hard stop; admin create stores it until B26b"
 
+_BETWEEN_DROPS = """
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM public.drops WHERE status IN ('LIVE', 'PAUSED')) THEN
+        RAISE EXCEPTION 'a drop is live or paused: apply 0016 between drops' USING ERRCODE = 'object_in_use';
+      END IF;
+    END $$
+    """
+_OLD_RULE = (
+    "deadline_at IS NULL OR started_at IS NULL OR deadline_at <= started_at "
+    "+ make_interval(secs => max_duration_s) + paused_total_ms * interval '1 millisecond'"
+)
+
 UPGRADE: tuple[str, ...] = (
     "SET LOCAL lock_timeout = '2s'",
+    "LOCK TABLE drops IN ACCESS EXCLUSIVE MODE",
+    _BETWEEN_DROPS,
     """
     DO $$
     BEGIN
@@ -69,11 +89,24 @@ def upgrade() -> None:
         op.execute(stmt)
 
 
+DOWNGRADE: tuple[str, ...] = (
+    "SET LOCAL lock_timeout = '2s'",
+    "LOCK TABLE drops IN ACCESS EXCLUSIVE MODE",
+    _BETWEEN_DROPS,
+    f"""
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM public.drops WHERE NOT ({_OLD_RULE})) THEN
+        RAISE EXCEPTION 'a drop ran past its old hard stop: 0016 can''t be undone over it'
+          USING ERRCODE = 'object_in_use';
+      END IF;
+    END $$
+    """,
+    "COMMENT ON COLUMN drops.max_duration_s IS NULL",
+    f"ALTER TABLE drops ADD CONSTRAINT {HARD_STOP} CHECK ({_OLD_RULE})",
+)
+
+
 def downgrade() -> None:
-    op.execute("SET LOCAL lock_timeout = '2s'")
-    op.execute("COMMENT ON COLUMN drops.max_duration_s IS NULL")
-    op.execute(
-        f"ALTER TABLE drops ADD CONSTRAINT {HARD_STOP} CHECK (deadline_at IS NULL OR started_at IS NULL "
-        "OR deadline_at <= started_at + make_interval(secs => max_duration_s) "
-        "+ paused_total_ms * interval '1 millisecond') NOT VALID"
-    )
+    for stmt in DOWNGRADE:
+        op.execute(stmt)

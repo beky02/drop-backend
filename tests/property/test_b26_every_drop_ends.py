@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from hypothesis import event, given
+from hypothesis import event, example, given, target
 from hypothesis import strategies as st
 
 from app.core.bidding import BidSlot, check_drop, check_member
@@ -30,6 +30,7 @@ from app.core.clock import (
     resume_deadline,
     start_deadline,
 )
+from app.core.fees import MAX_BIDS
 from app.core.lifecycle import close_check, command_check
 from app.core.money import Santim
 from app.core.schedule import MIN_RESET_S, validate_phases
@@ -67,7 +68,20 @@ taps = st.builds(
 )
 
 
+def _can_bid(
+    user: int, leader: int | None, used: list[int], ladder: tuple[Santim, ...], now: int, dl: int
+) -> bool:
+    """What core says, as the bid transaction asks it: the drop checks, then the member checks."""
+    if check_drop("LIVE", now, dl, leader_is_me=user == leader) != "OK":
+        return False
+    return isinstance(check_member(True, used[user], ladder, min(used[user] + 1, MAX_BIDS)), BidSlot)
+
+
+LONG_RUN = [Tap(user=u, frac=999, pause_ms=0) for u in range(12)]  # 12 bidders, each bid in the last moment
+
+
 @PROPERTY
+@example(phases=(Phase(0, 900),), ladder_len=10, registrations=12, script=LONG_RUN)  # ~30 h of live time
 @given(
     phases=phase_lists(),
     ladder_len=st.integers(1, 10),
@@ -85,20 +99,26 @@ def test_every_drop_ends_and_no_bid_shortens_the_clock(
     now = started
     used = [0] * registrations
     leader: int | None = None
-    bids = resumes = 0
+    bids = resumes = refused = 0
 
     def live(at: int) -> int:  # live time at `at`, with the pauses so far excluded
         return elapsed_since_start_ms(started, paused_total, at)
 
-    # The bidders follow the script round and round until nobody can bid: however long they keep at it, the
-    # bids run out. Two admins pause and resume on the first pass only (paused time isn't live time).
-    step = 0
-    while able := [u for u in range(registrations) if used[u] < ladder_len and u != leader]:
-        tap = script[step % len(script)]
+    def ended(at: int) -> bool:  # core refuses every registration's next bid: the clock can only run out
+        return not any(_can_bid(u, leader, used, ladder, at, deadline) for u in range(registrations))
+
+    # First the script's taps (any registration, admins' pauses among them), then every registration in turn,
+    # as long as core accepts a bid. Core's refusals (NO_BIDS_LEFT, ALREADY_LEADING) are the only filter, and
+    # the budget fails the test if the bids never run out.
+    budget = len(script) + (registrations * ladder_len + 1) * registrations
+    for step in range(budget + 1):
+        if step >= len(script) and ended(now):
+            break
+        assert step < budget, "the bids never ran out"
         first_pass = step < len(script)
-        step += 1
+        tap = script[step] if first_pass else Tap(user=step % registrations, frac=999, pause_ms=0)
         now = now + (deadline - now) * tap.frac // 1000  # before the deadline
-        if first_pass and tap.pause_ms and command_check("pause", "LIVE", now, deadline) == "OK":
+        if tap.pause_ms and command_check("pause", "LIVE", now, deadline) == "OK":
             before, live_before, live_pause = deadline, live(deadline), live(now)
             resumed_at = now + tap.pause_ms
             paused_total, deadline = resume_deadline(started, paused_total, now, deadline, resumed_at, phases)
@@ -107,10 +127,10 @@ def test_every_drop_ends_and_no_bid_shortens_the_clock(
             now = resumed_at
             resumes += 1
             continue
-        user = able[tap.user % len(able)]
-        assert check_drop("LIVE", now, deadline, leader_is_me=False) == "OK"
-        slot = check_member(True, used[user], ladder, used[user] + 1)
-        assert isinstance(slot, BidSlot)
+        user = tap.user % registrations
+        if not _can_bid(user, leader, used, ladder, now, deadline):
+            refused += 1
+            continue
         before = deadline
         reset_s, deadline = new_deadline(started, paused_total, before, now, phases)
         assert deadline >= before  # a bid never shortens the clock
@@ -120,13 +140,17 @@ def test_every_drop_ends_and_no_bid_shortens_the_clock(
         leader = user
         bids += 1
 
-    # the clock runs out: the close is due exactly at the deadline, never before
+    # nobody can bid: the clock runs out, and the close is due exactly at the deadline, never before
+    assert ended(now)
     assert close_check("LIVE", deadline - 1, deadline) == "NOT_DUE"
     assert close_check("LIVE", deadline, deadline) == "CLOSE"
-    assert bids <= registrations * ladder_len  # at most maxBids per registration
+    assert bids <= registrations * ladder_len  # core gave nobody more than maxBids
     assert all(n <= ladder_len for n in used)
     assert live(deadline) <= (1 + bids + resumes) * longest_ms  # ADR-020 §3: a bound in bids, not time
+    target(live(deadline) / longest_ms, label="live time at the close, in longest resets")
     event(f"bids per registration: {bids / registrations:.0f}")
+    if refused:
+        event("core refused a bid (NO_BIDS_LEFT or ALREADY_LEADING)")
     if resumes:
         event("paused and resumed")
     if live(deadline) > OLD_STOP_MS:
