@@ -1,6 +1,6 @@
 """B16a (plan §3.5, BACKLOG §4 B16c concurrency-clock MINOR 5): the API's version is the contract's
 `info.version`, read from `contracts/openapi.yaml`, so a contract bump never edits
-`app/entrypoints/api.py`."""
+`app/entrypoints/api.py`. B19a: the reader is `app/shared/contract_version.py` (off the perf paths)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app.entrypoints.api import CONTRACT_PATH, contract_version, create_app, read_contract_version
+from app.entrypoints.api import create_app
+from app.shared.contract_version import CONTRACT_PATH, contract_version, read_contract_version
 
 
 def test_reads_the_contracts_info_version() -> None:

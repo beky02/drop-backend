@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from app.entrypoints.api import AppResources, create_app
+from app.entrypoints.api import AppResources, _cache_headers, create_app
 from app.modules.auth.interface import load_jwt_keys
 from app.modules.live.interface import DbClock
 from app.shared.config import Settings
@@ -189,6 +189,45 @@ def test_cacheable_answers_vary_on_origin(cors: TestClient) -> None:
     assert config.headers["cache-control"] == "no-store" and config.headers["vary"] == "Origin"
     drops = cors.get("/v1/drops?status=live", headers={"Origin": ORIGIN})
     assert drops.headers["vary"] == "Authorization, Origin"
+    assert (
+        drops.status_code == 503 and drops.headers["cache-control"] == "no-store"
+    )  # B19a: errors aren't cached
+
+
+def _scope(path: str, *, method: str = "GET", token: bool = False) -> dict[str, Any]:
+    headers = [(b"authorization", b"Bearer x")] if token else []
+    return {"type": "http", "method": method, "path": path, "root_path": "", "headers": headers}
+
+
+VARY = (b"vary", b"Authorization, Origin")
+NO_STORE = (b"cache-control", b"no-store")
+
+
+@pytest.mark.parametrize(
+    "path", ["/v1/drops", "/v1/drops/x", "/v1/drops/by-code/DR-7K2Q9", "/v1/drops/by-code/x"]
+)
+def test_by_code_is_a_public_read(path: str) -> None:
+    """B19a (contract 0.13.7): an anonymous 200 of a drop read (by-code among them) may be cached."""
+    assert _cache_headers(_scope(path), 200) == [VARY]
+    assert _cache_headers(_scope(path, method="HEAD"), 200) == [VARY]
+    assert _cache_headers(_scope(path, token=True), 200) == [NO_STORE, VARY]
+
+
+@pytest.mark.parametrize("path", ["/v1/drops", "/v1/drops/x", "/v1/drops/by-code/DR-7K2Q9"])
+@pytest.mark.parametrize("status", [201, 304, 401, 403, 404, 422, 429, 500, 503])
+def test_public_read_errors_are_no_store(path: str, status: int) -> None:
+    """B19a (BACKLOG §4, the B18 follow-up): only a 200 goes out without `no-store`; a 404 would otherwise be
+    heuristically cacheable, and a drop published later would stay "not found" in a cache."""
+    assert _cache_headers(_scope(path), status) == [NO_STORE, VARY]
+
+
+@pytest.mark.parametrize("path", ["/v1/drops/by-code/x/y", "/v1/drops/x/share", "/v1/drops/x/y", "/v1/drop"])
+def test_other_drop_paths_are_never_cached(path: str) -> None:
+    assert _cache_headers(_scope(path), 200) == [NO_STORE]
+
+
+def test_a_write_to_a_drop_path_is_never_cached() -> None:
+    assert _cache_headers(_scope("/v1/drops/by-code/DR-7K2Q9", method="POST"), 200) == [NO_STORE]
 
 
 @pytest.mark.parametrize(

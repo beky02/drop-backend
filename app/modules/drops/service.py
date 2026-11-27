@@ -28,6 +28,7 @@ from typing import Any, Final, Literal
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.clock import Phase, from_ms, to_ms
+from app.core.drop_codes import parse as parse_code
 from app.core.fees import max_spend, validate_ladder_santim
 from app.core.hashchain import iso_ms
 from app.core.lifecycle import FUNDING_GATE_LEAD_MS
@@ -67,11 +68,15 @@ class ProductView:
     retailer_reference: str | None
     delivery_terms: str | None
     cost_santim: Santim
+    category: str  # B19a: PHONE | TV | APPLIANCE | AIRTIME | OTHER (0015's CHECK)
+    image_small: str | None  # B19a: request 012's sizes (https, admin-given)
+    image_medium: str | None
 
 
 @dataclass(frozen=True, slots=True)
 class DropView:
     id: uuid.UUID
+    code: str  # B19a: DR- + 5 Crockford, given by the database (0015)
     status: str
     registration_opens_at: datetime
     start_at: datetime
@@ -160,9 +165,13 @@ def _view(row: Any) -> DropView:
         retailer_reference=row.p_retailer_reference,
         delivery_terms=row.p_delivery_terms,
         cost_santim=Santim(int(row.p_cost)),
+        category=row.p_category,
+        image_small=row.p_image_small,
+        image_medium=row.p_image_medium,
     )
     return DropView(
         id=row.id,
+        code=row.code,
         status=row.status,
         registration_opens_at=row.registration_opens_at,
         start_at=row.start_at,
@@ -228,6 +237,16 @@ async def list_public(
 async def get_public(conn: AsyncConnection, drop_id: uuid.UUID) -> DropView:
     """A published drop, or 404 `NOT_FOUND` (missing and DRAFT look the same to users)."""
     row = await repo.get_public(conn, drop_id)
+    if row is None:
+        raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
+    return _view(row)
+
+
+async def get_public_by_code(conn: AsyncConnection, raw: str) -> DropView:
+    """B19a: the published drop `raw` names (any spelling `core.drop_codes.parse` reads), or 404 `NOT_FOUND`:
+    an unknown code, a DRAFT's and a string that isn't a code all look the same (never 422: the contract)."""
+    code = parse_code(raw)
+    row = None if code is None else await repo.get_public_by_code(conn, code)
     if row is None:
         raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
     return _view(row)
@@ -463,12 +482,12 @@ FREE_TEXT: Final[dict[str, str]] = {"en": "free", "am": "ነጻ"}
 
 
 def share(drop: DropView, locale: str, url_template: str) -> tuple[str, str]:
-    """(url, text) for `GET /drops/{id}/share`."""
+    """(url, text) for `GET /drops/{id}/share`. The link names the drop's code (B19a: `/drop?code=`)."""
     lang = locale if locale in SHARE_TEXT else "en"
     when = drop.start_at.astimezone(ADDIS_ABABA).strftime("%d/%m %H:%M")
     fee = FREE_TEXT[lang] if drop.entry_fee_santim == 0 else format_etb(drop.entry_fee_santim)
     text = SHARE_TEXT[lang].format(product=drop.product.name, when=when, fee=fee)
-    return url_template.replace("{drop_id}", str(drop.id)), text
+    return url_template.replace("{code}", drop.code), text
 
 
 # ------------------------------------------------------------------ B07: lifecycle (engine, admin commands)

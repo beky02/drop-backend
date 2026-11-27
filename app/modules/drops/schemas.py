@@ -1,7 +1,9 @@
-"""Contract schemas `DropSummary`, `DropDetail`, `Product`, `Phase` and the share body (openapi 0.3.0).
+"""Contract schemas `DropSummary`, `DropDetail`, `Product`, `Phase` and the share body (openapi 0.3.0; B19a's
+code and catalogue fields, 0.13.7).
 
 `to_json` drops the members the contract makes optional and non-nullable when there is no value:
-`isRegistered` (only with a valid token) and `product.deliveryTerms`.
+`isRegistered` (only with a valid token), `product.deliveryTerms`, and (B19a) `product.imageSmall` /
+`product.imageMedium` (the client shows `image` then).
 """
 
 from __future__ import annotations
@@ -22,6 +24,10 @@ class PhaseOut(ApiModel):
 class ProductSummaryOut(ApiModel):
     name: str
     image: str
+    image_small: str | None
+    image_medium: str | None
+    category: str
+    reference_price_santim: int | None
 
 
 class ProductOut(ProductSummaryOut):
@@ -30,7 +36,6 @@ class ProductOut(ProductSummaryOut):
     specs: dict[str, str]
     condition: str
     warranty: str | None
-    reference_price_santim: int | None
     reference_source: str | None
     retailer_reference: str | None
     delivery_terms: str | None
@@ -38,6 +43,7 @@ class ProductOut(ProductSummaryOut):
 
 class DropSummaryOut(ApiModel):
     id: uuid.UUID
+    code: str
     status: str
     start_at: UtcMs
     registration_opens_at: UtcMs
@@ -83,6 +89,7 @@ def _summary_fields(
     winner = view.winner_user_id
     return {
         "id": view.id,
+        "code": view.code,
         "status": view.status,
         "start_at": view.start_at,
         "registration_opens_at": view.registration_opens_at,
@@ -103,7 +110,14 @@ def summary_out(
 ) -> DropSummaryOut:
     return DropSummaryOut(
         **_summary_fields(view, registered_count, winner_handles, is_registered),
-        product=ProductSummaryOut(name=view.product.name, image=_image(view)),
+        product=ProductSummaryOut(
+            name=view.product.name,
+            image=_image(view),
+            image_small=view.product.image_small,
+            image_medium=view.product.image_medium,
+            category=view.product.category,
+            reference_price_santim=view.product.reference_price_santim,
+        ),
     )
 
 
@@ -118,6 +132,9 @@ def detail_out(
         id=p.id,
         name=p.name,
         image=_image(view),
+        image_small=p.image_small,
+        image_medium=p.image_medium,
+        category=p.category,
         images=list(p.images),
         specs=dict(p.specs),
         condition=p.condition,
@@ -143,6 +160,8 @@ def to_json(model: DropSummaryOut) -> dict[str, Any]:
     if body.get("isRegistered") is None:
         body.pop("isRegistered", None)
     product = body.get("product")
-    if isinstance(product, dict) and "deliveryTerms" in product and product["deliveryTerms"] is None:
-        product.pop("deliveryTerms")
+    if isinstance(product, dict):
+        for name in ("deliveryTerms", "imageSmall", "imageMedium"):
+            if name in product and product[name] is None:
+                product.pop(name)
     return body

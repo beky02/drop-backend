@@ -132,8 +132,9 @@ class Settings(BaseSettings):
     admin_jwt_typ: str = "at+jwt"  # RFC 9068 access tokens only: an IdP's ID token (typ JWT) never passes
 
     # Share deep link (GET /drops/{id}/share). The telebirr mini-app link format is open (docs/telebirr.md
-    # Q8), so it's a template; `{drop_id}` is replaced. TDD v1.2: static export, so the id is a query param.
-    share_url_template: str = "http://localhost:3000/drop?id={drop_id}"
+    # Q8), so it's a template; `{code}` is replaced by the drop's code (B19a: every link uses `/drop?code=`;
+    # the old `{drop_id}` is refused). TDD v1.2: static export, so the code is a query param.
+    share_url_template: str = "http://localhost:3000/drop?code={code}"
 
     # The rules/terms version users must accept (A1). Bumping it makes everyone accept again.
     consent_version: str = "2026-11-19"
@@ -366,10 +367,15 @@ class Settings(BaseSettings):
             raise ValueError("ENGINE_LOCK_IDLE_TIMEOUT_S must be at least 3 ticks (ENGINE_TICK_S)")
         if self.refresh_token_ttl_s > self.session_max_age_s:
             raise ValueError("REFRESH_TOKEN_TTL_S must not exceed SESSION_MAX_AGE_S")
-        if self.share_url_template.count("{drop_id}") != 1 or not self.share_url_template.startswith(
-            ("http://", "https://")
+        if (
+            self.share_url_template.count("{code}") != 1
+            or "{drop_id}" in self.share_url_template
+            or not self.share_url_template.startswith(("http://", "https://"))
         ):
-            raise ValueError("SHARE_URL_TEMPLATE must be an http(s) URL with exactly one {drop_id}")
+            raise ValueError(
+                "SHARE_URL_TEMPLATE must be an http(s) URL with exactly one {code} (B19a: links name the "
+                "drop's code; {drop_id} is no longer replaced)"
+            )
         # B10 (concurrency review H1): a send pass ends before its leases run out, so no row is sent twice
         waves = (self.notify_lease_s - NOTIFY_LEASE_MARGIN_S) // math.ceil(self.notify_send_timeout_s)
         if waves < 1 or self.notify_send_batch > self.notify_send_concurrency * waves:

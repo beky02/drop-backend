@@ -15,17 +15,20 @@ from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 _COLS: Final = (
-    "d.id, d.product_id, d.status, d.registration_opens_at, d.start_at, d.fee_ladder_santim, d.phases, "
-    "d.max_duration_s, d.min_registrations, d.entry_fee_santim, d.started_at, d.deadline_at, d.last_seq, "
-    "d.leader_user_id, d.closed_at, p.name AS p_name, p.images AS p_images, p.specs AS p_specs, "
+    "d.id, d.code, d.product_id, d.status, d.registration_opens_at, d.start_at, d.fee_ladder_santim, "
+    "d.phases, d.max_duration_s, d.min_registrations, d.entry_fee_santim, d.started_at, d.deadline_at, "
+    "d.last_seq, d.leader_user_id, d.closed_at, p.name AS p_name, p.images AS p_images, p.specs AS p_specs, "
     "p.condition AS p_condition, p.warranty AS p_warranty, p.reference_price_santim AS p_reference_price, "
     "p.reference_source AS p_reference_source, p.retailer_reference AS p_retailer_reference, "
-    "p.delivery_terms AS p_delivery_terms, p.cost_santim AS p_cost"
+    "p.delivery_terms AS p_delivery_terms, p.cost_santim AS p_cost, p.category AS p_category, "
+    "p.image_small AS p_image_small, p.image_medium AS p_image_medium"
 )
 _FROM: Final = " FROM drops d JOIN products p ON p.id = d.product_id "
 _PUBLIC: Final = "d.status <> 'DRAFT' AND cardinality(p.images) > 0"
 
 _GET_PUBLIC: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id AND {_PUBLIC}")
+# B19a: by the code (`drops_code_uq`); the caller passes the canonical form (`core.drop_codes.parse`)
+_GET_PUBLIC_BY_CODE: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.code = :code AND {_PUBLIC}")
 _GET_ANY: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id")
 # publish: the drop FOR UPDATE (rule 3) and its product FOR SHARE, so the image checked can't vanish mid-tx
 _LOCK_UPDATE: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id FOR UPDATE OF d FOR SHARE OF p")
@@ -97,6 +100,10 @@ _PUBLISH: Final = text(
 
 async def get_public(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
     return (await conn.execute(_GET_PUBLIC, {"id": drop_id})).first()
+
+
+async def get_public_by_code(conn: AsyncConnection, code: str) -> Row[Any] | None:
+    return (await conn.execute(_GET_PUBLIC_BY_CODE, {"code": code})).first()
 
 
 async def get_any(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:

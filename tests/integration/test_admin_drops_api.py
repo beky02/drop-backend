@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
+from app.core.drop_codes import PATTERN
 from app.shared.db import snapshot, tx
 from tests._api import ApiRig
 from tools.admin_token import DEV_ADMIN_ID
@@ -107,6 +108,22 @@ async def test_create_draft_201_and_audited(api: ApiRig) -> None:
     data = json.loads(data) if isinstance(data, str) else data
     assert data["entryFeeSantim"] == 1000 and data["productId"] == body["productId"]
     assert (await api.client.get(f"/v1/drops/{drop['id']}")).status_code == 404  # not public until published
+
+
+async def test_create_answers_the_code(api: ApiRig) -> None:
+    """B19a criterion 4: the DRAFT has its code at once; publish keeps it; a replay answers the same one."""
+    body, key = await api.drop_body(entry_fee_santim=0), uuid.uuid4()
+    created = (await _create(api, body, key)).json()
+    assert PATTERN.fullmatch(created["code"])
+    assert (await _create(api, body, key)).json()["code"] == created["code"]
+    await api.publish(created["id"])
+    public = await api.client.get(f"/v1/drops/by-code/{created['code']}")
+    assert (public.status_code, public.json()["id"], public.json()["code"]) == (
+        200,
+        created["id"],
+        created["code"],
+    )
+    assert created["product"]["category"] == "PHONE" and "imageSmall" not in created["product"]
 
 
 async def test_create_same_key_replays(api: ApiRig) -> None:

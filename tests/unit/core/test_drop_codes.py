@@ -1,4 +1,4 @@
-"""B19a criteria 1, 2: the drop code's form and how a typed or linked code is read (`app/core/drop_codes.py`)."""
+"""B19a criteria 1, 2: a drop code's form, and how a typed or linked code is read (`core.drop_codes`)."""
 
 from __future__ import annotations
 
@@ -36,12 +36,12 @@ def test_pattern_is_the_contracts_and_the_migrations() -> None:
     migration = _migration()
     assert migration.ALPHABET == ALPHABET  # type: ignore[attr-defined]
     assert migration.CODE_PATTERN == CONTRACT_PATTERN  # type: ignore[attr-defined]
+    drop_code = next(stmt for stmt in migration.UPGRADE if "CREATE FUNCTION drop_code()" in stmt)  # type: ignore[attr-defined]
+    assert f"alphabet constant text := '{ALPHABET}';" in drop_code
     assert all(PATTERN.fullmatch(f"DR-{c * 5}") for c in ALPHABET)
 
 
-@pytest.mark.parametrize(
-    "raw", ["DR-7K2Q9", "dr-7k2q9", "Dr-7K2q9", "7K2Q9", "7k2q9", "DR7K2Q9", "dr7k2q9"]
-)
+@pytest.mark.parametrize("raw", ["DR-7K2Q9", "dr-7k2q9", "Dr-7K2q9", "7K2Q9", "7k2q9", "DR7K2Q9", "dr7k2q9"])
 def test_parse_accepts_every_spelling(raw: str) -> None:
     assert parse(raw) == "DR-7K2Q9"
 

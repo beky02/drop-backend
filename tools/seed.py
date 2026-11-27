@@ -62,6 +62,7 @@ class SeedSummary:
     created: bool
     users: list[uuid.UUID] = field(default_factory=list)
     drops: dict[str, uuid.UUID] = field(default_factory=dict)
+    codes: dict[str, str] = field(default_factory=dict)  # B19a: each drop's DR- code, by the same name
     bids: int = 0
 
 
@@ -96,21 +97,26 @@ async def _users(conn: AsyncConnection) -> list[uuid.UUID]:
     return out
 
 
-async def _product(conn: AsyncConnection, name: str, cost: int) -> uuid.UUID:
+async def _product(conn: AsyncConnection, name: str, cost: int, category: str) -> uuid.UUID:
+    """B19a: a category and request 012's two sizes (160 px, 720 px) beside the full image."""
     pid = uuid7()
     await conn.execute(
         text(
             "INSERT INTO products (id, name, specs, condition, cost_santim, reference_price_santim, "
             "reference_evidence, retailer_reference, stock, images, warranty, delivery_terms, "
-            "reference_source) "
+            "reference_source, category, image_small, image_medium) "
             "VALUES (:id, :n, CAST(:specs AS jsonb), 'NEW', :c, "
             ":ref, CAST(:ev AS jsonb), 'Seed retailer, Addis', 1, :images, '12 months', "
-            "'Free delivery in Addis Ababa; pickup elsewhere', 'Seed: avg of 3 Addis retailers')"
+            "'Free delivery in Addis Ababa; pickup elsewhere', 'Seed: avg of 3 Addis retailers', "
+            ":cat, :small, :medium)"
         ),
         {
             "id": pid,
             "n": name,
             "images": [f"https://cdn.drop.example/seed/{pid}.webp"],
+            "cat": category,
+            "small": f"https://cdn.drop.example/seed/{pid}-160.webp",
+            "medium": f"https://cdn.drop.example/seed/{pid}-720.webp",
             "specs": json.dumps({"storage": "128 GB"}),
             "c": cost,
             "ref": cost + cost // 5,
@@ -285,8 +291,8 @@ async def seed(engine: AsyncEngine, *, env: str) -> SeedSummary:
         users = await _users(conn)
         summary.users = users
         handles = {u: f"Seed_{i + 1:02d}" for i, u in enumerate(users)}
-        phone = await _product(conn, "Seed phone", 1_200_000)
-        tv = await _product(conn, "Seed TV", 2_500_000)
+        phone = await _product(conn, "Seed phone", 1_200_000, "PHONE")
+        tv = await _product(conn, "Seed TV", 2_500_000, "TV")
 
         scheduled, _ = await _drop(conn, phone, "SCHEDULED", now + timedelta(days=1), entry_fee=ENTRY_FEE)
         for u in users[:2]:
@@ -317,6 +323,10 @@ async def seed(engine: AsyncEngine, *, env: str) -> SeedSummary:
             {"d": awarded, "w": winner, "b": last_bid, "c": closed_at, "cd": closed_at + timedelta(days=14)},
         )
         summary.drops = {"scheduled": scheduled, "live": live, "awarded": awarded}
+        ids = list(summary.drops.values())
+        rows = await conn.execute(text("SELECT id, code FROM drops WHERE id = ANY(:ids)"), {"ids": ids})
+        codes: dict[uuid.UUID, str] = dict(rows.tuples())
+        summary.codes = {name: codes[drop_id] for name, drop_id in summary.drops.items()}
         summary.bids = 9
         return summary
 
@@ -339,6 +349,7 @@ async def _main() -> None:
     print("PAID_BIDDING_ENABLED is ON for dev (make flags-off to switch it off)")
     if result.created:
         print(f"seeded {len(result.users)} users, {len(result.drops)} drops, {result.bids} bids")
+        print("drop codes: " + ", ".join(f"{name} {code}" for name, code in result.codes.items()))
     else:
         print("seed data already present; nothing to do")
 
