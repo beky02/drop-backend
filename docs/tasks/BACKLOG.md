@@ -63,6 +63,13 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `8fb3afc` (money MINORs 1–2 and NIT 1; security MINOR 1 and NITs 1–3) and `153569d` (contract MAJOR 1, MINORs 2–3,
   NITs 4–6). No reviewer re-read them; `make check` and the four slow files (60) were green on `153569d`. Left:
   money NIT 2 and security MINOR 1's cap and MINOR 2 (§4). No BLOCKER or MAJOR open
+- [ ] **B23a** — reviews on `6c1aebb`: ledger-money 0 BLOCKER, 0 MAJOR, 1 MINOR, 5 NIT; security-privacy 0, 0, 3
+  MINOR, 3 NIT; contract-keeper 0, 2 MAJOR, 2 MINOR, 4 NIT; concurrency-clock not run (no lock; one statement time
+  limit on a read). Fixes `7ed86e7` (money MINOR 1's route half, NITs 2–6; security MINORs 1–2, MINOR 3 in part,
+  NITs 1–3; contract MAJORs 1–2, MINORs 1–2, NITs 1–4) and `7f3ab96` (two test faults: the contract test's cap, the
+  ingress zone). No reviewer re-read them; `make check` 3,375 passed on `7ed86e7`, the 166 slow tests green on the
+  final code; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: security MINOR 2's index (B12c), MINOR 3's
+  span and Sentry half (B12a), NIT 3's `_AWARD` half (B23c); money MINOR 1's repo-wide half (§4, no task yet)
 
 ## 2. Waiting on someone outside this repo
 
@@ -119,6 +126,14 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `endedAt`. Newest-first reads only against a 0.13.9 server (deploy: server first). Request 017's `endedAt` half
   is in the contract. Told by /pm, 27 Nov 2026 — B19b report §7, CHANGELOG 0.13.9 — before its result screen reads
   the seven fields
+- [ ] drop-frontend syncs contract 0.13.10 (B23a; B26a's patch is 0.13.11): the generated marks table loses
+  `GET /winners` and `Winner`, gains `Winner.deliveryPhotoUrl` (B23c), retags every other B23 mark to B23b–B23e;
+  four tests (`implemented.test.ts`'s and `sync-contracts.test.mjs`'s `"GET /winners": "B23"` case, the winners
+  mock's errors gain `503: ["INTERNAL"]`, `e2e/live-backend.smoke.ts` shows "Recent winners" against a server with a
+  won drop); the winners mock matches a code exactly (read leniently), trims `q`, serves the 422s, the 503 and
+  `deliveryPhotoUrl: null`; F31 treats a 404 as "not yet"; deploy order: the server and the ingress first. Request
+  011: the list in contract (the photo consent B23c's); 013 → B23e, 017's receipts → B23b, 022 stays proposed. Told
+  by /pm, 27 Nov 2026 — B23a report §7.6, CHANGELOG 0.13.10 — before its Winners tab reads the served list
 
 ## 3. Owed runs and the owner's reviews
 
@@ -212,20 +227,29 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `make perf AB=5af0b63` (main before B16c's merge `4140155`), or inside B16's owed run if that runs after this
   merge (`AB=823d7aa` then spans B16 and B16c). **B16a** joins it: its gate ran the same 6 tests A/B, all passed but
   loaded (7.5–17.7, other sessions open), judged no measurable cost (report "Gates"); run after B16a's merge,
-  `AB=5af0b63` spans B16c, B13f (no perf path) and B16a — before the demo at the latest
-- [ ] B16d, B19a, B27, B16e and B19b: `make gate`, **owed at the owner's word** ("We will make any make runs, let
-  move to other processes", relayed by /pm, 27 Nov 2026): all five merge without it. One run on `main` covers them:
-  `make gate DIFF=12a1bd2..9ec9ae5` (main before B16d's merge to B19b's merge `9ec9ae5`). B27's `docker-compose.yml`
-  is a fallback file, so the range selects every slow test (B19a's branch alone: 2,025 of 2,181; B16d's: 1,732 of
-  2,163 through the users routes rule; B19b's branch alone: 62 of 145 slow files, 972 of 2,306 slow tests, base
-  `820bbeb`, main before its merge: `make gate DIFF=820bbeb..9ec9ae5` if run on its own), ~30+ min on AC power,
-  alone on the machine (assumed: from `823d7aa` the same run covers B16's gate half above too, its selection being
-  inside every slow test). A replayed range runs no perf (`tools/gate.py`): B19a's perf is the row below; B16d,
-  B27, B16e and B19b need none (no perf path, no migration; B13b MAJOR 3 kept; B19b's perf base, were one asked
-  for, `AB=820bbeb`). Ran instead: B16d's four new slow files (32 passed), B19a's `test_b19_migration.py` (46) and
-  API files (114), B16e's new slow files (49) and the slow tests it touched, B19b's four slow files (60 passed),
-  `make check` on each (B27 on `9001684`, B16e 3,245 passed, B19b 3,315 passed, also on main `9ec9ae5`) — B16d,
-  B19a, B27, B16e and B19b reports — before the demo at the latest (assumed, as B16's; the reports name no point)
+  `AB=5af0b63` spans B16c, B13f (no perf path) and B16a — before the demo at the latest. B23a's
+  `app/shared/redaction.py` (one alternation, `|q`, in `_QUERY_SECRET`, which `app/shared/logging.py` runs on every
+  request's log line) falls inside that A/B when it runs on main after B23a's merge, so it needs no run of its own
+  (the gate's perf rule reads changed files, not what a perf path imports). No slowdown expected; not measured
+- [ ] B16d, B19a, B27, B16e, B19b and B23a: `make gate`, **owed at the owner's word** ("We will make any make runs,
+  let move to other processes", relayed by /pm, 27 Nov 2026): all six merge without it. One run on `main` covers
+  them: `make gate DIFF=12a1bd2..b35ab73` (main before B16d's merge to B23a's merge `b35ab73`; B23a merged before
+  B26a, which runs its own gate). B27's `docker-compose.yml` is a fallback file, so the range selects every slow test
+  (B19a's branch alone: 2,025 of 2,181; B16d's: 1,732 of 2,163 through the users routes rule; B19b's branch alone:
+  62 of 145 slow files, 972 of 2,306 slow tests, base `820bbeb`, main before its merge: `make gate
+  DIFF=820bbeb..9ec9ae5` if run on its own; B23a's branch alone: 79 of 147 slow files, 1,238 of 2,331 slow tests
+  (`make gate DRY=1` on `7f3ab96`, base `ebcdb1c`): `make gate DIFF=ebcdb1c..b35ab73` if run on its own), ~30+ min
+  on AC power, alone on the machine (assumed: from `823d7aa` the same run covers B16's gate half above too, its
+  selection being inside every slow test). A replayed range runs no perf (`tools/gate.py`): B19a's perf is the row
+  below; B16d, B27, B16e, B19b and B23a need none (no perf path, no migration; B23a: `public_log`, `redaction.py`,
+  the ingress, "perf: no perf path changed", none of B13b MAJOR 3's bid-transaction files; B13b MAJOR 3 kept;
+  B19b's perf base, were one asked for, `AB=820bbeb`). Ran instead: B16d's four new slow files (32 passed), B19a's
+  `test_b19_migration.py` (46) and API files (114), B16e's new slow files (49) and the slow tests it touched, B19b's
+  four slow files (60 passed), B23a's slow files, 166 passed on the final code (`test_b23a_winners_api.py` 20,
+  `test_b23a_responses_match_contract.py` 1, `tests/ingress/test_ingress.py` 109, `test_b19b_results_api.py` 24,
+  `test_result_api.py` 12), `make check` on each (B27 on `9001684`, B16e 3,245 passed, B19b 3,315 passed, also on
+  main `9ec9ae5`, B23a 3,375 passed on `7ed86e7`; `7f3ab96` changed two slow test files only) — B16d, B19a, B27,
+  B16e, B19b and B23a reports — before the demo at the latest (assumed, as B16's; the reports name no point)
 - [ ] B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -335,22 +359,33 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   B18 concurrency-clock — B21, or the next task that changes `modules/live`
 - [ ] `Config.bid`'s `x-pending` removed when the bid decision ceiling is enforced — B18 contract-keeper
 
-### B23
+### B23b
 
-- [ ] 011: recent winners and the winner's photo consent — plan Appendix B
-- [ ] 013: the https share page — plan Appendix B
-- [ ] 017, part: bid receipts (`MyDropState.bids`) — plan Appendix B
+- [ ] 017, part: bid receipts (`MyDropState.bids`) — plan Appendix B — after B26a's gates
+
+### B23c
+
+- [ ] 011, rest: the winner's photo consent (the list is served since B23a) — plan Appendix B
 - [ ] The delivery photo: served from DROP's host only, re-encoded without metadata, unpublished within a minute of
   a withdrawn consent, never a proof URL — B17 security-privacy, 0.13.0's photo rules
+- [ ] 022: a public delivery status on `Winner` (proposed by drop-frontend): the owner's product call (it publishes
+  a winner's delivery state), asked at B23c's plan gate; stays proposed until then — B23a plan D6, report §5
+- [ ] `DropResult`'s `_AWARD` join lacks `b.user_id = a.winner_user_id` (`/winners`' join has it); a broken row
+  only (guards off) — B23a security-privacy NIT 3, report Follow-ups 5 — optional, with B23c's change to
+  `public_log/repo.py`'s winners read
+
+### B23d
+
 - [ ] `recipient_name` into the log redaction's keys (a typed claim name is never logged or audited, and deleted with
   the phone) — B17 security-privacy
+- [ ] B23d needs a migration: 0011's update guard refuses any `recipient_name` change ("this prize claim column
+  never changes") and the column is `NOT NULL`; the editable name and `confirmedAt` need a new migration, after
+  B26a's 0016 (never edit 0011) — the lead, at B23a's close — at B23d's scope
+
+### B23e
+
+- [ ] 013: the https share page — plan Appendix B
 - [ ] `Config.links.shareHost`'s `x-pending` removed when the share page is served — B18 contract-keeper
-- [ ] A missing image size: `Winner.imageSmall` / `imageMedium` (and B22's `MyDropRow.product.imageSmall`) are
-  required and nullable (0.13.0), where `Product` and `DropSummary.product` leave a missing size out (0.13.7):
-  align or say so — B19a contract-keeper NIT 5, report Follow-ups 5 — whichever of B22's and B23's plans is first
-- [ ] `Winner.winnerSpentSantim` says "before any refund" and reads the same figure as `DropResult.winnerSpentSantim`
-  (0.13.9: the registration's `entry_fee_santim + spent_santim`), and `Winner`'s mask is read now through
-  `public_identities` — B19b ledger-money MINOR 1, report Follow-ups 3 — B23's plan
 
 ### B24
 
@@ -395,9 +430,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 - [ ] A drop-length metric and alert (no hard stop, B26), and the TOO_LATE rate per phase (the 0:10 "Last call"
   on slow 3G) — plan §8 — before the pilot
-- [ ] Span attributes (`http.target`, `url.path`) keep a typed by-code path unredacted (`app/shared/observability.py`
-  `scrub_span`): run `redaction.scrub` over string span attributes (the ingress masks its own log; the app writes
-  none) — B19a security-privacy MINOR 1's optional half, report Follow-ups 4
+- [ ] `scrub_span` (`app/shared/observability.py`) copies span attributes unscrubbed, so `http.target`, `url.path`
+  and OTel's `http.url` (its query unquoted) keep a typed by-code path and a `/winners?q=` search, and Sentry's raw
+  `request.query_string` misses a percent-encoded number. Fix: `redaction.scrub` over string attributes after
+  `unquote_plus`, and drop or scrub `request.query_string` — B19a security-privacy MINOR 1's optional half (report
+  Follow-ups 4); B23a security-privacy MINOR 3's rest (report Follow-ups 2) — before traces or Sentry are on in any
+  hosted environment, staging included (a MAJOR then, the reviewer says; `OTEL_EXPORTER_OTLP_ENDPOINT` defaults to
+  empty)
 
 ### B12b
 
@@ -411,11 +450,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] CORS headers on the ingress's own answers (400, 403, 404, 413, 429): an exact `map $http_origin` from the same
   allowlist, `add_header … always` in `problem.conf`, `Vary: Origin` — B18 security-privacy M6 — before any
   deployment where the mini-app's origin differs from the API's (the contract says they lack them today)
-- [ ] A CLOSED or SUSPENDED user's opted-in mask stays published (bid log, live view, and since 0.13.9
-  `winnerPhoneMask`) though they can't log in to opt out. Fix: null the mask unless `status = 'ACTIVE'` on every
-  mask read, or clear `show_masked_phone` at close or suspend — B19b security-privacy MINOR 2 (pre-existing; B19b
-  adds one more place it shows), report Follow-ups 2 — before the pilot (assumed), and before any code writes those
-  statuses
+- [ ] A CLOSED or SUSPENDED user's opted-in mask stays published (bid log, live view, `DropResult.winnerPhoneMask`
+  since 0.13.9 and `Winner.winnerPhoneMask` since B23a, both through `public_identities`) though they can't log in
+  to opt out. Fix: null the mask unless `status = 'ACTIVE'` on every mask read, or clear `show_masked_phone` at
+  close or suspend; its test asserts `GET /winners` too — B19b security-privacy MINOR 2 (pre-existing; B19b adds one
+  more place it shows), report Follow-ups 2; B23a report Follow-ups 3 — before the pilot (assumed), and before any
+  code writes those statuses
 
 ### B12c
 
@@ -427,6 +467,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `PUBLIC_LOG_MAX_IN_FLIGHT` or its own cap (a 503 + `Retry-After` in the contract first), add a B12 load scenario
   for the result rush at a drop's end, and optionally a per-process cache of (`bidderCount`, cancel time), never the
   mask — B19b security-privacy MINOR 1's follow-up, report Follow-ups 1 — before the pilot (assumed)
+- [ ] An index for `GET /winners` (its sort and `q`'s ILIKE run unindexed): a migration, `drops (closed_at DESC,
+  id DESC) WHERE status IN ('AWARDED','FULFILLED','FORFEITED')`, and a trigram index on `products.name` if search
+  grows; a B12 load scenario for the Winners tab rush. `drops` is a bid-transaction table, so B13d's rule runs every
+  perf test — B23a security-privacy MINOR 2's rest, plan §5, report Follow-ups 1 — before the pilot, after B26a's
+  0016
 
 ### B09f (parked)
 
@@ -450,9 +495,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   on the admin surface too would change ADR-017's "admin serves `/admin/*` only" — B18 report Follow-ups — the owner's
   call, with V14
 - [ ] **B13c:** the timing scan's blind spots: `asyncio.sleep` used to let something happen (88 calls), sleep-paced
-  polls, and server-side bounds (the join's 50 ms `statement_timeout`, the 2 s `lock_timeout`, rate-limit windows,
-  in-flight caps, the rigs' Redis timeouts) aren't scanned; start at the `server` entries — B13a report Follow-ups 1
-  (its plan called it "B13b"; that ID went to the change-scoped gate) — no spec yet
+  polls, and server-side bounds (the join's 50 ms `statement_timeout`, `/winners`' 2 s `statement_timeout` (B23a),
+  the 2 s `lock_timeout`, rate-limit windows, in-flight caps, the rigs' Redis timeouts) aren't scanned; start at the
+  `server` entries — B13a report Follow-ups 1 (its plan called it "B13b"; that ID went to the change-scoped gate) —
+  no spec yet
 - [ ] The next major contract version removes the free-token fields (`useFreeToken`, `Me.freeTokens`,
   `Wallet.freeTokens`, WS `you.freeTokens`, `AdminDropReport.tokenBids` / `.tokenFaceValueSantim`, `FREE_TOKEN` in
   the enums) and the CSV's `free_tokens` rows (D3 = B) — request 018, B18a report Follow-ups — with that version;
@@ -467,9 +513,14 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
 - [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
   skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
-- [ ] Eight specs' Gates still say `make verify` (B16b, B20, B21, B22, B23, B24, B25, B26; B16a's and B19's read as
-  `make gate` at their plans, B19b's spec says it): read as `make gate` (B13b; the full verify at the owner's word),
-  each reworded at its plan — B17a plan §5 conflict 7 — each task's scope
+- [ ] Seven specs' Gates still say `make verify` (B16b, B20, B21, B22, B24, B25, B26; B16a's, B19's and B23's read
+  as `make gate` at their plans; B19b's and B23a–e's specs say it): read as `make gate` (B13b; the full verify at
+  the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's scope (B26 drops off at
+  B26a's merge: its branch rewords B26's Gates)
+- [ ] Integers in every contract check: `tests/contract/test_b05_responses_match_contract.check()` fails when a
+  `*Santim` value isn't a JSON integer (e.g. a `parse_float` that raises); B23a's own test checks its fields — B23a
+  ledger-money MINOR 1's repo-wide half, report Follow-ups 4 — the next task that changes that file (B24's
+  `LedgerEntry` amounts fit, assumed)
 - [ ] An admin product route, if the owner wants products made from the console: drop-frontend's answer (27 Nov
   2026) is not before its F11 scope (V14, after F36), as a contract request then; with it a CDN host allowlist for
   the image URLs (B19a security NIT 2), and ask whether the console wants `code` on `AdminDropRow` (contract-keeper
