@@ -24,21 +24,25 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 27 Nov 2026, main `b35ab73` (contract 0.13.10, migration head 0015). M1 left: B16b (the sender ID). M2:
-B26a → B20 → B21 (B26b with V14). M3: B22 → B25; B23b–e; B24.
+Updated 27 Nov 2026, main `f6b45b0` (contract 0.13.11, migration head 0016). M1 left: B16b (the sender ID).
+M2: B20 → B21 (B26b with V14). M3: B22 → B25; B23b–e; B24.
 
-- **In flight:** B26a — review, own worktree (migration 0016, contract 0.13.11); your two plan-gate answers are in.
-- **Next:** [B24](B24/spec.md) — ledger presentation: `group`, `reference`, `dropCode`, `productName`, `bidNumber`,
-  `?group=&q=` (M, ~1.5 h + gates). Beside B26a: wallet only, no migration or perf path; contract 0.13.12.
-- **Then:** [B20](B20/spec.md) — join while live, once B26a merges (blocks B21, B22, B25); [B23e](B23e/spec.md) —
-  the share page, after B26a (shares `config.py`); [B23b](B23b/spec.md), [B23d](B23d/spec.md), [B23c](B23c/spec.md).
-- **Alongside, own session:** none (B26a and B24 are the two sessions).
-- **Your asks:** park B23 as split (a Parked line like B19's); B26a's merge once its report and gates are in;
-  delete `.env`'s two empty key-path lines (main's `make check` is red until then).
-- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..b35ab73`, B16's, B16/B16c/B16a/B18a/B19a perf,
-  a full `make verify`, rule 11; staging: B19a's deploy; pilot: B18 A/B, B21 knee; launch: handles; B12.
-- **Waiting on others:** drop-frontend's V5a sync of B26a's golden patch → B26a's merge; its 0.13.9 and 0.13.10
-  syncs (told 27 Nov 2026); V14 → B26b, B25; AfroMessage sender ID → B16b; request 021 (proposed) → B22.
+- **In flight:** none
+- **Next:** [B20](B20/spec.md) part a (proposed B20a) — join while live: the lock, `_PEEK`, `joinOpen`, WS
+  `registered`, `maxBids` (M, ~2 h + gates; perf required). B26a's merge cleared it; blocks B21, B22, B25; request 019.
+- **Then:** B20's rest (proposed B20b: the entry-fee tick, 0017 on `users`; B20c: safer play off, the production
+  guard); [B21](B21/spec.md) after B20a; [B23b](B23b/spec.md) after B26a's perf; [B23e](B23e/spec.md),
+  [B23d](B23d/spec.md), [B23c](B23c/spec.md).
+- **Alongside, own session:** [B24](B24/spec.md) — wallet only, no migration or perf path; shares only
+  `openapi.yaml` / CHANGELOG with B20a: the first merged takes 0.13.12; gates one after the other.
+- **Your asks:** Parked lines for B23 and B26 (split, like B19's); at B20's gate, the live-join lock (CLAUDE.md
+  rule 3, ADR-019); B26a's `make perf AB=cf43158` on AC power (B23b and B20a's A/B wait); `.env`'s two empty
+  lines, if still there.
+- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..f6b45b0`, B16's, B16/B16c/B16a/B18a/B19a/
+  B26a perf, a full `make verify`, rule 11; staging: B19a's and B26a's deploys; pilot: B18 A/B, B21 knee; launch:
+  handles; B12.
+- **Waiting on others:** drop-frontend's syncs 0.13.9, 0.13.10 (at `b35ab73`) and 0.13.11 with F37; V14 → B26b,
+  B25; AfroMessage sender ID → B16b; request 021 (proposed) → B22.
 
 ## Parked
 
