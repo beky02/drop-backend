@@ -175,15 +175,6 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 drop-frontend's contract requests (`../drop-frontend/docs/contract-requests/`) go to the task the V2 joint plan
 names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
-### B16a
-
-- [x] The demo credit goes into `app/modules/auth/signup.py`'s transaction between the token's use and the audit
-  rows (B16c plan §3.3, steps 6–7), a sign-up replay credits nothing again; the `x-pending` (B16a) on
-  `POST /auth/signup` comes off with its CHANGELOG line — B16c contract-keeper MAJOR 1 — **B16a**
-- [x] The contract version out of `app/entrypoints/api.py` (`version="0.13.4"`), so a contract bump selects no HTTP
-  perf test (B16c's did, for one string) — B16c concurrency-clock MINOR 5, report Follow-ups — **B16a**
-  (`contract_version()`, read from `contracts/openapi.yaml`)
-
 ### B16b
 
 - [ ] Reword B16b's spec line "Retries through the notifications worker": settled by B16 (plan §3.3, ADR-018 "As
