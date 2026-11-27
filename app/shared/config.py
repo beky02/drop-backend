@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import ClassVar, Final, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.requests import HTTPConnection
 
@@ -31,6 +31,14 @@ DEV_AUTH_HASH_SECRET: Final = "dev-only-auth-hash-secret"  # noqa: S105 - dev on
 
 # Dev-only keys live here (`make keys`); production refuses any key path inside it.
 DEV_KEYS_DIR: Final = Path(__file__).resolve().parents[2] / "tools" / "keys"
+
+
+# B27: what `make keys` writes for the mock telebirr (`.env.example` names the same files). An unset path in
+# dev or test with TELEBIRR_MODE=mock means these, resolved from the repo, never from the working directory.
+DEV_TELEBIRR_KEYS: Final = {
+    "telebirr_private_key_path": DEV_KEYS_DIR / "merchant_dev_private.pem",
+    "telebirr_public_key_path": DEV_KEYS_DIR / "telebirr_mock_public.pem",
+}
 
 
 def _is_dev_key(path: Path) -> bool:
@@ -361,8 +369,26 @@ class Settings(BaseSettings):
         "admin_jwt_public_key_path",
     )
 
+    @field_validator(*_KEY_PATHS, mode="before")
+    @classmethod
+    def _no_empty_key_path(cls, value: object, info: ValidationInfo) -> object:
+        # B27: `Path("")` is `.`, which the key loaders then open as a directory
+        if isinstance(value, str) and not value.strip():
+            name = (info.field_name or "key path").upper()
+            raise ValueError(f"{name} is set but empty: unset it or name a key file (dev: `make keys`)")
+        return value
+
+    def _default_dev_keys(self) -> None:
+        """B27: dev and test with the mock telebirr only; an explicit value (even None) is kept."""
+        if self.drop_env not in ("dev", "test") or self.telebirr_mode != "mock":
+            return
+        for name, path in DEV_TELEBIRR_KEYS.items():
+            if name not in self.model_fields_set:
+                setattr(self, name, path)
+
     @model_validator(mode="after")
     def _production_guards(self) -> Settings:
+        self._default_dev_keys()
         if self.engine_lock_idle_timeout_s < 3 * self.engine_tick_s:
             raise ValueError("ENGINE_LOCK_IDLE_TIMEOUT_S must be at least 3 ticks (ENGINE_TICK_S)")
         if self.refresh_token_ttl_s > self.session_max_age_s:

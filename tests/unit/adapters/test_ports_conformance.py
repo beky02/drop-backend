@@ -43,7 +43,9 @@ async def test_build_by_mode_satisfies_port(telebirr_keys: KeySet, mode: str, cl
 
 def test_build_requires_keys(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="make keys"):
-        build_telebirr(Settings(_env_file=None), max_connections=4)
+        # B27: in dev and test with the mock an unset path is `make keys`' file; an explicit None stays None
+        unset = Settings(_env_file=None, telebirr_private_key_path=None, telebirr_public_key_path=None)
+        build_telebirr(unset, max_connections=4)
 
 
 async def test_real_network_methods_point_at_open_questions(telebirr_keys: KeySet) -> None:

@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: drop
-    ports: ["127.0.0.1:5432:5432"]  # dev passwords: every port here is loopback only (B09 review X9)
+    ports: ["127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"]  # B27: POSTGRES_HOST_PORT in .env. Loopback only (B09 X9)
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro

@@ -138,6 +138,8 @@ serve `/v1/admin/*` and `/healthz` only and sit behind the admin ingress. Stagin
   that with N API processes while Redis is down. Put the ingress allowlist in front of it.
   The worker now refuses to start without `TELEBIRR_PRIVATE_KEY_PATH` and `TELEBIRR_PUBLIC_KEY_PATH`, which also
   stops free-token grants and the nightly invariants.
+  In dev and test with `TELEBIRR_MODE=mock` an unset path means `make keys`' files (B27); staging and production
+  get no default, and an empty value is refused everywhere.
 - **Ingress.** `/v1/webhooks/telebirr/*` takes connections from telebirr's addresses only (launch blocker,
   `docs/telebirr.md` Q3b), with a body limit of 8 KiB and a read timeout. The app's own budgets for unverified
   bodies are the backstop, and their global one can be spent by anyone who reaches the URL.
