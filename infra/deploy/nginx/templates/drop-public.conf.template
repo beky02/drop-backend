@@ -26,12 +26,14 @@ map $drop_public_path $drop_logged_path {
 log_format drop_public '$remote_addr [$time_iso8601] "$request_method $drop_logged_path" $status '
                        '$body_bytes_sent $request_time $request_id';
 
-# Public bid-log reads only (B11 follow-up 4): GET /v1/drops/{id}/bids and /v1/public/*. Any other request
-# has an empty key, and nginx counts no request with an empty key (a bid is never limited here).
+# Public bid-log reads only (B11 follow-up 4): GET /v1/drops/{id}/bids and /v1/public/*, and the winners
+# list (B23a, GET /v1/winners). Any other request has an empty key, and nginx counts no request with an empty
+# key (a bid is never limited here).
 map "$request_method:$uri" $drop_log_read_key {
     default "";
     "~^GET:/v1/drops/[^/]+/bids$" $binary_remote_addr;
     "~^GET:/v1/public/" $binary_remote_addr;
+    "~^GET:/v1/winners$" $binary_remote_addr;
 }
 limit_req_zone $drop_log_read_key zone=drop_log_reads:10m rate=${DROP_LOG_READS_RATE};
 limit_conn_zone $binary_remote_addr zone=drop_live_sockets:10m;
@@ -101,6 +103,12 @@ server {
         include /etc/nginx/drop/proxy_api.conf;
     }
     location = /v1/live/ticket   { include /etc/nginx/drop/proxy_api.conf; }
+    location = /v1/winners {  # B23a: public, a free-text `?q=` (people type phone numbers: logged as path only)
+        limit_req zone=drop_log_reads burst=${DROP_LOG_READS_BURST} nodelay;
+        # an upstream error line quotes the request, "?q=…" included: emerg only, as /v1/live
+        error_log /var/log/nginx/error.log emerg;
+        include /etc/nginx/drop/proxy_api.conf;
+    }
 
     location = /v1/live {
         limit_conn drop_live_sockets ${DROP_LIVE_SOCKETS_PER_ADDRESS};

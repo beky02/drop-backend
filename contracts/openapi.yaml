@@ -139,8 +139,8 @@ info:
       webhook bodies that count as unverified (per client IP, per IPv6 /48 and overall; see that operation:
       also a signed one for another merchant or over the size limit; a signed payment or refund notify for this
       merchant within the size limit is never limited), `POST /live/ticket` (per user; without a session,
-      per client IP), `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`
-      and `/public/*`, per client address). Values are server settings and may change without a contract bump.
+      per client IP), `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
+      `/public/*` and `GET /winners`, per client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except the 200s of anonymous `GET /drops`, `GET /drops/{dropId}`
       and `GET /drops/by-code/{code}` (requests without an Authorization header), and the 200s and 304s of
       `GET /config` (`public, max-age=60` with an ETag and `Vary: Origin`). Their errors (a 404 included) are
@@ -1947,9 +1947,10 @@ paths:
         descending, pages of 20: pass `nextCursor` back as `cursor` with the same `q` (null: the last page). `q`
         (trimmed) matches the product name (case-insensitive, any part of it; `%` and `_` match themselves) or the
         drop's code exactly, read as `GET /drops/by-code/{code}` reads it (`dr-7k2q9` and `7K2Q9` find `DR-7K2Q9`);
-        it never searches a phone number or anything else about the winner. `winnerPhoneMask` only if the winner
-        opted in, `deliveryPhotoUrl` only while the winner consents (`PUT /awards/{dropId}/photo-consent`). Shares
-        the public bid log's per-process cap of reads in flight: over it, 503 at once.
+        it never searches a phone number or anything else about the winner (don't send one: it finds nothing). Omit
+        an empty `q` (`?q=` is 422). `winnerPhoneMask` only if the winner opted in, `deliveryPhotoUrl` only while
+        the winner consents (`PUT /awards/{dropId}/photo-consent`: B23c; null until then). A per-process cap of
+        reads in flight and a time limit on the read: over either, 503 at once, nothing changed.
       security: []
       parameters:
         - name: cursor

@@ -136,7 +136,10 @@ Four fixed variants (with or without the cursor, with or without `q`), as `drops
 - **Risk: a CLOSED or SUSPENDED winner's opted-in mask** stays published (pre-existing, B12b's row from B19b):
   `/winners` adds one more place. Noted for B12b, not fixed here (it changes `users`).
 - **Risk: an unbounded read rush** when the Winners tab opens for many: the cap bounds connections per process;
-  a per-IP limit is the ingress's (ADR-017). No setting added (the lead's scope).
+  a per-IP limit is the ingress's (ADR-017). No setting added (the lead's scope). **Corrected after the reviews**
+  (security MINOR 1, contract MAJOR 1): the reference ingress didn't route `/v1/winners` at all; B23a adds the
+  route with the log reads' per-address limit. And (security MINOR 2) `/winners` gets a cap of its own (the same
+  size) and a 2 s statement limit, so a rush on the tab never 503s the bid log.
 - **Conflicts between docs:** none blocking. The B23 spec's Gates say `make verify` (BACKLOG §4: read as
   `make gate`). The spec's scope is all of B23; this plan builds part a only (the split, D1). Request 022 (a
   delivery status on `Winner`) is proposed, not in the contract, and publishes a winner's delivery state (a product
@@ -161,4 +164,5 @@ Four fixed variants (with or without the cursor, with or without `q`), as `drops
 - **D7 the image sizes' shape:** keep `Winner.imageSmall` / `imageMedium` required and nullable (0.13.0, already
   coded by drop-frontend), and say so: `Product` leaves a missing size out, `Winner` sends null. → **taken.**
 - **D8 the 503:** `/winners` shares the public log's in-flight cap, and the contract gains its `503` (`Busy`). →
-  **taken.**
+  **taken**, then changed by the security review (MINOR 2): a cap of its own, `PUBLIC_LOG_MAX_IN_FLIGHT` in size,
+  made on the first read (no `api.py` change), and a statement time limit, both answered 503.

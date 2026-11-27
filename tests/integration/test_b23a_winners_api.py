@@ -14,10 +14,10 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from app.modules.public_log import service
-from app.shared.db import snapshot, tx
+from app.modules.public_log import repo, service
+from app.shared.db import db_now_ms, snapshot, tx
 from tests._api import ApiRig
-from tests._bidders import live_drop
+from tests._bidders import live_drop, post_bid, register
 from tests._claims import Awarded, awarded_drop, superuser_sql
 from tests._db import DbUrls
 from tests._keys import KeySet
@@ -43,7 +43,7 @@ FIELDS = {
 }
 # The winner's spend in the ledger: the entry fee's debit and each of their bids' debits (as B19b's test)
 _SPENT_IN_LEDGER = (
-    "SELECT -coalesce(sum(amount_santim), 0) FROM ledger_entries WHERE user_id = :u AND ("
+    "SELECT CAST(-coalesce(sum(amount_santim), 0) AS bigint) FROM ledger_entries WHERE user_id = :u AND ("
     "(type = 'ENTRY_FEE_DEBIT' AND ref_id = :d) OR "
     "(type = 'BID_DEBIT' AND ref_id IN (SELECT id FROM bids WHERE drop_id = :d AND user_id = :u)))"
 )
@@ -97,6 +97,21 @@ async def _set_product(clean_db: DbUrls, drop: uuid.UUID, **cols: object) -> Non
     )
 
 
+async def _assert_figures(rig: ApiRig, item: dict[str, Any], winner: uuid.UUID) -> None:
+    """The item's money figures are JSON integers (money review MINOR 1: `1300.0` would pass `==`), equal to
+    the drop's result and to the winner's ledger debits for the drop."""
+    for key in ("winnerBidsUsed", "winnerSpentSantim"):
+        assert type(item[key]) is int, (key, item[key])
+    assert item["referencePriceSantim"] is None or type(item["referencePriceSantim"]) is int
+    result = (await rig.client.get(f"/v1/drops/{item['dropId']}/result")).json()
+    assert (item["winnerBidsUsed"], item["winnerSpentSantim"]) == (
+        result["winnerBidsUsed"],
+        result["winnerSpentSantim"],
+    )
+    spent = await _scalar(rig, _SPENT_IN_LEDGER, u=winner, d=uuid.UUID(item["dropId"]))
+    assert type(spent) is int and item["winnerSpentSantim"] == spent
+
+
 async def _opt(rig: ApiRig, user: uuid.UUID, show: bool) -> None:
     async with tx(rig.engine) as conn:
         await conn.execute(
@@ -117,8 +132,10 @@ async def test_lists_won_drops_only(rig: ApiRig, clean_db: DbUrls) -> None:
     assert listed == {str(a.drop_id) for a in (awarded, fulfilled, forfeited)}
     assert _ids(body) == [str(i) for i in await _all(rig, _ORDER)]
     assert body["nextCursor"] is None
+    winners = {str(a.drop_id): a.winner for a in (awarded, fulfilled, forfeited)}
     for item in body["items"]:
         assert item["deliveryPhotoUrl"] is None  # forfeited ones never have one; none yet (B23c)
+        await _assert_figures(rig, item, winners[item["dropId"]].user_id)  # money review NIT 2
 
 
 async def _all(rig: ApiRig, sql: str, **params: object) -> list[Any]:
@@ -158,16 +175,40 @@ async def test_newest_first_and_pages(rig: ApiRig, clean_db: DbUrls) -> None:
     assert seen == expected and pages == 3
 
 
-async def test_award_without_registration_is_left_out(rig: ApiRig, clean_db: DbUrls) -> None:
-    """Plan D5: a broken award (its winner has no registration: the invariants report it) is left out of the
-    public list, never a 500 or the nulls the schema forbids."""
-    good, broken = await _many(rig, 2)
+async def test_broken_awards_are_left_out(rig: ApiRig, clean_db: DbUrls) -> None:
+    """Plan D5, money review NITs 5 and 6: a broken award (only with the guards off; the invariants report
+    each) is left out of the public list, never a 500, a mixed row or the nulls the schema forbids: a winner
+    without a registration, a winning bid of another user, a won drop without `closed_at`."""
+    good, no_reg, wrong_winner, no_close = await _many(rig, 4)
     await superuser_sql(
         clean_db.admin,
         "DELETE FROM registrations WHERE drop_id = :d AND user_id = :u",
-        {"d": broken.drop_id, "u": broken.winner.user_id},
+        {"d": no_reg.drop_id, "u": no_reg.winner.user_id},
+    )
+    await superuser_sql(  # the loser has a registration: without the bid's check, their spend would show
+        clean_db.admin,
+        "UPDATE awards SET winner_user_id = :u WHERE drop_id = :d",
+        {"u": wrong_winner.losers[0].user_id, "d": wrong_winner.drop_id},
+    )
+    await superuser_sql(
+        clean_db.admin, "UPDATE drops SET closed_at = NULL WHERE id = :d", {"d": no_close.drop_id}
     )
     assert _ids(await _winners(rig)) == [str(good.drop_id)]
+
+
+async def test_a_winner_registered_elsewhere_is_listed_once(rig: ApiRig) -> None:
+    """Money review NIT 3: the winner's registration in another drop (another spend) is never joined in."""
+    won = await awarded_drop(rig)
+    other = await live_drop(rig.engine, entry_fee_santim=700)
+    async with tx(rig.engine) as conn:
+        await register(conn, other, won.winner.user_id, 700, await db_now_ms(conn))
+    resp = await post_bid(rig.client, won.winner, other, 1)
+    assert resp.status_code == 201, resp.text
+    (item,) = (await _winners(rig))["items"]
+    assert item["dropId"] == str(won.drop_id)
+    await _assert_figures(rig, item, won.winner.user_id)
+    elsewhere = await _scalar(rig, _SPENT_IN_LEDGER, u=won.winner.user_id, d=other)
+    assert elsewhere > 700 and item["winnerSpentSantim"] != elsewhere
 
 
 # ------------------------------------------------------------------ what an item says (4, 5, 6, 8)
@@ -199,7 +240,7 @@ async def test_item_fields_match_result_product_and_ledger(rig: ApiRig, clean_db
     assert item["winnerBidsUsed"] == 3
     ladder = await _scalar(rig, "SELECT fee_ladder_santim FROM drops WHERE id = :d", d=ran.drop_id)
     assert item["winnerSpentSantim"] == 1000 + sum(int(f) for f in ladder[:3])
-    assert item["winnerSpentSantim"] == await _scalar(rig, _SPENT_IN_LEDGER, u=winner.user_id, d=ran.drop_id)
+    await _assert_figures(rig, item, winner.user_id)
     assert item["winnerPhoneMask"] is not None and MASK.match(item["winnerPhoneMask"])
     assert item["deliveryPhotoUrl"] is None
 
@@ -321,13 +362,43 @@ async def test_bad_params_422(rig: ApiRig, params: dict[str, str]) -> None:
 
 
 async def test_winners_are_capped(rig: ApiRig) -> None:
-    """The public log's per-process cap: over it, 503 at once, holding no connection."""
+    """A per-process cap of its own, the public log's size (security review MINOR 2): over it, 503 at once,
+    holding no connection; a full winners cap never 503s the bid log, nor a full log cap the winners."""
+    drop = await live_drop(rig.engine)
     app = getattr(rig.client, "_transport").app  # noqa: B009 - the in-process app behind the test client
-    cap = app.state.public_log_in_flight
-    async with AsyncExitStack() as held:
-        for _ in range(rig.settings.public_log_max_in_flight):
-            await held.enter_async_context(cap.slot())
-        busy = await rig.client.get("/v1/winners")
-        assert (busy.status_code, busy.json()["code"], busy.headers["retry-after"]) == (503, "INTERNAL", "1")
+    assert (await rig.client.get("/v1/winners")).status_code == 200  # the first read makes the cap
+    cap, log_cap = app.state.winners_in_flight, app.state.public_log_in_flight
+    assert cap is not log_cap
+    for full, other in ((cap, f"/v1/drops/{drop}/bids"), (log_cap, "/v1/winners")):
+        async with AsyncExitStack() as held:
+            for _ in range(rig.settings.public_log_max_in_flight):
+                await held.enter_async_context(full.slot())
+            busy = await rig.client.get("/v1/winners" if full is cap else f"/v1/drops/{drop}/bids")
+            assert (busy.status_code, busy.json()["code"], busy.headers["retry-after"]) == (
+                503,
+                "INTERNAL",
+                "1",
+            )
+            assert (await rig.client.get(other)).status_code == 200
     assert (await rig.client.get("/v1/winners")).status_code == 200
-    assert cap.in_flight == 0
+    assert cap.in_flight == 0 and log_cap.in_flight == 0
+
+
+async def test_a_slow_read_is_503(rig: ApiRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Security review MINOR 2: past the read's statement time limit, 503 + `Retry-After: 1` (nothing was
+    changed), never a 500; the pooled connection keeps its own setting afterwards."""
+    await awarded_drop(rig)
+    monkeypatch.setattr(service, "WINNERS_STATEMENT_TIMEOUT_MS", 1)
+    real = repo.winners
+
+    async def slow(conn: Any, **kwargs: Any) -> Any:
+        await conn.execute(text("SELECT pg_sleep(0.2)"))
+        return await real(conn, **kwargs)
+
+    monkeypatch.setattr(repo, "winners", slow)
+    busy = await rig.client.get("/v1/winners")
+    assert (busy.status_code, busy.json()["code"], busy.headers["retry-after"]) == (503, "INTERNAL", "1")
+    monkeypatch.undo()
+    async with rig.engine.connect() as conn:
+        assert (await conn.execute(text("SHOW statement_timeout"))).scalar_one() == "0"
+    assert len((await _winners(rig))["items"]) == 1

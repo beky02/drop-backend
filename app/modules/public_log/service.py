@@ -13,7 +13,7 @@ import binascii
 import csv
 import io
 import json
-import re
+import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -193,6 +193,13 @@ def ended_at(drop: PublicDrop, cancelled_at: datetime | None) -> datetime | None
 WINNER_FIELDS: Final = ("winningBid", "winnerBidsUsed", "winnerSpentSantim", "winnerPhoneMask")
 
 
+def gross_spend(entry_fee_santim: int, spent_santim: int) -> int:
+    """A registration's spend in its drop: the entry fee + the bid fees paid from the balance, gross (before
+    any refund: `spent_santim` never goes down). The one formula of `mine.spentSantim`,
+    `DropResult.winnerSpentSantim` and `Winner.winnerSpentSantim` (B23a money review NIT 4)."""
+    return int(entry_fee_santim) + int(spent_santim)
+
+
 def _winner(award: Any | None, mask: str | None) -> dict[str, Any]:
     """The winner's public fields (B19b), all None without an award. The bid figures are the winner's
     registration, as their own `mine` shows them: entry fee + bid fees, gross (`spent_santim` never goes
@@ -207,7 +214,7 @@ def _winner(award: Any | None, mask: str | None) -> dict[str, Any]:
     return {
         "winningBid": bid,
         "winnerBidsUsed": int(award.bids_used) if registered else None,
-        "winnerSpentSantim": int(award.entry_fee_santim) + int(award.spent_santim) if registered else None,
+        "winnerSpentSantim": gross_spend(award.entry_fee_santim, award.spent_santim) if registered else None,
         "winnerPhoneMask": mask,
     }
 
@@ -233,7 +240,7 @@ async def result(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID |
             mine = {
                 "won": award is not None and award.winner_user_id == user_id and drop.status in WON_STATUSES,
                 "bidsUsed": int(reg.bids_used),
-                "spentSantim": int(reg.entry_fee_santim) + int(reg.spent_santim),
+                "spentSantim": gross_spend(reg.entry_fee_santim, reg.spent_santim),
             }
         if drop.status in REFUND_STATUSES:
             bids = await repo.my_bid_ids(conn, drop_id, user_id)
@@ -258,11 +265,13 @@ async def result(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID |
 
 # ------------------------------------------------------------------ winners (B23a)
 WINNERS_PAGE: Final = 20
+WINNERS_STATEMENT_TIMEOUT_MS: Final = 2000  # far above the read at demo scale (security review MINOR 2)
 CURSOR_MAX_LEN: Final = 200  # the contract's maxLength
 Q_MAX_LEN: Final = 60
 _CURSOR_MS_MAX: Final = 4_102_444_800_000  # 2100-01-01: no `closed_at` in a cursor is later
 _LIKE_SPECIALS: Final = str.maketrans({"\\": "\\\\", "%": "\\%", "_": "\\_"})
-_CONTROL: Final = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_UNSEARCHABLE: Final = frozenset({"Cc", "Cf"})  # control and format characters
+QUERY_CANCELED: Final = "57014"  # the read's `statement_timeout` ran out (the router answers 503)
 
 
 def _invalid(name: str, msg: str, kind: str) -> ProblemError:
@@ -289,19 +298,23 @@ def decode_winners_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
             raise ValueError("cursor fields")
         if not 0 <= data["c"] <= _CURSOR_MS_MAX or type(data["i"]) is not str:
             raise ValueError("cursor values")
-        return from_ms(data["c"]), uuid.UUID(data["i"])
+        decoded = from_ms(data["c"]), uuid.UUID(data["i"])
     except (ValueError, TypeError, OverflowError, binascii.Error, UnicodeDecodeError):
         raise _invalid("cursor", "cursor is malformed", "cursor") from None
+    if encode_winners_cursor(*decoded) != cursor:  # only this server's own spelling (security review NIT 1)
+        raise _invalid("cursor", "cursor is malformed", "cursor")
+    return decoded
 
 
 def winners_search(q: str) -> tuple[str, str | None]:
     """`q` as (an ILIKE pattern of the product name, the canonical drop code or None), or 422 `VALIDATION`
-    (`loc: [query, q]`) when it is empty after trimming, too long or holds a control character (Postgres
-    can't take a NUL: it would be a 500). The pattern escapes `\\`, `%` and `_` so they match themselves;
-    the code is read as `GET /drops/by-code/{code}` reads it. Nothing here can reach a phone number (O23)."""
+    (`loc: [query, q]`) when it is empty after trimming, too long or holds a control or format character
+    (Postgres can't take a NUL: it would be a 500; Cf as `redaction.public_text_problem`, security NIT 2).
+    The pattern escapes `\\`, `%` and `_` so they match themselves; the code is read as
+    `GET /drops/by-code/{code}` reads it. Nothing here can reach a phone number (O23)."""
     text_ = q.strip()
-    if not text_ or len(text_) > Q_MAX_LEN or _CONTROL.search(text_):
-        raise _invalid("q", "q must be 1-60 characters with no control character", "q")
+    if not text_ or len(text_) > Q_MAX_LEN or any(unicodedata.category(c) in _UNSEARCHABLE for c in text_):
+        raise _invalid("q", "q must be 1-60 characters with no control or format character", "q")
     return f"%{text_.translate(_LIKE_SPECIALS)}%", parse_code(text_)
 
 
@@ -320,7 +333,7 @@ def _winner_item(row: Any, mask: str | None) -> dict[str, Any]:
         "winnerHandle": row.handle,
         "winnerPhoneMask": mask,
         "winnerBidsUsed": int(row.bids_used),
-        "winnerSpentSantim": int(row.entry_fee_santim) + int(row.spent_santim),  # gross, as `DropResult`'s
+        "winnerSpentSantim": gross_spend(row.entry_fee_santim, row.spent_santim),  # as `DropResult`'s
         "closedAt": iso_ms(row.closed_at),
         "deliveryPhotoUrl": None,  # B23c: the publishable photo, only while the winner consents
     }
@@ -339,6 +352,7 @@ async def winners(
     (B23c)."""
     if not 1 <= limit <= WINNERS_PAGE:
         raise ValueError("1 <= limit <= 20")
+    await repo.limit_statements(conn, WINNERS_STATEMENT_TIMEOUT_MS)
     rows = await repo.winners(conn, after=after, search=search, limit=limit + 1)
     page = rows[:limit]
     masks = await public_identities(conn, (r.winner_user_id for r in page))

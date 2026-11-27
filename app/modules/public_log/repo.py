@@ -58,14 +58,20 @@ _MY_BIDS: Final = text("SELECT id FROM bids WHERE drop_id = :d AND user_id = :u"
 # first, ties by id. The inner join leaves out a broken award without a registration (the invariants report
 # it). `q` reads only the product's name and the drop's code, never a `users` column (O23: no search by
 # phone). Four fixed statements (with or without the cursor, with or without `q`), as `drops/repo.py`'s
-# `_LIST`. No index serves the order: fine at demo scale (plan §5).
+# `_LIST`. No index serves the order: fine at demo scale (plan §5). Money review NITs 5, 6: a broken row (a
+# winning bid of another user or drop, a won drop without `closed_at`; only with the guards off, and the
+# invariants `award_winner_wrong` / `close_time_wrong` report it) is left out, never a 500 or a mixed row.
+# The transaction's own statement time limit (B23a security review MINOR 2): `SET LOCAL` ends with the
+# snapshot's transaction, so the pooled connection keeps its own setting.
+_STATEMENT_TIMEOUT: Final = text("SELECT set_config('statement_timeout', :ms, true)")
 _WINNERS_HEAD: Final = (
     "SELECT d.id, d.code, d.closed_at, p.name, p.images[1] AS image, p.image_small, p.image_medium, "
     "p.reference_price_santim, p.category, a.winner_user_id, b.handle, r.bids_used, r.entry_fee_santim, "
     "r.spent_santim FROM drops d JOIN products p ON p.id = d.product_id JOIN awards a ON a.drop_id = d.id "
-    "JOIN bids b ON b.id = a.winning_bid_id "
+    "JOIN bids b ON b.id = a.winning_bid_id AND b.drop_id = a.drop_id AND b.user_id = a.winner_user_id "
     "JOIN registrations r ON r.drop_id = a.drop_id AND r.user_id = a.winner_user_id "
     "WHERE d.status IN ('AWARDED', 'FULFILLED', 'FORFEITED') AND cardinality(p.images) > 0 "
+    "AND d.closed_at IS NOT NULL "
 )
 _WINNERS_AFTER: Final = "AND (d.closed_at, d.id) < (:after_closed, :after_id) "
 _WINNERS_Q: Final = "AND (p.name ILIKE :pattern ESCAPE '\\' OR d.code = :code) "
@@ -114,6 +120,11 @@ async def registration(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.
 
 async def my_bid_ids(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID) -> list[uuid.UUID]:
     return [r.id for r in await conn.execute(_MY_BIDS, {"d": drop_id, "u": user_id})]
+
+
+async def limit_statements(conn: AsyncConnection, timeout_ms: int) -> None:
+    """Every later statement of the caller's transaction may run for `timeout_ms` at most (57014 after)."""
+    await conn.execute(_STATEMENT_TIMEOUT, {"ms": str(int(timeout_ms))})
 
 
 async def winners(

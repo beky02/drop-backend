@@ -85,6 +85,8 @@ def assert_problem(r: Response, status: int, code: str) -> None:
         ("GET", f"/v1/awards/{uuid.UUID(int=1)}"),
         ("POST", "/v1/support/cases"),
         ("POST", "/v1/live/ticket"),
+        ("GET", "/v1/winners"),  # B23a
+        ("GET", "/v1/winners?q=galaxy&cursor=x"),
         ("GET", "/v1/drops?status=live%2F"),  # an escape in the query, not the path, is the API's to judge
         ("GET", "/v1/drops?status=live&x=/../"),  # so is a dot segment there
     ],
@@ -108,6 +110,8 @@ def test_public_prefixes_reach_the_api(fresh: Edge, method: str, path: str) -> N
         "/v2/drops",
         "/v1/dropsx",
         "/v1/mex",
+        "/v1/winners/",  # B23a: the exact path only
+        "/v1/winnersx",
         "/metrics",
         "/v1/webhooks/other",
         "/v1/awards",
@@ -379,6 +383,16 @@ def test_the_live_location_logs_emerg_only() -> None:
     assert "error_log /var/log/nginx/error.log emerg;" in live
 
 
+def test_the_winners_location_logs_emerg_only() -> None:
+    """B23a security review MINOR 1: `/v1/winners?q=` is free text (people type phone numbers), and an error
+    line quotes the request: only EMERG is logged there. It is a log read for the per-address limit."""
+    text = (NGINX_DIR / "templates" / "drop-public.conf.template").read_text()
+    winners = text.split("location = /v1/winners {", 1)[1].split("\n    }", 1)[0]
+    assert "error_log /var/log/nginx/error.log emerg;" in winners
+    assert "limit_req zone=drop_log_reads" in winners
+    assert '"~^GET:/v1/winners$" $binary_remote_addr;' in text
+
+
 def test_read_timeout_is_above_the_websocket_ping() -> None:
     """infra/README.md: the LB's idle timeout must be longer than uvicorn's 20 s ping."""
     text = (NGINX_DIR / "drop" / "proxy_live.conf").read_text()
@@ -419,8 +433,8 @@ def test_public_log_reads_are_limited_per_address(fresh: Edge) -> None:
     assert [r.from_api for r in reads[: LOG_READS_BURST + 1]] == [True] * (LOG_READS_BURST + 1)
     assert_problem(reads[-1], 429, "RATE_LIMITED")
     assert int(reads[-1].headers["retry-after"]) >= 1
-    for path in ("/v1/public/hash/daily/2026-11-25", f"/v1/public/drops/{drop}/log.csv"):
-        limited = fresh.request("GET", path)  # the same window: also log reads
+    for path in ("/v1/public/hash/daily/2026-11-25", f"/v1/public/drops/{drop}/log.csv", "/v1/winners?q=a"):
+        limited = fresh.request("GET", path)  # the same window: also log reads (B23a: the winners list too)
         assert_problem(limited, 429, "RATE_LIMITED")
         assert int(limited.headers["retry-after"]) >= 1
     bid = fresh.request("POST", f"/v1/drops/{drop}/bids", headers=JSON, body=b"{}")
