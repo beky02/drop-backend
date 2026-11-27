@@ -1,8 +1,10 @@
 """`/v1/admin/users/search` and `/v1/admin/users/{userId}/test-credit` (B16a, contract 0.13.5): support
-finds the account holding a number and adds demo money to it.
+finds the account holding a number and adds demo money to it. `/v1/admin/users/{userId}/sessions/revoke`
+(B16d, contract 0.13.6): support ends every session of a user (a lost phone).
 
-Roles OPS and FINANCE, one admin each (no approval: ADR-013's two admins are for drop commands), reached only
-through the admin ingress (ADR-010, ADR-017). Every other role → 403.
+Search and test credit: roles OPS and FINANCE; the revoke: SUPPORT and OPS (below). One admin each (no
+approval: ADR-013's two admins are for drop commands), reached only through the admin ingress (ADR-010,
+ADR-017). Every other role → 403.
 
 **Search** (a read: no Idempotency-Key). The number comes in the body, in any form the phone login takes
 (422 `PHONE_INVALID`), and is never logged, kept or echoed: the audit row (`user.searched`) holds the admin,
@@ -18,6 +20,16 @@ ledger key (`test-credit:<ref>`: the client's key never reaches the ledger; the 
 key), the stored answer, and the audit row last (`user.test_credited`). Over the cap: 409 `BALANCE_CAP`,
 nothing written or stored, so a retry is evaluated afresh. The wallet waits as `lock_timeout` allows (then 503
 + `Retry-After`); a bid on that wallet meanwhile answers 503 at once (its `NOWAIT`), briefly.
+
+**Session revoke** (B16d): roles SUPPORT and OPS (`SupportDesk`), one admin, an admin-scope
+Idempotency-Key. One transaction, lock order: the admin's key → the `users` row **`FOR NO KEY UPDATE`**, never
+`FOR UPDATE` (the user's bid, join and session inserts take KEY SHARE on it and pass; a telebirr login and the
+user's `/me/*` writes take turns with it) → the user's `auth_sessions` rows `FOR NO KEY UPDATE` (a refresh,
+logout or replay holding one finishes first) → `now` → the UPDATE (its own snapshot: a session committed while
+the lock waited is ended too) → `admin_idempotency_keys` → the audit row last (`user.sessions_revoked`, the
+reason and the count). No such user → 404, nothing stored. 204 also when nothing was live. A sign-in that
+completes while the revoke finishes, or after it, may keep its new session (support revokes again). Sockets
+close at the gateway's next session check (4401); no gateway change.
 """
 
 from __future__ import annotations
@@ -25,7 +37,7 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Path, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.core.money import Santim
@@ -34,12 +46,14 @@ from app.modules.admin.schemas import (
     DemoCreditIn,
     DemoCreditOut,
     FoundUserOut,
+    SessionsRevokeIn,
     UserSearchIn,
     UserSearchOut,
 )
+from app.modules.admin.support_router import SupportDesk
 from app.modules.audit.interface import write as audit_write
-from app.modules.auth.interface import AdminPrincipal, AdminRole, require_admin_roles
-from app.modules.users.interface import auth_state, lookup_by_msisdn
+from app.modules.auth.interface import AdminPrincipal, AdminRole, require_admin_roles, revoke_user_sessions
+from app.modules.users.interface import auth_state, lock_account, lookup_by_msisdn
 from app.modules.wallet.interface import demo_credit, get_balance
 from app.shared.config import Settings, settings_of
 from app.shared.db import engine_of, tx
@@ -143,3 +157,32 @@ async def credit_demo_money(
         )
     log.info("admin.test_credit", admin_id=str(admin.admin_id), user_id=str(user_id), entry_id=str(entry.id))
     return JSONResponse(out)
+
+
+@router.post("/users/{userId}/sessions/revoke", status_code=204, response_class=Response)
+async def revoke_sessions(
+    request: Request, user_id: UserIdPath, body: SessionsRevokeIn, key: IdempotencyKey, admin: SupportDesk
+) -> Response:
+    req_hash = request_hash(
+        "POST", f"/admin/users/{user_id}/sessions/revoke", body.model_dump(mode="json", by_alias=True)
+    )
+    async with tx(engine_of(request)) as conn:
+        await lock_key(conn, admin.admin_id, key, scope="admin")
+        stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
+        if stored is not None:
+            return Response(status_code=stored.status_code)
+        if await lock_account(conn, user_id) is None:  # FOR NO KEY UPDATE: never stalls the user's bids
+            raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such user")
+        ended = await revoke_user_sessions(conn, user_id)  # sessions locked, then the DB clock, then ended
+        await store(conn, admin.admin_id, key, req_hash, 204, None, scope="admin")
+        await audit_write(  # last: the global audit lock
+            conn,
+            actor_type="ADMIN",
+            actor_id=admin.admin_id,
+            action="user.sessions_revoked",
+            entity="user",
+            entity_id=user_id,
+            data={"reason": body.reason, "sessions": ended},
+        )
+    log.info("admin.sessions_revoked", admin_id=str(admin.admin_id), user_id=str(user_id), sessions=ended)
+    return Response(status_code=204)

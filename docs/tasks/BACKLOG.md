@@ -32,10 +32,11 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   registers on its object whatever the method; n2: only a registration's order is code); `make gate` green on
   `ef76fc2`. The same re-read closed B13d's `07df797` (n1, n2), so B13d's row is gone; its two NITs left: §4
   `tools/selection.py`
-- [ ] **B16c** — reviews on `98ea306`: contract-keeper 0 BLOCKER, 1 MAJOR, 4 MINOR, 6 NIT; security-privacy 0, 0,
+- [x] **B16c** — reviews on `98ea306`: contract-keeper 0 BLOCKER, 1 MAJOR, 4 MINOR, 6 NIT; security-privacy 0, 0,
   3 MINOR, 3 NIT; concurrency-clock 0, 0, 5 MINOR, 3 NIT. Fixes `3178226` (contract-keeper's) and `619ced9` (the
   rest, with the owner's 5-digit cap). `619ced9` re-read by security-privacy in B16a (its D5, 27 Nov 2026): holds.
-  `3178226` not re-read: contract-keeper's re-read or the owner's word. `make gate` on `3e462e8`: 1,898 of 1,901
+  `3178226` re-read by contract-keeper in B16d's review (on `4ccbce1`, 27 Nov 2026): holds, so both fixes are
+  re-read; closed by **B16d**. `make gate` on `3e462e8`: 1,898 of 1,901
   slow tests passed first time, the 2 failures (B16c's config test, B18a's stale result test) and bandit fixed in
   `2f198ab` and re-run green. Merged `4140155`. No BLOCKER or MAJOR open; security MINOR 2's sealing, MINOR 3 and
   NIT 1 left as rows (§3, §4)
@@ -47,6 +48,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   MINOR, NITs; security-privacy 0, 0, 0, NITs; contract-keeper 0, 0, 1 MINOR, NITs; concurrency-clock 0, 0, 0, NITs.
   Fixes `243f65e`, `640204d`, `c620aee`, `0217883`, none re-read by a reviewer; `make gate` green on `0217883`
   (2,149 s, perf included, loaded). No BLOCKER or MAJOR open; concurrency-clock's three left NITs in §4
+- [ ] **B16d** — reviews on `4ccbce1`: security-privacy 0 BLOCKER, 1 MAJOR, 1 MINOR, 10 NIT; concurrency-clock 0, 0,
+  3 MINOR, 8 NIT; contract-keeper 0, 0, 1 MINOR, 6 NIT. Fixes `f323b04` (the sessions locked before the clock, a
+  sign-in committed during the wait revoked too, the wording) and `c3654b1` (M1: the socket test listed in
+  `tests/meta/timed_in_verify.py`), not re-read by a reviewer; the four new slow files ran green on `f323b04`'s
+  tests (32 passed) and `make check` on `c3654b1`; `make gate` owed (§3). No BLOCKER or MAJOR open; security NITs 8
+  and 10, concurrency MINOR 2's stronger fix and NIT 8 left as rows (§4)
 
 ## 2. Waiting on someone outside this repo
 
@@ -76,6 +83,13 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `POST /admin/users/search` and `POST /admin/users/{userId}/test-credit` served (a fresh account is at the cap: 409
   `BALANCE_CAP`). Told by /pm, 27 Nov 2026 — B16a report Follow-ups, CHANGELOG 0.13.5 —
   before its sign-up shows the balance and V14 tops up demo accounts
+- [ ] drop-frontend syncs contract 0.13.6: V14's `POST /admin/users/{userId}/sessions/revoke {reason}` served
+  (SUPPORT and OPS, an admin Idempotency-Key; 204, 404, 422, 503 + `Retry-After`; a sign-in that completes while
+  the revoke finishes, or after it, may keep its session); nothing changes for the mini-app; its generated marks
+  table (`implemented.gen.ts`) retags `PATCH /me/handle` B16d → B16e and drops the revoke's row, so
+  `scripts/sync-contracts.test.mjs`'s check of `"PATCH /me/handle": "B16d"` changes with the sync. **Not told yet**
+  — B16d report Follow-ups, CHANGELOG 0.13.6 (contract-keeper MINOR 1) — before V14 shows the revoke, and before
+  its next contract sync (its test fails on the old tag)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -108,7 +122,9 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `shared/db.py`, outbox, idempotency: concurrency-clock MAJOR 3); a `uv.lock` change runs every perf test (MAJOR
   5's other half); criterion 3 (B09l took 26.5 min under load 4–8, not ~15): cut the route rule's helper symbols
   (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or keep them (left with the
-  owner at B13e's plan gate: D3, 26 Nov 2026) — before the first task that changes that code with no perf path in its diff
+  owner at B13e's plan gate: D3, 26 Nov 2026) — before the first task that changes that code with no perf path in its diff.
+  B16d (new `users` code only, quoted in its report): **kept** for B16d, the owner, 27 Nov 2026; asked again at
+  B16e's gate (an UPDATE of `users.handle`)
 - [ ] B13d D2's cost, the owner's to revisit: with `BID_TABLES` widened by review M1 (22 tables), nearly every
   migration on a core table runs every perf test (~15–20 min, `make perf AB=main`, at the owner's yes in chain
   mode); B16's 0014 (`users`) is the first: `make gate DRY=1` selected ~1,854 of 1,899 slow tests and every perf
@@ -165,24 +181,23 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   merge (`AB=823d7aa` then spans B16 and B16c). **B16a** joins it: its gate ran the same 6 tests A/B, all passed but
   loaded (7.5–17.7, other sessions open), judged no measurable cost (report "Gates"); run after B16a's merge,
   `AB=5af0b63` spans B16c, B13f (no perf path) and B16a — before the demo at the latest
+- [ ] B16d: `make gate`, **owed at the owner's word** ("We will make any make runs, let move to other processes",
+  relayed by /pm, 27 Nov 2026): B16d merges without it. `make gate DRY=1` on `4ccbce1` picked 1,732 of 2,163 slow
+  tests (111 of 139 files; the routes rule: every test that logs in names an `auth` or `users` route), **no perf
+  path** (the owner kept the perf paths for B16d, B13b MAJOR 3), ~30 min on AC power, alone on the machine. Ran
+  instead: the four new slow files (32 passed) and `make check` (green). Run on `main` with `make gate
+  DIFF=12a1bd2..<the merge of task/B16d>` — before the demo at the latest (assumed, as B16's and B16c's runs; the
+  report names no point)
 - [ ] The owner's call on impersonation: reserved names (`DROP_Support`, `Telebirr`, `Admin`, `Official`) refused at
   sign-up and rename, apart from O13's blocked words (empty for the demo, B16c D1), and look-alike handles
   (`SeIam_42` beside `Selam_42`: a skeleton column and index, a migration) — B16c security-privacy NIT 1 — before
-  launch; B16d's plan gate takes the reserved list if the owner gives it now (its D1)
+  launch (the owner at B16d's plan gate, its D1, 27 Nov 2026: before launch, with the look-alike check; B16e
+  doesn't take it)
 
 ## 4. Follow-ups by the task that should take them
 
 drop-frontend's contract requests (`../drop-frontend/docs/contract-requests/`) go to the task the V2 joint plan
 names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
-
-### B16a
-
-- [x] The demo credit goes into `app/modules/auth/signup.py`'s transaction between the token's use and the audit
-  rows (B16c plan §3.3, steps 6–7), a sign-up replay credits nothing again; the `x-pending` (B16a) on
-  `POST /auth/signup` comes off with its CHANGELOG line — B16c contract-keeper MAJOR 1 — **B16a**
-- [x] The contract version out of `app/entrypoints/api.py` (`version="0.13.4"`), so a contract bump selects no HTTP
-  perf test (B16c's did, for one string) — B16c concurrency-clock MINOR 5, report Follow-ups — **B16a**
-  (`contract_version()`, read from `contracts/openapi.yaml`)
 
 ### B16b
 
@@ -195,23 +210,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] A global hourly SMS budget (all numbers, all networks) before a paid provider sends — ADR-018 "As built" 3 —
   B16b, before the first paid send
 - [ ] Outside dev and test the phone login is served only with a real SMS provider (`otp_login_served`, the owner,
-  26 Nov 2026): a staging or hosted phone demo waits for B16b and B16d (support's revoke first: ADR-018
-  Consequences, the M1 order; B16c is done) — B16 security-privacy MAJOR 2 — B16b's spec names it under Blocks
+  26 Nov 2026): a staging or hosted phone demo waits for B16b (support's revoke, ADR-018 Consequences, is built:
+  B16d; B16c is done) — B16 security-privacy MAJOR 2 — B16b's spec names it under Blocks
 - [ ] The public ingress allowlist (`infra/deploy/nginx/templates/drop-public.conf.template`, deny by default)
   lists none of the phone login's paths: `/v1/auth/otp/*`, `/v1/auth/logout`, `/v1/auth/signup`, `/v1/handles/*`
   (`/v1/me/handle` is under `/v1/me/`), with its ingress tests — B16c security-privacy MINOR 3, plan §8 — before
   any hosted phone login (B16b)
-
-### B16d
-
-The spec ([B16d](B16d/spec.md)) takes B16c's plan §4 (the rename, support's revoke) and the rest of B16c's criteria
-4, 5, 6 and 8.
-
-- [ ] Read B16d's spec against what B16a built: its Gates' "0.13.5 changes `app/entrypoints/api.py`'s version
-  string" no longer holds (B16a reads the version from the contract, so a bump changes no perf path; perf only if a
-  perf-path file changes, as `make gate` says); Read first names 0.13.4 (now 0.13.5); the revoke
-  `/admin/users/{userId}/sessions/revoke` sits beside B16a's `app/modules/admin/users_router.py` (the search, the
-  test credit) as well as `support_router.py` — B16a's close — B16d's scope
 
 ### tools/selection.py (no task yet: the next task that changes it)
 
@@ -333,6 +337,8 @@ The spec ([B16d](B16d/spec.md)) takes B16c's plan §4 (the rename, support's rev
 - [ ] The rate-limit work covers the OTP routes too (`/auth/otp/request`, `/auth/otp/verify`, `/auth/signup`,
   `/handles/check`, `/handles/suggest`), next to B16's own per-number and per-IP caps — plan §5 — take after B16
   merges
+- [ ] A per-admin rate limit on support's revoke (`POST /admin/users/{userId}/sessions/revoke`), as the admin user
+  search has — B16d security-privacy NIT 8 — the owner's call, before any hosted admin console
 - [ ] The claim's `{contactPhone}` request hash in `idempotency_keys` (append-only, since B10): an HMAC with a server
   secret, so the key table can't be matched against phone numbers — B17 security-privacy (left, pre-existing)
 - [ ] CORS headers on the ingress's own answers (400, 403, 404, 413, 429): an exact `map $http_origin` from the same
@@ -388,3 +394,15 @@ The spec ([B16d](B16d/spec.md)) takes B16c's plan §4 (the rename, support's rev
   the cap race in `tests/concurrency/test_admin_credit_races.py` has its `FOR UPDATE` step woken by one commit rather
   than held — B16a concurrency-clock NITs (left) — the next task that changes `signup.py`'s credit or
   `wallet.credit` (B12c, if it does)
+- [ ] A sign-in that commits after support's revoke's UPDATE keeps its new session (documented in 0.13.6): a plain
+  verify taking the user's row (`otp._right`: `otp_numbers` → `users`, no cycle with the revoke) would close it
+  for that path, not for the replays (they hold a session first); it changes B16's login path — B16d
+  concurrency-clock MINOR 2's stronger fix (security m1's residual) — the owner's call; the next task that changes
+  the verify (`app/modules/auth/otp.py`)
+- [ ] `SupportDesk` (`app/modules/admin/support_router.py`) is shared by the support cases and the revoke, so
+  widening one widens the other (`test_roles` would catch it); a 404 on the revoke logs nothing — B16d
+  security-privacy NIT 10 — with V14's admin console and its audit review
+- [ ] 0014 runs `LOCK TABLE auth_sessions, users IN ACCESS EXCLUSIVE MODE`, commented "the authenticated reads'
+  order": the reverse of the revoke's (and the telebirr login's) `users` → `auth_sessions`, so a migration
+  copying it could deadlock with a revoke in flight. 0014 is applied (never edited): the next migration on `users`
+  or `auth_sessions` locks in the revoke's order and says why — B16d concurrency-clock NIT 8 — that migration's task

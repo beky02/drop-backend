@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.5
+  version: 0.13.6
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -153,7 +153,7 @@ info:
       doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`). Roles: create and
       publish = ADMIN, OPS; pause, resume and cancel = ADMIN, OPS, always two different admins (one requests, another
       approves); postpone = ADMIN, OPS, also two different admins (B25); list = ADMIN, OPS, FINANCE,
-      COMPLIANCE; SUPPORT has no drop routes. Users: revoking a user's sessions (B16d) = SUPPORT, OPS; user
+      COMPLIANCE; SUPPORT has no drop routes. Users: revoking a user's sessions = SUPPORT, OPS; user
       search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per drop and
       the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
       COMPLIANCE. Support cases = SUPPORT, OPS. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
@@ -723,7 +723,7 @@ paths:
   /me/handle:
     patch:
       x-implemented: false
-      x-task: B16d
+      x-task: B16e
       tags: [me]
       summary: Change your handle (once per 30 days, never while in a live drop)
       description: >-
@@ -2949,14 +2949,15 @@ paths:
     parameters:
       - { $ref: "#/components/parameters/UserId" }
     post:
-      x-implemented: false
-      x-task: B16d
       tags: [admin]
       summary: End every session of a user (support, a lost phone)
       description: >-
-        Roles SUPPORT, OPS; one admin; audited with its `reason`. Every refresh token and access token of the user
-        stops working at once; their live sockets close with 4401 within about a minute (the socket's session
-        check). Idempotent: a user without sessions is 204 too.
+        Roles SUPPORT, OPS; one admin; audited with its `reason` and how many sessions it revoked. Every refresh
+        token and access token of the user's sessions stops working at once; their live sockets close with 4401
+        within about a minute (the socket's session check). A sign-in that completes while the revoke finishes,
+        or after it, may keep its new session (revoke again). Idempotent: a user without sessions is 204 too,
+        and a retry with the same Idempotency-Key returns the stored answer (the same key with another body or
+        user is 422 `VALIDATION`).
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -2983,10 +2984,11 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
-          description: VALIDATION (userId is not a UUID, a reason that is too short or holds personal data, or the Idempotency-Key rules)
+          description: VALIDATION (userId is not a UUID, a body that isn't exact, a reason under 5 or over 500 characters or holding personal data, or the Idempotency-Key rules)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/Busy" }
 
 components:
   securitySchemes:
@@ -3149,8 +3151,8 @@ components:
         - NAME_REQUIRED
         - NAME_LOCKED
       x-unimplemented-values:
-        HANDLE_CHANGE_TOO_SOON: B16d
-        HANDLE_LOCKED_LIVE: B16d
+        HANDLE_CHANGE_TOO_SOON: B16e
+        HANDLE_LOCKED_LIVE: B16e
         ENTRY_FEE_ACK_REQUIRED: B20
         NAME_REQUIRED: B23
         NAME_LOCKED: B23
@@ -3177,7 +3179,7 @@ components:
           description: Only for OTP_LOCKED
         nextChangeAt:
           x-implemented: false
-          x-task: B16d
+          x-task: B16e
           type: string
           format: date-time
           description: Only for HANDLE_CHANGE_TOO_SOON
@@ -4152,7 +4154,7 @@ components:
         handle:
           $ref: "#/components/schemas/TextRule"
           description: >-
-            The handle rule (sign-up and `GET /handles/check` enforce it; the rename too, B16d): 3–16 characters,
+            The handle rule (sign-up and `GET /handles/check` enforce it; the rename too, B16e): 3–16 characters,
             Latin (A–Z, a–z) or Ethiopic letters, one script per name, digits and `_`, starting with a letter, at
             most 5 digits in all (0.13.4: a phone number split by `_` was let through by "no run of 6"). The server
             also refuses a handle taken ignoring case or on its blocked list

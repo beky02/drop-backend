@@ -2,8 +2,8 @@
 
 Nov 26, 2026 · B17a (V2 joint plan O8, O9, O10, O11, O34, O35, P4; the owner, 25 Nov 2026; B17 plan D4) · Status:
 accepted, built by B16 (the code: done, 0.13.3, see "As built"), B16c (sign-up and the handles: done, 0.13.4),
-B16a (demo money: done, 0.13.5), B16d (the rename and support's revoke) and B16b (the AfroMessage adapter); each
-updates it as it builds
+B16a (demo money: done, 0.13.5), B16d (support's revoke: done, 0.13.6), B16e (the rename; split from B16d by the
+owner, 27 Nov 2026) and B16b (the AfroMessage adapter); each updates it as it builds
 
 ## Context
 Today the only way in is a telebirr auth code (TDD §2.1 "Login (no OTP, no password)"; PRD §1.1 replaced v1's
@@ -71,7 +71,7 @@ Contract 0.13.0 (B17) holds the shapes: `POST /auth/otp/request`, `/auth/otp/ver
   (B17a report, Follow-ups). Meanwhile support's session revoke and the account status answer a report of a lost
   or changed number.
 - Refresh tokens may live in a web view's storage: the 90-day cap, reuse detection and support's session revoke
-  (`POST /admin/users/{userId}/sessions/revoke`) bound the damage.
+  (`POST /admin/users/{userId}/sessions/revoke`, served since B16d, 0.13.6) bound the damage.
 - No number, code, token or sign-up token in any log line (CLAUDE.md rule 11; B16's PII log test covers the new
   routes). CLAUDE.md rule 5's wording of the replay exception is the owner's to approve (BACKLOG §3).
 - telebirr login (`POST /auth/telebirr`) is phase 2. From B16 on, the mock's sign-in is served by dev and test
@@ -227,3 +227,22 @@ the ETB 1,000 cap (O11), so an admin credit to it is 409 `BALANCE_CAP` until it 
   number.
 - **The contract version** is read from `contracts/openapi.yaml`'s `info.version` (`api.contract_version`), so
   a contract bump no longer edits `app/entrypoints/api.py` (B16c concurrency-clock MINOR 5).
+
+## As built · 27 Nov 2026 (B16d, contract 0.13.6): support's session revoke
+The owner split B16d at its plan gate (27 Nov 2026): support's revoke here, the rename (`PATCH /me/handle`, O13's
+once per 30 days, never in a LIVE or PAUSED drop) as **B16e**, after B19 (it reads drops); D1 (reserved names)
+goes with the look-alike check before launch, and D2 (a case-only change counts as the rename) is B16e's.
+- **The route** (`app/modules/admin/users_router.py`, beside B16a's): `POST /admin/users/{userId}/sessions/revoke
+  {reason}` + an admin-scope Idempotency-Key, SUPPORT and OPS, one admin; the reason checked for personal data
+  (`audited_reason`). One transaction: the key → `users` **`FOR NO KEY UPDATE`** (`users.lock_account`; never
+  `FOR UPDATE`, so the user's bids, joins and session inserts pass) → the user's sessions `FOR NO KEY UPDATE` →
+  `now` after those locks → every session of the user not revoked yet → `ADMIN` (0002's reason; a statement of
+  its own, `auth.revoke_user_sessions`) → the stored 204 → the audit row `user.sessions_revoked` (the reason and
+  the count) last. 404 for no such user (nothing stored), 204 with nothing to revoke. No migration.
+- **What it bounds:** every refresh token of the sessions it revoked is dead at the commit (a refresh holding a
+  session row finishes first and its new token dies with the session; a session committed while the revoke
+  waited is revoked too), every access token of them on its next request, a socket ticket at connect, an open
+  socket at the gateway's next session check (≤ `GATEWAY_SESSION_RECHECK_S`, 60 s). **Not bounded:** a sign-in
+  that completes while the revoke finishes, or after it, may keep its session: whoever holds the number gets a
+  code, so a lost number also needs its SIM blocked; support revokes again once it is (the contract says so).
+  No per-admin limit on the revoke (the search has one): the owner's call (BACKLOG).

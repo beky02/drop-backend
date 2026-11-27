@@ -395,6 +395,13 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_otp_sweep.py::test_sweep_keeps_a_lock_and_recent_wrong_tries": Timed(
         "data", "a lock that ended 1 s ago, already in the past"
     ),
+    "tests/integration/test_admin_sessions_revoke.py::test_the_users_socket_closes_4401_at_the_next_check": Timed(
+        "guard",
+        "the pongs within 10 s, the closes within 10 s (the session check is called, not waited for)",
+        10000,
+        14.7,
+    ),  # measured: the wait with the least room (B16d, 27 Nov 2026: its own file's run, on battery, load 5.4;
+    # not yet under a loaded make verify, owed with B16d's gate)
     "tests/integration/test_b07_db_guards.py::test_adjustment_booked_after_its_approval_expired_refused": Timed(
         "data", "an approval meant to expire: the test polls the DB clock until it has"
     ),

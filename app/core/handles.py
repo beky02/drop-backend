@@ -9,7 +9,7 @@ at most `HANDLE_BASE_MAX` characters; `Player` when nothing usable is left. Ever
 The number is chosen by the caller (random, `suffix_range(attempt)` grows the range after collisions), so this
 module stays pure.
 
-**B16c, the O13 rule** (`handle_reason`): what sign-up, `GET /handles/check` and the rename (B16d) refuse, as
+**B16c, the O13 rule** (`handle_reason`): what sign-up, `GET /handles/check` and the rename (B16e) refuse, as
 the contract's `Problem.reason` for HANDLE_INVALID, in its order:
 - `TOO_SHORT` (< 3 code points), `TOO_LONG` (> 16);
 - `BAD_CHARACTERS`: anything but ASCII Latin letters, Ethiopic letters (`text_rules.ETHIOPIC_LETTERS`), ASCII

@@ -183,6 +183,17 @@ class DemoCreditIn(ApiInput):
         return audited_reason(reason)
 
 
+class SessionsRevokeIn(ApiInput):
+    """B16d: `POST /admin/users/{userId}/sessions/revoke`; the reason goes into the audit row."""
+
+    reason: str = Field(min_length=5, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _no_personal_data(cls, reason: str) -> str:
+        return audited_reason(reason)
+
+
 class FoundUserOut(ApiModel):
     user_id: uuid.UUID
     handle: str
