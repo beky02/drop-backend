@@ -41,10 +41,71 @@ contract chained, products seed-only, `category` NOT NULL `OTHER`, AIRTIME kept,
 (after the gate)
 
 ## Reviews
-(after the reviews)
+Run before the gate, on `6c5ba1e`–`771382f` (read-only; no slow test run during them).
+
+- **security-privacy:** no BLOCKER, no MAJOR. Fixed in `2697622`:
+  - MINOR 1: a typed code is the one hand-typed path parameter, so a phone number typed into the code box would
+    reach nginx's access log. The public ingress now logs a by-code path that isn't code-shaped as
+    `/v1/drops/by-code/-` (`drop-public.conf.template`, `tests/ingress/test_ingress.py::
+    test_a_typed_drop_code_is_logged_only_when_code_shaped`, nginx README rule 9), and the contract asks the
+    client to send normalised codes only. The app writes no access log; Sentry goes through `scrub`. (Span
+    attributes keep the raw path: a follow-up, below.)
+  - NIT 1: a non-code is refused before the snapshot (`service.public_code`): junk takes no pool connection.
+  - NIT 2: image URLs are plain ASCII with a host (`HTTPS_URL`: no quotes, brackets, spaces, controls, bidi or
+    zero-width characters, no empty host), tested with each.
+  - NIT 3: the DRAFT / unknown / non-code 404s are compared whole (body and headers).
+  - NIT 4: `drop_code()` gives up after 32 draws (`unique_violation`).
+  - Checked and fine: no DRAFT leak (same SQL, same static 404, `no-store`), caching (only anonymous 200s, `Vary:
+    Authorization, Origin`, no poisoning), codes from a CSPRNG and enumeration finds only what `GET /drops` lists,
+    no input echoed, bound SQL only, the functions' owner, grants and `search_path`, the share template's checks.
+- **contract-keeper:** no BLOCKER, no MAJOR. Fixed in `09b872e`:
+  - MINOR 1: the CHANGELOG gets a **deploy order** (this server with drop-frontend's 0.13.7 sync: a mini-app on
+    0.13.6 or older can't open `?code=` links, and the server can't send `?id=` ones any more), and "Retires"
+    reworded (keep reading `?id=` for links already sent).
+  - MINOR 2: an admin create first sent before 0.13.7 replays its stored 201 without `code`: said in the CHANGELOG.
+  - NITs fixed: the caching line (404, 422, 429, 5xx), `referencePriceSantim` required on `Product` too (always
+    sent; only `DropDetail` uses `Product`), AIRTIME's note, the by-code path's `minLength`/`maxLength` dropped
+    (any string; a non-code is 404), line wraps, TDD's `/drop?code=` example. NIT 7 (parse before the snapshot)
+    is security NIT 1.
+  - NITs left (follow-ups): the missing-size convention differs for B22's `MyDropRow` and B23's `Winner`
+    (required and nullable there, left out here: 0.13.0's); `AdminDropRow` has no `code` (ask drop-frontend).
+  - Merge preview with `task/B16d`: three easy conflicts (`info.version`, the CHANGELOG's order, both
+    `test_no_b16d_mark_left` and `test_no_b19_mark_left`).
+- **concurrency-clock:** (running)
 
 ## Deviations
 
 ## Follow-ups
+1. **B19b** (the rest of B19, a spec to write): `DropResult`'s seven fields (`endedAt` from `closed_at`, or the
+   `drop.cancelled` audit row for a cancelled drop that had started: no migration) and the bid log's `order` /
+   `beforeSeq`. Its marks carry `x-task: B19b`. It changes `modules/public_log` with no perf path, so BACKLOG §3's
+   B13b row ("widen the perf paths to the bid transaction's code") is due before it.
+2. **drop-frontend:** sync 0.13.7, paired with this deploy (the CHANGELOG's deploy order); its V14 answer on an
+   admin product route (asked 27 Nov; none yet) decides whether a B19c is written. Also ask whether the console
+   wants `code` on `AdminDropRow` (contract-keeper NIT 6).
+3. **Staging:** `SHARE_URL_TEMPLATE` must change from `…/drop?id={drop_id}` to `…/drop?code={code}` with this
+   deploy, or the API refuses to start.
+4. Span attributes (`http.target`, `url.path`) keep a typed by-code path unredacted (`app/shared/observability.py`
+   `scrub_span`); the ingress masks its own log, the app writes none. Running `redaction.scrub` over string span
+   attributes is the security review's optional part of MINOR 1 — B12a (observability).
+5. B22 / B23 plans: their `MyDropRow.product.imageSmall` and `Winner.imageSmall/imageMedium` are required and
+   nullable (0.13.0), where `Product` and `DropSummary.product` leave a missing size out: align or say so
+   (contract-keeper NIT 5).
+6. Before an admin product route (B19c): a CDN host allowlist for the image URLs (security NIT 2).
 
 ## Board changes for the merge
+For /pm to fold in (B16d keeps the board files in this parallel run):
+- **README Next up:** B19a done; B19 split into B19a (done) and B19b (spec to write, from Follow-ups 1). B26 is
+  next on M2's line (B19 → B26 → B20 → B21); B20, B22, B24 and B25 need B19a only, B23 needs B19b.
+- **BACKLOG §4 "### B19":** "012: imageSmall / imageMedium" done (B19a); "`/drops/by-code/{code}` joins the
+  anonymous cacheable reads … errors `no-store`" done (B19a); "017, part: `endedAt`" → B19b; "An admin product
+  route if V14 needs …" stays open as B19c, waiting on drop-frontend's answer (asked 27 Nov 2026).
+- **BACKLOG §4:** "Five specs' Gates still say `make verify`": B19's read as `make gate` (B19a's spec says so);
+  four left (B16b, B20, B25, B26). "`contract_version()` lives in `app/entrypoints/api.py`": done (B19a, moved
+  to `app/shared/contract_version.py`).
+- **BACKLOG §3:** "B13d D2's cost … before B19's gate": the owner accepted it for 0015 (27 Nov 2026, "Yes, run
+  it"); the row stays for the next migration on a core table.
+- **BACKLOG §2:** drop-frontend: sync 0.13.7 with the deploy order (Follow-ups 2).
+- **New rows:** Follow-ups 3 (staging's `SHARE_URL_TEMPLATE`), 4 (span attributes, B12a), 5 (B22/B23 size
+  convention), 6 (a CDN allowlist before B19c).
+- Specs that name B19 as a dependency (B20, B21, B22, B23, B24, B25): B19a for all but B23 (B19b), so the board shows them waiting on the right part.
