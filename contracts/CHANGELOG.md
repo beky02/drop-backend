@@ -6,8 +6,14 @@ drop has its code, `GET /drops/by-code/{code}` is served, links use `/drop?code=
 and two image sizes, as 0.13.0 described them. The result fields and the bid log's order are B19b's, so their marks
 now carry **B19b**. No golden CSV, `ErrorCode` or WS change. **Frontend:** sync 0.13.7.
 
-**Retires:** the mini-app's fallbacks for a drop without `code` (links by id, no by-code lookup), for a product
-without `category`, and "every size is `image`" where the catalogue gives the sizes.
+**Retires** (once the server answers 0.13.7): the mini-app's fallbacks for a drop without `code` (building links
+by id, no by-code lookup), for a product without `category`, and "every size is `image`" where the catalogue gives
+the sizes. Keep reading `?id=` for links already sent.
+
+**Deploy order:** pair this server deploy with drop-frontend's 0.13.7 sync. A mini-app on 0.13.6 or older opens no
+new share link (they carry `?code=`, which it reads only once by-code is unmarked), and the server can no longer
+send `?id=` links (`SHARE_URL_TEMPLATE` refuses `{drop_id}`). Keep the fallbacks above until the server's drop
+reads answer with `code`.
 
 - **Frontend (mini-app):**
   - **`DropSummary.code`** (so also `DropDetail`, every `GET /drops` item and admin create's 201) is always sent
@@ -16,22 +22,26 @@ without `category`, and "every size is `image`" where the catalogue gives the si
   - **`GET /drops/by-code/{code}`** answers as `GET /drops/{dropId}` (optional token → `isRegistered`, 401 for a
     bad token, the same caching). It reads the code case-insensitively, with or without `DR-` (`DR7K2Q9` too),
     with O read as 0 and I or L as 1. A DRAFT, an unknown code or anything that isn't a code (another length, U,
-    other punctuation) is 404 `NOT_FOUND`, never 422. Open a `/drop?code=` link with it. **Paths are logged:**
+    other punctuation) is 404 `NOT_FOUND`, never 422 (the path's `minLength`/`maxLength` are gone: any string). Open a `/drop?code=` link with it. **Paths are logged:**
     send typed text only once it reads as a code (normalise it in the client), never a phone number or other
     text someone typed into the code box (the ingress masks a path that isn't code-shaped).
   - **Links:** `GET /drops/{dropId}/share`'s `url` is `<webHost>/drop?code=<code>` (was `/drop?id=<uuid>`): read
     `code` from the link; an old `?id=` link still opens with `GET /drops/{dropId}`. The share page is B23's.
   - **`Product.category`** and **`DropSummary.product.category`** (PHONE | TV | APPLIANCE | AIRTIME | OTHER) are
-    always sent and **required**; every product made before 0.13.7 is OTHER. `DropSummary.product.referencePriceSantim`
-    is always sent (nullable) and **required**, as on `Product`.
+    always sent and **required**; every product made before 0.13.7 is OTHER. AIRTIME stays in the enum for the
+    parked starter drop; no phase-1 product uses it. `referencePriceSantim` (nullable) on `Product` and on
+    `DropSummary.product` was always sent and is now **required** on both.
   - **`imageSmall`** (160 px wide, WebP) and **`imageMedium`** (720 px wide, WebP) on `Product` and
     `DropSummary.product` (request 012): https URLs from DROP's catalogue, **left out when the catalogue has none**
     (show `image` then). The server doesn't resize or check the size.
-  - **Caching:** the anonymous drop reads' errors (404, 422, 401, 403) are now `no-store`; only their 200s may be
-    cached (`info.description`). Before 0.13.7 an anonymous 404 went out without `Cache-Control`.
+  - **Caching:** the anonymous drop reads' errors (404, 422, 429, 5xx) are now `no-store`; only their 200s may be
+    cached (`info.description`). Before 0.13.7 an anonymous 404 went out without `Cache-Control`. (A request with a
+    token was `no-store` already.)
 - **Frontend (admin):** admin create's 201 carries the new drop's `code` and its product's category and sizes.
-  Products still have no admin route (seed and SQL only, the owner, 27 Nov 2026); one comes as its own task if the
-  console needs it.
+  A replay of a create first sent before 0.13.7 returns its stored 201, without `code` or the product's category:
+  read the drop again (`GET /drops/{dropId}` once it is published). Products still have no admin route (seed and
+  SQL only, the owner, 27 Nov 2026); one comes as its own task if the console needs it. `AdminDropRow` has no
+  `code` yet (ask for it if the console wants it).
 - Unchanged: every money, bid and join rule; `DropStatus`'s V2 words (in its description since 0.13.0).
 - **Server (no client change):** `SHARE_URL_TEMPLATE` takes `{code}` instead of `{drop_id}` (a deployment with the
   old placeholder refuses to start); migration 0015 (`drops.code`, `products.category`, `image_small`,

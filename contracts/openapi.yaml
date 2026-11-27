@@ -1110,7 +1110,8 @@ paths:
         - name: code
           in: path
           required: true
-          schema: { type: string, minLength: 5, maxLength: 12 }
+          description: Any string; one that isn't a code is 404 (the server reads at most 12 characters as one)
+          schema: { type: string }
       responses:
         "200":
           description: Drop
@@ -2249,8 +2250,8 @@ paths:
       description: >-
         Roles ADMIN, OPS. The drop starts as DRAFT; users see it only after publish. The server gives it its `code`
         at once (the 201 carries it; never changed). The product (`productId`) comes from DROP's catalogue, which
-        has no admin route yet: its `category` and image sizes are set there. `GET /config` `defaultDrop` holds the default terms to start from. **V2:** phases carry a `kind`
-        and resets go down to 10 s, and there is no maximum length (B26: `maxDurationS` is refused); there is no
+        has no admin route yet: its `category` and image sizes are set there. `GET /config` `defaultDrop` holds
+        the default terms to start from. **V2:** phases carry a `kind` and resets go down to 10 s, and there is no maximum length (B26: `maxDurationS` is refused); there is no
         funding gate (B25: `minRegistrations` is refused). Until then both stay required, as `AdminDropCreate` says.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
@@ -3387,7 +3388,7 @@ components:
 
     Product:
       type: object
-      required: [id, name, image, images, category, condition]
+      required: [id, name, image, images, category, condition, referencePriceSantim]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -3418,7 +3419,9 @@ components:
 
     ProductCategory:
       type: string
-      description: The product's kind, for filters and icons. OTHER for anything else (and every product made before 0.13.7)
+      description: >-
+        The product's kind, for filters and icons. OTHER for anything else (and every product made before 0.13.7).
+        AIRTIME is kept for the parked starter drop's prize; no phase-1 product uses it.
       enum: [PHONE, TV, APPLIANCE, AIRTIME, OTHER]
 
     DropStatus:
