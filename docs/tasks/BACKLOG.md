@@ -52,6 +52,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   none re-read by a reviewer. `test_b19_migration.py` 46 passed and the API's three files 114 passed on `0492025`;
   `make check` green on main `d337806`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open; contract NITs 5
   and 6 and security MINOR 1's span half left as rows (§4); concurrency NIT 5 left (a same-key retry works)
+- [ ] **B16e** — reviews on `74679a5` (assumed: the report names no commit; the last one before the fixes):
+  contract-keeper 0 BLOCKER, 0 MAJOR, 3 MINOR, NITs; security-privacy 0, 0, 4 MINOR, 4 NIT; concurrency-clock 0, 0,
+  4 MINOR, 5 NIT. Fixes `c1896b6` (contract), `a2b92a4` (security M1, N3), `610ad62` (concurrency: no rename in the
+  minute before a joined drop starts, 503 on a swap deadlock), none re-read by a reviewer; the new slow files 49
+  passed on the final code and `make check` 3,245; `make gate` owed (§3). No BLOCKER or MAJOR open; security M2, M3
+  and N2 in §3, N1's bids comment, N4, concurrency NIT 7 and contract's two NITs in §4
 
 ## 2. Waiting on someone outside this repo
 
@@ -95,6 +101,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   out when missing, the anonymous drop reads' errors `no-store`, admin create's 201 with `code` (a replay of a
   create first sent before 0.13.7 has none); the result fields' marks now `B19b`. Told by /pm, 27 Nov 2026 — B19a
   report Follow-ups 2, CHANGELOG 0.13.7 — before B19a's first deploy (staging, §3)
+- [ ] drop-frontend syncs contract 0.13.8: `PATCH /me/handle` served (its generated marks table loses the operation's
+  row, `HANDLE_CHANGE_TOO_SOON`, `HANDLE_LOCKED_LIVE` and `Problem.nextChangeAt`; the mocks need `503: ["INTERNAL"]`
+  for a join meanwhile), a case-only change is the rename (D2), 409 `HANDLE_LOCKED_LIVE` also in the minute before
+  a joined drop starts, a past drop's card shows the new handle and its bid list the old one; the rename screen and
+  its codes. Not told yet (the B16e session tells it with the merge) — B16e report §7, CHANGELOG 0.13.8 — before its
+  rename screen calls the served route
 
 ## 3. Owed runs and the owner's reviews
 
@@ -128,9 +140,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   5's other half); criterion 3 (B09l took 26.5 min under load 4–8, not ~15): cut the route rule's helper symbols
   (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or keep them (left with the
   owner at B13e's plan gate: D3, 26 Nov 2026) — before the first task that changes that code with no perf path in its diff.
-  B16d (new `users` code only, quoted in its report): **kept** for B16d, the owner, 27 Nov 2026; asked again at
-  B16e's gate (an UPDATE of `users.handle`) and at B19b's (`modules/public_log`, no perf path: B19a report
-  Follow-ups 1)
+  B16d (new `users` code only, quoted in its report): **kept** for B16d, the owner, 27 Nov 2026; **kept** for B16e
+  (the owner's standing approval, 27 Nov 2026: two new `users` statements, a `FOR UPDATE` and the handle's UPDATE,
+  none on the bid path, quoted in its report §4); asked again at B19b's gate (`modules/public_log`, no perf path:
+  B19a report Follow-ups 1)
 - [ ] B13d D2's cost, the owner's to revisit: with `BID_TABLES` widened by review M1 (22 tables), nearly every
   migration on a core table runs every perf test (~15–20 min, `make perf AB=main`, at the owner's yes in chain
   mode); B16's 0014 (`users`) is the first: `make gate DRY=1` selected ~1,854 of 1,899 slow tests and every perf
@@ -188,31 +201,47 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   merge (`AB=823d7aa` then spans B16 and B16c). **B16a** joins it: its gate ran the same 6 tests A/B, all passed but
   loaded (7.5–17.7, other sessions open), judged no measurable cost (report "Gates"); run after B16a's merge,
   `AB=5af0b63` spans B16c, B13f (no perf path) and B16a — before the demo at the latest
-- [ ] B16d: `make gate`, **owed at the owner's word** ("We will make any make runs, let move to other processes",
-  relayed by /pm, 27 Nov 2026): B16d merges without it. `make gate DRY=1` on `4ccbce1` picked 1,732 of 2,163 slow
-  tests (111 of 139 files; the routes rule: every test that logs in names an `auth` or `users` route), **no perf
-  path** (the owner kept the perf paths for B16d, B13b MAJOR 3), ~30 min on AC power, alone on the machine. Ran
-  instead: the four new slow files (32 passed) and `make check` (green). Run on `main` with `make gate
-  DIFF=12a1bd2..57d731b` (merged `57d731b`; or one run `DIFF=12a1bd2..d337806` with B19a's, below) — before the
-  demo at the latest (assumed, as B16's and B16c's runs; the report names no point)
-- [ ] B19a: `make gate` and `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move
-  to other processes", 27 Nov 2026, relayed by /pm): B19a merged without them (`d337806`). Its selection on the
-  branch: 2,025 of 2,181 slow tests (~30 min) and all 18 perf tests (0015 on `drops`, a bid-transaction table;
-  ~15–20 min + up to 3 min settle), on AC power, alone on the machine. Run on `main` with `make gate
-  DIFF=57d731b..d337806` and `make perf AB=57d731b` (main before B19a's merge); the perf run quotes
+- [ ] B16d, B19a, B27 and B16e: `make gate`, **owed at the owner's word** ("We will make any make runs, let move to
+  other processes", relayed by /pm, 27 Nov 2026): all four merge without it. One run on `main` covers them: `make
+  gate DIFF=12a1bd2..<B16e's merge>` (main before B16d's merge to B16e's). B27's `docker-compose.yml` is a fallback
+  file, so the range selects every slow test (B19a's branch alone: 2,025 of 2,181; B16d's: 1,732 of 2,163 through
+  the users routes rule), ~30+ min on AC power, alone on the machine (assumed: from `823d7aa` the same run covers
+  B16's gate half above too, its selection being inside every slow test). A replayed range runs no perf
+  (`tools/gate.py`): B19a's perf is the row below; B16d, B27 and B16e need none (no perf path, no migration; B13b
+  MAJOR 3 kept). Ran instead: B16d's four new slow files (32 passed), B19a's `test_b19_migration.py` (46) and API
+  files (114), B16e's new slow files (49) and the slow tests it touched, `make check` on each (B27 on `9001684`,
+  B16e 3,245 passed) — B16d, B19a, B27 and B16e reports — before the demo at the latest (assumed, as B16's; the
+  reports name no point)
+- [ ] B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
+  processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
+  a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
+  `make perf AB=57d731b` (main before B19a's merge; B27 and B16e after it touch no perf path); it quotes
   `test_bid_tx_p95_under_5ms_at_200_per_s` and `test_bid_http_p95_reported` (concurrency-clock MINOR 2: the bid
-  UPDATE's new `drops_code_uq` entry and `drops_code_valid` check; a step moves the check to an INSERT trigger).
-  Ran instead: `test_b19_migration.py` (46 passed) and the API's three files (114) — B19a report "What ran" —
-  before the demo at the latest (assumed, as B16's and B16d's; the report names no point)
+  UPDATE's new `drops_code_uq` entry and `drops_code_valid` check; a step moves the check to an INSERT trigger) —
+  B19a report "What ran" — before the demo at the latest (assumed, as B16's; the report names no point)
+- [ ] B27: `make dev` (`tools/dev.sh`) by hand with `TELEBIRR_PRIVATE_KEY_PATH=` in `.env` (criterion 1's last
+  clause: the preflight it runs was checked, the script itself not), the owner, once, on their own `.env` — B27
+  report "Gates not run" — before drop-frontend's real-backend e2e relies on it (assumed; the report names no point)
 - [ ] B19a, at its first staging deploy: `SHARE_URL_TEMPLATE` from `…/drop?id={drop_id}` to `…/drop?code={code}`
   (the API refuses to start otherwise), 0015 applied between drops (it refuses, 55006, while one is LIVE or
   PAUSED), with drop-frontend's 0.13.7 build (§2) — into `docs/runbooks/` with the owner's runbook review (B12
   criterion 3) — B19a report Follow-ups 3 — before B19a reaches staging
-- [ ] The owner's call on impersonation: reserved names (`DROP_Support`, `Telebirr`, `Admin`, `Official`) refused at
-  sign-up and rename, apart from O13's blocked words (empty for the demo, B16c D1), and look-alike handles
-  (`SeIam_42` beside `Selam_42`: a skeleton column and index, a migration) — B16c security-privacy NIT 1 — before
-  launch (the owner at B16d's plan gate, its D1, 27 Nov 2026: before launch, with the look-alike check; B16e
-  doesn't take it)
+- [ ] The owner's call on impersonation and handle reuse: reserved names (`DROP_Support`, `Telebirr`, `Admin`,
+  `Official`) refused at sign-up and rename, apart from O13's blocked words (empty for the demo, B16c D1), and
+  look-alike handles (`SeIam_42` beside `Selam_42`: a skeleton column and index, a migration) — B16c
+  security-privacy NIT 1; the owner at B16d's plan gate, its D1, 27 Nov 2026: before launch, with the look-alike
+  check. With them, B16e's D3 (a freed handle is free for anyone at once: the owner's standing approval, 27 Nov
+  2026, for the demo) and its security-privacy M2 and M3: hold a freed handle for its owner N days (a stolen session
+  renames the victim and takes the old handle; a table, a migration: B16e plan D3); never re-issue a handle that is
+  in an awarded drop's bid log, or freeze a winner's handle (a past drop's result shows the new handle, its log the
+  old one); an audited support action to reset a handle or its 30 days (today the victim waits 30 days); optionally
+  the session re-checked after the rename's user lock; and sign-up's handle rule moved after its replay, as the
+  rename's now is (contract-keeper MINOR 2: a stored 200 would turn 422 once O13's blocked words exist) — B16e
+  report §3, §5, §7 — before launch (sign-up's rule order before O13's blocked words are filled)
+- [ ] Telebirr login (phase 2): a rename's audit row keeps the old handle in `previous`, which can be a
+  telebirr-made `Name_NN` (a KYC first name) in the hash-chained log; kept, as support's only record of who held a
+  handle (sign-up audits none), which M2's reset needs — B16e security-privacy N2, report §7 — on telebirr login's
+  checklist, the owner's call before it is built
 
 ## 4. Follow-ups by the task that should take them
 
@@ -282,6 +311,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   plan D4, ADR-021 Decision 4, B17a security-privacy, plan §5 conflict 13
 - [ ] WS `snapshot.maxBids` and `you.maxBids` (marked B20), and `registered` sent after a late join while LIVE —
   B17 contract-keeper — in B20's spec
+- [ ] `app/modules/bids/service.py:8`'s "handles never change" → "never while the user is in a LIVE or PAUSED drop"
+  (comment only, a perf-path file) — B16e security-privacy N1, report §7 — B20, or whichever bids task is first (B21)
+- [ ] The registrations README: B16e's rename re-read assumes every ACTIVE registration is an INSERT (written in the
+  users README; a late join or B25's postpone must keep it true, or tell the rename) — B16e concurrency-clock NIT 7,
+  report §7 — B20 (join while live), or B25 if it is first
 
 ### B21
 
@@ -428,3 +462,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   order": the reverse of the revoke's (and the telebirr login's) `users` → `auth_sessions`, so a migration
   copying it could deadlock with a revoke in flight. 0014 is applied (never edited): the next migration on `users`
   or `auth_sessions` locks in the revoke's order and says why — B16d concurrency-clock NIT 8 — that migration's task
+- [ ] The rename reads every drop not ended, twice (`drops.interface.not_ended`): a read of the user's own
+  registrations through the interfaces would scale better — B16e security-privacy N4, report §7 — if drops grow
+  (the next task that changes `app/modules/users/rename.py`)
+- [ ] `tests/contract/test_b16e_responses_match_contract.py` checks no ms on the rename's two date fields (the
+  integration test asserts exact `iso_ms` values), and C7 doesn't pin the rename's 503 — B16e contract-keeper NITs
+  (left) — the next task that changes those tests
+- [ ] `tools/dev_preflight.py` warns when a database URL's port differs from `POSTGRES_HOST_PORT` (B27 D2 = A: the
+  four URLs are edited by hand) — B27 security-privacy NIT (left), report "Board changes" — optional, if it bites;
+  the next task that changes the preflight
