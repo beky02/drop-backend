@@ -62,6 +62,10 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "warranty",
         "delivery_terms",
         "reference_source",
+        # B19a (migration 0015): the catalogue fields
+        "category",
+        "image_small",
+        "image_medium",
     },
     "drops": {
         "id",
@@ -88,6 +92,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "funding_checked_at",
         "phase_soon_index",
         "cancel_reason",
+        "code",  # B19a (migration 0015)
     },
     "registrations": {
         "drop_id",
