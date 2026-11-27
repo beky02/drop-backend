@@ -1,0 +1,117 @@
+"""B13f criterion 6: main's selection (B13e, `tools/selection.py` at main) against B13f's, on the same tree.
+
+Run from the repository root: `python <dir>/replay.py`, with main's `tools/selection.py` saved as
+`<dir>/selection_main.py`. It collects the slow and perf tests once (`load_tree`), then selects each change with
+both rules and names every slow test file one selects and the other doesn't."""
+
+import importlib.util
+import sys
+import time
+from pathlib import Path
+
+from tools import selection as s
+
+HERE = Path(__file__).parent
+spec = importlib.util.spec_from_file_location("selection_main", HERE / "selection_main.py")
+assert spec is not None and spec.loader is not None
+old = importlib.util.module_from_spec(spec)
+sys.modules["selection_main"] = old
+spec.loader.exec_module(old)
+
+started = time.monotonic()
+tree = s.load_tree()
+print(f"load_tree {time.monotonic() - started:.0f} s")
+TOTAL = sum(tree.slow.values())
+FILES = len(tree.slow)
+print(f"tree: {FILES} slow test files, {TOTAL} slow tests, {len(tree.perf)} perf tests")
+
+
+def count(sel):
+    if sel.full:
+        return FILES, TOTAL
+    return len(sel.files), sum(tree.slow.get(f, 0) for f in sel.files)
+
+
+def show(label, changed, added, edits, before_tree=None):
+    t = time.monotonic()
+    a = old.select(changed, before_tree or tree, added=added, edits=edits)
+    b = s.select(changed, tree, added=added, edits=edits)
+    took = time.monotonic() - t
+    (fa, ta), (fb, tb) = count(a), count(b)
+    print(f"\n## {label}\n{len(changed)} changed paths; main (B13e): {fa} files, {ta} tests; B13f: {fb} files, "
+          f"{tb} tests (of {FILES} files, {TOTAL} tests); {took:.1f} s for both")
+    if a.full or b.full:
+        print("  full because:", *(a.full or b.full)[:3], sep="\n    ")
+    changed_slow = [p for p in changed if p in tree.slow]
+    lost = [p for p in changed_slow if p not in b.files and not b.full]
+    print(f"  B13b's floor: {len(changed_slow)} changed slow test files, dropped by B13f: {lost or 'none'}")
+    if a.full or b.full:
+        return a, b
+    dropped = sorted(set(a.files) - set(b.files))
+    gained = sorted(set(b.files) - set(a.files))
+    print(f"  dropped: {len(dropped)} files ({sum(tree.slow[f] for f in dropped)} tests); "
+          f"added: {len(gained)} files ({sum(tree.slow[f] for f in gained)} tests)")
+    for f in dropped:
+        print(f"    - {f} [{tree.slow[f]}]: main: {a.files[f][0]}" + (f" (+{len(a.files[f]) - 1})" if len(a.files[f]) > 1 else ""))
+    for f in gained:
+        print(f"    + {f} [{tree.slow[f]}]: {b.files[f][0]}")
+    kept = sorted(set(b.files))
+    if len(kept) <= 12:
+        for f in kept:
+            print(f"    = {f} [{tree.slow[f]}]: {b.files[f][0]}")
+    for note in b.notes:
+        print(f"  note: {note}")
+    return a, b
+
+
+def replay(label, diff):
+    changed = s.changed_paths(diff=diff)
+    added = s.added_paths(diff=diff)
+    edits = s.edits_of(changed, diff=diff)
+    print(f"\n# {label}: {diff}; carriers changed: {', '.join(sorted(edits)) or 'none'}")
+    for path, edit in sorted(edits.items()):
+        names, why = s.changed_symbols(s.module_of(path), edit)
+        print(f"  {path}: " + (why if names is None else ", ".join(sorted(names)) or "no code change"))
+    return show(label, changed, added, edits)
+
+
+def data_tables(label, *pairs):
+    """`tests/_db.py` changed: its base had each pair's first text where the head has the second."""
+    path = "tests/_db.py"
+    after = before = tree.sources[path]
+    for old_text, new_text in pairs:
+        assert after.count(new_text) == 1, new_text
+        before = before.replace(new_text, old_text, 1)
+    edits = {path: s.Edit(before=before, after=after)}
+    names, why = s.changed_symbols(s.module_of(path), edits[path])
+    print(f"\n# {label}: changed {sorted(names) if names is not None else why}")
+    return show(label, [path], [], edits)
+
+
+def migration(table, before_tree=None, label=None):
+    path = "migrations/versions/0099_replay.py"
+    source = f'from alembic import op\n\n\ndef upgrade() -> None:\n    op.execute("ALTER TABLE {table} ADD COLUMN replay int")\n'
+    global tree
+    real = tree
+    tree = s.Tree(imports=real.imports, slow=real.slow, perf=real.perf, sources={**real.sources, path: source})
+    base = None
+    if before_tree is not None:
+        base = s.Tree(imports=real.imports, slow=real.slow, perf=real.perf, sources={**before_tree, path: source})
+    try:
+        a, b = show(label or f"a new migration on {table}", [path], [path], {}, base)
+        print("  B13f's migration lines:", *b.migrations[path], sep="\n    ")
+        if base is not None:
+            print("  main's migration lines:", *a.migrations[path], sep="\n    ")
+    finally:
+        tree = real
+
+
+LINE = ('    "otp_numbers",', '    "otp_sends",  # B16 (0014)\n    "otp_numbers",')
+data_tables("DATA_TABLES: a new table's line (+otp_sends, B16's first line)", LINE)
+data_tables("DATA_TABLES: a line removed (-extra, B13e's replay)", ('    "users",\n    "extra",\n)', '    "users",\n)'))
+data_tables("DATA_TABLES and admin_truncate (another symbol: B13e's rule)", LINE, ("RESTART IDENTITY", "RESTART IDENTITY CASCADE"))
+replay("B16 (phone login, part 1)", "f42f3b7^1..f42f3b7")
+replay("B16c (phone login, part 2)", "4140155^1..4140155")
+migration("wallets", label="a new migration on wallets (D4: admin_truncate's TRUNCATE {DATA_TABLES})")
+main_sources = {**tree.sources, "tools/selection.py": (HERE / "selection_main.py").read_text(encoding="utf-8")}
+migration("ledger_entries", before_tree=main_sources, label="a new migration on ledger_entries (the :128 prose, main's text before)")

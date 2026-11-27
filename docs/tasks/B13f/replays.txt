@@ -1,0 +1,351 @@
+load_tree 15 s
+tree: 131 slow test files, 2079 slow tests, 18 perf tests
+
+# DATA_TABLES: a new table's line (+otp_sends, B16's first line): changed ['DATA_TABLES']
+
+## DATA_TABLES: a new table's line (+otp_sends, B16's first line)
+1 changed paths; main (B13e): 123 files, 1940 tests; B13f: 11 files, 263 tests (of 131 files, 2079 tests); 7.7 s for both
+  B13b's floor: 0 changed slow test files, dropped by B13f: none
+  dropped: 115 files (1700 tests); added: 3 files (23 tests)
+    - tests/concurrency/test_auth_concurrency.py [3]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_b09d_flood.py [1]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_b09g_waiting.py [6]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_bid_concurrency.py [9]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_bid_soak.py [1]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_bid_vs_closer.py [3]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_bid_wallet_wait.py [6]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_cancel_concurrency.py [3]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_claim_concurrency.py [1]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_engine_failover.py [4]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_engine_locks.py [2]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_join_concurrency.py [13]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_join_wallet_wait.py [4]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_otp_guesses.py [1]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_otp_races.py [4]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_payments_concurrency.py [5]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_signup_races.py [12]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_wallet_concurrency.py [1]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b04_responses_match_contract.py [12]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b05_responses_match_contract.py [3]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b06_responses_match_contract.py [4]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b07_responses_match_contract.py [3]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b08_responses_match_contract.py [1]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b08_ws_messages_match_schema.py [1]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b09_responses_match_contract.py [18]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b09e_schema.py [1]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b09e_statements.py [6]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b09h_statements.py [71]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b09j_bodies.py [32]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b10_responses_match_contract.py [4]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b11_responses_match_contract.py [2]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b16_responses_match_contract.py [1]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b16c_responses_match_contract.py [1]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b18_responses_match_contract.py [1]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_admin_auth.py [26]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_admin_claims_api.py [51]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_admin_drops_api.py [62]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_admin_lifecycle_api.py [37]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_api_startup.py [3]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_audit.py [8]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_auth_api.py [34]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b05_db_guards.py [29]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b06_db_guards.py [13]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b07_db_guards.py [38]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_db_guards.py [18]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_guards.py [15]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_money.py [6]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_reconcile.py [13]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_settlement.py [16]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_sheets.py [14]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_webhooks.py [20]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09b_reconcile.py [11]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09d_db_guards.py [11]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09d_privacy.py [6]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09d_socket.py [4]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09d_storage.py [4]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09d_webhooks.py [17]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09e_late_payment.py [8]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09e_replayed_sheet.py [16]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09g_no_returns.py [52]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b10_db_guards.py [29]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b11_db_guards.py [10]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b14_audit_uuids.py [10]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b15_clock_step.py [7]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_bid_round_trips.py [1]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_bids_api.py [56]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_break_api.py [7]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_cancel_refunds.py [8]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_claim_jobs.py [13]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_claims_api.py [36]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_config_api.py [9]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_consent_gate.py [15]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_daily_root.py [12]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_db_helpers.py [8]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_db_unreachable.py [8]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_drops_api.py [30]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_engine_leader.py [4]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_engine_lifecycle.py [21]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_flags_in_db.py [24]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_gateway_feed.py [4]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_gateway_live.py [26]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_gateway_sessions.py [13]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_handles_api.py [31]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_invariants_b11.py [12]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_join_api.py [31]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_ledger_constraints.py [21]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_limits.py [12]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_limits_api.py [14]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_live_reads.py [9]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_live_ticket_api.py [10]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_logout_api.py [9]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_money_guards.py [24]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_notifications.py [27]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_outbox_relay.py [7]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_paid_bids_only.py [6]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_payment_webhook.py [38]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_phone_account_identity.py [4]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_preferences_api.py [8]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_public_log_api.py [22]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_rate_limits.py [22]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_reconcile.py [20]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_refund_spend.py [2]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_reminders.py [5]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_reports.py [25]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_result_api.py [12]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_review_fixes.py [6]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_settlement.py [10]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_signup_api.py [44]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_support_api.py [37]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_topups_api.py [34]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_users.py [9]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_wallet.py [34]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_wallet_api.py [21]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_wallet_wait.py [10]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/smoke/test_reconcile_smoke.py [1]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    + tests/integration/test_b09g_migration.py [12]: tests/_db.py: DATA_TABLES only (+otp_sends): a migration test
+    + tests/integration/test_b18a_migration.py [2]: tests/_db.py: DATA_TABLES only (+otp_sends): a migration test
+    + tests/integration/test_migrations.py [9]: tests/_db.py: DATA_TABLES only (+otp_sends): a migration test
+    = tests/integration/test_b09g_migration.py [12]: tests/_db.py: DATA_TABLES only (+otp_sends): a migration test
+    = tests/integration/test_b16_migration.py [9]: tests/_db.py: DATA_TABLES only (+otp_sends): a migration test
+    = tests/integration/test_b18a_migration.py [2]: tests/_db.py: DATA_TABLES only (+otp_sends): a migration test
+    = tests/integration/test_db_roles.py [105]: tests/_db.py: DATA_TABLES only (+otp_sends): a migration test
+    = tests/integration/test_idempotency.py [9]: tests/_db.py: DATA_TABLES only (+otp_sends): names table otp_sends
+    = tests/integration/test_invariants.py [49]: tests/_db.py: DATA_TABLES only (+otp_sends): names table otp_sends
+    = tests/integration/test_migrations.py [9]: tests/_db.py: DATA_TABLES only (+otp_sends): a migration test
+    = tests/integration/test_no_pii_in_logs.py [8]: tests/_db.py: DATA_TABLES only (+otp_sends): names table otp_sends
+    = tests/integration/test_otp_api.py [53]: tests/_db.py: DATA_TABLES only (+otp_sends): names table otp_sends
+    = tests/integration/test_otp_sweep.py [4]: tests/_db.py: DATA_TABLES only (+otp_sends): names table otp_sends
+    = tests/meta/test_b13_gate.py [3]: tests/_db.py: DATA_TABLES only (+otp_sends): imports tools.gate, the module as a whole
+  note: tests/_db.py: only DATA_TABLES changed: the migration tests, the tests naming the tables it adds or removes, and its readers but admin_truncate (B13f D2)
+  note: tests/_db.py: test code perf tests use, 18 perf tests, not run (no perf path changed)
+
+# DATA_TABLES: a line removed (-extra, B13e's replay): changed ['DATA_TABLES']
+
+## DATA_TABLES: a line removed (-extra, B13e's replay)
+1 changed paths; main (B13e): 123 files, 1940 tests; B13f: 8 files, 198 tests (of 131 files, 2079 tests); 1.2 s for both
+  B13b's floor: 0 changed slow test files, dropped by B13f: none
+  dropped: 118 files (1765 tests); added: 3 files (23 tests)
+    - tests/concurrency/test_auth_concurrency.py [3]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_b09d_flood.py [1]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_b09g_waiting.py [6]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_bid_concurrency.py [9]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_bid_soak.py [1]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_bid_vs_closer.py [3]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_bid_wallet_wait.py [6]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_cancel_concurrency.py [3]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_claim_concurrency.py [1]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_engine_failover.py [4]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_engine_locks.py [2]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_join_concurrency.py [13]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_join_wallet_wait.py [4]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_otp_guesses.py [1]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_otp_races.py [4]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_payments_concurrency.py [5]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_signup_races.py [12]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/concurrency/test_wallet_concurrency.py [1]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b04_responses_match_contract.py [12]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b05_responses_match_contract.py [3]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b06_responses_match_contract.py [4]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b07_responses_match_contract.py [3]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b08_responses_match_contract.py [1]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b08_ws_messages_match_schema.py [1]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b09_responses_match_contract.py [18]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b09e_schema.py [1]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b09e_statements.py [6]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b09h_statements.py [71]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b09j_bodies.py [32]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b10_responses_match_contract.py [4]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b11_responses_match_contract.py [2]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b16_responses_match_contract.py [1]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b16c_responses_match_contract.py [1]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/contract/test_b18_responses_match_contract.py [1]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_admin_auth.py [26]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_admin_claims_api.py [51]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_admin_drops_api.py [62]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_admin_lifecycle_api.py [37]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_api_startup.py [3]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_audit.py [8]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_auth_api.py [34]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b05_db_guards.py [29]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b06_db_guards.py [13]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b07_db_guards.py [38]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_db_guards.py [18]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_guards.py [15]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_money.py [6]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_reconcile.py [13]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_settlement.py [16]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_sheets.py [14]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09_review_webhooks.py [20]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09b_reconcile.py [11]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09d_db_guards.py [11]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09d_privacy.py [6]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09d_socket.py [4]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09d_storage.py [4]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09d_webhooks.py [17]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09e_late_payment.py [8]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09e_replayed_sheet.py [16]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b09g_no_returns.py [52]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b10_db_guards.py [29]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b11_db_guards.py [10]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b14_audit_uuids.py [10]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_b15_clock_step.py [7]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_bid_round_trips.py [1]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_bids_api.py [56]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_break_api.py [7]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_cancel_refunds.py [8]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_claim_jobs.py [13]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_claims_api.py [36]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_config_api.py [9]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_consent_gate.py [15]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_daily_root.py [12]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_db_helpers.py [8]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_db_unreachable.py [8]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_drops_api.py [30]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_engine_leader.py [4]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_engine_lifecycle.py [21]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_flags_in_db.py [24]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_gateway_feed.py [4]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_gateway_live.py [26]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_gateway_sessions.py [13]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_handles_api.py [31]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_invariants_b11.py [12]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_join_api.py [31]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_ledger_constraints.py [21]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_limits.py [12]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_limits_api.py [14]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_live_reads.py [9]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_live_ticket_api.py [10]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_logout_api.py [9]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_money_guards.py [24]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_no_pii_in_logs.py [8]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_notifications.py [27]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_otp_api.py [53]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_otp_sweep.py [4]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_outbox_relay.py [7]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_paid_bids_only.py [6]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_payment_webhook.py [38]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_phone_account_identity.py [4]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_preferences_api.py [8]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_public_log_api.py [22]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_rate_limits.py [22]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_reconcile.py [20]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_refund_spend.py [2]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_reminders.py [5]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_reports.py [25]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_result_api.py [12]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_review_fixes.py [6]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_settlement.py [10]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_signup_api.py [44]: main: tests/_db.py: asks for fixture api (tests/conftest.py) → tests._api.api → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_support_api.py [37]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_topups_api.py [34]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_users.py [9]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_wallet.py [34]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_wallet_api.py [21]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/integration/test_wallet_wait.py [10]: main: tests/_db.py: asks for fixture pay (tests/conftest.py) → tests._payments.pay → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    - tests/smoke/test_reconcile_smoke.py [1]: main: tests/_db.py: asks for fixture clean_db (tests/conftest.py) → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+    + tests/integration/test_b09g_migration.py [12]: tests/_db.py: DATA_TABLES only (-extra): a migration test
+    + tests/integration/test_b18a_migration.py [2]: tests/_db.py: DATA_TABLES only (-extra): a migration test
+    + tests/integration/test_migrations.py [9]: tests/_db.py: DATA_TABLES only (-extra): a migration test
+    = tests/integration/test_b09g_migration.py [12]: tests/_db.py: DATA_TABLES only (-extra): a migration test
+    = tests/integration/test_b16_migration.py [9]: tests/_db.py: DATA_TABLES only (-extra): a migration test
+    = tests/integration/test_b18a_migration.py [2]: tests/_db.py: DATA_TABLES only (-extra): a migration test
+    = tests/integration/test_db_roles.py [105]: tests/_db.py: DATA_TABLES only (-extra): a migration test
+    = tests/integration/test_idempotency.py [9]: tests/_db.py: DATA_TABLES only (-extra): names table extra
+    = tests/integration/test_invariants.py [49]: tests/_db.py: DATA_TABLES only (-extra): names table extra
+    = tests/integration/test_migrations.py [9]: tests/_db.py: DATA_TABLES only (-extra): a migration test
+    = tests/meta/test_b13_gate.py [3]: tests/_db.py: DATA_TABLES only (-extra): imports tools.gate, the module as a whole
+  note: tests/_db.py: only DATA_TABLES changed: the migration tests, the tests naming the tables it adds or removes, and its readers but admin_truncate (B13f D2)
+  note: tests/_db.py: test code perf tests use, 18 perf tests, not run (no perf path changed)
+
+# DATA_TABLES and admin_truncate (another symbol: B13e's rule): changed ['DATA_TABLES', 'admin_truncate']
+
+## DATA_TABLES and admin_truncate (another symbol: B13e's rule)
+1 changed paths; main (B13e): 123 files, 1940 tests; B13f: 123 files, 1940 tests (of 131 files, 2079 tests); 0.3 s for both
+  B13b's floor: 0 changed slow test files, dropped by B13f: none
+  dropped: 0 files (0 tests); added: 0 files (0 tests)
+  note: tests/_db.py: test code perf tests use, 18 perf tests, not run (no perf path changed)
+
+# B16 (phone login, part 1): f42f3b7^1..f42f3b7; carriers changed: tests/_api.py, tests/_db.py, tests/_sms.py, tools/selection.py
+  tests/_api.py: ApiRig, E164, FakeSms, start_api
+  tests/_db.py: DATA_TABLES
+  tests/_sms.py: a new file
+  tools/selection.py: NOT_TIMED
+
+## B16 (phone login, part 1)
+65 changed paths; main (B13e): 130 files, 2077 tests; B13f: 129 files, 2073 tests (of 131 files, 2079 tests); 12.8 s for both
+  B13b's floor: 12 changed slow test files, dropped by B13f: none
+  dropped: 1 files (4 tests); added: 0 files (0 tests)
+    - tests/integration/test_engine_leader.py [4]: main: tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)
+  note: tests/_api.py: test code perf tests use, 18 perf tests, not run (no perf path changed)
+  note: tests/_db.py: only DATA_TABLES changed: the migration tests, the tests naming the tables it adds or removes, and its readers but admin_truncate (B13f D2)
+  note: tests/_db.py: test code perf tests use, 18 perf tests, not run (no perf path changed)
+  note: tests/_sms.py: test code perf tests use, 18 perf tests, not run (no perf path changed)
+
+# B16c (phone login, part 2): 4140155^1..4140155; carriers changed: tests/_signup.py
+  tests/_signup.py: a new file
+
+## B16c (phone login, part 2)
+55 changed paths; main (B13e): 119 files, 1901 tests; B13f: 119 files, 1901 tests (of 131 files, 2079 tests); 6.2 s for both
+  B13b's floor: 9 changed slow test files, dropped by B13f: none
+  dropped: 0 files (0 tests); added: 0 files (0 tests)
+
+## a new migration on wallets (D4: admin_truncate's TRUNCATE {DATA_TABLES})
+1 changed paths; main (B13e): 81 files, 1387 tests; B13f: 81 files, 1387 tests (of 131 files, 2079 tests); 9.6 s for both
+  B13b's floor: 0 changed slow test files, dropped by B13f: none
+  dropped: 0 files (0 tests); added: 0 files (0 tests)
+  B13f's migration lines:
+    touches wallets
+      named by app/modules/invariants/ (wallets)
+      named by app/modules/wallet/ (wallets)
+
+## a new migration on ledger_entries (the :128 prose, main's text before)
+1 changed paths; main (B13e): 97 files, 1721 tests; B13f: 97 files, 1721 tests (of 131 files, 2079 tests); 10.3 s for both
+  B13b's floor: 0 changed slow test files, dropped by B13f: none
+  dropped: 0 files (0 tests); added: 0 files (0 tests)
+  B13f's migration lines:
+    touches ledger_entries
+      + registrations (a function its DDL calls reads ledger_entries)
+      + return_refunds (a function its DDL calls reads ledger_entries)
+      + topup_orders (a function its DDL calls reads ledger_entries)
+      + wallets (a function its DDL calls reads ledger_entries)
+      named by app/modules/invariants/ (ledger_entries, registrations, return_refunds, topup_orders, wallets)
+      named by app/modules/public_log/ (registrations)
+      named by app/modules/registrations/ (registrations)
+      named by app/modules/reports/ (ledger_entries, registrations)
+      named by app/modules/topups/ (topup_orders)
+      named by app/modules/wallet/ (ledger_entries, wallets)
+      named by tools/seed.py (registrations)
+  main's migration lines:
+    touches ledger_entries
+      + registrations (a function its DDL calls reads ledger_entries)
+      + return_refunds (a function its DDL calls reads ledger_entries)
+      + topup_orders (a function its DDL calls reads ledger_entries)
+      + wallets (a function its DDL calls reads ledger_entries)
+      named by app/modules/invariants/ (ledger_entries, registrations, return_refunds, topup_orders, wallets)
+      named by app/modules/public_log/ (registrations)
+      named by app/modules/registrations/ (registrations)
+      named by app/modules/reports/ (ledger_entries, registrations)
+      named by app/modules/topups/ (topup_orders)
+      named by app/modules/wallet/ (ledger_entries, wallets)
+      named by tools/seed.py (registrations)
+      named by tools/selection.py (ledger_entries)

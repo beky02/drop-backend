@@ -1698,3 +1698,368 @@ def test_moved_decorated_definitions_and_a_read_docstring_are_code() -> None:
     assert s.changed_symbols("tools.x", s.Edit(usage, usage.replace("Usage: x.", "Usage: y.")))[0] is None
     plain = '"""About x."""\n\n\ndef main():\n    pass\n'
     assert s.changed_symbols("tools.x", s.Edit(plain, plain.replace("x.", "y."))) == (frozenset(), "")
+
+
+# ---------------------------------------------------------------- B13f: a helper's tables, `DATA_TABLES`
+# B13e's tree with migrations, a cleanup that also deletes a reseeded table, a helper naming a table through
+# its file's constant (and through names that only look like it), and the tests that name tables.
+B13F_MIGRATION = """from alembic import op
+
+TABLES = ("users", "wallets", "notes", "feature_flags", "deployment", "notification_cursor")
+
+
+def upgrade() -> None:
+    for table in TABLES:
+        op.execute(f"CREATE TABLE {table} (id int)")
+"""
+B13F_TRUNCATE = "    await helper(f\"TRUNCATE {', '.join(DATA_TABLES)}\")\n"
+B13F_SOURCES = {
+    **B13E_SOURCES,
+    "tests/_db.py": B13E_SOURCES["tests/_db.py"].replace(
+        B13F_TRUNCATE, B13F_TRUNCATE + '    await helper("DELETE FROM feature_flags")\n'
+    ),
+    "migrations/versions/0001_initial.py": B13F_MIGRATION,
+    "tests/_counts.py": """NOTES = "notes"
+FILTER = "WHERE id = :id"
+
+
+async def count_notes(conn):
+    return await conn.execute(f"SELECT count(*) FROM {NOTES}")
+
+
+async def count_given(conn, NOTES):
+    return await conn.execute(f"SELECT count(*) FROM {NOTES}")
+
+
+async def count_local(conn):
+    NOTES = conn.table
+    return await conn.execute(f"SELECT count(*) FROM {NOTES}")
+
+
+async def one(conn):
+    return await conn.execute(f"SELECT 1 {FILTER}")
+""",
+    "tests/integration/test_notes.py": (
+        "from tests._counts import count_notes\n\n\nasync def test_a(conn):\n    await count_notes(conn)\n"
+    ),
+    "tests/integration/test_shadow.py": (
+        "from tests._counts import count_given, count_local\n\n\nasync def test_a(conn):\n"
+        '    await count_given(conn, "x")\n    await count_local(conn)\n'
+    ),
+    "tests/integration/test_one.py": (
+        "from tests._counts import one\n\n\nasync def test_a(conn):\n    await one(conn)\n"
+    ),
+    "tests/integration/test_db_roles.py": "async def test_a(app_engine):\n    pass\n",
+    "tests/integration/test_wallets.py": (
+        'async def test_a(conn):\n    await conn.execute("SELECT balance FROM wallets")\n'
+    ),
+    "tests/integration/test_truncates.py": (
+        'async def test_a(conn):\n    await conn.execute("TRUNCATE notes")\n'
+    ),
+}
+B13F_TREE = s.Tree(
+    imports={
+        **B13E_IMPORTS,
+        "tests._counts": frozenset(),
+        "tests.integration.test_notes": frozenset({"tests._counts"}),
+        "tests.integration.test_shadow": frozenset({"tests._counts"}),
+        "tests.integration.test_one": frozenset({"tests._counts"}),
+        "tests.integration.test_db_roles": frozenset(),
+        "tests.integration.test_wallets": frozenset(),
+        "tests.integration.test_truncates": frozenset(),
+    },
+    slow={path: 1 for path in B13F_SOURCES if path.rpartition("/")[2].startswith("test_")},
+    perf=(),
+    sources=B13F_SOURCES,
+)
+CLEAN_DB_USERS = {  # the tests that ask for `clean_db`, by a fixture that does
+    "tests/integration/test_db_roles.py",
+    "tests/integration/test_engine.py",
+    "tests/integration/test_paid.py",
+    "tests/integration/test_bid_http.py",
+}
+
+
+def b13f_migration(table: str, tree: s.Tree = B13F_TREE) -> s.Selection:
+    statement = f"ALTER TABLE {table} ADD x int"
+    source = f'from alembic import op\n\n\ndef upgrade() -> None:\n    op.execute("{statement}")\n'
+    with_new = s.Tree(
+        imports=tree.imports, slow=tree.slow, perf=tree.perf, sources={**tree.sources, NEW: source}
+    )
+    return s.select([NEW], with_new, added=[NEW])
+
+
+def test_helper_names_a_table_through_its_files_constant() -> None:
+    """Criterion 1: `count_notes` names `notes` only through its file's `NOTES`: a new migration on `notes`
+    selects its user, not the users of the file's other functions."""
+    chosen = b13f_migration("notes")
+    assert set(chosen.files) == {
+        "tests/integration/test_db_roles.py",  # the migration test
+        "tests/integration/test_notes.py",
+        "tests/integration/test_truncates.py",  # its own `TRUNCATE notes`
+    }
+    assert chosen.files["tests/integration/test_notes.py"] == [
+        f"{NEW}: names table notes through tests._counts.count_notes"
+    ]
+
+
+def test_a_parameter_or_local_shadows_the_files_constant() -> None:
+    """A function's parameter or local binding of the constant's name is its own (`count_given`,
+    `count_local`: their table can't be told, so they name none); `one`'s `FILTER` names no table."""
+    read = s.symbol_graph(B13F_TREE).modules["tests._counts"]
+    assert read.constants == {"NOTES": frozenset({"notes"}), "FILTER": frozenset({"WHERE id = :id"})}
+    named = {
+        name: s._tables_named(read.text[name], {"notes"}, whole_file=False, constants=read.constants)
+        for name in ("count_notes", "count_given", "count_local", "one")
+    }
+    assert named == {"count_notes": "notes", "count_given": "", "count_local": "", "one": ""}
+    assert "tests/integration/test_shadow.py" not in b13f_migration("notes").files
+
+
+def test_module_constants_read_the_files_top_level_names() -> None:
+    """Assignments at the top level, inside a top-level block too, read with the file's other names; nothing
+    inside a function; a name whose value can't be told is left out."""
+    source = (
+        'A = "x"\nB = (A, "y")\nB += ("w",)\nif FLAG:\n    C = "z"\ntry:\n    D = "a"\nexcept ImportError:\n'
+        '    D = "b"\nfor E in ("e1", "e2"):\n    pass\nF = g()\n\n\ndef f():\n    G = "no"\n'
+    )
+    assert s.module_constants(source) == {
+        "A": frozenset({"x"}),
+        "B": frozenset({"x", "y", "w"}),
+        "C": frozenset({"z"}),
+        "D": frozenset({"a", "b"}),
+        "E": frozenset({"e1", "e2"}),
+    }
+
+
+def test_a_helpers_truncate_names_no_table() -> None:
+    """Criterion 2, D4 = B: `admin_truncate`'s `TRUNCATE {DATA_TABLES}` reads as both data tables with its
+    file's constant, and names none, so a new migration on `wallets` runs the migration tests and the tests
+    naming `wallets`, not every `clean_db` user. A test file's own `TRUNCATE` still counts (criterion 1's
+    `test_truncates.py`)."""
+    read = s.symbol_graph(B13F_TREE).modules["tests._db"]
+    text = read.text["admin_truncate"]
+    wanted = {"users", "wallets"}
+    assert s._tables_named(text, wanted, whole_file=False, constants=read.constants) == "users\nwallets"
+    assert s._tables_named(text, wanted, whole_file=False, constants=read.constants, truncate=False) == ""
+    chosen = b13f_migration("wallets")
+    assert chosen.full == []
+    assert set(chosen.files) == {"tests/integration/test_db_roles.py", "tests/integration/test_wallets.py"}
+    assert chosen.files["tests/integration/test_db_roles.py"] == [f"{NEW}: a migration test"]
+
+
+def test_the_cleanups_reseeded_tables_still_count() -> None:
+    """Criterion 2: the cleanup's literal `DELETE FROM feature_flags` still names it (B13d): a new migration
+    on `feature_flags` runs every `clean_db` user."""
+    chosen = b13f_migration("feature_flags")
+    assert set(chosen.files) == CLEAN_DB_USERS
+    assert chosen.files["tests/integration/test_engine.py"] == [
+        f"{NEW}: names table feature_flags through tests._db.app_engine"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("old", "label", "namers"),
+    [
+        ('("users",)', "+wallets", {"tests/integration/test_wallets.py"}),
+        (
+            '("users", "wallets", "notes")',
+            "-notes",
+            {"tests/integration/test_notes.py", "tests/integration/test_truncates.py"},
+        ),
+        ('("wallets", "users")', "its order", set()),
+    ],
+)
+def test_data_tables_only_change(old: str, label: str, namers: set[str]) -> None:
+    """Criterion 3, D2 = B: a `DATA_TABLES`-only change (a name added; removed; moved) runs the migration
+    tests and the tests naming those tables, with the reason; not the other `clean_db` users."""
+    new = 'DATA_TABLES = ("users", "wallets")'
+    chosen = edited("tests/_db.py", f"DATA_TABLES = {old}", new, tree=B13F_TREE)
+    assert set(chosen.files) == {"tests/integration/test_db_roles.py", *namers}
+    assert chosen.files["tests/integration/test_db_roles.py"] == [
+        f"tests/_db.py: DATA_TABLES only ({label}): a migration test"
+    ]
+    for test in namers:
+        assert chosen.files[test][0].startswith(f"tests/_db.py: DATA_TABLES only ({label}): names table ")
+    assert chosen.notes == [
+        "tests/_db.py: only DATA_TABLES changed: the migration tests, the tests naming the tables it adds or "
+        "removes, and its readers but admin_truncate (B13f D2)"
+    ]
+
+
+def test_data_tables_with_another_symbol_keeps_symbol_reach() -> None:
+    """Criterion 3: with another changed symbol of `tests/_db.py`, B13e's rule: every user of either."""
+    after = B13F_TREE.sources["tests/_db.py"]
+    before = after.replace('("users", "wallets")', '("users",)').replace("VALUES (1)", "VALUES (2)")
+    chosen = s.select(["tests/_db.py"], B13F_TREE, edits={"tests/_db.py": s.Edit(before, after)})
+    assert set(chosen.files) >= CLEAN_DB_USERS | {"tests/integration/test_users.py"}
+    assert chosen.files["tests/integration/test_engine.py"] == [
+        "tests/_db.py: asks for fixture app_engine (tests/conftest.py) → tests._db.app_engine → "
+        "tests._db.clean_db → tests._db.admin_truncate → tests._db.DATA_TABLES (changed)"
+    ]
+    assert chosen.notes == []
+
+
+@pytest.mark.parametrize("old", ['tuple(os.environ["T"].split())', "TABLES_FROM_SOMEWHERE"])
+@pytest.mark.parametrize("at", ["base", "head"])
+def test_data_tables_it_cant_read_keeps_symbol_reach(old: str, at: str) -> None:
+    """Criterion 3: a value it can't tell at either end keeps B13e's rule (review n4: both ends)."""
+    readable = 'DATA_TABLES = ("users", "wallets")'
+    head = B13F_SOURCES["tests/_db.py"]
+    base = head.replace(readable, f"DATA_TABLES = {old}")
+    if at == "head":
+        base, head = head, base
+    tree = s.Tree(
+        imports=B13F_TREE.imports,
+        slow=B13F_TREE.slow,
+        perf=(),
+        sources={**B13F_SOURCES, "tests/_db.py": head},
+    )
+    chosen = s.select(["tests/_db.py"], tree, edits={"tests/_db.py": s.Edit(base, head)})
+    assert set(chosen.files) >= CLEAN_DB_USERS
+    assert chosen.notes == []
+    assert s.data_table_names(f"DATA_TABLES = {old}\n") is None
+    assert s.data_table_names(None) is None and s.data_table_names("DATA_TABLES = (") is None
+
+
+def test_data_tables_other_readers_still_count() -> None:
+    """Criterion 3: the walk leaves out only the cleanup: a test that reads `DATA_TABLES` itself counts."""
+    reader = "tests/integration/test_tables.py"
+    tree = s.Tree(
+        imports={**B13F_TREE.imports, "tests.integration.test_tables": frozenset({"tests._db"})},
+        slow={**B13F_TREE.slow, reader: 1},
+        perf=(),
+        sources={
+            **B13F_SOURCES,
+            reader: "from tests._db import DATA_TABLES\n\n\ndef test_a():\n    assert DATA_TABLES\n",
+        },
+    )
+    chosen = edited(
+        "tests/_db.py", 'DATA_TABLES = ("users",)', 'DATA_TABLES = ("users", "wallets")', tree=tree
+    )
+    assert chosen.files[reader] == [
+        "tests/_db.py: DATA_TABLES only (+wallets): imports tests._db.DATA_TABLES (changed)"
+    ]
+    assert "tests/integration/test_engine.py" not in chosen.files
+
+
+@pytest.mark.parametrize(
+    ("names", "problem"),
+    [
+        (("users", "wallets", "notes"), None),
+        (("wallets", "notes", "Users"), None),  # Postgres folds an unquoted name
+        (("users", "wallets"), "a migration creates it, DATA_TABLES lacks it: notes ("),
+        (("users", "wallets", "notes", "noets"), "no migration creates it: noets ("),
+        (("users", "users", "wallets", "notes"), "listed twice: users"),
+        (
+            ("users", "wallets", "notes", "deployment"),
+            "the cleanup reseeds it, so it isn't truncated: deployment",
+        ),
+    ],
+)
+def test_data_tables_check(names: tuple[str, ...], problem: str | None) -> None:
+    """Criterion 4: the meta test's check (`tests/meta/test_data_tables.py`) on a small tree: `DATA_TABLES` is
+    every table the migrations create but the three the cleanup reseeds."""
+    tree = s.Tree(
+        imports={}, slow={}, perf=(), sources={"migrations/versions/0001_initial.py": B13F_MIGRATION}
+    )
+    problems = s.data_tables_check(names, tree)
+    if problem is None:
+        assert problems == []
+    else:
+        assert len(problems) == 1 and problems[0].startswith(problem), problems
+
+
+def test_docstring_states_the_table_rules() -> None:
+    """Criterion 7."""
+    text = " ".join((s.__doc__ or "").split()).lower()
+    assert "read with its file's module-level constants" in text
+    assert "the cleanup's `truncate` (`admin_truncate`) names no table" in text
+    assert "a `data_tables`-only change" in text
+    assert "every table the migrations create but the three the cleanup reseeds" in text
+    assert "a `tools/` file counts as a whole, by the import graph, not by symbol (b13f d1 = a" in text
+
+
+def test_a_tool_named_like_a_test_is_read_as_code() -> None:
+    """A `tools/test_*.py` module isn't a test file (pytest collects `tests/` only): the naming walk reads its
+    SQL like any tool's."""
+    user = "tests/integration/test_credit_user.py"
+    tree = s.Tree(
+        imports={
+            **B13F_TREE.imports,
+            "tools.test_kit": frozenset(),
+            "tests.integration.test_credit_user": frozenset(),
+        },
+        slow={**B13F_TREE.slow, user: 1},
+        perf=(),
+        sources={
+            **B13F_SOURCES,
+            "tools/test_kit.py": (
+                'async def credit(conn):\n    await conn.execute("UPDATE wallets SET b = 1")\n'
+            ),
+            user: "from tools.test_kit import credit\n\n\nasync def test_a(conn):\n    await credit(conn)\n",
+        },
+    )
+    assert s.table_reasons({"wallets"}, tree)[user] == "names table wallets through tools.test_kit.credit"
+
+
+def test_tools_table_owner_reaches_file_wide() -> None:
+    """Criterion 5, D1 = A (the owner, 27 Nov 2026): a `tools/` file whose SQL names a table counts as a whole
+    for a new migration on it: its importers too, though they import a name with no SQL (`FLAG_KEYS`)."""
+    tools = B13F_SOURCES["tools/dev_flags.py"].replace(
+        "    assert set(flags) <= set(FLAG_KEYS)\n",
+        '    assert set(flags) <= set(FLAG_KEYS)\n    await engine.execute("UPDATE notes SET x = 1")\n',
+    )
+    tree = s.Tree(
+        imports=B13F_TREE.imports,
+        slow=B13F_TREE.slow,
+        perf=(),
+        sources={**B13F_SOURCES, "tools/dev_flags.py": tools},
+    )
+    chosen = b13f_migration("notes", tree)
+    assert chosen.migrations[NEW] == ["touches notes", "  named by tools/dev_flags.py (notes)"]
+    assert chosen.files["tests/integration/test_flag_keys.py"] == [
+        f"{NEW}: notes → tools/dev_flags.py: imports tools.dev_flags"
+    ]
+    assert chosen.files["tests/integration/test_paid.py"] == [  # and by the naming walk, through its symbols
+        f"{NEW}: names table notes through tests._db.paid_flags_on"
+    ]
+
+
+def test_another_helpers_truncate_still_names_its_tables() -> None:
+    """Review m1: only the cleanup's `TRUNCATE` names no table (it cascades with its triggers off, before
+    every DB test); another helper's `TRUNCATE` can fail on a new foreign key or truncate guard: it names."""
+    helper = "tests/_outbox.py"
+    user = "tests/integration/test_relay.py"
+    tree = s.Tree(
+        imports={
+            **B13F_TREE.imports,
+            "tests._outbox": frozenset(),
+            "tests.integration.test_relay": frozenset(),
+        },
+        slow={**B13F_TREE.slow, user: 1},
+        perf=(),
+        sources={
+            **B13F_SOURCES,
+            helper: 'async def reset(conn):\n    await conn.execute("TRUNCATE wallets")\n',
+            user: "from tests._outbox import reset\n\n\nasync def test_a(conn):\n    await reset(conn)\n",
+        },
+    )
+    assert b13f_migration("wallets", tree).files[user] == [
+        f"{NEW}: names table wallets through tests._outbox.reset"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sql", "named"),
+    [
+        ("truncate table users", ""),
+        ("TRUNCATE ONLY users, wallets", ""),
+        ("DO $$ BEGIN TRUNCATE users; INSERT INTO wallets VALUES (1); END $$", "wallets"),
+        ("TRUNCATE users CASCADE; DELETE FROM wallets", "wallets"),
+    ],
+)
+def test_the_truncate_skip_keeps_the_statements_other_names(sql: str, named: str) -> None:
+    """Review n4: every spelling of `TRUNCATE` names none; the names after other keywords still count."""
+    source = f'async def admin_truncate(conn):\n    await conn.execute("{sql}")\n'
+    assert s._tables_named(source, {"users", "wallets"}, whole_file=False, truncate=False) == named
