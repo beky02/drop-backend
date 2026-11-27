@@ -1,5 +1,56 @@
 # Contract changelog
 
+## 0.13.x (B23a) — 2026-11-27
+Patch bump. B23a, part a of B23's split (the project-lead's split, the owner's standing approval, 27 Nov 2026):
+**the Winners tab's list** (`GET /winners`) is served, as 0.13.0 described it, with a `503` it lacked (the
+operation answered 404 until now, so no client relied on its responses). `Winner` is unchanged in shape (its 14
+fields, all required); its descriptions now say how each is read. `deliveryPhotoUrl` is always null until B23c. No
+`ErrorCode`, golden CSV or WS change. **Frontend:** sync 0.13.11:
+- the generated marks table (`implemented.gen.ts`) loses `GET /winners` and `Winner`, gains `Winner.deliveryPhotoUrl`
+  (pending B23c), and retags every other B23 mark to its part (below): a test that pins a B23 tag needs the new
+  one;
+- the winners mock should serve `q`, `cursor`, the 422s below and `deliveryPhotoUrl: null`.
+
+**Retires** (once the server answers 0.13.11): F04a's strip from `GET /drops?status=results` (request 011's "until
+it lands"): read `GET /winners`.
+
+**Deploy order:** any. An older server answers `GET /winners` with 404.
+
+- **Frontend (mini-app):**
+  - **`GET /winners?cursor&q=`** (public: an Authorization header is ignored, even one that doesn't verify): drops
+    won (AWARDED, FULFILLED, FORFEITED), newest `closedAt` first, ties by `dropId` descending, pages of 20. Pass
+    `nextCursor` back as `cursor` with the same `q`; null on the last page.
+  - **`q`** (1–60 characters, trimmed): the product name (case-insensitive, any part of it; `%` and `_` match
+    themselves) or the drop's code exactly, read as `GET /drops/by-code/{code}` reads it (`dr-7k2q9` and `7K2Q9`
+    find `DR-7K2Q9`). It never searches a phone number or anything else about the winner (O23).
+  - **`Winner`** reads as the drop's result (`GET /drops/{dropId}/result`): the same `code`, `closedAt`,
+    `winnerHandle` (hashed with the winning bid: a later rename doesn't change it, where `DropSummary.winnerHandle`
+    shows the current handle), `winnerBidsUsed`, `winnerSpentSantim` (entry fee + bid fees, before any refund) and
+    `winnerPhoneMask` (only if the winner opted in, their current choice). The product's `productName`, `image`,
+    `imageSmall` / `imageMedium` (**null** when the catalogue has none, where `Product` and `DropSummary.product`
+    leave them out: BACKLOG's B19a NIT 5, said rather than aligned), `referencePriceSantim` and `category`, as
+    `GET /drops/{dropId}` sends them.
+  - **`deliveryPhotoUrl`** is always null until B23c (the photo and the winner's consent).
+  - **422 `VALIDATION`** (with `errors[].loc` naming the parameter) for a malformed `cursor`, and for a `q` longer
+    than 60 characters, empty after trimming or holding a control character. **503** (`Busy`, `Retry-After: 1`)
+    when the server's public reads are at their cap: retry.
+  - No delivery status on `Winner` (request 022 stays proposed: it publishes a winner's delivery state, a product
+    call).
+- **Frontend (admin):** nothing changes.
+- Unchanged: every money, bid and join rule; every other operation.
+
+**Contract requests answered:** 011, part (the list; the photo consent is B23c's).
+
+**Marks removed** (B23a): `GET /winners`, `Winner`.
+
+**Marks moved to B23b–B23e** (`python -m tools.contract_marks`; no mark names B23 any more):
+- **B23b**: `MyDropState.bids`, `MyBidReceipt`
+- **B23c**: `PUT /awards/{dropId}/photo-consent`, `PATCH /admin/claims/{dropId} body.publicPhotoUrl`, `Claim.showDeliveryPhoto`
+- **B23d**: `POST /awards/{dropId}/claim body.recipientName`, `ErrorCode NAME_REQUIRED`, `ErrorCode NAME_LOCKED`, `Claim.nameEditable`, `Claim.detailsEditable`, `Claim.confirmedAt`
+- **B23c** (changes later): `Winner.deliveryPhotoUrl` (set while the winner consents (PUT /awards/{dropId}/photo-consent))
+- **B23d** (changes later): `POST /awards/{dropId}/claim` (the recipient's name typed at the claim for phone accounts)
+- **B23e** (changes later): `GET /drops/{dropId}/share 200` (url is the share page, https://<shareHost>/d/DR-XXXXX with no query (no sharer id)); `Config.links.shareHost` (the share page is served)
+
 ## 0.13.9 — 2026-11-27
 Patch bump. B19b, part 2 of B19's split (the owner, 27 Nov 2026): **the result's V2 fields and the bid log's order**
 are served, as 0.13.0 described them. `DropResult` gains seven fields, all now **required** (nullable where they can
