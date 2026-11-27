@@ -120,7 +120,26 @@ session first ("starting X now", its reply, "X ended"); nothing runs during its 
 
 ## 6. Decisions for the owner
 - **D2 = B, D4 = B:** decided (26 Nov 2026), not reopened.
-- **D1, the `tools/` table owner** — numbers in the question (measured on today's tree before asking). It covers all
-  three `tools/` owners (`dev_flags.py`, `seed.py`, and `selection.py` until the `:128` fix); `app/shared/` owners stay
-  file-wide either way.
+- **D1, the `tools/` table owner.** Measured on today's tree (this branch, 131 slow files, 2,079 slow tests; the
+  script `probe_d1.py` in the session's scratchpad: a new migration `ALTER TABLE <t> ADD …` on each table a `tools/`
+  file names, selected as today and with every `tools/` owner taken out, B's floor):
+
+  | table | today (A) | without the `tools/` owner | A adds |
+  |---|---|---|---|
+  | awards | 56 files, 999 | 56, 999 | none |
+  | bids | 67, 1,202 | 67, 1,202 | none |
+  | deployment | 128, 2,073 | 128, 2,073 | none |
+  | drops | 79, 1,366 | 79, 1,366 | none |
+  | feature_flags | 127, 2,068 | 127, 2,068 | none |
+  | products | 116, 1,915 | 116, 1,915 | none |
+  | registrations | 72, 1,298 | 72, 1,298 | none |
+  | user_limits | 85, 1,342 | 85, 1,342 | none |
+  | users | 122, 2,036 | 122, 2,036 | none |
+
+  So B can't select less than A on today's tree for any table (B lies between the two columns): every test that
+  imports `tools.dev_flags` or `tools.seed` already names those tables through the cleanup, a fixture or its own SQL.
+  **A (recommended):** keep it file-wide, pinned by a unit test; no code, no new way to miss a test. **B:** through the
+  symbols that name the table (§2.5), ~30 lines and a unit test, a saving only for a future `tools/` file naming a
+  table no test names otherwise. Either way D1 covers every `tools/` owner (`dev_flags.py`, `seed.py`; `selection.py`
+  owned `ledger_entries` only through the prose fixed in §2.6), and `app/shared/` owners stay on the import graph.
 - **Folds:** the `:128` prose fix taken (one string); the `07df797` NITs left (the lead).
