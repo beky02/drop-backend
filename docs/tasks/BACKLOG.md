@@ -32,14 +32,6 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   registers on its object whatever the method; n2: only a registration's order is code); `make gate` green on
   `ef76fc2`. The same re-read closed B13d's `07df797` (n1, n2), so B13d's row is gone; its two NITs left: §4
   `tools/selection.py`
-- [x] **B16c** — reviews on `98ea306`: contract-keeper 0 BLOCKER, 1 MAJOR, 4 MINOR, 6 NIT; security-privacy 0, 0,
-  3 MINOR, 3 NIT; concurrency-clock 0, 0, 5 MINOR, 3 NIT. Fixes `3178226` (contract-keeper's) and `619ced9` (the
-  rest, with the owner's 5-digit cap). `619ced9` re-read by security-privacy in B16a (its D5, 27 Nov 2026): holds.
-  `3178226` re-read by contract-keeper in B16d's review (on `4ccbce1`, 27 Nov 2026): holds, so both fixes are
-  re-read; closed by **B16d**. `make gate` on `3e462e8`: 1,898 of 1,901
-  slow tests passed first time, the 2 failures (B16c's config test, B18a's stale result test) and bandit fixed in
-  `2f198ab` and re-run green. Merged `4140155`. No BLOCKER or MAJOR open; security MINOR 2's sealing, MINOR 3 and
-  NIT 1 left as rows (§3, §4)
 - [ ] **B13f** — review on `4cb5e16`: concurrency-clock 0 BLOCKER, 0 MAJOR, 1 MINOR, 4 NIT; fixed in
   `d1571d1` (m1: only `admin_truncate`'s TRUNCATE names no table; n3, n4 fixed; n1, n2 stated), not re-read;
   `make gate` green on `de7e5e7` (234 s). No BLOCKER or MAJOR open
@@ -54,6 +46,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `tests/meta/timed_in_verify.py`), not re-read by a reviewer; the four new slow files ran green on `f323b04`'s
   tests (32 passed) and `make check` on `c3654b1`; `make gate` owed (§3). No BLOCKER or MAJOR open; security NITs 8
   and 10, concurrency MINOR 2's stronger fix and NIT 8 left as rows (§4)
+- [ ] **B19a** — reviews on `6c5ba1e`–`771382f`: security-privacy 0 BLOCKER, 0 MAJOR, 1 MINOR, 4 NIT; contract-keeper
+  0, 0, 2 MINOR, NITs; concurrency-clock 0, 0, 3 MINOR, 3 NIT. Fixes `2697622` (security), `09b872e` (contract),
+  `030c3bb` (concurrency) and, after the migration's slow run, `0492025` (the seed's codes, a test's `min(uuid)`);
+  none re-read by a reviewer. `test_b19_migration.py` 46 passed and the API's three files 114 passed on `0492025`;
+  `make check` green on main `d337806`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open; contract NITs 5
+  and 6 and security MINOR 1's span half left as rows (§4); concurrency NIT 5 left (a same-key retry works)
 
 ## 2. Waiting on someone outside this repo
 
@@ -87,9 +85,16 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   (SUPPORT and OPS, an admin Idempotency-Key; 204, 404, 422, 503 + `Retry-After`; a sign-in that completes while
   the revoke finishes, or after it, may keep its session); nothing changes for the mini-app; its generated marks
   table (`implemented.gen.ts`) retags `PATCH /me/handle` B16d → B16e and drops the revoke's row, so
-  `scripts/sync-contracts.test.mjs`'s check of `"PATCH /me/handle": "B16d"` changes with the sync. **Not told yet**
-  — B16d report Follow-ups, CHANGELOG 0.13.6 (contract-keeper MINOR 1) — before V14 shows the revoke, and before
-  its next contract sync (its test fails on the old tag)
+  `scripts/sync-contracts.test.mjs`'s check of `"PATCH /me/handle": "B16d"` changes with the sync. Told by /pm,
+  27 Nov 2026 — B16d report Follow-ups, CHANGELOG 0.13.6 (contract-keeper MINOR 1) — before V14 shows the revoke,
+  and before its next contract sync (its test fails on the old tag)
+- [ ] drop-frontend syncs contract 0.13.7, **paired with this server's deploy** (the CHANGELOG's deploy order: a
+  mini-app on 0.13.6 or older opens no `?code=` link, and the server sends no `?id=` one): `DropSummary.code`
+  required, `GET /drops/by-code/{code}` (send normalised codes only: paths are logged), share links `/drop?code=`
+  (keep reading `?id=`), `Product.category` and `referencePriceSantim` required, `imageSmall` / `imageMedium` left
+  out when missing, the anonymous drop reads' errors `no-store`, admin create's 201 with `code` (a replay of a
+  create first sent before 0.13.7 has none); the result fields' marks now `B19b`. Told by /pm, 27 Nov 2026 — B19a
+  report Follow-ups 2, CHANGELOG 0.13.7 — before B19a's first deploy (staging, §3)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -124,12 +129,14 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   (−22 files, −427 tests on B09l, and the tests that bid through `post_bid`) or keep them (left with the
   owner at B13e's plan gate: D3, 26 Nov 2026) — before the first task that changes that code with no perf path in its diff.
   B16d (new `users` code only, quoted in its report): **kept** for B16d, the owner, 27 Nov 2026; asked again at
-  B16e's gate (an UPDATE of `users.handle`)
+  B16e's gate (an UPDATE of `users.handle`) and at B19b's (`modules/public_log`, no perf path: B19a report
+  Follow-ups 1)
 - [ ] B13d D2's cost, the owner's to revisit: with `BID_TABLES` widened by review M1 (22 tables), nearly every
   migration on a core table runs every perf test (~15–20 min, `make perf AB=main`, at the owner's yes in chain
   mode); B16's 0014 (`users`) is the first: `make gate DRY=1` selected ~1,854 of 1,899 slow tests and every perf
-  test, not run (the B16 row below) — B13d report Follow-ups 2 — before B19's gate (its `drops.code` migration;
-  assumed the next one on a core table)
+  test, not run (the B16 row below) — B13d report Follow-ups 2 — accepted for B19a's 0015 (`drops`, `products`)
+  at its plan gate (27 Nov 2026, "Yes, run it"), the run then deferred (B19a's row below); the owner's again at
+  the next migration on a core table
 - [ ] B13b: the owner's calls on the perf trigger's minors (report "Reviews", Follow-ups 1): the reconcile's files
   (MINOR 7) and the outbox relay (MINOR 8) as perf paths; changed perf tests and perf helpers run (MINOR 6); a
   cross-session lock in `build/` for verify, gate, perf, load and chaos (Q3); optionally, perf's walk cut at
@@ -186,8 +193,21 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   tests (111 of 139 files; the routes rule: every test that logs in names an `auth` or `users` route), **no perf
   path** (the owner kept the perf paths for B16d, B13b MAJOR 3), ~30 min on AC power, alone on the machine. Ran
   instead: the four new slow files (32 passed) and `make check` (green). Run on `main` with `make gate
-  DIFF=12a1bd2..<the merge of task/B16d>` — before the demo at the latest (assumed, as B16's and B16c's runs; the
-  report names no point)
+  DIFF=12a1bd2..57d731b` (merged `57d731b`; or one run `DIFF=12a1bd2..d337806` with B19a's, below) — before the
+  demo at the latest (assumed, as B16's and B16c's runs; the report names no point)
+- [ ] B19a: `make gate` and `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move
+  to other processes", 27 Nov 2026, relayed by /pm): B19a merged without them (`d337806`). Its selection on the
+  branch: 2,025 of 2,181 slow tests (~30 min) and all 18 perf tests (0015 on `drops`, a bid-transaction table;
+  ~15–20 min + up to 3 min settle), on AC power, alone on the machine. Run on `main` with `make gate
+  DIFF=57d731b..d337806` and `make perf AB=57d731b` (main before B19a's merge); the perf run quotes
+  `test_bid_tx_p95_under_5ms_at_200_per_s` and `test_bid_http_p95_reported` (concurrency-clock MINOR 2: the bid
+  UPDATE's new `drops_code_uq` entry and `drops_code_valid` check; a step moves the check to an INSERT trigger).
+  Ran instead: `test_b19_migration.py` (46 passed) and the API's three files (114) — B19a report "What ran" —
+  before the demo at the latest (assumed, as B16's and B16d's; the report names no point)
+- [ ] B19a, at its first staging deploy: `SHARE_URL_TEMPLATE` from `…/drop?id={drop_id}` to `…/drop?code={code}`
+  (the API refuses to start otherwise), 0015 applied between drops (it refuses, 55006, while one is LIVE or
+  PAUSED), with drop-frontend's 0.13.7 build (§2) — into `docs/runbooks/` with the owner's runbook review (B12
+  criterion 3) — B19a report Follow-ups 3 — before B19a reaches staging
 - [ ] The owner's call on impersonation: reserved names (`DROP_Support`, `Telebirr`, `Admin`, `Official`) refused at
   sign-up and rename, apart from O13's blocked words (empty for the demo, B16c D1), and look-alike handles
   (`SeIam_42` beside `Selam_42`: a skeleton column and index, a migration) — B16c security-privacy NIT 1 — before
@@ -229,8 +249,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   block's statement is unread; `LEFT JOIN {t}` and `WHERE … FROM {t}` fragments aren't read as SQL; none in the
   tree today — B13e report Follow-ups 3 — the table rule's SQL reading
 - [ ] Method-level reach for a class: `ApiRig` is one symbol, so any `tests/_api.py` name reaches ~1,389 slow tests
-  (the `api` fixture alone 404) — B13e report Follow-ups 2 — only if B19's gate shows a `tests/_api.py` change at
-  near-full reach (B16c and B16a changed no `tests/_api.py`; B16a's 1,936 of 2,133 slow tests came from the routes
+  (the `api` fixture alone 404) — B13e report Follow-ups 2 — only if a gate shows a `tests/_api.py` change at
+  near-full reach (B16c, B16a and B19a changed no `tests/_api.py`; B16a's 1,936 of 2,133 slow tests came from the routes
   rule: every test that logs in or makes a drop through `tests/_api.py` names an `auth`, `admin`, `users` or
   `wallet` route, B16a report "Gates")
 - [ ] The walk's named gaps (the docstring's "Not seen"): `setattr` on another module (`tests/_deadlines.py`'s
@@ -246,15 +266,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `table_owners` reads "on <table>" in a string that isn't SQL (the old :128 kind) as SQL, so prose makes
   its file an owner; over-reach only — B13f report Follow-ups — the table rule's SQL reading
 
-### B19
+### B19b
 
-- [ ] 012: `imageSmall` / `imageMedium` — plan Appendix B
-- [ ] 017, part: `endedAt` on the result (the receipts are B23's) — plan Appendix B
-- [ ] An admin product route if drop-frontend's V14 needs image sizes and categories before admin create takes them;
-  012's sizes as the request gives them — B17 report — B19's plan asks drop-frontend
-- [ ] `/drops/by-code/{code}` joins the anonymous cacheable reads (`_PUBLIC_DROP_READ`; today it would be
-  `no-store`, which fails safe), and the anonymous drop reads' errors get `no-store` (a 404 is heuristically
-  cacheable; older than B18) — B18 report Follow-ups
+- [ ] 017, part: `endedAt` on the result (the receipts are B23's): `closed_at`, or the `drop.cancelled` audit row for
+  a cancelled drop that had started — plan Appendix B, B19a report Follow-ups 1 — B19b's spec
 
 ### B20
 
@@ -287,6 +302,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `recipient_name` into the log redaction's keys (a typed claim name is never logged or audited, and deleted with
   the phone) — B17 security-privacy
 - [ ] `Config.links.shareHost`'s `x-pending` removed when the share page is served — B18 contract-keeper
+- [ ] A missing image size: `Winner.imageSmall` / `imageMedium` (and B22's `MyDropRow.product.imageSmall`) are
+  required and nullable (0.13.0), where `Product` and `DropSummary.product` leave a missing size out (0.13.7):
+  align or say so — B19a contract-keeper NIT 5, report Follow-ups 5 — whichever of B22's and B23's plans is first
 
 ### B24
 
@@ -331,6 +349,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 - [ ] A drop-length metric and alert (no hard stop, B26), and the TOO_LATE rate per phase (the 0:10 "Last call"
   on slow 3G) — plan §8 — before the pilot
+- [ ] Span attributes (`http.target`, `url.path`) keep a typed by-code path unredacted (`app/shared/observability.py`
+  `scrub_span`): run `redaction.scrub` over string span attributes (the ingress masks its own log; the app writes
+  none) — B19a security-privacy MINOR 1's optional half, report Follow-ups 4
 
 ### B12b
 
@@ -384,12 +405,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
 - [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
   skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
-- [ ] Five specs' Gates still say `make verify` (B16b, B19, B20, B25, B26; B16a's reworded at its plan): read as
-  `make gate` (B13b; the full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 —
-  each task's scope
-- [ ] `contract_version()` lives in `app/entrypoints/api.py` (`:137`), an HTTP-stack perf path, so a change to the
-  reader alone runs the 6 HTTP perf tests; a module outside the perf paths would not — B16a concurrency-clock NIT
-  (left) — the next task that changes `api.py`
+- [ ] Four specs' Gates still say `make verify` (B16b, B20, B25, B26; B16a's and B19's read as `make gate` at their
+  plans, B19b's spec says it): read as `make gate` (B13b; the full verify at the owner's word), each reworded at
+  its plan — B17a plan §5 conflict 7 — each task's scope
+- [ ] An admin product route, if the owner wants products made from the console: drop-frontend's answer (27 Nov
+  2026) is not before its F11 scope (V14, after F36), as a contract request then; with it a CDN host allowlist for
+  the image URLs (B19a security NIT 2), and ask whether the console wants `code` on `AdminDropRow` (contract-keeper
+  NIT 6) — B17 report, B19a report Follow-ups 2 and 6 — at drop-frontend's F11 scope, the owner's call
 - [ ] Sign-up's credit on a new wallet runs two redundant statements (`credit()` left as it is; not a perf path);
   the cap race in `tests/concurrency/test_admin_credit_races.py` has its `FOR UPDATE` step woken by one commit rather
   than held — B16a concurrency-clock NITs (left) — the next task that changes `signup.py`'s credit or

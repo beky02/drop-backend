@@ -24,23 +24,22 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 27 Nov 2026, main `12a1bd2` (B16d merging, contract 0.13.6). M1 order: B16 → B16c → B16a → B16d →
-B16e (B16d's split) → B16b ([V2 joint plan](../v2-joint-plan.md) §5).
+Updated 27 Nov 2026, main `d337806` (contract 0.13.7, migration head 0015). M1 left: B16e → B16b. M2: B19 split
+into B19a (done) and B19b; B20, B22, B24, B25 need B19a only, B23 needs B19b; B26 → B20 → B21.
 
-- **In flight:** B19a — finished on `task/B19a` (worktree, migration 0015, contract 0.13.7), merges after B16d; its
-  gate and perf owed at your word (its report); /pm folds its board rows (B19b's spec comes with it).
-- **Next:** [B16e](B16e/spec.md) — the rename, `PATCH /me/handle` (M, ~1.5–2 h + gates), once B19a is merged. The
-  rest of M1's B16d (your order; D1, D2 answered); its gate asks B13b MAJOR 3 again (`users`).
-- **Then:** [B26](B26/spec.md) — no hard stop, "Last call" (M2's line; blocks B20 → B21, B22, B25; perf, golden);
-  B19b — results and the bid log's order (blocks B23). [B16b](B16b/spec.md) when the sender ID comes.
-- **Alongside, own session:** none: B26 and B19b bump the contract too (`info.version`, CHANGELOG). Chained as
-  B16d / B19a were (your parallel mode), B26 could run in a worktree; gates one at a time.
-- **Your asks:** merge `task/B16d`, then `task/B19a`; tell drop-frontend 0.13.6 (BACKLOG §2: its marks test); your
-  word on B16d's owed `make gate` (~30 min, §3); B16e's plan gate (MAJOR 3); rule 11's copy.
-- **Owed before launch:** BACKLOG §3 — demo: B16 gate + perf, B16d gate, B16c/B16a perf, B18a perf, a full `make
-  verify`, rule 11; pilot: B18 A/B, B21 knee; real money: B16 residual, safer play, age check, B09l; launch: B12, names.
-- **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's 0.13.4, 0.13.5 (told) and 0.13.6 (not told)
-  syncs → its phone sign-up, V14; V5 / V5a → B21 / B26, V14 → B25's, B26's admin create; telebirr → phase 2.
+- **In flight:** none
+- **Next:** [B16e](B16e/spec.md) — the rename, `PATCH /me/handle` (M, ~1.5–2 h + gates), main checkout, chain
+  mode. M1's order (B16d → B16e → B16b; D1, D2 answered); its plan gate asks B13b MAJOR 3 again (`users`).
+- **Then:** [B19b](B19b/spec.md) — results and the bid log's order (blocks B23; MAJOR 3 again); [B26](B26/spec.md) —
+  no hard stop, "Last call" (blocks B20 → B21, B22, B25; golden). [B16b](B16b/spec.md) when the sender ID comes.
+- **Alongside, own session:** [B27](B27/spec.md) — `make dev` starts: key paths checked early, mock defaults, the
+  Postgres port (S, worktree). No contract, migration or shared file; drop-frontend's real-backend e2e waits on it.
+- **Your asks:** B27's D1, D2 and B16e's MAJOR 3 at their plan gates; a Parked line for B19 (split into B19a, B19b:
+  the board shows it ready); your word on the owed gates (B16d + B19a: one `make gate DIFF=12a1bd2..d337806`).
+- **Owed before launch:** BACKLOG §3 — demo: B16/B16d/B19a gates, B16/B16c/B16a/B18a/B19a perf, a full `make verify`,
+  rule 11; staging: B19a's deploy; pilot: B18 A/B, B21 knee; real money: B16 residual, safer play, age, B09l; B12.
+- **Waiting on others:** AfroMessage sender ID → B16b; drop-frontend's 0.13.4–0.13.7 syncs (all told; 0.13.7 with
+  B19a's deploy) → its sign-up, V14, code links; V5 / V5a → B21 / B26; V14 → B25's, B26's admin create.
 
 ## Parked
 
