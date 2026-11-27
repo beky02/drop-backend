@@ -604,6 +604,7 @@ All JSON. Errors use `{code, message, details}`. Every POST that changes state n
 | `POST /v1/auth/refresh` | Refresh the session |
 | `POST /v1/me/consent` | Accept rules and terms (version) |
 | `GET /v1/me` | Profile, handle, KYC level, limits, tokens |
+| `PATCH /v1/me/handle` | Change the handle (B16e): O13's rule, once per 30 days, never while in a LIVE or PAUSED drop |
 | `GET /v1/drops?status=live\|upcoming\|results` | Lists for the Home tabs |
 | `GET /v1/drops/:id` | Detail: product, ladder, phases, rules, counts |
 | `POST /v1/drops/:id/registrations` | Join (free) |
@@ -681,7 +682,7 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 | --- | --- |
 | Multiple accounts to get more than 10 bids | One account per phone number proved by an SMS code (ADR-018, `users_msisdn_uq`), and per telebirr KYC identity once phase 2's telebirr login links to accounts; device fingerprint plus MSISDN clustering; manual review queue |
 | Phone login abuse (guessing codes, SMS pumping, locking a stranger out) | 6-digit codes that work once, 3 wrong tries lock the number for 10 min (O10); codes capped per number and client network with a floor, per-IP and per-IPv6-site limits; the sign-up token is single use, 15 min, hashed; a replay mints and revokes, never re-sends (ADR-018 "As built" 3–5) |
-| A handle that impersonates, offends or leaks a number | The O13 rule (`core.handles.handle_reason`): one script per name, at most 5 digits in all (no phone number, even split by `_`), the owner's blocked words (empty for the demo), unique ignoring case; past bids keep the handle they were hashed with |
+| A handle that impersonates, offends or leaks a number | The O13 rule (`core.handles.handle_reason`): one script per name, at most 5 digits in all (no phone number, even split by `_`), the owner's blocked words (empty for the demo), unique ignoring case; past bids keep the handle they were hashed with. A rename (B16e) follows the same rule, at most once per 30 days and never while the user is in a LIVE or PAUSED drop, so a live room's names never change mid-drop; reserved names, look-alikes and holding a freed handle come before launch (ADR-018) |
 | Staff or insider bidding | Staff MSISDN/ID blocklist; monthly audit of winners against the staff and supplier list |
 | Bots and scripted bidding | Rate limits, ws-ticket binding, signals such as press-and-hold duration and interaction cadence, anomaly scoring; suspension + refund review |
 | Collusion (friends taking turns) | Allowed within the rules (each person is capped at 10 bids); monitor clusters for multi-accounting |
