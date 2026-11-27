@@ -1882,8 +1882,8 @@ def test_data_tables_only_change(old: str, label: str, namers: set[str]) -> None
     for test in namers:
         assert chosen.files[test][0].startswith(f"tests/_db.py: DATA_TABLES only ({label}): names table ")
     assert chosen.notes == [
-        "tests/_db.py: only DATA_TABLES changed: the migration tests and the tests naming the tables it adds "
-        "or removes (B13f D2)"
+        "tests/_db.py: only DATA_TABLES changed: the migration tests, the tests naming the tables it adds or "
+        "removes, and its readers but admin_truncate (B13f D2)"
     ]
 
 
@@ -1901,12 +1901,23 @@ def test_data_tables_with_another_symbol_keeps_symbol_reach() -> None:
 
 
 @pytest.mark.parametrize("old", ['tuple(os.environ["T"].split())', "TABLES_FROM_SOMEWHERE"])
-def test_data_tables_it_cant_read_keeps_symbol_reach(old: str) -> None:
-    """Criterion 3: a value it can't tell at either end keeps B13e's rule."""
-    chosen = edited(
-        "tests/_db.py", f"DATA_TABLES = {old}", 'DATA_TABLES = ("users", "wallets")', tree=B13F_TREE
+@pytest.mark.parametrize("at", ["base", "head"])
+def test_data_tables_it_cant_read_keeps_symbol_reach(old: str, at: str) -> None:
+    """Criterion 3: a value it can't tell at either end keeps B13e's rule (review n4: both ends)."""
+    readable = 'DATA_TABLES = ("users", "wallets")'
+    head = B13F_SOURCES["tests/_db.py"]
+    base = head.replace(readable, f"DATA_TABLES = {old}")
+    if at == "head":
+        base, head = head, base
+    tree = s.Tree(
+        imports=B13F_TREE.imports,
+        slow=B13F_TREE.slow,
+        perf=(),
+        sources={**B13F_SOURCES, "tests/_db.py": head},
     )
+    chosen = s.select(["tests/_db.py"], tree, edits={"tests/_db.py": s.Edit(base, head)})
     assert set(chosen.files) >= CLEAN_DB_USERS
+    assert chosen.notes == []
     assert s.data_table_names(f"DATA_TABLES = {old}\n") is None
     assert s.data_table_names(None) is None and s.data_table_names("DATA_TABLES = (") is None
 
@@ -1963,7 +1974,7 @@ def test_docstring_states_the_table_rules() -> None:
     """Criterion 7."""
     text = " ".join((s.__doc__ or "").split()).lower()
     assert "read with its file's module-level constants" in text
-    assert "a `truncate` in a helper names no table" in text
+    assert "the cleanup's `truncate` (`admin_truncate`) names no table" in text
     assert "a `data_tables`-only change" in text
     assert "every table the migrations create but the three the cleanup reseeds" in text
     assert "a `tools/` file counts as a whole, by the import graph, not by symbol (b13f d1 = a" in text
@@ -2013,3 +2024,42 @@ def test_tools_table_owner_reaches_file_wide() -> None:
     assert chosen.files["tests/integration/test_paid.py"] == [  # and by the naming walk, through its symbols
         f"{NEW}: names table notes through tests._db.paid_flags_on"
     ]
+
+
+def test_another_helpers_truncate_still_names_its_tables() -> None:
+    """Review m1: only the cleanup's `TRUNCATE` names no table (it cascades with its triggers off, before
+    every DB test); another helper's `TRUNCATE` can fail on a new foreign key or truncate guard: it names."""
+    helper = "tests/_outbox.py"
+    user = "tests/integration/test_relay.py"
+    tree = s.Tree(
+        imports={
+            **B13F_TREE.imports,
+            "tests._outbox": frozenset(),
+            "tests.integration.test_relay": frozenset(),
+        },
+        slow={**B13F_TREE.slow, user: 1},
+        perf=(),
+        sources={
+            **B13F_SOURCES,
+            helper: 'async def reset(conn):\n    await conn.execute("TRUNCATE wallets")\n',
+            user: "from tests._outbox import reset\n\n\nasync def test_a(conn):\n    await reset(conn)\n",
+        },
+    )
+    assert b13f_migration("wallets", tree).files[user] == [
+        f"{NEW}: names table wallets through tests._outbox.reset"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("sql", "named"),
+    [
+        ("truncate table users", ""),
+        ("TRUNCATE ONLY users, wallets", ""),
+        ("DO $$ BEGIN TRUNCATE users; INSERT INTO wallets VALUES (1); END $$", "wallets"),
+        ("TRUNCATE users CASCADE; DELETE FROM wallets", "wallets"),
+    ],
+)
+def test_the_truncate_skip_keeps_the_statements_other_names(sql: str, named: str) -> None:
+    """Review n4: every spelling of `TRUNCATE` names none; the names after other keywords still count."""
+    source = f'async def admin_truncate(conn):\n    await conn.execute("{sql}")\n'
+    assert s._tables_named(source, {"users", "wallets"}, whole_file=False, truncate=False) == named

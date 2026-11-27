@@ -17,9 +17,10 @@ The owner's rules (25 Nov 2026, B13b D1 and the fallback list; 26 Nov 2026, B13d
   in a trigger function's body adds the tables that function guards, and so does redefining or dropping the
   function. A test names a table in its own SQL or through a helper function it uses (the route rule's walk).
   A helper's SQL is read with its file's module-level constants (B13f: `FROM {TABLE}`, `TABLE` a top-level
-  name it doesn't bind or take as a parameter), and a `TRUNCATE` in a helper names no table (D4: it fails only
-  on a table that is gone, and that must change `DATA_TABLES`); the cleanup's literal `DELETE`/`INSERT` of the
-  three tables it reseeds still name them.
+  name it doesn't bind or take as a parameter), and the cleanup's `TRUNCATE` (`admin_truncate`) names no
+  table (D4: with `CASCADE` and its triggers off it fails only on a table that is gone, and that must change
+  `DATA_TABLES`; review m1: any other helper's `TRUNCATE` names its tables); the cleanup's literal
+  `DELETE`/`INSERT` of the three tables it reseeds still name them.
 - **The import graph** (grimp), everything else in Python. A test counts for a changed file only if it imports
   it directly, or through another module's `interface.py` (the interface imports it, transitively, inside
   `app`). An `app/modules/<m>/` file counts as module `<m>`: a test that imports any file of `<m>` counts.
@@ -1164,11 +1165,11 @@ def naming_reasons(
     patterns: Sequence[tuple[str, re.Pattern[str]]],
     tree: Tree,
     verb: str,
-    text: Callable[[str, Module], str] = lambda source, _module: source,
+    text: Callable[[str, Module, Symbol], str] = lambda source, _module, _symbol: source,
     own: Callable[[str], str] = lambda source: source,
 ) -> dict[str, str]:
     """Test file -> `<verb> <the first pattern's name it matches>`: in its own `own` text, or in the `text`
-    of a symbol (its source, and the file it's in) it uses (what it imports, a fixture it asks for, a
+    of a symbol (its source, its file, the symbol) it uses (what it imports, a fixture it asks for, a
     conftest's autouse fixture) or one that symbol reads, through helpers, `tools/`, conftests (their inline
     fixtures too: B13e) and fixtures' parameters. The route rule (B13b) and the table rule (B13d D5)."""
     if not patterns:
@@ -1181,7 +1182,7 @@ def naming_reasons(
         # `tools/test_*.py` is a tool)
         if not (module.startswith("tests.") and module.rpartition(".")[2].startswith("test_")):
             for name, body in read.text.items():
-                named[(module, name)] = _first_route(text(body, read), patterns)
+                named[(module, name)] = _first_route(text(body, read, (module, name)), patterns)
     grew = True
     while grew:  # a symbol that reads one that names it names it too
         grew = False
@@ -1439,7 +1440,9 @@ def _local_names(source: str) -> set[str]:
 
 def _with_constants(source: str, found: Strings, constants: Mapping[str, frozenset[str]]) -> Strings:
     """`found` (a symbol's strings) with its file's top-level names it doesn't bind itself: a name it assigns,
-    loops over or takes as a parameter is its own (Python's scoping)."""
+    loops over or takes as a parameter (in any function inside it) is its own. Roughly Python's scoping, not
+    exactly (a class attribute or a comprehension's name counts as the symbol's own; `with … as`, `except …
+    as`, `:=` and a function-level import don't), and never narrower than reading no constant (review n1)."""
     if not found.holes or not constants:
         return found
     own = set(found.bindings) | _local_names(source)
@@ -1665,15 +1668,16 @@ def _tables_named(
 
 def table_reasons(tables: Iterable[str], tree: Tree) -> dict[str, str]:
     """Test file -> a table it names in its SQL: its own, or a helper function's it uses (B13d D5), a helper's
-    read with its file's constants and its `TRUNCATE`s naming none (B13f D4 = B)."""
+    read with its file's constants; the cleanup's `TRUNCATE` names none (B13f D4 = B, review m1)."""
     wanted = set(tables)
+    cleanup = (module_of(DATA_TABLES_AT[0]), CLEANUP)
     patterns = [(table, re.compile(rf"^{re.escape(table)}$", re.MULTILINE)) for table in sorted(wanted)]
     return naming_reasons(
         patterns,
         tree,
         "names table",
-        lambda source, module: _tables_named(
-            source, wanted, whole_file=False, constants=module.constants, truncate=False
+        lambda source, module, symbol: _tables_named(
+            source, wanted, whole_file=False, constants=module.constants, truncate=symbol != cleanup
         ),
         own=lambda source: _tables_named(source, wanted, whole_file=True),
     )
@@ -1711,7 +1715,8 @@ def data_tables_check(names: Sequence[str], tree: Tree) -> list[str]:
     if missing := sorted(created - set(listed) - RESEEDED):
         problems.append(
             f"a migration creates it, DATA_TABLES lacks it: {', '.join(missing)} (add it, or to RESEEDED "
-            "when the cleanup reseeds it; known_tables never takes out a table an upgrade drops: teach it)"
+            "when the cleanup reseeds it; known_tables never takes out a table an upgrade drops or the old "
+            "name of one it renames: teach it)"
         )
     if unknown := sorted(set(listed) - created):
         problems.append(f"no migration creates it: {', '.join(unknown)} (a typo, or a table gone)")
@@ -1982,8 +1987,8 @@ def _select_one(path: str, tree: Tree, out: Selection, edit: Edit | None = None)
             for test, reason in only.items():  # B13f D2 = B
                 take(test, reason)
             out.notes.append(
-                f"{path}: only {DATA_TABLES_AT[1]} changed: the migration tests and the tests naming the "
-                "tables it adds or removes (B13f D2)"
+                f"{path}: only {DATA_TABLES_AT[1]} changed: the migration tests, the tests naming the tables "
+                f"it adds or removes, and its readers but {CLEANUP} (B13f D2)"
             )
             return reached
         if names is not None:
