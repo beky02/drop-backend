@@ -437,7 +437,7 @@ reset_s     = phases.findLast(p => elapsed_s >= p.from_s).reset_s
 new_deadline = max(current_deadline, now + reset_s)
 ```
 
-`max(current_deadline, …)` guarantees that **a bid never shortens the clock**, even right after a phase change. There is no safety stop (ADR-020): the default phases end in "Last call" (0:10 from 60 min), and every drop still ends because each player has at most 10 bids and each bid or resume moves the deadline to at most that moment plus the longest reset. `now` is always `clock_timestamp()` inside the transaction; for a bid it is never earlier than the drop's last bid (or `started_at` before the first): `now = max(clock_timestamp(), last accepted_at)` (B15, ADR-002).
+`max(current_deadline, …)` guarantees that **a bid never shortens the clock**, even right after a phase change. There is no safety stop (ADR-020): the default phases end in "Last call" (0:10 from 60 min), and every drop still ends because each player has at most 10 bids and each bid or resume moves the deadline to at most that moment plus the longest reset: a bound in bids, not time, which each late joiner raises (ADR-019, ADR-020 §3; B12a's drop-length alert watches it). `now` is always `clock_timestamp()` inside the transaction; for a bid it is never earlier than the drop's last bid (or `started_at` before the first): `now = max(clock_timestamp(), last accepted_at)` (B15, ADR-002).
 
 ### 5.2 Bid transaction (the hot path)
 

@@ -100,6 +100,10 @@ clamps). **Deploy order:** migrate first, then the code (the new code against th
 deadline passes the old stop). Downgrade: re-add the CHECK by name (`drops_deadline_within_hard_stop`) `NOT VALID`
 (drops that ran past the old stop would fail validation), drop the comment.
 
+**As built (report §6):** 0016 names the CHECK (`drops_check1`, checked first, no dynamic SQL: `tools/selection.py`
+can't read an `EXECUTE`), refuses while a drop is LIVE or PAUSED, both ways (concurrency review MINOR 1), and the
+downgrade refuses over a drop past its old stop and restores the CHECK VALID under the same name (MINOR 2).
+
 `max_duration_s` stays `NOT NULL DEFAULT 10800` (§6.2 D1): the five `int(row.max_duration_s)` reads in
 `drops/service.py` stay safe, 0003's `guard_drop_terms` (`<>`) stays right, and B26b needs no migration.
 

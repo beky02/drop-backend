@@ -17,7 +17,9 @@ Rules for callers (B06 bid, B07 engine, B08 gateway):
   and sets the deadline with `resume_deadline` (TDD §5.3).
 - **No hard stop** (B26, ADR-020, O4): no maximum length and no safety stop. A bid never shortens the clock
   and a drop still ends, because each registration has at most `maxBids` (10) bids and the deadline moves only
-  on an accepted bid or a resume, each time to at most that moment plus the longest reset.
+  on an accepted bid or a resume, each time to at most that moment plus the longest reset. The bound is in
+  bids, not time (ADR-020 §3): registrations have no cap, so each late joiner (joins while LIVE, B20) raises
+  it.
   `drops.max_duration_s` is stored (0016: unused) and never read here.
 """
 

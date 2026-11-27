@@ -5,7 +5,8 @@ Patch bump. B26a, part 1 of B26's split (27 Nov 2026, the owner's standing appro
 call"** in the clock, as 0.13.0 described them (ADR-020, O4/O18). A drop has no maximum length: a bid sets
 `max(current, now + reset)` and a resume `now + max(time left, reset)`, uncapped; the shortest reset is 10 s and the
 default phases end in Last call (LAST 0:10 from 60 min). Every drop still ends: each player has at most `maxBids`
-bids. **Three golden CSVs are regenerated** (the owner, 27 Nov 2026: "Yes A"). No operation, `ErrorCode` or schema
+bids, so the bound is in bids, not time (ADR-020 §3), and each late joiner raises it (joins while LIVE: B20). **Three
+golden CSVs are regenerated** (the owner, 27 Nov 2026: "Yes A"). No operation, `ErrorCode` or schema
 shape changes. **Frontend:** sync 0.13.11 in V5a's PR (drop-frontend's **F37**, which waits for this half of B26;
 `Phase.kind` and `maxDurationS: null` are B26b's):
 - **A sync that must stop before this patch** (F23b's, to 0.13.10) takes drop-backend at `b35ab73` (0.13.10, main
@@ -39,11 +40,13 @@ shape changes. **Frontend:** sync 0.13.11 in V5a's PR (drop-frontend's **F37**, 
   cancel, and B12a's drop-length alert before the pilot); `max_duration_s` stays, unused.
 - Unchanged: every money, bid and join rule; the ladder; the genesis hash (`kind` is never hashed).
 
-**Deploy order:** the migration, then the server. No `minAppBuild` bump: no deployed client clamps the deadline (the
-live client shows the server's `deadlineAt`; only the practice sim runs the clock maths), so the pairing with F37 is
-for the golden sync, not the runtime. **Don't roll the server back below 0.13.11 while a drop that ran past its old
-stop (`startedAt + pausedTotalMs + maxDurationS`) is LIVE or PAUSED:** the older server refuses every bid and resume
-on it (a 500) until it ends; cancel it first.
+**Deploy order:** between drops (migration 0016 refuses while a drop is LIVE or PAUSED), the migration, then the
+server, and no mixed server versions while a drop runs. No `minAppBuild` bump: no deployed client clamps the deadline
+(the live client shows the server's `deadlineAt`; only the practice sim runs the clock maths), so the pairing with F37
+is for the golden sync, not the runtime. **Don't roll the server back below 0.13.11 while a drop that ran past its old
+stop (`startedAt + pausedTotalMs + maxDurationS`: the drop's own `maxDurationS`, which can be under 3 h) is LIVE or
+PAUSED:** the older server refuses every bid and resume on it (a 500) until it ends; cancel it first. A client that
+still clamps would show 0:00 at that drop's own `maxDurationS`.
 
 **Contract requests answered:** none.
 

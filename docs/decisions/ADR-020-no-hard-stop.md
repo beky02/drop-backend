@@ -80,8 +80,10 @@ B26 was split at its plan gate (the owner's standing approval): **B26a** built t
   announced. `MIN_RESET_S` is 10 (the rule's code keeps its name `RESET_BELOW_30S` until B26b).
 - The default phases (`core.clock.DEFAULT_PHASES`, `GET /config` `defaultDrop`) end in Last call, LAST 0:10 from
   60 min.
-- **Migration 0016** drops 0001's hard-stop CHECK on `drops` (Postgres had named it `drops_check1`); **no
-  replacement guard** (the owner, 27 Nov 2026: "Yes A"): the code keeps "a deadline never moves earlier", B12c's
+- **Migration 0016** drops 0001's hard-stop CHECK on `drops` (Postgres had named it `drops_check1`), only
+  between drops (it refuses while one is LIVE or PAUSED, as 0015; its downgrade too, and over a drop that ran past
+  its old stop, restoring the CHECK VALID); deploy the migration, then the code, with no mixed versions while a
+  drop runs; **no replacement guard** (the owner, 27 Nov 2026: "Yes A"): the code keeps "a deadline never moves earlier", B12c's
   optional trigger stays optional. `drops.max_duration_s` stays `NOT NULL DEFAULT 10800`, stored and unused (a
   column comment); B26b serves it as null.
 - Golden: `clock_cases.csv`, `phase_cases.csv` and `resume_cases.csv` regenerated (contract 0.13.11); the hash

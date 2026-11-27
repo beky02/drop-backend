@@ -3517,8 +3517,9 @@ components:
               deprecated: true
               description: >-
                 Deprecated (0.13.0): drops have no hard stop (B26a): every drop still ends (the clock runs out in
-                its last phase, whose reset is short, 10 s by default, and each player has at most `maxBids` bids).
-                Until B26b the value admin create stored, which nothing enforces; null from B26b.
+                its last phase, whose reset is short, 10 s by default, and each player has at most `maxBids` bids:
+                a bound in bids, not time, which each late joiner raises). Until B26b the value admin create
+                stored, which the clock ignores; null from B26b.
               x-pending: [{ task: B26b, change: "always null" }]
             maxSpendSantim: { type: integer, description: entry + sum(ladder) }
             registrationClosesAt:
