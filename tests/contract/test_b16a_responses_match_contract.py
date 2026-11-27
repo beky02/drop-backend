@@ -14,12 +14,24 @@ from tests._api import E164, ApiRig, start_api, stop_api
 from tests._db import DbUrls
 from tests._keys import KeySet
 from tests._signup import signup, signup_body, signup_token
-from tests.contract.test_b04_responses_match_contract import check
+from tests.contract.test_b04_responses_match_contract import _response_schema
+from tests.contract.test_b05_responses_match_contract import _validator  # it resolves nested $refs
 
 pytestmark = pytest.mark.slow
 
 SEARCH, CREDIT = "/admin/users/search", "/admin/users/{userId}/test-credit"
 WHY = "demo account for the pilot"
+
+
+def check(contract: dict[str, Any], method: str, path: str, resp: httpx.Response) -> None:
+    """The body against the schema the contract declares for its status; a problem is problem+json."""
+    schema = _response_schema(contract, method, path, resp.status_code)
+    assert schema is not None, f"{method} {path} {resp.status_code} isn't declared"
+    body = resp.json()
+    errors = sorted(_validator(contract, schema).iter_errors(body), key=str)
+    assert not errors, f"{method} {path} {resp.status_code}: {[e.message for e in errors]}"
+    if resp.status_code >= 400:
+        assert resp.headers["content-type"].startswith("application/problem+json"), resp.headers
 
 
 async def test_b16a_bodies_match_contract(
@@ -76,7 +88,7 @@ async def test_b16a_bodies_match_contract(
     finally:
         await stop_api(limited, lifespan)
 
-    signed_up = (await signup(api, signup_body(await signup_token(api)))).json()
+    signed_up = (await signup(api, signup_body(await signup_token(api), locale="en"))).json()
     wallet = await c.get("/v1/wallet", headers=api.bearer(signed_up))
     ledger = await c.get("/v1/wallet/ledger", headers=api.bearer(signed_up))
     assert wallet.json()["balanceSantim"] == 100_000 and ledger.json()["items"][0]["label"] == "Demo money"
