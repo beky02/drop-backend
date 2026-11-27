@@ -6,7 +6,7 @@ import itertools
 
 import pytest
 
-from app.core.clock import DEFAULT_MAX_DURATION_S, DEFAULT_PHASES, Phase
+from app.core.clock import DEFAULT_PHASES, Phase
 from app.core.lifecycle import (
     ALLOWED_TRANSITIONS,
     CLAIM_WINDOW_MS,
@@ -28,7 +28,6 @@ from app.core.lifecycle import (
 )
 
 P = DEFAULT_PHASES
-MAX_S = DEFAULT_MAX_DURATION_S
 T0 = 1_764_608_400_000  # 2025-12-01T17:00:00Z
 MIN = 60_000
 
@@ -186,44 +185,51 @@ BOUNDARY = T0 + 1_200_000  # heating at live 20:00
 
 
 def test_phase_soon_60_s_before_the_boundary() -> None:
-    assert phase_soon(T0, 0, BOUNDARY - MIN - 1, P, MAX_S, 0) is None  # 60.001 s before: not yet
-    assert phase_soon(T0, 0, BOUNDARY - MIN, P, MAX_S, 0) == PhaseSoon(1, BOUNDARY, 180)
-    assert phase_soon(T0, 0, BOUNDARY - 1, P, MAX_S, 0) == PhaseSoon(1, BOUNDARY, 180)
-    assert phase_soon_due_at(T0, 0, T0, P, MAX_S, 0) == BOUNDARY - MIN
+    assert phase_soon(T0, 0, BOUNDARY - MIN - 1, P, 0) is None  # 60.001 s before: not yet
+    assert phase_soon(T0, 0, BOUNDARY - MIN, P, 0) == PhaseSoon(1, BOUNDARY, 180)
+    assert phase_soon(T0, 0, BOUNDARY - 1, P, 0) == PhaseSoon(1, BOUNDARY, 180)
+    assert phase_soon_due_at(T0, 0, T0, P, 0) == BOUNDARY - MIN
 
 
 def test_phase_soon_once_per_boundary() -> None:
-    assert phase_soon(T0, 0, BOUNDARY - 1, P, MAX_S, 1) is None  # phase 1 was announced
-    assert phase_soon_due_at(T0, 0, BOUNDARY - 1, P, MAX_S, 1) is None
+    assert phase_soon(T0, 0, BOUNDARY - 1, P, 1) is None  # phase 1 was announced
+    assert phase_soon_due_at(T0, 0, BOUNDARY - 1, P, 1) is None
     # past the boundary the next one is up: hot at 35:00
-    assert phase_soon(T0, 0, T0 + 2_040_000, P, MAX_S, 1) == PhaseSoon(2, T0 + 2_100_000, 60)
-    assert phase_soon_due_at(T0, 0, BOUNDARY, P, MAX_S, 1) == T0 + 2_100_000 - MIN
+    assert phase_soon(T0, 0, T0 + 2_040_000, P, 1) == PhaseSoon(2, T0 + 2_100_000, 60)
+    assert phase_soon_due_at(T0, 0, BOUNDARY, P, 1) == T0 + 2_100_000 - MIN
 
 
 def test_phase_soon_counts_live_time_only() -> None:
     paused = 300_000  # 5 min paused: the 20:00 boundary is at wall time 25:00
-    assert phase_soon(T0, paused, BOUNDARY - MIN, P, MAX_S, 0) is None
+    assert phase_soon(T0, paused, BOUNDARY - MIN, P, 0) is None
     moved = BOUNDARY + paused
-    assert phase_soon(T0, paused, moved - MIN, P, MAX_S, 0) == PhaseSoon(1, moved, 180)
+    assert phase_soon(T0, paused, moved - MIN, P, 0) == PhaseSoon(1, moved, 180)
 
 
-def test_no_phase_soon_in_the_last_phase_or_past_the_safety_stop() -> None:
-    assert phase_soon(T0, 0, T0 + 2_700_000, P, MAX_S, 3) is None  # final phase: nothing after it
-    assert phase_soon_due_at(T0, 0, T0 + 2_700_000, P, MAX_S, 3) is None
-    # a boundary at or after the safety stop never comes
-    assert phase_soon(T0, 0, BOUNDARY - 1, P, 1_200, 0) is None
-    assert phase_soon_due_at(T0, 0, T0, P, 1_200, 0) is None
+def test_last_call_is_announced_and_then_nothing() -> None:
+    last_call = T0 + 3_600_000  # B26a: Final → Last call at live 60:00
+    assert phase_soon(T0, 0, last_call - MIN, P, 3) == PhaseSoon(4, last_call, 10)
+    assert phase_soon(T0, 0, T0 + 3_600_000, P, 4) is None  # Last call: nothing after it
+    assert phase_soon_due_at(T0, 0, T0 + 3_600_000, P, 4) is None
+
+
+def test_phase_soon_past_three_hours() -> None:
+    # B26a (ADR-020): no safety stop hides a boundary; a phase from 4 h live is announced 60 s ahead
+    late = (Phase(0, 300), Phase(14_400, 60))
+    at = T0 + 14_400_000
+    assert phase_soon_due_at(T0, 0, T0, late, 0) == at - MIN
+    assert phase_soon(T0, 0, at - MIN, late, 0) == PhaseSoon(1, at, 60)
 
 
 def test_phase_soon_skips_boundaries_already_passed() -> None:
     """After downtime the engine announces the next boundary only, never one that already happened."""
-    assert phase_soon(T0, 0, T0 + 2_650_000, P, MAX_S, 0) == PhaseSoon(3, T0 + 2_700_000, 30)
+    assert phase_soon(T0, 0, T0 + 2_650_000, P, 0) == PhaseSoon(3, T0 + 2_700_000, 30)
 
 
 def test_phase_soon_right_after_the_start_for_an_early_boundary() -> None:
     early = (Phase(0, 300), Phase(30, 120))
-    assert phase_soon(T0, 0, T0, early, MAX_S, 0) == PhaseSoon(1, T0 + 30_000, 120)
-    assert phase_soon_due_at(T0, 0, T0, early, MAX_S, 0) == T0 + 30_000 - MIN  # due before now: due at once
+    assert phase_soon(T0, 0, T0, early, 0) == PhaseSoon(1, T0 + 30_000, 120)
+    assert phase_soon_due_at(T0, 0, T0, early, 0) == T0 + 30_000 - MIN  # due before now: due at once
 
 
 def test_current_phase_index_excludes_pauses() -> None:
@@ -233,6 +239,6 @@ def test_current_phase_index_excludes_pauses() -> None:
 
 def test_phase_soon_validates_inputs() -> None:
     with pytest.raises(ValueError):
-        phase_soon(T0, 0, T0, P, MAX_S, -1)
+        phase_soon(T0, 0, T0, P, -1)
     with pytest.raises(TypeError):
-        phase_soon(T0, 0, T0, P, MAX_S, 1.0)  # type: ignore[arg-type]
+        phase_soon(T0, 0, T0, P, 1.0)  # type: ignore[arg-type]

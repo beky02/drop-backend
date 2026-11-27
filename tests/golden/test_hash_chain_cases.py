@@ -7,10 +7,9 @@ from itertools import pairwise
 
 import pytest
 
-from app.core.clock import DEFAULT_PHASES
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.hashchain import h0, hn, iso_ms
-from tests.golden._golden import comment_value, params, rows
+from tests.golden._golden import HASH_CASE_PHASES, comment_value, params, rows
 
 NAME = "hash_chain_cases.csv"
 DROP_ID = comment_value(NAME, "drop_id")
@@ -21,7 +20,7 @@ START_AT = comment_value(NAME, "start_at")
 def test_hash_chain_case(row: dict[str, str]) -> None:
     if row["seq"] == "0":
         assert [row["handle"], row["bid_number"], row["accepted_at"], row["prev_hash"]] == ["", "", "", ""]
-        got = h0(DROP_ID, START_AT, DEFAULT_LADDER_SANTIM, DEFAULT_PHASES)
+        got = h0(DROP_ID, START_AT, DEFAULT_LADDER_SANTIM, HASH_CASE_PHASES)
     else:
         got = hn(
             row["prev_hash"],

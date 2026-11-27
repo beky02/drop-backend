@@ -4,7 +4,8 @@ A model of one LIVE drop: users (some not registered) tap at random times with a
 number. Each tap goes through `check_drop` → `check_member` → `new_deadline`, exactly as the bid transaction
 does under the drop lock. Properties: an accepted bid is registered, not the leader, before the deadline and
 within the ladder; nobody gets more bids than the ladder has; nobody spends more than the ladder total; the
-deadline never goes down and never passes the safety stop; the winner is the last accepted bid.
+deadline never goes down and a bid buys its full reset (no safety stop since B26a); the winner is the last
+accepted bid.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from hypothesis import event, given
 from hypothesis import strategies as st
 
 from app.core.bidding import BidSlot, check_drop, check_member, late_by_ms
-from app.core.clock import DEFAULT_PHASES, Phase, hard_stop, new_deadline, start_deadline
+from app.core.clock import DEFAULT_PHASES, Phase, new_deadline, start_deadline
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.money import Santim
 from tests.property._settings import PROPERTY
@@ -33,7 +34,6 @@ class Member:
 class Drop:
     started_at: int
     phases: tuple[Phase, ...]
-    max_s: int
     ladder: tuple[Santim, ...]
     deadline: int
     leader: int | None = None
@@ -51,7 +51,6 @@ ladders = st.one_of(
 @given(
     phases=st.one_of(st.just(DEFAULT_PHASES), step_down_phases()),
     ladder=ladders,
-    max_s=st.integers(60, 10_800),
     users=st.lists(st.booleans(), min_size=1, max_size=8),
     paused_ms=st.integers(0, 3_600_000),
     taps=st.lists(
@@ -62,18 +61,15 @@ ladders = st.one_of(
 def test_random_bid_streams_keep_the_invariants(
     phases: tuple[Phase, ...],
     ladder: tuple[Santim, ...],
-    max_s: int,
     users: list[bool],
     paused_ms: int,
     taps: list[tuple[int, int, int]],
 ) -> None:
     started = 1_800_000_000_000
-    # a pause before the first bid (B07 resumes add to paused_total_ms): the clock and the stop move with it
-    drop = Drop(started, phases, max_s, ladder, start_deadline(started, phases, max_s) + paused_ms)
-    stop = hard_stop(started, paused_ms, max_s)
+    # a pause before the first bid (B07 resumes add to paused_total_ms): the clock moves with it
+    drop = Drop(started, phases, ladder, start_deadline(started, phases) + paused_ms)
     members = {i: Member(registered) for i, registered in enumerate(users)}
     now = started + paused_ms
-    drop.deadline = min(drop.deadline, stop)
     for user_index, gap, wrong_by in taps:
         user = user_index % len(users)
         now += gap
@@ -98,8 +94,8 @@ def test_random_bid_streams_keep_the_invariants(
         assert member.registered and drop.leader != user and now < before
         assert slot.bid_number == member.bids_used + 1 <= len(ladder)
         assert slot.fee_santim == ladder[slot.bid_number - 1]
-        _, after = new_deadline(started, paused_ms, before, now, phases, max_s)
-        assert before <= after <= stop  # never shorter, never past the safety stop
+        reset_s, after = new_deadline(started, paused_ms, before, now, phases)
+        assert after == max(before, now + reset_s * 1000) >= before  # never shorter, uncapped (B26a)
         drop.deadline, drop.leader = after, user
         drop.accepted.append((user, now))
         member.bids_used += 1

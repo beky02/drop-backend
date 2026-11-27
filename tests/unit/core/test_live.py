@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.core.clock import DEFAULT_MAX_DURATION_S, DEFAULT_PHASES, MS_PER_S, Phase, next_phase_at
+from app.core.clock import DEFAULT_PHASES, MS_PER_S, Phase, next_phase_at
 from app.core.live import NO_CLOCK, SNAPSHOT_STATUSES, SnapshotClock, public_status, snapshot_clock
 from tests.golden._golden import rows
 
@@ -32,7 +32,6 @@ def clock(status: str, **kw: int | None) -> SnapshotClock:
         closed_at=args["closed_at"],
         now=int(args["now"] or 0),
         phases=P,
-        max_duration_s=DEFAULT_MAX_DURATION_S,
     )
 
 
@@ -85,9 +84,14 @@ def test_live_past_completed_pauses() -> None:
     assert got.next_phase_at == T0 + 6 * MIN + 20 * MIN
 
 
-def test_live_in_the_last_phase_has_no_next_phase() -> None:
+def test_live_in_the_final_phase_shows_last_call_next() -> None:
     got = clock("LIVE", now=T0 + 50 * MIN, deadline_at=T0 + 50 * MIN + 10_000)
-    assert (got.phase_index, got.reset_s, got.next_phase_at) == (3, 30, None)
+    assert (got.phase_index, got.reset_s, got.next_phase_at) == (3, 30, T0 + 60 * MIN)  # B26a: Last call
+
+
+def test_live_in_the_last_phase_has_no_next_phase() -> None:
+    got = clock("LIVE", now=T0 + 70 * MIN, deadline_at=T0 + 70 * MIN + 5_000)
+    assert (got.phase_index, got.reset_s, got.next_phase_at) == (4, 10, None)
 
 
 def test_live_past_its_deadline_still_shows_it() -> None:
@@ -166,10 +170,9 @@ def test_golden_paused_shifts_phase_row_through_the_view() -> None:
         closed_at=None,
         now=now,
         phases=P,
-        max_duration_s=DEFAULT_MAX_DURATION_S,
     )
     assert got.reset_s == int(row["expected_reset_s"])
-    assert got.next_phase_at == next_phase_at(start, total, now, P, DEFAULT_MAX_DURATION_S)
+    assert got.next_phase_at == next_phase_at(start, total, now, P)
 
 
 def test_custom_phases() -> None:
@@ -183,6 +186,21 @@ def test_custom_phases() -> None:
         closed_at=None,
         now=T0 + 10_000,
         phases=phases,
-        max_duration_s=120,
     )
     assert got == SnapshotClock(T0 + 60_000, None, 0, 60, T0 + 30_000)
+
+
+def test_next_phase_past_three_hours_is_shown() -> None:
+    # B26a (ADR-020): no safety stop hides a later phase from `nextPhaseAt`
+    phases = (Phase(0, 300), Phase(14_400, 60))
+    got = snapshot_clock(
+        "LIVE",
+        started_at=T0,
+        deadline_at=T0 + 10_900_000,
+        paused_at=None,
+        paused_total_ms=0,
+        closed_at=None,
+        now=T0 + 10_800_000,
+        phases=phases,
+    )
+    assert got == SnapshotClock(T0 + 10_900_000, None, 0, 300, T0 + 14_400_000)

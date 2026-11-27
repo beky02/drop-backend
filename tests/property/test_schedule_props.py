@@ -8,7 +8,6 @@ from hypothesis import strategies as st
 from app.core.clock import (
     MS_PER_S,
     Phase,
-    hard_stop,
     new_deadline,
     phase_index,
     require_phases,
@@ -42,18 +41,20 @@ def test_built_to_pass_lists_pass(case: tuple[tuple[Phase, ...], int]) -> None:
     st.integers(-10, MAX_DURATION_S + 10),
 )
 def test_accepted_lists_are_safe_for_the_clock(phases: tuple[Phase, ...], max_duration_s: int) -> None:
-    """Anything the guardrail accepts: core accepts it, the reset never grows as the drop goes on, every phase
-    starts before the safety stop, and the first deadline is a full first reset (never cut by the stop)."""
+    """Anything the guardrail accepts: core accepts it, the reset never grows as the drop goes on (also past
+    `maxDurationS`, which the clock no longer enforces: B26a), every phase starts before admin create's
+    `maxDurationS`, and the first deadline is a full first reset."""
     code, index = validate_phases(tuple(phases), max_duration_s)
     event(code)
     if code != "OK":
         assert index is None or 0 <= index < len(phases)
         return
     require_phases(phases)
-    stop = hard_stop(0, 0, max_duration_s)
+    stop = max_duration_s * MS_PER_S
     assert all(p.from_s * MS_PER_S < stop for p in phases)
-    assert start_deadline(0, phases, max_duration_s) == phases[0].reset_s * MS_PER_S
-    resets = [phases[phase_index(t, phases)].reset_s for t in range(0, stop, max(1, stop // 200))]
+    assert start_deadline(0, phases) == phases[0].reset_s * MS_PER_S
+    span = 2 * stop  # past the stored maxDurationS too
+    resets = [phases[phase_index(t, phases)].reset_s for t in range(0, span, max(1, span // 200))]
     assert resets == sorted(resets, reverse=True)
     assert min(resets) >= MIN_RESET_S
 
@@ -63,14 +64,14 @@ def test_accepted_lists_are_safe_for_the_clock(phases: tuple[Phase, ...], max_du
 def test_bids_on_accepted_phases_never_shorten_the_clock(
     case: tuple[tuple[Phase, ...], int], fractions: list[float]
 ) -> None:
-    phases, max_duration_s = case
-    deadline = start_deadline(0, phases, max_duration_s)
+    phases, _ = case
+    deadline = start_deadline(0, phases)
     now = 0
     for f in fractions:
         now = now + int((deadline - now) * f)
         if now >= deadline:
             break
-        _, after = new_deadline(0, 0, deadline, now, phases, max_duration_s)
+        _, after = new_deadline(0, 0, deadline, now, phases)
         assert after >= deadline
         assert after - now <= phases[0].reset_s * MS_PER_S  # never more than the longest reset ahead
         deadline = after

@@ -5,8 +5,8 @@ limited the request):
 1. the 5 s flag cache: `PAID_BIDDING_ENABLED` → `FLAG_OFF`, for every bid (B18a, paid bids only, O36:
    `useFreeToken` is ignored);
 2. the per-process final-status cache: a drop this process saw CLOSED (or later) → `NOT_LIVE` (plan D9);
-3. the bidder's handle and phone mask (`users.bid_identity`; handles never change), so that read doesn't sit
-   in the locked transaction.
+3. the bidder's handle and phone mask (`users.bid_identity`; a handle never changes while its user is in a
+   LIVE or PAUSED drop, B16e), so that read doesn't sit in the locked transaction.
 
 **The locked transaction** (READ COMMITTED, `lock_timeout` 2 s), TDD §5.2 order:
 0. the stored answer for this Idempotency-Key, if any (and the DB clock as `received_at`);
@@ -266,7 +266,7 @@ async def _accept(
         raise RuntimeError("a LIVE drop without started_at/deadline_at")
     now_ms, started_ms = to_ms(now), to_ms(drop.started_at)
     reset_s, deadline_ms = new_deadline(
-        started_ms, drop.paused_total_ms, to_ms(drop.deadline_at), now_ms, drop.phases, drop.max_duration_s
+        started_ms, drop.paused_total_ms, to_ms(drop.deadline_at), now_ms, drop.phases
     )
     phase = phase_index(elapsed_since_start_ms(started_ms, drop.paused_total_ms, now_ms), drop.phases)
     genesis = _genesis(drop)

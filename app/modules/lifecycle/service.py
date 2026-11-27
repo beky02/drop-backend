@@ -250,7 +250,7 @@ async def start_drop(
     if drop.funding_checked_at is None and await _gate(conn, drop, now, engine_id) == "POSTPONE":
         return Outcome("start", drop_id, "DONE", "POSTPONED")
     started = to_ms(now)
-    deadline = from_ms(start_deadline(started, drop.phases, drop.max_duration_s))
+    deadline = from_ms(start_deadline(started, drop.phases))
     await mark_live(conn, drop.id, now, deadline, _genesis(drop))
     await enqueue(
         conn,
@@ -355,14 +355,14 @@ async def _close_action(conn: AsyncConnection, drop_id: uuid.UUID, *, engine_id:
 async def announce_phase(
     conn: AsyncConnection, drop_id: uuid.UUID, *, engine_id: uuid.UUID | None = None
 ) -> Outcome:
-    """Outbox `phase.soon` once the next phase boundary (before the safety stop) is at most 60 s away and not
-    announced yet (`drops.phase_soon_index`). Not a transition: no audit row."""
+    """Outbox `phase.soon` once the next phase boundary is at most 60 s away and not announced yet
+    (`drops.phase_soon_index`). Not a transition: no audit row."""
     drop = await lock_for_lifecycle(conn, drop_id)
     if drop is None or drop.status != "LIVE" or drop.started_at is None:
         return Outcome("phase_soon", drop_id, "NOTHING", "not LIVE")
     now = await db_now_ms(conn)
     started, now_ms = to_ms(drop.started_at), to_ms(now)
-    args = (started, drop.paused_total_ms, now_ms, drop.phases, drop.max_duration_s, drop.phase_soon_index)
+    args = (started, drop.paused_total_ms, now_ms, drop.phases, drop.phase_soon_index)
     soon = phase_soon(*args)
     if soon is None:
         due = phase_soon_due_at(*args)
@@ -423,7 +423,6 @@ async def due_work(conn: AsyncConnection, horizon: timedelta) -> DueWork:
                 d.paused_total_ms,
                 to_ms(now),
                 d.phases,
-                d.max_duration_s,
                 d.phase_soon_index,
             )
             if due is not None and due <= to_ms(until):
@@ -579,7 +578,6 @@ async def _resume(
         to_ms(drop.deadline_at),
         to_ms(now),
         drop.phases,
-        drop.max_duration_s,
     )
     deadline = from_ms(deadline_ms)
     phase = current_phase_index(started, total, to_ms(now), drop.phases)  # re-announce a moved boundary

@@ -65,7 +65,6 @@ def snapshot_clock(
     closed_at: int | None,
     now: int,
     phases: Sequence[Phase],
-    max_duration_s: int,
 ) -> SnapshotClock:
     """The snapshot's `deadlineAt`, `pausedAt`, `phaseIndex`, `resetS` and `nextPhaseAt` for a drop in
     `status`. `paused_total_ms` counts completed pauses only (as stored). Raises ValueError for a status with
@@ -77,21 +76,11 @@ def snapshot_clock(
     if started_at is None or deadline_at is None:
         raise ValueError(f"a {shown} drop has started_at and deadline_at")
     if shown == "LIVE":
-        return _at(
-            started_at, paused_total_ms, now, phases, max_duration_s, deadline=deadline_at, paused=None
-        )
+        return _at(started_at, paused_total_ms, now, phases, deadline=deadline_at, paused=None)
     if shown == "PAUSED":
         if paused_at is None:
             raise ValueError("a PAUSED drop has paused_at")
-        return _at(
-            started_at,
-            paused_total_ms,
-            paused_at,
-            phases,
-            max_duration_s,
-            deadline=deadline_at,
-            paused=paused_at,
-        )
+        return _at(started_at, paused_total_ms, paused_at, phases, deadline=deadline_at, paused=paused_at)
     # CLOSED, AWARDED, NO_WINNER. B07 closes with closed_at = deadline_at; without closed_at, the deadline.
     end = deadline_at if closed_at is None else closed_at
     index = phase_index(elapsed_since_start_ms(started_at, paused_total_ms, end), phases)
@@ -103,11 +92,10 @@ def _at(
     paused_total_ms: int,
     at: int,
     phases: Sequence[Phase],
-    max_duration_s: int,
     *,
     deadline: int,
     paused: int | None,
 ) -> SnapshotClock:
     index = phase_index(elapsed_since_start_ms(started_at, paused_total_ms, at), phases)
-    upcoming = next_phase_at(started_at, paused_total_ms, at, phases, max_duration_s)
+    upcoming = next_phase_at(started_at, paused_total_ms, at, phases)
     return SnapshotClock(deadline, paused, index, phases[index].reset_s, upcoming)

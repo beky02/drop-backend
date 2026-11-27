@@ -1,4 +1,4 @@
-"""contracts/golden/clock_cases.csv: deadline after an accepted bid (TDD §5.1)."""
+"""contracts/golden/clock_cases.csv: deadline after an accepted bid (TDD §5.1; no hard stop since B26a)."""
 
 from __future__ import annotations
 
@@ -6,8 +6,8 @@ import ast
 
 import pytest
 
-from app.core.clock import DEFAULT_MAX_DURATION_S, DEFAULT_PHASES, Phase, new_deadline
-from tests.golden._golden import comment_value, params
+from app.core.clock import DEFAULT_PHASES, Phase, new_deadline
+from tests.golden._golden import comment_value, header_comment, params
 
 NAME = "clock_cases.csv"
 
@@ -18,12 +18,11 @@ def _declared_phases() -> tuple[Phase, ...]:
 
 
 PHASES = _declared_phases()
-MAX_DURATION_S = int(comment_value(NAME, "max_duration_s"))
 
 
 def test_declared_parameters_are_the_core_defaults() -> None:
     assert PHASES == DEFAULT_PHASES
-    assert MAX_DURATION_S == DEFAULT_MAX_DURATION_S
+    assert "max_duration_s" not in header_comment(NAME)  # B26a (ADR-020): no hard stop
 
 
 @pytest.mark.parametrize("row", params(NAME, "case"))
@@ -34,7 +33,6 @@ def test_clock_case(row: dict[str, str]) -> None:
         int(row["current_deadline_ms"]),
         int(row["now_ms"]),
         PHASES,
-        MAX_DURATION_S,
     )
     assert reset_s == int(row["expected_reset_s"])
     assert deadline == int(row["expected_new_deadline_ms"])

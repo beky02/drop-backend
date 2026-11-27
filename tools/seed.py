@@ -28,14 +28,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from app.core.clock import (
-    DEFAULT_MAX_DURATION_S,
-    DEFAULT_PHASES,
-    from_ms,
-    new_deadline,
-    start_deadline,
-    to_ms,
-)
+from app.core.clock import DEFAULT_PHASES, from_ms, new_deadline, start_deadline, to_ms
 from app.core.fees import next_fee
 from app.core.hashchain import h0, hn, iso_ms
 from app.core.money import Santim
@@ -138,15 +131,12 @@ async def _drop(
     did = uuid7()
     start_at = _ms(start_at)
     genesis = bytes.fromhex(h0(str(did), iso_ms(start_at), LADDER, DEFAULT_PHASES)) if started else None
-    deadline = (
-        from_ms(start_deadline(to_ms(start_at), DEFAULT_PHASES, DEFAULT_MAX_DURATION_S)) if started else None
-    )
+    deadline = from_ms(start_deadline(to_ms(start_at), DEFAULT_PHASES)) if started else None
     await conn.execute(
         text(
             "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, "
-            "phases, max_duration_s, min_registrations, entry_fee_santim, started_at, deadline_at, "
-            "genesis_hash) "
-            "VALUES (:id, :p, :s, :opens, :start, :ladder, CAST(:phases AS jsonb), :maxd, 2, :fee, :started, "
+            "phases, min_registrations, entry_fee_santim, started_at, deadline_at, genesis_hash) "
+            "VALUES (:id, :p, :s, :opens, :start, :ladder, CAST(:phases AS jsonb), 2, :fee, :started, "
             ":deadline, :genesis)"
         ),
         {
@@ -157,7 +147,6 @@ async def _drop(
             "start": start_at,
             "ladder": list(LADDER),
             "phases": _phases_json(),
-            "maxd": DEFAULT_MAX_DURATION_S,
             "fee": entry_fee,
             "started": start_at if started else None,
             "deadline": deadline,
@@ -210,7 +199,7 @@ async def _bids(
 ) -> tuple[uuid.UUID, uuid.UUID, datetime]:
     """Accept bids in order, `gap` apart. Returns (last bid id, last bidder, final deadline)."""
     started_ms = to_ms(started_at)
-    deadline_ms = start_deadline(started_ms, DEFAULT_PHASES, DEFAULT_MAX_DURATION_S)
+    deadline_ms = start_deadline(started_ms, DEFAULT_PHASES)
     prev = (
         await conn.execute(text("SELECT genesis_hash FROM drops WHERE id=:d"), {"d": drop_id})
     ).scalar_one()
@@ -219,9 +208,7 @@ async def _bids(
     last_bid, last_user = uuid7(), bidders[0][0]
     for seq, (user_id, handle) in enumerate(bidders, start=1):
         accepted = _ms(started_at + gap * seq)
-        _, deadline_ms = new_deadline(
-            started_ms, 0, deadline_ms, to_ms(accepted), DEFAULT_PHASES, DEFAULT_MAX_DURATION_S
-        )
+        _, deadline_ms = new_deadline(started_ms, 0, deadline_ms, to_ms(accepted), DEFAULT_PHASES)
         bids_used = used.get(user_id, 0)
         fee = next_fee(bids_used, LADDER)
         if fee is None:  # pragma: no cover - seed never exceeds 10 bids per user
