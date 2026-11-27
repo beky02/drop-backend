@@ -1522,8 +1522,8 @@ paths:
         image, start, entry fee; English by default, no sharer's name, so the preview is the same for everyone and
         cacheable 60 s) that redirects (302) to `<links.webHost>/drop?code=<code>`. It isn't an API operation (not
         under `/v1`). Until B23 `url` is the deep link `<links.webHost>/drop?code=<code>` (since B19a; it was
-        `/drop?id=`), its format a server setting, https only outside development. `text` is deprecated (the app writes its own share
-        copy): in the user's locale (`om` falls back to English for now), it names the product, the start time
+        `/drop?id=`), its format a server setting, https only outside development. `text` is deprecated (the app
+        writes its own share copy): in the user's locale (`om` falls back to English for now), it names the product, the start time
         (Addis) and the entry fee.
       responses:
         "200":
