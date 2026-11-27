@@ -105,7 +105,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   row, `HANDLE_CHANGE_TOO_SOON`, `HANDLE_LOCKED_LIVE` and `Problem.nextChangeAt`; the mocks need `503: ["INTERNAL"]`
   for a join meanwhile), a case-only change is the rename (D2), 409 `HANDLE_LOCKED_LIVE` also in the minute before
   a joined drop starts, a past drop's card shows the new handle and its bid list the old one; the rename screen and
-  its codes. Not told yet (the B16e session tells it with the merge) — B16e report §7, CHANGELOG 0.13.8 — before its
+  its codes. Told by /pm, 27 Nov 2026 — B16e report §7, CHANGELOG 0.13.8 — before its
   rename screen calls the served route
 
 ## 3. Owed runs and the owner's reviews
