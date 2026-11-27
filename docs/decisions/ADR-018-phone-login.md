@@ -203,7 +203,8 @@ the ETB 1,000 cap (O11), so an admin credit to it is 409 `BALANCE_CAP` until it 
   `UNIQUE (user_id, idempotency_key)`; a replay never reaches it. `SIGNUP_TEST_CREDIT_SANTIM` defaults to
   100,000 (ETB 1,000, the cap), 0 turns it off, and the config refuses anything above the cap (every sign-up
   would be 409 `BALANCE_CAP`). Lock order: … the number's other tokens → the new account's `wallets` row
-  (inserted, then `FOR UPDATE`; nobody else can hold it) → `ledger_entries` → `audit_log`. No migration.
+  (inserted, then `FOR UPDATE`; nobody else can hold it) → `ledger_entries` → `audit_log`; `user.signed_up`
+  records `demoCreditSantim` (0: none). No migration.
 - **7, where demo money is allowed:** `Settings.demo_money` (dev, test, staging; `GET /config` `money.demo`
   reads it too). Production decides on it before any insert: sign-up credits nothing and answers as before (no
   error); the admin credit is 409 `FLAG_OFF`. 0001's guard stays the backstop (fail closed, `deployment.env`):
