@@ -36,10 +36,35 @@ contract chained, products seed-only, `category` NOT NULL `OTHER`, AIRTIME kept,
 - **Docs:** TDD §4.1's B19a note; the drops and core READMEs; B19's spec notes the split; B19a's spec.
 
 ## Criteria ↔ evidence
-(after the gate)
+The tests for each criterion are in `plan.md` §2. What ran (no slow test ran but the migration's own file, below):
+
+| Criterion | Evidence |
+|---|---|
+| 1. Every drop has a code (unique, frozen, backfilled) | `tests/unit/core/test_drop_codes.py` (the SQL's alphabet and pattern = core's = the contract's): passed. `tests/integration/test_b19_migration.py`: see Gates |
+| 2. `GET /drops/by-code/{code}` | `test_drop_codes.py` (every spelling, look-alikes, non-codes, two Hypothesis properties, 100 % coverage): passed. `test_drops_api.py`'s by-code tests: written, **not run** (slow, owed with the gate) |
+| 3. Caching | `tests/unit/test_api_headers.py` (by-code a public read; every non-200 `no-store`; other drop paths never cached; writes never): passed. `test_drops_api.py::test_cache_headers`: not run |
+| 4. Codes on the wire | `test_drops_api.py`, `test_admin_drops_api.py::test_create_answers_the_code`, `test_b19a_responses_match_contract.py`: not run |
+| 5. The catalogue fields | `test_b19_migration.py` (CHECKs): see Gates. `test_drops_api.py`'s catalogue tests: not run |
+| 6. Links use `/drop?code=` | `tests/unit/test_shared_basics.py` (the template's checks, `{drop_id}` refused): passed. The share test: not run |
+| 7. The contract | `tests/contract/test_b17_v2_contract.py` (C13, C17 here; C29, C31 B19b; no B19 mark; every mark in the CHANGELOG), `test_routes_match_contract.py` (by-code served): passed; `python -m tools.contract_drift`: OK. The response-schema tests (`test_b05…`, `test_b19a…`): not run |
+| 8. Seed and helpers | `test_b19_migration.py::test_seed_products_carry_the_catalogue`: see Gates |
+| 9. Route order | `test_drops_api.py::test_by_code_route_wins_over_drop_id_routes`: not run |
+| 10. The version reader out of `api.py` | `tests/unit/test_contract_version.py`: passed |
 
 ## Gates
-(after the gate)
+- **`make check`** on `16504db`: green (3,222 passed, 1 skipped, 8 xfailed; ruff, mypy, golden, import-linter: 6
+  contracts kept).
+- **Every fast test with coverage** (the gate's fast step, `-m "not slow and not perf and not load and not
+  chaos" --cov --cov-fail-under=100`) on `1cf114c`: passed, 100 % (`app/core/drop_codes.py` included); re-run on
+  the fast files after each review's fixes.
+- **Static** (the gate's): ruff, `ruff format --check`, mypy (550 files), import-linter, contract drift, `make
+  golden` (no diff), bandit: clean. pip-audit: not run (`uv.lock` unchanged).
+- **`make gate DRY=1`** on `771382f`: 124 of 138 slow test files, 2,025 of 2,181 slow tests (0015 on `drops` and
+  `products`, B13d D2), and all 18 perf tests (0015 on bid-transaction tables; `api.py`).
+- **`make gate` and `make perf AB=main`: not run, owed at the owner's word** ("We will make any make runs, let
+  move to other processes", 27 Nov 2026, relayed by /pm: no long `make` runs). See "Board changes for the merge".
+- **The migration's own test file** (`tests/integration/test_b19_migration.py`, at /pm's allowance): (pending
+  B16d's reply)
 
 ## Reviews
 Run before the gate, on `6c5ba1e`–`771382f` (read-only; no slow test run during them).
@@ -92,7 +117,7 @@ Run before the gate, on `6c5ba1e`–`771382f` (read-only; no slow test run durin
 ## Deviations
 
 ## Follow-ups
-1. **B19b** (the rest of B19, a spec to write): `DropResult`'s seven fields (`endedAt` from `closed_at`, or the
+1. **B19b** (the rest of B19; its spec is written, `docs/tasks/B19b/spec.md`): `DropResult`'s seven fields (`endedAt` from `closed_at`, or the
    `drop.cancelled` audit row for a cancelled drop that had started: no migration) and the bid log's `order` /
    `beforeSeq`. Its marks carry `x-task: B19b`. It changes `modules/public_log` with no perf path, so BACKLOG §3's
    B13b row ("widen the perf paths to the bid transaction's code") is due before it.
@@ -114,7 +139,7 @@ Run before the gate, on `6c5ba1e`–`771382f` (read-only; no slow test run durin
 
 ## Board changes for the merge
 For /pm to fold in (B16d keeps the board files in this parallel run):
-- **README Next up:** B19a done; B19 split into B19a (done) and B19b (spec to write, from Follow-ups 1). B26 is
+- **README Next up:** B19a done; B19 split into B19a (done) and B19b (its spec written in this branch: `docs/tasks/B19b/spec.md`). B26 is
   next on M2's line (B19 → B26 → B20 → B21); B20, B22, B24 and B25 need B19a only, B23 needs B19b.
 - **BACKLOG §4 "### B19":** "012: imageSmall / imageMedium" done (B19a); "`/drops/by-code/{code}` joins the
   anonymous cacheable reads … errors `no-store`" done (B19a); "017, part: `endedAt`" → B19b; "An admin product
