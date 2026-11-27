@@ -129,21 +129,22 @@ async def patch_preferences(
 async def patch_handle(
     request: Request, body: HandleIn, key: IdempotencyKey, user: ConsentedUserDep
 ) -> HandleOut | JSONResponse:
-    """O13's rule first (no transaction for a 422), then `rename.rename` under the key's lock (its module doc
-    has the lock order). The 200 is stored under the key and the audit row written last; an error is never
-    stored, so a retry decides again."""
+    """Under the key's lock: the replay first (a stored 200 is returned even if the rule changed since:
+    rule 5, review N3), then O13's rule, then `rename.rename` (its module doc has the lock order). The 200 is
+    stored under the key and the audit row written last; an error is never stored, so a retry decides
+    again."""
     await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
-    reason = handle_reason(body.handle)
-    if reason is not None:
-        raise ProblemError(
-            ErrorCode.HANDLE_INVALID, 422, "this handle doesn't follow the rules", reason=reason
-        )
     req_hash = request_hash("PATCH", "/me/handle", body.model_dump(mode="json", by_alias=True))
     async with tx(engine_of(request)) as conn:
         await lock_key(conn, user.user_id, key)  # before any row lock (as the join)
         stored = await replay(conn, user.user_id, key, req_hash)
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)
+        reason = handle_reason(body.handle)
+        if reason is not None:
+            raise ProblemError(
+                ErrorCode.HANDLE_INVALID, 422, "this handle doesn't follow the rules", reason=reason
+            )
         renamed = await rename.rename(conn, user.user_id, body.handle)
         out = HandleOut(handle=renamed.handle, handle_changeable_at=renamed.changeable_at)
         await store(conn, user.user_id, key, req_hash, 200, out.model_dump(mode="json", by_alias=True))

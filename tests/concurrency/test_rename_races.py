@@ -34,6 +34,7 @@ from app.shared.db import db_now_ms, tx
 from tests._api import ApiRig
 from tests._bidders import Bidder, make_bidders, register
 from tests._drops import insert_drop, insert_product, move_status
+from tests._signup import account_with_handle
 
 pytestmark = pytest.mark.slow
 
@@ -192,3 +193,28 @@ async def test_two_renames_of_one_user(api: ApiRig) -> None:
     assert (lost.status_code, _code(lost)) == (409, "HANDLE_CHANGE_TOO_SOON"), lost.text
     assert "nextChangeAt" in lost.json()
     assert (await _user(api.engine, bidder.user_id)).handle == "Kebede_8"
+
+
+REFUSALS: dict[str, tuple[str, str]] = {
+    "too_soon": ("Kebede_9", "HANDLE_CHANGE_TOO_SOON"),
+    "taken": ("abebe_7", "HANDLE_TAKEN"),
+    "own": ("Kebede_8", "HANDLE_TAKEN"),
+}
+
+
+@pytest.mark.parametrize("why", sorted(REFUSALS))
+async def test_a_rename_sure_to_fail_takes_no_drop_lock(api: ApiRig, why: str) -> None:
+    """Security review M1: your own handle, the 30 days and another account's handle refuse before any drop
+    lock, so a loop of refused renames never queues on (or starves a go-LIVE of) the user's drops."""
+    (bidder,) = await _bidders(api)
+    await account_with_handle(api.engine, "Abebe_7")
+    if why != "taken":  # renamed to Kebede_8 just now: its own handle, and the 30 days running
+        assert (await _rename(api, bidder, "Kebede_8")).status_code == 200
+    drop = await _scheduled_drop(api.engine, bidder.user_id)
+    handle, code = REFUSALS[why]
+    async with api.engine.connect() as holder:  # the drop busy (the engine starting it, say)
+        await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        resp = await _rename(api, bidder, handle)  # answered while the holder still holds the drop
+        assert await _waiters(api.engine) == 0
+        await holder.rollback()
+    assert (resp.status_code, _code(resp)) == (409, code), resp.text

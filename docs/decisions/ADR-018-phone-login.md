@@ -257,8 +257,10 @@ goes with the look-alike check before launch, and D2 (a case-only change counts 
   exactly your own → 409 `HANDLE_TAKEN`; once per 30 days on the DB clock, the first rename after sign-up at once
   → 409 `HANDLE_CHANGE_TOO_SOON` + `nextChangeAt`; never while registered (ACTIVE) in a LIVE or PAUSED drop →
   409 `HANDLE_LOCKED_LIVE`. A case-only change of your own handle is a rename (the owner's D2).
-- **One transaction:** the key → the replay → an unlocked read of the user's ACTIVE registrations in drops not
-  ended (409 if one is LIVE or PAUSED) → the others `FOR SHARE` in id order (re-checked) → `users` **`FOR
+- **One transaction:** the key → the replay (a stored 200 wins over a rule changed since) → the rule → an
+  unlocked read of the user's ACTIVE registrations in drops not ended (409 if one is LIVE or PAUSED) → unlocked
+  refusals (your own handle, the 30 days, another account's: no drop lock for a rename sure to fail) → the
+  others `FOR SHARE` in id order (re-checked) → `users` **`FOR
   UPDATE`** (an UPDATE of `handle` is a key update: it takes this lock anyway, and holds the user's join, bid
   and session inserts until the commit) → `now` → your own handle, the 30 days → the registrations read again (a
   join committed meanwhile → 503 `Retry-After`, nothing changed) → the UPDATE (a unique violation → 409) → the

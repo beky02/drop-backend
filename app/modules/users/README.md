@@ -72,11 +72,14 @@ so the user's bid, join and session inserts' KEY SHARE pass), or None for no suc
 takes it first (`modules/auth` README, B16d).
 
 **B16e, the rename** (`PATCH /me/handle`, `rename.py`; ADR-018 "As built" for B16e, contract 0.13.8). Before
-the transaction: the `/me/*` bucket, then O13's rule (`core.handles.handle_reason`: 422 `HANDLE_INVALID` +
-`reason`). In it: `lock_key` → `replay` → then, so that no drop of the user can go LIVE under a rename and no
-join slips past it:
+the transaction: the `/me/*` bucket. In it: `lock_key` → `replay` (a stored 200 wins, whatever the rule says
+now: rule 5) → O13's rule (`core.handles.handle_reason`: 422 `HANDLE_INVALID` + `reason`) → then, so that no
+drop of the user can go LIVE under a rename and no join slips past it:
 1. unlocked, the drops not ended (`drops.interface.not_ended`) and the user's ACTIVE registrations among them
-   (`registrations.interface.registered_among`); one LIVE or PAUSED → 409 `HANDLE_LOCKED_LIVE`;
+   (`registrations.interface.registered_among`); one LIVE or PAUSED → 409 `HANDLE_LOCKED_LIVE`; then, still
+   unlocked (`rename_state`, the DB clock, `handle_holder`), your own handle, the 30 days and another account's
+   handle refuse (409): a rename sure to fail never takes a drop lock, so a loop of them can't starve a go-LIVE
+   (security review M1);
 2. the others (SCHEDULED, POSTPONED) `FOR SHARE` in id order (`drops.interface.lock_for_registration`, the join's
    lock; drop first, rule 3), each status re-checked (409 if it went LIVE): a go-LIVE, pause or cancel of them
    waits for the rename;

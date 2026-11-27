@@ -186,12 +186,18 @@ async def lock_account(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | 
 # registrations, and holds the user's join, bid and session inserts (their foreign-key KEY SHARE) from then
 # on.
 _LOCK_FOR_RENAME_SQL: Final = text("SELECT handle, handle_changed_at FROM users WHERE id = :id FOR UPDATE")
+_RENAME_STATE_SQL: Final = text("SELECT handle, handle_changed_at FROM users WHERE id = :id")
 _SET_HANDLE_SQL: Final = text("UPDATE users SET handle = :h, handle_changed_at = :now WHERE id = :id")
 
 
 async def lock_for_rename(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any]:
     """B16e: the user's `handle` and `handle_changed_at`, the row `FOR UPDATE` (see above)."""
     return (await conn.execute(_LOCK_FOR_RENAME_SQL, {"id": user_id})).one()
+
+
+async def rename_state(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any]:
+    """B16e: the same row unlocked, for the refusals a rename makes before any lock."""
+    return (await conn.execute(_RENAME_STATE_SQL, {"id": user_id})).one()
 
 
 async def set_handle(conn: AsyncConnection, user_id: uuid.UUID, handle: str, now: datetime) -> None:

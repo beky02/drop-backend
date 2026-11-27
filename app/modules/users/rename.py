@@ -6,6 +6,10 @@ past it:
 
 1. unlocked: the drops not ended (`drops.not_ended`) and the user's ACTIVE registrations among them
    (`registrations.registered_among`); one LIVE or PAUSED → 409 `HANDLE_LOCKED_LIVE`, nothing locked;
+1b. unlocked too (security review M1): the user's handle and last rename, the DB clock, and the handle's
+   holder: your own handle, the 30 days (5's checks) and another account's handle refuse here, so a rename
+   that is sure to fail never takes a drop lock (a loop of them can't starve a go-LIVE). A refusal here
+   answers for the moment it was read; only acceptance needs the locks;
 2. the others (SCHEDULED, POSTPONED) `FOR SHARE` in id order (`drops.lock_for_registration`, the join's lock:
    drop first, rule 3), each status re-checked: a go-LIVE, pause or cancel waits for the rename from here;
 3. `users FOR UPDATE` (the key update's lock, taken first): the user's join, bid and session inserts (their
@@ -27,7 +31,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -70,19 +74,9 @@ def _taken() -> ProblemError:
     return ProblemError(ErrorCode.HANDLE_TAKEN, 409, "this handle is taken")
 
 
-async def rename(conn: AsyncConnection, user_id: uuid.UUID, handle: str) -> Renamed:
-    """Rename the user to `handle` (already past the O13 rule, `core.handles.handle_reason`). Raises 409
-    `HANDLE_LOCKED_LIVE`, `HANDLE_TAKEN`, `HANDLE_CHANGE_TOO_SOON` (+ `nextChangeAt`) or 503 (module doc)."""
-    mine = await _registered_not_ended(conn, user_id)
-    if not LOCKING.isdisjoint(mine.values()):
-        raise _locked_live()
-    held: set[uuid.UUID] = set()
-    for drop_id in sorted(mine):  # id order: two renames (or a rename and a join) lock drops alike
-        if (await lock_for_registration(conn, drop_id)).status in LOCKING:  # went LIVE before the lock
-            raise _locked_live()
-        held.add(drop_id)
-    current = await repo.lock_for_rename(conn, user_id)
-    now = await db_now_ms(conn)  # after the locks (ADR-002)
+def _refuse(current: Any, handle: str, now: datetime) -> None:
+    """Your own handle → 409 `HANDLE_TAKEN`; within 30 days of the last rename → 409
+    `HANDLE_CHANGE_TOO_SOON`."""
     if current.handle == handle:
         raise _taken()
     changed_at = current.handle_changed_at
@@ -94,6 +88,26 @@ async def rename(conn: AsyncConnection, user_id: uuid.UUID, handle: str) -> Rena
             "you can change your handle once every 30 days",
             nextChangeAt=iso_ms(from_ms(wait_until)),
         )
+
+
+async def rename(conn: AsyncConnection, user_id: uuid.UUID, handle: str) -> Renamed:
+    """Rename the user to `handle` (already past the O13 rule, `core.handles.handle_reason`). Raises 409
+    `HANDLE_LOCKED_LIVE`, `HANDLE_TAKEN`, `HANDLE_CHANGE_TOO_SOON` (+ `nextChangeAt`) or 503 (module doc)."""
+    mine = await _registered_not_ended(conn, user_id)
+    if not LOCKING.isdisjoint(mine.values()):
+        raise _locked_live()
+    _refuse(await repo.rename_state(conn, user_id), handle, await db_now_ms(conn))  # 1b: no lock yet
+    holder = await repo.handle_holder(conn, handle)
+    if holder is not None and holder.id != user_id:
+        raise _taken()
+    held: set[uuid.UUID] = set()
+    for drop_id in sorted(mine):  # id order: two renames (or a rename and a join) lock drops alike
+        if (await lock_for_registration(conn, drop_id)).status in LOCKING:  # went LIVE before the lock
+            raise _locked_live()
+        held.add(drop_id)
+    current = await repo.lock_for_rename(conn, user_id)
+    now = await db_now_ms(conn)  # after the locks (ADR-002): this check is the one that decides
+    _refuse(current, handle, now)
     if not set(await _registered_not_ended(conn, user_id)) <= held:
         raise ProblemError(ErrorCode.INTERNAL, 503, JOINED_MEANWHILE, retry_after=1)
     try:
