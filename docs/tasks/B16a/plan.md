@@ -1,7 +1,12 @@
 # B16a plan — demo money
 
-**Status:** waiting for the owner's plan gate (27 Nov 2026). `/pm` started it in chain mode (`auto`), but the
-spec is not approved yet and the gate has five decisions (§6), so it stops here.
+**Status:** approved at the plan gate by the owner (27 Nov 2026, "Approved": every recommendation in §6):
+- **D1:** one task (no split; no B16e).
+- **D2:** `make gate` in place of the spec's `make verify`.
+- **D3:** the contract version out of `api.py` (read from `contracts/openapi.yaml`), folded in.
+- **D4:** `make gate` (~30 min, over the 15 min line: yes) and then `make perf AB=main` (~10 min), both on AC power, alone.
+- **D5:** security-privacy re-reads `619ced9` (B16c's sign-up fixes) for BACKLOG §1's row.
+- **Confirmed:** a fresh account sits at the ETB 1,000 cap; an admin credit to it is 409 `BALANCE_CAP` until it spends (O11).
 Branch `task/B16a` in the main checkout, cut from `main` at `d96a5ed`, beside B13f (its own worktree; parallel
 mode). Scope brief: the project-lead, mode `scope B16a` (27 Nov 2026): READY TO PLAN yes, size **L** (~2.5–3 h +
 gates), no migration, a split proposed (§1).
