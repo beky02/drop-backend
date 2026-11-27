@@ -3,21 +3,27 @@
 ## 0.13.5 — 2026-11-27
 Patch bump. B16a: **demo money**. Every new phone account starts with demo money where demo money is allowed, and
 the admin console gets the user search and the test credit, both as B17 described them in 0.13.0. No schema,
-`ErrorCode` or WS change; no golden CSV changed. Nothing changes for a client that follows 0.13.4, apart from the
-balance a new account starts with and one label. **Frontend:** sync 0.13.5.
+`ErrorCode` or WS change; no golden CSV changed. For a client that follows 0.13.4, only the balance a new account
+starts with and one label change, and two admin operations are served. **Frontend:** sync 0.13.5.
+
+**Retires:** the mini-app's "a new account's balance is 0 after sign-up" (0.13.4) where `money.demo` is true, and
+the admin console's "not built yet" for the user search and the test credit.
 
 - **Frontend (mini-app):**
   - **`POST /auth/signup`** credits the new account demo money in its own transaction, where demo money is
     allowed (`GET /config` `money.demo` true: every deployment but production): a `TEST_CREDIT` entry, once per
     account, and a replay credits nothing again. The amount is a server setting, **ETB 1,000 by default, which is
     the balance cap**, so a new account's top-up room (`topupRoomSantim`) is 0 until it spends. In production a
-    new account starts at 0, as before. The `x-pending` (B16a) is off.
+    new account starts at 0, as before. The `x-pending` (B16a) is off. Its 409 may also be `FLAG_OFF` where the
+    deployment's database refuses demo money (a misconfiguration the server refuses at start-up): nothing is made
+    and the token stays usable.
   - **The `TEST_CREDIT` label** in `GET /wallet/ledger` is now **"Demo money"** (was "Test credit") in English
     and Afaan Oromo (which shows the English); the Amharic stays "የሙከራ ገንዘብ" for the copy review. `group` and
     `reference` stay B24's.
 - **Frontend (admin, V14):** both operations as 0.13.0 describes them, roles OPS and FINANCE, one admin:
   - **`POST /admin/users/search {phone, reason}`**: the number in the body in any form `POST /auth/otp/request`
-    takes (422 `VALIDATION` with `reason: PHONE_INVALID` otherwise), never in the URL. 200 `{user}`, or `user:
+    takes, never in the URL; a 9–16 character `phone` that isn't an Ethiopian mobile is 422 `VALIDATION` with
+    `reason: PHONE_INVALID` (any other bad body, a plain 422 `VALIDATION`). 200 `{user}`, or `user:
     null` when no account holds the number. Each search is audited with the admin, the `reason` and the matched
     user id (or none), never the number. Limited per admin (429 `RATE_LIMITED` + `Retry-After`).
   - **`POST /admin/users/{userId}/test-credit {amountSantim, reason}`** + Idempotency-Key: 200 `{entryId,

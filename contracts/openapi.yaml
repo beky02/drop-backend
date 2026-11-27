@@ -575,8 +575,9 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "409":
           description: >-
-            HANDLE_TAKEN (another account has it, ignoring case; `GET /handles/suggest` offers some). The token stays
-            usable
+            HANDLE_TAKEN (another account has it, ignoring case; `GET /handles/suggest` offers some) | FLAG_OFF (this
+            deployment's database refuses demo money: a misconfiguration the server refuses at start-up; nothing is
+            made). The token stays usable
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }

@@ -9,7 +9,7 @@ list lengths are capped only so a request stays small.
 from __future__ import annotations
 
 import uuid
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
@@ -162,7 +162,7 @@ def admin_row(
 class UserSearchIn(ApiInput):
     """`POST /admin/users/search`: the number in the body, never the URL (normalised by the route)."""
 
-    phone: str = Field(min_length=9, max_length=16)
+    phone: str = Field(min_length=9, max_length=16, repr=False)
     reason: str = Field(min_length=5, max_length=500)
 
     @field_validator("reason")
@@ -186,7 +186,7 @@ class DemoCreditIn(ApiInput):
 class FoundUserOut(ApiModel):
     user_id: uuid.UUID
     handle: str
-    status: str
+    status: Literal["ACTIVE", "SUSPENDED", "CLOSED"]  # users.status's CHECK
     created_at: UtcMs
     balance_santim: int
 

@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 import pytest
 
+from app.shared.config import Settings
 from tests._api import E164, ApiRig, start_api, stop_api
 from tests._db import DbUrls
 from tests._keys import KeySet
@@ -41,6 +42,7 @@ async def test_b16a_bodies_match_contract(
     clean_db: DbUrls,
     telebirr_keys: KeySet,
     redis_url: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     c = api.client
     seen: list[tuple[str, str, httpx.Response]] = []
@@ -73,7 +75,14 @@ async def test_b16a_bodies_match_contract(
     assert (await credit(user_id, 20_000)).status_code == 409  # BALANCE_CAP
     assert (await credit(uuid.uuid4(), 100)).status_code == 404
     assert (await credit(user_id, 100, reason="ring 0912345678")).status_code == 422
+    assert (await credit(user_id, 99)).status_code == 422  # below the contract's minimum
     assert (await credit(user_id, 100, role="COMPLIANCE")).status_code == 403
+    bare = await c.post(f"/v1{SEARCH}", json={"phone": E164, "reason": WHY})
+    seen.append(("POST", SEARCH, bare))
+    with monkeypatch.context() as production:  # `Settings.demo_money` false, as in production
+        production.setattr(Settings, "demo_money", property(lambda self: False))
+        flag_off = await credit(user_id, 100)
+    assert (flag_off.status_code, flag_off.json()["code"]) == (409, "FLAG_OFF")
     no_token = await c.post(
         f"/v1/admin/users/{user_id}/test-credit", json={"amountSantim": 100, "reason": WHY}
     )
@@ -100,6 +109,7 @@ async def test_b16a_bodies_match_contract(
         statuses.add((path, resp.status_code))
     assert statuses == {
         (SEARCH, 200),
+        (SEARCH, 401),
         (SEARCH, 403),
         (SEARCH, 422),
         (SEARCH, 429),
