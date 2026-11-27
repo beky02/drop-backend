@@ -1,7 +1,9 @@
 # B19a report — drop codes and the catalogue
 
-**Status:** DRAFT: code, contract and three reviews done (no BLOCKER or MAJOR; every MINOR fixed); `make gate`
-not run yet (waiting for AC power and B16d's turn: parallel rule 8).
+**Status:** ready for /pm to merge after B16d: code, contract 0.13.7 and migration 0015 done; three reviews (no
+BLOCKER or MAJOR, every MINOR fixed); `make check` green; the migration's test file (46) and the API's three (114)
+passed. **`make gate` and `make perf AB=main` owed at the owner's word.** Branch `task/B19a` in the worktree
+`.claude/worktrees/b19-16ec44`, from `main` `12a1bd2`, beside B16d (parallel mode). Not pushed.
 
 ## What changed
 The owner approved the plan at its gate (27 Nov 2026), every recommendation: the split (B19a here, B19b later),
@@ -68,9 +70,11 @@ The tests for each criterion are in `plan.md` §2. What ran (no slow test ran bu
   codes with `dict(result.tuples())`, which SQLAlchemy 2.1 reads as a mapping (`make seed` would have crashed),
   and the live-drop guard's test used `min(uuid)`, which Postgres lacks. So 0015's upgrade, backfill (900 drops),
   CHECKs, frozen code, function grants, the live-drop refusal and the downgrade ran on a real Postgres 16.
-- **Not run:** the other new and changed slow files (`test_drops_api.py`, `test_admin_drops_api.py`,
-  `test_b19a_responses_match_contract.py`, `test_b05_responses_match_contract.py`, `test_migrations.py`,
-  `tests/ingress/test_ingress.py`); they are in the owed `make gate`.
+- **The API's new and changed test files** (`test_drops_api.py`, `test_admin_drops_api.py`,
+  `test_b19a_responses_match_contract.py`), at the owner's yes (27 Nov 2026, "Yes, run them", after B16d's go):
+  **114 passed** on `0492025`, first run.
+- **Not run:** the other changed slow files (`test_b05_responses_match_contract.py`, `test_migrations.py`,
+  `tests/ingress/test_ingress.py`) and every other slow test the diff reaches; they are in the owed `make gate`.
 
 ## Reviews
 Run before the gate, on `6c5ba1e`–`771382f` (read-only; no slow test run during them).
@@ -121,6 +125,15 @@ Run before the gate, on `6c5ba1e`–`771382f` (read-only; no slow test run durin
     no bind parameters, the by-code read, the header check's cost, B13a (no new clock or deadline).
 
 ## Deviations
+- **The split** (the owner's D1): B19b's half of the spec (the result fields, the bid log's order) is not built;
+  its marks carry `B19b` and its spec is written.
+- **No gate:** `make gate` and `make perf AB=main` were not run, at the owner's word (above); the spec's "make
+  verify" was read as `make gate` (D3) and that is owed too.
+- **Beyond the spec:** 0015 refuses while a drop is LIVE or PAUSED (concurrency review MINOR 3), and the public
+  ingress masks non-code by-code paths in its log (security review MINOR 1). The contract version reader moved
+  out of `api.py` (BACKLOG §4 fold).
+- **Admin create** keeps `productId` (the owner's D5): the spec's "admin create takes them" is met through the
+  product the drop names; drop-frontend needs no product route before its F11 scope.
 
 ## Follow-ups
 1. **B19b** (the rest of B19; its spec is written, `docs/tasks/B19b/spec.md`): `DropResult`'s seven fields (`endedAt` from `closed_at`, or the
