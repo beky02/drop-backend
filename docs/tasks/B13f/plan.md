@@ -1,8 +1,9 @@
 # B13f plan — `make gate`: a helper's tables through its file's constants, a `DATA_TABLES` line runs its tables' tests
 
 Auto-approved (chain mode, /pm), with the owner's answers given up front: **D2 = B** and **D4 = B** (B13e's gate, 26 Nov
-2026, "Yes, as recommended"). **D1 is open and asked at this gate** (§6), as the spec says; nothing D1 decides is built
-before the answer.
+2026, "Yes, as recommended"). **D1 = A** (the owner, 27 Nov 2026, "File wide as you recommended"), asked at this gate
+(§6) after the measurement; nothing D1 decides was built before the answer. Found after the plan, taken: the naming walk
+read a `tools/test_*.py` module as a test file and skipped it (B16a's tool was going to be one; it renamed it).
 
 ## 0. Scope (the project lead, `scope B13f`)
 READY TO PLAN: yes. **Size M** (~1.5 h + gate + one review round; the spec's S was B13e's estimate): 7 criteria, 3 files,

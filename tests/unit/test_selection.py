@@ -1966,6 +1966,7 @@ def test_docstring_states_the_table_rules() -> None:
     assert "a `truncate` in a helper names no table" in text
     assert "a `data_tables`-only change" in text
     assert "every table the migrations create but the three the cleanup reseeds" in text
+    assert "a `tools/` file counts as a whole, by the import graph, not by symbol (b13f d1 = a" in text
 
 
 def test_a_tool_named_like_a_test_is_read_as_code() -> None:
@@ -1989,3 +1990,26 @@ def test_a_tool_named_like_a_test_is_read_as_code() -> None:
         },
     )
     assert s.table_reasons({"wallets"}, tree)[user] == "names table wallets through tools.test_kit.credit"
+
+
+def test_tools_table_owner_reaches_file_wide() -> None:
+    """Criterion 5, D1 = A (the owner, 27 Nov 2026): a `tools/` file whose SQL names a table counts as a whole
+    for a new migration on it: its importers too, though they import a name with no SQL (`FLAG_KEYS`)."""
+    tools = B13F_SOURCES["tools/dev_flags.py"].replace(
+        "    assert set(flags) <= set(FLAG_KEYS)\n",
+        '    assert set(flags) <= set(FLAG_KEYS)\n    await engine.execute("UPDATE notes SET x = 1")\n',
+    )
+    tree = s.Tree(
+        imports=B13F_TREE.imports,
+        slow=B13F_TREE.slow,
+        perf=(),
+        sources={**B13F_SOURCES, "tools/dev_flags.py": tools},
+    )
+    chosen = b13f_migration("notes", tree)
+    assert chosen.migrations[NEW] == ["touches notes", "  named by tools/dev_flags.py (notes)"]
+    assert chosen.files["tests/integration/test_flag_keys.py"] == [
+        f"{NEW}: notes → tools/dev_flags.py: imports tools.dev_flags"
+    ]
+    assert chosen.files["tests/integration/test_paid.py"] == [  # and by the naming walk, through its symbols
+        f"{NEW}: names table notes through tests._db.paid_flags_on"
+    ]

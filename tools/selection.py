@@ -12,7 +12,8 @@ The owner's rules (25 Nov 2026, B13b D1 and the fallback list; 26 Nov 2026, B13d
   `UPDATE`, `DELETE FROM`, `FROM`, `JOIN`, `ON`, `REFERENCES`, `TRUNCATE`, and an `op.*` helper's arguments,
   kept when a migration creates that table; a computed name (`ON {t}`) is the string constants its names
   resolve to in the file. The code that names a table: each `app/modules/<m>/` (as a changed file of `<m>`)
-  or file outside the modules whose SQL names it, worked out each run. A trigger link: a touched table named
+  or file outside the modules whose SQL names it, worked out each run; a `tools/` file counts as a whole, by
+  the import graph, not by symbol (B13f D1 = A, the owner, 27 Nov 2026). A trigger link: a touched table named
   in a trigger function's body adds the tables that function guards, and so does redefining or dropping the
   function. A test names a table in its own SQL or through a helper function it uses (the route rule's walk).
   A helper's SQL is read with its file's module-level constants (B13f: `FROM {TABLE}`, `TABLE` a top-level
