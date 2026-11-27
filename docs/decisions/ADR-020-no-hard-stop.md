@@ -1,7 +1,7 @@
 # ADR-020 — No hard stop, the 0:10 "Last call", admin postpone instead of the funding gate
 
 Nov 26, 2026 · B17a (V2 joint plan O4, O6, O7, O18, O28: the owner, 25 Nov 2026; B17a plan D2, D3: the owner,
-26 Nov 2026) · Status: accepted, built by B26 (the clock, "Last call") and B25 (postpone, no funding gate)
+26 Nov 2026) · Status: accepted, built by B26a (the clock, "Last call"), B26b (admin create, the views) and B25 (postpone, no funding gate)
 
 ## Context
 A drop has a safety stop today: it can't run longer than `max_duration_s` (3 hours by default), and the leader at
@@ -70,6 +70,24 @@ refund when nobody bids (O7); after B17's reviews, postpone needs two admins, as
 - PRD §1.1 (Clock) and §4.1 rule 5 (four phases), §4.3 (the safety stop, the 30 s minimum), §9 (the funding gate)
   and §10.2, TDD §3.2, §5.1 and §5.3, ADR-003, ADR-008 and ADR-012 say otherwise; this record replaces them until
   B25 and B26 amend them.
+
+## As built (B26a, 27 Nov 2026)
+B26 was split at its plan gate (the owner's standing approval): **B26a** built the clock and the defaults, **B26b**
+(after it, with drop-frontend's V14) admin create and the views.
+- `core.clock`: `hard_stop` and `DEFAULT_MAX_DURATION_S` are gone; `start_deadline`, `new_deadline`
+  (`max(current, now + reset)`), `resume_deadline` (`now + max(left, reset)`) and `next_phase_at` take no
+  `max_duration_s`; `core.lifecycle`'s `phase.soon` and `core.live`'s snapshot neither, so a phase past 3 h is
+  announced. `MIN_RESET_S` is 10 (the rule's code keeps its name `RESET_BELOW_30S` until B26b).
+- The default phases (`core.clock.DEFAULT_PHASES`, `GET /config` `defaultDrop`) end in Last call, LAST 0:10 from
+  60 min.
+- **Migration 0016** drops 0001's hard-stop CHECK on `drops` (Postgres had named it `drops_check1`); **no
+  replacement guard** (the owner, 27 Nov 2026: "Yes A"): the code keeps "a deadline never moves earlier", B12c's
+  optional trigger stays optional. `drops.max_duration_s` stays `NOT NULL DEFAULT 10800`, stored and unused (a
+  column comment); B26b serves it as null.
+- Golden: `clock_cases.csv`, `phase_cases.csv` and `resume_cases.csv` regenerated (contract 0.13.10); the hash
+  cases keep their four phases, so `hash_chain_cases.csv` and `daily_root_cases.csv` are unchanged (Decision 2).
+- PRD §1.1, §4.1 rule 5, §4.3 and §8, and TDD §3.2, §4, §5.1 and §5.3 now say this; ADR-008's decision stands
+  (its "Why" mentions the hard stop it no longer has).
 
 ## Rejected
 - **A safety stop of any length:** the owner wants none (O4); pause and cancel remain.

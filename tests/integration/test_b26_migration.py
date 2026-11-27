@@ -137,11 +137,11 @@ def test_downgrade_readds_the_check_not_valid_and_upgrade_drops_it(db_urls: DbUr
     try:
         _insert_live(db_urls, OLD_STOP + timedelta(hours=2))  # a drop that ran past the old stop
         command.downgrade(cfg, BEFORE)
-        assert _admin(db_urls, _HARD_STOP_CHECKS) == [("drops_deadline_within_hard_stop", False)]
+        assert _admin(db_urls, _HARD_STOP_CHECKS) == [("drops_check1", False)]  # 0001's name, NOT VALID
         assert _admin(db_urls, "SELECT count(*) FROM drops") == [(1,)]  # NOT VALID: the old row stays
-        with pytest.raises(DBAPIError, match="drops_deadline_within_hard_stop"):
+        with pytest.raises(DBAPIError, match="drops_check1"):
             _insert_live(db_urls, OLD_STOP + timedelta(milliseconds=1))  # new writes are checked again
-        command.upgrade(cfg, NO_STOP)  # up again: found by its definition, whatever its name
+        command.upgrade(cfg, NO_STOP)  # up again over the restored CHECK
         assert _admin(db_urls, _HARD_STOP_CHECKS) == []
         _insert_live(db_urls, OLD_STOP + timedelta(days=1))
     finally:
@@ -149,15 +149,25 @@ def test_downgrade_readds_the_check_not_valid_and_upgrade_drops_it(db_urls: DbUr
         command.downgrade(cfg, "base")
 
 
-def test_upgrade_refuses_unless_exactly_one_hard_stop(db_urls: DbUrls) -> None:
-    """The DO block drops the CHECK it can name, never a guess: none found → the migration stops."""
+def test_postgres_named_the_hard_stop_drops_check1(db_urls: DbUrls) -> None:
+    """0016 drops `drops_check1` by name: before it, that is 0001's hard-stop CHECK and the only one."""
     cfg = alembic_config(db_urls.mig_db_migrator)
     command.upgrade(cfg, BEFORE)
     try:
-        ((name, _),) = _admin(db_urls, _HARD_STOP_CHECKS)  # 0001's, named by Postgres
-        assert name.startswith("drops_check")
-        _admin(db_urls, f"ALTER TABLE drops DROP CONSTRAINT {name}")
-        with pytest.raises(Exception, match="expected one hard-stop CHECK on drops"):
+        assert _admin(db_urls, _HARD_STOP_CHECKS) == [("drops_check1", True)]
+    finally:
+        command.downgrade(cfg, "base")
+
+
+def test_upgrade_refuses_unless_drops_check1_is_the_hard_stop(db_urls: DbUrls) -> None:
+    """The DO block drops only the CHECK it has checked, never a guess: if `drops_check1` isn't 0001's hard
+    stop (here: gone, and the name reused by another CHECK), the migration stops and changes nothing."""
+    cfg = alembic_config(db_urls.mig_db_migrator)
+    command.upgrade(cfg, BEFORE)
+    try:
+        _admin(db_urls, "ALTER TABLE drops DROP CONSTRAINT drops_check1")
+        _admin(db_urls, "ALTER TABLE drops ADD CONSTRAINT drops_check1 CHECK (last_seq < 1000000000)")
+        with pytest.raises(Exception, match="drops_check1 is not 0001's hard-stop CHECK"):
             command.upgrade(cfg, NO_STOP)
         assert _admin(db_urls, "SELECT version_num FROM alembic_version") == [(BEFORE,)]
     finally:

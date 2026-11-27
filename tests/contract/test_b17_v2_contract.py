@@ -105,9 +105,9 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here((*S, "ProductCategory")),  # B19a (0.13.7)
     ],
     "C14": [
-        _new(_prop("Phase", "kind"), "B26"),
-        _new(_ws("phase", "kind"), "B26", "ws"),
-        _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26"),
+        _new(_prop("Phase", "kind"), "B26b"),  # B26's split (0.13.10): B26a built the clock, B26b the kinds
+        _new(_ws("phase", "kind"), "B26b", "ws"),
+        _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26b"),
         _pending((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt"), "B20"),
     ],
     "C15": [
@@ -122,8 +122,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_prop("AdminDropRow", "postponedFromStartAt"), "B25"),
     ],
     "C16": [
-        _pending((*S, "AdminDropCreate"), "B26"),
-        _pending(_prop("AdminDropCreate", "maxDurationS"), "B26"),
+        _pending((*S, "AdminDropCreate"), "B26b"),  # B26a (0.13.10) built the 10 s minimum
+        _pending(_prop("AdminDropCreate", "maxDurationS"), "B26b"),
         _pending(_prop("AdminDropCreate", "minRegistrations"), "B25"),
     ],
     "C17": [_here(_op("/drops/by-code/{code}", "get"))],  # built by B19a (0.13.7)
@@ -428,6 +428,12 @@ def test_no_b19_mark_left() -> None:
 def test_no_b19b_mark_left() -> None:
     """B19b (0.13.9) built the result's V2 fields and the bid log's order: no mark names B19b."""
     assert "B19b" not in {mark.task for mark in all_marks()}
+
+
+def test_no_b26_mark_left() -> None:
+    """B26a (0.13.10) built the clock without a hard stop and Last call in the defaults, and retagged the
+    kinds and admin create's changes B26b: no mark names B26."""
+    assert "B26" not in {mark.task for mark in all_marks()}
 
 
 def test_b19b_result_fields_required(contract_full: Doc) -> None:

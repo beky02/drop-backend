@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.9
+  version: 0.13.10
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -206,10 +206,10 @@ paths:
         `money.demo` true everywhere but production (where demo money is refused). `flags` only drive what the
         app shows: a write that a flag refuses answers 409 `FLAG_OFF` whatever this says. No strings apart from the
         per-locale URLs: copy lives in the app. `defaultDrop` is what the admin console's create form starts from,
-        checked at the server's start with the admin guardrails (in phase 1 without the safety stop); admin create
-        still takes every term, and a real drop's own terms always win (read them from the drop). Until B26 admin
-        create takes phases without `kind` (drop it) and needs `maxDurationS` (at most 10800, above the last
-        `fromS`); until B25 it needs `minRegistrations`. `minAppBuild`: a
+        checked at the server's start with the admin guardrails (without `maxDurationS`: drops have no hard stop
+        since B26a); admin create still takes every term, and a real drop's own terms always win (read them from
+        the drop). Until B26b admin create takes phases without `kind` (drop it) and needs `maxDurationS` (at most
+        10800, above the last `fromS`; stored, not enforced); until B25 it needs `minRegistrations`. `minAppBuild`: a
         cached app build below it reloads (the safety valve for breaking changes). Top-up rules come with phase 2
         (not here while `flags.topup` is false), and the safer-play keys come back with safer play
         (`flags.saferPlay`, off in phase 1). Every value is set per deployment: a flag switched shows within about 65 s
@@ -2264,8 +2264,9 @@ paths:
         Roles ADMIN, OPS. The drop starts as DRAFT; users see it only after publish. The server gives it its `code`
         at once (the 201 carries it; never changed). The product (`productId`) comes from DROP's catalogue, which
         has no admin route yet: its `category` and image sizes are set there. `GET /config` `defaultDrop` holds
-        the default terms to start from. **V2:** phases carry a `kind` and resets go down to 10 s, and there is no maximum length (B26: `maxDurationS` is refused); there is no
-        funding gate (B25: `minRegistrations` is refused). Until then both stay required, as `AdminDropCreate` says.
+        the default terms to start from. Resets go down to 10 s (B26a). **V2:** phases carry a `kind` and there is
+        no maximum length (B26b: `maxDurationS` is refused; the clock ignores it since B26a); there is no funding
+        gate (B25: `minRegistrations` is refused). Until then both stay required, as `AdminDropCreate` says.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -2326,8 +2327,9 @@ paths:
       description: >-
         publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is at least 30 minutes away (the funding
         gate runs at T−30 min; B25 removes the gate) and the product has an image (else 409 INVALID_STATE); the
-        guardrails are checked again. Once published, a drop's product, entry fee, ladder, phases and safety stop
-        never change (B26 removes the safety stop: `maxDurationS` null). publish ignores `approvalId`. To move a
+        guardrails are checked again. Once published, a drop's product, entry fee, ladder, phases and
+        `maxDurationS` never change (no hard stop since B26a: the clock ignores `maxDurationS`; B26b: null).
+        publish ignores `approvalId`. To move a
         SCHEDULED drop's start, use `POST /admin/drops/{dropId}/postpone` (B25).
         **pause, resume and cancel** (roles ADMIN, OPS) need two different admins. The first sends the command
         without `approvalId` → 202 with a PENDING `AdminApproval`; nothing changes yet, and the request expires at
@@ -2338,10 +2340,10 @@ paths:
         second one answers 409 INVALID_STATE); other admins may make their own, so nobody can hold a command for
         everyone. Once one request is applied, the other requests for that command on the drop are set aside
         (SUPERSEDED): approving one answers 409 INVALID_STATE.
-        pause: a LIVE drop before its deadline → PAUSED; bids answer NOT_LIVE, and the clock, the phases and the
-        safety stop stop counting. resume: PAUSED → LIVE; the paused time is excluded from the phases and the safety
-        stop, and the deadline becomes now + the longer of the time that was left at the pause and the current
-        reset, capped at the safety stop. cancel: a SCHEDULED, PAUSED, or LIVE (before its deadline) drop →
+        pause: a LIVE drop before its deadline → PAUSED; bids answer NOT_LIVE, and the clock and the phases stop
+        counting. resume: PAUSED → LIVE; the paused time is excluded from the phases, and the deadline becomes now
+        + the longer of the time that was left at the pause and the current reset (uncapped: no hard stop since
+        B26a). cancel: a SCHEDULED, PAUSED, or LIVE (before its deadline) drop →
         CANCELLED; every entry fee and bid fee paid in it is refunded at once. A LIVE drop whose deadline has passed is being closed: it can't
         be paused or cancelled (409 INVALID_STATE), and its last bidder wins.
         The requester's `reason` of a pause or a cancel is shown to users (WS `paused` / `cancelled`,
@@ -2351,7 +2353,6 @@ paths:
         format characters, or other personal data (422).
       x-pending:
         - { task: B25, change: "publish no longer waits for a funding gate (start at least 30 minutes away stays B25's call)" }
-        - { task: B26, change: "no safety stop: resume's deadline isn't capped" }
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -3384,14 +3385,14 @@ components:
       additionalProperties: false
       properties:
         fromS: { type: integer, description: Seconds since start (pauses excluded) }
-        resetS: { type: integer, description: "The clock's reset in this phase: at least 30 s, 10 s from B26" }
+        resetS: { type: integer, description: "The clock's reset in this phase: at least 10 s (B26a; 30 s before)" }
         kind:
           x-implemented: false
-          x-task: B26
+          x-task: B26b
           type: string
           enum: [WARMUP, HEATING, HOT, FINAL, LAST]
           description: >-
-            The phase's name (B26): in this order, each at most once, the last phase FINAL or LAST, so 1–5 phases.
+            The phase's name (B26b): in this order, each at most once, the last phase FINAL or LAST, so 1–5 phases.
             Show it by `kind`, not by index (FINAL and LAST in red; LAST is "Last call": read its `resetS`, 10 s by
             default). Never hashed: the genesis hash keeps `phases` as `[[fromS,resetS],…]`. The defaults (`GET /config`
             `defaultDrop`): Warm-up 5:00 from 0, Heating 3:00 from 20 min, Hot 1:00 from 35, Final 0:30 from 45,
@@ -3509,10 +3510,10 @@ components:
               type: [integer, "null"]
               deprecated: true
               description: >-
-                Deprecated (0.13.0): drops have no hard stop. Null from B26 (every drop still ends: the clock runs
-                out in its last phase, whose reset is short, 10 s by default, and each player has at most `maxBids`
-                bids); until then the old safety stop.
-              x-pending: [{ task: B26, change: "always null (no hard stop)" }]
+                Deprecated (0.13.0): drops have no hard stop (B26a): every drop still ends (the clock runs out in
+                its last phase, whose reset is short, 10 s by default, and each player has at most `maxBids` bids).
+                Until B26b the value admin create stored, which nothing enforces; null from B26b.
+              x-pending: [{ task: B26b, change: "always null" }]
             maxSpendSantim: { type: integer, description: entry + sum(ladder) }
             registrationClosesAt:
               type: string
@@ -3905,9 +3906,10 @@ components:
         Ladder and entry fee: checked by the guardrails, not by this schema (→ 422 LADDER_INVALID with `reason`):
         1–10 fees, each a whole ETB amount of ETB 1–50, never decreasing, each step at most 1.7× the previous, entry
         fee ETB 0–50, entry + ladder at most ETB 200. Phases (→ 422 VALIDATION): 1–8 phases, the first at fromS 0,
-        fromS strictly increasing and before maxDurationS, resetS at least 30 and never increasing. maxDurationS
-        (the safety stop) is between the first resetS and 10800. **V2 (B26):** each phase has a `kind` (in order,
-        each at most once, the last FINAL or LAST: 1–5 phases), resetS at least 10, and no `maxDurationS` (refused).
+        fromS strictly increasing and before maxDurationS, resetS at least 10 (B26a; 30 before) and never
+        increasing. maxDurationS is between the first resetS and 10800: stored, but no longer a stop (B26a).
+        **V2 (B26b):** each phase has a `kind` (in order, each at most once, the last FINAL or LAST: 1–5 phases),
+        and no `maxDurationS` (refused).
         **V2 (B25):** no funding gate, so no `minRegistrations` (refused) and no T−30 rule for registration. Schedule (→ 422 VALIDATION): startAt at least
         30 minutes in the future and registrationOpensAt at least 30 minutes before startAt (the funding gate counts
         registrations at T−30 min); both between 2000 and 2099 UTC. Their `errors[].type`:
@@ -3916,7 +3918,7 @@ components:
         The product must exist and have at least one image.
       required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases, maxDurationS, minRegistrations]
       x-pending:
-        - { task: B26, change: "phases take a kind (1–5 phases, the last FINAL or LAST) and resets down to 10 s" }
+        - { task: B26b, change: "phases take a kind (1–5 phases, the last FINAL or LAST)" }
         - { task: B25, change: "no T−30 rule for registration (no funding gate)" }
       additionalProperties: false
       properties:
@@ -3930,8 +3932,8 @@ components:
           type: integer
           example: 10800
           deprecated: true
-          description: Deprecated (0.13.0); B26 refuses it (no hard stop)
-          x-pending: [{ task: B26, change: "removed: admin create refuses maxDurationS" }]
+          description: Deprecated (0.13.0); stored but not enforced since B26a (no hard stop); B26b refuses it
+          x-pending: [{ task: B26b, change: "removed: admin create refuses maxDurationS" }]
         minRegistrations:
           type: integer
           minimum: 1
@@ -4224,9 +4226,9 @@ components:
           required: [entryFeeSantim, ladderSantim, phases, maxSpendSantim]
           additionalProperties: false
           description: >-
-            The default terms admin create starts from (a real drop's own terms always win). No hard stop. Four phases
-            today (WARMUP, HEATING, HOT, FINAL); B26 adds "Last call" (LAST, 0:10 from 60 min)
-          x-pending: [{ task: B26, change: "a fifth default phase, LAST 0:10 from 60 min" }]
+            The default terms admin create starts from (a real drop's own terms always win). No hard stop. Five
+            phases (B26a): WARMUP 5:00 from 0, HEATING 3:00 from 20 min, HOT 1:00 from 35, FINAL 0:30 from 45 and
+            "Last call" LAST 0:10 from 60 min
           properties:
             entryFeeSantim: { type: integer }
             ladderSantim: { type: array, minItems: 1, maxItems: 10, items: { type: integer } }

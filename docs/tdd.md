@@ -164,7 +164,7 @@ DRAFT ──publish──► SCHEDULED (registration open)
    SCHEDULED ──T-30m funding gate fails──► POSTPONED ──reschedule──► SCHEDULED
    SCHEDULED ──start_at──► LIVE
    LIVE ──pause (2 approvals)──► PAUSED ──resume──► LIVE
-   LIVE ──deadline reached / safety stop──► CLOSED
+   LIVE ──deadline reached──► CLOSED        (no safety stop since B26a: ADR-020)
    CLOSED ──has winner──► AWARDED ──claimed & delivered──► FULFILLED
    CLOSED ──no bids──► NO_WINNER
    AWARDED ──not claimed in 14 days──► FORFEITED
@@ -242,7 +242,7 @@ CREATE TABLE drops (
   start_at timestamptz NOT NULL,
   fee_ladder_santim bigint[] NOT NULL,       -- e.g. {200,300,500,800,1000,1500,2000,2500,3000,4000}
   phases jsonb NOT NULL,                     -- [{"from_s":0,"reset_s":300},{"from_s":1200,"reset_s":180},...]
-  max_duration_s int NOT NULL DEFAULT 10800,
+  max_duration_s int NOT NULL DEFAULT 10800, -- unused since 0016 (B26a, ADR-020): no hard stop
   min_registrations int NOT NULL,
   started_at timestamptz, deadline_at timestamptz,
   paused_at timestamptz, paused_total_s int NOT NULL DEFAULT 0,
@@ -432,13 +432,12 @@ the catalogue) are served on `Product` and `DropSummary.product`.
 // elapsed time excludes paused time
 elapsed_s   = (now - started_at) - paused_total_s
 reset_s     = phases.findLast(p => elapsed_s >= p.from_s).reset_s
-hard_stop   = started_at + paused_total_s + max_duration_s
 
-// on an accepted bid:
-new_deadline = min( max(current_deadline, now + reset_s), hard_stop )
+// on an accepted bid (no hard stop since B26a: ADR-020, O4):
+new_deadline = max(current_deadline, now + reset_s)
 ```
 
-`max(current_deadline, …)` guarantees that **a bid never shortens the clock**, even right after a phase change. `min(…, hard_stop)` enforces the safety stop. `now` is always `clock_timestamp()` inside the transaction; for a bid it is never earlier than the drop's last bid (or `started_at` before the first): `now = max(clock_timestamp(), last accepted_at)` (B15, ADR-002).
+`max(current_deadline, …)` guarantees that **a bid never shortens the clock**, even right after a phase change. There is no safety stop (ADR-020): the default phases end in "Last call" (0:10 from 60 min), and every drop still ends because each player has at most 10 bids and each bid or resume moves the deadline to at most that moment plus the longest reset. `now` is always `clock_timestamp()` inside the transaction; for a bid it is never earlier than the drop's last bid (or `started_at` before the first): `now = max(clock_timestamp(), last accepted_at)` (B15, ADR-002).
 
 ### 5.2 Bid transaction (the hot path)
 
@@ -513,7 +512,7 @@ COMMIT;
 Because bids lock the same row and check `clock_timestamp() < deadline_at`, **a bid and the closer can never both succeed**. Whichever gets the lock first decides.
 
 - **Sweeper (every 1 s):** `SELECT id FROM drops WHERE status='LIVE' AND deadline_at <= clock_timestamp()` closes any drop the closer missed, for example after a crash. This is the restart-recovery path: on boot the engine runs the sweeper first, then rebuilds its timers.
-- **Pause/resume (admin, two approvals):** pause sets `paused_at` and status `PAUSED` (bids are rejected). Resume adds `now − paused_at` to `paused_total_s` and sets `deadline_at = now + max(remaining_at_pause, current reset_s)`, so nobody loses time.
+- **Pause/resume (admin, two approvals):** pause sets `paused_at` and status `PAUSED` (bids are rejected). Resume adds `now − paused_at` to `paused_total_s` and sets `deadline_at = now + max(remaining_at_pause, current reset_s)`, so nobody loses time (uncapped: no hard stop since B26a, ADR-020).
 - **Cancel:** in one transaction, `CANCELLED` plus a `DROP_CANCEL_REFUND` ledger entry for every `BID_DEBIT` of that drop, and free tokens restored with a 30-day expiry. Refunds are idempotent per (drop, bid).
 
 ### 5.4 Outbox relay

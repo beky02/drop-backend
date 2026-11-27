@@ -14,7 +14,7 @@
       "type": "object",
       "required": ["fromS", "resetS"],
       "properties": { "fromS": { "type": "integer" }, "resetS": { "type": "integer" },
-        "kind": { "x-implemented": false, "x-task": "B26", "enum": ["WARMUP", "HEATING", "HOT", "FINAL", "LAST"], "description": "The phase's name: in this order, each at most once, the last FINAL or LAST. Show phases by kind, not by index (FINAL and LAST in red; LAST is 'Last call': read its resetS, 10 s by default). Never hashed." } },
+        "kind": { "x-implemented": false, "x-task": "B26b", "enum": ["WARMUP", "HEATING", "HOT", "FINAL", "LAST"], "description": "The phase's name: in this order, each at most once, the last FINAL or LAST. Show phases by kind, not by index (FINAL and LAST in red; LAST is 'Last call': read its resetS, 10 s by default). Never hashed." } },
       "additionalProperties": false
     },
     "bidRow": {
@@ -163,7 +163,7 @@
     "paused": {
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
-      "description": "Two admins paused the drop: bids and joins are refused and the clock and the phases stand still until resumed (until B26 also the safety stop). reason is the admin's public reason. pausedAt: when the pause began; remainingMs: the clock's time left then (show it frozen).",
+      "description": "Two admins paused the drop: bids and joins are refused and the clock and the phases stand still until resumed. reason is the admin's public reason. pausedAt: when the pause began; remainingMs: the clock's time left then (show it frozen).",
       "required": ["type", "reason"],
       "properties": {
         "type": { "const": "paused" },
@@ -175,8 +175,7 @@
     "resumed": {
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
-      "description": "LIVE again. deadlineAt = now + the longer of the time left at the pause and the current reset (until B26 capped at the safety stop; drops then have none). pausedTotalMs = all paused time so far: phases count live time only (elapsed = now - startedAt - pausedTotalMs).",
-      "x-pending": [{ "task": "B26", "change": "no safety stop: the deadline isn't capped" }],
+      "description": "LIVE again. deadlineAt = now + the longer of the time left at the pause and the current reset, uncapped (no hard stop since B26a). pausedTotalMs = all paused time so far: phases count live time only (elapsed = now - startedAt - pausedTotalMs).",
       "required": ["type", "deadlineAt", "pausedTotalMs"],
       "properties": {
         "type": { "const": "resumed" },

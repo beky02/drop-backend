@@ -2,7 +2,7 @@
 
 2026-11-18 · Bereket · Telebirr mini-app · Status: Draft for review
 
-> **Status note (19 Nov 2026):** the design review (TDD §0) introduced an **ETB 10 entry fee**, a **one-tap bid button**, a **practice drop**, and **prize claim by phone call**. These are not yet reflected below. Until this PRD is updated, follow TDD v1.2 §0 for these points (now in v1.3). **22 Nov 2026:** there are no returns to telebirr (ADR-016); this PRD says so below. The entry fee is configurable per drop (`entry_fee_santim`, 0 = free), so both versions can be built. **26 Nov 2026:** paid bids only (O36, ADR-F09, request 018): there are no free bid tokens, in any phase; every bid is paid from the DROP balance. Where a section below mentions free tokens (§1.1, §4.6, §6, §7.3, §10.1, §11.2), this wins. **26 Nov 2026 (B16c):** the way in is a phone number and an SMS code, permanently and in production too (ADR-018); §1.1 (Channel), §5.1 (principle 1), §7.1 (item 6) and §7.2 (18+) are rewritten to it.
+> **Status note (19 Nov 2026):** the design review (TDD §0) introduced an **ETB 10 entry fee**, a **one-tap bid button**, a **practice drop**, and **prize claim by phone call**. These are not yet reflected below. Until this PRD is updated, follow TDD v1.2 §0 for these points (now in v1.3). **22 Nov 2026:** there are no returns to telebirr (ADR-016); this PRD says so below. The entry fee is configurable per drop (`entry_fee_santim`, 0 = free), so both versions can be built. **26 Nov 2026:** paid bids only (O36, ADR-F09, request 018): there are no free bid tokens, in any phase; every bid is paid from the DROP balance. Where a section below mentions free tokens (§1.1, §4.6, §6, §7.3, §10.1, §11.2), this wins. **26 Nov 2026 (B16c):** the way in is a phone number and an SMS code, permanently and in production too (ADR-018); §1.1 (Channel), §5.1 (principle 1), §7.1 (item 6) and §7.2 (18+) are rewritten to it. **27 Nov 2026 (B26a):** no maximum drop length and no safety stop; the clock's last phase is "Last call", 0:10 from 60 min, and the shortest reset is 10 s (ADR-020, the owner's O4/O18); §1.1 (Clock), §4.1 (rule 5), §4.3 and §8 (the drop scheduler) are rewritten to it. The funding gate (§9) is B25's.
 
 ## 1. Product summary
 
@@ -17,7 +17,7 @@
 | Channel        | Telebirr mini-app (H5). **Login with a phone number and an SMS code** (ADR-018: permanent, production too); telebirr login and payments come in phase 2. SMS and telebirr push for notifications only. | Standalone web + OTP + React Native (PRD v1); SMS/VAS channel (Ethio Telecom proposal); telebirr-only login (PRD v2.0 draft) |
 | Joining        | Free registration before the auction starts; registration closes at start.                                                                       | Paid participation fee (proposal)                                                      |
 | Bid fee        | **Gentle rising ladder**, 10 bids max per user per auction. Default ETB 2, 3, 5, 8, 10, 15, 20, 25, 30, 40 (**max ETB 158 per auction**).        | Flat ETB 5 (PRD v1); ETB 1 → 3,000 (demo); 1 → 1,280 doubling (proposal)               |
-| Clock          | **Step-down timer**: each bid resets the clock; the reset length shrinks in phases (5:00 → 3:00 → 1:00 → 0:30).                                  | 10-second reset (PRD v1, demo); undefined step-down (proposal)                         |
+| Clock          | **Step-down timer**: each bid resets the clock; the reset length shrinks in phases (5:00 → 3:00 → 1:00 → 0:30 → 0:10 "Last call"). No safety stop. | 10-second reset (PRD v1, demo); undefined step-down (proposal)                         |
 | Winner         | Last valid bidder wins the product **free**. No final price.                                                                                     | Winner pays final price (PRD v1)                                                       |
 | Price counter  | Removed. The screen shows *bids placed*, not an "auction price", because nobody pays a price.                                                    | ETB 1 increment per bid                                                                |
 | Double bid     | Removed from v1.                                                                                                                                 | PRD v1                                                                                 |
@@ -105,7 +105,7 @@ Auto-bidding, double bid, multi-winner auctions, user-to-user transfers, cash-ou
 
 4.  **When the clock hits zero, the last bidder wins the product, free.**
 
-5.  The clock gets shorter as the drop goes on: 5 min → 3 min → 1 min → 30 sec.
+5.  The clock gets shorter as the drop goes on: 5 min → 3 min → 1 min → 30 sec → 10 sec ("Last call").
 
 6.  Bid fees are not refunded, but if a drop is cancelled, everyone gets every birr back.
 
@@ -139,7 +139,8 @@ The clock **starts at 5:00** at the scheduled time. Every valid bid **resets** t
 | 1 · Warm-up | 0–20 min         | 5:00         | 🟢 Warm-up    |
 | 2 · Heating | 20–35 min        | 3:00         | 🟡 Heating up |
 | 3 · Hot     | 35–45 min        | 1:00         | 🟠 Hot        |
-| 4 · Final   | 45 min +         | 0:30         | 🔴 Final      |
+| 4 · Final   | 45–60 min        | 0:30         | 🔴 Final      |
+| 5 · Last call | 60 min +       | 0:10         | 🔴 Last call  |
 
 - Phase boundaries are configurable per drop but published before registration.
 
@@ -147,11 +148,11 @@ The clock **starts at 5:00** at the scheduled time. Every valid bid **resets** t
 
 - The app announces the next phase 60 seconds ahead ("Final phase in 1:00, the clock will drop to 30 sec").
 
-- **Safety stop:** a drop cannot run longer than 3 hours (configurable, published). If it reaches the safety stop, the current leader wins.
+- **No safety stop** (ADR-020, 27 Nov 2026): a drop has no maximum length. Admins can still pause or cancel it (two approvals).
 
 - Because every user has at most 10 bids, every drop is guaranteed to end.
 
-- 30 seconds is the minimum reset, so a user on a slow 3G connection still has a fair chance.
+- 10 seconds is the minimum reset ("Last call"), not less, so a bid sent on a slow 3G connection still arrives in time.
 
 ### 4.4 Bid validity
 
@@ -416,7 +417,7 @@ The purpose is to give everyone a genuine way to take part without paying. UK pr
 | Module               | Must do                                                                                                                                                                                                                   |
 |----------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Products**         | Create and edit products, photos, specs, condition, warranty, supplier, acquisition cost, stock, and reference price **with evidence** (3 retailer quotes and dates).                                                     |
-| **Drop scheduler**   | Pick a product, start time, ladder, timer phases, safety stop and registration window. The system calculates the break-even number of bidders (§9) and **blocks scheduling** if the ladder breaks the guardrails in §4.2. |
+| **Drop scheduler**   | Pick a product, start time, ladder, timer phases and registration window (no safety stop: ADR-020). The system calculates the break-even number of bidders (§9) and **blocks scheduling** if the ladder breaks the guardrails in §4.2. |
 | **Live monitor**     | Real-time bids/sec, connected users, latency p95, rejected-bid rate, leader, phase and clock. **Pause** (with a reason, two people) and **cancel** (with a reason, two people, automatic refunds).                        |
 | **Winner desk**      | KYC match, delivery or pickup booking, proof of delivery with photo, and a 14-day claim timer.                                                                                                                            |
 | **Wallet & refunds** | Ledger viewer, finance cases, dispute cases, manual adjustments (reason + second approver, never above ETB 1,000).                                                                                                         |

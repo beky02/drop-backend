@@ -11,7 +11,7 @@ read `paused_total_ms`.
 - `app/core/clock.py`, `contracts/golden/clock_cases.csv` and the WS `snapshot`/`resumed.pausedTotalMs`
   all use ms.
 - Whole seconds would shift phase boundaries and the hard stop by up to 1 s per pause, and couldn't fill
-  `pausedTotalMs` exactly.
+  `pausedTotalMs` exactly. (The hard stop is gone since B26a, ADR-020; the phase boundaries keep the reason.)
 
 ## Consequences
 - B03 creates the column as above. B07's pause/resume writes it; B08 sends it as-is.
