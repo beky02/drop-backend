@@ -21,7 +21,8 @@ Admin create and the drop views follow ADR-020: no `maxDurationS`, and every pha
 - `DropDetail.maxDurationS` and the admin views: always null. `drops.max_duration_s` stays as B26a left it
   (`NOT NULL DEFAULT 10800`, unused): inserts take the default, so no migration is expected.
 - The rule's code `RESET_BELOW_30S` (`errors[].type` `guardrail.reset_below_30s`) renamed for the 10 s minimum, in
-  the same patch as V14.
+  the same patch as V14; the 422 messages that still name "the safety stop" (`drops/service.py`'s
+  `MAX_DURATION_OUT_OF_RANGE`, `PHASE_AFTER_SAFETY_STOP`) go with the field (B26a contract-keeper NIT).
 - `tools/seed.py`: phases with kinds, no `maxDurationS`.
 - Contract 0.13.x patch: the B26b marks and `x-pending` entries go.
 

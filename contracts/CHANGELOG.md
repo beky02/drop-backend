@@ -1,36 +1,49 @@
 # Contract changelog
 
-## 0.13.10 — 2026-11-27
+## 0.13.11 — 2026-11-27
 Patch bump. B26a, part 1 of B26's split (27 Nov 2026, the owner's standing approval): **no hard stop, and "Last
 call"** in the clock, as 0.13.0 described them (ADR-020, O4/O18). A drop has no maximum length: a bid sets
 `max(current, now + reset)` and a resume `now + max(time left, reset)`, uncapped; the shortest reset is 10 s and the
 default phases end in Last call (LAST 0:10 from 60 min). Every drop still ends: each player has at most `maxBids`
 bids. **Three golden CSVs are regenerated** (the owner, 27 Nov 2026: "Yes A"). No operation, `ErrorCode` or schema
-shape changes. **Frontend:** sync 0.13.10 in V5a's PR:
+shape changes. **Frontend:** sync 0.13.11 in V5a's PR (drop-frontend's **F37**, which waits for this half of B26;
+`Phase.kind` and `maxDurationS: null` are B26b's):
+- **A sync that must stop before this patch** (F23b's, to 0.13.10) takes drop-backend at `b35ab73` (0.13.10, main
+  before B26a's merge): `CONTRACTS_SRC` at a checkout of that commit. Otherwise ship that sync and F37 as one PR:
+  syncing 0.13.11 fails `core-ts`' and the mocks' golden tests until F37's changes are in.
 - **golden:** `clock_cases.csv`, `phase_cases.csv` and `resume_cases.csv` (from `tools/gen_golden.py`): no hard
   stop, five default phases `[(0,300),(1200,180),(2100,60),(2700,30),(3600,10)]`. Columns are unchanged; the
-  header comments no longer carry `max_duration_s=` (and `phase_cases.csv` now declares `phases=`). Rows
-  `hard_stop_caps`, `hard_stop_with_pause`, `capped_at_hard_stop` and `capped_after_earlier_pauses` are gone;
-  `final_late` moved to 59:59.999; new rows cover Last call and runs past the old 3 h stop. `core-ts` drops
-  `hardStop()` and the `min(…)` in the same PR, or `pnpm check` fails;
-- **`hash_chain_cases.csv` and `daily_root_cases.csv` are unchanged:** their drop keeps its four phases
-  `[(0,300),(1200,180),(2100,60),(2700,30)]`. Pin those in the hash-chain test, not the defaults (now five);
+  header comments no longer carry `max_duration_s=` (and `phase_cases.csv` now declares `phases=` before its old
+  text). Rows: **clock 11 → 15, phase 9 → 11, resume 8 → 10**. `hard_stop_caps`, `hard_stop_with_pause`,
+  `capped_at_hard_stop` and `capped_after_earlier_pauses` are gone; `final_late` moved to 59:59.999; new rows cover
+  Last call and runs past the old 3 h stop; `phase_cases.csv`'s `10000000` row now expects phase 4, 10 s (was
+  3, 30 s). `core-ts` drops `hardStop()` (its export too) and the `min(…)`; tests that parse `max_duration_s=` from
+  a header, pin four phases or the old `phase_cases.csv` comment, or count rows need the new values; a mocks
+  fixture that builds phases from `clock_cases.csv`'s header and appends LAST gets five phases already (and no
+  `max_duration_s`);
+- **`hash_chain_cases.csv` and `daily_root_cases.csv` are unchanged:** their drop keeps the four phases it was
+  hashed with, `[(0,300),(1200,180),(2100,60),(2700,30)]` (`contracts/README.md`), not today's five defaults: pin
+  those if a test reads it;
 - the generated marks table (`implemented.gen.ts`) loses the three B26 `x-pending` entries below, and the other B26
   marks become **B26b**.
 
 - **Frontend (mini-app):**
-  - The countdown never stops at 3 h of live time, and `nextPhaseAt` / `phase.soon` can point past it.
-  - `resetS` can be 10–29 s (Last call); `GET /config` `defaultDrop.phases` has five, the last LAST.
-  - `Phase.kind` is still B26b's: a drop's phases come without it until then.
+  - Nothing caps the countdown at 3 h of live time: read `deadlineAt` as sent (the live client already does).
+  - A reset can be under 30 s in any phase (10 s minimum); `GET /config` `defaultDrop.phases` has five, the last
+    LAST. Don't infer Last call from a short reset or from index 4: `kind` comes with B26b.
 - **Frontend (admin):** admin create takes resets down to 10 s. 9 s → 422 `guardrail.reset_below_30s` ("a reset must be
-  at least 10 s"; the type keeps its old name until B26b renames it with V14). `maxDurationS` is still required
-  and stored, but nothing enforces it: a drop runs past it. Resume's deadline is never capped.
+  at least 10 s"; the type keeps its old name until B26b renames it with V14). `maxDurationS` is still required and
+  range-checked (every `fromS` below it), but the clock ignores it: a drop runs past it. Resume's deadline is never
+  capped.
 - **Server (no client change):** migration 0016 drops `drops`' hard-stop CHECK (no replacement guard: pause and
   cancel, and B12a's drop-length alert before the pilot); `max_duration_s` stays, unused.
 - Unchanged: every money, bid and join rule; the ladder; the genesis hash (`kind` is never hashed).
 
-**Deploy order:** the migration, then the server. Pair it with drop-frontend's V5a: a client that still clamps at the
-old stop shows 0:00 at 3 h of live time while the drop runs on.
+**Deploy order:** the migration, then the server. No `minAppBuild` bump: no deployed client clamps the deadline (the
+live client shows the server's `deadlineAt`; only the practice sim runs the clock maths), so the pairing with F37 is
+for the golden sync, not the runtime. **Don't roll the server back below 0.13.11 while a drop that ran past its old
+stop (`startedAt + pausedTotalMs + maxDurationS`) is LIVE or PAUSED:** the older server refuses every bid and resume
+on it (a 500) until it ends; cancel it first.
 
 **Contract requests answered:** none.
 
@@ -40,7 +53,80 @@ safety stop: the deadline isn't capped). No B26 mark is left.
 
 **Marks moved to B26b** (`python -m tools.contract_marks`):
 - **B26b**: `Phase.kind`, `WS phase.kind`
-- **B26b** (changes later): `DropDetail.maxDurationS` (always null); `AdminDropCreate` (phases take a kind (1–5 phases, the last FINAL or LAST)); `AdminDropCreate.maxDurationS` (removed: admin create refuses maxDurationS)
+- **B26b** (changes later): `DropDetail.maxDurationS` (always null); `AdminDropCreate` (phases take a kind (1–5 phases, the last FINAL or LAST); fromS and resetS get upper caps); `AdminDropCreate.maxDurationS` (removed: admin create refuses maxDurationS)
+
+## 0.13.10 — 2026-11-27
+Patch bump. B23a, part a of B23's split (the project-lead's split, the owner's standing approval, 27 Nov 2026):
+**the Winners tab's list** (`GET /winners`) is served, as 0.13.0 described it, with a `503` it lacked (the
+operation answered 404 until now, so no client relied on its responses). `Winner` keeps its 14 required fields;
+its descriptions now say how each is read, and `code` gains `DropSummary.code`'s pattern. `deliveryPhotoUrl` is
+always null until B23c. No `ErrorCode`, golden CSV or WS change. **Frontend:** sync 0.13.10:
+- the generated marks table (`implemented.gen.ts`) loses `GET /winners` and `Winner`, gains
+  `Winner.deliveryPhotoUrl` (pending B23c), and retags every other B23 mark to its part (below). Four tests pin
+  what changes:
+  - `packages/api/src/implemented.test.ts` uses `GET /winners` / `"B23"` as its marked-operation case: take another
+    marked operation (e.g. `PUT /awards/{dropId}/photo-consent`, `"B23c"`, or `GET /me/drops`, `"B22"`);
+  - `scripts/sync-contracts.test.mjs` pins `"GET /winners": "B23"` in `tables.operations`: the same;
+  - `packages/api/src/mocks/areas/winners/operations.ts` declares errors `{422, 429}`: add `503: ["INTERNAL"]`, or
+    `mocks/contract.test.ts`'s "exactly the ones the contract declares" fails;
+  - `e2e/live-backend.smoke.ts` (F26a) expects the "Recent winners" region hidden against drop-backend: against a
+    0.13.10 server with a won drop it shows;
+- the winners mock (`mocks/areas/winners/handlers.ts`) should match a code **exactly**, read leniently (as
+  `GET /drops/by-code/{code}`: `dr-7k2q9`, `7K2Q9`; today it matches any part of a code), trim `q`, and serve the
+  422s and the 503 below and `deliveryPhotoUrl: null`.
+
+**Retires** (once the server answers 0.13.10): the live-mode hiding of the winners sections (Home's "Recent
+winners", the smoke test above): `GET /winners` answers. (F04a's strip from `GET /drops?status=results` is already
+gone: F26a's Home reads `GET /winners`.)
+
+**Deploy order:** the server and the public ingress first. The reference ingress is deny-by-default (ADR-017):
+0.13.10's template routes `/v1/winners` (with the public log reads' per-address limit); an older ingress answers
+its own 404, as an older server does. Home's strip hides on a failed read; F31's Winners tab should treat a 404 as
+"not yet".
+
+- **Frontend (mini-app):**
+  - **`GET /winners?cursor&q=`** (public: an Authorization header is ignored, even one that doesn't verify): drops
+    won (AWARDED, FULFILLED, FORFEITED), newest `closedAt` first, ties by `dropId` descending, pages of 20. Pass
+    `nextCursor` back as `cursor` with the same `q`; null on the last page. A cursor is opaque: send it as given.
+  - **`q`** (1–60 characters, trimmed; omit it rather than send an empty one): the product name (case-insensitive,
+    any part of it; `%` and `_` match themselves) or the drop's code exactly, read as `GET /drops/by-code/{code}`
+    reads it (`dr-7k2q9` and `7K2Q9` find `DR-7K2Q9`; part of a code finds nothing). It never searches a phone
+    number or anything else about the winner (O23): label the box "product or code", and a phone-shaped query
+    need not be sent (it finds nothing).
+  - **`Winner`** reads as the drop's result (`GET /drops/{dropId}/result`): the same `code`, `closedAt`,
+    `winnerHandle` (hashed with the winning bid: a later rename doesn't change it, where `DropSummary.winnerHandle`
+    shows the current handle), `winnerBidsUsed`, `winnerSpentSantim` (entry fee + bid fees, before any refund) and
+    `winnerPhoneMask` (only if the winner opted in, their current choice). The product's `productName`, `image`,
+    `imageSmall` / `imageMedium` (**null** when the catalogue has none, where `Product` and `DropSummary.product`
+    leave them out: BACKLOG's B19a NIT 5, said rather than aligned), `referencePriceSantim` and `category`, as
+    `GET /drops/{dropId}` sends them.
+  - **`deliveryPhotoUrl`** is always null until B23c (the photo and the winner's consent).
+  - **422 `VALIDATION`** (with `errors[].loc` naming the parameter) for a malformed `cursor`, and for a `q` longer
+    than 60 characters, empty after trimming, or holding a control or format character. **503** (`Busy`,
+    `Retry-After: 1`) when the server's winners reads are at their cap or a read took too long: retry. **429** at
+    the ingress: the public log reads' per-address limit now counts `GET /winners` too.
+  - No delivery status on `Winner` (request 022 stays proposed: it publishes a winner's delivery state, a product
+    call for the owner when a task needs it).
+- **Frontend (admin):** nothing changes.
+- **Server and ingress (no client change):** the reference ingress routes `GET /v1/winners` (per-address log-read
+  limit, its error log at `emerg`: `?q=` is free text); the logs' and Sentry's redaction treats a `q=` value as
+  secret.
+- Unchanged: every money, bid and join rule; every other operation.
+
+**Contract requests answered:** 011, part (the list; the photo consent is B23c's). After the split: 013 (the share
+page) is B23e's, 017's receipts (`MyDropState.bids`; 0.13.9 said "B23's") are B23b's, 022 stays proposed.
+
+**Marks removed** (B23a): `GET /winners`, `Winner`.
+
+**Marks added** (B23a):
+- **B23c** (changes later): `Winner.deliveryPhotoUrl` (set while the winner consents (PUT /awards/{dropId}/photo-consent))
+
+**Marks moved to B23b–B23e** (`python -m tools.contract_marks`; no mark names B23 any more):
+- **B23b**: `MyDropState.bids`, `MyBidReceipt`
+- **B23c**: `PUT /awards/{dropId}/photo-consent`, `PATCH /admin/claims/{dropId} body.publicPhotoUrl`, `Claim.showDeliveryPhoto`
+- **B23d**: `POST /awards/{dropId}/claim body.recipientName`, `ErrorCode NAME_REQUIRED`, `ErrorCode NAME_LOCKED`, `Claim.nameEditable`, `Claim.detailsEditable`, `Claim.confirmedAt`
+- **B23d** (changes later): `POST /awards/{dropId}/claim` (the recipient's name typed at the claim for phone accounts)
+- **B23e** (changes later): `GET /drops/{dropId}/share 200` (url is the share page, https://<shareHost>/d/DR-XXXXX with no query (no sharer id)); `Config.links.shareHost` (the share page is served)
 
 ## 0.13.9 — 2026-11-27
 Patch bump. B19b, part 2 of B19's split (the owner, 27 Nov 2026): **the result's V2 fields and the bid log's order**

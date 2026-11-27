@@ -24,22 +24,22 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 27 Nov 2026, main `e96ebc5` (contract 0.13.8, migration head 0015). M1 left: B16b (the sender ID). M2:
-B19b → B23; B26a → B20 → B21, B22, B25.
+Updated 27 Nov 2026, main `9ec9ae5` (contract 0.13.9, migration head 0015). M1 left: B16b (the sender ID). M2:
+B23 (split); B26a → B20 → B21, B22, B25; B26b.
 
-- **In flight:** none.
-- **Next:** [B19b](B19b/spec.md) — results (`endedAt`, the winning bid, the winner's spend) and the bid log's order
-  (M, ~2 h + gates: two operations, `public_log`, `drops/service.py`, no migration). Your order; blocks B23.
-- **Then:** [B20](B20/spec.md) — join while live, once B26a merges (blocks B21, B22, B25); [B23](B23/spec.md) —
-  winners and the share page, after B19b; B26b (admin create without `maxDurationS`) after B19b, with V14.
-- **Alongside, own session:** B26a — no hard stop, "Last call", migration 0016 (0001's CHECK), golden (M, ~2 h +
-  gates, a worktree): no code shared with B19b; contract version and CHANGELOG chain (B19b 0.13.9 first).
-- **Your asks:** delete `.env`'s two empty key-path lines (after one `make dev`: B27's §3 row); split B26 into
-  B26a/B26b; at B26a's gate, the golden diff (3 CSVs) and dropping `drops`' hard-stop CHECK.
-- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..8ba1971`, B16's, B16/B16c/B16a/B18a/B19a perf,
+- **In flight:** B26a — plan gate, own worktree (0.13.10, migration 0016): waits for you on the golden diff and the
+  dropped hard-stop CHECK.
+- **Next:** [B23](B23/spec.md) part a (B23a, proposed) — `GET /winners`, no photo or delivery status (M, ~1.5–2 h
+  + gates, assumed). Your order; B19b is merged. Beside B26a: `public_log` only, contract 0.13.11 after B26a's.
+- **Then:** [B20](B20/spec.md) — join while live, once B26a merges (blocks B21, B22, B25); B23's next parts
+  (`MyDropState.bids`: bid path, perf; the photo; the claim's name; the share page); B26b with V14.
+- **Alongside, own session:** none (B26a and B23a are the two sessions).
+- **Your asks:** at B26a's gate, the golden diff (3 CSVs) and dropping `drops`' hard-stop CHECK; delete `.env`'s two
+  empty key-path lines (main's `make check` is red until then); B23's split at its gate, and request 022 in or later.
+- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..9ec9ae5`, B16's, B16/B16c/B16a/B18a/B19a perf,
   a full `make verify`, rule 11; staging: B19a's deploy; pilot: B18 A/B, B21 knee; launch: handles; B12.
-- **Waiting on others:** drop-frontend's V5a sync of B26a's golden patch → B26a's merge; V14 → B26b, B25;
-  AfroMessage sender ID → B16b; requests 021, 022 (proposed) → B22, B23.
+- **Waiting on others:** drop-frontend's V5a sync of B26a's golden patch → B26a's merge; its 0.13.9 sync (told 27
+  Nov 2026); V14 → B26b, B25; AfroMessage sender ID → B16b; requests 021, 022 (proposed) → B22, B23.
 
 ## Parked
 

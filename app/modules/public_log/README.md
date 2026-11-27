@@ -1,7 +1,8 @@
 # modules/public_log
 
-The public bid log, the drop result and the daily roots (TDD §7.4, §8.1). **Task:** B11, B19b (the result's V2
-fields, the log newest first; contract 0.13.9) · **Status:** done.
+The public bid log, the drop result, the winners list and the daily roots (TDD §7.4, §8.1). **Task:** B11, B19b
+(the result's V2 fields, the log newest first; contract 0.13.9), B23a (`GET /winners`; contract 0.13.10) ·
+**Status:** done.
 Import `app.modules.public_log.interface` only. Owns `daily_roots` and `daily_root_drops` (migration 0012,
 append-only); reads `drops`, `bids`, `awards`, `registrations`, `audit_log` the way `modules/invariants` does (plan
 D5): never written, always inside the caller's REPEATABLE READ snapshot.
@@ -12,6 +13,7 @@ D5): never written, always inside the caller's REPEATABLE READ snapshot.
 | `GET /public/drops/{dropId}/log.csv` | `seq,handle,bid_number,accepted_at,prev_hash,hash`, row 0 the genesis (`0,,,,,<hash_0>`), CRLF (plan D3, the golden file's layout). Header only before the start. |
 | `GET /drops/{dropId}/result` | `DropResult` for AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED; 409 `INVALID_STATE` otherwise (D4). `finalHash` = `last_bid_hash` or the genesis. B19b: `code`; `endedAt` by the daily roots' rule (`closed_at`, or the first `drop.cancelled` audit time for a drop cancelled with a chain, else null); `winningBid` (the award's bid: seq, the hashed handle, `acceptedAt`); `bidderCount` (distinct `bids.user_id`); `winnerBidsUsed` and `winnerSpentSantim` from the winner's registration (entry fee + `spent_santim`, as their `mine`); `winnerPhoneMask` read now through `users.public_identities` (opt-in, current choice). Optional session: `mine` (any registration status) and `refundedSantim` (`wallet.drop_refunds`, CANCELLED / POSTPONED). Not capped: the drop, the award joined with its bid and the winner's registration, the bidder count (only with bids), the cancel time (only for a drop cancelled after its start), the winner's identity, then the caller's own rows. |
 | `GET /public/hash/daily/{date}` | The stored root of an Addis day; 404 until published; `YYYY-MM-DD` only (422). |
+| `GET /winners?cursor&q=` | B23a: `Winner` items, pages of 20: drops won (AWARDED, FULFILLED, FORFEITED: O23), newest `closed_at` first, ties by id descending; one of four fixed statements (`repo._WINNERS`: with or without the cursor, with or without `q`) joining the product, the award, its bid and the winner's registration (an award without one is left out: the invariants report it). `winnerHandle` = the handle hashed with the winning bid (= the result's); `winnerBidsUsed` / `winnerSpentSantim` = the registration's, as the result reads them (gross, before any refund); `winnerPhoneMask` through `users.public_identities` (current opt-in); `deliveryPhotoUrl` null until B23c. The cursor is base64url JSON `{c: closed_at ms, i: id}`, not bound to `q`. `q` (trimmed, 1–60, no control character) = the product name (ILIKE, `\ % _` escaped) or the exact code (`core.drop_codes.parse`); it reads no `users` column (no search by phone). Bad cursor or `q` → 422 before a connection. Public (no auth dependency); under the log reads' cap (`PUBLIC_LOG_MAX_IN_FLIGHT`, 503). No index serves the order yet (fine at demo scale). |
 
 **Publishing** (`publish_daily_roots(engine, *, alert, max_days, now)`, the worker's job every 5 minutes):
 - The next day is the day after the last published one, or the Addis day of the first drop that ended.

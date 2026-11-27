@@ -100,10 +100,11 @@ MSISDN_RE: Final = re.compile(
     r"(?<![0-9A-Za-z])(?:(?:\+|00)?251[ .-]?(?:\(0\)[ .-]?)?|0)[79](?:[ .-]?[0-9]){8}(?![0-9A-Za-z])"
 )
 # `name=value` at the start of a query string or after ?, & or ;, where the name mentions a secret
-# (or is exactly `code`, the usual OAuth auth-code parameter).
+# (or is exactly `code`, the usual OAuth auth-code parameter, or exactly `q`: a search box's free text,
+# where people type phone numbers in any spelling the phone pattern may miss: B23a security review MINOR 3).
 _QUERY_SECRET: Final = re.compile(
     r"(?i)((?:^|[?&;])(?:[a-z0-9_.-]*(?:token|ticket|secret|password|jwt|msisdn|phone"
-    r"|auth_?code|api_?key|private_?key|access_?key)[a-z0-9_.-]*|code)=)[^&#\s\"'<>]*"
+    r"|auth_?code|api_?key|private_?key|access_?key)[a-z0-9_.-]*|code|q)=)[^&#\s\"'<>]*"
 )
 
 

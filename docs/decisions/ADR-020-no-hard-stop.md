@@ -84,7 +84,7 @@ B26 was split at its plan gate (the owner's standing approval): **B26a** built t
   replacement guard** (the owner, 27 Nov 2026: "Yes A"): the code keeps "a deadline never moves earlier", B12c's
   optional trigger stays optional. `drops.max_duration_s` stays `NOT NULL DEFAULT 10800`, stored and unused (a
   column comment); B26b serves it as null.
-- Golden: `clock_cases.csv`, `phase_cases.csv` and `resume_cases.csv` regenerated (contract 0.13.10); the hash
+- Golden: `clock_cases.csv`, `phase_cases.csv` and `resume_cases.csv` regenerated (contract 0.13.11); the hash
   cases keep their four phases, so `hash_chain_cases.csv` and `daily_root_cases.csv` are unchanged (Decision 2).
 - PRD §1.1, §4.1 rule 5, §4.3 and §8, and TDD §3.2, §4, §5.1 and §5.3 now say this; ADR-008's decision stands
   (its "Why" mentions the hard stop it no longer has).

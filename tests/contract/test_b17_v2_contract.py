@@ -105,7 +105,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here((*S, "ProductCategory")),  # B19a (0.13.7)
     ],
     "C14": [
-        _new(_prop("Phase", "kind"), "B26b"),  # B26's split (0.13.10): B26a built the clock, B26b the kinds
+        _new(_prop("Phase", "kind"), "B26b"),  # B26's split (0.13.11): B26a built the clock, B26b the kinds
         _new(_ws("phase", "kind"), "B26b", "ws"),
         _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26b"),
         _pending((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt"), "B20"),
@@ -122,7 +122,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_prop("AdminDropRow", "postponedFromStartAt"), "B25"),
     ],
     "C16": [
-        _pending((*S, "AdminDropCreate"), "B26b"),  # B26a (0.13.10) built the 10 s minimum
+        _pending((*S, "AdminDropCreate"), "B26b"),  # B26a (0.13.11) built the 10 s minimum
         _pending(_prop("AdminDropCreate", "maxDurationS"), "B26b"),
         _pending(_prop("AdminDropCreate", "minRegistrations"), "B25"),
     ],
@@ -162,9 +162,9 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _pending(_op(BIDS, "get"), "B21"),
     ],
     "C30": [
-        _new(_prop("MyDropState", "bids"), "B23"),
+        _new(_prop("MyDropState", "bids"), "B23b"),  # retagged by B23a (0.13.10), B23's split
         _new(_prop("MyDropState", "maxBids"), "B20"),
-        _new((*S, "MyBidReceipt"), "B23"),
+        _new((*S, "MyBidReceipt"), "B23b"),
     ],
     "C31": [
         _here(_prop("DropResult", f))  # built by B19b (0.13.9)
@@ -178,7 +178,11 @@ ITEMS: Final[dict[str, list[Check]]] = {
             "winnerPhoneMask",
         )
     ],
-    "C32": [_new(_op("/winners", "get"), "B23"), _new((*S, "Winner"), "B23")],
+    "C32": [  # built by B23a (0.13.10); the photo is B23c's
+        _here(_op("/winners", "get")),
+        _here((*S, "Winner")),
+        _pending(_prop("Winner", "deliveryPhotoUrl"), "B23c"),
+    ],
     "C33": [
         _new(
             _op(
@@ -191,15 +195,15 @@ ITEMS: Final[dict[str, list[Check]]] = {
                 "properties",
                 "recipientName",
             ),
-            "B23",
+            "B23d",
         ),
-        *_codes("B23", "NAME_REQUIRED", "NAME_LOCKED"),
+        *_codes("B23d", "NAME_REQUIRED", "NAME_LOCKED"),
         *[
-            _new(_prop("Claim", f), "B23")
+            _new(_prop("Claim", f), "B23c" if f == "showDeliveryPhoto" else "B23d")
             for f in ("nameEditable", "detailsEditable", "confirmedAt", "showDeliveryPhoto")
         ],
     ],
-    "C34": [_new(_op("/awards/{dropId}/photo-consent", "put"), "B23")],
+    "C34": [_new(_op("/awards/{dropId}/photo-consent", "put"), "B23c")],
     "C35": [
         _new(
             _op(
@@ -212,13 +216,13 @@ ITEMS: Final[dict[str, list[Check]]] = {
                 "properties",
                 "publicPhotoUrl",
             ),
-            "B23",
+            "B23c",
         )
     ],
     "C36": [
         _pending(
             _op("/drops/{dropId}/share", "get", "responses", "200", "content", "application/json", "schema"),
-            "B23",
+            "B23e",
         )
     ],
     "C37": [
@@ -431,7 +435,7 @@ def test_no_b19b_mark_left() -> None:
 
 
 def test_no_b26_mark_left() -> None:
-    """B26a (0.13.10) built the clock without a hard stop and Last call in the defaults, and retagged the
+    """B26a (0.13.11) built the clock without a hard stop and Last call in the defaults, and retagged the
     kinds and admin create's changes B26b: no mark names B26."""
     assert "B26" not in {mark.task for mark in all_marks()}
 
@@ -441,6 +445,12 @@ def test_b19b_result_fields_required(contract_full: Doc) -> None:
     result = _find(contract_full, (*S, "DropResult"))
     assert set(result["required"]) == set(result["properties"])
     assert result["additionalProperties"] is False
+
+
+def test_no_b23_mark_left() -> None:
+    """B23a (0.13.10) built `GET /winners` and retagged the rest of B23 to its parts (B23b–B23e, the split):
+    no mark names B23."""
+    assert "B23" not in {mark.task for mark in all_marks()}
 
 
 def _changelog() -> str:

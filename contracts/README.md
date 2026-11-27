@@ -19,8 +19,8 @@ Owned by **drop-backend**. Copied into **drop-frontend** by `pnpm contract:sync`
 - **Log CSV** (`GET /public/drops/{dropId}/log.csv`): header `seq,handle,bid_number,accepted_at,prev_hash,hash`;
   row 0 is the genesis (`0,,,,,<hash_0>`), then one row per bid. `golden/hash_chain_cases.csv` has the same
   columns (its last one is called `expected_hash`) after a `#` line that names its `drop_id` and `start_at`; its
-  ladder and phases are the defaults: `200,300,500,800,1000,1500,2000,2500,3000,4000` and
-  `[[0,300],[1200,180],[2100,60],[2700,30]]`.
+  ladder is the default, `200,300,500,800,1000,1500,2000,2500,3000,4000`, and its phases are the four it was
+  hashed with, `[[0,300],[1200,180],[2100,60],[2700,30]]` (not today's five defaults: B26a added Last call).
 - **Final hash** of a drop: the last row's `hash` (the genesis hash when nobody bid).
 - **Daily root** (`GET /public/hash/daily/{date}`): over the drops that **ended** that Africa/Addis_Ababa day and
   have a chain (closed by `closedAt`, or cancelled after the start by the time of the cancel):
