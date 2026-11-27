@@ -186,7 +186,7 @@ async def test_seed_products_carry_the_catalogue(app_engine: AsyncEngine, paid_f
         rows = await conn.execute(
             text("SELECT id, code FROM drops WHERE id = ANY(:i)"), {"i": list(summary.drops.values())}
         )
-        codes: dict[uuid.UUID, str] = dict(rows.tuples().all())
+        codes: dict[uuid.UUID, str] = {row.id: row.code for row in rows}
     assert [p[0] for p in products] == ["PHONE", "TV"]
     assert all(str(p[1]).endswith("-160.webp") and str(p[2]).endswith("-720.webp") for p in products)
     assert summary.codes == {name: codes[d] for name, d in summary.drops.items()}
@@ -250,7 +250,7 @@ def test_upgrade_refuses_while_a_drop_runs(db_urls: DbUrls, status: str) -> None
     try:
         _admin(db_urls, _PRODUCT)
         _admin(db_urls, _DROPS)
-        _admin(db_urls, f"UPDATE drops SET status = '{status}' WHERE id = (SELECT min(id) FROM drops)")
+        _admin(db_urls, f"UPDATE drops SET status = '{status}' WHERE id = (SELECT id FROM drops LIMIT 1)")
         with pytest.raises(Exception, match="apply 0015 between drops"):
             command.upgrade(cfg, CODES)
         assert _admin(db_urls, "SELECT version_num FROM alembic_version") == [(BEFORE,)]

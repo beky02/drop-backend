@@ -325,7 +325,7 @@ async def seed(engine: AsyncEngine, *, env: str) -> SeedSummary:
         summary.drops = {"scheduled": scheduled, "live": live, "awarded": awarded}
         ids = list(summary.drops.values())
         rows = await conn.execute(text("SELECT id, code FROM drops WHERE id = ANY(:ids)"), {"ids": ids})
-        codes: dict[uuid.UUID, str] = dict(rows.tuples())
+        codes: dict[uuid.UUID, str] = {row.id: row.code for row in rows}
         summary.codes = {name: codes[drop_id] for name, drop_id in summary.drops.items()}
         summary.bids = 9
         return summary

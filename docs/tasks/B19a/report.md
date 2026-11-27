@@ -63,8 +63,14 @@ The tests for each criterion are in `plan.md` §2. What ran (no slow test ran bu
   `products`, B13d D2), and all 18 perf tests (0015 on bid-transaction tables; `api.py`).
 - **`make gate` and `make perf AB=main`: not run, owed at the owner's word** ("We will make any make runs, let
   move to other processes", 27 Nov 2026, relayed by /pm: no long `make` runs). See "Board changes for the merge".
-- **The migration's own test file** (`tests/integration/test_b19_migration.py`, at /pm's allowance): (pending
-  B16d's reply)
+- **The migration's own test file** (`tests/integration/test_b19_migration.py`, at /pm's allowance, after B16d's
+  "ended"): **46 passed** on the fix commit. Its first run found two bugs, both fixed: `tools/seed.py` built the
+  codes with `dict(result.tuples())`, which SQLAlchemy 2.1 reads as a mapping (`make seed` would have crashed),
+  and the live-drop guard's test used `min(uuid)`, which Postgres lacks. So 0015's upgrade, backfill (900 drops),
+  CHECKs, frozen code, function grants, the live-drop refusal and the downgrade ran on a real Postgres 16.
+- **Not run:** the other new and changed slow files (`test_drops_api.py`, `test_admin_drops_api.py`,
+  `test_b19a_responses_match_contract.py`, `test_b05_responses_match_contract.py`, `test_migrations.py`,
+  `tests/ingress/test_ingress.py`); they are in the owed `make gate`.
 
 ## Reviews
 Run before the gate, on `6c5ba1e`–`771382f` (read-only; no slow test run during them).
