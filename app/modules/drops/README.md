@@ -1,17 +1,26 @@
 # modules/drops
 
 Owns `drops` and `products`. Public drop list and detail, share links, admin create (guardrails) and publish,
-and the drop locks join/leave take. **Task:** B05 · **Status:** done. Import `app.modules.drops.interface` only.
+and the drop locks join/leave take. **Task:** B05, B19a (codes and the catalogue) · **Status:** done. Import
+`app.modules.drops.interface` only.
 
 | Route | What |
 |---|---|
 | `GET /drops?status=live\|upcoming\|results&cursor=` | Pages of 20 (keyset on `start_at, id`; opaque cursor tied to the status). live = LIVE, PAUSED; upcoming = SCHEDULED (soonest first); results = every final status, POSTPONED included since B07 (newest first). Optional bearer → `isRegistered`; a bad token → 401. |
+| `GET /drops/by-code/{code}` | B19a: as `GET /drops/{dropId}`, found by the drop's code (`core.drop_codes.parse`: any case, with or without `DR-`, O → 0, I/L → 1). A DRAFT's code, an unknown one and anything that isn't a code → 404 (never 422). Declared before every `/drops/{dropId}/…` route: `share` is a code (DR-SHARE). |
 | `GET /drops/{dropId}` | `DropDetail`: product, ladder, phases, `maxSpendSantim` (`core.fees.max_spend`), `registrationOpensAt`, `registrationClosesAt` (= start). DRAFT and unknown → 404. |
-| `GET /drops/{dropId}/share` | `{url, text}`: `SHARE_URL_TEMPLATE` with the id; text in the user's locale (am, en; `om` → en for now). The copy is a draft for the M6 review. |
+| `GET /drops/{dropId}/share` | `{url, text}`: `SHARE_URL_TEMPLATE` with the drop's code (`{code}`, B19a: `/drop?code=`; a template with `{drop_id}` refuses to start); text in the user's locale (am, en; `om` → en for now). The copy is a draft for the M6 review. |
 
 Reads run in a REPEATABLE READ, READ ONLY snapshot, so a page's drops and their counts agree. They never return
 a DRAFT, or a drop whose product has no image (only a pre-0003 dev row can have none). The product's
 acquisition cost is never in a public response.
+
+**B19a (migration 0015, contract 0.13.7):** every drop has `code` (`DR-` + 5 Crockford base32, unique), given by
+the database on insert (`drop_code()`, so the admin create's DRAFT has it at once) and never changed (a
+`BEFORE UPDATE OF code` trigger). Products carry `category` (NOT NULL, OTHER by default) and `image_small` /
+`image_medium` (https, nullable; request 012's 160 px / 720 px), served as `category`, `imageSmall`,
+`imageMedium` (left out when null) on `Product` and `DropSummary.product`, with `referencePriceSantim` on the
+summary too. Products still come from the seed or SQL (no admin route; the owner, 27 Nov 2026).
 
 **Admin** (called by `modules/admin`):
 - `create_draft(conn, DraftSpec, now)` checks, in this order:

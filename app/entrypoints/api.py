@@ -20,18 +20,17 @@ CORS (Starlette's middleware) runs only with a `CORS_ORIGINS` allowlist, inside 
 outside the guards, so every problem answer is readable cross-origin.
 
 B16a: the API's version is the contract's `info.version`, read from `contracts/openapi.yaml` (the image ships
-it) at the first `create_app`, so a contract bump never edits this file.
+it) at the first `create_app`, so a contract bump never edits this file. B19a: the reader lives in
+`app/shared/contract_version.py`, off the perf paths (BACKLOG §4, B16a concurrency-clock NIT).
 """
 
 from __future__ import annotations
 
 import asyncio
-import functools
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Final
 
 from fastapi import APIRouter, FastAPI
@@ -68,6 +67,7 @@ from app.modules.topups.router import router as topups_router
 from app.modules.users.router import router as users_router
 from app.modules.wallet.router import router as wallet_router
 from app.shared.config import Settings, get_settings
+from app.shared.contract_version import contract_version
 from app.shared.db import assert_deployment_env, create_engine
 from app.shared.errors import ErrorCode, ProblemError, install_problem_handlers, problem_response
 from app.shared.json_body import JsonRoute
@@ -89,8 +89,10 @@ GUARDED_PREFIXES = (ADMIN_PREFIX, WEBHOOKS_PREFIX)  # answer only to their plain
 # public drop read or the health check. Fails closed: a path we don't recognise (e.g. behind a root_path
 # prefix) is never cached. Drop reads also say `Vary: Authorization` (with a token they carry isRegistered).
 # B18: `GET /config` is `public, max-age=60` (its 200 and 304 only), and every public cacheable answer
-# varies on `Origin` too (a CORS answer names the origin it was for).
-_PUBLIC_DROP_READ = re.compile(r"/v1/drops(/[^/]+)?$")
+# varies on `Origin` too (a CORS answer names the origin it was for). B19a (contract 0.13.7): `GET
+# /drops/by-code/{code}` is one of the drop reads, and only their 200s go out without `no-store` (a 404 is
+# heuristically cacheable: a drop published later would stay "not found" in a cache).
+_PUBLIC_DROP_READ = re.compile(r"/v1/drops(/[^/]+|/by-code/[^/]+)?$")
 CONFIG_PATH: Final = "/v1/config"
 _HEALTH = re.compile(r"/healthz$")
 _NO_STORE: Final = (b"cache-control", b"no-store")
@@ -101,42 +103,6 @@ CORS_REQUEST_HEADERS: Final = ("Authorization", "Content-Type", "Idempotency-Key
 CORS_EXPOSED_HEADERS: Final = ("Retry-After", "X-Server-Time")
 CORS_MAX_AGE_S: Final = 600
 CLOCK_SYNC_TASK: Final = "api-clock-sync"
-CONTRACT_PATH: Final = Path(__file__).resolve().parents[2] / "contracts" / "openapi.yaml"
-_SEMVER = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-
-
-def read_contract_version(text: str) -> str:
-    """`info.version` of the contract's text: the `version:` key directly under the top-level `info:` block
-    (its first child's indent), never one nested deeper or in another block. A line scan, not a YAML load, so
-    `create_app` stays cheap; comment lines and a comment after `info:` are skipped. No such key, or one that
-    isn't `x.y.z` → ValueError."""
-    lines = iter(text.splitlines())
-    for line in lines:
-        if line.split("#", 1)[0].rstrip() == "info:":
-            break
-    else:
-        raise ValueError("the contract has no top-level info block")
-    indent: str | None = None
-    for line in lines:
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        lead = line[: len(line) - len(line.lstrip(" "))]
-        if not lead:
-            break  # the next top-level key: the info block ended
-        if indent is None:
-            indent = lead
-        if lead == indent and line.lstrip(" ").startswith("version:"):
-            value = line.split(":", 1)[1].strip().strip("'\"")
-            if _SEMVER.fullmatch(value) is None:
-                raise ValueError("the contract's info.version is not x.y.z")
-            return value
-    raise ValueError("the contract's info block has no version")
-
-
-@functools.cache
-def contract_version(path: Path = CONTRACT_PATH) -> str:
-    """The contract's `info.version` (B16a), read once per process."""
-    return read_contract_version(path.read_text(encoding="utf-8"))
 
 
 def _cache_headers(scope: Scope, status: int) -> list[tuple[bytes, bytes]]:
@@ -150,7 +116,7 @@ def _cache_headers(scope: Scope, status: int) -> list[tuple[bytes, bytes]]:
     public_read = read and _PUBLIC_DROP_READ.search(path) is not None
     has_token = any(k.lower() == b"authorization" for k, _ in scope.get("headers", []))
     vary = [(b"vary", b"Authorization, Origin")] if public_read else []
-    if public_read and not has_token:
+    if public_read and not has_token and status == 200:
         return vary
     return [_NO_STORE, *vary]
 

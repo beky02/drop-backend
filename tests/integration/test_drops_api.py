@@ -1,4 +1,5 @@
-"""B05 read API: `GET /drops`, `GET /drops/{id}`, `GET /drops/{id}/me`, `GET /drops/{id}/share`."""
+"""B05 read API: `GET /drops`, `GET /drops/{id}`, `GET /drops/{id}/me`, `GET /drops/{id}/share`; B19a's
+`GET /drops/by-code/{code}`, the code and the catalogue fields (plan criteria 2–6, 9)."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import pytest
 from sqlalchemy import text
 
 from app.core.clock import DEFAULT_PHASES
+from app.core.drop_codes import PATTERN
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.shared.db import tx
 from tests._api import ApiRig
@@ -155,8 +157,11 @@ async def test_detail_fields(api: ApiRig) -> None:
     assert d["registrationOpensAt"] == body["registrationOpensAt"]
     assert d["entryFeeSantim"] == 1000 and d["registeredCount"] == 1 and d["bidCount"] == 0
     assert d["maxDurationS"] == 10_800 and d["deadlineAt"] is None and d["winnerHandle"] is None
+    assert PATTERN.fullmatch(d["code"]) and d["code"] == drop["code"]  # B19a: the DRAFT had it already
     product = d["product"]
     assert product["image"] == product["images"][0] == IMAGE
+    assert product["category"] == "PHONE"  # B19a
+    assert "imageSmall" not in product and "imageMedium" not in product  # none in the catalogue: `image`
     assert product["condition"] == "NEW" and product["specs"] == {"storage": "128 GB"}
     assert product["deliveryTerms"] == "Free delivery in Addis Ababa"
     assert product["referencePriceSantim"] == 3_960_000
@@ -271,7 +276,8 @@ async def test_share_url_and_locale_text(api: ApiRig, locale: str, expected_bits
     drop = await api.scheduled_drop(entry_fee_santim=1000)
     resp = await api.client.get(f"/v1/drops/{drop}/share", headers=api.bearer(session))
     assert resp.status_code == 200, resp.text
-    assert resp.json()["url"] == f"http://localhost:3000/drop?id={drop}"
+    code = (await api.client.get(f"/v1/drops/{drop}")).json()["code"]
+    assert resp.json()["url"] == f"http://localhost:3000/drop?code={code}"  # B19a: links use the code
     for bit in expected_bits:
         assert bit in resp.json()["text"]
 
@@ -297,10 +303,21 @@ async def test_cache_headers(api: ApiRig) -> None:
     )
     assert (await api.client.get("/healthz")).headers.get("cache-control") is None
     for resp in (
-        await api.client.get(f"/v1/drops/{uuid.uuid4()}"),  # anonymous 404: still a public read
+        # B19a: an anonymous public read's error is no-store (a 404 is heuristically cacheable)
+        await api.client.get(f"/v1/drops/{uuid.uuid4()}"),
+        await api.client.get("/v1/drops/nope"),  # 422
+        await _list(api, "nope"),  # 422
+        await api.client.get("/v1/drops/by-code/DR-00000"),  # 404
         await api.client.get("/v1/drops/x/y"),  # not a public read path → no-store (fails closed)
     ):
-        assert resp.headers.get("cache-control") == ("no-store" if "/y" in str(resp.url) else None)
+        assert resp.status_code >= 400, resp.url
+        assert resp.headers.get("cache-control") == "no-store", resp.url
+    code = (await api.client.get(f"/v1/drops/{drop}")).json()["code"]
+    by_code = await api.client.get(f"/v1/drops/by-code/{code}")
+    assert by_code.status_code == 200 and by_code.headers.get("cache-control") is None
+    assert by_code.headers["vary"] == "Authorization, Origin"
+    with_token = await api.client.get(f"/v1/drops/by-code/{code}", headers=api.bearer(session))
+    assert with_token.status_code == 200 and with_token.headers["cache-control"] == "no-store"
     for resp in (
         await api.client.get(f"/v1/drops/{uuid.uuid4()}", headers=api.bearer(session)),
         await api.client.post(f"/v1/drops/{drop}/registrations", headers=api.write_headers(session)),
@@ -315,3 +332,141 @@ async def test_cache_headers(api: ApiRig) -> None:
     ):
         assert resp.status_code == 200, resp.text
         assert resp.headers["cache-control"] == "no-store"
+
+
+# ---------------------------------------------------------------- B19a: codes and the catalogue
+async def _code_of(api: ApiRig, drop_id: uuid.UUID | str) -> str:
+    code: str = (await api.client.get(f"/v1/drops/{drop_id}")).json()["code"]
+    return code
+
+
+async def test_by_code_equals_by_id(api: ApiRig) -> None:
+    drop = await api.scheduled_drop(entry_fee_santim=1000)
+    by_id = await api.client.get(f"/v1/drops/{drop}")
+    by_code = await api.client.get(f"/v1/drops/by-code/{by_id.json()['code']}")
+    assert by_code.status_code == 200, by_code.text
+    assert by_code.json() == by_id.json()
+
+
+async def test_by_code_spellings(api: ApiRig) -> None:
+    drop = await api.scheduled_drop(entry_fee_santim=0)
+    code = await _code_of(api, drop)
+    body = code[3:]
+    look_alike = body.replace("0", "o").replace("1", "l")
+    for spelling in (
+        code,
+        code.lower(),
+        body,
+        body.lower(),
+        "DR" + body,
+        "dr-" + look_alike,
+        look_alike.upper(),
+    ):
+        resp = await api.client.get(f"/v1/drops/by-code/{spelling}")
+        assert (resp.status_code, resp.json().get("id")) == (200, str(drop)), spelling
+
+
+async def test_by_code_with_token_carries_is_registered(api: ApiRig) -> None:
+    joined = await api.scheduled_drop(entry_fee_santim=0)
+    session = await api.consented_session()
+    await api.client.post(f"/v1/drops/{joined}/registrations", headers=api.write_headers(session))
+    code = await _code_of(api, joined)
+    resp = await api.client.get(f"/v1/drops/by-code/{code}", headers=api.bearer(session))
+    assert (
+        resp.status_code == 200
+        and resp.json()["isRegistered"] is True
+        and resp.json()["registeredCount"] == 1
+    )
+    assert "isRegistered" not in (await api.client.get(f"/v1/drops/by-code/{code}")).json()
+
+
+async def test_by_code_draft_and_unknown_are_404(api: ApiRig) -> None:
+    draft = await api.create_drop(await api.drop_body(entry_fee_santim=0))
+    assert PATTERN.fullmatch(draft["code"])  # the DRAFT has its code, but users can't read it
+    taken = {draft["code"], await _code_of(api, await api.scheduled_drop(entry_fee_santim=0))}
+    unknown = next(c for c in ("DR-00000", "DR-00001") if c not in taken)
+    answers = [
+        await api.client.get(f"/v1/drops/by-code/{code}") for code in (draft["code"], unknown, "7K2QU")
+    ]
+    for resp in answers:  # security review N3: a DRAFT's code, an unknown one and a non-code look the same
+        assert (resp.status_code, resp.json()["code"]) == (404, "NOT_FOUND")
+        assert resp.json() == answers[0].json()
+        assert (resp.headers["cache-control"], resp.headers["vary"]) == ("no-store", "Authorization, Origin")
+
+
+async def test_by_code_hides_a_product_with_no_image(api: ApiRig) -> None:
+    async with tx(api.engine) as conn:
+        await insert_drop(conn, await insert_product(conn, images=[]), code="DR-N0MG1")
+    assert (await api.client.get("/v1/drops/by-code/DR-N0MG1")).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "raw", ["DR-7K2Q", "7K2QU", "DR-7K2Q9X", "x" * 40, "DR_7K2Q9", "7K%202Q", "%E2%80%8B7K2Q9", "DR-7K2Q9%20"]
+)
+async def test_by_code_non_code_is_404(api: ApiRig, raw: str) -> None:
+    """Contract 0.13.7: anything that isn't a code is 404, never 422 (plan §7 conflict 3)."""
+    resp = await api.client.get(f"/v1/drops/by-code/{raw}")
+    assert (resp.status_code, resp.json()["code"]) == (404, "NOT_FOUND"), raw
+    assert raw not in resp.json().get("detail", "")
+
+
+@pytest.mark.parametrize("header", ["Bearer not-a-token", "Basic dXNlcjpwYXNz"])
+async def test_by_code_bad_token_is_401(api: ApiRig, header: str) -> None:
+    code = await _code_of(api, await api.scheduled_drop(entry_fee_santim=0))
+    resp = await api.client.get(f"/v1/drops/by-code/{code}", headers={"Authorization": header})
+    assert (resp.status_code, resp.json()["code"]) == (401, "UNAUTHENTICATED")
+    assert resp.headers["cache-control"] == "no-store"
+
+
+async def test_by_code_route_wins_over_drop_id_routes(api: ApiRig) -> None:
+    """Plan criterion 9: `share` is a code (DR-SHARE): `/drops/by-code/…` never reaches `/drops/{dropId}/…`
+    (a 422 on `dropId` there)."""
+    for word in ("share", "bids", "result", "me", "registrations"):
+        resp = await api.client.get(f"/v1/drops/by-code/{word}")
+        assert (resp.status_code, resp.json()["code"]) == (404, "NOT_FOUND"), word
+    async with tx(api.engine) as conn:
+        drop_id, _ = await insert_drop(conn, await insert_product(conn), code="DR-SHARE")
+    resp = await api.client.get("/v1/drops/by-code/share")
+    assert (resp.status_code, resp.json()["id"], resp.json()["code"]) == (200, str(drop_id), "DR-SHARE")
+
+
+async def test_list_and_detail_carry_the_code(api: ApiRig) -> None:
+    drop = await api.scheduled_drop(entry_fee_santim=0)
+    detail = (await api.client.get(f"/v1/drops/{drop}")).json()
+    [item] = (await _list(api, "upcoming")).json()["items"]
+    assert item["code"] == detail["code"] and PATTERN.fullmatch(item["code"])
+
+
+async def test_catalogue_fields_in_list_and_detail(api: ApiRig) -> None:
+    small, medium = "https://cdn.drop.example/p/tv-160.webp", "https://cdn.drop.example/p/tv-720.webp"
+    product = await api.product(name="Smart TV", category="TV", image_small=small, image_medium=medium)
+    drop = await api.scheduled_drop(product_id=product, entry_fee_santim=0)
+    [item] = (await _list(api, "upcoming")).json()["items"]
+    assert item["product"] == {
+        "name": "Smart TV",
+        "image": IMAGE,
+        "imageSmall": small,
+        "imageMedium": medium,
+        "category": "TV",
+        "referencePriceSantim": 3_960_000,
+    }
+    detail = (await api.client.get(f"/v1/drops/{drop}")).json()["product"]
+    assert (detail["imageSmall"], detail["imageMedium"], detail["category"]) == (small, medium, "TV")
+
+
+async def test_image_sizes_omitted_when_absent(api: ApiRig) -> None:
+    await api.scheduled_drop(product_id=await api.product(category="APPLIANCE"), entry_fee_santim=0)
+    [item] = (await _list(api, "upcoming")).json()["items"]
+    assert item["product"]["category"] == "APPLIANCE"
+    assert "imageSmall" not in item["product"] and "imageMedium" not in item["product"]
+
+
+async def test_reference_price_null_on_the_summary(api: ApiRig) -> None:
+    async with tx(api.engine) as conn:
+        product = await insert_product(conn)
+        await conn.execute(
+            text("UPDATE products SET reference_price_santim = NULL WHERE id = :p"), {"p": product}
+        )
+    await api.scheduled_drop(product_id=product, entry_fee_santim=0)
+    [item] = (await _list(api, "upcoming")).json()["items"]
+    assert "referencePriceSantim" in item["product"] and item["product"]["referencePriceSantim"] is None

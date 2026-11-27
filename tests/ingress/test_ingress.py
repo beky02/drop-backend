@@ -267,6 +267,22 @@ def test_the_access_log_keeps_the_path_as_sent_and_never_the_query(fresh: Edge) 
     assert "ticket" not in line and "?" not in line
 
 
+def test_a_typed_drop_code_is_logged_only_when_code_shaped(fresh: Edge) -> None:
+    """B19a security review M1: someone may type a phone number into the code box; nginx logs a by-code path
+    that isn't code-shaped as `/v1/drops/by-code/-`, and a code (any case, with or without `DR-`) as sent."""
+    for typed, logged in (
+        ("0911234567", "/v1/drops/by-code/-"),
+        ("%2B251911234567", "/v1/drops/by-code/-"),
+        ("DR-7K2Q9", "/v1/drops/by-code/DR-7K2Q9"),
+        ("dr7k2q9", "/v1/drops/by-code/dr7k2q9"),
+        ("7K2Q9", "/v1/drops/by-code/7K2Q9"),
+    ):
+        r = fresh.request("GET", f"/v1/drops/by-code/{typed}")
+        line = _logged(fresh, r.headers["x-request-id"])
+        assert f'"GET {logged}"' in line, (typed, line)
+        assert "911234567" not in line
+
+
 def test_the_request_id_is_the_edges(fresh: Edge) -> None:
     """B12 security review L3: a client doesn't choose the id on the API's log lines, and nginx's access log
     carries the same id, so its line and the API's join up."""

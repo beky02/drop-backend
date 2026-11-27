@@ -16,7 +16,14 @@
 map $request_uri $drop_public_path {
     "~^([^?#]*)" $1;
 }
-log_format drop_public '$remote_addr [$time_iso8601] "$request_method $drop_public_path" $status '
+# B19a (security review M1): a drop code is the one path parameter people type by hand, so a by-code path that
+# isn't code-shaped (a phone number typed into the code box) is logged as "/v1/drops/by-code/-" (rule 11).
+map $drop_public_path $drop_logged_path {
+    default $drop_public_path;
+    "~*^/v1/drops/by-code/(dr-?)?[0-9a-z]{5}$" $drop_public_path;
+    "~^/v1/drops/by-code/" /v1/drops/by-code/-;
+}
+log_format drop_public '$remote_addr [$time_iso8601] "$request_method $drop_logged_path" $status '
                        '$body_bytes_sent $request_time $request_id';
 
 # Public bid-log reads only (B11 follow-up 4): GET /v1/drops/{id}/bids and /v1/public/*. Any other request

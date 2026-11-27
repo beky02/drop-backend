@@ -36,15 +36,19 @@ async def insert_product(
     images: list[str] | None = None,
     condition: str = "NEW",
     specs: dict[str, Any] | None = None,
+    category: str = "PHONE",
+    image_small: str | None = None,
+    image_medium: str | None = None,
 ) -> uuid.UUID:
+    """B19a: `category`, `image_small` and `image_medium` (0015); the sizes are left out unless given."""
     pid = uuid7()
     await conn.execute(
         text(
             "INSERT INTO products (id, name, specs, condition, cost_santim, reference_price_santim, "
             "reference_evidence, retailer_reference, stock, images, warranty, delivery_terms, "
-            "reference_source) VALUES (:id, :n, CAST(:specs AS jsonb), :cond, :c, :ref, CAST('{}' AS jsonb), "
-            "'Addis retailer', 1, :images, '12 months', 'Free delivery in Addis Ababa', "
-            "'Avg of 3 Addis retailers, 12 Nov')"
+            "reference_source, category, image_small, image_medium) VALUES (:id, :n, CAST(:specs AS jsonb), "
+            ":cond, :c, :ref, CAST('{}' AS jsonb), 'Addis retailer', 1, :images, '12 months', "
+            "'Free delivery in Addis Ababa', 'Avg of 3 Addis retailers, 12 Nov', :cat, :small, :medium)"
         ),
         {
             "id": pid,
@@ -54,6 +58,9 @@ async def insert_product(
             "c": cost_santim,
             "ref": cost_santim + cost_santim // 5,
             "images": [IMAGE] if images is None else images,
+            "cat": category,
+            "small": image_small,
+            "medium": image_medium,
         },
     )
     return pid
@@ -72,16 +79,19 @@ async def insert_drop(
     start_at: datetime | None = None,
     min_registrations: int = 2,
     max_duration_s: int = 10800,
+    code: str | None = None,
 ) -> tuple[uuid.UUID, datetime]:
-    """A drop on the DB clock: `start_at = now + start_in` (or `start_at`). Returns (id, start_at)."""
+    """A drop on the DB clock: `start_at = now + start_in` (or `start_at`). Returns (id, start_at). B19a:
+    `code` sets the drop's code (else the database draws one, 0015's default)."""
     did = uuid7()
     if start_at is None:
         start_at = await db_now_ms(conn) + start_in
     await conn.execute(
         text(
             "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, "
-            "phases, max_duration_s, min_registrations, entry_fee_santim) "
-            "VALUES (:id, :p, :s, :opens, :start, :ladder, CAST(:phases AS jsonb), :max_s, :min_reg, :fee)"
+            "phases, max_duration_s, min_registrations, entry_fee_santim, code) "
+            "VALUES (:id, :p, :s, :opens, :start, :ladder, CAST(:phases AS jsonb), :max_s, :min_reg, :fee, "
+            "coalesce(CAST(:code AS text), drop_code()))"
         ),
         {
             "id": did,
@@ -94,6 +104,7 @@ async def insert_drop(
             "fee": entry_fee_santim,
             "max_s": max_duration_s,
             "min_reg": min_registrations,
+            "code": code,
         },
     )
     return did, start_at

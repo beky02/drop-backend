@@ -76,7 +76,7 @@ def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
         "ADMIN_JWT_PUBLIC_KEY_PATH",
     ):
         monkeypatch.setenv(name, f"/run/secrets/{name.lower()}.pem")
-    monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://miniapp.drop.et/drop?id={drop_id}")
+    monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://miniapp.drop.et/drop?code={code}")
     monkeypatch.setenv("TELEBIRR_APP_ID", "app-123")
     monkeypatch.setenv("TELEBIRR_SHORT_CODE", "123456")
     monkeypatch.setenv("TELEBIRR_NOTIFY_URL", "https://api.drop.et/v1/webhooks/telebirr/payment")
@@ -179,7 +179,7 @@ def test_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
         ValidationError, match="SHARE_URL_TEMPLATE must be set explicitly to https in staging"
     ):
         Settings(_env_file=None)
-    monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://staging.miniapp.drop.et/drop?id={drop_id}")
+    monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://staging.miniapp.drop.et/drop?code={code}")
     with pytest.raises(ValidationError, match="TRUSTED_PROXY_IPS must be set explicitly in staging"):
         Settings(_env_file=None)
     monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2")
@@ -254,9 +254,12 @@ def test_consent_version_required(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("env", "value", "match"),
     [
-        ("SHARE_URL_TEMPLATE", "https://x/drop", "exactly one {drop_id}"),
-        ("SHARE_URL_TEMPLATE", "https://x/{drop_id}/{drop_id}", "exactly one {drop_id}"),
-        ("SHARE_URL_TEMPLATE", "javascript:{drop_id}", "http\\(s\\) URL"),
+        ("SHARE_URL_TEMPLATE", "https://x/drop", "exactly one {code}"),
+        ("SHARE_URL_TEMPLATE", "https://x/{code}/{code}", "exactly one {code}"),
+        ("SHARE_URL_TEMPLATE", "javascript:{code}", "http\\(s\\) URL"),
+        # B19a: the old placeholder is refused, alone or beside {code} (it would go out as text)
+        ("SHARE_URL_TEMPLATE", "https://x/drop?id={drop_id}", "exactly one {code}"),
+        ("SHARE_URL_TEMPLATE", "https://x/drop?code={code}&id={drop_id}", "{drop_id} is no longer replaced"),
         ("ADMIN_JWT_AUDIENCE", "drop-miniapp", "must differ from JWT_AUDIENCE"),
         ("ADMIN_TOKEN_MAX_TTL_S", "86400", "ADMIN_TOKEN_MAX_TTL_S|less than or equal"),
     ],
@@ -292,7 +295,7 @@ def test_admin_token_lifetime_capped_at_1h_outside_dev(monkeypatch: pytest.Monke
 
 def test_production_refuses_plain_http_share_links(monkeypatch: pytest.MonkeyPatch) -> None:
     _production_env(monkeypatch)
-    monkeypatch.setenv("SHARE_URL_TEMPLATE", "http://miniapp.drop.et/drop?id={drop_id}")
+    monkeypatch.setenv("SHARE_URL_TEMPLATE", "http://miniapp.drop.et/drop?code={code}")
     with pytest.raises(ValidationError, match="SHARE_URL_TEMPLATE"):
         Settings(_env_file=None)
 

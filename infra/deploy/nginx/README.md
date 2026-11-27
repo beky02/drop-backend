@@ -68,7 +68,9 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
    only, to `API_SURFACE=admin` processes only.
 9. **No query strings in its logs** (`?ticket=…` is a secret): the access log here holds the path as sent, cut
    at `?` and `#` (so a refused spelling is logged as it came), and `/v1/live` logs at `emerg` only (its error
-   and ALERT lines quote the request). No other server or log format of the image may stay active.
+   and ALERT lines quote the request). No other server or log format of the image may stay active. B19a: a
+   `/v1/drops/by-code/<x>` path whose `<x>` isn't code-shaped (`DR-` or `DR` optional, then 5 letters or digits,
+   any case) is logged as `/v1/drops/by-code/-`: people type it, sometimes a phone number.
 10. **Its own answers are the contract's:** problem+json (`code` `VALIDATION`, `FORBIDDEN`, `NOT_FOUND`,
     `RATE_LIMITED`), `Cache-Control: no-store`, and a 429 carries `Retry-After` (contract: Rate limits).
 11. **Keep-alive to the API shorter than uvicorn's** (5 s): 4 s here. Else the LB can send a request on a

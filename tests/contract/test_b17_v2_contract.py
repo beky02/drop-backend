@@ -92,15 +92,17 @@ ITEMS: Final[dict[str, list[Check]]] = {
     ],
     "C12": [_here(()), ("openapi", _prop("Me", "displayName"), "here", None)],  # B16 built the session rule
     "C13": [
+        _here(_prop("DropSummary", "code")),  # built by B19a (0.13.7)
         *[
             _new(_prop("DropSummary", f), t)
-            for f, t in (("code", "B19"), ("joinOpen", "B20"), ("postponedFromStartAt", "B25"))
+            for f, t in (("joinOpen", "B20"), ("postponedFromStartAt", "B25"))
         ],
         *[
-            _new(_prop("DropSummary", "product", f), "B19")
+            _here(_prop("DropSummary", "product", f))  # B19a (0.13.7)
             for f in ("imageSmall", "imageMedium", "category", "referencePriceSantim")
         ],
-        *[_new(_prop("Product", f), "B19") for f in ("imageSmall", "imageMedium", "category")],
+        *[_here(_prop("Product", f)) for f in ("imageSmall", "imageMedium", "category")],  # B19a (0.13.7)
+        _here((*S, "ProductCategory")),  # B19a (0.13.7)
     ],
     "C14": [
         _new(_prop("Phase", "kind"), "B26"),
@@ -124,7 +126,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _pending(_prop("AdminDropCreate", "maxDurationS"), "B26"),
         _pending(_prop("AdminDropCreate", "minRegistrations"), "B25"),
     ],
-    "C17": [_new(_op("/drops/by-code/{code}", "get"), "B19")],
+    "C17": [_here(_op("/drops/by-code/{code}", "get"))],  # built by B19a (0.13.7)
     "C18": [_pending((*S, "DropStatus"), "B25"), _pending(_op("/drops", "get"), "B25")],
     "C19": [_pending(_op(REG, "post"), "B20")],
     "C20": [
@@ -152,8 +154,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C27": [_here(_ws("you", "freeTokens"), "ws"), _new(_ws("you", "maxBids"), "B20", "ws")],  # B18a: 0.13.2
     "C28": [_pending((), "B21"), _pending(_op(BIDS, "post"), "B21")],
     "C29": [
-        _new(_op(BIDS, "get", "parameters", "order"), "B19"),
-        _new(_op(BIDS, "get", "parameters", "beforeSeq"), "B19"),
+        _new(_op(BIDS, "get", "parameters", "order"), "B19b"),  # B19a's split (0.13.7): B19b
+        _new(_op(BIDS, "get", "parameters", "beforeSeq"), "B19b"),
         _new(_op(BIDS, "get", "responses", "401"), "B21"),
         _new(_op(BIDS, "get", "responses", "403"), "B21"),
         _new(_op("/public/drops/{dropId}/log.csv", "get", "responses", "409"), "B21"),
@@ -165,7 +167,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new((*S, "MyBidReceipt"), "B23"),
     ],
     "C31": [
-        _new(_prop("DropResult", f), "B19")
+        _new(_prop("DropResult", f), "B19b")  # B19a's split (0.13.7): B19b
         for f in (
             "code",
             "endedAt",
@@ -409,6 +411,12 @@ def _keys(node: Any, path: str = "") -> list[str]:
 def test_no_stray_keys(contract_full: Doc, ws_schema_full: Doc) -> None:
     """A comma inside a YAML flow mapping (`{ description: a, b }`) makes `b` a key: every key is a name."""
     assert _keys(contract_full) == [] and _keys(ws_schema_full) == []
+
+
+def test_no_b19_mark_left() -> None:
+    """B19a (0.13.7) built the code and the catalogue, and retagged the results and the bid log's order
+    B19b: no mark names B19."""
+    assert "B19" not in {mark.task for mark in all_marks()}
 
 
 def _changelog() -> str:
