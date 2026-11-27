@@ -1,5 +1,39 @@
 # Contract changelog
 
+## 0.13.8 — 2026-11-27
+Patch bump. B16e: **the handle rename** (`PATCH /me/handle`) is served, as 0.13.0 described it, with a 503 it
+lacked. Two `ErrorCode` values (`HANDLE_CHANGE_TOO_SOON`, `HANDLE_LOCKED_LIVE`) and `Problem.nextChangeAt` are now
+sent. No schema shape, golden CSV or WS change. **Frontend:** sync 0.13.8: the generated marks table
+(`implemented.gen.ts`) loses `PATCH /me/handle`'s row and the two values, so `scripts/sync-contracts.test.mjs`'s
+check of `"PATCH /me/handle": "B16e"` goes (no B16e mark is left).
+
+- **Frontend (mini-app):** **`PATCH /me/handle {handle}`** + Idempotency-Key, after consent (403
+  `CONSENT_REQUIRED` before), in the `/me/*` writes' rate limit (429) → 200 `{handle, handleChangeableAt}`.
+  - The rule is sign-up's (`Config.handle`): 422 `HANDLE_INVALID` with `reason`.
+  - **409 `HANDLE_LOCKED_LIVE`** while you are registered in a LIVE or PAUSED drop (a SCHEDULED drop you joined
+    doesn't lock it; it waits for the rename to finish before it starts).
+  - **409 `HANDLE_TAKEN`**: another account holds it ignoring case, or it is exactly your own handle (as
+    `GET /handles/check` answers TAKEN).
+  - **409 `HANDLE_CHANGE_TOO_SOON` with `nextChangeAt`** (date-time, always present with it): once per 30 days on
+    the server's clock. The first rename after sign-up may come at once. **A change of case only of your own
+    handle (`selam_42` → `Selam_42`) is a rename: the 30 days start** (the owner, 27 Nov 2026).
+  - Order when several apply: the rule, LOCKED_LIVE, your own handle, TOO_SOON, another account's.
+  - **503 + `Retry-After` (new on this operation):** you joined a drop while the rename ran, or the account was
+    busy for a moment. Nothing changed: retry with the same key.
+  - A replay with the same key returns the stored 200; the same key with another body is 422 `VALIDATION`. Errors
+    aren't stored: a retry decides again.
+  - Past bids keep the handle they were hashed with (the public log never changes); new bids, the live room,
+    results and `GET /me` show the new handle. `Me.handleChangeableAt` is still B22's (marked): until then keep
+    the 200's `handleChangeableAt`, or read `nextChangeAt` from a 409.
+- **Frontend (admin):** nothing changes. Each rename is audited (`user.handle_changed`, the new and the old handle).
+- Unchanged: every money, drop, bid and sign-up rule; reserved names and look-alikes come before launch (the owner,
+  27 Nov 2026), and a handle given up by a rename is free for anyone at once.
+
+**Contract requests answered:** none.
+
+**Marks removed** (B16e): `PATCH /me/handle`, `ErrorCode HANDLE_CHANGE_TOO_SOON`, `ErrorCode HANDLE_LOCKED_LIVE`,
+`Problem.nextChangeAt`. No B16e mark is left.
+
 ## 0.13.7 — 2026-11-27
 Patch bump. B19a, part 1 of the split the owner approved (27 Nov 2026): **drop codes and the catalogue**. Every
 drop has its code, `GET /drops/by-code/{code}` is served, links use `/drop?code=`, and products carry a category
