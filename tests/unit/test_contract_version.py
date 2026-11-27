@@ -1,5 +1,6 @@
 """B16a (plan §3.5, BACKLOG §4 B16c concurrency-clock MINOR 5): the API's version is the contract's
-`info.version`, read from `contracts/openapi.yaml`, so a contract bump never edits `app/entrypoints/api.py`."""
+`info.version`, read from `contracts/openapi.yaml`, so a contract bump never edits
+`app/entrypoints/api.py`."""
 
 from __future__ import annotations
 

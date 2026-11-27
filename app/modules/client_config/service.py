@@ -9,7 +9,8 @@ Where the other flags come from (plan §6, conflict 5):
   outside dev and test only with a real SMS provider.
 - `telebirrLogin`: `TELEBIRR_MODE=real` (phase 2): false in phase 1; the mock's sign-in: dev and test only.
 - `saferPlay`: `SAFER_PLAY_ENABLED` (G2, off in phase 1).
-- `money.demo`: not production, the deployments where the database allows TEST_CREDIT (migration 0001).
+- `money.demo`: `Settings.demo_money`, not production: the deployments where the database allows TEST_CREDIT
+  (migration 0001), where sign-up credits demo money (B16a).
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ def config_body(settings: Settings, *, topup: bool, paid_bidding: bool) -> dict[
             "paidBidding": paid_bidding,
             "saferPlay": settings.safer_play_enabled,
         },
-        "money": {"demo": settings.drop_env != "production"},
+        "money": {"demo": settings.demo_money},
         "consent": {
             "currentVersion": settings.consent_version,
             "termsUrl": {"am": settings.terms_url_am, "en": settings.terms_url_en},

@@ -185,6 +185,22 @@ async def account_for_msisdn(conn: AsyncConnection, msisdn: str) -> Account | No
     return None if row is None else Account(row.id, row.status, row.consent_version)
 
 
+@dataclass(frozen=True, slots=True)
+class UserLookup:
+    """B16a: what the admin user search shows of the account holding a number (never the number)."""
+
+    id: uuid.UUID
+    handle: str
+    status: str
+    created_at: datetime
+
+
+async def lookup_by_msisdn(conn: AsyncConnection, msisdn: str) -> UserLookup | None:
+    """B16a: the account holding `msisdn` (E.164) for the admin user search, or None."""
+    row = await repo.lookup_by_msisdn(conn, msisdn)
+    return None if row is None else UserLookup(row.id, row.handle, row.status, row.created_at)
+
+
 # ---------------------------------------------------------------- B16c: sign-up and handles
 async def create_phone_account(
     conn: AsyncConnection,

@@ -1,5 +1,5 @@
 """Admin bodies: `AdminDropCreate`, the lifecycle command body, `AdminDropRow`, `AdminApproval`
-(openapi 0.5.0).
+(openapi 0.5.0); B16a's user search and test credit (0.13.5).
 
 Request bodies are exact (`ApiInput`). The ladder and entry fee are only typed here: their ranges are
 guardrails (→ 422 `LADDER_INVALID` + `reason`), checked by `modules/drops` with `core.fees` (plan D2). The
@@ -51,6 +51,18 @@ class AdminDropCreateIn(ApiInput):
         )
 
 
+def audited_reason(reason: str) -> str:
+    """An admin's `reason` goes into the hash-chained audit log, which can never be erased (rule 11): no
+    personal data in it (a pydantic validator: ValueError → 422)."""
+    problem = public_text_problem(reason)
+    if problem is not None:
+        raise ValueError(
+            f"the reason must not contain {problem}: no phone numbers, long digit runs, emails, links or "
+            "other personal data"
+        )
+    return reason
+
+
 class AdminActionIn(ApiInput):
     reason: str = Field(min_length=5, max_length=500)
     approval_id: ApiUuid | None = None  # B07: the approval to give (pause / resume / cancel); a UUID
@@ -58,15 +70,7 @@ class AdminActionIn(ApiInput):
     @field_validator("reason")
     @classmethod
     def _no_personal_data(cls, reason: str) -> str:
-        # it goes into the hash-chained audit log, which can never be erased (rule 11), and a pause or cancel
-        # reason is shown to users (B07)
-        problem = public_text_problem(reason)
-        if problem is not None:
-            raise ValueError(
-                f"the reason must not contain {problem}: no phone numbers, long digit runs, emails, links or "
-                "other personal data"
-            )
-        return reason
+        return audited_reason(reason)  # audited, and a pause or cancel reason is shown to users (B07)
 
     @model_validator(mode="after")
     def _no_nulls(self) -> Self:
@@ -152,3 +156,45 @@ def admin_row(
     if body["fundingRatio"] is None:  # omitted when the cost is 0; nested nulls (approvedBy …) stay
         del body["fundingRatio"]
     return body
+
+
+# ---------------------------------------------------------------- B16a: users (search, demo money)
+class UserSearchIn(ApiInput):
+    """`POST /admin/users/search`: the number in the body, never the URL (normalised by the route)."""
+
+    phone: str = Field(min_length=9, max_length=16)
+    reason: str = Field(min_length=5, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _no_personal_data(cls, reason: str) -> str:
+        return audited_reason(reason)
+
+
+class DemoCreditIn(ApiInput):
+    """`POST /admin/users/{userId}/test-credit` (not named Test…: pytest would try to collect it)."""
+
+    amount_santim: int = Field(ge=100, le=100_000)
+    reason: str = Field(min_length=5, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _no_personal_data(cls, reason: str) -> str:
+        return audited_reason(reason)
+
+
+class FoundUserOut(ApiModel):
+    user_id: uuid.UUID
+    handle: str
+    status: str
+    created_at: UtcMs
+    balance_santim: int
+
+
+class UserSearchOut(ApiModel):
+    user: FoundUserOut | None
+
+
+class DemoCreditOut(ApiModel):
+    entry_id: uuid.UUID
+    balance_after_santim: int

@@ -62,6 +62,15 @@ async def find_by_msisdn(conn: AsyncConnection, msisdn: str) -> Row[Any] | None:
     ).first()
 
 
+async def lookup_by_msisdn(conn: AsyncConnection, msisdn: str) -> Row[Any] | None:
+    """B16a: the admin user search's row (`users_msisdn_uq`): no number, name or birth date in it."""
+    return (
+        await conn.execute(
+            text("SELECT id, handle, status, created_at FROM users WHERE msisdn = :m"), {"m": msisdn}
+        )
+    ).first()
+
+
 async def insert_user(
     conn: AsyncConnection,
     *,

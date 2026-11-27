@@ -20,7 +20,7 @@ from starlette.requests import HTTPConnection
 
 from app.core.clock import DEFAULT_PHASES, Phase
 from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM, validate_ladder_santim
-from app.core.money import Santim
+from app.core.money import BALANCE_CAP_SANTIM, Santim
 from app.core.otp import max_web_host_length
 from app.core.schedule import validate_phase_kinds, validate_phases
 
@@ -195,6 +195,9 @@ class Settings(BaseSettings):
     otp_lockout_s: int = Field(default=600, ge=60, le=86_400)
     # B16 (plan §3): the phone login. ON by default (it moves no money); OFF → /auth/otp/* answer 404.
     otp_login_enabled: bool = True
+    # B16a (ADR-018 D7): the demo money sign-up credits a new account where demo money is allowed (see
+    # `signup_credit_santim`); 0 turns it off. At most the cap: above it, every sign-up would be BALANCE_CAP.
+    signup_test_credit_santim: int = Field(default=BALANCE_CAP_SANTIM, ge=0, le=BALANCE_CAP_SANTIM)
     # HMAC key for the numbers, codes, sign-up tokens, networks and replay keys the phone login stores
     # (ADR-018 Decisions 3–5): a database dump alone gives none of them. From the secret store outside dev
     # and test; rotating it voids every live code and sign-up token.
@@ -268,6 +271,9 @@ class Settings(BaseSettings):
     rate_limit_handles_ip_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_handles_count: int = Field(default=60, ge=1)
     rate_limit_handles_window_s: int = Field(default=60, ge=1, le=3600)
+    # B16a: the admin user search, per admin (every search is audited; a number is never the key)
+    rate_limit_admin_search_count: int = Field(default=30, ge=1)
+    rate_limit_admin_search_window_s: int = Field(default=600, ge=1, le=86_400)
     rate_limit_refresh_session_window_s: int = Field(default=60, ge=1, le=3600)
     rate_limit_me_writes_count: int = Field(default=30, ge=1)  # /me/* writes, one bucket per user
     rate_limit_me_writes_window_s: int = Field(default=60, ge=1, le=3600)
@@ -552,6 +558,19 @@ class Settings(BaseSettings):
         """`OTP_LOGIN_ENABLED`, and the codes go to a real SMS provider outside dev and test (security review
         MAJOR 2: the dev sink lists every message it got, so a staging sink would hand out login codes)."""
         return self.otp_login_enabled and (self.drop_env in ("dev", "test") or self.sms_mode == "gateway")
+
+    @property
+    def demo_money(self) -> bool:
+        """ADR-018 Decision 7: demo money (`TEST_CREDIT`) is allowed in dev, test and staging, as 0001's guard
+        allows it (`GET /config` `money.demo`). Production never: sign-up credits nothing there and an admin
+        credit is 409 FLAG_OFF, decided here before any insert reaches the guard."""
+        return self.drop_env in ("dev", "test", "staging")
+
+    @property
+    def signup_credit_santim(self) -> int:
+        """B16a: what sign-up credits a new account: `SIGNUP_TEST_CREDIT_SANTIM` where demo money is allowed,
+        else 0 (no credit and no error)."""
+        return self.signup_test_credit_santim if self.demo_money else 0
 
     @property
     def mock_login_served(self) -> bool:
