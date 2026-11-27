@@ -228,6 +228,24 @@ def test_non_phone_text_untouched(text: str) -> None:
     assert scrub(text) == text
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/v1/winners?q=%2B251911234567",  # a browser's spelling the phone pattern misses
+        "/v1/winners?q=0911%20234%20567&cursor=abc",
+        "/v1/winners?cursor=abc&q=galaxy",
+        "q=Galaxy+A17",
+    ],
+)
+def test_search_text_redacted(text: str) -> None:
+    """B23a security review MINOR 3: a `q=` value (free text, often a phone number) never leaves as typed;
+    other parameters around it stay, and a name that only ends in q (`seq=`) isn't one."""
+    out = scrub(text)
+    assert f"q={REDACTED}" in out and "911" not in out and "alaxy" not in out
+    assert ("cursor=abc" in out) == ("cursor=abc" in text)
+    assert scrub("?seq=17&faq=2") == "?seq=17&faq=2"
+
+
 @st.composite
 def formatted_msisdns(draw: st.DrawFn) -> tuple[str, str]:
     national = draw(st.sampled_from("79")) + draw(st.text("0123456789", min_size=8, max_size=8))

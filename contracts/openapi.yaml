@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.9
+  version: 0.13.10
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -72,7 +72,7 @@ info:
     - Consent gate: until the current rules version is accepted (`POST /me/consent`), every authenticated
       state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
       `CONSENT_REQUIRED`. Reads still work. Withdrawing something is never gated: `PUT /awards/{dropId}/photo-consent
-      {show: false}` (B23), and a `PATCH /me/preferences` that only turns off `showMaskedPhone`, `smsReminders`,
+      {show: false}` (B23c), and a `PATCH /me/preferences` that only turns off `showMaskedPhone`, `smsReminders`,
       `remindersEnabled` or `newDropAlerts` (B22). `Session.consentRequired` and `Me.consentRequired` say when to
       show the consent screen; `Me.currentConsentVersion` is the version `POST /me/consent` expects. The
       mini-app ships the rules text for one version: if `currentConsentVersion` differs from its bundled
@@ -139,8 +139,8 @@ info:
       webhook bodies that count as unverified (per client IP, per IPv6 /48 and overall; see that operation:
       also a signed one for another merchant or over the size limit; a signed payment or refund notify for this
       merchant within the size limit is never limited), `POST /live/ticket` (per user; without a session,
-      per client IP), `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`
-      and `/public/*`, per client address). Values are server settings and may change without a contract bump.
+      per client IP), `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
+      `/public/*` and `GET /winners`, per client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except the 200s of anonymous `GET /drops`, `GET /drops/{dropId}`
       and `GET /drops/by-code/{code}` (requests without an Authorization header), and the 200s and 304s of
       `GET /config` (`public, max-age=60` with an ETag and `Vary: Origin`). Their errors (a 404 included) are
@@ -1533,11 +1533,11 @@ paths:
       description: >-
         **Deprecated (0.13.0):** kept and still working, but optional: the app builds the share link itself,
         `https://<GET /config links.shareHost>/d/<code>`, so signed-out visitors can share too. `url` opens the drop
-        page in the mini-app. **V2 (B23):** `url` is the share page
+        page in the mini-app. **V2 (B23e):** `url` is the share page
         `https://<links.shareHost>/d/<code>` (exactly that: no query, so nothing about the sharer): an HTML page with Open Graph tags from the drop's state (product,
         image, start, entry fee; English by default, no sharer's name, so the preview is the same for everyone and
         cacheable 60 s) that redirects (302) to `<links.webHost>/drop?code=<code>`. It isn't an API operation (not
-        under `/v1`). Until B23 `url` is the deep link `<links.webHost>/drop?code=<code>` (since B19a; it was
+        under `/v1`). Until B23e `url` is the deep link `<links.webHost>/drop?code=<code>` (since B19a; it was
         `/drop?id=`), its format a server setting, https only outside development. `text` is deprecated (the app
         writes its own share copy): in the user's locale (`om` falls back to English for now), it names the product, the start time
         (Addis) and the entry fee.
@@ -1550,7 +1550,7 @@ paths:
                 type: object
                 required: [url, text]
                 x-pending:
-                  - { task: B23, change: "url is the share page, https://<shareHost>/d/DR-XXXXX with no query (no sharer id)" }
+                  - { task: B23e, change: "url is the share page, https://<shareHost>/d/DR-XXXXX with no query (no sharer id)" }
                 properties:
                   url: { type: string, format: uri }
                   text: { type: string, deprecated: true, description: Deprecated (0.13.0); the app writes its own copy }
@@ -1763,7 +1763,7 @@ paths:
         Only the winner of the drop gets an answer. Everyone else gets 403 FORBIDDEN, also for a drop that has no
         award (not closed yet, no winner, cancelled) or doesn't exist: the answer never says which. While UNCLAIMED,
         `recipientName` is the account's telebirr KYC name (null for an account made by phone, which has none: the
-        winner types it at the claim, B23) and `contactPhone` the account's own number (the prefill for E1).
+        winner types it at the claim, B23d) and `contactPhone` the account's own number (the prefill for E1).
       responses:
         "200":
           description: Claim
@@ -1788,7 +1788,7 @@ paths:
       tags: [awards]
       summary: Confirm details (E1); for a phone account, also the recipient's name
       description: >-
-        **V2 (B23):** an account without a telebirr KYC name (made by phone) sends `recipientName` (3–60 Ethiopic or
+        **V2 (B23d):** an account without a telebirr KYC name (made by phone) sends `recipientName` (3–60 Ethiopic or
         Latin letters, spaces and `. ' -`; `GET /config` `claimName`): missing → 422 NAME_REQUIRED. It can be changed
         by calling again while `nameEditable`; a KYC name can't be changed (`recipientName` sent → 422
         NAME_LOCKED). The contact phone stays changeable while `detailsEditable`. Calls are accepted until
@@ -1819,12 +1819,12 @@ paths:
                   description: An Ethiopian mobile number in E.164 form (+2519… or +2517…), ASCII digits
                 recipientName:
                   x-implemented: false
-                  x-task: B23
+                  x-task: B23d
                   type: string
                   minLength: 3
                   maxLength: 60
                   description: Only for an account without a KYC name (`GET /config` `claimName`)
-      x-pending: [{ task: B23, change: "the recipient's name typed at the claim for phone accounts" }]
+      x-pending: [{ task: B23d, change: "the recipient's name typed at the claim for phone accounts" }]
       responses:
         "200":
           description: Claim
@@ -1848,7 +1848,7 @@ paths:
           description: >-
             VALIDATION (dropId is not a UUID, a contactPhone that isn't an Ethiopian mobile number, another field, a
             missing or malformed Idempotency-Key, or the key was used for a different request) | NAME_REQUIRED |
-            NAME_LOCKED (B23)
+            NAME_LOCKED (B23d)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -1897,7 +1897,7 @@ paths:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     put:
       x-implemented: false
-      x-task: B23
+      x-task: B23c
       tags: [awards]
       summary: Show or hide your delivery photo on the winners page (O24)
       description: >-
@@ -1939,15 +1939,18 @@ paths:
 
   /winners:
     get:
-      x-implemented: false
-      x-task: B23
       tags: [winners]
       summary: Recent winners (the Winners tab), newest first
       description: >-
-        Public (an Authorization header is ignored). Drops won (AWARDED, FULFILLED, and FORFEITED: forfeited wins
-        are listed, without a photo), newest `closedAt` first, pages of 20. `q` searches the product name or the drop
-        code, never a phone number. `winnerPhoneMask` only if the winner opted in, `deliveryPhotoUrl` only while the
-        winner consents (`PUT /awards/{dropId}/photo-consent`).
+        Public (an Authorization header is ignored, even one that doesn't verify). Drops won (AWARDED, FULFILLED,
+        and FORFEITED: forfeited wins are listed, without a photo), newest `closedAt` first, ties by `dropId`
+        descending, pages of 20: pass `nextCursor` back as `cursor` with the same `q` (null: the last page). `q`
+        (trimmed) matches the product name (case-insensitive, any part of it; `%` and `_` match themselves) or the
+        drop's code exactly, read as `GET /drops/by-code/{code}` reads it (`dr-7k2q9` and `7K2Q9` find `DR-7K2Q9`);
+        it never searches a phone number or anything else about the winner (don't send one: it finds nothing). Omit
+        an empty `q` (`?q=` is 422). `winnerPhoneMask` only if the winner opted in, `deliveryPhotoUrl` only while
+        the winner consents (`PUT /awards/{dropId}/photo-consent`: B23c; null until then). A per-process cap of
+        reads in flight and a time limit on the read: over either, 503 at once, nothing changed.
       security: []
       parameters:
         - name: cursor
@@ -1969,11 +1972,14 @@ paths:
                   items: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Winner" } }
                   nextCursor: { type: [string, "null"] }
         "422":
-          description: VALIDATION (a malformed cursor)
+          description: >-
+            VALIDATION (a malformed cursor; a `q` longer than 60 characters, empty after trimming, or with a control
+            character: `errors[].loc` names the parameter)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /support/cases:
     post:
@@ -2628,10 +2634,10 @@ paths:
                   additionalProperties: false
                   properties:
                     photoUrl: { type: string, format: uri, maxLength: 500, pattern: "^https://\\S+$" }
-                    idChecked: { type: boolean, const: true, description: "The recipient's ID matched the claim's recipientName (the KYC name, or the typed one: B23)" }
+                    idChecked: { type: boolean, const: true, description: "The recipient's ID matched the claim's recipientName (the KYC name, or the typed one: B23d)" }
                 publicPhotoUrl:
                   x-implemented: false
-                  x-task: B23
+                  x-task: B23c
                   type: string
                   format: uri
                   maxLength: 500
@@ -2640,7 +2646,7 @@ paths:
                     A second, publishable delivery photo (O24), separate from `proof.photoUrl` (the ID check's, never
                     published): the same URL as any proof photo of the claim → 422, and only DROP's media host is
                     taken. Before it is public the server re-encodes it without its metadata (no EXIF or XMP, so no
-                    GPS position). Shown on `GET /winners` only while the winner consents. B23 says with which
+                    GPS position). Shown on `GET /winners` only while the winner consents. B23c says with which
                     status it is sent.
                 reason:
                   type: string
@@ -3169,8 +3175,8 @@ components:
         - NAME_LOCKED
       x-unimplemented-values:
         ENTRY_FEE_ACK_REQUIRED: B20
-        NAME_REQUIRED: B23
-        NAME_LOCKED: B23
+        NAME_REQUIRED: B23d
+        NAME_LOCKED: B23d
 
     Problem:
       type: object
@@ -3547,7 +3553,7 @@ components:
           description: The ladder's length (NO_BIDS_LEFT once bidsUsed reaches it)
         bids:
           x-implemented: false
-          x-task: B23
+          x-task: B23b
           type: array
           maxItems: 10
           description: Your bid receipts in this drop, oldest first (quote a `bidId` in support cases)
@@ -3852,26 +3858,26 @@ components:
           description: >-
             Checked against an ID at handover. From telebirr KYC, read-only: while UNCLAIMED, the account's current
             KYC name. An account made by phone has none: null while UNCLAIMED, then the name typed at the claim
-            (B23), changeable while `nameEditable`; a typed name is deleted with `contactPhone` (null then too).
+            (B23d), changeable while `nameEditable`; a typed name is deleted with `contactPhone` (null then too).
         nameEditable:
           x-implemented: false
-          x-task: B23
+          x-task: B23d
           type: boolean
           description: The claim may still change `recipientName` (a typed name, until DELIVERY_AGREED)
         detailsEditable:
           x-implemented: false
-          x-task: B23
+          x-task: B23d
           type: boolean
           description: The claim may still be posted (contact phone, name), until DELIVERY_AGREED and `claimDeadline`
         confirmedAt:
           x-implemented: false
-          x-task: B23
+          x-task: B23d
           type: [string, "null"]
           format: date-time
           description: When the details were first confirmed
         showDeliveryPhoto:
           x-implemented: false
-          x-task: B23
+          x-task: B23c
           type: boolean
           description: The winner lets `GET /winners` show the delivery photo (`PUT /awards/{dropId}/photo-consent`)
         contactPhone:
@@ -4102,7 +4108,7 @@ components:
         winnerHandle: { type: string }
         recipientName:
           type: [string, "null"]
-          description: Null for an account made by phone until its winner types a name at the claim (B23)
+          description: Null for an account made by phone until its winner types a name at the claim (B23d)
         contactPhone: { type: [string, "null"] }
         status:
           type: string
@@ -4186,7 +4192,7 @@ components:
             also refuses a handle taken ignoring case or on its blocked list
         claimName:
           $ref: "#/components/schemas/TextRule"
-          description: "The claim's recipient name (B23 enforces it): 3–60 characters, Latin or Ethiopic letters, spaces and . ' -, starting with a letter"
+          description: "The claim's recipient name (B23d enforces it): 3–60 characters, Latin or Ethiopic letters, spaces and . ' -, starting with a letter"
         bid:
           type: object
           required: [decisionCeilingMs]
@@ -4217,8 +4223,8 @@ components:
             shareHost:
               type: string
               example: s.drop.et
-              description: "The share page's host (`https://<shareHost>/d/<code>`). Until B23 serves it, share with `GET /drops/{dropId}/share`'s url"
-              x-pending: [{ task: B23, change: "the share page is served" }]
+              description: "The share page's host (`https://<shareHost>/d/<code>`). Until B23e serves it, share with `GET /drops/{dropId}/share`'s url"
+              x-pending: [{ task: B23e, change: "the share page is served" }]
         defaultDrop:
           type: object
           required: [entryFeeSantim, ladderSantim, phases, maxSpendSantim]
@@ -4285,7 +4291,7 @@ components:
 
     MyBidReceipt:
       x-implemented: false
-      x-task: B23
+      x-task: B23b
       type: object
       required: [bidId, seq, bidNumber, feeSantim, paidWith, acceptedAt]
       additionalProperties: false
@@ -4376,27 +4382,41 @@ components:
             status: { type: string, description: "CLAIM_UPDATE: the claim's `Claim.status`" }
 
     Winner:
-      x-implemented: false
-      x-task: B23
       type: object
+      description: >-
+        A drop won, as its result reads it (`GET /drops/{dropId}/result`: the same `code`, `winnerHandle`,
+        `winnerBidsUsed`, `winnerSpentSantim`, `winnerPhoneMask` and `closedAt`). `imageSmall` and `imageMedium` are
+        sent as null when the catalogue has none, where `Product` and `DropSummary.product` leave them out.
       required: [dropId, code, productName, image, imageSmall, imageMedium, referencePriceSantim, category, winnerHandle,
                  winnerPhoneMask, winnerBidsUsed, winnerSpentSantim, closedAt, deliveryPhotoUrl]
       additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
-        code: { type: string }
+        code: { type: string, pattern: "^DR-[0-9A-HJKMNP-TV-Z]{5}$" }
         productName: { type: string }
         image: { type: string, format: uri, description: The product's main image }
         imageSmall: { type: [string, "null"], format: uri, description: "Null without one: use image" }
         imageMedium: { type: [string, "null"], format: uri, description: "Null without one: use image" }
         referencePriceSantim: { type: [integer, "null"] }
         category: { $ref: "#/components/schemas/ProductCategory" }
-        winnerHandle: { type: string }
-        winnerPhoneMask: { type: [string, "null"], pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$", description: "Only if the winner opted in, their current choice" }
-        winnerBidsUsed: { type: integer, minimum: 1, maximum: 10 }
-        winnerSpentSantim: { type: integer, minimum: 0 }
-        closedAt: { type: string, format: date-time }
+        winnerHandle:
+          type: string
+          description: >-
+            The handle hashed with the winning bid, as `DropResult.winnerHandle` (a later rename doesn't change it;
+            `DropSummary.winnerHandle` shows the current handle)
+        winnerPhoneMask: { type: [string, "null"], pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$", description: "Only if the winner opted in, their current choice (an opt-out hides it at once)" }
+        winnerBidsUsed: { type: integer, minimum: 1, maximum: 10, description: "The winner's bids in this drop" }
+        winnerSpentSantim:
+          type: integer
+          minimum: 0
+          description: >-
+            The winner's entry fee + bid fees paid from the balance, as `DropResult.winnerSpentSantim`: before any
+            refund (a later dispute refund isn't subtracted)
+        closedAt: { type: string, format: date-time, description: "When the clock ran out, as `DropResult.closedAt`" }
         deliveryPhotoUrl:
           type: [string, "null"]
           format: uri
-          description: The publishable delivery photo, only while the winner consents (never for a forfeited win)
+          description: >-
+            The publishable delivery photo, only while the winner consents (never for a forfeited win). Until B23c
+            it is always null
+          x-pending: [{ task: B23c, change: "set while the winner consents (PUT /awards/{dropId}/photo-consent)" }]

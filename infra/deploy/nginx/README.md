@@ -61,8 +61,10 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
    log lines and an edge line joins the API's.
 5. **WebSockets on `/v1/live`:** the upgrade headers, and an idle timeout above uvicorn's 20 s ping (60 s here).
    A per-address cap on sockets at once (generous).
-6. **Public log reads** (`GET /v1/drops/{id}/bids`, `/v1/public/*`): a per-address rate limit. Never on
-   `POST /v1/drops/{id}/bids`.
+6. **Public log reads** (`GET /v1/drops/{id}/bids`, `/v1/public/*`, and since B23a `GET /v1/winners`): a
+   per-address rate limit. Never on `POST /v1/drops/{id}/bids`. `/v1/winners` carries a free-text `?q=` that
+   people may fill with a phone number: its error log is `emerg` only (an upstream error line quotes the
+   request), and the access log has the path without the query.
 7. **The webhook path** takes telebirr's addresses only.
 8. **The admin ingress** is a listener of its own (VPN or an IP allowlist, TDD §8.2) that serves `/v1/admin/*`
    only, to `API_SURFACE=admin` processes only.
