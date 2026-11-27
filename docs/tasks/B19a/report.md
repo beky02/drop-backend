@@ -1,6 +1,7 @@
 # B19a report — drop codes and the catalogue
 
-**Status:** DRAFT (gate not run yet).
+**Status:** DRAFT: code, contract and three reviews done (no BLOCKER or MAJOR; every MINOR fixed); `make gate`
+not run yet (waiting for AC power and B16d's turn: parallel rule 8).
 
 ## What changed
 The owner approved the plan at its gate (27 Nov 2026), every recommendation: the split (B19a here, B19b later),
@@ -71,7 +72,22 @@ Run before the gate, on `6c5ba1e`–`771382f` (read-only; no slow test run durin
     (required and nullable there, left out here: 0.13.0's); `AdminDropRow` has no `code` (ask drop-frontend).
   - Merge preview with `task/B16d`: three easy conflicts (`info.version`, the CHANGELOG's order, both
     `test_no_b16d_mark_left` and `test_no_b19_mark_left`).
-- **concurrency-clock:** (running)
+- **concurrency-clock:** no BLOCKER, no MAJOR. Fixed in `030c3bb`:
+  - MINOR 1: admin create locks its product before inserting the drop, the reverse of 0015's `LOCK drops,
+    products`: a create at the deploy's moment can deadlock with it, found within 1 s, and either side retries
+    (said in the migration; the LOCK order is every reader's, so it stays).
+  - MINOR 2: the bid path does pay a little: the bid's UPDATE changes `deadline_at` (in
+    `drops_live_deadline_idx`), so it is never HOT and now adds an entry to `drops_code_uq` and checks
+    `drops_code_valid`. A few µs against the 5 ms p95; `make perf AB=main` measures it (below). If it shows a
+    step: the pattern check can move to an INSERT trigger.
+  - MINOR 3: applying 0015 while a drop runs would hold every bid (and could refuse one as late under rule 2):
+    0015 now refuses (55006) while a drop is LIVE or PAUSED, tested
+    (`test_upgrade_refuses_while_a_drop_runs`). Deploy note: apply it between drops.
+  - NIT 4: the unique index is built before the backfill (each draw an index probe). NIT 6: the plan's "2xx/304"
+    is "200". NIT 5 (map a code collision to 503) left: the 500 rolls back and a same-key retry works.
+  - Checked and fine: `_COLS` / `_LOCK_UPDATE` lock the same rows, `_LOCK_BID` and the engine's statements are
+    unchanged, the DEFAULT runs on INSERT only, no `SELECT *` on the two tables, the migration's SQL compiles with
+    no bind parameters, the by-code read, the header check's cost, B13a (no new clock or deadline).
 
 ## Deviations
 
