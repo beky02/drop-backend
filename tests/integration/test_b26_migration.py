@@ -115,6 +115,9 @@ async def _as_admin(url: str, sql: str, params: dict[str, Any] | None = None) ->
     engine = create_async_engine(url)
     try:
         async with engine.begin() as conn:
+            # as test_b19_migration: the append-only triggers would refuse the clean-up's TRUNCATE (CHECKs
+            # still apply under `replica`, so the downgrade's CHECK is tested)
+            await conn.execute(text("SET LOCAL session_replication_role = replica"))
             result = await conn.execute(text(sql), params or {})
             return [tuple(r) for r in result.all()] if result.returns_rows else []
     finally:

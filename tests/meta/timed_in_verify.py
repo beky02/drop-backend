@@ -478,8 +478,8 @@ TIMED: dict[str, Timed] = {
         "race",
         "the 5 s deadline against the one bid that must land first (set by SQL: the plugin can't see it)",
         5000,
-        160.0,
-    ),  # junit call time (B26a: test_deadline_capped_at_safety_stop's, the same setup)
+        541.0,
+    ),  # junit total time (setup + call), 27 Nov 2026, battery, load 10-15, no coverage (B26a)
     "tests/integration/test_bids_api.py::test_deadline_reset_follows_the_phase": Timed(
         "race",
         "the 10 s deadline against the bid that must land first",
@@ -600,8 +600,8 @@ TIMED: dict[str, Timed] = {
         "race",
         "the bid and the closer's check within the 60 s first reset (the start 1 s in the past); B26a",
         60000,
-        3022.4,
-    ),  # junit call time bound (B26a): test_close_at_safety_stop's whole wait, which this test no longer has
+        496.0,
+    ),  # junit total time (setup + call), 27 Nov 2026, battery, load 10-15, no coverage (B26a)
     "tests/integration/test_engine_lifecycle.py::test_close_no_bids_no_winner_final_hash_is_genesis": Timed(
         "data", "a deadline in the past"
     ),
@@ -633,8 +633,8 @@ TIMED: dict[str, Timed] = {
         "race",
         "phase.soon must run in the 30 s before the 4 h boundary (the start 4 h − 30 s in the past); B26a",
         30000,
-        2000.0,
-    ),  # junit call time (B26a)
+        453.0,
+    ),  # junit total time (setup + call), 27 Nov 2026, battery, load 10-15, no coverage (B26a)
     "tests/integration/test_engine_lifecycle.py::test_phase_soon_60s_before_boundary": Timed(
         "guard",
         "phase.soon within 10 s (the boundary 61 s ahead)",
