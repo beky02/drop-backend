@@ -1,7 +1,15 @@
-# B19 plan — drop codes and the catalogue (B19a)
+# B19a plan — drop codes and the catalogue
 
-**Status:** DRAFT, waiting for the owner's plan gate (§6). Started by /pm in parallel mode beside B16d (27 Nov 2026):
-branch `task/B19` in the worktree `.claude/worktrees/b19-16ec44`, cut from `main` at `12a1bd2` (contract 0.13.5,
+**Status:** approved at the plan gate by the owner (27 Nov 2026), every recommendation in §6:
+- **D1:** split: B19a here, B19b later (its own spec).
+- **D2 / D3:** `make gate` in place of the spec's `make verify`, with B13d D2's cost accepted for 0015 (nearly every
+  slow test and every perf test, ~55–60 min, on AC power, alone; "Yes, run it").
+- **D4:** alongside B16d, contract chained (B16d 0.13.6 first, 0.13.7 here), as /pm set it up.
+- **D5:** products seed-only; an admin product route only as its own task if V14 needs it.
+- **D6–D8:** `category` NOT NULL DEFAULT `OTHER` and required; AIRTIME kept; request 012's sizes in the text.
+
+Started by /pm in parallel mode beside B16d (27 Nov 2026): branch `task/B19a` (first cut as `task/B19`) in the
+worktree `.claude/worktrees/b19-16ec44`, cut from `main` at `12a1bd2` (contract 0.13.5,
 migration head 0014). B16d (main checkout, contract 0.13.6) merges first; this branch writes **0.13.7** and
 migration **0015**. Scope brief: the project-lead, mode `scope B19` (27 Nov 2026): READY TO PLAN yes for B19a
 (criteria written here; the products question answered at the gate), B19 as a whole L (~3.5 h + gates), the split

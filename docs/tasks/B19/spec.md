@@ -1,6 +1,6 @@
 # B19 — Drop catalogue and results
 
-**Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
+**Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate. **Split at its plan gate by the owner (27 Nov 2026):** B19a (the code, by-code, the catalogue fields, links; `docs/tasks/B19a`) and B19b (the result fields and the bid log's order). This spec is the whole; each part has its own.
 **Depends on:** B17
 **Read first:** `docs/v2-joint-plan.md` §5 (B19), Appendix A3, A6, A7; requests 012, 017 (endedAt); `app/modules/drops`,
 `app/modules/admin`, `app/modules/public_log`
