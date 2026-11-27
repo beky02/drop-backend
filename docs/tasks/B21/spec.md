@@ -1,7 +1,7 @@
 # B21 — Live gateway V2: lobby, no spectators, the bid decision ceiling
 
 **Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
-**Depends on:** B19, B20
+**Depends on:** B19a, B20
 **Read first:** `docs/v2-joint-plan.md` §3.1 O5, §4, §5 (B21), Appendix A5, A6; requests 005, 020; `app/modules/live`,
 `app/entrypoints/gateway.py`, `app/modules/bids`, ADR-014
 
