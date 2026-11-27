@@ -74,7 +74,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
 - [ ] drop-frontend syncs contract 0.13.5: a new account starts at ETB 1,000 (the cap, so `topupRoomSantim` 0) as one
   `TEST_CREDIT` labelled "Demo money" where `money.demo` (0 in production); sign-up's 409 may be `FLAG_OFF`; V14's
   `POST /admin/users/search` and `POST /admin/users/{userId}/test-credit` served (a fresh account is at the cap: 409
-  `BALANCE_CAP`). Not told yet (assumed: the report names no message) — B16a report Follow-ups, CHANGELOG 0.13.5 —
+  `BALANCE_CAP`). Told by /pm, 27 Nov 2026 — B16a report Follow-ups, CHANGELOG 0.13.5 —
   before its sign-up shows the balance and V14 tops up demo accounts
 
 ## 3. Owed runs and the owner's reviews
