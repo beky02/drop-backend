@@ -486,8 +486,8 @@ def test_no_b21b_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
 
 
 def test_no_b21c_mark_left(contract_full: Doc) -> None:
-    """B21c (0.13.x) enforces the bid decision ceiling (criterion 6): no mark names B21, B21a, B21b or B21c, the
-    bid's pendings are B20c's only, and the contract's in-progress rule for every keyed route is B21e's."""
+    """B21c (0.13.x) enforces the bid decision ceiling (criterion 6): no mark names B21, B21a, B21b or B21c,
+    the bid's pendings are B20c's only, and the contract's in-progress rule on every keyed route is B21e's."""
     assert not {"B21", "B21a", "B21b", "B21c"} & {mark.task for mark in all_marks()}
     assert [e["task"] for e in _find(contract_full, _op(BIDS, "post")).get(PENDING, [])] == ["B20c"]
     assert PENDING not in _find(contract_full, _prop("Config", "bid"))
