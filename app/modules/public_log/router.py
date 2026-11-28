@@ -3,7 +3,10 @@
 
 Public reads in one REPEATABLE READ, READ ONLY snapshot each. The result takes an optional session (like
 `GET /drops`): with one it adds the caller's `mine` and `refundedSantim`; a header that doesn't verify is 401.
-The log routes ignore any Authorization header. The bid log reads oldest first (`afterSeq`) or newest first
+B21b (ADR-019 §4): while a drop is LIVE or PAUSED its bid log is its players' (401 / 403), and `log.csv` is
+409 until the drop ends; otherwise both ignore any Authorization header. The bid log's header is verified
+before the snapshot (its session read on its own connection, given back first) and its answer kept: the drop's
+status in the snapshot decides whether it counts. The bid log reads oldest first (`afterSeq`) or newest first
 (`order=desc`, `beforeSeq`: B19b); mixing them is 422 before any connection is taken. `Cache-Control:
 no-store` comes from the app's middleware (the contract's rule; caching the immutable ones is B12's). The two
 log reads share a per-process cap (`PUBLIC_LOG_MAX_IN_FLIGHT`, over it 503): they never hold the pool
@@ -21,12 +24,13 @@ import re
 from datetime import date
 from typing import Annotated, Final, Literal
 
-from fastapi import APIRouter, Path, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import JSONResponse, Response
+from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.exc import DBAPIError
 
 from app.core.drop_codes import parse as parse_code
-from app.modules.auth.interface import OptionalUserDep
+from app.modules.auth.interface import OptionalUserDep, bearer_scheme, current_user
 from app.modules.public_log import service, share_page
 from app.shared.config import settings_of
 from app.shared.db import engine_of, snapshot, sqlstate_of
@@ -68,20 +72,42 @@ def _newest_first(order: str, after_seq: int | None, before_seq: int | None) -> 
     return newest
 
 
+async def _reader(request: Request, credentials: HTTPAuthorizationCredentials | None) -> service.Reader:
+    """Who reads the bid log (B21b): None without an Authorization header, else the user its session names,
+    or the problem it raised (401, 403 for an account that isn't active), kept: `service.check_reader` raises
+    it only while the drop runs, so a bad header still reads a SCHEDULED or ended drop's log. Any header is
+    checked, as `optional_user` does (`Basic …` and an empty `Bearer` are 401 while it counts)."""
+    if "authorization" not in request.headers:
+        return None
+    try:
+        return (await current_user(request, credentials)).user_id
+    except ProblemError as problem:
+        return problem
+
+
 @router.get("/drops/{dropId}/bids", tags=["bids", "public"])
 async def list_bids(
     request: Request,
     drop_id: DropIdPath,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
     after_seq: Annotated[int | None, Query(alias="afterSeq", ge=0, le=SEQ_MAX)] = None,
     limit: Annotated[int, Query(ge=1, le=service.PAGE_MAX)] = 100,
     order: Annotated[Literal["asc", "desc"], Query()] = "asc",
     before_seq: Annotated[int | None, Query(alias="beforeSeq", ge=1, le=SEQ_MAX)] = None,
 ) -> JSONResponse:
     newest = _newest_first(order, after_seq, before_seq)
-    async with _cap(request).slot(), snapshot(engine_of(request)) as conn:
-        items = await service.bids_page(
-            conn, drop_id, after_seq or 0, limit, newest_first=newest, before_seq=before_seq
-        )
+    async with _cap(request).slot():
+        reader = await _reader(request, credentials)
+        async with snapshot(engine_of(request)) as conn:
+            items = await service.bids_page(
+                conn,
+                drop_id,
+                after_seq or 0,
+                limit,
+                reader=reader,
+                newest_first=newest,
+                before_seq=before_seq,
+            )
     return JSONResponse({"items": items})
 
 

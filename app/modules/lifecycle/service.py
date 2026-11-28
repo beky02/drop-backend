@@ -4,7 +4,9 @@ close and `phase.soon`; the admin commands run pause, resume and cancel (two adm
 Every transition is one transaction, in this order (CLAUDE.md rules 2, 3, 6):
 1. `drops … FOR UPDATE` (the same row lock every bid takes: a bid and a transition never both decide);
 2. `now = clock_timestamp()` **after** the lock (ADR-002), then the state is checked again with
-   `core.lifecycle` (an engine that lost a race, or a timer a bid made early, finds nothing to do);
+   `core.lifecycle` (an engine that lost a race, or a timer a bid made early, finds nothing to do). A pause
+   and a resume take the drop's time from it (`core.clock.bid_now`: never before the last bid, or the pause;
+   B21b); the engine's start, close and `phase.soon` keep the raw clock (a step back only delays them);
 3. the writes, in the lock order drop → registration → wallet → spend_counters (users in id order) → outbox →
    audit (the global audit lock, last). No network calls. (B18a: a cancel gives no free token back any more.)
 
@@ -26,7 +28,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.audit_hash import JsonValue
-from app.core.clock import from_ms, reset_seconds, resume_deadline, start_deadline, to_ms
+from app.core.clock import bid_now, from_ms, reset_seconds, resume_deadline, start_deadline, to_ms
 from app.core.hashchain import h0, iso_ms
 from app.core.lifecycle import (
     FUNDING_GATE_LEAD_MS,
@@ -42,7 +44,7 @@ from app.core.lifecycle import (
 )
 from app.modules.audit.interface import write as audit_write
 from app.modules.awards.interface import create_award
-from app.modules.bids.interface import BidForRefund, bids_for_refund, winning_bid
+from app.modules.bids.interface import BidForRefund, bid_accepted_at, bids_for_refund, winning_bid
 from app.modules.drops.interface import (
     DropForLifecycle,
     lock_for_lifecycle,
@@ -548,39 +550,61 @@ async def write_command_audit(
     )
 
 
+async def _pause_floor(conn: AsyncConnection, drop: DropForLifecycle) -> int:
+    """The drop's time can't go back (B21b, B26a concurrency NIT 2): a pause is no earlier than the last bid
+    (`started_at` before the first), the floor every bid takes (B15). Read under the drop lock."""
+    if drop.started_at is None:  # pragma: no cover - command_check refused a drop that isn't LIVE
+        raise RuntimeError("a LIVE drop without its start")
+    if drop.last_seq == 0:
+        return to_ms(drop.started_at)
+    return to_ms(await bid_accepted_at(conn, drop.id, drop.last_seq))
+
+
 async def _pause(
     conn: AsyncConnection, drop: DropForLifecycle, now: datetime, ctx: CommandContext
 ) -> CommandResult:
+    """→ PAUSED at the drop's time: `bid_now(clock, last bid)`, so after a database clock step back the pause
+    can't precede the last bid (a resume would give the step as extra time, or an earlier phase's reset).
+    `apply_command` checked `now < deadline` on the raw clock; the floored time decides the same, because the
+    floor is always before the deadline. `paused` carries the pause and the time left then (B21b, 005)."""
     if drop.deadline_at is None:  # pragma: no cover - command_check refused a LIVE drop without one
         raise RuntimeError("a LIVE drop without a deadline")
-    await mark_paused(conn, drop.id, now)
+    at_ms, _ = bid_now(to_ms(now), await _pause_floor(conn, drop))
+    at = from_ms(at_ms)
+    left = to_ms(drop.deadline_at) - at_ms
+    await mark_paused(conn, drop.id, at)
     payload: dict[str, JsonValue] = {
         "type": "paused",
         "dropId": str(drop.id),
         "seq": drop.last_seq,
         "reason": ctx.reason,
+        "pausedAt": iso_ms(at),
+        "remainingMs": left,
     }
     await enqueue(conn, drop_topic(drop.id), payload)
-    left = to_ms(drop.deadline_at) - to_ms(now)
-    return CommandResult("PAUSED", "drop.paused", {"pausedAt": iso_ms(now), "leftMs": left})
+    return CommandResult("PAUSED", "drop.paused", {"pausedAt": iso_ms(at), "leftMs": left})
 
 
 async def _resume(
     conn: AsyncConnection, drop: DropForLifecycle, now: datetime, ctx: CommandContext
 ) -> CommandResult:
+    """→ LIVE at the drop's time, never before the pause (B21b): `bid_now(clock, paused_at)`. A resume read
+    while the clock is behind the pause is a pause of 0 ms, not a `resume_deadline` precondition failure."""
     if drop.started_at is None or drop.paused_at is None or drop.deadline_at is None:
         raise RuntimeError("a PAUSED drop without its start, pause or deadline")
     started = to_ms(drop.started_at)
+    paused_at = to_ms(drop.paused_at)
+    at_ms, _ = bid_now(to_ms(now), paused_at)
     total, deadline_ms = resume_deadline(
         started,
         drop.paused_total_ms,
-        to_ms(drop.paused_at),
+        paused_at,
         to_ms(drop.deadline_at),
-        to_ms(now),
+        at_ms,
         drop.phases,
     )
     deadline = from_ms(deadline_ms)
-    phase = current_phase_index(started, total, to_ms(now), drop.phases)  # re-announce a moved boundary
+    phase = current_phase_index(started, total, at_ms, drop.phases)  # re-announce a moved boundary
     await mark_resumed(conn, drop.id, paused_total_ms=total, deadline=deadline, phase_soon_index=phase)
     await enqueue(
         conn,
@@ -593,7 +617,7 @@ async def _resume(
             "pausedTotalMs": total,
         },
     )
-    paused_ms = to_ms(now) - to_ms(drop.paused_at)
+    paused_ms = at_ms - paused_at
     data = {"deadlineAt": iso_ms(deadline), "pausedMs": paused_ms, "pausedTotalMs": total}
     return CommandResult("LIVE", "drop.resumed", data)
 

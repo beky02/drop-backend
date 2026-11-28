@@ -194,7 +194,7 @@ ALLOWED_FIELDS: Final[dict[str, frozenset[str]]] = {
     "bid": _BASE
     | {"bid", "fromSeq", "recentBids", "deadlineAt", "leaderHandle", "bidCount", "phaseIndex", "resetS"},
     "phase.soon": _BASE | {"nextPhaseIndex", "at", "newResetS"},
-    "paused": _BASE | {"reason"},
+    "paused": _BASE | {"reason", "pausedAt", "remainingMs"},
     "resumed": _BASE | {"deadlineAt", "pausedTotalMs"},
     "closed": _BASE | {"closedAt", "winnerHandle", "totalBids", "finalHash"},
     "cancelled": _BASE | {"reason"},

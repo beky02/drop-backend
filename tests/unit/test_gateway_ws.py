@@ -152,7 +152,8 @@ def test_oversized_message_closes_1009(rig: tuple[Rig, TestClient]) -> None:
 
 
 def test_too_many_messages_closes_1008() -> None:
-    r = Rig(gateway_client_msg_limit=3)
+    # B21b: a limit this low needs pings and subs that fit it (the settings guard): 2 pings a window + 1 sub
+    r = Rig(gateway_client_msg_limit=3, gateway_max_subscriptions=1, live_min_ping_interval_ms=5000)
     with TestClient(r.app) as client, client.websocket_connect("/v1/live?ticket=t0") as ws:
         for t0 in range(4):
             ws.send_json({"type": "ping", "t0": t0})

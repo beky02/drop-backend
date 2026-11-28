@@ -147,8 +147,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_ws("lobbyFields", "phase", "kind"), "B26b", "ws"),  # phases carry no kind until B26b
     ],
     "C26": [
-        _new(_ws("paused", "pausedAt"), "B21b", "ws"),
-        _new(_ws("paused", "remainingMs"), "B21b", "ws"),
+        _here(_ws("paused", "pausedAt"), "ws"),  # B21b (0.13.17)
+        _here(_ws("paused", "remainingMs"), "ws"),
         _new(_ws("postponed", "startAt"), "B25", "ws"),
         _new(_ws("postponed", "postponedFromStartAt"), "B25", "ws"),
         _pending(("$defs", "postponed"), "B25", "ws"),
@@ -162,11 +162,11 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C29": [
         _here(_op(BIDS, "get", "parameters", "order")),  # built by B19b (0.13.9)
         _here(_op(BIDS, "get", "parameters", "beforeSeq")),
-        _new(_op(BIDS, "get", "responses", "401"), "B21b"),
-        _new(_op(BIDS, "get", "responses", "403"), "B21b"),
-        _new(_op("/public/drops/{dropId}/log.csv", "get", "responses", "409"), "B21b"),
-        _pending(_op(BIDS, "get"), "B21b"),
-        _pending(_op("/public/drops/{dropId}/log.csv", "get"), "B21b"),
+        _here(_op(BIDS, "get", "responses", "401")),  # B21b (0.13.17): players only while live
+        _here(_op(BIDS, "get", "responses", "403")),
+        _here(_op("/public/drops/{dropId}/log.csv", "get", "responses", "409")),
+        _here(_op(BIDS, "get")),
+        _here(_op("/public/drops/{dropId}/log.csv", "get")),
     ],
     "C30": [
         _new(_prop("MyDropState", "bids"), "B23b"),  # retagged by B23a (0.13.10), B23's split
@@ -463,6 +463,15 @@ def test_no_b21a_mark_left(contract_full: Doc) -> None:
     split): no mark names B21 or B21a, and the ticket is bearer only (no anonymous `{}`)."""
     assert not {"B21", "B21a"} & {mark.task for mark in all_marks()}
     assert _find(contract_full, _op("/live/ticket", "post"))["security"] == [{"bearer": []}]
+
+
+def test_no_b21b_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
+    """B21b (0.13.17) built the bid log for players only while live, `log.csv`'s 409 until the end and
+    `paused`'s times (criterion 7): no mark names B21b, the bid log's bearer is optional, and both `paused`
+    times are required."""
+    assert "B21b" not in {mark.task for mark in all_marks()}
+    assert _find(contract_full, _op(BIDS, "get"))["security"] == [{}, {"bearer": []}]
+    assert {"pausedAt", "remainingMs"} <= set(ws_schema_full["$defs"]["paused"]["required"])
 
 
 def test_no_b23_mark_left() -> None:
