@@ -12,7 +12,9 @@ The Me tab and My drops work from the server.
 
 ## Scope
 - `GET /me/drops?tab=active|finished&cursor` (`MyDropRow`; active: live first, then soonest start; finished:
-  newest end first), with drop-frontend's request 021 (`MyDropRow.product.image`, accepted 28 Nov 2026).
+  newest end first), with drop-frontend's request 021 (accepted 28 Nov 2026, option (a), additive:
+  `MyDropRow.product` gains `image`, the main photo URL as on `DropSummary.product`, the fallback when `imageSmall`
+  is null; in B22b's contract patch; BACKLOG §4 "### B22").
 - Me: `phoneMaskedOwn`, `verification`, `stats`, `onboarding {dropJoined, checklistHidden}`, `pendingClaim`,
   `handleChangeableAt`; `homeChecklistHidden` in preferences; `smsReminders` on by default for accounts not made
   by sign-up (O14, the B22 `x-pending` on `Preferences`).
