@@ -10,6 +10,9 @@
   UNREACHABLE (queueing the G7 SMS), DELIVERED → award and drop FULFILLED, FORFEITED → FORFEITED.
 - **Privacy** (rule 11, criterion 4): the contact phone is returned to its owner and to the OPS / SUPPORT
   routes only. Audit rows, notification rows and logs never hold it, the name or the place.
+- **The recipient's name** (O16, B23d): an account with a KYC name claims with it, locked (`NAME_LOCKED` if
+  one is sent); an account without one (made by phone) types it at its first claim (`NAME_REQUIRED` without
+  one) and may change it while `nameEditable`. A typed name is deleted with the phone by the 90-day purge.
 """
 
 from __future__ import annotations
@@ -26,16 +29,20 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from app.core.claims import (
     CONTACT_RETENTION_MS,
     Attempt,
+    NameRefusal,
     Refusal,
     Step,
     admin_set,
     after_attempt,
     award_status_for,
     callback,
+    claim_name,
     confirm,
+    details_editable,
     drop_status_for,
     forfeits_at_deadline,
     is_overdue,
+    name_editable,
     queue_rank,
 )
 from app.core.clock import from_ms, to_ms
@@ -72,13 +79,18 @@ _ROUND_NS: Final = uuid.UUID("6b0c1f6e-5d3a-4c2b-9f7e-0b10c1a1d000")
 AdminTarget = Literal["DELIVERY_AGREED", "OUT_FOR_DELIVERY", "DELIVERED", "FORFEITED"]
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ClaimView:
-    """The contract's `Claim`. `contact_phone` is personal data: for its owner and the call desk only."""
+    """The contract's `Claim`. `recipient_name` and `contact_phone` are personal data: for their owner and the
+    call desk only. The flags are worked out on the DB clock when the view is built (plan D9)."""
 
     drop_id: uuid.UUID
     status: str
-    recipient_name: str | None  # B16c: None for an account made by phone until B23 asks for the name
+    # None for an account made by phone while UNCLAIMED (B16c), and once a typed name was purged (B23d)
+    recipient_name: str | None
+    name_editable: bool
+    details_editable: bool
+    confirmed_at: datetime | None
     contact_phone: str | None
     attempts: int
     last_attempt_at: datetime | None
@@ -100,6 +112,9 @@ def claim_json(view: ClaimView, support_number: str) -> dict[str, Any]:
         "dropId": str(view.drop_id),
         "status": view.status,
         "recipientName": view.recipient_name,
+        "nameEditable": view.name_editable,
+        "detailsEditable": view.details_editable,
+        "confirmedAt": None if view.confirmed_at is None else iso_ms(view.confirmed_at),
         "contactPhone": view.contact_phone,
         "attempts": view.attempts,
         "lastAttemptAt": None if view.last_attempt_at is None else iso_ms(view.last_attempt_at),
@@ -114,7 +129,7 @@ def stored_json(body: dict[str, Any]) -> dict[str, Any]:
     """The copy an Idempotency-Key keeps (B10 security review H1/H2): the key tables are append-only and the
     90-day purge can't reach them, so the name, the phone and the place are left out. `with_personal` puts
     them back from the claim as it is now when the key is replayed (after the purge: no phone either)."""
-    out = {**body, "recipientName": "", "contactPhone": None}
+    out = {**body, "recipientName": None, "contactPhone": None}
     if isinstance(out.get("agreedSlot"), dict):
         out["agreedSlot"] = {**out["agreedSlot"], "place": None}
     return out
@@ -172,33 +187,35 @@ async def winner_award(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.
     return award
 
 
-async def _view(conn: AsyncConnection, award: AwardState, claim: Any) -> ClaimView:
+async def _view(conn: AsyncConnection, award: AwardState, claim: Any, now: datetime) -> ClaimView:
+    """The claim as the contract's `Claim`, its flags on `now` (the DB clock)."""
     stats = await repo.attempt_stats(conn, [award.drop_id])
     count, last = stats.get(award.drop_id, (0, None))
     if claim is not None:
-        return ClaimView(
-            award.drop_id,
-            str(claim.status),
-            str(claim.recipient_name),
-            claim.contact_phone,
-            count,
-            last,
-            _slot(claim.agreed_slot),
-            claim.delivered_at,
-            award.claim_deadline,
-        )
-    who = await claim_identity(conn, award.winner_user_id)
-    forfeited = award.fulfilment_status == "FORFEITED"
+        status, typed, name = str(claim.status), bool(claim.name_typed), claim.recipient_name
+        phone, slot = claim.contact_phone, _slot(claim.agreed_slot)
+        delivered, confirmed = claim.delivered_at, claim.confirmed_at
+    else:
+        who = await claim_identity(conn, award.winner_user_id)
+        forfeited = award.fulfilment_status == "FORFEITED"
+        status = "FORFEITED" if forfeited else "UNCLAIMED"
+        typed, name = who.display_name is None, who.display_name  # a phone account types it (O16)
+        phone = None if forfeited else who.msisdn  # E1's prefill: the owner's own number (plan D6)
+        slot, delivered, confirmed = None, None, None
+    window = {"now_ms": _ms(now), "deadline_ms": _ms(award.claim_deadline)}
     return ClaimView(
-        award.drop_id,
-        "FORFEITED" if forfeited else "UNCLAIMED",
-        who.display_name,
-        None if forfeited else who.msisdn,  # E1's prefill: the owner's own number (plan D6)
-        count,
-        last,
-        None,
-        None,
-        award.claim_deadline,
+        drop_id=award.drop_id,
+        status=status,
+        recipient_name=None if name is None else str(name),  # never the text "None" (B16c, B23d)
+        name_editable=name_editable(status, typed=typed, **window),
+        details_editable=details_editable(status, **window),
+        confirmed_at=confirmed,
+        contact_phone=phone,
+        attempts=count,
+        last_attempt_at=last,
+        agreed_slot=slot,
+        delivered_at=delivered,
+        claim_deadline=award.claim_deadline,
     )
 
 
@@ -213,7 +230,7 @@ def _slot(raw: Any) -> dict[str, Any] | None:
 async def view_for_winner(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID) -> ClaimView:
     """`GET /awards/{dropId}`, in the caller's snapshot."""
     award = await winner_award(conn, user_id, drop_id)
-    return await _view(conn, award, await repo.get(conn, drop_id))
+    return await _view(conn, award, await repo.get(conn, drop_id), await db_now_ms(conn))
 
 
 async def current_view(conn: AsyncConnection, drop_id: uuid.UUID) -> ClaimView:
@@ -221,7 +238,7 @@ async def current_view(conn: AsyncConnection, drop_id: uuid.UUID) -> ClaimView:
     award = await get_award(conn, drop_id)
     if award is None:
         raise _no_award()
-    return await _view(conn, award, await repo.get(conn, drop_id))
+    return await _view(conn, award, await repo.get(conn, drop_id), await db_now_ms(conn))
 
 
 # ---------------------------------------------------------------- locking and refusing
@@ -276,6 +293,7 @@ async def _write(
     step: Step,
     now: datetime,
     *,
+    name: str | None = None,
     phone: str | None = None,
     slot: dict[str, Any] | None = None,
     proof: dict[str, Any] | None = None,
@@ -287,6 +305,7 @@ async def _write(
         conn,
         locked.award.drop_id,
         status=step.status,
+        name=claim.recipient_name if name is None else name,
         phone=claim.contact_phone if phone is None else phone,
         round_started_at=now if step.new_round else claim.round_started_at,
         agreed_slot=_slot(claim.agreed_slot) if slot is None else slot,
@@ -306,18 +325,32 @@ async def _follow(conn: AsyncConnection, locked: _Locked, claim_status: str) -> 
         await mark_claim_ended(conn, locked.drop.id, drop_status)  # type: ignore[arg-type]
 
 
-async def _reload(conn: AsyncConnection, locked: _Locked) -> ClaimView:
+async def _reload(conn: AsyncConnection, locked: _Locked, now: datetime) -> ClaimView:
     award = await get_award(conn, locked.award.drop_id)
     if award is None:  # pragma: no cover - locked
         raise RuntimeError("the award vanished")
-    return await _view(conn, award, await repo.get(conn, award.drop_id))
+    return await _view(conn, award, await repo.get(conn, award.drop_id), now)
 
 
 # ---------------------------------------------------------------- the winner
+def _name_refused(refusal: NameRefusal) -> ProblemError:
+    if refusal.reason == "NAME_REQUIRED":
+        detail = "this account has no telebirr KYC name: send the recipient's name (recipientName)"
+        return ProblemError(ErrorCode.NAME_REQUIRED, 422, detail)
+    detail = "the recipient name is this account's telebirr KYC name and can't be sent or changed"
+    return ProblemError(ErrorCode.NAME_LOCKED, 422, detail)
+
+
 async def confirm_details(
-    conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, contact_phone: str
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    drop_id: uuid.UUID,
+    contact_phone: str,
+    recipient_name: str | None = None,
 ) -> Change:
-    """`POST /awards/{dropId}/claim`: E1 → DETAILS_CONFIRMED (the name from KYC), or a new contact phone."""
+    """`POST /awards/{dropId}/claim`: E1 → DETAILS_CONFIRMED, or a new contact phone or typed name. The state
+    and the deadline are checked first (409), then the name (B23d: 422 NAME_REQUIRED / NAME_LOCKED). The
+    audit rows say whether the name was typed or changed, never the name."""
     locked = await _lock(conn, drop_id)
     if locked is None or locked.award.winner_user_id != user_id:  # pragma: no cover - checked unlocked first
         raise _forbidden()
@@ -328,21 +361,25 @@ async def confirm_details(
         raise _refused(step, before)
     if locked.claim is None:
         who = await claim_identity(conn, user_id)
-        if who.display_name is None:  # B16c: an account made by phone has no KYC name; B23 asks for one
-            raise ProblemError(
-                ErrorCode.VALIDATION, 422, "a recipient name is needed for this account (not taken yet)"
-            )
-        await repo.insert(conn, drop_id, who.display_name, contact_phone, now)
+        typed = who.display_name is None  # an account made by phone has no KYC name (B16c): it types one
+        name = claim_name(typed=typed, current=who.display_name, sent=recipient_name)
+        if isinstance(name, NameRefusal):
+            raise _name_refused(name)
+        await repo.insert(conn, drop_id, name, contact_phone, now, typed=typed)
         await _follow(conn, locked, step.status)
         own = contact_phone == who.msisdn
-        audit = AuditEntry("claim.details_confirmed", {"from": before, "to": step.status, "ownNumber": own})
-        return Change(await _reload(conn, locked), audit)
-    phone_changed = contact_phone != locked.claim.contact_phone
-    if not phone_changed and not step.changed:
-        return Change(await _reload(conn, locked), None)
-    await _write(conn, locked, step, now, phone=contact_phone)
-    data = {"from": before, "to": step.status, "phoneChanged": phone_changed}
-    return Change(await _reload(conn, locked), AuditEntry("claim.contact_changed", data))
+        data = {"from": before, "to": step.status, "ownNumber": own, "nameTyped": typed}
+        return Change(await _reload(conn, locked, now), AuditEntry("claim.details_confirmed", data))
+    current = locked.claim.recipient_name
+    name = claim_name(typed=bool(locked.claim.name_typed), current=current, sent=recipient_name)
+    if isinstance(name, NameRefusal):
+        raise _name_refused(name)
+    phone_changed, name_changed = contact_phone != locked.claim.contact_phone, name != current
+    if not phone_changed and not name_changed and not step.changed:
+        return Change(await _reload(conn, locked, now), None)
+    await _write(conn, locked, step, now, name=name, phone=contact_phone)
+    data = {"from": before, "to": step.status, "phoneChanged": phone_changed, "nameChanged": name_changed}
+    return Change(await _reload(conn, locked, now), AuditEntry("claim.contact_changed", data))
 
 
 async def request_callback(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID) -> Change:
@@ -356,10 +393,10 @@ async def request_callback(conn: AsyncConnection, user_id: uuid.UUID, drop_id: u
     if isinstance(step, Refusal):
         raise _refused(step, before)
     if not step.changed:
-        return Change(await _reload(conn, locked), None)
+        return Change(await _reload(conn, locked, now), None)
     await _write(conn, locked, step, now)
     audit = AuditEntry("claim.callback_requested", {"from": before, "to": step.status})
-    return Change(await _reload(conn, locked), audit)
+    return Change(await _reload(conn, locked, now), audit)
 
 
 # ---------------------------------------------------------------- the call desk
@@ -404,7 +441,7 @@ async def log_attempt(
             push_available=push_available,
         )
     audit = AuditEntry("claim.attempt_logged", {"outcome": outcome, "from": before, "to": step.status})
-    return Change(await _reload(conn, locked), audit)
+    return Change(await _reload(conn, locked, now), audit)
 
 
 @dataclass(frozen=True, slots=True)
@@ -442,7 +479,7 @@ async def admin_update(
     if cmd.status == "FORFEITED":
         await _forfeit(conn, locked, now)
         data["reason"] = cmd.reason
-        return Change(await _reload(conn, locked), AuditEntry("claim.forfeited", data))
+        return Change(await _reload(conn, locked, now), AuditEntry("claim.forfeited", data))
     slot = None
     if cmd.status == "DELIVERY_AGREED" and cmd.slot_at is not None:
         slot = {"at": iso_ms(cmd.slot_at), "place": cmd.place}
@@ -452,7 +489,7 @@ async def admin_update(
         proof = {"photoUrl": cmd.photo_url, "idChecked": True, "agentId": str(admin_id)}
         data["idChecked"] = True
     await _write(conn, locked, step, now, slot=slot, proof=proof)
-    return Change(await _reload(conn, locked), AuditEntry("claim.updated", data))
+    return Change(await _reload(conn, locked, now), AuditEntry("claim.updated", data))
 
 
 async def _forfeit(conn: AsyncConnection, locked: _Locked, now: datetime) -> None:
@@ -467,7 +504,7 @@ class QueueRow:
     drop_id: uuid.UUID
     product_name: str
     winner_handle: str
-    recipient_name: str
+    recipient_name: str | None  # an open claim always has one; None only after a typed name's purge
     contact_phone: str | None
     status: str
     attempts: int
@@ -499,7 +536,7 @@ async def call_queue(conn: AsyncConnection, now: datetime) -> list[QueueRow]:
                 c.drop_id,
                 names.get(c.drop_id, ""),
                 handles.get(award.winner_user_id, ""),
-                str(c.recipient_name),
+                None if c.recipient_name is None else str(c.recipient_name),
                 c.contact_phone,
                 str(c.status),
                 count,

@@ -11,7 +11,10 @@ integer epoch milliseconds, like `core.clock`.
 - **The deadline** (`claim_deadline`, 14 days after the close): the winner's events are refused at and after
   it; the admin's are not. At the deadline only UNCLAIMED and UNREACHABLE awards are forfeited (plan D1).
 - `ALLOWED_TRANSITIONS` (row status changes) and `AWARD_TRANSITIONS` (`awards.fulfilment_status`) are mirrored
-  by migration 0011's triggers.
+  by migration 0011's triggers (0017 redefines the claim's, with the same transitions).
+- **The recipient's name** (O16, B23d): an account with a telebirr KYC name claims with that name, locked; an
+  account with none (made by phone) types one at its first claim and may change it while the details are
+  editable (`claim_name`, `name_editable`). The rule of the text is `core.text_rules.CLAIM_NAME_RULE`.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ Outcome = Literal["REACHED", "NO_ANSWER", "BUSY", "WRONG_NUMBER"]
 AdminTarget = Literal["DELIVERY_AGREED", "OUT_FOR_DELIVERY", "DELIVERED", "FORFEITED"]
 AwardStatus = Literal["UNCLAIMED", "CLAIMED", "FULFILLED", "FORFEITED"]
 RefusalReason = Literal["STATUS", "DEADLINE_PASSED", "NOT_REACHED"]
+NameRefusalReason = Literal["NAME_REQUIRED", "NAME_LOCKED"]
 
 CLAIM_STATUSES: Final[tuple[str, ...]] = (
     "UNCLAIMED",
@@ -120,6 +124,19 @@ class Refusal:
     reason: RefusalReason
 
 
+@dataclass(frozen=True, slots=True)
+class NameRefusal:
+    """A refused recipient name (B23d): none was sent for an account that must type one (`NAME_REQUIRED`), or
+    one was sent for an account whose name is its KYC name (`NAME_LOCKED`). Callers answer 422 with the reason
+    as the code. Holds no name (rule 11)."""
+
+    reason: NameRefusalReason
+
+    def __post_init__(self) -> None:
+        if self.reason not in ("NAME_REQUIRED", "NAME_LOCKED"):
+            raise ValueError(f"unknown name refusal {self.reason!r}")
+
+
 def _status(status: str) -> str:
     if status not in CLAIM_STATUSES:
         raise ValueError(f"unknown claim status {status!r}")
@@ -150,6 +167,37 @@ def confirm(status: str, *, now_ms: int, deadline_ms: int) -> Step | Refusal:
     if status == "UNREACHABLE":  # a new number is a "call me again" (plan D12)
         return _step(status, "CALLBACK_REQUESTED", new_round=True)
     return _step(status, status)
+
+
+def claim_name(*, typed: bool, current: str | None, sent: str | None) -> str | NameRefusal:
+    """The recipient name after a `POST /awards/{id}/claim` that `confirm` accepted (O16; plan D1, D2).
+
+    `typed`: the name is typed at the claim (the account has no KYC name; on a claim row, `name_typed`).
+    `current`: the KYC name, or the name typed before (None: none yet). `sent`: the request's `recipientName`.
+    A KYC name is copied and can't be sent; a typed one is needed once, then kept (not sent) or replaced."""
+    if not typed:
+        if sent is not None:
+            return NameRefusal("NAME_LOCKED")
+        if current is None:
+            raise ValueError("an account that doesn't type its name always has a KYC name")
+        return current
+    if sent is not None:
+        return sent
+    if current is None:
+        return NameRefusal("NAME_REQUIRED")
+    return current
+
+
+def details_editable(status: str, *, now_ms: int, deadline_ms: int) -> bool:
+    """`Claim.detailsEditable` (B23d): the winner may still post the claim, exactly when `confirm` wouldn't
+    refuse (UNCLAIMED, or before a delivery is agreed, and before the deadline)."""
+    return _winner_open(_status(status), now_ms, deadline_ms) is None
+
+
+def name_editable(status: str, *, typed: bool, now_ms: int, deadline_ms: int) -> bool:
+    """`Claim.nameEditable` (B23d, plan D11): the name is typed (or, while UNCLAIMED, the account has no KYC
+    name) and the details are still editable. A KYC name never is."""
+    return typed and details_editable(status, now_ms=now_ms, deadline_ms=deadline_ms)
 
 
 def callback(status: str, *, now_ms: int, deadline_ms: int) -> Step | Refusal:

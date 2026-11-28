@@ -1,0 +1,71 @@
+"""B23d: `POST /awards/{dropId}/claim`'s body (`ClaimIn`): the typed recipient name follows `CLAIM_NAME_RULE`
+(the rule `GET /config` serves), explicit null is refused, the request hash covers only what was sent, and the
+model never prints the phone or the name (rule 11)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from app.core.text_rules import CLAIM_NAME_RULE
+from app.modules.claims.schemas import ClaimIn
+
+PHONE = "+251911223344"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Abebe Kebede", "ሰላም ገብሬ", "Mary-Jane O'Neil", "Abe", "A. B. Chala", "Abebe ከበደ", "a" * 60],
+)
+def test_recipient_name_rule_allows(name: str) -> None:
+    body = ClaimIn.model_validate({"contactPhone": PHONE, "recipientName": name})
+    assert body.recipient_name == name and CLAIM_NAME_RULE.matches(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Ab",  # too short
+        "a" * 61,  # too long
+        " Abebe",  # starts with a space
+        "-Abebe",
+        "Abebe 0911223344",  # digits: a phone number never rides in a name
+        "Abebe@mail.et",
+        "Абебе",  # another script
+        "Abebe\nKebede",
+        "Abebe​Kebede",  # a zero-width space
+        "",
+    ],
+)
+def test_recipient_name_rule_refuses(name: str) -> None:
+    with pytest.raises(ValidationError) as caught:
+        ClaimIn.model_validate({"contactPhone": PHONE, "recipientName": name})
+    message = caught.value.errors(include_input=False)[0]["msg"]
+    assert name == "" or name not in message  # the message never repeats the name
+
+
+@pytest.mark.parametrize("value", [None, 7, ["Abebe"], {"n": "Abebe"}])
+def test_recipient_name_null_or_not_a_string_is_refused(value: Any) -> None:
+    with pytest.raises(ValidationError):
+        ClaimIn.model_validate({"contactPhone": PHONE, "recipientName": value})
+
+
+def test_recipient_name_snake_case_is_unknown() -> None:
+    with pytest.raises(ValidationError):
+        ClaimIn.model_validate({"contactPhone": PHONE, "recipient_name": "Abebe Kebede"})
+
+
+def test_the_hash_covers_what_was_sent() -> None:
+    """A body without the name hashes as before B23d (B10's stored keys still replay)."""
+    assert ClaimIn.model_validate({"contactPhone": PHONE}).hashed() == {"contactPhone": PHONE}
+    named = ClaimIn.model_validate({"contactPhone": PHONE, "recipientName": "Abebe Kebede"})
+    assert named.hashed() == {"contactPhone": PHONE, "recipientName": "Abebe Kebede"}
+
+
+def test_the_body_never_prints_the_phone_or_the_name() -> None:
+    body = ClaimIn.model_validate({"contactPhone": PHONE, "recipientName": "Abebe Kebede"})
+    for text in (repr(body), str(body)):
+        assert "Abebe" not in text and "911223344" not in text
+    assert repr(body) == "ClaimIn(name_sent=True)"

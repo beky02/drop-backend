@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.14
+  version: 0.13.16
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -1783,7 +1783,8 @@ paths:
         Only the winner of the drop gets an answer. Everyone else gets 403 FORBIDDEN, also for a drop that has no
         award (not closed yet, no winner, cancelled) or doesn't exist: the answer never says which. While UNCLAIMED,
         `recipientName` is the account's telebirr KYC name (null for an account made by phone, which has none: the
-        winner types it at the claim, B23d) and `contactPhone` the account's own number (the prefill for E1).
+        winner types it at the claim, and `nameEditable` is true) and `contactPhone` the account's own number (the
+        prefill for E1).
       responses:
         "200":
           description: Claim
@@ -1808,21 +1809,22 @@ paths:
       tags: [awards]
       summary: Confirm details (E1); for a phone account, also the recipient's name
       description: >-
-        **V2 (B23d):** an account without a telebirr KYC name (made by phone) sends `recipientName` (3–60 Ethiopic or
-        Latin letters, spaces and `. ' -`; `GET /config` `claimName`): missing → 422 NAME_REQUIRED. It can be changed
-        by calling again while `nameEditable`; a KYC name can't be changed (`recipientName` sent → 422
-        NAME_LOCKED). The contact phone stays changeable while `detailsEditable`. Calls are accepted until
-        DELIVERY_AGREED; from then every call is 409 INVALID_STATE, checked before the name. A typed name is
-        personal data like the contact phone: it never goes into the audit log or a log line, and it is deleted
-        with the phone and the place.
-        The first call confirms the details: the recipient name is copied from the account's telebirr KYC name (it is
-        checked against an ID at handover) and `contactPhone` is the number the call desk will call (it may differ
-        from the account's number) → DETAILS_CONFIRMED (E2). Later calls change the contact phone while the status
-        is DETAILS_CONFIRMED, CALLING, CALLBACK_REQUESTED or UNREACHABLE; a call while UNREACHABLE (a new number or
-        the same one) also asks for a call (CALLBACK_REQUESTED). From DELIVERY_AGREED on, the number can only be
-        changed on the phone with the call desk. Not after `claimDeadline`. A retry with the same Idempotency-Key
-        returns the stored response, with `recipientName`, `contactPhone` and `agreedSlot.place` as they are now
-        (the server doesn't keep personal data with the key: after the 90-day deletion they are empty).
+        The first call confirms the details → DETAILS_CONFIRMED (E2). `contactPhone` is the number the call desk will
+        call (it may differ from the account's number). The recipient name is checked against an ID at handover.
+        **An account with a telebirr KYC name** claims with that name, copied and read-only: `recipientName` sent →
+        422 NAME_LOCKED (also the same name, also on a later call). **An account without one** (made by phone,
+        0.13.16) sends `recipientName` on its first call (3–60 Ethiopic or Latin letters, spaces and `. ' -`, starting
+        with a letter: `GET /config` `claimName`): missing → 422 NAME_REQUIRED, outside the rule → 422 VALIDATION. A
+        later call may send a new name (it replaces the typed one) or leave it out (it is kept), while
+        `nameEditable`. Later calls change the contact phone while the status is DETAILS_CONFIRMED, CALLING,
+        CALLBACK_REQUESTED or UNREACHABLE (`detailsEditable`); a call while UNREACHABLE (a new number or the same
+        one) also asks for a call (CALLBACK_REQUESTED). From DELIVERY_AGREED on, and from `claimDeadline`, every call
+        is 409 INVALID_STATE, checked before the name: the number and the name can then only be changed on the phone
+        with the call desk. A typed name is personal data like the contact phone: it never goes into the audit log
+        or a log line, and it is deleted with the phone and the place, 90 days after the claim ended (null then). A
+        retry with the same Idempotency-Key returns the stored response, with `recipientName`, `contactPhone` and
+        `agreedSlot.place` as they are now (the server doesn't keep personal data with the key: after the 90-day
+        deletion they are empty; a KYC name stays).
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -1838,13 +1840,12 @@ paths:
                   pattern: "^\\+251[79][0-9]{8}$"
                   description: An Ethiopian mobile number in E.164 form (+2519… or +2517…), ASCII digits
                 recipientName:
-                  x-implemented: false
-                  x-task: B23d
                   type: string
                   minLength: 3
                   maxLength: 60
-                  description: Only for an account without a KYC name (`GET /config` `claimName`)
-      x-pending: [{ task: B23d, change: "the recipient's name typed at the claim for phone accounts" }]
+                  description: >-
+                    Only for an account without a KYC name: required on its first call, optional after (left out, the
+                    typed name is kept). The rule is `GET /config` `claimName`
       responses:
         "200":
           description: Claim
@@ -1860,15 +1861,18 @@ paths:
         "409":
           description: >-
             INVALID_STATE: the claim is past DETAILS_CONFIRMED, CALLING, CALLBACK_REQUESTED and UNREACHABLE (from
-            DELIVERY_AGREED on, or ended), or `claimDeadline` has passed. Nothing was changed.
+            DELIVERY_AGREED on, or ended), or `claimDeadline` has passed. Checked before the name. Nothing was
+            changed.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
           description: >-
-            VALIDATION (dropId is not a UUID, a contactPhone that isn't an Ethiopian mobile number, another field, a
-            missing or malformed Idempotency-Key, or the key was used for a different request) | NAME_REQUIRED |
-            NAME_LOCKED (B23d)
+            VALIDATION (dropId is not a UUID, a contactPhone that isn't an Ethiopian mobile number, a recipientName
+            outside `GET /config` `claimName` or null, another field, a missing or malformed Idempotency-Key, or the
+            key was used for a different request) | NAME_REQUIRED (an account without a KYC name sent no
+            recipientName on its first call) | NAME_LOCKED (an account with a KYC name sent recipientName). Nothing
+            was changed.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -2729,7 +2733,7 @@ paths:
                   additionalProperties: false
                   properties:
                     photoUrl: { type: string, format: uri, maxLength: 500, pattern: "^https://\\S+$" }
-                    idChecked: { type: boolean, const: true, description: "The recipient's ID matched the claim's recipientName (the KYC name, or the typed one: B23d)" }
+                    idChecked: { type: boolean, const: true, description: "The recipient's ID matched the claim's recipientName (the KYC name, or the one typed at the claim)" }
                 publicPhotoUrl:
                   x-implemented: false
                   x-task: B23c
@@ -3270,8 +3274,6 @@ components:
         - NAME_LOCKED
       x-unimplemented-values:
         ENTRY_FEE_ACK_REQUIRED: B20b
-        NAME_REQUIRED: B23d
-        NAME_LOCKED: B23d
 
     Problem:
       type: object
@@ -3948,7 +3950,7 @@ components:
         (status, with `agreedSlot` and `deliveredAt`); UNREACHABLE → G7 ("we couldn't reach you", with "call me
         again"); FORFEITED → the prize was forfeited (the claim period ended, or the call desk ended it). An
         unclaimed prize is re-dropped as a new drop.
-      required: [dropId, status, recipientName, contactPhone, attempts, lastAttemptAt, agreedSlot, deliveredAt, claimDeadline, supportNumber]
+      required: [dropId, status, recipientName, nameEditable, detailsEditable, confirmedAt, contactPhone, attempts, lastAttemptAt, agreedSlot, deliveredAt, claimDeadline, supportNumber]
       additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
@@ -3960,24 +3962,23 @@ components:
           type: [string, "null"]
           description: >-
             Checked against an ID at handover. From telebirr KYC, read-only: while UNCLAIMED, the account's current
-            KYC name. An account made by phone has none: null while UNCLAIMED, then the name typed at the claim
-            (B23d), changeable while `nameEditable`; a typed name is deleted with `contactPhone` (null then too).
+            KYC name. An account made by phone has none: null while UNCLAIMED, then the name typed at the claim,
+            changeable while `nameEditable`; a typed name is deleted with `contactPhone` (null then too).
         nameEditable:
-          x-implemented: false
-          x-task: B23d
           type: boolean
-          description: The claim may still change `recipientName` (a typed name, until DELIVERY_AGREED)
+          description: >-
+            The claim may still change `recipientName`: the name is typed (an account without a KYC name, also while
+            UNCLAIMED) and `detailsEditable` (so not from DELIVERY_AGREED on, nor from `claimDeadline`). Always false
+            for a KYC name
         detailsEditable:
-          x-implemented: false
-          x-task: B23d
           type: boolean
-          description: The claim may still be posted (contact phone, name), until DELIVERY_AGREED and `claimDeadline`
+          description: >-
+            `POST …/claim` may still be called (the contact phone, a typed name): UNCLAIMED, DETAILS_CONFIRMED,
+            CALLING, CALLBACK_REQUESTED or UNREACHABLE, before `claimDeadline`. As of when the response was made
         confirmedAt:
-          x-implemented: false
-          x-task: B23d
           type: [string, "null"]
           format: date-time
-          description: When the details were first confirmed
+          description: When the details were first confirmed (the first `POST …/claim`); null while UNCLAIMED and for an award forfeited unclaimed
         showDeliveryPhoto:
           x-implemented: false
           x-task: B23c
@@ -4212,7 +4213,9 @@ components:
         winnerHandle: { type: string }
         recipientName:
           type: [string, "null"]
-          description: Null for an account made by phone until its winner types a name at the claim (B23d)
+          description: >-
+            The account's KYC name, or the name its winner typed at the claim (an account made by phone). An open
+            claim always has one
         contactPhone: { type: [string, "null"] }
         status:
           type: string
@@ -4296,7 +4299,7 @@ components:
             also refuses a handle taken ignoring case or on its blocked list
         claimName:
           $ref: "#/components/schemas/TextRule"
-          description: "The claim's recipient name (B23d enforces it): 3–60 characters, Latin or Ethiopic letters, spaces and . ' -, starting with a letter"
+          description: "The claim's recipient name (`POST /awards/{dropId}/claim` enforces it for an account without a KYC name): 3–60 characters, Latin or Ethiopic letters, spaces and . ' -, starting with a letter"
         bid:
           type: object
           required: [decisionCeilingMs]

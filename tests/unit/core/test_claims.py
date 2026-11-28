@@ -18,17 +18,21 @@ from app.core.claims import (
     OUTCOMES,
     ROW_STATUSES,
     Attempt,
+    NameRefusal,
     Refusal,
     Step,
     admin_set,
     after_attempt,
     award_status_for,
     callback,
+    claim_name,
     confirm,
     contact_purge_due,
+    details_editable,
     drop_status_for,
     forfeits_at_deadline,
     is_overdue,
+    name_editable,
     queue_rank,
     unreachable,
 )
@@ -399,3 +403,57 @@ def test_award_transitions() -> None:
         "FULFILLED": frozenset(),
         "FORFEITED": frozenset(),
     } == AWARD_TRANSITIONS
+
+
+# ---------------------------------------------------------------- B23d: the typed name and the editable flags
+@pytest.mark.parametrize("status", CLAIM_STATUSES)
+def test_details_editable(status: str) -> None:
+    """`Claim.detailsEditable`: the winner may still post the claim (UNCLAIMED or before a delivery is
+    agreed), before the deadline. Exactly when `confirm` wouldn't refuse."""
+    open_now = status == "UNCLAIMED" or status in PRE_DELIVERY
+    assert details_editable(status, now_ms=BEFORE, deadline_ms=DEADLINE) is open_now
+    assert details_editable(status, now_ms=DEADLINE, deadline_ms=DEADLINE) is False
+    for now in (BEFORE, DEADLINE):
+        confirmed = not isinstance(confirm(status, now_ms=now, deadline_ms=DEADLINE), Refusal)
+        assert details_editable(status, now_ms=now, deadline_ms=DEADLINE) is confirmed
+
+
+@pytest.mark.parametrize("status", CLAIM_STATUSES)
+def test_name_editable(status: str) -> None:
+    """`Claim.nameEditable` (plan D11): only a typed name, and only while the details are editable."""
+    editable = details_editable(status, now_ms=BEFORE, deadline_ms=DEADLINE)
+    assert name_editable(status, typed=True, now_ms=BEFORE, deadline_ms=DEADLINE) is editable
+    assert name_editable(status, typed=False, now_ms=BEFORE, deadline_ms=DEADLINE) is False
+    assert name_editable(status, typed=True, now_ms=DEADLINE, deadline_ms=DEADLINE) is False
+
+
+def test_details_editable_checks_its_inputs() -> None:
+    with pytest.raises(ValueError):
+        details_editable("NOPE", now_ms=BEFORE, deadline_ms=DEADLINE)
+    with pytest.raises(TypeError):
+        details_editable("CALLING", now_ms=1.5, deadline_ms=DEADLINE)  # type: ignore[arg-type]
+
+
+def test_a_kyc_name_is_copied_and_locked() -> None:
+    """D2: an account with a KYC name never sends one (NAME_LOCKED), also the same name."""
+    assert claim_name(typed=False, current="Abebe Kebede", sent=None) == "Abebe Kebede"
+    assert claim_name(typed=False, current="Abebe Kebede", sent="Abebe Kebede") == NameRefusal("NAME_LOCKED")
+    assert claim_name(typed=False, current="Abebe Kebede", sent="Someone") == NameRefusal("NAME_LOCKED")
+    with pytest.raises(ValueError, match="KYC name"):
+        claim_name(typed=False, current=None, sent=None)
+
+
+def test_a_typed_name_is_needed_once_then_kept_or_changed() -> None:
+    """O16, D1: the first call of an account with no KYC name needs one; later calls keep it or change it."""
+    assert claim_name(typed=True, current=None, sent=None) == NameRefusal("NAME_REQUIRED")
+    assert claim_name(typed=True, current=None, sent="ሰላም ገብሬ") == "ሰላም ገብሬ"
+    assert claim_name(typed=True, current="ሰላም ገብሬ", sent=None) == "ሰላም ገብሬ"
+    assert claim_name(typed=True, current="ሰላም ገብሬ", sent="Selam G.") == "Selam G."
+
+
+def test_a_name_refusal_names_only_its_reason() -> None:
+    """A refusal is passed around and maybe printed: it never holds the name (rule 11)."""
+    refusal = NameRefusal("NAME_REQUIRED")
+    assert repr(refusal) == "NameRefusal(reason='NAME_REQUIRED')"
+    with pytest.raises(ValueError):
+        NameRefusal("SOMETHING")  # type: ignore[arg-type]

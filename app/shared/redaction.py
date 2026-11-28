@@ -7,9 +7,10 @@ It is a safety net, not a licence: don't put these values in logs or exceptions 
   `0911-23-45-67`, `+251(0)9…`), plus ints that are phone numbers. A bare 9-digit `912345678` is left
   alone: it's indistinguishable from ids and amounts.
 - **Secrets in URLs:** the value of a sensitive query parameter (`?ticket=…`, `&access_token=…`).
-- **Sensitive keys** (`msisdn`, `contactPhone`, `X-Auth-Token`, `customer_msisdn`, …): the value is
-  replaced when it is text or a container. Flags and counts (`show_masked_phone=True`, `token_count=3`)
-  stay visible, as do a few domain fields that only look sensitive (`free_token`, `phone_mask`).
+- **Sensitive keys** (`msisdn`, `contactPhone`, `recipientName`, `X-Auth-Token`, `customer_msisdn`, …): the
+  value is replaced when it is text or a container. Flags and counts (`show_masked_phone=True`,
+  `token_count=3`) stay visible, as do a few domain fields that only look sensitive (`free_token`,
+  `phone_mask`).
 - Anything else (objects, bytes, sets) is redacted in its text form, since the log renderer would
   `repr()` it after this runs.
 """
@@ -42,6 +43,9 @@ _SENSITIVE_KEYS: Final = frozenset(
         "dob",
         "date_of_birth",
         "open_id",
+        # a claim's recipient name, typed at the claim by a phone account (B23d, O16): never logged or audited
+        "recipient_name",
+        "recipientname",
     }
 )
 _SENSITIVE_PARTS: Final = frozenset(
