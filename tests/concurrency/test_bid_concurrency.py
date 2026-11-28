@@ -213,8 +213,8 @@ async def test_same_key_after_being_outbid_still_one_bid(rig: ApiRig, side: Asyn
 
     real_find = bids_repo.find
 
-    async def find_misses(conn: AsyncConnection, user_id: uuid.UUID, k: str) -> Any:
-        now, _ = await real_find(conn, user_id, k)
+    async def find_misses(conn: AsyncConnection, user_id: uuid.UUID, k: str, **bound: Any) -> Any:
+        now, _ = await real_find(conn, user_id, k, **bound)  # B21c: the ceiling's statement timeout too
         return now, None  # as if the original hadn't committed when the duplicate looked
 
     bids_repo_find = "app.modules.bids.repo.find"
