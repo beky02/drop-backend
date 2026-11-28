@@ -36,6 +36,10 @@ def test_recipient_name_rule_allows(name: str) -> None:
         "Абебе",  # another script
         "Abebe\nKebede",
         "Abebe​Kebede",  # a zero-width space
+        "Abebe ፩፪",  # Ethiopic numerals: no digits in any script
+        "Abebe １２",  # full-width digits
+        "Abebe‮Kebede",  # a right-to-left override
+        "Abebe Kebede",  # a no-break space
         "",
     ],
 )
@@ -69,3 +73,10 @@ def test_the_body_never_prints_the_phone_or_the_name() -> None:
     for text in (repr(body), str(body)):
         assert "Abebe" not in text and "911223344" not in text
     assert repr(body) == "ClaimIn(name_sent=True)"
+
+
+def test_a_name_that_looks_like_a_host_is_allowed() -> None:
+    """Security-privacy NIT 1, recorded: the rule lets `www.example.com` through (letters and dots). Only the
+    winner and the call desk see the name; a server-only refusal is a follow-up (the report's §7)."""
+    body = ClaimIn.model_validate({"contactPhone": PHONE, "recipientName": "www.example.com"})
+    assert body.recipient_name == "www.example.com"

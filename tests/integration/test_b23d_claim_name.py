@@ -206,21 +206,29 @@ async def test_a_kyc_name_is_locked_on_later_calls(rig: ApiRig) -> None:
 
 # ---------------------------------------------------------------- privacy (criteria 7, 8, 9)
 async def test_the_typed_name_is_never_audited_or_logged(
-    rig: ApiRig, won: Awarded, capsys: pytest.CaptureFixture[str]
+    rig: ApiRig, won: Awarded, clean_db: DbUrls, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Every write the typed name goes through, the call desk's and the purge's too (security NIT 2)."""
     configure_logging("DEBUG", json=True)
-    capsys.readouterr()
-    get_logger("test").debug("b23d_flow_start")
-    assert (await claim(rig, won)).status_code == 422  # NAME_REQUIRED
-    assert (await claim(rig, won, name=NAME)).status_code == 200
-    assert (await claim(rig, won, name=NEW_NAME)).status_code == 200
-    await attempt(rig, won, "WRONG_NUMBER")  # UNREACHABLE: the G7 notice is queued
-    assert (await callback(rig, won)).status_code == 200
-    await rig.client.get("/v1/admin/claims", headers=rig.admin_headers("OPS"))
-    await rig.client.get(won.url(), headers=won.winner.headers())
-    get_logger("test").info("b23d_safety_net", recipientName=NAME, recipient_name=NEW_NAME)
-    structlog.reset_defaults()
-    out = capsys.readouterr().out
+    try:
+        capsys.readouterr()
+        get_logger("test").debug("b23d_flow_start")
+        assert (await claim(rig, won)).status_code == 422  # NAME_REQUIRED
+        assert (await claim(rig, won, name=NAME)).status_code == 200
+        assert (await claim(rig, won, name=NEW_NAME)).status_code == 200
+        await attempt(rig, won, "WRONG_NUMBER")  # UNREACHABLE: the G7 notice is queued
+        assert (await callback(rig, won)).status_code == 200
+        await attempt(rig, won, "REACHED")
+        await patch(rig, won, {"status": "DELIVERY_AGREED", "agreedSlot": SLOT})
+        await rig.client.get("/v1/admin/claims", headers=rig.admin_headers("OPS"))
+        await rig.client.get(won.url(), headers=won.winner.headers())
+        await patch(rig, won, {"status": "FORFEITED", "reason": "winner declined the prize"})
+        await finished_back(clean_db.admin, won.drop_id, timedelta(days=91))
+        assert await purge_contacts(rig.engine) == 1
+        get_logger("test").info("b23d_safety_net", recipientName=NAME, recipient_name=NEW_NAME)
+    finally:
+        structlog.reset_defaults()
+    captured = capsys.readouterr()
     async with rig.engine.connect() as conn:
         stored = [
             json.dumps(r[0]) if not isinstance(r[0], str) else r[0]
@@ -233,9 +241,10 @@ async def test_the_typed_name_is_never_audited_or_logged(
             )
             for r in await conn.execute(text(q))
         ]
-    assert "b23d_safety_net" in out  # the redaction's keys, not a missing line
+    assert "b23d_safety_net" in captured.out  # the redaction's keys, not a missing line
     for secret in (NAME, NEW_NAME, json.dumps(NAME)[1:-1], json.dumps(NEW_NAME)[1:-1]):
-        assert secret not in out, f"{secret!r} logged"
+        for stream in (captured.out, captured.err):
+            assert secret not in stream, f"{secret!r} logged"
         for blob in stored:
             assert secret not in blob, f"{secret!r} stored in {blob}"
 

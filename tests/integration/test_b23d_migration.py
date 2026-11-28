@@ -181,6 +181,26 @@ async def test_a_claim_starts_confirmed_at_the_database_clock(
         await conn.rollback()
 
 
+_OLD_INSERT = (  # the old server's (0011's columns only)
+    "INSERT INTO prize_claims (drop_id, recipient_name, contact_phone, status, round_started_at, updated_at) "
+    "VALUES (:d, 'Abebe Kebede', '+251911000000', 'DETAILS_CONFIRMED', clock_timestamp(), clock_timestamp()) "
+    "RETURNING confirmed_at, name_typed, date_trunc('milliseconds', transaction_timestamp()) AS began, "
+    "clock_timestamp() AS after"
+)
+
+
+async def test_an_insert_without_confirmed_at_takes_the_db_clock(rig: ApiRig) -> None:
+    """Contract-keeper MINOR 3: between 0017 and the new server, the old server's INSERT (no `confirmed_at`,
+    no `name_typed`) still passes the guard: the column's default is the DB clock (ms), the name a KYC one."""
+    raw = await awarded_drop(rig, losers=0, prefix="Old")
+    async with rig.engine.connect() as conn:
+        row = (await conn.execute(text(_OLD_INSERT), {"d": raw.drop_id})).one()
+        await conn.rollback()
+    assert row.name_typed is False
+    assert row.began <= row.confirmed_at <= row.after  # the insert's own DB clock
+    assert row.confirmed_at.microsecond % 1000 == 0
+
+
 async def test_a_claim_starts_with_a_name(rig: ApiRig) -> None:
     raw = await awarded_drop(rig, losers=0, prefix="Raw")
     await _refused(

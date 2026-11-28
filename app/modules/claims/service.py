@@ -136,8 +136,13 @@ def stored_json(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def with_personal(stored: Any, view: ClaimView) -> dict[str, Any]:
-    """A replayed `Claim`: the stored body, with the personal fields read now."""
+    """A replayed `Claim`: the stored body, with the personal fields read now. A body stored before B23d has
+    none of `Claim`'s three later fields: they are filled from the claim as it is now (contract-keeper
+    MINOR 2), so a replay is always a whole `Claim`."""
     body = dict(stored) if isinstance(stored, dict) else json.loads(stored)
+    body.setdefault("nameEditable", view.name_editable)
+    body.setdefault("detailsEditable", view.details_editable)
+    body.setdefault("confirmedAt", None if view.confirmed_at is None else iso_ms(view.confirmed_at))
     body["recipientName"], body["contactPhone"] = view.recipient_name, view.contact_phone
     if isinstance(body.get("agreedSlot"), dict):
         place = None if view.agreed_slot is None else view.agreed_slot.get("place")

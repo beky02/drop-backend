@@ -23,9 +23,14 @@ contact phone.
   time is only in the audit log (a bid-transaction table). Claims exist only in dev and test databases (nothing
   is launched). The backfill's UPDATE runs with `prize_claims_guard` disabled (0011's guard refuses any update of
   an ended claim but the purge), in this transaction, and the trigger is enabled again before it ends.
+- **`confirmed_at`'s DEFAULT** is the DB clock to the millisecond, set after the backfill (contract-keeper
+  MINOR 3): between this migration and the new server, the old server's INSERT (no `confirmed_at`) still passes
+  the guard, so "migrate, then the server" has no window of failed claims. The new server always sets it.
 - **Downgrade** refuses (55000) while a typed name was purged (0011 requires a name), then restores 0011's
   function body exactly (checked against `pg_get_functiondef`: `tests/integration/test_b23d_migration.py`) and
-  drops the columns and CHECKs. A typed name that is still there stays, as a name that never changes.
+  drops the columns and CHECKs. A typed name that is still there stays, as a name that never changes **and is
+  then never purged** (0011's purge keeps `recipient_name`; security-privacy NIT 4): after a rollback, purge such
+  names by hand or upgrade again before their 90 days end.
 - `lock_timeout` 2 s: the ALTERs take `prize_claims` in ACCESS EXCLUSIVE mode; a claim in flight makes the
   migration fail fast instead of queueing every claim read behind it.
 
@@ -209,6 +214,7 @@ UPGRADE: tuple[str, ...] = (
     "(SELECT min(a.attempted_at) FROM claim_contact_attempts a WHERE a.drop_id = c.drop_id))",
     "ALTER TABLE prize_claims ENABLE TRIGGER prize_claims_guard",
     "ALTER TABLE prize_claims ALTER COLUMN confirmed_at SET NOT NULL, "
+    "ALTER COLUMN confirmed_at SET DEFAULT date_trunc('milliseconds', clock_timestamp()), "
     "ADD CONSTRAINT prize_claims_name_until_purge "
     "CHECK ((recipient_name IS NULL) = (name_typed AND contact_purged_at IS NOT NULL)), "
     "ADD CONSTRAINT prize_claims_typed_name_length "

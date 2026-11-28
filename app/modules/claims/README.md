@@ -31,13 +31,14 @@ Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.p
 - **Ends:** DELIVERED → award FULFILLED, drop FULFILLED; FORFEITED → FORFEITED (the 0005 drop guard). Both set
   `finished_at`. `purge_contacts` (worker, daily) sets the phone to NULL and the slot's `place` to null 90 days
   after `finished_at` (plan D3), and a typed name with them (B23d; a KYC name stays); the row, the proof and the
-  attempts stay as evidence. 0011's
-  `prize_claims_guard` (redefined by 0017) enforces the transitions and the 90 days in the database.
+  attempts stay as evidence. `prize_claims_guard` (0011, redefined by 0017) enforces the transitions and the 90
+  days in the database.
 - **The recipient's name** (B23d, O16; migration 0017): an account with a telebirr KYC name claims with it,
   copied and locked (`recipientName` sent → 422 `NAME_LOCKED`). An account without one (made by phone) types it
   at its first claim (`CLAIM_NAME_RULE`; none → 422 `NAME_REQUIRED`) and may replace it, or leave it out to keep
   it, while `nameEditable` (= `detailsEditable`, which is `core.claims`' "the winner's events are open", and the
-  name typed). The state and the deadline are checked first (409). `prize_claims.name_typed` says which;
+  name typed). The body's rules come first (422 VALIDATION), then the state and the deadline (409), then the
+  name. `prize_claims.name_typed` says which;
   `confirmed_at` is the first confirmation's DB clock. 0017's guard: a KYC name never changes, a typed one only
   before DELIVERY_AGREED, and it goes (NULL) only with the purge.
 - **Idempotency** (security review H1/H2): the stored response leaves the name, the phone and the place out
@@ -46,8 +47,9 @@ Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.p
 - **Clock:** the DB clock after the locks, never before the round's start or its last call (`_claim_now`).
 - **Privacy** (rule 11, criterion 4): the contact phone goes only to its owner and the OPS / SUPPORT routes.
   Audit rows carry statuses, outcomes and the forfeit reason (no personal data, checked), never the phone, the
-  name or the place (B23d: `nameTyped` / `nameChanged` are booleans). `recipient_name` is a redacted log key. `drop_readonly` reads only a claim's status columns, not an attempt's note, and neither the
-  stored responses nor the request hashes of the key tables. Notes and reasons that hold a phone number (also
+  name or the place (B23d: `nameTyped` / `nameChanged` are booleans). `recipient_name` is a redacted log key.
+  `drop_readonly` reads only a claim's status columns (not `name_typed` or `confirmed_at` either), not an
+  attempt's note, and neither the stored responses nor the request hashes of the key tables. Notes and reasons that hold a phone number (also
   spelled with Ethiopic numerals or O / I / l for digits), an email or a link are refused (422). The queue
   read isn't audited (agents poll it; every audited write takes the global audit lock): a log line records
   who read how many rows.

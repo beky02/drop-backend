@@ -1783,8 +1783,8 @@ paths:
         Only the winner of the drop gets an answer. Everyone else gets 403 FORBIDDEN, also for a drop that has no
         award (not closed yet, no winner, cancelled) or doesn't exist: the answer never says which. While UNCLAIMED,
         `recipientName` is the account's telebirr KYC name (null for an account made by phone, which has none: the
-        winner types it at the claim, and `nameEditable` is true) and `contactPhone` the account's own number (the
-        prefill for E1).
+        winner types it at the claim, and `nameEditable` is true until `claimDeadline`) and `contactPhone` the
+        account's own number (the prefill for E1).
       responses:
         "200":
           description: Claim
@@ -1818,11 +1818,13 @@ paths:
         later call may send a new name (it replaces the typed one) or leave it out (it is kept), while
         `nameEditable`. Later calls change the contact phone while the status is DETAILS_CONFIRMED, CALLING,
         CALLBACK_REQUESTED or UNREACHABLE (`detailsEditable`); a call while UNREACHABLE (a new number or the same
-        one) also asks for a call (CALLBACK_REQUESTED). From DELIVERY_AGREED on, and from `claimDeadline`, every call
-        is 409 INVALID_STATE, checked before the name: the number and the name can then only be changed on the phone
-        with the call desk. A typed name is personal data like the contact phone: it never goes into the audit log
-        or a log line, and it is deleted with the phone and the place, 90 days after the claim ended (null then). A
-        retry with the same Idempotency-Key returns the stored response, with `recipientName`, `contactPhone` and
+        one) also asks for a call (CALLBACK_REQUESTED). The order of the checks, for any account: the body's rules
+        first (422 VALIDATION, also a `recipientName` outside `claimName` or null), then the state (from
+        DELIVERY_AGREED on, and from `claimDeadline`, every call is 409 INVALID_STATE), then the name (422
+        NAME_REQUIRED / NAME_LOCKED). From DELIVERY_AGREED on the number can only be changed on the phone with the
+        call desk, and the name can't be changed. A typed name is personal data like the contact phone: it never
+        goes into the audit log or a log line, and it is deleted with the phone and the place, 90 days after the
+        claim ended (null then). A retry with the same Idempotency-Key returns the stored response, with `recipientName`, `contactPhone` and
         `agreedSlot.place` as they are now (the server doesn't keep personal data with the key: after the 90-day
         deletion they are empty; a KYC name stays).
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
@@ -1861,8 +1863,8 @@ paths:
         "409":
           description: >-
             INVALID_STATE: the claim is past DETAILS_CONFIRMED, CALLING, CALLBACK_REQUESTED and UNREACHABLE (from
-            DELIVERY_AGREED on, or ended), or `claimDeadline` has passed. Checked before the name. Nothing was
-            changed.
+            DELIVERY_AGREED on, or ended), or `claimDeadline` has passed. Checked after the body's rules (422
+            VALIDATION) and before the name (NAME_REQUIRED / NAME_LOCKED). Nothing was changed.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -2701,8 +2703,8 @@ paths:
         Role OPS only. `status` says what happens; the other fields are required with it and refused without it:
         **DELIVERY_AGREED** with `agreedSlot`: from CALLING once this round has a REACHED attempt, or from
         DELIVERY_AGREED / OUT_FOR_DELIVERY (a new slot). **OUT_FOR_DELIVERY**: from DELIVERY_AGREED.
-        **DELIVERED** with `proof` (`idChecked` must be true: the recipient's ID matched the KYC name): from
-        OUT_FOR_DELIVERY; the award and the drop become FULFILLED. **FORFEITED** with `reason`: from any status that
+        **DELIVERED** with `proof` (`idChecked` must be true: the recipient's ID matched the claim's `recipientName`,
+        the KYC name or the one typed at the claim): from OUT_FOR_DELIVERY; the award and the drop become FULFILLED. **FORFEITED** with `reason`: from any status that
         hasn't ended, UNCLAIMED included; the award and the drop become FORFEITED. Also after `claimDeadline`. Every
         change is audited (without the place or the phone). While the `PRIZE_FULFILLMENT_ENABLED` flag is OFF (the
         default), OUT_FOR_DELIVERY answers 409 FLAG_OFF: no real prize ships. Recording the delivery of a prize
@@ -3961,9 +3963,10 @@ components:
         recipientName:
           type: [string, "null"]
           description: >-
-            Checked against an ID at handover. From telebirr KYC, read-only: while UNCLAIMED, the account's current
-            KYC name. An account made by phone has none: null while UNCLAIMED, then the name typed at the claim,
-            changeable while `nameEditable`; a typed name is deleted with `contactPhone` (null then too).
+            Checked against an ID at handover. For an account with a telebirr KYC name: that name, read-only (while
+            UNCLAIMED, the account's current one). For an account made by phone, which has none: null while
+            UNCLAIMED, then the name typed at the claim, changeable while `nameEditable`; a typed name is deleted
+            with `contactPhone` (null then too).
         nameEditable:
           type: boolean
           description: >-

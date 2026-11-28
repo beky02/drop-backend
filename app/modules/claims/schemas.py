@@ -52,7 +52,9 @@ def _no_personal_data(value: str, name: str) -> str:
 
 class ClaimIn(ApiInput):
     contact_phone: str = Field(pattern=PHONE_PATTERN)
-    recipient_name: str | None = None
+    recipient_name: str | None = Field(
+        default=None, min_length=CLAIM_NAME_RULE.min_length, max_length=CLAIM_NAME_RULE.max_length
+    )
 
     @field_validator("recipient_name")
     @classmethod

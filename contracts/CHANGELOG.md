@@ -14,10 +14,16 @@ Migration 0017 (`prize_claims` only).
     so; 0.13.0's "missing → NAME_REQUIRED" is the first call's).
   - **An account with a KYC name:** `recipientName` sent → 422 `NAME_LOCKED`, also the same name and on a later call
     (it was 422 `VALIDATION`, an unknown field). Without it, the KYC name is copied as before.
-  - From DELIVERY_AGREED on, and from `claimDeadline`, every call is 409 `INVALID_STATE`, **checked before the name**
-    (also with a missing or locked one).
+  - **The order of the checks**, for any account: the body's rules first (422 `VALIDATION`, also a `recipientName`
+    outside `claimName` or `null`), then the state (from DELIVERY_AGREED on, and from `claimDeadline`, every call is
+    409 `INVALID_STATE`, also with a missing or locked name), then the name (`NAME_REQUIRED` / `NAME_LOCKED`). So a
+    KYC account that echoes a KYC name outside `claimName` gets `VALIDATION`, not `NAME_LOCKED`: don't send the
+    name for a KYC account at all.
+  - From DELIVERY_AGREED on the name can't be changed (the call desk has no route for it either; the contract said
+    "only on the phone with the call desk" for both, which stays true for the number only).
   - A replay with the same Idempotency-Key and body returns the stored answer, with the name read now. The same key
     with another name is 422 `VALIDATION` (a different request). A body without `recipientName` hashes as before.
+    A key stored before 0.13.16 replays with the three new fields filled from the claim as it is now.
 - **`Claim`:**
   - `nameEditable`: the name is typed (also while UNCLAIMED for an account without a KYC name) and the details are
     editable. Always false for a KYC name. It now also says "not from `claimDeadline`" (0.13.0 said only "until
@@ -33,28 +39,36 @@ Migration 0017 (`prize_claims` only).
 - **Privacy** (server, no client change): a typed name never goes into the audit log (its rows say `nameTyped` /
   `nameChanged`, booleans) or a log line (the logs' and Sentry's redaction treats `recipientName` /
   `recipient_name` as secret), and the Idempotency-Key's stored copy leaves it out.
-- **`AdminClaimRow.recipientName`, `Config.claimName`, `idChecked`:** wording only.
+- **`AdminClaimRow.recipientName`, `Config.claimName`, `idChecked` and `PATCH /admin/claims/{dropId}`'s
+  DELIVERED line** (the ID is checked against the claim's `recipientName`): wording only.
 - **Frontend:** sync 0.13.16.
   - E1 for an account without a KYC name (`GET /awards/{dropId}` `recipientName: null`, `nameEditable: true`)
     shows a name field checked with `Config.claimName`, and sends `recipientName`; E2/E3 offer "change name" while
     `nameEditable`, and the phone change while `detailsEditable`. Map 422 `NAME_REQUIRED` and `NAME_LOCKED`.
   - The generated marks table (`implemented.gen.ts`) loses B23d's six entries (the body field, the two codes, the
     three `Claim` properties) and the operation's pending change; no B23d mark is left.
-  - Every `Claim` mock (`packages/api/src/mocks/areas/`) needs `nameEditable`, `detailsEditable` and `confirmedAt`
-    (null while UNCLAIMED), or the typed fixtures and `mocks/contract.test.ts`'s `required` check fail. The claim
-    mock should answer `NAME_REQUIRED` only on a first call without the name.
+  - Every `Claim` mock (`packages/api/src/mocks/areas/awards/fixtures.ts`) needs `nameEditable`, `detailsEditable`
+    and `confirmedAt` (null while UNCLAIMED), or the typed fixtures and `mocks/contract.test.ts`'s `required` check
+    fail.
+  - The claim mock follows the order above: `VALIDATION` by `claimName`, then 409 from DELIVERY_AGREED on or past
+    `claimDeadline`, then `NAME_REQUIRED` only on a phone account's first call without the name and `NAME_LOCKED`
+    for a KYC account that sends one; the flags follow the status, the deadline and the name's source.
 - **Frontend (admin):** nothing changes (the call desk shows `recipientName` as before).
 - **Unchanged:** every money, bid and join rule; the claim's statuses and transitions; the call desk's routes.
 
-**Deploy order:** migrate (0017), then the server. A server older than 0.13.16 refuses `recipientName` (422
-`VALIDATION`) and doesn't send the three fields, so send the name and read them only once the server answers
-0.13.16.
+**Retires** (once the server answers 0.13.16): treating `NAME_REQUIRED` as "the app can't claim this prize yet";
+tolerating the three fields' absence (keep that only for a server older than 0.13.16).
+
+**Deploy order:** migrate (0017), then the server. In between, the old server's claims still work: 0017 gives
+`confirmed_at` the database clock by default, and every claim the old server makes is a KYC one. A server older
+than 0.13.16 refuses `recipientName` (422 `VALIDATION`) and doesn't send the three fields, so send the name and
+read them only once the server answers 0.13.16.
 
 **Contract requests answered:** none (A7 is the agreement).
 
 **Marks removed** (B23d): `POST /awards/{dropId}/claim body.recipientName`, `ErrorCode NAME_REQUIRED`, `ErrorCode
-NAME_LOCKED`, `Claim.nameEditable`, `Claim.detailsEditable`, `Claim.confirmedAt`, and the operation's pending change
-("the recipient's name typed at the claim for phone accounts"). No B23d mark is left.
+NAME_LOCKED`, `Claim.nameEditable`, `Claim.detailsEditable`, `Claim.confirmedAt`; pending: `POST
+/awards/{dropId}/claim` (the recipient's name typed at the claim for phone accounts). No B23d mark is left.
 
 ## 0.13.14 — 2026-11-28
 Patch bump. B23e (the owner's standing approval, 27 Nov 2026): **the share page is served**, as A7 and request 013
