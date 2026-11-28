@@ -9,9 +9,10 @@ MSISDNs, names or payloads (rule 11).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from datetime import datetime, timedelta
+from typing import Any, Final, Literal
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -413,11 +414,72 @@ def _violation(kind: str, severity: Severity, ids: Sequence[str]) -> Violation |
     return Violation(kind, severity, len(ids), tuple(sorted(ids)[:SAMPLE_SIZE]))
 
 
+# B21d: every pause and resume of a drop, in the audit chain's order (rows are written under its advisory
+# lock, held to commit, so a resume's row follows its own pause's)
+_PAUSES_SQL = text(
+    "SELECT entity_id, action, data->>'pausedAt', data->>'pausedMs', data->>'deadlineAt' FROM audit_log "
+    "WHERE entity = 'drop' AND action IN ('drop.paused', 'drop.resumed') ORDER BY entity_id, id"
+)
+
+Resume = tuple[datetime, datetime]  # (its time, the deadline it set)
+
+
+def _pair_resumes(rows: Iterable[Sequence[Any]]) -> dict[str, list[Resume]]:
+    """B21d: each drop's resumes, from its `drop.paused` / `drop.resumed` rows in the chain's order
+    (`_PAUSES_SQL`). A resume's time is the one it decided on (`lifecycle._resume`): its pause's `pausedAt`
+    plus its `pausedMs`. Every row since B07 carries them, and the deadline it set (`deadlineAt`). A resume
+    that can't be read (no pause before it, a field missing, malformed, naive or out of range) extends
+    nothing: its drop can then be flagged, never excused, and the nightly run goes on."""
+    out: dict[str, list[Resume]] = {}
+    paused: dict[str, str | None] = {}
+    for drop_id, action, paused_at, paused_ms, deadline_at in rows:
+        did = str(drop_id)
+        if action == "drop.paused":
+            paused[did] = paused_at
+            continue
+        pause = paused.pop(did, None)
+        if pause is None or paused_ms is None or deadline_at is None:
+            continue
+        try:
+            at = datetime.fromisoformat(pause) + timedelta(milliseconds=int(paused_ms))
+            deadline = datetime.fromisoformat(deadline_at)
+        except (ValueError, OverflowError):
+            continue
+        if at.tzinfo is None or deadline.tzinfo is None:  # `iso_ms` writes UTC: a naive time can't compare
+            continue
+        out.setdefault(did, []).append((at, deadline))
+    return out
+
+
+def _deadline_in_force(
+    prev_deadline: datetime, prev_accepted: datetime, accepted_at: datetime, resumes: Sequence[Resume]
+) -> datetime:
+    """B21d: the deadline a bid accepted at `accepted_at` had to beat: the previous bid's `deadline_after`,
+    or the deadline of a resume between the two bids. A resume never shortens the clock (`resume_deadline`),
+    so the larger is the last one's. Both ends are inclusive, so a resume in a bid's own millisecond is never
+    missed:
+    - a resume before the previous bid counted here adds nothing: that bid's `deadline_after` is at least the
+      resume's deadline (a bid never shortens the clock either);
+    - a resume after this bid is counted only if its pause and itself fell in this bid's millisecond. It
+      raises the bound of this bid alone, which an honest bid already meets: it can excuse only a forged one.
+    """
+    in_force = prev_deadline
+    for at, deadline in resumes:
+        if prev_accepted <= at <= accepted_at:
+            in_force = max(in_force, deadline)
+    return in_force
+
+
 async def _bid_chain(conn: AsyncConnection) -> list[str]:
     """Drops whose bid chain doesn't verify: seq gaps, broken links, a hash that doesn't recompute, a
     `deadline_after` that goes down (a bid never shortens the clock), or (B06 concurrency review M1) an
-    `accepted_at` that goes down or isn't before the deadline the previous bid left (ADR-002: the clock is
-    read under the drop lock, so accepted bids are in time order and each was in time)."""
+    `accepted_at` that goes down or isn't before the deadline in force when the bid was accepted (ADR-002:
+    the clock is read under the drop lock, so accepted bids are in time order and each was in time). The
+    deadline in force is the previous bid's `deadline_after`, or (B21d) the deadline of a resume between the
+    two bids: a drop paused longer than its time left, then bid on again, is in time.
+
+    Run it in `snapshot()`, as `check_all`. The bids are read first: even without the snapshot, a resume
+    committed between the two reads comes after every bid read, so it moves no deadline that was checked."""
     rows = await conn.execute(
         text(
             "SELECT b.drop_id, b.seq, b.handle, b.bid_number, b.accepted_at, b.deadline_after, "
@@ -426,21 +488,26 @@ async def _bid_chain(conn: AsyncConnection) -> list[str]:
             "FROM bids b JOIN drops d ON d.id = b.drop_id ORDER BY b.drop_id, b.seq"
         )
     )
+    resumes = _pair_resumes(await conn.execute(_PAUSES_SQL))
     bad: set[str] = set()
     current: str | None = None
     expected_seq = 1
     prev_hash: bytes | None = None
     prev_deadline = None
     prev_accepted = None
+    drop_resumes: Sequence[Resume] = ()
     for drop_id, seq, handle, bid_number, accepted_at, deadline_after, prev_b, hash_b, genesis in rows:
         did = str(drop_id)
         if did != current:
             current, expected_seq, prev_hash = did, 1, None if genesis is None else bytes(genesis)
             prev_deadline = prev_accepted = None
+            drop_resumes = resumes.get(did, ())
         prev_b, hash_b = bytes(prev_b), bytes(hash_b)
         link_ok = seq == expected_seq and (prev_hash is None or prev_b == prev_hash)
         link_ok = link_ok and (prev_deadline is None or deadline_after >= prev_deadline)
-        link_ok = link_ok and (prev_deadline is None or accepted_at < prev_deadline)
+        if prev_deadline is not None and prev_accepted is not None:
+            in_force = _deadline_in_force(prev_deadline, prev_accepted, accepted_at, drop_resumes)
+            link_ok = link_ok and accepted_at < in_force
         link_ok = link_ok and (prev_accepted is None or accepted_at >= prev_accepted)
         prev_deadline, prev_accepted = deadline_after, accepted_at
         try:
