@@ -72,7 +72,58 @@ The spec's criteria (`docs/tasks/B21a/spec.md`); every test named ran green on 2
 (filled in below)
 
 ## 5. Gates not run, owed
-(filled in below)
+- **`make perf AB=main`** (required: the gateway and `app/modules/live`): **owed, the owner (28 Nov 2026, this
+  session: "Owe them")**, after B26a's `AB=cf43158` and B20a's `AB=363ad2a`, all three together before M2's phone
+  demo. It reaches at least `tests/concurrency/test_gateway_fanout_load.py`, whose 5,000 sockets are now 5,000
+  players (D2 = A): the A/B compares main's spectators with the tree's players, the same room fan-out plus a
+  member read per socket at connect (§7, risk 3).
+- **`make gate`** and **`make verify`**: not run (the owner, 27 Nov 2026), owed in §3 as every task's since then.
+- **The three new timed entries' margins** under a loaded `make verify` (`DROP_MEASURE_DEADLINES=1`): owed with it.
+- **B12 scenario K** (the capacity knee) re-measured with lobby connections: owed before the pilot, with the load
+  harness's viewers on session tickets (§6 row).
 
 ## 6. Board changes for the merge
-(filled in below)
+For /pm (BACKLOG.md and README's Next up are not edited on this branch):
+- **README "Next up"**: B21a done (merged at /pm's merge); next B21b (B23e has merged, so its router is free) or
+  B21c (either order, never alongside another bid-path task). The owner answered B21a's two asks (perf owed, merge
+  now). The lead's B21c D1 (the top-up route under 020's rule) is the owner's, at B21c's plan.
+- **BACKLOG §3 (owed runs)**: add B21a's `make perf AB=main` (gateway, live; after B26a's `AB=cf43158` and B20a's
+  `AB=363ad2a`, the owner's word 28 Nov 2026) and its `make gate`; the K re-measure row re-tagged to B21a (with the
+  lobby, before the pilot); the three new `timed_in_verify.py` margins under a loaded `make verify`.
+- **BACKLOG §4 "### B21"** (the lead's moves): the cached-snapshot row done (B21a); the 005 row and the pause row →
+  "### B21b"; the 020 row, the `Config.bid` row and the `bid_labels` / `BidLabel` row → "### B21c"; the
+  `sample_db_clock` row re-tagged to the next task that changes `app/shared/db.py`'s clock sample; "Four specs'
+  Gates" → "Three specs (B16b, B22, B25)". §1: B24's "(§4 B21)" → "(§4 B21c)", B26a's "NIT 2 (§4 B21)" → "(§4 B21b)".
+- **New §4 rows** (B21a follow-ups): see §8.
+- **drop-frontend** (at the merge): contract 0.13.15 is on backend main: `POST /live/ticket` needs a session, a
+  non-player's `sub` gets `lobby` / `lobby.tick` (or nothing before the start), `lobby.phase.kind` waits for B26b.
+  Their V5 reads it; today's "Watch live" stops working against `make dev` (the owner chose merge now).
+
+## 7. Decisions, deviations, risks
+- **Decisions** (the owner's standing approval, plan §7): the split as the lead wrote it; **`lobby.tick` kept in
+  B21a** (the spec's B21d split line not taken); D1 = A (`lobbyFields.phase.kind` marked B26b, not required); D2 =
+  A (the fan-out perf test on players); the lobby rebuilt from a fresh shared snapshot, not replayed from deltas;
+  no `registered` to a lobby; no member read on the start transition or a feed resync for lobby and waiting
+  subscriptions. **The owner, 28 Nov 2026 (this session):** the perf runs owed; merge now.
+- **Deviations from the spec:** scope 4 asked for "the last snapshot and the feed's deltas"; the lobby is rebuilt
+  from a fresh snapshot read instead (plan §7: same-seq lifecycle messages can't be replayed safely, `paused` has
+  no `pausedAt` until B21b). Beyond the spec, "only when changed" is per socket (`lobby_seen`), and a tick from an
+  older read never follows a newer lobby (`lobby_read_at`): two cases found while writing the tests
+  (`test_a_count_that_goes_back_still_reaches_a_newer_socket`, `test_a_tick_from_an_older_read_never_follows_a_newer_lobby`).
+  The hub gained an injectable `call_later` (the coalescers' timers use it too; production passes the loop's).
+- **Risks:** (1) a start with many waiting sockets: one snapshot read and N `lobby` sends, no per-socket read. (2)
+  The lobby's reads: at most one snapshot read per drop per second per gateway process while the drop moves. (3)
+  Every socket now does a member read on `sub` (a non-player's is one indexed read; a player's is the `you` it got
+  before): a 5,000-socket connect storm is 5,000 reads behind `GATEWAY_READ_CONCURRENCY` where spectators did
+  none; the owed fan-out A/B and the K re-measure show it. (4) Breaking for today's mini-app (0.13.0's approved
+  item): its "Watch live" fails against backend main until V5.
+
+## 8. Follow-ups (new BACKLOG §4 rows)
+- `tests/load/_clients.py`'s viewers get spectator tickets (`POST /v1/live/ticket` without a session): S1 and S2
+  answer 401 after B21a. Give them sessions (lobby viewers and room players), with the K re-measure, before the
+  pilot. — B21a, the lead's scope.
+- The unused per-IP ticket limit: `rate_limit_ticket_ip_count` / `_window_s` (`app/shared/config.py`) and
+  `Limits.ticket_ip` (`app/shared/ratelimit.py`), and their unit test line; `app/shared/config.py` is free since
+  B23e merged. — B21a — the next task that changes `app/shared/ratelimit.py` or the config's rate limits.
+- `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`) once a task changes the gateway's settings (a module
+  constant now: `app/shared/config.py` was B23e's). — B21a — the next task that changes the gateway's settings.
