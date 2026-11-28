@@ -204,11 +204,11 @@ async def test_no_outbid_on_a_break_or_an_exclusion(rig: ApiRig, clean_db: DbUrl
     assert (first.drops, first.written, first.failed) == (1, 0, 0)
     assert await _rows(rig, drop_id=drop) == []
     await unrestrict(clean_db.admin, a.user_id)
-    await _bid(rig, a, drop, 2)  # c outbid
+    await _bid(rig, a, drop, 2)  # c outbid (and answered at 5, in the same pass: no row, B22a's rule)
     await _bid(rig, c, drop, 2)  # a outbid again, now off the break
     await outbid_pass(rig.engine)
     rows = await _rows(rig, drop_id=drop)
-    assert {(r.user_id, r.seq) for r in rows} == {(a.user_id, 5), (c.user_id, 4)}  # nothing for seq 1–3
+    assert {(r.user_id, r.seq) for r in rows} == {(a.user_id, 5)}  # nothing for seq 1–3
 
 
 # ---------------------------------------------------------------- DROP_STARTING (B22c)
@@ -226,6 +226,7 @@ async def test_drop_starting_goes_to_the_players_at_t15(rig: ApiRig, clean_db: D
     drop, start = await _scheduled(rig)
     keen, quiet, refunded, suspended = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 4)
     [outsider] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1, prefix="Out")
+    await set_user(rig.engine, keen.user_id, sms_reminders=True)  # 0001's default is off
     await set_user(rig.engine, quiet.user_id, reminders_enabled=False, sms_reminders=False)
     await set_user(rig.engine, suspended.user_id, status="SUSPENDED")
     await superuser_sql(
