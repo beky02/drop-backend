@@ -1,7 +1,7 @@
 # B22c report — the T−15 reminder, DROP_STARTING, no nudge on a break or an exclusion
 
-Branch `task/B22c` from main `6faea24` (contract 0.13.19 → **0.13.21** after B21c's 0.13.20; migration head 0019,
-unchanged), in its own worktree alongside B21c part 1. Plan: `docs/tasks/B22c/plan.md` (auto-approved; **D1–D3
+Branch `task/B22c` from main `6faea24`, with main `e1ad723` (B21c part 1, 0.13.20) merged in at `0fddf20` (contract
+0.13.19 → **0.13.21**; migration head 0019, unchanged), in its own worktree alongside B21c part 1. Plan: `docs/tasks/B22c/plan.md` (auto-approved; **D1–D3
 answered by the owner at the plan gate, 29 Nov 2026, each as recommended**; D4–D8 under the owner's standing
 approval, 27 Nov 2026). Spec: `docs/tasks/B22c/spec.md`. Scope brief: the project-lead (`scope B22c`): ready, M,
 no split, no migration, no perf path; BACKLOG §4 "### B22c" NIT 9 and NIT 10 folded in.
@@ -30,7 +30,7 @@ no split, no migration, no perf path; BACKLOG §4 "### B22c" NIT 9 and NIT 10 fo
   outbid users minus `restricted_user_ids` at `db_now_ms(conn)` inside the pass's transaction (the progress still
   moves past those bids).
 - **`app/modules/limits`**: unchanged (`restricted_user_ids` called as it is; the bid path imports limits).
-- **Contract 0.13.21** (0.13.x (B22c) until B21c's 0.13.20 is on main): `Notification.type` loses its
+- **Contract 0.13.21** (above B21c's 0.13.20): `Notification.type` loses its
   `DROP_STARTING: B22c` value mark; DROP_STARTING's description says who gets it and when; `params.startAt` is
   described. CHANGELOG entry with Frontend notes (DROP_STARTING written; one reminder, the SMS, only with
   `smsReminders` on; no 1-minute reminder). Additive.
@@ -65,15 +65,23 @@ power. Logs in the session's scratchpad.
 - **`make check`**: the first run, before `fd86e99`, had 2 failures, both fixed in that commit (C39's item list
   still expected the DROP_STARTING mark; `tests/_notify.py::unrestrict` needed its `timed_in_verify` entry). On
   `fd86e99`: 3,947 passed, 1 skipped, 3 xfailed. On `4d7a04b` (the review fixes): 3,947 passed, 1 skipped, 3
-  xfailed. Each with ruff, ruff format, mypy (changed files) and import-linter (6 kept).
-- **`make openapi`**: "contract drift: OK"; marks per task: B20c 6, B21c 3, B22b 15, B23b 2, B23c 4, B25 15, B26b 6
-  (no B22c). `python -m tools.contract_marks`: no B22c line.
+  xfailed. On `0fddf20` (main merged in, 0.13.21): 3,950 passed, 1 skipped, 3 xfailed. Each with ruff, ruff
+  format, mypy (changed files) and import-linter (6 kept).
+- **`make openapi`** on `0fddf20`: "contract drift: OK"; marks per task: B20c 6, B21e 1, B22b 15, B23b 2, B23c 4,
+  B25 15, B26b 6 (no B22c). `python -m tools.contract_marks`: no B22c line.
 - **`tests/contract`** on the review fixes: passed (1 skipped, 3 xfailed).
 - **The four changed slow files** (`tests/integration/test_reminders.py`, `test_inbox_notices.py`,
   `test_inbox_api.py`, `test_notifications.py`), `-o faulthandler_timeout=600`, after B21c's go (the run
-  handshake): SLOW_RESULT
+  handshake; "go" from B21c, which then ran nothing):
+  - on `14949bf`: 73 passed, 2 failed, both my new tests' expectations, not the code: in
+    `test_no_outbid_on_a_break_or_an_exclusion` c's OUTBID at seq 4 is answered by c's bid at 5 in the same pass
+    (B22a's rule: no row), and in `test_drop_starting_goes_to_the_players_at_t15` `make_bidders` users start with
+    `sms_reminders` off (0001's default). Fixed in `450fbfb`;
+  - on `450fbfb`: **75 passed**, 0 failed; on `0fddf20` (main merged in): **75 passed**, 0 failed. B13a:
+    `test_reminders_on_the_db_clock` saw the reminder 46 ms, then 50 ms after it was due (bound 1 s).
 - **Snapshots:** `tests/snapshots/b10_reminders_sms.json` (D3's copy) and `b10_reminders_push.json` (no 1-minute
-  pushes) regenerated with `DROP_UPDATE_SNAPSHOTS=1` and read: SNAPSHOT_RESULT
+  pushes) regenerated with `DROP_UPDATE_SNAPSHOTS=1` and read (`450fbfb`): the 6 SMS carry D3's copy (en and
+  am); the push file keeps the 6 T−15 pushes with the new copy and loses the 6 T−1 pushes. Nothing else changed.
 - **`make gate DRY=1`** on `4d7a04b` (the project-lead): 17 changed paths, 35 of 164 slow files, 299 of 2,642 slow
   tests; "perf: no perf path changed". Not run.
 - **Perf:** no perf path (notifications, `core/notices`, the inbox job; `app/modules/limits` not edited).
@@ -124,8 +132,8 @@ On `fd86e99`; fixed in `4d7a04b`. ledger-money not on the panel (no money path).
   `test_claim_concurrency.py`, not run here.
 - **B13a re-measure** of `test_reminders_on_the_db_clock` with `DROP_MEASURE_DEADLINES=1` at the next full
   `make verify`.
-- **Contract 0.13.21:** `info.version` stays 0.13.19 and the CHANGELOG heading reads "0.13.x (B22c)" until B21c's
-  0.13.20 is on main; then `main` is merged in here and both are set (heading `## 0.13.21 — <date>`, above 0.13.20).
+- **Contract 0.13.21:** set at `0fddf20` after B21c's merge (`info.version` 0.13.21; heading `## 0.13.21 —
+  2026-11-29` above 0.13.20). Nothing else changed at the renumbering.
 - No perf, load or chaos run is due (no perf path).
 
 ## 6. Board changes for the merge
@@ -145,8 +153,8 @@ migration)`
   CHANGELOG), MINORs 2–4, NITs 5–7; security MINOR 1 (inbox nudges to ACTIVE accounts only), MINOR 2's premise
   (plan D5 corrected), NITs 3, 4, 5, 7; concurrency MINOR 1 (each drop's fan-out isolated), NIT 2 (the window
   checked on the in-transaction row). In behaviour: a suspended or closed account gets no DROP_STARTING or OUTBID.
-  No reviewer re-read the fix. `make check` and the four changed slow files green (report §3); merged `<B22c
-  merge>`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open. Left: security MINOR 2 and concurrency NIT
+  No reviewer re-read the fix. `make check` 3,950 and the four changed slow files 75 passed on `0fddf20`; merged
+  `<B22c merge>`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open. Left: security MINOR 2 and concurrency NIT
   3 = security NIT 6 (§4 B20c), concurrency NIT 4 (§3), NIT 5 (§4 B20c)
 
 **BACKLOG §1, edit:** the B22a row's tail "NITs 9 and 10 (§4 B22c; NIT 10 is pre-existing)" → "NITs 9 and 10 (done

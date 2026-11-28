@@ -5,8 +5,8 @@ recommended answers). D1 and D2 are product rules and D3 the copy: **the owner a
 (29 Nov 2026), each as recommended**. The rest are plan calls taken as recommended (D4–D8).
 
 Branch `task/B22c` from `main` 6faea24 (contract 0.13.19, migration head 0019), in its own worktree, alongside
-B21c part 1 (owns `app/modules/bids/`, `app/shared/idempotency.py`; contract 0.13.20). B22c takes **0.13.21**,
-written "0.13.x (B22c)" until B21c merges.
+B21c part 1 (owns `app/modules/bids/`, `app/shared/idempotency.py`; contract 0.13.20). B22c takes **0.13.21**
+(written "0.13.x (B22c)" until B21c merged; set at `0fddf20`).
 
 ## 1. Scope (project-lead `scope B22c`: ready, M, no split)
 
