@@ -118,6 +118,13 @@ Left as they are:
 - A legitimate test past 600 s prints a false dump and is not killed. The smoke test takes about 300 s.
 - The hang in B23d itself is unexplained. That hunt is the follow-up.
 
+## 4a. Merge of main (B21b, d9f4161, contract 0.13.17)
+
+`main` merged into `task/B13g` at `60ed500`, no conflict: B21b touched none of B13g's files (its `tools/`-side
+change is `tests/meta/timed_in_verify.py` only). After the merge: `make check` 3,844 passed, 1 skipped, 5
+xfailed (101 s), lint-imports 6 kept; the B13g tests (meta, `test_gate.py`, `test_perf_tool.py`) 55 passed;
+`make gate DRY=1` the same selection: 2 of 158 slow files, 8 of 2,514 tests, no perf path.
+
 ## 5. Gates that didn't run
 
 - `make gate`. At the owner's word (27 Nov 2026), there is no `make gate`, `perf` or `verify` for now.
@@ -134,7 +141,7 @@ Left as they are:
 
 **BACKLOG §3, the combined `make gate` row (line ~356):** "… B23e and B23d" → "… B23e, B23d and B13g";
 "all eleven" → "all twelve"; "for B23d, 28 Nov 2026" → "for B23d and B13g, 28 Nov 2026";
-`make gate DIFF=12a1bd2..4a08492` → `make gate DIFF=12a1bd2..<B13g merge>`; add "B13g's branch alone: 2 of 158
+`make gate DIFF=12a1bd2..4a08492` (or B21b's extension of it) → `make gate DIFF=12a1bd2..<B13g merge>`; add "B13g's branch alone: 2 of 158
 slow files, 8 tests, perf: no perf path changed (`make gate DRY=1` on `242a1ae`; `DIFF=bef68ca..<merge>` on its
 own)" and "the slow logs are `build/gate-slow.log` / `build/verify-pytest.log` (`.1` the run before); never
 pipe through `grep`".
