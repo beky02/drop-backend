@@ -1,5 +1,58 @@
 # Contract changelog
 
+## 0.13.19 — 2026-11-28
+Patch bump (after B20b's 0.13.18). B22a, part 1 of B22's split (28 Nov 2026, the owner's standing approval): **the
+notifications inbox** (joint plan A8, V9): `GET /me/notifications`, `POST /me/notifications/read` and
+`Me.unreadNotifications`, declared in 0.13.0 and built now. Additive: no field or code goes, no golden file
+changes. Migration 0019 (the inbox's own tables).
+- **Frontend (mini-app):**
+  - **The bell can use the server.** `GET /me/notifications` (newest `createdAt` first, pages of 50, `unread=true`,
+    `unreadCount`) and `POST /me/notifications/read` (`{ids}` or `{all: true, upTo}`, Idempotency-Key, 204) are
+    served; `Me.unreadNotifications` is now **required** (the same count as `unreadCount`).
+  - **What the server writes today:** OUTBID (one per drop, updated in place and unread again, only while the
+    drop runs; `params {handle, nextFeeSantim}`), PRIZE_WAITING (to the winner when the drop is awarded; no
+    params), WINNER_ANNOUNCED (to the drop's other players only; `params {handle}`, the winning bid's handle as
+    `DropResult.winnerHandle`) and DROP_CANCELLED (to each player of a cancelled drop; `params {amountSantim}`).
+    No notice for a drop that ends without a winner. The other four types are marked (below) and not written yet.
+  - **Request 023:** a DROP_CANCELLED notice carries `params.amountSantim`, that player's
+    `DropResult.refundedSantim` (the money-copy `notifications.refund` needs no extra request per row). It is 0
+    when nothing was paid (a free entry with no bids): leave the amount out of the text then.
+  - **Notices arrive a few seconds after what they tell** (the worker writes them after the commit): an OUTBID
+    within about 5 s of the bid, a result or cancel notice within about 5 s of the drop's end. Keep refetching on
+    focus and every 60 s.
+  - **`upTo`:** send the newest item of the inbox as the client last fetched it. An `upTo` that is unknown,
+    someone else's or older than 90 days marks nothing (still 204). If `upTo` is an OUTBID updated since that
+    fetch, its new `createdAt` counts.
+  - **The cursor** carries the `unread` filter: pass it back with the same `unread`, or 422 `VALIDATION`.
+  - **Kept 90 days** from a notice's `createdAt` (an OUTBID's last update); older ones are no longer listed or
+    counted.
+  - **Sync 0.13.19.** In the generated marks table the B22 rows for the inbox go (`GET /me/notifications`,
+    `POST /me/notifications/read`, `Notification`, `Me.unreadNotifications`); the rest of B22 now reads B22b.
+- **Frontend (admin):** nothing.
+- **Server (no client change):** the inbox is its own table (not B10's SMS/push queue), written only by the worker
+  from committed rows: OUTBID from the drop's committed bids (by seq: the bidder of a bid outbids the bidder
+  before it), the result and cancel notices in the same transaction as B10's SMS fan-out for that drop. It holds
+  a public handle and amounts, never a phone number or mask (a database check on its keys). Deleted after 90 days
+  by an hourly job.
+- **Deploy order:** migrate (0019), then the API and the worker. A 0.13.18 API doesn't serve the inbox routes (404).
+
+**Retires** (once the server answers 0.13.19): any client fallback for the unbuilt inbox and tolerating `Me`
+without `unreadNotifications`.
+
+**Contract requests answered:** 023 (the refund on a DROP_CANCELLED notice).
+
+**Marks removed** (B22a): `GET /me/notifications`, `POST /me/notifications/read`, `Notification`,
+`Me.unreadNotifications`.
+
+**Marked** (B22a): the `Notification.type` values not written yet (`python -m tools.contract_marks`).
+- **B22b**: `Notification.type CLAIM_UPDATE`, `Notification.type DEMO_CREDIT`
+- **B22c**: `Notification.type DROP_STARTING`
+- **B25**: `Notification.type DROP_POSTPONED`
+
+**Marks moved to B22b** (B22's split; `python -m tools.contract_marks`):
+- **B22b**: `GET /me/drops`, `Preferences.homeChecklistHidden`, `PreferencesPatch.homeChecklistHidden`, `Me.phoneMaskedOwn`, `Me.verification`, `Me.stats`, `Me.onboarding`, `Me.pendingClaim`, `Me.handleChangeableAt`, `MyDropRow`
+- **B22b** (changes later): `the contract` (a preferences patch that only turns notices and the mask off works without the current consent); `PATCH /me/preferences` (a patch that only turns these off works without the current consent); `Preferences` (smsReminders on by default for accounts not made by sign-up (sign-up sets it from its switch))
+
 ## 0.13.18 — 2026-11-28
 Patch bump (after B21b's 0.13.17). B20b, part 2 of B20's split (28 Nov 2026, the owner's standing approval):
 **the entry-fee tick, acknowledged once per account** (ADR-019 §2, ADR-003's amendment, joint plan A4). This
