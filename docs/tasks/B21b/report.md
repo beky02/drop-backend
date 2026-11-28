@@ -133,18 +133,110 @@ said. **No BLOCKER or MAJOR open.**
 - **The new `timed_in_verify.py` entry** is "data" (no bound): nothing to measure.
 
 ## 6. Board changes for the merge
-For /pm (this branch edits neither `docs/tasks/README.md` nor `BACKLOG.md`):
-- **README "Next up"**: B21b done (at /pm's merge, contract 0.13.17); next as the lead's close says (B20b after B21b's
-  merge; B21c never alongside another bid-path task).
-- **BACKLOG §4 "### B21b"**: the 005 row and the pause row done (B21b); the `registered` recount row stays, re-tagged
-  to the next task that changes `app/modules/live/hub.py` (B21b left `hub.py` alone: plan D9). §1: B26a's "NIT 2 (§4
-  B21b)" ticked.
-- **BACKLOG §3 (owed runs)**: add B21b's `make perf AB=<main before its merge>` (fourth, after B26a's, B20a's and
-  B21a's, the same quiet slot) and add B21b to the owed `make gate` row (its `DIFF` range).
-- **BACKLOG §2**: "drop-frontend syncs contract 0.13.17 (B21b, merged `<sha>`)": a non-player's bid log read while
-  LIVE or PAUSED is 401 / 403, `log.csv` is 409 until the end, `paused` has `pausedAt` / `remainingMs` (required); the
-  marks table loses the B21b rows; request 005 → `synced` on their side. It lands with V5, as B21a's.
-- **New §4 rows**: §8.
+For /pm, from the project-lead's read-only close (28 Nov 2026). This branch edits neither `docs/tasks/README.md` nor
+`BACKLOG.md`; it adds `docs/tasks/B21d/spec.md` (the lead's draft, not approved). `<B21b merge>` is the merge commit,
+`<last merge>` the later of B21b's and B13g's merges (B13g is finished on `task/B13g` with its own §6; where the two
+disagree on Next up, this one wins: it was written after B21b's review found the new MAJOR).
+
+**BACKLOG §1, append:**
+- [ ] **B21b** — reviews on `9403197`: concurrency-clock 0 BLOCKER, 0 MAJOR, 2 MINOR, 5 NIT in B21b's diff (outside it,
+  pre-existing, 1 MAJOR and 1 NIT: §4 B21d); security-privacy 0, 0, 2 MINOR, 4 NIT; contract-keeper 0, 0, 3 MINOR, 7
+  NIT; ledger-money not run (no money path). Fixes `f565b4c` (all of them; concurrency NIT 5 is the report's).
+  Concurrency MINOR 2 changed behaviour: a resume read while the database clock is behind its pause answers 503
+  `INTERNAL` + `Retry-After` and the approval stays PENDING, no longer a floored 0 ms pause. No reviewer re-read the
+  fixes. On `f565b4c`: `make check` 3,829 passed; the changed slow files 74 passed (146 + 80 + 274 before, on
+  `1b299c9` / `9403197`); fast tests with coverage 100 %; bandit, `make golden`, format, full mypy clean; merged
+  `<B21b merge>`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open in B21b's diff. Left: the pre-existing
+  MAJOR and NIT (§4 B21d); the `registered` recount (§4 No task yet)
+
+**BACKLOG §1, edits:** in the B26a row, "NIT 2 (§4 B21b)" → "NIT 2 (done in B21b, `<B21b merge>`)"; in the B21a row,
+"concurrency m5 and security NIT 8 (§4 B21b, the recount)" → "concurrency m5 and security NIT 8 (§4 No task yet, the
+recount)".
+
+**BACKLOG §2, append after the 0.13.16 row:**
+- [ ] drop-frontend syncs contract 0.13.17 (B21b, merged `<B21b merge>`, after B23d's 0.13.16). `GET
+  /drops/{dropId}/bids` while LIVE or PAUSED is for its players: no token → 401 `UNAUTHENTICATED`, a bad header or
+  ended session → 401, a suspended or closed account → 403 `FORBIDDEN`, no ACTIVE registration → 403
+  `NOT_REGISTERED`; at any other status the header is verified and its answer discarded; send the bearer token with
+  every read while the drop runs (the lobby, `apps/miniapp/src/features/fairness/drop-log.tsx`). `GET
+  /public/drops/{dropId}/log.csv` is 409 `INVALID_STATE` while SCHEDULED, LIVE or PAUSED, for everyone; offer the CSV
+  link only once the drop ended. WS `paused` carries `pausedAt` and `remainingMs` (both required; show `remainingMs`,
+  don't derive it from `serverTime`). Every server time has ms, and pinging at `live.minPingIntervalMs` is never 1008.
+  Admin: a resume approval can answer 503 `INTERNAL` + `Retry-After` (stays PENDING, approve again). Marks table: the
+  B21b rows go (bids 401/403, log.csv 409, `paused.pausedAt` / `remainingMs`, both pendings). Request 005 → `synced`
+  on their side. Deploy: the API, then the gateways; V5 is served only once the gateways run 0.13.17. Told by /pm,
+  <date> — B21b report §6, CHANGELOG 0.13.17 — with V5, before B21's deploy
+
+**BACKLOG §3, the combined `make gate` row (stacked on B13g's edits):** "… B23e, B23d and B13g" → "… B23e, B23d, B13g
+and B21b", "all twelve" → "all thirteen"; "for B23d and B13g, 28 Nov 2026" → "for B23d, B13g and B21b, 28 Nov 2026";
+`make gate DIFF=12a1bd2..<B13g merge>` → `make gate DIFF=12a1bd2..<last merge>`. Add: "B21b's branch alone: 36
+changed paths, 92 of 158 slow files, 1,405 of 2,513 slow tests, 19 perf tests (`make gate DRY=1` on `9403197`; not
+re-counted after `f565b4c`): `make gate DIFF=<B21b merge>^1..<B21b merge>` if run on its own". Add B21b to "A replayed
+range runs no perf: … perf are their rows below". Add to "Ran instead": "B21b's slow batches, 146 + 80 + 274 passed
+(`1b299c9`, `9403197`), then 74 after the review fixes, and `make check` 3,829 passed on `f565b4c`".
+
+**BACKLOG §3, append after B21a's perf row:**
+- [ ] B21b: `make perf AB=<B21b merge>^1` (main before its merge; the engine `app/modules/lifecycle`, the gateway
+  `app/modules/live/messages.py`, `app/modules/bids/lifecycle.py`, B13), owed at the owner's word (27 Nov 2026; /pm,
+  28 Nov 2026: while `make dev` serves drop-frontend). Fourth, after B26a's `AB=cf43158`, B20a's `AB=363ad2a` and
+  B21a's `AB=22602bb`, in the same quiet slot: AC power, `make dev` stopped, never two at once. Runs the 19 perf tests
+  `make gate DRY=1` picked (`test_engine_close_latency.py`, `test_gateway_fanout_load.py`, `test_bid_perf.py`, the
+  wallet-wait and join-wait tests, `test_b09d_flood.py`, `test_b09b_reconcile.py`'s two). No slowdown expected (the
+  bid transaction is unchanged; a pause reads one more indexed row; the allow-list has two more names), not measured
+  — B21b report §5 — before the demo
+
+**BACKLOG §4:**
+- `### B21b`: the 005 row and the pause row (B26a NIT 2) are done: remove them; move the `registered` recount row to
+  "No task yet" (below) and delete the heading.
+- Add `### B21d` after `### B21c`:
+  - [ ] `bid_hash_chain` (`app/modules/invariants/service.py:443`, `_bid_chain`) requires each bid's `accepted_at <
+    prev_deadline` (the previous bid's `deadline_after`), but a resume moves `drops.deadline_at`. A drop paused longer
+    than its time left and then bid on again is a false nightly `error`; no test covers bid → long pause → resume →
+    bid → `check_all`. Pre-existing — B21b concurrency-clock MAJOR (outside the diff) — B21d part A
+  - [ ] A clock step back after a resume: a bid or a pause takes B15's floor (the last bid, or `started_at`), which a
+    resume doesn't move. It can be stamped before the resume and take an earlier phase's reset. Fix: one stored time
+    floor (a `drops` column set by every bid, pause and resume), a migration on a bid table (every perf test, B13d) —
+    B21b plan §1.4, report §8, ADR-002's B21b amendment ("Left") — B21d part B
+  - [ ] The cancel's time is the raw clock (`_cancel`'s `now` in `app/modules/lifecycle/service.py`): after a step
+    back its `endedAt` can precede the last bid. Take `bid_now(clock, floor)` as the pause does — B21b
+    concurrency-clock NIT (pre-existing) — B21d part B
+- `### No task yet`, add the moved row:
+  - [ ] The `registered` recount runs for a drop whose local sockets are all outsiders (nobody takes it): skip it when
+    no ROOM or undecided subscription is there (about one read a second per drop) — B21a concurrency-clock m5,
+    security-privacy NIT 8, report §8; B21b left `hub.py` unchanged (its D9) — the next task that changes
+    `app/modules/live/hub.py`
+- `### B12c`, the row "The zero-cost form of the optional `deadline_at` never decreases …": append " — or B21d part B
+  (the same `_RECORD_BID` / `_MARK_RESUMED` statements and its perf run; its plan gate decides)".
+
+**New spec:** `docs/tasks/B21d/spec.md` (committed on this branch, the lead's draft, not approved).
+
+**README "## Next up", the whole section replaced:**
+
+    ## Next up
+
+    Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
+    order, add a line under "Owner's notes" and the agent follows it.
+
+    Updated 28 Nov 2026, main `<last merge>` (contract 0.13.17, migration head 0017; B20b takes 0018, B21d B 0019). M1
+    left: B16b (the sender ID). M2: B21c, B20b, B20c (B26b with V14). M3: B22 → B25; B23b, B23c.
+
+    - **In flight:** none. [B21b](B21b/report.md) merged `<B21b merge>` (0.13.17, perf owed); [B13g](B13g/report.md) merged `<B13g merge>`.
+    - **Next:** [B21d](B21d/spec.md) part A — `bid_hash_chain`'s false error after a pause longer than the time left (S, ~1 h + gates).
+      A new MAJOR clock bug (B21b concurrency-clock); no perf path, no migration.
+    - **Then:** [B20b](B20b/spec.md) — the entry-fee tick, 0018, perf (unblocks B22 → B25); [B21c](B21c/spec.md) — the
+      ceiling, 020, never beside a bid-path task; B21d part B — one stored time floor, the cancel on it (0019, perf).
+    - **Alongside, own session:** [B20b](B20b/spec.md) beside B21d A — no shared file (invariants vs users,
+      registrations, 0018); gates one at a time, B21d A's first.
+    - **Your asks:** the owed perf A/Bs (B26a, B20a, B21a, then B21b), alone, `make dev` stopped; `make gate
+      DIFF=12a1bd2..<last merge>`; the KYC name copy, (a) or (b) → B12a; `.env`'s `SHARE_URL_TEMPLATE`; B27b's empty `make dev`.
+    - **Owed before launch:** §3 — demo: the shared `make gate`, B16's, perf of B16/B16c/B16a/B18a/B19a/B26a/B20a/B21a/B21b,
+      a full `make verify`, rule 11; staging: B19a/B23e/B26a deploys, 0017's order; pilot: B18 A/B, B21a's knee, share previews, KYC copy; launch: handles; B12.
+    - **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.17 (0.13.15 and 0.13.17 with V5); V5 → B21's deploy; V14 →
+      B26b, B25; AfroMessage sender ID → B16b; 021 → B22; 022 → B23c.
+
+**The lead's NEXT:** B21d part A — the bid-chain invariant across a pause · S (~1 h + gates) · a new MAJOR clock bug
+before features. **THEN:** B20b (the owner's order; 0018, perf), B21c (M2's ceiling, 020; never beside another
+bid-path task); B21d part B after them. **Alongside:** B20b beside B21d A (no shared file; gates one at a time).
 
 ## 7. Decisions, deviations, risks
 - **Decisions** (the owner's standing approval, plan §6): D1 the header checked before the snapshot and kept; D2
