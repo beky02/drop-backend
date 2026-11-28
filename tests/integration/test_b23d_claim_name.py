@@ -189,10 +189,14 @@ async def test_past_the_deadline_409_before_the_name(rig: ApiRig, won: Awarded, 
 
 async def test_a_kyc_name_is_locked_on_later_calls(rig: ApiRig) -> None:
     kyc = await awarded_drop(rig, losers=0, prefix="Kyc")
+    async with rig.engine.begin() as conn:  # a KYC name the rule allows: only the lock refuses it
+        await conn.execute(
+            text("UPDATE users SET display_name = 'Abebe Kebede' WHERE id = :u"), {"u": kyc.winner.user_id}
+        )
     first = await claim(rig, kyc)
     assert first.status_code == 200 and _flags(first.json()) == (False, True)
-    kyc_name = first.json()["recipientName"]
-    for name in (kyc_name, "Someone Else"):  # also the same name (plan D2)
+    assert first.json()["recipientName"] == "Abebe Kebede"
+    for name in ("Abebe Kebede", "Someone Else"):  # also the same name (plan D2)
         resp = await claim(rig, kyc, OTHER, name=name)
         assert resp.status_code == 422 and resp.json()["code"] == "NAME_LOCKED", resp.text
     assert (await _view(rig, kyc))["contactPhone"] == PHONE  # nothing changed

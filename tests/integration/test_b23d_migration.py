@@ -44,7 +44,7 @@ T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 
 _GUARD_DEF = "SELECT pg_get_functiondef('public.guard_prize_claim()'::regprocedure)"
 _GUARD_ENABLED = (
-    "SELECT tgenabled FROM pg_trigger WHERE tgrelid = 'public.prize_claims'::regclass "
+    "SELECT tgenabled::text FROM pg_trigger WHERE tgrelid = 'public.prize_claims'::regclass "
     "AND tgname = 'prize_claims_guard'"
 )
 _COLUMNS = (
