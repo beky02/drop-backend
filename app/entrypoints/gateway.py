@@ -7,8 +7,9 @@ socket costs more CPU than the fan-out itself.
 
 - `/healthz`: liveness. `/readyz`: 503 while the event feed is down, so the load balancer sends new sockets to
   another gateway.
-- `/v1/live?ticket=…`: one socket (`modules/live.connection.serve`): `sub` / `unsub` / `ping`, snapshots, the
-  public stream of every drop it follows and its user's own `you` messages.
+- `/v1/live?ticket=…`: one signed-in socket (`modules/live.connection.serve`): `sub` / `unsub` / `ping`; the
+  room (snapshot, stream, its user's own `you`) of each drop its user plays in, the lobby of the others
+  (B21a).
 
 Startup (lifespan) builds the read-only engine (`GATEWAY_DATABASE_URL`, the primary; it refuses a database
 whose `deployment.env` differs from `DROP_ENV`), the ticket store (Redis, `LIVE_REDIS_TIMEOUT_MS`), the event
