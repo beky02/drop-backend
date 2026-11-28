@@ -38,12 +38,15 @@ summary too. Products still come from the seed or SQL (no admin route; the owner
 - `list_all` for the admin table.
 
 **Join locks** (called by `modules/registrations`):
-- `peek_registration`: an **unlocked** read of status and window, with the DB clock in the same statement. A
-  closed window never reopens, so a rejection here is final, and late joins never queue on the drop row at the
-  start (B05 race test).
-- `lock_for_registration`: `FOR SHARE` (TDD §5.5). It conflicts with the engine's `FOR UPDATE` at start. Read
-  the DB clock after it. B16e's rename (`modules/users`) takes it too, on each SCHEDULED or POSTPONED drop the
-  renaming user joined, in id order, so none of them goes LIVE under a rename.
+- `peek_registration`: an **unlocked** read of status, window, deadline and entry fee, with the DB clock in the
+  same statement. A refusal here is right when it is made (only a bid or a resume, under the drop's
+  `FOR UPDATE`, moves a deadline), so joins sure to fail never queue on the drop row (past 0:00, paused).
+- `lock_for_registration(…, exclusive=False)`: `FOR SHARE` (TDD §5.5), which conflicts with the engine's
+  `FOR UPDATE` at start; `exclusive` (a join from the start time on, B20a D1) takes `FOR UPDATE`, which queues in
+  turn with the bids, the close and the start. Read the DB clock after it. B16e's rename (`modules/users`) takes
+  the share lock, on each SCHEDULED or POSTPONED drop the renaming user joined, in id order, so none of them goes
+  LIVE under a rename.
+- `DropView.join_open(now)`: `DropSummary.joinOpen` (B20a), the join's rule on the DB clock.
 - `not_ended` (B16e): `{id: status}` of every SCHEDULED, POSTPONED, LIVE and PAUSED drop, **unlocked** (the
   rename reads it, then the user's registrations among them, before its locks and again after its user lock).
 

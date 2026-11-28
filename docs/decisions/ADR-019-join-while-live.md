@@ -65,3 +65,22 @@ the room (joint plan §1, §4; contract 0.13.0's breaking list, approved by the 
 - **Spectators** (watching the room without a paid entry): V2's "no watching without paying"; the lobby keeps the
   card's clock live without the bids.
 - **A public bid log while live:** only players in the drop (O5); it is public again once the drop ends.
+
+## As built (B20a, 28 Nov 2026)
+B20 was split at its plan gate (the owner's standing approval): **B20a** built Decision 1 and 2's order without
+the tick, **B20b** builds ENTRY_FEE_ACK_REQUIRED (ADR-003's amendment), **B20c** safer play off (ADR-021).
+- `core.schedule.join_open(status, opens_at, deadline_at, now)` is the rule for the join (twice: the unlocked
+  peek, then under the drop lock, which decides) and for `DropSummary.joinOpen`. 0:00 itself is closed, as a bid
+  there would be TOO_LATE; the old POSTPONED status is closed (B25 keeps a postponed drop SCHEDULED).
+- **How a join holds the drop** is ADR-012's amendment (the owner, 28 Nov 2026: "choose the best", the
+  recommended answer): `FOR SHARE` before the start time, `FOR UPDATE` from it, never waiting on the wallet or the
+  user's row while it holds the drop exclusively (NOWAIT, two retries, 503). CLAUDE.md rule 3 says so.
+- The order: replay, then ALREADY_JOINED (also once joining has closed), FLAG_OFF, JOIN_CLOSED, EXCLUDED, ON_BREAK,
+  (B20b's tick), INSUFFICIENT_FUNDS, LIMIT_REACHED_*. 0.13.0's text listed ON_BREAK before EXCLUDED; the server
+  always checked EXCLUDED first, and 0.13.12's text says so.
+- The join's time is B15's (`core.clock.bid_now` under the lock): never earlier than the drop's last bid. A
+  deadline is always later than the last bid, so it decides as the raw clock (and the close) would.
+- `maxBids` (the ladder's length) on `MyDropState`, WS `snapshot` and `you`; WS `registered` while LIVE, with the
+  drop's `last_seq`. Contract 0.13.12 answers request 019.
+- PRD §1.1 (Joining), §4.1 rule 1 and §4.4, and TDD §5.5 now say this; TDD §0 row 7, §3.2 and §6 (spectators)
+  wait for B21.

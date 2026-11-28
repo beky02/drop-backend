@@ -519,33 +519,42 @@ Because bids lock the same row and check `clock_timestamp() < deadline_at`, **a 
 
 A tiny loop: `SELECT … FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED` → `PUBLISH` to Redis channel `drop:{id}` (and `user:{id}` for private events) → set `published_at`. Delivery is at-least-once, and clients dedupe on `seq`.
 
-### 5.5 Join transaction (v1.1, entry fee)
+### 5.5 Join transaction (v1.1, entry fee; B20a: join while live)
 
-`POST /v1/drops/:id/registrations` with an `Idempotency-Key` header.
+`POST /v1/drops/:id/registrations` with an `Idempotency-Key` header. **Joining is open until the end** (ADR-019,
+O3): SCHEDULED from `registration_opens_at` (also past `start_at` until the engine starts the drop) and LIVE before
+`deadline_at`; closed while PAUSED, CANCELLED or over (`core.schedule.join_open`, served as `joinOpen`). One try:
 
 ```sql
 BEGIN;
 SELECT pg_try_advisory_xact_lock(<drop, user>);  -- false: another join of this user to this drop runs → 503 (B09l)
 SELECT pg_advisory_xact_lock(<user, key>);    -- one key on two drops runs one after the other (B05)
   -- the stored response for this key, if any → return it
-SELECT … FROM drops WHERE id=$d;              -- no lock: registration already closed → JOIN_CLOSED (B05)
-SELECT * FROM drops WHERE id=$d FOR SHARE;    -- conflicts with the engine's FOR UPDATE at start
-  -- status = 'SCHEDULED' AND clock_timestamp() < start_at        else JOIN_CLOSED
-  -- flag check; user_limits break / exclusion                    else ON_BREAK / EXCLUDED
-INSERT INTO registrations (drop_id, user_id) VALUES ($d, $u)
-  ON CONFLICT DO NOTHING RETURNING *;          -- none → ALREADY_JOINED (200, return existing)
+SELECT … FROM registrations WHERE drop_id=$d AND user_id=$u;  -- ACTIVE → 200 ALREADY_JOINED; REFUNDED → JOIN_CLOSED
+SELECT … , clock_timestamp() FROM drops WHERE id=$d;  -- no lock: paid entry, flag off → FLAG_OFF; closed → JOIN_CLOSED
+SELECT * FROM drops WHERE id=$d FOR SHARE;    -- before start_at: conflicts with the engine's FOR UPDATE at start
+SELECT * FROM drops WHERE id=$d FOR UPDATE;   -- from start_at on (B20a D1): queues in turn with bids, close, start
+  -- the clock after the lock (FOR UPDATE: bid_now with the last bid, and the user's row FOR KEY SHARE NOWAIT)
+  -- join_open(status, opens_at, deadline_at, now)                else JOIN_CLOSED (O31: lost to the close)
+  -- user_limits exclusion / break                                else EXCLUDED / ON_BREAK
+INSERT INTO registrations (drop_id, user_id, registered_at) VALUES ($d, $u, now)
+  ON CONFLICT DO NOTHING RETURNING registered_at;   -- none → ALREADY_JOINED (200, return existing)
 IF drops.entry_fee_santim > 0:
   SELECT balance_santim FROM wallets WHERE user_id=$u FOR UPDATE;   -- < fee → INSUFFICIENT_FUNDS + shortfall
-    -- waits a true 50 ms in all (statement_timeout), then 503 (ADR-015, B09c)
+    -- FOR SHARE: waits a true 50 ms in all (statement_timeout), then 503 (ADR-015, B09c)
+    -- FOR UPDATE: NOWAIT; a miss rolls the try back (the drop is free), two retries after 20 and 50 ms, then 503
   upsert spend_counters (day, month) … RETURNING spent;              -- over limit → LIMIT_REACHED
   INSERT INTO ledger_entries (type='ENTRY_FEE_DEBIT', amount=-fee, ref=registration);
   UPDATE wallets SET balance_santim = balance_santim - fee;
   UPDATE registrations SET entry_fee_santim = fee, entry_ledger_entry_id = <ledger id>;
-INSERT INTO outbox (topic='drop.'||$d, payload = {type:'registered', registeredCount});
+INSERT INTO outbox (topic='drop.'||$d, payload = {type:'registered', seq: last_seq, registeredCount});
 COMMIT;
 ```
 
-The lock order is the same as for bids: drop → registration → wallet → spend counters.
+The lock order is the same as for bids: drop → registration → wallet → spend counters. Why the lock mode switches
+at the start time (B20a, ADR-012's amendment): Postgres grants a new `FOR SHARE` ahead of a waiting `FOR UPDATE`,
+so share-locking joins while the drop runs could keep every bid, the close and the start waiting for as long as
+they kept coming; before the start nothing that bids or closes waits on the row.
 
 **Leaving:** `DELETE …/registrations` is allowed only before the start **and only when no entry fee was paid** ("entry fee is non-refundable once paid").
 

@@ -61,3 +61,32 @@ deadline (p95). Criteria 2 and 3 want a killed engine replaced and two engines t
   contract 0.5.0). Workers that must not miss a `drops` event read the outbox table (B10).
 - Rejected: a timer heap fed from the outbox (ordering pitfalls, no gain); a 50 ms sweep (the TDD's design is
   timers plus a 1 s safety net, and the latency target is met).
+
+## Amendment · 28 Nov 2026 (B20a, plan D1: the owner, "choose the best"): how a join holds the drop
+Joins are open until 0:00 (ADR-019), so they meet the bids, the close and the start on the drop row while it runs.
+Postgres grants a new `FOR SHARE` at once when only share lockers hold the row, even while a `FOR UPDATE` waits,
+so a steady stream of share-locking joins could keep a bid (2 s `lock_timeout`: 503), the close or the start
+(5 s: BUSY, retried) waiting for as long as it lasted: in a 0:10 Last call, a bid sent in time could end 503 or
+TOO_LATE (the B26a concurrency-clock review).
+- **From the drop's start time on, a join takes the drop `FOR UPDATE`** (`core.schedule.join_exclusive`: LIVE, or
+  SCHEDULED at or past `start_at`), like a bid. `FOR UPDATE` requests queue in turn, so a join never jumps a
+  waiting bid, close, start or pause, and it decides against the deadline they decide against. **Before the start
+  time joins keep `FOR SHARE`**: the pre-start burst stays parallel, and the start, fired at `start_at`, waits
+  only for the share holders that peeked just before it. The mode is chosen on the unlocked peek's database
+  clock; a join that peeked before `start_at` and got its share lock after the start committed decides as a live
+  join (its share lock still conflicts with every bid's and the close's `FOR UPDATE`).
+- **A join holding the drop `FOR UPDATE` never waits on anything else**: the wallet `NOWAIT` and no savepoint (a
+  bid's options), and the user's row `FOR KEY SHARE NOWAIT` in the clock statement (else its INSERT's foreign-key
+  check would wait behind the user's own rename). A miss rolls the whole try back, so the drop is free, then two
+  retries after 20 ms and 50 ms (the bid path's, B09c), each first a hit of the per-user join limit (B09l's
+  rule), then 503 + `Retry-After`, nothing charged or stored. A `FOR SHARE` join keeps B09c's true 50 ms wallet
+  wait and answers 503 at once.
+- **The unlocked peek refuses** a LIVE drop past its deadline and a PAUSED one before any lock, so a burst at
+  0:00 never queues in front of the close (as B05 did at the start).
+- Every bids', close's, start's and pause's lock is unchanged. Each live join holds the drop for about a bid's
+  time (a dozen round trips): a burst of N late joins delays the bids that arrive after it by about N of them, in
+  order, never indefinitely (`test_bid_perf.py::test_bid_p99_under_a_join_burst`, run by `make perf`).
+- Rejected: bids `FOR NO KEY UPDATE` with joins `FOR KEY SHARE` (no join–bid conflict, but `KEY SHARE` jumps a
+  waiting `FOR UPDATE` too, so the start and pause could still starve, and a join would decide against a
+  deadline a concurrent bid may be moving: a false JOIN_CLOSED near 0:00); every join `FOR UPDATE`, also before
+  the start (the pre-start burst serialised, and B09c's 50 ms wait would then hold the drop exclusively).
