@@ -3,7 +3,8 @@
 **Status:** listed from B21b's concurrency-clock review (28 Nov 2026; a MAJOR and a NIT outside B21b's diff) and B21b's
 report §8; drafted by the project-lead at B21b's close. Not approved yet. The owner's standing approval (27 Nov 2026)
 takes the recommended answers.
-**Depends on:** B21b. Part B: after B20b (the migration head 0018, the perf slot; assumed).
+**Depends on:** B21b
+**Part B waits for:** B20b (the migration head 0018, the perf slot; assumed).
 **Blocks:** nothing outright. Part A before the demo's paused drops (a false `error` every night after one).
 **Read first:** `app/modules/invariants/service.py` (`_bid_chain`), `app/modules/lifecycle/service.py` (`_pause_floor`,
 `_pause`, `_resume`, `_cancel`), `app/core/clock.py` (`bid_now`, `resume_deadline`),

@@ -24,25 +24,24 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 28 Nov 2026, main `4a08492` (contract 0.13.16, migration head 0017; B21b takes 0.13.17, B20b 0018). M1
-left: B16b (the sender ID). M2: B21b, B21c, B20b, B20c (B26b with V14). M3: B22 → B25; B23b, B23c.
+Updated 28 Nov 2026, main `54deaa8` (contract 0.13.17, migration head 0017; B20b takes 0018, B21d B 0019). M1
+left: B16b (the sender ID). M2: B21c, B20b, B20c (B26b with V14). M3: B22 → B25; B23b, B23c.
 
-- **In flight:** [B21b](B21b/spec.md) — implementing, own worktree (`task/B21b`, 0.13.17, no migration; perf owed).
-  [B23d](B23d/report.md) merged `4a08492`.
-- **Next:** B13g (proposed, spec to write) beside B21b — slow pytest runs print every stack after 10 min
-  (`-o faulthandler_timeout=600`, output to a file) by default (S, ~45 min + gates). Before the next long slow run.
-- **Then:** [B20b](B20b/spec.md) — the entry-fee tick, 0018, perf, after B21b's merge (unblocks B22 → B25);
-  [B21c](B21c/spec.md) — the ceiling, 020; [B20c](B20c/spec.md); [B23b](B23b/spec.md) after B26a's perf; [B23c](B23c/spec.md).
-- **Alongside, own session:** none more: B20b, B20c, B21c and B23b are perf (B21b is the one perf task); B23c's
-  awards migration runs every perf test (B13d) and would take B20b's 0018.
-- **Your asks:** the owed perf, alone, `make dev` stopped: B26a's `AB=cf43158`, B20a's `AB=363ad2a`, then B21a's
-  `AB=22602bb`; the shared `make gate DIFF=12a1bd2..4a08492`; the KYC name copy's retention, (a) or (b) → B12a;
-  `.env`'s `SHARE_URL_TEMPLATE` → `https://localhost:3000/d/{code}` (or delete it); B27b's empty-database `make dev`.
-- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..4a08492`, B16's, B16/B16c/B16a/B18a/B19a/
-  B26a/B20a/B21a perf, a full `make verify` (timed margins; the hang row first), rule 11; staging: B19a/B23e/B26a
-  deploys, B23d's 0017 order; pilot: B18 A/B, B21a's knee, share previews, the KYC name copy; launch: handles; B12.
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.16 (0.13.16 told 28 Nov 2026, before E1's phone claim
-  form); V5 → B21's deploy; V14 → B26b, B25; AfroMessage sender ID → B16b; 021 → B22; 022 → B23c.
+- **In flight:** none. [B21b](B21b/report.md) merged `d9f4161` (0.13.17; gate and perf owed); [B13g](B13g/report.md)
+  merged `54deaa8` (the slow-run stack dump, tooling only).
+- **Next:** [B21d](B21d/spec.md) part A — `bid_hash_chain`'s false error after a pause longer than the time left (S,
+  ~1 h + gates). A new MAJOR clock bug (B21b concurrency-clock); no perf path, no migration.
+- **Then:** [B20b](B20b/spec.md) — the entry-fee tick, 0018, perf (unblocks B22 → B25); [B21c](B21c/spec.md) — the
+  ceiling, 020, never beside a bid-path task; B21d part B — one stored time floor, the cancel on it (0019, perf).
+- **Alongside, own session:** [B20b](B20b/spec.md) beside B21d A — no shared file (invariants vs users,
+  registrations, 0018); the one perf task; gates one at a time, B21d A's first.
+- **Your asks:** the owed perf A/Bs (B26a, B20a, B21a, then B21b `AB=bef68ca`), alone, `make dev` stopped; `make gate
+  DIFF=12a1bd2..54deaa8`; the KYC name copy, (a) or (b) → B12a; `.env`'s `SHARE_URL_TEMPLATE`; B27b's empty `make dev`.
+- **Owed before launch:** §3 — demo: the shared `make gate`, B16's, perf of B16/B16c/B16a/B18a/B19a/B26a/B20a/B21a/B21b,
+  a full `make verify` (timed margins; slow logs in `build/`), rule 11; staging: B19a/B23e/B26a deploys, 0017's order;
+  pilot: B18 A/B, B21a's knee, share previews, KYC copy; launch: handles; B12.
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.17 (0.13.15 and 0.13.17 with V5; 0.13.17 told 28 Nov
+  2026; request 005 in-contract); V5 → B21's deploy; V14 → B26b, B25; AfroMessage sender ID → B16b; 021 → B22; 022 → B23c.
 
 ## Parked
 
