@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.17
+  version: 0.13.18
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -43,7 +43,8 @@ info:
       in UTF-16 or UTF-32 (with a byte-order mark or without), bytes that aren't UTF-8, a byte-order mark, `NaN` or
       `Infinity`, a name twice in one object, nesting deeper than the parser allows, an integer of more than 4300
       digits. An empty body, or one with another content type or none, is refused with 422 after the session is
-      checked, except where the body is optional (the join, B20b) or the operation takes none.
+      checked, except where the operation takes none, and on the join, which takes an empty body as no body
+      (its body is optional, B20b).
     - Idempotency-Key: a retry with the same key and the same request returns the stored response (same
       status and body, with one field excepted for top-ups, below, and fresh sessions for the phone login, below)
       and changes nothing. The same key with a
@@ -65,6 +66,9 @@ info:
       number (signup). On these two routes the key works like a credential: it is never logged, and the replay
       state is kept with the code or token (hashed with a server secret) and deleted when it expires, not with the
       other keys.
+      **Exception: the join** (`POST /drops/{dropId}/registrations`, B20b): its optional body (the entry-fee
+      tick) is not part of the request, so a retry with the same key returns the stored response with the body
+      or without it. The tick is the account's, recorded only by a join that registers.
       **A repeat while the first request with its key is still running** answers 503 `INTERNAL` with `Retry-After`
       at once, without waiting: nothing was changed or stored by the repeat, and the first one goes on. Retry after
       the delay with the same key: you get the first one's stored response, or a fresh evaluation if it failed.
@@ -1199,9 +1203,14 @@ paths:
         open now. A live join can answer 503 when the wallet is busy: retry with the same key. A late joiner bids
         like everyone else: bid number 1 at the ladder's first fee, at most `maxBids` bids, the same clock; after the
         join, send `sub` again on the live socket to get the room (its snapshot and `you`) instead of the lobby.
-        **The entry fee is not refundable** (except when the drop is cancelled: every fee comes back). An account
-        acknowledges that once, with
-        `{acknowledgeNonRefundable: true}` (until then 409 ENTRY_FEE_ACK_REQUIRED; `Me.entryFeeAcknowledged`; B20b).
+        **The entry fee is not refundable** (except when the drop is cancelled: every fee comes back). **An account
+        acknowledges that once** (B20b): until it has, every join, a free entry's too, answers 409
+        ENTRY_FEE_ACK_REQUIRED unless it carries the body `{acknowledgeNonRefundable: true}`. Only a join that
+        registers (201) records the tick (`Me.entryFeeAcknowledged` true from then on, for good): any refused join
+        records nothing (e.g. INSUFFICIENT_FUNDS, LIMIT_REACHED_*, a 503), so its retry with the same key sends
+        the body again. A ticked account may send the body or not; it changes
+        nothing. ALREADY_JOINED (200) and a replay answer first and record nothing. The body isn't part of the
+        request for the Idempotency-Key (see the root description).
         The entry fee is charged once and counts toward the daily and monthly limits (spend is counted also while
         safer play is off, when no limit is checked). After a 409 INSUFFICIENT_FUNDS
         (A4b): top up at least max(100, shortfallSantim) and at most `Wallet.topupRoomSantim` (a preset never above
@@ -1214,15 +1223,18 @@ paths:
         answers 503 `INTERNAL` with `Retry-After` at once (nothing charged or stored); retry it with its key.
         Before the drop's start time, a join that finds the user's wallet busy waits at most 50 ms for it, then
         answers the same 503. From the start time on (B20a) a join never waits for the wallet or the account while
-        it holds the drop: it tries again twice within about 70 ms, then answers that 503.
+        it holds the drop: it tries again twice within about 70 ms, then answers that 503. A join that records the
+        tick (B20b) never waits for the account's row, before the start or after it: it tries again twice, then
+        answers that 503 (each retry counts toward the join's rate limit).
       x-pending:
         - { task: B20c, change: "no limit checks while safer play is off" }
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
-        x-implemented: false
-        x-task: B20b
         required: false
-        description: Optional. Send it once per account, when the user ticks "the entry fee is not refundable".
+        description: >-
+          Optional: `{acknowledgeNonRefundable: true}` when the user ticks "the entry fee is not refundable", while
+          `Me.entryFeeAcknowledged` is false (and again on that join's retries). Exactly this object or no body
+          (an empty one): `{}`, `false`, `null`, another field or another content type is 422 VALIDATION.
         content:
           application/json:
             schema:
@@ -1258,7 +1270,8 @@ paths:
             Checked in this order (B20a), the first that applies is the code: FLAG_OFF (paid entry while paid
             bidding is off) | JOIN_CLOSED (registration not open yet, PAUSED, CANCELLED, over, or LIVE past
             `deadlineAt`, also when the join met the close) | EXCLUDED | ON_BREAK (with breakUntil) |
-            ENTRY_FEE_ACK_REQUIRED (B20b: the account hasn't acknowledged that the entry fee isn't refundable) |
+            ENTRY_FEE_ACK_REQUIRED (the account hasn't acknowledged that entry fees aren't refunded, and the join
+            carries no `{acknowledgeNonRefundable: true}`) |
             INSUFFICIENT_FUNDS (with shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY. While safer play
             is off, ON_BREAK and LIMIT_REACHED_* are never answered (EXCLUDED is). ALREADY_JOINED and a replay answer
             200/201 before all of these. Nothing was charged or stored.
@@ -1267,7 +1280,9 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "422":
-          description: VALIDATION (dropId is not a UUID, missing or malformed Idempotency-Key, or the key was used for a different request)
+          description: >-
+            VALIDATION (dropId is not a UUID, missing or malformed Idempotency-Key, the key was used for a different
+            request, or a body that isn't exactly `{acknowledgeNonRefundable: true}`)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -3268,8 +3283,6 @@ components:
         - ENTRY_FEE_ACK_REQUIRED
         - NAME_REQUIRED
         - NAME_LOCKED
-      x-unimplemented-values:
-        ENTRY_FEE_ACK_REQUIRED: B20b
 
     Problem:
       type: object
@@ -3384,7 +3397,8 @@ components:
     Me:
       type: object
       required: [userId, handle, displayName, phoneMasked, kycLevel, consentVersion, consentRequired,
-                 currentConsentVersion, preferences, limits, breakUntil, excludedUntil, freeTokens]
+                 currentConsentVersion, preferences, limits, breakUntil, excludedUntil, freeTokens,
+                 entryFeeAcknowledged]
       properties:
         userId: { type: string, format: uuid }
         handle: { type: string, example: Selam_42 }
@@ -3461,10 +3475,11 @@ components:
             status: { type: string, enum: [UNCLAIMED, DETAILS_CONFIRMED, CALLING, UNREACHABLE, CALLBACK_REQUESTED, DELIVERY_AGREED, OUT_FOR_DELIVERY], description: "The claim's `Claim.status` (not ended)" }
             claimDeadline: { type: string, format: date-time }
         entryFeeAcknowledged:
-          x-implemented: false
-          x-task: B20b
           type: boolean
-          description: The account has acknowledged once that entry fees aren't refundable (a join sends it)
+          description: >-
+            The account has acknowledged once that entry fees aren't refunded (B20b): a join that registered
+            carried `{acknowledgeNonRefundable: true}`. Never false again once true. While false, show the tick
+            before any join, a free entry's too.
         handleChangeableAt:
           x-implemented: false
           x-task: B22

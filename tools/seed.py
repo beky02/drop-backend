@@ -181,12 +181,21 @@ async def _register(
             now,
         )
         ledger_id = paid.entry.id
+    registered_at = (
+        await conn.execute(
+            text(
+                "INSERT INTO registrations (drop_id, user_id, entry_fee_santim, entry_ledger_entry_id) "
+                "VALUES (:d, :u, :fee, :l) RETURNING registered_at"
+            ),
+            {"d": drop_id, "u": user_id, "fee": fee, "l": ledger_id},
+        )
+    ).scalar_one()
+    # B20b (plan D5): the server registers an account only once it has ticked "entry fees aren't refunded", so
+    # a seeded registration ticks its account at its time, as a join would (the first one's; 0018's guard
+    # keeps it)
     await conn.execute(
-        text(
-            "INSERT INTO registrations (drop_id, user_id, entry_fee_santim, entry_ledger_entry_id) "
-            "VALUES (:d, :u, :fee, :l)"
-        ),
-        {"d": drop_id, "u": user_id, "fee": fee, "l": ledger_id},
+        text("UPDATE users SET entry_fee_ack_at = :at WHERE id = :u AND entry_fee_ack_at IS NULL"),
+        {"at": registered_at, "u": user_id},
     )
 
 

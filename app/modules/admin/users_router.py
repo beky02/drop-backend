@@ -21,16 +21,16 @@ key), the stored answer, and the audit row last (`user.test_credited`). Over the
 nothing written or stored, so a retry is evaluated afresh. The wallet waits as `lock_timeout` allows (then 503
 + `Retry-After`); a bid on that wallet meanwhile answers 503 at once (its `NOWAIT`), briefly.
 
-**Session revoke** (B16d): roles SUPPORT and OPS (`SupportDesk`), one admin, an admin-scope
-Idempotency-Key. One transaction, lock order: the admin's key → the `users` row **`FOR NO KEY UPDATE`**, never
-`FOR UPDATE` (the user's bid, join and session inserts take KEY SHARE on it and pass; a telebirr login and the
-user's `/me/*` writes take turns with it) → the user's `auth_sessions` rows `FOR NO KEY UPDATE` (a refresh,
-logout or replay holding one finishes first) → `now` → the UPDATE (its own snapshot: a session committed while
-the lock waited is ended too) → `admin_idempotency_keys` → the audit row last (`user.sessions_revoked`, the
-reason and the count). No such user → 404, nothing stored. 204 also when nothing was live. A sign-in that
-completes while the revoke finishes, or after it, may keep its new session (support revokes again). Sockets
-close at the gateway's next session check (4401); no gateway change.
-"""
+**Session revoke** (B16d): roles SUPPORT and OPS (`SupportDesk`), one admin, an admin-scope Idempotency-Key.
+One transaction, lock order: the admin's key → the `users` row **`FOR NO KEY UPDATE`**, never `FOR UPDATE`
+(the user's bid, join and session inserts take KEY SHARE on it and pass; a telebirr login and the user's
+`/me/*` writes take turns with it; a first join's entry-fee tick, B20b, finds it busy and is retried) → the
+user's `auth_sessions` rows `FOR NO KEY UPDATE` (a refresh, logout or replay holding one finishes first) →
+`now` → the UPDATE (its own snapshot: a session committed while the lock waited is ended too) →
+`admin_idempotency_keys` → the audit row last (`user.sessions_revoked`, the reason and the count). No such
+user → 404, nothing stored. 204 also when nothing was live. A sign-in that completes while the revoke
+finishes, or after it, may keep its new session (support revokes again). Sockets close at the gateway's next
+session check (4401); no gateway change."""
 
 from __future__ import annotations
 

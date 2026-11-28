@@ -83,6 +83,7 @@ class Profile:
     status: str
     consent_version: str | None
     preferences: Preferences
+    entry_fee_acknowledged: bool  # B20b: `users.entry_fee_ack_at` is set (`Me.entryFeeAcknowledged`)
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,7 +282,8 @@ async def auth_state(conn: AsyncConnection, user_id: uuid.UUID) -> AuthState | N
 async def lock_account(conn: AsyncConnection, user_id: uuid.UUID) -> AuthState | None:
     """B16d (support's session revoke): the user's row `FOR NO KEY UPDATE`, never `FOR UPDATE`, so the user's
     bid, join and session inserts (their foreign-key KEY SHARE on the row) are never blocked by it; None for
-    no such user. Serialises with the user's own `/me/*` writes and a telebirr login's refresh of the row."""
+    no such user. Serialises with the user's own `/me/*` writes and a telebirr login's refresh of the row. A
+    first join's entry-fee tick (B20b) finds the row busy meanwhile and is retried (then 503)."""
     row = await repo.lock_account(conn, user_id)
     return None if row is None else AuthState(row.status, row.consent_version)
 
@@ -298,11 +300,29 @@ def _profile(row: Any) -> Profile:
         preferences=Preferences(
             row.locale, row.show_masked_phone, row.reminders_enabled, row.sms_reminders, row.new_drop_alerts
         ),
+        entry_fee_acknowledged=bool(row.entry_fee_acknowledged),
     )
 
 
 async def get_profile(conn: AsyncConnection, user_id: uuid.UUID) -> Profile:
     return _profile(await repo.profile(conn, user_id))
+
+
+AckRowBusyError = repo.AckRowBusyError
+
+
+async def entry_fee_acknowledged(conn: AsyncConnection, user_id: uuid.UUID) -> bool:
+    """B20b: has the account acknowledged that entry fees aren't refunded? Unlocked: True is final (0018's
+    guard: the tick never changes once set); False can be stale by a concurrent join's tick (the join then
+    asks again)."""
+    return await repo.entry_fee_acknowledged(conn, user_id)
+
+
+async def acknowledge_entry_fee(conn: AsyncConnection, user_id: uuid.UUID, at: datetime) -> bool:
+    """B20b: record the tick at `at` (the join's decision time) unless it is set; True if this set it.
+    Never waits for the user's row: `AckRowBusyError` if another transaction holds it (the join's caller
+    retries)."""
+    return await repo.acknowledge_entry_fee(conn, user_id, at)
 
 
 async def lock_user(conn: AsyncConnection, user_id: uuid.UUID) -> Profile:

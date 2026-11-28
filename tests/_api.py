@@ -28,6 +28,7 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from redis.asyncio import Redis
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.clock import DEFAULT_PHASES
@@ -124,10 +125,18 @@ class ApiRig:
         )
         assert resp.status_code == 204, resp.text
 
-    async def consented_session(self, msisdn: str = MSISDN) -> dict[str, Any]:
+    async def consented_session(self, msisdn: str = MSISDN, *, acknowledged: bool = True) -> dict[str, Any]:
+        """A signed-in account that accepted the rules and, unless `acknowledged=False`, ticked "entry fees
+        aren't refunded" once (B20b), as every account that has joined has: its joins need no body."""
         session = await self.login(msisdn)
         await self.consent(session)
+        if acknowledged:
+            await self.acknowledge(session)
         return session
+
+    async def acknowledge(self, session: dict[str, Any]) -> None:
+        """B20b: the account's one-time entry-fee tick, set as a join with the body would (test setup)."""
+        await acknowledge_user(self.engine, await self.user_id(session))
 
     async def me(self, session: dict[str, Any]) -> dict[str, Any]:
         resp = await self.client.get("/v1/me", headers=self.bearer(session))
@@ -252,6 +261,18 @@ class ApiRig:
         assert done.status_code == 200, done.text
         out: dict[str, Any] = done.json()
         return out
+
+
+async def acknowledge_user(engine: AsyncEngine, user_id: uuid.UUID) -> None:
+    """B20b: tick the account once (0018's guard keeps a tick that is already there)."""
+    async with tx(engine) as conn:
+        await conn.execute(
+            text(
+                "UPDATE users SET entry_fee_ack_at = date_trunc('milliseconds', clock_timestamp()) "
+                "WHERE id = :u AND entry_fee_ack_at IS NULL"
+            ),
+            {"u": user_id},
+        )
 
 
 async def start_api(

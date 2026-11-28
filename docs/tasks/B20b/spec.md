@@ -12,7 +12,7 @@ Before an account's first paid entry, the user acknowledges once that entry fees
 server stores and enforces it.
 
 ## Scope
-- **Migration 0017** (or the next free number: 0017 goes to whichever of B23d and B20b merges first, BACKLOG §4
+- **Migration 0018** (B23d took 0017; plan §6; first written "0017 or the next free number", BACKLOG §4
   B23d): `users.entry_fee_ack_at timestamptz NULL`, set once (a guard: it never goes back to NULL and never
   changes once set).
 - `POST /drops/{dropId}/registrations` takes the optional body `{acknowledgeNonRefundable: true}` (the contract's
