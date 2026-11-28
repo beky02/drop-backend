@@ -202,6 +202,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
 
 ## 3. Owed runs and the owner's reviews
 
+- [ ] B27b (merged `38af5f5`): `make gate` owed at the owner's word (DRY=1: 20 slow tests in 3 files), base
+  `4d0c940` (`make gate DIFF=4d0c940..38af5f5`). Ran instead: `make check` 3,585 passed, `test_b27b_dev_data.py`
+  12 passed. Also owed to the owner, by hand: `make dev` on an older dev database and on an empty one (`docker
+  compose down -v` in drop-backend only, never a Docker prune); both come up at head and `GET
+  /v1/drops?status=upcoming` answers 200; then `make seed-drop` prints two codes — B27b report, criterion 1 —
+  before drop-frontend's next smoke on a fresh database
 Gates that were skipped or dropped at the owner's word. Each one is owed before the point it names.
 
 - [ ] B09l: `make perf AB=main` (not run, on battery, 25 Nov 2026), with B09c's quiet A/B — before

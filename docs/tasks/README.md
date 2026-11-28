@@ -27,17 +27,17 @@ order, add a line under "Owner's notes" and the agent follows it.
 Updated 28 Nov 2026, main `2a0e1bf` (contract 0.13.14, migration head 0016). M1 left: B16b (the sender ID).
 M2: B21a → B21b, B20b, B20c, B21c (B26b with V14). M3: B22 → B25; B23b–d. Dev stack: B27b.
 
-- **In flight:** B21a — players-only room, own worktree (`task/B21a`, plan approved; 0.13.15 after B23e, perf);
-  [B27b](B27b/spec.md) — `make dev` migrates, `make seed-drop`, own worktree (`task/B27b`, starting; no contract).
+- **In flight:** B21a — players-only room, own worktree (`task/B21a`, plan approved; 0.13.15 after B23e, perf).
+  [B27b](B27b/spec.md) is merged (`38af5f5`): `make dev` migrates, `make seed-drop`.
 - **Next:** [B23d](B23d/spec.md) — the claim's typed name: 0017 on `prize_claims`, `Claim`'s four fields, the
-  redaction key (M, ~2 h + gates, assumed), in the first slot B21a or B27b frees. Ready; no bid path or engine.
+  redaction key (M, ~2 h + gates, assumed), in the slot B27b freed. Ready; no bid path or engine.
 - **Then:** B21b (bid log for players, `paused` 005) after B21a; [B20b](B20b/spec.md) (the next migration, perf;
   unblocks B22); [B20c](B20c/spec.md); B21c (020); [B23b](B23b/spec.md) after B26a's perf; [B23c](B23c/spec.md).
-- **Alongside, own session:** none: B21a and B27b are the two sessions. B23d shares only the contract chain with
-  B21a (0.13.16 after it) and no file with B27b.
+- **Alongside, own session:** B23d beside B21a: it shares only the contract chain with B21a (0.13.16 after it).
 - **Your asks:** `.env`'s `SHARE_URL_TEMPLATE` → `https://localhost:3000/d/{code}`, or delete the line (the old http
   one breaks the share url's `^https://` in dev); B26a's `make perf AB=cf43158`, then B20a's `AB=363ad2a`, alone;
-  after B27b merges, its by-hand `make dev` once on your dev database (criterion 1).
+  B27b's by-hand `make dev` on an older and on an empty dev database, then `make seed-drop` (two codes)
+  (criterion 1).
 - **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..2a0e1bf`, B16's, B16/B16c/B16a/B18a/B19a/
   B26a/B20a perf, a full `make verify`, rule 11; staging: B19a/B23e/B26a deploys; pilot: B18 A/B, B21 knee, share
   previews; launch: handles; B12.
