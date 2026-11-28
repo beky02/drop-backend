@@ -711,6 +711,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### B22
 
+- [ ] Request 021 (drop-frontend, 28 Nov 2026; accepted by /pm under the owner's standing approval, option (a),
+  additive): `MyDropRow.product` gains `image` (the main photo URL, as on `DropSummary.product`), so a row whose
+  `imageSmall` is null falls back to it, as `imageSmall`'s description already says. Built with `GET /me/drops`, in
+  B22b's contract patch — drop-frontend's `docs/contract-requests/021-my-drop-row-image.md` (their main)
 - [ ] Request 023 (drop-frontend F32a, 28 Nov 2026; accepted by /pm under the owner's standing approval, additive):
   a DROP_CANCELLED notification carries that player's refunded amount: allow `Notification.params.amountSantim` on
   DROP_CANCELLED too, described as the player's `DropResult.refundedSantim`, so the owner-approved inbox row "{product}
