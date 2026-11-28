@@ -572,14 +572,67 @@ LEDGER_PAGE_SIZE: Final = 50
 NEWEST: Final = 2**31 - 1  # above any wallet_version (int4)
 
 
+@dataclass(frozen=True, slots=True)
+class LedgerLine:
+    """One line of the history (B24): the entry and what it is about. A line is about its own ref, or, for a
+    DISPUTE_REFUND, the debit it gives back. The page statement (`repo._PAGE_HEAD`) builds `reference`."""
+
+    id: uuid.UUID
+    type: LedgerType
+    amount_santim: Santim  # signed
+    balance_after_santim: Santim
+    created_at: datetime
+    wallet_version: int
+    reference: str
+    drop_id: uuid.UUID | None  # the drop of a bid or an entry fee (and of their refunds)
+    drop_code: str | None
+    product_name: str | None
+    bid_number: int | None  # the bid's (1-10)
+
+
+def _line_from_row(row: dict[str, Any]) -> LedgerLine:
+    if row["reference"] is None:  # pragma: no cover - a ref without its bid or drop: the invariants report it
+        raise RuntimeError("a ledger line without its reference")
+    return LedgerLine(
+        id=row["id"],
+        type=LedgerType(row["type"]),
+        amount_santim=Santim(int(row["amount_santim"])),
+        balance_after_santim=Santim(int(row["balance_after_santim"])),
+        created_at=row["created_at"],
+        wallet_version=int(row["wallet_version"]),
+        reference=str(row["reference"]),
+        drop_id=row["drop_id"],
+        drop_code=row["drop_code"],
+        product_name=row["product_name"],
+        bid_number=None if row["bid_number"] is None else int(row["bid_number"]),
+    )
+
+
 async def ledger_page(
-    conn: AsyncConnection, user_id: uuid.UUID, *, before_version: int = NEWEST, limit: int = LEDGER_PAGE_SIZE
-) -> tuple[list[LedgerEntry], int | None]:
-    """A page of the user's own entries, newest first by `wallet_version` (stable while new entries arrive),
-    and the version to pass as `before_version` for the next page (None on the last)."""
-    rows = await repo.ledger_page(conn, user_id, before_version, limit + 1)
-    entries = [_entry_from_row(row, replayed=False) for row in rows[:limit]]
-    return entries, entries[-1].wallet_version if len(rows) > limit else None
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    *,
+    before_version: int = NEWEST,
+    limit: int = LEDGER_PAGE_SIZE,
+    types: Collection[LedgerType] | None = None,
+    prefix: str | None = None,
+) -> tuple[list[LedgerLine], int | None]:
+    """A page of the user's own lines, newest first by `wallet_version` (stable while new entries arrive), and
+    the version to pass as `before_version` for the next page (None on the last).
+
+    `types` keeps those types only (`?group=`); `prefix` (upper case, `ledger_labels.reference_prefix`) keeps
+    the lines whose reference starts with it (`?q=`). Both page on the same versions: nothing is skipped or
+    repeated."""
+    rows = await repo.ledger_page(
+        conn,
+        user_id,
+        before_version,
+        limit + 1,
+        types=None if types is None else tuple(sorted(LedgerType(t).value for t in types)),
+        prefix=prefix,
+    )
+    lines = [_line_from_row(row) for row in rows[:limit]]
+    return lines, lines[-1].wallet_version if len(rows) > limit else None
 
 
 async def get_balance(conn: AsyncConnection, user_id: uuid.UUID) -> Santim:

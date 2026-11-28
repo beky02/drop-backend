@@ -1,7 +1,8 @@
 """B05 endpoints vs `contracts/openapi.yaml` beyond path drift (same approach as the B04 file).
 
 - Every response these flows produce (successes, replays, 401/403/404/409/422) validates against the schema
-  the contract declares for that status, and every date-time has milliseconds and a `Z`.
+  the contract declares for that status, every date-time has milliseconds and a `Z`, and every `*Santim` value
+  is a JSON integer (B24, the BACKLOG's "Integers in every contract check").
 - Beyond the schema: problem bodies are `application/problem+json`, their `code` is one the operation lists
   for that status, `LADDER_INVALID` always carries `reason`, and every `format: uri` value is an http(s) URL
   (jsonschema checks `uri` only with an extra package, so it's done here).
@@ -89,6 +90,21 @@ def _listed_codes(contract: dict[str, Any], method: str, path: str, status: int)
     return words & CODES
 
 
+def _santim_are_integers(body: Any) -> None:
+    """Every `*Santim` value is a JSON integer (or null, or a list of them): the schema's `integer` takes
+    `100.0` too (JSON Schema reads a zero fraction as an integer), so `check()` holds money to integers
+    itself. Only `*Santim` keys: `fundingRatio` is the contract's one `number`."""
+    if isinstance(body, dict):
+        for key, value in body.items():
+            if key.endswith("Santim"):
+                values = value if isinstance(value, list) else [value]
+                assert all(v is None or type(v) is int for v in values), (key, value)
+            _santim_are_integers(value)
+    elif isinstance(body, list):
+        for item in body:
+            _santim_are_integers(item)
+
+
 def _dates_have_ms(body: Any) -> None:
     if isinstance(body, dict):
         for key, value in body.items():
@@ -111,6 +127,7 @@ def check(contract: dict[str, Any], method: str, path: str, resp: httpx.Response
     assert not errors, f"{method} {path} {resp.status_code}: {[e.message for e in errors]} in {body}"
     _dates_have_ms(body)
     _uris_are_urls(body)
+    _santim_are_integers(body)
     if resp.status_code >= 400:
         assert resp.headers["content-type"].startswith("application/problem+json"), resp.headers
         listed = _listed_codes(contract, method, path, resp.status_code)
