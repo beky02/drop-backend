@@ -565,8 +565,11 @@ def test_the_share_host_refuses_writes_and_odd_spellings(fresh: Edge, share_code
     """GET and HEAD only; the API host's refusals (encoded separators, `//`, dot segments) hold here too."""
     write = fresh.request("POST", f"/d/{share_code}", headers={**SHARE, **JSON}, body=b"{}")
     assert_problem(write, 403, "FORBIDDEN")
-    for path in ("/d/%2e%2e/v1/drops", "//d/DR-7K2Q9", "/d/../v1/drops", "/x/../d/DR-7K2Q9", "/d/DR-7K2Q%39"):
+    for path in ("/d/%2e%2e/v1/drops", "//d/DR-7K2Q9", "/d/../v1/drops", "/x/../d/DR-7K2Q9", "/d/%2fv1"):
         assert_problem(_share(fresh, path), 400, "VALIDATION")
+    # an escaped letter or digit isn't a separator: nginx decodes it, and the rewrite sends the API the code
+    encoded = _share(fresh, f"/d/{share_code[:-1]}%{ord(share_code[-1]):02X}")
+    assert (encoded.status, encoded.headers["location"]) == (302, f"{APP}/drop?code={share_code}")
 
 
 def test_the_share_host_logs_only_code_shaped_paths(fresh: Edge, share_code: str) -> None:
