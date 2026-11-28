@@ -181,7 +181,7 @@ async def test_no_try_starts_after_the_ceiling(pay: PayRig) -> None:
 
     async def slow_gate() -> bool:  # the per-user limit's check (B09l), slow enough to pass the ceiling
         asked.append(True)
-        await asyncio.sleep(2 * CEILING_MS / 1000)  # a sleep never ends early
+        await asyncio.sleep(2 * CEILING_MS / 1000)  # well past the 1 s ceiling
         return True
 
     with _timings() as seen:

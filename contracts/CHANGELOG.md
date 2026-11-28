@@ -4,21 +4,27 @@
 Patch bump (after B22a's 0.13.19). B21c, part 1 of its split (29 Nov 2026, the owner's standing approval; part 2,
 020's in-progress rule for every keyed route, is B21e): **the bid decision ceiling is enforced**, as 0.13.0
 described it (joint plan A6). No field, status, `ErrorCode`, golden file or migration changes: only marks go and
-one 503 cause is named.
+one 503 cause is named. Not breaking.
 - **Frontend (mini-app):**
-  - **A bid is decided within `GET /config` `bid.decisionCeilingMs` (3000) of arriving, or answers 503 `INTERNAL`
-    with `Retry-After`**, nothing charged or stored: retry it with the same Idempotency-Key, and it is decided
-    afresh. The bid's 503 description names this cause. Show "Still checking your bid…" while it runs, as 0.13.0
-    said. A bid is never decided (201 or 409) later than the ceiling; when the server is overloaded the 503 itself
-    can come a little after it (waiting for a database connection, or the same key in flight on another drop).
+  - **A bid is decided within `GET /config` `bid.decisionCeilingMs` (3000) of the server taking it up (before its
+    session is checked), or answers 503 `INTERNAL` with `Retry-After`**, nothing charged or stored: retry it with
+    the same Idempotency-Key, and it is decided afresh (or gets the key's stored decision, if another request with
+    it was decided meanwhile). The bid's 503 description names this cause. No decision is begun after the ceiling,
+    but when the server is overloaded the answer (201, 409 or 503) can reach you after it, usually within about
+    2 s (the server waiting for a database connection, a slow statement, or another request with the same key):
+    keep "Still checking your bid…" until the answer; a resend with the same key is always safe.
   - **A same-key repeat while the first is still running** (the live room's one resend after a lost answer) gets
     the first's decision, 201 or 409, once it is made; if the first was answered 503, the repeat is decided on its
-    own. (020's question about bids: answered. 020 itself, for the other keyed routes, is B21e's.)
+    own. **020's bid question, answered: no.** Unlike 020's rule for the other routes (B21e), a bid's same-key
+    repeat doesn't answer 503 at once: it waits, within its own ceiling, for the first's decision; like any bid it
+    can itself answer 503, and its retry with the key then gets the stored decision.
+  - **The top-up's 503** names B21e (D1, the owner's) instead of B21c for "a request with this Idempotency-Key is
+    still in progress" (wording only; the top-up is unchanged).
   - **Sync 0.13.20.** In the generated marks table: the pendings of `POST /drops/{dropId}/bids` (B21c's; B20c's
     stays) and `Config.bid` go; the contract's B21c row becomes B21e.
 - **Frontend (admin):** none.
-- **Server (no client change):** the bid's transaction carries a `statement_timeout` from the time left, set in its
-  first statement (no extra round trip); a statement timeout (57014) is a 503, never a 500.
+- **Server (no client change):** the bid's transaction carries a `statement_timeout` from the time left, set by its
+  first query (the key lookup: no extra round trip); a statement timeout (57014) is a 503, never a 500.
 
 **Contract requests answered:** none in full (020 is B21e's; its bid question is answered above).
 

@@ -510,6 +510,9 @@ def test_no_b21c_mark_left(contract_full: Doc) -> None:
     assert [e["task"] for e in _find(contract_full, _op(BIDS, "post")).get(PENDING, [])] == ["B20c"]
     assert PENDING not in _find(contract_full, _prop("Config", "bid"))
     assert "B21e" in [e["task"] for e in contract_full[PENDING]]
+    # prose names no B21c either (contract-keeper M1: the top-up's in-progress clause is B21e's, D1)
+    topup_503 = _find(contract_full, _op("/wallet/topups", "post", "responses", "503"))["description"]
+    assert "B21c" not in topup_503 and "B21e" in topup_503
 
 
 def test_no_b23_mark_left() -> None:

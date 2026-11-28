@@ -52,25 +52,33 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
 No network calls, logging or audit rows inside it.
 
 **The decision ceiling (B21c, contract 0.13.20).** A bid is decided within `bid.decisionCeilingMs` (3000,
-`settings.bid_decision_ceiling_ms`) of arriving, or answered 503 `INTERNAL` + `Retry-After: 1` with nothing stored
-(no attempt, bid, ledger row or projection change: the transaction rolled back), so its retry with the same key is
-decided afresh. `service.Ceiling` is set on the router's first line (the rate limits count; authentication runs
-before any handler) on the process's monotonic clock: it bounds the work and decides nothing (every deadline stays
+`settings.bid_decision_ceiling_ms`) of being taken up, or answered 503 `INTERNAL` + `Retry-After: 1` with nothing
+stored (no attempt, bid, ledger row or projection change: the transaction rolled back), so its retry with the same
+key is decided afresh. `service.Ceiling` comes from the route's first dependency (`router._ceiling`: FastAPI solves
+dependencies in declaration order, so it starts before the session's check and its pool checkout; only the body's
+read comes first), on the process's monotonic clock: it bounds the work and decides nothing (every deadline stays
 on the database clock).
 - Each try's transaction, once its connection is checked out, takes the time left: none → the 503 at once; else
-  step 1's statement also runs `set_config('statement_timeout', '<left>ms', true)` (`repo.find`'s bounded form: no
-  round trip of its own), so every later statement, the drop row's wait above all, ends by the ceiling. A 57014 is
-  that 503 (never the shared handler's 500), with `BidTimings(outcome="BUSY", reason="CEILING")`. While more than
-  2 s are left, the 2 s `lock_timeout` fires first: the shared handler's 503, now with reason `LOCK_TIMEOUT`.
+  step 1's query also runs `set_config('statement_timeout', '<left>ms', true)` (`repo.find`'s bounded form, a bind
+  parameter, so one prepared statement: no round trip of its own), so every later statement, the drop row's wait
+  above all, ends by the ceiling. A 57014 is that 503 (never the shared handler's 500), with
+  `BidTimings(outcome="BUSY", reason="CEILING")`. While more than 2 s are left, the 2 s `lock_timeout` fires
+  first: the shared handler's 503, now with reason `LOCK_TIMEOUT`.
 - In-process checks, free: no COMMIT begins after the ceiling (the last step inside the transaction rolls it back),
-  a rejection isn't recorded after it, and a busy wallet's retry isn't tried when its pause would end past it. The
-  rejection's own transaction keeps the 2 s `lock_timeout` (its one wait, a same-key insert in flight, ends in a
-  replay of that request's answer): one from the time left would be a new SQL text, so a new prepared statement,
-  per value.
-- **Limits:** a second wait inside the locked part (only a key reused on another drop at that moment: the
-  `bid_attempts` unique index) has a timer of its own `left`, so that 503 can come after the ceiling; a decision
-  never does. A pool checkout is bounded by `DB_POOL_TIMEOUT_S` (B12), not cut mid-wait; the time left is read
-  after it.
+  a rejection isn't recorded after it (checked before its transaction, after the checkout and before COMMIT),
+  and a busy wallet's retry isn't tried when its pause would end past it (before the B09l gate: no rate-limit hit
+  spent). The rejection's own transaction keeps the 2 s `lock_timeout` (its one wait, a same-key insert in flight,
+  ends in a replay of that request's answer): one from the time left would be a new SQL text, so a new prepared
+  statement, per value.
+- **Limits:** the timeout is per statement, not per transaction: every statement after the key lookup gets the
+  full `left` read there (the COMMIT too). So no decision is begun after the ceiling, but its answer can end after
+  it: a COMMIT that began in time, a rejection's insert (it waits at most the 2 s `lock_timeout`, then the record
+  is rolled back if the ceiling passed), any slow statement (an I/O or CPU stall, up to `left` each), a second wait
+  inside the locked part (only a key reused on another drop at that moment: the `bid_attempts` unique index; the
+  registration never waits, every writer takes the drop first; the wallet is NOWAIT; `spend_counters` writers hold
+  the wallet), and pool checkouts (bounded by `DB_POOL_TIMEOUT_S`, 2 s, B12; not cut mid-wait, the time left is
+  read after them). The contract says so (0.13.20). A bid that gets the drop row with its ceiling passed lets it go
+  at once; a try with under `MIN_TRY_MS` (10 ms) left isn't started.
 - **A same-key repeat while the first runs** gets the first's decision once it commits (the UNIQUE key: its
   `ALREADY_LEADING`'s record conflicts, or its insert does, and both replay), or is decided afresh if the first
   timed out (it stored nothing). `tests/concurrency/test_bid_ceiling.py` forces both.

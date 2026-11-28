@@ -7,14 +7,16 @@ one first takes another hit of the per-user cap (`may_retry`, between tries, out
 request hash uses the **concrete** path, so one key sent for two drops is "a different request" (422), never a
 replay of the other. B18a: `useFreeToken` is ignored, so the hash takes it as `false` whatever was sent: true,
 false and absent with one key are one request (and attempts stored before 0.13.2 with `false` still match; one
-stored with `true` matches its body's hash as sent, `sent_hash`). B21c: the decision ceiling starts on the
-handler's first line, so the rate limits' Redis calls count against it (authentication and the body's checks
-run before any handler, and take no lock).
+stored with `true` matches its body's hash as sent, `sent_hash`). B21c: the decision ceiling starts in the
+route's first dependency (`_ceiling`), before the session's check (its pool checkout counts) and the rate
+limits' Redis calls; only the body's read comes before it.
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, BackgroundTasks, Request
+from typing import Annotated
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
 
 from app.modules.auth.interface import ConsentedUserDep
@@ -31,6 +33,15 @@ from app.shared.schemas import DropIdPath
 router = APIRouter(tags=["bids"], route_class=JsonRoute)
 
 
+async def _ceiling(request: Request) -> service.Ceiling:
+    """B21c: when the bid must be decided by. FastAPI solves a route's dependencies in the order they are
+    declared, so as the first one this starts before `ConsentedUserDep` (contract-keeper m1)."""
+    return service.Ceiling.after_ms(settings_of(request).bid_decision_ceiling_ms)
+
+
+CeilingDep = Annotated[service.Ceiling, Depends(_ceiling)]
+
+
 def _hashed(body: BidIn) -> dict[str, object]:
     """What identifies the request: the ignored `useFreeToken` counts as `false` (B18a)."""
     return {**body.model_dump(by_alias=True), "useFreeToken": False}
@@ -43,9 +54,13 @@ def _sent(body: BidIn) -> bool | None:
 
 @router.post("/drops/{dropId}/bids", status_code=201, response_model=BidAcceptedOut)
 async def place_bid(
-    request: Request, drop_id: DropIdPath, key: IdempotencyKey, body: BidIn, user: ConsentedUserDep
+    request: Request,
+    ceiling: CeilingDep,  # first: the ceiling starts before the session's check (B21c)
+    drop_id: DropIdPath,
+    key: IdempotencyKey,
+    body: BidIn,
+    user: ConsentedUserDep,
 ) -> JSONResponse:
-    ceiling = service.Ceiling.after_ms(settings_of(request).bid_decision_ceiling_ms)  # B21c: from arrival
     limits = limits_of(request)
     await enforce(request, limits.bid_user, str(user.user_id))
     await enforce(request, limits.bid_drop, f"{user.user_id}:{drop_id}", token=key.lower())

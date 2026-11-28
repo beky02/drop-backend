@@ -1355,9 +1355,12 @@ paths:
         INSUFFICIENT_FUNDS stays 409 after a top-up). Use a new key per tap, and reuse it only to retry a request whose
         answer you didn't get or that answered 500. 401, 403, 404, 422, 429 and 503 are never stored: a retry is
         evaluated again. Bid keys are their own namespace: a key used on another route isn't compared with a bid's.
-        **Decided within 3 s** (0.13.20): a bid is decided within `GET /config` `bid.decisionCeilingMs` (3000) of
-        arriving, or answered 503 with nothing stored; a same-key repeat while the first is running gets the first
-        one's decision. Show "Still checking your bid…" meanwhile, never a second tap's own result.
+        **Decided within `bid.decisionCeilingMs` (3 s)** (0.13.20): a bid is decided within `GET /config`
+        `bid.decisionCeilingMs` (3000) of the server taking it up (before its session is checked), or answered 503
+        with nothing stored. No decision is begun after the ceiling, but when the server is overloaded the answer (201,
+        409 or 503) can reach you after it, usually within about 2 s (waiting for a database connection, a slow
+        statement, or another request with the same key). A same-key repeat while the first is running gets the first one's decision. Show
+        "Still checking your bid…" until the answer, never a second tap's own result.
         **Paid bids only** (request 018, 0.13.2): free tokens are never granted or spent, so every bid is paid from the
         balance at its ladder fee and needs paid bidding on. `useFreeToken` is deprecated and ignored: send `false` or
         leave it out (true, false and absent with one Idempotency-Key are the same request; a key first used before
@@ -1413,7 +1416,7 @@ paths:
         "503":
           description: >-
             INTERNAL: briefly busy: a lock didn't come free in time, the bid wasn't decided within
-            `bid.decisionCeilingMs` of arriving (0.13.20), or the database couldn't be reached for a moment.
+            `bid.decisionCeilingMs` of being taken up (0.13.20), or the database couldn't be reached for a moment.
             Nothing was changed or stored: retry after `Retry-After` with the same Idempotency-Key. The
             causes include a busy drop (other bids, the engine,
             an admin command) and the bidder's own wallet held by something else: one of their top-ups being
@@ -1759,7 +1762,7 @@ paths:
         "503":
           description: >-
             INTERNAL (briefly busy, or the database couldn't be reached for a moment, or a request with this
-            Idempotency-Key is still in progress: B21c). This answer moved no money and holds no payload. An order may already be recorded for the key, and then holds its room as Cap
+            Idempotency-Key is still in progress: B21e, D1). This answer moved no money and holds no payload. An order may already be recorded for the key, and then holds its room as Cap
             says. Retry after `Retry-After` with the same Idempotency-Key: that order is continued.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
@@ -4321,7 +4324,7 @@ components:
           required: [decisionCeilingMs]
           additionalProperties: false
           properties:
-            decisionCeilingMs: { type: integer, example: 3000, description: "A bid is decided within this many ms of arriving, or answered 503 with nothing stored (0.13.20)" }
+            decisionCeilingMs: { type: integer, example: 3000, description: "A bid is decided within this many ms of the server taking it up, or answered 503 with nothing stored (0.13.20)" }
         live:
           type: object
           required: [minPingIntervalMs]
