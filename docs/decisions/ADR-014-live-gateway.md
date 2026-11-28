@@ -91,3 +91,39 @@ number (rule 11).
   without credentials; keeping Redis off public networks is an infra setting); signing the claims wouldn't
   close that hole. A session recheck that fails (a database blip) closes nobody and is logged every
   time; disconnecting every socket on a blip would be the worse failure.
+
+## Amendment (B21a, 28 Nov 2026): no spectators
+ADR-019 §3 (no watching without paying) changes the ticket and `sub`; everything else here stands.
+- **Tickets need a session.** `POST /live/ticket` takes a session (no header → 401), rate limited per user only;
+  a stored ticket without a user (minted before the deploy) redeems as none (4401). Every socket is signed in, so
+  every one holds its user's channel and is covered by the session recheck. The per-IP ticket policy has no
+  caller (its settings stay until `app/shared/config.py` drops them: BACKLOG §4).
+- **`sub` decides a mode after the snapshot read** (`hub.Mode`): ROOM for a player (or anyone, once the drop has
+  ended), LOBBY for a LIVE or PAUSED drop the user isn't in, WAITING for a SCHEDULED one. The member read that
+  decides it is the room's `you` read (a non-player costs one indexed read: `registered_among`), after the
+  snapshot read, as before. Each mode takes its own message types, live and at the flush: a lobby never gets a
+  `bid`, `registered` or `you`. The no-gap rule is for rooms; a lobby is eventually exact.
+- **The lobby** is built from the drop's public snapshot (`live/lobby.py`, `core.live.lobby_clock`) at the
+  gateway's estimate of the DB clock. A dirty lobby (any message on the drop's channel, or its clock reaching the
+  next phase or 0:00) is rebuilt at most once a second per drop per process from a snapshot read after it was
+  marked (the existing cache and single-flight read), and goes out as `lobby.tick` to each lobby socket whose
+  fields differ, never from an older read than the one it holds. The cost is bounded by drops × processes, not by
+  lobby sockets, with no Redis traffic.
+- **The start and feed loss**: on `started`, a WAITING subscription resyncs into a LOBBY without a member read
+  (one snapshot read for the drop); after feed loss, LOBBY and WAITING subscriptions resync without one too. A
+  user who joins sends `sub` again for the room (the contract).
+- **An ended drop the user wasn't in** is its own mode (ENDED): its snapshot, then lifecycle messages only, so
+  "an outsider never gets a bid, `registered` or `you`" holds by design, not because nothing follows an end.
+- **A client's `sub` always reads who the user is**, even when the resync that serves it is one the feed's
+  return or the start spawned (`member_read_due`, cleared only once a sync applies a member read): a user who
+  joined and sent `sub` during an outage or as the drop started gets the room.
+- **A lobby build whose read began before a lifecycle message is dropped** (`lifecycle_epoch`): a `lobby.tick`
+  never shows the drop LIVE after `paused`, `closed` or `cancelled` reached the socket; the next build decides
+  (none once the drop has ended). The interval runs from when a tick goes out, so a slow read can't put two
+  ticks less than a second apart. A buffered tick is stamped when it goes out.
+- **The edge cap** (above, and `infra/README.md`) is the per-address `limit_conn` on every `/v1/live` socket; a
+  connect without a valid ticket is closed 4401 before any database read (a well-formed unknown ticket costs one
+  Redis `GETDEL`). Every socket now also costs a session read (on the 2 session permits) and its user's
+  channel SUBSCRIBE at admit: the owed fan-out A/B and the K re-measure show the connect cost.
+- **Deploy the API before the gateways:** an old API still mints spectator tickets, which a new gateway refuses
+  (4401), so its clients would loop on new tickets until the API is new too.

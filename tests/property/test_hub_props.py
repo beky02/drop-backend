@@ -1,7 +1,7 @@
 """The hub's no-gap rule as a property (B08 plan §3.3): for any interleaving of commits, relay deliveries,
 subscriptions and (held) snapshot reads, every socket that applies the contract's client rules (dedupe a `bid`
 whose seq it already has, a gap when `fromSeq` / `seq` is more than 1 ahead) never sees a gap and ends at the
-last committed bid."""
+last committed bid. The sockets are players: the room (B21a; the lobby has no gap rule)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from hypothesis import strategies as st
 
 from app.modules.live.hub import Hub, drop_channel
 from tests.property._settings import PROPERTY
-from tests.unit.live.fakes import DROP, Client, FakeFeed, FakeSource, bid, settings, spectator
+from tests.unit.live.fakes import DROP, Client, FakeFeed, FakeSource, bid, new_user, settings
 
 STEPS = st.lists(
     st.sampled_from(["commit", "commit", "deliver", "sub", "hold", "release", "yield"]), max_size=40
@@ -51,7 +51,9 @@ async def _scenario(steps: list[str]) -> None:
         elif step == "deliver" and pending:
             feed.publish(channel, pending.popleft())
         elif step == "sub":
-            client = Client(hub, spectator(), queue_max=10_000)
+            claims = new_user()
+            source.registered_users.add(claims.user_id)
+            client = Client(hub, claims, queue_max=10_000)
             assert await client.admit() is None
             clients.append(client)
             subs.append(asyncio.create_task(hub.sub(client.conn, DROP)))

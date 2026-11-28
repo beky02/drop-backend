@@ -22,14 +22,16 @@ from app.modules.auth.interface import live_sessions
 from app.modules.bids.interface import you_payload
 from app.modules.live.clock_sync import DbClock
 from app.modules.live.snapshot import PublicSnapshot, read_public_snapshot
-from app.modules.registrations.interface import counts
+from app.modules.registrations.interface import counts, registered_among
 from app.shared.db import db_now_ms, snapshot
 
 
 class LiveSource(Protocol):
     async def snapshot(self, drop_id: uuid.UUID) -> PublicSnapshot | None: ...
 
-    async def you(self, drop_id: uuid.UUID, user_id: uuid.UUID, snap: PublicSnapshot) -> dict[str, Any]: ...
+    async def you(
+        self, drop_id: uuid.UUID, user_id: uuid.UUID, snap: PublicSnapshot
+    ) -> dict[str, Any] | None: ...
 
     async def registered_count(self, drop_id: uuid.UUID) -> tuple[int, int]: ...
 
@@ -57,10 +59,16 @@ class DbLiveSource:
         async with self._sem, snapshot(self._engine) as conn:
             return await read_public_snapshot(conn, drop_id)
 
-    async def you(self, drop_id: uuid.UUID, user_id: uuid.UUID, snap: PublicSnapshot) -> dict[str, Any]:
+    async def you(
+        self, drop_id: uuid.UUID, user_id: uuid.UUID, snap: PublicSnapshot
+    ) -> dict[str, Any] | None:
         """The user's `you` (B06 `you_payload`, without `serverTime`), labelled with the snapshot's seq and
-        leader, so it describes the state that snapshot shows (or later)."""
+        leader, so it describes the state that snapshot shows (or later); None when the user has no ACTIVE
+        registration in the drop (B21a: then the socket gets the lobby, or nothing before the start). A
+        non-player costs this one indexed read, not the wallet and limits reads of a `you`."""
         async with self._sem, snapshot(self._engine) as conn:
+            if drop_id not in await registered_among(conn, user_id, [drop_id]):
+                return None
             now = await db_now_ms(conn)
             return await you_payload(
                 conn,

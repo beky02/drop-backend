@@ -1,6 +1,8 @@
 """The live hub with fakes (B08 plan §3.2–§3.6): snapshots and the no-gap flush, fan-out and `you` routing,
 coalescing timers, feed loss, caps and close codes. Every message a test socket receives is validated against
-the WS schema by the hub's validator, and each test checks none was invalid."""
+the WS schema by the hub's validator, and each test checks none was invalid. The sockets here are players (the
+room, B21a): a socket without claims is a new user registered in every drop. The lobby and the SCHEDULED wait
+are `test_hub_modes.py`'s."""
 
 from __future__ import annotations
 
@@ -24,11 +26,11 @@ from tests.unit.live.fakes import (
     FakeSource,
     bid,
     lifecycle,
+    new_user,
     registered,
     settings,
     settle,
     signed_in,
-    spectator,
     you,
 )
 
@@ -36,16 +38,22 @@ DROP_CH = drop_channel(DROP)
 
 
 class Rig:
-    def __init__(self, **overrides: Any) -> None:
+    def __init__(self, *, mono: Any = None, **overrides: Any) -> None:
         self.feed = FakeFeed()
         self.source = FakeSource()
         self.validator = OutgoingValidator()
-        self.hub = Hub(self.feed, self.source, settings(**overrides), validator=self.validator)
+        extra = {} if mono is None else {"monotonic_ms": mono}
+        self.hub = Hub(self.feed, self.source, settings(**overrides), validator=self.validator, **extra)
         self.feed.start(self.hub)
         self.clients: list[Client] = []
 
+    def player(self) -> Any:
+        claims = new_user()
+        self.source.registered_users.add(claims.user_id)
+        return claims
+
     async def client(self, claims: Any = None, *, queue_max: int = 64) -> Client:
-        c = Client(self.hub, claims or spectator(), queue_max=queue_max)
+        c = Client(self.hub, claims or self.player(), queue_max=queue_max)
         assert await c.admit() is None
         self.clients.append(c)
         return c
@@ -76,32 +84,32 @@ async def wait(seconds: float) -> None:
 async def test_sub_sends_a_snapshot_then_the_stream(rig: Rig) -> None:
     c = await rig.client()
     await c.sub()
-    (snap,) = c.transport.sent
-    assert (snap["type"], snap["seq"], snap["isRegistered"], snap["status"]) == ("snapshot", 0, False, "LIVE")
+    snap, mine = c.transport.sent
+    assert (snap["type"], snap["seq"], snap["isRegistered"], snap["status"]) == ("snapshot", 0, True, "LIVE")
+    assert (mine["type"], mine["seq"]) == ("you", 0)
     rig.commit_and_publish(bid(1))
     rig.commit_and_publish(lifecycle("paused", 1))
     await settle()
-    assert c.transport.types() == ["snapshot", "bid", "paused"]
+    assert c.transport.types() == ["snapshot", "you", "bid", "paused"]
     assert all("serverTime" in m for m in c.transport.sent)
 
 
-async def test_spectators_never_get_you(rig: Rig) -> None:
+async def test_only_players_get_the_room(rig: Rig) -> None:
+    """B21a: a signed-in user who isn't registered gets the lobby (`test_hub_modes.py`), never the room."""
     rig.source.registered_users = {ALICE}
-    anon = await rig.client()
-    bob = await rig.client(signed_in(BOB))  # signed in, not registered: a spectator too (D2)
+    bob = await rig.client(signed_in(BOB))
     alice = await rig.client(signed_in(ALICE))
-    for c in (anon, bob, alice):
+    for c in (bob, alice):
         await c.sub()
     rig.commit_and_publish(bid(1))
     rig.feed.publish(user_channel(ALICE), you(1))
+    rig.feed.publish(user_channel(BOB), you(1))  # a producer bug: Bob isn't in the drop
     await settle()
     assert alice.transport.types() == ["snapshot", "you", "bid", "you"]
-    assert anon.transport.types() == bob.transport.types() == ["snapshot", "bid"]
-    assert anon.transport.of("snapshot")[0]["isRegistered"] is False
-    assert bob.transport.of("snapshot")[0]["isRegistered"] is False
     assert alice.transport.of("snapshot")[0]["isRegistered"] is True
+    assert bob.transport.types()[0] == "lobby"
+    assert not {"snapshot", "bid", "you", "registered"} & set(bob.transport.types())
     assert user_channel(ALICE) in rig.feed.subscribed and user_channel(BOB) in rig.feed.subscribed
-    assert not [ch for ch in rig.feed.subscribed if ch.startswith("user:") and ch.endswith("None")]
 
 
 async def test_you_routing_and_order(rig: Rig) -> None:
@@ -162,13 +170,16 @@ async def test_snapshot_cache_is_never_older_than_the_socket(rig: Rig) -> None:
 
 async def test_a_cached_snapshot_expires() -> None:
     """An opt-out of the phone mask sends no event: the cache's age bounds how long new sockets can still be
-    served a snapshot read before it (plan D10)."""
-    r = Rig(gateway_snapshot_cache_ms=50)
+    served a snapshot read before it (plan D10). On an injected monotonic clock (BACKLOG §4, B21a): no sleep
+    against the cache age."""
+    now = [0.0]
+    r = Rig(mono=lambda: now[0], gateway_snapshot_cache_ms=50)
     a, b = await r.client(), await r.client()
     await a.sub()
+    now[0] = 50.0  # at the age bound: still fresh
     await b.sub()
     assert r.source.snapshot_reads == 1  # fresh: shared
-    await asyncio.sleep(0.08)
+    now[0] = 50.1
     c = await r.client()
     await c.sub()
     assert r.source.snapshot_reads == 2  # too old: read again
@@ -186,7 +197,7 @@ async def test_a_connect_storm_costs_one_read(rig: Rig) -> None:
     await asyncio.gather(*subs)
     await settle()
     assert rig.source.snapshot_reads == 1
-    assert all(c.transport.types() == ["snapshot"] for c in clients)
+    assert all(c.transport.types() == ["snapshot", "you"] for c in clients)
 
 
 async def test_resub_sends_a_fresh_snapshot(rig: Rig) -> None:
@@ -195,8 +206,8 @@ async def test_resub_sends_a_fresh_snapshot(rig: Rig) -> None:
     rig.commit_and_publish(bid(1))
     await settle()
     await c.sub()
-    assert c.transport.types() == ["snapshot", "bid", "snapshot"]
-    assert c.transport.sent[-1]["seq"] == 1
+    assert c.transport.types() == ["snapshot", "you", "bid", "snapshot", "you"]
+    assert c.transport.of("snapshot")[-1]["seq"] == 1
 
 
 async def test_unsub_stops_the_drop_and_channels_follow_sockets(rig: Rig) -> None:
@@ -209,7 +220,7 @@ async def test_unsub_stops_the_drop_and_channels_follow_sockets(rig: Rig) -> Non
     await settle()
     rig.commit_and_publish(bid(1))
     await settle()
-    assert a.transport.types() == ["snapshot"] and b.transport.types() == ["snapshot", "bid"]
+    assert a.transport.types() == ["snapshot", "you"] and b.transport.types() == ["snapshot", "you", "bid"]
     assert DROP_CH in rig.feed.subscribed
     b.leave()
     await settle()
@@ -242,10 +253,10 @@ async def test_too_many_subscriptions_error() -> None:
     c = await r.client()
     await c.sub(DROP)
     await c.sub(OTHER_DROP)
-    assert c.transport.types() == ["snapshot", "error"]
-    assert c.transport.sent[1]["code"] == "TOO_MANY_SUBSCRIPTIONS"
+    assert c.transport.types() == ["snapshot", "you", "error"]
+    assert c.transport.of("error")[0]["code"] == "TOO_MANY_SUBSCRIPTIONS"
     await c.sub(DROP)  # a re-sub of a followed drop is not a new subscription
-    assert c.transport.types() == ["snapshot", "error", "snapshot"]
+    assert c.transport.types() == ["snapshot", "you", "error", "snapshot", "you"]
     c.leave()
     await r.hub.aclose()
 
@@ -266,7 +277,7 @@ async def test_lifecycle_flushes_a_held_bid_first(rig: Rig) -> None:
     rig.commit_and_publish(bid(2))  # held: within 30 ms of bid 1
     rig.commit_and_publish(lifecycle("closed", 2))
     await settle()
-    assert c.transport.types() == ["snapshot", "bid", "bid", "closed"]
+    assert c.transport.types() == ["snapshot", "you", "bid", "bid", "closed"]
     assert [m["seq"] for m in c.transport.of("bid")] == [1, 2]
 
 
@@ -290,7 +301,7 @@ async def test_unknown_message_types_are_not_forwarded(rig: Rig) -> None:
     rig.feed.publish(DROP_CH, {"type": "paused", "dropId": str(DROP), "seq": "1"})  # seq not an integer
     rig.feed.publish(user_channel(ALICE), {"type": "bid", "dropId": str(DROP), "seq": 1})
     await settle()
-    assert c.transport.types() == ["snapshot"]
+    assert c.transport.types() == ["snapshot", "you"]
 
 
 async def test_registered_coalesced_with_a_fresh_count(rig: Rig) -> None:
@@ -346,7 +357,7 @@ async def test_feed_loss_past_the_grace_closes_1013(rig: Rig) -> None:
     c = await rig.client()
     await c.sub()
     rig.feed.go_down()
-    newcomer = Client(rig.hub, spectator())
+    newcomer = Client(rig.hub, new_user())
     assert await newcomer.admit() == CLOSE_TRY_AGAIN
     await wait(0.25)
     assert c.transport.closed == CLOSE_TRY_AGAIN
@@ -360,8 +371,9 @@ async def test_admit_refuses_an_ended_session_and_a_full_process() -> None:
     dead = Client(r.hub, signed_in(ALICE))
     assert await dead.admit() == CLOSE_TICKET
     assert user_channel(ALICE) not in r.feed.subscribed
+    r.source.live = None  # every session live again
     first = await r.client()
-    full = Client(r.hub, spectator())
+    full = Client(r.hub, new_user())
     assert await full.admit() == CLOSE_TRY_AGAIN
     first.leave()
     await r.hub.aclose()
@@ -383,13 +395,13 @@ async def test_a_users_newest_socket_evicts_the_oldest() -> None:
 
 async def test_recheck_closes_sockets_of_ended_sessions(rig: Rig) -> None:
     alice = await rig.client(signed_in(ALICE))
-    anon = await rig.client()
-    rig.source.live = {SESSION_A}
+    other = await rig.client()
+    rig.source.live = {SESSION_A, other.conn.session_id}
     assert await rig.hub.recheck_sessions() == 0
-    rig.source.live = set()
+    rig.source.live = {other.conn.session_id}
     assert await rig.hub.recheck_sessions() == 1
     await settle()
-    assert alice.transport.closed == CLOSE_TICKET and anon.transport.closed is None
+    assert alice.transport.closed == CLOSE_TICKET and other.transport.closed is None
 
 
 async def test_a_slow_reader_is_closed_1013() -> None:
@@ -446,7 +458,7 @@ async def test_a_duplicate_sub_in_flight_is_answered_once(rig: Rig) -> None:
     c = await rig.client()
     await asyncio.gather(rig.hub.sub(c.conn, DROP), rig.hub.sub(c.conn, DROP))
     await settle()
-    assert c.transport.types() == ["snapshot"] and rig.source.snapshot_reads == 1
+    assert c.transport.types() == ["snapshot", "you"] and rig.source.snapshot_reads == 1
     assert not c.conn.pending
 
 

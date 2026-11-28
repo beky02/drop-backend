@@ -79,13 +79,13 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   "not slow"` and `tests/property` (500) green; `test_b26_migration` + `test_migrations` 18 passed. The other nine
   slow files ran on `c8695f6` (290 passed). Merged `f6b45b0`; `make gate` and perf owed (§3). No BLOCKER or MAJOR
   open in B26a's diff. Left: contract-keeper NIT "422s naming the safety stop" (B26b's Scope); concurrency-clock
-  MINOR 6 (§4 B09f), NIT 2 (§4 B21), NIT 3 (§4 B12c)
+  MINOR 6 (§4 B09f), NIT 2 (§4 B21b), NIT 3 (§4 B12c)
 - [ ] **B24** — reviews on `56c8a5d`: ledger-money 0 BLOCKER, 0 MAJOR, 3 MINOR, 4 NIT; contract-keeper 0, 1 MAJOR, 3
   MINOR, 5 NIT; concurrency-clock and security-privacy not run (no lock, no clock; a read of the caller's own rows).
   Fix `c8d5e98` (money MINORs 1–3, NITs 1–2; contract MAJOR 1, MINORs 1–3, NITs). No reviewer re-read it; `make
   check` 3,458 passed on `c8d5e98`, the changed slow files 57 passed on `c8d5e98`; merged `172945e`; `make gate`
   owed (§3). No BLOCKER or MAJOR open. Left: money NIT 3 (look-alikes read only in a whole code; documented), NIT 4
-  (`productName` read live: §4, the admin product route row); contract NITs `app/modules/bids/README.md:86` (§4 B21)
+  (`productName` read live: §4, the admin product route row); contract NITs `app/modules/bids/README.md:86` (§4 B21c)
   and "any 5-character Crockford string reads as a drop code" (kept: `GET /drops/by-code` reads it so)
 - [ ] **B20a** — reviews on `8c9dd12`: concurrency-clock 0 BLOCKER, 0 MAJOR, 5 MINOR, 4 NIT; ledger-money 0, 0,
   3 MINOR, 1 NIT; contract-keeper 0, 0, 4 MINOR, 3 NIT; security-privacy not run (no auth or personal-data change;
@@ -101,6 +101,13 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `2a0e1bf`, `make check` 3,556 passed there; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: contract NIT 6
   (§4, no task yet); security NIT 6 (§4 B12b), NIT 7 (§3, the share previews row), NIT 4 (kept: nothing fetches the
   page cross-origin, and the CORS middleware adds `Vary: Origin` where it answers an allowed origin)
+- [ ] **B21a** — reviews on `4389920`–`d691223` (the code unchanged across them): contract-keeper 1 BLOCKER, 2 MAJOR,
+  4 MINOR, 6 NIT; concurrency-clock 0, 1 MAJOR, 5 MINOR, 9 NIT; security-privacy 0, 1 MAJOR, 4 MINOR, 6 NIT;
+  ledger-money not run (no money path). Fixes `7fc2901` (every BLOCKER and MAJOR, every MINOR but concurrency m5 and
+  security MINOR 3, the NITs); no reviewer re-read it (the reviewers' 14 probes pass after it). On `7fc2901`: `make
+  check` 3,670 passed; the gateway's slow files 84 passed; `tests/ingress` 141 passed; merged `4bf5bab`; `make gate`
+  and perf owed (§3). No BLOCKER or MAJOR open. Left: concurrency m5 and security NIT 8 (§4 B21b, the recount),
+  security MINOR 3 (§4 No task yet, the connect cost); a runtime guard in `admit` (dead code under mypy)
 
 ## 2. Waiting on someone outside this repo
 
@@ -199,6 +206,15 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `https://<config.links.shareHost>/d/<code>` (F31). Request 013 is in-contract (its front matter says so, 0.13.14).
   Told by /pm, 28 Nov 2026 — B23e report §7.3, CHANGELOG 0.13.14 — at its next contract sync, before V6's share
   sheet relies on the page (assumed: the report names no point)
+- [ ] drop-frontend syncs contract 0.13.15 (B21a, merged `4bf5bab`; B23d takes 0.13.16): `POST /live/ticket` needs
+  a session (401 without; a ticket minted before the deploy closes 4401); a non-player's `sub` gets `lobby` then
+  `lobby.tick` and lifecycle messages while LIVE or PAUSED, lifecycle messages only while SCHEDULED, an ended
+  drop's snapshot (`isRegistered` false); `sub` again after joining for the room; `lobbyFields.phase.kind` marked
+  B26b and no longer required (`ws-types.ts` `kind?:` breaks `live-clock.tsx` at compile time: the phase by `index`
+  until B26b); marks table: the lobby rows and the ticket's and snapshot's pendings go, the other B21 rows become
+  B21b or B21c, `ws:lobbyFields.phase.kind` is new. Today's spectator "Watch live" fails against backend `main`
+  until V5 (the owner chose merge now). Told by /pm, 28 Nov 2026 — B21a report §6, CHANGELOG 0.13.15 — with V5,
+  before B21's deploy
 
 ## 3. Owed runs and the owner's reviews
 
@@ -207,7 +223,10 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   12 passed. Also owed to the owner, by hand: `make dev` on an older dev database and on an empty one (`docker
   compose down -v` in drop-backend only, never a Docker prune); both come up at head and `GET
   /v1/drops?status=upcoming` answers 200; then `make seed-drop` prints two codes — B27b report, criterion 1 —
-  before drop-frontend's next smoke on a fresh database
+  before drop-frontend's next smoke on a fresh database. Partly done (28 Nov 2026): drop-frontend's PM restarted
+  `make dev` on the owner's existing dev database with B27b's `tools/dev.sh`, the API answered 200 on
+  `/v1/config`, and `make seed-drop` printed DR-CG2SX (SCHEDULED, +5 min) and DR-M0D7H (LIVE). Left: the empty
+  database case
 Gates that were skipped or dropped at the owner's word. Each one is owed before the point it names.
 
 - [ ] B09l: `make perf AB=main` (not run, on battery, 25 Nov 2026), with B09c's quiet A/B — before
@@ -270,8 +289,9 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   decision), S4 (B12c's batched cancel), S2, K; S1 and S2 need a Linux host for 20,000 viewers — before launch
 - [ ] B12: the owner's call on the 200 bids/s target (one drop tops out near 185 bids/s on the laptop, report
   "Gap plan") — before launch
-- [ ] B21: the capacity knee (B12 scenario K) re-measured with lobby connections, if B21 doesn't run it — B21
-  spec, plan §8 — before the pilot (the plan names no point; B12's own K is owed before launch)
+- [ ] B21a: the capacity knee (B12 scenario K) re-measured with lobby connections (outsiders) and room players, the
+  load harness's viewers on session tickets first (§4 No task yet), with the connect-cost row — B21 spec, plan §8,
+  B21a report §5 — before the pilot (B12's own K is owed before launch)
 - [ ] Safer play decided again (limits, breaks, self-exclusion, reality check: `SAFER_PLAY_ENABLED`, request
   015) — plan O20, P5, ADR-021 Decision 5 (B20c's guard refuses the paid flags in production while it is off).
   Before it is turned on, the reality check (O19, request 015) and the safer-play `/config` keys (a contract patch)
@@ -314,8 +334,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   will make any make runs, let move to other processes", relayed by /pm, 27 Nov 2026; for B20a, 27 and 28 Nov 2026;
   for B23e, 27 Nov 2026): all ten merge without it. One run on `main` covers them: `make gate DIFF=12a1bd2..2a0e1bf`
   (main before B16d's merge to B23e's merge `2a0e1bf`; B26a's, B24's, B20a's and B23e's gates fall inside it, and
-  B21a's if it merges before the run (end the range at its merge); B26a's and B20a's perf are their rows
-  below). B26a's branch alone:
+  B21a's: it merged as `4bf5bab`, so end the range there, `make gate DIFF=12a1bd2..4bf5bab`; B21a's branch alone:
+  `make gate DIFF=22602bb..4bf5bab`, not counted; B26a's, B20a's and B21a's perf are their rows below). B26a's branch alone:
   113 of 146 slow files, 1,875 of 2,314 slow tests (`make gate DRY=1`): `make gate DIFF=cf43158..f6b45b0` if run on
   its own. B27's `docker-compose.yml` is a fallback file, so the
   range selects every slow test (B19a's branch alone: 2,025 of 2,181; B16d's: 1,732 of 2,163 through the users routes
@@ -373,7 +393,16 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   after B26a's `AB=cf43158`, never at the same time; the 19 perf tests, ~15–20 min, AC power, nothing else running.
   Quote `test_bid_tx_p95_under_5ms_at_200_per_s`, `test_bid_http_p95_reported`, `test_join_wallet_wait.py` and the
   first number for `test_bid_p99_under_a_join_burst` (no main side; it goes into ADR-012's amendment) —
-  concurrency-clock MINOR 5, B20a report §4 — before B21's own A/B, before the demo at the latest
+  concurrency-clock MINOR 5, B20a report §4 — before B21a's own A/B (its row below), before the demo at the latest
+- [ ] B21a: `make perf AB=22602bb` (main before its merge `4bf5bab`; the gateway and `app/modules/live`, B13),
+  owed at the owner's word (28 Nov 2026: "Owe them"): third, after B26a's `AB=cf43158` and B20a's `AB=363ad2a`, in
+  one quiet slot with `make dev` stopped, AC power, never two at once. It reaches at least
+  `tests/concurrency/test_gateway_fanout_load.py`, whose 5,000 sockets are players now (D2 = A): its fan-out window
+  compares like for like, its connect phase doesn't (a session read, a user channel and a member read per socket:
+  report §7 risk 3) — B21a report §5 — before the demo
+- [ ] B21a, B13a: the three new `timed_in_verify.py` entries' margins, measured alone only (the tightest 4.6x),
+  under a loaded `make verify`: `DROP_MEASURE_DEADLINES=1`, then `python -m tools.timing_scan --measured` — B21a
+  report §3, §5 — with the owed full `make verify` (B18's row), before the demo
 - [ ] B20a, B13a: re-measure `timed_in_verify.py`'s `test_joins_racing_the_start_land_before_it_or_live` (bound
   500 ms; its 33 ms seen predates B20a; 42–72 ms alone after it, 818 ms under load ~50, report §2):
   `DROP_MEASURE_DEADLINES=1` at the owed full `make verify` (B18's row), then `python -m tools.timing_scan
@@ -469,8 +498,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### B20b
 
-- [ ] Migration 0017, or the next free number: whichever of B20b and B23d merges first takes it (### B23d) — B20a
-  report §7 — at B20b's scope
+- [ ] Migration 0018, after B23d's 0017 (/pm, 28 Nov 2026): its branch takes main after B23d's merge before its
+  gate (### B23d) — B20a report §7 — at B20b's scope
 
 ### B20c
 
@@ -481,23 +510,26 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   startup alone or at the flag switch alone doesn't hold it (B20c's plan picks the mechanism); tests for both orders
   — B17 plan D4, ADR-021 Decision 4, B17a security-privacy, plan §5 conflict 13
 
-### B21
+### B21b
 
-- [ ] 005: `paused` with `pausedAt` / `remainingMs`, times with ms, the ping rule — plan Appendix B
-- [ ] 020: the in-progress rule for a repeated key, written for every keyed route — plan Appendix B
-- [ ] One `sample_db_clock(engine, within_s)` in `modules/live`'s interface for the gateway and the API (the API has a
-  copy today; the gateway's warms up with `SELECT 1`, so its timed read pays the prepare, and has no time bound) —
-  B18 concurrency-clock — B21, or the next task that changes `modules/live`
-- [ ] `Config.bid`'s `x-pending` removed when the bid decision ceiling is enforced — B18 contract-keeper
+- [ ] 005: `paused` with `pausedAt` / `remainingMs`, times with ms, the ping rule — plan Appendix B — B21b scope 3, 5
 - [ ] A pause reads the raw `clock_timestamp()` while bids use `core.clock.bid_now`'s floor: after a clock step back,
   `paused_at` can be before the last bid, so a resume gives up to S extra and may use an earlier phase. Pre-existing
-  since B15 — B26a concurrency-clock NIT 2 — B21 (the `paused` event's `pausedAt` / `remainingMs` read it), or the
-  next task that changes lifecycle's pause
+  since B15 — B26a concurrency-clock NIT 2 — B21b's scope 4 (its fold-in)
+- [ ] The `registered` recount runs for a drop whose local sockets are all outsiders (nobody takes it): skip it when no
+  ROOM or undecided subscription is there (about one read a second per drop) — B21a concurrency-clock m5,
+  security-privacy NIT 8, report §8 — B21b if it changes `app/modules/live/hub.py` (its ping rule may), else the next
+  task that does
+
+### B21c
+
+- [ ] 020: the in-progress rule for a repeated key, written for every keyed route — plan Appendix B
+- [ ] `Config.bid`'s `x-pending` removed when the bid decision ceiling is enforced — B18 contract-keeper
 - [ ] `bids.interface.bid_labels` and `BidLabel` (`app/modules/bids/labels.py`) have no caller since B24: the
   ledger's page statement reads the bid itself, and no test calls them. Remove them, their two exports in
   `app/modules/bids/interface.py` and the B09 line in `app/modules/bids/README.md:86` ("for wallet history
   labels"). `drops.product_names` keeps its claims caller — B24 report Follow-ups 2, B24 contract-keeper NIT (left)
-  — the next task that changes `app/modules/bids` (B21; B20a's merge `87f2b41` left them)
+  — the next task that changes `app/modules/bids` (B21c; B20a's and B21a's merges left them)
 
 ### B23b
 
@@ -591,6 +623,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   shared link's rush, or limit only preview User-Agents at the edge (a second copy of `share_page.py`'s list) —
   B23e security-privacy NIT 6 (left; the nginx README says keep it generous) — B12b's rate-limit work, before the
   share host takes real traffic (assumed)
+- [ ] The unused per-IP ticket limit since tickets need a session: `rate_limit_ticket_ip_count` / `_window_s`
+  (`app/shared/config.py`), `Limits.ticket_ip` (`app/shared/ratelimit.py`) and their unit test line, removed —
+  B21a report §8 — B12b's rate-limit work, or the next task that changes `ratelimit.py` or the config's rate limits
 
 ### B12c
 
@@ -634,11 +669,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   2026, so the main checkout's `make check` runs again; the cause stays. Build `Settings` with `_env_file=None` under
   pytest (or no `env_file` when `DROP_ENV=test`), with a test that a broken `.env` in the working directory changes
   nothing — B27 follow-up (/pm, 27 Nov 2026) — the next task that changes `tests/conftest.py` or `Settings`' loading
-- [ ] `tests/unit/live/test_hub.py::test_a_cached_snapshot_expires` is timing-sensitive under load: it failed once
-  in the main checkout's `make check` (3,457 passed) at load ~50 while three runs shared the laptop, and passed alone
-  three times (/pm, 28 Nov 2026). List it in `tests/meta/timed_in_verify.py` with its bound and the worst seen, or
-  make it clock-free (an injected clock) — B20a's close — the next task that changes `app/modules/live/hub.py` or
-  its tests (B21)
 - [ ] 014: the top-up's final status (`mayStillBePaid`) — plan Appendix B — phase 2, with telebirr top-ups
 - [ ] 015: the reality-check flag — plan Appendix B — waits with safer play (P5, §3); the shape agreed in topic 4
   is kept for then
@@ -667,9 +697,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
 - [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
   skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
-- [ ] Four specs' Gates still say `make verify` (B16b, B21, B22, B25; B16a's, B19's, B20's, B23's and B26's read as
-  `make gate`; B19b's, B20a–c's, B23a–e's, B24's, B26a's and B26b's specs say it): read as `make gate` (B13b; the
-  full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's scope
+- [ ] Three specs' Gates still say `make verify` (B16b, B22, B25; B16a's, B19's, B20's, B21's, B23's and B26's read
+  as `make gate`; B19b's, B20a–c's, B21a–c's, B23a–e's, B24's, B26a's and B26b's specs say it): read as `make gate`
+  (B13b; the full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's
+  scope
 - [ ] An admin product route, if the owner wants products made from the console: drop-frontend's answer (27 Nov
   2026) is not before its F11 scope (V14, after F36), as a contract request then; with it a CDN host allowlist for
   the image URLs (B19a security NIT 2), and ask whether the console wants `code` on `AdminDropRow` (contract-keeper
@@ -716,3 +747,15 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] The share page in Amharic (and Afaan Oromo): the copy, and a rule for choosing it, since a crawler sends no
   user locale (O8: English by default) — B23e report §7.5 — the owner's call at M6's copy review (the §3 previews
   row)
+- [ ] One `sample_db_clock(engine, within_s)` in `modules/live`'s interface for the gateway and the API (the API has a
+  copy today; the gateway's warms up with `SELECT 1`, so its timed read pays the prepare, and has no time bound) —
+  B18 concurrency-clock (B21a left it) — the next task that changes `app/shared/db.py`'s clock sample
+- [ ] The load and chaos viewers still take spectator tickets (`tests/load/_clients.py`: `POST /v1/live/ticket`
+  without a session), so S1, S2 and `make chaos` (`tests/chaos/test_chaos.py`, the same viewers) answer 401 since
+  B21a: give them sessions (lobby viewers and room players) — B21a report §8, the lead's scope — with the K
+  re-measure (§3), before the pilot, and before any §3 load or chaos run
+- [ ] The connect cost now that every socket is signed in: batch the admits' session checks into one
+  `live_sessions(pairs)` read every few ms, and consider subscribing `user:<id>` only once a socket holds a ROOM
+  subscription — B21a security-privacy MINOR 3, report §7 risk 3 — with the K re-measure (§3), before the pilot
+- [ ] `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`; a module constant now) — B21a report §8 — the next task
+  that changes the gateway's settings

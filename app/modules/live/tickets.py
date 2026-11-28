@@ -1,10 +1,13 @@
 """One-time WebSocket tickets in Redis (TDD §6: usable once, within 60 s; B08 plan §3.1, D5–D7).
 
-- `issue`: `secrets.token_urlsafe(32)` (43 characters), stored as `wst:<sha256 hex>` →
-  `{"u": user_id | null, "s": session_id | null}` with `PX <ttl> NX`. Only the hash is a key (like refresh
-  tokens), so a Redis dump or a `MONITOR` line can't be replayed as a ticket. A spectator ticket has no user.
+- `issue`: `secrets.token_urlsafe(32)` (43 characters), stored as `wst:<sha256 hex>` → `{"u": user_id, "s":
+  session_id}` with `PX <ttl> NX`. Only the hash is a key (like refresh tokens), so a Redis dump or a
+  `MONITOR` line can't be replayed as a ticket. Every ticket has a session (B21a, ADR-019 §3: no watching
+  without paying).
 - `redeem`: the format is checked first (junk never reaches Redis), then `GETDEL`: atomic, so a ticket works
-  once even when two connections race with it.
+  once even when two connections race with it. A stored ticket without a user (a spectator's, minted before
+  B21a's deploy and at most `LIVE_TICKET_TTL_S` old) redeems as no ticket: the socket closes 4401 and the
+  client gets a new one, which needs a session.
 
 Both bound every Redis call by a timeout: a slow Redis is an error (503 at issue, 1013 at connect), never a
 hung request.
@@ -35,21 +38,10 @@ _TICKET_RE: Final = re.compile(r"[A-Za-z0-9_-]{43}")  # base64url of 32 bytes, n
 
 @dataclass(frozen=True, slots=True)
 class TicketClaims:
-    """Who a ticket was issued to: a signed-in user's session, or nobody (a spectator)."""
+    """Who a ticket was issued to: a signed-in user's session (B21a: there are no spectator tickets)."""
 
-    user_id: uuid.UUID | None
-    session_id: uuid.UUID | None
-
-    def __post_init__(self) -> None:
-        if (self.user_id is None) != (self.session_id is None):
-            raise ValueError("a ticket has both a user and a session, or neither")
-
-    @property
-    def is_spectator(self) -> bool:
-        return self.user_id is None
-
-
-SPECTATOR: Final = TicketClaims(None, None)
+    user_id: uuid.UUID
+    session_id: uuid.UUID
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,10 +65,7 @@ def is_well_formed(ticket: object) -> bool:
 
 
 def _encode(claims: TicketClaims) -> str:
-    def opt(value: uuid.UUID | None) -> str | None:
-        return None if value is None else str(value)
-
-    return json.dumps({"u": opt(claims.user_id), "s": opt(claims.session_id)}, separators=(",", ":"))
+    return json.dumps({"u": str(claims.user_id), "s": str(claims.session_id)}, separators=(",", ":"))
 
 
 def _decode(raw: bytes | str) -> TicketClaims | None:
@@ -85,11 +74,11 @@ def _decode(raw: bytes | str) -> TicketClaims | None:
         if not isinstance(data, dict) or set(data) != {"u", "s"}:
             raise ValueError("ticket fields")
         user, session = data["u"], data["s"]
-        return TicketClaims(
-            None if user is None else uuid.UUID(str(user)),
-            None if session is None else uuid.UUID(str(session)),
-        )
-    except (ValueError, TypeError):
+        if user is None and session is None:  # a spectator ticket from before B21a: no longer served
+            log.info("live_ticket_without_session")
+            return None
+        return TicketClaims(uuid.UUID(str(user)), uuid.UUID(str(session)))
+    except (ValueError, TypeError, AttributeError):
         log.error("live_ticket_unreadable")  # only our own `issue` writes these keys: a bug, never data
         return None
 

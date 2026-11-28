@@ -13,8 +13,14 @@ from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 from app.entrypoints.api import create_app
 from app.modules.auth.interface import admin_principal, consented_user, current_user, optional_user
 
-# Writes that are allowed before consent: the consent itself and the session endpoints.
-EXEMPT = {("POST", "/v1/me/consent"), ("POST", "/v1/auth/telebirr"), ("POST", "/v1/auth/refresh")}
+# Writes that are allowed before consent: the consent itself, the session endpoints, and the WebSocket ticket
+# (B08: the contract exempts it from the consent gate and the Idempotency-Key rule; B21a: it needs a session).
+EXEMPT = {
+    ("POST", "/v1/me/consent"),
+    ("POST", "/v1/auth/telebirr"),
+    ("POST", "/v1/auth/refresh"),
+    ("POST", "/v1/live/ticket"),
+}
 READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
@@ -61,9 +67,6 @@ def test_b04_writes_are_gated_and_exemptions_exist() -> None:
     assert set(by_route) >= EXEMPT
 
 
-# B08: the WebSocket ticket takes an optional session (no header → a spectator ticket; a header that doesn't
-# verify → 401). The contract exempts it from the consent gate and the Idempotency-Key rule.
-OPTIONAL_SESSION = {("POST", "/v1/live/ticket")}
 # B09: telebirr calls these. The signature is the authentication (tests/integration/test_payment_webhook.py).
 WEBHOOKS = {("POST", "/v1/webhooks/telebirr/payment")}
 # B16: the phone login. No user yet (request, verify; B16c: sign-up, the sign-up token is the credential), or
@@ -78,7 +81,7 @@ PHONE_LOGIN = {
 
 def test_writes_without_any_session_are_only_the_auth_ones() -> None:
     """A write with neither a user session nor an admin token would skip auth (webhooks in B09 must be
-    listed). The ticket route is the one write with an optional session, and it must use `optional_user`."""
+    listed). No write takes an optional session: the ticket's was the last (B21a: no spectator tickets)."""
     by_route = {(m, p): calls for m, p, calls in _write_routes()}
     anonymous = {
         (m, p)
@@ -90,12 +93,10 @@ def test_writes_without_any_session_are_only_the_auth_ones() -> None:
         ("POST", "/v1/auth/refresh"),
         *PHONE_LOGIN,
         *WEBHOOKS,
-        *OPTIONAL_SESSION,
     }
-    for route in OPTIONAL_SESSION:
-        assert optional_user in by_route[route], route
-        assert consented_user not in by_route[route], route  # the contract: no consent needed for a ticket
-    assert not any(optional_user in calls for r, calls in by_route.items() if r not in OPTIONAL_SESSION)
+    ticket = by_route[("POST", "/v1/live/ticket")]
+    assert current_user in ticket and consented_user not in ticket  # the contract: no consent for a ticket
+    assert not any(optional_user in calls for calls in by_route.values())
 
 
 def test_b05_user_writes_are_consent_gated() -> None:

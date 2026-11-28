@@ -1,13 +1,14 @@
 # modules/live
 
-WebSocket tickets, live snapshots and the gateway's fan-out (TDD §6; ADR-014). **Task:** B08 · **Status:** done.
+WebSocket tickets, live snapshots, the lobby and the gateway's fan-out (TDD §6; ADR-014 and its B21a amendment,
+ADR-019 §3). **Task:** B08, B21a (players only) · **Status:** done.
 No tables: tickets live in Redis, and the gateway only reads, through the owners' interfaces (drops, bids,
 registrations, users, auth). Import `app.modules.live.interface` only; `app/entrypoints/gateway.py` wires it.
 
 | Route | Process | What |
 |---|---|---|
-| `POST /live/ticket` | API | One-time ticket, 60 s. No Authorization header → spectator; a bad one → 401; suspended → 403. No consent, no Idempotency-Key. Rate limited per user (30/min) or per client IP (600/min). Redis down → 503 + `Retry-After: 1`. `url` = `LIVE_WS_URL?ticket=…`. |
-| `/v1/live?ticket=…` | gateway | `sub` / `unsub` / `ping`; `snapshot`, the drop's public stream, the user's own `you`; close codes below. |
+| `POST /live/ticket` | API | One-time ticket, 60 s, bound to the session (B21a: a session is needed). No Authorization header or a bad one → 401; suspended → 403. No consent, no Idempotency-Key. Rate limited per user (30/min). Redis down → 503 + `Retry-After: 1`. `url` = `LIVE_WS_URL?ticket=…`. |
+| `/v1/live?ticket=…` | gateway | `sub` / `unsub` / `ping`. A player's `sub`: the room (`snapshot`, the drop's stream, the user's own `you`); anyone else's: a LIVE or PAUSED drop's `lobby` then `lobby.tick` and lifecycle messages, a SCHEDULED drop's `started` / `cancelled` / `postponed` (then a `lobby`), an ended drop's `snapshot`. Close codes below. |
 | `/healthz`, `/readyz` | gateway | Liveness; readiness = the event feed is up and the process is below 95 % of `GATEWAY_MAX_SOCKETS` (503 otherwise). |
 
 **Files**
@@ -17,7 +18,15 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
   `user:<id>` with a signed-in user's first socket); per drop an epoch, a snapshot cache and the coalescers.
   `sub` attaches the socket (buffering), gets a snapshot whose read began at or after the attach (cache ≤
   `GATEWAY_SNAPSHOT_CACHE_MS` old, or the read in flight, or a new one), sends `snapshot`, the `you` if the user
-  is registered, then the buffer minus what the snapshot covers. Feed down → everyone buffers; back within
+  is registered, then the buffer minus what the snapshot covers. B21a: after the read each subscription is a
+  `Mode` (ROOM: a player; ENDED: an ended drop the user wasn't in, its snapshot then lifecycle messages;
+  LOBBY: a LIVE or PAUSED drop the user isn't in; WAITING: a SCHEDULED one), and takes only its mode's message
+  types, live and at the flush. A lobby is rebuilt
+  at most once per `LOBBY_TICK_MS` (1 s) per drop when its stream moved or its clock reached the next phase or
+  0:00 (one timer per drop on the DB-clock estimate), and `lobby.tick` goes to each lobby socket whose fields
+  differ, never from an older read than the one it holds, and never from a read that began before a lifecycle
+  message. `started` turns WAITING subscriptions into lobbies (what arrived meanwhile flushed after the
+  `lobby`), and feed loss resyncs the outsiders' ones, without a member read unless the client sent `sub` since. Feed down → everyone buffers; back within
   `GATEWAY_FEED_GRACE_MS` → everyone resyncs; else everyone is closed 1013. A socket or subscription slot is
   reserved before any await; a drop id found missing is answered from memory for 10 s, and a socket's 6th
   unknown id closes it (1008).
@@ -26,10 +35,12 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
   read again when it goes out). Pure, with the caller's clock.
 - `snapshot.py`: `read_public_snapshot` (one REPEATABLE READ, READ ONLY transaction: `drops.live_view`, the
   ACTIVE count, `bids.recent_bids`, `users.public_identities`) and `build_snapshot` (pure; the clock fields from
-  `core.live.snapshot_clock`).
+  `core.live.snapshot_clock`). `lobby.py`: `build_lobby` (pure: the card's clock and counts from a snapshot at a
+  DB time, `core.live.lobby_clock`; no bid, handle or mask).
 - `source.py`: `DbLiveSource`, everything the hub reads, at most `GATEWAY_READ_CONCURRENCY` at once (session
   checks on their own `SESSION_READS` = 2 permits); the post-snapshot `you` is `bids.interface.you_payload`
-  labelled with the snapshot's seq and leader.
+  labelled with the snapshot's seq and leader, or None without an ACTIVE registration (`registered_among` first:
+  a non-player costs one indexed read).
 - `feed.py`: `RedisFeed`, one pub/sub connection: subscriptions confirmed before `subscribe` returns (counted per
   channel), a ping when idle (no answer → down), never reused after a failure: no read or write reaches a
   connection that isn't connected, redis-py's resubscribe callback is removed, and a failed SUBSCRIBE or

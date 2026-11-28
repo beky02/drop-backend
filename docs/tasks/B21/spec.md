@@ -1,6 +1,10 @@
 # B21 — Live gateway V2: lobby, no spectators, the bid decision ceiling
 
 **Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
+**Split** (28 Nov 2026, the project-lead, the owner's standing approval): [B21a](../B21a/spec.md) the players-only
+room (session tickets, room or lobby, `lobby.tick`), [B21b](../B21b/spec.md) the bid log for players only while
+live and `paused` with its times (after B23e), [B21c](../B21c/spec.md) the bid decision ceiling and 020. Each part's
+spec carries its criteria and its Gates (`make gate`, B13b); this one stays as the parent.
 **Depends on:** B19a, B20a
 **Read first:** `docs/v2-joint-plan.md` §3.1 O5, §4, §5 (B21), Appendix A5, A6; requests 005, 020; `app/modules/live`,
 `app/entrypoints/gateway.py`, `app/modules/bids`, ADR-014

@@ -13,6 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests._api import ApiRig, start_api, stop_api
+from tests._bidders import make_bidders
 from tests._db import DbUrls
 from tests._keys import KeySet
 from tests.contract.test_b04_responses_match_contract import _response_schema
@@ -45,7 +46,7 @@ async def rig(
     app_engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str
 ) -> AsyncIterator[ApiRig]:
     api, lifespan = await start_api(
-        app_engine, telebirr_keys, clean_db, redis_url, rate_limit_ticket_ip_count=2
+        app_engine, telebirr_keys, clean_db, redis_url, rate_limit_ticket_user_count=2
     )
     try:
         yield api
@@ -59,12 +60,12 @@ async def test_b08_ticket_bodies_match_contract(
     seen: set[int] = set()
     session = await rig.login()
     _check(contract, 200, await rig.client.post("/v1/live/ticket", headers=rig.bearer(session)), seen)
-    _check(contract, 200, await rig.client.post("/v1/live/ticket"), seen)
+    _check(contract, 401, await rig.client.post("/v1/live/ticket"), seen)  # B21a: a session is needed
     _check(
         contract, 401, await rig.client.post("/v1/live/ticket", headers={"Authorization": "Bearer x"}), seen
     )
-    await rig.client.post("/v1/live/ticket")
-    _check(contract, 429, await rig.client.post("/v1/live/ticket"), seen)
+    await rig.client.post("/v1/live/ticket", headers=rig.bearer(session))
+    _check(contract, 429, await rig.client.post("/v1/live/ticket", headers=rig.bearer(session)), seen)
     user = await rig.user_id(session)
     async with rig.engine.begin() as conn:
         await conn.execute(text("UPDATE users SET status = 'SUSPENDED' WHERE id = :u"), {"u": user})
@@ -74,7 +75,9 @@ async def test_b08_ticket_bodies_match_contract(
         app_engine, telebirr_keys, clean_db, "redis://127.0.0.1:1/0", flush_redis=False
     )
     try:
-        _check(contract, 503, await down.client.post("/v1/live/ticket"), seen)
+        (active,) = await make_bidders(down.engine, down.jwt_keys, down.settings, None, 1, balance_santim=0)
+        bearer = {"Authorization": f"Bearer {active.token}"}
+        _check(contract, 503, await down.client.post("/v1/live/ticket", headers=bearer), seen)
     finally:
         await stop_api(down, lifespan)
     assert seen == {200, 401, 403, 429, 503}

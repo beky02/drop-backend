@@ -19,11 +19,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 from websockets.asyncio.client import connect
 
-from app.modules.live.tickets import ticket_key
+from app.modules.live.tickets import TicketClaims, ticket_key
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import live_drop, make_bidders
 from tests._db import DbUrls
-from tests._gateway import GatewayRig, LiveClient, running_gateway, user_claims
+from tests._gateway import GatewayRig, LiveClient, running_gateway, user_claims, viewers
 from tests._keys import KeySet
 from tests.unit.live.fakes import lifecycle
 
@@ -48,11 +48,16 @@ async def rigs(
         await stop_api(api, lifespan)
 
 
-async def _api_ticket(rigs: Rigs, session: dict[str, Any] | None = None) -> str:
-    headers = {} if session is None else rigs.api.bearer(session)
-    resp = await rigs.api.client.post("/v1/live/ticket", headers=headers)
+async def _api_ticket(rigs: Rigs, session: dict[str, Any]) -> str:
+    resp = await rigs.api.client.post("/v1/live/ticket", headers=rigs.api.bearer(session))
     assert resp.status_code == 200, resp.text
     return str(resp.json()["ticket"])
+
+
+async def _someone(gw: GatewayRig, drop: uuid.UUID | None = None) -> TicketClaims:
+    """A signed-in user's claims (registered in `drop` when given): every ticket has a session (B21a)."""
+    (claims,) = await viewers(gw.db, gw.settings, drop)
+    return claims
 
 
 async def _closed_with(gw: GatewayRig, ticket: str | None) -> int | None:
@@ -69,7 +74,7 @@ async def _getdel_calls(gw: GatewayRig) -> int:
 # ------------------------------------------------------------------ tickets
 async def test_ticket_from_the_api_is_single_use(rigs: Rigs) -> None:
     async with running_gateway(rigs.urls, rigs.redis_url) as gw:
-        ticket = await _api_ticket(rigs)
+        ticket = await _api_ticket(rigs, await rigs.api.login())
         first = await gw.client(ticket=ticket)
         await first.send({"type": "ping", "t0": 1})
         await first.wait_for(lambda m: m["type"] == "pong")
@@ -78,7 +83,7 @@ async def test_ticket_from_the_api_is_single_use(rigs: Rigs) -> None:
 
 async def test_expired_ticket_4401(rigs: Rigs) -> None:
     async with running_gateway(rigs.urls, rigs.redis_url) as gw:
-        ticket = await gw.ticket()
+        ticket = await gw.ticket(await _someone(gw))
         await gw.redis.pexpire(ticket_key(ticket), 1)
         await asyncio.sleep(0.05)
         assert await _closed_with(gw, ticket) == 4401
@@ -99,7 +104,8 @@ async def test_signed_in_ticket_gets_its_users_channel(rigs: Rigs) -> None:
         session = await rigs.api.login()
         user = await rigs.api.user_id(session)
         await gw.client(ticket=await _api_ticket(rigs, session))
-        await gw.client(ticket=await _api_ticket(rigs))
+        anonymous = await rigs.api.client.post("/v1/live/ticket")
+        assert anonymous.status_code == 401  # B21a: no spectator tickets
 
         async def channels() -> set[str]:
             return {c.decode() for c in await gw.redis.pubsub_channels("user:*")}
@@ -108,7 +114,7 @@ async def test_signed_in_ticket_gets_its_users_channel(rigs: Rigs) -> None:
             if f"user:{user}" in await channels():
                 break
             await asyncio.sleep(0.02)
-        assert await channels() == {f"user:{user}"}  # the spectator subscribed none
+        assert await channels() == {f"user:{user}"}
 
 
 # ------------------------------------------------------------------ sessions (D7)
@@ -164,7 +170,7 @@ async def test_sixth_socket_evicts_the_oldest_4409(rigs: Rigs) -> None:
 
 async def test_message_flood_closed_1008(rigs: Rigs) -> None:
     async with running_gateway(rigs.urls, rigs.redis_url) as gw:
-        c = await gw.client()
+        c = await gw.outsider()
         for t0 in range(31):  # the limit is 30 per 10 s
             await c.send({"type": "ping", "t0": t0})
         assert await c.wait_closed() == 1008
@@ -173,7 +179,7 @@ async def test_message_flood_closed_1008(rigs: Rigs) -> None:
 
 async def test_oversized_message_closed_1009(rigs: Rigs) -> None:
     async with running_gateway(rigs.urls, rigs.redis_url) as gw:
-        c = await gw.client()
+        c = await gw.outsider()
         await c.ws.send("x" * 5000)
         assert await c.wait_closed() == 1009
 
@@ -183,9 +189,9 @@ async def test_slow_reader_closed_1013(rigs: Rigs) -> None:
     resyncs); everyone else keeps their stream."""
     drop = await live_drop(rigs.api.engine)
     async with running_gateway(rigs.urls, rigs.redis_url, gateway_send_queue_max=16) as gw:
-        ws = await connect(gw.url(await gw.ticket()), compression=None, max_queue=1)
+        ws = await connect(gw.url(await gw.ticket(await _someone(gw, drop))), compression=None, max_queue=1)
         await ws.send(json.dumps({"type": "sub", "dropId": str(drop)}))
-        healthy = await gw.client()
+        healthy = await gw.player(drop)
         await healthy.sub(drop)
         await asyncio.sleep(0.2)  # the slow one has its snapshot too; from now on it reads nothing
         # ~3 KB lifecycle messages (never coalesced): 3,000 of them (9 MB) fill the TCP buffers both ways, so
@@ -247,7 +253,7 @@ async def test_uvicorn_logs_no_ticket_and_no_client_ip(rigs: Rigs) -> None:
     async with running_gateway(rigs.urls, rigs.redis_url, uvicorn_log_level="info") as gw:
         logger.addHandler(records)  # after uvicorn's own logging setup, which replaces this logger's handlers
         try:
-            ticket = await gw.ticket()
+            ticket = await gw.ticket(await _someone(gw))
             live = await gw.client(ticket=ticket)
             await live.send({"type": "ping", "t0": 1})
             await live.wait_for(lambda m: m["type"] == "pong")

@@ -68,7 +68,7 @@ info:
       **A repeat while the first request with its key is still running** answers 503 `INTERNAL` with `Retry-After`
       at once, without waiting: nothing was changed or stored by the repeat, and the first one goes on. Retry after
       the delay with the same key: you get the first one's stored response, or a fresh evaluation if it failed.
-      Bids differ: a same-key repeat gets the first one's decision (see that operation). Until B21 some routes
+      Bids differ: a same-key repeat gets the first one's decision (see that operation). Until B21c some routes
       may make the repeat wait for the first one instead (the join already answers at once, 0.12.1).
     - Consent gate: until the current rules version is accepted (`POST /me/consent`), every authenticated
       state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
@@ -139,8 +139,8 @@ info:
       orders in 15 minutes and 20 in an Addis Ababa day, so its `Retry-After` can be hours),
       webhook bodies that count as unverified (per client IP, per IPv6 /48 and overall; see that operation:
       also a signed one for another merchant or over the size limit; a signed payment or refund notify for this
-      merchant within the size limit is never limited), `POST /live/ticket` (per user; without a session,
-      per client IP), `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
+      merchant within the size limit is never limited), `POST /live/ticket` (per user),
+      `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
       `/public/*` and `GET /winners`, per client address) and the share page (`https://<shareHost>/d/<code>`, per
       client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except the 200s of anonymous `GET /drops`, `GET /drops/{dropId}`
@@ -175,7 +175,7 @@ servers:
 security:
   - bearer: []
 x-pending:
-  - { task: B21, change: "a repeat while its key's first request runs answers 503 at once on every keyed route" }
+  - { task: B21c, change: "a repeat while its key's first request runs answers 503 at once on every keyed route" }
   - { task: B22, change: "a preferences patch that only turns notices and the mask off works without the current consent" }
 tags:
   - name: config
@@ -1198,7 +1198,7 @@ paths:
         joins (B25), also once it is live, until 0:00; its entries carry over. `joinOpen` on the drop says whether joining is
         open now. A live join can answer 503 when the wallet is busy: retry with the same key. A late joiner bids
         like everyone else: bid number 1 at the ladder's first fee, at most `maxBids` bids, the same clock; after the
-        join, send `sub` again on the live socket to get `you`.
+        join, send `sub` again on the live socket to get the room (its snapshot and `you`) instead of the lobby.
         **The entry fee is not refundable** (except when the drop is cancelled: every fee comes back). An account
         acknowledges that once, with
         `{acknowledgeNonRefundable: true}` (until then 409 ENTRY_FEE_ACK_REQUIRED; `Me.entryFeeAcknowledged`; B20b).
@@ -1335,7 +1335,7 @@ paths:
         INSUFFICIENT_FUNDS stays 409 after a top-up). Use a new key per tap, and reuse it only to retry a request whose
         answer you didn't get or that answered 500. 401, 403, 404, 422, 429 and 503 are never stored: a retry is
         evaluated again. Bid keys are their own namespace: a key used on another route isn't compared with a bid's.
-        **Decided within 3 s** (B21): a bid is decided within `GET /config` `bid.decisionCeilingMs` (3000) of
+        **Decided within 3 s** (B21c): a bid is decided within `GET /config` `bid.decisionCeilingMs` (3000) of
         arriving, or answered 503 with nothing stored; a same-key repeat while the first is running gets the first
         one's decision. Show "Still checking your bid…" meanwhile, never a second tap's own result.
         **Paid bids only** (request 018, 0.13.2): free tokens are never granted or spent, so every bid is paid from the
@@ -1346,7 +1346,7 @@ paths:
         **Safer play off (phase 1, B20c):** while the server's safer-play setting is off, ON_BREAK and
         LIMIT_REACHED_* are never answered (spend is still counted); EXCLUDED is.
       x-pending:
-        - { task: B21, change: "decided within 3 s or 503 with nothing stored (a statement timeout on the bid)" }
+        - { task: B21c, change: "decided within 3 s or 503 with nothing stored (a statement timeout on the bid)" }
         - { task: B20c, change: "no ON_BREAK or LIMIT_REACHED_* while safer play is off" }
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -1413,9 +1413,9 @@ paths:
       tags: [bids, public]
       summary: The bid log (paged by sequence); players only while the drop is live
       description: >-
-        **V2 (B21): while the drop is LIVE or PAUSED only its players read it**: without a session 401, with one but
+        **V2 (B21b): while the drop is LIVE or PAUSED only its players read it**: without a session 401, with one but
         no registration 403 `NOT_REGISTERED`. Before and after (SCHEDULED, and once it ends) it is public. Until
-        B21: no session needed and an Authorization header is ignored, at any status.
+        B21b: no session needed and an Authorization header is ignored, at any status.
         The drop's accepted bids with `seq` greater than `afterSeq`, in `seq` order, at most `limit` of them: page
         on with the last item's `seq`. **Newest first:** `order=desc` with `beforeSeq` (exclusive; omit it for the
         newest page), in descending `seq` order, paged on with the last item's `seq` as the next `beforeSeq`. Don't
@@ -1426,7 +1426,7 @@ paths:
         the rows of
         `GET /public/drops/{dropId}/log.csv` (TDD §8.1). Any published drop: a SCHEDULED or POSTPONED drop has no
         bids. `phoneMask` follows the bidder's current choice (null unless they opted in).
-      x-pending: [{ task: B21, change: "while LIVE/PAUSED: 401 without a session, 403 NOT_REGISTERED without a registration; security becomes an optional bearer" }]
+      x-pending: [{ task: B21b, change: "while LIVE/PAUSED: 401 without a session, 403 NOT_REGISTERED without a registration; security becomes an optional bearer" }]
       security: []
       parameters:
         - name: afterSeq
@@ -1462,14 +1462,14 @@ paths:
                     items: { $ref: "#/components/schemas/PublicBid" }
         "401":
           x-implemented: false
-          x-task: B21
+          x-task: B21b
           description: UNAUTHENTICATED (the drop is LIVE or PAUSED and there is no valid session)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "403":
           x-implemented: false
-          x-task: B21
+          x-task: B21b
           description: >-
             NOT_REGISTERED (the drop is LIVE or PAUSED and you aren't registered in it) | FORBIDDEN (a suspended or
             closed account)
@@ -1738,7 +1738,7 @@ paths:
         "503":
           description: >-
             INTERNAL (briefly busy, or the database couldn't be reached for a moment, or a request with this
-            Idempotency-Key is still in progress: B21). This answer moved no money and holds no payload. An order may already be recorded for the key, and then holds its room as Cap
+            Idempotency-Key is still in progress: B21c). This answer moved no money and holds no payload. An order may already be recorded for the key, and then holds its room as Cap
             says. Retry after `Retry-After` with the same Idempotency-Key: that order is continued.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
@@ -2141,17 +2141,15 @@ paths:
       description: |
         Get one ticket per connection, right before connecting: it works once, within 60 s
         (`ws-events.schema.json` has the messages and close codes).
-        - **V2 (B21): a session is needed** (no watching without paying): without one, 401. A drop you are
-          registered in gives the room (snapshot, bids, `you`); a LIVE or PAUSED one you aren't in gives the lobby
-          (its clock only), and a SCHEDULED one its lifecycle messages. Until B21: no Authorization header → a
-          spectator ticket (public messages only).
-        - With a session → a ticket bound to it. The connection also gets your own `you` messages for drops you
-          are registered in, and is closed (4401) when the session ends or the account stops being active.
-          Consent isn't needed. An Authorization header that doesn't verify → 401.
-        - No Idempotency-Key: every call returns a new ticket. Rate limited per user (until B21, without a session,
-          per client IP).
-      x-pending: [{ task: B21, change: "a session is needed: no spectator tickets (401 without one); security becomes bearer only" }]
-      security: [{ bearer: [] }, {}]
+        - **A session is needed** (V2, B21a: no watching without paying): without one, or with an Authorization
+          header that doesn't verify, 401. A drop you are registered in gives the room (snapshot, bids, `you`); a
+          LIVE or PAUSED one you aren't in gives the lobby (its clock and counts only), a SCHEDULED one its
+          lifecycle messages, and an ended one its snapshot (`ws-events.schema.json` has the rules).
+        - The ticket is bound to your session: the connection gets your own `you` messages for drops you are
+          registered in, and is closed (4401) when the session ends or the account stops being active. Consent
+          isn't needed.
+        - No Idempotency-Key: every call returns a new ticket. Rate limited per user.
+      security: [{ bearer: [] }]
       responses:
         "200":
           description: Ticket
@@ -2169,7 +2167,6 @@ paths:
         "401":
           description: >-
             UNAUTHENTICATED: no session, or an Authorization header that doesn't verify (expired or revoked session).
-            Until B21 a call without an Authorization header gets a spectator ticket.
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -2192,9 +2189,9 @@ paths:
         row per accepted bid in `seq` order (the same values as `GET /drops/{dropId}/bids`; times as
         `YYYY-MM-DDTHH:MM:SS.mmmZ`, hashes lowercase hex). The last row's `hash` is the drop's `finalHash`. Before
         the drop starts (no genesis yet: SCHEDULED, POSTPONED, cancelled before the start) the header alone.
-        **V2 (B21):** 409 `INVALID_STATE` until the drop ends (SCHEDULED, LIVE, PAUSED): the log is published once
+        **V2 (B21b):** 409 `INVALID_STATE` until the drop ends (SCHEDULED, LIVE, PAUSED): the log is published once
         it ends; its players read `GET /drops/{dropId}/bids` meanwhile. A drop cancelled before its start gives the
-        header alone. Until B21 a LIVE drop gives the log so far.
+        header alone. Until B21b a LIVE drop gives the log so far.
         - `hash_0 = sha256(dropId|startAt|ladderSantim|phases)` and
           `hash_n = sha256(hash_{n-1}|dropId|seq|handle|bid_number|accepted_at)`: fields joined with `|`, UTF-8;
           `ladderSantim` comma-separated, `phases` as `[[fromS,resetS],…]` without spaces, `startAt` the drop's
@@ -2202,7 +2199,7 @@ paths:
         - Check it with `python tools/verify_hash_chain.py log.csv --terms drop.json --final <finalHash>`, where
           `drop.json` is the saved body of `GET /drops/{dropId}` and `finalHash` the drop's line in the daily root
           (see `contracts/README.md`; without `--final` an OK isn't anchored to anything published).
-      x-pending: [{ task: B21, change: "409 INVALID_STATE until the drop ends" }]
+      x-pending: [{ task: B21b, change: "409 INVALID_STATE until the drop ends" }]
       security: []
       responses:
         "200":
@@ -2212,7 +2209,7 @@ paths:
               schema: { type: string }
         "409":
           x-implemented: false
-          x-task: B21
+          x-task: B21b
           description: INVALID_STATE (the drop hasn't ended; the log is published once it ends)
           content:
             application/problem+json:
@@ -4307,9 +4304,9 @@ components:
           type: object
           required: [decisionCeilingMs]
           additionalProperties: false
-          x-pending: [{ task: B21, change: "the bid decision ceiling is enforced" }]
+          x-pending: [{ task: B21c, change: "the bid decision ceiling is enforced" }]
           properties:
-            decisionCeilingMs: { type: integer, example: 3000, description: "A bid is decided within this, or 503 (B21; until then, the bid's own rules)" }
+            decisionCeilingMs: { type: integer, example: 3000, description: "A bid is decided within this, or 503 (B21c; until then, the bid's own rules)" }
         live:
           type: object
           required: [minPingIntervalMs]

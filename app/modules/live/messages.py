@@ -34,6 +34,15 @@ LIFECYCLE_TYPES: Final = frozenset(
     {"started", "phase.soon", "paused", "resumed", "closed", "cancelled", "postponed"}
 )
 DROP_CHANNEL_TYPES: Final = LIFECYCLE_TYPES | {"bid", "registered"}
+LOBBY: Final = "lobby"
+LOBBY_TICK: Final = "lobby.tick"
+
+# What each kind of subscription takes after its first answer (B21a, ADR-019 §3; the WS root description): a
+# player's room gets everything; a lobby (a LIVE or PAUSED drop the user isn't in) the clock only; a SCHEDULED
+# drop the user isn't in its lifecycle messages until it starts.
+ROOM_TYPES: Final = DROP_CHANNEL_TYPES | {"you"}
+LOBBY_TYPES: Final = LIFECYCLE_TYPES | {LOBBY_TICK}
+WAITING_TYPES: Final = frozenset({"started", "cancelled", "postponed"})
 
 ERROR_NOT_FOUND: Final = "NOT_FOUND"
 ERROR_TOO_MANY_SUBSCRIPTIONS: Final = "TOO_MANY_SUBSCRIPTIONS"
@@ -145,6 +154,17 @@ def guard_masks(message: dict[str, Any]) -> dict[str, Any]:
 _BASE: Final = frozenset({"type", "dropId", "seq", "serverTime"})
 BID_ROW_FIELDS: Final = frozenset({"seq", "handle", "phoneMask", "at"})
 PHASE_FIELDS: Final = frozenset({"fromS", "resetS"})
+LOBBY_PHASE_FIELDS: Final = frozenset({"index", "resetS"})  # `kind` is B26b's (phases carry none yet)
+_LOBBY: Final = _BASE | {
+    "status",
+    "deadlineAt",
+    "pausedAt",
+    "phase",
+    "nextPhaseAt",
+    "registeredCount",
+    "bidCount",
+    "joinOpen",
+}
 ALLOWED_FIELDS: Final[dict[str, frozenset[str]]] = {
     "snapshot": _BASE
     | {
@@ -197,6 +217,8 @@ ALLOWED_FIELDS: Final[dict[str, frozenset[str]]] = {
         "monthlyLimitSantim",
         "breakUntil",
     },
+    LOBBY: _LOBBY,
+    LOBBY_TICK: _LOBBY,
     "pong": frozenset({"type", "t0", "serverTime"}),
     "error": frozenset({"type", "code", "dropId", "serverTime"}),
 }
@@ -207,9 +229,9 @@ def _only(value: object, fields: frozenset[str]) -> object:
 
 
 def trim(message: dict[str, Any]) -> dict[str, Any] | None:
-    """`message` with only the fields its type may carry, nested bid rows and phases too: a producer that adds
-    a field by mistake (say, a user id) can't send it to every spectator (B08 security review). None for a
-    type the schema doesn't know (logged by type; the caller drops it)."""
+    """`message` with only the fields its type may carry, nested bid rows and phases too: a producer that
+    adds a field by mistake (say, a user id) can't send it to every socket of a drop (B08 security review).
+    None for a type the schema doesn't know (logged by type; the caller drops it)."""
     kind = str(message.get("type"))
     fields = ALLOWED_FIELDS.get(kind)
     if fields is None:
@@ -222,4 +244,6 @@ def trim(message: dict[str, Any]) -> dict[str, Any] | None:
         out["recentBids"] = [_only(r, BID_ROW_FIELDS) for r in out["recentBids"]]
     if isinstance(out.get("phases"), list):
         out["phases"] = [_only(p, PHASE_FIELDS) for p in out["phases"]]
+    if "phase" in out:
+        out["phase"] = _only(out["phase"], LOBBY_PHASE_FIELDS)
     return out

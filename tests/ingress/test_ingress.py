@@ -378,8 +378,19 @@ def test_two_clients_two_buckets(fresh: Edge) -> None:
 
 
 # ------------------------------------------------------------------ the live gateway
+_VIEWER_TOKENS: dict[int, str] = {}  # per edge (module-scoped): one viewer's access token
+
+
 def _ticket(edge: Edge) -> str:
-    r = edge.request("POST", "/v1/live/ticket", headers=JSON, body=b"")
+    """A ticket needs a session (B21a): one viewer logs in once per edge, so the login limit isn't spent."""
+    token = _VIEWER_TOKENS.get(id(edge))
+    if token is None:
+        login = _login(edge, _phone(900))
+        assert login.status == 200, login.body[:200]
+        token = _VIEWER_TOKENS[id(edge)] = str(json.loads(login.body)["accessToken"])
+    r = edge.request(
+        "POST", "/v1/live/ticket", headers={**JSON, "Authorization": f"Bearer {token}"}, body=b""
+    )
     assert r.status == 200, r.body[:200]
     ticket: str = json.loads(r.body)["ticket"]
     edge.secrets.add(ticket)

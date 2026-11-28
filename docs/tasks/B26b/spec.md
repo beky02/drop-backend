@@ -18,6 +18,10 @@ Admin create and the drop views follow ADR-020: no `maxDurationS`, and every pha
 - The kinds are stored with the phases (`drops.phases` jsonb; `kind` is never hashed: `hash_0` keeps
   `[[fromS,resetS],…]`), served on `Phase.kind` in `DropDetail` and the WS snapshot; a drop created before B26b
   gets its kinds by the plan's rule (by index from the defaults, or none).
+- **The lobby's phase too** (B21a, 0.13.15): `lobbyFields.phase.kind` is marked B26b and not required. B26b sends
+  it (`app/modules/live/lobby.py` `build_lobby`, `messages.LOBBY_PHASE_FIELDS` gains `kind`), removes the mark and
+  puts `kind` back in `lobbyFields.phase.required` (a drop without kinds can't make it required: say how at the
+  plan).
 - `DropDetail.maxDurationS` and the admin views: always null. `drops.max_duration_s` stays as B26a left it
   (`NOT NULL DEFAULT 10800`, unused): inserts take the default, so no migration is expected.
 - The rule's code `RESET_BELOW_30S` (`errors[].type` `guardrail.reset_below_30s`) renamed for the 10 s minimum, in
