@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from datetime import timedelta
@@ -227,6 +228,18 @@ async def test_b05_bodies_match_contract(api: ApiRig, contract: dict[str, Any]) 
     breaker = await api.consented_session("251911000302")
     await c.post("/v1/me/break", json={"duration": "24h"}, headers=api.write_headers(breaker))
     check(contract, "POST", reg, await join(breaker, free), seen)  # 409 ON_BREAK + breakUntil
+    unticked = await api.consented_session("251911000304", acknowledged=False)  # B20b
+    check(contract, "POST", reg, await join(unticked, free), seen)  # 409 ENTRY_FEE_ACK_REQUIRED
+    ticked = await c.post(
+        f"/v1/drops/{free}/registrations",
+        headers=api.write_headers(unticked),
+        json={"acknowledgeNonRefundable": True},
+    )
+    assert ticked.status_code == 201, ticked.text
+    check(contract, "POST", reg, ticked, seen)  # 201 with the tick
+    me = await c.get("/v1/me", headers=api.bearer(unticked))
+    assert me.json()["entryFeeAcknowledged"] is True
+    check(contract, "GET", "/me", me, seen)
     check(contract, "DELETE", reg, await c.delete(f"/v1/drops/{free}/registrations"), seen)  # 401
     check(contract, "DELETE", reg, await leave(unconsented, free), seen)  # 403 CONSENT_REQUIRED
     no_key = await c.delete(f"/v1/drops/{free}/registrations", headers=api.bearer(session))
@@ -274,6 +287,7 @@ async def test_b05_bodies_match_contract(api: ApiRig, contract: dict[str, Any]) 
         f"POST {reg} 409 INSUFFICIENT_FUNDS",
         f"POST {reg} 409 JOIN_CLOSED",
         f"POST {reg} 409 ON_BREAK",
+        f"POST {reg} 409 ENTRY_FEE_ACK_REQUIRED",
         f"POST {reg} 403 CONSENT_REQUIRED",
         f"POST {reg} 403 FORBIDDEN",
         f"DELETE {reg} 409 CANNOT_LEAVE_PAID",
@@ -320,6 +334,37 @@ async def test_admin_create_body_matches_contract(api: ApiRig, contract: dict[st
     for body in bodies:
         allowed = validator.is_valid(body)
         resp = await api.client.post("/v1/admin/drops", json=body, headers=api.admin_headers())
+        refused = resp.status_code == 422 and resp.json()["code"] == "VALIDATION"
+        assert allowed != refused, f"{body!r}: contract allows={allowed}, got {resp.status_code} {resp.text}"
+
+
+async def test_join_body_matches_contract(api: ApiRig, contract: dict[str, Any]) -> None:
+    """B20b (contract-keeper n4): the join's optional body as the contract has it is what the server takes. A
+    free drop, so an allowed body joins (201, then 200) and a refused one is 422 `VALIDATION`."""
+    session = await api.consented_session(acknowledged=False)
+    free = await api.scheduled_drop(entry_fee_santim=0)
+    bodies: list[Any] = [
+        {"acknowledgeNonRefundable": True},
+        {},
+        {"acknowledgeNonRefundable": False},
+        {"acknowledgeNonRefundable": "true"},
+        {"acknowledgeNonRefundable": 1},
+        {"acknowledgeNonRefundable": None},
+        {"acknowledgeNonRefundable": True, "extra": True},
+        {"acknowledge_non_refundable": True},
+        None,
+        True,
+        [],
+        "true",
+    ]
+    validator = _validator(contract, _request_schema(contract, "POST", "/drops/{dropId}/registrations"))
+    for body in bodies:
+        allowed = validator.is_valid(body)
+        resp = await api.client.post(
+            f"/v1/drops/{free}/registrations",
+            content=json.dumps(body).encode(),
+            headers={**api.write_headers(session), "Content-Type": "application/json"},
+        )
         refused = resp.status_code == 422 and resp.json()["code"] == "VALIDATION"
         assert allowed != refused, f"{body!r}: contract allows={allowed}, got {resp.status_code} {resp.text}"
 

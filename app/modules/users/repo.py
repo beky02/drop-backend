@@ -8,7 +8,10 @@ from datetime import date, datetime
 from typing import Any, Final
 
 from sqlalchemy import Row, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.shared.db import LOCK_TIMEOUT_SQLSTATE, sqlstate_of
 
 PREFERENCE_COLUMNS: Final = (
     "locale",
@@ -23,11 +26,13 @@ PREFERENCE_COLUMNS: Final = (
 # FOR UPDATE would stall a B05/B06 join or bid of the same user while it holds the drop lock).
 _PROFILE_SQL: Final = text(
     "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
-    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts FROM users WHERE id = :id"
+    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts, "
+    "entry_fee_ack_at IS NOT NULL AS entry_fee_acknowledged FROM users WHERE id = :id"
 )
 _PROFILE_FOR_UPDATE_SQL: Final = text(
     "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
-    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts FROM users WHERE id = :id "
+    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts, "
+    "entry_fee_ack_at IS NOT NULL AS entry_fee_acknowledged FROM users WHERE id = :id "
     "FOR NO KEY UPDATE"
 )
 # NULL = "not sent": every preference column is NOT NULL, and the API refuses null values.
@@ -203,6 +208,39 @@ async def rename_state(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any]:
 async def set_handle(conn: AsyncConnection, user_id: uuid.UUID, handle: str, now: datetime) -> None:
     """B16e: the rename (an IntegrityError on `users_handle_lower_uq` / `users_handle_key`: taken)."""
     await conn.execute(_SET_HANDLE_SQL, {"h": handle, "now": now, "id": user_id})
+
+
+# B20b: the entry-fee tick (0018: set once, guarded). The read takes no lock: a set tick never changes, so a
+# "ticked" answer is final. The write is the join's, under its drop lock, so it never waits for the user's row
+# (a login, consent or preferences write holds it `FOR NO KEY UPDATE`, a rename `FOR UPDATE`): the CTE takes
+# the row `FOR NO KEY UPDATE NOWAIT` (the UPDATE's own lock, a non-key column: foreign-key checks' KEY SHARE
+# never conflicts with it), and a miss is 55P03. A row ticked meanwhile is skipped (no rows), its time kept.
+_ENTRY_FEE_ACK_SQL: Final = text("SELECT entry_fee_ack_at IS NOT NULL AS acked FROM users WHERE id = :id")
+_ACKNOWLEDGE_ENTRY_FEE_SQL: Final = text(
+    "WITH u AS MATERIALIZED (SELECT id FROM users WHERE id = :id AND entry_fee_ack_at IS NULL "
+    "FOR NO KEY UPDATE NOWAIT) "
+    "UPDATE users SET entry_fee_ack_at = :at FROM u WHERE users.id = u.id AND users.entry_fee_ack_at IS NULL"
+)
+
+
+class AckRowBusyError(Exception):
+    """B20b: the user's row is locked by another transaction and the tick's write won't wait for it. The
+    statement failed, so the transaction is aborted."""
+
+
+async def entry_fee_acknowledged(conn: AsyncConnection, user_id: uuid.UUID) -> bool:
+    return bool((await conn.execute(_ENTRY_FEE_ACK_SQL, {"id": user_id})).scalar_one())
+
+
+async def acknowledge_entry_fee(conn: AsyncConnection, user_id: uuid.UUID, at: datetime) -> bool:
+    """True if this set the tick, False if it was already set; `AckRowBusyError` if the row is held."""
+    try:
+        result = await conn.execute(_ACKNOWLEDGE_ENTRY_FEE_SQL, {"id": user_id, "at": at})
+    except DBAPIError as exc:
+        if sqlstate_of(exc) == LOCK_TIMEOUT_SQLSTATE:
+            raise AckRowBusyError from exc
+        raise
+    return result.rowcount == 1
 
 
 async def profile(conn: AsyncConnection, user_id: uuid.UUID, *, for_update: bool = False) -> Row[Any]:

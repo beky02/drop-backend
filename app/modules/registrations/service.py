@@ -23,6 +23,14 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
    `PAID_BIDDING_ENABLED` is off → 409 `FLAG_OFF` (first: the ADR-009 trigger stays the backstop for a flag
    switched after this read), then a closed window → `JOIN_CLOSED`, both without touching the drop lock, so a
    burst of joins that are sure to fail (at 0:00, while paused) never queues on the drop row;
+1d. (B20b) the account's entry-fee tick, unlocked (`users.entry_fee_acknowledged`), still before the drop
+   lock: a set tick never changes (0018's guard), so "ticked" is final; "not yet" can be stale by a concurrent
+   join of the same user to another drop that ticks it, and this join then asks for it once more. Not ticked
+   and no `{acknowledgeNonRefundable: true}`: sure to fail, so it is answered here, as 1c's are, without the
+   drop lock (ledger-money review MINOR): `limits.assert_can_play` at the peek's clock (409 `EXCLUDED`, then
+   `ON_BREAK`: they come first), then 409 `ENTRY_FEE_ACK_REQUIRED`, a free entry's too (plan D2). The answer
+   is as of the peek: a drop closed or paused since gets the tick's 409, not `JOIN_CLOSED` (both write
+   nothing, and the ticked retry then meets the close);
 2. `drops.lock_for_registration`: **`FOR SHARE` before the start time, `FOR UPDATE` from it**
    (`core.schedule.join_exclusive`, B20a D1). A new `FOR SHARE` is granted ahead of a waiting `FOR UPDATE`, so
    share-locking live joins could keep the bids, the close and the start waiting for as long as they kept
@@ -37,6 +45,9 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
 5. `limits.assert_can_play`: 409 `EXCLUDED`, then `ON_BREAK` + `breakUntil`. No lock on `user_limits`
    (B04 decision 4);
 6. `INSERT … ON CONFLICT DO NOTHING RETURNING registered_at`; an existing row (a race with 1b) → as 1b;
+6b. (B20b) not ticked: record the tick with this registration, at its `registered_at`
+   (`users.acknowledge_entry_fee`: the user's row `FOR NO KEY UPDATE NOWAIT`, once per account). It rolls back
+   with any later refusal (plan D3), so only a join that registers records it;
 7. fee > 0: `wallet.spend(ENTRY_FEE_DEBIT, REGISTRATION, drop_id, "entry:<drop_id>")` (wallet lock, then the
    spend counters: entry fees count toward the limits) and link the entry. Shared: the wallet wait is a true
    50 ms (B09c, `JOIN_WALLET_WAIT_MS`), in a savepoint, then 503 + Retry-After. Exclusive (or LIVE under a
@@ -44,11 +55,14 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
    rolls back on any error);
 8. outbox `registered` with the drop's `last_seq` and the ACTIVE count; store 201.
 
-**A join holding the drop `FOR UPDATE` never waits for anything else.** A busy wallet or user row rolls the
+**A join holding the drop `FOR UPDATE` never waits for anything else.** A busy wallet or user row (B20a's
+`FOR KEY SHARE`, or B20b's tick, held by the user's own login, consent, preferences or rename) rolls the
 whole try back, so the drop is free during the pause, then it is tried again after 20 ms and 50 ms (the bid
 path's `BID_WALLET_RETRY_PAUSES_MS`, B09c), each retry first taking a hit of the per-user join limit
 (`may_retry`, B09l), then 503 + Retry-After with nothing charged or stored. A shared join's busy wallet is
 that 503 at once (B09c); its INSERT may wait for the user's rename, which holds no drop a join needs (B16e).
+Its tick never waits for the user's row either (NOWAIT, B20b plan D8): a busy row there is retried the same
+way.
 
 No audit row: the global audit lock would serialise every join; the ledger entry and the registration are the
 record.
@@ -74,6 +88,7 @@ from app.modules.drops.interface import DropForJoin, get_public, lock_for_regist
 from app.modules.flags.interface import FlagKey, is_enabled
 from app.modules.limits.interface import assert_can_play
 from app.modules.registrations import repo
+from app.modules.users.interface import AckRowBusyError, acknowledge_entry_fee, entry_fee_acknowledged
 from app.modules.wallet.interface import LedgerType, RefType, WalletBusyError, get_balance, spend
 from app.shared.db import db_now_ms, tx
 from app.shared.errors import ErrorCode, ProblemError
@@ -95,6 +110,8 @@ BUSY: Final = "busy, retry shortly"
 # B09l: the 503 of a join while another join of the same user to the same drop holds the gate
 JOIN_IN_PROGRESS: Final = "another join to this drop is in progress, retry shortly"
 REFUNDED: Final = "REFUNDED"
+# B20b: the 409 until the account has acknowledged once (ADR-019 §2, ADR-003's amendment)
+ACK_REQUIRED: Final = "acknowledge once that entry fees aren't refunded ({acknowledgeNonRefundable: true})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,16 +179,17 @@ async def join(
     key: str,
     req_hash: bytes,
     *,
+    acknowledge: bool = False,
     may_retry: RetryGate | None,
 ) -> StoredResponse:
-    """Join the drop: at most 3 tries, each its own transaction (module docstring). `may_retry` (B09l's rule
-    for bids): asked after a busy try, before the pause, outside any transaction; False → the busy 503 at
-    once. It has no default, so a new caller can't leave the count out by accident; None retries uncounted
-    (tests)."""
+    """Join the drop: at most 3 tries, each its own transaction (module docstring). `acknowledge` (B20b):
+    the join carries `{acknowledgeNonRefundable: true}`. `may_retry` (B09l's rule for bids): asked after a
+    busy try, before the pause, outside any transaction; False → the busy 503 at once. It has no default, so a
+    new caller can't leave the count out by accident; None retries uncounted (tests)."""
     for pause_ms in (*JOIN_RETRY_PAUSES_MS, None):
         try:
             async with tx(engine) as conn:
-                return await _join_once(conn, user_id, drop_id, key, req_hash)
+                return await _join_once(conn, user_id, drop_id, key, req_hash, acknowledge=acknowledge)
         except _Busy:
             if pause_ms is None or (may_retry is not None and not await may_retry()):
                 raise ProblemError(ErrorCode.INTERNAL, 503, BUSY, retry_after=1) from None
@@ -180,7 +198,13 @@ async def join(
 
 
 async def _join_once(
-    conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, key: str, req_hash: bytes
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    drop_id: uuid.UUID,
+    key: str,
+    req_hash: bytes,
+    *,
+    acknowledge: bool,
 ) -> StoredResponse:
     if not await repo.try_lock_join(conn, drop_id, user_id):  # B09l: one join of a user to a drop at a time
         raise ProblemError(ErrorCode.INTERNAL, 503, JOIN_IN_PROGRESS, retry_after=1)
@@ -196,6 +220,10 @@ async def _join_once(
         raise ProblemError(ErrorCode.FLAG_OFF, 409, "paid entry is switched off")
     if not _is_open(peek.status, peek.registration_opens_at, peek.deadline_at, peek.now):
         raise _closed(peek.status, peek.registration_opens_at, peek.now)
+    ticked = await entry_fee_acknowledged(conn, user_id)  # B20b: unlocked, before the drop lock (1d)
+    if not ticked and not acknowledge:  # sure to fail: never queues on the drop row (1d)
+        await assert_can_play(conn, user_id, peek.now)  # EXCLUDED / ON_BREAK come first (ADR-019 §2)
+        raise ProblemError(ErrorCode.ENTRY_FEE_ACK_REQUIRED, 409, ACK_REQUIRED)
     exclusive = join_exclusive(peek.status, to_ms(peek.start_at), to_ms(peek.now))
     drop = await lock_for_registration(conn, drop_id, exclusive=exclusive)
     # A join that peeked before the start time and got its share lock after the start committed holds a LIVE
@@ -213,6 +241,8 @@ async def _join_once(
         if row is None:  # the conflicting row was left (deleted) between the INSERT and this read
             raise ProblemError(ErrorCode.INTERNAL, 503, BUSY, retry_after=1)
         return await _already_joined(conn, user_id, drop_id, row, key, req_hash)
+    if not ticked:  # B20b (6b): with the registration, at its time; rolled back by any later refusal
+        await _record_tick(conn, user_id, registered_at)
 
     fee = drop.entry_fee_santim
     if fee > 0:
@@ -223,6 +253,16 @@ async def _join_once(
     body = _join_result(drop_id, fee, balance, registered_at)
     await store(conn, user_id, key, req_hash, 201, body)
     return StoredResponse(201, body)
+
+
+async def _record_tick(conn: AsyncConnection, user_id: uuid.UUID, at: datetime) -> None:
+    """B20b: the account's one-time tick. Never waits for the user's row (the try holds the drop): a busy row
+    is `_Busy`, so the try rolls back and is tried again (plan D8). A tick set meanwhile by a join of the same
+    user to another drop is kept as it is (the first time wins)."""
+    try:
+        await acknowledge_entry_fee(conn, user_id, at)
+    except AckRowBusyError:
+        raise _Busy from None
 
 
 async def _decision_time(

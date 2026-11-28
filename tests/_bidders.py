@@ -111,8 +111,10 @@ async def make_bidders(
     entry_fee_santim: int = 0,
     prefix: str = "Bidder",
     show_masked_phone: bool = False,
+    acknowledged: bool = True,
 ) -> list[Bidder]:
-    """`n` consented users with a session and a token; funded and registered (and paid) if asked."""
+    """`n` consented users with a session and a token; funded and registered (and paid) if asked; with the
+    entry-fee tick (B20b) unless `acknowledged=False`."""
     out: list[Bidder] = []
     async with tx(engine) as conn:
         now = await db_now_ms(conn)
@@ -122,8 +124,8 @@ async def make_bidders(
             await conn.execute(
                 text(
                     "INSERT INTO users (id, telebirr_open_id, msisdn, display_name, handle, kyc_level, dob, "
-                    "consent_version, consent_at, show_masked_phone) VALUES (:id, :oid, :m, :name, :h, 2, "
-                    "DATE '1990-01-01', :cv, :now, :mask)"
+                    "consent_version, consent_at, show_masked_phone, entry_fee_ack_at) VALUES (:id, :oid, "
+                    ":m, :name, :h, 2, DATE '1990-01-01', :cv, :now, :mask, :ack)"
                 ),
                 {
                     "id": user_id,
@@ -134,6 +136,7 @@ async def make_bidders(
                     "cv": settings.consent_version,
                     "now": now,
                     "mask": show_masked_phone,
+                    "ack": now if acknowledged else None,
                 },
             )
             await conn.execute(
@@ -247,7 +250,7 @@ _SNAPSHOT_SQL: dict[str, str] = {
     "drops": "SELECT coalesce(sum(last_seq), 0) || ':' || coalesce(sum(version), 0) FROM drops",
     "sessions": "SELECT count(*) FROM auth_sessions",
     "refresh_used": "SELECT count(*) FROM refresh_tokens WHERE used_at IS NOT NULL",
-    "users": "SELECT count(*) FROM users",
+    "users": "SELECT count(*) || ':' || count(entry_fee_ack_at) FROM users",  # B20b: a stray tick shows
     "audit": "SELECT count(*) FROM audit_log",
 }
 

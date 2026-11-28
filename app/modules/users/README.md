@@ -1,7 +1,7 @@
 # modules/users
 
 Owns `users`, **including the preference columns** (plan D4: `modules/preferences` is folded in here).
-**Task:** B04, B16, B16c, B16d, B16e · **Status:** done. Import `app.modules.users.interface` only.
+**Task:** B04, B16, B16c, B16d, B16e, B20b · **Status:** done. Import `app.modules.users.interface` only.
 
 - `upsert_from_telebirr(conn, identity, now)`. It is keyed on `telebirr_open_id`, and it refuses **before writing anything**:
   - 401 `UNAUTHENTICATED`: the MSISDN isn't an Ethiopian mobile number. It is stored E.164 via `core.phone.normalize_msisdn`.
@@ -13,7 +13,7 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
 
 | Route | Gate | What |
 |---|---|---|
-| `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` (`freeTokens` is always 0 since B18a), in one REPEATABLE READ snapshot |
+| `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` (`freeTokens` is always 0 since B18a) + `entryFeeAcknowledged` (B20b), in one REPEATABLE READ snapshot |
 | `POST /me/consent` | session | `version` must equal `CONSENT_VERSION` (else 422). Writes `consent_version`/`consent_at`. Audited once per version. 204 |
 | `PATCH /me/preferences` | consent | Subset update (strict types, no nulls, ≥ 1 field). `showMaskedPhone` changes are audited (TDD §8.2 "consent logged") |
 | `PATCH /me/handle` | consent | B16e, the rename (`rename.py`, below): O13's rule, once per 30 days, never while in a LIVE or PAUSED drop → 200 `{handle, handleChangeableAt}`. Audited `user.handle_changed` (the new and the old handle) |
@@ -117,3 +117,15 @@ The re-read in 5 is final because every ACTIVE registration is made by an INSERT
 takes KEY SHARE on the user's row and so waits for the rename's `FOR UPDATE` (concurrency review NIT 7). A
 change that makes ACTIVE registrations another way (an `UPDATE registrations SET drop_id`, say, for V2's
 "postpone keeps entries") must lock the user's row too, or the rename must read again under another lock.
+
+**B20b** (migration 0018): the entry-fee tick, `users.entry_fee_ack_at`, set once by the join that recorded it, at
+its time; `users_entry_fee_ack_guard` refuses any change once set (never NULL again, never another time).
+`entry_fee_acknowledged(conn, user_id)`: an unlocked read (True is final). `acknowledge_entry_fee(conn, user_id,
+at)`: the join's write, under its drop lock, so it never waits for the user's row: one statement, the row `FOR NO
+KEY UPDATE NOWAIT` (the UPDATE's own lock: foreign-key checks' KEY SHARE never conflicts with it) then the UPDATE
+`WHERE entry_fee_ack_at IS NULL`; a held row (a login, consent or preferences write, support's session revoke
+while it waits for the audit lock, a rename) raises `AckRowBusyError`, and the join retries
+(`modules/registrations`). Shown as `Me.entryFeeAcknowledged`. **The tick is the first commit's time, not the
+earliest join's:** when two first joins of one user race, the one that commits its tick first sets it, so the
+tick can be later than the other's `registered_at` (both registrations are ticked joins; no invariant may assume
+"tick ≤ every registration since 0018").
