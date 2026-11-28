@@ -40,7 +40,8 @@ def alembic_config(url: str | None = None) -> Config:
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "migrations"))
     if url is not None:
-        cfg.set_main_option("sqlalchemy.url", url)
+        # ConfigParser interpolates `%`: escaped, so an encoded password is kept and never quoted in an error
+        cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
     return cfg
 
 

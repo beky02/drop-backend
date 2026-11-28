@@ -194,7 +194,8 @@ async def _main() -> int:
         summary = await seed_drop(engine, env=settings.drop_env, minutes=args.minutes)
     except ProblemError as exc:  # LIMIT_REACHED_* from the seed users' spend limits: nothing was written
         print(
-            f"seed-drop stopped: {exc.code}; nothing was written (try tomorrow, or a fresh database)",
+            f"seed-drop stopped: {exc.code}; no drops were written; PAID_BIDDING_ENABLED is ON "
+            "(try tomorrow, or a fresh database)",
             file=sys.stderr,
         )
         return 1
