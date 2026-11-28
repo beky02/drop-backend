@@ -31,7 +31,8 @@ info:
       `POST /auth/signup`, `POST /live/ticket`, `POST /admin/users/search` and webhooks) requires
       the `Idempotency-Key` header: a UUID in the standard hyphenated form (v4 from the client). Missing or
       malformed → 422 `VALIDATION`.
-    - Errors use `application/problem+json` with a stable `code` (see `ErrorCode`).
+    - Errors use `application/problem+json` with a stable `code` (see `ErrorCode`). The one exception is the
+      share page's own 404, an HTML page (`GET /share/{code}`: a page people open, not an API answer).
     - Request bodies are exact: unknown fields, `null` values and wrong JSON types (e.g. `"100"` for an
       integer, `1` for a boolean, `1.0` for an integer) are refused with 422 `VALIDATION`. Integers are sent
       without a fraction. Field names are camelCase only. On every operation that takes a JSON body, except the
@@ -140,11 +141,13 @@ info:
       also a signed one for another merchant or over the size limit; a signed payment or refund notify for this
       merchant within the size limit is never limited), `POST /live/ticket` (per user; without a session,
       per client IP), `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
-      `/public/*` and `GET /winners`, per client address). Values are server settings and may change without a contract bump.
+      `/public/*` and `GET /winners`, per client address) and the share page (`https://<shareHost>/d/<code>`, per
+      client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except the 200s of anonymous `GET /drops`, `GET /drops/{dropId}`
       and `GET /drops/by-code/{code}` (requests without an Authorization header), and the 200s and 304s of
-      `GET /config` (`public, max-age=60` with an ETag and `Vary: Origin`). Their errors (a 404 included) are
-      `no-store` too. The drop reads also send `Vary: Authorization, Origin`: with a token they carry the per-user
+      `GET /config` (`public, max-age=60` with an ETag and `Vary: Origin`), and the share page's 200s and 302s
+      through the share host (`GET /share/{code}`: `public, max-age=60`, `Vary: User-Agent`). Their errors (a 404
+      included) are `no-store` too. The drop reads also send `Vary: Authorization, Origin`: with a token they carry the per-user
       `isRegistered`, and a CORS answer names the origin it was for.
     - A problem's `detail` never holds a phone number, a code or a token, and no response echoes one back.
     - Admin endpoints (`/admin/*`) use `adminBearer`: an ES256 JWT issued by the admin identity proxy (VPN or IP
@@ -186,6 +189,10 @@ tags:
   - name: live
   - name: support
   - name: public
+  - name: share
+    description: >-
+      The share page (B23e): opened in a browser or by a link-preview crawler through the share host, never called
+      by the app, and HTML, not JSON. A client's own coverage of user-facing operations leaves this tag out.
   - name: webhooks
   - name: admin
 
@@ -1105,7 +1112,7 @@ paths:
   /drops/by-code/{code}:
     get:
       tags: [drops]
-      summary: The drop a code names (links, the share page, typing a code)
+      summary: The drop a code names (links into the app, typing a code)
       description: >-
         `code` is the drop's `code` (`DR-` and 5 Crockford base32 characters), case-insensitive, with or without
         `DR-` (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9` and `DR7K2Q9` name the same drop); Crockford's look-alikes are read
@@ -1561,7 +1568,8 @@ paths:
                       https only: an https page that opens the drop in the mini-app (the share page,
                       `https://<links.shareHost>/d/<code>`; it may hand over to telebirr's deep link itself). If
                       telebirr's own scheme is ever needed here, it is named in this description first (request
-                      013).
+                      013). Staging and production serve exactly that; a development server's
+                      `SHARE_URL_TEMPLATE` is its own setting (its default is the share page, https).
                   text: { type: string, deprecated: true, description: Deprecated (0.13.0); the app writes its own copy }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
@@ -2001,7 +2009,7 @@ paths:
         description: Any string; one that isn't a code is 404 (the server reads at most 12 characters as one)
         schema: { type: string }
     get:
-      tags: [public]
+      tags: [share]
       summary: The share page (B23e), opened as https://<links.shareHost>/d/<code>
       description: >-
         Not for the app to call. A share link, `https://<GET /config links.shareHost>/d/<code>`, opens this page:
@@ -2016,10 +2024,13 @@ paths:
         winner; once CANCELLED (or POSTPONED), "cancelled" (or "postponed"). **Everyone else** gets 302 to
         `https://<links.webHost>/drop?code=<code>`, with the code in its canonical spelling, and no database read:
         the app shows a code nothing is published under as it shows a typed one. `code` is read as
-        `GET /drops/by-code/{code}` reads it; anything else is 404, also without a database read. Through the share
-        host, 200 and 302 are `Cache-Control: public, max-age=60` (the ingress's: each answer is the same for
-        everyone of its kind) and anything else `no-store`. Every answer carries `Vary: User-Agent` and a
-        `Content-Security-Policy` that allows nothing to load or run. HEAD answers as GET, without the body
+        `GET /drops/by-code/{code}` reads it; anything else is 404 (HTML), also without a database read. The share
+        host answers a path that isn't code-shaped (`/d/` then `DR-`, `DR` or nothing and 5 letters or digits)
+        itself, as problem+json like the ingress's other own answers (404; 400 for a refused spelling, 403 for a
+        method other than GET or HEAD). Through the share host, 200 and 302 are `Cache-Control: public,
+        max-age=60` (the ingress's: each answer is the same for everyone of its kind) and anything else
+        `no-store`. Every HTML answer (200, 302, 404) carries `Vary: User-Agent` and a `Content-Security-Policy`
+        that allows nothing to load or run. HEAD answers as GET, without the body
         (`HEAD /share/{code}`). Crawler reads share a per-process cap: over it, 503 at once.
       security: []
       responses:
@@ -2039,15 +2050,16 @@ paths:
               schema: { type: string }
         "404":
           description: >-
-            Not a code; for a link-preview crawler, also no published drop has this code (a DRAFT looks the same).
-            An HTML page that links to the app, never cached
+            The API's: not a code; for a link-preview crawler, also no published drop has this code (a DRAFT looks
+            the same). An HTML page that links to the app, never cached. (The share host's own 404, for a path that
+            isn't code-shaped, is problem+json.)
           content:
             text/html:
               schema: { type: string }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Busy" }
     head:
-      tags: [public]
+      tags: [share]
       summary: The share page's answer without its body (some link unfurlers ask with HEAD first)
       description: As `GET /share/{code}`, the same status and headers, with no body.
       security: []

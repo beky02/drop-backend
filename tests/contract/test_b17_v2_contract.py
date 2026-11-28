@@ -221,7 +221,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C36": [  # built by B23e (0.13.14): the share page, and the share url's https pattern
         _here(_op(SHARE, "get", "responses", "200", "content", "application/json", "schema")),
         _here(_op("/share/{code}", "get")),
-        _here(_prop("Config", "links")),
+        _here(_prop("Config", "links", "shareHost")),  # its x-pending is gone: test_no_b23e_mark_left
     ],
     "C37": [
         _new(_prop("Me", f), t)

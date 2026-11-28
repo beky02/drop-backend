@@ -18,14 +18,15 @@ SHARE_PAGE = "/share/{code}"
 CRAWLER = {"User-Agent": "facebookexternalhit/1.1"}
 
 
-def _declared(contract: dict[str, Any], status: int) -> dict[str, Any]:
-    response: dict[str, Any] = contract["paths"][SHARE_PAGE]["get"]["responses"][str(status)]
+def _declared(contract: dict[str, Any], status: int, method: str = "get") -> dict[str, Any]:
+    response: dict[str, Any] = contract["paths"][SHARE_PAGE][method]["responses"][str(status)]
     return response
 
 
 def test_the_share_page_is_html_and_public(contract: dict[str, Any]) -> None:
-    op = contract["paths"][SHARE_PAGE]["get"]
-    assert op["security"] == []
+    for method in ("get", "head"):
+        op = contract["paths"][SHARE_PAGE][method]
+        assert (op["security"], op["tags"]) == ([], ["share"])  # a tag of its own: not the app's to call
     for status in (200, 302, 404):
         assert set(_declared(contract, status)["content"]) == {"text/html"}
     location = _declared(contract, 302)["headers"]["Location"]["schema"]
@@ -60,6 +61,18 @@ async def test_b23e_answers_match_contract(api: ApiRig, contract: dict[str, Any]
             pattern = declared["headers"]["Location"]["schema"]["pattern"]
             assert re.match(pattern, resp.headers["location"]), resp.headers["location"]
 
+    heads = [
+        await c.head(f"/v1/share/{code}", headers=CRAWLER),
+        await c.head(f"/v1/share/{code}", follow_redirects=False),
+        await c.head("/v1/share/not-a-code"),
+    ]
+    for resp in heads:  # HEAD (some unfurlers ask with it first): the statuses declared, no body
+        declared = _declared(contract, resp.status_code, "head")
+        assert resp.content == b"", resp.content[:100]
+        seen.add(f"HEAD {SHARE_PAGE} {resp.status_code}")
+        if resp.status_code == 302:
+            assert re.match(declared["headers"]["Location"]["schema"]["pattern"], resp.headers["location"])
+
     app = getattr(c, "_transport").app  # noqa: B009 - the in-process app behind the test client
     async with AsyncExitStack() as held:  # the crawler reads' cap, made by the first crawler read above
         for _ in range(api.settings.public_log_max_in_flight):
@@ -73,4 +86,7 @@ async def test_b23e_answers_match_contract(api: ApiRig, contract: dict[str, Any]
         f"GET {SHARE_PAGE} 404",
         f"GET {SHARE_PAGE} 503",
         f"GET {SHARE_PAGE} 503 INTERNAL",
+        f"HEAD {SHARE_PAGE} 200",
+        f"HEAD {SHARE_PAGE} 302",
+        f"HEAD {SHARE_PAGE} 404",
     }
