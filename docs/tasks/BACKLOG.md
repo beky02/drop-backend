@@ -175,7 +175,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   (the inbox's files, the new `tests/concurrency/test_inbox_races.py` and six reached files), run on battery, so no
   timing was judged; `make openapi` drift OK; merged `6cd6c49`; `make gate` owed (§3), no perf path. No
   BLOCKER or MAJOR open. Left: security NIT 2 (§4 B12a), NIT 5 (accepted: one UUID in two letter cases is one id),
-  NIT 7 (§4 B12b), NITs 9 and 10 (§4 B22c; NIT 10 is pre-existing)
+  NIT 7 (§4 B12b), NITs 9 and 10 (done by B22c, `7aca598`)
 - [ ] **B21c** — reviews: concurrency-clock on `7dbc791`, contract-keeper on the staged merge of `7bbe802`:
   concurrency-clock 0 BLOCKER, 0 MAJOR, 3 MINOR, 5 NIT; contract-keeper 0, 1 MAJOR, 2 MINOR, 5 NIT; ledger-money (in
   the spec's panel) not run (/pm's brief; criterion 1's tests compare every row a bid writes and check the books).
@@ -187,6 +187,15 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `42d7fbc`: slow batch 3 (the six bid files, `test_b09d_flood.py`, `test_bid_vs_closer.py`) 97 passed; on `2ecf4c8`
   `make check` 3,950 passed. Merged `e1ad723`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open. Left:
   concurrency NIT 2 (§4 No task yet), NIT 4 (§3, the owed full `make verify`)
+- [ ] **B22c** — reviews on `fd86e99`: contract-keeper 0 BLOCKER, 1 MAJOR, 3 MINOR, 3 NIT; security-privacy 0, 0,
+  2 MINOR, 6 NIT; concurrency-clock 0, 0, 1 MINOR, 4 NIT; ledger-money not on the panel (plan §5: no money path).
+  Fix `4d7a04b`: contract MAJOR 1 (a late joiner gets no SMS and no DROP_STARTING, now in the contract and
+  CHANGELOG), MINORs 2–4, NITs 5–7; security MINOR 1 (inbox nudges to ACTIVE accounts only), MINOR 2's premise
+  (plan D5 corrected), NITs 3, 4, 5, 7; concurrency MINOR 1 (each drop's fan-out isolated), NIT 2 (the window
+  checked on the in-transaction row). In behaviour: a suspended or closed account gets no DROP_STARTING or OUTBID.
+  No reviewer re-read the fix. `make check` 3,950 and the four changed slow files 75 passed on `0fddf20`; merged
+  `7aca598`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open. Left: security MINOR 2 and concurrency
+  NIT 3 = security NIT 6 (§4 B20c), concurrency NIT 4 (§3), NIT 5 (§4 B20c)
 
 ## 2. Waiting on someone outside this repo
 
@@ -364,6 +373,17 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     B21c row becomes B21e.
   - Deploy: the API alone (no migration).
   - Told by /pm, 29 Nov 2026 — B21c report §6, CHANGELOG 0.13.20 — before V5's "Still checking" ships (M2)
+- [ ] drop-frontend syncs contract 0.13.21 (B22c, merged `7aca598`, after B21c's 0.13.20). Additive:
+  - DROP_STARTING is written: one per player registered at the T−15 fan-out (about 5 s late; after a worker restart
+    up to 10 min before, never later), `params {startAt}`. Write the time from it. It follows no switch. None for a
+    later joiner, a player on a break or excluded, or a suspended or closed account.
+  - One reminder, the SMS at T−15, only with `smsReminders` on. Show "We'll text you 15 minutes before" only while
+    it is on and `startAt` is more than 15 min away. No 1-minute reminder (push and the chips: phase 2).
+  - No OUTBID, reminder or DROP_STARTING on a break or an exclusion; back from a break, the next OUTBID only.
+  - Marks table: the `Notification.type` DROP_STARTING row (B22c) goes; no B22c mark is left. No request answered.
+  - Deploy: any order; a 0.13.20 worker writes no DROP_STARTING.
+  - Told by /pm, 29 Nov 2026 — B22c report §6, CHANGELOG 0.13.21 — before the bell shows DROP_STARTING or the join
+    screen promises the SMS (assumed)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -488,7 +508,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   NOWAIT under the drop (B20a, B20b)" — B20b report §7, plan §8 conflict 2 — before the demo (assumed). B22a's, the
   owner's (optional): the PRD's notice table (Outbid as a push; Joined and Limit near in-app) against the
   contract's eight `Notification.type` values. B22a followed the contract (plan §4 conflict 3, TDD v1.2 §0) —
-  before the demo (assumed)
+  before the demo (assumed). B22c's, the owner's: PRD §5.4's reminder rows (15 min push + SMS "opt-in", 1 min push,
+  "Top up now" in the copy) and its join line "We'll remind you 15 min and 1 min before" against O21 and D1–D3 as
+  built (one SMS at T−15 following `smsReminders`, no 1-minute push, "Open DROP to be ready"; TDD §2.4 updated) —
+  B22c plan §6 C1, C2 — before the demo (assumed)
 - [ ] B16 D1 (how a telebirr login links to a phone account) and D4 (the ETB 1,000 balance cap, and with it B16a's
   sign-up amount `SIGNUP_TEST_CREDIT_SANTIM`, ETB 1,000 = the cap by default): the owner's call — plan O11, P4, B16a
   report Follow-ups — after the demo (M2); D1 before telebirr login is built (phase 2)
@@ -504,8 +527,9 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   stranger with many networks can still lock a number (O10) or hold it at the per-number ceiling; one behind the
   owner's carrier-NAT address shares the owner's counts; the full fixes (tries counted per network, or a verify
   bound to its request) change O10 or ADR-018 D3 — ADR-018 "As built" 3, B16 report Follow-ups — before real money
-- [ ] The OTP SMS text in Amharic and Afaan Oromo (`app/core/otp.py`), for the owner and drop-frontend to check —
-  B16 report Follow-ups — before a non-English code SMS goes out through B16b
+- [ ] The OTP SMS text in Amharic and Afaan Oromo (`app/core/otp.py`), and B22c's 15-minute reminder in Amharic
+  (`app/core/notices.py`, plan D3's draft), for the owner and drop-frontend to check — B16 report Follow-ups —
+  before a non-English code SMS goes out through B16b or a non-English reminder SMS
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B16c: `make perf AB=main` on the 6 HTTP perf tests, **owed at the owner's word** (26 Nov 2026): only
   `app/entrypoints/api.py`'s version string changed (0.13.4); nothing under bids, registrations, lifecycle, live or
   `ratelimit.py`. `make gate` ran without it (PERF=0). ~10 min on AC power, alone on the machine; run on `main` with
@@ -583,16 +607,16 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B21d (merged `788b43c`): `make gate` owed at the owner's word (27 Nov 2026: no `make gate` / `make perf` /
   `make verify` for now). Expected "perf: no perf path changed" (`app/modules/invariants`, tests and docs, no
   migration, none of B13b MAJOR 3's bid-transaction files); not counted (`make gate DRY=1` not run). `make gate
-  DIFF=788b43c^1..788b43c` (`c6e974d..788b43c`), or inside the next combined range. Ran instead, on `f8e4aaa`: `make
-  check` 3,862 passed; `test_b15_clock_step.py` + `test_invariants.py` + `test_b23a_winners_api.py` 85 passed; the
+  DIFF=788b43c^1..788b43c` (`c6e974d..788b43c`), or inside the combined range `make gate DIFF=c6e974d..7aca598`. Ran
+  instead, on `f8e4aaa`: `make check` 3,862 passed; `test_b15_clock_step.py` + `test_invariants.py` + `test_b23a_winners_api.py` 85 passed; the
   criterion 1 test red on main's `service.py`. `tests/_db.py` changed (`insert_user`'s counter), so the gate's
   selection is wide: every slow test that imports it. An earlier `make check` (3,858 on `c4f8d9c`, ~21:18–21:20)
   overlapped the owed-run block — the block's row already names it — before the next gate that selects
   `app/modules/invariants`
 - [ ] B20b (merged `a0a77ab`): `make gate` owed at the owner's word (27 Nov 2026; /pm, 28 Nov 2026). `make
   gate DRY=1` on `a3d021d`: 32 changed paths, 154 of 160 slow files, 2,543 of 2,564 slow tests (0018 on `users`,
-  B13d: every module naming it), 19 perf tests (the perf row below). One run covers B21d's row too, and B21g's
-  and B22a's: `make gate DIFF=c6e974d..6cd6c49`, ~30+ min, AC power, `make dev` stopped, alone;
+  B13d: every module naming it), 19 perf tests (the perf row below). One run covers B21d's row too, and B21g's,
+  B22a's, B21c's and B22c's: `make gate DIFF=c6e974d..7aca598`, ~30+ min, AC power, `make dev` stopped, alone;
   B20b alone: `make gate DIFF=a0a77ab^1..a0a77ab`. The helpers tick their accounts by default
   (`consented_session`, `make_bidders`), so the other slow files should keep their joins' meaning; only this run
   shows it. Ran instead: `make check` 3,864 passed on `1aa1c80`; 93 + 201 slow tests (the three failures fixed in
@@ -605,17 +629,17 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   select; `test_gateway_live.py`, `test_gateway_feed.py`, `test_live_ticket_api.py` 45 passed, 1 failed (the engine
   race, §4 No task yet). Not run: `test_b08_responses_match_contract.py`, `tests/ingress/test_ingress.py`,
   `test_config_api.py`, `test_gateway_feed.py`, `test_gateway_live.py`, `test_live_ticket_api.py` (as the gate
-  runs them), `tests/meta/test_b13_gate.py`, `test_gates_catch_violations.py`. One run covers B21d's, B20b's and
-  B22a's gate rows too: `make gate DIFF=c6e974d..6cd6c49`; B21g alone: `make gate DIFF=9fd3bc7^1..9fd3bc7`. A
-  replayed range refuses its perf step, so the A/B below stays its own run, after this gate and never beside it —
-  B21g report §3, §8 — before the demo, as B20b's row
+  runs them), `tests/meta/test_b13_gate.py`, `test_gates_catch_violations.py`. One run covers B21d's, B20b's,
+  B22a's, B21c's and B22c's gate rows too: `make gate DIFF=c6e974d..7aca598`; B21g alone: `make gate
+  DIFF=9fd3bc7^1..9fd3bc7`. A replayed range refuses its perf step, so the A/B below stays its own run, after this
+  gate and never beside it — B21g report §3, §8 — before the demo, as B20b's row
 - [ ] B22a (merged `6cd6c49`): `make gate` owed at the owner's word (27 Nov 2026: only `make check`, the
   migration test and the new test files ran). `make gate DRY=1` on `8b0d060`, before the review fixes and before
   B21g was merged in: 34 changed paths, 144 of 163 slow files, 2,348 of 2,622 slow tests. The reach is wide
   because most rigs call `/v1/me`, whose `MeOut` gained a field, and `app/modules/notifications` names 0019's
   tables. The dry run printed "perf: no perf path changed". Ran instead: `make check` 3,947 passed on `ac053ad`;
-  slow batches of 172 (1 failure, fixed in `4d59503`), 138 and 241, all on battery. One run covers B21d's, B20b's
-  and B21g's gate rows too: `make gate DIFF=c6e974d..6cd6c49`. B22a alone: `make gate DIFF=6cd6c49^1..6cd6c49`.
+  slow batches of 172 (1 failure, fixed in `4d59503`), 138 and 241, all on battery. One run covers B21d's, B20b's,
+  B21g's, B21c's and B22c's too: `make gate DIFF=c6e974d..7aca598`. B22a alone: `make gate DIFF=6cd6c49^1..6cd6c49`.
   Either takes about 30 min or more, on AC power, with `make dev` stopped and nothing else running, before the
   B20b + B21g A/B and never beside B21c's runs. No perf row: the OUTBID pass reads `drops`, `bids` and
   `registrations` without locks every 5 s beside a running drop. That this is harmless is reasoned, not measured
@@ -623,7 +647,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B21c (merged `e1ad723`): `make gate` and `make perf AB=main` owed at the owner's word (27 Nov 2026: no `make
   gate` / `make perf` / `make verify` for now). `make gate DRY=1` on `7bbe802`: 18 changed paths, 81 of 165 slow
   files, 1,181 of 2,640 slow tests, 19 perf tests. Gate: `make gate DIFF=e1ad723^1..e1ad723`, or inside the combined
-  range `make gate DIFF=c6e974d..e1ad723`, which covers B21d's, B20b's, B21g's and B22a's gate rows too. Perf,
+  range `make gate DIFF=c6e974d..7aca598`, which covers B21d's, B20b's, B21g's, B22a's and B22c's rows too. Perf,
   required (the bid path, B13; spec criterion 3): the 19 perf tests; quote `test_bid_tx_p95_under_5ms_at_200_per_s`
   and `test_bid_http_p95_reported`, within the noise of main (`test_bid_perf.py`'s bids now carry production's 3 s
   ceiling, so the A/B times the bounded path). Either the B20b + B21g row's `make perf AB=788b43c` run on main after
@@ -631,6 +655,14 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   3,950 passed on `2ecf4c8`; the bid slow files 97 passed on `42d7fbc` (load 4–11: no timing judged). AC power, `make
   dev` stopped, alone, after the gate rows above and never beside them — B21c report §3, §5 — before the demo
   (assumed, as B20b's)
+- [ ] B22c (merged `7aca598`): `make gate` owed at the owner's word (`make check` and the changed test files
+  only). `make gate DRY=1` on `4d7a04b`: 17 changed paths, 35 of 164 slow files, 299 of 2,642 slow tests (the
+  notifications and inbox files, `tests/concurrency/test_inbox_races.py`, `test_claim_concurrency.py`, the contract
+  files reaching `notifications.interface`), "perf: no perf path changed" (`app/modules/limits` not edited). Ran
+  instead: `make check`, `test_reminders.py`, `test_inbox_notices.py`, `test_inbox_api.py`, `test_notifications.py`
+  (report §3). B22c alone: `make gate DIFF=7aca598^1..7aca598`, or inside the combined range `make gate
+  DIFF=c6e974d..7aca598`; AC power, `make dev` stopped, never beside a perf run — B22c report §3 — before the demo,
+  as B22a's row
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -693,6 +725,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   500 ms; its 33 ms seen predates B20a; 42–72 ms alone after it, 818 ms under load ~50, report §2):
   `DROP_MEASURE_DEADLINES=1` at the owed full `make verify` (B18's row), then `python -m tools.timing_scan
   --measured` — concurrency-clock MINOR 4 — with that verify, before the demo
+- [ ] B22c, B13a: re-measure `tests/integration/test_reminders.py::test_reminders_on_the_db_clock` (moved from the
+  1-minute to the 15-minute window; its `timed_in_verify.py` entry keeps B10's 50.6 ms worst, not re-measured):
+  `DROP_MEASURE_DEADLINES=1` at the owed full `make verify` (B18's row), then `python -m tools.timing_scan
+  --measured` — concurrency-clock NIT 4 — with that verify, before the demo
 - [ ] B27: `make dev` (`tools/dev.sh`) by hand with `TELEBIRR_PRIVATE_KEY_PATH=` in `.env` (criterion 1's last
   clause: the preflight it runs was checked, the script itself not), the owner, once, on their own `.env` — B27
   report "Gates not run" — before drop-frontend's real-backend e2e relies on it (assumed; the report names no point)
@@ -790,6 +826,18 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   is off takes no entry fee, bid or top-up, whatever the flag rows say and whichever changed first; a check at
   startup alone or at the flag switch alone doesn't hold it (B20c's plan picks the mechanism); tests for both orders
   — B17 plan D4, ADR-021 Decision 4, B17a security-privacy, plan §5 conflict 13
+- [ ] Nudges and breaks with safer play off: B22c withholds the T−15 reminder (queued and sent), DROP_STARTING and
+  OUTBID from a player on a break or excluded whatever `SAFER_PLAY_ENABLED` says (plan D5). Once B20c stops
+  honouring breaks for joins and bids while it is off, an older break still silences them mid-drop for a player
+  who can bid. Decide whether nudges keep following breaks while it is off (exclusions apply either way, ADR-021
+  §3). If the check changes, read the set once per reminder chunk and pass it to `service.queue` (today
+  `inbox.nudge_recipients` and `queue` each read it; a break between them: DROP_STARTING, no SMS) — B22c
+  security-privacy MINOR 2 (left), plan D5, C3; concurrency-clock NIT 3 / security NIT 6 (accepted) — B20c's plan
+  gate
+- [ ] `restricted_user_ids`' docstring (`app/modules/limits/service.py:323`) and `app/modules/limits/README.md:25`
+  say "free-token grant; B10 marketing"; since B22c it also serves the reminders, DROP_STARTING and OUTBID. Reword
+  both (B22c left them: limits is imported by the bid path) — B22c concurrency-clock NIT 5 — B20c (it changes
+  `app/modules/limits`), or the next task that does
 
 ### B21e
 
@@ -831,19 +879,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `1.0` and `"true"`; review: contract-keeper, security-privacy (the 18+ tick) — B20b's tests (pre-existing, left),
   report §7 — B22b (its scope; it changes `users/schemas.py` for Me; a perf task: `registrations/schemas.py`), or
   the next task that changes either schema first
-
-### B22c
-
-- [ ] The inbox's OUTBID, written every 5 s while a drop runs, reaches a player on a break or excluded, as the
-  T−15 reminder would. Apply the reminders' break and exclusion check to OUTBID, and to DROP_STARTING, when the
-  row is written. This doesn't matter while `SAFER_PLAY_ENABLED` is off (O20) — B22a security-privacy NIT 9
-  (left), report §4 — B22c's plan gate (the same check, read from `app/modules/limits`), or with safer play's
-  return (P5) if B22c leaves it
-- [ ] B10's RESULT_LOST SMS names the winner by their current handle (`app/modules/notifications/service.py`,
-  `_result`, near `:342`). `DropResult.winnerHandle` and B22a's WINNER_ANNOUNCED use the winning bid's handle.
-  The two differ only if the winner renames in the seconds before the worker reads. Use the winning bid's
-  handle, as `inbox.result_rows` does — B22a security-privacy NIT 10 (pre-existing, left), plan D8 — optional:
-  B22c (it changes the reminders in the same file), or the next task that changes `_result`
 
 ### B23b
 
@@ -896,6 +931,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   migration. `Notification.type DROP_POSTPONED`'s `x-unimplemented-values` mark goes. Until then a funding-gate
   POSTPONED drop (refunded and ended) gets no inbox row; its SMS still goes (CHANGELOG 0.13.19) — B22a plan §2,
   D3; B22a contract-keeper MINOR 2, report §7.3 — B25's contract patch
+- [ ] A drop postponed after its T−15 fan-out (it stays SCHEDULED with a new `startAt`) gets no second reminder and
+  no second DROP_STARTING: the fan-out is keyed `notice_fanouts (drop, kind)`, the inbox row `(user, type, ref =
+  drop)`. B25's plan decides how the new start gets its reminder (or says why not), with a test — B22c plan §7 —
+  B25's plan
 
 ### B26b
 
@@ -1117,11 +1156,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   without a session), so S1, S2 and `make chaos` (`tests/chaos/test_chaos.py`, the same viewers) answer 401 since
   B21a: give them sessions (lobby viewers and room players) — B21a report §8, the lead's scope — with the K
   re-measure (§3), before the pilot, and before any §3 load or chaos run
-- [x] **Measured 28 Nov 2026** (`make perf AB=abbbabd`, §3): 5,000 sockets' connect-and-snapshot p50 296 → 5,153 ms,
-  p95 515 → 10,095 ms against main before B21a (fan-out after it unchanged). The connect cost now that every socket
-  is signed in, its first half: batch the admits' session checks into one `live_sessions(pairs)` read per short
-  window (`app/modules/live/sessions.py`) — B21a security-privacy MINOR 3, report §7 risk 3 — **B21g** (merged
-  `9fd3bc7`; its A/B owed, §3)
 - [ ] The connect cost's second half: subscribe `user:<id>` only once a socket holds a ROOM subscription (D1 = A kept
   it out of B21g) — B21a security-privacy MINOR 3, B21g D1 — after the §3 A/B (B20b and B21g), if the connect cost
   still matters: the next task that changes `Hub.admit`, before the pilot
