@@ -28,6 +28,14 @@ _FIND: Final = text(
     "a.response_json "
     "FROM (SELECT 1) AS one LEFT JOIN bid_attempts a ON a.user_id = :u AND a.idempotency_key = :k"
 )
+# B21c: the same row, and the bid's `statement_timeout` for every later statement of its transaction (the time
+# left before the decision ceiling), in this one statement: no round trip of its own. `set_config(…, true)` is
+# `SET LOCAL`: it ends with the transaction. This statement's own timer was armed before it ran.
+_FIND_BOUNDED: Final = text(
+    "SELECT date_trunc('milliseconds', clock_timestamp()) AS now, a.request_hash, a.status_code, "
+    "a.response_json, set_config('statement_timeout', :st, true) AS st "
+    "FROM (SELECT 1) AS one LEFT JOIN bid_attempts a ON a.user_id = :u AND a.idempotency_key = :k"
+)
 _GET: Final = text(
     "SELECT request_hash, status_code, response_json FROM bid_attempts "
     "WHERE user_id = :u AND idempotency_key = :k"
@@ -71,8 +79,18 @@ def _stored(row: Any) -> StoredAttempt | None:
     return StoredAttempt(bytes(row.request_hash), int(row.status_code), body)
 
 
-async def find(conn: AsyncConnection, user_id: uuid.UUID, key: str) -> tuple[datetime, StoredAttempt | None]:
-    row = (await conn.execute(_FIND, {"u": user_id, "k": key})).one()
+async def find(
+    conn: AsyncConnection, user_id: uuid.UUID, key: str, *, statement_timeout_ms: int | None = None
+) -> tuple[datetime, StoredAttempt | None]:
+    """The DB clock and the stored answer for this key. `statement_timeout_ms` (B21c, at least 1): every later
+    statement of the transaction runs at most that long (57014 after); None leaves the timeout as it is."""
+    if statement_timeout_ms is None:
+        row = (await conn.execute(_FIND, {"u": user_id, "k": key})).one()
+    else:
+        if type(statement_timeout_ms) is not int or statement_timeout_ms < 1:
+            raise ValueError("statement_timeout_ms must be a positive int")
+        params = {"u": user_id, "k": key, "st": f"{statement_timeout_ms}ms"}
+        row = (await conn.execute(_FIND_BOUNDED, params)).one()
     return row.now, _stored(row)
 
 

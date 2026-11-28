@@ -7,7 +7,9 @@ one first takes another hit of the per-user cap (`may_retry`, between tries, out
 request hash uses the **concrete** path, so one key sent for two drops is "a different request" (422), never a
 replay of the other. B18a: `useFreeToken` is ignored, so the hash takes it as `false` whatever was sent: true,
 false and absent with one key are one request (and attempts stored before 0.13.2 with `false` still match; one
-stored with `true` matches its body's hash as sent, `sent_hash`).
+stored with `true` matches its body's hash as sent, `sent_hash`). B21c: the decision ceiling starts on the
+handler's first line, so the rate limits' Redis calls count against it (authentication and the body's checks
+run before any handler, and take no lock).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from fastapi.responses import JSONResponse
 from app.modules.auth.interface import ConsentedUserDep
 from app.modules.bids import service
 from app.modules.bids.schemas import BidAcceptedOut, BidIn
+from app.shared.config import settings_of
 from app.shared.db import engine_of
 from app.shared.errors import PROBLEM_MEDIA_TYPE
 from app.shared.idempotency import IdempotencyKey, request_hash
@@ -42,6 +45,7 @@ def _sent(body: BidIn) -> bool | None:
 async def place_bid(
     request: Request, drop_id: DropIdPath, key: IdempotencyKey, body: BidIn, user: ConsentedUserDep
 ) -> JSONResponse:
+    ceiling = service.Ceiling.after_ms(settings_of(request).bid_decision_ceiling_ms)  # B21c: from arrival
     limits = limits_of(request)
     await enforce(request, limits.bid_user, str(user.user_id))
     await enforce(request, limits.bid_drop, f"{user.user_id}:{drop_id}", token=key.lower())
@@ -64,6 +68,8 @@ async def place_bid(
         """B09l: every try of a bid takes the drop, so every retry counts against the per-user cap too."""
         return (await limiter.hit(limits.bid_user, str(user.user_id))).allowed
 
-    result = await service.place_bid(engine_of(request), cmd, defer=after.add_task, may_retry=may_retry)
+    result = await service.place_bid(
+        engine_of(request), cmd, defer=after.add_task, may_retry=may_retry, ceiling=ceiling
+    )
     media = "application/json" if result.status_code < 400 else PROBLEM_MEDIA_TYPE
     return JSONResponse(result.body, status_code=result.status_code, media_type=media, background=after)

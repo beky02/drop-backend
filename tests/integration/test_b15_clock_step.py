@@ -125,7 +125,7 @@ def _cmd(user: uuid.UUID, drop: uuid.UUID, n: int) -> BidCommand:
 
 
 async def _bid(engine: AsyncEngine, user: uuid.UUID, drop: uuid.UUID, n: int) -> dict[str, Any]:
-    response = await place_bid(engine, _cmd(user, drop, n), may_retry=None)
+    response = await place_bid(engine, _cmd(user, drop, n), may_retry=None, ceiling=None)
     assert response.status_code == 201, response.body
     return dict(response.body)
 
@@ -277,9 +277,9 @@ async def test_a_bid_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock: 
             text("SELECT 1 FROM registrations WHERE drop_id = :d AND user_id = :u FOR UPDATE"),
             {"d": drop, "u": a},
         )
-        first = asyncio.create_task(place_bid(clock.engine, _cmd(a, drop, 1), may_retry=None))
+        first = asyncio.create_task(place_bid(clock.engine, _cmd(a, drop, 1), may_retry=None, ceiling=None))
         await _until_waiting(pay, 1, first)
-        second = asyncio.create_task(place_bid(clock.engine, _cmd(b, drop, 1), may_retry=None))
+        second = asyncio.create_task(place_bid(clock.engine, _cmd(b, drop, 1), may_retry=None, ceiling=None))
         await _until_waiting(pay, 2, first, second)
     answers = await asyncio.gather(first, second)
     assert [r.status_code for r in answers] == [201, 201], [r.body for r in answers]
@@ -300,7 +300,7 @@ async def test_a_rejection_in_a_step_back_takes_the_drop_time(pay: PayRig, clock
     add_observer(seen.append)
     try:
         with structlog.testing.capture_logs() as logs:
-            again = await place_bid(clock.engine, _cmd(a, drop, 2), may_retry=None)
+            again = await place_bid(clock.engine, _cmd(a, drop, 2), may_retry=None, ceiling=None)
     finally:
         remove_observer(seen.append)
     assert (again.status_code, again.body["code"]) == (409, "ALREADY_LEADING")
@@ -430,7 +430,7 @@ async def test_a_pause_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock
             text("SELECT 1 FROM registrations WHERE drop_id = :d AND user_id = :u FOR UPDATE"),
             {"d": drop, "u": a},
         )
-        bidding = asyncio.create_task(place_bid(clock.engine, _cmd(a, drop, 1), may_retry=None))
+        bidding = asyncio.create_task(place_bid(clock.engine, _cmd(a, drop, 1), may_retry=None, ceiling=None))
         await _until_waiting(pay, 1, bidding)
         pausing = asyncio.create_task(_command(clock, drop, "pause"))
         await _until_waiting(pay, 2, bidding, pausing)

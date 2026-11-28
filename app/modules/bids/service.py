@@ -31,6 +31,13 @@ limited the request):
 8. `core.clock.new_deadline`, `core.hashchain.hn`; the registration and drop projections; the bid, its outbox
    `bid` event and its ACCEPTED attempt in one statement; COMMIT. Ten round trips while the drop is held.
 
+**The decision ceiling** (B21c, contract 0.13.20): a bid is decided within `bid.decisionCeilingMs` of
+arriving (`Ceiling`, from the router's first line), or answered 503 + Retry-After with nothing stored.
+Each try's transaction gets a `statement_timeout` of the time left, set in its first statement (step 0: no
+round trip of its own), so the drop row's wait ends by the ceiling (57014 → that 503). No try starts, no
+rejection is recorded and no COMMIT begins once the ceiling has passed (in-process checks; the transaction
+rolls back). It bounds the work and decides nothing: every deadline above stays on the database clock.
+
 No network call, no logging and no audit row inside it. **A rejection** rolls the whole transaction back
 (nothing is charged), then a separate small transaction records the REJECTED attempt with its 409 body.
 **A key's first decision is final** (plan D1): a retry returns the stored 201 or 409; the same key for another
@@ -45,6 +52,7 @@ there is logged and never fails the bid). The timings go to `metrics` after the 
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -72,7 +80,15 @@ from app.modules.registrations.interface import lock_for_bid as lock_member
 from app.modules.registrations.interface import record_bid as record_member_bid
 from app.modules.users.interface import BidIdentity, bid_identity
 from app.modules.wallet.interface import LedgerType, RefType, WalletBusyError, spend
-from app.shared.db import FLAG_OFF_SQLSTATE, constraint_of, db_now_ms, sqlstate_of, tx
+from app.shared.db import (
+    FLAG_OFF_SQLSTATE,
+    LOCK_TIMEOUT_MS,
+    LOCK_TIMEOUT_SQLSTATE,
+    constraint_of,
+    db_now_ms,
+    sqlstate_of,
+    tx,
+)
 from app.shared.errors import ErrorCode, ProblemError, safe_error_fields
 from app.shared.idempotency import StoredResponse
 from app.shared.ids import uuid7
@@ -88,6 +104,11 @@ BID_WALLET_RETRY_PAUSES_MS: Final = (20, 50)
 # B09l (finding 3): every try takes the drop, so the router counts each retry against the per-user bid limit
 # (`may_retry`). Refused → the busy 503 at once, and that try's timing carries this reason.
 RETRY_LIMITED: Final = "RETRY_LIMITED"
+# B21c: the BUSY reasons of a try that ran out of time: the decision ceiling (its statement timeout, or an
+# in-process check), or the 2 s `lock_timeout` (still the first to fire while more than 2 s are left)
+CEILING: Final = "CEILING"
+LOCK_TIMEOUT: Final = "LOCK_TIMEOUT"
+STATEMENT_TIMEOUT_SQLSTATE: Final = "57014"  # query_canceled: the bid's `statement_timeout` ran out
 
 _DETAIL: Final[dict[ErrorCode, str]] = {
     ErrorCode.NOT_LIVE: "the drop is not live",
@@ -99,6 +120,35 @@ _DETAIL: Final[dict[ErrorCode, str]] = {
     ErrorCode.FLAG_OFF: "bidding is switched off",
 }
 SECONDS_TO_MS: Final = 1000.0
+
+
+@dataclass(frozen=True, slots=True)
+class Ceiling:
+    """B21c: when the bid must be decided by, as a `time.perf_counter()` value (its arrival plus
+    `bid.decisionCeilingMs`). A bound on the work, on this process's monotonic clock: it decides nothing (the
+    bid's deadlines stay on the database clock, ADR-002)."""
+
+    at: float
+
+    @classmethod
+    def after_ms(cls, ms: int) -> Ceiling:
+        return cls(time.perf_counter() + ms / SECONDS_TO_MS)
+
+    def left_ms(self) -> int:
+        """Whole milliseconds left, rounded down: 0 or less once it has passed."""
+        return math.floor((self.at - time.perf_counter()) * SECONDS_TO_MS)
+
+    def passed(self) -> bool:
+        return time.perf_counter() >= self.at
+
+
+def _past(ceiling: Ceiling | None) -> bool:
+    return ceiling is not None and ceiling.passed()
+
+
+def _not_in_time() -> ProblemError:
+    """B21c: the bid wasn't decided within the ceiling. Nothing was stored: its retry is decided afresh."""
+    return ProblemError(ErrorCode.INTERNAL, 503, "busy: not decided in time, retry shortly", retry_after=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +168,10 @@ class _Rejected(Exception):  # noqa: N818 - control flow inside this module, nev
     def __init__(self, problem: ProblemError) -> None:
         super().__init__(problem.code.value)
         self.problem = problem
+
+
+class _CeilingPassed(Exception):  # noqa: N818 - control flow: leave the transaction, rolling it back
+    pass
 
 
 class _Replayed(Exception):  # noqa: N818 - control flow: leave the (read-only) transaction with the answer
@@ -154,9 +208,15 @@ async def _record_rejection(
     *,
     received_at: datetime | None,
     decided_at: datetime | None,
+    ceiling: Ceiling | None,
 ) -> StoredResponse:
+    """B21c: never recorded once the ceiling has passed (503, nothing stored), and its one possible wait (a
+    same-key insert in flight) can't outlast the ceiling."""
+    if _past(ceiling):
+        raise _not_in_time()
+    lock_ms = LOCK_TIMEOUT_MS if ceiling is None else max(1, min(LOCK_TIMEOUT_MS, ceiling.left_ms()))
     body = problem.body()
-    async with tx(engine) as conn:
+    async with tx(engine, lock_timeout_ms=lock_ms) as conn:
         recorded = await repo.insert_rejected(
             conn,
             attempt_id=uuid7(),
@@ -368,7 +428,12 @@ async def _previous_leader_you(engine: AsyncEngine, cmd: BidCommand, accepted: _
 
 # ---------------------------------------------------------------- the request
 async def place_bid(
-    engine: AsyncEngine, cmd: BidCommand, *, defer: Defer | None = None, may_retry: RetryGate | None
+    engine: AsyncEngine,
+    cmd: BidCommand,
+    *,
+    defer: Defer | None = None,
+    may_retry: RetryGate | None,
+    ceiling: Ceiling | None,
 ) -> StoredResponse:
     """Decide one bid. Returns the response to send (status + body), stored or fresh.
 
@@ -379,18 +444,23 @@ async def place_bid(
     transaction. False → the busy 503 at once (`RETRY_LIMITED`). The router counts each retry against the
     per-user bid limit, so a busy wallet's tries take a drop no more often than that limit allows. It has no
     default, so a new caller can't leave the count out by accident (B09l review): None retries uncounted, as
-    B09c did, for tests that call the service directly."""
+    B09c did, for tests that call the service directly.
+
+    `ceiling` (B21c): when the bid must be decided by (the router's
+    `Ceiling.after_ms(bid_decision_ceiling_ms)`, from the request's arrival), else 503 + Retry-After with
+    nothing stored. No default either, for the same reason; None (no ceiling) for tests that call the service
+    directly."""
     # pre-checks: no transaction, no lock
     # first, as the contract orders FLAG_OFF; paid bidding for every bid (B18a: `useFreeToken` is ignored)
     if not await is_enabled_cached(engine, FlagKey.PAID_BIDDING_ENABLED):
         async with engine.connect() as conn:  # a missing/DRAFT drop: 404, never recorded (security review M2)
             await peek_registration(conn, cmd.drop_id)
         return await _record_rejection(
-            engine, cmd, _problem(ErrorCode.FLAG_OFF), received_at=None, decided_at=None
+            engine, cmd, _problem(ErrorCode.FLAG_OFF), received_at=None, decided_at=None, ceiling=ceiling
         )
     if FINAL_SEEN.get(cmd.drop_id) is not None:
         return await _record_rejection(
-            engine, cmd, _problem(ErrorCode.NOT_LIVE), received_at=None, decided_at=None
+            engine, cmd, _problem(ErrorCode.NOT_LIVE), received_at=None, decided_at=None, ceiling=ceiling
         )
     async with engine.connect() as conn:
         identity = await bid_identity(conn, cmd.user_id)
@@ -426,7 +496,12 @@ async def place_bid(
     async def attempt() -> _Accepted:
         nonlocal received_at, now, t_locked, lock_wait, behind_ms
         async with tx(engine) as conn:
-            found_at, stored = await repo.find(conn, cmd.user_id, cmd.key)
+            # B21c: the time left once the connection is ours (a pool wait counts), as the timeout of every
+            # later statement, set in this first one
+            left = None if ceiling is None else ceiling.left_ms()
+            if left is not None and left < 1:
+                raise _CeilingPassed
+            found_at, stored = await repo.find(conn, cmd.user_id, cmd.key, statement_timeout_ms=left)
             received_at = received_at or found_at
             if stored is not None:
                 raise _Replayed(_replay(stored, cmd))  # out of the transaction first, then the timings
@@ -455,7 +530,20 @@ async def place_bid(
             if not isinstance(slot, BidSlot):
                 raise _Rejected(_problem(ErrorCode(slot)))
             limits.check_play(now)  # 409 EXCLUDED / ON_BREAK
-            return await _accept(conn, cmd, identity, limits, member, drop, slot, now, received_at)
+            accepted = await _accept(conn, cmd, identity, limits, member, drop, slot, now, received_at)
+            if _past(ceiling):  # B21c: no COMMIT begins after the ceiling (the rollback stores nothing)
+                raise _CeilingPassed
+            return accepted
+
+    async def reject(problem: ProblemError) -> StoredResponse:
+        """A 409 decided by this try: recorded, unless the ceiling passed meanwhile (503, nothing stored)."""
+        if _past(ceiling):
+            timings("BUSY", CEILING)
+            raise _not_in_time()
+        timings("REJECTED", problem.code.value)
+        return await _record_rejection(
+            engine, cmd, problem, received_at=received_at, decided_at=now, ceiling=ceiling
+        )
 
     # B09c (R13 = A): the bidder's busy wallet lets the drop go (the transaction rolled back), then the bid
     # tries again after a pause, holding nothing. After the last miss: 503 + Retry-After, nothing recorded.
@@ -471,6 +559,9 @@ async def place_bid(
                 timings("BUSY", None)
                 raise
             t_missed = time.perf_counter()
+            if ceiling is not None and ceiling.left_ms() <= pause_ms:  # B21c: no try after the ceiling
+                timings("BUSY", CEILING, t_missed)
+                raise
             if may_retry is not None and not await may_retry():
                 timings("BUSY", RETRY_LIMITED, t_missed)
                 raise
@@ -478,25 +569,27 @@ async def place_bid(
         except _Replayed as replayed:
             timings("REPLAY", None)
             return replayed.response
+        except _CeilingPassed:
+            timings("BUSY", CEILING)
+            raise _not_in_time() from None
         except _Rejected as rejected:
-            timings("REJECTED", rejected.problem.code.value)
-            return await _record_rejection(
-                engine, cmd, rejected.problem, received_at=received_at, decided_at=now
-            )
+            return await reject(rejected.problem)
         except ProblemError as err:
             if err.status != 409:  # 404 (no such drop), 422 (key reused): not a bid decision, never recorded
                 raise
-            timings("REJECTED", err.code.value)
-            return await _record_rejection(engine, cmd, err, received_at=received_at, decided_at=now)
+            return await reject(err)
         except DBAPIError as exc:
-            if sqlstate_of(exc) == FLAG_OFF_SQLSTATE:  # a flag went OFF after the pre-check (ADR-009 trigger)
-                timings("REJECTED", ErrorCode.FLAG_OFF.value)
-                return await _record_rejection(
-                    engine, cmd, _problem(ErrorCode.FLAG_OFF), received_at=received_at, decided_at=now
-                )
+            state = sqlstate_of(exc)
+            if state == FLAG_OFF_SQLSTATE:  # a flag went OFF after the pre-check (ADR-009 trigger)
+                return await reject(_problem(ErrorCode.FLAG_OFF))
             if constraint_of(exc) == repo.ATTEMPT_KEY_CONSTRAINT:  # a same-key request was decided first
                 timings("REPLAY", None)
                 return await _replay_committed(engine, cmd)
+            if state == STATEMENT_TIMEOUT_SQLSTATE:  # B21c: the ceiling's timeout cut a statement (a wait)
+                timings("BUSY", CEILING)
+                raise _not_in_time() from exc
+            if state == LOCK_TIMEOUT_SQLSTATE:  # the shared handler's 503; B21c: with its timing
+                timings("BUSY", LOCK_TIMEOUT)
             raise
         await asyncio.sleep(pause_ms / SECONDS_TO_MS)
     timings("ACCEPTED", None)

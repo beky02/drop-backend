@@ -51,6 +51,28 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
 
 No network calls, logging or audit rows inside it.
 
+**The decision ceiling (B21c, contract 0.13.20).** A bid is decided within `bid.decisionCeilingMs` (3000,
+`settings.bid_decision_ceiling_ms`) of arriving, or answered 503 `INTERNAL` + `Retry-After: 1` with nothing stored
+(no attempt, bid, ledger row or projection change: the transaction rolled back), so its retry with the same key is
+decided afresh. `service.Ceiling` is set on the router's first line (the rate limits count; authentication runs
+before any handler) on the process's monotonic clock: it bounds the work and decides nothing (every deadline stays
+on the database clock).
+- Each try's transaction, once its connection is checked out, takes the time left: none → the 503 at once; else
+  step 1's statement also runs `set_config('statement_timeout', '<left>ms', true)` (`repo.find`'s bounded form: no
+  round trip of its own), so every later statement, the drop row's wait above all, ends by the ceiling. A 57014 is
+  that 503 (never the shared handler's 500), with `BidTimings(outcome="BUSY", reason="CEILING")`. While more than
+  2 s are left, the 2 s `lock_timeout` fires first: the shared handler's 503, now with reason `LOCK_TIMEOUT`.
+- In-process checks, free: no COMMIT begins after the ceiling (the last step inside the transaction rolls it back),
+  a rejection isn't recorded after it, and a busy wallet's retry isn't tried when its pause would end past it. The
+  rejection's own transaction waits at most the time left (`lock_timeout`).
+- **Limits:** a second wait inside the locked part (only a key reused on another drop at that moment: the
+  `bid_attempts` unique index) has a timer of its own `left`, so that 503 can come after the ceiling; a decision
+  never does. A pool checkout is bounded by `DB_POOL_TIMEOUT_S` (B12), not cut mid-wait; the time left is read
+  after it.
+- **A same-key repeat while the first runs** gets the first's decision once it commits (the UNIQUE key: its
+  `ALREADY_LEADING`'s record conflicts, or its insert does, and both replay), or is decided afresh if the first
+  timed out (it stored nothing). `tests/concurrency/test_bid_ceiling.py` forces both.
+
 **Rejections** roll the whole transaction back, then a separate small transaction records the REJECTED attempt
 with its 409 body (`ON CONFLICT DO NOTHING`; on a conflict the stored answer is returned). 401/403/404/422/429/503
 are never recorded (plan D2). **A key's first decision is final** (plan D1): a retry returns the stored 201 or
@@ -83,6 +105,3 @@ hashed `handle`, `accepted_at`), for the live snapshot, unlocked, on the UNIQUE 
 gateway builds the snapshot's `you` with `you_payload`, labelled with the snapshot's seq and leader. It forwards
 `bid` and `you` outbox payloads unchanged plus `serverTime`, coalescing `bid` per drop (at most one message per
 200 ms: `fromSeq` + `recentBids`) and never sending a socket a `you` older than its last.
-
-**B09:** `labels.bid_labels(conn, user_id, bid_ids)`: the drop and number of the user's own bids, for wallet history
-labels (read only, unlocked).

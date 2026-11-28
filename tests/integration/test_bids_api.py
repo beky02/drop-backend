@@ -586,7 +586,7 @@ async def test_a_key_stored_before_0_13_2_with_true_still_replays(rig: ApiRig) -
         use_free_token=True,
         request_hash=as_sent,  # what 0.13.1 stored
     )
-    first = await place_bid(rig.engine, old, may_retry=None)
+    first = await place_bid(rig.engine, old, may_retry=None, ceiling=None)
     assert first.status_code == 201, first.body
     again = await post_bid(rig.client, a, drop, 1, key=key, use_free_token=True)
     assert (again.status_code, again.json()) == (201, first.body)
