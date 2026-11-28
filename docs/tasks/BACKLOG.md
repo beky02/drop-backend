@@ -119,19 +119,29 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   owner's call), NIT 1 (§4 B23c), NIT 5 (§4 B12b), NIT 6 (§4 B12a); contract-keeper's "four fields" in README's
   Next up (gone with B23d's close)
 - [ ] **B21b** — reviews on `9403197`: concurrency-clock 0 BLOCKER, 0 MAJOR, 2 MINOR, 5 NIT in B21b's diff (outside it,
-  pre-existing, 1 MAJOR and 1 NIT: §4 B21d); security-privacy 0, 0, 2 MINOR, 4 NIT; contract-keeper 0, 0, 3 MINOR, 7
+  pre-existing, 1 MAJOR and 1 NIT: the MAJOR done in B21d, `788b43c`; the NIT §4 B21f); security-privacy 0, 0, 2
+  MINOR, 4 NIT; contract-keeper 0, 0, 3 MINOR, 7
   NIT; ledger-money not run (no money path). Fixes `f565b4c` (all of them; concurrency NIT 5 is the report's).
   Concurrency MINOR 2 changed behaviour: a resume read while the database clock is behind its pause answers 503
   `INTERNAL` + `Retry-After` and the approval stays PENDING, no longer a floored 0 ms pause. No reviewer re-read the
   fixes. On `f565b4c`: `make check` 3,829 passed; the changed slow files 74 passed (146 + 80 + 274 before, on
   `1b299c9` / `9403197`); fast tests with coverage 100 %; bandit, `make golden`, format, full mypy clean; merged
   `d9f4161`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open in B21b's diff. Left: the pre-existing
-  MAJOR and NIT (§4 B21d); the `registered` recount (§4 No task yet)
+  NIT (§4 B21f); the `registered` recount (§4 No task yet)
 - [ ] **B13g** — concurrency-clock on `d69870a`: 0 BLOCKER, 1 MAJOR (Ctrl-C lost pytest's last output and orphaned
   it), 3 MINOR (a failed write stopped the run; a held pipe could hang `tee`; a re-run wiped the log), 2 NIT; all
   fixed in `242a1ae` (`tools/runlog.py`, tests); no reviewer re-read it. `make check` 3,758 passed on `242a1ae`;
   `main` (B21b) merged in at `60ed500`, `make check` 3,844 passed there; merged `54deaa8`; `make gate` owed (§3).
   Left: the meta test's literal `"pytest"` match (§4 No task yet)
+- [ ] **B21d** — review on `c4f8d9c`: concurrency-clock 0 BLOCKER, 0 MAJOR, 2 MINOR, 6 NIT; ledger-money,
+  security-privacy and contract-keeper not run (no money path, no new output, no contract: plan §4). Fix `eb8be47`
+  (MINOR 1 and 2, NIT 1, 2, 5 and 6); no reviewer re-read it. Also fixes
+  `test_b23a_winners_api.py::test_winners_are_capped`, broken on main since `d9f4161` (B21b's players-only log),
+  found by the owner's `make verify` on `d1e74db`, and `insert_user`'s numbers past the seed's (`test_invariants.py`
+  alone failed on main). On `f8e4aaa`: `make check` 3,862 passed; `test_b15_clock_step.py` + `test_invariants.py` +
+  `test_b23a_winners_api.py` 85 passed; the criterion 1 test fails on main's `service.py` (`['bid_hash_chain']`);
+  merged `788b43c`; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: NIT 3 (pre-B21b data and a step back:
+  plan §1.5, no code), NIT 4 (§4 B12c), the time-placement limit (§4 B21f)
 
 ## 2. Waiting on someone outside this repo
 
@@ -286,8 +296,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
     `test_bid_vs_closer.py::test_bid_commits_first_closer_reschedules`,
     `test_bid_wallet_wait.py::test_wallet_chain_never_holds_the_drop`, `test_join_wallet_wait.py`'s `[keys]` case
     (all load) and `test_gateway_live.py::test_lifecycle_messages_forwarded` (its `[closed]` setup: a Redis connect
-    timeout). **One real failure**: `test_b23a_winners_api.py::test_winners_are_capped` (§4 No task yet). This run
-    settles every owed `make gate` range since B16 (B16's, B16c's, the thirteen tasks' row, B27b's gate) and B18's
+    timeout). **One real failure**: `test_b23a_winners_api.py::test_winners_are_capped` (fixed in B21d,
+    `788b43c`). This run settles every owed `make gate` range since B16 (B16's, B16c's, the thirteen tasks' row, B27b's gate) and B18's
     and B13b's full `make verify`.
   - **`make perf AB=abbbabd`**, 21:52–22:07 (main before B18a's merge, so one A/B over B18a's, B16's, B16c's,
     B16a's, B19a's, B26a's, B20a's, B21a's and B21b's perf rows; ABBA, `ROUNDS=2`; load 4.3, 4.3, 6.9, 6.9 and 3.6
@@ -408,7 +418,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `app/shared/redaction.py` (one alternation, `|q`, in `_QUERY_SECRET`, which `app/shared/logging.py` runs on every
   request's log line) falls inside that A/B when it runs on main after B23a's merge, so it needs no run of its own
   (the gate's perf rule reads changed files, not what a perf path imports). No slowdown expected; not measured
-- [x] **Ran 28 Nov 2026 inside `make verify` (the block above): one real failure, `test_winners_are_capped` (§4).** B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a, B23e, B23d, B21b and B13g: `make gate`, **owed at the
+- [x] **Ran 28 Nov 2026 inside `make verify` (the block above): one real failure, `test_winners_are_capped` (fixed in B21d, `788b43c`).** B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a, B23e, B23d, B21b and B13g: `make gate`, **owed at the
   owner's word** ("We will make any make runs, let move to other processes", relayed by /pm, 27 Nov 2026; for B20a,
   27 and 28 Nov 2026; for B23e, 27 Nov 2026; for B23d, B21b and B13g, 28 Nov 2026): all thirteen merge without it. One
   run on `main` covers them: `make gate DIFF=12a1bd2..54deaa8` (main before B16d's merge to B13g's merge `54deaa8`;
@@ -472,6 +482,15 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   passed, `make check` 3,758 on `242a1ae` and 3,844 on `fcd3f87` (its tests 55 passed there) —
   B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a, B23e, B23d, B21b and B13g reports — before the demo at the latest (assumed, as
   B16's; the reports name no point)
+- [ ] B21d (merged `788b43c`): `make gate` owed at the owner's word (27 Nov 2026: no `make gate` / `make perf` /
+  `make verify` for now). Expected "perf: no perf path changed" (`app/modules/invariants`, tests and docs, no
+  migration, none of B13b MAJOR 3's bid-transaction files); not counted (`make gate DRY=1` not run). `make gate
+  DIFF=788b43c^1..788b43c` (`c6e974d..788b43c`), or inside the next combined range. Ran instead, on `f8e4aaa`: `make
+  check` 3,862 passed; `test_b15_clock_step.py` + `test_invariants.py` + `test_b23a_winners_api.py` 85 passed; the
+  criterion 1 test red on main's `service.py`. `tests/_db.py` changed (`insert_user`'s counter), so the gate's
+  selection is wide: every slow test that imports it. An earlier `make check` (3,858 on `c4f8d9c`, ~21:18–21:20)
+  overlapped the owed-run block — the block's row already names it — before the next gate that selects
+  `app/modules/invariants`
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -625,19 +644,20 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   labels"). `drops.product_names` keeps its claims caller — B24 report Follow-ups 2, B24 contract-keeper NIT (left)
   — the next task that changes `app/modules/bids` (B21c; B20a's and B21a's merges left them)
 
-### B21d
+### B21f
 
-- [ ] `bid_hash_chain` (`app/modules/invariants/service.py:443`, `_bid_chain`) requires each bid's `accepted_at <
-  prev_deadline` (the previous bid's `deadline_after`), but a resume moves `drops.deadline_at`. A drop paused longer
-  than its time left and then bid on again is a false nightly `error`; no test covers bid → long pause → resume →
-  bid → `check_all`. Pre-existing — B21b concurrency-clock MAJOR (outside the diff) — B21d part A
 - [ ] A clock step back after a resume: a bid or a pause takes B15's floor (the last bid, or `started_at`), which a
-  resume doesn't move. It can be stamped before the resume and take an earlier phase's reset. Fix: one stored time
-  floor (a `drops` column set by every bid, pause and resume), a migration on a bid table (every perf test, B13d) —
-  B21b plan §1.4, report §8, ADR-002's B21b amendment ("Left") — B21d part B
-- [ ] The cancel's time is the raw clock (`_cancel`'s `now` in `app/modules/lifecycle/service.py`): after a step
-  back its `endedAt` can precede the last bid. Take `bid_now(clock, floor)` as the pause does — B21b
-  concurrency-clock NIT (pre-existing) — B21d part B
+  resume doesn't move. It can be stamped before the resume and take an earlier phase's reset, and B21d's
+  `bid_hash_chain` then misses the resume and flags the drop. Fix: one stored time floor (a `drops` column set by
+  every bid, pause and resume), a migration on a bid table (every perf test, B13d) — B21b plan §1.4, report §8,
+  ADR-002's B21b amendment ("Left"), B21d plan §1.6 — B21f criterion 1
+- [ ] The cancel's time is the raw clock (`_cancel`'s `now` in `app/modules/lifecycle/service.py`): after a step back
+  its `endedAt` can precede the last bid. Take `bid_now(clock, floor)` as the pause does — B21b concurrency-clock NIT
+  (pre-existing) — B21f criterion 2
+- [ ] B21d places a resume between two bids by time. A bid whose `accepted_at` is forged (and re-hashed) later than a
+  following pause and resume lands after that resume, and the resume's deadline can excuse it. The last bid's `seq`
+  in the `drop.paused` / `drop.resumed` audit data (B21f's "Consider") places resumes by position and closes this;
+  make it a criterion or say why not — B21d report §7, B21d concurrency-clock note — B21f's plan gate
 
 ### B23b
 
@@ -770,8 +790,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   0016
 - [ ] The zero-cost form of the optional "`deadline_at` never decreases": `AND deadline_at <= :dl` in `_RECORD_BID`
   and `_MARK_RESUMED` instead of a 0005-style trigger (a perf path: `make perf AB=main`); the owner's Q2 = A gave
-  B26a no guard — B26a concurrency-clock NIT 3 — with B12c's optional row — or B21d part B (the same `_RECORD_BID` /
+  B26a no guard — B26a concurrency-clock NIT 3 — with B12c's optional row — or B21f (its D2: the same `_RECORD_BID` /
   `_MARK_RESUMED` statements and its perf run; its plan gate decides)
+- [ ] `bid_hash_chain` checks no deadline for a drop's first bid (`_bid_chain`, `app/modules/invariants/service.py`):
+  not against `started_at` + the first reset, nor against a resume's deadline before it (B21d's `_deadline_in_force`
+  with the start as bid 0 would do it). Pre-existing, detection only — B21d concurrency-clock NIT 4 — with B12c's
+  deadline-at-the-last-bid invariant (same file, B12 concurrency L6)
 
 ### B09f (parked)
 
@@ -789,12 +813,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### No task yet
 
-- [ ] `tests/integration/test_b23a_winners_api.py::test_winners_are_capped` fails on `main` since B21b's merge
-  (`d9f4161`): its line 382 reads a `live_drop`'s `GET /v1/drops/{id}/bids` without a session, which B21b made 401
-  while LIVE (correctly). A stale test, not a product bug: read an ended or SCHEDULED drop's log there, or send a
-  player's bearer. It turns any gate red whose diff selects the file — the 28 Nov `make verify` (§3) — B21b's
-  session, or the next task that touches `test_b23a_winners_api.py` or `app/modules/public_log`; before the next
-  gate that selects it
 - [ ] B20a's join-burst guard fails: `tests/concurrency/test_bid_perf.py::test_bid_p99_under_a_join_burst`, on its
   first run (28 Nov `make perf AB=abbbabd`, load 3.6), put bids during a 300-join burst over 1 s at p99 2,636 ms
   against its 1,000 ms guard (every bid and join 201; joins p50 1,153 ms, bids before the burst p99 53 ms). Live
@@ -802,7 +820,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   burst queues the bids behind it. Options, the lead's to scope with the owner: a cap on live joins in flight per
   drop (the rest 503 + `Retry-After`), a shorter join hold (the entry fee's spend after the drop lock is let go is
   not possible: rule 3), or a lower guard for a burst that large. Not at the demo's scale (dozens of joins) —
-  B20a report §4, the 28 Nov block (§3) — before the pilot
+  B20a report §4, the 28 Nov block (§3) — before the pilot; after B20b's merge (both change
+  `app/modules/registrations/service.py`'s join), the owner's option first
 - [ ] The tests read the developer's `.env`: `Settings` has `env_file=".env"` (`app/shared/config.py:106`) and
   `tests/conftest.py` only `setdefault`s four variables (its line 17, "Tests never read the developer's .env", doesn't
   hold), so a line B27's validator refuses (`TELEBIRR_PRIVATE_KEY_PATH=` / `TELEBIRR_PUBLIC_KEY_PATH=`, set but empty)
@@ -898,7 +917,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] **Measured 28 Nov 2026** (`make perf AB=abbbabd`, §3): 5,000 sockets' connect-and-snapshot p50 296 → 5,153 ms,
   p95 515 → 10,095 ms against main before B21a (fan-out after it unchanged). The connect cost now that every socket is signed in: batch the admits' session checks into one
   `live_sessions(pairs)` read every few ms, and consider subscribing `user:<id>` only once a socket holds a ROOM
-  subscription — B21a security-privacy MINOR 3, report §7 risk 3 — with the K re-measure (§3), before the pilot
+  subscription — B21a security-privacy MINOR 3, report §7 risk 3 — with the K re-measure (§3), before the pilot;
+  proposed as B21g by the project-lead (28 Nov 2026, B21d's close; no spec yet), beside B20b (no shared file)
 - [ ] `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`; a module constant now) — B21a report §8 — the next task
   that changes the gateway's settings
 - [ ] The `registered` recount runs for a drop whose local sockets are all outsiders (nobody takes it): skip it when
