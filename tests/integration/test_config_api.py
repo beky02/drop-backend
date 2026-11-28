@@ -40,7 +40,15 @@ async def test_config_reads_settings_and_flags(api: ApiRig) -> None:
     }
     assert body["consent"]["currentVersion"] == api.settings.consent_version
     assert body["money"] == {"demo": True}
-    assert body["defaultDrop"]["entryFeeSantim"] == 1000 and len(body["defaultDrop"]["phases"]) == 4
+    assert body["defaultDrop"]["entryFeeSantim"] == 1000
+    # B26a: five phases, Last call's 0:10 from 60 min (B23e fixed this line: it still said four)
+    assert body["defaultDrop"]["phases"] == [
+        {"fromS": 0, "resetS": 300, "kind": "WARMUP"},
+        {"fromS": 1200, "resetS": 180, "kind": "HEATING"},
+        {"fromS": 2100, "resetS": 60, "kind": "HOT"},
+        {"fromS": 2700, "resetS": 30, "kind": "FINAL"},
+        {"fromS": 3600, "resetS": 10, "kind": "LAST"},
+    ]
 
 
 async def test_flags_follow_the_table(api: ApiRig, clean_db: DbUrls) -> None:
