@@ -7,14 +7,14 @@ real nginx (`nginx:1.27-alpine`, pinned by digest in `tests/ingress/conftest.py`
 | File | What |
 |---|---|
 | `nginx.conf` | replaces the image's own: loads the two DROP servers only (not the image's port-80 `default.conf`), 16,384 connections a worker, no access log but the servers' |
-| `templates/drop-public.conf.template` | the public listener: the mini-app's API, `/v1/live` (WebSocket) and telebirr's notify |
+| `templates/drop-public.conf.template` | the public listener: the mini-app's API, `/v1/live` (WebSocket) and telebirr's notify; and (B23e) the share host's server, `/d/<code>` only |
 | `templates/drop-admin.conf.template` | the admin listener: `/v1/admin/*` only, from the allowlisted networks only |
 | `drop/proxy_api.conf`, `drop/proxy_admin.conf`, `drop/proxy_live.conf` | how each forwards: `X-Forwarded-For` set to the peer, never appended; `X-Request-ID` the edge's own |
 | `drop/problems.conf`, `drop/problem.conf` | the answers nginx gives itself (400, 403, 404, 413, 429) as problem+json, `Cache-Control: no-store`; the 429 with `Retry-After` |
 | `drop/headers.conf` | headers on every answer, nginx's own included (HSTS in production) |
 | `drop/admin_sources.conf` | who may reach the admin listener (`deny all;` until ops lists the VPN / office) |
 | `drop/telebirr_sources.conf` | telebirr's notify addresses (`deny all;` until Ethio Telecom names them, Q3b) |
-| `drop/tls.conf`, `drop/tls_admin.conf` | the certificates, TLS 1.2+ and HSTS (empty in the tests) |
+| `drop/tls.conf`, `drop/tls_admin.conf`, `drop/tls_share.conf` | the certificates (the API host's, the admin ingress's, the share host's), TLS 1.2+ and HSTS (empty in the tests) |
 | `drop/real_ip.conf` | only if a WAF or CDN sits in front: take the client's address from it |
 
 ## Deploying
@@ -33,6 +33,8 @@ a name with one of nginx's own (`remote_addr`, `request_id`) can't rewrite the c
 | `DROP_GATEWAY_SERVERS` | `server 10.0.0.7:8001; server 10.0.0.8:8001;` | one |
 | `DROP_LIVE_SOCKETS_PER_ADDRESS` | generous, e.g. `200`: carrier NAT puts many users behind one address | `2` |
 | `DROP_LOG_READS_RATE` / `DROP_LOG_READS_BURST` | e.g. `10r/s` / `20` | `1r/m` / `2` |
+| `DROP_SHARE_HOST` | the share host, the API's `SHARE_HOST` (e.g. `s.drop.et`), its DNS and certificate (`drop/tls_share.conf`). It shares `DROP_PUBLIC_LISTEN` with the API host's server: socket options there (`backlog=`, `reuseport`, `default_server`, …) are allowed once per address, so nginx refuses to start with them; put them on another `listen` line of the API host's server instead | `s.drop.test` |
+| `DROP_SHARE_READS_RATE` / `DROP_SHARE_READS_BURST` | generous, e.g. `30r/s` / `60`: crawlers come from few addresses, carrier NAT puts many people behind one | `1r/s` / `20` |
 
 Then on the processes behind it:
 - **`TRUSTED_PROXY_IPS`** = the address(es) nginx connects from, and nothing else (ADR-011). The API takes the
@@ -48,7 +50,10 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
 
 1. **Deny by default.** Serve only the public prefixes (`/v1/auth/telebirr`, `/v1/auth/refresh`, `/v1/me`,
    `/v1/drops`, `/v1/wallet`, `/v1/awards/`, `/v1/support/cases`, `/v1/public/`, `/v1/live/ticket`, `/v1/live`,
-   `/v1/webhooks/telebirr/payment`), matched on the **normalised** path. `/v1/admin` is never one of them.
+   `/v1/winners`, `/v1/config`, `/v1/webhooks/telebirr/payment`, and since B23e the phone login's exact paths
+   `/v1/auth/otp/request`, `/v1/auth/otp/verify`, `/v1/auth/signup`, `/v1/auth/logout`, `/v1/handles/check`,
+   `/v1/handles/suggest`), matched on the **normalised** path. `/v1/admin` is never one of them, nor `/d/` or
+   `/v1/share/` (the share host's).
 2. **Refuse** an encoded `/`, `.`, `\` or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, a `.` or `..`
    segment, and a `#`, in the path: 400. An LB that matches on the normalised path but forwards the path as
    sent (nginx does) would otherwise let `/v1/admin/../drops` through as `/v1/drops`, a spelling the API routes
@@ -78,6 +83,18 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
 11. **Keep-alive to the API shorter than uvicorn's** (5 s): 4 s here. Else the LB can send a request on a
     connection uvicorn is closing, and the client gets a 502 (for a refresh: "log in again").
 12. **Room for the sockets:** a proxied WebSocket holds two connections at the LB (16,384 a worker here).
+13. **The share host** (B23e, contract 0.13.14 `GET /share/{code}`): a host of its own (`SHARE_HOST`, TLS) that
+    serves only `GET`/`HEAD /d/<code>` (`<code>`: `DR-`, `DR` or nothing, then 5 letters or digits, any case),
+    forwarded to the API as `/v1/share/<code>` **with the query dropped**, and 404 for anything else; 403 for
+    another method; rule 2's refusals; a per-address rate limit of its own (generous). The API answers
+    `no-store`: the share host sets **`Cache-Control: public, max-age=60` on its 200 and 302 only** (the API's
+    `Vary: User-Agent` kept) and `no-store` on anything else, a 404 above all (a drop published later would
+    otherwise stay "not found" in a cache). Its access log has the path only, `/d/-` for a `/d/` path that isn't
+    code-shaped and `/-` for any other path, and its `/d/` location logs errors at `emerg` only (an error line
+    quotes the query). The same applies to `/v1/handles/check` (a typed `?handle=`). **A cache in front** (a CDN)
+    must key on `User-Agent` for `/d/`, as `Vary` says, or not cache it: one that ignores `Vary` on HTML would serve
+    the first answer to everyone for 60 s (people the crawler's page, crawlers the redirect; nothing leaks). The
+    limit counts people's 302s too (they read no database): keep it generous for carrier NAT.
 
 Health checks: nginx OSS checks upstreams passively only. A production LB should check `/healthz` on the API
 processes and `/readyz` on the gateways (503 while a gateway's Redis feed is down or it is nearly full) on its

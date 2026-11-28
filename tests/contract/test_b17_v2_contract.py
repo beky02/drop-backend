@@ -61,6 +61,7 @@ def _codes(task: str | None, *codes: str) -> list[Check]:
 
 
 BIDS, REG, CLAIM = "/drops/{dropId}/bids", "/drops/{dropId}/registrations", "/awards/{dropId}/claim"
+SHARE: Final = "/drops/{dropId}/share"
 ITEMS: Final[dict[str, list[Check]]] = {
     "C1": [_here(_op("/config", "get")), _here((*S, "Config"))],  # built by B18 (0.13.1)
     "C2": [_here(_op("/auth/otp/request", "post"))],  # built by B16 (0.13.3)
@@ -217,11 +218,10 @@ ITEMS: Final[dict[str, list[Check]]] = {
             "B23c",
         )
     ],
-    "C36": [
-        _pending(
-            _op("/drops/{dropId}/share", "get", "responses", "200", "content", "application/json", "schema"),
-            "B23e",
-        )
+    "C36": [  # built by B23e (0.13.14): the share page, and the share url's https pattern
+        _here(_op(SHARE, "get", "responses", "200", "content", "application/json", "schema")),
+        _here(_op("/share/{code}", "get")),
+        _here(_prop("Config", "links", "shareHost")),  # its x-pending is gone: test_no_b23e_mark_left
     ],
     "C37": [
         _new(_prop("Me", f), t)
@@ -454,6 +454,15 @@ def test_no_b23_mark_left() -> None:
     """B23a (0.13.10) built `GET /winners` and retagged the rest of B23 to its parts (B23b–B23e, the split):
     no mark names B23."""
     assert "B23" not in {mark.task for mark in all_marks()}
+
+
+def test_no_b23e_mark_left(contract_full: Doc) -> None:
+    """B23e (0.13.14) serves the share page: no mark names B23e, and the share url is https only (013)."""
+    assert "B23e" not in {mark.task for mark in all_marks()}
+    body = _find(
+        contract_full, _op(SHARE, "get", "responses", "200", "content", "application/json", "schema")
+    )
+    assert body["properties"]["url"]["pattern"] == "^https://"
 
 
 def _changelog() -> str:

@@ -10,6 +10,8 @@ log reads share a per-process cap (`PUBLIC_LOG_MAX_IN_FLIGHT`, over it 503): the
 connections bids need, and a CSV is built after its connection is released, in a thread (security review S1).
 `GET /winners` (public, the Winners tab) has a cap of its own, of the same size, so a rush on the tab never
 503s the log (B23a security review MINOR 2), and a statement time limit.
+`GET /share/{code}` (B23e) is the share page the share host's ingress serves as `/d/<code>`: HTML, never JSON
+(`share_page`). Only a link-preview crawler's answer reads the database, under a cap of its own.
 """
 
 from __future__ import annotations
@@ -23,8 +25,9 @@ from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy.exc import DBAPIError
 
+from app.core.drop_codes import parse as parse_code
 from app.modules.auth.interface import OptionalUserDep
-from app.modules.public_log import service
+from app.modules.public_log import service, share_page
 from app.shared.config import settings_of
 from app.shared.db import engine_of, snapshot, sqlstate_of
 from app.shared.errors import ErrorCode, ProblemError
@@ -130,6 +133,49 @@ async def list_winners(
             raise
         raise ProblemError(ErrorCode.INTERNAL, 503, "busy, retry shortly", retry_after=1) from None
     return JSONResponse(body)
+
+
+# B23e security review MINOR 2: a crawler read is one lookup on the unique `drops.code`, so 2 slots are
+# plenty, and the public reads' caps (the log's, the winners', this) leave at least half of the pool to bids.
+SHARE_MAX_IN_FLIGHT: Final = 2
+
+
+def _share_cap(request: Request) -> InFlightCap:
+    """B23e (plan D7): the share page's crawler reads, a per-process cap of their own (`SHARE_MAX_IN_FLIGHT`),
+    made on the first read as `/winners`' is (`api.py` doesn't change)."""
+    cap = getattr(request.app.state, "share_in_flight", None)
+    if cap is None:
+        cap = InFlightCap(SHARE_MAX_IN_FLIGHT)
+        request.app.state.share_in_flight = cap
+    if not isinstance(cap, InFlightCap):
+        raise RuntimeError("app.state.share_in_flight is not an InFlightCap")
+    return cap
+
+
+def _html(body: str, status: int, **headers: str) -> Response:
+    return Response(body, status, headers={**share_page.HEADERS, **headers}, media_type=share_page.MEDIA_TYPE)
+
+
+@router.get("/share/{code}", tags=["share"], response_class=Response)
+@router.head("/share/{code}", tags=["share"], response_class=Response)  # its own operation id (NIT 1)
+async def share(request: Request, code: Annotated[str, Path()]) -> Response:
+    """B23e: the share page. A link-preview crawler gets the preview (200, the drop read in a snapshot);
+    anyone else is sent to the app (302) without a database read; a path that isn't a code is 404 without one
+    too. No session, cookie or other header but `User-Agent` is read (O25). `no-store` here, as every answer
+    the app doesn't list (`api.py`): the share host's ingress makes its 200 and 302 cacheable (plan D2)."""
+    settings = settings_of(request)
+    canonical = parse_code(code)
+    if canonical is None:
+        return _html(share_page.not_found_page(share_page.home_url(settings.web_host)), 404)
+    target = share_page.app_url(settings.web_host, canonical)
+    if not share_page.is_preview_agent(request.headers.get("user-agent", "")):
+        return _html(share_page.redirect_page(target), 302, Location=target)
+    async with _share_cap(request).slot(), snapshot(engine_of(request)) as conn:
+        drop = await service.shared_drop(conn, canonical)
+    if drop is None:
+        return _html(share_page.not_found_page(share_page.home_url(settings.web_host)), 404)
+    share_url = settings.share_url_template.replace("{code}", drop.code)
+    return _html(share_page.preview_page(drop, share_url=share_url, app_url=target), 200)
 
 
 def _day(raw: str) -> date:

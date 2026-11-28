@@ -47,6 +47,8 @@ LOGIN_LIMIT = 5  # per client address per minute, low so a test can reach it
 ME_WRITES_LIMIT = 3
 SOCKETS_PER_ADDRESS = 2
 LOG_READS_BURST = 2  # then 1 a minute
+SHARE_HOST = "s.drop.test"  # B23e: the share host's server (a network alias of nginx's for the clients)
+SHARE_READS_BURST = 20  # then 1 a second: the tests' share reads from this process stay under it
 # a client's own forwarding headers, sent on the probe's request: none of them may reach a process
 FORGED = {
     "X-Forwarded-For": "203.0.113.7",
@@ -203,6 +205,9 @@ def edge(
         "DROP_LIVE_SOCKETS_PER_ADDRESS": str(SOCKETS_PER_ADDRESS),
         "DROP_LOG_READS_RATE": "1r/m",
         "DROP_LOG_READS_BURST": str(LOG_READS_BURST),
+        "DROP_SHARE_HOST": SHARE_HOST,
+        "DROP_SHARE_READS_RATE": "1r/s",
+        "DROP_SHARE_READS_BURST": str(SHARE_READS_BURST),
         "NGINX_ENVSUBST_FILTER": "^DROP_",  # the README's deployment: only DROP_* variables are rendered
         **DECOYS,
     }
@@ -210,7 +215,7 @@ def edge(
         nginx = (
             DockerContainer(NGINX_IMAGE)
             .with_network(network)
-            .with_network_aliases("ingress")
+            .with_network_aliases("ingress", SHARE_HOST)
             .with_exposed_ports(PUBLIC, ADMIN)
             .with_volume_mapping(str(NGINX_DIR / "nginx.conf"), "/etc/nginx/nginx.conf", "ro")
             .with_volume_mapping(str(NGINX_DIR / "templates"), "/etc/nginx/templates", "ro")

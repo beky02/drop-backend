@@ -1,5 +1,62 @@
 # Contract changelog
 
+## 0.13.14 — 2026-11-28
+Patch bump. B23e (the owner's standing approval, 27 Nov 2026): **the share page is served**, as A7 and request 013
+asked. A share link is `https://<links.shareHost>/d/<code>`. It previews in messengers and sends people to the app.
+No `ErrorCode`, golden CSV, WS or migration change.
+
+- **New `GET /share/{code}`** (and `HEAD`; the new tag `share`, not for the app to call): the share host's ingress
+  serves `/d/<code>` from it.
+  - **A link-preview crawler**, known by its `User-Agent`, gets 200: an HTML page with Open Graph and Twitter tags
+    from the drop's state and a link to the app. The tags give the product, its image, the start (Addis) and the
+    entry fee while upcoming, "Live now" while LIVE or PAUSED, "ended" or "cancelled" after, never the winner.
+  - **Everyone else** gets 302 to `https://<links.webHost>/drop?code=<code>` (canonical spelling), with no database
+    read.
+  - The API answers a path that isn't a code with a 404 HTML page, and a crawler's code with no published drop
+    too. Through the share host a path that isn't code-shaped never reaches the API: the ingress answers it
+    itself, as problem+json like its other own answers (404; 400 for a refused spelling, 403 for another method).
+  - English. Nothing about the sharer or the visitor (O25). Through the share host, 200 and 302 are
+    `public, max-age=60` and anything else `no-store`; every HTML answer carries `Vary: User-Agent`. 429 at the
+    edge (a per-address limit of its own), 503 over the crawler reads' cap.
+  - The copy is a draft for M6's copy review.
+  - The contract's general rules name it: the share page's 404 is the one error that isn't problem+json, its 200 and
+    302 join the cacheable answers, and its limit joins the ingress's.
+- **`GET /drops/{dropId}/share`:**
+  - `url` is now the share page, `https://<links.shareHost>/d/<code>` (it was `https://<links.webHost>/drop?code=`).
+  - It gains `pattern: "^https://"` and 013's description. Staging and production serve exactly the share page; a
+    development server's `SHARE_URL_TEMPLATE` is its own setting, and its default (and `.env.example`'s) is the
+    share page, https. A `.env` copied before 0.13.14 still holds `http://localhost:3000/drop?code={code}`: change
+    that line to `https://localhost:3000/d/{code}`, or delete it.
+  - The operation stays deprecated, and `text` is unchanged.
+- **`Config.links.shareHost`:** the share page is served, so its mark is gone. `GET /drops/by-code/{code}`'s wording
+  says a share link opens the share page first.
+- **Server and ingress** (no client change): the reference public ingress gains the share host's server
+  (`/d/<code>` only), and now routes the phone login's exact paths (`POST /auth/otp/request`, `POST
+  /auth/otp/verify`, `POST /auth/signup`, `POST /auth/logout`, `GET /handles/check`, `GET /handles/suggest`), which
+  it answered 404 before (B16c security review MINOR 3). A hosted phone login needs this ingress.
+- **Frontend:** sync 0.13.14.
+  - Building links stays as it is (`https://<config.links.shareHost>/d/<code>`, F31).
+  - The generated marks table loses B23e's two entries.
+  - **`packages/api/src/mocks/contract.test.ts`' coverage of user-facing operations** (every GET/PUT/POST/PATCH/
+    DELETE outside `/admin/` and `/webhooks/`, `toHaveLength(41)`) finds one more, `GET /share/{code}`. Leave the
+    `share` tag (or `/share/`) out of that filter: the count stays 41, and no mock handler is wanted (its 404 is
+    HTML, which the "answers outside the contract are problem+json" test would refuse).
+  - The `GET /drops/{dropId}/share` mock's `url` (`https://drop.test/drop/?code=…`) already matches `^https://`; it
+    should become `https://drop.test/d/<code>` to mirror the server.
+  - `GET /share/{code}` is the share host's page, so the API client doesn't call it.
+- **Deploy order:**
+  1. The share host's DNS and TLS, and the ingress's share server (`DROP_SHARE_HOST`, `DROP_SHARE_READS_*`,
+     `drop/tls_share.conf`: `infra/deploy/nginx/README.md`). Until step 2, a share link already shared (F31 builds
+     them) reaches an API without `/v1/share/`: a `no-store` problem+json 404, nothing worse.
+  2. Then this server, with `SHARE_URL_TEMPLATE=https://<SHARE_HOST>/d/{code}`. Staging and production refuse to
+     start with any other template; it replaces B19a's `…/drop?code={code}`.
+- **Unchanged:** nothing moves money, takes a lock or reads the clock. The app's own share copy and links are
+  unchanged.
+
+**Contract requests answered:** 013 (in-contract: the https share page, `url`'s pattern and description).
+
+**Marks removed** (B23e): pending: `GET /drops/{dropId}/share 200`, `Config.links.shareHost`. No B23e mark is left.
+
 ## 0.13.13 — 2026-11-28
 Patch bump. B20a, part 1 of B20's split (28 Nov 2026, the owner's standing approval; B20b: the entry-fee tick,
 B20c: safer play off and the production guard): **join while live**, as 0.13.0 described it (ADR-019 §1–2, O3,

@@ -8,6 +8,7 @@ of every log runs at the module's teardown (conftest).
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import re
@@ -15,10 +16,13 @@ import time
 import uuid
 
 import pytest
+from sqlalchemy import text
 from websockets.exceptions import InvalidStatus
 from websockets.sync.client import ClientConnection, connect
 
+from app.shared.db import create_engine, tx
 from tests._api import CONSENT_VERSION
+from tests._drops import insert_drop, insert_product
 from tests.ingress.conftest import (
     DECOYS,
     FORGED,
@@ -26,6 +30,9 @@ from tests.ingress.conftest import (
     LOGIN_LIMIT,
     ME_WRITES_LIMIT,
     NGINX_DIR,
+    PUBLIC,
+    SHARE_HOST,
+    SHARE_READS_BURST,
     SOCKETS_PER_ADDRESS,
     Edge,
     Response,
@@ -85,6 +92,13 @@ def assert_problem(r: Response, status: int, code: str) -> None:
         ("GET", f"/v1/awards/{uuid.UUID(int=1)}"),
         ("POST", "/v1/support/cases"),
         ("POST", "/v1/live/ticket"),
+        # B16, B16c: the phone login (B16c security-privacy MINOR 3, folded into B23e)
+        ("POST", "/v1/auth/otp/request"),
+        ("POST", "/v1/auth/otp/verify"),
+        ("POST", "/v1/auth/signup"),
+        ("POST", "/v1/auth/logout"),
+        ("GET", "/v1/handles/check?handle=abebe"),
+        ("GET", "/v1/handles/suggest"),
         ("GET", "/v1/drops?status=live%2F"),  # an escape in the query, not the path, is the API's to judge
         ("GET", "/v1/drops?status=live&x=/../"),  # so is a dot segment there
     ],
@@ -115,6 +129,14 @@ def test_public_prefixes_reach_the_api(fresh: Edge, method: str, path: str) -> N
         "/v1/awards",
         "/v1/public",
         "/v1/public.json",  # the extension never picks the answer's type (drop/problem.conf)
+        "/v1/auth/otp",  # B23e (the phone login's paths): exact paths only
+        "/v1/auth/otp/",
+        "/v1/auth/otp/requestx",
+        "/v1/handles",
+        "/v1/handles/",
+        "/v1/handles/x",
+        "/d/DR-7K2Q9",  # B23e: the share page is the share host's only
+        "/v1/share/DR-7K2Q9",
     ],
 )
 def test_everything_else_is_404_at_the_edge(edge: Edge, path: str) -> None:
@@ -391,6 +413,20 @@ def test_the_winners_location_logs_emerg_only() -> None:
     assert '"~^GET:/v1/winners$" $binary_remote_addr;' in text
 
 
+def test_the_handle_check_and_share_locations_log_emerg_only() -> None:
+    """B23e: `/v1/handles/check?handle=` is typed text, and a share link may carry whatever query a messenger
+    added; an error line quotes the request with its query: only EMERG is logged there, as `/v1/winners`."""
+    text_ = (NGINX_DIR / "templates" / "drop-public.conf.template").read_text()
+    check = text_.split("location = /v1/handles/check {", 1)[1].split("\n    }", 1)[0]
+    share = text_.split('location ~* "^/d/', 1)[1].split("\n    }", 1)[0]
+    for location in (check, share):
+        assert "error_log /var/log/nginx/error.log emerg;" in location
+    # security review NIT 1: the location's add_header replaces the server's, so it includes headers.conf
+    # (HSTS in production; empty in the tests, so only this line sees it gone) and hides the API's clock
+    assert "include /etc/nginx/drop/headers.conf;" in share
+    assert "proxy_hide_header X-Server-Time;" in share
+
+
 def test_read_timeout_is_above_the_websocket_ping() -> None:
     """infra/README.md: the LB's idle timeout must be longer than uvicorn's 20 s ping."""
     text = (NGINX_DIR / "drop" / "proxy_live.conf").read_text()
@@ -441,6 +477,150 @@ def test_public_log_reads_are_limited_per_address(fresh: Edge) -> None:
         assert int(limited.headers["retry-after"]) >= 1
     bid = fresh.request("POST", f"/v1/drops/{drop}/bids", headers=JSON, body=b"{}")
     assert bid.from_api  # never limited by the log-read zone (401 here: no session)
+
+
+# ------------------------------------------------------------------ B23e: the share host
+SHARE = {"Host": SHARE_HOST}
+CRAWLER_UA = "TelegramBot (like TwitterBot)"
+PERSON_UA = (
+    "Mozilla/5.0 (Linux; Android 13; SM-A145F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 "
+    "Mobile Safari/537.36"
+)
+APP = "https://localhost:3000"  # the processes' WEB_HOST and SHARE_HOST (the defaults)
+
+
+@pytest.fixture(scope="module")
+def share_code(edge: Edge) -> str:
+    """A published drop's code, written straight to the database (the processes behind nginx only read it)."""
+
+    async def make() -> str:
+        engine = create_engine(edge.stack.urls.app)
+        try:
+            async with tx(engine) as conn:
+                product = await insert_product(conn, image_medium="https://cdn.drop.example/p/a17-720.webp")
+                drop, _ = await insert_drop(conn, product)
+                code = await conn.execute(text("SELECT code FROM drops WHERE id = :d"), {"d": drop})
+                return str(code.scalar_one())
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(make())
+
+
+def _share(edge: Edge, path: str, user_agent: str = PERSON_UA, method: str = "GET") -> Response:
+    return edge.request(method, path, headers={**SHARE, "User-Agent": user_agent})
+
+
+def test_the_share_host_serves_the_page(fresh: Edge, share_code: str) -> None:
+    """B23e criteria 1, 2: through the share host a crawler gets the API's preview page and a person its 302
+    to the app; any spelling of the code, a query a messenger added, and HEAD give the same answer."""
+    crawler = _share(fresh, f"/d/{share_code}", CRAWLER_UA)
+    assert (crawler.status, crawler.from_api) == (200, True), crawler.body[:200]
+    assert crawler.headers["content-type"] == "text/html; charset=utf-8"
+    assert f'<meta property="og:url" content="{APP}/d/{share_code}">'.encode() in crawler.body
+    assert b'<meta property="og:image" content="https://cdn.drop.example/p/a17-720.webp">' in crawler.body
+    spellings = (share_code, share_code.lower(), share_code[3:], f"{share_code}?fbclid=x1&ref=y")
+    for spelling in spellings:
+        person = _share(fresh, f"/d/{spelling}")
+        assert (person.status, person.from_api) == (302, True), (spelling, person.status, person.body[:200])
+        assert person.headers["location"] == f"{APP}/drop?code={share_code}"
+    head = _share(fresh, f"/d/{share_code}", method="HEAD")
+    assert (head.status, head.headers["location"], head.body) == (302, f"{APP}/drop?code={share_code}", b"")
+
+
+def test_the_share_page_is_cached_60_s_and_its_404_never(fresh: Edge, share_code: str) -> None:
+    """Criterion 4 (plan D2): the API answers `no-store`, its default; at the share host its 200 and 302 are
+    `public, max-age=60`, keyed on the User-Agent, and a 404 (the API's or the edge's) stays `no-store`."""
+    for r in (_share(fresh, f"/d/{share_code}", CRAWLER_UA), _share(fresh, f"/d/{share_code}")):
+        assert r.headers["cache-control"] == "public, max-age=60", (r.status, r.headers)
+        assert r.headers["vary"] == "User-Agent"
+        assert r.headers["content-security-policy"].startswith("default-src 'none'")
+        assert r.headers["x-content-type-options"] == "nosniff"
+        assert "x-server-time" not in r.headers  # a cached answer never carries a stale clock (NIT 5)
+    unknown = _share(fresh, "/d/DR-ZZZZZ", CRAWLER_UA)  # code-shaped, no such drop: the API's 404
+    assert (unknown.status, unknown.from_api, unknown.headers["cache-control"]) == (404, True, "no-store")
+    direct = fresh.request_api(fresh.api, "GET", f"/v1/share/{share_code}")  # around nginx: the app's own
+    assert (direct.status, direct.headers["cache-control"]) == (302, "no-store")
+    assert_problem(_share(fresh, "/d/not-a-code"), 404, "NOT_FOUND")  # the edge's own
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/",
+        "/d",
+        "/d/",
+        "/d/DR-7K2Q9/x",
+        "/d/DR-7K2Q9.json",
+        "/d/DR-7K2Q9X",
+        "/v1/drops",
+        "/v1/share/DR-7K2Q9",  # the API's path for the page is reached through /d/ only
+        "/v1/config",
+        "/v1/admin/drops",
+        "/healthz",
+        "/robots.txt",
+    ],
+)
+def test_the_share_host_serves_nothing_else(edge: Edge, path: str) -> None:
+    """Criterion 6: the share host serves `/d/<code>` only (deny by default)."""
+    assert_problem(_share(edge, path), 404, "NOT_FOUND")
+
+
+def test_the_share_host_refuses_writes_and_odd_spellings(fresh: Edge, share_code: str) -> None:
+    """GET and HEAD only; the API host's refusals (encoded separators, `//`, dot segments) hold here too."""
+    write = fresh.request("POST", f"/d/{share_code}", headers={**SHARE, **JSON}, body=b"{}")
+    assert_problem(write, 403, "FORBIDDEN")
+    for path in ("/d/%2e%2e/v1/drops", "//d/DR-7K2Q9", "/d/../v1/drops", "/x/../d/DR-7K2Q9", "/d/%2fv1"):
+        assert_problem(_share(fresh, path), 400, "VALIDATION")
+    # an escaped letter or digit isn't a separator: nginx decodes it, and the rewrite sends the API the code
+    encoded = _share(fresh, f"/d/{share_code[:-1]}%{ord(share_code[-1]):02X}")
+    assert (encoded.status, encoded.headers["location"]) == (302, f"{APP}/drop?code={share_code}")
+
+
+def test_the_share_host_logs_only_code_shaped_paths(fresh: Edge, share_code: str) -> None:
+    """B19a's rule on the share host, stricter (security review MINOR 1): a `/d/` path that isn't
+    code-shaped, in any case, is logged as `/d/-`, any other path as `/-`, refused spellings too; a code as
+    sent, without the query."""
+    for path, logged, status in (
+        ("/d/0977123456", "/d/-", 404),
+        ("/D/0977123456", "/d/-", 404),
+        ("/0977123456", "/-", 404),
+        ("/d0977123456", "/-", 404),
+        ("//d/0977123456", "/-", 400),
+        ("/x/../d/0977123456", "/-", 400),
+    ):
+        line = f'"GET {logged}"'
+        before = fresh.nginx_logs().count(line)
+        assert_problem(_share(fresh, path), status, "NOT_FOUND" if status == 404 else "VALIDATION")
+        for _ in range(50):
+            if fresh.nginx_logs().count(line) > before:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(f"nginx logged no {logged} line for {path}")
+    r = _share(fresh, f"/d/{share_code}?ref=0977123456")
+    line = _logged(fresh, r.headers["x-request-id"])
+    assert f'"GET /d/{share_code}"' in line and "?" not in line, line
+    assert "977123456" not in fresh.nginx_logs()
+
+
+def test_share_reads_are_limited_per_address(fresh: Edge) -> None:
+    """D6: the share host's own per-address limit (generous in production, low here), answered as the
+    contract's 429; another address keeps its own budget."""
+    url = (
+        f"http://{SHARE_HOST}:{PUBLIC}/d/DR-ZZZZZ"  # nginx's alias on the clients' network: Host s.drop.test
+    )
+    script = (
+        f"for i in $(seq {SHARE_READS_BURST + 5}); do "
+        f'wget -S -O /dev/null -T 5 -U "{CRAWLER_UA}" {url} 2>&1 | grep -o "HTTP/1.[01] [0-9]*" | tail -1; '
+        "done"
+    )
+    _, out = fresh.clients[1].exec(["sh", "-c", script])
+    statuses = [int(line.split()[1]) for line in bytes(out).decode().splitlines() if line.startswith("HTTP/")]
+    assert len(statuses) == SHARE_READS_BURST + 5, statuses
+    assert statuses[:SHARE_READS_BURST] == [404] * SHARE_READS_BURST, statuses  # the API's: no such drop
+    assert 429 in statuses and set(statuses) <= {404, 429}, statuses
+    assert _share(fresh, "/d/DR-ZZZZZ", CRAWLER_UA).status == 404  # this process's address: its own budget
 
 
 # ------------------------------------------------------------------ the admin ingress
