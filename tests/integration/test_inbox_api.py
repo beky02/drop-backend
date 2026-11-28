@@ -26,7 +26,7 @@ from tests._claims import claims_rig, superuser_sql
 from tests._db import DbUrls
 from tests._keys import KeySet
 from tests._notify import set_user
-from tests.contract.test_b04_responses_match_contract import check
+from tests.contract.test_b05_responses_match_contract import check
 
 pytestmark = pytest.mark.slow
 
@@ -269,6 +269,7 @@ async def test_me_counts_unread_notifications(rig: ApiRig) -> None:
 
 # ---------------------------------------------------------------- the contract
 async def test_inbox_matches_the_contract(rig: ApiRig, contract: dict[str, Any]) -> None:
+    seen: set[str] = set()
     drop = await live_drop(rig.engine)
     [a] = await _people(rig, 1)
     await _add(rig, a, "OUTBID", drop=drop, params={"handle": "Abebe_1", "nextFeeSantim": None}, seq=4)
@@ -276,7 +277,7 @@ async def test_inbox_matches_the_contract(rig: ApiRig, contract: dict[str, Any])
     await _add(rig, a, "WINNER_ANNOUNCED", drop=drop, params={"handle": "Abebe_1"})
     await _add(rig, a, "DROP_CANCELLED", drop=drop, params={"amountSantim": 1200})
     resp = await rig.client.get(INBOX, headers=_auth(a))
-    check(contract, "GET", "/me/notifications", resp)
+    check(contract, "GET", "/me/notifications", resp, seen)
     items = resp.json()["items"]
     async with rig.engine.connect() as conn:
         code = (await conn.execute(text("SELECT code FROM drops WHERE id = :d"), {"d": drop})).scalar_one()
@@ -288,16 +289,19 @@ async def test_inbox_matches_the_contract(rig: ApiRig, contract: dict[str, Any])
         {},
         {"handle": "Abebe_1", "nextFeeSantim": None},  # a null fee is sent, not left out
     ]
-    check(
-        contract,
-        "GET",
-        "/me/notifications",
-        await rig.client.get(INBOX, params={"cursor": "x"}, headers=_auth(a)),
-    )
-    check(contract, "GET", "/me/notifications", await rig.client.get(INBOX))
+    bad = await rig.client.get(INBOX, params={"cursor": "x"}, headers=_auth(a))
+    check(contract, "GET", "/me/notifications", bad, seen)
+    check(contract, "GET", "/me/notifications", await rig.client.get(INBOX), seen)
     marked = await rig.client.post(READ, json={"all": True, "upTo": items[0]["id"]}, headers=a.headers())
-    check(contract, "POST", "/me/notifications/read", marked)
-    check(
-        contract, "POST", "/me/notifications/read", await rig.client.post(READ, json={}, headers=a.headers())
-    )
-    check(contract, "GET", "/me", await rig.client.get("/v1/me", headers=_auth(a)))
+    check(contract, "POST", "/me/notifications/read", marked, seen)
+    refused = await rig.client.post(READ, json={}, headers=a.headers())
+    check(contract, "POST", "/me/notifications/read", refused, seen)
+    check(contract, "GET", "/me", await rig.client.get("/v1/me", headers=_auth(a)), seen)
+    assert seen >= {
+        "GET /me/notifications 200",
+        "GET /me/notifications 422 VALIDATION",
+        "GET /me/notifications 401 UNAUTHENTICATED",
+        "POST /me/notifications/read 204",
+        "POST /me/notifications/read 422 VALIDATION",
+        "GET /me 200",
+    }
