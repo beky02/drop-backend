@@ -244,13 +244,13 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_prop("Me", "unreadNotifications")),  # B22a (0.13.19)
     ],
     "C38": [_new(_op("/me/drops", "get"), "B22b"), _new((*S, "MyDropRow"), "B22b")],
-    "C39": [  # built by B22a (0.13.19); the types it doesn't write yet are marked with their tasks
+    "C39": [  # built by B22a (0.13.19), DROP_STARTING by B22c (0.13.21); the other types it doesn't write yet
+        # are marked with their tasks
         _here(_op("/me/notifications", "get")),
         _here((*S, "Notification")),
         *[
             ("openapi", (*_prop("Notification", "type"), v), "value", t)
             for v, t in (
-                ("DROP_STARTING", "B22c"),
                 ("DROP_POSTPONED", "B25"),
                 ("CLAIM_UPDATE", "B22b"),
                 ("DEMO_CREDIT", "B22b"),
@@ -258,7 +258,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         ],
         *[
             ("openapi", (*_prop("Notification", "type"), v), "value", None)
-            for v in ("OUTBID", "PRIZE_WAITING", "WINNER_ANNOUNCED", "DROP_CANCELLED")
+            for v in ("OUTBID", "PRIZE_WAITING", "DROP_STARTING", "WINNER_ANNOUNCED", "DROP_CANCELLED")
         ],
     ],
     "C40": [_here(_op("/me/notifications/read", "post"))],  # B22a (0.13.19)

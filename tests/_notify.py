@@ -23,6 +23,7 @@ import tools.sms_sink as sink
 from app.adapters.push.mock import MockPush
 from app.adapters.sms.sink import SinkSms
 from app.modules.notifications.interface import NotifyConfig
+from tests._claims import superuser_sql
 
 SNAPSHOTS = Path(__file__).resolve().parent / "snapshots"
 CONSENT_VERSION = "2026-11-19"
@@ -51,6 +52,36 @@ def config(*, push: bool = True, lag_s: int = 300, consent: str = CONSENT_VERSIO
 
 def mock_push() -> MockPush:
     return MockPush()
+
+
+_RESTRICT = {  # fixed statements (no column from a caller reaches the SQL)
+    "break_until": (
+        "INSERT INTO user_limits (user_id, break_until) "
+        "VALUES (:u, clock_timestamp() + interval '7 days') "
+        "ON CONFLICT (user_id) DO UPDATE SET break_until = EXCLUDED.break_until"
+    ),
+    "excluded_until": (
+        "INSERT INTO user_limits (user_id, excluded_until) "
+        "VALUES (:u, clock_timestamp() + interval '7 days') "
+        "ON CONFLICT (user_id) DO UPDATE SET excluded_until = EXCLUDED.excluded_until"
+    ),
+}
+
+
+async def restrict(admin_url: str, user_id: uuid.UUID, column: str) -> None:
+    """B22c: a break (`break_until`) or an exclusion (`excluded_until`: set by staff only) for 7 days, written
+    by the superuser (safer play is off in tests: `POST /me/break` answers FLAG_OFF)."""
+    await superuser_sql(admin_url, _RESTRICT[column], {"u": user_id})
+
+
+async def unrestrict(admin_url: str, user_id: uuid.UUID) -> None:
+    """The break or exclusion is over (it ended a second ago)."""
+    await superuser_sql(
+        admin_url,
+        "UPDATE user_limits SET break_until = clock_timestamp() - interval '1 second', "
+        "excluded_until = clock_timestamp() - interval '1 second' WHERE user_id = :u",
+        {"u": user_id},
+    )
 
 
 def assert_snapshot(name: str, value: Any) -> None:

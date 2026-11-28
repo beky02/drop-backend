@@ -4479,12 +4479,14 @@ components:
           type: string
           enum: [OUTBID, PRIZE_WAITING, DROP_STARTING, WINNER_ANNOUNCED, DROP_CANCELLED, DROP_POSTPONED, CLAIM_UPDATE,
                  DEMO_CREDIT]
-          x-unimplemented-values: { DROP_STARTING: B22c, DROP_POSTPONED: B25, CLAIM_UPDATE: B22b, DEMO_CREDIT: B22b }
+          x-unimplemented-values: { DROP_POSTPONED: B25, CLAIM_UPDATE: B22b, DEMO_CREDIT: B22b }
           description: >-
             OUTBID: someone bid after you led a running drop; one per drop, updated in place (unread again), not
             written for a drop the worker finds no longer running. PRIZE_WAITING: you won (to the winner, when the drop is awarded).
-            DROP_STARTING: the drop starts in 15 minutes. WINNER_ANNOUNCED: the drop was won by someone else (to the
-            drop's other players only); none for a drop that ended without a winner. DROP_CANCELLED: to each player
+            DROP_STARTING: the drop starts in 15 minutes (`params.startAt`): to each of its players when its
+            15-minute reminder goes out, whatever their SMS switch; none to a player on a break or excluded, nor when
+            that moment was missed (a reminder is never sent late). WINNER_ANNOUNCED: the drop was won by someone
+            else (to the drop's other players only); none for a drop that ended without a winner. DROP_CANCELLED: to each player
             of a cancelled drop, with what came back to the balance. DROP_POSTPONED: `params.startAt` is the new
             start and `params.previousStartAt` the old one; the entry carries over and isn't refunded. DEMO_CREDIT:
             demo money was added (TOPUP_RECEIVED comes with phase 2). The app writes the text from `type` and
@@ -4510,7 +4512,10 @@ components:
               description: >-
                 DROP_CANCELLED: what came back to your balance, your `DropResult.refundedSantim` (0 when nothing was
                 paid: a free entry with no bids); DEMO_CREDIT: how much
-            startAt: { type: string, format: date-time }
+            startAt:
+              type: string
+              format: date-time
+              description: "DROP_STARTING: the drop's start; DROP_POSTPONED: the new start"
             previousStartAt: { type: string, format: date-time }
             nextFeeSantim: { type: [integer, "null"], description: "OUTBID: your next bid's fee when it was written; null with no bids left" }
             status: { type: string, description: "CLAIM_UPDATE: the claim's `Claim.status`" }

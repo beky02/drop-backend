@@ -112,6 +112,7 @@ TIMED: dict[str, Timed] = {
         "server", "the telebirr adapter's own 5 s HTTP timeout, as production sets it"
     ),
     "tests/_notify.py::sink_sms": Timed("server", "the SMS adapter's own 5 s timeout, as production sets it"),
+    "tests/_notify.py::unrestrict": Timed("data", "a break or exclusion that ended a second ago (B22c)"),
     "tests/integration/test_b27b_dev_data.py::test_seed_drop_on_an_empty_database": Timed(
         "data",
         "B27b: the drops' times against the database time the tool read (D3: 4:40 ahead); nothing timed",
@@ -911,10 +912,10 @@ TIMED: dict[str, Timed] = {
     ),
     "tests/integration/test_reminders.py::test_reminders_on_the_db_clock": Timed(
         "race",
-        "the 1-minute reminder created within 1 s of its due time",
+        "the 15-minute reminder created within 1 s of its due time",
         1000,
         50.6,
-    ),  # printed: the reminder 39-51 ms after it was due, 2 runs
+    ),  # printed: the reminder 39-51 ms after it was due, 2 runs (B10's 1-minute one; B22c moved it to T−15)
     "tests/integration/test_support_api.py::test_admin_list_newest_first_paged": Timed(
         "data", "cases dated in the past"
     ),

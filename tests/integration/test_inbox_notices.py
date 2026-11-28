@@ -1,6 +1,8 @@
 """B22a: what the worker writes to the inbox (plan §5 criteria 4–7, 13): OUTBID from the committed bids (the
 `inbox_outbid` pass), PRIZE_WAITING / WINNER_ANNOUNCED and DROP_CANCELLED from B10's `drops` events, and the
-90-day purge. Rows are read whole: no phone number or mask in any of them.
+90-day purge. Rows are read whole: no phone number or mask in any of them. B22c (plan §4 criteria 4, 6, 8):
+DROP_STARTING with the 15-minute reminder, and no DROP_STARTING, reminder or OUTBID on a break or an
+exclusion.
 
 Bids go through the real API (paid bidding ON). Old rows are made by the superuser with the triggers off,
 never by waiting (B13a).
@@ -10,23 +12,30 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
 from sqlalchemy import text
 
 from app.core.fees import DEFAULT_LADDER_SANTIM
+from app.core.hashchain import iso_ms
 from app.modules.lifecycle.interface import close_due
-from app.modules.notifications.interface import handle_drop_events, outbid_pass, purge_inbox
+from app.modules.notifications.interface import (
+    fan_out_reminders,
+    handle_drop_events,
+    outbid_pass,
+    purge_inbox,
+)
 from app.shared.db import db_now_ms, tx
 from app.shared.ids import uuid7
 from tests._api import ApiRig
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid
 from tests._claims import awarded_drop, claims_rig, superuser_sql
 from tests._db import DbUrls
+from tests._drops import insert_drop, insert_product
 from tests._keys import KeySet
-from tests._notify import config, set_user
+from tests._notify import config, notification_rows, restrict, set_user, unrestrict
 
 pytestmark = pytest.mark.slow
 
@@ -49,7 +58,7 @@ async def _rows(rig: ApiRig, **where: Any) -> list[Any]:
         )
     for r in rows:  # rule 11: the row holds what the contract shows, nothing else
         assert set(r._mapping) == set(COLUMNS)
-        assert set(r.params) <= {"handle", "amountSantim", "nextFeeSantim"}
+        assert set(r.params) <= {"handle", "amountSantim", "nextFeeSantim", "startAt"}
     return rows
 
 
@@ -179,6 +188,99 @@ async def test_a_pass_reads_a_drop_in_batches(rig: ApiRig) -> None:
     assert {(r.user_id, r.seq) for r in await _rows(rig)} == {(a.user_id, 2)}
     await outbid_pass(rig.engine, batch=2)  # seq 3–4 after seq 2: b outbid at 3, answered at 4; a at 4
     assert {(r.user_id, r.seq) for r in await _rows(rig)} == {(a.user_id, 4)}
+
+
+async def test_no_outbid_on_a_break_or_an_exclusion(rig: ApiRig, clean_db: DbUrls) -> None:
+    """B22c (B22a NIT 9): checked when the row is written; the pass still moves past those bids, and a player
+    back from a break gets the next OUTBID."""
+    drop = await live_drop(rig.engine)
+    a, b, c = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 3)
+    await _bid(rig, a, drop, 1)
+    await _bid(rig, b, drop, 1)  # a outbid
+    await _bid(rig, c, drop, 1)  # b outbid
+    await restrict(clean_db.admin, a.user_id, "break_until")
+    await restrict(clean_db.admin, b.user_id, "excluded_until")
+    first = await outbid_pass(rig.engine)
+    assert (first.drops, first.written, first.failed) == (1, 0, 0)
+    assert await _rows(rig, drop_id=drop) == []
+    await unrestrict(clean_db.admin, a.user_id)
+    await _bid(rig, a, drop, 2)  # c outbid
+    await _bid(rig, c, drop, 2)  # a outbid again, now off the break
+    await outbid_pass(rig.engine)
+    rows = await _rows(rig, drop_id=drop)
+    assert {(r.user_id, r.seq) for r in rows} == {(a.user_id, 5), (c.user_id, 4)}  # nothing for seq 1–3
+
+
+# ---------------------------------------------------------------- DROP_STARTING (B22c)
+async def _scheduled(rig: ApiRig, start_in: timedelta = timedelta(minutes=16)) -> tuple[uuid.UUID, datetime]:
+    async with tx(rig.engine) as conn:
+        start = await db_now_ms(conn) + start_in
+        return await insert_drop(conn, await insert_product(conn), start_at=start, entry_fee_santim=0)
+
+
+async def _remind(rig: ApiRig, at: datetime) -> int:
+    return await fan_out_reminders(rig.engine, config(), now=at)
+
+
+async def test_drop_starting_goes_to_the_players_at_t15(rig: ApiRig, clean_db: DbUrls) -> None:
+    drop, start = await _scheduled(rig)
+    keen, quiet, refunded = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 3)
+    [outsider] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1, prefix="Out")
+    await set_user(rig.engine, quiet.user_id, reminders_enabled=False, sms_reminders=False)
+    await superuser_sql(
+        clean_db.admin,
+        "UPDATE registrations SET status = 'REFUNDED' WHERE drop_id = :d AND user_id = :u",
+        {"d": drop, "u": refunded.user_id},
+    )
+    await _remind(rig, start - timedelta(minutes=15, seconds=1))  # not yet
+    assert await _rows(rig) == []
+    await _remind(rig, start - timedelta(minutes=15))
+    rows = await _rows(rig, type="DROP_STARTING")
+    # every ACTIVE player, whatever their switches (D4: in-app); not the refunded one, nor an outsider
+    assert {r.user_id for r in rows} == {keen.user_id, quiet.user_id}
+    assert {(r.drop_id, r.ref_id, r.seq, r.read_at) for r in rows} == {(drop, drop, None, None)}
+    assert [r.params for r in rows] == [{"startAt": iso_ms(start)}] * 2
+    assert outsider.user_id not in {r.user_id for r in await _rows(rig)}
+    # the same fan-out: keen's reminder SMS is queued with it, quiet's isn't (D2: the switch)
+    sms = await notification_rows(rig.engine, drop_id=drop, kind="REMINDER_15M", channel="SMS")
+    assert {r.user_id for r in sms} == {keen.user_id}
+    inbox = (await rig.client.get("/v1/me/notifications", headers=keen.headers())).json()
+    [item] = inbox["items"]
+    assert (item["type"], item["dropId"]) == ("DROP_STARTING", str(drop))
+    assert item["params"] == {"startAt": iso_ms(start)}
+
+
+async def test_drop_starting_once_and_not_for_a_missed_window(rig: ApiRig, clean_db: DbUrls) -> None:
+    drop, start = await _scheduled(rig)
+    [a] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1)
+    late, late_start = await _scheduled(rig, timedelta(minutes=30))
+    [b] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, late, 1, prefix="Late")
+    gone, gone_start = await _scheduled(rig, timedelta(minutes=17))
+    [c] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, gone, 1, prefix="Gone")
+    await superuser_sql(clean_db.admin, "UPDATE drops SET status = 'POSTPONED' WHERE id = :d", {"d": gone})
+    at = start - timedelta(minutes=15)
+    await _remind(rig, at)
+    await _remind(rig, at + timedelta(seconds=5))  # the next tick: the fan-out is marked
+    await _remind(rig, gone_start - timedelta(minutes=15))  # no longer SCHEDULED
+    await _remind(rig, late_start - timedelta(minutes=10))  # the worker was down: its window has closed
+    rows = await _rows(rig, type="DROP_STARTING")
+    assert [(r.user_id, r.drop_id) for r in rows] == [(a.user_id, drop)]  # once; none for b or c
+    assert {b.user_id, c.user_id}.isdisjoint({r.user_id for r in await notification_rows(rig.engine)})
+
+
+async def test_no_reminder_on_a_break_or_an_exclusion(rig: ApiRig, clean_db: DbUrls) -> None:
+    """B22c: no SMS or push queued and no DROP_STARTING for a player on a break or excluded (checked whatever
+    `SAFER_PLAY_ENABLED` says: it is off here)."""
+    drop, start = await _scheduled(rig)
+    free, resting, excluded = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 3)
+    for who in (free, resting, excluded):
+        await set_user(rig.engine, who.user_id, sms_reminders=True)
+    await restrict(clean_db.admin, resting.user_id, "break_until")
+    await restrict(clean_db.admin, excluded.user_id, "excluded_until")
+    assert rig.settings.safer_play_enabled is False
+    await _remind(rig, start - timedelta(minutes=15))
+    assert {r.user_id for r in await notification_rows(rig.engine, drop_id=drop)} == {free.user_id}
+    assert {r.user_id for r in await _rows(rig, drop_id=drop)} == {free.user_id}
 
 
 # ---------------------------------------------------------------- results (plan D8)
