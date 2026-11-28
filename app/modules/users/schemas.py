@@ -95,3 +95,4 @@ class MeOut(ApiModel):
     excluded_until: UtcMs | None
     free_tokens: int
     entry_fee_acknowledged: bool  # B20b (0.13.18)
+    unread_notifications: int = Field(ge=0)  # B22a (0.13.19)

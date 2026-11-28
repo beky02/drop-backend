@@ -232,7 +232,14 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C37": [  # B22's split (0.13.19): B22a built the unread count, the rest is B22b's
         *[
             _new(_prop("Me", f), "B22b")
-            for f in ("phoneMaskedOwn", "verification", "stats", "onboarding", "pendingClaim", "handleChangeableAt")
+            for f in (
+                "phoneMaskedOwn",
+                "verification",
+                "stats",
+                "onboarding",
+                "pendingClaim",
+                "handleChangeableAt",
+            )
         ],
         _here(_prop("Me", "unreadNotifications")),  # B22a (0.13.19)
     ],
