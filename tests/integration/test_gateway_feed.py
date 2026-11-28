@@ -151,7 +151,7 @@ async def test_pubsub_shows_one_connection_per_gateway(rigs: Rigs) -> None:
                 await (await gw.outsider()).sub(drop)
         clients = await gw.redis.client_list(_type="pubsub")
         assert len(clients) == 1
-        assert int(clients[0]["sub"]) == 3  # one channel per drop
+        assert int(clients[0]["sub"]) == 3 + 9  # one channel per drop, one per signed-in user (B21a: all)
 
 
 async def test_feed_reconnects_without_reusing_a_broken_connection(rigs: Rigs) -> None:
@@ -164,8 +164,11 @@ async def test_feed_reconnects_without_reusing_a_broken_connection(rigs: Rigs) -
 
         async def resubscribed() -> bool:
             now = await gw.redis.client_list(_type="pubsub")
-            return len(now) == 1 and now[0]["id"] not in before and int(now[0]["sub"]) == 1
+            return len(now) == 1 and now[0]["id"] not in before and int(now[0]["sub"]) == 2
 
-        await wait_until(resubscribed, within=10, what="a new feed connection with the drop's channel")
+        # the drop's channel and the socket's user's (B21a: every socket is signed in)
+        await wait_until(
+            resubscribed, within=10, what="a new feed connection with the drop's and user's channels"
+        )
         async with rigs.api.engine.connect() as conn:
             assert (await conn.execute(text("SELECT 1"))).scalar_one() == 1

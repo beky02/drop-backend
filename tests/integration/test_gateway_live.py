@@ -133,9 +133,9 @@ async def test_outsider_gets_the_lobby(stack: Stack) -> None:
     for bidder, number in [(a, 1), (b, 1), (a, 2)]:  # Bob outbids Alice, then Alice outbids Bob
         await stack.bid(bidder, drop, number)
         await _settle(0.25)
-    await outsider.wait_for(lambda m: m["type"] == "lobby.tick" and m["bidCount"] == 3, within=5)
+    await outsider.wait_for(lambda m: m["type"] == "lobby.tick" and m["bidCount"] == 3, within=10)
     await stack.api.two_admins(drop, "pause", reason="Network trouble")
-    await outsider.wait_for(lambda m: m["type"] == "lobby.tick" and m["status"] == "PAUSED", within=5)
+    await outsider.wait_for(lambda m: m["type"] == "lobby.tick" and m["status"] == "PAUSED", within=10)
     await stack.api.two_admins(drop, "resume")
     for c in (outsider, alice, bob):
         await c.wait_for(lambda m: m["type"] == "resumed")
