@@ -34,6 +34,11 @@ Part A only. Part B (the stored time floor, the cancel on it, migration, perf) i
   - It read a LIVE drop's bid log anonymously, which is players-only since B21b. It is a stale test, not a product bug.
   - It now reads a SCHEDULED drop's log, public at any time. That keeps what it checks: a full winners cap never 503s
     the bid log, nor a full log cap the winners.
+- **`tests/_db.py`**: `insert_user`'s counter starts at 100, past `tools.seed`'s six users (+251 900 0000NN).
+  - `test_invariants.py` run alone failed on main: `test_detects_admin_adjustment_without_a_matching_approval` seeds,
+    then takes `insert_user`'s first number, +251900000001, the seed's first user (`users_msisdn_uq`).
+  - In a full `make verify` earlier files push the counter past the seed, which is why the owner's run missed it.
+  - No test reads `insert_user`'s numbers.
 - **Docs**
   - `docs/tasks/B21d/spec.md`: part B cut to a pointer to B21f; corrected: `drop.paused` has carried `pausedAt` /
     `leftMs` since B07, not since B21b.
@@ -43,19 +48,27 @@ Part A only. Part B (the stored time floor, the cancel on it, migration, perf) i
 ## 2. Criteria ↔ evidence
 | # | Criterion | Evidence |
 |---|---|---|
-| 1 | bid → pause longer than the time left → resume → bid → no `bid_hash_chain`; fails on main | `test_a_bid_after_a_pause_longer_than_the_time_left_is_in_time`: <to fill: passes on the branch; on main's `service.py`, fails with `['bid_hash_chain']`> |
-| 2 | a bid past the deadline in force is still a violation | `test_the_resumes_deadline_is_the_one_in_force[1 ms before it]` → `[]`, `[at it]` → `['bid_hash_chain']`; `test_a_resume_before_the_previous_bid_extends_nothing` → `['bid_hash_chain']`; the property's exactness clause: <to fill> |
-| 3 | `test_invariants.py` and `test_b15_clock_step.py` still pass | <to fill> |
-| fold | `test_winners_are_capped` green again (broken on main since `d9f4161`) | <to fill> |
+| 1 | bid → pause longer than the time left → resume → bid → no `bid_hash_chain`; fails on main | `test_a_bid_after_a_pause_longer_than_the_time_left_is_in_time`: passes on the branch; with main's `service.py` (`d1e74db`) swapped in, fails with `assert ['bid_hash_chain'] == []`, plus the rig's teardown error on the same violation (`build/b21d-c1-on-main.log`) |
+| 2 | a bid past the deadline in force is still a violation | `test_the_resumes_deadline_is_the_one_in_force[1 ms before it]` → `[]`, `[at it]` → `['bid_hash_chain']`; `test_a_resume_before_the_previous_bid_extends_nothing` → `['bid_hash_chain']`; `test_the_deadline_in_force_is_the_true_one` (property, 100 examples in `make check`, 500 in `make verify`): each bid's deadline in force equals its true deadline, so a bid at or after it is flagged — all pass |
+| 3 | `test_invariants.py` and `test_b15_clock_step.py` still pass | the two files with `test_b23a_winners_api.py`: **85 passed** (77 s). `test_invariants.py` alone: 49 passed, after the `insert_user` fix. Before it, alone, 1 failed: a test-isolation bug pre-existing on main (§1, §7) |
+| fold | `test_winners_are_capped` green again (broken on main since `d9f4161`) | passes, in the 85 above |
 | 4 | time moves on the fake clock or by SQL; real clock reads `perf` or listed | every new integration test runs on `clock.freeze`; the unit and property tests read no clock; `python -m tools.timing_scan` flags none of the new tests (exit 0), `tests/meta/timed_in_verify.py` unchanged, `tests/meta/test_b13_gate.py` in `make check` |
 
 ## 3. Runs
 - `make check` on `c4f8d9c`: 3,858 passed, 1 skipped, 5 xfailed (76 s). It ran at about 21:18–21:20, inside the
   owner's owed-run block (B21a's `make verify`, from ~21:04), before /pm's hold reached this session. Disclosed to /pm
   and B21a. Nothing else ran during the block.
-- <to fill: after the block — `make check` on the final commit; the three slow files whole (`test_b15_clock_step.py`,
-  `test_invariants.py`, `test_b23a_winners_api.py`; `-o faulthandler_timeout=600`, output to `build/`); the criterion 1
-  test on main's `service.py`>
+- After the block (B20b's slot handshake; the owner's `make dev` up again), on `f8e4aaa`, the code as merged:
+  - `make check`: **3,862 passed**, 1 skipped, 5 xfailed (108 s). Also green on `795b59d`, before the `_db.py` fix
+    (64 s).
+  - The three slow files, whole: **85 passed** (77 s; `-o faulthandler_timeout=600`, output to `build/b21d-slow.log`).
+  - `test_invariants.py` alone: 49 passed. Before the fix, on this branch, 1 failed and 48 passed. That is main's
+    behaviour too: the failure is at `insert_user`, before any invariant code, in a `tests/_db.py` main shares.
+  - The criterion 1 test with main's `service.py` swapped in, then restored (`git checkout HEAD --`): 1 failed
+    (`assert ['bid_hash_chain'] == []`), 1 error (the rig's teardown on the same violation).
+  - Static: `mypy` (strict, every changed Python file, in `make check` and before it), `ruff check` and
+    `ruff format --check` (the whole tree), and `python -m tools.timing_scan` (exit 0, nothing unlisted) all clean.
+- Merged main (`c6e974d`, board only) into the branch: `395c363`.
 
 ## 4. Review
 concurrency-clock on `c4f8d9c` (read and grep only after the hold; no tests run): **0 BLOCKER, 0 MAJOR, 2 MINOR, 6
@@ -99,9 +112,10 @@ on top, and the shared `make gate` range ends at that later merge.
 - [ ] **B21d** — review on `c4f8d9c`: concurrency-clock 0 BLOCKER, 0 MAJOR, 2 MINOR, 6 NIT; ledger-money,
   security-privacy and contract-keeper not run (no money path, no new output, no contract: plan §4). Fix `eb8be47`
   (MINOR 1 and 2, NIT 1, 2, 5 and 6); no reviewer re-read it. Also fixes `test_b23a_winners_api.py::test_winners_are_capped`,
-  broken on main since `d9f4161` (B21b's players-only log), found by the owner's `make verify` on `d1e74db`. On `<final>`: `make check` <to fill> passed;
-  `test_b15_clock_step.py` + `test_invariants.py` <to fill> passed; the criterion 1 test fails on main's `service.py`
-  (<to fill>); merged `<B21d merge>`; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: NIT 3 (pre-B21b data and a
+  broken on main since `d9f4161` (B21b's players-only log), found by the owner's `make verify` on `d1e74db`, and
+  `insert_user`'s numbers past the seed's (`test_invariants.py` alone failed on main). On `f8e4aaa`: `make check`
+  3,862 passed; `test_b15_clock_step.py` + `test_invariants.py` + `test_b23a_winners_api.py` 85 passed; the criterion 1
+  test fails on main's `service.py` (`['bid_hash_chain']`); merged `<B21d merge>`; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: NIT 3 (pre-B21b data and a
   step back: plan §1.5, no code), NIT 4 (§4 B12c), the time-placement limit (§4 B21f)
 
 **BACKLOG §1, edits in the B21b row:**
@@ -116,9 +130,10 @@ it gets a row of its own). Append after the combined row:
 - [ ] B21d (merged `<B21d merge>`): `make gate` owed at the owner's word (27 Nov 2026: no `make gate` / `make perf` /
   `make verify` for now). Expected "perf: no perf path changed" (`app/modules/invariants`, tests and docs, no
   migration, none of B13b MAJOR 3's bid-transaction files); not counted (`make gate DRY=1` not run). `make gate
-  DIFF=<B21d merge>^1..<B21d merge>`, or inside the next combined range. Ran instead, on `<final>`: `make check` <to
-  fill>; `test_b15_clock_step.py` + `test_invariants.py` + `test_b23a_winners_api.py` <to fill>; the criterion 1 test
-  red on main's `service.py`. An earlier `make check` (3,858 on `c4f8d9c`, ~21:18–21:20) overlapped the owed-run
+  DIFF=<B21d merge>^1..<B21d merge>`, or inside the next combined range. Ran instead, on `f8e4aaa`: `make check` 3,862
+  passed; `test_b15_clock_step.py` + `test_invariants.py` + `test_b23a_winners_api.py` 85 passed; the criterion 1 test
+  red on main's `service.py`. `tests/_db.py` changed (`insert_user`'s counter), so the gate's selection is wide: every
+  slow test that imports it. An earlier `make check` (3,858 on `c4f8d9c`, ~21:18–21:20) overlapped the owed-run
   block — the block's row already names it — before the next gate that selects `app/modules/invariants`
 
 In the owed-run block's row, "**One real failure**: `test_b23a_winners_api.py::test_winners_are_capped` (§4 No task
@@ -198,7 +213,13 @@ merge. **THEN:** B21f (0019, perf), then B20c or B21c part 2 (B21e). **Alongside
   - a step back right after a resume can still raise a false error (plan §1.6, B21f);
   - a bid forged later than a following pause and resume is placed after that resume, and its deadline can excuse
     it. Only a forged `accepted_at` (re-hashed) can do this. B21f's `seq`-in-audit idea would close it.
-- **Deviation:** the `make check` that overlapped the owner's block (§3).
+- **Deviations:**
+  - the `make check` that overlapped the owner's block (§3);
+  - two test fixes outside the task's files, both broken on main:
+    - `test_winners_are_capped`, at /pm's request;
+    - `tests/_db.py`'s counter, found by this task's own run of `test_invariants.py` (criterion 3).
+
+    The second widens the owed `make gate`'s selection to every slow test that imports `tests/_db.py`.
 
 ## 8. Follow-ups
 - **NIT 4** (pre-existing: bid 1 has no deadline check) → BACKLOG §4 B12c, with its deadline invariant in the same file.
@@ -213,4 +234,5 @@ merge. **THEN:** B21f (0019, perf), then B20c or B21c part 2 (B21e). **Alongside
 - **The `make check` that overlapped the owner's block** (§3, ~21:18–21:20): the block's own row (`c6e974d`) names
   it among the loads and re-ran its timing failures alone.
 - **`test_winners_are_capped`**: fixed here; its §4 No task yet row goes.
+- **`test_invariants.py` alone** (`insert_user` vs the seed's numbers): fixed here (`tests/_db.py`), no row.
 - **The ID:** the split is B21f, not B21e: B21c's spec (line 50) already proposes B21e for its own part 2.
