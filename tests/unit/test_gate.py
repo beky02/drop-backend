@@ -100,7 +100,9 @@ def test_scoped_steps_in_order_once_each() -> None:
 def test_a_fallback_runs_every_slow_test() -> None:
     steps = gate.scoped_steps(_chosen(full=["uv.lock: shared ground"], files={"tests/x.py": ["why"]}))
     (slow,) = [s for s in steps if s.name == "slow tests"]
-    assert slow.argv[-1] == "junit_duration_report=call" and not slow.skip  # no file list: every slow test
+    assert not slow.skip and not any(
+        arg.startswith("tests/") for arg in slow.argv
+    )  # no file list: every slow test
 
 
 def test_skipped_steps_are_ok_and_say_why() -> None:

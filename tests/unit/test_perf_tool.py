@@ -252,6 +252,13 @@ def test_an_empty_selection_is_refused(tmp_path: Path) -> None:
         perf.pytest_argv([], tmp_path / "junit.xml")
 
 
+def test_every_run_dumps_its_stacks_past_ten_minutes(tmp_path: Path) -> None:
+    """B13g: a hung perf test prints every thread's stack (pytest's own faulthandler); the ids stay last."""
+    argv = perf.pytest_argv(["tests/x.py::test_a"], tmp_path / "junit.xml")
+    assert argv[argv.index("faulthandler_timeout=600") - 1] == "-o"
+    assert argv[-1] == "tests/x.py::test_a"
+
+
 def test_the_refs_own_ids_decide_when_it_has_the_marker(tmp_path: Path) -> None:
     """Review L-h: a ref with `perf` is asked what it would run, so a parametrized id it lacks (here `[1]`,
     where it has `[2]`) runs with the tree-only ids instead of failing the ref's whole run."""

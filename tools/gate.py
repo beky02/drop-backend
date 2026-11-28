@@ -22,9 +22,11 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Final
 
 from tools import selection
+from tools.runlog import FAULTHANDLER, NAMED, tee
 
 UV = os.environ.get("UV", "uv")
 
@@ -36,6 +38,7 @@ class Step:
     env: Mapping[str, str] = field(default_factory=dict)
     skip: str = ""  # why it needn't run: it passes without running
     refuse: str = ""  # why a required step won't run: it fails without running
+    log: str = ""  # B13g: the step's whole output, unfiltered, also goes to this file
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,8 +73,11 @@ STEPS: tuple[Step, ...] = (
             "--cov",
             "--cov-report=term-missing",
             "--cov-fail-under=100",
+            *FAULTHANDLER,  # B13g: a test past 10 min prints every stack
+            *NAMED,  # B13g: each test id as it starts, so the log names a hung one
         ),
         {"DROP_FAST_PROPERTIES": "0"},
+        log="build/verify-pytest.log",
     ),
     Step("contract drift", (UV, "run", "--frozen", "python", "-m", "tools.contract_drift")),
     Step("import-linter", (UV, "run", "--frozen", "lint-imports")),
@@ -127,6 +133,7 @@ def scoped_steps(
             "--cov",
             "--cov-report=term-missing",
             "--cov-fail-under=100",
+            *FAULTHANDLER,
         ),
         {"DROP_FAST_PROPERTIES": "0"},
     )
@@ -143,9 +150,12 @@ def scoped_steps(
             "--junitxml=build/gate-junit.xml",
             "-o",
             "junit_duration_report=call",
+            *FAULTHANDLER,  # B13g: B23d's slow run hung an hour and named no test
+            *NAMED,
             *files,
         ),
         skip="" if chosen.full or files else "no slow test reaches the diff",
+        log="build/gate-slow.log",
     )
     ids = tuple(sorted(chosen.perf))
     perf_argv = (
@@ -184,6 +194,9 @@ def scoped_steps(
 def run_step(step: Step) -> int:
     print(f"\n==> {step.name}: {' '.join(step.argv)}", flush=True)
     env = {**os.environ, **step.env}
+    if step.log:
+        print(f"    (all of it also in {step.log})", flush=True)
+        return tee(step.argv, Path(step.log), env=env)
     return subprocess.run(list(step.argv), env=env, check=False).returncode  # noqa: S603  # nosec B603
 
 
@@ -240,6 +253,7 @@ def scoped(argv: Sequence[str]) -> int:
                 f"  {step.name}: "
                 + (f"({step.skip or step.refuse}) " if step.skip or step.refuse else "")
                 + " ".join(step.argv)
+                + (f"  > {step.log}" if step.log else "")
             )
         return 0
     began = time.monotonic()
