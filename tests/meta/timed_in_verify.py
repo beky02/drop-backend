@@ -729,12 +729,24 @@ TIMED: dict[str, Timed] = {
         15000,
         2161.7,
     ),  # measured: the wait with the least room
-    "tests/integration/test_gateway_live.py::test_spectator_gets_public_events_but_no_you": Timed(
+    "tests/integration/test_gateway_live.py::test_outsider_gets_the_lobby": Timed(
+        "guard",
+        "the lobby ticks within 5 s (one a second at most), the messages within 10 s",
+        5000,
+        1100.0,
+    ),  # B21a: was test_spectator_gets_public_events_but_no_you (16.4 ms for 10 s); a tick waits up to 1 s by design. Owed: measured under a loaded make verify
+    "tests/integration/test_gateway_live.py::test_outsider_before_the_start": Timed(
+        "race",
+        "the start 3 s after the drop is made, against the outsider's connect and subscribe and a join; the lobby within 15 s",
+        15000,
+        3100.0,
+    ),  # B21a: as test_lifecycle_messages_forwarded's started case. Owed: measured under a loaded make verify
+    "tests/integration/test_gateway_live.py::test_join_then_sub_again_gives_the_room": Timed(
         "guard",
         "the messages within 10 s",
         10000,
-        16.4,
-    ),  # measured: the wait with the least room
+        60.0,
+    ),  # B21a. Owed: measured under a loaded make verify
     "tests/integration/test_gateway_live.py::test_subscribing_during_a_burst_never_leaves_a_gap": Timed(
         "guard",
         "every client at the last bid within 10 s",
@@ -823,7 +835,7 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_limits_api.py::test_raise_is_pending_then_applies_after_24h": Timed(
         "data", "`now` as a lower bound for a pending time; the raise made due 1 ms in the past"
     ),
-    "tests/integration/test_live_ticket_api.py::test_anonymous_gets_a_spectator_ticket": Timed(
+    "tests/integration/test_live_ticket_api.py::test_a_ticket_lives_60_s": Timed(
         "scaled",
         "the ticket's expiry between before + 59 s and after + 61 s: read around the request, so slowness only widens it",
     ),

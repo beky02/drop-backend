@@ -81,12 +81,12 @@ def test_no_clock_statuses_show_nothing(phases: tuple[Phase, ...], a: int, statu
 
 # ------------------------------------------------------------------ the lobby (B21a)
 def _lobby(
-    status: str, phases: tuple[Phase, ...], *, now: int, deadline: int, total: int, paused_at: int | None
+    status: str, phases: tuple[Phase, ...], *, now: int, deadline_ms: int, total: int, paused_at: int | None
 ) -> LobbyClock | None:
     return lobby_clock(
         status,
         started_at=T0,
-        deadline_at=deadline,
+        deadline_at=deadline_ms,
         paused_at=paused_at,
         paused_total_ms=total,
         now=now,
@@ -109,7 +109,7 @@ def test_lobby_clock_is_the_snapshot_clock(
     now = T0 + a
     status, paused_at = ("PAUSED", now - 1) if paused else ("LIVE", None)
     deadline = now + left
-    got = _lobby(status, phases, now=now, deadline=deadline, total=total, paused_at=paused_at)
+    got = _lobby(status, phases, now=now, deadline_ms=deadline, total=total, paused_at=paused_at)
     snap = snapshot_clock(
         status,
         started_at=T0,
@@ -146,7 +146,7 @@ def test_lobby_clock_changes_only_at_changes_at(
     (and only there) misses no change and sends none for nothing."""
     now = T0 + a
     deadline = now + left
-    first = _lobby("LIVE", phases, now=now, deadline=deadline, total=total, paused_at=None)
+    first = _lobby("LIVE", phases, now=now, deadline_ms=deadline, total=total, paused_at=None)
     assert first is not None
     later = now + step
     if first.changes_at is None:  # past 0:00: frozen until `closed`
@@ -154,9 +154,9 @@ def test_lobby_clock_changes_only_at_changes_at(
         return
     assert first.changes_at > now
     probe = min(later, first.changes_at - 1)
-    same = _lobby("LIVE", phases, now=probe, deadline=deadline, total=total, paused_at=None)
+    same = _lobby("LIVE", phases, now=probe, deadline_ms=deadline, total=total, paused_at=None)
     assert same is not None and _fields(same) == _fields(first)
-    at = _lobby("LIVE", phases, now=first.changes_at, deadline=deadline, total=total, paused_at=None)
+    at = _lobby("LIVE", phases, now=first.changes_at, deadline_ms=deadline, total=total, paused_at=None)
     assert at is not None and _fields(at) != _fields(first)
 
 

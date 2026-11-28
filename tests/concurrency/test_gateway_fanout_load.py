@@ -4,7 +4,8 @@
   --ws-per-message-deflate false --ws-max-size 4096`, the read-only role, runtime validation off.
   `DROP_FANOUT_GATEWAYS` (default 1) runs more, each client process using one of them (plan D19).
 - **The sockets**: `DROP_FANOUT_CLIENTS` (5) client subprocesses (`_ws_load_client.py`) share
-  `DROP_FANOUT_SOCKETS` (5,000) spectator sockets, all subscribed to one LIVE drop before the first bid.
+  `DROP_FANOUT_SOCKETS` (5,000) sockets of as many players (a user, a session and an ACTIVE registration each:
+  B21a, the room is players only), all subscribed to one LIVE drop before the first bid.
 - **The bids**: Poisson arrivals at `DROP_FANOUT_RATE` (50/s) for `DROP_FANOUT_S` (30 s) through
   `bids.service.place_bid` (the real transaction: outbox rows in it), from funded, registered bidders; each
   waits in a queue between its bids, so nobody bids while leading. The outbox relay runs in this process with
@@ -43,13 +44,14 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.modules.bids.service import BidCommand, place_bid
 from app.modules.invariants.interface import check_all
-from app.modules.live.tickets import SPECTATOR, issue
+from app.modules.live.tickets import issue
 from app.modules.outbox.interface import RedisPublisher, run_relay
 from app.shared.db import create_engine, snapshot
 from app.shared.idempotency import request_hash
 from tests._api import start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders
 from tests._db import DbUrls, set_test_flags
+from tests._gateway import viewers
 from tests._keys import KeySet
 from tests._perf import report as perf_report
 
@@ -280,6 +282,7 @@ async def test_5000_sockets_50_bids_per_s_p95_under_1s(
         drop = await live_drop(engine)
         needed = int(RATE * SECONDS * 1.5 / len(DEFAULT_LADDER_SANTIM)) + 50
         bidders = await make_bidders(engine, rig.jwt_keys, rig.settings, drop, max(300, needed))
+        players = await viewers(engine, rig.settings, drop, SOCKETS)  # B21a: the room's sockets
         relay_idle_s = rig.settings.relay_idle_ms / 1000
     finally:
         await stop_api(rig, lifespan)
@@ -293,9 +296,10 @@ async def test_5000_sockets_50_bids_per_s_p95_under_1s(
         for port in ports:
             await _wait_ready(port)
         per_client = [SOCKETS // CLIENTS + (1 if i < SOCKETS % CLIENTS else 0) for i in range(CLIENTS)]
+        claims = iter(players)
         for i, count in enumerate(per_client):
             tickets = [
-                (await issue(redis, SPECTATOR, ttl_s=300, timeout_s=5.0, now=datetime.now(UTC))).ticket
+                (await issue(redis, next(claims), ttl_s=300, timeout_s=5.0, now=datetime.now(UTC))).ticket
                 for _ in range(count)
             ]
             clients.append(

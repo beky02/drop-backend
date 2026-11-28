@@ -1,7 +1,8 @@
 """`POST /live/ticket` through the real app (B08 plan §3.1, D5–D7): one-time WebSocket tickets in Redis.
 
-Tickets are stored as `wst:<sha256>` with a 60 s TTL and the issuing session (none for a spectator); the
-gateway redeems them with `GETDEL` (`tests/integration/test_gateway_sessions.py`).
+Tickets are stored as `wst:<sha256>` with a 60 s TTL and the issuing session (B21a: a session is needed,
+there are no spectator tickets); the gateway redeems them with `GETDEL`
+(`tests/integration/test_gateway_sessions.py`).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.modules.live.tickets import RedisTickets, TicketClaims, ticket_key
 from tests._api import ApiRig, start_api, stop_api
+from tests._bidders import make_bidders
 from tests._db import DbUrls
 from tests._keys import KeySet
 
@@ -53,9 +55,19 @@ async def _stored(rig: ApiRig, ticket: str) -> tuple[dict[str, Any] | None, int]
     return (None if raw is None else json.loads(raw)), ttl
 
 
-async def test_anonymous_gets_a_spectator_ticket(rig: ApiRig) -> None:
-    before = datetime.now(UTC)
+async def test_no_session_is_401(rig: ApiRig) -> None:
+    """B21a (ADR-019 §3: no watching without paying): no spectator tickets."""
     resp = await rig.client.post("/v1/live/ticket")
+    assert resp.status_code == 401, resp.text
+    assert resp.headers["content-type"].startswith("application/problem+json")
+    assert resp.json()["code"] == "UNAUTHENTICATED"
+    assert await _redis(rig).keys("wst:*") == []
+
+
+async def test_a_ticket_lives_60_s(rig: ApiRig) -> None:
+    session = await rig.login()
+    before = datetime.now(UTC)
+    resp = await rig.client.post("/v1/live/ticket", headers=rig.bearer(session))
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert set(body) == {"ticket", "url", "expiresAt"}
@@ -65,13 +77,14 @@ async def test_anonymous_gets_a_spectator_ticket(rig: ApiRig) -> None:
     assert before + timedelta(seconds=59) <= expires <= datetime.now(UTC) + timedelta(seconds=61)
     assert resp.headers["cache-control"] == "no-store"
     claims, ttl = await _stored(rig, body["ticket"])
-    assert claims == {"u": None, "s": None}
+    assert claims is not None and claims["u"] is not None and claims["s"] is not None
     assert 0 < ttl <= 60_000
 
 
 async def test_ticket_stored_hashed_with_a_ttl(rig: ApiRig) -> None:
     """Only sha256(ticket) is a key: a Redis dump or MONITOR line can't be replayed as a ticket."""
-    ticket = (await rig.client.post("/v1/live/ticket")).json()["ticket"]
+    session = await rig.login()
+    ticket = (await rig.client.post("/v1/live/ticket", headers=rig.bearer(session))).json()["ticket"]
     assert ticket_key(ticket) == "wst:" + hashlib.sha256(ticket.encode()).hexdigest()
     keys = [k.decode() for k in await _redis(rig).keys("*")]
     assert ticket_key(ticket) in keys
@@ -96,7 +109,7 @@ async def test_signed_in_ticket_is_bound_to_the_session(rig: ApiRig) -> None:
 
 @pytest.mark.parametrize("header", ["Basic dXNlcjpwYXNz", "Bearer not-a-token", "Bearer "])
 async def test_bad_token_401(rig: ApiRig, header: str) -> None:
-    """A header that doesn't verify is never silently treated as a spectator (B05 security review L4)."""
+    """A header that doesn't verify is a 401, never a ticket (B05 security review L4)."""
     resp = await rig.client.post("/v1/live/ticket", headers={"Authorization": header})
     assert resp.status_code == 401, resp.text
     assert resp.json()["code"] == "UNAUTHENTICATED"
@@ -116,8 +129,9 @@ async def test_suspended_403(rig: ApiRig) -> None:
 async def test_no_store_and_no_idempotency_key_needed(rig: ApiRig) -> None:
     """Every call mints a new ticket; an Idempotency-Key, if sent, changes nothing (plan D5)."""
     key = str(uuid.uuid4())
-    first = await rig.client.post("/v1/live/ticket", headers={"Idempotency-Key": key})
-    second = await rig.client.post("/v1/live/ticket", headers={"Idempotency-Key": key})
+    headers = {**rig.bearer(await rig.login()), "Idempotency-Key": key}
+    first = await rig.client.post("/v1/live/ticket", headers=headers)
+    second = await rig.client.post("/v1/live/ticket", headers=headers)
     assert first.status_code == second.status_code == 200
     assert first.json()["ticket"] != second.json()["ticket"]
     assert len(await _redis(rig).keys("wst:*")) == 2
@@ -133,7 +147,6 @@ async def limited(
         clean_db,
         redis_url,
         rate_limit_ticket_user_count=2,
-        rate_limit_ticket_ip_count=3,
     )
     try:
         yield api
@@ -141,7 +154,7 @@ async def limited(
         await stop_api(api, lifespan)
 
 
-async def test_rate_limited_per_user_and_per_ip(limited: ApiRig) -> None:
+async def test_rate_limited_per_user(limited: ApiRig) -> None:
     rig = limited
     session = await rig.login()
     for _ in range(2):
@@ -150,11 +163,10 @@ async def test_rate_limited_per_user_and_per_ip(limited: ApiRig) -> None:
     assert over.status_code == 429, over.text
     assert over.json()["code"] == "RATE_LIMITED" and int(over.headers["retry-after"]) >= 1
     assert len(await _redis(rig).keys("wst:*")) == 2  # nothing stored for the refused one
-    # spectators share their client IP's bucket; the user's bucket is separate from it
-    for _ in range(3):
-        assert (await rig.client.post("/v1/live/ticket")).status_code == 200
-    assert (await rig.client.post("/v1/live/ticket")).status_code == 429
-    assert len(await _redis(rig).keys("wst:*")) == 5
+    other = await rig.login("251911000721")  # another user's bucket is their own
+    assert (await rig.client.post("/v1/live/ticket", headers=rig.bearer(other))).status_code == 200
+    assert (await rig.client.post("/v1/live/ticket")).status_code == 401  # no per-IP path any more (B21a)
+    assert len(await _redis(rig).keys("wst:*")) == 3
 
 
 async def test_redis_down_503(app_engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet) -> None:
@@ -164,7 +176,8 @@ async def test_redis_down_503(app_engine: AsyncEngine, clean_db: DbUrls, telebir
         app_engine, telebirr_keys, clean_db, "redis://127.0.0.1:1/0", flush_redis=False
     )
     try:
-        resp = await api.client.post("/v1/live/ticket")
+        (user,) = await make_bidders(api.engine, api.jwt_keys, api.settings, None, 1, balance_santim=0)
+        resp = await api.client.post("/v1/live/ticket", headers={"Authorization": f"Bearer {user.token}"})
         assert resp.status_code == 503, resp.text
         assert resp.json()["code"] == "INTERNAL" and resp.headers["retry-after"] == "1"
     finally:

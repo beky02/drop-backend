@@ -335,11 +335,13 @@ async def test_b08_flows_log_no_pii(
             log.debug("flow_start")
             drop = await live_drop(rig.engine)
             a, b = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2, show_masked_phone=True)
+            outsider_session = await rig.login("251911000731")  # B21a: a lobby socket
             session = await rig.login()  # a real session, to end it by refresh reuse
-            for headers in ({}, rig.bearer(session)):
+            for headers in (rig.bearer(outsider_session), rig.bearer(session)):
                 resp = await rig.client.post("/v1/live/ticket", headers=headers)
                 assert resp.status_code == 200
                 tickets.append(resp.json()["ticket"])
+            assert (await rig.client.post("/v1/live/ticket")).status_code == 401  # no spectator tickets
             spectator = await gw.client(ticket=tickets[0])
             signed_in = await gw.client(ticket=tickets[1])
             alice = await gw.client(await user_claims(rig.engine, a.user_id))
@@ -351,7 +353,7 @@ async def test_b08_flows_log_no_pii(
             bad = await LiveClient.open(gw.url("x" * 43))
             assert await bad.wait_closed() == 4401
             await gw.redis.client_kill_filter(_type="pubsub")  # feed loss and resync
-            await spectator.wait_for(lambda m: m["type"] == "snapshot", since=1, within=10)
+            await spectator.wait_for(lambda m: m["type"] == "lobby", since=1, within=10)
             old = session["refreshToken"]
             await rig.client.post("/v1/auth/refresh", json={"refreshToken": old})
             await rig.client.post("/v1/auth/refresh", json={"refreshToken": old})  # reuse: revoked
@@ -359,9 +361,7 @@ async def test_b08_flows_log_no_pii(
             log.debug("flow_end")
             async with rig.engine.connect() as conn:
                 people = list(await conn.execute(text("SELECT msisdn, display_name FROM users")))
-            masks = sorted(
-                {r["phoneMask"] for m in spectator.of("bid") for r in [m["bid"]] if r["phoneMask"]}
-            )
+            masks = sorted({r["phoneMask"] for m in alice.of("bid") for r in [m["bid"]] if r["phoneMask"]})
     finally:
         await stop_api(rig, lifespan)
     out = capsys.readouterr().out

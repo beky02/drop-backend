@@ -1,7 +1,8 @@
 """Feed loss (B08 plan §3.5, D12): Redis pub/sub delivers at most once, so the gateway never trusts a broken
-feed. Back within the grace → every socket gets a fresh snapshot (and its `you`); gone for longer → every
-socket is closed with 1013 and new ones are refused until it is back. "Redis down" goes through a TCP proxy
-the test cuts (`tests/_tcp_proxy.py`), so the session's Redis container is never paused."""
+feed. Back within the grace → every socket gets a fresh snapshot (and its `you`), or its lobby (B21a); gone
+for longer → every socket is closed with 1013 and new ones are refused until it is back. "Redis down" goes
+through a TCP proxy the test cuts (`tests/_tcp_proxy.py`), so the session's Redis container is never
+paused."""
 
 from __future__ import annotations
 
@@ -17,12 +18,12 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.modules.live.tickets import SPECTATOR, issue
+from app.modules.live.tickets import issue
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid
 from tests._db import DbUrls, set_test_flags
 from tests._engine import EngineRig, running_engine, wait_until
-from tests._gateway import LiveClient, running_gateway, user_claims
+from tests._gateway import LiveClient, running_gateway, user_claims, viewers
 from tests._keys import KeySet
 from tests._tcp_proxy import TcpProxy
 
@@ -78,9 +79,10 @@ async def test_killed_pubsub_connection_resyncs_every_socket(rigs: Rigs) -> None
     drop = await live_drop(rigs.api.engine)
     a, b = await rigs.bidders(drop, 2)
     async with running_gateway(rigs.urls, rigs.redis_url) as gw:
-        spectator = await gw.client()
+        spectator = await gw.player(drop)
         alice = await gw.client(await user_claims(rigs.api.engine, a.user_id))
-        for c in (spectator, alice):
+        outsider = await gw.outsider()  # B21a: the lobby resyncs too
+        for c in (spectator, alice, outsider):
             await c.sub(drop)
         assert (await post_bid(rigs.api.client, a, drop, 1)).status_code == 201
         await spectator.wait_for(lambda m: m["type"] == "bid" and m["seq"] == 1)
@@ -95,6 +97,8 @@ async def test_killed_pubsub_connection_resyncs_every_socket(rigs: Rigs) -> None
             await c.wait_for(lambda m: m["type"] == "bid" and m["seq"] == 3)
             assert _last_bid_seq(c, drop) == 3
             assert len(c.of("snapshot")) >= 2 and not c.closed
+        await outsider.wait_for(lambda m: m["type"] in ("lobby", "lobby.tick") and m["bidCount"] == 3)
+        assert len(outsider.of("lobby")) >= 2 and not {"bid", "snapshot", "you"} & set(outsider.types())
         assert gw.hub.ready
 
 
@@ -109,8 +113,9 @@ async def test_redis_down_past_the_grace_closes_1013(rigs: Rigs) -> None:
             ready = f"http://127.0.0.1:{gw.port}/readyz"
             async with httpx.AsyncClient() as http:
                 assert (await http.get(ready)).status_code == 200
-                c = await gw.client()
+                c = await gw.player(drop)
                 await c.sub(drop)
+                (late_claims,) = await viewers(gw.db, gw.settings, drop)
                 await proxy.cut()
                 assert await c.wait_closed(within=10) == 1013
                 assert (await http.get(ready)).status_code == 503
@@ -119,7 +124,7 @@ async def test_redis_down_past_the_grace_closes_1013(rigs: Rigs) -> None:
                     rigs.redis_url, socket_timeout=2.0
                 )  # the API's view of Redis: still up
                 try:
-                    issued = await issue(direct, SPECTATOR, ttl_s=60, timeout_s=2.0, now=datetime.now(UTC))
+                    issued = await issue(direct, late_claims, ttl_s=60, timeout_s=2.0, now=datetime.now(UTC))
                 finally:
                     await direct.aclose()
                 late = await LiveClient.open(gw.url(issued.ticket))
@@ -131,7 +136,7 @@ async def test_redis_down_past_the_grace_closes_1013(rigs: Rigs) -> None:
                     return (await http.get(ready)).status_code == 200
 
                 await wait_until(back, within=15, what="the feed to come back")
-                again = await gw.client()
+                again = await gw.player(drop)
                 assert (await again.sub(drop))["type"] == "snapshot"
     finally:
         await proxy.aclose()
@@ -143,7 +148,7 @@ async def test_pubsub_shows_one_connection_per_gateway(rigs: Rigs) -> None:
     async with running_gateway(rigs.urls, rigs.redis_url) as gw:
         for drop in drops:
             for _ in range(3):
-                await (await gw.client()).sub(drop)
+                await (await gw.outsider()).sub(drop)
         clients = await gw.redis.client_list(_type="pubsub")
         assert len(clients) == 1
         assert int(clients[0]["sub"]) == 3  # one channel per drop
@@ -153,7 +158,7 @@ async def test_feed_reconnects_without_reusing_a_broken_connection(rigs: Rigs) -
     """After a kill the old connection's subscriptions are gone; the new one re-subscribes every channel."""
     drop = await live_drop(rigs.api.engine)
     async with running_gateway(rigs.urls, rigs.redis_url) as gw:
-        await (await gw.client()).sub(drop)
+        await (await gw.outsider()).sub(drop)
         before = {c["id"] for c in await gw.redis.client_list(_type="pubsub")}
         await gw.redis.client_kill_filter(_type="pubsub")
 

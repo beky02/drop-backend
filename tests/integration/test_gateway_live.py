@@ -2,7 +2,8 @@
 with its outbox relay in-process, and the gateway on a real port, with `websockets` clients that validate
 every frame against the WS schema (`tests/_gateway.py`). Bids go through `POST /drops/{id}/bids`, joins
 through `POST /drops/{id}/registrations`, pauses and cancels through the two-admin commands, and starts,
-gates, `phase.soon` and closes come from the engine, as in production."""
+gates, `phase.soon` and closes come from the engine, as in production. Every socket has a session (B21a): a
+player (registered in the drop) gets the room, an outsider the lobby, or nothing before the start."""
 
 from __future__ import annotations
 
@@ -22,14 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.clock import to_ms
 from app.core.hashchain import iso_ms
-from app.modules.live.tickets import SPECTATOR
 from app.modules.wallet.interface import get_balance
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid
 from tests._db import DbUrls, set_test_flags
 from tests._drops import insert_drop, insert_product
 from tests._engine import EngineRig, running_engine, wait_until
-from tests._gateway import GatewayRig, LiveClient, running_gateway, user_claims
+from tests._gateway import GatewayRig, LiveClient, running_gateway, user_claims, viewers
 from tests._keys import KeySet
 from tests.unit.live.fakes import you as you_payload
 
@@ -112,37 +112,81 @@ async def _settle(seconds: float = 0.4) -> None:
     await asyncio.sleep(seconds)  # past a coalescing window (200 ms) and the relay's idle poll
 
 
-# ------------------------------------------------------------------ criterion 2: spectators get no `you`
-@pytest.mark.parametrize("kind", ["anonymous", "signed_in_not_registered"])
-async def test_spectator_gets_public_events_but_no_you(stack: Stack, kind: str) -> None:
+# ------------------------------------------------------------- B21a: the room for players, or the lobby
+async def test_outsider_gets_the_lobby(stack: Stack) -> None:
+    """A signed-in user not in a LIVE drop: `lobby`, then `lobby.tick` and lifecycle messages, never a bid,
+    `registered`, `you`, a snapshot, a handle or a mask, while the players' room goes on as before."""
     drop = await live_drop(stack.db)
-    a, b = await stack.bidders(drop, 2)
-    (outsider,) = await stack.bidders(None, 1, prefix="Outsider")
-    spectator = await stack.gw.client(
-        SPECTATOR if kind == "anonymous" else await user_claims(stack.db, outsider.user_id)
-    )
+    a, b = await stack.bidders(drop, 2, show_masked_phone=True)
+    (out,) = await stack.bidders(None, 1, prefix="Outsider")
+    outsider = await stack.client_for(out)
     alice, bob = await stack.client_for(a), await stack.client_for(b)
-    for c in (spectator, alice, bob):
+    lobby = await outsider.sub(drop)
+    assert (lobby["type"], lobby["status"], lobby["joinOpen"], lobby["bidCount"]) == (
+        "lobby",
+        "LIVE",
+        True,
+        0,
+    )
+    for c in (alice, bob):
         await c.sub(drop)
     for bidder, number in [(a, 1), (b, 1), (a, 2)]:  # Bob outbids Alice, then Alice outbids Bob
         await stack.bid(bidder, drop, number)
         await _settle(0.25)
+    await outsider.wait_for(lambda m: m["type"] == "lobby.tick" and m["bidCount"] == 3, within=5)
     await stack.api.two_admins(drop, "pause", reason="Network trouble")
+    await outsider.wait_for(lambda m: m["type"] == "lobby.tick" and m["status"] == "PAUSED", within=5)
     await stack.api.two_admins(drop, "resume")
-    for c in (spectator, alice, bob):
+    for c in (outsider, alice, bob):
         await c.wait_for(lambda m: m["type"] == "resumed")
-    await _settle()
-    assert [m["type"] for m in _public(spectator)] == ["bid", "bid", "bid", "paused", "resumed"]
-    assert _public(spectator) == _public(alice) == _public(bob)
-    assert spectator.of("you") == []
-    assert spectator.of("snapshot")[0]["isRegistered"] is False
+    await _settle(1.2)
+    types = outsider.types()
+    assert types[0] == "lobby" and {"paused", "resumed", "lobby.tick"} <= set(types)
+    assert not {"snapshot", "bid", "registered", "you"} & set(types), types
+    ticks = outsider.of("lobby.tick")
+    paused = next(m for m in ticks if m["status"] == "PAUSED")
+    assert paused["pausedAt"] is not None and paused["joinOpen"] is False
+    assert (ticks[-1]["status"], ticks[-1]["joinOpen"], ticks[-1]["bidCount"]) == ("LIVE", True, 3)
+    raw = "".join(outsider.raw)
+    assert a.handle not in raw and b.handle not in raw and "•" not in raw  # no handle, no mask
+    assert [m["type"] for m in _public(alice)] == ["bid", "bid", "bid", "paused", "resumed"]
+    assert _public(alice) == _public(bob)
     assert alice.of("snapshot")[0]["isRegistered"] is bob.of("snapshot")[0]["isRegistered"] is True
     assert [m["seq"] for m in alice.of("you")][:2] == [0, 1] and alice.of("you")[-1]["seq"] == 3
     assert {m["seq"] for m in bob.of("you")} >= {0, 2, 3}  # its bid, and the outbid notice after Alice's
     channels = {c.decode() for c in await stack.gw.redis.pubsub_channels("user:*")}
-    if kind == "anonymous":
-        assert channels == {f"user:{a.user_id}", f"user:{b.user_id}"}  # none for a socket without a user
+    assert channels == {f"user:{u.user_id}" for u in (a, b, out)}  # every socket is signed in
     assert f"drop:{drop}" in {c.decode() for c in await stack.gw.redis.pubsub_channels("drop:*")}
+
+
+async def test_outsider_before_the_start(stack: Stack) -> None:
+    """A SCHEDULED drop the user isn't in: nothing on `sub`, no `registered` as people join, then `started`
+    and a `lobby` once the engine starts it."""
+    drop = await _scheduled(stack, start_in=timedelta(seconds=3))
+    (joiner,) = await stack.bidders(None, 1, prefix="Joiner")
+    outsider = await stack.gw.outsider()
+    await outsider.send_sub(drop)
+    resp = await stack.api.client.post(f"/v1/drops/{drop}/registrations", headers=joiner.headers())
+    assert resp.status_code == 201, resp.text
+    lobby = await outsider.wait_for(lambda m: m["type"] == "lobby", within=15)
+    assert outsider.types() == ["started", "lobby"]
+    assert (lobby["status"], lobby["registeredCount"], lobby["joinOpen"]) == ("LIVE", 1, True)
+
+
+async def test_join_then_sub_again_gives_the_room(stack: Stack) -> None:
+    drop = await live_drop(stack.db)
+    (a,) = await stack.bidders(drop, 1)
+    (late,) = await stack.bidders(None, 1, prefix="Late")
+    c = await stack.client_for(late)
+    assert (await c.sub(drop))["type"] == "lobby"
+    resp = await stack.api.client.post(f"/v1/drops/{drop}/registrations", headers=late.headers())
+    assert resp.status_code == 201, resp.text
+    snap = await c.sub(drop)
+    assert (snap["type"], snap["isRegistered"]) == ("snapshot", True)
+    mine = await c.wait_for(lambda m: m["type"] == "you")
+    assert (mine["isRegistered"], mine["bidsUsed"], mine["nextBidNumber"]) == (True, 0, 1)
+    await stack.bid(a, drop, 1)
+    await c.wait_for(lambda m: m["type"] == "bid" and m["seq"] == 1)
 
 
 async def test_you_goes_only_to_its_owner(stack: Stack) -> None:
@@ -210,8 +254,8 @@ async def test_opted_out_bidder_has_phone_mask_null(stack: Stack) -> None:
     a, b = await stack.bidders(drop, 2)  # both opted out (the default)
     await _opt(stack, b, True)
     b_mask = f"+251 9•• ••• •{(await _msisdn(stack, b.user_id))[-2:]}"
-    spectator = await stack.gw.client()
-    await spectator.sub(drop)
+    watcher = await stack.gw.player(drop)
+    await watcher.sub(drop)
     for bidder, number in [(a, 1), (b, 1), (a, 2)]:
         await stack.bid(bidder, drop, number)
         await _settle(0.25)
@@ -219,17 +263,17 @@ async def test_opted_out_bidder_has_phone_mask_null(stack: Stack) -> None:
     for bidder in extra:
         await stack.bid(bidder, drop, 1)
     await stack.bid(a, drop, 3)
-    await spectator.wait_for(lambda m: m["type"] == "bid" and m["seq"] == 8)
-    rows = [m["bid"] for m in spectator.of("bid")] + [
-        r for m in spectator.of("bid") for r in m.get("recentBids", [])
+    await watcher.wait_for(lambda m: m["type"] == "bid" and m["seq"] == 8)
+    rows = [m["bid"] for m in watcher.of("bid")] + [
+        r for m in watcher.of("bid") for r in m.get("recentBids", [])
     ]
-    assert any("fromSeq" in m for m in spectator.of("bid")), "the burst should have been coalesced"
+    assert any("fromSeq" in m for m in watcher.of("bid")), "the burst should have been coalesced"
     for row in rows:
         if row["handle"] == b.handle:
             assert row["phoneMask"] == b_mask and MASK.match(row["phoneMask"])
         else:
             assert row["phoneMask"] is None, row
-    late = await stack.gw.client()
+    late = await stack.gw.player(drop)
     snap = await late.sub(drop)
     assert {r["handle"]: r["phoneMask"] for r in snap["recentBids"]}[b.handle] == b_mask
     assert all(r["phoneMask"] is None for r in snap["recentBids"] if r["handle"] != b.handle)
@@ -237,7 +281,7 @@ async def test_opted_out_bidder_has_phone_mask_null(stack: Stack) -> None:
     # opting out hides Bob's earlier bids from new snapshots too (D10), within the snapshot cache's age
     await _opt(stack, b, False)
     await asyncio.sleep(stack.gw.settings.gateway_snapshot_cache_ms / 1000 + 0.1)
-    again = await (await stack.gw.client()).sub(drop)
+    again = await (await stack.gw.player(drop)).sub(drop)
     assert all(r["phoneMask"] is None for r in again["recentBids"])
     for msisdn in [await _msisdn(stack, u.user_id) for u in (a, b, *extra)]:
         national = msisdn[-9:]  # 9XXXXXXXX
@@ -287,7 +331,10 @@ async def test_snapshot_by_status(stack: Stack, status: str) -> None:
         return await stack.status(drop) == status
 
     await wait_until(reached, within=15, what=f"{status}")
-    snap = await (await stack.gw.client()).sub(drop)
+    ended = status in ("AWARDED", "NO_WINNER", "CANCELLED", "POSTPONED")
+    viewer = await (stack.gw.outsider() if ended else stack.gw.player(drop))  # an ended drop: anyone
+    snap = await viewer.sub(drop)
+    assert (snap["type"], snap["isRegistered"]) == ("snapshot", not ended)
     row = await stack.one(
         "SELECT status, last_seq, started_at, deadline_at, paused_at, closed_at, paused_total_ms FROM drops "
         "WHERE id = :d",
@@ -307,7 +354,7 @@ async def test_snapshot_by_status(stack: Stack, status: str) -> None:
     else:
         assert clock == [iso_ms(row.closed_at), 0, 2, None]
     if status == "SCHEDULED":
-        assert snap["registeredCount"] == 3 and snap["entryFeeSantim"] == 1000
+        assert snap["registeredCount"] == 4 and snap["entryFeeSantim"] == 1000  # with the viewer
     if status == "POSTPONED":
         assert snap["registeredCount"] == 0  # refunded
     if status == "CANCELLED":
@@ -318,12 +365,34 @@ async def test_snapshot_by_status(stack: Stack, status: str) -> None:
         assert snap["leaderHandle"] == a.handle
     if status == "NO_WINNER":
         assert snap["leaderHandle"] is None and snap["recentBids"] == []
+    if ended:
+        return
+    outsider = await stack.gw.outsider()  # B21a: someone not in the drop
+    if status == "SCHEDULED":
+        await outsider.send_sub(drop)
+        await _settle()
+        assert outsider.messages == []  # lifecycle messages only: nothing in answer
+        return
+    lobby = await outsider.sub(drop)
+    assert {k: v for k, v in lobby.items() if k != "serverTime"} == {
+        "type": "lobby",
+        "dropId": str(drop),
+        "seq": row.last_seq,
+        "status": status,
+        "deadlineAt": iso_ms(row.deadline_at),
+        "pausedAt": None if row.paused_at is None else iso_ms(row.paused_at),
+        "phase": {"index": 0, "resetS": 300},
+        "nextPhaseAt": iso_ms(row.started_at + timedelta(minutes=20)),
+        "registeredCount": detail["registeredCount"],
+        "bidCount": row.last_seq,
+        "joinOpen": status == "LIVE",
+    }
 
 
 async def test_sub_to_unknown_or_draft_drop_gets_error_not_found(stack: Stack) -> None:
     async with stack.db.begin() as conn:
         draft, _ = await insert_drop(conn, await insert_product(conn), status="DRAFT")
-    c = await stack.gw.client()
+    c = await stack.gw.outsider()
     for drop in (uuid.uuid4(), draft):
         err = await c.sub(drop)
         assert (err["type"], err["code"], err["dropId"]) == ("error", "NOT_FOUND", str(drop))
@@ -333,7 +402,7 @@ async def test_sub_to_unknown_or_draft_drop_gets_error_not_found(stack: Stack) -
 async def test_resub_sends_a_fresh_snapshot_and_unsub_stops(stack: Stack) -> None:
     drop = await live_drop(stack.db)
     (a,) = await stack.bidders(drop, 1)
-    c, other = await stack.gw.client(), await stack.gw.client()
+    c, other = await stack.gw.player(drop), await stack.gw.player(drop)
     await c.sub(drop)
     await other.sub(drop)
     await stack.bid(a, drop, 1)
@@ -352,14 +421,14 @@ async def test_resub_sends_a_fresh_snapshot_and_unsub_stops(stack: Stack) -> Non
 async def test_too_many_subscriptions_error(stack: Stack) -> None:
     drops = [await live_drop(stack.db) for _ in range(2)]
     async with running_gateway(stack.urls, stack.redis_url, gateway_max_subscriptions=1) as gw:
-        c = await gw.client()
+        c = await gw.player(drops[0])
         assert (await c.sub(drops[0]))["type"] == "snapshot"
         err = await c.sub(drops[1])
         assert (err["type"], err["code"]) == ("error", "TOO_MANY_SUBSCRIPTIONS")
 
 
 async def test_ping_pong_server_time_tracks_the_db_clock(stack: Stack) -> None:
-    c = await stack.gw.client()
+    c = await stack.gw.outsider()
     await asyncio.sleep(0.2)  # the first clock sample is taken at startup
     for _ in range(5):
         before = to_ms(await stack.api.db_now())
@@ -386,7 +455,7 @@ async def test_lifecycle_messages_forwarded(stack: Stack, kind: str) -> None:
         drop = await live_drop(stack.db, phases=((0, 3),), deadline_in=timedelta(seconds=3))
     else:
         drop = await live_drop(stack.db)
-    c = await stack.gw.client()
+    c = await stack.gw.player(drop)
     await c.sub(drop)
     if kind == "paused_resumed":
         await stack.api.two_admins(drop, "pause", reason="Network trouble")
@@ -416,7 +485,7 @@ async def test_lifecycle_messages_forwarded(stack: Stack, kind: str) -> None:
 
 async def test_channels_follow_sockets(stack: Stack) -> None:
     drop = await live_drop(stack.db)
-    a, b = await stack.gw.client(), await stack.gw.client()
+    a, b = await stack.gw.player(drop), await stack.gw.player(drop)
     await a.sub(drop)
     await b.sub(drop)
 
@@ -460,6 +529,7 @@ def _replay(messages: list[dict[str, Any]], drop: uuid.UUID) -> dict[str, Any]:
 async def test_subscribing_during_a_burst_never_leaves_a_gap(stack: Stack) -> None:
     drop = await live_drop(stack.db)
     bidders = await stack.bidders(drop, 40)
+    players = await viewers(stack.db, stack.gw.settings, drop, 20)  # B21a: the watchers are players
     clients: list[LiveClient] = []
 
     async def bids() -> None:
@@ -469,9 +539,9 @@ async def test_subscribing_during_a_burst_never_leaves_a_gap(stack: Stack) -> No
                 await asyncio.sleep(random.uniform(0, 0.03))  # noqa: S311 (test jitter, not security)
 
     async def watchers() -> None:
-        for _ in range(20):
+        for claims in players:
             await asyncio.sleep(random.uniform(0, 0.08))  # noqa: S311 (test jitter, not security)
-            c = await stack.gw.client()
+            c = await stack.gw.client(claims)
             clients.append(c)
             await c.send({"type": "sub", "dropId": str(drop)})
 
@@ -494,7 +564,7 @@ async def test_subscribing_during_a_burst_never_leaves_a_gap(stack: Stack) -> No
 async def test_burst_is_coalesced(stack: Stack) -> None:
     drop = await live_drop(stack.db)
     bidders = await stack.bidders(drop, 60)
-    c = await stack.gw.client()
+    c = await stack.gw.player(drop)
     await c.sub(drop)
     started = asyncio.get_running_loop().time()
     for bidder in bidders:
@@ -513,7 +583,7 @@ async def test_burst_is_coalesced(stack: Stack) -> None:
 async def test_registered_coalesced_with_the_exact_count(stack: Stack) -> None:
     drop = await _scheduled(stack, start_in=timedelta(hours=2))
     people = await stack.bidders(None, 40, prefix="Joiner")
-    c = await stack.gw.client()
+    c = await stack.gw.player(drop)  # B21a: a player (an outsider gets no count before the start)
     await c.sub(drop)
     started = asyncio.get_running_loop().time()
 
@@ -527,9 +597,9 @@ async def test_registered_coalesced_with_the_exact_count(stack: Stack) -> None:
         assert resp.status_code == 204, resp.text
     elapsed = asyncio.get_running_loop().time() - started
     detail = (await stack.api.client.get(f"/v1/drops/{drop}")).json()
-    assert detail["registeredCount"] == 35
-    await c.wait_for(lambda m: m["type"] == "registered" and m["registeredCount"] == 35, within=5)
+    assert detail["registeredCount"] == 36  # with the player watching
+    await c.wait_for(lambda m: m["type"] == "registered" and m["registeredCount"] == 36, within=5)
     await _settle(1.2)
     counts = [m["registeredCount"] for m in c.of("registered")]
-    assert counts[-1] == 35
+    assert counts[-1] == 36
     assert len(counts) <= 2 + int(elapsed) + 1, (counts, elapsed)  # at most one per second (+ the edges)
