@@ -1,6 +1,6 @@
 # Contract changelog
 
-## 0.13.x (B22c) — 2026-11-29
+## 0.13.21 — 2026-11-29
 Patch bump (after B21c's 0.13.20). B22c, part 3 of B22's split (29 Nov 2026; D1–D3 the owner's, at its plan gate):
 **the T−15 reminder** (joint plan O21, A8, V9). Additive: no field or code goes, no golden file changes, no
 migration.
@@ -30,6 +30,41 @@ migration.
 **Contract requests answered:** none.
 
 **Marks removed** (B22c): `Notification.type DROP_STARTING`. No B22c mark is left.
+
+## 0.13.20 — 2026-11-29
+Patch bump (after B22a's 0.13.19). B21c, part 1 of its split (29 Nov 2026, the owner's standing approval; part 2,
+020's in-progress rule for every keyed route, is B21e): **the bid decision ceiling is enforced**, as 0.13.0
+described it (joint plan A6). No field, status, `ErrorCode`, golden file or migration changes: only marks go and
+one 503 cause is named. Not breaking.
+- **Frontend (mini-app):**
+  - **A bid is decided within `GET /config` `bid.decisionCeilingMs` (3000) of the server taking it up (before its
+    session is checked), or answers 503 `INTERNAL` with `Retry-After`**, nothing charged or stored: retry it with
+    the same Idempotency-Key, and it is decided afresh (or gets the key's stored decision, if another request with
+    it was decided meanwhile). The bid's 503 description names this cause. No decision is begun after the ceiling,
+    but when the server is overloaded the answer (201, 409 or 503) can reach you after it, usually within about
+    2 s (the server waiting for a database connection, a slow statement, or another request with the same key):
+    keep "Still checking your bid…" until the answer; a resend with the same key is always safe.
+  - **A same-key repeat while the first is still running** (the live room's one resend after a lost answer) gets
+    the first's decision, 201 or 409, once it is made; if the first was answered 503, the repeat is decided on its
+    own. **020's bid question, answered: no.** Unlike 020's rule for the other routes (B21e), a bid's same-key
+    repeat doesn't answer 503 at once: it waits, within its own ceiling, for the first's decision; like any bid it
+    can itself answer 503, and its retry with the key then gets the stored decision.
+  - **The top-up's 503** names B21e (D1, the owner's) instead of B21c for "a request with this Idempotency-Key is
+    still in progress" (wording only; the top-up is unchanged).
+  - **Sync 0.13.20.** In the generated marks table: the pendings of `POST /drops/{dropId}/bids` (B21c's; B20c's
+    stays) and `Config.bid` go; the contract's B21c row becomes B21e.
+- **Frontend (admin):** none.
+- **Server (no client change):** the bid's transaction carries a `statement_timeout` from the time left, set by its
+  first query (the key lookup: no extra round trip); a statement timeout (57014) is a 503, never a 500.
+
+**Contract requests answered:** none in full (020 is B21e's; its bid question is answered above).
+
+**Marks removed** (B21c): pending: `POST /drops/{dropId}/bids` (decided within 3 s or 503 with nothing stored (a
+statement timeout on the bid)), `Config.bid` (the bid decision ceiling is enforced).
+
+**Marks moved to B21e** (`python -m tools.contract_marks`):
+- **B21e** (changes later): `the contract` (a repeat while its key's first request runs answers 503 at once on every keyed route)
+
 
 ## 0.13.19 — 2026-11-28
 Patch bump (after B20b's 0.13.18). B22a, part 1 of B22's split (28 Nov 2026, the owner's standing approval): **the

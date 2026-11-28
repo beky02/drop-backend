@@ -37,8 +37,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.modules.bids import metrics
-from app.modules.bids.service import BidCommand, place_bid
+from app.modules.bids.service import BidCommand, Ceiling, place_bid
 from app.modules.invariants.interface import check_all
+from app.shared.config import Settings
 from app.shared.db import create_engine, snapshot
 from app.shared.errors import ProblemError
 from app.shared.idempotency import request_hash
@@ -57,6 +58,8 @@ HTTP_P95_GUARD_MS = 150.0  # TDD §10.1 server target
 HOLD_P95_GUARD_MS = 15.0  # regression guard: ~9 statements under the drop lock
 SECONDS = float(os.environ.get("DROP_PERF_S", "30"))
 BIDDERS = 1500
+# B21c: each bid gets the decision ceiling production gives it (3 s), so the bounded path is the one timed
+CEILING_MS: int = Settings.model_fields["bid_decision_ceiling_ms"].default
 
 
 def _pct(values: list[float], p: float) -> float:
@@ -126,7 +129,7 @@ async def test_bid_tx_p95_under_5ms_at_200_per_s(
             use_free_token=False,
             request_hash=request_hash("POST", f"/drops/{drop}/bids", body),
         )
-        result = await place_bid(engine, cmd, may_retry=None)
+        result = await place_bid(engine, cmd, may_retry=None, ceiling=Ceiling.after_ms(CEILING_MS))
         statuses[str(result.status_code) if result.status_code == 201 else result.body["code"]] += 1
         used[bidder.user_id] += 1
         if used[bidder.user_id] < len(DEFAULT_LADDER_SANTIM):
@@ -280,7 +283,7 @@ async def test_bid_p99_under_a_join_burst(
                 request_hash=request_hash("POST", f"/drops/{drop}/bids", body),
             )
             t0 = time.perf_counter()
-            result = await place_bid(engine, cmd, may_retry=None)
+            result = await place_bid(engine, cmd, may_retry=None, ceiling=Ceiling.after_ms(CEILING_MS))
             bids.append((at, (time.perf_counter() - t0) * 1000))
             bid_outcomes[str(result.status_code) if result.status_code == 201 else result.body["code"]] += 1
             used[bidder.user_id] += 1

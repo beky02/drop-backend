@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from sqlalchemy import event
 
-from app.modules.bids.service import BidCommand, place_bid
+from app.modules.bids.service import BidCommand, Ceiling, place_bid
 from app.shared.db import db_now_ms, tx
 from app.shared.idempotency import request_hash
 from tests._bidders import live_drop, register
@@ -19,7 +19,8 @@ pytestmark = pytest.mark.slow  # a database test (B13b Follow-ups 2: `make check
 
 # Counted on `main` at a071179 (before B09c): pre-checks (handle, tokens) plus the locked transaction: 14.
 # B18a drops the token count before the lock (paid bids only): 13. The previous leader's `you` (after the
-# response) is left out.
+# response) is left out. B21c: the decision ceiling's `statement_timeout` rides on the transaction's first
+# statement (the replay lookup), so still 13.
 ACCEPTED_BID_STATEMENTS = 13
 
 
@@ -46,7 +47,7 @@ async def test_accepted_bid_statement_count(pay: PayRig) -> None:
         await pay.fund(user, 50_000)
     later: list[Callable[[], Awaitable[None]]] = []
     first = await place_bid(
-        pay.engine, _cmd(users[0], drop), defer=later.append, may_retry=None
+        pay.engine, _cmd(users[0], drop), defer=later.append, may_retry=None, ceiling=None
     )  # warms the flag cache
     assert first.status_code == 201, first.body
 
@@ -58,8 +59,16 @@ async def test_accepted_bid_statement_count(pay: PayRig) -> None:
     sync_engine = pay.engine.sync_engine
     event.listen(sync_engine, "before_cursor_execute", count)
     try:
-        second = await place_bid(pay.engine, _cmd(users[1], drop), defer=later.append, may_retry=None)
+        second = await place_bid(
+            pay.engine,
+            _cmd(users[1], drop),
+            defer=later.append,
+            may_retry=None,
+            ceiling=Ceiling.after_ms(30_000),  # B21c: the bounded path, never reached
+        )
     finally:
         event.remove(sync_engine, "before_cursor_execute", count)
     assert second.status_code == 201, second.body
     assert len(statements) == ACCEPTED_BID_STATEMENTS, statements
+    timed = [s for s in statements if "set_config('statement_timeout'" in s]
+    assert len(timed) == 1 and "FROM (SELECT 1) AS one LEFT JOIN bid_attempts" in timed[0], statements
