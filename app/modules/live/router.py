@@ -1,9 +1,9 @@
 """`POST /live/ticket` (B08 plan §3.1, D5–D7): a one-time WebSocket ticket, in the API process.
 
-- Optional session (`OptionalUserDep`): no Authorization header → a spectator ticket; a header that doesn't
-  verify → 401; a suspended or closed account → 403. No consent gate and no Idempotency-Key (the contract):
-  every call mints a new ticket and nothing durable changes.
-- Rate limited before anything is stored: per user, or per client IP without a session (ADR-011).
+- A session is needed (`CurrentUserDep`; B21a, ADR-019 §3: no watching without paying): no Authorization
+  header, or one that doesn't verify → 401; a suspended or closed account → 403. No consent gate and no
+  Idempotency-Key (the contract): every call mints a new ticket and nothing durable changes.
+- Rate limited per user before anything is stored (ADR-011).
 - Redis down or slow → 503 `INTERNAL` + `Retry-After: 1`.
 """
 
@@ -16,14 +16,14 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.core.hashchain import iso_ms
-from app.modules.auth.interface import OptionalUserDep
+from app.modules.auth.interface import CurrentUserDep
 from app.modules.live.schemas import TicketOut
-from app.modules.live.tickets import SPECTATOR, TicketClaims, issue
+from app.modules.live.tickets import TicketClaims, issue
 from app.shared.config import settings_of
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.json_body import JsonRoute
 from app.shared.logging import get_logger
-from app.shared.ratelimit import client_ip, enforce, limits_of
+from app.shared.ratelimit import enforce, limits_of
 
 log = get_logger(__name__)
 
@@ -35,14 +35,9 @@ def _busy() -> ProblemError:
 
 
 @router.post("/live/ticket", response_model=TicketOut)
-async def live_ticket(request: Request, user: OptionalUserDep) -> TicketOut:
-    limits = limits_of(request)
-    if user is None:
-        await enforce(request, limits.ticket_ip, client_ip(request))
-        claims = SPECTATOR
-    else:
-        await enforce(request, limits.ticket_user, str(user.user_id))
-        claims = TicketClaims(user.user_id, user.session_id)
+async def live_ticket(request: Request, user: CurrentUserDep) -> TicketOut:
+    await enforce(request, limits_of(request).ticket_user, str(user.user_id))
+    claims = TicketClaims(user.user_id, user.session_id)
     settings = settings_of(request)
     redis = getattr(request.app.state, "redis", None)
     if not isinstance(redis, Redis):

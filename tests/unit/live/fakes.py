@@ -2,10 +2,14 @@
 
 - `FakeFeed`: subscriptions are confirmed at once (unless down); `publish` delivers to the hub like Redis
   would, only on subscribed channels; `go_down` / `come_back` drive the hub's feed-loss path.
-- `FakeSource`: the "database". Each drop's state (`seq`, status) is read when the hub *starts* a snapshot
-  read (like a statement start); `hold()` makes reads wait until `release()`, to interleave messages with a
-  read.
+- `FakeSource`: the "database". Each drop's state (`seq`, status, deadline) is read when the hub *starts* a
+  snapshot read (like a statement start); `hold()` makes reads wait until `release()`, to interleave messages
+  with a read. `registered_users` are the players (ALICE and BOB by default, plus every `Rig.client()` without
+  claims); anyone else is an outsider (B21a: the lobby, or nothing before the start). `you_reads` counts the
+  member reads.
 - `FakeTransport`: what a socket sent (parsed) and how it was closed; `stall()` makes it stop reading.
+- `FakeTime`: a monotonic clock, the DB clock riding on it, and timers that fire only when `advance` passes
+  them: the lobby's ticks are tested without sleeping (B13a).
 """
 
 from __future__ import annotations
@@ -13,10 +17,11 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.core.clock import DEFAULT_PHASES
+from app.core.clock import DEFAULT_PHASES, from_ms, to_ms
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.money import Santim
 from app.modules.bids.interface import RecentBid
@@ -157,15 +162,18 @@ class FakeFeed:
 
 
 class FakeSource:
-    def __init__(self) -> None:
+    def __init__(self, now_ms: Callable[[], int] | None = None) -> None:
         self.seq: dict[uuid.UUID, int] = {DROP: 0, OTHER_DROP: 0}
         self.status: dict[uuid.UUID, str] = {DROP: "LIVE", OTHER_DROP: "LIVE"}
-        self.registered_users: set[uuid.UUID] = set()
+        self.deadline: dict[uuid.UUID, datetime] = {}  # default START + 5 min
+        self.registered_users: set[uuid.UUID] = {ALICE, BOB}
         self.count = 7
         self.counted_at = 0
         self.live: set[uuid.UUID] | None = None  # None: every session is live
         self.fail_snapshots = False
         self.snapshot_reads = 0
+        self.you_reads = 0
+        self._now_ms = now_ms  # the DB clock (FakeTime); None: START + 1 min, read at `counted_at`
         self._gate: asyncio.Event | None = None
 
     def hold(self) -> None:
@@ -178,23 +186,27 @@ class FakeSource:
             self._gate.set()
             self._gate = None
 
-    def view(self, drop_id: uuid.UUID, seq: int) -> LiveDrop:
+    def view(
+        self, drop_id: uuid.UUID, seq: int, status: str | None = None, now: datetime | None = None
+    ) -> LiveDrop:
+        status = self.status[drop_id] if status is None else status
+        started = status not in ("SCHEDULED", "POSTPONED")
         return LiveDrop(
             id=drop_id,
-            status=self.status[drop_id],
+            status=status,
             start_at=START,
             ladder=DEFAULT_LADDER_SANTIM,
             phases=DEFAULT_PHASES,
             max_duration_s=10_800,
             entry_fee_santim=Santim(1000),
-            started_at=START,
-            deadline_at=START + timedelta(minutes=5),
-            paused_at=START + timedelta(minutes=2) if self.status[drop_id] == "PAUSED" else None,
+            started_at=START if started else None,
+            deadline_at=self.deadline.get(drop_id, START + timedelta(minutes=5)) if started else None,
+            paused_at=START + timedelta(minutes=2) if status == "PAUSED" else None,
             paused_total_ms=0,
             last_seq=seq,
             leader_user_id=ALICE if seq else None,
-            closed_at=None,
-            now=START + timedelta(minutes=1),
+            closed_at=START + timedelta(minutes=5) if status in ("AWARDED", "NO_WINNER") else None,
+            now=START + timedelta(minutes=1) if now is None else now,
         )
 
     async def snapshot(self, drop_id: uuid.UUID) -> PublicSnapshot | None:
@@ -203,19 +215,26 @@ class FakeSource:
             raise ConnectionError("db down")
         if drop_id not in self.seq:
             return None
-        seq = self.seq[drop_id]  # read when the read starts, like a statement
-        read_at = self.counted_at
+        seq, status = self.seq[drop_id], self.status[drop_id]  # read when the read starts, like a statement
+        now = None if self._now_ms is None else from_ms(self._now_ms())
+        read_at = self.counted_at if now is None else to_ms(now)
+        count = self.count
         if self._gate is not None:
             await self._gate.wait()
         bids = [
             RecentBid(s, ALICE, f"Bidder_{s}", START + timedelta(seconds=s))
             for s in range(max(1, seq - 19), seq + 1)
         ]
-        payload = build_snapshot(self.view(drop_id, seq), registered=self.count, bids=bids, identities={})
-        return PublicSnapshot(drop_id, seq, payload, read_at, DEFAULT_LADDER_SANTIM, ALICE if seq else None)
+        view = self.view(drop_id, seq, status, now)
+        payload = build_snapshot(view, registered=count, bids=bids, identities={})
+        leader = ALICE if seq else None
+        return PublicSnapshot(drop_id, seq, payload, read_at, DEFAULT_LADDER_SANTIM, leader, view, count)
 
-    async def you(self, drop_id: uuid.UUID, user_id: uuid.UUID, snap: PublicSnapshot) -> dict[str, Any]:
-        return you(snap.seq, drop=drop_id, registered=user_id in self.registered_users)
+    async def you(
+        self, drop_id: uuid.UUID, user_id: uuid.UUID, snap: PublicSnapshot
+    ) -> dict[str, Any] | None:
+        self.you_reads += 1
+        return you(snap.seq, drop=drop_id) if user_id in self.registered_users else None
 
     async def registered_count(self, drop_id: uuid.UUID) -> tuple[int, int]:
         return self.count, self.counted_at
@@ -284,12 +303,65 @@ async def settle(rounds: int = 20) -> None:
         await asyncio.sleep(0)
 
 
-def spectator() -> TicketClaims:
-    return TicketClaims(None, None)
-
-
 def signed_in(user: uuid.UUID = ALICE, session: uuid.UUID | None = None) -> TicketClaims:
     return TicketClaims(user, session or (SESSION_A if user == ALICE else SESSION_B))
+
+
+def new_user() -> TicketClaims:
+    """A signed-in user of their own (a session each): registered nowhere unless the test says so."""
+    return TicketClaims(uuid.uuid4(), uuid.uuid4())
+
+
+class FakeHandle:
+    def __init__(self, due_ms: float, callback: Callable[[], None]) -> None:
+        self.due_ms = due_ms
+        self.callback = callback
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class FakeTime:
+    """The hub's monotonic clock and timers, and the DB clock (`db0_ms` + the monotonic ms) the gateway's
+    estimate and the fake source read. Nothing fires until `advance`."""
+
+    def __init__(self, db0_ms: int = to_ms(START + timedelta(minutes=1))) -> None:
+        self.mono = 0.0
+        self.db0_ms = db0_ms
+        self.timers: list[FakeHandle] = []
+
+    def monotonic_ms(self) -> float:
+        return self.mono
+
+    def db_ms(self) -> int:
+        return int(self.db0_ms + self.mono)
+
+    def call_later(self, delay_s: float, callback: Callable[[], None]) -> FakeHandle:
+        handle = FakeHandle(self.mono + delay_s * 1000, callback)
+        self.timers.append(handle)
+        return handle
+
+    def pending(self) -> list[FakeHandle]:
+        return [h for h in self.timers if not h.cancelled]
+
+    async def advance(self, ms: float) -> None:
+        """Move the clocks forward by `ms`, firing every timer due on the way, in order, each at its time."""
+        target = self.mono + ms
+        while True:
+            due = [h for h in self.pending() if h.due_ms <= target]
+            if not due:
+                break
+            first = min(due, key=lambda h: h.due_ms)
+            self.timers.remove(first)
+            self.mono = max(self.mono, first.due_ms)
+            first.callback()
+            await settle()
+        self.mono = target
+        await settle()
+
+    def db_clock(self) -> DbClock:
+        return DbClock(wall=lambda: float(self.db_ms()), mono=self.monotonic_ms)
 
 
 __all__ = ["drop_channel", "user_channel"]

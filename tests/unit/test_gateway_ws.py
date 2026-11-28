@@ -21,7 +21,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.entrypoints import gateway
 from app.modules.live.tickets import TicketClaims
-from tests.unit.live.fakes import DROP, FakeFeed, FakeSource, settings, spectator
+from tests.unit.live.fakes import DROP, FakeFeed, FakeSource, new_user, settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -38,7 +38,7 @@ class Rig:
     def __init__(self, **overrides: Any) -> None:
         self.feed = FakeFeed()
         self.source = FakeSource()
-        self.tickets = FakeTickets({f"t{i}": spectator() for i in range(10)})
+        self.tickets = FakeTickets({f"t{i}": new_user() for i in range(10)})
         resources = gateway.GatewayResources(self.tickets, self.feed, self.source)
         self.app = gateway.create_app(settings(**overrides), resources=resources)
 
@@ -91,13 +91,37 @@ def test_non_finite_t0_is_not_echoed(
     _validate(ws_schema, msg)
 
 
-def test_sub_gets_a_snapshot(rig: tuple[Rig, TestClient], ws_schema: dict[str, Any]) -> None:
+def test_a_players_sub_gets_the_room(rig: tuple[Rig, TestClient], ws_schema: dict[str, Any]) -> None:
+    r, client = rig
+    player = r.tickets.tickets["t0"]
+    r.source.registered_users.add(player.user_id)
+    with client.websocket_connect("/v1/live?ticket=t0") as ws:
+        ws.send_json({"type": "sub", "dropId": str(DROP)})
+        msg, mine = ws.receive_json(), ws.receive_json()
+    assert (msg["type"], msg["dropId"], msg["isRegistered"]) == ("snapshot", str(DROP), True)
+    assert (mine["type"], mine["seq"]) == ("you", msg["seq"])
+    _validate(ws_schema, msg)
+    _validate(ws_schema, mine)
+
+
+def test_an_outsiders_sub_gets_the_lobby(rig: tuple[Rig, TestClient], ws_schema: dict[str, Any]) -> None:
+    """B21a: signed in but not registered in a LIVE drop: its clock and counts, not the room."""
     _, client = rig
     with client.websocket_connect("/v1/live?ticket=t0") as ws:
         ws.send_json({"type": "sub", "dropId": str(DROP)})
         msg = ws.receive_json()
-    assert (msg["type"], msg["dropId"], msg["isRegistered"]) == ("snapshot", str(DROP), False)
+    assert (msg["type"], msg["dropId"], msg["status"]) == ("lobby", str(DROP), "LIVE")
+    assert "recentBids" not in msg and "leaderHandle" not in msg
     _validate(ws_schema, msg)
+
+
+def test_a_spectator_ticket_from_before_b21a_closes_4401() -> None:
+    """A Redis value `{"u": null, "s": null}` (a spectator ticket minted before the deploy) redeems as no
+    ticket (`tickets._decode`), so the socket is closed 4401 like a used one."""
+    from app.modules.live.tickets import _decode
+
+    assert _decode(b'{"u":null,"s":null}') is None
+    assert _decode(b'{"u":null,"s":"0190f0a0-0000-7000-8000-0000000000a1"}') is None  # half a ticket: a bug
 
 
 @pytest.mark.parametrize("url", ["/v1/live", "/v1/live?ticket=", "/v1/live?ticket=unknown"])

@@ -134,30 +134,33 @@ ITEMS: Final[dict[str, list[Check]]] = {
     ],
     "C21": [_pending(_op(REG, "post"), "B20c")],  # safer play off: B20c's
     "C22": [("openapi", _op(REG, "post", "responses", "503"), "here", None)],
-    "C23": [_pending(_op("/live/ticket", "post"), "B21")],
-    "C24": [
-        _new(("$defs", "lobby"), "B21", "ws"),
-        _new(("$defs", "lobbyTick"), "B21", "ws"),
+    "C23": [_here(_op("/live/ticket", "post"))],  # B21a (0.13.15): a session is needed
+    "C24": [  # B21's split (0.13.15): B21a built the room or the lobby
+        _here(("$defs", "lobby"), "ws"),
+        _here(("$defs", "lobbyTick"), "ws"),
         _here(_ws("snapshot", "maxBids"), "ws"),  # B20a (0.13.13)
-        _pending(("$defs", "snapshot"), "B21", "ws"),
+        _here(("$defs", "snapshot"), "ws"),
     ],
-    "C25": [_new(("$defs", "lobbyFields"), "B21", "ws")],
+    "C25": [
+        _here(("$defs", "lobbyFields"), "ws"),
+        _new(_ws("lobbyFields", "phase", "kind"), "B26b", "ws"),  # phases carry no kind until B26b
+    ],
     "C26": [
-        _new(_ws("paused", "pausedAt"), "B21", "ws"),
-        _new(_ws("paused", "remainingMs"), "B21", "ws"),
+        _new(_ws("paused", "pausedAt"), "B21b", "ws"),
+        _new(_ws("paused", "remainingMs"), "B21b", "ws"),
         _new(_ws("postponed", "startAt"), "B25", "ws"),
         _new(_ws("postponed", "postponedFromStartAt"), "B25", "ws"),
         _pending(("$defs", "postponed"), "B25", "ws"),
     ],
     "C27": [_here(_ws("you", "freeTokens"), "ws"), _here(_ws("you", "maxBids"), "ws")],  # B18a 0.13.2, B20a
-    "C28": [_pending((), "B21"), _pending(_op(BIDS, "post"), "B21")],
+    "C28": [_pending((), "B21c"), _pending(_op(BIDS, "post"), "B21c")],
     "C29": [
         _here(_op(BIDS, "get", "parameters", "order")),  # built by B19b (0.13.9)
         _here(_op(BIDS, "get", "parameters", "beforeSeq")),
-        _new(_op(BIDS, "get", "responses", "401"), "B21"),
-        _new(_op(BIDS, "get", "responses", "403"), "B21"),
-        _new(_op("/public/drops/{dropId}/log.csv", "get", "responses", "409"), "B21"),
-        _pending(_op(BIDS, "get"), "B21"),
+        _new(_op(BIDS, "get", "responses", "401"), "B21b"),
+        _new(_op(BIDS, "get", "responses", "403"), "B21b"),
+        _new(_op("/public/drops/{dropId}/log.csv", "get", "responses", "409"), "B21b"),
+        _pending(_op(BIDS, "get"), "B21b"),
     ],
     "C30": [
         _new(_prop("MyDropState", "bids"), "B23b"),  # retagged by B23a (0.13.10), B23's split
@@ -448,6 +451,13 @@ def test_no_b20_mark_left() -> None:
     """B20a (0.13.13) built join while live and retagged the tick B20b and safer play B20c (the split): no
     mark names B20."""
     assert "B20" not in {mark.task for mark in all_marks()}
+
+
+def test_no_b21a_mark_left(contract_full: Doc) -> None:
+    """B21a (0.13.15) built the players-only room and retagged the rest of B21 to B21b and B21c (the
+    split): no mark names B21 or B21a, and the ticket is bearer only (no anonymous `{}`)."""
+    assert not {"B21", "B21a"} & {mark.task for mark in all_marks()}
+    assert _find(contract_full, _op("/live/ticket", "post"))["security"] == [{"bearer": []}]
 
 
 def test_no_b23_mark_left() -> None:

@@ -1,5 +1,50 @@
 # Contract changelog
 
+## 0.13.x (B21a) — 2026-11-28
+Patch bump (B21a's number is set when it merges after B23e's 0.13.14). B21a, part 1 of B21's split (28 Nov 2026, the
+owner's standing approval; B21b: the bid log for players only while live and `paused` with its times, B21c: the bid
+decision ceiling and 020's in-progress rule): **the players-only live room**, as 0.13.0 described it (ADR-019 §3,
+joint plan A5). No operation, `ErrorCode`, golden file or migration changes. This delivers 0.13.0's approved
+breaking items **no spectators** (`POST /live/ticket` needs a session) and **the lobby** (a non-player's `sub` gets the
+drop's clock, not the room). **B21 lands together with drop-frontend's V5**: today's mini-app can't read lobby views.
+- **Frontend (mini-app):**
+  - **`POST /live/ticket` needs a session:** without an Authorization header it answers 401 `UNAUTHENTICATED` (it gave
+    a spectator ticket before); `security` is bearer only. A ticket minted before the deploy without a session closes
+    its socket 4401: get a new ticket (signed in).
+  - **`sub` depends on who you are and where the drop is:**
+    - **registered in the drop** (any status): the room, unchanged: `snapshot`, your `you`, every `bid`,
+      `registered` and lifecycle message;
+    - **not registered, LIVE or PAUSED**: one **`lobby`** (`status`, `deadlineAt`, `pausedAt`, `phase {index,
+      resetS}`, `nextPhaseAt`, `registeredCount`, `bidCount`, `joinOpen`; `seq` = the latest bid seq, `serverTime`),
+      then **`lobby.tick`** (the same fields, at most one a second per drop, only when one changed) and the lifecycle
+      messages. Never `bid`, `registered`, `you` or a `snapshot`; no handle, no mask. The gap rule is for room subs only;
+    - **not registered, SCHEDULED**: nothing in answer; `started` (then a `lobby`, and lobby messages from then
+      on), `cancelled` and `postponed` only (no `registered`, no `phase.soon`);
+    - **anyone, once the drop has ended** (AWARDED, NO_WINNER, CANCELLED, the old POSTPONED): its snapshot, with
+      `isRegistered` false for someone who wasn't in it.
+  - **After joining, `sub` again** on the same socket for the room (the server doesn't move a lobby sub by itself).
+  - **`lobby.tick` also comes with no bid:** when a phase is reached (`phase`, `nextPhaseAt`) and at 0:00 (`joinOpen`
+    false). After `closed` or `cancelled` no more ticks: `sub` again for the ended drop's snapshot.
+  - **`lobby.phase.kind`** is not sent yet: phases carry no kind until B26b (it is marked, and no longer required).
+    Show the lobby's phase by `index` until then, as with `Phase.kind`.
+- **Frontend (admin):** none (the admin console doesn't use the live socket).
+- **Server (no client change):** a lobby is rebuilt from the drop's shared snapshot at most once a second per drop per
+  gateway process, and only after something on the drop's stream moved it or its clock reached a phase or 0:00; no
+  new Redis traffic.
+
+**Contract requests answered:** none (005 is B21b's, 020 B21c's).
+
+**Marks removed** (B21a): `WS lobby`, `WS lobbyTick`, `WS lobbyFields`; pending: `POST /live/ticket` (a session is
+needed), `WS snapshot` (no snapshot of a SCHEDULED, LIVE or PAUSED drop for a sub that isn't registered).
+
+**Marks moved to B21b and B21c** (`python -m tools.contract_marks`):
+- **B21b**: `GET /drops/{dropId}/bids 401`, `GET /drops/{dropId}/bids 403`, `GET /public/drops/{dropId}/log.csv 409`, `WS paused.pausedAt`, `WS paused.remainingMs`
+- **B21b** (changes later): `GET /drops/{dropId}/bids` (while LIVE/PAUSED: 401 without a session, 403 NOT_REGISTERED without a registration; security becomes an optional bearer); `GET /public/drops/{dropId}/log.csv` (409 INVALID_STATE until the drop ends)
+- **B21c** (changes later): `the contract` (a repeat while its key's first request runs answers 503 at once on every keyed route); `POST /drops/{dropId}/bids` (decided within 3 s or 503 with nothing stored (a statement timeout on the bid)); `Config.bid` (the bid decision ceiling is enforced)
+
+**Marked** (B26b): `WS lobbyFields.phase.kind` (and no longer required: a marked property can't be).
+- **B26b**: `WS lobbyFields.phase.kind`
+
 ## 0.13.13 — 2026-11-28
 Patch bump. B20a, part 1 of B20's split (28 Nov 2026, the owner's standing approval; B20b: the entry-fee tick,
 B20c: safer play off and the production guard): **join while live**, as 0.13.0 described it (ADR-019 §1–2, O3,
