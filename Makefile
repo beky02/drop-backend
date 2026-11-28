@@ -50,7 +50,7 @@ check: ## fast gate (~5 s): ruff, mypy on changed, unit + golden + contract test
 	$(UV) run --frozen ruff check .
 	$(UV) run --frozen ruff format --check .
 	@if [ -n "$(strip $(CHANGED_PY))" ]; then $(UV) run --frozen mypy $(CHANGED_PY); fi
-	DROP_FAST_PROPERTIES=1 $(UV) run --frozen pytest -m "not slow and not perf"  # properties at 100 examples; verify runs 500
+	DROP_FAST_PROPERTIES=1 $(UV) run --frozen pytest -m "not slow and not perf" -o faulthandler_timeout=600  # properties at 100 examples; verify runs 500
 	$(UV) run --frozen lint-imports
 
 verify: ## full gate, no timing tests (B13; B13b: at the owner's word): ruff, mypy, all tests but `perf`, app/core 100% coverage, contract drift, import-linter, bandit, pip-audit; every step runs, then a table
@@ -68,7 +68,7 @@ perf: ## timing tests without coverage (B13); refuses on battery, warns above lo
 	$(UV) run --frozen python -m tools.perf --rounds $(ROUNDS) $(if $(AB),--ab $(AB))
 
 smoke-reconcile: ## B09b criterion 6: API + worker + telebirr mock as processes, a lost notify credited in 300 s (~5 min)
-	DROP_SMOKE=1 $(UV) run --frozen pytest -s -m slow tests/smoke/test_reconcile_smoke.py
+	DROP_SMOKE=1 $(UV) run --frozen pytest -s -m slow -o faulthandler_timeout=600 tests/smoke/test_reconcile_smoke.py
 
 golden: ## regenerate contracts/golden and fail if anything changed
 	$(UV) run --frozen python tools/gen_golden.py

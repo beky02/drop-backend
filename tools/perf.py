@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from tools.runlog import FAULTHANDLER
+
 ROOT: Final = Path(__file__).resolve().parents[1]
 LOAD_WARN: Final = 4.0
 NOT_RESULTS: Final = frozenset({"perf.json", "openapi.generated.json"})
@@ -86,6 +88,7 @@ def pytest_argv(ids: Sequence[str], junit: Path) -> list[str]:
         f"--junitxml={junit}",
         "-o",
         "junit_duration_report=call",
+        *FAULTHANDLER,  # B13g: a test past 10 min prints every stack
         *ids,
     ]  # addopts has -q
 
