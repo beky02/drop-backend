@@ -440,6 +440,36 @@ async def test_a_non_players_buffer_never_reaches_the_room(rig: Rig) -> None:
     _no_room(c)
 
 
+async def test_no_recount_for_a_drop_of_outsiders(rig: Rig) -> None:
+    """B21g (B21a concurrency m5): a `registered` costs no recount while every socket here on the drop is an
+    outsider (none takes it); one still syncing (it may turn out a ROOM) or a ROOM one does."""
+    outsider = await rig.client()
+    await outsider.sub()
+    rig.source.count = 8  # a join committed
+    rig.feed.publish(DROP_CH, registered(8))
+    await rig.time.advance(TICK_MS)
+    assert rig.source.count_reads == 0
+    late = await rig.client(player=True)
+    rig.commit_and_publish(bid(1))  # the cached snapshot is older than this now: the next sub reads
+    rig.source.hold()
+    task = asyncio.create_task(rig.hub.sub(late.conn, DROP))
+    await settle()
+    assert rig.hub.modes(DROP)[late.conn.id] is None  # syncing, its read held
+    rig.feed.publish(DROP_CH, registered(9))
+    await settle()
+    assert rig.source.count_reads == 1  # buffered for the syncing socket, which may turn out a ROOM
+    rig.source.release()
+    await task
+    await rig.time.advance(TICK_MS)
+    assert rig.hub.modes(DROP) == {outsider.conn.id: Mode.LOBBY, late.conn.id: Mode.ROOM}
+    assert late.transport.of("snapshot")[0]["registeredCount"] == 8  # the skipped recount's count (NIT 2)
+    rig.feed.publish(DROP_CH, registered(10))
+    await settle()
+    assert rig.source.count_reads == 2
+    assert late.transport.of("registered")[-1]["registeredCount"] == rig.source.count
+    _no_room(outsider)
+
+
 async def test_a_bid_during_the_first_lobby_sync_ticks(rig: Rig) -> None:
     """The drop's first lobby socket on this process: a bid committed after its read began (nobody counted
     as a lobby yet to mark it) still reaches it within the interval."""
