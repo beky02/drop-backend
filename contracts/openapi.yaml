@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.16
+  version: 0.13.17
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -1411,11 +1411,15 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
     get:
       tags: [bids, public]
-      summary: The bid log (paged by sequence); players only while the drop is live
+      summary: The bid log (paged by sequence); players only while the drop runs (LIVE or PAUSED)
       description: >-
-        **V2 (B21b): while the drop is LIVE or PAUSED only its players read it**: without a session 401, with one but
-        no registration 403 `NOT_REGISTERED`. Before and after (SCHEDULED, and once it ends) it is public. Until
-        B21b: no session needed and an Authorization header is ignored, at any status.
+        **While the drop is LIVE or PAUSED only its players read it** (B21b, ADR-019 §4): without an Authorization
+        header 401 `UNAUTHENTICATED`; a header that doesn't verify (or a session that ended) 401; a suspended or
+        closed account 403 `FORBIDDEN`; signed in without an ACTIVE registration in the drop 403 `NOT_REGISTERED`.
+        At every other status (SCHEDULED, and once it ends: AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED,
+        POSTPONED) it is public: no session needed, and an Authorization header is verified but its answer
+        discarded (even one that doesn't verify reads the log). The status that decides is the one the page is
+        read with. The order: 422, 404, then 401, then 403 `FORBIDDEN`, then 403 `NOT_REGISTERED`.
         The drop's accepted bids with `seq` greater than `afterSeq`, in `seq` order, at most `limit` of them: page
         on with the last item's `seq`. **Newest first:** `order=desc` with `beforeSeq` (exclusive; omit it for the
         newest page), in descending `seq` order, paged on with the last item's `seq` as the next `beforeSeq`. Don't
@@ -1426,8 +1430,7 @@ paths:
         the rows of
         `GET /public/drops/{dropId}/log.csv` (TDD §8.1). Any published drop: a SCHEDULED or POSTPONED drop has no
         bids. `phoneMask` follows the bidder's current choice (null unless they opted in).
-      x-pending: [{ task: B21b, change: "while LIVE/PAUSED: 401 without a session, 403 NOT_REGISTERED without a registration; security becomes an optional bearer" }]
-      security: []
+      security: [{}, { bearer: [] }]
       parameters:
         - name: afterSeq
           in: query
@@ -1461,18 +1464,16 @@ paths:
                     maxItems: 500
                     items: { $ref: "#/components/schemas/PublicBid" }
         "401":
-          x-implemented: false
-          x-task: B21b
-          description: UNAUTHENTICATED (the drop is LIVE or PAUSED and there is no valid session)
+          description: >-
+            UNAUTHENTICATED (the drop is LIVE or PAUSED and there is no valid session: no Authorization header, one
+            that doesn't verify, or a session that ended)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "403":
-          x-implemented: false
-          x-task: B21b
           description: >-
-            NOT_REGISTERED (the drop is LIVE or PAUSED and you aren't registered in it) | FORBIDDEN (a suspended or
-            closed account)
+            NOT_REGISTERED (the drop is LIVE or PAUSED and you have no ACTIVE registration in it) | FORBIDDEN (the
+            drop is LIVE or PAUSED and the account is suspended or closed)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -2187,11 +2188,10 @@ paths:
         No session needed (an Authorization header is ignored). `text/csv; charset=utf-8`, RFC 4180, CRLF line ends.
         Header `seq,handle,bid_number,accepted_at,prev_hash,hash`. Row 0 is the genesis, `0,,,,,<hash_0>`, then one
         row per accepted bid in `seq` order (the same values as `GET /drops/{dropId}/bids`; times as
-        `YYYY-MM-DDTHH:MM:SS.mmmZ`, hashes lowercase hex). The last row's `hash` is the drop's `finalHash`. Before
-        the drop starts (no genesis yet: SCHEDULED, POSTPONED, cancelled before the start) the header alone.
-        **V2 (B21b):** 409 `INVALID_STATE` until the drop ends (SCHEDULED, LIVE, PAUSED): the log is published once
-        it ends; its players read `GET /drops/{dropId}/bids` meanwhile. A drop cancelled before its start gives the
-        header alone. Until B21b a LIVE drop gives the log so far.
+        `YYYY-MM-DDTHH:MM:SS.mmmZ`, hashes lowercase hex). The last row's `hash` is the drop's `finalHash`.
+        **409 `INVALID_STATE` until the drop ends** (SCHEDULED, LIVE, PAUSED; B21b, ADR-019 §4), for everyone: the log
+        is published once the drop ends, and its players read `GET /drops/{dropId}/bids` meanwhile. A drop that
+        ended without starting (no genesis: cancelled before its start, or POSTPONED) gives the header alone.
         - `hash_0 = sha256(dropId|startAt|ladderSantim|phases)` and
           `hash_n = sha256(hash_{n-1}|dropId|seq|handle|bid_number|accepted_at)`: fields joined with `|`, UTF-8;
           `ladderSantim` comma-separated, `phases` as `[[fromS,resetS],…]` without spaces, `startAt` the drop's
@@ -2199,7 +2199,6 @@ paths:
         - Check it with `python tools/verify_hash_chain.py log.csv --terms drop.json --final <finalHash>`, where
           `drop.json` is the saved body of `GET /drops/{dropId}` and `finalHash` the drop's line in the daily root
           (see `contracts/README.md`; without `--final` an OK isn't anchored to anything published).
-      x-pending: [{ task: B21b, change: "409 INVALID_STATE until the drop ends" }]
       security: []
       responses:
         "200":
@@ -2208,9 +2207,7 @@ paths:
             text/csv:
               schema: { type: string }
         "409":
-          x-implemented: false
-          x-task: B21b
-          description: INVALID_STATE (the drop hasn't ended; the log is published once it ends)
+          description: INVALID_STATE (the drop is SCHEDULED, LIVE or PAUSED; the log is published once it ends)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }

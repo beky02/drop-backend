@@ -1,5 +1,64 @@
 # Contract changelog
 
+## 0.13.17 — 2026-11-28
+Patch bump (after B23d's 0.13.16). B21b, part 2 of B21's split (28 Nov 2026, the owner's standing approval): **the
+bid log is for its players while a drop runs, `log.csv` is published once it ends** (ADR-019 §4, joint plan A6,
+O5), and **`paused` says when the pause began and how much time was left** (request 005, A5). This delivers 0.13.0's
+approved breaking items for the bid log; like B21a's, it lands with drop-frontend's V5 (the owner, 28 Nov 2026). No
+operation, `ErrorCode`, golden file or migration changes.
+- **Frontend (mini-app):**
+  - **`GET /drops/{dropId}/bids` while LIVE or PAUSED needs a player:** no Authorization header → 401
+    `UNAUTHENTICATED`; a header that doesn't verify (or an ended session) → 401; a suspended or closed account → 403
+    `FORBIDDEN`; signed in without an ACTIVE registration in the drop → 403 `NOT_REGISTERED` (all problem+json). Send
+    the session's bearer token with every bid log read while the drop runs. At every other status (SCHEDULED, and
+    once the drop has ended) it is public as before: an Authorization header is verified but its answer discarded
+    (even a bad one reads the log). `security` is `[{}, { bearer: [] }]`. The order: 422, 404, then 401, then 403
+    `FORBIDDEN`, then 403 `NOT_REGISTERED`. **Any screen that reads a running drop's bid log** (the lobby, the fairness
+    drop log, `apps/miniapp/src/features/fairness/drop-log.tsx`) shows it only to its players: 401 → sign in, 403
+    `NOT_REGISTERED` → join (then read it with the token).
+  - **`GET /public/drops/{dropId}/log.csv` answers 409 `INVALID_STATE` until the drop ends** (SCHEDULED, LIVE,
+    PAUSED), for everyone, players too: the verifier's file is published once the drop is over. A drop that ended
+    without starting (cancelled before its start, POSTPONED) gives the header alone, as before. Offer the CSV link
+    only once the drop has ended (the fairness drop log offers it always today).
+  - **WS `paused` carries `pausedAt` and `remainingMs`** (both required): when the pause began (the drop's time, never
+    before its last bid, or its start before the first; as a snapshot's `pausedAt`) and the time left then, the drop's
+    `deadlineAt` (snapshot, lobby) minus `pausedAt`, in ms. Show the clock frozen at `remainingMs` until `resumed`; a
+    client that connects during the pause reads the same from its snapshot (or lobby) `deadlineAt - pausedAt`. After a
+    database clock step back `pausedAt` can be a little later than the frame's `serverTime`: show `remainingMs`, don't
+    derive the pause's age from `serverTime`.
+  - **Request 005's rest, as the root description already says:** every time in every server message is RFC 3339 UTC
+    with milliseconds (`YYYY-MM-DDTHH:MM:SS.mmmZ`; the contract still says `date-time`, without a pattern, so your
+    hand-written fixtures keep validating), and a client may ping every `GET /config` `live.minPingIntervalMs` (2 s)
+    or more, with a `sub` in every slot, without being closed 1008.
+  - **Sync 0.13.17.** In the generated marks table the B21b rows go: `GET /drops/{dropId}/bids 401` and `403`,
+    `GET /public/drops/{dropId}/log.csv 409`, `WS paused.pausedAt`, `WS paused.remainingMs` and both routes'
+    pendings.
+- **Frontend (admin):** the approval of a **resume** can answer 503 `INTERNAL` with `Retry-After` (already listed for
+  `POST /admin/drops/{dropId}/{action}`) when the database clock stepped back behind the pause: nothing changed, the
+  request stays PENDING; approve it again after `Retry-After`. The console doesn't read the public bid log.
+- **Server (no client change):** a pause and a resume take the drop's time (`core.clock.bid_now`, B15): after a step
+  back of the database clock a pause can't be stamped before the last bid (a resume would have given the step as
+  extra time, or an earlier phase's reset), and a resume read while the clock is behind its pause is 503, retried by
+  the admin (it was a 500; resumed at the pause, the next bids could take an earlier phase). Settings that
+  would close a client pinging at `live.minPingIntervalMs` refuse to load, in every process (`GATEWAY_CLIENT_MSG_LIMIT`
+  must fit a ping every interval through its window, one more for a late one, plus `GATEWAY_MAX_SUBSCRIPTIONS` subs).
+- **Deploy order:** a `paused` sent by a gateway older than 0.13.17 (it trims the message to `reason`), or written by
+  an API older than 0.13.17 before the deploy, lacks both new fields. Serve V5 only once the gateways run 0.13.17;
+  until then a `paused` without `remainingMs` means `sub` again (the snapshot's `deadlineAt - pausedAt`), as the root
+  description's "send sub again whenever one disagrees" allows. Deploy the API, then the gateways, as for 0.13.15.
+
+**Retires** (once the server answers 0.13.17): 005's "while PAUSED show 'Paused' without a countdown" (show
+`remainingMs` frozen); tolerating a `paused` without `pausedAt` / `remainingMs` (only for a server older than 0.13.17);
+any anonymous or non-player read of a running drop's bid log, and any read of `log.csv` before the drop ends.
+
+**Contract requests answered:** 005 (the paused fields, milliseconds and the client ping rule, its own alternative to a
+heartbeat; its `you` after a snapshot and coalesced bids with `fromSeq` were in the contract since B08).
+
+**Marks removed** (B21b): `GET /drops/{dropId}/bids 401`, `GET /drops/{dropId}/bids 403`,
+`GET /public/drops/{dropId}/log.csv 409`, `WS paused.pausedAt`, `WS paused.remainingMs`; pending: `GET
+/drops/{dropId}/bids` (players only while live; the optional bearer), `GET /public/drops/{dropId}/log.csv` (409 until
+the end). No mark names B21b.
+
 ## 0.13.16 — 2026-11-28
 Patch bump. B23d (the owner's standing approval, 27 Nov 2026; O16): **a winner whose account was made by phone types
 the recipient's name at the claim**, as 0.13.0 described it (A7). `Claim` gains `nameEditable`, `detailsEditable`

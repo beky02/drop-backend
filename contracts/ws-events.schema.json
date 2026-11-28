@@ -161,13 +161,13 @@
     "paused": {
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
-      "description": "Two admins paused the drop: bids and joins are refused and the clock and the phases stand still until resumed. reason is the admin's public reason. pausedAt: when the pause began; remainingMs: the clock's time left then (show it frozen).",
-      "required": ["type", "reason"],
+      "description": "Two admins paused the drop: bids and joins are refused and the clock and the phases stand still until resumed. reason is the admin's public reason. pausedAt: when the pause began (the drop's time: never before its last bid, or its start before the first; as a snapshot's pausedAt); remainingMs: the clock's time left then, the drop's deadlineAt (snapshot, lobby) minus pausedAt, in ms: show it frozen until resumed. After a database clock step back pausedAt can be a little later than this message's serverTime: show remainingMs, don't derive the pause's age from serverTime.",
+      "required": ["type", "reason", "pausedAt", "remainingMs"],
       "properties": {
         "type": { "const": "paused" },
         "reason": { "type": "string" },
-        "pausedAt": { "x-implemented": false, "x-task": "B21b", "$ref": "#/$defs/isoTime" },
-        "remainingMs": { "x-implemented": false, "x-task": "B21b", "type": "integer", "minimum": 0 }
+        "pausedAt": { "$ref": "#/$defs/isoTime" },
+        "remainingMs": { "type": "integer", "minimum": 0 }
       }
     },
     "resumed": {

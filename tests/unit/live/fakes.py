@@ -72,7 +72,11 @@ def bid(seq: int, *, drop: uuid.UUID = DROP, mask: str | None = None) -> dict[st
 
 def lifecycle(kind: str, seq: int, *, drop: uuid.UUID = DROP) -> dict[str, Any]:
     fields: dict[str, dict[str, Any]] = {
-        "paused": {"reason": "Network trouble"},
+        "paused": {
+            "reason": "Network trouble",
+            "pausedAt": "2026-11-22T17:10:00.000Z",
+            "remainingMs": 120_000,
+        },
         "resumed": {"deadlineAt": "2026-11-22T17:30:00.000Z", "pausedTotalMs": 60_000},
         "cancelled": {"reason": "Supplier problem"},
         "closed": {

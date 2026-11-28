@@ -62,8 +62,12 @@ async def _result(rig: ApiRig, drop: uuid.UUID, token: str | None = None) -> dic
     return body
 
 
-async def _bids(rig: ApiRig, drop: uuid.UUID, **params: Any) -> list[dict[str, Any]]:
-    resp = await rig.client.get(f"/v1/drops/{drop}/bids", params=params)
+async def _bids(
+    rig: ApiRig, drop: uuid.UUID, token: str | None = None, **params: Any
+) -> list[dict[str, Any]]:
+    """The page; `token` a player's for a LIVE drop (B21b: its bid log is its players')."""
+    headers = {} if token is None else {"Authorization": f"Bearer {token}"}
+    resp = await rig.client.get(f"/v1/drops/{drop}/bids", params=params, headers=headers)
     assert resp.status_code == 200, resp.text
     items: list[dict[str, Any]] = resp.json()["items"]
     return items
@@ -234,15 +238,16 @@ async def test_postponed_ended_at_null(rig: ApiRig) -> None:
 # ------------------------------------------------------------------ the bid log newest first (criteria 1–3)
 async def test_desc_newest_first_and_paged(rig: ApiRig) -> None:
     ran = await ran_drop(rig, bidders=2, bids=7, show_masked_phone=True, finish=False)
-    oldest_first = await _bids(rig, ran.drop_id)
-    assert oldest_first == await _bids(rig, ran.drop_id, order="asc")
+    me = ran.bidders[0].token  # B21b: a LIVE drop's log is its players'
+    oldest_first = await _bids(rig, ran.drop_id, me)
+    assert oldest_first == await _bids(rig, ran.drop_id, me, order="asc")
     newest_first = list(reversed(oldest_first))
-    assert await _bids(rig, ran.drop_id, order="desc") == newest_first  # same items, phoneMask included
+    assert await _bids(rig, ran.drop_id, me, order="desc") == newest_first  # same items, phoneMask included
 
     pages: list[dict[str, Any]] = []
     params: dict[str, Any] = {"order": "desc", "limit": 3}
     while True:
-        page = await _bids(rig, ran.drop_id, **params)
+        page = await _bids(rig, ran.drop_id, me, **params)
         pages.extend(page)
         if len(page) < 3:
             break
@@ -251,21 +256,22 @@ async def test_desc_newest_first_and_paged(rig: ApiRig) -> None:
     assert [len(p) for p in (pages[:3], pages[3:6], pages[6:])] == [3, 3, 1]
 
     # a LIVE drop: a new bid is the newest page's first; paging on from before it has no gap
-    first_page = await _bids(rig, ran.drop_id, order="desc", limit=3)
+    first_page = await _bids(rig, ran.drop_id, me, order="desc", limit=3)
     assert (await post_bid(rig.client, ran.bidders[1], ran.drop_id, 4)).status_code == 201  # bidder 1's 4th
-    assert [b["seq"] for b in await _bids(rig, ran.drop_id, order="desc", limit=2)] == [8, 7]
-    rest = await _bids(rig, ran.drop_id, order="desc", beforeSeq=first_page[-1]["seq"])
+    assert [b["seq"] for b in await _bids(rig, ran.drop_id, me, order="desc", limit=2)] == [8, 7]
+    rest = await _bids(rig, ran.drop_id, me, order="desc", beforeSeq=first_page[-1]["seq"])
     assert [b["seq"] for b in rest] == [4, 3, 2, 1]
 
 
 async def test_desc_before_seq_bounds(rig: ApiRig) -> None:
     """`beforeSeq` is exclusive: 1 is an empty page, past the newest is the newest page."""
     ran = await ran_drop(rig, bidders=2, bids=5, finish=False)
+    me = ran.bidders[0].token
     every = [5, 4, 3, 2, 1]
     for before, expected in ((1, []), (2, [1]), (5, every[1:]), (6, every), (99, every), (SEQ_MAX, every)):
-        got = [b["seq"] for b in await _bids(rig, ran.drop_id, order="desc", beforeSeq=before)]
+        got = [b["seq"] for b in await _bids(rig, ran.drop_id, me, order="desc", beforeSeq=before)]
         assert got == expected, before
-    assert [b["seq"] for b in await _bids(rig, ran.drop_id, order="desc", beforeSeq=5, limit=2)] == [4, 3]
+    assert [b["seq"] for b in await _bids(rig, ran.drop_id, me, order="desc", beforeSeq=5, limit=2)] == [4, 3]
 
 
 async def test_desc_on_a_drop_without_bids(rig: ApiRig) -> None:
