@@ -1,9 +1,8 @@
 # B22c — plan: the T−15 reminder, DROP_STARTING, no reminder on a break or an exclusion
 
 **auto-approved** (chain mode, /pm, 29 Nov 2026), under the owner's standing approval (27 Nov 2026: take the
-recommended answers). D1 and D2 are product rules: the owner is asked at this gate, and the task waits for the
-answers before it is ready to merge. D3 is asked with them (optional). The rest are plan calls taken as
-recommended (D4–D8).
+recommended answers). D1 and D2 are product rules and D3 the copy: **the owner answered all three at this gate
+(29 Nov 2026), each as recommended**. The rest are plan calls taken as recommended (D4–D8).
 
 Branch `task/B22c` from `main` 6faea24 (contract 0.13.19, migration head 0019), in its own worktree, alongside
 B21c part 1 (owns `app/modules/bids/`, `app/shared/idempotency.py`; contract 0.13.20). B22c takes **0.13.21**,
@@ -27,9 +26,9 @@ x-pending), DROP_POSTPONED and reminders for a postponed drop's new start (B25),
 
 | # | Question | Answer | Who |
 |---|---|---|---|
-| D1 | B10's REMINDER_1M (push only, T−1 min) | **asked** — recommended **A: stop its fan-out.** Take it out of `core.notices`' reminder windows; keep the kind, its copy and `REMINDER_KINDS`, so a row queued before the change still renders, and is checked and skipped as any reminder. O21 says one reminder (SMS, T−15) and that chips come with push in phase 2, which decides it again. B: keep it (queues nothing in production today: `PUSH_MODE=none`, and phone accounts have no open id), so it would start unasked the day push arrives. C: a new setting for it (a knob nobody asked for) | owner |
-| D2 | Does the T−15 SMS keep following `sms_reminders`? | **asked** — recommended **A: yes.** O14 defines the A4 switch as exactly this ("Drop-start SMS reminders"), the contract says so at sign-up and in `Preferences.smsReminders` ("one, 15 minutes before a drop you joined"), and sending anyway would ignore an opt-out. O21's "We'll text you 15 minutes before" is the copy for a player whose switch is on: drop-frontend shows it only then. No backfill of existing users' switches (B22b turns the default on for accounts not made by sign-up). B: always send it | owner |
-| D3 | The 15-minute copy says "Top up now so you're ready" (PRD §5.4) | **asked (optional)** — recommended: drop "Top up now": phase 1 has no top-up (demo money, telebirr later), and O21 says the screens say what's true. en `{product} drop starts in 15 min. Open DROP to be ready.`; am `{product} DROP በ15 ደቂቃ ውስጥ ይጀምራል። ዝግጁ ለመሆን DROPን ይክፈቱ።` (the same words as the other am lines; drafts for the M6 copy review). Changes `tests/snapshots/b10_reminders_sms.json`, no golden file | owner |
+| D1 | B10's REMINDER_1M (push only, T−1 min) | **A: stop its fan-out** (the owner, 29 Nov 2026: "Stop it"). Take it out of `core.notices`' reminder windows; keep the kind, its copy and `REMINDER_KINDS`, so a row queued before the change still renders, and is checked and skipped as any reminder. O21 says one reminder (SMS, T−15) and that chips come with push in phase 2, which decides it again. B: keep it (queues nothing in production today: `PUSH_MODE=none`, and phone accounts have no open id), so it would start unasked the day push arrives. C: a new setting for it (a knob nobody asked for) | owner |
+| D2 | Does the T−15 SMS keep following `sms_reminders`? | **A: yes** (the owner, 29 Nov 2026: "Follow the switch"). O14 defines the A4 switch as exactly this ("Drop-start SMS reminders"), the contract says so at sign-up and in `Preferences.smsReminders` ("one, 15 minutes before a drop you joined"), and sending anyway would ignore an opt-out. O21's "We'll text you 15 minutes before" is the copy for a player whose switch is on: drop-frontend shows it only then. No backfill of existing users' switches (B22b turns the default on for accounts not made by sign-up). B: always send it | owner |
+| D3 | The 15-minute copy says "Top up now so you're ready" (PRD §5.4) | **Drop "Top up now"** (the owner, 29 Nov 2026: "Change it"): phase 1 has no top-up (demo money, telebirr later), and O21 says the screens say what's true. en `{product} drop starts in 15 min. Open DROP to be ready.`; am `{product} DROP በ15 ደቂቃ ውስጥ ይጀምራል። ዝግጁ ለመሆን DROPን ይክፈቱ።` (the same words as the other am lines; drafts for the M6 copy review). Changes `tests/snapshots/b10_reminders_sms.json`, no golden file | owner |
 | D4 | Does DROP_STARTING follow a switch? | **No.** It is the in-app channel, as B22a's rows (WINNER_ANNOUNCED, DROP_CANCELLED) are: the switches choose SMS and push. It goes to each ACTIVE registration's player, not on a break or excluded | plan |
 | D5 | The break / exclusion check and `SAFER_PLAY_ENABLED` | **Checked whatever the setting.** As B10's marketing check is. With the setting off no new break can start (409 FLAG_OFF), but an exclusion set by operations still applies (ADR-021 §3), so it matters now; a nudge to play withheld is the protective side. See conflict C3 | plan |
 | D6 | Where it is checked | **At queueing** (`queue`, for every reminder and marketing notice: one rule, `core.notices.is_nudge`), **at sending** (`_jobs` / `_skip_reason`: a break or exclusion taken after queueing stops the row, SKIPPED `OPTED_OUT` as marketing's: 0011's CHECK has no other reason and a new one would need a migration), **when each inbox row is written** (DROP_STARTING, OUTBID). Read through `limits.interface.restricted_user_ids` (a plain SELECT, no lock), unchanged | plan |
@@ -42,7 +41,7 @@ x-pending), DROP_POSTPONED and reminders for a postponed drop's new start (B25),
 - `_REMINDER_WINDOWS` holds REMINDER_15M only (D1 A); `due_reminders` returns it in `[start−15m, start−10m)`;
   `reminder_expires_ms` refuses REMINDER_1M (no window). `REMINDER_KINDS` keeps both (send-time checks).
 - `is_nudge(kind)`: reminders and new-drop alerts, the notices never sent to a player on a break or excluded.
-- D3's copy (if taken).
+- D3's copy.
 
 **`app/modules/notifications/service.py`**
 - `queue`: `restricted_user_ids` for the users of every nudge (not only marketing); a restricted user's nudge is
@@ -89,7 +88,7 @@ docstring. PRD §5.4 is the owner's: its rows are listed in C1–C2, not edited.
 | 8 | NIT 9: no OUTBID row for a player on a break or excluded; the pass moves on | `test_inbox_notices.py::test_no_outbid_on_a_break_or_an_exclusion` |
 | 9 | NIT 10: RESULT_LOST names the winning bid's handle, not a later rename | `tests/integration/test_notifications.py::test_result_lost_names_the_winning_bids_handle` |
 | 10 | `is_nudge`: reminders and new-drop alerts only; app/core at 100 % | `test_notices.py::test_nudges_are_reminders_and_alerts`, `::test_constants_follow_the_docs` |
-| 11 | D3's copy (if taken) | `test_notices.py::test_render_en_copy`, the SMS snapshot |
+| 11 | D3's copy | `test_notices.py::test_render_en_copy`, the SMS snapshot |
 
 ## 5. Gates and reviews
 
