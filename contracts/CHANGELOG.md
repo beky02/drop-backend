@@ -1,5 +1,48 @@
 # Contract changelog
 
+## 0.13.18 — 2026-11-28
+Patch bump (after B21b's 0.13.17). B20b, part 2 of B20's split (28 Nov 2026, the owner's standing approval):
+**the entry-fee tick, acknowledged once per account** (ADR-019 §2, ADR-003's amendment, joint plan A4). The body,
+the code and the `Me` field were declared in 0.13.0 and marked B20b since 0.13.13; this builds them. Migration
+0018 (`users.entry_fee_ack_at`); no golden file changes.
+- **Frontend (mini-app):**
+  - **Until the account has acknowledged once, every join answers 409 `ENTRY_FEE_ACK_REQUIRED`** unless it carries
+    `{acknowledgeNonRefundable: true}`, **a free entry's too** (nothing is charged for it; the tick is about entry
+    fees in general). The order: ALREADY_JOINED and replays, FLAG_OFF, JOIN_CLOSED, EXCLUDED, ON_BREAK, then
+    `ENTRY_FEE_ACK_REQUIRED`, then INSUFFICIENT_FUNDS and LIMIT_REACHED_*. Show the tick while
+    `Me.entryFeeAcknowledged` is false and on this 409 (the server decides, whatever `/me` said).
+  - **Only a join that registers (201) records the tick.** A join refused after the check (INSUFFICIENT_FUNDS,
+    LIMIT_REACHED_*, JOIN_CLOSED under the lock, a 503) records nothing: its retry with the original key sends the
+    body again (the top-up flow of A4b included). ALREADY_JOINED (200) records nothing. Refetch `/me` after a
+    ticked 201 and after the 409.
+  - **The body is exact:** `{acknowledgeNonRefundable: true}` or no body (an empty one). `{}`, `false`, `null`,
+    another field, or a body with another content type → 422 `VALIDATION`; JSON that can't be read → 422
+    `json_invalid` before the session, as everywhere.
+  - **The body isn't part of the request for the Idempotency-Key** (a new exception in the root description): a
+    retry with the same key gets the stored 201/200 with the body or without it. Sending it from a ticked account
+    changes nothing.
+  - **`Me.entryFeeAcknowledged` is required** (boolean; never false again once true).
+  - **Sync 0.13.18 before un-ticked accounts can join.** In the generated marks table the three B20b rows go (`POST
+    /drops/{dropId}/registrations requestBody`, `ErrorCode.ENTRY_FEE_ACK_REQUIRED`, `Me.entryFeeAcknowledged`), so
+    live mode starts sending the body (`sendsAck`). Until that sync, an un-ticked account (any new sign-up) gets the
+    409 and can't send the tick. Accounts made by `make seed` are ticked.
+- **Frontend (admin):** nothing.
+- **Server (no client change):** `users.entry_fee_ack_at` is set once, by the join that recorded it, at its time
+  (the join's `registeredAt`), and a database guard refuses any change once set. Accounts that joined before 0.13.18
+  start un-ticked (nothing is launched). A join's write of the tick never waits for the account's row while it holds
+  the drop (a login, consent, preferences write or rename in flight): it is tried again twice, then 503 with
+  `Retry-After`, nothing charged or stored, as a busy wallet.
+- **Deploy order:** migrate (0018), then the API. A server older than 0.13.18 ignores the column; with 0018 applied
+  it still refuses the body (422), so roll the API forward before the mini-app syncs.
+
+**Retires** (once the server answers 0.13.18): any client fallback for the unbuilt tick (the gate that kept the body
+out of live mode), and tolerating `Me` without `entryFeeAcknowledged`.
+
+**Contract requests answered:** none (the tick came from the joint plan, not a request).
+
+**Marks removed** (B20b): `POST /drops/{dropId}/registrations` requestBody, `ErrorCode` value
+`ENTRY_FEE_ACK_REQUIRED`, `Me.entryFeeAcknowledged`. No mark names B20b; B20c's pending on the join stays.
+
 ## 0.13.17 — 2026-11-28
 Patch bump (after B23d's 0.13.16). B21b, part 2 of B21's split (28 Nov 2026, the owner's standing approval): **the
 bid log is for its players while a drop runs, `log.csv` is published once it ends** (ADR-019 §4, joint plan A6,

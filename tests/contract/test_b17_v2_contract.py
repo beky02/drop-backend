@@ -128,10 +128,10 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C17": [_here(_op("/drops/by-code/{code}", "get"))],  # built by B19a (0.13.7)
     "C18": [_pending((*S, "DropStatus"), "B25"), _pending(_op("/drops", "get"), "B25")],
     "C19": [_here(_op(REG, "post"))],  # B20a (0.13.13): joins while live, the check order
-    "C20": [  # B20's split (0.13.13): the tick is B20b's
-        _new(_op(REG, "post", "requestBody"), "B20b"),
-        *_codes("B20b", "ENTRY_FEE_ACK_REQUIRED"),
-        _new(_prop("Me", "entryFeeAcknowledged"), "B20b"),
+    "C20": [  # the tick: built by B20b (0.13.18)
+        _here(_op(REG, "post", "requestBody")),
+        *_codes(None, "ENTRY_FEE_ACK_REQUIRED"),
+        _here(_prop("Me", "entryFeeAcknowledged")),
     ],
     "C21": [_pending(_op(REG, "post"), "B20c")],  # safer play off: B20c's
     "C22": [("openapi", _op(REG, "post", "responses", "503"), "here", None)],
@@ -454,6 +454,19 @@ def test_no_b20_mark_left() -> None:
     """B20a (0.13.13) built join while live and retagged the tick B20b and safer play B20c (the split): no
     mark names B20."""
     assert "B20" not in {mark.task for mark in all_marks()}
+
+
+def test_no_b20b_mark_left(contract_full: Doc) -> None:
+    """B20b (0.13.18) built the entry-fee tick: no mark names B20b, `Me.entryFeeAcknowledged` is required, the
+    join's body is optional and exact, and B20c's pending on the join stays."""
+    assert "B20b" not in {mark.task for mark in all_marks()}
+    assert "entryFeeAcknowledged" in _find(contract_full, (*S, "Me"))["required"]
+    body = _find(contract_full, _op(REG, "post", "requestBody"))
+    assert body["required"] is False
+    schema = body["content"]["application/json"]["schema"]
+    assert schema["required"] == ["acknowledgeNonRefundable"] and schema["additionalProperties"] is False
+    assert schema["properties"]["acknowledgeNonRefundable"] == {"type": "boolean", "const": True}
+    assert "B20c" in {mark.task for mark in all_marks()}
 
 
 def test_no_b21a_mark_left(contract_full: Doc) -> None:
