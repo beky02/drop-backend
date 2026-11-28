@@ -8,7 +8,8 @@ no sleep, no clock (B13a).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import uuid
+from collections.abc import AsyncIterator, Coroutine
 from typing import Any
 
 import pytest
@@ -16,7 +17,7 @@ from structlog.testing import capture_logs
 
 from app.modules.live.hub import Hub, user_channel
 from app.modules.live.messages import CLOSE_TICKET, CLOSE_TRY_AGAIN
-from app.modules.live.sessions import BATCH_MAX
+from app.modules.live.sessions import BATCH_MAX, SessionCheckError, SessionChecks
 from app.modules.live.tickets import TicketClaims
 from tests.unit.live.fakes import Client, FakeFeed, FakeSource, new_user, settings, settle
 
@@ -149,8 +150,19 @@ async def test_a_failed_read_refuses_each_waiting_socket_1013() -> None:
     assert refused == [CLOSE_TRY_AGAIN] * 20
     failed = [e for e in logs if e["event"] == "live_session_check_failed"]
     assert len(failed) == 1 and failed[0]["sockets"] == 20 and failed[0]["log_level"] == "warning"
-    fields = {"event", "log_level", "sockets", "exc_type", "cause", "sqlstate", "constraint", "frames"}
+    fields = {
+        "event",
+        "log_level",
+        "check",
+        "sockets",
+        "exc_type",
+        "cause",
+        "sqlstate",
+        "constraint",
+        "frames",
+    }
     assert set(failed[0]) <= fields and "db down" not in str(failed[0])  # no message: `safe_error_fields`
+    assert failed[0]["check"] == "connect"  # the recheck's says "recheck" (security review NIT 2)
     assert r.sizes() == [20]
     r.source.fail_sessions = False  # the next admits read again, and every slot is free
     assert await r.admit_all([r.client() for _ in range(20)]) == [None] * 20
@@ -214,7 +226,8 @@ async def test_aclose_leaves_no_admit_waiting() -> None:
 
 
 async def test_the_recheck_reads_on_its_own_during_a_connect_read(rig: Rig) -> None:
-    """A storm of connects never holds up the recheck: it doesn't queue behind them in the batcher."""
+    """A storm of connects never holds up the recheck: one connect read at a time holds one of the
+    `SESSION_READS` permits (`FakeSource` has them too), so the recheck's read starts on the other."""
     admitted = rig.client()
     assert await admitted.admit() is None
     rig.source.hold_sessions()
@@ -226,3 +239,73 @@ async def test_the_recheck_reads_on_its_own_during_a_connect_read(rig: Rig) -> N
     rig.source.release_sessions()
     assert await recheck == 0
     assert await asyncio.gather(*waiting) == [None] * 3
+
+
+async def test_aclose_before_a_scheduled_read_starts_leaves_no_admit_waiting() -> None:
+    """Review M1 (both reviewers): `aclose` runs after the batch was taken for a read but before that read's
+    task took its first step. Cancelling a task that never started runs none of its body, so `close()`
+    refuses that batch itself."""
+    r = Rig()
+    admit = asyncio.create_task(r.client().admit())
+    await asyncio.sleep(0)  # the admit joins and schedules the read's start
+    await asyncio.create_task(r.hub.aclose())  # its first step runs after that start: the read is spawned,
+    await settle()  # then cancelled before its own first step
+    assert r.source.session_reads == []  # it never ran
+    assert admit.done() and admit.result() == CLOSE_TRY_AGAIN
+
+
+async def test_the_feed_lost_during_the_read_refuses_the_socket() -> None:
+    """Review NIT 4: a user's channel still held by their other socket would admit a new one with the feed
+    down (after the grace sweep had closed the others): the feed is checked again after the read."""
+    r = Rig()
+    claims = new_user()
+    first = r.client(claims)
+    assert await first.admit() is None
+    r.source.hold_sessions()
+    second = r.admitting([r.client(claims)])
+    await settle()
+    r.feed.up = False  # lost while the read was in flight (the hub's own handling is not the point here)
+    r.source.release_sessions()
+    assert await asyncio.gather(*second) == [CLOSE_TRY_AGAIN]
+    r.feed.up = True
+    for c in r.clients:
+        c.leave()
+    await r.hub.aclose()
+
+
+class _Spawn:
+    """`SessionChecks`' spawn, as the hub's: tasks kept until done, cancelled at the end."""
+
+    def __init__(self) -> None:
+        self.tasks: set[asyncio.Task[None]] = set()
+
+    def __call__(self, coro: Coroutine[object, object, None]) -> None:
+        task = asyncio.ensure_future(coro)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+
+async def test_a_read_past_its_timeout_refuses_its_batch_1013() -> None:
+    """Security review M2: a connection that hangs (its statement timeout bounds only the server) fails its
+    batch at `READ_TIMEOUT_S` instead of holding every connect behind it; the next check reads again. A 0 s
+    timeout: already past when the held read starts, so nothing races."""
+    source, spawn = FakeSource(), _Spawn()
+    checks = SessionChecks(source.live_sessions, spawn, read_timeout_s=0)
+    source.hold_sessions()
+    pair = (uuid.uuid4(), uuid.uuid4())
+    with capture_logs() as logs:
+        for _ in range(2):
+            with pytest.raises(SessionCheckError):
+                await checks.live(*pair)
+    failed = [e for e in logs if e["event"] == "live_session_check_failed"]
+    assert [(e["exc_type"], e["sockets"]) for e in failed] == [("TimeoutError", 1)] * 2
+    assert len(source.session_reads) == 2  # a read each: the first one's permit was given back
+    source.release_sessions()
+    await settle()
+    assert not spawn.tasks
+
+
+def test_batch_max_must_be_at_least_one() -> None:
+    """Review NIT (both): with 0 no read would ever start and every check would wait forever."""
+    with pytest.raises(ValueError, match="batch_max"):
+        SessionChecks(FakeSource().live_sessions, _Spawn(), batch_max=0)

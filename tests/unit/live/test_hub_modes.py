@@ -445,6 +445,7 @@ async def test_no_recount_for_a_drop_of_outsiders(rig: Rig) -> None:
     outsider (none takes it); one still syncing (it may turn out a ROOM) or a ROOM one does."""
     outsider = await rig.client()
     await outsider.sub()
+    rig.source.count = 8  # a join committed
     rig.feed.publish(DROP_CH, registered(8))
     await rig.time.advance(TICK_MS)
     assert rig.source.count_reads == 0
@@ -461,6 +462,7 @@ async def test_no_recount_for_a_drop_of_outsiders(rig: Rig) -> None:
     await task
     await rig.time.advance(TICK_MS)
     assert rig.hub.modes(DROP) == {outsider.conn.id: Mode.LOBBY, late.conn.id: Mode.ROOM}
+    assert late.transport.of("snapshot")[0]["registeredCount"] == 8  # the skipped recount's count (NIT 2)
     rig.feed.publish(DROP_CH, registered(10))
     await settle()
     assert rig.source.count_reads == 2

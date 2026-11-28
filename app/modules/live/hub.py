@@ -341,6 +341,8 @@ class Hub:
             return CLOSE_TRY_AGAIN
         if not live:
             return CLOSE_TICKET
+        if not self._feed.up:  # lost during the read: a user channel still held would let it in
+            return CLOSE_TRY_AGAIN
         try:
             await self._channels.acquire(user_channel(conn.user_id))
         except FeedDownError:
@@ -811,8 +813,10 @@ class Hub:
     @staticmethod
     def _takes_registered(state: DropState) -> bool:
         """Whether a subscription here can still get a `registered`: a ROOM one, or one syncing (it may turn
-        out a ROOM, and its buffer is flushed then). Else no recount (B21g; B21a concurrency m5): one that
-        starts syncing later reads a snapshot that began after now, and that snapshot holds the count."""
+        out a ROOM, and its buffer is flushed then). Else no recount (B21g; B21a concurrency m5). Safe because
+        the message bumped `state.epoch` when it arrived (`_on_drop_message`) and `_snapshot` serves a cached
+        or in-flight read only from that epoch on: a sync that starts later reads after the message, so after
+        its commit, and its snapshot holds the count. A change to that cache rule must keep this."""
         return any(sub.syncing or "registered" in sub.takes for sub in state.subs.values())
 
     # ------------------------------------------------------------------ the lobby's ticks (B21a)
@@ -966,7 +970,7 @@ class Hub:
         try:
             live = await self._source.live_sessions(pairs)
         except Exception as exc:
-            log.warning("live_session_check_failed", **safe_error_fields(exc))
+            log.warning("live_session_check_failed", check="recheck", **safe_error_fields(exc))
             return 0
         closed = 0
         for conn in signed_in:

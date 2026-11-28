@@ -16,8 +16,12 @@ a check joins a batch instead, and one `live_sessions(pairs)` read answers the w
 - **One read at a time**, so the recheck (`Hub.recheck_sessions`, one read for every socket already) always
   has the other session permit (`source.SESSION_READS`): a connect storm never delays closing a revoked one.
 - **A failed read** refuses every check in it (`SessionCheckError`: the hub answers 1013), logged once; the
-  next check reads again. The read runs as the hub's task, not a waiter's: a waiter that is cancelled (its
-  socket's task) drops out alone. `close()` (shutdown) refuses everyone still waiting.
+  next check reads again. So does a read past `READ_TIMEOUT_S` (security review M2): the gateway's
+  `statement_timeout` bounds only the server, and a connection that hangs would otherwise hold every connect
+  behind it until TCP gives up. The read runs as the hub's task, not a waiter's: a waiter that is cancelled
+  (its socket's task) drops out alone. `close()` (shutdown) refuses everyone still waiting, the batch whose
+  read was scheduled but hasn't started included (review M1: cancelling a task before its first step never
+  runs its `finally`).
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from app.shared.logging import get_logger
 log = get_logger(__name__)
 
 BATCH_MAX: Final = 500  # pairs per read: bounds the statement (`id = ANY(:ids)`, then `active_user_ids`)
+READ_TIMEOUT_S: Final = 20.0  # above a new connection (10 s, `db.create_engine`) and two 5 s statements
 
 Pair = tuple[uuid.UUID, uuid.UUID]  # (session id, user id)
 Read = Callable[[set[Pair]], Awaitable[set[uuid.UUID]]]  # the live session ids among the pairs
@@ -50,11 +55,16 @@ class SessionChecks:
         spawn: Callable[[Coroutine[Any, Any, None]], None],
         *,
         batch_max: int = BATCH_MAX,
+        read_timeout_s: float = READ_TIMEOUT_S,
     ) -> None:
+        if batch_max < 1:  # else no read would ever start, and every check would wait forever
+            raise ValueError("batch_max must be at least 1")
         self._read = read
         self._spawn = spawn  # the hub's: its tasks are cancelled at shutdown
         self._batch_max = batch_max
+        self._read_timeout_s = read_timeout_s
         self._waiting: list[Waiter] = []
+        self._inflight: list[Waiter] = []  # the batch being read (or about to be)
         self._reading = False  # a read is in flight
         self._scheduled = False  # the next read starts at the loop's next pass
         self._closed = False
@@ -70,11 +80,12 @@ class SessionChecks:
         return await answer
 
     def close(self) -> None:
-        """Shutdown: refuse every check still waiting, and every later one (the read in flight is the hub's
-        task: cancelling it refuses its own)."""
+        """Shutdown: refuse every check still waiting or in the batch being read, and every later one (the
+        read's task is the hub's, cancelled next)."""
         self._closed = True
         waiting, self._waiting = self._waiting, []
         _refuse(waiting)
+        _refuse(self._inflight)
 
     def _kick(self) -> None:
         if self._reading or self._scheduled or self._closed:
@@ -101,19 +112,25 @@ class SessionChecks:
         if not batch:
             return
         self._reading = True
+        self._inflight = batch
         self._spawn(self._run(batch))
 
     async def _run(self, batch: list[Waiter]) -> None:
         try:
-            live = await self._read({pair for pair, _ in batch})
-        except Exception as exc:
-            log.warning("live_session_check_failed", sockets=len(batch), **safe_error_fields(exc))
+            async with asyncio.timeout(self._read_timeout_s):
+                live = await self._read({pair for pair, _ in batch})
+        except Exception as exc:  # TimeoutError too
+            sockets = sum(not answer.done() for _, answer in batch)  # those still waiting
+            log.warning(
+                "live_session_check_failed", check="connect", sockets=sockets, **safe_error_fields(exc)
+            )
         else:
             for (session_id, _), answer in batch:
                 if not answer.done():
                     answer.set_result(session_id in live)
         finally:
             _refuse(batch)  # the read failed or was cancelled (shutdown): nobody waits forever
+            self._inflight = []
             self._reading = False
             if self._waiting:
                 self._kick()

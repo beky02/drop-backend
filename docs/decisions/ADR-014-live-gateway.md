@@ -141,8 +141,10 @@ admit read its own session on the 2 session permits. Now an admit joins a batch 
   second socket of a session already in a read in flight. A read never holds one session id with two user ids
   (`auth.live_sessions` answers with session ids): the second pair waits for the next read.
 - **One connect read at a time**, so the 60 s recheck (one read for every socket already) always has the other
-  session permit: a storm never delays closing a revoked session. A failed read refuses each socket in it with
-  1013, logged once; `_admitting` still counts every waiting socket toward `GATEWAY_MAX_SOCKETS`.
+  session permit: a storm never delays closing a revoked session. A failed read, or one past 20 s (the
+  server's `statement_timeout` doesn't bound a hung connection), refuses each socket in it with 1013, logged
+  once; `_admitting` still counts every waiting socket toward `GATEWAY_MAX_SOCKETS`, and the feed is checked
+  again after the read.
 - **Left:** each player socket still costs its `you` read (`GATEWAY_READ_CONCURRENCY` permits) and its user's
   SUBSCRIBE; `user:<id>` for ROOM sockets only stays a BACKLOG row. The connect p95 after B21g is owed
   (`make perf AB=788b43c` on `test_gateway_fanout_load.py`).

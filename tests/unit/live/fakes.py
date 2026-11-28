@@ -7,10 +7,10 @@
   with a read. `registered_users` are the players (ALICE and BOB by default, plus every `Rig.client()` without
   claims); anyone else is an outsider (B21a: the lobby, or nothing before the start). `you_reads` counts the
   member reads, `count_reads` the `registered` recounts. Session checks (B21g): `live` is read when a read
-  starts, `session_reads` keeps each read's pairs, `hold_sessions()` / `release_sessions()` gate them apart
-  from the snapshots, `fail_sessions` fails them, and `session_users` gives a session its owner (another
-  user's pair is not live, but its session id still comes back for the owner's pair, as with
-  `auth.live_sessions`).
+  starts (with one of the `SESSION_READS` permits, as `DbLiveSource`), `session_reads` keeps each read's
+  pairs, `hold_sessions()` / `release_sessions()` gate them apart from the snapshots, `fail_sessions` fails
+  them, and `session_users` gives a session its owner (another user's pair is not live, but its session id
+  still comes back for the owner's pair, as with `auth.live_sessions`).
 - `FakeTransport`: what a socket sent (parsed) and how it was closed; `stall()` makes it stop reading.
 - `FakeTime`: a monotonic clock, the DB clock riding on it, and timers that fire only when `advance` passes
   them: the lobby's ticks are tested without sleeping (B13a).
@@ -35,6 +35,7 @@ from app.modules.live.connection import Conn
 from app.modules.live.feed import FeedDownError, FeedHandler
 from app.modules.live.hub import Hub, drop_channel, user_channel
 from app.modules.live.snapshot import PublicSnapshot, build_snapshot
+from app.modules.live.source import SESSION_READS
 from app.modules.live.tickets import TicketClaims
 from app.shared.config import Settings
 
@@ -189,6 +190,7 @@ class FakeSource:
         self._now_ms = now_ms  # the DB clock (FakeTime); None: START + 1 min, read at `counted_at`
         self._gate: asyncio.Event | None = None
         self._session_gate: asyncio.Event | None = None
+        self._session_permits = asyncio.Semaphore(SESSION_READS)  # as `DbLiveSource`: a read starts with one
 
     def hold_sessions(self) -> None:
         """Session reads started from now on wait for `release_sessions()`."""
@@ -267,13 +269,14 @@ class FakeSource:
 
     async def live_sessions(self, pairs: Any) -> set[uuid.UUID]:
         wanted = set(pairs)
-        self.session_reads.append(wanted)
-        live = self.live  # read when the read starts, like a statement
-        gate = self._session_gate
-        if gate is not None:
-            await gate.wait()
-        if self.fail_sessions:
-            raise ConnectionError("db down")
+        async with self._session_permits:
+            self.session_reads.append(wanted)
+            live = self.live  # read when the read starts, like a statement
+            gate = self._session_gate
+            if gate is not None:
+                await gate.wait()
+            if self.fail_sessions:
+                raise ConnectionError("db down")
         owned = {(s, u) for s, u in wanted if self.session_users.get(s, u) == u}
         return {s for s, _ in owned if live is None or s in live}
 

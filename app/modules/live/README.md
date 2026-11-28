@@ -44,7 +44,8 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
 - `sessions.py` (B21g): `SessionChecks`, the connects' session checks batched (group commit, no timer): one
   `live_sessions(pairs)` read at a time, with every check that arrived before it began (at most 500 pairs, one
   user id per session id); a check that arrives during a read waits for the next one, so it is never answered
-  by a read older than its ticket. A failed read refuses each socket in it (1013), logged once.
+  by a read older than its ticket. A failed read, or one past 20 s (a hung connection), refuses each socket
+  in it (1013), logged once; shutdown refuses every check waiting.
 - `feed.py`: `RedisFeed`, one pub/sub connection: subscriptions confirmed before `subscribe` returns (counted per
   channel), a ping when idle (no answer → down), never reused after a failure: no read or write reaches a
   connection that isn't connected, redis-py's resubscribe callback is removed, and a failed SUBSCRIBE or
