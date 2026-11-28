@@ -63,7 +63,9 @@ committed rows (`inbox.py`, `inbox_repo.py`; plan `docs/tasks/B22a/plan.md`).
   LOCKED`, the bids after it by seq (a seq is given under the drop's lock, so a drop's bids commit in seq order:
   nothing is missed, no lag), `core.inbox.outbids` (a bid outbids the bidder before it; each user's newest only;
   none when they bid again later in the run), one upsert per user and drop: `{handle, nextFeeSantim}`, unread
-  again, `createdAt` now, only with a higher seq. None once the drop ended. Reads `drops`, `bids` and
+  again, `createdAt` now, only with a higher seq, and only while the drop still runs (read in the upsert's own
+  statement: a pass racing the close writes nothing after it). The first pass of a drop commits its progress row
+  on its own first, so an overlapping pass skips the drop instead of waiting. Reads `drops`, `bids` and
   `registrations` without a lock (as `public_log` does): the bid path is untouched.
 - **PRIZE_WAITING** (the winner) and **WINNER_ANNOUNCED** `{handle}` (the winning bid's; every other ACTIVE
   registrant), in the `drop.closed` event's transaction after its `RESULT` mark; nothing for NO_WINNER.
@@ -74,6 +76,13 @@ committed rows (`inbox.py`, `inbox_repo.py`; plan `docs/tasks/B22a/plan.md`).
 - **Reads** (`page`, `unread_count`, `mark_read`) serve `GET /me/notifications`, `POST /me/notifications/read` and
   `Me.unreadNotifications` (`modules/users/router.py`). Marks lock rows in id order; `{all, upTo}` marks up to
   `upTo`'s current `createdAt` (an unknown, foreign or expired `upTo` marks nothing).
+- **Marks mark a row as it is now:** `{ids}` and `{all, upTo}` mark an OUTBID's current state, so one the pass
+  moved forward after the client fetched it is marked too (the contract allows it; `{all, upTo}` keeps rows
+  dated after `upTo`). The result and cancel rows are written last in their event's transaction, so their
+  `createdAt` is milliseconds before they commit and `{all, upTo}` can't mark one the client couldn't see.
+- **The clock:** times are the database's. If it steps back, an OUTBID of a row dated after it fails its pass
+  (the guard: `createdAt` never goes back) until the clock passes that time, and marks skip such a row; both
+  heal themselves.
 - **90 days:** reads hide older rows at once; `purge_inbox` (hourly) deletes them in batches of 1000, and the
   progress rows of drops that ended 90 days ago. 0019's guard allows nothing younger to be deleted, a row to
   change only by a read mark or an OUTBID moving forward, and its times only from the database clock.

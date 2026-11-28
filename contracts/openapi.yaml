@@ -1021,7 +1021,9 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "422":
-          description: VALIDATION (a malformed cursor, or one from the other `unread` filter)
+          description: >-
+            VALIDATION (a malformed cursor, one over 200 characters or from the other `unread` filter, or an
+            `unread` that isn't a boolean)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -4480,7 +4482,7 @@ components:
           x-unimplemented-values: { DROP_STARTING: B22c, DROP_POSTPONED: B25, CLAIM_UPDATE: B22b, DEMO_CREDIT: B22b }
           description: >-
             OUTBID: someone bid after you led a running drop; one per drop, updated in place (unread again), not
-            written once the drop has ended. PRIZE_WAITING: you won (to the winner, when the drop is awarded).
+            written for a drop the worker finds no longer running. PRIZE_WAITING: you won (to the winner, when the drop is awarded).
             DROP_STARTING: the drop starts in 15 minutes. WINNER_ANNOUNCED: the drop was won by someone else (to the
             drop's other players only); none for a drop that ended without a winner. DROP_CANCELLED: to each player
             of a cancelled drop, with what came back to the balance. DROP_POSTPONED: `params.startAt` is the new

@@ -25,7 +25,9 @@ sends it again once the lease runs out (at most one wave: a repeated reminder be
 Claims queue `CLAIM_UNREACHABLE` through `queue` in their own transaction (commit first, send second).
 
 B22a: a drop's result and cancel events also write the inbox's rows (`inbox.result_rows`, `inbox.cancel_rows`)
-in the same transaction, after the fan-out mark, so they are written once per drop and retried with the event.
+in the same transaction, after the fan-out mark, so they are written once per drop and retried with the event;
+last, so their `createdAt` is just before the commit (`{all, upTo}` must not mark a row the client couldn't
+have seen).
 """
 
 from __future__ import annotations
@@ -334,12 +336,14 @@ async def _result(
         notices = [Notice(u, drop_id, "NO_WINNER", drop_id, product, expires) for u in users]
         return await _queue(conn, config, notices, now)
     winner = award.winner_user_id
-    await inbox.result_rows(conn, drop_id, winner=winner, winning_bid=award.winning_bid_id, players=users)
     handle = (await handles_of(conn, [winner])).get(winner, "")
     lost = {**product, "winnerHandle": handle}
     notices = [Notice(winner, drop_id, "RESULT_WON", drop_id, product, expires)]
     notices += [Notice(u, drop_id, "RESULT_LOST", drop_id, lost, expires) for u in users if u != winner]
-    return await _queue(conn, config, notices, now)
+    queued = await _queue(conn, config, notices, now)
+    # B22a: the inbox rows last, so their `createdAt` is just before the commit (concurrency review MINOR-2)
+    await inbox.result_rows(conn, drop_id, winner=winner, winning_bid=award.winning_bid_id, players=users)
+    return queued
 
 
 async def _refunds(
@@ -351,8 +355,6 @@ async def _refunds(
     users = await registrant_ids(conn, drop_id, status="REFUNDED")
     bids = [b.id for b in await bids_for_refund(conn, drop_id)] if kind == "CANCELLED" else []
     amounts = await drop_refunds(conn, drop_id, users, bids)
-    if kind == "CANCELLED":  # B22a: the inbox's DROP_CANCELLED with each player's refund (request 023)
-        await inbox.cancel_rows(conn, drop_id, {u: int(amounts.get(u, 0)) for u in users})
     expires = now + REFUND_TTL
     notices = [
         Notice(
@@ -366,7 +368,10 @@ async def _refunds(
         )
         for u in users
     ]
-    return await _queue(conn, config, notices, now)
+    queued = await _queue(conn, config, notices, now)
+    if kind == "CANCELLED":  # B22a: DROP_CANCELLED with each player's refund (request 023), last (MINOR-2)
+        await inbox.cancel_rows(conn, drop_id, {u: int(amounts.get(u, 0)) for u in users})
+    return queued
 
 
 # ---------------------------------------------------------------- 3. sending

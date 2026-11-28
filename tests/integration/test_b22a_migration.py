@@ -260,16 +260,33 @@ async def test_progress_moves_forward_and_is_deleted_after_90_days(
     app_engine: AsyncEngine, clean_db: DbUrls
 ) -> None:
     drop = uuid7()
-    async with tx(app_engine) as conn:
-        await conn.execute(
-            text("INSERT INTO inbox_outbid_progress (drop_id, seq) VALUES (:d, 5)"), {"d": drop}
-        )
     params = {"d": drop}
+    await _refused(  # concurrency-clock NIT-6: it starts at 0
+        app_engine,
+        "INSERT INTO inbox_outbid_progress (drop_id, seq) VALUES (:d, 5)",
+        params,
+        "outbid progress starts at 0",
+    )
+    async with tx(app_engine) as conn:
+        await conn.execute(text("INSERT INTO inbox_outbid_progress (drop_id, seq) VALUES (:d, 0)"), params)
+        await conn.execute(
+            text(
+                "UPDATE inbox_outbid_progress SET seq = 5, updated_at = clock_timestamp() WHERE drop_id = :d"
+            ),
+            params,
+        )
     await _refused(
         app_engine,
-        "UPDATE inbox_outbid_progress SET seq = 4 WHERE drop_id = :d",
+        "UPDATE inbox_outbid_progress SET seq = 4, updated_at = clock_timestamp() WHERE drop_id = :d",
         params,
         "outbid progress only moves forward",
+    )
+    await _refused(  # and at the database clock: an old `updated_at` would make it deletable early
+        app_engine,
+        "UPDATE inbox_outbid_progress SET seq = 6, updated_at = updated_at - interval '1 day' "
+        "WHERE drop_id = :d",
+        params,
+        "outbid progress moves at the database clock",
     )
     await _refused(
         app_engine,

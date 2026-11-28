@@ -4,7 +4,7 @@
 approval); part 2 of 3 (B22a: the inbox; B22c: the T−15 reminders). Not approved yet.
 **Depends on:** B22a (the inbox writer for CLAIM_UPDATE and DEMO_CREDIT; the contract order)
 **Read first:** `docs/tasks/B22/spec.md`, `docs/tasks/B22a/report.md`, `docs/v2-joint-plan.md` Appendix A8,
-`contracts/openapi.yaml` (every remaining `x-task: B22` mark and B22 `x-pending`), drop-frontend's request 021
+`contracts/openapi.yaml` (every `x-task: B22b` mark and B22b `x-pending`, retagged from B22 in 0.13.19), drop-frontend's request 021
 (`MyDropRow.product.image`), BACKLOG §4 "### B22", `app/modules/users`, `app/modules/claims`
 
 ## Goal
@@ -17,8 +17,8 @@ The Me tab and My drops work from the server.
   is null; in B22b's contract patch; BACKLOG §4 "### B22").
 - Me: `phoneMaskedOwn`, `verification`, `stats`, `onboarding {dropJoined, checklistHidden}`, `pendingClaim`,
   `handleChangeableAt`; `homeChecklistHidden` in preferences; `smsReminders` on by default for accounts not made
-  by sign-up (O14, the B22 `x-pending` on `Preferences`).
-- The preferences patch that only turns notices and the mask off works without the current consent (the B22
+  by sign-up (O14, the B22b `x-pending` on `Preferences`).
+- The preferences patch that only turns notices and the mask off works without the current consent (the B22b
   `x-pending` on `PATCH /me/preferences` and the root's).
 - The inbox's CLAIM_UPDATE (a claim's status changes) and DEMO_CREDIT (demo money added) rows, through B22a's
   writer; their `x-unimplemented-values` go.

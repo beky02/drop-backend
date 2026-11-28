@@ -8,9 +8,9 @@ request that caused them (rule 6's spirit: commit first, notify second):
   SKIP LOCKED` (an overlapping pass skips the drop), the bids after it (at most `OUTBID_BATCH`, by seq: a
   seq is given under the drop's lock, so a drop's bids commit in seq order and nothing is missed),
   `core.inbox.outbids`, then one upsert per user and drop: `{handle, nextFeeSantim}`, unread again,
-  `createdAt` now, only with a higher seq. Nothing is written once the drop no longer runs (the result
-  notice follows). The bids, registrations and the drop are read without a lock; no foreign key holds a drop
-  row (plan D4).
+  `createdAt` now, only with a higher seq. A pass that starts after the drop stopped running writes nothing
+  (the result notice follows); one racing the close writes, in the upsert's own statement, only while it still
+  runs. The bids, registrations and the drop are read without a lock; no foreign key holds a drop row (D4).
 - **PRIZE_WAITING / WINNER_ANNOUNCED** (`result_rows`) and **DROP_CANCELLED** (`cancel_rows`), in B10's event
   transaction for that drop, after its fan-out mark (once per drop, retried with the event; plan D8, D9).
 - **The 90 days** (`purge`, hourly; plan D6): reads hide older rows at once, the job deletes them (0019's
@@ -189,8 +189,11 @@ async def outbid_pass(engine: AsyncEngine, *, batch: int = OUTBID_BATCH) -> Outb
     async with engine.connect() as conn:
         due = await repo.outbid_due(conn)
     drops = written = failed = 0
-    for drop_id in due:
+    for drop_id, started in due:
         try:
+            if not started:
+                async with tx(engine) as conn:
+                    await repo.start_progress(conn, drop_id)
             async with tx(engine) as conn:
                 count = await _outbid_drop(conn, drop_id, batch)
         except Exception as exc:
@@ -226,7 +229,7 @@ async def _outbid_drop(conn: AsyncConnection, drop_id: uuid.UUID, batch: int) ->
         fee = next_fee(used[o.user_id], ladder)
         params: dict[str, Any] = {"handle": o.handle, "nextFeeSantim": None if fee is None else int(fee)}
         rows.append(repo.NewNotice(uuid7(), o.user_id, drop_id, "OUTBID", drop_id, params, o.seq))
-    written = await repo.upsert_outbids(conn, rows)
+    written = await repo.upsert_outbids(conn, drop_id, rows)
     await repo.advance(conn, drop_id, run[-1].seq)
     return written
 

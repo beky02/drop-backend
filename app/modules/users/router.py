@@ -188,9 +188,10 @@ async def post_notifications_read(
     request: Request, body: ReadIn, key: IdempotencyKey, user: ConsentedUserDep
 ) -> Response:
     await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
-    req_hash = request_hash(
-        "POST", "/me/notifications/read", body.model_dump(mode="json", by_alias=True, exclude_unset=True)
-    )
+    sent = body.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    if "ids" in sent:  # the same ids in another order are the same request (contract-keeper NIT 6)
+        sent["ids"] = sorted(sent["ids"])
+    req_hash = request_hash("POST", "/me/notifications/read", sent)
     async with tx(engine_of(request)) as conn:
         await lock_key(conn, user.user_id, key)  # before any row lock (as the rename)
         stored = await replay(conn, user.user_id, key, req_hash)

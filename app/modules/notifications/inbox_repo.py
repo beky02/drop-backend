@@ -41,6 +41,8 @@ class RunningDrop:
     ladder: tuple[int, ...]
 
 
+INSERT_CHUNK: Final = 500  # rows per insert statement (as B10's FANOUT_CHUNK)
+
 # Literal statements only (bandit B608, ruff S608): the clock is
 # `date_trunc('milliseconds', clock_timestamp())` and the 90 days `interval '2160 hours'` (0019's RETENTION).
 _INSERT: Final = text(
@@ -49,11 +51,14 @@ _INSERT: Final = text(
     "CAST(:types AS text[]), CAST(:refs AS uuid[]), CAST(:params AS jsonb[]), CAST(:seqs AS bigint[])) "
     "ON CONFLICT (user_id, type, ref_id) DO NOTHING"
 )
-# OUTBID: one row per (user, drop), moved forward only by a higher seq: unread again, at now (plan D7)
+# OUTBID: one row per (user, drop), moved forward only by a higher seq: unread again, at now (plan D7). Only
+# while the drop still runs, read in the same statement (a plain read: the window to a close is one statement,
+# concurrency review NIT-2).
 _UPSERT_OUTBID: Final = text(
     "INSERT INTO inbox_notifications (id, user_id, drop_id, type, ref_id, params, seq) "
     "SELECT * FROM unnest(CAST(:ids AS uuid[]), CAST(:users AS uuid[]), CAST(:drops AS uuid[]), "
     "CAST(:types AS text[]), CAST(:refs AS uuid[]), CAST(:params AS jsonb[]), CAST(:seqs AS bigint[])) "
+    "WHERE EXISTS (SELECT 1 FROM drops d WHERE d.id = :drop AND d.status IN ('LIVE','PAUSED')) "
     "ON CONFLICT (user_id, type, ref_id) DO UPDATE SET params = excluded.params, seq = excluded.seq, "
     "created_at = date_trunc('milliseconds', clock_timestamp()), read_at = NULL "
     "WHERE inbox_notifications.seq < excluded.seq"
@@ -85,16 +90,19 @@ _COUNT: Final = text(
     "SELECT count(*) FROM inbox_notifications WHERE user_id = :u AND read_at IS NULL AND created_at > :cut"
 )
 # Read marks lock the rows in id order (two markers, or a marker and the OUTBID pass, never deadlock on them)
-# and set `read_at` to the database clock, never earlier than the row (0019's CHECK).
+# and set `read_at` to the database clock, never earlier than the row (0019's CHECK): a row dated after the
+# clock (only after the clock stepped back) is left for the next mark, never a 500 (contract-keeper NIT 7).
 _MARK_IDS: Final = text(
     "UPDATE inbox_notifications SET read_at = date_trunc('milliseconds', clock_timestamp()) "
     "WHERE id IN (SELECT id FROM inbox_notifications WHERE user_id = :u AND id = ANY(:ids) "
-    "AND read_at IS NULL AND created_at > clock_timestamp() - interval '2160 hours' ORDER BY id FOR UPDATE)"
+    "AND read_at IS NULL AND created_at > clock_timestamp() - interval '2160 hours' "
+    "AND created_at <= clock_timestamp() ORDER BY id FOR UPDATE)"
 )
 _MARK_UP_TO: Final = text(
     "UPDATE inbox_notifications SET read_at = date_trunc('milliseconds', clock_timestamp()) "
     "WHERE id IN (SELECT id FROM inbox_notifications WHERE user_id = :u AND read_at IS NULL "
-    "AND created_at > clock_timestamp() - interval '2160 hours' AND created_at <= ("
+    "AND created_at > clock_timestamp() - interval '2160 hours' AND created_at <= clock_timestamp() "
+    "AND created_at <= ("
     "SELECT created_at FROM inbox_notifications WHERE id = :up AND user_id = :u "
     "AND created_at > clock_timestamp() - interval '2160 hours') ORDER BY id FOR UPDATE)"
 )
@@ -115,7 +123,8 @@ _PURGE_PROGRESS: Final = text(
 
 # ---------------------------------------------------------------- the OUTBID pass (D2, D7)
 _DUE: Final = text(
-    "SELECT d.id FROM drops d LEFT JOIN inbox_outbid_progress p ON p.drop_id = d.id "
+    "SELECT d.id, p.drop_id IS NOT NULL AS started FROM drops d "
+    "LEFT JOIN inbox_outbid_progress p ON p.drop_id = d.id "
     "WHERE d.status IN ('LIVE','PAUSED') AND d.last_seq > coalesce(p.seq, 0) ORDER BY d.id"
 )
 _START: Final = text("INSERT INTO inbox_outbid_progress (drop_id, seq) VALUES (:d, 0) ON CONFLICT DO NOTHING")
@@ -149,18 +158,23 @@ def _arrays(rows: Sequence[NewNotice]) -> dict[str, Any]:
 
 async def insert(conn: AsyncConnection, rows: Sequence[NewNotice]) -> int:
     """Insert, skipping any (user, type, reference) that exists: each notice is written at most once. Rows go
-    in user order (the lock order)."""
-    if not rows:
-        return 0
+    in user order (the lock order), `INSERT_CHUNK` per statement (each stays small: the jobs' statement
+    timeout, as B10's `FANOUT_CHUNK`; concurrency review MINOR-1)."""
     ordered = sorted(rows, key=lambda r: (r.user_id, r.type, r.ref_id))
-    return int((await conn.execute(_INSERT, _arrays(ordered))).rowcount)
+    written = 0
+    for start in range(0, len(ordered), INSERT_CHUNK):
+        chunk = ordered[start : start + INSERT_CHUNK]
+        written += int((await conn.execute(_INSERT, _arrays(chunk))).rowcount)
+    return written
 
 
-async def upsert_outbids(conn: AsyncConnection, rows: Sequence[NewNotice]) -> int:
+async def upsert_outbids(conn: AsyncConnection, drop_id: uuid.UUID, rows: Sequence[NewNotice]) -> int:
+    """At most one row per user of one drop's pass (`core.inbox.outbids`), so a batch of bids makes at most
+    `OUTBID_BATCH` rows: one statement."""
     if not rows:
         return 0
     ordered = sorted(rows, key=lambda r: r.user_id)
-    return int((await conn.execute(_UPSERT_OUTBID, _arrays(ordered))).rowcount)
+    return int((await conn.execute(_UPSERT_OUTBID, {**_arrays(ordered), "drop": drop_id})).rowcount)
 
 
 async def page(
@@ -198,15 +212,20 @@ async def purge_progress(conn: AsyncConnection, limit: int) -> int:
     return int((await conn.execute(_PURGE_PROGRESS, {"limit": limit})).rowcount)
 
 
-async def outbid_due(conn: AsyncConnection) -> list[uuid.UUID]:
-    """Running drops with bids the pass hasn't read."""
-    return [r.id for r in await conn.execute(_DUE)]
+async def outbid_due(conn: AsyncConnection) -> list[tuple[uuid.UUID, bool]]:
+    """Running drops with bids the pass hasn't read, and whether each has a progress row yet."""
+    return [(r.id, bool(r.started)) for r in await conn.execute(_DUE)]
+
+
+async def start_progress(conn: AsyncConnection, drop_id: uuid.UUID) -> None:
+    """A drop's progress row at 0, committed on its own before any pass locks it (so an overlapping pass skips
+    the drop instead of waiting on an uncommitted insert: concurrency review NIT-1)."""
+    await conn.execute(_START, {"d": drop_id})
 
 
 async def lock_progress(conn: AsyncConnection, drop_id: uuid.UUID) -> int | None:
-    """The drop's progress, locked until the transaction ends (created at 0 first); None while another pass
-    holds it."""
-    await conn.execute(_START, {"d": drop_id})
+    """The drop's progress, locked until the transaction ends; None while another pass holds it (or before
+    `start_progress`)."""
     value = (await conn.execute(_LOCK, {"d": drop_id})).scalar_one_or_none()
     return None if value is None else int(value)
 

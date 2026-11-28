@@ -13,7 +13,8 @@ changes. Migration 0019 (the inbox's own tables).
     drop runs; `params {handle, nextFeeSantim}`), PRIZE_WAITING (to the winner when the drop is awarded; no
     params), WINNER_ANNOUNCED (to the drop's other players only; `params {handle}`, the winning bid's handle as
     `DropResult.winnerHandle`) and DROP_CANCELLED (to each player of a cancelled drop; `params {amountSantim}`).
-    No notice for a drop that ends without a winner. The other four types are marked (below) and not written yet.
+    No notice for a drop that ends without a winner, nor (until B25) for a drop the funding gate POSTPONED (it
+    is refunded and ends; its SMS still goes). The other four types are marked (below) and not written yet.
   - **Request 023:** a DROP_CANCELLED notice carries `params.amountSantim`, that player's
     `DropResult.refundedSantim` (the money-copy `notifications.refund` needs no extra request per row). It is 0
     when nothing was paid (a free entry with no bids): leave the amount out of the text then.
@@ -29,14 +30,19 @@ changes. Migration 0019 (the inbox's own tables).
   - **Kept 90 days** from a notice's `createdAt` (an OUTBID's last update); older ones are no longer listed or
     counted.
   - **Sync 0.13.19.** In the generated marks table the B22 rows for the inbox go (`GET /me/notifications`,
-    `POST /me/notifications/read`, `Notification`, `Me.unreadNotifications`); the rest of B22 now reads B22b.
+    `POST /me/notifications/read`, `Notification`, `Me.unreadNotifications`); four value rows come
+    (`Notification.type` DROP_STARTING: B22c, DROP_POSTPONED: B25, CLAIM_UPDATE and DEMO_CREDIT: B22b); the rest of
+    B22 now reads B22b.
 - **Frontend (admin):** nothing.
 - **Server (no client change):** the inbox is its own table (not B10's SMS/push queue), written only by the worker
   from committed rows: OUTBID from the drop's committed bids (by seq: the bidder of a bid outbids the bidder
   before it), the result and cancel notices in the same transaction as B10's SMS fan-out for that drop. It holds
   a public handle and amounts, never a phone number or mask (a database check on its keys). Deleted after 90 days
   by an hourly job.
-- **Deploy order:** migrate (0019), then the API and the worker. A 0.13.18 API doesn't serve the inbox routes (404).
+- **Deploy order:** migrate (0019), then the API and the worker. A 0.13.18 API doesn't serve the inbox routes (404)
+  and its `Me` has no `unreadNotifications`, so the mini-app synced to 0.13.19 ships with the API or after it. A
+  drop LIVE or PAUSED at the deploy gets its outbids so far on the worker's first pass (each user's newest, dated
+  then); drops that ended before get no inbox rows.
 
 **Retires** (once the server answers 0.13.19): any client fallback for the unbuilt inbox and tolerating `Me`
 without `unreadNotifications`.

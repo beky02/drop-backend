@@ -258,7 +258,7 @@ async def test_the_purge_keeps_90_days(rig: ApiRig, clean_db: DbUrls) -> None:
                 {"id": uuid7(), "u": a.user_id, "d": drop},
             )
         await conn.execute(
-            text("INSERT INTO inbox_outbid_progress (drop_id, seq) VALUES (:d, 7)"), {"d": ended}
+            text("INSERT INTO inbox_outbid_progress (drop_id, seq) VALUES (:d, 0)"), {"d": ended}
         )
     old = "interval '2161 hours'"  # past the 90 days (2160 h)
     await superuser_sql(

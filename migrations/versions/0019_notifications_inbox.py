@@ -19,8 +19,9 @@ Create Date: 2026-11-28
   read mark (`read_at` from NULL to now, nothing else) or, for OUTBID, a forward update (a higher `seq`, a new
   `created_at` = now, unread again); an inserted row is unread, at now; a row is deleted only 90 days (2160 h,
   as 0011's claim purge) after its `created_at`.
-- **`inbox_outbid_progress`**: how far the worker's OUTBID pass has read each drop's bids (a seq only moves
-  forward; deleted 90 days after its last move). `guard_inbox_outbid_progress()` holds that.
+- **`inbox_outbid_progress`**: how far the worker's OUTBID pass has read each drop's bids (it starts at 0, a
+  seq only moves forward, `updated_at` is the database clock; deleted 90 days after its last move).
+  `guard_inbox_outbid_progress()` holds that.
 - Both guards are hardened as every guard since 0001: owned by `drop_migrator`, a fixed `search_path`, not
   SECURITY DEFINER, no EXECUTE for PUBLIC.
 - `drop_app` reads, writes and (the purge) deletes both. `drop_readonly` (the gateway's and the invariants')
@@ -149,13 +150,22 @@ UPGRADE: tuple[str, ...] = (
         END IF;
         RETURN OLD;
       END IF;
+      IF NEW.updated_at NOT BETWEEN transaction_timestamp() AND clock_timestamp() THEN
+        RAISE EXCEPTION 'outbid progress moves at the database clock' USING ERRCODE = 'check_violation';
+      END IF;
+      IF TG_OP = 'INSERT' THEN
+        IF NEW.seq <> 0 THEN
+          RAISE EXCEPTION 'outbid progress starts at 0' USING ERRCODE = 'check_violation';
+        END IF;
+        RETURN NEW;
+      END IF;
       IF NEW.drop_id IS DISTINCT FROM OLD.drop_id OR NEW.seq < OLD.seq THEN
         RAISE EXCEPTION 'outbid progress only moves forward' USING ERRCODE = 'check_violation';
       END IF;
       RETURN NEW;
     END $$
     """,
-    "CREATE TRIGGER inbox_outbid_progress_guard BEFORE UPDATE OR DELETE ON inbox_outbid_progress "
+    "CREATE TRIGGER inbox_outbid_progress_guard BEFORE INSERT OR UPDATE OR DELETE ON inbox_outbid_progress "
     "FOR EACH ROW EXECUTE FUNCTION guard_inbox_outbid_progress()",
     *(f"REVOKE EXECUTE ON FUNCTION {name}() FROM PUBLIC" for name in FUNCTIONS),
     "REVOKE ALL ON inbox_notifications, inbox_outbid_progress FROM PUBLIC",

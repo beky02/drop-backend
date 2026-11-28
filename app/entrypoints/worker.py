@@ -261,8 +261,9 @@ async def purge_old_notices(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> i
     return result.notices
 
 
-# the tick runs one step at a time and never holds a connection while it sends; B22a: + the OUTBID pass's one
-NOTIFY_POOL = 5
+# the tick (its cursor holder and one event transaction), the sender, the OUTBID pass (B22a) and two spares
+# for the minute jobs and the purges (B22a concurrency review NIT-3); nothing holds one while it sends
+NOTIFY_POOL = 6
 
 
 async def publish_daily_roots(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:

@@ -117,7 +117,7 @@ with the player's refund (request 023). Rows are kept 90 days. Contract 0.13.19.
 |---|---|---|
 | 1 | 0019: both tables, indexes, grants; up, down, up | `test_b22a_migration.py::test_upgrade_creates_the_inbox_and_downgrade_removes_it` |
 | 2 | The guard: only `readAt` moves (null → the DB clock, never back) on a non-OUTBID row; an OUTBID moves forward by seq (unread again, newer `createdAt`); ids, user, drop, type never change; `createdAt`/`readAt` are the DB clock; DELETE only past 90 days; params only the contract's keys; hardened | `test_b22a_migration.py::test_a_read_mark_is_set_once`, `::test_a_row_never_changes_its_owner_or_type`, `::test_an_outbid_moves_forward_only`, `::test_times_are_the_database_clock`, `::test_a_row_is_deleted_only_after_90_days`, `::test_params_hold_only_the_contract_keys`, `::test_the_guards_are_hardened` |
-| 3 | OUTBID pairs: N outbids N−1's bidder (not themself), each user's newest only, answered ones dropped | `tests/unit/test_core_inbox.py` (examples + a Hypothesis property) |
+| 3 | OUTBID pairs: N outbids N−1's bidder (not themself), each user's newest only, answered ones dropped | `tests/unit/core/test_inbox.py` (examples + a Hypothesis property) |
 | 4 | The worker writes OUTBID from committed bids: `{handle, nextFeeSantim}`, one row per drop, updated in place and unread again, a higher seq only, null fee at the last bid; nothing for a drop no longer running; a second pass writes nothing | `test_inbox_notices.py::test_outbid_rows_follow_the_bids`, `::test_an_outbid_is_unread_again_after_a_read`, `::test_the_next_fee_is_null_with_no_bids_left`, `::test_no_outbid_once_the_drop_ended`, `::test_a_pass_is_idempotent`, `::test_an_answered_outbid_is_not_written` |
 | 5 | AWARDED: PRIZE_WAITING to the winner, WINNER_ANNOUNCED `{handle}` (the winning bid's) to the other players only; none to a non-player; NO_WINNER none; once per drop | `test_inbox_notices.py::test_result_notices_go_to_the_players_only`, `::test_no_winner_writes_no_inbox_row` |
 | 6 | DROP_CANCELLED to each player with `amountSantim` = their `DropResult.refundedSantim` (023), 0 included | `test_inbox_notices.py::test_cancel_notice_carries_the_players_refund` |
@@ -144,7 +144,7 @@ as the superuser with the guard's replica mode, never sleep.
   `README.md`.
 - `app/entrypoints/worker.py`: the two cron jobs.
 - `contracts/openapi.yaml` (0.13.19), `contracts/CHANGELOG.md`.
-- Tests: `tests/unit/test_core_inbox.py`, `tests/unit/test_inbox_schemas.py`,
+- Tests: `tests/unit/core/test_inbox.py`, `tests/unit/test_inbox_schemas.py`,
   `tests/integration/test_b22a_migration.py`, `tests/integration/test_inbox_api.py`,
   `tests/integration/test_inbox_notices.py` (new); `tests/_db.py` (DATA_TABLES),
   `tests/integration/test_migrations.py`, `tests/integration/test_db_roles.py`,
