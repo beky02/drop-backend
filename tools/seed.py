@@ -188,6 +188,12 @@ async def _register(
         ),
         {"d": drop_id, "u": user_id, "fee": fee, "l": ledger_id},
     )
+    # B20b (plan D5): the server registers an account only once it has ticked "entry fees aren't refunded", so
+    # a seeded registration ticks its account (the first one's time; 0018's guard keeps it)
+    await conn.execute(
+        text("UPDATE users SET entry_fee_ack_at = :at WHERE id = :u AND entry_fee_ack_at IS NULL"),
+        {"at": now, "u": user_id},
+    )
 
 
 async def _bids(

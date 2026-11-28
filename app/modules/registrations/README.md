@@ -1,11 +1,11 @@
 # modules/registrations
 
 Owns `registrations`. Join with the entry fee (TDD §5.5), leave, my state in a drop, counts.
-**Task:** B05, B20a (join while live) · **Status:** done. Import `app.modules.registrations.interface` only.
+**Task:** B05, B20a (join while live), B20b (the entry-fee tick) · **Status:** done. Import `app.modules.registrations.interface` only.
 
 | Route | What |
 |---|---|
-| `POST /drops/{dropId}/registrations` | Join. 201 `JoinResult`; a same-key retry replays the stored 201; another key on an existing registration → 200 (`ALREADY_JOINED`, current balance). 409 `JOIN_CLOSED` / `INSUFFICIENT_FUNDS` + `shortfallSantim` / `LIMIT_REACHED_*` / `EXCLUDED` / `ON_BREAK` + `breakUntil` / `FLAG_OFF`. |
+| `POST /drops/{dropId}/registrations` | Join. Optional body `{acknowledgeNonRefundable: true}` (B20b, `JoinIn`; not hashed). 201 `JoinResult`; a same-key retry replays the stored 201; another key on an existing registration → 200 (`ALREADY_JOINED`, current balance). 409 `FLAG_OFF` / `JOIN_CLOSED` / `EXCLUDED` / `ON_BREAK` + `breakUntil` / `ENTRY_FEE_ACK_REQUIRED` / `INSUFFICIENT_FUNDS` + `shortfallSantim` / `LIMIT_REACHED_*`, in that order. |
 | `DELETE /drops/{dropId}/registrations` | Leave while open and unpaid → 204 (also when not registered). Paid or with bids → 409 `CANNOT_LEAVE_PAID`; registration closed → 409 `JOIN_CLOSED`. |
 | `GET /drops/{dropId}/me` | `MyDropState`. `spentSantim` = entry + bid fees; `nextFeeSantim` from `core.fees.next_fee`. A REFUNDED registration counts as not registered. |
 
@@ -37,8 +37,14 @@ the try back: no registration, ledger entry, counters, outbox event or stored ke
    drop LIVE (it peeked just before the start); else `db_now_ms`. Open again under
    the lock: this check decides (O31: a join that lost to the close, or met 0:00, is `JOIN_CLOSED`).
 5. `limits.assert_can_play`: `EXCLUDED`, then `ON_BREAK`. **No lock on `user_limits`** (B04 decision 4).
+   Then (B20b) the tick: an account that hasn't acknowledged once (read unlocked before the drop lock, through
+   `users.interface.entry_fee_acknowledged`) and a join without the body → `ENTRY_FEE_ACK_REQUIRED`, a free
+   entry's too.
 6. `INSERT … ON CONFLICT DO NOTHING RETURNING registered_at`, with `registered_at` = the decision time (before
-   the drop's `started_at` for a join before the start, before the deadline it beat for a live one).
+   the drop's `started_at` for a join before the start, before the deadline it beat for a live one). Not ticked:
+   `users.interface.acknowledge_entry_fee(…, registered_at)` records it with this registration (the user's row
+   `FOR NO KEY UPDATE NOWAIT`, once per account); any later refusal rolls it back, so only a join that registers
+   records it (B20b plan D3). A held row is a busy try, retried as below.
 7. Fee > 0: `wallet.spend(ENTRY_FEE_DEBIT, REGISTRATION, drop_id, "entry:<drop_id>", now)`. That locks the wallet
    and then the day/month spend counters, so entry fees count toward the limits. Then link the entry
    (`entry_fee_santim`, `entry_ledger_entry_id`). Shared: B09c's true 50 ms wallet wait in a savepoint, then 503.
@@ -56,7 +62,7 @@ takes KEY SHARE on the user's row, so B16e's rename re-read stays final (`module
 join just doesn't wait for it while it holds the drop.
 
 Lock order: drop (share, or update from the start time) → registration → wallet → spend_counters (CLAUDE.md rule
-3). Before the drop, only
+3); the user's row only ever NOWAIT under the drop (B20a's KEY SHARE, B20b's tick). Before the drop, only
 advisory locks: the join gate, which never waits, then `lock_key` (user, key), which does. No audit row: the global
 audit lock would serialise joins, and the ledger entry plus the registration are the record. The DB guard
 (0003 `registrations_write_guard`) makes the entry fee link write-once and refuses a link to anyone else's

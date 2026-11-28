@@ -1,11 +1,19 @@
-"""Contract schemas `JoinResult` and `MyDropState` (openapi 0.3.0; `maxBids`: B20a)."""
+"""Contract schemas `JoinResult` and `MyDropState` (openapi 0.3.0; `maxBids`: B20a), and the join's optional
+body (B20b: the entry-fee tick)."""
 
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 
 from app.modules.registrations.service import MyState
-from app.shared.schemas import ApiModel, UtcMs
+from app.shared.schemas import ApiInput, ApiModel, UtcMs
+
+
+class JoinIn(ApiInput):
+    """B20b: `{acknowledgeNonRefundable: true}`, exactly (strict: `1` or `"true"` is 422, `false` too)."""
+
+    acknowledge_non_refundable: Literal[True]
 
 
 class JoinResultOut(ApiModel):

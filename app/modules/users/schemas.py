@@ -94,3 +94,4 @@ class MeOut(ApiModel):
     break_until: UtcMs | None
     excluded_until: UtcMs | None
     free_tokens: int
+    entry_fee_acknowledged: bool  # B20b (0.13.18)

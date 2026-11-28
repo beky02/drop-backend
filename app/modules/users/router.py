@@ -64,6 +64,7 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         break_until=view.break_until,
         excluded_until=view.excluded_until,
         free_tokens=0,  # deprecated, always 0 (B18a: paid bids only)
+        entry_fee_acknowledged=profile.entry_fee_acknowledged,
     )
 
 
