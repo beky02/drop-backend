@@ -420,7 +420,7 @@ characters (`0-9A-HJKMNP-TV-Z`), NOT NULL and UNIQUE. The database gives it on i
 random bits from `gen_random_uuid()`, drawn again while taken), DRAFT included, and a trigger (`BEFORE UPDATE OF
 code`) refuses any change, so no bid's or engine's UPDATE ever runs it. `GET /drops/by-code/{code}` reads it in
 any case, with or without `DR-`, O as 0 and I or L as 1 (`app/core/drop_codes.py`), and every link uses
-`/drop?code=`. `products.category` (PHONE | TV | APPLIANCE | AIRTIME | OTHER, NOT NULL, default OTHER) and
+`/drop?code=` (since B23e a share link opens the share page `https://<share host>/d/<code>` first, §7). `products.category` (PHONE | TV | APPLIANCE | AIRTIME | OTHER, NOT NULL, default OTHER) and
 `products.image_small` / `image_medium` (nullable https URLs: request 012's 160 px and 720 px WebP sizes, set in
 the catalogue) are served on `Product` and `DropSummary.product`.
 
@@ -642,7 +642,8 @@ All JSON. Errors use `{code, message, details}`. Every POST that changes state n
 | `POST /v1/awards/:dropId/claim` | `{contactPhone}`; the name comes from KYC → `DETAILS_CONFIRMED` (E1 → E2). B10: the three award routes answer 403 to anyone but the winner, also for a drop with no award |
 | `GET /v1/awards/:dropId` | Claim status, attempts count, agreed slot (E3, G7) |
 | `POST /v1/awards/:dropId/callback` | "Call me again" → `CALLBACK_REQUESTED` |
-| `GET /v1/drops/:id/share` | `{url, text}`: a deep link into the mini-app drop page, plus share text in the user's locale |
+| `GET /v1/drops/:id/share` | `{url, text}`: the share link, plus share text in the user's locale. *B23e (contract 0.13.14):* the link is the share page `https://<share host>/d/<code>`, not the deep link |
+| `GET https://<share host>/d/:code` | *B23e:* the share page (the API's `GET /v1/share/:code` behind the share host's ingress): a link-preview crawler (by `User-Agent`) gets Open Graph tags from the drop's state, English, nothing about the sharer (O25); anyone else a 302 to `https://<web host>/drop?code=`, without a database read; 200 and 302 cached 60 s at the share host |
 | `GET /admin/v1/claims` | Call queue: winners waiting, callbacks, unreachable |
 | `POST /admin/v1/claims/:dropId/attempts` | Log a call (`REACHED`, `NO_ANSWER`, `BUSY`, `WRONG_NUMBER`) |
 | `PATCH /admin/v1/claims/:dropId` | Agreed slot, out for delivery, delivered (photo + ID check) |

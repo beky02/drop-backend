@@ -514,7 +514,8 @@ FREE_TEXT: Final[dict[str, str]] = {"en": "free", "am": "ነጻ"}
 
 
 def share(drop: DropView, locale: str, url_template: str) -> tuple[str, str]:
-    """(url, text) for `GET /drops/{id}/share`. The link names the drop's code (B19a: `/drop?code=`)."""
+    """(url, text) for `GET /drops/{id}/share`. The link is `url_template` with the drop's code (B23e: the
+    share page, `https://<SHARE_HOST>/d/<code>`)."""
     lang = locale if locale in SHARE_TEXT else "en"
     when = drop.start_at.astimezone(ADDIS_ABABA).strftime("%d/%m %H:%M")
     fee = FREE_TEXT[lang] if drop.entry_fee_santim == 0 else format_etb(drop.entry_fee_santim)
