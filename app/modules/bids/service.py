@@ -126,9 +126,9 @@ SECONDS_TO_MS: Final = 1000.0
 
 @dataclass(frozen=True, slots=True)
 class Ceiling:
-    """B21c: when the bid must be decided by, as a `time.perf_counter()` value (its arrival plus
-    `bid.decisionCeilingMs`). A bound on the work, on this process's monotonic clock: it decides nothing (the
-    bid's deadlines stay on the database clock, ADR-002)."""
+    """B21c: when the bid must be decided by, as a `time.perf_counter()` value (when the route's first
+    dependency ran, plus `bid.decisionCeilingMs`). A bound on the work, on this process's monotonic clock: it
+    decides nothing (the bid's deadlines stay on the database clock, ADR-002)."""
 
     at: float
 
