@@ -1,5 +1,42 @@
 # Contract changelog
 
+## 0.13.x (B23e) — 2026-11-28
+Patch bump. B23e (the owner's standing approval, 27 Nov 2026): **the share page is served**, as A7 and request 013
+asked. A share link is `https://<links.shareHost>/d/<code>`. It previews in messengers and sends people to the app.
+No `ErrorCode`, golden CSV, WS or migration change.
+
+- **New `GET /share/{code}`** (public, not for the app to call): the share host's ingress serves `/d/<code>` from it.
+  - **A link-preview crawler**, known by its `User-Agent`, gets 200: an HTML page with Open Graph and Twitter tags
+    from the drop's state and a link to the app. The tags give the product, its image, the start (Addis) and the
+    entry fee while upcoming, "Live now" while LIVE or PAUSED, "ended" or "cancelled" after, never the winner.
+  - **Everyone else** gets 302 to `https://<links.webHost>/drop?code=<code>` (canonical spelling), with no database
+    read.
+  - A path that isn't a code is 404 (an HTML page), and so is, for a crawler, a code with no published drop.
+  - English. Nothing about the sharer or the visitor (O25). Through the share host, 200 and 302 are
+    `public, max-age=60` and anything else `no-store`, with `Vary: User-Agent`. 429 at the edge, 503 over the
+    crawler reads' cap.
+  - The copy is a draft for M6's copy review.
+- **`GET /drops/{dropId}/share`:**
+  - `url` is now the share page, `https://<links.shareHost>/d/<code>` (it was `https://<links.webHost>/drop?code=`).
+  - It gains `pattern: "^https://"` and 013's description; 013 → in-contract.
+  - The operation stays deprecated, and `text` is unchanged.
+- **`Config.links.shareHost`:** the share page is served, so its mark is gone. `GET /drops/by-code/{code}`'s wording
+  says a share link opens the share page first.
+- **Marks:** B23e's two (`GET /drops/{dropId}/share 200`, `Config.links.shareHost`) are gone, and no mark names B23e.
+- **Frontend:** sync 0.13.x.
+  - Building links stays as it is (`https://<config.links.shareHost>/d/<code>`, F31).
+  - The generated marks table loses B23e's two entries.
+  - A `GET /drops/{dropId}/share` mock's `url` must match `^https://` (e.g. `https://s.drop.et/d/DR-7K2Q9`), or
+    `mocks/contract.test.ts`' pattern check fails.
+  - `GET /share/{code}` is the share host's page, so the API client doesn't call it.
+- **Deploy order:**
+  1. The share host's DNS and TLS, and the ingress's share server (`DROP_SHARE_HOST`, `DROP_SHARE_READS_*`,
+     `drop/tls_share.conf`: `infra/deploy/nginx/README.md`).
+  2. Then this server, with `SHARE_URL_TEMPLATE=https://<SHARE_HOST>/d/{code}`. Staging and production refuse to
+     start with any other template; it replaces B19a's `…/drop?code={code}`.
+- **Unchanged:** nothing moves money, takes a lock or reads the clock. The app's own share copy and links are
+  unchanged.
+
 ## 0.13.12 — 2026-11-28
 Patch bump. B24 (the owner's standing approval, 27 Nov 2026): **the ledger's presentation fields and filters** are
 served, as 0.13.0 described them (A9). `LedgerEntry` gains `group`, `reference`, `dropCode`, `productName` and
