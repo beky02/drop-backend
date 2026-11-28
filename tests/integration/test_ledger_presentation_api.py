@@ -8,6 +8,7 @@ in Python with core's `reference_prefix`, so the SQL filter is held to the shown
 
 from __future__ import annotations
 
+import itertools
 import re
 import uuid
 from datetime import timedelta
@@ -32,6 +33,7 @@ REFERENCE = re.compile(r"^(DRP-[0-9A-HJKMNP-TV-Z]{5}-(E|B[0-9]{2})|(TB|DEMO|ADJ)
 ENTRY = 1000
 PRODUCT = "Galaxy A17"  # tests/_drops.insert_product's default
 FIELDS = ("type", "group", "reference", "dropId", "dropCode", "productName", "bidNumber")
+_RIVALS = itertools.count(900)  # phone numbers of the rivals `_drop` adds
 
 
 async def _page(pay: PayRig, session: dict[str, Any], **params: str) -> dict[str, Any]:
@@ -67,13 +69,19 @@ async def _bid(pay: PayRig, session: dict[str, Any], drop: uuid.UUID, number: in
 async def _drop(
     pay: PayRig, players: list[tuple[dict[str, Any], uuid.UUID]], bids: int
 ) -> tuple[uuid.UUID, str]:
-    """A live drop each player joins (entry fee) and bids on `bids` times; its id and code."""
+    """A live drop each player joins (entry fee) and bids on `bids` times, in turns; its id and code. A lone
+    player gets a rival who bids in between (the leader can't bid again: ALREADY_LEADING)."""
     drop = await live_drop(pay.engine, entry_fee_santim=ENTRY, deadline_in=timedelta(minutes=5))
-    for _session, user in players:
+    turns = list(players)
+    if len(players) == 1 and bids > 1:
+        rival = await pay.user(next(_RIVALS))
+        await pay.fund(rival[1], 10_000)
+        turns.append(rival)
+    for _session, user in turns:
         async with tx(pay.engine) as conn:
             await register(conn, drop, user, ENTRY, await db_now_ms(conn))
     for number in range(1, bids + 1):
-        for session, _user in players:
+        for session, _user in turns[: len(players)] if number == bids else turns:
             await _bid(pay, session, drop, number)
     code = await pay.one("SELECT code FROM drops WHERE id = :d", d=drop)
     assert code is not None

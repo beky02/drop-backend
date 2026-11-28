@@ -32,31 +32,40 @@ async def _bid(pay: PayRig, session: dict[str, Any], drop: uuid.UUID, number: in
     assert resp.status_code == 201, resp.text
 
 
-async def _joined(pay: PayRig, session: dict[str, Any], user: uuid.UUID, bids: int) -> uuid.UUID:
+async def _joined(
+    pay: PayRig, session: dict[str, Any], user: uuid.UUID, bids: int, rival: tuple[dict[str, Any], uuid.UUID]
+) -> uuid.UUID:
+    """A live drop the user joins and bids on `bids` times, the rival bidding in between (ALREADY_LEADING)."""
     drop = await live_drop(pay.engine, entry_fee_santim=1000, deadline_in=timedelta(minutes=5))
-    async with tx(pay.engine) as conn:
-        await register(conn, drop, user, 1000, await db_now_ms(conn))
+    for who in (user, rival[1]):
+        async with tx(pay.engine) as conn:
+            await register(conn, drop, who, 1000, await db_now_ms(conn))
     for number in range(1, bids + 1):
         await _bid(pay, session, drop, number)
+        if number < bids:
+            await _bid(pay, rival[0], drop, number)
     return drop
 
 
 async def test_b24_bodies_match_contract(pay: PayRig, contract: dict[str, Any]) -> None:
     c, seen = pay.api.client, set[str]()
     session, user = await pay.user()
+    rival = await pay.user(1)
+    await pay.fund(rival[1], 10_000)
     bearer = pay.api.bearer(session)
     await pay.credited(session, 10_000)  # TOPUP_CREDIT
     await pay.fund(user, 500)  # TEST_CREDIT
     async with tx(pay.engine) as conn:  # ADMIN_ADJUSTMENT
         approval = await approved_adjustment(conn, user, 300)
         await credit(conn, user, Santim(300), LedgerType.ADMIN_ADJUSTMENT, RefType.ADMIN, approval, "adj")
-    cancelled = await _joined(pay, session, user, bids=2)  # ENTRY_FEE_DEBIT, BID_DEBIT
+    cancelled = await _joined(pay, session, user, bids=2, rival=rival)  # ENTRY_FEE_DEBIT, BID_DEBIT
     await pay.api.two_admins(cancelled, "cancel", reason="the supplier could not deliver")  # both refunds
-    disputed = await _joined(pay, session, user, bids=1)
+    disputed = await _joined(pay, session, user, bids=1, rival=rival)
     debit = await pay.one(
         "SELECT l.id, l.amount_santim FROM ledger_entries l JOIN bids b ON b.ledger_entry_id = l.id "
-        "WHERE b.drop_id = :d",
+        "WHERE b.drop_id = :d AND b.user_id = :u",
         d=disputed,
+        u=user,
     )
     assert debit is not None
     dispute = uuid7()
