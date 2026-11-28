@@ -659,6 +659,15 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   in the `drop.paused` / `drop.resumed` audit data (B21f's "Consider") places resumes by position and closes this;
   make it a criterion or say why not — B21d report §7, B21d concurrency-clock note — B21f's plan gate
 
+### B22
+
+- [ ] Request 023 (drop-frontend F32a, 28 Nov 2026; accepted by /pm under the owner's standing approval, additive):
+  a DROP_CANCELLED notification carries that player's refunded amount: allow `Notification.params.amountSantim` on
+  DROP_CANCELLED too, described as the player's `DropResult.refundedSantim`, so the owner-approved inbox row "{product}
+  drop was cancelled · ETB {refund} is back in your balance" (money-copy `notifications.refund`) needs no extra request
+  per row. B22 writes the notice with the amount it already knows, and the contract change goes in B22's patch —
+  drop-frontend's `docs/contract-requests/023-cancelled-notice-refund.md` (branch `task/F32-inbox-claim`, f487b13)
+
 ### B23b
 
 - [ ] 017, part: bid receipts (`MyDropState.bids`) — plan Appendix B — after B26a's gates
