@@ -109,6 +109,10 @@ TIMED: dict[str, Timed] = {
         "server", "the telebirr adapter's own 5 s HTTP timeout, as production sets it"
     ),
     "tests/_notify.py::sink_sms": Timed("server", "the SMS adapter's own 5 s timeout, as production sets it"),
+    "tests/integration/test_b27b_dev_data.py::test_seed_drop_on_an_empty_database": Timed(
+        "data",
+        "B27b: the drops' times against the database time the tool read (D3: 4:40 ahead); nothing timed",
+    ),
     "tests/integration/test_config_api.py::test_the_api_samples_the_db_clock": Timed(
         "server", "the DB-clock sample's own bound (B18), as production sets it"
     ),
@@ -1058,6 +1062,9 @@ TIMED: dict[str, Timed] = {
     ),  # junit call time
     "tests/unit/test_shared_basics.py::test_send_batch_fits_inside_the_lease": Timed(
         "data", "settings validation, nothing timed"
+    ),
+    "tests/unit/test_seed_drop.py::test_summary_lines_hold_nothing_personal": Timed(
+        "data", "B27b: a fixed datetime and its deadline 280 s later, printed; nothing timed"
     ),
     "tests/unit/test_timing_scan.py::test_finds_every_deadline": Timed(
         "data", "snippets the scanner is tested on"

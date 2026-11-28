@@ -6,7 +6,7 @@ UV ?= uv
 # Python files changed vs HEAD plus untracked ones (used by check-changed / check).
 CHANGED_PY = $(shell { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -E '\.py$$' | grep -vE '^migrations/versions/' | sort -u | while read -r f; do [ -f "$$f" ] && echo "$$f"; done)
 
-.PHONY: help install dev up down keys admin-token test-credit flags-on flags-off check check-changed verify gate perf load chaos smoke-reconcile golden openapi migrate seed invariants board fmt clean
+.PHONY: help install dev up down keys admin-token test-credit flags-on flags-off check check-changed verify gate perf load chaos smoke-reconcile golden openapi migrate seed seed-drop invariants board fmt clean
 
 help: ## list targets
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -85,6 +85,10 @@ migrate: ## alembic upgrade head (DATABASE_MIGRATOR_URL; DROP_ENV must be set, d
 
 seed: ## seed dev data (switches paid flags ON as the migrator first; refuses unless DROP_ENV is dev or test)
 	$(UV) run --frozen python -m tools.seed
+
+MINUTES ?= 5
+seed-drop: ## dev/test only: add a SCHEDULED drop starting in MINUTES (default 5) and a LIVE one (runs seed first)
+	$(UV) run --frozen python -m tools.seed_drop --minutes "$(MINUTES)"
 
 invariants: ## run ledger/projection/hash-chain invariants against DATABASE_READONLY_URL (exit 1 on violation)
 	$(UV) run --frozen python -m tools.invariants

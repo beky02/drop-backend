@@ -53,7 +53,7 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 - Don't edit applied migrations; add a new one.
 
 ## Commands
-- `make dev` — docker compose (postgres, redis, telebirr-mock) + api, gateway, engine, worker with reload
+- `make dev` — docker compose (postgres, redis, telebirr-mock) + api, gateway, engine, worker with reload; migrates the dev database to head first (B27b; a revision this checkout doesn't know stops it)
 - `make check` — ruff, mypy (strict) on changed files, unit tests, golden tests, import-linter (~5 s)
 - `make gate` — the change-scoped gate, every task's gate (B13b): ruff, mypy, import-linter, contract drift, `make golden`, bandit/pip-audit, every non-slow test as verify runs them (500 property examples, app/core at 100 %), the slow tests the diff against `main` reaches (no coverage), then `make perf AB=main` on the perf tests a perf-path change reaches. Prints what it picked and why; every step runs, then a table (`tools/gate.py --scoped`). `EXTRA=` adds tests the graph can't see, `DIFF=A..B` replays a range, `DRY=1` only prints
 - `make verify` — the full gate, at the owner's word (B13b): all tests but `perf`, `load` and `chaos` (incl. Testcontainers integration + concurrency), contract drift, WS schema, invariants, bandit/pip-audit. Every step runs even after one fails, then a table (`tools/gate.py`)
@@ -66,6 +66,7 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 - `make keys` — generate the dev-only JWT / admin / merchant / telebirr-mock keys into `tools/keys/` (gitignored; `make dev` runs it)
 - `make admin-token ROLE=OPS` — dev/test only: print an admin token signed with the dev admin key (ADR-010; real admin tokens come from the admin identity proxy)
 - `make flags-on` / `make flags-off` — dev/test only: switch feature flags as the migrator (ADR-009: paid inserts are refused in the DB while OFF; `make seed` turns the paid flags ON itself)
+- `make seed-drop [MINUTES=5]` — dev/test only: add a SCHEDULED drop starting in `MINUTES` (≥ 1) and a LIVE one with two seed bids, on the seed phone (runs `make seed` first; additive, not idempotent: B27b)
 
 ## Conventions
 Python 3.12 · FastAPI · Pydantic v2 · SQLAlchemy 2.0 Core async (asyncpg) · Alembic · uv · Ruff · mypy strict · pytest + pytest-asyncio + Hypothesis + Testcontainers. Type everything. Small functions. Errors are `ProblemError(code=…)` mapped to `application/problem+json`. UUIDv7 ids. Times in UTC; "today"/"this month" for limits use Africa/Addis_Ababa.
