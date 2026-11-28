@@ -24,18 +24,19 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 28 Nov 2026, main `87f2b41` (contract 0.13.13, migration head 0016). M1 left: B16b (the sender ID).
-M2: B21 (B21a first), B20b, B20c (B26b with V14). M3: B22 → B25; B23b–e.
+Updated 28 Nov 2026, main `b6f3b76` (contract 0.13.13, migration head 0016). M1 left: B16b (the sender ID).
+M2: B21a → B21b, B20b, B20c (B26b with V14). M3: B22 → B25; B23b–d. Dev stack: B27b.
 
-- **In flight:** B23e — the share page, own worktree (`task/B23e`, implementing; contract 0.13.14, no migration).
-- **Next:** [B21](B21/spec.md) part a (B21a, main checkout) — players-only room: session tickets, `sub` → room or
-  `lobby`/`lobby.tick` (M, ~2 h + gates, assumed; perf). M2's path; the bid log's refusal waits for B23e.
-- **Then:** B21b (bid log refused to non-players, `paused` 005) after B23e; [B20b](B20b/spec.md) (0018, perf);
-  [B20c](B20c/spec.md); B21c (the ceiling, 020); [B23b](B23b/spec.md) after B26a's perf; [B23c](B23c/spec.md).
-- **Alongside, own session:** [B23d](B23d/spec.md) — the claim's typed name, a worktree: 0017 on `prize_claims`, no
-  perf path; shares only the contract chain (0.13.15/16 in merge order) with B21a and B23e.
-- **Your asks:** Parked lines for B20, B23 and B26 (split, like B19's); B26a's `make perf AB=cf43158` then B20a's
-  `AB=363ad2a`, AC power, alone, between gates (B21a's own A/B and B23b wait).
+- **In flight:** B23e — the share page, own worktree (`task/B23e`, report being written; 0.13.14, no migration);
+  B21a — players-only room, own worktree (`task/B21a`, plan approved; 0.13.15 after B23e, perf).
+- **Next:** [B27b](B27b/spec.md) — `make dev` migrates, `make seed-drop` adds a fresh SCHEDULED and LIVE drop (S,
+  ~1 h + gates), own worktree, once B23e merges. drop-frontend's real-backend smoke waits on it; no shared file.
+- **Then:** B21b (bid log refused to non-players, `paused` 005) after B23e and B21a; [B20b](B20b/spec.md) (0018,
+  perf); [B20c](B20c/spec.md); B21c (the ceiling, 020); [B23b](B23b/spec.md) after B26a's perf; [B23c](B23c/spec.md).
+- **Alongside, own session:** [B23d](B23d/spec.md) — the claim's typed name, when B21a or B27b frees a slot: 0017
+  on `prize_claims`, no perf path; shares only the contract chain (0.13.16 after B21a) and no file with B27b.
+- **Your asks:** B26a's `make perf AB=cf43158` then B20a's `AB=363ad2a`, AC power, alone, between gates (B21a's own
+  A/B and B23b wait); after B27b merges, its by-hand `make dev` once on your dev database (criterion 1).
 - **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..87f2b41`, B16's, B16/B16c/B16a/B18a/B19a/
   B26a/B20a perf, a full `make verify` (B20a's re-measure with it), rule 11; staging: B19a's and B26a's deploys;
   pilot: B18 A/B, B21 knee; launch: handles; B12.
@@ -53,5 +54,8 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
   payments are phase 2, after Ethio Telecom accepts the proposal and the demo, the owner, 23 Nov 2026
   (confirmed 25 Nov 2026). `TOPUP_ENABLED` stays OFF.
 - [B19](B19/spec.md) — superseded: split into B19a (merged d337806) and B19b, the owner, 27 Nov 2026.
+- [B20](B20/spec.md) — superseded: split into B20a (merged 87f2b41), B20b and B20c, the owner, 28 Nov 2026.
+- [B23](B23/spec.md) — superseded: split into B23a (merged b35ab73) and B23b–B23e, the owner, 28 Nov 2026.
+- [B26](B26/spec.md) — superseded: split into B26a (merged f6b45b0) and B26b, the owner, 28 Nov 2026.
 - The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3).
   No drop `kind`, eligibility, `starterDrop` config, Home card or airtime prize in phase 1.
