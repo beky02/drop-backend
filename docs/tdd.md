@@ -519,7 +519,7 @@ Because bids lock the same row and check `clock_timestamp() < deadline_at`, **a 
 
 A tiny loop: `SELECT … FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED` → `PUBLISH` to Redis channel `drop:{id}` (and `user:{id}` for private events) → set `published_at`. Delivery is at-least-once, and clients dedupe on `seq`.
 
-### 5.5 Join transaction (v1.1, entry fee; B20a: join while live)
+### 5.5 Join transaction (v1.1, entry fee; B20a: join while live; B20b: the entry-fee tick)
 
 `POST /v1/drops/:id/registrations` with an `Idempotency-Key` header. **Joining is open until the end** (ADR-019,
 O3): SCHEDULED from `registration_opens_at` (also past `start_at` until the engine starts the drop) and LIVE before
@@ -532,13 +532,18 @@ SELECT pg_advisory_xact_lock(<user, key>);    -- one key on two drops runs one a
   -- the stored response for this key, if any → return it
 SELECT … FROM registrations WHERE drop_id=$d AND user_id=$u;  -- ACTIVE → 200 ALREADY_JOINED; REFUNDED → JOIN_CLOSED
 SELECT … , clock_timestamp() FROM drops WHERE id=$d;  -- no lock: paid entry, flag off → FLAG_OFF; closed → JOIN_CLOSED
+SELECT entry_fee_ack_at IS NOT NULL FROM users WHERE id=$u;  -- no lock (B20b): the account's tick, set once
 SELECT * FROM drops WHERE id=$d FOR SHARE;    -- before start_at: conflicts with the engine's FOR UPDATE at start
 SELECT * FROM drops WHERE id=$d FOR UPDATE;   -- from start_at on (B20a D1): queues in turn with bids, close, start
   -- the clock after the lock (FOR UPDATE: bid_now with the last bid, and the user's row FOR KEY SHARE NOWAIT)
   -- join_open(status, opens_at, deadline_at, now)                else JOIN_CLOSED (O31: lost to the close)
   -- user_limits exclusion / break                                else EXCLUDED / ON_BREAK
+  -- not ticked and no {acknowledgeNonRefundable: true}           → ENTRY_FEE_ACK_REQUIRED (B20b; free too)
 INSERT INTO registrations (drop_id, user_id, registered_at) VALUES ($d, $u, now)
   ON CONFLICT DO NOTHING RETURNING registered_at;   -- none → ALREADY_JOINED (200, return existing)
+IF not ticked:  -- B20b: with this registration, at its time; rolled back by any later refusal
+  WITH u AS (SELECT id FROM users WHERE id=$u AND entry_fee_ack_at IS NULL FOR NO KEY UPDATE NOWAIT)
+  UPDATE users SET entry_fee_ack_at = now FROM u WHERE users.id = u.id;  -- a held row: the try is busy (retried)
 IF drops.entry_fee_santim > 0:
   SELECT balance_santim FROM wallets WHERE user_id=$u FOR UPDATE;   -- < fee → INSUFFICIENT_FUNDS + shortfall
     -- FOR SHARE: waits a true 50 ms in all (statement_timeout), then 503 (ADR-015, B09c)
@@ -551,7 +556,8 @@ INSERT INTO outbox (topic='drop.'||$d, payload = {type:'registered', seq: last_s
 COMMIT;
 ```
 
-The lock order is the same as for bids: drop → registration → wallet → spend counters. Why the lock mode switches
+The lock order is the same as for bids: drop → registration → wallet → spend counters; the user's row is only ever
+taken NOWAIT under the drop (B20a's KEY SHARE, B20b's tick, once per account). Why the lock mode switches
 at the start time (B20a, ADR-012's amendment): Postgres grants a new `FOR SHARE` ahead of a waiting `FOR UPDATE`,
 so share-locking joins while the drop runs could keep every bid, the close and the start waiting for as long as
 they kept coming; before the start nothing that bids or closes waits on the row.
