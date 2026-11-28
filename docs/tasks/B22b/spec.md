@@ -1,0 +1,29 @@
+# B22b — Me's other fields and My drops
+
+**Status:** split from B22 at its scope (28 Nov 2026, the project-lead's split, taken under the owner's standing
+approval); part 2 of 3 (B22a: the inbox; B22c: the T−15 reminders). Not approved yet.
+**Depends on:** B22a (the inbox writer for CLAIM_UPDATE and DEMO_CREDIT; the contract order)
+**Read first:** `docs/tasks/B22/spec.md`, `docs/tasks/B22a/report.md`, `docs/v2-joint-plan.md` Appendix A8,
+`contracts/openapi.yaml` (every remaining `x-task: B22` mark and B22 `x-pending`), drop-frontend's request 021
+(`MyDropRow.product.image`), BACKLOG §4 "### B22", `app/modules/users`, `app/modules/claims`
+
+## Goal
+The Me tab and My drops work from the server.
+
+## Scope
+- `GET /me/drops?tab=active|finished&cursor` (`MyDropRow`; active: live first, then soonest start; finished:
+  newest end first), with drop-frontend's request 021 (`MyDropRow.product.image`, accepted 28 Nov 2026).
+- Me: `phoneMaskedOwn`, `verification`, `stats`, `onboarding {dropJoined, checklistHidden}`, `pendingClaim`,
+  `handleChangeableAt`; `homeChecklistHidden` in preferences; `smsReminders` on by default for accounts not made
+  by sign-up (O14, the B22 `x-pending` on `Preferences`).
+- The preferences patch that only turns notices and the mask off works without the current consent (the B22
+  `x-pending` on `PATCH /me/preferences` and the root's).
+- The inbox's CLAIM_UPDATE (a claim's status changes) and DEMO_CREDIT (demo money added) rows, through B22a's
+  writer; their `x-unimplemented-values` go.
+- BACKLOG §4 "### B22": `isAdult` as `AckTrue` (move it from `app/modules/registrations/schemas.py` to
+  `app/shared/schemas.py`, used by `/me/consent`, `/auth/signup` and the join; a test per route for `1`, `1.0`,
+  `"true"`).
+
+## Gates
+`make gate`; **`make perf AB=main`** (moving `AckTrue` changes `app/modules/registrations`, a perf path);
+security-privacy (Me's own mask, pendingClaim), contract-keeper.
