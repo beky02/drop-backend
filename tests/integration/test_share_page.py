@@ -165,12 +165,12 @@ async def _no_database(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
 
 async def test_the_redirect_reads_no_database(api: ApiRig, monkeypatch: pytest.MonkeyPatch) -> None:
     """A viral link's clicks never touch the database: a person's 302 (any code, published or not) and a
-    non-code's 404 are answered from the path; only a crawler's page reads (shown by its failing here)."""
+    non-code's 404 are answered from the path; only a crawler's page reads (it fails here)."""
     async with _no_database(monkeypatch):
         assert (await _share(api, "DR-ZZZZZ", PERSON)).status_code == 302
         assert (await _share(api, "not-a-code", CRAWLER)).status_code == 404
-        with pytest.raises(AssertionError, match="read the database"):
-            await _share(api, "DR-ZZZZZ", CRAWLER)
+        # the app's handler answers the planted error with a 500 (logged as unhandled_exception)
+        assert (await _share(api, "DR-ZZZZZ", CRAWLER)).status_code == 500
 
 
 # ------------------------------------------------------------------ 404 (criterion 5, D4)
