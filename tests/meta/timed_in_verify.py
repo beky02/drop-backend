@@ -842,6 +842,11 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_join_api.py::test_leave_after_start_join_closed": Timed(
         "data", "start_at 1 s in the past"
     ),
+    "tests/integration/test_join_tick.py::test_the_tick_write_never_waits_for_a_held_row": Timed(
+        "data",
+        "a minute's lock_timeout, so only NOWAIT's own error can answer at once; it asserts that error's text, "
+        "never a time (B20b, concurrency-clock MINOR 1)",
+    ),
     "tests/integration/test_limits_api.py::test_raise_is_pending_then_applies_after_24h": Timed(
         "data", "`now` as a lower bound for a pending time; the raise made due 1 ms in the past"
     ),
