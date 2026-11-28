@@ -8,6 +8,9 @@ cd "$(dirname "$0")/.."
 uv run --frozen python -m tools.dev_keys  # dev-only JWT / merchant / telebirr-mock keys (idempotent)
 uv run --frozen python -m tools.dev_preflight  # B27: settings load, key paths are files; else stop here
 DROP_UID="$(id -u)" DROP_GID="$(id -g)" docker compose up -d --wait postgres redis telebirr-mock sms-sink
+# B27b: alembic upgrade head, as `make migrate` (it loads .env: 0001 reads DROP_ENV from the process env only);
+# a database at a revision this checkout doesn't know stops here, before the processes
+(set -a; . ./.env; set +a; uv run --frozen python -m tools.dev_migrate)
 
 pids=()
 cleanup() {

@@ -91,6 +91,11 @@ def _reachable(host: str | None) -> bool:
         return True  # a name, not an IP literal
 
 
+def share_url_template_for(share_host: str) -> str:
+    """B23e: the share link's one template outside dev and test, the share page on SHARE_HOST."""
+    return f"https://{share_host}/d/{{code}}"
+
+
 def _url_ok(url: str, *, https_only: bool) -> bool:
     parts = urlsplit(url)
     schemes = ("https",) if https_only else ("http", "https")
@@ -139,10 +144,10 @@ class Settings(BaseSettings):
     admin_token_max_ttl_s: int = Field(default=3600, ge=60, le=12 * 3600)  # longest iat→exp (1 h outside dev)
     admin_jwt_typ: str = "at+jwt"  # RFC 9068 access tokens only: an IdP's ID token (typ JWT) never passes
 
-    # Share deep link (GET /drops/{id}/share). The telebirr mini-app link format is open (docs/telebirr.md
-    # Q8), so it's a template; `{code}` is replaced by the drop's code (B19a: every link uses `/drop?code=`;
-    # the old `{drop_id}` is refused). TDD v1.2: static export, so the code is a query param.
-    share_url_template: str = "http://localhost:3000/drop?code={code}"
+    # The share link (GET /drops/{id}/share's url): `{code}` is replaced by the drop's code (B19a; the old
+    # `{drop_id}` is refused). B23e: it is the share page, `https://<SHARE_HOST>/d/{code}` (exactly that in
+    # staging and production), which sends people on to `https://<WEB_HOST>/drop?code=` (contract 0.13.14).
+    share_url_template: str = "https://localhost:3000/d/{code}"
 
     # The rules/terms version users must accept (A1). Bumping it makes everyone accept again.
     consent_version: str = "2026-11-19"
@@ -195,7 +200,7 @@ class Settings(BaseSettings):
     support_calls_from: str = ""  # the number the claims desk calls winners from (`support.callsFrom`)
     support_chat_url: str | None = None
     web_host: str = "localhost:3000"  # the app's host: links are https://<web host>/drop?code=
-    share_host: str = "localhost:3000"  # the share page's host (B23: https://<share host>/d/<code>)
+    share_host: str = "localhost:3000"  # the share page's host (B23e: https://<share host>/d/<code>)
     min_app_build: int = Field(default=0, ge=0)  # a cached app build below it reloads
     # The phone login's numbers, served by GET /config; B16 enforces them (O10: 3 wrong tries, a 10 min lock)
     otp_code_ttl_s: int = Field(default=300, ge=60, le=900)
@@ -568,8 +573,8 @@ class Settings(BaseSettings):
             for name in ("support_phone", "support_calls_from"):
                 if not _SUPPORT_NUMBER.fullmatch(getattr(self, name)):
                     raise ValueError(f"{name.upper()} must be + and digits in {self.drop_env}")
-            if urlsplit(self.share_url_template).netloc != self.web_host:
-                raise ValueError("SHARE_URL_TEMPLATE must link to WEB_HOST")
+            if self.share_url_template != share_url_template_for(self.share_host):  # B23e: the share page
+                raise ValueError("SHARE_URL_TEMPLATE must be https://<SHARE_HOST>/d/{code}")
         self._phone_login_guards(deployed)  # B16, after B18's (so their errors come first)
 
     def _phone_login_guards(self, deployed: bool) -> None:

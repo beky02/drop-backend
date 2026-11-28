@@ -24,23 +24,25 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 28 Nov 2026, main `87f2b41` (contract 0.13.13, migration head 0016). M1 left: B16b (the sender ID).
-M2: B21 (B21a first), B20b, B20c (B26b with V14). M3: B22 → B25; B23b–e.
+Updated 28 Nov 2026, main `2a0e1bf` (contract 0.13.14, migration head 0016). M1 left: B16b (the sender ID).
+M2: B21a → B21b, B20b, B20c, B21c (B26b with V14). M3: B22 → B25; B23b–d. Dev stack: B27b.
 
-- **In flight:** B23e — the share page, own worktree (`task/B23e`, implementing; contract 0.13.14, no migration).
-- **Next:** [B21](B21/spec.md) part a (B21a, main checkout) — players-only room: session tickets, `sub` → room or
-  `lobby`/`lobby.tick` (M, ~2 h + gates, assumed; perf). M2's path; the bid log's refusal waits for B23e.
-- **Then:** B21b (bid log refused to non-players, `paused` 005) after B23e; [B20b](B20b/spec.md) (0018, perf);
-  [B20c](B20c/spec.md); B21c (the ceiling, 020); [B23b](B23b/spec.md) after B26a's perf; [B23c](B23c/spec.md).
-- **Alongside, own session:** [B23d](B23d/spec.md) — the claim's typed name, a worktree: 0017 on `prize_claims`, no
-  perf path; shares only the contract chain (0.13.15/16 in merge order) with B21a and B23e.
-- **Your asks:** Parked lines for B20, B23 and B26 (split, like B19's); B26a's `make perf AB=cf43158` then B20a's
-  `AB=363ad2a`, AC power, alone, between gates (B21a's own A/B and B23b wait).
-- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..87f2b41`, B16's, B16/B16c/B16a/B18a/B19a/
-  B26a/B20a perf, a full `make verify` (B20a's re-measure with it), rule 11; staging: B19a's and B26a's deploys;
-  pilot: B18 A/B, B21 knee; launch: handles; B12.
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.13 (0.13.11 with F37, 0.13.13 with F14, told 28 Nov
-  2026); V5 → B21's deploy; V14 → B26b, B25; AfroMessage sender ID → B16b; 021 → B22; 022 → B23c.
+- **In flight:** B21a — players-only room, own worktree (`task/B21a`, plan approved; 0.13.15 after B23e, perf).
+  [B27b](B27b/spec.md) is merged (`38af5f5`): `make dev` migrates, `make seed-drop`.
+- **Next:** [B23d](B23d/spec.md) — the claim's typed name: 0017 on `prize_claims`, `Claim`'s four fields, the
+  redaction key (M, ~2 h + gates, assumed), in the slot B27b freed. Ready; no bid path or engine.
+- **Then:** B21b (bid log for players, `paused` 005) after B21a; [B20b](B20b/spec.md) (the next migration, perf;
+  unblocks B22); [B20c](B20c/spec.md); B21c (020); [B23b](B23b/spec.md) after B26a's perf; [B23c](B23c/spec.md).
+- **Alongside, own session:** B23d beside B21a: it shares only the contract chain with B21a (0.13.16 after it).
+- **Your asks:** `.env`'s `SHARE_URL_TEMPLATE` → `https://localhost:3000/d/{code}`, or delete the line (the old http
+  one breaks the share url's `^https://` in dev); B26a's `make perf AB=cf43158`, then B20a's `AB=363ad2a`, alone;
+  B27b's by-hand `make dev` on an older and on an empty dev database, then `make seed-drop` (two codes)
+  (criterion 1).
+- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..2a0e1bf`, B16's, B16/B16c/B16a/B18a/B19a/
+  B26a/B20a perf, a full `make verify`, rule 11; staging: B19a/B23e/B26a deploys; pilot: B18 A/B, B21 knee, share
+  previews; launch: handles; B12.
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.14 (0.13.11 with F37, 0.13.13 with F14; 0.13.14 told 28
+  Nov 2026); V5 → B21's deploy; V14 → B26b, B25; AfroMessage sender ID → B16b; 021 → B22; 022 → B23c.
 
 ## Parked
 

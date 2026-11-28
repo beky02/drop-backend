@@ -278,7 +278,7 @@ async def test_share_url_and_locale_text(api: ApiRig, locale: str, expected_bits
     resp = await api.client.get(f"/v1/drops/{drop}/share", headers=api.bearer(session))
     assert resp.status_code == 200, resp.text
     code = (await api.client.get(f"/v1/drops/{drop}")).json()["code"]
-    assert resp.json()["url"] == f"http://localhost:3000/drop?code={code}"  # B19a: links use the code
+    assert resp.json()["url"] == f"https://localhost:3000/d/{code}"  # B23e: the share page (B19a: the code)
     for bit in expected_bits:
         assert bit in resp.json()["text"]
 

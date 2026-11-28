@@ -93,6 +93,14 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   1–2, NIT 1; all of contract-keeper's); no reviewer re-read it. `make check` and the changed slow files green on
   `9f9cacf`, `make check` 3,481 passed on the merged tree; merged `87f2b41`; `make gate` and perf owed (§3). No
   BLOCKER or MAJOR open. Left: concurrency MINORs 4–5 (§3), money MINOR 3 (§4 B09f)
+- [ ] **B23e** — reviews: contract-keeper on `719add2` (read to `e8f8f7a`) 0 BLOCKER, 2 MAJOR, 5 MINOR, 8 NIT;
+  security-privacy on `e8f8f7a` 0, 0, 2 MINOR, 7 NIT; ledger-money and concurrency-clock not run (no money, lock or
+  clock). Fixes `e8f8f7a` (contract MAJORs 1–2, MINORs 1–5, NITs 1–5 and 7) and `b7604d9` (security MINORs 1–2, NITs
+  1–3 and 5); no reviewer re-read them. On `b7604d9`: `make check` 3,556 passed; `test_share_page.py`,
+  `test_b23e_responses_match_contract.py` and `tests/ingress` 165 passed, the ingress PII scan clean; merged
+  `2a0e1bf`, `make check` 3,556 passed there; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: contract NIT 6
+  (§4, no task yet); security NIT 6 (§4 B12b), NIT 7 (§3, the share previews row), NIT 4 (kept: nothing fetches the
+  page cross-origin, and the CORS middleware adds `Vary: Origin` where it answers an allowed origin)
 
 ## 2. Waiting on someone outside this repo
 
@@ -177,15 +185,32 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   422s. Filter only against a 0.13.12 server (deploy: server first). F34's `q` question is answered as built (its PM
   was told the matching and the mock notes by B24's session, 28 Nov 2026). Told by /pm, 28 Nov 2026 — B24 report
   §7, CHANGELOG 0.13.12 (contract-keeper MAJOR 1) — before V10's Transactions screen reads the fields
-- [ ] drop-frontend syncs contract 0.13.13 (B20a, merged `87f2b41`; B23e's share page takes 0.13.14): the marks table
+- [ ] drop-frontend syncs contract 0.13.13 (B20a, merged `87f2b41`; B23e's share page is 0.13.14, the row below): the marks table
   loses `joinOpen`, the three `maxBids` and four pending marks (B20b's and B20c's stay); mocks: `joinOpen` on every
   `DropSummary`, `maxBids` on `MyDropState`, `snapshot` and `you`; the join mock open while LIVE before
   `deadlineAt`, FLAG_OFF first, ALREADY_JOINED before any 409, the live 503 with `Retry-After`, WS `registered`
   while LIVE; admin: `registeredCount` can grow while LIVE. Told by /pm, 28 Nov 2026 — B20a report §7, CHANGELOG
   0.13.13 — with F14, before it ships (019, V4)
+- [ ] drop-frontend syncs contract 0.13.14 (B23e, merged `2a0e1bf`; B21a's room takes 0.13.15): the generated marks
+  table loses B23e's two entries (`GET /drops/{dropId}/share 200`, `Config.links.shareHost`);
+  `packages/api/src/mocks/contract.test.ts`' user-facing filter leaves out the `share` tag (or `/share/`), so its
+  count stays 41, and `GET /share/{code}` gets no mock handler (its 404 is HTML); the share mock's `url` becomes
+  `https://drop.test/d/<code>` (it already matches `^https://`); links are still built as
+  `https://<config.links.shareHost>/d/<code>` (F31). Request 013 is in-contract (its front matter says so, 0.13.14).
+  Told by /pm, 28 Nov 2026 — B23e report §7.3, CHANGELOG 0.13.14 — at its next contract sync, before V6's share
+  sheet relies on the page (assumed: the report names no point)
 
 ## 3. Owed runs and the owner's reviews
 
+- [ ] B27b (merged `38af5f5`): `make gate` owed at the owner's word (DRY=1: 20 slow tests in 3 files), base
+  `4d0c940` (`make gate DIFF=4d0c940..38af5f5`). Ran instead: `make check` 3,585 passed, `test_b27b_dev_data.py`
+  12 passed. Also owed to the owner, by hand: `make dev` on an older dev database and on an empty one (`docker
+  compose down -v` in drop-backend only, never a Docker prune); both come up at head and `GET
+  /v1/drops?status=upcoming` answers 200; then `make seed-drop` prints two codes — B27b report, criterion 1 —
+  before drop-frontend's next smoke on a fresh database. Partly done (28 Nov 2026): drop-frontend's PM restarted
+  `make dev` on the owner's existing dev database with B27b's `tools/dev.sh`, the API answered 200 on
+  `/v1/config`, and `make seed-drop` printed DR-CG2SX (SCHEDULED, +5 min) and DR-M0D7H (LIVE). Left: the empty
+  database case
 Gates that were skipped or dropped at the owner's word. Each one is owed before the point it names.
 
 - [ ] B09l: `make perf AB=main` (not run, on battery, 25 Nov 2026), with B09c's quiet A/B — before
@@ -221,7 +246,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   none on the bid path, quoted in its report §4); **kept** for B19b (the owner's standing approval, 27 Nov 2026, its
   D4: `app/modules/public_log` only, no perf path, quoted in its report §4); **kept** for B24 (the owner's standing
   approval, 27 Nov 2026, its P8: the ledger's read statement and page dataclass in `app/modules/wallet` only,
-  nothing `debit`, `credit`, `spend` or `lock_wallet` run, quoted in its report §4)
+  nothing `debit`, `credit`, `spend` or `lock_wallet` run, quoted in its report §4); **kept** for B23e (the owner's
+  standing approval, 27 Nov 2026, as /pm merged it, 28 Nov 2026: one re-export of the existing `get_public_by_code`
+  in `app/modules/drops/interface.py` and a docstring in `drops/service.py`, nothing the bid transaction runs; its
+  report §4 says no perf path changed but doesn't quote MAJOR 3)
 - [ ] B13d D2's cost, the owner's to revisit: with `BID_TABLES` widened by review M1 (22 tables), nearly every
   migration on a core table runs every perf test (~15–20 min, `make perf AB=main`, at the owner's yes in chain
   mode); B16's 0014 (`users`) is the first: `make gate DRY=1` selected ~1,854 of 1,899 slow tests and every perf
@@ -239,7 +267,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   run at 75cdc50) — before launch
 - [ ] B12 criterion 3: the owner's review of `docs/runbooks/` — before launch. It takes the deploy notes the rows
   below send there (B18a's 0013, B19a's 0015, B26a's 0016: 0016 refuses while a drop is LIVE or PAUSED, both ways,
-  so apply it between drops, then deploy the server)
+  so apply it between drops, then deploy the server; B23e's share host: its DNS and TLS and the ingress's share
+  server first, then the API's template (the staging row below))
 - [ ] B12: load runs at size, dropped 25 Nov 2026 to save time: S3 (criteria 4b, 4c and D9's audit-lock
   decision), S4 (B12c's batched cancel), S2, K; S1 and S2 need a Linux host for 20,000 viewers — before launch
 - [ ] B12: the owner's call on the 200 bids/s target (one drop tops out near 185 bids/s on the laptop, report
@@ -284,10 +313,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `app/shared/redaction.py` (one alternation, `|q`, in `_QUERY_SECRET`, which `app/shared/logging.py` runs on every
   request's log line) falls inside that A/B when it runs on main after B23a's merge, so it needs no run of its own
   (the gate's perf rule reads changed files, not what a perf path imports). No slowdown expected; not measured
-- [ ] B16d, B19a, B27, B16e, B19b, B23a, B26a, B24 and B20a: `make gate`, **owed at the owner's word** ("We will make
-  any make runs, let move to other processes", relayed by /pm, 27 Nov 2026; for B20a, 27 and 28 Nov 2026): all nine
-  merge without it. One run on `main` covers them: `make gate DIFF=12a1bd2..87f2b41` (main before B16d's merge to
-  B20a's merge `87f2b41`; B26a's, B24's and B20a's gates fall inside it; B26a's and B20a's perf are their rows
+- [ ] B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a and B23e: `make gate`, **owed at the owner's word** ("We
+  will make any make runs, let move to other processes", relayed by /pm, 27 Nov 2026; for B20a, 27 and 28 Nov 2026;
+  for B23e, 27 Nov 2026): all ten merge without it. One run on `main` covers them: `make gate DIFF=12a1bd2..2a0e1bf`
+  (main before B16d's merge to B23e's merge `2a0e1bf`; B26a's, B24's, B20a's and B23e's gates fall inside it, and
+  B21a's if it merges before the run (end the range at its merge); B26a's and B20a's perf are their rows
   below). B26a's branch alone:
   113 of 146 slow files, 1,875 of 2,314 slow tests (`make gate DRY=1`): `make gate DIFF=cf43158..f6b45b0` if run on
   its own. B27's `docker-compose.yml` is a fallback file, so the
@@ -297,13 +327,18 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   (`make gate DRY=1` on `7f3ab96`, base `ebcdb1c`): `make gate DIFF=ebcdb1c..b35ab73` if run on its own; B24's branch
   alone: 16 changed paths, 95 of 150 slow files, 1,387 of 2,365 slow tests (`make gate DRY=1` on `5c0c476`, base
   `abe303e`): `make gate DIFF=abe303e..172945e` if run on its own; B20a's branch alone: 142 slow files and 19 perf
-  tests (`make gate DRY=1`): `make gate DIFF=363ad2a..87f2b41` if run on its own), ~30+ min on AC
+  tests (`make gate DRY=1`): `make gate DIFF=363ad2a..87f2b41` if run on its own; B23e's branch alone: 25 changed
+  paths, 88 of 154 slow files, 1,448 of 2,458 slow tests, "perf: no perf path changed" (`make gate DRY=1` on
+  `d42584f`, base `87f2b41`; `bba890a` and `e8f8f7a` then added `tests/integration/test_config_api.py` and
+  `.env.example`, not re-counted): `make gate DIFF=13765a9..2a0e1bf` if run on its own), ~30+ min on AC
   power, alone on the machine (assumed: from `823d7aa` the same run covers B16's gate half above too, its selection
   being inside every slow test). A replayed range runs no perf (`tools/gate.py`): B19a's, B26a's and B20a's perf are
   their rows below; B16d,
-  B27, B16e, B19b, B23a and B24 need none (no perf path, no migration; B23a: `public_log`, `redaction.py`, the
+  B27, B16e, B19b, B23a, B24 and B23e need none (no perf path, no migration; B23a: `public_log`, `redaction.py`, the
   ingress, "perf: no perf path changed", none of B13b MAJOR 3's bid-transaction files; B24: `app/modules/wallet`'s
-  ledger read, `app/core/ledger_labels.py` and the contract tests' `check()`, "perf: no perf path changed"; B13b MAJOR
+  ledger read, `app/core/ledger_labels.py` and the contract tests' `check()`, "perf: no perf path changed"; B23e:
+  `public_log`'s share route, `app/shared/config.py`'s template check, one re-export in `drops/interface.py`, the
+  ingress, "perf: no perf path changed", B13b MAJOR 3 kept (its row below); B13b MAJOR
   3 kept for both; B19b's perf base, were one asked for, `AB=820bbeb`). Ran instead: B16d's four new slow files (32 passed), B19a's `test_b19_migration.py` (46)
   and API files (114), B16e's new slow files (49) and the slow tests it touched, B19b's four slow files (60 passed),
   B23a's slow files, 166 passed on the final code (`test_b23a_winners_api.py` 20,
@@ -318,8 +353,12 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   the property test changed); `make check` 3,394 passed on `486945e`; B20a's criteria files (`test_join_live.py`,
   `test_join_api.py`, `test_join_concurrency.py`, `test_join_live_races.py`), 18 more slow files it reaches most and
   the B05/B06/B08/B19a/B24 contract files (report §2) green before and after the review fixes, `make check` 3,481
-  passed on the merged tree — B16d, B19a, B27, B16e, B19b, B23a, B26a, B24 and B20a reports — before the demo at
-  the latest (assumed, as B16's; the reports name no point)
+  passed on the merged tree; B23e's share, drops, B05 and B19a contract files (78; one test fault fixed in
+  `17539e6`), `tests/ingress` 141 of 141 on `d42584f` (one test fault fixed there), seven more files it reaches (63;
+  the one failure, `test_config_api.py:43`, B26a's, fixed in `bba890a`: 9 of 9), and on `b7604d9` the share and
+  B23e contract files with `tests/ingress` 165 passed, `make check` 3,556 passed (and on the merge `2a0e1bf`) —
+  B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a and B23e reports — before the demo at the latest (assumed, as
+  B16's; the reports name no point)
 - [ ] B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -345,17 +384,27 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B27: `make dev` (`tools/dev.sh`) by hand with `TELEBIRR_PRIVATE_KEY_PATH=` in `.env` (criterion 1's last
   clause: the preflight it runs was checked, the script itself not), the owner, once, on their own `.env` — B27
   report "Gates not run" — before drop-frontend's real-backend e2e relies on it (assumed; the report names no point)
-- [ ] B19a, at its first staging deploy: `SHARE_URL_TEMPLATE` from `…/drop?id={drop_id}` to `…/drop?code={code}`
-  (the API refuses to start otherwise), 0015 applied between drops (it refuses, 55006, while one is LIVE or
-  PAUSED), with drop-frontend's 0.13.7 build (§2); in one deploy with B26a, 0015 and 0016 both between drops, then
-  the server (the row below) — into `docs/runbooks/` with the owner's runbook review (B12 criterion 3) — B19a
-  report Follow-ups 3 — before B19a reaches staging
+- [ ] B19a and B23e, at the first staging deploy, in this order: the share host's DNS and TLS; the ingress's share
+  server (`DROP_SHARE_HOST`, `DROP_SHARE_READS_RATE` / `_BURST`, `drop/tls_share.conf`:
+  `infra/deploy/nginx/README.md`); then the API with `SHARE_URL_TEMPLATE=https://<share host>/d/{code}` (from
+  `…/drop?id={drop_id}`; since 0.13.14 staging and production refuse any other template, B19a's
+  `…/drop?code={code}` included; a link shared before the API step gets a `no-store` problem+json 404). 0015
+  applied between drops (it refuses, 55006, while one is LIVE or PAUSED), with drop-frontend's 0.13.7 build (§2);
+  in one deploy with B26a, 0015 and 0016 both between drops, then the server (the row below) — into
+  `docs/runbooks/` with the owner's runbook review (B12 criterion 3) — B19a report Follow-ups 3, B23e report §7.2,
+  CHANGELOG 0.13.14's deploy order — before B19a reaches staging
 - [ ] B26a, at its first staging deploy: 0016 refuses while a drop is LIVE or PAUSED, both ways (up and down), so
   apply it between drops, then deploy the server; no mixed server versions while a drop runs; never roll the server
   back below 0.13.11 while a drop past its own old stop (`startedAt + pausedTotalMs + maxDurationS`) is LIVE or
   PAUSED (cancel it first; the downgrade refuses over such a drop); into `docs/runbooks/` with the owner's runbook
   review (B12 criterion 3) — CHANGELOG 0.13.11's deploy order, concurrency-clock MINORs 1–3 — before B26a reaches
   staging
+- [ ] B23e: the share previews checked by hand on staging, with the page's copy (plan D5's draft: by state,
+  English, O8): WhatsApp, Telegram and Facebook Messenger each show the tags, the 720 px WebP image and the copy,
+  and a tap opens the app. The preview-agent list (`app/modules/public_log/share_page.py`) is an assumption until
+  then; Pinterest and Snapchat are left out on purpose (their in-app browsers carry those names), so their
+  previews are generic (security-privacy NIT 7) — B23e report §7.1, plan §8 — at M6's copy review (TDD M6), after
+  the B19a and B23e staging row above; before the pilot (assumed: the report names no milestone)
 - [ ] The owner's call on impersonation and handle reuse: reserved names (`DROP_Support`, `Telebirr`, `Admin`,
   `Official`) refused at sign-up and rename, apart from O13's blocked words (empty for the demo, B16c D1), and
   look-alike handles (`SeIam_42` beside `Selam_42`: a skeleton column and index, a migration) — B16c
@@ -391,10 +440,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] Outside dev and test the phone login is served only with a real SMS provider (`otp_login_served`, the owner,
   26 Nov 2026): a staging or hosted phone demo waits for B16b (support's revoke, ADR-018 Consequences, is built:
   B16d; B16c is done) — B16 security-privacy MAJOR 2 — B16b's spec names it under Blocks
-- [ ] The public ingress allowlist (`infra/deploy/nginx/templates/drop-public.conf.template`, deny by default)
-  lists none of the phone login's paths: `/v1/auth/otp/*`, `/v1/auth/logout`, `/v1/auth/signup`, `/v1/handles/*`
-  (`/v1/me/handle` is under `/v1/me/`), with its ingress tests — B16c security-privacy MINOR 3, plan §8 — before
-  any hosted phone login (B16b)
 
 ### tools/selection.py (no task yet: the next task that changes it)
 
@@ -481,11 +526,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   0016; 0017 goes to whichever of B23d and B20b merges first (never edit 0011) — the lead, at B23a's close —
   at B23d's scope
 
-### B23e
-
-- [ ] 013: the https share page — plan Appendix B
-- [ ] `Config.links.shareHost`'s `x-pending` removed when the share page is served — B18 contract-keeper
-
 ### B25
 
 - [ ] The two-admin postpone (the owner, 25 Nov 2026): 202 + `approvalId`, `AdminApproval.action` `postpone` with
@@ -549,6 +589,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   close or suspend; its test asserts `GET /winners` too — B19b security-privacy MINOR 2 (pre-existing; B19b adds one
   more place it shows), report Follow-ups 2; B23a report Follow-ups 3 — before the pilot (assumed), and before any
   code writes those statuses
+- [ ] The share host's per-address zone (`DROP_SHARE_READS_RATE` / `_BURST`) counts people's 302s too, so a viral
+  link behind one carrier-NAT address shares one bucket with the crawlers. Tune it with a load scenario for a
+  shared link's rush, or limit only preview User-Agents at the edge (a second copy of `share_page.py`'s list) —
+  B23e security-privacy NIT 6 (left; the nginx README says keep it generous) — B12b's rate-limit work, before the
+  share host takes real traffic (assumed)
 
 ### B12c
 
@@ -616,7 +661,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `tools/board.py:211` counts any `report.md`. B16's said "DRAFT" and its Gates "(filled in" before its gate (26 Nov
   2026); B16c's did too before its gate (Status `GATE_STATUS`, Gates `GATES`, 27 Nov 2026). A report whose Status
   says DRAFT or whose Gates section is still a placeholder counts as in progress — B13d's close, B13e report
-  Follow-ups 5 (/pm) — `tools/board.py`, with the next task that changes it
+  Follow-ups 5 (/pm) — `tools/board.py`, with the next task that changes it; run from a worktree, `make board`
+  prints 'drop-frontend not found (set DROP_FRONTEND_DIR)', so it misses the contract requests there (assumed: it
+  looks beside the working tree, not beside the main checkout that `git rev-parse --git-common-dir` names) — B23e's
+  close
 - [ ] Seal the sign-up token's number: AES-GCM with a key derived from the token (HKDF, no new secret), a `bytea`
   column on `signup_tokens` (a new migration), so the table holds no plain number while a token lives (≤ 15 min,
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
@@ -659,3 +707,15 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] The spend test's entry fee is set by `tests/_bidders.register` on both sides (the invariant `entry_fee_link`
   covers the real join); optionally add a case through the join route — B19b ledger-money NIT 2 (left), report
   Follow-ups 4 — the next task that changes `test_b19b_results_api.py`
+- [ ] `GET|HEAD /share/{code}`'s `Vary`, `Content-Security-Policy` and `Cache-Control` are described in prose, not
+  declared as response `headers` — B23e contract-keeper NIT 6 (left, optional) — the next task that changes
+  `/share/{code}` in the contract
+- [ ] Dev and test accept an http `SHARE_URL_TEMPLATE` (B23e D3, contract-keeper MAJOR 2): a `.env` copied before
+  0.13.14 keeps `http://localhost:3000/drop?code={code}`, so `make dev`'s share links skip the share page and
+  `/drops/{id}/share`'s `url` breaks the contract's `^https://` in dev. Refuse http in dev too once every
+  developer's `.env` is known to be updated (the tests aren't affected: `tests/_api.py` builds
+  `Settings(_env_file=None)`) — B23e report §7.4 — the next task that changes `share_url_template_for` or the
+  template's check
+- [ ] The share page in Amharic (and Afaan Oromo): the copy, and a rule for choosing it, since a crawler sends no
+  user locale (O8: English by default) — B23e report §7.5 — the owner's call at M6's copy review (the §3 previews
+  row)

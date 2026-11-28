@@ -18,6 +18,18 @@ make dev        # postgres, redis, telebirr-mock, sms-sink + api :8000, gateway 
 Before Docker starts it checks that the settings load and every `*_KEY_PATH` names a readable file
 (`tools/dev_preflight.py`); a failure names the variable and the fix (`make keys`). A local Postgres already on
 5432? Set `POSTGRES_HOST_PORT=5433` in `.env` and the same port in its four database URLs.
+Once the containers are up it migrates the dev database to head (`tools/dev_migrate.py`, as `make migrate`), so
+an empty or older database needs no extra step. A database at a revision this checkout doesn't have (another
+branch's migration) stops `make dev` before the processes, with the revision named.
+
+```bash
+make seed-drop              # a SCHEDULED drop starting in 5 min and a LIVE one (runs make seed first)
+make seed-drop MINUTES=15   # the SCHEDULED one starts 15 min from now (at least 1)
+```
+
+`make seed` is idempotent and times its drops from its first run; `make seed-drop` adds two fresh drops on every
+call, on the seed phone, and prints their codes, ids, start and deadline. Both are dev/test only (`DROP_ENV` and
+the database's `deployment` row) and switch `PAID_BIDDING_ENABLED` on first.
 
 ## Gates
 ```bash

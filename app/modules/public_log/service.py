@@ -30,7 +30,9 @@ from app.core.hashchain import ChainRow, daily_root, iso_ms, verify_chain
 from app.core.limits import addis_date
 from app.core.money import Santim
 from app.core.reports import addis_day_bounds
-from app.modules.public_log import repo
+from app.modules.drops.interface import get_public_by_code
+from app.modules.public_log import repo, share_page
+from app.modules.public_log.share_page import SharedDrop
 from app.modules.users.interface import public_identities
 from app.modules.wallet.interface import drop_refunds
 from app.shared.db import db_now_ms, sqlstate_of, tx
@@ -365,6 +367,27 @@ async def winners(
         "items": items,
         "nextCursor": None if last is None else encode_winners_cursor(last.closed_at, last.id),
     }
+
+
+# ------------------------------------------------------------------ B23e: the share page's drop
+async def shared_drop(conn: AsyncConnection, code: str) -> SharedDrop | None:
+    """The drop a crawler's share page shows (`code` canonical: `core.drop_codes.parse`), read through
+    `drops.interface` (a published drop with an image; a DRAFT looks like an unknown code), or None."""
+    try:
+        view = await get_public_by_code(conn, code)
+    except ProblemError as exc:
+        if exc.code is not ErrorCode.NOT_FOUND:
+            raise
+        return None
+    return share_page.shared_drop(
+        code=view.code,
+        status=view.status,
+        start_at=view.start_at,
+        entry_fee_santim=view.entry_fee_santim,
+        product_name=view.product.name,
+        images=view.product.images,
+        image_medium=view.product.image_medium,
+    )
 
 
 # ------------------------------------------------------------------ the daily root, as published
