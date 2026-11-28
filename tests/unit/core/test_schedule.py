@@ -11,7 +11,8 @@ from app.core.schedule import (
     MAX_PHASES,
     MIN_RESET_S,
     PHASE_KINDS,
-    registration_open,
+    join_exclusive,
+    join_open,
     validate_phase_kinds,
     validate_phases,
     validate_schedule,
@@ -117,17 +118,45 @@ def test_validate_schedule(opens: int, start: int, expected: str) -> None:
     assert validate_schedule(opens, start, NOW) == expected
 
 
+DEADLINE = NOW + 2 * HOUR
+
+
 @pytest.mark.parametrize(
-    ("opens", "start", "now", "expected"),
+    ("status", "opens", "deadline", "now", "expected"),
     [
-        (NOW, NOW + HOUR, NOW, True),  # opens exactly now: open
-        (NOW, NOW + HOUR, NOW - 1, False),  # 1 ms before it opens
-        (NOW, NOW + HOUR, NOW + HOUR - 1, True),  # last ms before the start
-        (NOW, NOW + HOUR, NOW + HOUR, False),  # at the start: closed (PRD §1.1 "closes at start")
+        ("SCHEDULED", NOW, None, NOW, True),  # opens exactly now: open
+        ("SCHEDULED", NOW, None, NOW - 1, False),  # 1 ms before it opens
+        ("SCHEDULED", NOW, None, NOW + HOUR, True),  # B20a: past the start, until the engine starts it
+        ("LIVE", NOW, DEADLINE, DEADLINE - 1, True),  # the last ms before 0:00 (ADR-019, O3)
+        ("LIVE", NOW, DEADLINE, DEADLINE, False),  # at 0:00: closed, as a bid would be TOO_LATE (O31)
+        ("LIVE", NOW, DEADLINE, DEADLINE + 50, False),  # past it, the closer not run yet
+        ("LIVE", NOW, None, NOW, False),  # a LIVE row without a deadline is broken: never open
+        ("PAUSED", NOW, DEADLINE, NOW, False),  # closed while paused (O3)
+        ("POSTPONED", NOW, None, NOW, False),  # the old status (B25 keeps a postponed drop SCHEDULED)
+        ("CANCELLED", NOW, None, NOW, False),
+        ("AWARDED", NOW, DEADLINE, NOW, False),
+        ("NO_WINNER", NOW, DEADLINE, NOW, False),
+        ("DRAFT", NOW, None, NOW, False),
     ],
 )
-def test_registration_open(opens: int, start: int, now: int, expected: bool) -> None:
-    assert registration_open(opens, start, now) is expected
+def test_join_open(status: str, opens: int, deadline: int | None, now: int, expected: bool) -> None:
+    assert join_open(status, opens, deadline, now) is expected
+
+
+@pytest.mark.parametrize(
+    ("status", "start", "now", "expected"),
+    [
+        ("SCHEDULED", NOW + HOUR, NOW, False),  # before the start time: FOR SHARE (B05)
+        ("SCHEDULED", NOW + HOUR, NOW + HOUR - 1, False),
+        ("SCHEDULED", NOW + HOUR, NOW + HOUR, True),  # from the start time: FOR UPDATE (B20a D1)
+        ("SCHEDULED", NOW, NOW + HOUR, True),  # past it, the engine not there yet
+        ("LIVE", NOW + HOUR, NOW, True),  # LIVE: always exclusive
+        ("PAUSED", NOW, NOW + HOUR, False),  # never locked: the join is closed
+        ("CANCELLED", NOW, NOW + HOUR, False),
+    ],
+)
+def test_join_exclusive(status: str, start: int, now: int, expected: bool) -> None:
+    assert join_exclusive(status, start, now) is expected
 
 
 @pytest.mark.parametrize("bad", [1.0, "1", True, None])
@@ -135,8 +164,18 @@ def test_schedule_times_must_be_ints(bad: object) -> None:
     for args in ((bad, NOW + HOUR, NOW), (NOW, bad, NOW), (NOW, NOW + HOUR, bad)):
         with pytest.raises(TypeError):
             validate_schedule(*args)
+    for pair in ((bad, NOW), (NOW, bad)):
         with pytest.raises(TypeError):
-            registration_open(*args)
+            join_exclusive("SCHEDULED", *pair)
+    for args in ((bad, DEADLINE, NOW), (NOW, DEADLINE, bad)):
+        with pytest.raises(TypeError):
+            join_open("LIVE", *args)
+
+
+@pytest.mark.parametrize("bad", [1.0, "1", True])
+def test_join_open_deadline_must_be_an_int_or_none(bad: object) -> None:
+    with pytest.raises(TypeError):
+        join_open("LIVE", NOW, bad, NOW)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------- B18: no safety stop, phase kinds

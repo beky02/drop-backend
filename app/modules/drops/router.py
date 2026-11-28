@@ -24,7 +24,7 @@ from app.modules.drops.service import DropView
 from app.modules.registrations.interface import counts, registered_among
 from app.modules.users.interface import handles_of, locale_of
 from app.shared.config import settings_of
-from app.shared.db import engine_of, snapshot
+from app.shared.db import db_now_ms, engine_of, snapshot
 from app.shared.json_body import JsonRoute
 from app.shared.schemas import DropIdPath
 
@@ -44,8 +44,9 @@ async def list_drops(
         registered = await counts(conn, ids)
         mine = None if user is None else await registered_among(conn, user.user_id, ids)
         winners = await handles_of(conn, (v.winner_user_id for v in views))
+        now = await db_now_ms(conn)  # B20a: `joinOpen` on the database clock
     items = [
-        to_json(summary_out(v, registered[v.id], winners, None if mine is None else v.id in mine))
+        to_json(summary_out(v, registered[v.id], winners, None if mine is None else v.id in mine, now=now))
         for v in views
     ]
     return JSONResponse({"items": items, "nextCursor": next_cursor})
@@ -55,7 +56,8 @@ async def _detail(conn: AsyncConnection, view: DropView, user: CurrentUser | Non
     registered = (await counts(conn, [view.id]))[view.id]
     mine = None if user is None else view.id in await registered_among(conn, user.user_id, [view.id])
     winners = await handles_of(conn, [view.winner_user_id])
-    return JSONResponse(to_json(detail_out(view, registered, winners, mine)))
+    now = await db_now_ms(conn)  # B20a: `joinOpen` on the database clock
+    return JSONResponse(to_json(detail_out(view, registered, winners, mine, now=now)))
 
 
 @router.get("/drops/by-code/{code}", response_model=DropDetailOut)

@@ -1,4 +1,4 @@
-"""Contract schemas `JoinResult` and `MyDropState` (openapi 0.3.0)."""
+"""Contract schemas `JoinResult` and `MyDropState` (openapi 0.3.0; `maxBids`: B20a)."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ class MyDropStateOut(ApiModel):
     next_bid_number: int | None
     next_fee_santim: int | None
     is_leader: bool
+    max_bids: int
 
     @classmethod
     def of(cls, state: MyState) -> MyDropStateOut:
@@ -34,4 +35,5 @@ class MyDropStateOut(ApiModel):
             next_bid_number=state.next_bid_number,
             next_fee_santim=state.next_fee_santim,
             is_leader=state.is_leader,
+            max_bids=state.max_bids,
         )

@@ -117,8 +117,9 @@ async def create_drop(
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)
-        view = await create_draft(conn, body.spec(), await db_now_ms(conn))
-        out = to_json(detail_out(view, 0, {}))
+        now = await db_now_ms(conn)
+        view = await create_draft(conn, body.spec(), now)
+        out = to_json(detail_out(view, 0, {}, now=now))  # a DRAFT: `joinOpen` false
         await store(conn, admin.admin_id, key, req_hash, 201, out, scope="admin")
         await audit_write(
             conn,

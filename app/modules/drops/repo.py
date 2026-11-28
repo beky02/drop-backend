@@ -52,17 +52,24 @@ _LIST: Final = {
 }
 _ADMIN_LIST: Final = text(f"SELECT {_COLS}{_FROM}ORDER BY d.start_at DESC, d.id DESC")
 
-# The join/leave lock (TDD §5.5): FOR SHARE conflicts with the engine's FOR UPDATE at start, so a join either
-# commits before the drop goes LIVE or sees it LIVE. Many joins share it at once.
-_LOCK_SHARE: Final = text(
-    "SELECT id, status, registration_opens_at, start_at, entry_fee_santim, last_seq "
-    "FROM drops WHERE id = :id FOR SHARE"
+# The join/leave lock (TDD §5.5). Before the start time, FOR SHARE: many joins share it at once, and it
+# conflicts with the engine's FOR UPDATE at start, so a join either commits before the drop goes LIVE or sees
+# it LIVE (B16e's rename takes it too). From the start time on (B20a, D1), a join takes FOR UPDATE instead,
+# like a bid: a new FOR SHARE is granted ahead of a waiting FOR UPDATE, so share-locking live joins could keep
+# the bids, the close and the start waiting for as long as they kept coming, where FOR UPDATE requests queue
+# in turn.
+_JOIN_COLS: Final = (
+    "SELECT id, status, registration_opens_at, start_at, entry_fee_santim, last_seq, started_at, deadline_at "
+    "FROM drops WHERE id = :id "
 )
-# Unlocked pre-check for join/leave (no lock, so a burst of late joins never queues on the drop row at the
-# start): status and window with the DB clock in the same statement.
+_LOCK_SHARE: Final = text(_JOIN_COLS + "FOR SHARE")
+_LOCK_JOIN_EXCLUSIVE: Final = text(_JOIN_COLS + "FOR UPDATE")
+# Unlocked pre-check for join/leave (no lock, so a burst of joins that are sure to fail never queues on the
+# drop row: at the start before B20a, at 0:00 and while paused since): status, window, deadline and entry fee,
+# with the DB clock in the same statement.
 _PEEK: Final = text(
-    "SELECT status, registration_opens_at, start_at, date_trunc('milliseconds', clock_timestamp()) AS now "
-    "FROM drops WHERE id = :id"
+    "SELECT status, registration_opens_at, start_at, deadline_at, entry_fee_santim, "
+    "date_trunc('milliseconds', clock_timestamp()) AS now FROM drops WHERE id = :id"
 )
 # B09: the drops whose clock is running or frozen (PRD §7.2: no top-ups in the final phase), and product names
 # for wallet history labels.
@@ -119,8 +126,9 @@ async def lock_for_update(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any]
     return (await conn.execute(_LOCK_UPDATE, {"id": drop_id})).first()
 
 
-async def lock_for_share(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
-    return (await conn.execute(_LOCK_SHARE, {"id": drop_id})).first()
+async def lock_for_join(conn: AsyncConnection, drop_id: uuid.UUID, *, exclusive: bool) -> Row[Any] | None:
+    stmt = _LOCK_JOIN_EXCLUSIVE if exclusive else _LOCK_SHARE
+    return (await conn.execute(stmt, {"id": drop_id})).first()
 
 
 async def peek(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:

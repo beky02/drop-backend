@@ -55,6 +55,7 @@ def bidder_you(
         "nextFeeSantim": None if fee is None else int(fee),
         "balanceSantim": int(balance_santim),
         "freeTokens": 0,  # deprecated, always 0 (B18a: paid bids only)
+        "maxBids": len(ladder),  # B20a: the ladder's length
         "isLeader": True,
         "todaySpentSantim": int(today_spent_santim),
         "dailyLimitSantim": int(daily_limit_santim),
@@ -89,6 +90,7 @@ async def you_payload(
         "nextFeeSantim": None if state.next_fee_santim is None else int(state.next_fee_santim),
         "balanceSantim": int(await get_balance(conn, user_id)),
         "freeTokens": 0,  # deprecated, always 0 (B18a: paid bids only)
+        "maxBids": len(ladder),  # B20a: the ladder's length
         "isLeader": leader_user_id == user_id,
         "todaySpentSantim": int(view.today_spent_santim),
         "dailyLimitSantim": int(view.limits.daily),

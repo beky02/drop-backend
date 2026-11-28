@@ -3,7 +3,9 @@
 **auto-approved** (chain mode, started by /pm), except **two owner asks** (§6.1): **D1, the live-join lock**
 (it rewords CLAUDE.md rule 3 and ADR-019, the owner's), and **the long runs** (`make perf AB=cf43158` then
 `make perf AB=main`, ~15–20 min each). Every other plan-gate answer is the recommended one, taken under **the
-owner's standing approval (27 Nov 2026)** and listed in §6.2.
+owner's standing approval (27 Nov 2026)** and listed in §6.2. **The owner answered on 28 Nov 2026: "choose the
+best i do not know"**, so both take the recommended answer: **D1 = (a) with the start time as the switch** (§1.2),
+CLAUDE.md rule 3 and ADR-019 reworded to it; **the long runs are owed** (BACKLOG §3), with B26a's.
 
 Branch `task/B20a` from main `abe303e` (contract 0.13.11, migration head 0016), in its own worktree, alongside
 **B24** (ledger presentation, its own worktree: shared files are `contracts/openapi.yaml`, different sections, and

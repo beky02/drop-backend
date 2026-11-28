@@ -34,7 +34,7 @@ from app.core.hashchain import iso_ms
 from app.core.lifecycle import FUNDING_GATE_LEAD_MS
 from app.core.limits import ADDIS_ABABA
 from app.core.money import Santim, format_etb
-from app.core.schedule import validate_phases, validate_schedule
+from app.core.schedule import join_open, validate_phases, validate_schedule
 from app.modules.drops import repo
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
@@ -101,10 +101,17 @@ class DropView:
         """The winner once the drop is awarded (the last bidder; `awards` rows arrive with B07)."""
         return self.leader_user_id if self.status in WINNER_STATUSES else None
 
+    def join_open(self, now: datetime) -> bool:
+        """`DropSummary.joinOpen` (B20a) at `now`, the DB clock: the join's own rule
+        (`core.schedule.join_open`), which the join decides again under the drop lock."""
+        deadline = None if self.deadline_at is None else to_ms(self.deadline_at)
+        return join_open(self.status, to_ms(self.registration_opens_at), deadline, to_ms(now))
+
 
 @dataclass(frozen=True, slots=True)
 class DropForJoin:
-    """The drop row as the join/leave transaction sees it under `FOR SHARE`."""
+    """The drop row as the join/leave transaction sees it under its lock (`FOR SHARE`, or `FOR UPDATE` from
+    the start time on: B20a)."""
 
     id: uuid.UUID
     status: str
@@ -112,6 +119,8 @@ class DropForJoin:
     start_at: datetime
     entry_fee_santim: Santim
     last_seq: int
+    started_at: datetime | None
+    deadline_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -267,23 +276,36 @@ class JoinWindow:
     status: str
     registration_opens_at: datetime
     start_at: datetime
+    deadline_at: datetime | None
+    entry_fee_santim: Santim
     now: datetime
 
 
 async def peek_registration(conn: AsyncConnection, drop_id: uuid.UUID) -> JoinWindow:
-    """No lock: for cheap rejections before `lock_for_registration` (like TDD §5.2's pre-checks). A closed
-    window never reopens (time only moves forward and a drop never goes back to SCHEDULED: plan D14), so a
-    rejection from this read is final. Only acceptance needs the lock. 404 for a missing or DRAFT drop."""
+    """No lock: for cheap rejections before `lock_for_registration` (like TDD §5.2's pre-checks). A refusal
+    from this read is right when it is made: with the row unchanged a LIVE window only closes as time passes,
+    and only a bid or a resume, both under the drop's `FOR UPDATE`, can move a deadline
+    (`core.schedule.join_open`). Only acceptance needs the lock. 404 for a missing or DRAFT drop."""
     row = await repo.peek(conn, drop_id)
     if row is None or row.status == "DRAFT":
         raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
-    return JoinWindow(row.status, row.registration_opens_at, row.start_at, row.now)
+    return JoinWindow(
+        status=row.status,
+        registration_opens_at=row.registration_opens_at,
+        start_at=row.start_at,
+        deadline_at=row.deadline_at,
+        entry_fee_santim=Santim(int(row.entry_fee_santim)),
+        now=row.now,
+    )
 
 
-async def lock_for_registration(conn: AsyncConnection, drop_id: uuid.UUID) -> DropForJoin:
-    """`FOR SHARE` on the drop (TDD §5.5), or 404 `NOT_FOUND` for a missing or DRAFT drop. Read the DB clock
-    **after** this returns."""
-    row = await repo.lock_for_share(conn, drop_id)
+async def lock_for_registration(
+    conn: AsyncConnection, drop_id: uuid.UUID, *, exclusive: bool = False
+) -> DropForJoin:
+    """The drop's join lock (TDD §5.5), or 404 `NOT_FOUND` for a missing or DRAFT drop: `FOR SHARE`, or with
+    `exclusive` (a join from the start time on, `core.schedule.join_exclusive`; B20a, D1) `FOR UPDATE`, which
+    queues in turn with the bids, the close and the start. Read the DB clock **after** this returns."""
+    row = await repo.lock_for_join(conn, drop_id, exclusive=exclusive)
     if row is None or row.status == "DRAFT":
         raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
     return DropForJoin(
@@ -293,6 +315,8 @@ async def lock_for_registration(conn: AsyncConnection, drop_id: uuid.UUID) -> Dr
         start_at=row.start_at,
         entry_fee_santim=Santim(int(row.entry_fee_santim)),
         last_seq=int(row.last_seq),
+        started_at=row.started_at,
+        deadline_at=row.deadline_at,
     )
 
 

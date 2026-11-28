@@ -1,5 +1,5 @@
 """Contract schemas `DropSummary`, `DropDetail`, `Product`, `Phase` and the share body (openapi 0.3.0; B19a's
-code and catalogue fields, 0.13.7).
+code and catalogue fields, 0.13.7; B20a's `joinOpen`).
 
 `to_json` drops the members the contract makes optional and non-nullable when there is no value:
 `isRegistered` (only with a valid token), `product.deliveryTerms`, and (B19a) `product.imageSmall` /
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 from app.modules.drops.service import DropView
@@ -47,6 +48,7 @@ class DropSummaryOut(ApiModel):
     status: str
     start_at: UtcMs
     registration_opens_at: UtcMs
+    join_open: bool
     deadline_at: UtcMs | None
     product: ProductSummaryOut
     entry_fee_santim: int
@@ -84,7 +86,11 @@ def _image(view: DropView) -> str:
 
 
 def _summary_fields(
-    view: DropView, registered_count: int, winner_handles: Mapping[uuid.UUID, str], is_registered: bool | None
+    view: DropView,
+    registered_count: int,
+    winner_handles: Mapping[uuid.UUID, str],
+    is_registered: bool | None,
+    now: datetime,
 ) -> dict[str, Any]:
     winner = view.winner_user_id
     return {
@@ -93,6 +99,7 @@ def _summary_fields(
         "status": view.status,
         "start_at": view.start_at,
         "registration_opens_at": view.registration_opens_at,
+        "join_open": view.join_open(now),
         "deadline_at": view.deadline_at,
         "entry_fee_santim": view.entry_fee_santim,
         "registered_count": registered_count,
@@ -107,9 +114,12 @@ def summary_out(
     registered_count: int,
     winner_handles: Mapping[uuid.UUID, str],
     is_registered: bool | None = None,
+    *,
+    now: datetime,
 ) -> DropSummaryOut:
+    """`now` is the DB clock (`joinOpen`)."""
     return DropSummaryOut(
-        **_summary_fields(view, registered_count, winner_handles, is_registered),
+        **_summary_fields(view, registered_count, winner_handles, is_registered, now),
         product=ProductSummaryOut(
             name=view.product.name,
             image=_image(view),
@@ -126,7 +136,10 @@ def detail_out(
     registered_count: int,
     winner_handles: Mapping[uuid.UUID, str],
     is_registered: bool | None = None,
+    *,
+    now: datetime,
 ) -> DropDetailOut:
+    """`now` is the DB clock (`joinOpen`)."""
     p = view.product
     product = ProductOut(
         id=p.id,
@@ -145,7 +158,7 @@ def detail_out(
         delivery_terms=p.delivery_terms,
     )
     return DropDetailOut(
-        **_summary_fields(view, registered_count, winner_handles, is_registered),
+        **_summary_fields(view, registered_count, winner_handles, is_registered, now),
         product=product,
         ladder_santim=list(view.ladder),
         phases=[PhaseOut(from_s=ph.from_s, reset_s=ph.reset_s) for ph in view.phases],

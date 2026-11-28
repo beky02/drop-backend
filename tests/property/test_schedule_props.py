@@ -13,7 +13,14 @@ from app.core.clock import (
     require_phases,
     start_deadline,
 )
-from app.core.schedule import MAX_DURATION_S, MAX_PHASES, MIN_RESET_S, validate_phases
+from app.core.schedule import (
+    MAX_DURATION_S,
+    MAX_PHASES,
+    MIN_RESET_S,
+    join_exclusive,
+    join_open,
+    validate_phases,
+)
 from tests.property._settings import PROPERTY
 from tests.property._strategies import any_phases, step_down_phases, valid_phases
 
@@ -96,3 +103,43 @@ def test_no_safety_stop_is_the_same_rules_without_it(phases: tuple[Phase, ...], 
         assert without == with_stop
     if without == ("OK", None):
         assert with_stop == ("OK", None) or with_stop[0] in SAFETY_STOP_RULES
+
+
+# ---------------------------------------------------------------- B20a: the join window
+_STATUSES = st.sampled_from(
+    ["DRAFT", "SCHEDULED", "POSTPONED", "LIVE", "PAUSED", "AWARDED", "NO_WINNER", "CANCELLED"]
+)
+_MS = st.integers(0, 10**13)
+
+
+@PROPERTY
+@given(_STATUSES, _MS, st.none() | _MS, _MS, st.integers(0, 10**9))
+def test_a_closed_window_stays_closed_while_nothing_changes(
+    status: str, opens: int, deadline: int | None, now: int, later: int
+) -> None:
+    """With the row unchanged, time only closes a LIVE window and only opens a SCHEDULED one: so a LIVE join
+    refused by the unlocked peek is right to be refused (only a bid or a resume, under the lock, moves the
+    deadline), and a SCHEDULED one accepted by it can only be closed by a status change."""
+    before, after = join_open(status, opens, deadline, now), join_open(status, opens, deadline, now + later)
+    if status == "LIVE":
+        assert after <= before
+    if status == "SCHEDULED":
+        assert after >= before
+    if status not in ("SCHEDULED", "LIVE"):
+        assert not before and not after
+
+
+@PROPERTY
+@given(_MS, _MS, _MS)
+def test_live_open_is_the_bid_window(opens: int, deadline: int, now: int) -> None:
+    """A LIVE join is open exactly when a bid at the same `now` would not be TOO_LATE (`now < deadline`)."""
+    assert join_open("LIVE", opens, deadline, now) is (now < deadline)
+
+
+@PROPERTY
+@given(_STATUSES, _MS, _MS, st.integers(0, 10**9))
+def test_exclusive_once_never_shared_again(status: str, start: int, now: int, later: int) -> None:
+    """For a given status the lock mode only goes from shared to exclusive as time passes, and a LIVE drop is
+    always locked exclusively."""
+    assert join_exclusive(status, start, now) <= join_exclusive(status, start, now + later)
+    assert join_exclusive("LIVE", start, now)
