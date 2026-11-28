@@ -1990,6 +1990,12 @@ paths:
         "503": { $ref: "#/components/responses/Busy" }
 
   /share/{code}:
+    parameters:
+      - name: code
+        in: path
+        required: true
+        description: Any string; one that isn't a code is 404 (the server reads at most 12 characters as one)
+        schema: { type: string }
     get:
       tags: [public]
       summary: The share page (B23e), opened as https://<links.shareHost>/d/<code>
@@ -2009,15 +2015,9 @@ paths:
         `GET /drops/by-code/{code}` reads it; anything else is 404, also without a database read. Through the share
         host, 200 and 302 are `Cache-Control: public, max-age=60` (the ingress's: each answer is the same for
         everyone of its kind) and anything else `no-store`. Every answer carries `Vary: User-Agent` and a
-        `Content-Security-Policy` that allows nothing to load or run. Crawler reads share a per-process cap: over it,
-        503 at once.
+        `Content-Security-Policy` that allows nothing to load or run. HEAD answers as GET, without the body
+        (`HEAD /share/{code}`). Crawler reads share a per-process cap: over it, 503 at once.
       security: []
-      parameters:
-        - name: code
-          in: path
-          required: true
-          description: Any string; one that isn't a code is 404 (the server reads at most 12 characters as one)
-          schema: { type: string }
       responses:
         "200":
           description: The preview page (link-preview crawlers only)
@@ -2040,6 +2040,22 @@ paths:
           content:
             text/html:
               schema: { type: string }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
+    head:
+      tags: [public]
+      summary: The share page's answer without its body (some link unfurlers ask with HEAD first)
+      description: As `GET /share/{code}`, the same status and headers, with no body.
+      security: []
+      responses:
+        "200": { description: As GET's 200 (a link-preview crawler) }
+        "302":
+          description: As GET's 302 (anyone else)
+          headers:
+            Location:
+              description: "`https://<links.webHost>/drop?code=<code>`, the code in its canonical spelling"
+              schema: { type: string, format: uri, pattern: "^https://" }
+        "404": { description: As GET's 404 }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Busy" }
 

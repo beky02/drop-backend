@@ -132,6 +132,16 @@ async def test_a_person_is_sent_to_the_app(api: ApiRig, headers: dict[str, str])
     assert _page(resp).links == [f"{WEB}/drop?code={code}"]
 
 
+async def test_head_is_answered_as_get(api: ApiRig) -> None:
+    """Some link unfurlers ask with HEAD first: the same status and headers, no body."""
+    _, code = await _scheduled(api)
+    person = await api.client.head(f"/v1/share/{code}", headers=PERSON, follow_redirects=False)
+    assert (person.status_code, person.headers["location"]) == (302, f"{WEB}/drop?code={code}")
+    crawler = await api.client.head(f"/v1/share/{code}", headers=CRAWLER)
+    assert crawler.status_code == 200
+    _is_html(crawler)
+
+
 @pytest.mark.parametrize(
     ("spelling", "canonical"),
     [("dr-7k2q9", "DR-7K2Q9"), ("7K2Q9", "DR-7K2Q9"), ("DR7K2Q9", "DR-7K2Q9"), ("dr-7kiqo", "DR-7K1Q0")],

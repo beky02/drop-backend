@@ -1,4 +1,5 @@
-# DROP public ingress (B12, ADR-017): the mini-app's API, the live gateway, telebirr's notify.
+# DROP public ingress (B12, ADR-017): the mini-app's API, the live gateway, telebirr's notify, and (B23e) the
+# share host's page.
 # The nginx image renders this at start (envsubst of the DROP_* variables below; nginx's own $variables are
 # left alone). Each rule has a test in tests/ingress/test_ingress.py; an LB that replaces this one must pass
 # them too (infra/deploy/nginx/README.md).
@@ -9,6 +10,10 @@
 #   DROP_LIVE_SOCKETS_PER_ADDRESS WebSockets per client address at once: generous, carrier NAT shares one
 #   DROP_LOG_READS_RATE           public bid-log reads per client address, e.g. "10r/s"
 #   DROP_LOG_READS_BURST          e.g. "20"
+#   DROP_SHARE_HOST               the share host's name (SHARE_HOST), e.g. "s.drop.et" (B23e)
+#   DROP_SHARE_READS_RATE         share page reads per client address, e.g. "30r/s": crawlers come from few
+#                                 addresses, and carrier NAT puts many people behind one
+#   DROP_SHARE_READS_BURST        e.g. "60"
 
 # The path as the client sent it, cut at the query (a WebSocket ticket travels in it) or a fragment: a refused
 # spelling is logged as it came, not as /_drop/400. $request_id is the X-Request-ID the processes get and log
@@ -87,6 +92,17 @@ server {
     location = /v1/config        { include /etc/nginx/drop/proxy_api.conf; }  # B18: public, cacheable 60 s
     location = /v1/auth/telebirr { include /etc/nginx/drop/proxy_api.conf; }
     location = /v1/auth/refresh  { include /etc/nginx/drop/proxy_api.conf; }
+    # B16, B16c: the phone login (B16c security-privacy MINOR 3, folded into B23e); exact paths only
+    location = /v1/auth/otp/request { include /etc/nginx/drop/proxy_api.conf; }
+    location = /v1/auth/otp/verify  { include /etc/nginx/drop/proxy_api.conf; }
+    location = /v1/auth/signup      { include /etc/nginx/drop/proxy_api.conf; }
+    location = /v1/auth/logout      { include /etc/nginx/drop/proxy_api.conf; }
+    location = /v1/handles/suggest  { include /etc/nginx/drop/proxy_api.conf; }
+    location = /v1/handles/check {  # a typed `?handle=` (logged as path only)
+        # an upstream error line quotes the request, "?handle=…" included: emerg only, as /v1/winners
+        error_log /var/log/nginx/error.log emerg;
+        include /etc/nginx/drop/proxy_api.conf;
+    }
     location = /v1/me            { include /etc/nginx/drop/proxy_api.conf; }
     location /v1/me/             { include /etc/nginx/drop/proxy_api.conf; }
     location = /v1/drops         { include /etc/nginx/drop/proxy_api.conf; }
@@ -121,6 +137,65 @@ server {
     location = /v1/webhooks/telebirr/payment {
         client_max_body_size 8k;  # WEBHOOK_MAX_BODY_BYTES
         include /etc/nginx/drop/telebirr_sources.conf;  # closed until telebirr's addresses are known (Q3b)
+        include /etc/nginx/drop/proxy_api.conf;
+    }
+}
+
+# ------------------------------------------------------------------ B23e: the share host
+# A share link, https://<share host>/d/<code> (contract 0.13.14), is the API's GET /v1/share/<code>; nothing
+# else is served here, and the API host's server above routes neither /d/ nor /v1/share/. The API answers
+# `no-store` (its default for every path it doesn't list); here its 200 (a crawler's preview) and 302 (everyone
+# else, to the app) become cacheable for 60 s: each is the same for everyone of its kind (the API says
+# `Vary: User-Agent`). Anything else stays `no-store`. The query is dropped on the way in (`?fbclid=…`): nothing
+# about the sharer reaches the API. This server is after the API host's, so that one stays the listener's
+# default for any other name.
+map $drop_public_path $drop_share_logged_path {  # B19a's rule: a /d/ path that isn't code-shaped as /d/-
+    default $drop_public_path;
+    "~*^/d/(dr-?)?[0-9a-z]{5}$" $drop_public_path;
+    "~^/d/" /d/-;
+}
+log_format drop_share '$remote_addr [$time_iso8601] "$request_method $drop_share_logged_path" $status '
+                      '$body_bytes_sent $request_time $request_id';
+map $status $drop_share_cache {
+    200 "public, max-age=60";
+    302 "public, max-age=60";
+    default "no-store";
+}
+limit_req_zone $binary_remote_addr zone=drop_share_reads:10m rate=${DROP_SHARE_READS_RATE};
+
+server {
+    listen ${DROP_PUBLIC_LISTEN};
+    server_name ${DROP_SHARE_HOST};
+    server_tokens off;
+    include /etc/nginx/drop/tls_share.conf;
+    include /etc/nginx/drop/headers.conf;
+    include /etc/nginx/drop/real_ip.conf;
+    include /etc/nginx/drop/problems.conf;  # its own answers as problem+json
+    access_log /var/log/nginx/access.log drop_share;
+
+    client_max_body_size 1k;  # reads only
+    merge_slashes off;
+    limit_req_status 429;
+
+    # The API host's refusals (ADR-010, ADR-017): only a path normalising wouldn't change gets through.
+    if ($request_uri ~* "^[^?]*(%2f|%2e|%5c|%00|//|#|/\.\.?(/|\?|$))") {
+        rewrite ^ /_drop/400? last;  # 400 (drop/problems.conf)
+    }
+
+    location / {
+        return 404;
+    }
+    # A code as GET /drops/by-code/{code} reads it (any case, DR- or DR optional): the API reads the look-alikes
+    # and answers 404 for anything that still isn't one.
+    location ~* "^/d/(?<drop_share_code>(dr-?)?[0-9a-z]{5})$" {
+        limit_except GET { deny all; }  # GET and HEAD
+        limit_req zone=drop_share_reads burst=${DROP_SHARE_READS_BURST} nodelay;
+        # an error line quotes the request, its query included (whatever a messenger added): emerg only
+        error_log /var/log/nginx/error.log emerg;
+        rewrite ^ /v1/share/$drop_share_code? break;
+        proxy_hide_header Cache-Control;
+        include /etc/nginx/drop/headers.conf;  # an add_header here replaces the server's
+        add_header Cache-Control $drop_share_cache always;
         include /etc/nginx/drop/proxy_api.conf;
     }
 }

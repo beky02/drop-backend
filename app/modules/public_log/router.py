@@ -151,7 +151,7 @@ def _html(body: str, status: int, **headers: str) -> Response:
     return Response(body, status, headers={**share_page.HEADERS, **headers}, media_type=share_page.MEDIA_TYPE)
 
 
-@router.get("/share/{code}", tags=["public"], response_class=Response)
+@router.api_route("/share/{code}", methods=["GET", "HEAD"], tags=["public"], response_class=Response)
 async def share(request: Request, code: Annotated[str, Path()]) -> Response:
     """B23e: the share page. A link-preview crawler gets the preview (200, the drop read in a snapshot);
     anyone else is sent to the app (302) without a database read; a path that isn't a code is 404 without one
