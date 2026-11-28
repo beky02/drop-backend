@@ -1,6 +1,7 @@
 # B21b — The bid log for players only while live, and `paused` with its times
 
-**Status:** split from B21 by the project-lead (28 Nov 2026, the owner's standing approval); part 2 of 3 (B21a: the
+**Status:** built on `task/B21b` (28 Nov 2026; plan auto-approved under the owner's standing approval), waiting for
+its merge. Split from B21 by the project-lead (28 Nov 2026, the owner's standing approval); part 2 of 3 (B21a: the
 players-only room; B21c: the bid decision ceiling). Not approved yet.
 **Depends on:** B21a (the WS schema and `messages.py` in order, contract version), B23e (`app/modules/public_log/router.py`
 is its file while it is open)

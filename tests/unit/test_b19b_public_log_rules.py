@@ -1,5 +1,6 @@
 """B19b, without a database: `bids_page` refuses a mixed page (a caller bug: the router answers 422 first),
-the router's mixing rule (plan D2), and `endedAt`'s rule (the daily roots' `_ENDED_IN`)."""
+the router's mixing rule (plan D2), and `endedAt`'s rule (the daily roots' `_ENDED_IN`). B21b: who reads the
+bid log of a running drop (`check_reader`, its refusals before any registration read)."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from typing import Any, cast
 import pytest
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core.lifecycle import STATUSES
 from app.modules.public_log import router, service
 from app.shared.errors import ProblemError
 
@@ -35,7 +37,7 @@ async def test_bids_page_refuses_a_mix(kwargs: dict[str, Any]) -> None:
     args = {"limit": 10, **kwargs}
     after_seq, limit = args.pop("after_seq"), args.pop("limit")
     with pytest.raises(ValueError):
-        await service.bids_page(NO_CONN, uuid.uuid4(), after_seq, limit, **args)
+        await service.bids_page(NO_CONN, uuid.uuid4(), after_seq, limit, reader=None, **args)
 
 
 @pytest.mark.parametrize(
@@ -118,3 +120,46 @@ def test_cancel_time_read_only_after_a_start() -> None:
 
 def test_no_winner_fields_are_all_none() -> None:
     assert service._winner(None, "+251 9•• ••• •12") == dict.fromkeys(service.WINNER_FIELDS)
+
+
+# ------------------------------------------------------------------ B21b: the bid log while the drop runs
+FORBIDDEN = ProblemError("FORBIDDEN", 403, "account is not active")
+STALE = ProblemError("UNAUTHENTICATED", 401, "a valid access token is required")
+
+
+@pytest.mark.parametrize(
+    "status", ["SCHEDULED", "AWARDED", "NO_WINNER", "FULFILLED", "FORFEITED", "CANCELLED", "POSTPONED"]
+)
+@pytest.mark.parametrize(
+    "reader", [None, STALE, FORBIDDEN, uuid.uuid4()], ids=["none", "stale", "forbidden", "user"]
+)
+async def test_the_reader_is_ignored_unless_the_drop_runs(status: str, reader: service.Reader) -> None:
+    await service.check_reader(NO_CONN, _drop(status), reader)  # no statement: NO_CONN is never used
+
+
+@pytest.mark.parametrize("status", ["LIVE", "PAUSED", "CLOSED"])  # CLOSED: unlisted, closed
+async def test_a_running_drop_needs_a_session(status: str) -> None:
+    with pytest.raises(ProblemError) as caught:
+        await service.check_reader(NO_CONN, _drop(status), None)
+    assert (caught.value.status, caught.value.code.value) == (401, "UNAUTHENTICATED")
+
+
+@pytest.mark.parametrize("status", ["LIVE", "PAUSED", "CLOSED"])  # CLOSED: unlisted, closed
+@pytest.mark.parametrize("problem", [STALE, FORBIDDEN], ids=["stale", "forbidden"])
+async def test_a_running_drop_raises_the_headers_problem(status: str, problem: ProblemError) -> None:
+    with pytest.raises(ProblemError) as caught:
+        await service.check_reader(NO_CONN, _drop(status), problem)
+    assert caught.value is problem
+
+
+@pytest.mark.parametrize("status", [s for s in STATUSES if s != "DRAFT"])  # DRAFT is 404 before any of it
+async def test_every_status_is_classified(status: str) -> None:
+    """Security review NIT 1: the rule is two allow-lists, so a status nobody listed (CLOSED, or one added
+    later) is its players' and 409, never public by default."""
+    public_page = status in ("SCHEDULED", *service.RESULT_STATUSES)
+    assert (status in service.PUBLIC_BID_LOG_STATUSES) is public_page
+    assert (status in service.LOG_CSV_STATUSES) is (status in service.RESULT_STATUSES)
+    if not public_page:
+        with pytest.raises(ProblemError):
+            await service.check_reader(NO_CONN, _drop(status), None)
+    assert ("LIVE" in service.PUBLIC_BID_LOG_STATUSES, "PAUSED" in service.LOG_CSV_STATUSES) == (False, False)

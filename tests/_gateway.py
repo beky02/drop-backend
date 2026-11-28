@@ -5,8 +5,9 @@ every frame they receive against `contracts/ws-events.schema.json`.
   resources (the read-only engine on `GATEWAY_DATABASE_URL`, Redis tickets and feed), served by uvicorn with
   the production flags (no proxy headers, no access log, no per-message deflate, 4096-byte frames) on
   127.0.0.1. On exit the fixture's check runs: the gateway's own validator saw no invalid message.
-- `LiveClient`: a `websockets` client. Every frame is parsed and validated (an invalid one fails the test at
-  `assert_valid`); `wait_for(...)` waits for a message matching a predicate; `closed_code` after a close.
+- `LiveClient`: a `websockets` client. Every frame is parsed and validated, every time with milliseconds too
+  (B21b: `tests/_ws_times.py`; an invalid one fails the test at `assert_valid`); `wait_for(...)` waits for a
+  message matching a predicate; `closed_code` after a close.
 - Tickets: `ticket(rig, claims)` mints one straight into Redis like `POST /live/ticket` does, bound to a
   user's session (B21a: there are no spectator tickets). `viewers(engine, settings, drop, n)` inserts
   signed-in users with a session each: registered in `drop` (players: the room) or not (outsiders: the lobby,
@@ -44,10 +45,12 @@ from app.shared.db import create_engine, db_now_ms, tx
 from app.shared.ids import uuid7
 from tests._bidders import register
 from tests._db import DbUrls
+from tests._ws_times import with_ms_times
 from tools.contract_marks import implemented_view
 
 SCHEMA = Path(__file__).resolve().parents[1] / "contracts" / "ws-events.schema.json"
-_DEFS = implemented_view(json.loads(SCHEMA.read_text(encoding="utf-8")))["$defs"]  # not built: refused (B17)
+# Not built: refused (B17). Every time with milliseconds (B21b, request 005: `tests/_ws_times.py`).
+_DEFS = with_ms_times(implemented_view(json.loads(SCHEMA.read_text(encoding="utf-8")))["$defs"])
 SERVER_MESSAGE = Draft202012Validator(
     {"$ref": "#/$defs/ServerMessage", "$defs": _DEFS}, format_checker=FormatChecker()
 )

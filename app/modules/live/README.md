@@ -54,7 +54,9 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
 
 **Close codes**: 4401 (no valid ticket, or the session ended: at connect and at every
 `GATEWAY_SESSION_RECHECK_S`), 4409 (a user's 6th socket on this process replaces their oldest), 1008 (more than
-`GATEWAY_CLIENT_MSG_LIMIT` messages per `GATEWAY_CLIENT_MSG_WINDOW_S`, or more than 5 `NOT_FOUND`), 1009 (over
+`GATEWAY_CLIENT_MSG_LIMIT` messages per `GATEWAY_CLIENT_MSG_WINDOW_S`, or more than 5 `NOT_FOUND`; B21b: settings
+that would close a client pinging every `LIVE_MIN_PING_INTERVAL_MS` (one ping late) with a `sub` in every slot
+refuse to load, `Settings.client_ping_budget`), 1009 (over
 4,096 bytes), 1012 (shutdown), 1013 (feed lost past the grace, process full, client too slow, Redis failed at
 connect). `error` messages: `NOT_FOUND`, `TOO_MANY_SUBSCRIPTIONS` (over `GATEWAY_MAX_SUBSCRIPTIONS`).
 

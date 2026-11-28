@@ -73,7 +73,8 @@ Performance (criterion 5, see `docs/tasks/B06/report.md`): about 4–5 ms of dro
 which is just under 200 bids/s. The p95 < 5 ms target (lock wait included) is not met here; B12 has the gap plan.
 
 **B07:** `lifecycle.py` gives the engine the winning bid (`winning_bid`: the `seq = last_seq` bid with its hashed
-handle) and a cancel the bids to refund (`bids_for_refund`), both under the caller's drop lock. Final statuses
+handle) and a cancel the bids to refund (`bids_for_refund`), both under the caller's drop lock. B21b: a pause the
+last bid's time (`bid_accepted_at`, one row on `UNIQUE (drop_id, seq)`), the floor of the drop's time. Final statuses
 never become LIVE again in the database either (migration 0005 `drops_status_guard`), so the status cache can't
 go stale.
 

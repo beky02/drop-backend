@@ -33,6 +33,7 @@ from app.core.reports import addis_day_bounds
 from app.modules.drops.interface import get_public_by_code
 from app.modules.public_log import repo, share_page
 from app.modules.public_log.share_page import SharedDrop
+from app.modules.registrations.interface import registered_among
 from app.modules.users.interface import public_identities
 from app.modules.wallet.interface import drop_refunds
 from app.shared.db import db_now_ms, sqlstate_of, tx
@@ -48,6 +49,15 @@ RESULT_STATUSES: Final = frozenset(
 REFUND_STATUSES: Final = frozenset({"CANCELLED", "POSTPONED"})
 WON_STATUSES: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})
 CLOSED_STATUSES: Final = WON_STATUSES | {"NO_WINNER"}  # ended by the clock: `closed_at` (B19b's `endedAt`)
+# B21b (ADR-019 §4, O5): the bid log is public before the start and once the drop ends, and `log.csv` once
+# it ends (the result's statuses). Allow-lists: any other status (LIVE, PAUSED, and one added later) is its
+# players' and 409 (security review NIT 1: fail closed).
+PUBLIC_BID_LOG_STATUSES: Final = RESULT_STATUSES | {"SCHEDULED"}
+LOG_CSV_STATUSES: Final = RESULT_STATUSES
+
+# Who reads the bid log (B21b): the user whose session verified, the problem the Authorization header raised
+# (kept: it counts only while the drop runs), or None without a header.
+Reader = uuid.UUID | ProblemError | None
 
 log = get_logger(__name__)
 
@@ -101,25 +111,43 @@ async def public_drop(conn: AsyncConnection, drop_id: uuid.UUID) -> PublicDrop:
 
 
 # ------------------------------------------------------------------ the log
+async def check_reader(conn: AsyncConnection, drop: PublicDrop, reader: Reader) -> None:
+    """B21b (ADR-019 §4): while the drop is LIVE or PAUSED (any status but SCHEDULED or ended) only its
+    players read the bid log: no header 401 `UNAUTHENTICATED`, the header's own problem (401, or 403
+    `FORBIDDEN` for an account that isn't active), no ACTIVE registration 403 `NOT_REGISTERED`. Before the
+    start and once it ends the reader is ignored (a header that doesn't verify too). In the caller's
+    snapshot, so the status that decides is the page's."""
+    if drop.status in PUBLIC_BID_LOG_STATUSES:
+        return
+    if reader is None:
+        raise ProblemError(ErrorCode.UNAUTHENTICATED, 401, "the bid log of a running drop is for its players")
+    if isinstance(reader, ProblemError):
+        raise reader
+    if drop.id not in await registered_among(conn, reader, [drop.id]):
+        raise ProblemError(ErrorCode.NOT_REGISTERED, 403, "the bid log of a running drop is for its players")
+
+
 async def bids_page(
     conn: AsyncConnection,
     drop_id: uuid.UUID,
     after_seq: int,
     limit: int,
     *,
+    reader: Reader,
     newest_first: bool = False,
     before_seq: int | None = None,
 ) -> list[dict[str, Any]]:
     """`PublicBid` JSON, at most `limit` (1..500): oldest first, bids with seq > `after_seq`; newest first
     (B19b), bids with seq < `before_seq` (exclusive; None: the newest page). The router answers a mix with 422
-    before this runs: here it is a caller bug."""
+    before this runs: here it is a caller bug. While the drop runs, `reader` must be one of its players
+    (`check_reader`, B21b)."""
     if not 1 <= limit <= PAGE_MAX or after_seq < 0:
         raise ValueError("after_seq >= 0 and 1 <= limit <= 500")
     if newest_first and after_seq != 0:
         raise ValueError("after_seq is for oldest first only")
     if before_seq is not None and (not newest_first or not 1 <= before_seq <= SEQ_MAX):
         raise ValueError("before_seq is for newest first only, 1..2**63-1")
-    await public_drop(conn, drop_id)
+    await check_reader(conn, await public_drop(conn, drop_id), reader)
     if newest_first:
         upto = SEQ_MAX if before_seq is None else before_seq - 1
         rows = await repo.bids_page_desc(conn, drop_id, upto, limit)
@@ -145,8 +173,12 @@ LogRow = tuple[int, str, int, str, str, str]
 
 async def log_rows(conn: AsyncConnection, drop_id: uuid.UUID) -> tuple[str | None, list[LogRow]]:
     """The genesis and every bid of the log, as text cells. Only the read: the caller formats the CSV after
-    the connection is back in the pool (security review S1)."""
+    the connection is back in the pool (security review S1). 409 `INVALID_STATE` until the drop ends (B21b,
+    ADR-019 §4): its players read the bid log meanwhile. A drop that ended without starting has no genesis:
+    the header alone."""
     drop = await public_drop(conn, drop_id)
+    if drop.status not in LOG_CSV_STATUSES:
+        raise ProblemError(ErrorCode.INVALID_STATE, 409, "the log is published once the drop ends")
     if drop.genesis_hash is None:
         return None, []
     rows = [

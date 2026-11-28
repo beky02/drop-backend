@@ -383,6 +383,14 @@ class Settings(BaseSettings):
             raise ValueError(f"{name} is set but empty: unset it or name a key file (dev: `make keys`)")
         return value
 
+    def client_ping_budget(self) -> int:
+        """The most client messages a socket that follows the contract sends in one budget window (B21b): a
+        ping every `LIVE_MIN_PING_INTERVAL_MS` (what `GET /config` serves) and a `sub` for every subscription
+        slot. The budget's window is fixed and starts at a message: `ceil(window / interval)` pings fit, and
+        one more when a ping arrives late and the next on time (network jitter: concurrency-clock NIT 1)."""
+        pings = math.ceil(self.gateway_client_msg_window_s * 1000 / self.live_min_ping_interval_ms) + 1
+        return pings + self.gateway_max_subscriptions
+
     def _default_dev_keys(self) -> None:
         """B27: dev and test with the mock telebirr only; an explicit value (even None) is kept."""
         if self.drop_env not in ("dev", "test") or self.telebirr_mode != "mock":
@@ -398,6 +406,12 @@ class Settings(BaseSettings):
             raise ValueError("ENGINE_LOCK_IDLE_TIMEOUT_S must be at least 3 ticks (ENGINE_TICK_S)")
         if self.refresh_token_ttl_s > self.session_max_age_s:
             raise ValueError("REFRESH_TOKEN_TTL_S must not exceed SESSION_MAX_AGE_S")
+        if self.client_ping_budget() > self.gateway_client_msg_limit:
+            # B21b (request 005): a client pinging at the served minimum, a sub in every slot, is never 1008
+            raise ValueError(
+                "GATEWAY_CLIENT_MSG_LIMIT must leave room for a ping every LIVE_MIN_PING_INTERVAL_MS through "
+                "GATEWAY_CLIENT_MSG_WINDOW_S plus GATEWAY_MAX_SUBSCRIPTIONS subs"
+            )
         if (
             self.share_url_template.count("{code}") != 1
             or "{drop_id}" in self.share_url_template
