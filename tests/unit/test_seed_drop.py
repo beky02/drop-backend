@@ -14,7 +14,15 @@ import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tools.seed import ENTRY_FEE, LADDER
-from tools.seed_drop import FreshDrop, SeedDropSummary, call_cost, minutes_arg, seed_drop, summary_lines
+from tools.seed_drop import (
+    FreshDrop,
+    SeedDropSummary,
+    call_cost,
+    minutes_arg,
+    seed_drop,
+    stop_hint,
+    summary_lines,
+)
 
 
 @pytest.mark.parametrize(("value", "minutes"), [("1", 1), ("5", 5), ("90", 90)])
@@ -64,3 +72,18 @@ def test_summary_lines_hold_nothing_personal() -> None:
     assert str(summary.scheduled.id) in out and str(summary.live.id) in out
     assert (now + timedelta(seconds=280)).isoformat() in out
     assert not re.search(r"\+?251\s?9|Seed_|msisdn|token|key", out, re.IGNORECASE)
+
+
+@pytest.mark.parametrize(
+    ("code", "hint"),
+    [
+        ("LIMIT_REACHED_DAILY", "try tomorrow"),
+        ("LIMIT_REACHED_MONTHLY", "next month"),
+        ("BALANCE_CAP", "at the cap"),
+        ("SOMETHING_ELSE", "see the error code"),
+    ],
+)
+def test_stop_hint_follows_the_code(code: str, hint: str) -> None:
+    """Ledger-money review: the hint matches why the call stopped, and says the flag stays ON."""
+    line = stop_hint(code)
+    assert hint in line and "no drops were written" in line and "PAID_BIDDING_ENABLED is ON" in line

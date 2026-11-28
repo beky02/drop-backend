@@ -110,7 +110,8 @@ TIMED: dict[str, Timed] = {
     ),
     "tests/_notify.py::sink_sms": Timed("server", "the SMS adapter's own 5 s timeout, as production sets it"),
     "tests/integration/test_b27b_dev_data.py::test_seed_drop_on_an_empty_database": Timed(
-        "data", "B27b: the drops' times against the database time the tool read (D3: 4:40 ahead); nothing timed"
+        "data",
+        "B27b: the drops' times against the database time the tool read (D3: 4:40 ahead); nothing timed",
     ),
     "tests/integration/test_config_api.py::test_the_api_samples_the_db_clock": Timed(
         "server", "the DB-clock sample's own bound (B18), as production sets it"

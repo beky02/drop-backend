@@ -29,8 +29,10 @@ balances and limits from running out over repeated calls:
 - before spending, each spender gets a `TEST_CREDIT` equal to what this call will spend (ETB 12), so balances
   stay level. TEST_CREDIT is refused by the database outside dev/test/staging (0001), and the tool refuses
   outside dev/test first.
-A spend that hits the daily limit fails with the wallet's own error and rolls the whole call back (one
-transaction); the message says to try tomorrow or `make seed` on a fresh database.
+The monthly limit (ETB 2,000 default) allows ~166 calls per user, ~500 a month across the pairs; on the seed day
+pair 1 has 23 calls left (seed spent ETB 15 each). A spend refused by a limit or the balance cap fails with the
+wallet's own error and rolls the whole call back (one transaction, the rotation does not advance); the message
+names the code with its own hint (tomorrow, next month, the cap) and says the paid flag is ON (ledger-money review).
 
 ## Criteria → tests
 | # | Criterion | Test(s) |

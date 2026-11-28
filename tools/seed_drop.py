@@ -82,6 +82,19 @@ def call_cost() -> Santim:
     return Santim(int(ENTRY_FEE) + int(first))
 
 
+HINTS: Final = {
+    "LIMIT_REACHED_DAILY": "a seed user's daily spend limit is used up; try tomorrow, or a fresh database",
+    "LIMIT_REACHED_MONTHLY": "a seed user's monthly spend limit is used up; next month, or a fresh database",
+    "BALANCE_CAP": "a seed user's balance is at the cap; spend some of it, or use a fresh database",
+}
+
+
+def stop_hint(code: str) -> str:
+    """What a stopped call prints after its error code: nothing was written, the paid flag stays ON."""
+    hint = HINTS.get(code, "see the error code")
+    return f"no drops were written; PAID_BIDDING_ENABLED is ON ({hint})"
+
+
 def summary_lines(summary: SeedDropSummary) -> list[str]:
     """What the tool prints: codes, ids and times, nothing personal (rule 11)."""
     out = [f"database time {summary.now.isoformat()}"]
@@ -142,6 +155,7 @@ async def seed_drop(engine: AsyncEngine, *, env: str, minutes: int = DEFAULT_MIN
         pair = await _pair(conn)
         now = await db_now_ms(conn)
         cost = call_cost()
+        # wallets before the drop rows (not drop → wallet): safe, the drops are this transaction's own
         for user_id, _ in pair:  # top up by what this call spends: balances stay level
             await credit(
                 conn, user_id, cost, LedgerType.TEST_CREDIT, RefType.TEST, uuid7(), f"seed-drop:{uuid7()}"
@@ -192,12 +206,8 @@ async def _main() -> int:
     engine = create_engine(settings.database_url, pool_size=1, max_overflow=0)
     try:
         summary = await seed_drop(engine, env=settings.drop_env, minutes=args.minutes)
-    except ProblemError as exc:  # LIMIT_REACHED_* from the seed users' spend limits: nothing was written
-        print(
-            f"seed-drop stopped: {exc.code}; no drops were written; PAID_BIDDING_ENABLED is ON "
-            "(try tomorrow, or a fresh database)",
-            file=sys.stderr,
-        )
+    except ProblemError as exc:  # a seed user's spend limit or balance cap: the whole call rolled back
+        print(f"seed-drop stopped: {exc.code}; {stop_hint(str(exc.code))}", file=sys.stderr)
         return 1
     finally:
         await engine.dispose()

@@ -22,6 +22,7 @@ from app.modules.invariants.interface import check_all
 from app.modules.lifecycle.interface import check_funding
 from app.modules.wallet.interface import get_balance
 from app.shared.db import snapshot, tx
+from app.shared.errors import ProblemError
 from tests._api import ApiRig
 from tests._db import DbUrls, alembic_config
 from tools.dev_migrate import MigrateRefusedError, known_revisions, migrate
@@ -235,3 +236,29 @@ async def test_seed_drop_refuses_a_database_recorded_outside_dev_test(
     with pytest.raises(RuntimeError, match=f"env='{recorded}'"):
         await seed_drop(app_engine, env="test")
     assert (await _count(readonly_engine, "users"), await _count(readonly_engine, "drops")) == (0, 0)
+
+
+async def test_seed_drop_stopped_by_a_limit_writes_nothing(
+    app_engine: AsyncEngine, readonly_engine: AsyncEngine, paid_flags_on: DbUrls
+) -> None:
+    """Ledger-money review: a spend refused by a seed user's daily limit rolls the whole call back."""
+    await seed_drop(app_engine, env="test")  # users 1–2; the next call uses users 3–4
+    async with tx(app_engine) as conn:
+        await conn.execute(
+            text(
+                "UPDATE user_limits SET daily_limit_santim = 500 "
+                "WHERE user_id = (SELECT id FROM users WHERE handle = 'Seed_03')"
+            )
+        )
+    before = [await _count(readonly_engine, t) for t in ("drops", "ledger_entries", "registrations", "bids")]
+    with pytest.raises(ProblemError) as err:
+        await seed_drop(app_engine, env="test")
+    assert err.value.code == "LIMIT_REACHED_DAILY"
+    after = [await _count(readonly_engine, t) for t in ("drops", "ledger_entries", "registrations", "bids")]
+    assert after == before
+    async with snapshot(readonly_engine) as conn:
+        calls = (
+            await conn.execute(text("SELECT count(*) FROM audit_log WHERE action = :a"), {"a": ACTION})
+        ).scalar_one()
+        assert calls == 1  # the rotation did not advance
+        assert await check_all(conn) == []
