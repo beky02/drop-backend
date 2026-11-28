@@ -1,5 +1,58 @@
 # Contract changelog
 
+## 0.13.12 — 2026-11-28
+Patch bump. B24 (the owner's standing approval, 27 Nov 2026): **the ledger's presentation fields and filters** are
+served, as 0.13.0 described them (A9). `LedgerEntry` gains `group`, `reference`, `dropCode`, `productName` and
+`bidNumber`, all now **required** (nullable where they can be absent); `GET /wallet/ledger` takes `?group=` and
+`?q=` on the existing cursor. `label` is unchanged (the fallback). No `ErrorCode`, golden CSV, WS or migration
+change.
+
+- **What each entry carries:**
+
+  | type | group | reference | dropId, dropCode, productName | bidNumber |
+  |---|---|---|---|---|
+  | BID_DEBIT | BID | `DRP-7K2Q9-B04` | its drop | its number |
+  | ENTRY_FEE_DEBIT | ENTRY | `DRP-7K2Q9-E` | its drop | null |
+  | DROP_CANCEL_REFUND | REFUND | its bid's (`DRP-7K2Q9-B04`) | its bid's drop | its bid's |
+  | ENTRY_FEE_REFUND | REFUND | `DRP-7K2Q9-E` | its drop | null |
+  | DISPUTE_REFUND | REFUND | the debit's it gives back | the debit's drop | the debit's bid's, or null |
+  | TOPUP_CREDIT | TOPUP | `TB-` + the order id's last 6 hex | null | null |
+  | TEST_CREDIT | TOPUP | `DEMO-` + its ref's last 6 hex | null | null |
+  | ADMIN_ADJUSTMENT | OTHER | `ADJ-` + the approval id's last 6 hex | null | null |
+
+  References are upper case (`reference`'s pattern). A cancelled drop gives one DROP_CANCEL_REFUND per bid, each
+  with its own bid's reference (fold them in the app). `TB-…` is given now, not only in phase 2 (no TOPUP_CREDIT
+  exists while top-ups are off).
+- **`dropId`** is now also set on a DISPUTE_REFUND (the drop of the debit it gives back); no route books one yet, so
+  no client has seen a null there that changes.
+- **`?group=`** keeps one group (`TOPUP | ENTRY | BID | REFUND | OTHER`); **`?q=`** (1–32 letters, digits or `-`,
+  `^[A-Za-z0-9-]{1,32}$`) keeps the entries whose `reference` starts with it, ignoring case (`drp-7k2q9-b0` finds
+  bids 1–9 of that drop). A drop's code read as `GET /drops/by-code/{code}` reads it (`DR-7K2Q9`, `dr-7k2q9`,
+  `7K2Q9`) stands for its `DRP-7K2Q9` references, and a `DR-` prefix for `DRP-` (`DR-7K` = `DRP-7K`). Nothing else is
+  searched. Pass both unchanged with the cursor; no entry is skipped or repeated across pages. An unknown `group`, an
+  empty `q`, a space, `%`, `_` or a non-ASCII character is 422 `VALIDATION`: trim before sending.
+- **Frontend:** sync 0.13.12 (V10's Transactions screen reads these):
+  - the generated marks table (`implemented.gen.ts`) loses the two parameters and the five `LedgerEntry` properties;
+    no B24 mark is left, and **no marked query parameter is left in the contract**, so
+    `packages/api/src/implemented.test.ts`'s marked-query case (`GET /wallet/ledger?group`, `"B24"`, and its "a marked
+    query parameter is found whatever its value" test) needs a synthetic fixture, or goes;
+  - every `LedgerEntry` mock (`packages/api/src/mocks/areas/wallet/`) needs all five fields (`dropCode`,
+    `productName`, `bidNumber` null where the table says), or the typed fixtures and `mocks/contract.test.ts`'s
+    `required` check fail; the wallet mock should serve `group`, `q` (with the two drop-code readings) and their
+    422s.
+
+**Retires** (once the server answers 0.13.12): parsing `label` for the drop, the bid number or a reference;
+tolerating the five fields' absence (keep the `label` fallback for a server older than 0.13.12).
+
+**Deploy order:** server first. A server older than 0.13.12 ignores `group` and `q` (unknown query parameters) and
+answers every entry, so filter only once the server answers 0.13.12.
+
+**Contract requests answered:** none.
+
+**Marks removed** (B24): `GET /wallet/ledger ?group`, `GET /wallet/ledger ?q`, `LedgerEntry.group`,
+`LedgerEntry.reference`, `LedgerEntry.dropCode`, `LedgerEntry.productName`, `LedgerEntry.bidNumber`. No B24 mark is
+left.
+
 ## 0.13.11 — 2026-11-27
 Patch bump. B26a, part 1 of B26's split (27 Nov 2026, the owner's standing approval): **no hard stop, and "Last
 call"** in the clock, as 0.13.0 described them (ADR-020, O4/O18). A drop has no maximum length: a bid sets

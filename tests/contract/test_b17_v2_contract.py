@@ -245,13 +245,12 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_prop("PreferencesPatch", "homeChecklistHidden"), "B22"),
         _pending((*S, "Preferences"), "B22"),
     ],
-    "C42": [
-        _new(_prop("LedgerEntry", f), "B24")
-        for f in ("group", "reference", "dropCode", "productName", "bidNumber")
+    "C42": [  # built by B24 (0.13.12)
+        _here(_prop("LedgerEntry", f)) for f in ("group", "reference", "dropCode", "productName", "bidNumber")
     ],
-    "C43": [
-        _new(_op("/wallet/ledger", "get", "parameters", "group"), "B24"),
-        _new(_op("/wallet/ledger", "get", "parameters", "q"), "B24"),
+    "C43": [  # B24 (0.13.12)
+        _here(_op("/wallet/ledger", "get", "parameters", "group")),
+        _here(_op("/wallet/ledger", "get", "parameters", "q")),
     ],
     "C44": [
         _new(_op("/me/limits", "put", "responses", "409"), "B20"),
