@@ -149,10 +149,12 @@ server {
 # `Vary: User-Agent`). Anything else stays `no-store`. The query is dropped on the way in (`?fbclid=…`): nothing
 # about the sharer reaches the API. This server is after the API host's, so that one stays the listener's
 # default for any other name.
-map $drop_public_path $drop_share_logged_path {  # B19a's rule: a /d/ path that isn't code-shaped as /d/-
-    default $drop_public_path;
+# B19a's rule, stricter (B23e security review MINOR 1): this host serves only /d/<code>, so a code-shaped /d/
+# path is logged as sent, any other /d/ path (any case) as /d/-, and anything else as /-.
+map $drop_public_path $drop_share_logged_path {
+    default /-;
     "~*^/d/(dr-?)?[0-9a-z]{5}$" $drop_public_path;
-    "~^/d/" /d/-;
+    "~*^/d/" /d/-;
 }
 log_format drop_share '$remote_addr [$time_iso8601] "$request_method $drop_share_logged_path" $status '
                       '$body_bytes_sent $request_time $request_id';
@@ -194,6 +196,7 @@ server {
         error_log /var/log/nginx/error.log emerg;
         rewrite ^ /v1/share/$drop_share_code? break;
         proxy_hide_header Cache-Control;
+        proxy_hide_header X-Server-Time;  # a cached answer would carry its first reader's clock for 60 s
         include /etc/nginx/drop/headers.conf;  # an add_header here replaces the server's
         add_header Cache-Control $drop_share_cache always;
         include /etc/nginx/drop/proxy_api.conf;

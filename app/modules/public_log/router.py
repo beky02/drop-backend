@@ -135,12 +135,17 @@ async def list_winners(
     return JSONResponse(body)
 
 
+# B23e security review MINOR 2: a crawler read is one lookup on the unique `drops.code`, so 2 slots are
+# plenty, and the public reads' caps (the log's, the winners', this) leave at least half of the pool to bids.
+SHARE_MAX_IN_FLIGHT: Final = 2
+
+
 def _share_cap(request: Request) -> InFlightCap:
-    """B23e (plan D7): the share page's crawler reads, a per-process cap of their own,
-    `PUBLIC_LOG_MAX_IN_FLIGHT` in size, made on the first read as `/winners`' is (`api.py` doesn't change)."""
+    """B23e (plan D7): the share page's crawler reads, a per-process cap of their own (`SHARE_MAX_IN_FLIGHT`),
+    made on the first read as `/winners`' is (`api.py` doesn't change)."""
     cap = getattr(request.app.state, "share_in_flight", None)
     if cap is None:
-        cap = InFlightCap(settings_of(request).public_log_max_in_flight)
+        cap = InFlightCap(SHARE_MAX_IN_FLIGHT)
         request.app.state.share_in_flight = cap
     if not isinstance(cap, InFlightCap):
         raise RuntimeError("app.state.share_in_flight is not an InFlightCap")

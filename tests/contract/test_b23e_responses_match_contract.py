@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from app.modules.public_log.router import SHARE_MAX_IN_FLIGHT
 from tests._api import ApiRig
 from tests.contract.test_b05_responses_match_contract import check
 
@@ -75,7 +76,7 @@ async def test_b23e_answers_match_contract(api: ApiRig, contract: dict[str, Any]
 
     app = getattr(c, "_transport").app  # noqa: B009 - the in-process app behind the test client
     async with AsyncExitStack() as held:  # the crawler reads' cap, made by the first crawler read above
-        for _ in range(api.settings.public_log_max_in_flight):
+        for _ in range(SHARE_MAX_IN_FLIGHT):
             await held.enter_async_context(app.state.share_in_flight.slot())
         check(contract, "GET", SHARE_PAGE, await c.get(f"/v1/share/{code}", headers=CRAWLER), seen)
 

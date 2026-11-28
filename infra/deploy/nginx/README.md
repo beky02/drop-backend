@@ -33,7 +33,7 @@ a name with one of nginx's own (`remote_addr`, `request_id`) can't rewrite the c
 | `DROP_GATEWAY_SERVERS` | `server 10.0.0.7:8001; server 10.0.0.8:8001;` | one |
 | `DROP_LIVE_SOCKETS_PER_ADDRESS` | generous, e.g. `200`: carrier NAT puts many users behind one address | `2` |
 | `DROP_LOG_READS_RATE` / `DROP_LOG_READS_BURST` | e.g. `10r/s` / `20` | `1r/m` / `2` |
-| `DROP_SHARE_HOST` | the share host, the API's `SHARE_HOST` (e.g. `s.drop.et`), its DNS and certificate (`drop/tls_share.conf`) | `s.drop.test` |
+| `DROP_SHARE_HOST` | the share host, the API's `SHARE_HOST` (e.g. `s.drop.et`), its DNS and certificate (`drop/tls_share.conf`). It shares `DROP_PUBLIC_LISTEN` with the API host's server: socket options there (`backlog=`, `reuseport`, `default_server`, …) are allowed once per address, so nginx refuses to start with them; put them on another `listen` line of the API host's server instead | `s.drop.test` |
 | `DROP_SHARE_READS_RATE` / `DROP_SHARE_READS_BURST` | generous, e.g. `30r/s` / `60`: crawlers come from few addresses, carrier NAT puts many people behind one | `1r/s` / `20` |
 
 Then on the processes behind it:
@@ -90,8 +90,11 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
     `no-store`: the share host sets **`Cache-Control: public, max-age=60` on its 200 and 302 only** (the API's
     `Vary: User-Agent` kept) and `no-store` on anything else, a 404 above all (a drop published later would
     otherwise stay "not found" in a cache). Its access log has the path only, `/d/-` for a `/d/` path that isn't
-    code-shaped, and its `/d/` location logs errors at `emerg` only (an error line quotes the query). The same
-    applies to `/v1/handles/check` (a typed `?handle=`).
+    code-shaped and `/-` for any other path, and its `/d/` location logs errors at `emerg` only (an error line
+    quotes the query). The same applies to `/v1/handles/check` (a typed `?handle=`). **A cache in front** (a CDN)
+    must key on `User-Agent` for `/d/`, as `Vary` says, or not cache it: one that ignores `Vary` on HTML would serve
+    the first answer to everyone for 60 s (people the crawler's page, crawlers the redirect; nothing leaks). The
+    limit counts people's 302s too (they read no database): keep it generous for carrier NAT.
 
 Health checks: nginx OSS checks upstreams passively only. A production LB should check `/healthz` on the API
 processes and `/readyz` on the gateways (503 while a gateway's Redis feed is down or it is nearly full) on its

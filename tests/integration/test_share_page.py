@@ -197,15 +197,15 @@ async def test_an_unknown_or_draft_code_is_404_for_a_crawler(api: ApiRig) -> Non
 
 # ------------------------------------------------------------------ the cap (D7)
 async def test_crawler_reads_are_capped(api: ApiRig) -> None:
-    """Their own per-process cap, the public log's size, made on the first crawler read: over it, 503 at once
-    (problem+json, `Retry-After`); a person's 302 takes no slot."""
+    """Their own per-process cap (2: security review MINOR 2), made on the first crawler read: over it, 503 at
+    once (problem+json, `Retry-After`); a person's 302 takes no slot."""
     _, code = await _scheduled(api)
     assert (await _share(api, code, CRAWLER)).status_code == 200  # the first read makes the cap
     app = getattr(api.client, "_transport").app  # noqa: B009 - the in-process app behind the test client
     cap = app.state.share_in_flight
     assert cap is not app.state.public_log_in_flight
     async with AsyncExitStack() as held:
-        for _ in range(api.settings.public_log_max_in_flight):
+        for _ in range(public_log_router.SHARE_MAX_IN_FLIGHT):
             await held.enter_async_context(cap.slot())
         busy = await _share(api, code, CRAWLER)
         assert (busy.status_code, busy.json()["code"], busy.headers["retry-after"]) == (503, "INTERNAL", "1")

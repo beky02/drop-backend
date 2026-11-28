@@ -421,6 +421,10 @@ def test_the_handle_check_and_share_locations_log_emerg_only() -> None:
     share = text_.split('location ~* "^/d/', 1)[1].split("\n    }", 1)[0]
     for location in (check, share):
         assert "error_log /var/log/nginx/error.log emerg;" in location
+    # security review NIT 1: the location's add_header replaces the server's, so it includes headers.conf
+    # (HSTS in production; empty in the tests, so only this line sees it gone) and hides the API's clock
+    assert "include /etc/nginx/drop/headers.conf;" in share
+    assert "proxy_hide_header X-Server-Time;" in share
 
 
 def test_read_timeout_is_above_the_websocket_ping() -> None:
@@ -532,6 +536,7 @@ def test_the_share_page_is_cached_60_s_and_its_404_never(fresh: Edge, share_code
         assert r.headers["vary"] == "User-Agent"
         assert r.headers["content-security-policy"].startswith("default-src 'none'")
         assert r.headers["x-content-type-options"] == "nosniff"
+        assert "x-server-time" not in r.headers  # a cached answer never carries a stale clock (NIT 5)
     unknown = _share(fresh, "/d/DR-ZZZZZ", CRAWLER_UA)  # code-shaped, no such drop: the API's 404
     assert (unknown.status, unknown.from_api, unknown.headers["cache-control"]) == (404, True, "no-store")
     direct = fresh.request_api(fresh.api, "GET", f"/v1/share/{share_code}")  # around nginx: the app's own
@@ -573,16 +578,26 @@ def test_the_share_host_refuses_writes_and_odd_spellings(fresh: Edge, share_code
 
 
 def test_the_share_host_logs_only_code_shaped_paths(fresh: Edge, share_code: str) -> None:
-    """B19a's rule on the share host: a `/d/` path that isn't code-shaped is logged as `/d/-`; a code as sent,
-    without the query."""
-    before = fresh.nginx_logs().count('"GET /d/-"')
-    assert_problem(_share(fresh, "/d/0977123456"), 404, "NOT_FOUND")
-    for _ in range(50):
-        if fresh.nginx_logs().count('"GET /d/-"') > before:
-            break
-        time.sleep(0.1)
-    else:
-        raise AssertionError("nginx logged no /d/- line")
+    """B19a's rule on the share host, stricter (security review MINOR 1): a `/d/` path that isn't
+    code-shaped, in any case, is logged as `/d/-`, any other path as `/-`, refused spellings too; a code as
+    sent, without the query."""
+    for path, logged, status in (
+        ("/d/0977123456", "/d/-", 404),
+        ("/D/0977123456", "/d/-", 404),
+        ("/0977123456", "/-", 404),
+        ("/d0977123456", "/-", 404),
+        ("//d/0977123456", "/-", 400),
+        ("/x/../d/0977123456", "/-", 400),
+    ):
+        line = f'"GET {logged}"'
+        before = fresh.nginx_logs().count(line)
+        assert_problem(_share(fresh, path), status, "NOT_FOUND" if status == 404 else "VALIDATION")
+        for _ in range(50):
+            if fresh.nginx_logs().count(line) > before:
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError(f"nginx logged no {logged} line for {path}")
     r = _share(fresh, f"/d/{share_code}?ref=0977123456")
     line = _logged(fresh, r.headers["x-request-id"])
     assert f'"GET /d/{share_code}"' in line and "?" not in line, line
