@@ -1,5 +1,48 @@
 # Contract changelog
 
+## 0.13.x (B21b) — 2026-11-28
+Patch bump (after B23d's 0.13.16). B21b, part 2 of B21's split (28 Nov 2026, the owner's standing approval): **the
+bid log is for its players while a drop runs, `log.csv` is published once it ends** (ADR-019 §4, joint plan A6,
+O5), and **`paused` says when the pause began and how much time was left** (request 005, A5). This delivers 0.13.0's
+approved breaking items for the bid log; like B21a's, it lands with drop-frontend's V5 (the owner, 28 Nov 2026). No
+operation, `ErrorCode`, golden file or migration changes.
+- **Frontend (mini-app):**
+  - **`GET /drops/{dropId}/bids` while LIVE or PAUSED needs a player:** no Authorization header → 401
+    `UNAUTHENTICATED`; a header that doesn't verify (or an ended session) → 401; a suspended or closed account → 403
+    `FORBIDDEN`; signed in without an ACTIVE registration in the drop → 403 `NOT_REGISTERED` (all problem+json). Send
+    the session's bearer token with every bid log read while the drop runs. At every other status (SCHEDULED, and
+    once the drop has ended) it is public as before, and any Authorization header is ignored (even a bad one).
+    `security` is `[{}, { bearer: [] }]`. A lobby screen (a drop you aren't in) shows no bid log until the end.
+  - **`GET /public/drops/{dropId}/log.csv` answers 409 `INVALID_STATE` until the drop ends** (SCHEDULED, LIVE,
+    PAUSED), for everyone, players too: the verifier's file is published once the drop is over. A drop that ended
+    without starting (cancelled before its start, POSTPONED) gives the header alone, as before. Link to the file only
+    from an ended drop's screens.
+  - **WS `paused` carries `pausedAt` and `remainingMs`** (both required): when the pause began (the drop's time, never
+    before its last bid, as a snapshot's `pausedAt`) and the time left then, `deadlineAt - pausedAt` in ms. Show the
+    clock frozen at `remainingMs` until `resumed`; a client that connects during the pause reads the same from its
+    snapshot (or lobby) `deadlineAt - pausedAt`.
+  - **Request 005's rest, as the root description already says:** every time in every server message is RFC 3339 UTC
+    with milliseconds (`YYYY-MM-DDTHH:MM:SS.mmmZ`; the contract still says `date-time`, without a pattern, so your
+    hand-written fixtures keep validating), and a client may ping every `GET /config` `live.minPingIntervalMs` (2 s)
+    or more, with a `sub` in every slot, without being closed 1008.
+  - **Sync 0.13.17.** In the generated marks table the B21b rows go: `GET /drops/{dropId}/bids 401` and `403`,
+    `GET /public/drops/{dropId}/log.csv 409`, `WS paused.pausedAt`, `WS paused.remainingMs` and both routes'
+    pendings.
+- **Frontend (admin):** none (the console doesn't read the public bid log; the pause's time is the drop's, below).
+- **Server (no client change):** a pause and a resume take the drop's time (`core.clock.bid_now`, B15): after a step
+  back of the database clock a pause can't be stamped before the last bid (a resume would have given the step as
+  extra time, or an earlier phase's reset), and a resume can't be before its pause (that was a 500). A gateway that
+  would close a client pinging at `live.minPingIntervalMs` refuses to start (`GATEWAY_CLIENT_MSG_LIMIT` must fit a
+  ping every interval through its window plus `GATEWAY_MAX_SUBSCRIPTIONS` subs).
+
+**Contract requests answered:** 005 (the paused fields, milliseconds and the client ping rule, its own alternative to a
+heartbeat; its `you` after a snapshot and coalesced bids with `fromSeq` were in the contract since B08).
+
+**Marks removed** (B21b): `GET /drops/{dropId}/bids 401`, `GET /drops/{dropId}/bids 403`,
+`GET /public/drops/{dropId}/log.csv 409`, `WS paused.pausedAt`, `WS paused.remainingMs`; pending: `GET
+/drops/{dropId}/bids` (players only while live; the optional bearer), `GET /public/drops/{dropId}/log.csv` (409 until
+the end). No mark names B21b.
+
 ## 0.13.15 — 2026-11-28
 Patch bump (after B23e's 0.13.14). B21a, part 1 of B21's split (28 Nov 2026, the owner's standing approval; B21b:
 the bid log for players only while live and `paused` with its times, B21c: the bid decision ceiling and 020's

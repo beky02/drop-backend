@@ -32,3 +32,16 @@ Consequences:
 - The database host must slew its clock, not step it (`infra/README.md`).
 - Rejected alternatives: refuse bids while the clock is behind (503 in what may be the final second), or accept
   the backward time (the public log shows a later bid with an earlier time).
+
+## Amendment (B21b, 28 Nov 2026): a pause and a resume on the drop's time
+A pause is a moment in the drop's time too: under the drop lock it takes `bid_now(clock, last bid's accepted_at)`
+(`started_at` before the first bid), and a resume `bid_now(clock, paused_at)`. After a step back of the database
+clock a pause can't be stamped before the last bid (the resume would give the step as extra time and could use an
+earlier phase's reset: B26a concurrency-clock NIT 2), and a resume can't be before its pause (`resume_deadline`'s
+precondition: a 500 on the approval before). The command is still checked against the raw clock first; it decides
+the same, since the floor is always before the deadline. The approval's own times (expiry, `approved_at`) and the
+engine's start, close and `phase.soon` keep the raw clock.
+Left (BACKLOG): a bid after a resume while the clock is still behind takes the B15 floor (the last bid or the start),
+which a resume doesn't move, so it can be stamped before the resume; closing that needs the resume's time stored
+where the bid lock reads its floor (a migration).
+

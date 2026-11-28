@@ -100,3 +100,19 @@ bid decision ceiling and request 020's in-progress rule. Contract 0.13.15.
   alone reaches a phase or 0:00 (`joinOpen` false); none after `closed` or `cancelled`. `lobby.phase.kind` is
   B26b's (phases carry no kind yet): marked, and not required until then.
 - How the gateway does it is ADR-014's amendment. TDD §0 row 7, §3.2 and §6 now say this.
+
+## As built (B21b, 28 Nov 2026)
+Decision 4, and request 005's rest on the live socket. Contract 0.13.17.
+- `GET /drops/{dropId}/bids` while LIVE or PAUSED: no Authorization header 401, a header that doesn't verify (or an
+  ended session) 401, a suspended or closed account 403 `FORBIDDEN`, no ACTIVE registration 403 `NOT_REGISTERED`. The
+  header is checked before the read (its session on its own connection, given back first) and its answer kept; the
+  drop's status in the read's snapshot decides whether it counts, so the page and the status that allowed it are one
+  view. At every other status the header is ignored, a bad one too. `security: [{}, { bearer: [] }]`.
+- `log.csv`: 409 `INVALID_STATE` while SCHEDULED, LIVE or PAUSED, for everyone; a drop that ended without starting
+  (cancelled before its start, the old POSTPONED status) gives the header alone. After B25 a postponed drop stays
+  SCHEDULED, so it is 409 until it ends.
+- `paused` carries `pausedAt` and `remainingMs` (required). A pause and a resume take the drop's time
+  (`core.clock.bid_now`, ADR-002's amendment).
+- The joint plan's §4 line and B21 row say the bid log and `log.csv` are refused "to anyone not registered" while
+  LIVE; this record (409 for everyone until the end) is what was built (B21b plan §5 C1).
+

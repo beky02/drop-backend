@@ -580,7 +580,8 @@ Bids are **not** sent over the socket. They go through `POST /bids`, so idempote
 | `snapshot` | status, deadline, phase, nextPhaseAt, resetSeconds, bidCount, leaderHandle, last 20 bids, registeredCount, **you** {bidsUsed, spent, nextFee, balance, tokens, isLeader} |
 | `bid` | seq, handle, at, deadline, leaderHandle, bidCount, phase |
 | `phase.soon` | nextPhase, at, newResetSeconds |
-| `paused` / `resumed` | deadline |
+| `paused` | reason, pausedAt (the drop's time: never before its last bid), remainingMs (the time left then; B21b) |
+| `resumed` | deadline, pausedTotalMs |
 | `closed` | closedAt, winnerHandle, totalBids, finalHash |
 | `you` (private channel) | bidsUsed, spent, nextFee, balance, tokens, isLeader, limitWarnings |
 | `pong` | `{t0, serverTime}` |
@@ -619,7 +620,7 @@ All JSON. Errors use `{code, message, details}`. Every POST that changes state n
 | `DELETE /v1/drops/:id/registrations` | Leave (only before start) |
 | `GET /v1/drops/:id/me` | My state in this drop (bids used, spent, next fee) |
 | `POST /v1/drops/:id/bids` | `{expectedBidNumber, useFreeToken}` → `201 {bidId, seq, receiptAt, deadline}` or `409 {code}` |
-| `GET /v1/drops/:id/bids?afterSeq=` | Public bid log (paged) |
+| `GET /v1/drops/:id/bids?afterSeq=` | The bid log (paged): its players only while LIVE or PAUSED (401 / 403 `NOT_REGISTERED`), public before the start and once it ends (B21b, ADR-019 §4) |
 | `GET /v1/drops/:id/result` | Winner handle, totals, final hash |
 | `GET /v1/wallet` | Balance, tokens, limits usage |
 | `GET /v1/wallet/ledger` | History (plain-language labels; B24: groups, references, `?group=` / `?q=`) |
@@ -660,7 +661,7 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 
 ### 7.4 Public transparency
 
-`GET /public/v1/drops/:id/log.csv` (handle, seq, server time, hash) and `GET /public/v1/hash/daily/:date` (the daily root hash).
+`GET /public/v1/drops/:id/log.csv` (handle, seq, server time, hash) and `GET /public/v1/hash/daily/:date` (the daily root hash). The CSV is published once the drop ends: 409 `INVALID_STATE` while it is SCHEDULED, LIVE or PAUSED, for everyone (B21b, ADR-019 §4); while it runs, its players read the paged bid log.
 
 ## 8. Fairness log, security and fraud controls
 
