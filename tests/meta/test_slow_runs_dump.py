@@ -13,6 +13,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import pytest
+
 from tools import gate, heavy, perf, selection
 from tools.runlog import FAULTHANDLER, FAULTHANDLER_SECONDS, NAMED, tee
 
@@ -124,3 +126,59 @@ def test_run_step_tees_a_step_with_a_log(tmp_path: Path) -> None:
     step = gate.Step("x", (sys.executable, "-c", "print('seen')"), log=str(log))
     assert gate.run_step(step) == 0
     assert "seen" in log.read_text()
+
+
+class _InterruptOnce(io.BytesIO):
+    """The terminal copy raises KeyboardInterrupt on its first write, as Ctrl-C would mid-run."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fired = False
+
+    def write(self, data: bytes) -> int:  # type: ignore[override]
+        if not self.fired:
+            self.fired = True
+            raise KeyboardInterrupt
+        return super().write(data)
+
+
+def test_ctrl_c_keeps_what_the_child_prints_after_it(tmp_path: Path) -> None:
+    """Review MAJOR: after Ctrl-C the child's last words (pytest's interrupt traceback) still reach the log,
+    the child is reaped, the log says so, and the interrupt goes on up."""
+    log = tmp_path / "x.log"
+    script = "import time; print('first', flush=True); time.sleep(0.3); print('last words')"
+    with pytest.raises(KeyboardInterrupt):
+        tee([sys.executable, "-c", script], log, out=_InterruptOnce())
+    text = log.read_text()
+    assert "first\n" in text and "last words\n" in text
+    assert text.endswith("==> interrupted, exit 0\n")
+
+
+class _Gone(io.BytesIO):
+    def write(self, data: bytes) -> int:  # type: ignore[override]
+        raise BrokenPipeError
+
+
+def test_a_reader_that_goes_away_stops_only_the_terminal_copy(tmp_path: Path) -> None:
+    log = tmp_path / "x.log"
+    code = tee([sys.executable, "-c", "print('a'); print('b'); raise SystemExit(2)"], log, out=_Gone())
+    assert code == 2
+    assert log.read_text().splitlines()[1:] == ["a", "b", "==> exit 2"]
+
+
+def test_large_output_on_both_streams_is_kept_whole(tmp_path: Path) -> None:
+    log = tmp_path / "x.log"
+    out = io.BytesIO()
+    script = "import sys\nfor i in range(3000):\n print('o' * 40, i)\n print('e' * 40, i, file=sys.stderr)"
+    assert tee([sys.executable, "-c", script], log, out=out) == 0
+    lines = out.getvalue().decode().splitlines()
+    assert len(lines) == 6000 and len(out.getvalue()) > 2 * 65536
+    assert lines[-2:] == ["o" * 40 + " 2999", "e" * 40 + " 2999"]  # in the order written (unbuffered)
+    assert log.read_text().endswith(out.getvalue().decode() + "==> exit 0\n")  # the header aside, the same
+
+
+def test_the_previous_log_is_kept(tmp_path: Path) -> None:
+    log = tmp_path / "x.log"
+    for word in ("one", "two"):
+        tee([sys.executable, "-c", f"print('{word}')"], log, out=io.BytesIO())
+    assert "two" in log.read_text() and "one" in (tmp_path / "x.log.1").read_text()
