@@ -13,7 +13,7 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
 
 | Route | Gate | What |
 |---|---|---|
-| `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` (`freeTokens` is always 0 since B18a) + `entryFeeAcknowledged` (B20b), in one REPEATABLE READ snapshot |
+| `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` (`freeTokens` is always 0 since B18a) + `entryFeeAcknowledged` (B20b) + `unreadNotifications` (B22a), in one REPEATABLE READ snapshot |
 | `POST /me/consent` | session | `version` must equal `CONSENT_VERSION` (else 422). Writes `consent_version`/`consent_at`. Audited once per version. 204 |
 | `PATCH /me/preferences` | consent | Subset update (strict types, no nulls, ≥ 1 field). `showMaskedPhone` changes are audited (TDD §8.2 "consent logged") |
 | `PATCH /me/handle` | consent | B16e, the rename (`rename.py`, below): O13's rule, once per 30 days, never while in a LIVE or PAUSED drop → 200 `{handle, handleChangeableAt}`. Audited `user.handle_changed` (the new and the old handle) |
