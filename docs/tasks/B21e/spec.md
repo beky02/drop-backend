@@ -11,7 +11,7 @@ Appendix A6 / Appendix B's 020 row; `contracts/openapi.yaml` conventions ("A rep
 key is still running", the root `x-pending`), every keyed route's `503`; `app/shared/idempotency.py` (`lock_key`,
 `replay`, `claim`, `store`); the join's in-progress answer (`app/modules/registrations/service.py`, contract 0.12.1:
 another join with the same key or another answers 503 at once); BACKLOG §4 "### B21c" (its last row, now this
-task's); B21c's report (what part 1 left).
+task's; it becomes `### B21e` when B21c's board changes are applied); B21c's report (what part 1 left).
 
 ## Goal
 A request whose Idempotency-Key is still held by its first request answers 503 `INTERNAL` + `Retry-After` at once:
