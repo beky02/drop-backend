@@ -85,7 +85,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   Fix `c8d5e98` (money MINORs 1–3, NITs 1–2; contract MAJOR 1, MINORs 1–3, NITs). No reviewer re-read it; `make
   check` 3,458 passed on `c8d5e98`, the changed slow files 57 passed on `c8d5e98`; merged `172945e`; `make gate`
   owed (§3). No BLOCKER or MAJOR open. Left: money NIT 3 (look-alikes read only in a whole code; documented), NIT 4
-  (`productName` read live: §4, the admin product route row); contract NITs `app/modules/bids/README.md:86` (§4 B21c)
+  (`productName` read live: §4, the admin product route row); contract NITs `app/modules/bids/README.md:86` (done in B21c, `e1ad723`)
   and "any 5-character Crockford string reads as a drop code" (kept: `GET /drops/by-code` reads it so)
 - [ ] **B20a** — reviews on `8c9dd12`: concurrency-clock 0 BLOCKER, 0 MAJOR, 5 MINOR, 4 NIT; ledger-money 0, 0,
   3 MINOR, 1 NIT; contract-keeper 0, 0, 4 MINOR, 3 NIT; security-privacy not run (no auth or personal-data change;
@@ -154,7 +154,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   files 93 passed; 13 more slow files 199 of 201, both failures `test_migrations.py`'s list (9 passed on
   `a3d021d`); `make openapi` drift OK, `timing_scan` clean; merged `a0a77ab`; `make gate` and perf owed (§3).
   No BLOCKER or MAJOR open. Left: a key reused on `/me/consent` or `/me/preferences` during a live join
-  (pre-existing, §4 B21c); `isAdult`'s `Literal[True]` (pre-existing, §4 B22b)
+  (pre-existing, §4 B21e); `isAdult`'s `Literal[True]` (pre-existing, §4 B22b)
 - [ ] **B21g** — reviews on `8ada418` (launched before main `a0a77ab` was merged in as `60570b2` during them; that
   merge touches no file they reviewed): concurrency-clock 0 BLOCKER, 0 MAJOR, 1 MINOR, 5 NIT; security-privacy 0, 0,
   2 MINOR, 4 NIT; ledger-money and contract-keeper not on the panel (plan: no money path, no contract). Fixes
@@ -176,6 +176,17 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   timing was judged; `make openapi` drift OK; merged `6cd6c49`; `make gate` owed (§3), no perf path. No
   BLOCKER or MAJOR open. Left: security NIT 2 (§4 B12a), NIT 5 (accepted: one UUID in two letter cases is one id),
   NIT 7 (§4 B12b), NITs 9 and 10 (§4 B22c; NIT 10 is pre-existing)
+- [ ] **B21c** — reviews: concurrency-clock on `7dbc791`, contract-keeper on the staged merge of `7bbe802`:
+  concurrency-clock 0 BLOCKER, 0 MAJOR, 3 MINOR, 5 NIT; contract-keeper 0, 1 MAJOR, 2 MINOR, 5 NIT; ledger-money (in
+  the spec's panel) not run (/pm's brief; criterion 1's tests compare every row a bid writes and check the books).
+  Fix `42d7fbc` (concurrency MINOR 1–3, NITs 1, 3, 5; contract MAJOR 1, MINOR 1–2, NITs 1–5). What it changed in
+  behaviour: the ceiling starts in the route's first dependency, before the session check (its pool wait counts); a
+  rejection is checked against the ceiling again after its checkout and before COMMIT (rolled back past it); a bid
+  that gets the drop row past its ceiling lets it go at once; no try or pause with under 10 ms left (`MIN_TRY_MS`);
+  a 57014 with no ceiling is labelled `CANCELED`; the top-up's 503 names B21e (D1). No reviewer re-read the fix. On
+  `42d7fbc`: slow batch 3 (the six bid files, `test_b09d_flood.py`, `test_bid_vs_closer.py`) 97 passed; on `2ecf4c8`
+  `make check` 3,950 passed. Merged `e1ad723`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open. Left:
+  concurrency NIT 2 (§4 No task yet), NIT 4 (§3, the owed full `make verify`)
 
 ## 2. Waiting on someone outside this repo
 
@@ -342,6 +353,17 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     answers 404 on the routes and has no `unreadNotifications`.
   - Told by /pm, 29 Nov 2026 — B22a report §7, CHANGELOG 0.13.19 — before drop-frontend's bell (F32a) uses the
   server (assumed)
+- [ ] drop-frontend syncs contract 0.13.20 (B21c, merged `e1ad723`, after B22a's 0.13.19; B22c takes 0.13.21). No
+  field, status, `ErrorCode` or golden change:
+  - A bid is decided within `bid.decisionCeilingMs` (3000) of the server taking it up, or answers 503 `INTERNAL` +
+    `Retry-After` with nothing charged or stored; a resend with the same Idempotency-Key is always safe. Under load
+    the answer can come after the ceiling (usually within about 2 s): keep "Still checking your bid…" until it does.
+  - A same-key repeat while the first runs waits for the first's decision: 020's bid question answered "no".
+    Request 020 stays `accepted` (its other routes are B21e's).
+  - Marks table: the bid's B21c pending and `Config.bid`'s go (B20c's pending on the bid stays); the contract's
+    B21c row becomes B21e.
+  - Deploy: the API alone (no migration).
+  - Told by /pm, 29 Nov 2026 — B21c report §6, CHANGELOG 0.13.20 — before V5's "Still checking" ships (M2)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -598,6 +620,17 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   B20b + B21g A/B and never beside B21c's runs. No perf row: the OUTBID pass reads `drops`, `bids` and
   `registrations` without locks every 5 s beside a running drop. That this is harmless is reasoned, not measured
   — B22a report §3, §5 — before the demo, as B20b's and B21g's rows
+- [ ] B21c (merged `e1ad723`): `make gate` and `make perf AB=main` owed at the owner's word (27 Nov 2026: no `make
+  gate` / `make perf` / `make verify` for now). `make gate DRY=1` on `7bbe802`: 18 changed paths, 81 of 165 slow
+  files, 1,181 of 2,640 slow tests, 19 perf tests. Gate: `make gate DIFF=e1ad723^1..e1ad723`, or inside the combined
+  range `make gate DIFF=c6e974d..e1ad723`, which covers B21d's, B20b's, B21g's and B22a's gate rows too. Perf,
+  required (the bid path, B13; spec criterion 3): the 19 perf tests; quote `test_bid_tx_p95_under_5ms_at_200_per_s`
+  and `test_bid_http_p95_reported`, within the noise of main (`test_bid_perf.py`'s bids now carry production's 3 s
+  ceiling, so the A/B times the bounded path). Either the B20b + B21g row's `make perf AB=788b43c` run on main after
+  `e1ad723` (neutral closes all three) or `make perf AB=e1ad723^1` (`6faea24`, B21c alone). Ran instead: `make check`
+  3,950 passed on `2ecf4c8`; the bid slow files 97 passed on `42d7fbc` (load 4–11: no timing judged). AC power, `make
+  dev` stopped, alone, after the gate rows above and never beside them — B21c report §3, §5 — before the demo
+  (assumed, as B20b's)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -643,11 +676,19 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
     `GATEWAY_READ_CONCURRENCY` permits, one per socket; B21g spec criterion 5);
   - if the session read still dominates, raise `BATCH_MAX`, never a second read in flight (B21g concurrency NIT 5).
   Expected for B20b: a ticked join (every perf test's) adds one unlocked primary-key read of `users` before the
-  drop lock and nothing under it; the tick's write runs once per account; not measured — B20b report §5, B21g
-  report §3, §7 — before the demo (assumed, as B20a's)
+  drop lock and nothing under it; the tick's write runs once per account; not measured. Run on main after B21c's
+  merge (`e1ad723`), it also measures B21c's bid-path change (its row above): neutral closes B21c's perf too;
+  otherwise `make perf AB=e1ad723^1` isolates it — B20b report §5, B21g report §3, §7 — before the demo (assumed,
+  as B20a's)
 - [ ] B21a, B13a: the three new `timed_in_verify.py` entries' margins, measured alone only (the tightest 4.6x),
   under a loaded `make verify`: `DROP_MEASURE_DEADLINES=1`, then `python -m tools.timing_scan --measured` — B21a
   report §3, §5 — with the owed full `make verify` (B18's row), before the demo
+- [ ] B21c: in the owed full `make verify` (B18's row, loaded), watch
+  `test_bid_concurrency.py::test_many_bidders_one_drop_seq_contiguous`, `test_b09d_flood.py` and `test_bid_soak.py`:
+  every HTTP bid in the tests now carries the server-side 3 s ceiling (outside `tools/timing_scan`), and these queue
+  many in-process bids on one drop from the route's first dependency. A 503 with a `BUSY` / `CEILING` timing there is
+  the ceiling, not a lost bid: give that rig a larger `bid_decision_ceiling_ms` (assumed fix) — B21c
+  concurrency-clock N4 (left), report §8 — with the owed full `make verify`, before the demo
 - [ ] B20a, B13a: re-measure `timed_in_verify.py`'s `test_joins_racing_the_start_land_before_it_or_live` (bound
   500 ms; its 33 ms seen predates B20a; 42–72 ms alone after it, 818 ms under load ~50, report §2):
   `DROP_MEASURE_DEADLINES=1` at the owed full `make verify` (B18's row), then `python -m tools.timing_scan
@@ -750,22 +791,16 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   startup alone or at the flag switch alone doesn't hold it (B20c's plan picks the mechanism); tests for both orders
   — B17 plan D4, ADR-021 Decision 4, B17a security-privacy, plan §5 conflict 13
 
-### B21c
+### B21e
 
-- [ ] 020: the in-progress rule for a repeated key, written for every keyed route — plan Appendix B
-- [ ] `Config.bid`'s `x-pending` removed when the bid decision ceiling is enforced — B18 contract-keeper
-- [ ] `bids.interface.bid_labels` and `BidLabel` (`app/modules/bids/labels.py`) have no caller since B24: the
-  ledger's page statement reads the bid itself, and no test calls them. Remove them, their two exports in
-  `app/modules/bids/interface.py` and the B09 line in `app/modules/bids/README.md:86` ("for wallet history
-  labels"). `drops.product_names` keeps its claims caller — B24 report Follow-ups 2, B24 contract-keeper NIT (left)
-  — the next task that changes `app/modules/bids` (B21c; B20a's and B21a's merges left them)
+- [ ] 020: the in-progress rule for a repeated key, written for every keyed route — plan Appendix B, B21c's split
+  (part 2) — B21e scope 1–3, criteria 1, 2, 5
 - [ ] A ticked live join's `store()` (its Idempotency-Key row, under the drop lock) can wait up to the 2 s
   `lock_timeout` when the client reuses the join's key on a concurrent `POST /me/consent` or `/me/preferences`:
-  those write the key under `lock_user` (`app/modules/users/router.py:78`, `:108`), not `lock_key`
+  those write the key under `lock_user` (`app/modules/users/router.py:86`, `:116` on `e1ad723`), not `lock_key`
   (`app/shared/idempotency.py:98`), then wait for the audit lock, so the drop's bids queue behind the join. Take
   `lock_key` first there, as the join does before any row lock (`registrations/service.py:211`) — B20b
-  concurrency-clock (pre-existing since B20a's live join, left), report §4 — part 2 (020, B21e: the
-  in-progress rule for a repeated key on every keyed route)
+  concurrency-clock (pre-existing since B20a's live join, left), report §4 — B21e criterion 3
 
 ### B21f
 
@@ -1092,10 +1127,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   still matters: the next task that changes `Hub.admit`, before the pilot
 - [ ] `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`; a module constant now) — B21a report §8 — the next task
   that changes the gateway's settings
-- [x] The `registered` recount runs for a drop whose local sockets are all outsiders (nobody takes it): skip it when
-  no ROOM or undecided subscription is there (about one read a second per drop) — B21a concurrency-clock m5,
-  security-privacy NIT 8, report §8; B21b left `hub.py` unchanged (its D9) — **B21g** (`Hub._takes_registered`,
-  merged `9fd3bc7`)
 - [ ] The gateway's recheck answers by session id (`auth.live_sessions` returns session ids). Unreachable now:
   connects decide by `(session, user)` pair, and `auth_sessions.user_id` is insert-only (`auth/repo.py`). The
   hardening is a pair-returning `live_sessions` — B21g security-privacy N1, report §7 — the next task that changes
@@ -1117,3 +1148,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `tests/meta/test_slow_runs_dump.py` finds pytest runs by the literal word `"pytest"`: a tool that names it
   through a variable, or a Makefile `$(PYTEST)`, slips past — B13g concurrency-clock (left), report §3 — the next
   task that changes `tools/gate.py`, `tools/perf.py` or the Makefile's pytest recipes
+- [ ] "57014" (`query_canceled`) in three places: `app/modules/bids/service.py` `STATEMENT_TIMEOUT_SQLSTATE`,
+  `app/modules/wallet/repo.py` `QUERY_CANCELED`, `app/modules/public_log/service.py` `QUERY_CANCELED`: one constant
+  next to `LOCK_TIMEOUT_SQLSTATE` in `app/shared/db.py`, the three import it — B21c concurrency-clock N2 (left),
+  report §8 — the next task that changes `app/shared/db.py` (B21e, if its try-lock's 503 lands there)

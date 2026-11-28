@@ -24,23 +24,23 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 29 Nov 2026, main `6cd6c49` (contract 0.13.19, migration head 0019; B21c takes 0.13.20, the next migration
-is 0020). M1 left: B16b (the sender ID). M2: B21c, B20c (B26b with V14). M3: B22b, B22c, B25 (V14); B23b, B23c.
+Updated 29 Nov 2026, main `e1ad723` (contract 0.13.20, migration head 0019; B22c takes 0.13.21, B21f the migration
+0020). M1 left: B16b (the sender ID). M2: B20c (B26b with V14). M3: B22b, B22c, B25 (V14); B23b, B23c.
 
-- **In flight:** [B21c](B21c/spec.md) part 1 — the bid decision ceiling (perf, 0.13.20), its own worktree.
-  [B22a](B22a/report.md) merged `6cd6c49` (the inbox; 0019, 0.13.19; gate owed, no perf path).
-- **Next:** [B22c](B22c/spec.md) — the T−15 reminder, the DROP_STARTING inbox row, no reminder on a break or an
-  exclusion (M, ~1.5–2 h + gates). The free slot beside B21c: no perf path, no code file shared; 0.13.21.
-- **Then:** [B21f](B21f/spec.md) — the time floor (0020 on `drops`, perf), after B21c; [B20c](B20c/spec.md) — the
-  production guard (perf); [B22b](B22b/spec.md) — Me, My drops, request 021 (perf); [B23b](B23b/spec.md).
-- **Alongside, own session:** none — B21c and B22c take the two slots; B21f, B20c and B22b are perf tasks, one at
-  a time after B21c.
-- **Your asks:** restart `make dev` (0019; the worker's inbox jobs); one quiet slot: `make gate DIFF=c6e974d..6cd6c49`,
-  then `make perf AB=788b43c`, then B21c's `AB=main`; B22c's gate: the 1-minute push; PRD wording; join burst; KYC; `.env`.
-- **Owed before launch:** §3 — demo: B21d/B20b/B21g/B22a's gate, B20b + B21g's perf, rule 11's and the PRD's wording,
-  B21a/B20a's margins, B27/B27b's `make dev`; staging: deploys, 0017; pilot: B18's A/B, B21a's knee, KYC; launch: B12.
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.19 (0.13.18 first: un-ticked accounts can't join; 0.13.15,
-  0.13.17 with V5; 0.13.19, told 29 Nov 2026: the bell, 023); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
+- **In flight:** [B22c](B22c/spec.md) — the T−15 reminders, own worktree, at its slow tests (0.13.21, no migration,
+  no perf path). [B21c](B21c/report.md) merged `e1ad723` (the bid decision ceiling, 0.13.20; gate and perf owed).
+- **Next:** [B21f](B21f/spec.md) — one stored time floor after a resume, the cancel on it (M, ~1.5–2 h + gates; 0020
+  on `drops`, perf). A clock bug (B21b's concurrency-clock MAJOR), first in the order; no file shared with B22c.
+- **Then:** [B20c](B20c/spec.md) — safer play off, the production guard (perf); [B22b](B22b/spec.md) — Me, My drops,
+  request 021 (perf); [B21e](B21e/spec.md) — 020's 503 on every keyed route (after B22c, its plan waits on D1).
+- **Alongside, own session:** none — B22c and B21f take the two slots; after B22c, [B21e](B21e/spec.md) (no
+  migration, no perf path; contract 0.13.22) or [B23b](B23b/spec.md).
+- **Your asks:** merge `task/B22c` (0.13.21); B21e's D1 (payments; A recommended); one quiet slot: `make gate
+  DIFF=c6e974d..e1ad723`, then `make perf AB=788b43c` (B20b, B21g, B21c); restart `make dev`; B22c's push; PRD; join burst; KYC; `.env`.
+- **Owed before launch:** §3 — demo: B21d/B20b/B21g/B22a/B21c's gate, B20b+B21g+B21c's perf, the full verify (margins, N4),
+  rule 11/PRD wording, B27/B27b's `make dev`; staging: deploys, 0017; pilot: B18's A/B, B21a's knee, KYC; launch: B12.
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.20 (0.13.18 first: un-ticked accounts can't join; 0.13.20,
+  told 29 Nov 2026, with V5's "Still checking"); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
 
 ## Parked
 
