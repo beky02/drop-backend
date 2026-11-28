@@ -20,6 +20,7 @@ from tests._api import ApiRig
 from tests._bidders import live_drop, post_bid, register
 from tests._claims import Awarded, awarded_drop, superuser_sql
 from tests._db import DbUrls
+from tests._drops import insert_drop, insert_product
 from tests._keys import KeySet
 from tests._public_log import cancelled_live_drop, log_rig, no_winner_drop, ran_drop
 
@@ -363,8 +364,13 @@ async def test_bad_params_422(rig: ApiRig, params: dict[str, str]) -> None:
 
 async def test_winners_are_capped(rig: ApiRig) -> None:
     """A per-process cap of its own, the public log's size (security review MINOR 2): over it, 503 at once,
-    holding no connection; a full winners cap never 503s the bid log, nor a full log cap the winners."""
-    drop = await live_drop(rig.engine)
+    holding no connection; a full winners cap never 503s the bid log, nor a full log cap the winners.
+
+    The bid log read is a SCHEDULED drop's, public at any time. A LIVE drop's is for its players since B21b
+    (401 without a token): this test read one anonymously and broke on main at `d9f4161` (B21d, from the
+    owner's `make verify`)."""
+    async with tx(rig.engine) as conn:
+        drop, _ = await insert_drop(conn, await insert_product(conn))
     app = getattr(rig.client, "_transport").app  # noqa: B009 - the in-process app behind the test client
     assert (await rig.client.get("/v1/winners")).status_code == 200  # the first read makes the cap
     cap, log_cap = app.state.winners_in_flight, app.state.public_log_in_flight

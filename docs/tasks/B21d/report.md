@@ -29,6 +29,11 @@ Part A only. Part B (the stored time floor, the cancel on it, migration, perf) i
   - The audit rows are written as `lifecycle` writes them and read back.
   - Each bid's deadline in force is never below the true one, and equals it unless a pause and its resume follow the
     bid in its own millisecond.
+- **`tests/integration/test_b23a_winners_api.py::test_winners_are_capped`** (a fold from /pm): a test broken on main
+  since `d9f4161` (B21b), found by the owner's `make verify` on `d1e74db` (401 where it wanted 200, every run).
+  - It read a LIVE drop's bid log anonymously, which is players-only since B21b. It is a stale test, not a product bug.
+  - It now reads a SCHEDULED drop's log, public at any time. That keeps what it checks: a full winners cap never 503s
+    the bid log, nor a full log cap the winners.
 - **Docs**
   - `docs/tasks/B21d/spec.md`: part B cut to a pointer to B21f; corrected: `drop.paused` has carried `pausedAt` /
     `leftMs` since B07, not since B21b.
@@ -41,14 +46,16 @@ Part A only. Part B (the stored time floor, the cancel on it, migration, perf) i
 | 1 | bid → pause longer than the time left → resume → bid → no `bid_hash_chain`; fails on main | `test_a_bid_after_a_pause_longer_than_the_time_left_is_in_time`: <to fill: passes on the branch; on main's `service.py`, fails with `['bid_hash_chain']`> |
 | 2 | a bid past the deadline in force is still a violation | `test_the_resumes_deadline_is_the_one_in_force[1 ms before it]` → `[]`, `[at it]` → `['bid_hash_chain']`; `test_a_resume_before_the_previous_bid_extends_nothing` → `['bid_hash_chain']`; the property's exactness clause: <to fill> |
 | 3 | `test_invariants.py` and `test_b15_clock_step.py` still pass | <to fill> |
+| fold | `test_winners_are_capped` green again (broken on main since `d9f4161`) | <to fill> |
 | 4 | time moves on the fake clock or by SQL; real clock reads `perf` or listed | every new integration test runs on `clock.freeze`; the unit and property tests read no clock; `python -m tools.timing_scan` flags none of the new tests (exit 0), `tests/meta/timed_in_verify.py` unchanged, `tests/meta/test_b13_gate.py` in `make check` |
 
 ## 3. Runs
 - `make check` on `c4f8d9c`: 3,858 passed, 1 skipped, 5 xfailed (76 s). It ran at about 21:18–21:20, inside the
   owner's owed-run block (B21a's `make verify`, from ~21:04), before /pm's hold reached this session. Disclosed to /pm
   and B21a. Nothing else ran during the block.
-- <to fill: after the block — `make check` on the final commit; the two slow files whole (`-o
-  faulthandler_timeout=600`, output to `build/`); the criterion 1 test on main's `service.py`>
+- <to fill: after the block — `make check` on the final commit; the three slow files whole (`test_b15_clock_step.py`,
+  `test_invariants.py`, `test_b23a_winners_api.py`; `-o faulthandler_timeout=600`, output to `build/`); the criterion 1
+  test on main's `service.py`>
 
 ## 4. Review
 concurrency-clock on `c4f8d9c` (read and grep only after the hold; no tests run): **0 BLOCKER, 0 MAJOR, 2 MINOR, 6
@@ -91,7 +98,8 @@ on top, and the shared `make gate` range ends at that later merge.
 **BACKLOG §1, append after the B13g row:**
 - [ ] **B21d** — review on `c4f8d9c`: concurrency-clock 0 BLOCKER, 0 MAJOR, 2 MINOR, 6 NIT; ledger-money,
   security-privacy and contract-keeper not run (no money path, no new output, no contract: plan §4). Fix `eb8be47`
-  (MINOR 1 and 2, NIT 1, 2, 5 and 6); no reviewer re-read it. On `<final>`: `make check` <to fill> passed;
+  (MINOR 1 and 2, NIT 1, 2, 5 and 6); no reviewer re-read it. Also fixes `test_b23a_winners_api.py::test_winners_are_capped`,
+  broken on main since `d9f4161` (B21b's players-only log), found by the owner's `make verify` on `d1e74db`. On `<final>`: `make check` <to fill> passed;
   `test_b15_clock_step.py` + `test_invariants.py` <to fill> passed; the criterion 1 test fails on main's `service.py`
   (<to fill>); merged `<B21d merge>`; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: NIT 3 (pre-B21b data and a
   step back: plan §1.5, no code), NIT 4 (§4 B12c), the time-placement limit (§4 B21f)
