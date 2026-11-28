@@ -14,4 +14,4 @@ The Transactions screen groups, filters and searches rows by reference without t
 - `GET /wallet/ledger?group=&q=` (reference prefix) on the existing cursor.
 
 ## Gates
-`make verify`; ledger-money review.
+`make gate` (B13b; the full `make verify` at the owner's word); ledger-money review.
