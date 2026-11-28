@@ -120,20 +120,20 @@ def test_unknown_type_or_group_refused(bad: str) -> None:
         ("adj", "ADJ"),
         ("zzz", "ZZZ"),  # finds nothing, but it's a prefix like any other
         ("-", "-"),
-        # a drop code as `GET /drops/by-code/{code}` reads it stands for its references (P2)
+        # a whole drop code as `GET /drops/by-code/{code}` reads it stands for its references (P2)
         ("DR-7K2Q9", "DRP-7K2Q9"),
         ("dr-7k2q9", "DRP-7K2Q9"),
         ("7k2q9", "DRP-7K2Q9"),
         ("DR7K2Q9", "DRP-7K2Q9"),
         ("dr-7k2qo", "DRP-7K2Q0"),  # Crockford's look-alikes, as the by-code route reads them
         ("7KLQI", "DRP-7K1Q1"),
-        # and a `DR-` prefix for `DRP-`
-        ("DR-", "DRP-"),
-        ("dr-7k", "DRP-7K"),
-        ("DR-7K2Q9-B04", "DRP-7K2Q9-B04"),
-        ("DR-7K2Q9-E", "DRP-7K2Q9-E"),
-        ("DR", "DR"),  # already a prefix of DRP-
-        ("DR7K", "DR7K"),  # not a code (4 characters), not `DR-`: a plain prefix (finds nothing)
+        # nothing else (drop-frontend, 28 Nov 2026): a partial code or more after it is a plain prefix
+        ("DR-", "DR-"),
+        ("dr-7k", "DR-7K"),
+        ("DR-7K2Q9-B04", "DR-7K2Q9-B04"),
+        ("DR", "DR"),  # a prefix of DRP-
+        ("DR7K", "DR7K"),  # not a code (4 characters): a plain prefix (finds nothing)
+        ("drp-7k2qo-e", "DRP-7K2QO-E"),  # look-alikes only in a whole code: finds nothing
     ],
 )
 def test_reference_prefix_cases(q: str, prefix: str) -> None:
@@ -165,8 +165,8 @@ _REFERENCE = st.one_of(
 
 @given(reference=_REFERENCE, data=st.data())
 def test_no_prefix_of_a_reference_is_lost(reference: str, data: st.DataObject) -> None:
-    """Reading codes and `DR-` never takes a match away: every prefix of a real reference, in any case, still
-    finds it (no prefix of one reads as a drop code or starts with `DR-`: each has a `-` at index 2 to 4)."""
+    """Reading codes never takes a match away: every prefix of a real reference, in any case, still finds it
+    (no prefix of one reads as a drop code: each has a `-` at index 2 to 4)."""
     k = data.draw(st.integers(1, len(reference)))
     q = "".join(data.draw(st.sampled_from([ch.lower(), ch])) for ch in reference[:k])
     assert reference.startswith(reference_prefix(q))
@@ -196,4 +196,4 @@ def test_a_typed_code_finds_its_references(code: str, data: st.DataObject) -> No
 @given(q=st.from_regex(r"\A[A-Za-z0-9-]{1,32}\Z"))
 def test_prefix_is_upper_case_ascii(q: str) -> None:
     prefix = reference_prefix(q)
-    assert re.fullmatch("[A-Z0-9-]{1,33}", prefix), prefix
+    assert re.fullmatch("[A-Z0-9-]{1,32}", prefix), prefix

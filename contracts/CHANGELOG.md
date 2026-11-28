@@ -27,10 +27,13 @@ change.
   no client has seen a null there that changes.
 - **`?group=`** keeps one group (`TOPUP | ENTRY | BID | REFUND | OTHER`); **`?q=`** (1–32 letters, digits or `-`,
   `^[A-Za-z0-9-]{1,32}$`) keeps the entries whose `reference` starts with it, ignoring case (`drp-7k2q9-b0` finds
-  bids 1–9 of that drop). A drop's code read as `GET /drops/by-code/{code}` reads it (`DR-7K2Q9`, `dr-7k2q9`,
-  `7K2Q9`) stands for its `DRP-7K2Q9` references, and a `DR-` prefix for `DRP-` (`DR-7K` = `DRP-7K`). Nothing else is
-  searched. Pass both unchanged with the cursor; no entry is skipped or repeated across pages. An unknown `group`, an
-  empty `q`, a space, `%`, `_` or a non-ASCII character is 422 `VALIDATION`: trim before sending.
+  bids 1–9 of that drop, `drp-7k2q9-b1` bid 10). A **whole** drop code read as `GET /drops/by-code/{code}` reads it
+  (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9`, `DR7K2Q9`, Crockford's look-alikes) finds that drop's entries (drop-frontend's
+  answer, 28 Nov 2026); nothing else is searched: a partial code (`DR-7K`), a code with more after it
+  (`DR-7K2Q9-B04`), a product name or an amount finds nothing. Pass both unchanged with the cursor; no entry is
+  skipped or repeated across pages. An unknown `group`, an empty `q`, or a `q` with anything but letters, digits and
+  `-` (a space inside, `%`, `_`, `#`, Ethiopic) is 422 `VALIDATION`: trimming isn't enough for a free-text box, so
+  send only those characters, or show "no results" on that 422.
 - **Frontend:** sync 0.13.12 (V10's Transactions screen reads these):
   - the generated marks table (`implemented.gen.ts`) loses the two parameters and the five `LedgerEntry` properties;
     no B24 mark is left, and **no marked query parameter is left in the contract**, so
@@ -38,8 +41,17 @@ change.
     query parameter is found whatever its value" test) needs a synthetic fixture, or goes;
   - every `LedgerEntry` mock (`packages/api/src/mocks/areas/wallet/`) needs all five fields (`dropCode`,
     `productName`, `bidNumber` null where the table says), or the typed fixtures and `mocks/contract.test.ts`'s
-    `required` check fail; the wallet mock should serve `group`, `q` (with the two drop-code readings) and their
-    422s.
+    `required` check fail;
+  - **mock values must match the two new patterns** (`mocks/contract.test.ts` checks patterns with ajv):
+    `reference` `^(DRP-[0-9A-HJKMNP-TV-Z]{5}-(E|B[0-9]{2})|(TB|DEMO|ADJ)-[0-9A-F]{6})$`, so a `TB-`/`DEMO-`/`ADJ-`
+    tail is 6 **upper-case hex** characters (the demo fixture's `DEMO-7K2Q9A` in `mocks/areas/wallet/fixtures.ts`
+    fails: `K` and `Q` aren't hex; e.g. `DEMO-7F2A9C`), and `dropCode` `DropSummary.code`'s `^DR-[0-9A-HJKMNP-TV-Z]{5}$`.
+    `contract.test.ts`'s own `/^DEMO-[0-9A-Z]{6}$/` is looser than the contract;
+  - the wallet mock should serve `group`, `q` (with the whole-code reading) and their 422s.
+
+- **Frontend (admin):** nothing changes (the console has no ledger screen yet).
+- **Unchanged:** every amount, balance and `label`; the cursor and its 422; the order (newest first by the wallet's
+  version); `type`'s values; nothing moves money, takes a lock or reads the clock.
 
 **Retires** (once the server answers 0.13.12): parsing `label` for the drop, the bid number or a reference;
 tolerating the five fields' absence (keep the `label` fallback for a server older than 0.13.12).

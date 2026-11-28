@@ -96,17 +96,14 @@ DROP_REFERENCE: Final = "DRP-"
 def reference_prefix(q: str) -> str:
     """What a `reference` must start with to match the search `q`, in upper case.
 
-    A drop's code, read as `GET /drops/by-code/{code}` reads it (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9`,
-    look-alikes), stands for that drop's references (`DRP-7K2Q9`), and a `DR-` prefix for `DRP-` (`DR-7K` →
-    `DRP-7K`). Neither takes a match away: no prefix of a reference reads as a code or starts with `DR-` (each
-    has a `-` at index 2 to 4). Anything else is a plain prefix. Only `Q_PATTERN`'s characters: no LIKE
-    wildcard ever comes out."""
+    A whole drop code, read as `GET /drops/by-code/{code}` reads it (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9`,
+    `DR7K2Q9`, look-alikes), stands for that drop's references (`DRP-7K2Q9`); anything else is a plain prefix
+    (drop-frontend's answer, 28 Nov 2026: nothing else, so `DR-7K` finds nothing). Reading codes takes no
+    match away: no prefix of a reference reads as a code (each has a `-` at index 2 to 4). Only `Q_PATTERN`'s
+    characters: no LIKE wildcard ever comes out."""
     if type(q) is not str or _Q.fullmatch(q) is None:
         raise ValueError(f"q must be 1-{Q_MAX_LEN} letters, digits or '-'")
     code = drop_codes.parse(q)
     if code is not None:
         return DROP_REFERENCE + code.removeprefix(drop_codes.PREFIX)
-    text = q.upper()
-    if text.startswith(drop_codes.PREFIX):
-        return DROP_REFERENCE + text.removeprefix(drop_codes.PREFIX)
-    return text
+    return q.upper()

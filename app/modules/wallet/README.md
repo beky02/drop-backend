@@ -73,6 +73,8 @@ Rules:
 is about (`drop_id`, `drop_code`, `product_name`, `bid_number`, `reference`). One page statement
 (`repo._PAGE_HEAD`, four fixed variants) reads them with primary-key LEFT JOINs on `bids` (the line's own user's
 only), `drops` and `products`, and builds `reference` in SQL, so `?q=` filters the same column the history shows
-(`starts_with`, never LIKE). A line is about its own ref; a DISPUTE_REFUND is about the debit it gives back.
+(`starts_with`, never LIKE). A line is about its own ref; a refund is about the debit it gives back (its
+`reverses`, the same user's), so it carries that debit's reference. A line with no reference (only with the
+guards off) fails the page with a 500 and logs `wallet.ledger_line_unreadable` with its entry id.
 `types` (`?group=`, from `core.ledger_labels.group_types`) and `prefix` (`core.ledger_labels.reference_prefix`)
 page on the same `wallet_version` cursor. Read only, no index beyond `UNIQUE (user_id, wallet_version)`.

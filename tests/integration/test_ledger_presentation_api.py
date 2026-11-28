@@ -75,7 +75,7 @@ async def _drop(
     turns = list(players)
     if len(players) == 1 and bids > 1:
         rival = await pay.user(next(_RIVALS))
-        await pay.fund(rival[1], 10_000)
+        await pay.fund(rival[1], 20_000)  # nine bids and the entry fee
         turns.append(rival)
     for _session, user in turns:
         async with tx(pay.engine) as conn:
@@ -323,24 +323,25 @@ async def test_q_reads_a_drop_code(pay: PayRig) -> None:
     body = code.removeprefix("DR-")
     mine = [_drp(code, "B02"), _drp(code, "B01"), _drp(code, "E")]
 
-    for typed in (
-        code,
-        code.lower(),
-        body,
-        body.lower(),
-        f"DR{body}",
-        f"dr-{body.lower()}-b0",
-        f"DR-{body[:2]}",
-    ):
+    for typed in (code, code.lower(), body, body.lower(), f"DR{body}"):
         found = (await _page(pay, session, q=typed))["items"]
-        references = [i["reference"] for i in found]
-        if typed.lower().endswith("-b0"):
-            assert references == mine[:2], typed
-        elif typed == f"DR-{body[:2]}":  # a partial code: every drop whose code starts so (this one at least)
-            assert set(mine) <= set(references) and all(r.startswith(f"DRP-{body[:2]}") for r in references)
-        else:
-            assert references == mine, typed
-            assert {i["dropId"] for i in found} == {str(drop)}
+        assert [i["reference"] for i in found] == mine, typed
+        assert {i["dropId"] for i in found} == {str(drop)}
+    # nothing else (drop-frontend, 28 Nov 2026): a partial code, or a code with more after it, is a prefix
+    for typed in (f"DR-{body[:2]}", f"dr-{body.lower()}-b0", "DR-"):
+        assert (await _page(pay, session, q=typed))["items"] == [], typed
+
+
+async def test_bid_ten_is_b10(pay: PayRig) -> None:
+    """The SQL pads to two digits and stops there: bid 10 is `-B10`, and `-B1` finds it, never `-B01`."""
+    session, user = await pay.user()
+    await pay.credited(session, 20_000)  # the ladder's ten fees and the entry fee
+    _drop_id, code = await _drop(pay, [(session, user)], bids=10)
+    bids = [i for i in (await _page(pay, session))["items"] if i["type"] == "BID_DEBIT"]
+    assert [i["reference"] for i in bids] == [_drp(code, f"B{n:02d}") for n in range(10, 0, -1)]
+    assert [i["bidNumber"] for i in bids] == list(range(10, 0, -1))
+    found = (await _page(pay, session, q=_drp(code, "B1")))["items"]
+    assert [(i["reference"], i["bidNumber"]) for i in found] == [(_drp(code, "B10"), 10)]
 
 
 # ------------------------------------------------------------------ criterion 7
@@ -397,3 +398,73 @@ async def test_filters_show_only_own_entries(pay: PayRig) -> None:
     stranger, _ = await pay.user(2)
     assert (await _page(pay, stranger, q=code))["items"] == []
     assert (await _page(pay, stranger, group="BID"))["items"] == []
+
+
+# ------------------------------------------------------------------ the guards behind criterion 8 (reviews)
+_FORGE = (
+    "INSERT INTO ledger_entries (id, user_id, type, amount_santim, balance_before_santim, "
+    "balance_after_santim, ref_type, ref_id, idempotency_key, wallet_version, reverses_entry_id) "
+    "VALUES (:id, :u, :t, :a, :b, :af, :rt, :rid, :k, :v, :rev)"
+)
+
+
+@pytest.mark.parametrize("forged", ["BID_DEBIT of bob's bid", "DISPUTE_REFUND of bob's entry fee"])
+async def test_a_broken_ref_never_shows_another_users_bid(
+    pay: PayRig, forged: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With the guards off (a superuser, triggers off: what only a broken writer could leave), alice's line
+    names bob's bid, or gives back bob's entry fee (which only the join's `r.user_id` stops: a bid is also
+    stopped by the bids join's). The page never shows bob's drop or bid: the line has no reference, so the
+    page answers 500 and logs the entry's id (no personal data), and `?q=` / `?group=` reads without it."""
+    pay.expect_violations = True  # the books are broken on purpose
+    alice, a = await pay.user()
+    bob, b = await pay.user(1)
+    for session in (alice, bob):
+        await pay.credited(session, 10_000)
+    mine, _ = await _drop(pay, [(alice, a)], bids=1)
+    theirs, _ = await _drop(pay, [(bob, b)], bids=1)
+    bid = await _bid_id(pay, b, theirs, 1)
+    fee = await pay.one(
+        "SELECT entry_ledger_entry_id AS id, entry_fee_santim AS santim FROM registrations "
+        "WHERE drop_id = :d AND user_id = :u",
+        d=theirs,
+        u=b,
+    )
+    last = await pay.one(
+        "SELECT balance_after_santim AS b, wallet_version AS v FROM ledger_entries WHERE user_id = :u "
+        "ORDER BY wallet_version DESC LIMIT 1",
+        u=a,
+    )
+    assert fee is not None and last is not None
+    entry, before = uuid7(), int(last.b)
+    if forged.startswith("BID_DEBIT"):  # alice's debit naming bob's bid
+        type_, amount, ref_type, ref_id, reverses = "BID_DEBIT", -100, "BID", bid, None
+    else:  # alice's refund of bob's entry fee
+        type_, amount, ref_type, ref_id = "DISPUTE_REFUND", int(fee.santim), "DISPUTE", uuid7()
+        reverses = fee.id
+    await pay.as_superuser(
+        _FORGE,
+        id=entry,
+        u=a,
+        t=type_,
+        a=amount,
+        b=before,
+        af=before + amount,
+        rt=ref_type,
+        rid=ref_id,
+        k=f"forged:{entry}",
+        v=int(last.v) + 1,
+        rev=reverses,
+    )
+    capsys.readouterr()
+
+    whole = await pay.api.client.get("/v1/wallet/ledger", headers=pay.api.bearer(alice))
+
+    assert (whole.status_code, whole.json()["code"]) == (500, "INTERNAL")
+    logged = capsys.readouterr().out
+    assert "wallet.ledger_line_unreadable" in logged and str(entry) in logged
+    assert str(theirs) not in logged and str(bid) not in logged
+    for params in ({"q": "DRP-"}, {"q": "D"}, {"group": "TOPUP"}, {"group": "ENTRY"}):
+        found = (await _page(pay, alice, **params))["items"]
+        assert found and str(entry) not in {i["id"] for i in found}, params
+        assert {i["dropId"] for i in found} <= {None, str(mine)}, params

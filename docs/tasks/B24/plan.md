@@ -36,9 +36,9 @@ SELECT * FROM (
            WHEN e.type = 'ADMIN_ADJUSTMENT' THEN 'ADJ-' || upper(right(e.ref_id::text, 6))
          END AS reference
   FROM ledger_entries e
-  -- a DISPUTE_REFUND is about the debit it reverses (the same user's)
-  LEFT JOIN ledger_entries r
-    ON e.type = 'DISPUTE_REFUND' AND r.id = e.reverses_entry_id AND r.user_id = e.user_id
+  -- a refund is about the debit it reverses (the same user's); as built after the ledger-money review
+  -- (MINOR 3), every refund, not only a DISPUTE_REFUND, so the reference never rests on the caller's ref
+  LEFT JOIN ledger_entries r ON r.id = e.reverses_entry_id AND r.user_id = e.user_id
   LEFT JOIN bids b
     ON coalesce(r.ref_type, e.ref_type) = 'BID' AND b.id = coalesce(r.ref_id, e.ref_id) AND b.user_id = e.user_id
   LEFT JOIN drops d ON d.id = CASE coalesce(r.ref_type, e.ref_type)
@@ -80,10 +80,10 @@ in `app/core/ledger_labels.py` (`ledger_group`, `group_types`), and `?group=` be
 - `group`: one of `TOPUP | ENTRY | BID | REFUND | OTHER` (FastAPI enum; anything else 422 `VALIDATION`).
 - `q`: `^[A-Za-z0-9-]{1,32}$` (422 `VALIDATION` otherwise: an empty `q`, a space, `%`, `_`, non-ASCII, 33
   characters). Pure `reference_prefix(q)` in core turns it into the prefix the reference must start with:
-  upper case, and — if drop-frontend agrees (P2) — a drop code as `GET /drops/by-code/{code}` reads it
-  (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9`, `DR7K2Q9`, look-alikes) becomes `DRP-7K2Q9`, and a `DR-` prefix becomes
-  `DRP-` (`DR-7K` = `DRP-7K`). This never loses a plain prefix match: no prefix of a real reference reads as a
-  code or starts with `DR-` (every reference has a `-` at index 2–4); a property test proves it.
+  upper case, and (P2, drop-frontend's answer) a whole drop code as `GET /drops/by-code/{code}` reads it
+  (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9`, `DR7K2Q9`, look-alikes) becomes `DRP-7K2Q9`. *Planned also:* a `DR-` prefix
+  as `DRP-` (`DR-7K`); dropped at drop-frontend's "nothing else". This never loses a plain prefix match: no
+  prefix of a real reference reads as a code (every reference has a `-` at index 2–4); a property test proves it.
 - Both keep the cursor (`nextCursor` is the last item's `wallet_version`): no entry skipped or repeated.
 
 ### 1.4 The contract (0.13.12, patch; 0.13.13 if B20a merges first)
@@ -170,7 +170,11 @@ Risks:
 - `bids.interface.bid_labels` loses its only caller (the router). It is B20a's module: left in place, a §4 row to
   remove it (`drops.product_names` keeps its claims caller).
 - `check()` widens what `make gate` selects (10 files import it): only the DRY=1 selection is run here.
-- Contract version race with B20a: whoever merges second renumbers (CHANGELOG heading, `info.version`).
+- Contract version race with B20a: whoever merges second renumbers **every** `grep -rn 0.13.12` hit: `info.version`,
+  the CHANGELOG heading and its body (sync, Retires, Deploy order), and the docstrings and comments in
+  `app/core/ledger_labels.py`, `app/modules/wallet/{router,schemas}.py`, `tests/contract/test_b17_v2_contract.py`,
+  `tests/contract/test_b24_responses_match_contract.py`, `tests/integration/test_ledger_presentation_api.py`, the
+  joint plan's A9 note, this plan and the report (contract-keeper MINOR 2).
 
 ## 6. Plan-gate answers (the owner's standing approval, 27 Nov 2026: the recommendation taken)
 
@@ -178,8 +182,9 @@ Risks:
   DROP_CANCEL_REFUND per BALANCE bid (ref = that bid, `reverses` = its BID_DEBIT, UNIQUE), so each carries its own
   bid's `DRP-…-Bnn`; the frontend folds them (F34 criterion 2).
 - **P2 — `q` and a typed drop code (`DR-7K2Q9`):** asked drop-frontend's PM session (`local_0fc1d1ab…`, 28 Nov
-  2026), recommending yes (§1.3). Built that way; if the answer is "prefix only", `reference_prefix` drops the two
-  code rules and the contract says so. *Answer:* (pending).
+  2026), recommending yes (§1.3). *Answer* (drop-frontend's BACKLOG F34 row, its commit `a121acf`, 28 Nov 2026): a
+  reference prefix ignoring case, or a typed drop code read as by-code reads it (`DR-7K2Q9`, `7K2Q9`, `DR7K2Q9`),
+  "nothing else". Built so: the planned `DR-` → `DRP-` prefix rule is dropped (contract-keeper MINOR 1).
 - **P3 — where the reference is built:** one SQL expression in the page statement, used for both the field and the
   filter; the group map and `q`'s normalisation stay pure in core.
 - **P4 — what `TB-`/`DEMO-`/`ADJ-` end with:** the last 6 hex characters, upper case, of the entry's **ref id**: the

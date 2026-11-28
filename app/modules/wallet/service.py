@@ -40,6 +40,9 @@ from app.modules.limits.interface import (
 from app.modules.wallet import repo
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
+from app.shared.logging import get_logger
+
+log = get_logger(__name__)
 
 
 class LedgerType(StrEnum):
@@ -574,8 +577,8 @@ NEWEST: Final = 2**31 - 1  # above any wallet_version (int4)
 
 @dataclass(frozen=True, slots=True)
 class LedgerLine:
-    """One line of the history (B24): the entry and what it is about. A line is about its own ref, or, for a
-    DISPUTE_REFUND, the debit it gives back. The page statement (`repo._PAGE_HEAD`) builds `reference`."""
+    """One line of the history (B24): the entry and what it is about. A line is about its own ref; a refund is
+    about the debit it gives back. The page statement (`repo._PAGE_HEAD`) builds `reference`."""
 
     id: uuid.UUID
     type: LedgerType
@@ -591,7 +594,10 @@ class LedgerLine:
 
 
 def _line_from_row(row: dict[str, Any]) -> LedgerLine:
-    if row["reference"] is None:  # pragma: no cover - a ref without its bid or drop: the invariants report it
+    if row["reference"] is None:
+        # a ref without its (own) bid or drop, or a dispute refund of another user's debit: only with the
+        # guards off, and the invariants report it. A 500, not a made-up reference; the id is for support.
+        log.error("wallet.ledger_line_unreadable", entry_id=str(row["id"]), type=str(row["type"]))
         raise RuntimeError("a ledger line without its reference")
     return LedgerLine(
         id=row["id"],

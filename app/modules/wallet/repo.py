@@ -27,11 +27,11 @@ _GET_ENTRY_SQL = text(
 
 # ---------------------------------------------------------------- the history page (B09; B24 presentation)
 # One statement reads a page and what each line is about, so the `reference` shown and the one `q` searches
-# are the same column. A line is about its own ref, or, for a DISPUTE_REFUND, the debit it gives back (the
-# same user's). Read only: `bids`, `drops` and `products` are joined on their primary keys (as `support`,
-# `public_log` and `reports` read them), and a bid only if it is the line's own user's. The scan is this
-# user's rows on UNIQUE (user_id, wallet_version), newest first. `starts_with`, never LIKE: no character of
-# `q` is a wildcard.
+# are the same column. A line is about its own ref; a refund is about the debit it gives back (the same
+# user's), so it carries that debit's reference whatever ref its caller booked. Read only: `bids`, `drops`
+# and `products` are joined on their primary keys (as `support`, `public_log` and `reports` read them), and
+# a bid only if it is the line's own user's. The scan is this user's rows on UNIQUE (user_id,
+# wallet_version), newest first. `starts_with`, never LIKE: no character of `q` is a wildcard.
 _PAGE_HEAD: Final = (
     "SELECT * FROM (SELECT e.id, e.type, e.amount_santim, e.balance_after_santim, e.created_at, "
     "e.wallet_version, d.id AS drop_id, d.code AS drop_code, p.name AS product_name, b.bid_number, "
@@ -41,8 +41,7 @@ _PAGE_HEAD: Final = (
     "WHEN e.type = 'TEST_CREDIT' THEN 'DEMO-' || upper(right(e.ref_id::text, 6)) "
     "WHEN e.type = 'ADMIN_ADJUSTMENT' THEN 'ADJ-' || upper(right(e.ref_id::text, 6)) END AS reference "
     "FROM ledger_entries e "
-    "LEFT JOIN ledger_entries r "
-    "ON e.type = 'DISPUTE_REFUND' AND r.id = e.reverses_entry_id AND r.user_id = e.user_id "
+    "LEFT JOIN ledger_entries r ON r.id = e.reverses_entry_id AND r.user_id = e.user_id "
     "LEFT JOIN bids b ON coalesce(r.ref_type, e.ref_type) = 'BID' AND b.id = coalesce(r.ref_id, e.ref_id) "
     "AND b.user_id = e.user_id "
     "LEFT JOIN drops d ON d.id = CASE coalesce(r.ref_type, e.ref_type) WHEN 'BID' THEN b.drop_id "

@@ -6,6 +6,7 @@ one."""
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 import httpx
@@ -36,7 +37,8 @@ def test_integers_pass(contract: dict[str, Any]) -> None:
 def test_a_float_santim_fails(contract: dict[str, Any], key: str) -> None:
     raw = json.dumps(WALLET).replace(f'"{key}": {WALLET[key]}', f'"{key}": {WALLET[key]}.0')
     assert f"{WALLET[key]}.0" in raw
-    with pytest.raises(AssertionError, match=key):
+    # the integer rule's own message (the schema's would name the whole body, every key in it)
+    with pytest.raises(AssertionError, match=re.escape(repr((key, float(WALLET[key]))))):
         check(contract, "GET", "/wallet", _response(raw), set())
 
 

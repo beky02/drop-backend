@@ -1589,10 +1589,11 @@ paths:
         back unchanged for the next (treat it as opaque); entries added meanwhile never shift the pages. `label` is
         in the user's saved locale (am, en; om gets English for now). A top-up waiting for room appears only
         when it is credited (`Wallet.waitingTopupSantim` until then). **Filters (B24):** `group` keeps one
-        `LedgerEntry.group`; `q` keeps the entries whose `reference` starts with it, ignoring case. A drop's code,
-        read as `GET /drops/by-code/{code}` reads it (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9`), stands for that drop's
-        references (`DRP-7K2Q9`), and so does a `DR-` prefix (`DR-7K` is `DRP-7K`). Nothing else is searched (no
-        product name, amount or label). Both filters keep the cursor rules: pass them unchanged with the cursor.
+        `LedgerEntry.group`; `q` keeps the entries whose `reference` starts with it, ignoring case, or, when `q` is
+        a whole drop code read as `GET /drops/by-code/{code}` reads it (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9`,
+        `DR7K2Q9`), that drop's entries (its `DRP-7K2Q9` references). Nothing else is searched (no partial code,
+        product name, amount or label: `DR-7K` finds nothing). Both filters keep the cursor rules: pass them
+        unchanged with the cursor.
       parameters:
         - name: cursor
           in: query
@@ -1603,8 +1604,8 @@ paths:
         - name: q
           in: query
           description: >-
-            A reference prefix, e.g. `DRP-7K2Q9` or `drp-7k2q9-b0`, or a drop code. Send it trimmed: a space is
-            422
+            A reference prefix, e.g. `DRP-7K2Q9` or `drp-7k2q9-b0`, or a whole drop code. Letters, digits and `-`
+            only: anything else (a space inside, `#`, Ethiopic) is 422, so send only those or show "no results"
           schema: { type: string, minLength: 1, maxLength: 32, pattern: "^[A-Za-z0-9-]{1,32}$" }
       responses:
         "200":
