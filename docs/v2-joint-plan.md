@@ -464,6 +464,10 @@ create defaults to it; a real drop's own terms always win. (`starterDrop` is par
   `DEMO-xxxxxx`, adjustment `ADJ-xxxxxx`; telebirr `TB-…` in phase 2), `dropCode`, `productName`, `bidNumber`.
   `label` stays as the fallback.
 - `GET /wallet/ledger?group=&q=` (q = reference prefix, case-insensitive), on the existing cursor.
+- *As built (B24, contract 0.13.12):* `TB-`/`DEMO-`/`ADJ-` end with the last 6 hex of the entry's ref id (the order,
+  the demo credit's ref, the approval), and a TOPUP_CREDIT carries `TB-…` now; a DISPUTE_REFUND carries its debit's
+  reference and drop (`dropId` too); `q` also reads a whole drop code as by-code does (drop-frontend, 28 Nov 2026:
+  nothing else). The five fields are required.
 
 ## Appendix B — drop-frontend's contract requests
 

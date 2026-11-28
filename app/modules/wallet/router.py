@@ -1,7 +1,8 @@
-"""`GET /wallet` and `GET /wallet/ledger` (F1; contract 0.9.1).
+"""`GET /wallet` and `GET /wallet/ledger` (F1; contract 0.9.1; B24's presentation and filters: 0.13.12).
 
 Reads only, each in one snapshot, and only ever the caller's own rows. The router composes other modules
-through their interfaces; `wallet.interface` doesn't import it, so nothing cycles.
+through their interfaces; `wallet.interface` doesn't import it, so nothing cycles. A ledger line's drop, bid
+and reference come from the page statement itself (`repo._PAGE_HEAD`), so `q` searches what is shown.
 """
 
 from __future__ import annotations
@@ -10,11 +11,17 @@ from typing import Annotated, Final
 
 from fastapi import APIRouter, Query, Request
 
-from app.core.ledger_labels import ledger_label
+from app.core.ledger_labels import (
+    Q_MAX_LEN,
+    Q_PATTERN,
+    LedgerGroup,
+    group_types,
+    ledger_group,
+    ledger_label,
+    reference_prefix,
+)
 from app.core.money import BALANCE_CAP_SANTIM
 from app.modules.auth.interface import CurrentUserDep
-from app.modules.bids.interface import bid_labels
-from app.modules.drops.interface import product_names
 from app.modules.limits.interface import effective_limits, spent_now
 from app.modules.topups.interface import topups_now
 from app.modules.users.interface import locale_of
@@ -69,38 +76,34 @@ async def get_ledger(
     request: Request,
     user: CurrentUserDep,
     cursor: Annotated[str | None, Query(max_length=CURSOR_MAX_LEN)] = None,
+    group: Annotated[LedgerGroup | None, Query()] = None,
+    q: Annotated[str | None, Query(min_length=1, max_length=Q_MAX_LEN, pattern=Q_PATTERN)] = None,
 ) -> LedgerPageOut:
     before = decode_cursor(cursor)
+    types = None if group is None else [service.LedgerType(t) for t in group_types(group)]
+    prefix = None if q is None else reference_prefix(q)
     async with snapshot(engine_of(request)) as conn:
-        entries, next_before = await service.ledger_page(conn, user.user_id, before_version=before)
+        lines, next_before = await service.ledger_page(
+            conn, user.user_id, before_version=before, types=types, prefix=prefix
+        )
         locale = await locale_of(conn, user.user_id)
-        bid_ids = {e.ref_id for e in entries if e.ref_type is service.RefType.BID}
-        bids = await bid_labels(conn, user.user_id, bid_ids)
-        # a registration's ref is its drop (B03 plan K3)
-        drop_ids = {e.ref_id for e in entries if e.ref_type is service.RefType.REGISTRATION}
-        drop_ids |= {bid.drop_id for bid in bids.values()}
-        products = await product_names(conn, drop_ids)
-    items: list[LedgerEntryOut] = []
-    for entry in entries:
-        bid = bids.get(entry.ref_id) if entry.ref_type is service.RefType.BID else None
-        drop_id = entry.ref_id if entry.ref_type is service.RefType.REGISTRATION else None
-        if bid is not None:
-            drop_id = bid.drop_id
-        label = ledger_label(
-            entry.type.value,
-            locale,
-            bid_number=None if bid is None else bid.bid_number,
-            product=None if drop_id is None else products.get(drop_id),
+    items = [
+        LedgerEntryOut(
+            id=line.id,
+            type=line.type,
+            amount_santim=int(line.amount_santim),
+            balance_after_santim=int(line.balance_after_santim),
+            created_at=line.created_at,
+            label=ledger_label(
+                line.type.value, locale, bid_number=line.bid_number, product=line.product_name
+            ),
+            drop_id=line.drop_id,
+            group=ledger_group(line.type.value),
+            reference=line.reference,
+            drop_code=line.drop_code,
+            product_name=line.product_name,
+            bid_number=line.bid_number,
         )
-        items.append(
-            LedgerEntryOut(
-                id=entry.id,
-                type=entry.type,
-                amount_santim=int(entry.amount_santim),
-                balance_after_santim=int(entry.balance_after_santim),
-                created_at=entry.created_at,
-                label=label,
-                drop_id=drop_id,
-            )
-        )
+        for line in lines
+    ]
     return LedgerPageOut(items=items, next_cursor=None if next_before is None else str(next_before))

@@ -77,10 +77,10 @@ the tick, **B20b** builds ENTRY_FEE_ACK_REQUIRED (ADR-003's amendment), **B20c**
   user's row while it holds the drop exclusively (NOWAIT, two retries, 503). CLAUDE.md rule 3 says so.
 - The order: replay, then ALREADY_JOINED (also once joining has closed), FLAG_OFF, JOIN_CLOSED, EXCLUDED, ON_BREAK,
   (B20b's tick), INSUFFICIENT_FUNDS, LIMIT_REACHED_*. 0.13.0's text listed ON_BREAK before EXCLUDED; the server
-  always checked EXCLUDED first, and 0.13.12's text says so.
+  always checked EXCLUDED first, and 0.13.13's text says so.
 - The join's time is B15's (`core.clock.bid_now` under the lock): never earlier than the drop's last bid. A
   deadline is always later than the last bid, so it decides as the raw clock (and the close) would.
 - `maxBids` (the ladder's length) on `MyDropState`, WS `snapshot` and `you`; WS `registered` while LIVE, with the
-  drop's `last_seq`. Contract 0.13.12 answers request 019.
+  drop's `last_seq`. Contract 0.13.13 answers request 019.
 - PRD §1.1 (Joining), §4.1 rule 1 and §4.4, and TDD §5.5 now say this; TDD §0 row 7, §3.2 and §6 (spectators)
   wait for B21.

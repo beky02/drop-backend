@@ -622,7 +622,7 @@ All JSON. Errors use `{code, message, details}`. Every POST that changes state n
 | `GET /v1/drops/:id/bids?afterSeq=` | Public bid log (paged) |
 | `GET /v1/drops/:id/result` | Winner handle, totals, final hash |
 | `GET /v1/wallet` | Balance, tokens, limits usage |
-| `GET /v1/wallet/ledger` | History (plain-language labels) |
+| `GET /v1/wallet/ledger` | History (plain-language labels; B24: groups, references, `?group=` / `?q=`) |
 | `POST /v1/wallet/topups` | `{amount}` → telebirr order payload |
 | `GET /v1/wallet/topups/:id` | Poll status |
 | `PUT /v1/me/limits` | Lower immediately; raises are queued for 24 h |

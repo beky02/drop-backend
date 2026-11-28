@@ -25,17 +25,58 @@ _GET_ENTRY_SQL = text(
 )
 
 
-_PAGE_SQL = text(
-    "SELECT id, user_id, type, amount_santim, balance_before_santim, balance_after_santim, "
-    "ref_type, ref_id, idempotency_key, wallet_version, reverses_entry_id, created_at FROM ledger_entries "
-    "WHERE user_id = :u AND wallet_version < :before ORDER BY wallet_version DESC LIMIT :limit"
+# ---------------------------------------------------------------- the history page (B09; B24 presentation)
+# One statement reads a page and what each line is about, so the `reference` shown and the one `q` searches
+# are the same column. A line is about its own ref; a refund is about the debit it gives back (the same
+# user's), so it carries that debit's reference whatever ref its caller booked. Read only: `bids`, `drops`
+# and `products` are joined on their primary keys (as `support`, `public_log` and `reports` read them), and
+# a bid only if it is the line's own user's. The scan is this user's rows on UNIQUE (user_id,
+# wallet_version), newest first. `starts_with`, never LIKE: no character of `q` is a wildcard.
+_PAGE_HEAD: Final = (
+    "SELECT * FROM (SELECT e.id, e.type, e.amount_santim, e.balance_after_santim, e.created_at, "
+    "e.wallet_version, d.id AS drop_id, d.code AS drop_code, p.name AS product_name, b.bid_number, "
+    "CASE WHEN b.id IS NOT NULL THEN 'DRP-' || substr(d.code, 4) || '-B' || lpad(b.bid_number::text, 2, '0') "
+    "WHEN d.id IS NOT NULL THEN 'DRP-' || substr(d.code, 4) || '-E' "
+    "WHEN e.type = 'TOPUP_CREDIT' THEN 'TB-' || upper(right(e.ref_id::text, 6)) "
+    "WHEN e.type = 'TEST_CREDIT' THEN 'DEMO-' || upper(right(e.ref_id::text, 6)) "
+    "WHEN e.type = 'ADMIN_ADJUSTMENT' THEN 'ADJ-' || upper(right(e.ref_id::text, 6)) END AS reference "
+    "FROM ledger_entries e "
+    "LEFT JOIN ledger_entries r ON r.id = e.reverses_entry_id AND r.user_id = e.user_id "
+    "LEFT JOIN bids b ON coalesce(r.ref_type, e.ref_type) = 'BID' AND b.id = coalesce(r.ref_id, e.ref_id) "
+    "AND b.user_id = e.user_id "
+    "LEFT JOIN drops d ON d.id = CASE coalesce(r.ref_type, e.ref_type) WHEN 'BID' THEN b.drop_id "
+    "WHEN 'REGISTRATION' THEN coalesce(r.ref_id, e.ref_id) END "
+    "LEFT JOIN products p ON p.id = d.product_id "
+    "WHERE e.user_id = :u AND e.wallet_version < :before) x "
 )
+_PAGE_TYPES: Final = "x.type = ANY(CAST(:types AS text[]))"
+_PAGE_PREFIX: Final = "starts_with(x.reference, :prefix)"
+_PAGE_TAIL: Final = "ORDER BY x.wallet_version DESC LIMIT :limit"
+_PAGE: Final = {  # (types?, prefix?): four fixed statements, nothing built from input
+    (False, False): text(_PAGE_HEAD + _PAGE_TAIL),
+    (True, False): text(f"{_PAGE_HEAD}WHERE {_PAGE_TYPES} {_PAGE_TAIL}"),
+    (False, True): text(f"{_PAGE_HEAD}WHERE {_PAGE_PREFIX} {_PAGE_TAIL}"),
+    (True, True): text(f"{_PAGE_HEAD}WHERE {_PAGE_TYPES} AND {_PAGE_PREFIX} {_PAGE_TAIL}"),
+}
 
 
 async def ledger_page(
-    conn: AsyncConnection, user_id: uuid.UUID, before_version: int, limit: int
+    conn: AsyncConnection,
+    user_id: uuid.UUID,
+    before_version: int,
+    limit: int,
+    *,
+    types: tuple[str, ...] | None = None,
+    prefix: str | None = None,
 ) -> list[dict[str, Any]]:
-    rows = await conn.execute(_PAGE_SQL, {"u": user_id, "before": before_version, "limit": limit})
+    """Up to `limit` of the user's lines below `before_version`, newest first: of `types` only, and only those
+    whose reference starts with `prefix` (upper case), when given."""
+    params: dict[str, Any] = {"u": user_id, "before": before_version, "limit": limit}
+    if types is not None:
+        params["types"] = list(types)
+    if prefix is not None:
+        params["prefix"] = prefix
+    rows = await conn.execute(_PAGE[(types is not None, prefix is not None)], params)
     return [dict(r._mapping) for r in rows]
 
 

@@ -1,4 +1,4 @@
-"""Contract schemas `Wallet` and `LedgerEntry` (openapi 0.9.1)."""
+"""Contract schemas `Wallet` and `LedgerEntry` (openapi 0.9.1; B24: 0.13.12)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import uuid
 
 from pydantic import Field
 
+from app.core import drop_codes
+from app.core.ledger_labels import REFERENCE_PATTERN, LedgerGroup
 from app.modules.wallet.service import LedgerType
 from app.shared.schemas import ApiModel, UtcMs
 
@@ -28,6 +30,11 @@ class LedgerEntryOut(ApiModel):
     created_at: UtcMs
     label: str
     drop_id: uuid.UUID | None
+    group: LedgerGroup
+    reference: str = Field(pattern=REFERENCE_PATTERN)
+    drop_code: str | None = Field(pattern=drop_codes.PATTERN.pattern)
+    product_name: str | None
+    bid_number: int | None = Field(ge=1, le=10)
 
 
 class LedgerPageOut(ApiModel):

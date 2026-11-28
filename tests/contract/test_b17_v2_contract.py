@@ -93,7 +93,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C12": [_here(()), ("openapi", _prop("Me", "displayName"), "here", None)],  # B16 built the session rule
     "C13": [
         _here(_prop("DropSummary", "code")),  # built by B19a (0.13.7)
-        _here(_prop("DropSummary", "joinOpen")),  # built by B20a (0.13.12)
+        _here(_prop("DropSummary", "joinOpen")),  # built by B20a (0.13.13)
         _new(_prop("DropSummary", "postponedFromStartAt"), "B25"),
         *[
             _here(_prop("DropSummary", "product", f))  # B19a (0.13.7)
@@ -106,7 +106,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_prop("Phase", "kind"), "B26b"),  # B26's split (0.13.11): B26a built the clock, B26b the kinds
         _new(_ws("phase", "kind"), "B26b", "ws"),
         _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26b"),
-        _here((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt")),  # B20a (0.13.12)
+        _here((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt")),  # B20a (0.13.13)
     ],
     "C15": [
         _new(_op("/admin/drops/{dropId}/postpone", "post"), "B25"),
@@ -126,8 +126,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
     ],
     "C17": [_here(_op("/drops/by-code/{code}", "get"))],  # built by B19a (0.13.7)
     "C18": [_pending((*S, "DropStatus"), "B25"), _pending(_op("/drops", "get"), "B25")],
-    "C19": [_here(_op(REG, "post"))],  # B20a (0.13.12): joins while live, the check order
-    "C20": [  # B20's split (0.13.12): the tick is B20b's
+    "C19": [_here(_op(REG, "post"))],  # B20a (0.13.13): joins while live, the check order
+    "C20": [  # B20's split (0.13.13): the tick is B20b's
         _new(_op(REG, "post", "requestBody"), "B20b"),
         *_codes("B20b", "ENTRY_FEE_ACK_REQUIRED"),
         _new(_prop("Me", "entryFeeAcknowledged"), "B20b"),
@@ -138,7 +138,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C24": [
         _new(("$defs", "lobby"), "B21", "ws"),
         _new(("$defs", "lobbyTick"), "B21", "ws"),
-        _here(_ws("snapshot", "maxBids"), "ws"),  # B20a (0.13.12)
+        _here(_ws("snapshot", "maxBids"), "ws"),  # B20a (0.13.13)
         _pending(("$defs", "snapshot"), "B21", "ws"),
     ],
     "C25": [_new(("$defs", "lobbyFields"), "B21", "ws")],
@@ -161,7 +161,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
     ],
     "C30": [
         _new(_prop("MyDropState", "bids"), "B23b"),  # retagged by B23a (0.13.10), B23's split
-        _here(_prop("MyDropState", "maxBids")),  # B20a (0.13.12)
+        _here(_prop("MyDropState", "maxBids")),  # B20a (0.13.13)
         _new((*S, "MyBidReceipt"), "B23b"),
     ],
     "C31": [
@@ -243,16 +243,15 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_prop("PreferencesPatch", "homeChecklistHidden"), "B22"),
         _pending((*S, "Preferences"), "B22"),
     ],
-    "C42": [
-        _new(_prop("LedgerEntry", f), "B24")
-        for f in ("group", "reference", "dropCode", "productName", "bidNumber")
+    "C42": [  # built by B24 (0.13.12)
+        _here(_prop("LedgerEntry", f)) for f in ("group", "reference", "dropCode", "productName", "bidNumber")
     ],
-    "C43": [
-        _new(_op("/wallet/ledger", "get", "parameters", "group"), "B24"),
-        _new(_op("/wallet/ledger", "get", "parameters", "q"), "B24"),
+    "C43": [  # B24 (0.13.12)
+        _here(_op("/wallet/ledger", "get", "parameters", "group")),
+        _here(_op("/wallet/ledger", "get", "parameters", "q")),
     ],
     "C44": [
-        _new(_op("/me/limits", "put", "responses", "409"), "B20c"),  # B20's split (0.13.12)
+        _new(_op("/me/limits", "put", "responses", "409"), "B20c"),  # B20's split (0.13.13)
         _new(_op("/me/break", "post", "responses", "409"), "B20c"),
         _pending(_op("/me/limits", "put"), "B20c"),
         _pending(_op("/me/break", "post"), "B20c"),

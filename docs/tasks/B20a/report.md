@@ -1,7 +1,7 @@
 # B20a report — join while live: the lock, the early refusal, `joinOpen`, `maxBids`
 
-Branch `task/B20a` from main `abe303e` (contract 0.13.11 → **0.13.12**, migration head 0016, no migration), in its
-own worktree alongside B24. Plan: `docs/tasks/B20a/plan.md` (auto-approved; **the owner, 28 Nov 2026: "choose the
+Branch `task/B20a` from main `abe303e` (contract 0.13.11 → **0.13.13**, after B24's 0.13.12;
+migration head 0016, no migration), in its own worktree alongside B24. Plan: `docs/tasks/B20a/plan.md` (auto-approved; **the owner, 28 Nov 2026: "choose the
 best i do not know"** → D1 = (a) with the start time as the switch, the long runs owed).
 
 ## 1. What changed
@@ -20,7 +20,7 @@ best i do not know"** → D1 = (a) with the start time as the switch, the long r
   exclusive=False)` (B16e's rename keeps the share lock); `DropView.join_open(now)`; `joinOpen` on summaries and
   detail (the DB clock once per request); admin create passes its clock.
 - **`maxBids`** (the ladder's length): `MyDropState`, WS `snapshot`, both `you` builders, the gateway's field list.
-- **Contract 0.13.12:** B20a's marks removed (`joinOpen`, the three `maxBids`, `registrationClosesAt`'s and WS
+- **Contract 0.13.13:** B20a's marks removed (`joinOpen`, the three `maxBids`, `registrationClosesAt`'s and WS
   `registered`'s pending, the join's and the bid's B20a halves); the rest moved to **B20b** (body,
   ENTRY_FEE_ACK_REQUIRED, `entryFeeAcknowledged`) and **B20c** (limits/break 409, "no limit checks while safer
   play is off"); the 409 order reads EXCLUDED | ON_BREAK; the live join's 503 text. Answers request 019.

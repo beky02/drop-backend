@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.12
+  version: 0.13.13
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -1593,23 +1593,24 @@ paths:
         back unchanged for the next (treat it as opaque); entries added meanwhile never shift the pages. `label` is
         in the user's saved locale (am, en; om gets English for now). A top-up waiting for room appears only
         when it is credited (`Wallet.waitingTopupSantim` until then). **Filters (B24):** `group` keeps one
-        `LedgerEntry.group`; `q` keeps the entries whose `reference` starts with it, ignoring case. Both keep the
-        same cursor rules (pass them unchanged with the cursor).
+        `LedgerEntry.group`; `q` keeps the entries whose `reference` starts with it, ignoring case, or, when `q` is
+        a whole drop code read as `GET /drops/by-code/{code}` reads it (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9`,
+        `DR7K2Q9`), that drop's entries (its `DRP-7K2Q9` references). Nothing else is searched (no partial code,
+        product name, amount or label: `DR-7K` finds nothing). Both filters keep the cursor rules: pass them
+        unchanged with the cursor.
       parameters:
         - name: cursor
           in: query
           schema: { type: string, maxLength: 64 }
         - name: group
           in: query
-          x-implemented: false
-          x-task: B24
           schema: { type: string, enum: [TOPUP, ENTRY, BID, REFUND, OTHER] }
         - name: q
           in: query
-          x-implemented: false
-          x-task: B24
-          description: A reference prefix, e.g. `DRP-7K2Q9`
-          schema: { type: string, minLength: 1, maxLength: 32 }
+          description: >-
+            A reference prefix, e.g. `DRP-7K2Q9` or `drp-7k2q9-b0`, or a whole drop code. Letters, digits and `-`
+            only: anything else (a space inside, `#`, Ethiopic) is 422, so send only those or show "no results"
+          schema: { type: string, minLength: 1, maxLength: 32, pattern: "^[A-Za-z0-9-]{1,32}$" }
       responses:
         "200":
           description: Entries (newest first)
@@ -1626,7 +1627,9 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "422":
-          description: VALIDATION (a malformed or empty cursor; omit it for the first page)
+          description: >-
+            VALIDATION (a malformed or empty cursor: omit it for the first page; an unknown `group`; a `q` that
+            isn't 1–32 letters, digits or `-`: omit an empty one)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -3753,7 +3756,8 @@ components:
 
     LedgerEntry:
       type: object
-      required: [id, type, amountSantim, balanceAfterSantim, createdAt, label, dropId]
+      required: [id, type, amountSantim, balanceAfterSantim, createdAt, label, dropId, group, reference, dropCode,
+                 productName, bidNumber]
       properties:
         id: { type: string, format: uuid }
         type:
@@ -3765,31 +3769,42 @@ components:
         createdAt: { type: string, format: date-time }
         label:
           type: string
-          description: "Localised plain-language label, e.g. \"Bid #3 · Galaxy A17\" (the fallback once `group` and `reference` exist)" 
+          description: "Localised plain-language label, e.g. \"Bid #3 · Galaxy A17\" (the fallback for a client that doesn't read `group` and `reference`)"
         dropId:
           type: [string, "null"]
           format: uuid
           description: >-
-            The drop of a BID_DEBIT, ENTRY_FEE_DEBIT, DROP_CANCEL_REFUND or ENTRY_FEE_REFUND; null for every
-            other type
+            The drop of a BID_DEBIT, ENTRY_FEE_DEBIT, DROP_CANCEL_REFUND or ENTRY_FEE_REFUND, and of the debit a
+            DISPUTE_REFUND gives back; null for every other type
         group:
-          x-implemented: false
-          x-task: B24
           type: string
           enum: [TOPUP, ENTRY, BID, REFUND, OTHER]
-          description: For the history's tabs. TEST_CREDIT is TOPUP ("Demo money"), ADMIN_ADJUSTMENT is OTHER
+          description: >-
+            For the history's tabs: TOPUP_CREDIT and TEST_CREDIT ("Demo money") are TOPUP, ENTRY_FEE_DEBIT is
+            ENTRY, BID_DEBIT is BID, ENTRY_FEE_REFUND, DROP_CANCEL_REFUND and DISPUTE_REFUND are REFUND,
+            ADMIN_ADJUSTMENT is OTHER
         reference:
-          x-implemented: false
-          x-task: B24
           type: string
+          pattern: "^(DRP-[0-9A-HJKMNP-TV-Z]{5}-(E|B[0-9]{2})|(TB|DEMO|ADJ)-[0-9A-F]{6})$"
           example: DRP-7K2Q9-B04
           description: >-
-            A reference to quote: a bid `DRP-<the drop code's 5 characters>-B<bid number, 2 digits>`, an entry
-            `DRP-<5 characters>-E`, a refund the reference of what it refunds, demo money `DEMO-xxxxxx`, an
-            adjustment `ADJ-xxxxxx` (telebirr `TB-…` in phase 2)
-        dropCode: { x-implemented: false, x-task: B24, type: [string, "null"] }
-        productName: { x-implemented: false, x-task: B24, type: [string, "null"] }
-        bidNumber: { x-implemented: false, x-task: B24, type: [integer, "null"], minimum: 1, maximum: 10 }
+            A reference to quote, in upper case: a bid `DRP-<the drop code's 5 characters>-B<bid number, 2
+            digits>`, an entry fee `DRP-<5 characters>-E`; a refund the reference of what it refunds (a cancelled
+            drop gives one DROP_CANCEL_REFUND per bid, each with its own bid's reference). A top-up `TB-`, demo
+            money `DEMO-` and an adjustment `ADJ-` end with the last 6 hex characters of what they refer to (the
+            top-up order, the demo credit, the approval), e.g. `TB-9A27F1`. Not unique across users
+        dropCode:
+          type: [string, "null"]
+          pattern: "^DR-[0-9A-HJKMNP-TV-Z]{5}$"
+          description: "`DropSummary.code` of the entry's drop (`dropId`); null when `dropId` is"
+        productName: { type: [string, "null"], description: "The product of the entry's drop; null when `dropId` is" }
+        bidNumber:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 10
+          description: >-
+            The bid's number (1–10) of a BID_DEBIT, a DROP_CANCEL_REFUND, and a DISPUTE_REFUND that gives a bid
+            back; null otherwise
 
     TopupOrder:
       type: object

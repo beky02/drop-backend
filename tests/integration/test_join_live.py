@@ -100,7 +100,7 @@ async def test_live_join_before_deadline_charges_once(rig: ApiRig, readonly_engi
 
 
 async def test_live_join_writes_registered_with_the_drops_seq(rig: ApiRig, ws_schema: dict[str, Any]) -> None:
-    """WS `registered` after a late join (0.13.12): the drop's bid sequence under the lock, and the count."""
+    """WS `registered` after a late join (0.13.13): the drop's bid sequence under the lock, and the count."""
     drop = await live_drop(rig.engine, entry_fee_santim=FEE)
     (bidder,) = await _users(rig, 1, drop, entry_fee_santim=FEE)
     assert (await post_bid(rig.client, bidder, drop, 1)).status_code == 201  # seq 1

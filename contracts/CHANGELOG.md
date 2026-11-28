@@ -1,6 +1,6 @@
 # Contract changelog
 
-## 0.13.12 — 2026-11-28
+## 0.13.13 — 2026-11-28
 Patch bump. B20a, part 1 of B20's split (28 Nov 2026, the owner's standing approval; B20b: the entry-fee tick,
 B20c: safer play off and the production guard): **join while live**, as 0.13.0 described it (ADR-019 §1–2, O3,
 O31). No operation, `ErrorCode` or golden file changes; the new required fields are always sent.
@@ -38,6 +38,71 @@ pending: `POST /drops/{dropId}/registrations` (joins while LIVE; JOIN_CLOSED nar
 - **B20b**: `POST /drops/{dropId}/registrations body`, `ErrorCode ENTRY_FEE_ACK_REQUIRED`, `Me.entryFeeAcknowledged`
 - **B20c**: `PUT /me/limits 409`, `POST /me/break 409`
 - **B20c** (changes later): `PUT /me/limits` (409 FLAG_OFF while safer play is off); `POST /me/break` (409 FLAG_OFF while safer play is off); `POST /drops/{dropId}/registrations` (no limit checks while safer play is off); `POST /drops/{dropId}/bids` (no ON_BREAK or LIMIT_REACHED_* while safer play is off)
+
+## 0.13.12 — 2026-11-28
+Patch bump. B24 (the owner's standing approval, 27 Nov 2026): **the ledger's presentation fields and filters** are
+served, as 0.13.0 described them (A9). `LedgerEntry` gains `group`, `reference`, `dropCode`, `productName` and
+`bidNumber`, all now **required** (nullable where they can be absent); `GET /wallet/ledger` takes `?group=` and
+`?q=` on the existing cursor. `label` is unchanged (the fallback). No `ErrorCode`, golden CSV, WS or migration
+change.
+
+- **What each entry carries:**
+
+  | type | group | reference | dropId, dropCode, productName | bidNumber |
+  |---|---|---|---|---|
+  | BID_DEBIT | BID | `DRP-7K2Q9-B04` | its drop | its number |
+  | ENTRY_FEE_DEBIT | ENTRY | `DRP-7K2Q9-E` | its drop | null |
+  | DROP_CANCEL_REFUND | REFUND | its bid's (`DRP-7K2Q9-B04`) | its bid's drop | its bid's |
+  | ENTRY_FEE_REFUND | REFUND | `DRP-7K2Q9-E` | its drop | null |
+  | DISPUTE_REFUND | REFUND | the debit's it gives back | the debit's drop | the debit's bid's, or null |
+  | TOPUP_CREDIT | TOPUP | `TB-` + the order id's last 6 hex | null | null |
+  | TEST_CREDIT | TOPUP | `DEMO-` + its ref's last 6 hex | null | null |
+  | ADMIN_ADJUSTMENT | OTHER | `ADJ-` + the approval id's last 6 hex | null | null |
+
+  References are upper case (`reference`'s pattern). A cancelled drop gives one DROP_CANCEL_REFUND per bid, each
+  with its own bid's reference (fold them in the app). `TB-…` is given now, not only in phase 2 (no TOPUP_CREDIT
+  exists while top-ups are off).
+- **`dropId`** is now also set on a DISPUTE_REFUND (the drop of the debit it gives back); no route books one yet, so
+  no client has seen a null there that changes.
+- **`?group=`** keeps one group (`TOPUP | ENTRY | BID | REFUND | OTHER`); **`?q=`** (1–32 letters, digits or `-`,
+  `^[A-Za-z0-9-]{1,32}$`) keeps the entries whose `reference` starts with it, ignoring case (`drp-7k2q9-b0` finds
+  bids 1–9 of that drop, `drp-7k2q9-b1` bid 10). A **whole** drop code read as `GET /drops/by-code/{code}` reads it
+  (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9`, `DR7K2Q9`, Crockford's look-alikes) finds that drop's entries (drop-frontend's
+  answer, 28 Nov 2026); nothing else is searched: a partial code (`DR-7K`), a code with more after it
+  (`DR-7K2Q9-B04`), a product name or an amount finds nothing. Pass both unchanged with the cursor; no entry is
+  skipped or repeated across pages. An unknown `group`, an empty `q`, or a `q` with anything but letters, digits and
+  `-` (a space inside, `%`, `_`, `#`, Ethiopic) is 422 `VALIDATION`: trimming isn't enough for a free-text box, so
+  send only those characters, or show "no results" on that 422.
+- **Frontend:** sync 0.13.12 (V10's Transactions screen reads these):
+  - the generated marks table (`implemented.gen.ts`) loses the two parameters and the five `LedgerEntry` properties;
+    no B24 mark is left, and **no marked query parameter is left in the contract**, so
+    `packages/api/src/implemented.test.ts`'s marked-query case (`GET /wallet/ledger?group`, `"B24"`, and its "a marked
+    query parameter is found whatever its value" test) needs a synthetic fixture, or goes;
+  - every `LedgerEntry` mock (`packages/api/src/mocks/areas/wallet/`) needs all five fields (`dropCode`,
+    `productName`, `bidNumber` null where the table says), or the typed fixtures and `mocks/contract.test.ts`'s
+    `required` check fail;
+  - **mock values must match the two new patterns** (`mocks/contract.test.ts` checks patterns with ajv):
+    `reference` `^(DRP-[0-9A-HJKMNP-TV-Z]{5}-(E|B[0-9]{2})|(TB|DEMO|ADJ)-[0-9A-F]{6})$`, so a `TB-`/`DEMO-`/`ADJ-`
+    tail is 6 **upper-case hex** characters (the demo fixture's `DEMO-7K2Q9A` in `mocks/areas/wallet/fixtures.ts`
+    fails: `K` and `Q` aren't hex; e.g. `DEMO-7F2A9C`), and `dropCode` `DropSummary.code`'s `^DR-[0-9A-HJKMNP-TV-Z]{5}$`.
+    `contract.test.ts`'s own `/^DEMO-[0-9A-Z]{6}$/` is looser than the contract;
+  - the wallet mock should serve `group`, `q` (with the whole-code reading) and their 422s.
+
+- **Frontend (admin):** nothing changes (the console has no ledger screen yet).
+- **Unchanged:** every amount, balance and `label`; the cursor and its 422; the order (newest first by the wallet's
+  version); `type`'s values; nothing moves money, takes a lock or reads the clock.
+
+**Retires** (once the server answers 0.13.12): parsing `label` for the drop, the bid number or a reference;
+tolerating the five fields' absence (keep the `label` fallback for a server older than 0.13.12).
+
+**Deploy order:** server first. A server older than 0.13.12 ignores `group` and `q` (unknown query parameters) and
+answers every entry, so filter only once the server answers 0.13.12.
+
+**Contract requests answered:** none.
+
+**Marks removed** (B24): `GET /wallet/ledger ?group`, `GET /wallet/ledger ?q`, `LedgerEntry.group`,
+`LedgerEntry.reference`, `LedgerEntry.dropCode`, `LedgerEntry.productName`, `LedgerEntry.bidNumber`. No B24 mark is
+left.
 
 ## 0.13.11 — 2026-11-27
 Patch bump. B26a, part 1 of B26's split (27 Nov 2026, the owner's standing approval): **no hard stop, and "Last
