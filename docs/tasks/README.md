@@ -53,5 +53,8 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
   payments are phase 2, after Ethio Telecom accepts the proposal and the demo, the owner, 23 Nov 2026
   (confirmed 25 Nov 2026). `TOPUP_ENABLED` stays OFF.
 - [B19](B19/spec.md) — superseded: split into B19a (merged d337806) and B19b, the owner, 27 Nov 2026.
+- [B20](B20/spec.md) — superseded: split into B20a (merged 87f2b41), B20b and B20c, the owner, 28 Nov 2026.
+- [B23](B23/spec.md) — superseded: split into B23a (merged b35ab73) and B23b–B23e, the owner, 28 Nov 2026.
+- [B26](B26/spec.md) — superseded: split into B26a (merged f6b45b0) and B26b, the owner, 28 Nov 2026.
 - The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3).
   No drop `kind`, eligibility, `starterDrop` config, Home card or airtime prize in phase 1.
