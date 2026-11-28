@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.12
+  version: 0.13.14
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -42,7 +42,7 @@ info:
       in UTF-16 or UTF-32 (with a byte-order mark or without), bytes that aren't UTF-8, a byte-order mark, `NaN` or
       `Infinity`, a name twice in one object, nesting deeper than the parser allows, an integer of more than 4300
       digits. An empty body, or one with another content type or none, is refused with 422 after the session is
-      checked, except where the body is optional (the join, B20) or the operation takes none.
+      checked, except where the body is optional (the join, B20b) or the operation takes none.
     - Idempotency-Key: a retry with the same key and the same request returns the stored response (same
       status and body, with one field excepted for top-ups, below, and fresh sessions for the phone login, below)
       and changes nothing. The same key with a
@@ -851,8 +851,8 @@ paths:
         below the one already pending keeps the existing time. The maximums are the defaults (ETB 300/day,
         ETB 2,000/month). **Safer play off (phase 1):** while the server's safer-play setting is off
         (`flags.saferPlay: false`), this answers 409 `FLAG_OFF` and joins and bids check no limits (spend is still
-        counted). Until B20 it is always on.
-      x-pending: [{ task: B20, change: "409 FLAG_OFF while safer play is off" }]
+        counted). Until B20c it is always on.
+      x-pending: [{ task: B20c, change: "409 FLAG_OFF while safer play is off" }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -875,7 +875,7 @@ paths:
         "403": { $ref: "#/components/responses/ConsentRequired" }
         "409":
           x-implemented: false
-          x-task: B20
+          x-task: B20c
           description: FLAG_OFF (safer play is switched off, `GET /config` `flags.saferPlay`; phase 1)
           content:
             application/problem+json:
@@ -897,8 +897,8 @@ paths:
         lasts, join, bid and a new top-up return 409 `ON_BREAK` with `breakUntil`, and a replayed top-up hands
         out no payment sheet. **Safer play off (phase 1):** while the server's safer-play setting is off, this
         answers 409 `FLAG_OFF` and no break or self-exclusion can start (an exclusion set by DROP operations,
-        `excludedUntil`, still applies). Until B20 it is always on.
-      x-pending: [{ task: B20, change: "409 FLAG_OFF while safer play is off" }]
+        `excludedUntil`, still applies). Until B20c it is always on.
+      x-pending: [{ task: B20c, change: "409 FLAG_OFF while safer play is off" }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -924,7 +924,7 @@ paths:
         "403": { $ref: "#/components/responses/ConsentRequired" }
         "409":
           x-implemented: false
-          x-task: B20
+          x-task: B20c
           description: FLAG_OFF (safer play is switched off, `GET /config` `flags.saferPlay`; phase 1)
           content:
             application/problem+json:
@@ -1184,16 +1184,17 @@ paths:
       tags: [drops]
       summary: Join the drop and pay the entry fee from DROP balance (A4), also while it is live
       description: >-
-        **V2 (B20): open until the end.** A join is accepted while the drop is SCHEDULED from `registrationOpensAt`
-        (also past `startAt`, until the engine starts it) and while it is LIVE before `deadlineAt`, decided under the
-        drop's lock on the database clock: a join that arrives as the clock hits 0:00 is JOIN_CLOSED and nothing is
-        charged. Closed while PAUSED, CANCELLED or over. A postponed drop keeps taking joins until its new start, and
-        its entries carry over (B25). `joinOpen` on the drop says whether joining is open now. A live join can
-        answer 503 when the wallet is busy: retry with the same key. **Until B20:** open from `registrationOpensAt`
-        until `registrationClosesAt` (the start) while SCHEDULED only.
+        **V2 (B20a): open until the end.** A join is accepted while the drop is SCHEDULED from
+        `registrationOpensAt` (also past `startAt`, until the engine starts it) and while it is LIVE before
+        `deadlineAt`, decided under the drop's lock on the database clock: a join that arrives as the clock hits 0:00
+        is JOIN_CLOSED and nothing is charged. Closed while PAUSED, CANCELLED or over. A postponed drop keeps taking
+        joins (B25), also once it is live, until 0:00; its entries carry over. `joinOpen` on the drop says whether joining is
+        open now. A live join can answer 503 when the wallet is busy: retry with the same key. A late joiner bids
+        like everyone else: bid number 1 at the ladder's first fee, at most `maxBids` bids, the same clock; after the
+        join, send `sub` again on the live socket to get `you`.
         **The entry fee is not refundable** (except when the drop is cancelled: every fee comes back). An account
         acknowledges that once, with
-        `{acknowledgeNonRefundable: true}` (until then 409 ENTRY_FEE_ACK_REQUIRED; `Me.entryFeeAcknowledged`; B20).
+        `{acknowledgeNonRefundable: true}` (until then 409 ENTRY_FEE_ACK_REQUIRED; `Me.entryFeeAcknowledged`; B20b).
         The entry fee is charged once and counts toward the daily and monthly limits (spend is counted also while
         safer play is off, when no limit is checked). After a 409 INSUFFICIENT_FUNDS
         (A4b): top up at least max(100, shortfallSantim) and at most `Wallet.topupRoomSantim` (a preset never above
@@ -1203,14 +1204,16 @@ paths:
         are not stored, so the retry is evaluated again and the user can never be charged twice. The top-up can
         itself be refused (e.g. TOPUP_CLOSED_FINAL_PHASE, if the user is in another drop's final phase).
         While one join of the user to this drop is in progress, another one, with the same key or another,
-        answers 503 `INTERNAL` with `Retry-After` at once (nothing charged or stored); retry it with its key. A
-        join that finds the user's wallet busy waits at most 50 ms for it, then answers the same 503.
+        answers 503 `INTERNAL` with `Retry-After` at once (nothing charged or stored); retry it with its key.
+        Before the drop's start time, a join that finds the user's wallet busy waits at most 50 ms for it, then
+        answers the same 503. From the start time on (B20a) a join never waits for the wallet or the account while
+        it holds the drop: it tries again twice within about 70 ms, then answers that 503.
       x-pending:
-        - { task: B20, change: "joins while LIVE before deadlineAt; JOIN_CLOSED no longer covers 'already started'; the check order; no limit checks while safer play is off" }
+        - { task: B20c, change: "no limit checks while safer play is off" }
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         x-implemented: false
-        x-task: B20
+        x-task: B20b
         required: false
         description: Optional. Send it once per account, when the user ticks "the entry fee is not refundable".
         content:
@@ -1245,10 +1248,10 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "409":
           description: >-
-            Checked in this order (B20), the first that applies is the code: FLAG_OFF (paid entry while paid bidding
-            is off) | JOIN_CLOSED (registration not open yet, PAUSED, CANCELLED, over, or LIVE past `deadlineAt`;
-            until B20 also any drop that has started) | ON_BREAK (with breakUntil) | EXCLUDED |
-            ENTRY_FEE_ACK_REQUIRED (the account hasn't acknowledged that the entry fee isn't refundable) |
+            Checked in this order (B20a), the first that applies is the code: FLAG_OFF (paid entry while paid
+            bidding is off) | JOIN_CLOSED (registration not open yet, PAUSED, CANCELLED, over, or LIVE past
+            `deadlineAt`, also when the join met the close) | EXCLUDED | ON_BREAK (with breakUntil) |
+            ENTRY_FEE_ACK_REQUIRED (B20b: the account hasn't acknowledged that the entry fee isn't refundable) |
             INSUFFICIENT_FUNDS (with shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY. While safer play
             is off, ON_BREAK and LIMIT_REACHED_* are never answered (EXCLUDED is). ALREADY_JOINED and a replay answer
             200/201 before all of these. Nothing was charged or stored.
@@ -1332,11 +1335,12 @@ paths:
         balance at its ladder fee and needs paid bidding on. `useFreeToken` is deprecated and ignored: send `false` or
         leave it out (true, false and absent with one Idempotency-Key are the same request; a key first used before
         0.13.2 matches the body it was sent with).
-        **Safer play off (phase 1, B20):** while the server's safer-play setting is off, ON_BREAK and LIMIT_REACHED_*
-        are never answered (spend is still counted); EXCLUDED is.
+        A player has at most `maxBids` bids (the ladder's length): the next one is NO_BIDS_LEFT.
+        **Safer play off (phase 1, B20c):** while the server's safer-play setting is off, ON_BREAK and
+        LIMIT_REACHED_* are never answered (spend is still counted); EXCLUDED is.
       x-pending:
         - { task: B21, change: "decided within 3 s or 503 with nothing stored (a statement timeout on the bid)" }
-        - { task: B20, change: "no ON_BREAK or LIMIT_REACHED_* while safer play is off; NO_BIDS_LEFT at the ladder's length" }
+        - { task: B20c, change: "no ON_BREAK or LIMIT_REACHED_* while safer play is off" }
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -2521,7 +2525,7 @@ paths:
         pending per admin, expiry, SUPERSEDED). A SCHEDULED drop only (else 409 INVALID_STATE),
         any time before it starts, to any later `startAt` (the schedule rules of admin create apply to it). The drop
         stays SCHEDULED with the new `startAt`; `postponedFromStartAt` keeps the first start. Every registration and
-        entry fee carries over: **nothing is refunded**, and joining stays open until the new start. Every registrant
+        entry fee carries over: **nothing is refunded**, and joining stays open (also once it is live, until 0:00). Every registrant
         gets DROP_POSTPONED (an SMS by their settings, and the inbox); the live socket sends `postponed` with the new
         start. The hash chain's genesis uses the start the drop actually starts at. `reason` goes into the
         hash-chained audit log (the same rules as the lifecycle commands' reason: no personal data, 422); it isn't
@@ -3253,7 +3257,7 @@ components:
         - NAME_REQUIRED
         - NAME_LOCKED
       x-unimplemented-values:
-        ENTRY_FEE_ACK_REQUIRED: B20
+        ENTRY_FEE_ACK_REQUIRED: B20b
         NAME_REQUIRED: B23d
         NAME_LOCKED: B23d
 
@@ -3448,7 +3452,7 @@ components:
             claimDeadline: { type: string, format: date-time }
         entryFeeAcknowledged:
           x-implemented: false
-          x-task: B20
+          x-task: B20b
           type: boolean
           description: The account has acknowledged once that entry fees aren't refundable (a join sends it)
         handleChangeableAt:
@@ -3535,7 +3539,7 @@ components:
 
     DropSummary:
       type: object
-      required: [id, code, status, startAt, registrationOpensAt, product, entryFeeSantim, registeredCount]
+      required: [id, code, status, startAt, registrationOpensAt, joinOpen, product, entryFeeSantim, registeredCount]
       properties:
         id: { type: string, format: uuid }
         code:
@@ -3558,8 +3562,6 @@ components:
           format: date-time
           description: Joining opens here; before it the drop is visible but join answers 409 JOIN_CLOSED
         joinOpen:
-          x-implemented: false
-          x-task: B20
           type: boolean
           description: >-
             Joining is open now: SCHEDULED from `registrationOpensAt`, or LIVE before `deadlineAt` (the join itself
@@ -3604,9 +3606,8 @@ components:
               type: string
               format: date-time
               description: >-
-                The start time. Until B20 joining closes here; from B20 a LIVE drop takes joins until its
+                The start time. Joining no longer closes here (B20a): a LIVE drop takes joins until its
                 `deadlineAt` (`joinOpen`), so this is only when the drop starts.
-              x-pending: [{ task: B20, change: "joining no longer closes at the start" }]
 
     JoinResult:
       type: object
@@ -3619,14 +3620,12 @@ components:
 
     MyDropState:
       type: object
-      required: [isRegistered, entryPaidSantim, bidsUsed, spentSantim, nextBidNumber, nextFeeSantim, isLeader]
+      required: [isRegistered, entryPaidSantim, bidsUsed, spentSantim, nextBidNumber, nextFeeSantim, isLeader, maxBids]
       properties:
         isRegistered: { type: boolean }
         entryPaidSantim: { type: integer }
         bidsUsed: { type: integer, minimum: 0, maximum: 10 }
         maxBids:
-          x-implemented: false
-          x-task: B20
           type: integer
           minimum: 1
           maximum: 10

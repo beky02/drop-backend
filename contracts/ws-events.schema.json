@@ -87,7 +87,7 @@
       "type": "object",
       "description": "The drop as the server holds it, in answer to sub, or unasked after the server lost its event feed: replace your state for this drop. The clock fields depend on status. SCHEDULED, POSTPONED, CANCELLED: deadlineAt, phaseIndex, resetS and nextPhaseAt are null (no running clock). LIVE: as read, at most about a second before serverTime (a snapshot is shared for up to a second): compute the phase from phases, startedAt and pausedTotalMs if you need it to the millisecond. PAUSED: frozen at pausedAt (time left = deadlineAt - pausedAt; time to the next phase = nextPhaseAt - pausedAt) until resumed. AWARDED, NO_WINNER: frozen at the close (deadlineAt = the close time), nextPhaseAt null; GET /drops/{id}/result has the rest. A drop whose prize was later delivered or forfeited still shows AWARDED. A signed-in user registered in the drop gets a you right after the snapshot, with the same seq. isRegistered false: not registered. Until B21 that is a spectator, for any drop. From B21 a sub you aren't registered in gets no snapshot of a SCHEDULED, LIVE or PAUSED drop (lifecycle messages, or the lobby); an ended drop's snapshot is sent to anyone, as today (its log is public then).",
       "x-pending": [{ "task": "B21", "change": "no snapshot of a SCHEDULED, LIVE or PAUSED drop for a sub that isn't registered" }],
-      "required": ["type", "status", "startAt", "deadlineAt", "phaseIndex", "resetS", "nextPhaseAt", "phases", "ladderSantim", "entryFeeSantim", "maxSpendSantim", "bidCount", "registeredCount", "leaderHandle", "recentBids", "isRegistered"],
+      "required": ["type", "status", "startAt", "deadlineAt", "phaseIndex", "resetS", "nextPhaseAt", "phases", "ladderSantim", "entryFeeSantim", "maxSpendSantim", "maxBids", "bidCount", "registeredCount", "leaderHandle", "recentBids", "isRegistered"],
       "properties": {
         "type": { "const": "snapshot" },
         "status": { "enum": ["SCHEDULED", "POSTPONED", "LIVE", "PAUSED", "CLOSED", "AWARDED", "NO_WINNER", "CANCELLED"] },
@@ -109,14 +109,13 @@
         "leaderPhoneMask": { "type": ["string", "null"], "pattern": "^\\+251 [0-9]•• ••• •[0-9]{2}$", "description": "Only if the leader opted in" },
         "recentBids": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/bidRow" }, "description": "The last 20 bids, oldest first. Masks follow each bidder's current choice (within about a second): one who opted out shows null on every bid." },
         "isRegistered": { "type": "boolean", "description": "false = not registered: hide the bid bar (until B21 a spectator: 'Watch live')" },
-        "maxBids": { "x-implemented": false, "x-task": "B20", "type": "integer", "minimum": 1, "maximum": 10, "description": "Bids each player may make: the ladder's length" }
+        "maxBids": { "type": "integer", "minimum": 1, "maximum": 10, "description": "Bids each player may make: the ladder's length" }
       }
     },
     "registered": {
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
-      "x-pending": [{ "task": "B20", "change": "also while LIVE, after late joins" }],
-      "description": "Before the start (from B20 also while LIVE, after late joins), after joins and leaves: about one per second per drop at most, with the count read when it is sent. seq is the drop's bid sequence (0 until the first bid), so do NOT dedupe registered events on seq: every one carries a fresh count. registeredCount may still lag by a join or two; show the latest one received and trust the snapshot (and GET /drops/{id}) for the exact number.",
+      "description": "Before the start and while LIVE (late joins, B20a), after joins and leaves: about one per second per drop at most, with the count read when it is sent. seq is the drop's bid sequence (0 until the first bid), so do NOT dedupe registered events on seq: every one carries a fresh count. registeredCount may still lag by a join or two; show the latest one received and trust the snapshot (and GET /drops/{id}) for the exact number.",
       "required": ["type", "registeredCount"],
       "properties": { "type": { "const": "registered" }, "registeredCount": { "type": "integer" } }
     },
@@ -205,7 +204,7 @@
     "postponed": {
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
-      "description": "V2 (B25): an admin moved the drop's start. It stays SCHEDULED: startAt is the new start, postponedFromStartAt the first one; registrations and entry fees carry over (nothing is refunded) and joining stays open until the new start. Show the new countdown and 'Moved to …'. Until B25: the funding gate (30 min before the start) found too few registrations: the drop won't start, every entry fee is back in its owner's balance and joining is closed; a new date is a new drop. Refetch GET /drops/{id}/me and the wallet.",
+      "description": "V2 (B25): an admin moved the drop's start. It stays SCHEDULED: startAt is the new start, postponedFromStartAt the first one; registrations and entry fees carry over (nothing is refunded) and joining stays open (also once it is live, until 0:00). Show the new countdown and 'Moved to …'. Until B25: the funding gate (30 min before the start) found too few registrations: the drop won't start, every entry fee is back in its owner's balance and joining is closed; a new date is a new drop. Refetch GET /drops/{id}/me and the wallet.",
       "x-pending": [{ "task": "B25", "change": "no longer ends the drop: a new start, entries carried over" }],
       "required": ["type"],
       "properties": {
@@ -218,7 +217,7 @@
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
       "description": "Private: sent only to the signed-in user it belongs to, for a drop they are registered in: right after each snapshot (with its seq), after each of their bids and after they are outbid. seq is the bid sequence this state follows (the same seq as that bid event), so never dedupe a you against public events; apply a you only if its seq is not older than the last you applied (two bids committing close together can send them out of order). A you can arrive before the bid message it follows (bid messages may wait up to 200 ms to be coalesced). The outbid user's you is best effort: also derive \"not leading\" from bid.leaderHandle. After joining, send sub again to get yours. spentSantim = entry fee + bid fees paid from the balance; freeTokens is deprecated (0.13.0, paid bids only): always 0 (0.13.2). The limit fields stay while safer play is off (GET /config flags.saferPlay): don't show them then.",
-      "required": ["type", "isRegistered", "entryPaidSantim", "bidsUsed", "spentSantim", "nextBidNumber", "nextFeeSantim", "balanceSantim", "freeTokens", "isLeader", "todaySpentSantim", "dailyLimitSantim", "monthSpentSantim", "monthlyLimitSantim", "breakUntil"],
+      "required": ["type", "isRegistered", "entryPaidSantim", "bidsUsed", "spentSantim", "nextBidNumber", "nextFeeSantim", "balanceSantim", "freeTokens", "maxBids", "isLeader", "todaySpentSantim", "dailyLimitSantim", "monthSpentSantim", "monthlyLimitSantim", "breakUntil"],
       "properties": {
         "type": { "const": "you" },
         "isRegistered": { "type": "boolean" },
@@ -229,7 +228,7 @@
         "nextFeeSantim": { "type": ["integer", "null"] },
         "balanceSantim": { "type": "integer" },
         "freeTokens": { "type": "integer", "deprecated": true, "description": "Always 0 (paid bids only, 0.13.2)" },
-        "maxBids": { "x-implemented": false, "x-task": "B20", "type": "integer", "minimum": 1, "maximum": 10 },
+        "maxBids": { "type": "integer", "minimum": 1, "maximum": 10, "description": "The ladder's length (NO_BIDS_LEFT once bidsUsed reaches it)" },
         "isLeader": { "type": "boolean" },
         "todaySpentSantim": { "type": "integer" },
         "dailyLimitSantim": { "type": "integer" },

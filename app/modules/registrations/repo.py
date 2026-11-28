@@ -1,8 +1,9 @@
 """SQL for `registrations` (modules/registrations owns the table). Fixed statements only (bandit B608).
 
-Lock order (CLAUDE.md rule 3): the caller holds the drop row (`FOR SHARE`) before any statement here; the
-INSERT takes the registration row; `wallet.spend` then locks the wallet and the spend counters. The one
-exception is `try_lock_join`, the join's first lock (before `lock_key` and the drop), never waited for (B09l).
+Lock order (CLAUDE.md rule 3): the caller holds the drop row (`FOR SHARE` before its start time, `FOR UPDATE`
+from it: B20a) before any statement here; the INSERT takes the registration row; `wallet.spend` then locks the
+wallet and the spend counters. The one exception is `try_lock_join`, the join's first lock (before `lock_key`
+and the drop), never waited for (B09l).
 """
 
 from __future__ import annotations
@@ -12,18 +13,33 @@ from datetime import datetime
 from typing import Any, Final
 
 from sqlalchemy import Row, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
+
+from app.shared.db import LOCK_TIMEOUT_SQLSTATE, sqlstate_of
 
 # B09l (D1 = A): one join of a user to a drop at a time, in its own two-int advisory space ("JN"). A try:
 # it never waits, so it can't queue joins (each holding a connection) or take part in a deadlock. The same
 # `hashtext` collisions as the idempotency and top-up locks: a rare false "in progress" between two pairs.
 JOIN_LOCK_NS: Final = 0x4A4E
 _TRY_LOCK_JOIN: Final = text("SELECT pg_try_advisory_xact_lock(:ns, hashtext(:k))")
-# `registered_at` is the decision time (the DB clock read after the drop lock), not the INSERT's own clock, so
-# "registered before the start" holds exactly: every row has registered_at < drops.start_at.
+# `registered_at` is the decision time (the DB clock read after the drop lock), not the INSERT's own clock: a
+# join before the start has registered_at < the drop's `started_at`, a live one (B20a) < the deadline it beat.
 _INSERT: Final = text(
     "INSERT INTO registrations (drop_id, user_id, registered_at) VALUES (:d, :u, :at) "
     "ON CONFLICT (drop_id, user_id) DO NOTHING RETURNING registered_at"
+)
+# B20a: the clock of a join that holds the drop `FOR UPDATE` (from the start time on), read after that lock
+# was granted, with the drop's last bid time (the bid's floor, B15: the statement's snapshot is taken after
+# the lock, so it sees every committed bid) and the user's row `FOR KEY SHARE NOWAIT`: the INSERT's
+# foreign-key check takes that lock anyway, and without NOWAIT it would wait behind the user's own rename
+# (B16e holds the row `FOR UPDATE` through its unique check and its audit row) while every bid of the drop
+# waits behind the join. A miss is 55P03.
+_JOIN_CLOCK: Final = text(
+    "WITH u AS MATERIALIZED (SELECT 1 AS one FROM users WHERE id = :u FOR KEY SHARE NOWAIT) "
+    "SELECT date_trunc('milliseconds', clock_timestamp()) AS now, "
+    "(SELECT b.accepted_at FROM bids b WHERE b.drop_id = :d ORDER BY b.seq DESC LIMIT 1) AS last_bid_at, "
+    "(SELECT count(*) FROM u) AS users_locked"
 )
 _GET: Final = text(
     "SELECT drop_id, user_id, registered_at, bids_used, spent_santim, entry_fee_santim, "
@@ -42,7 +58,8 @@ _DELETE: Final = text("DELETE FROM registrations WHERE drop_id = :d AND user_id 
 # money to `spent_santim` (balance fee 0).
 # Always one row: the DB clock, the locked registration, if any, and the drop's last bid time (B15: the bid's
 # `now` is never earlier, ADR-002). The caller holds the drop `FOR UPDATE`, and every other writer of this row
-# takes the drop lock first (joins `FOR SHARE`, the engine `FOR UPDATE`), so this lock never waits: the clock
+# takes the drop lock first (joins `FOR SHARE` before the start time, `FOR UPDATE` from it, B20a; the engine
+# `FOR UPDATE`), so this lock never waits: the clock
 # is read under the drop lock, after it was granted. The last bid comes from this statement's snapshot,
 # taken after the drop lock was granted, so it sees every committed bid (not the drop's `FOR UPDATE`
 # statement: after a lock wait Postgres re-reads the locked row, but a subquery there keeps the snapshot from
@@ -82,9 +99,31 @@ async def try_lock_join(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid
     return bool((await conn.execute(_TRY_LOCK_JOIN, params)).scalar_one())
 
 
-async def insert(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, at: datetime) -> bool:
-    """True if this call created the registration; False if one already exists (TDD §5.5 ON CONFLICT)."""
-    return (await conn.execute(_INSERT, {"d": drop_id, "u": user_id, "at": at})).first() is not None
+class UserRowBusyError(Exception):
+    """B20a: the joining user's row is locked `FOR UPDATE` (a rename in flight), and a join holding the drop
+    exclusively won't wait for it. The statement failed, so the transaction is aborted."""
+
+
+async def join_clock(
+    conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID
+) -> tuple[datetime, datetime | None]:
+    """(the DB clock, the drop's last bid time or None) for an exclusive join, with the user's row
+    `FOR KEY SHARE NOWAIT`; `UserRowBusyError` if it is held."""
+    try:
+        row = (await conn.execute(_JOIN_CLOCK, {"d": drop_id, "u": user_id})).one()
+    except DBAPIError as exc:
+        if sqlstate_of(exc) == LOCK_TIMEOUT_SQLSTATE:
+            raise UserRowBusyError from exc
+        raise
+    return row.now, row.last_bid_at
+
+
+async def insert(
+    conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, at: datetime
+) -> datetime | None:
+    """The new registration's `registered_at`, or None if one already exists (TDD §5.5 ON CONFLICT)."""
+    row = (await conn.execute(_INSERT, {"d": drop_id, "u": user_id, "at": at})).first()
+    return None if row is None else row.registered_at
 
 
 async def get(

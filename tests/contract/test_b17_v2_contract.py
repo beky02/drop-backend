@@ -94,10 +94,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C12": [_here(()), ("openapi", _prop("Me", "displayName"), "here", None)],  # B16 built the session rule
     "C13": [
         _here(_prop("DropSummary", "code")),  # built by B19a (0.13.7)
-        *[
-            _new(_prop("DropSummary", f), t)
-            for f, t in (("joinOpen", "B20"), ("postponedFromStartAt", "B25"))
-        ],
+        _here(_prop("DropSummary", "joinOpen")),  # built by B20a (0.13.13)
+        _new(_prop("DropSummary", "postponedFromStartAt"), "B25"),
         *[
             _here(_prop("DropSummary", "product", f))  # B19a (0.13.7)
             for f in ("imageSmall", "imageMedium", "category", "referencePriceSantim")
@@ -109,7 +107,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_prop("Phase", "kind"), "B26b"),  # B26's split (0.13.11): B26a built the clock, B26b the kinds
         _new(_ws("phase", "kind"), "B26b", "ws"),
         _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26b"),
-        _pending((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt"), "B20"),
+        _here((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt")),  # B20a (0.13.13)
     ],
     "C15": [
         _new(_op("/admin/drops/{dropId}/postpone", "post"), "B25"),
@@ -129,19 +127,19 @@ ITEMS: Final[dict[str, list[Check]]] = {
     ],
     "C17": [_here(_op("/drops/by-code/{code}", "get"))],  # built by B19a (0.13.7)
     "C18": [_pending((*S, "DropStatus"), "B25"), _pending(_op("/drops", "get"), "B25")],
-    "C19": [_pending(_op(REG, "post"), "B20")],
-    "C20": [
-        _new(_op(REG, "post", "requestBody"), "B20"),
-        *_codes("B20", "ENTRY_FEE_ACK_REQUIRED"),
-        _new(_prop("Me", "entryFeeAcknowledged"), "B20"),
+    "C19": [_here(_op(REG, "post"))],  # B20a (0.13.13): joins while live, the check order
+    "C20": [  # B20's split (0.13.13): the tick is B20b's
+        _new(_op(REG, "post", "requestBody"), "B20b"),
+        *_codes("B20b", "ENTRY_FEE_ACK_REQUIRED"),
+        _new(_prop("Me", "entryFeeAcknowledged"), "B20b"),
     ],
-    "C21": [_pending(_op(REG, "post"), "B20")],
+    "C21": [_pending(_op(REG, "post"), "B20c")],  # safer play off: B20c's
     "C22": [("openapi", _op(REG, "post", "responses", "503"), "here", None)],
     "C23": [_pending(_op("/live/ticket", "post"), "B21")],
     "C24": [
         _new(("$defs", "lobby"), "B21", "ws"),
         _new(("$defs", "lobbyTick"), "B21", "ws"),
-        _new(_ws("snapshot", "maxBids"), "B20", "ws"),
+        _here(_ws("snapshot", "maxBids"), "ws"),  # B20a (0.13.13)
         _pending(("$defs", "snapshot"), "B21", "ws"),
     ],
     "C25": [_new(("$defs", "lobbyFields"), "B21", "ws")],
@@ -152,7 +150,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_ws("postponed", "postponedFromStartAt"), "B25", "ws"),
         _pending(("$defs", "postponed"), "B25", "ws"),
     ],
-    "C27": [_here(_ws("you", "freeTokens"), "ws"), _new(_ws("you", "maxBids"), "B20", "ws")],  # B18a: 0.13.2
+    "C27": [_here(_ws("you", "freeTokens"), "ws"), _here(_ws("you", "maxBids"), "ws")],  # B18a 0.13.2, B20a
     "C28": [_pending((), "B21"), _pending(_op(BIDS, "post"), "B21")],
     "C29": [
         _here(_op(BIDS, "get", "parameters", "order")),  # built by B19b (0.13.9)
@@ -164,7 +162,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
     ],
     "C30": [
         _new(_prop("MyDropState", "bids"), "B23b"),  # retagged by B23a (0.13.10), B23's split
-        _new(_prop("MyDropState", "maxBids"), "B20"),
+        _here(_prop("MyDropState", "maxBids")),  # B20a (0.13.13)
         _new((*S, "MyBidReceipt"), "B23b"),
     ],
     "C31": [
@@ -253,10 +251,10 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_op("/wallet/ledger", "get", "parameters", "q")),
     ],
     "C44": [
-        _new(_op("/me/limits", "put", "responses", "409"), "B20"),
-        _new(_op("/me/break", "post", "responses", "409"), "B20"),
-        _pending(_op("/me/limits", "put"), "B20"),
-        _pending(_op("/me/break", "post"), "B20"),
+        _new(_op("/me/limits", "put", "responses", "409"), "B20c"),  # B20's split (0.13.13)
+        _new(_op("/me/break", "post", "responses", "409"), "B20c"),
+        _pending(_op("/me/limits", "put"), "B20c"),
+        _pending(_op("/me/break", "post"), "B20c"),
     ],
     "C45": [  # built by B18a (0.13.2): deprecated, fixed values, no marks
         _here(_prop("BidRequest", "useFreeToken")),
@@ -444,6 +442,12 @@ def test_b19b_result_fields_required(contract_full: Doc) -> None:
     result = _find(contract_full, (*S, "DropResult"))
     assert set(result["required"]) == set(result["properties"])
     assert result["additionalProperties"] is False
+
+
+def test_no_b20_mark_left() -> None:
+    """B20a (0.13.13) built join while live and retagged the tick B20b and safer play B20c (the split): no
+    mark names B20."""
+    assert "B20" not in {mark.task for mark in all_marks()}
 
 
 def test_no_b23_mark_left() -> None:

@@ -1,6 +1,6 @@
 # Contract changelog
 
-## 0.13.x (B23e) — 2026-11-28
+## 0.13.14 — 2026-11-28
 Patch bump. B23e (the owner's standing approval, 27 Nov 2026): **the share page is served**, as A7 and request 013
 asked. A share link is `https://<links.shareHost>/d/<code>`. It previews in messengers and sends people to the app.
 No `ErrorCode`, golden CSV, WS or migration change.
@@ -23,7 +23,7 @@ No `ErrorCode`, golden CSV, WS or migration change.
 - **`Config.links.shareHost`:** the share page is served, so its mark is gone. `GET /drops/by-code/{code}`'s wording
   says a share link opens the share page first.
 - **Marks:** B23e's two (`GET /drops/{dropId}/share 200`, `Config.links.shareHost`) are gone, and no mark names B23e.
-- **Frontend:** sync 0.13.x.
+- **Frontend:** sync 0.13.14.
   - Building links stays as it is (`https://<config.links.shareHost>/d/<code>`, F31).
   - The generated marks table loses B23e's two entries.
   - A `GET /drops/{dropId}/share` mock's `url` must match `^https://` (e.g. `https://s.drop.et/d/DR-7K2Q9`), or
@@ -36,6 +36,51 @@ No `ErrorCode`, golden CSV, WS or migration change.
      start with any other template; it replaces B19a's `…/drop?code={code}`.
 - **Unchanged:** nothing moves money, takes a lock or reads the clock. The app's own share copy and links are
   unchanged.
+
+## 0.13.13 — 2026-11-28
+Patch bump. B20a, part 1 of B20's split (28 Nov 2026, the owner's standing approval; B20b: the entry-fee tick,
+B20c: safer play off and the production guard): **join while live**, as 0.13.0 described it (ADR-019 §1–2, O3,
+O31). No operation, `ErrorCode` or golden file changes; the new required fields are always sent. This delivers
+0.13.0's approved breaking item **`JOIN_CLOSED` narrowed**. A client that offers join only while SCHEDULED keeps
+working (it just never shows the live join); drop-frontend's live join into the room is **F14** (request 019, V4).
+Two server orders change: FLAG_OFF now comes before JOIN_CLOSED (it was after), and an account already in the drop
+gets 200 ALREADY_JOINED before JOIN_CLOSED, EXCLUDED and ON_BREAK (it was after JOIN_CLOSED).
+- **Frontend (mini-app):**
+  - **Joining is open until 0:00:** `POST /drops/{dropId}/registrations` is accepted while the drop is SCHEDULED
+    from `registrationOpensAt` (also past `startAt` until the engine starts it) and while it is LIVE before
+    `deadlineAt`. JOIN_CLOSED now means not open yet, PAUSED, CANCELLED, over, LIVE past `deadlineAt`, or a join
+    that met the close at 0:00 (nothing charged). Show the join sheet on a live card while `joinOpen` is true.
+  - **`DropSummary.joinOpen`** (list, by code, detail; required): joining is open now, on the server's clock. The
+    join itself decides again, so a tap a moment before 0:00 can still be JOIN_CLOSED.
+  - **The 409 order:** FLAG_OFF | JOIN_CLOSED | EXCLUDED | ON_BREAK | (B20b: ENTRY_FEE_ACK_REQUIRED) |
+    INSUFFICIENT_FUNDS | LIMIT_REACHED_*. 0.13.0's text listed ON_BREAK before EXCLUDED; the server always checked
+    EXCLUDED first, and the text now says so. An account already in the drop gets 200 ALREADY_JOINED before any
+    of them, also once joining has closed.
+  - **A live join's 503:** from the start time on, a join never waits for the wallet: it tries again twice within
+    about 70 ms, then answers 503 `INTERNAL` with `Retry-After` (nothing charged or stored): retry with the same
+    key. Before the start time the 50 ms wait stays.
+  - **`maxBids`** (the ladder's length; required) on `MyDropState`, WS `snapshot` and `you`. NO_BIDS_LEFT comes at
+    the ladder's length (a ladder can be shorter than 10). A late joiner starts at bid 1 and the ladder's first fee.
+  - **WS `registered`** is also sent while LIVE, after a late join. After joining a live drop, `sub` again for
+    `you`.
+  - `DropDetail.registrationClosesAt` is only the start time now (joining doesn't close there).
+- **Frontend (admin):** `AdminDropRow.registeredCount` and the live monitor's count can grow while a drop is LIVE,
+  and a registration's `registeredAt` can be after the start (a late join).
+- **Server (no client change):** a join from the start time on locks the drop `FOR UPDATE`, as a bid does, and
+  queues in turn with the bids, the close and the start (a join before the start time keeps `FOR SHARE`); joins
+  that are sure to fail (past 0:00, paused) are refused before any lock (ADR-012's amendment, CLAUDE.md rule 3).
+
+**Contract requests answered:** 019, part (join while live; the phase kinds it relies on are B26b's).
+
+**Marks removed** (B20a): `DropSummary.joinOpen`, `MyDropState.maxBids`, `WS snapshot.maxBids`, `WS you.maxBids`;
+pending: `POST /drops/{dropId}/registrations` (joins while LIVE; JOIN_CLOSED narrowed; the check order),
+`POST /drops/{dropId}/bids` (NO_BIDS_LEFT at the ladder's length), `DropDetail.registrationClosesAt`,
+`WS registered`.
+
+**Marks moved to B20b and B20c** (`python -m tools.contract_marks`):
+- **B20b**: `POST /drops/{dropId}/registrations body`, `ErrorCode ENTRY_FEE_ACK_REQUIRED`, `Me.entryFeeAcknowledged`
+- **B20c**: `PUT /me/limits 409`, `POST /me/break 409`
+- **B20c** (changes later): `PUT /me/limits` (409 FLAG_OFF while safer play is off); `POST /me/break` (409 FLAG_OFF while safer play is off); `POST /drops/{dropId}/registrations` (no limit checks while safer play is off); `POST /drops/{dropId}/bids` (no ON_BREAK or LIMIT_REACHED_* while safer play is off)
 
 ## 0.13.12 — 2026-11-28
 Patch bump. B24 (the owner's standing approval, 27 Nov 2026): **the ledger's presentation fields and filters** are

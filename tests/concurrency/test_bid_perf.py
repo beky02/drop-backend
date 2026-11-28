@@ -27,6 +27,7 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,7 @@ from app.modules.bids import metrics
 from app.modules.bids.service import BidCommand, place_bid
 from app.modules.invariants.interface import check_all
 from app.shared.db import create_engine, snapshot
+from app.shared.errors import ProblemError
 from app.shared.idempotency import request_hash
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid
@@ -221,3 +223,124 @@ async def test_bid_http_p95_reported(
     perf_report("bid_http_perf", {"bids": i, "http_ms": summary})
     print("\nbid http:", summary)  # noqa: T201
     assert summary["p95"] < HTTP_P95_GUARD_MS
+
+
+# ------------------------------------------------------------------ B20a: a join burst in a 10 s phase
+JOIN_BURST = int(os.environ.get("DROP_PERF_JOIN_BURST", "300"))  # late joins, spread over JOIN_BURST_S
+JOIN_BURST_S = float(os.environ.get("DROP_PERF_JOIN_BURST_S", "1.0"))
+BURST_BID_RATE = float(os.environ.get("DROP_PERF_BURST_BID_RATE", "50"))
+BURST_SECONDS = float(os.environ.get("DROP_PERF_BURST_S", "12"))
+BURST_AT_S = 4.0
+BURST_BID_P99_GUARD_MS = 1000.0  # a bid delayed this long still lands inside a 0:10 Last call
+
+
+async def test_bid_p99_under_a_join_burst(
+    clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, readonly_engine: AsyncEngine
+) -> None:
+    """B20a (plan D1, §4): a live drop in a 10 s phase, bids at 50/s, and a burst of 300 late joins over 1 s
+    from 4 s in. Live joins take the drop `FOR UPDATE` and queue with the bids in turn: every bid is decided
+    in time (no TOO_LATE, no 503), and the bids that arrive during the burst keep their p99 under 1 s. The
+    bid latency before and during the burst, and the joins', go to `build/bid_join_burst.json`."""
+    from app.modules.registrations.service import join as join_drop
+
+    await set_test_flags(clean_db, PAID_BIDDING_ENABLED=True)
+    engine = create_engine(clean_db.app, pool_size=50, max_overflow=0)
+    try:
+        rig, lifespan = await start_api(engine, telebirr_keys, clean_db, redis_url)  # its keys and settings
+        try:
+            drop = await live_drop(
+                engine, entry_fee_santim=1000, phases=((0, 10),), deadline_in=timedelta(seconds=10)
+            )
+            bidders = await make_bidders(engine, rig.jwt_keys, rig.settings, drop, 300, entry_fee_santim=1000)
+            joiners = await make_bidders(
+                engine, rig.jwt_keys, rig.settings, None, JOIN_BURST, balance_santim=5000, prefix="Late"
+            )
+        finally:
+            await stop_api(rig, lifespan)
+        used: Counter[uuid.UUID] = Counter()
+        bid_outcomes: Counter[str] = Counter()
+        join_outcomes: Counter[str] = Counter()
+        bids: list[tuple[float, float]] = []  # (sent at, ms) from the test's start
+        joins: list[float] = []
+        idle: asyncio.Queue[Bidder] = asyncio.Queue()
+        for b in bidders:
+            idle.put_nowait(b)
+        rng = random.Random(11)  # noqa: S311 - arrival times, not security
+
+        async def bid(at: float) -> None:
+            bidder = await idle.get()
+            n = used[bidder.user_id] + 1
+            body = {"expectedBidNumber": n, "useFreeToken": False}
+            cmd = BidCommand(
+                user_id=bidder.user_id,
+                drop_id=drop,
+                key=str(uuid.uuid4()),
+                expected_bid_number=n,
+                use_free_token=False,
+                request_hash=request_hash("POST", f"/drops/{drop}/bids", body),
+            )
+            t0 = time.perf_counter()
+            result = await place_bid(engine, cmd, may_retry=None)
+            bids.append((at, (time.perf_counter() - t0) * 1000))
+            bid_outcomes[str(result.status_code) if result.status_code == 201 else result.body["code"]] += 1
+            used[bidder.user_id] += 1
+            if used[bidder.user_id] < len(DEFAULT_LADDER_SANTIM):
+                idle.put_nowait(bidder)
+
+        async def join(user: Bidder) -> None:
+            key = str(uuid.uuid4())
+            req = request_hash("POST", f"/drops/{drop}/registrations", None)
+            t0 = time.perf_counter()
+            try:
+                result = await join_drop(engine, user.user_id, drop, key, req, may_retry=None)
+                join_outcomes[str(result.status_code)] += 1
+            except ProblemError as err:
+                join_outcomes[f"{err.status} {err.code.value}"] += 1
+            joins.append((time.perf_counter() - t0) * 1000)
+
+        async def burst() -> None:
+            await asyncio.sleep(BURST_AT_S)
+            started, at, tasks = time.perf_counter(), 0.0, []
+            for user in joiners:
+                delay = started + at - time.perf_counter()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                tasks.append(asyncio.create_task(join(user)))
+                at += rng.expovariate(JOIN_BURST / JOIN_BURST_S)
+            await asyncio.gather(*tasks)
+
+        start = time.perf_counter()
+        burst_task = asyncio.create_task(burst())
+        tasks: list[asyncio.Task[None]] = []
+        at = 0.0
+        while at < BURST_SECONDS:
+            delay = start + at - time.perf_counter()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            tasks.append(asyncio.create_task(bid(at)))
+            at += rng.expovariate(BURST_BID_RATE)
+        await asyncio.gather(*tasks, burst_task)
+        joins_end = BURST_AT_S + JOIN_BURST_S + max(joins, default=0.0) / 1000
+        before = [ms for sent, ms in bids if sent < BURST_AT_S]
+        during = [ms for sent, ms in bids if BURST_AT_S <= sent < joins_end]
+        report: dict[str, Any] = {
+            "bid_rate_per_s": BURST_BID_RATE,
+            "joins": JOIN_BURST,
+            "join_burst_s": JOIN_BURST_S,
+            "bid_outcomes": dict(bid_outcomes),
+            "join_outcomes": dict(join_outcomes),
+            "bid_ms_before_burst": _summary(before),
+            "bid_ms_during_burst": _summary(during),
+            "join_ms": _summary(joins),
+            "round_trip_ms_p50": await _round_trip_ms(engine),
+            "guard_p99_ms": BURST_BID_P99_GUARD_MS,
+        }
+        perf_report("bid_join_burst", report)
+        print("\nbid under a join burst:", json.dumps(report))  # noqa: T201 - the numbers go into the report
+        assert bid_outcomes == Counter({"201": len(bids)}), report  # every bid decided in time
+        assert join_outcomes == Counter({"201": JOIN_BURST}), report
+        async with snapshot(readonly_engine) as conn:
+            assert await check_all(conn) == []
+        assert report["bid_ms_during_burst"]["p99"] < BURST_BID_P99_GUARD_MS, report
+    finally:
+        await engine.dispose()

@@ -51,7 +51,9 @@ async def _open_drop(pay: PayRig) -> uuid.UUID:
 
 
 async def _join(pay: PayRig, user: uuid.UUID, drop: uuid.UUID, key: str) -> int:
-    """The join as the router runs it (its own `tx()`), below the per-user rate limit: the status."""
+    """The join as the router runs it (B20a: the service owns its transactions), below the per-user rate
+    limit: the status. These drops start in 2 h, so every join here takes the drop `FOR SHARE` (B09c's
+    50 ms)."""
     return (await _join_answer(pay, user, drop, key))[0]
 
 
@@ -59,8 +61,7 @@ async def _join_answer(pay: PayRig, user: uuid.UUID, drop: uuid.UUID, key: str) 
     """The status and, for a 503, its detail (the join gate's or the wallet's)."""
     req_hash = request_hash("POST", f"/drops/{drop}/registrations", None)
     try:
-        async with tx(pay.engine) as conn:
-            return (await join(conn, user, drop, key, req_hash)).status_code, None
+        return (await join(pay.engine, user, drop, key, req_hash, may_retry=None)).status_code, None
     except ProblemError as exc:
         assert exc.status == 503, exc
         assert exc.retry_after == 1
