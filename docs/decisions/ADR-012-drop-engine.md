@@ -73,8 +73,9 @@ TOO_LATE (the B26a concurrency-clock review).
   waiting bid, close, start or pause, and it decides against the deadline they decide against. **Before the start
   time joins keep `FOR SHARE`**: the pre-start burst stays parallel, and the start, fired at `start_at`, waits
   only for the share holders that peeked just before it. The mode is chosen on the unlocked peek's database
-  clock; a join that peeked before `start_at` and got its share lock after the start committed decides as a live
-  join (its share lock still conflicts with every bid's and the close's `FOR UPDATE`).
+  clock; a join that peeked before `start_at` and got its share lock after the start committed follows the live
+  rules below (never waiting while it holds the drop; its share lock still conflicts with every bid's and the
+  close's `FOR UPDATE`).
 - **A join holding the drop `FOR UPDATE` never waits on anything else**: the wallet `NOWAIT` and no savepoint (a
   bid's options), and the user's row `FOR KEY SHARE NOWAIT` in the clock statement (else its INSERT's foreign-key
   check would wait behind the user's own rename). A miss rolls the whole try back, so the drop is free, then two
@@ -85,7 +86,9 @@ TOO_LATE (the B26a concurrency-clock review).
   0:00 never queues in front of the close (as B05 did at the start).
 - Every bids', close's, start's and pause's lock is unchanged. Each live join holds the drop for about a bid's
   time (a dozen round trips): a burst of N late joins delays the bids that arrive after it by about N of them, in
-  order, never indefinitely (`test_bid_perf.py::test_bid_p99_under_a_join_burst`, run by `make perf`).
+  lock order (each join also holds a pooled connection while it queues, so a burst large enough to fill the pool
+  makes bids wait there too). The number is `test_bid_perf.py::test_bid_p99_under_a_join_burst` (`make perf`),
+  owed with B20a's perf run (BACKLOG §3): until it runs, how long a bid waits behind a burst is not measured.
 - Rejected: bids `FOR NO KEY UPDATE` with joins `FOR KEY SHARE` (no join–bid conflict, but `KEY SHARE` jumps a
   waiting `FOR UPDATE` too, so the start and pause could still starve, and a join would decide against a
   deadline a concurrent bid may be moving: a false JOIN_CLOSED near 0:00); every join `FOR UPDATE`, also before

@@ -32,8 +32,9 @@ from app.shared.config import get_settings
 LOCK_TIMEOUT = "2s"  # a stuck lock surfaces as an error instead of a pile-up of waiting requests
 LOCK_TIMEOUT_MS: Final = 2000
 # B07 (B05 concurrency review L3): the engine's start / postpone / close and the admin pause / resume /
-# cancel wait longer than a join (2 s). Since B09c a join waits at most 50 ms for its wallet while it holds
-# `FOR SHARE`, so a busy wallet can't time them out.
+# cancel wait longer than a join (2 s). Since B09c a join before the start time waits at most 50 ms for its
+# wallet while it holds `FOR SHARE`, and since B20a a join from the start time on, holding `FOR UPDATE`, never
+# waits for it (NOWAIT, then a retry), so a busy wallet can't time them out.
 LIFECYCLE_LOCK_TIMEOUT_MS: Final = 5000
 
 # ADR-009: raised by the `require_feature_flag()` trigger (migration 0002) when a paid insert meets an OFF

@@ -21,8 +21,11 @@ the try back: no registration, ledger entry, counters, outbox event or stored ke
    for one 50 ms wallet wait, not one each. A same-key one gets the stored answer when it retries.
 1. Idempotency-Key replay (after `lock_key`, which orders one key on two drops). The request hash uses the
    concrete path, so one key on two drops → 422.
-2. (B20a) The user's registration, unlocked: ACTIVE → 200 `ALREADY_JOINED`, REFUNDED → `JOIN_CLOSED` (plan D14),
-   before every 409, as the contract orders them.
+2. (B20a) The user's registration, unlocked: ACTIVE → 200 `ALREADY_JOINED`, before every 409, as the contract
+   orders them (a REFUNDED one goes on to the checks below, which refuse it: its drop is over; the INSERT's
+   conflict, REFUNDED → `JOIN_CLOSED` (plan D14), is the backstop). Unlocked, so a stored 200 is the answer as of
+   that read: a leave or a cancel's refund committing meanwhile isn't seen, and a replay returns that 200 (both
+   orders are valid and no money moves; a share lock here would bring share lockers back onto live drops).
 3. Unlocked pre-check (`drops.peek_registration`): a paid entry with `PAID_BIDDING_ENABLED` OFF → `FLAG_OFF`
    (the ADR-009 trigger is the backstop for a flag switched after it), then closed → `JOIN_CLOSED`, both without
    the drop lock, so joins sure to fail (past 0:00, paused) never queue on the drop row.
@@ -30,7 +33,8 @@ the try back: no registration, ledger entry, counters, outbox event or stored ke
    (`core.schedule.join_exclusive`, B20a D1: a new `FOR SHARE` is granted ahead of a waiting `FOR UPDATE`, so
    share-locking live joins could starve the bids, the close and the start; `FOR UPDATE` requests queue in turn).
    Then the DB clock: exclusive, `repo.join_clock` (the clock, the drop's last bid time and the user's row
-   `FOR KEY SHARE NOWAIT`, one statement; `now = core.clock.bid_now`, B15); shared, `db_now_ms`. Open again under
+   `FOR KEY SHARE NOWAIT`, one statement; `now = core.clock.bid_now`, B15), also for a share lock that found the
+   drop LIVE (it peeked just before the start); else `db_now_ms`. Open again under
    the lock: this check decides (O31: a join that lost to the close, or met 0:00, is `JOIN_CLOSED`).
 5. `limits.assert_can_play`: `EXCLUDED`, then `ON_BREAK`. **No lock on `user_limits`** (B04 decision 4).
 6. `INSERT … ON CONFLICT DO NOTHING RETURNING registered_at`, with `registered_at` = the decision time (before

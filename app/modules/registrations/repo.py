@@ -58,7 +58,8 @@ _DELETE: Final = text("DELETE FROM registrations WHERE drop_id = :d AND user_id 
 # money to `spent_santim` (balance fee 0).
 # Always one row: the DB clock, the locked registration, if any, and the drop's last bid time (B15: the bid's
 # `now` is never earlier, ADR-002). The caller holds the drop `FOR UPDATE`, and every other writer of this row
-# takes the drop lock first (joins `FOR SHARE`, the engine `FOR UPDATE`), so this lock never waits: the clock
+# takes the drop lock first (joins `FOR SHARE` before the start time, `FOR UPDATE` from it, B20a; the engine
+# `FOR UPDATE`), so this lock never waits: the clock
 # is read under the drop lock, after it was granted. The last bid comes from this statement's snapshot,
 # taken after the drop lock was granted, so it sees every committed bid (not the drop's `FOR UPDATE`
 # statement: after a lock wait Postgres re-reads the locked row, but a subquery there keeps the snapshot from

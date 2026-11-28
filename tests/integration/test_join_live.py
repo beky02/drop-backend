@@ -125,7 +125,9 @@ async def _closed_drop(rig: ApiRig, case: str) -> uuid.UUID:
     return drop
 
 
-@pytest.mark.parametrize("case", ["not_open_yet", "past_deadline", "PAUSED", "NO_WINNER", "CANCELLED"])
+@pytest.mark.parametrize(
+    "case", ["not_open_yet", "past_deadline", "PAUSED", "AWARDED", "NO_WINNER", "CANCELLED"]
+)
 async def test_join_closed_cases_write_nothing(rig: ApiRig, case: str) -> None:
     drop = await _closed_drop(rig, case)
     (user,) = await _users(rig, 1, balance_santim=5000)
@@ -221,3 +223,114 @@ async def test_my_state_max_bids(rig: ApiRig) -> None:
         mine = await rig.client.get(f"/v1/drops/{drop}/me", headers=user.headers())
         assert mine.status_code == 200, mine.text
         assert (mine.json()["isRegistered"], mine.json()["maxBids"]) == (registered, len(SHORT_LADDER))
+
+
+# ------------------------------------------------------------------ exclusive refusals write nothing
+async def _exclusive_drop(rig: ApiRig, kind: str) -> uuid.UUID:
+    """A drop a join locks `FOR UPDATE` (B20a D1): LIVE, or SCHEDULED past `start_at` (no engine yet)."""
+    if kind == "live":
+        return await live_drop(rig.engine, entry_fee_santim=FEE)
+    drop = await rig.scheduled_drop(entry_fee_santim=FEE)
+    async with tx(rig.engine) as conn:
+        await conn.execute(
+            text(
+                "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) "
+                "- interval '1 minute', registration_opens_at = date_trunc('milliseconds', "
+                "clock_timestamp()) - interval '1 day' WHERE id = :d"
+            ),
+            {"d": drop},
+        )
+    return drop
+
+
+@pytest.mark.parametrize("kind", ["live", "past_start"])
+@pytest.mark.parametrize("refusal", ["INSUFFICIENT_FUNDS", "LIMIT_REACHED_DAILY", "FLAG_OFF_IN_THE_DB"])
+async def test_exclusive_join_refusals_write_nothing(
+    rig: ApiRig, clean_db: DbUrls, monkeypatch: pytest.MonkeyPatch, kind: str, refusal: str
+) -> None:
+    """Ledger-money review MINOR 1: the join that holds the drop `FOR UPDATE` books its entry fee with no
+    savepoint (a bid's options). Its refusals still leave nothing: no registration, ledger row, counters,
+    outbox event or stored key, and the wallet unchanged."""
+    from app.modules.registrations import service
+
+    drop = await _exclusive_drop(rig, kind)
+    (user,) = await _users(rig, 1, balance_santim=500 if refusal == "INSUFFICIENT_FUNDS" else 5000)
+    if refusal == "LIMIT_REACHED_DAILY":
+        lowered = await rig.client.put("/v1/me/limits", json={"dailyLimitSantim": 0}, headers=user.headers())
+        assert lowered.status_code == 200, lowered.text
+    if refusal == "FLAG_OFF_IN_THE_DB":  # the app's read says ON (stale), the ADR-009 trigger refuses
+
+        async def stale(*_: object) -> bool:
+            return True
+
+        monkeypatch.setattr(service, "is_enabled", stale)
+        await set_test_flags(clean_db, PAID_BIDDING_ENABLED=False)
+    before = await snapshot_counts(rig.engine)
+    async with snapshot(rig.engine) as conn:
+        wallet_before = (
+            await conn.execute(
+                text("SELECT balance_santim, version FROM wallets WHERE user_id = :u"), {"u": user.user_id}
+            )
+        ).one()
+    resp = await _join(rig, user, drop)
+    expected = {"INSUFFICIENT_FUNDS": "INSUFFICIENT_FUNDS", "LIMIT_REACHED_DAILY": "LIMIT_REACHED_DAILY"}
+    assert (resp.status_code, resp.json()["code"]) == (409, expected.get(refusal, "FLAG_OFF")), resp.text
+    if refusal == "INSUFFICIENT_FUNDS":
+        assert resp.json()["shortfallSantim"] == FEE - 500
+    assert await snapshot_counts(rig.engine) == before
+    async with snapshot(rig.engine) as conn:
+        wallet_after = (
+            await conn.execute(
+                text("SELECT balance_santim, version FROM wallets WHERE user_id = :u"), {"u": user.user_id}
+            )
+        ).one()
+    assert tuple(wallet_after) == tuple(wallet_before)
+    regs = await rig.client.get(f"/v1/drops/{drop}/me", headers=user.headers())
+    assert regs.json()["isRegistered"] is False
+
+
+# ------------------------------------------------------------------ a cancel refunds a late joiner
+async def test_cancel_refunds_a_late_joiner(rig: ApiRig, readonly_engine: AsyncEngine) -> None:
+    """Ledger-money review MINOR 2: an entry fee charged while LIVE is refunded by a cancel like any other:
+    the refund mirrors the debit, the day's and month's counters get the room back, the invariants hold."""
+    from app.core.limits import addis_day_key, addis_month_key
+
+    drop = await live_drop(rig.engine, entry_fee_santim=FEE)
+    (late,) = await _users(rig, 1, balance_santim=5000, prefix="Late")
+    joined = await _join(rig, late, drop)
+    assert joined.status_code == 201, joined.text
+    await rig.two_admins(drop, "cancel")
+    async with snapshot(rig.engine) as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "SELECT type, amount_santim FROM ledger_entries WHERE user_id = :u "
+                    "AND type IN ('ENTRY_FEE_DEBIT', 'ENTRY_FEE_REFUND') ORDER BY created_at"
+                ),
+                {"u": late.user_id},
+            )
+        ).all()
+        registered_at, status = (
+            await conn.execute(
+                text("SELECT registered_at, status FROM registrations WHERE drop_id = :d AND user_id = :u"),
+                {"d": drop, "u": late.user_id},
+            )
+        ).one()
+        counter_rows = await conn.execute(
+            text("SELECT period, spent_santim FROM spend_counters WHERE user_id = :u"), {"u": late.user_id}
+        )
+        counters: dict[str, int] = {str(k): int(v) for k, v in counter_rows.all()}
+        balance = (
+            await conn.execute(
+                text("SELECT balance_santim FROM wallets WHERE user_id = :u"), {"u": late.user_id}
+            )
+        ).scalar_one()
+    assert [(t, int(a)) for t, a in rows] == [("ENTRY_FEE_DEBIT", -FEE), ("ENTRY_FEE_REFUND", FEE)]
+    assert status == "REFUNDED"
+    assert counters == {
+        addis_day_key(registered_at): 0,
+        addis_month_key(registered_at): 0,
+    }
+    assert int(balance) == 5000
+    async with snapshot(readonly_engine) as conn:
+        assert await check_all(conn) == []

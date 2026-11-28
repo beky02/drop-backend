@@ -3,7 +3,11 @@
 ## 0.13.13 — 2026-11-28
 Patch bump. B20a, part 1 of B20's split (28 Nov 2026, the owner's standing approval; B20b: the entry-fee tick,
 B20c: safer play off and the production guard): **join while live**, as 0.13.0 described it (ADR-019 §1–2, O3,
-O31). No operation, `ErrorCode` or golden file changes; the new required fields are always sent.
+O31). No operation, `ErrorCode` or golden file changes; the new required fields are always sent. This delivers
+0.13.0's approved breaking item **`JOIN_CLOSED` narrowed**. A client that offers join only while SCHEDULED keeps
+working (it just never shows the live join); drop-frontend's live join into the room is **F14** (request 019, V4).
+Two server orders change: FLAG_OFF now comes before JOIN_CLOSED (it was after), and an account already in the drop
+gets 200 ALREADY_JOINED before JOIN_CLOSED, EXCLUDED and ON_BREAK (it was after JOIN_CLOSED).
 - **Frontend (mini-app):**
   - **Joining is open until 0:00:** `POST /drops/{dropId}/registrations` is accepted while the drop is SCHEDULED
     from `registrationOpensAt` (also past `startAt` until the engine starts it) and while it is LIVE before
@@ -23,11 +27,13 @@ O31). No operation, `ErrorCode` or golden file changes; the new required fields 
   - **WS `registered`** is also sent while LIVE, after a late join. After joining a live drop, `sub` again for
     `you`.
   - `DropDetail.registrationClosesAt` is only the start time now (joining doesn't close there).
+- **Frontend (admin):** `AdminDropRow.registeredCount` and the live monitor's count can grow while a drop is LIVE,
+  and a registration's `registeredAt` can be after the start (a late join).
 - **Server (no client change):** a join from the start time on locks the drop `FOR UPDATE`, as a bid does, and
   queues in turn with the bids, the close and the start (a join before the start time keeps `FOR SHARE`); joins
   that are sure to fail (past 0:00, paused) are refused before any lock (ADR-012's amendment, CLAUDE.md rule 3).
 
-**Contract requests answered:** 019 (join while live).
+**Contract requests answered:** 019, part (join while live; the phase kinds it relies on are B26b's).
 
 **Marks removed** (B20a): `DropSummary.joinOpen`, `MyDropState.maxBids`, `WS snapshot.maxBids`, `WS you.maxBids`;
 pending: `POST /drops/{dropId}/registrations` (joins while LIVE; JOIN_CLOSED narrowed; the check order),

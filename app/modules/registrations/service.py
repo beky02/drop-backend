@@ -14,9 +14,11 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
 0b. `lock_key` on (user, Idempotency-Key): one key on two drops (two gates) runs one after the other, and the
    second gets 422 from the replay (concurrency review M1);
 1. replay a stored success for this key;
-1b. (B20a) the user's registration, unlocked: ACTIVE → 200 `ALREADY_JOINED` (stored under this key),
-   REFUNDED → `JOIN_CLOSED` (plan D14: it never comes back), before any other check, as the contract orders
-   them. The INSERT's `ON CONFLICT` below still decides a race;
+1b. (B20a) the user's registration, unlocked: ACTIVE → 200 `ALREADY_JOINED` (stored under this key), before
+   any other check, as the contract orders them. A REFUNDED one goes on: its drop is over, so the checks below
+   answer FLAG_OFF or JOIN_CLOSED, and the INSERT's `ON CONFLICT` (REFUNDED → `JOIN_CLOSED`, plan D14) is the
+   backstop. Unlocked, so a 200 here is the answer as of that read: a leave or a refund committing meanwhile
+   isn't seen (both orders are valid; a share lock here would bring share lockers back onto live drops);
 1c. the unlocked pre-check (`drops.peek_registration`, the DB clock in the same statement): a paid entry while
    `PAID_BIDDING_ENABLED` is off → 409 `FLAG_OFF` (first: the ADR-009 trigger stays the backstop for a flag
    switched after this read), then a closed window → `JOIN_CLOSED`, both without touching the drop lock, so a
@@ -26,9 +28,10 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
    share-locking live joins could keep the bids, the close and the start waiting for as long as they kept
    coming; `FOR UPDATE` requests queue in turn, and a live join decides against the deadline the close and the
    bids decide against;
-3. the decision time, read **after** the lock (ADR-002): exclusive, `core.clock.bid_now` (B15: the later of
-   the clock and the drop's last bid, or `started_at`) in one statement that also takes the user's row
-   `FOR KEY SHARE NOWAIT` (`repo.join_clock`); shared, the clock;
+3. the decision time, read **after** the lock (ADR-002): exclusive, or a share lock that found the drop LIVE
+   (it peeked before the start and the start committed meanwhile), `core.clock.bid_now` (B15: the later of the
+   clock and the drop's last bid, or `started_at`) in one statement that also takes the user's row
+   `FOR KEY SHARE NOWAIT` (`repo.join_clock`); else the clock;
 4. `join_open` again: the one that decides. A join that lost to the closer (or to a pause) → `JOIN_CLOSED`,
    nothing charged (O31);
 5. `limits.assert_can_play`: 409 `EXCLUDED`, then `ON_BREAK` + `breakUntil`. No lock on `user_limits`
@@ -36,8 +39,9 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
 6. `INSERT … ON CONFLICT DO NOTHING RETURNING registered_at`; an existing row (a race with 1b) → as 1b;
 7. fee > 0: `wallet.spend(ENTRY_FEE_DEBIT, REGISTRATION, drop_id, "entry:<drop_id>")` (wallet lock, then the
    spend counters: entry fees count toward the limits) and link the entry. Shared: the wallet wait is a true
-   50 ms (B09c, `JOIN_WALLET_WAIT_MS`), in a savepoint, then 503 + Retry-After. Exclusive: `NOWAIT` and no
-   savepoint, as a bid's (every refusal is raised before a write, and the try rolls back on any error);
+   50 ms (B09c, `JOIN_WALLET_WAIT_MS`), in a savepoint, then 503 + Retry-After. Exclusive (or LIVE under a
+   share lock): `NOWAIT` and no savepoint, as a bid's (every refusal is raised before a write, and the try
+   rolls back on any error);
 8. outbox `registered` with the drop's `last_seq` and the ACTIVE count; store 201.
 
 **A join holding the drop `FOR UPDATE` never waits for anything else.** A busy wallet or user row rolls the
@@ -74,7 +78,10 @@ from app.modules.wallet.interface import LedgerType, RefType, WalletBusyError, g
 from app.shared.db import db_now_ms, tx
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.idempotency import StoredResponse, lock_key, replay, store
+from app.shared.logging import get_logger
 from app.shared.outbox import drop_topic, enqueue
+
+log = get_logger(__name__)
 
 ACTIVE: Final = "ACTIVE"
 # B09c (R13 = A): how long a join before the start time may wait for its wallet while it holds the drop
@@ -182,7 +189,7 @@ async def _join_once(
     if stored is not None:
         return stored
     existing = await repo.get(conn, drop_id, user_id)  # B20a: ALREADY_JOINED answers before every check
-    if existing is not None:
+    if existing is not None and existing.status == ACTIVE:  # REFUNDED: the checks below (its drop is over)
         return await _already_joined(conn, user_id, drop_id, existing, key, req_hash)
     peek = await peek_registration(conn, drop_id)  # no lock
     if peek.entry_fee_santim > 0 and not await is_enabled(conn, FlagKey.PAID_BIDDING_ENABLED):
@@ -191,7 +198,11 @@ async def _join_once(
         raise _closed(peek.status, peek.registration_opens_at, peek.now)
     exclusive = join_exclusive(peek.status, to_ms(peek.start_at), to_ms(peek.now))
     drop = await lock_for_registration(conn, drop_id, exclusive=exclusive)
-    now = await _decision_time(conn, drop, user_id, exclusive=exclusive)
+    # A join that peeked before the start time and got its share lock after the start committed holds a LIVE
+    # drop: it follows the live rules too (never wait while it holds it), its share lock still conflicting
+    # with every bid's and the close's `FOR UPDATE` (concurrency-clock review MINOR 1)
+    live = exclusive or drop.status == "LIVE"
+    now = await _decision_time(conn, drop, user_id, live=live)
     if not _is_open(drop.status, drop.registration_opens_at, drop.deadline_at, now):  # this one decides
         raise _closed(drop.status, drop.registration_opens_at, now)
     await assert_can_play(conn, user_id, now)
@@ -205,7 +216,7 @@ async def _join_once(
 
     fee = drop.entry_fee_santim
     if fee > 0:
-        balance = await _pay_entry(conn, user_id, drop_id, fee, now, exclusive=exclusive)
+        balance = await _pay_entry(conn, user_id, drop_id, fee, now, live=live)
     else:
         balance = int(await get_balance(conn, user_id))
     await _registered_event(conn, drop)
@@ -215,20 +226,22 @@ async def _join_once(
 
 
 async def _decision_time(
-    conn: AsyncConnection, drop: DropForJoin, user_id: uuid.UUID, *, exclusive: bool
+    conn: AsyncConnection, drop: DropForJoin, user_id: uuid.UUID, *, live: bool
 ) -> datetime:
     """The join's `now`, read after the drop lock (ADR-002). Exclusive: B15's floor (never earlier than the
     drop's last bid, or its start), with the user's row `FOR KEY SHARE NOWAIT`. Since a deadline is always
     later than the last bid, the floor never changes the decision, only keeps `registered_at` in step with the
     bids."""
-    if not exclusive:
+    if not live:
         return await db_now_ms(conn)
     try:
         clock, last_bid_at = await repo.join_clock(conn, drop.id, user_id)
     except repo.UserRowBusyError:
         raise _Busy from None
     floor = last_bid_at or drop.started_at
-    now_ms, _ = bid_now(to_ms(clock), None if floor is None else to_ms(floor))
+    now_ms, behind_ms = bid_now(to_ms(clock), None if floor is None else to_ms(floor))
+    if behind_ms:  # as `bids.clock_behind` (B15): a clock step stays visible
+        log.warning("registrations.clock_behind", drop_id=str(drop.id), behind_ms=behind_ms)
     return from_ms(now_ms)
 
 
@@ -239,10 +252,11 @@ async def _pay_entry(
     fee: Santim,
     now: datetime,
     *,
-    exclusive: bool,
+    live: bool,
 ) -> int:
-    """Book the entry fee and link it; the balance after. Exclusive: `NOWAIT`, no savepoint (a bid's options);
-    a busy wallet is `_Busy`. Shared: B09c's true 50 ms wait in a savepoint, then the 503."""
+    """Book the entry fee and link it; the balance after. Live (the drop held from its start time on):
+    `NOWAIT`, no savepoint (a bid's options); a busy wallet is `_Busy`. Before: B09c's true 50 ms wait in a
+    savepoint, then the 503."""
     try:
         paid = await spend(
             conn,
@@ -253,11 +267,11 @@ async def _pay_entry(
             drop_id,
             entry_key(drop_id),
             now,
-            savepoint=not exclusive,  # exclusive: the try rolls back on any error, as a bid's
-            wallet_wait_ms=0 if exclusive else JOIN_WALLET_WAIT_MS,
+            savepoint=not live,  # live: the try rolls back on any error, as a bid's
+            wallet_wait_ms=0 if live else JOIN_WALLET_WAIT_MS,
         )
     except WalletBusyError:
-        if exclusive:
+        if live:
             raise _Busy from None
         raise
     if paid.entry.replayed:  # a paid registration can't be deleted, so this means corrupted data

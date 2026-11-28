@@ -444,6 +444,12 @@ def test_b19b_result_fields_required(contract_full: Doc) -> None:
     assert result["additionalProperties"] is False
 
 
+def test_no_b20_mark_left() -> None:
+    """B20a (0.13.13) built join while live and retagged the tick B20b and safer play B20c (the split): no
+    mark names B20."""
+    assert "B20" not in {mark.task for mark in all_marks()}
+
+
 def test_no_b23_mark_left() -> None:
     """B23a (0.13.10) built `GET /winners` and retagged the rest of B23 to its parts (B23b–B23e, the split):
     no mark names B23."""

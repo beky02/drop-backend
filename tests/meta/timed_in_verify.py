@@ -296,7 +296,7 @@ TIMED: dict[str, Timed] = {
         "start_at 250 ms ahead against the first join's commit (10-13 ms in, 19x); the engine's start within 500 ms of start_at, with the joins from start_at on queued FOR UPDATE beside it (B20a)",
         500,
         33.0,
-    ),  # printed (before B20a): the start 27-33 ms after start_at, 3 runs; the first join 11-13 ms into its 250 ms (19x)
+    ),  # printed (before B20a): the start 27-33 ms after start_at, 3 runs; the first join 11-13 ms into its 250 ms (19x). Owed: re-measure with DROP_MEASURE_DEADLINES=1 at the owed verify (B20a's joins from start_at queue FOR UPDATE beside the start)
     "tests/concurrency/test_join_concurrency.py::test_closed_joins_never_queue_on_the_drop_lock": Timed(
         "guard",
         "a LIVE drop past its deadline or PAUSED; 5 s only stops a hang (a queued join would answer 503 at 2 s)",

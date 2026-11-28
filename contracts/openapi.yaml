@@ -1187,7 +1187,7 @@ paths:
         `registrationOpensAt` (also past `startAt`, until the engine starts it) and while it is LIVE before
         `deadlineAt`, decided under the drop's lock on the database clock: a join that arrives as the clock hits 0:00
         is JOIN_CLOSED and nothing is charged. Closed while PAUSED, CANCELLED or over. A postponed drop keeps taking
-        joins until its new start, and its entries carry over (B25). `joinOpen` on the drop says whether joining is
+        joins (B25), also once it is live, until 0:00; its entries carry over. `joinOpen` on the drop says whether joining is
         open now. A live join can answer 503 when the wallet is busy: retry with the same key. A late joiner bids
         like everyone else: bid number 1 at the ladder's first fee, at most `maxBids` bids, the same clock; after the
         join, send `sub` again on the live socket to get `you`.
@@ -1334,9 +1334,9 @@ paths:
         balance at its ladder fee and needs paid bidding on. `useFreeToken` is deprecated and ignored: send `false` or
         leave it out (true, false and absent with one Idempotency-Key are the same request; a key first used before
         0.13.2 matches the body it was sent with).
+        A player has at most `maxBids` bids (the ladder's length): the next one is NO_BIDS_LEFT.
         **Safer play off (phase 1, B20c):** while the server's safer-play setting is off, ON_BREAK and
-        LIMIT_REACHED_* are never answered (spend is still counted); EXCLUDED is. A player has at most `maxBids`
-        bids (the ladder's length): the next one is NO_BIDS_LEFT.
+        LIMIT_REACHED_* are never answered (spend is still counted); EXCLUDED is.
       x-pending:
         - { task: B21, change: "decided within 3 s or 503 with nothing stored (a statement timeout on the bid)" }
         - { task: B20c, change: "no ON_BREAK or LIMIT_REACHED_* while safer play is off" }
@@ -2450,7 +2450,7 @@ paths:
         pending per admin, expiry, SUPERSEDED). A SCHEDULED drop only (else 409 INVALID_STATE),
         any time before it starts, to any later `startAt` (the schedule rules of admin create apply to it). The drop
         stays SCHEDULED with the new `startAt`; `postponedFromStartAt` keeps the first start. Every registration and
-        entry fee carries over: **nothing is refunded**, and joining stays open until the new start. Every registrant
+        entry fee carries over: **nothing is refunded**, and joining stays open (also once it is live, until 0:00). Every registrant
         gets DROP_POSTPONED (an SMS by their settings, and the inbox); the live socket sends `postponed` with the new
         start. The hash chain's genesis uses the start the drop actually starts at. `reason` goes into the
         hash-chained audit log (the same rules as the lifecycle commands' reason: no personal data, 422); it isn't

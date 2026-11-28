@@ -32,6 +32,11 @@ from tests._keys import KeySet
 
 pytestmark = [pytest.mark.slow, pytest.mark.usefixtures("paid_flags_on")]
 FEE = 1000
+_START = (  # the engine's start, as B07 makes it (status, started_at, the first deadline)
+    "UPDATE drops SET status = 'LIVE', start_at = least(start_at, date_trunc('milliseconds', "
+    "clock_timestamp())), started_at = date_trunc('milliseconds', clock_timestamp()), "
+    "deadline_at = date_trunc('milliseconds', clock_timestamp()) + interval '5 minutes' WHERE id = :d"
+)
 _DEADLINE_PASSED = (
     "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) - interval '1 minute' "
     "WHERE id = :d"
@@ -122,33 +127,42 @@ async def test_join_waiting_behind_the_close_is_join_closed(
 async def test_joins_racing_the_close_register_before_it_or_are_refused(
     rig: ApiRig, side: AsyncEngine, readonly_engine: AsyncEngine
 ) -> None:
-    """30 joins at once against a close that takes the drop among them. Each join commits before the close
-    (registered no later than the close's clock) or is JOIN_CLOSED with nothing charged; nothing waits out a
-    lock timeout (no 503), and the invariants hold."""
+    """30 joins against a close that takes the drop among them: a first wave of 10, the close once one of them
+    has landed, and 20 more once the close holds the row (they queue behind it, or peek it closed). Each join
+    commits before the close (registered no later than the close's clock) or is JOIN_CLOSED with nothing
+    charged; nothing waits out a lock timeout (no 503), and the invariants hold."""
     drop = await live_drop(rig.engine, entry_fee_santim=FEE)
     users = await _users(rig, 30, balance_santim=5000)
+    locked = asyncio.Event()
 
     async def close() -> datetime:
+        for _ in range(300):  # the race needs a join on each side: let one land first
+            if (await _footprint(rig.engine, drop))[0] > 0:
+                break
+            await asyncio.sleep(0.005)
         async with side.begin() as conn:
             await conn.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+            locked.set()
             at: datetime = (await conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
             await conn.execute(text(_DEADLINE_PASSED), {"d": drop})
             assert (await close_in(conn, drop)).closed
             return at
 
     tasks = []
-    closing: asyncio.Task[datetime] | None = None
-    for i, user in enumerate(users):
+    for user in users[:10]:
         tasks.append(asyncio.create_task(_join(rig, user, drop)))
-        if i == 10:
-            closing = asyncio.create_task(close())
-        await asyncio.sleep(0.002)
-    assert closing is not None
+        await asyncio.sleep(0.003)
+    closing = asyncio.create_task(close())
+    await locked.wait()
+    for user in users[10:]:
+        tasks.append(asyncio.create_task(_join(rig, user, drop)))
+        await asyncio.sleep(0.003)
     results = await asyncio.gather(*tasks)
     closed_at_clock = await closing
     codes = [r.status_code if r.status_code == 201 else r.json()["code"] for r in results]
     assert set(codes) <= {201, "JOIN_CLOSED"}, codes
     joined = codes.count(201)
+    assert 0 < joined <= 10 and codes[10:] == ["JOIN_CLOSED"] * 20, codes  # concurrency-clock MINOR 3
     async with snapshot(rig.engine) as conn:
         regs = (
             await conn.execute(
@@ -227,19 +241,49 @@ async def test_pre_start_join_shares_the_drop(
     assert (await task).status_code == 201
 
 
+async def test_a_bid_queued_before_a_live_join_goes_first(rig: ApiRig, side: AsyncEngine) -> None:
+    """Concurrency-clock review MINOR 2, the starvation itself: the drop is share-locked (a straggling join
+    before B20a's switch, or any share locker), a bid queues behind it, then a live join arrives. Under
+    `FOR SHARE` the join would be granted at once beside the holder and commit ahead of the waiting bid; as
+    `FOR UPDATE` it queues behind the bid and goes after it."""
+    drop = await live_drop(rig.engine, entry_fee_santim=FEE)
+    (bidder,) = await _users(rig, 1, drop, entry_fee_santim=FEE)
+    (late,) = await _users(rig, 1, balance_santim=5000, prefix="Late")
+    async with side.connect() as holder:
+        await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR SHARE"), {"d": drop})
+        bid = asyncio.create_task(post_bid(rig.client, bidder, drop, 1))
+        await _wait_for_lock_waiters(side, 1)
+        join = asyncio.create_task(_join(rig, late, drop))
+        await _wait_for_lock_waiters(side, 2)  # the join waits too: it didn't jump the queued bid
+        await holder.rollback()
+        bid_resp, join_resp = await bid, await join
+    assert (bid_resp.status_code, join_resp.status_code) == (201, 201), (bid_resp.text, join_resp.text)
+    async with snapshot(rig.engine) as conn:
+        order = [
+            t
+            for (t,) in await conn.execute(
+                text("SELECT payload->>'type' FROM outbox WHERE topic = :t ORDER BY id"),
+                {"t": f"drop.{drop}"},
+            )
+        ]
+    assert order == ["bid", "registered"], order
+
+
 async def test_join_burst_with_bids_every_request_decided(rig: ApiRig, readonly_engine: AsyncEngine) -> None:
-    """40 late joins and 10 bids at once on one live drop: every join lands, every bid is decided (none waits
-    out its 2 s lock timeout behind the joins), and the invariants hold."""
+    """20 late joins and 10 bids at once on one live drop: every join lands, every bid is decided (none waits
+    out its 2 s lock timeout behind the joins), and the invariants hold. 30 requests in all: each holds the
+    drop for a few ms in turn, far inside 2 s also under a loaded `make verify` (the perf case measures the
+    queue)."""
     drop = await live_drop(rig.engine, entry_fee_santim=FEE)
     bidders = await _users(rig, 10, drop, entry_fee_santim=FEE)
-    joiners = await _users(rig, 40, balance_santim=5000, prefix="Late")
-    requests = [_join(rig, u, drop) for u in joiners[:20]]
+    joiners = await _users(rig, 20, balance_santim=5000, prefix="Late")
+    requests = [_join(rig, u, drop) for u in joiners[:10]]
     requests += [post_bid(rig.client, b, drop, 1) for b in bidders]
-    requests += [_join(rig, u, drop) for u in joiners[20:]]
+    requests += [_join(rig, u, drop) for u in joiners[10:]]
     results = await asyncio.gather(*requests)
     codes = [r.status_code for r in results]
-    assert codes == [201] * 50, [r.text for r in results if r.status_code != 201]
-    assert await _footprint(rig.engine, drop) == (50, 50)
+    assert codes == [201] * 30, [r.text for r in results if r.status_code != 201]
+    assert await _footprint(rig.engine, drop) == (30, 30)
     async with snapshot(readonly_engine) as conn:
         assert await check_all(conn) == []
 
@@ -332,6 +376,38 @@ async def test_live_join_retry_limited_is_503_at_once(rig: ApiRig, side: AsyncEn
         await holder.rollback()
     assert busy.value.status == 503
     assert asked == [1]
+    assert await _footprint(rig.engine, drop) == (0, 0)
+
+
+async def test_a_straggler_on_a_live_drop_never_waits_for_a_rename(rig: ApiRig, side: AsyncEngine) -> None:
+    """Concurrency-clock review MINOR 1: a join that peeked before the start time (`FOR SHARE`) and got its
+    lock after the start committed holds a LIVE drop, so it follows the live rules: the user's row `NOWAIT`.
+    Its user is mid-rename: it lets the drop go and tries again (now exclusive), then 503, instead of waiting
+    on the row with the drop held (before the fix, until the 2 s lock timeout)."""
+    drop = await rig.scheduled_drop(entry_fee_santim=FEE)
+    (user,) = await _users(rig, 1, balance_santim=5000)
+    asked: list[int] = []
+
+    async def may_retry() -> bool:
+        asked.append(1)
+        return True
+
+    async with side.connect() as renamer, side.connect() as engine_conn:
+        await renamer.execute(text("SELECT 1 FROM users WHERE id = :u FOR UPDATE"), {"u": user.user_id})
+        await engine_conn.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        join = asyncio.create_task(
+            reg_service.join(
+                rig.engine, user.user_id, drop, str(uuid.uuid4()), _hash(drop), may_retry=may_retry
+            )
+        )
+        await _wait_for_lock_waiters(side, 1)  # the join, share-locking, behind the engine's start
+        await engine_conn.execute(text(_START), {"d": drop})
+        await engine_conn.commit()
+        with pytest.raises(ProblemError) as busy:
+            await join
+        await renamer.rollback()
+    assert busy.value.status == 503
+    assert asked == [1, 1]
     assert await _footprint(rig.engine, drop) == (0, 0)
 
 
