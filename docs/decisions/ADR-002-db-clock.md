@@ -33,15 +33,21 @@ Consequences:
 - Rejected alternatives: refuse bids while the clock is behind (503 in what may be the final second), or accept
   the backward time (the public log shows a later bid with an earlier time).
 
-## Amendment (B21b, 28 Nov 2026): a pause and a resume on the drop's time
+## Amendment (B21b, 28 Nov 2026): a pause on the drop's time, a resume never before its pause
 A pause is a moment in the drop's time too: under the drop lock it takes `bid_now(clock, last bid's accepted_at)`
-(`started_at` before the first bid), and a resume `bid_now(clock, paused_at)`. After a step back of the database
-clock a pause can't be stamped before the last bid (the resume would give the step as extra time and could use an
-earlier phase's reset: B26a concurrency-clock NIT 2), and a resume can't be before its pause (`resume_deadline`'s
-precondition: a 500 on the approval before). The command is still checked against the raw clock first; it decides
-the same, since the floor is always before the deadline. The approval's own times (expiry, `approved_at`) and the
-engine's start, close and `phase.soon` keep the raw clock.
-Left (BACKLOG): a bid after a resume while the clock is still behind takes the B15 floor (the last bid or the start),
-which a resume doesn't move, so it can be stamped before the resume; closing that needs the resume's time stored
-where the bid lock reads its floor (a migration).
+(`started_at` before the first bid), read in its own statement after the lock is granted (so it sees a bid it waited
+behind). After a step back of the database clock a pause can't be stamped before the last bid (the resume would give
+the step as extra time and could use an earlier phase's reset: B26a concurrency-clock NIT 2). A resume read while the
+clock is behind its pause answers 503 with `Retry-After` and changes nothing (the approval stays PENDING; approve
+again): resumed at the pause instead, the next bids, on the floor above (the last bid), could be stamped before the
+resume, at a live time before the pause's, and take an earlier phase's reset (B21b concurrency-clock MINOR 2). Before,
+that resume was `resume_deadline`'s precondition failure, a 500. Both log `lifecycle.clock_behind` (drop, command,
+`behind_ms`), as a bid logs `bids.clock_behind`. The command is still checked against the raw clock first; it decides
+the same, since every writer of `deadline_at` leaves it after the last bid (a new one must too). The approval's own
+times (expiry, `approved_at`), the cancel and the engine's start, close and `phase.soon` keep the raw clock.
+Left (BACKLOG): a step back **after** a resume. A bid or a pause then takes the floor above (the last bid, or the
+start), which a resume doesn't move, so it can be stamped before the resume, at a live time before the pause's, and
+take an earlier phase's reset (up to the difference between two resets of extra clock). Closing it needs one stored
+time floor (a `drops` column every bid, pause and resume sets, read by the bid lock and the pause instead of the last
+bid): a migration on a bid table.
 

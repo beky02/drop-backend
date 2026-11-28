@@ -386,8 +386,9 @@ class Settings(BaseSettings):
     def client_ping_budget(self) -> int:
         """The most client messages a socket that follows the contract sends in one budget window (B21b): a
         ping every `LIVE_MIN_PING_INTERVAL_MS` (what `GET /config` serves) and a `sub` for every subscription
-        slot. The budget's window is fixed and starts at a message, so `ceil(window / interval)` pings fit."""
-        pings = math.ceil(self.gateway_client_msg_window_s * 1000 / self.live_min_ping_interval_ms)
+        slot. The budget's window is fixed and starts at a message: `ceil(window / interval)` pings fit, and
+        one more when a ping arrives late and the next on time (network jitter: concurrency-clock NIT 1)."""
+        pings = math.ceil(self.gateway_client_msg_window_s * 1000 / self.live_min_ping_interval_ms) + 1
         return pings + self.gateway_max_subscriptions
 
     def _default_dev_keys(self) -> None:

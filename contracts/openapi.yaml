@@ -1411,14 +1411,15 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
     get:
       tags: [bids, public]
-      summary: The bid log (paged by sequence); players only while the drop is live
+      summary: The bid log (paged by sequence); players only while the drop runs (LIVE or PAUSED)
       description: >-
         **While the drop is LIVE or PAUSED only its players read it** (B21b, ADR-019 §4): without an Authorization
         header 401 `UNAUTHENTICATED`; a header that doesn't verify (or a session that ended) 401; a suspended or
         closed account 403 `FORBIDDEN`; signed in without an ACTIVE registration in the drop 403 `NOT_REGISTERED`.
         At every other status (SCHEDULED, and once it ends: AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED,
-        POSTPONED) it is public: no session needed, and an Authorization header is ignored (even one that doesn't
-        verify). The status that decides is the one the page is read with.
+        POSTPONED) it is public: no session needed, and an Authorization header is verified but its answer
+        discarded (even one that doesn't verify reads the log). The status that decides is the one the page is
+        read with. The order: 422, 404, then 401, then 403 `FORBIDDEN`, then 403 `NOT_REGISTERED`.
         The drop's accepted bids with `seq` greater than `afterSeq`, in `seq` order, at most `limit` of them: page
         on with the last item's `seq`. **Newest first:** `order=desc` with `beforeSeq` (exclusive; omit it for the
         newest page), in descending `seq` order, paged on with the last item's `seq` as the next `beforeSeq`. Don't

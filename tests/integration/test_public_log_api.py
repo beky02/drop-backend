@@ -312,6 +312,11 @@ async def test_bid_log_access_matrix(rig: ApiRig) -> None:
     assert (await rig.two_admins(paused.drop_id, "pause", reason="a short break"))["status"] == "PAUSED"
     ended = await ran_drop(rig, bidders=2, bids=2, prefix="End")
     (outsider,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1, prefix="Out")
+    # security review MINOR 1: a player who joined and hasn't bid (a late joiner catching up) reads it too
+    for ran in (live, paused):
+        (joiner,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, ran.drop_id, 1, prefix="Jn")
+        page = await rig.client.get(f"/v1/drops/{ran.drop_id}/bids", headers=_as(joiner))
+        assert page.status_code == 200 and len(page.json()["items"]) == ran.bids, page.text
     drops = {
         "SCHEDULED": (scheduled, waiting, 0),
         "LIVE": (live.drop_id, live.bidders[1], 2),
@@ -337,11 +342,13 @@ async def test_bid_log_access_matrix(rig: ApiRig) -> None:
 
 async def test_bid_log_header_ignored_unless_live(rig: ApiRig) -> None:
     """B21b: a header that doesn't verify, a non-bearer one, an ended session and a suspended account all read
-    a SCHEDULED or ended drop's log (the header is ignored); while LIVE they are 401, 401, 401 and 403
-    `FORBIDDEN`."""
+    a SCHEDULED or ended drop's log (the header is ignored); while LIVE or PAUSED they are 401, 401, 401 and
+    403 `FORBIDDEN` (security review MINOR 2: PAUSED end to end too)."""
     async with tx(rig.engine) as conn:
         scheduled, _ = await insert_drop(conn, await insert_product(conn))
     live = await ran_drop(rig, bidders=3, bids=2, finish=False, prefix="Lv")
+    paused = await ran_drop(rig, bidders=2, bids=2, finish=False, prefix="Ps")
+    assert (await rig.two_admins(paused.drop_id, "pause", reason="a short break"))["status"] == "PAUSED"
     ended = await ran_drop(rig, bidders=3, bids=2, prefix="End")
     suspended, logged_out = live.bidders[1], live.bidders[2]
     async with tx(rig.engine) as conn:
@@ -362,7 +369,8 @@ async def test_bid_log_header_ignored_unless_live(rig: ApiRig) -> None:
         for drop in (scheduled, ended.drop_id):
             resp = await rig.client.get(f"/v1/drops/{drop}/bids", headers=headers)
             assert resp.status_code == 200, (name, resp.text)
-        _problem(await rig.client.get(f"/v1/drops/{live.drop_id}/bids", headers=headers), status, code)
+        for drop in (live.drop_id, paused.drop_id):
+            _problem(await rig.client.get(f"/v1/drops/{drop}/bids", headers=headers), status, code)
     assert (
         await rig.client.get(f"/v1/drops/{live.drop_id}/bids", headers=_as(live.bidders[0]))
     ).status_code == 200

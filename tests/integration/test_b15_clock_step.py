@@ -34,6 +34,7 @@ from app.modules.bids.service import BidCommand, place_bid
 from app.modules.lifecycle.interface import CommandContext, apply_command, write_command_audit
 from app.modules.lifecycle.interface import lock as lock_drop
 from app.shared.db import create_engine, db_now_ms, tx
+from app.shared.errors import ProblemError
 from app.shared.idempotency import request_hash
 from app.shared.outbox import drop_topic
 from tests._bidders import live_drop, register
@@ -338,7 +339,10 @@ async def test_a_pause_in_a_step_back_takes_the_drop_time(pay: PayRig, clock: Fa
     await _bid(clock.engine, a, drop, 1)
     bid = await pay.one("SELECT accepted_at, deadline_after FROM bids WHERE drop_id = :d", d=drop)
     await clock.freeze(bid.accepted_at - STEP)
-    audit = await _command(clock, drop, "pause")
+    with structlog.testing.capture_logs() as logs:
+        audit = await _command(clock, drop, "pause")
+    behind = [(e["command"], e["behind_ms"]) for e in logs if e["event"] == "lifecycle.clock_behind"]
+    assert behind == [("pause", 300)]  # ADR-002's ops signal, as a bid's
     row = await pay.one("SELECT status, paused_at, deadline_at FROM drops WHERE id = :d", d=drop)
     assert (row.status, row.paused_at, row.deadline_at) == ("PAUSED", bid.accepted_at, bid.deadline_after)
     left = to_ms(bid.deadline_after) - to_ms(bid.accepted_at)  # the reset: 5:00, not 5:00.300
@@ -389,14 +393,48 @@ async def test_a_resume_after_a_step_back_gives_no_extra_time(pay: PayRig, clock
 
 
 async def test_a_resume_while_the_clock_is_behind_the_pause(pay: PayRig, clock: FakeClock) -> None:
-    """A resume read while the clock is still behind the pause is a pause of 0 ms (on the raw clock it was a
-    `resume_deadline` precondition failure: a 500 on the approval)."""
+    """Concurrency-clock MINOR 2: a resume read while the clock is still behind the pause answers 503 with
+    `Retry-After` and changes nothing (resumed at the pause, the next bids, on the last bid's floor, could be
+    stamped before it in an earlier phase; on the raw clock it was a `resume_deadline` failure, a 500). Once
+    the clock is past the pause, the same resume goes through."""
     drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
     await _bid(clock.engine, a, drop, 1)
     bid = await pay.one("SELECT accepted_at, deadline_after FROM bids WHERE drop_id = :d", d=drop)
     await clock.freeze(bid.accepted_at - STEP)
     await _command(clock, drop, "pause")
-    audit = await _command(clock, drop, "resume")  # the clock still reads 300 ms before the pause
+    with structlog.testing.capture_logs() as logs, pytest.raises(ProblemError) as refused:
+        await _command(clock, drop, "resume")  # the clock still reads 300 ms before the pause
+    assert (refused.value.status, refused.value.code.value, refused.value.retry_after) == (503, "INTERNAL", 1)
+    assert [(e["command"], e["behind_ms"]) for e in logs if e["event"] == "lifecycle.clock_behind"] == [
+        ("resume", 300)
+    ]
+    row = await pay.one("SELECT status, paused_at, paused_total_ms FROM drops WHERE id = :d", d=drop)
+    assert (row.status, row.paused_at, row.paused_total_ms) == ("PAUSED", bid.accepted_at, 0)  # rolled back
+    await clock.freeze(bid.accepted_at + timedelta(seconds=2))
+    audit = await _command(clock, drop, "resume")
     row = await pay.one("SELECT status, paused_total_ms, deadline_at FROM drops WHERE id = :d", d=drop)
-    assert (row.status, row.paused_total_ms, audit["pausedMs"]) == ("LIVE", 0, 0)
-    assert row.deadline_at == bid.deadline_after  # resumed at the pause: the same time left
+    assert (row.status, row.paused_total_ms, audit["pausedMs"]) == ("LIVE", 2000, 2000)
+    assert row.deadline_at == bid.deadline_after + timedelta(seconds=2)  # the 5:00 left, from the resume
+
+
+async def test_a_pause_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock: FakeClock) -> None:
+    """Concurrency-clock MINOR 1, as `test_a_bid_that_waited_sees_the_bid_it_waited_for`: the pause waits
+    for the drop behind bid A, and the clock falls 1 ms on every read, so the pause reads an earlier clock
+    than A's time. It still takes A's time: the floor's statement starts after the drop lock was granted, so
+    it sees A. (Read in the lock statement, it would keep the snapshot from before the wait and miss A.)"""
+    drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
+    await clock.fall()
+    async with tx(pay.engine) as holder:  # holds A's registration: A takes the drop, then waits here
+        await holder.execute(
+            text("SELECT 1 FROM registrations WHERE drop_id = :d AND user_id = :u FOR UPDATE"),
+            {"d": drop, "u": a},
+        )
+        bidding = asyncio.create_task(place_bid(clock.engine, _cmd(a, drop, 1), may_retry=None))
+        await _until_waiting(pay, 1, bidding)
+        pausing = asyncio.create_task(_command(clock, drop, "pause"))
+        await _until_waiting(pay, 2, bidding, pausing)
+    answer, _ = await asyncio.gather(bidding, pausing)
+    assert answer.status_code == 201, answer.body
+    bid = await pay.one("SELECT accepted_at FROM bids WHERE drop_id = :d AND seq = 1", d=drop)
+    row = await pay.one("SELECT status, paused_at FROM drops WHERE id = :d", d=drop)
+    assert (row.status, row.paused_at) == ("PAUSED", bid.accepted_at)  # its own clock was earlier

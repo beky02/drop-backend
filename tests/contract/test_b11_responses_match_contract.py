@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from jsonschema import Draft202012Validator
+from sqlalchemy import text
 
 from app.core.limits import addis_date
 from app.core.reports import addis_day_bounds
@@ -115,6 +116,14 @@ async def test_b11_bodies_match_contract(rig: ApiRig, contract: dict[str, Any]) 
     _json(contract, "GET", BIDS, await c.get(f"/v1/drops/{live.drop_id}/bids"), seen)  # 401
     _json(contract, "GET", BIDS, await c.get(f"/v1/drops/{live.drop_id}/bids", headers=stranger), seen)  # 403
     _json(contract, "GET", LOG, await c.get(f"/v1/public/drops/{live.drop_id}/log.csv"), seen)  # 409
+    async with rig.engine.begin() as conn:  # a suspended player: 403 FORBIDDEN while live
+        await conn.execute(
+            text("UPDATE users SET status = 'SUSPENDED' WHERE id = :u"), {"u": live.bidders[1].user_id}
+        )
+    suspended = {"Authorization": f"Bearer {live.bidders[1].token}"}
+    _json(
+        contract, "GET", BIDS, await c.get(f"/v1/drops/{live.drop_id}/bids", headers=suspended), seen
+    )  # 403
 
     # the result
     for drop in (d, nobody):
@@ -231,7 +240,8 @@ async def test_b11_bodies_match_contract(rig: ApiRig, contract: dict[str, Any]) 
 
     expected = {
         f"GET {BIDS} 200", f"GET {BIDS} 404", f"GET {BIDS} 422", f"GET {LOG} 404", f"GET {LOG} 422",
-        f"GET {BIDS} 401 UNAUTHENTICATED", f"GET {BIDS} 403 NOT_REGISTERED", f"GET {LOG} 409 INVALID_STATE",
+        f"GET {BIDS} 401 UNAUTHENTICATED", f"GET {BIDS} 403 NOT_REGISTERED", f"GET {BIDS} 403 FORBIDDEN",
+        f"GET {LOG} 409 INVALID_STATE",
         f"GET {RESULT} 200", f"GET {RESULT} 401", f"GET {RESULT} 404", f"GET {RESULT} 409",
         f"GET {RESULT} 422",
         f"GET {DAILY} 200", f"GET {DAILY} 404", f"GET {DAILY} 422", f"POST {CASES} 201", f"POST {CASES} 401",

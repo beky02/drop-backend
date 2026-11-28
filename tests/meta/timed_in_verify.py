@@ -469,6 +469,9 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_b15_clock_step.py::test_a_resume_after_a_step_back_gives_no_extra_time": Timed(
         "data", "B21b: times from the drop's start, decided on the frozen fake clock (no engine runs)"
     ),
+    "tests/integration/test_b15_clock_step.py::test_a_resume_while_the_clock_is_behind_the_pause": Timed(
+        "data", "B21b: the fake clock frozen 2 s after the bid: the resume decides on it (no engine runs)"
+    ),
     "tests/integration/test_b15_clock_step.py::test_fake_clock_shadows_clock_timestamp": Timed(
         "bound",
         "fake and real clock read in one statement differ by under 50 ms (the truncation to ms and two calls)",

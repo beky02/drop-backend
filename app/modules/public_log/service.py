@@ -49,9 +49,11 @@ RESULT_STATUSES: Final = frozenset(
 REFUND_STATUSES: Final = frozenset({"CANCELLED", "POSTPONED"})
 WON_STATUSES: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})
 CLOSED_STATUSES: Final = WON_STATUSES | {"NO_WINNER"}  # ended by the clock: `closed_at` (B19b's `endedAt`)
-# B21b (ADR-019 §4, O5): while a drop runs its bid log is its players'; `log.csv` is published once it ends
-PLAYERS_ONLY_STATUSES: Final = frozenset({"LIVE", "PAUSED"})
-UNENDED_STATUSES: Final = PLAYERS_ONLY_STATUSES | {"SCHEDULED"}
+# B21b (ADR-019 §4, O5): the bid log is public before the start and once the drop ends, and `log.csv` once
+# it ends (the result's statuses). Allow-lists: any other status (LIVE, PAUSED, and one added later) is its
+# players' and 409 (security review NIT 1: fail closed).
+PUBLIC_BID_LOG_STATUSES: Final = RESULT_STATUSES | {"SCHEDULED"}
+LOG_CSV_STATUSES: Final = RESULT_STATUSES
 
 # Who reads the bid log (B21b): the user whose session verified, the problem the Authorization header raised
 # (kept: it counts only while the drop runs), or None without a header.
@@ -110,11 +112,12 @@ async def public_drop(conn: AsyncConnection, drop_id: uuid.UUID) -> PublicDrop:
 
 # ------------------------------------------------------------------ the log
 async def check_reader(conn: AsyncConnection, drop: PublicDrop, reader: Reader) -> None:
-    """B21b (ADR-019 §4): while the drop is LIVE or PAUSED only its players read the bid log: no header 401
-    `UNAUTHENTICATED`, the header's own problem (401, or 403 `FORBIDDEN` for an account that isn't active),
-    no ACTIVE registration 403 `NOT_REGISTERED`. At every other status the reader is ignored (a header that
-    doesn't verify too). In the caller's snapshot, so the status that decides is the page's."""
-    if drop.status not in PLAYERS_ONLY_STATUSES:
+    """B21b (ADR-019 §4): while the drop is LIVE or PAUSED (any status but SCHEDULED or ended) only its
+    players read the bid log: no header 401 `UNAUTHENTICATED`, the header's own problem (401, or 403
+    `FORBIDDEN` for an account that isn't active), no ACTIVE registration 403 `NOT_REGISTERED`. Before the
+    start and once it ends the reader is ignored (a header that doesn't verify too). In the caller's
+    snapshot, so the status that decides is the page's."""
+    if drop.status in PUBLIC_BID_LOG_STATUSES:
         return
     if reader is None:
         raise ProblemError(ErrorCode.UNAUTHENTICATED, 401, "the bid log of a running drop is for its players")
@@ -174,7 +177,7 @@ async def log_rows(conn: AsyncConnection, drop_id: uuid.UUID) -> tuple[str | Non
     ADR-019 §4): its players read the bid log meanwhile. A drop that ended without starting has no genesis:
     the header alone."""
     drop = await public_drop(conn, drop_id)
-    if drop.status in UNENDED_STATUSES:
+    if drop.status not in LOG_CSV_STATUSES:
         raise ProblemError(ErrorCode.INVALID_STATE, 409, "the log is published once the drop ends")
     if drop.genesis_hash is None:
         return None, []

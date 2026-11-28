@@ -8,7 +8,9 @@ B21b (ADR-019 §4): while a drop is LIVE or PAUSED its bid log is its players' (
 before the snapshot (its session read on its own connection, given back first) and its answer kept: the drop's
 status in the snapshot decides whether it counts. The bid log reads oldest first (`afterSeq`) or newest first
 (`order=desc`, `beforeSeq`: B19b); mixing them is 422 before any connection is taken. `Cache-Control:
-no-store` comes from the app's middleware (the contract's rule; caching the immutable ones is B12's). The two
+no-store` comes from the app's middleware (the contract's rule). Only an ended drop's page could ever be made
+cacheable, decided from the snapshot's status, never a LIVE or PAUSED one: a player's page keyed on its URL
+would reach outsiders (B21b security review NIT 2). The two
 log reads share a per-process cap (`PUBLIC_LOG_MAX_IN_FLIGHT`, over it 503): they never hold the pool
 connections bids need, and a CSV is built after its connection is released, in a thread (security review S1).
 `GET /winners` (public, the Winners tab) has a cap of its own, of the same size, so a rush on the tab never

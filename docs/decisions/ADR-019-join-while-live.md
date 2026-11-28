@@ -111,8 +111,8 @@ Decision 4, and request 005's rest on the live socket. Contract 0.13.17.
 - `log.csv`: 409 `INVALID_STATE` while SCHEDULED, LIVE or PAUSED, for everyone; a drop that ended without starting
   (cancelled before its start, the old POSTPONED status) gives the header alone. After B25 a postponed drop stays
   SCHEDULED, so it is 409 until it ends.
-- `paused` carries `pausedAt` and `remainingMs` (required). A pause and a resume take the drop's time
-  (`core.clock.bid_now`, ADR-002's amendment).
+- `paused` carries `pausedAt` and `remainingMs` (required). A pause takes the drop's time (`core.clock.bid_now`),
+  and a resume read while the database clock is behind its pause is 503 (ADR-002's amendment).
 - The joint plan's §4 line and B21 row say the bid log and `log.csv` are refused "to anyone not registered" while
   LIVE; this record (409 for everyone until the end) is what was built (B21b plan §5 C1).
 

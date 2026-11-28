@@ -52,7 +52,10 @@ split: criteria 1, 2, 7 here, 3–6 in a B21d, only if this runs past ~2 h).
   drop_id, seq)` (one row on `UNIQUE (drop_id, seq)`, only on a pause; not a subquery in the lifecycle lock,
   which the engine's start and close share). `paused_at = at`; after a database clock step back it can't precede
   the last bid, so the resume gives neither the step's extra time nor an earlier phase's reset.
-- **Resume:** `at = bid_now(clock, paused_at)`: never before the pause. Today a resume read while the clock is
+- **Resume** (as reviewed: concurrency-clock MINOR 2 changed it to a refusal, see the report): never before the
+  pause. A resume read while the clock is behind `paused_at` answers 503 with `Retry-After` (nothing changed).
+  Planned: `at = bid_now(clock, paused_at)`, a 0 ms pause; the reviewer showed the next bids could then be stamped
+  before the resume and take an earlier phase. Today a resume read while the clock is
   behind `paused_at` raises `ValueError` in `resume_deadline` (a 500 on the approval), and flooring the pause
   makes that likelier; the floor makes it a pause of 0 ms instead. Every resume value (total, deadline, phase
   index, audit `pausedMs`) uses `at`.
