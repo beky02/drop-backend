@@ -15,19 +15,24 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.limits import addis_month_key
 from app.core.money import Santim
 from app.modules.invariants.interface import check_all
+from app.modules.registrations import service as reg_service
+from app.modules.users.interface import AckRowBusyError, acknowledge_entry_fee
 from app.modules.wallet.interface import LedgerType, RefType, credit
 from app.shared.db import snapshot, tx
+from app.shared.errors import ProblemError
+from app.shared.idempotency import request_hash
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, snapshot_counts
 from tests._db import DbUrls, set_test_flags
@@ -227,11 +232,14 @@ async def test_the_tick_beats_a_limit(rig: ApiRig) -> None:
     drop = await _drop(rig, "scheduled")
     (user,) = await _users(rig, balance_santim=5000)
     now = await rig.db_now()
+    # this month and, should the run cross an Addis month boundary, the next (concurrency-clock NIT 7)
+    months = {addis_month_key(now), addis_month_key(now + timedelta(hours=1))}
     async with tx(rig.engine) as conn:
-        await conn.execute(
-            text("INSERT INTO spend_counters (user_id, period, spent_santim) VALUES (:u, :p, 199500)"),
-            {"u": user.user_id, "p": addis_month_key(now)},
-        )
+        for month in months:
+            await conn.execute(
+                text("INSERT INTO spend_counters (user_id, period, spent_santim) VALUES (:u, :p, 199500)"),
+                {"u": user.user_id, "p": month},
+            )
     assert _code(await _join(rig, user, drop)) == (409, "ENTRY_FEE_ACK_REQUIRED")
     assert _code(await _join(rig, user, drop, body=TICK)) == (409, "LIMIT_REACHED_MONTHLY")
     assert await _tick(rig, user.user_id) is None
@@ -364,6 +372,111 @@ async def test_an_unticked_join_never_queues_on_a_held_drop(rig: ApiRig) -> None
             await asyncio.sleep(0.005)
         assert _code(join.result()) == (409, "ENTRY_FEE_ACK_REQUIRED")
         await holder.rollback()
+
+
+async def _drop_free(rig: ApiRig, drop: uuid.UUID) -> bool:
+    """Nobody holds the drop row (a probe takes it `FOR UPDATE NOWAIT` and lets it go)."""
+    async with rig.engine.connect() as probe:
+        try:
+            await probe.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE NOWAIT"), {"d": drop})
+        except DBAPIError:
+            return False
+        finally:
+            await probe.rollback()
+    return True
+
+
+@pytest.mark.parametrize("kind", ["scheduled", "live"])
+async def test_a_busy_tick_lets_the_drop_go_before_each_retry(rig: ApiRig, kind: str) -> None:
+    """Concurrency-clock MINOR 1 (as B20a's busy wallet): the service itself, the user's row held `FOR NO KEY
+    UPDATE`: each try rolls back, so the drop is free before both retries, then 503, nothing written."""
+    drop = await _drop(rig, kind)
+    (user,) = await _users(rig, balance_santim=5000)
+    free_at_retry: list[bool] = []
+
+    async def may_retry() -> bool:
+        free_at_retry.append(await _drop_free(rig, drop))
+        return True
+
+    req_hash = request_hash("POST", f"/drops/{drop}/registrations", None)
+    before = await snapshot_counts(rig.engine)
+    async with rig.engine.connect() as holder:
+        await holder.begin()
+        await holder.execute(text("SELECT 1 FROM users WHERE id = :u FOR NO KEY UPDATE"), {"u": user.user_id})
+        with pytest.raises(ProblemError) as busy:
+            await reg_service.join(
+                rig.engine,
+                user.user_id,
+                drop,
+                str(uuid.uuid4()),
+                req_hash,
+                acknowledge=True,
+                may_retry=may_retry,
+            )
+        await holder.rollback()
+    assert (busy.value.status, busy.value.retry_after) == (503, 1)
+    assert free_at_retry == [True, True]
+    assert await snapshot_counts(rig.engine) == before
+
+
+# ------------------------------------------------------------------ the write itself (users.interface)
+async def test_the_tick_write_never_waits_for_a_held_row(rig: ApiRig) -> None:
+    """NOWAIT, pinned without a time bound: the transaction allows a minute's lock wait, so only NOWAIT's own
+    error ("could not obtain lock"), not a lock timeout, can answer at once."""
+    (user,) = await _users(rig)
+    async with rig.engine.connect() as holder:
+        await holder.begin()
+        await holder.execute(text("SELECT 1 FROM users WHERE id = :u FOR NO KEY UPDATE"), {"u": user.user_id})
+        with pytest.raises(AckRowBusyError) as busy:
+            async with tx(rig.engine, lock_timeout_ms=60_000) as conn:
+                await acknowledge_entry_fee(conn, user.user_id, await rig.db_now())
+        await holder.rollback()
+    assert "could not obtain lock" in str(busy.value.__cause__)
+    assert await _tick(rig, user.user_id) is None
+
+
+async def test_the_tick_write_passes_a_key_share(rig: ApiRig) -> None:
+    """Another transaction's foreign-key KEY SHARE on the row (the user's bid or session insert) leaves the
+    tick free: NO KEY UPDATE doesn't conflict with it."""
+    (user,) = await _users(rig)
+    at = await rig.db_now()
+    async with rig.engine.connect() as holder:
+        await holder.begin()
+        await holder.execute(text("SELECT 1 FROM users WHERE id = :u FOR KEY SHARE"), {"u": user.user_id})
+        async with tx(rig.engine) as conn:
+            assert await acknowledge_entry_fee(conn, user.user_id, at) is True
+        await holder.rollback()
+    assert await _tick(rig, user.user_id) == at
+
+
+async def test_the_tick_write_keeps_a_tick_already_there(rig: ApiRig) -> None:
+    """A row ticked meanwhile (here: before) is skipped: False, the first time kept, the guard never
+    tripped."""
+    (user,) = await _users(rig, acknowledged=True)
+    ticked = await _tick(rig, user.user_id)
+    async with tx(rig.engine) as conn:
+        assert (
+            await acknowledge_entry_fee(conn, user.user_id, await rig.db_now() + timedelta(days=1)) is False
+        )
+    assert await _tick(rig, user.user_id) == ticked
+
+
+async def test_a_join_that_read_a_stale_no_keeps_the_tick(
+    rig: ApiRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The join's unlocked read said "not ticked" (a concurrent join of the same user ticked it since): the
+    write finds the tick and keeps it, the join registers."""
+    drop = await _drop(rig, "scheduled")
+    (user,) = await _users(rig, acknowledged=True, balance_santim=5000)
+    ticked = await _tick(rig, user.user_id)
+
+    async def stale(*_: object) -> bool:
+        return False
+
+    monkeypatch.setattr(reg_service, "entry_fee_acknowledged", stale)
+    resp = await _join(rig, user, drop, body=TICK)
+    assert resp.status_code == 201, resp.text
+    assert await _tick(rig, user.user_id) == ticked
 
 
 # ------------------------------------------------------------------ D7: two first joins at once

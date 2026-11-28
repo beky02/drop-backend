@@ -123,5 +123,9 @@ its time; `users_entry_fee_ack_guard` refuses any change once set (never NULL ag
 `entry_fee_acknowledged(conn, user_id)`: an unlocked read (True is final). `acknowledge_entry_fee(conn, user_id,
 at)`: the join's write, under its drop lock, so it never waits for the user's row: one statement, the row `FOR NO
 KEY UPDATE NOWAIT` (the UPDATE's own lock: foreign-key checks' KEY SHARE never conflicts with it) then the UPDATE
-`WHERE entry_fee_ack_at IS NULL`; a held row (a login, consent or preferences write, a rename) raises
-`AckRowBusyError`, and the join retries (`modules/registrations`). Shown as `Me.entryFeeAcknowledged`.
+`WHERE entry_fee_ack_at IS NULL`; a held row (a login, consent or preferences write, support's session revoke
+while it waits for the audit lock, a rename) raises `AckRowBusyError`, and the join retries
+(`modules/registrations`). Shown as `Me.entryFeeAcknowledged`. **The tick is the first commit's time, not the
+earliest join's:** when two first joins of one user race, the one that commits its tick first sets it, so the
+tick can be later than the other's `registered_at` (both registrations are ticked joins; no invariant may assume
+"tick ≤ every registration since 0018").

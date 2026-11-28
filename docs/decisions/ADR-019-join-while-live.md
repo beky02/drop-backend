@@ -125,5 +125,6 @@ Decision 2's ENTRY_FEE_ACK_REQUIRED, ADR-003's amendment. Contract 0.13.18, migr
   drop row, as the unlocked FLAG_OFF and JOIN_CLOSED are. The tick is written with the
   registration, under the drop lock, the user's row `FOR NO KEY UPDATE NOWAIT`: a held row (the user's own login,
   consent, preferences or rename) is a busy try, retried twice, then 503, as a busy wallet. Only a join that
-  registers records it.
+  registers records it; of two first joins racing, the first to commit sets it (it can be later than the other's
+  `registered_at`).
 
