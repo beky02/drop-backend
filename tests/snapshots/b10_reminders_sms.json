@@ -2,37 +2,37 @@
   {
     "locale": "am",
     "purpose": "REMINDER_15M",
-    "text": "Galaxy A17 DROP በ15 ደቂቃ ውስጥ ይጀምራል። ዝግጁ ለመሆን አሁን ሂሳብዎን ይሙሉ።",
+    "text": "Galaxy A17 DROP በ15 ደቂቃ ውስጥ ይጀምራል። ዝግጁ ለመሆን DROPን ይክፈቱ።",
     "to": "+251900000000"
   },
   {
     "locale": "am",
     "purpose": "REMINDER_15M",
-    "text": "Galaxy A17 DROP በ15 ደቂቃ ውስጥ ይጀምራል። ዝግጁ ለመሆን አሁን ሂሳብዎን ይሙሉ።",
+    "text": "Galaxy A17 DROP በ15 ደቂቃ ውስጥ ይጀምራል። ዝግጁ ለመሆን DROPን ይክፈቱ።",
     "to": "+251900000001"
   },
   {
     "locale": "en",
     "purpose": "REMINDER_15M",
-    "text": "LG TV 43 drop starts in 15 min. Top up now so you're ready.",
+    "text": "LG TV 43 drop starts in 15 min. Open DROP to be ready.",
     "to": "+251900010000"
   },
   {
     "locale": "en",
     "purpose": "REMINDER_15M",
-    "text": "LG TV 43 drop starts in 15 min. Top up now so you're ready.",
+    "text": "LG TV 43 drop starts in 15 min. Open DROP to be ready.",
     "to": "+251900010001"
   },
   {
     "locale": "en",
     "purpose": "REMINDER_15M",
-    "text": "Tecno Spark drop starts in 15 min. Top up now so you're ready.",
+    "text": "Tecno Spark drop starts in 15 min. Open DROP to be ready.",
     "to": "+251900020000"
   },
   {
     "locale": "en",
     "purpose": "REMINDER_15M",
-    "text": "Tecno Spark drop starts in 15 min. Top up now so you're ready.",
+    "text": "Tecno Spark drop starts in 15 min. Open DROP to be ready.",
     "to": "+251900020001"
   }
 ]

@@ -300,6 +300,7 @@ async def test_inbox_matches_the_contract(rig: ApiRig, contract: dict[str, Any])
     await _add(rig, a, "PRIZE_WAITING", drop=drop)
     await _add(rig, a, "WINNER_ANNOUNCED", drop=drop, params={"handle": "Abebe_1"})
     await _add(rig, a, "DROP_CANCELLED", drop=drop, params={"amountSantim": 1200})
+    await _add(rig, a, "DROP_STARTING", drop=drop, params={"startAt": "2026-12-01T17:00:00.000Z"})  # B22c
     resp = await rig.client.get(INBOX, headers=_auth(a))
     check(contract, "GET", "/me/notifications", resp, seen)
     items = resp.json()["items"]
@@ -308,6 +309,7 @@ async def test_inbox_matches_the_contract(rig: ApiRig, contract: dict[str, Any])
     assert {(i["dropId"], i["dropCode"]) for i in items} == {(str(drop), code)}
     assert all(isinstance(i["productName"], str) for i in items)
     assert [i["params"] for i in items] == [
+        {"startAt": "2026-12-01T17:00:00.000Z"},
         {"amountSantim": 1200},
         {"handle": "Abebe_1"},
         {},

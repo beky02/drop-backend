@@ -2,8 +2,11 @@
 the users' switches, then asks these functions when a reminder is due, which channels a notice uses, when a
 marketing message may go out, and what it says. Times are integer epoch milliseconds.
 
-- **Reminder windows** (plan D11): the 15-minute reminder in `[start − 15 min, start − 10 min)`, the 1-minute
-  one in `[start − 60 s, start)`. A window that was missed (the worker was down) is skipped, never sent late.
+- **Reminder windows** (plan D11): the 15-minute reminder in `[start − 15 min, start − 10 min)`. A window
+  that was missed (the worker was down) is skipped, never sent late. **One reminder** (B22c D1, O21: one SMS
+  15 minutes before): the 1-minute push has no window, so it is never queued; its kind and copy stay, for
+  phase 2's push (and a row queued before B22c still renders).
+- **Nudges** (B22c): reminders and new-drop alerts, never for a player on a break or excluded (`is_nudge`).
 - **Channels** (plan D7): money and win notices always go out (push and SMS); the rest follow the user's
   switches (`reminders_enabled` for push, `sms_reminders` for SMS, `new_drop_alerts` for alerts). A new-drop
   alert is one message: push when there is a push channel, else SMS.
@@ -56,7 +59,7 @@ _MIN: Final = 60_000
 # (opens before start, closes before start): the window in which a reminder may be sent
 _REMINDER_WINDOWS: Final[Mapping[str, tuple[int, int]]] = {
     "REMINDER_15M": (15 * _MIN, 10 * _MIN),
-    "REMINDER_1M": (_MIN, 0),
+    # REMINDER_1M (`(_MIN, 0)`, push only) waits for phase 2's push and its reminder chips (B22c D1, O21)
 }
 MARKETING_WEEKLY_CAP: Final = 3  # PRD §5.4: never more than 3 marketing messages a week
 MARKETING_WINDOW_MS: Final = 7 * 24 * 60 * _MIN  # plan D15: a rolling 7 days
@@ -64,6 +67,7 @@ QUIET_FROM_HOUR: Final = 23  # PRD §5.4: no marketing between 11 PM and 7 AM (A
 QUIET_UNTIL_HOUR: Final = 7
 
 _ALWAYS: Final = frozenset({"RESULT_WON", "CLAIM_UNREACHABLE"})
+_NUDGES: Final = frozenset({*REMINDER_KINDS, "NEW_DROP"})
 _MONEY: Final = frozenset({"POSTPONED", "CANCELLED"})
 
 
@@ -105,6 +109,12 @@ def is_marketing(kind: str) -> bool:
     return _kind(kind) == "NEW_DROP"
 
 
+def is_nudge(kind: str) -> bool:
+    """A nudge to play (the reminders, a new-drop alert): never queued, sent or written to the inbox for a
+    player on a break or excluded (B22c). Results, refunds and the claim's notice still go."""
+    return _kind(kind) in _NUDGES
+
+
 def channels(kind: str, prefs: Prefs, *, push_available: bool, refund_santim: int = 0) -> tuple[Channel, ...]:
     """Where a notice goes (plan §2.3). `refund_santim`: what POSTPONED / CANCELLED gave back to this user."""
     kind = _kind(kind)
@@ -143,7 +153,7 @@ def quiet_release_ms(now_ms: int) -> int:
 # ---------------------------------------------------------------- copy (drafts for the M6 review)
 _COPY: Final[Mapping[str, Mapping[str, str]]] = {
     "en": {
-        "REMINDER_15M": "{product} drop starts in 15 min. Top up now so you're ready.",
+        "REMINDER_15M": "{product} drop starts in 15 min. Open DROP to be ready.",
         "REMINDER_1M": "{product}: starting in 1 minute — tap to enter.",
         "RESULT_WON": "You won the {product}! Open DROP to claim your prize within 14 days.",
         "RESULT_LOST": "{product} was won by {winner}.",
@@ -163,7 +173,7 @@ _COPY: Final[Mapping[str, Mapping[str, str]]] = {
         "FREE": "free",
     },
     "am": {
-        "REMINDER_15M": "{product} DROP በ15 ደቂቃ ውስጥ ይጀምራል። ዝግጁ ለመሆን አሁን ሂሳብዎን ይሙሉ።",
+        "REMINDER_15M": "{product} DROP በ15 ደቂቃ ውስጥ ይጀምራል። ዝግጁ ለመሆን DROPን ይክፈቱ።",
         "REMINDER_1M": "{product}፦ በ1 ደቂቃ ውስጥ ይጀምራል — ለመግባት ይንኩ።",
         "RESULT_WON": "{product} አሸንፈዋል! ሽልማትዎን በ14 ቀናት ውስጥ ለመጠየቅ DROPን ይክፈቱ።",
         "RESULT_LOST": "{product}ን {winner} አሸንፏል።",

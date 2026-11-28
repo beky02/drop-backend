@@ -2,9 +2,10 @@
 
 Two worker jobs (`tick` runs all three steps, each isolated, for tests and tools):
 
-1. **Reminders** (`notifications_tick`, every 5 s). SCHEDULED drops whose 15-minute or 1-minute window is
-   open (`core.notices.due_reminders`) and whose fan-out isn't marked: mark it (`notice_fanouts`) and queue
-   one row per ACTIVE registrant and channel, in inserts of `FANOUT_CHUNK` users.
+1. **Reminders** (`notifications_tick`, every 5 s). SCHEDULED drops whose 15-minute window is open
+   (`core.notices.due_reminders`; one reminder since B22c, O21) and whose fan-out isn't marked: mark it
+   (`notice_fanouts`) and queue one row per ACTIVE registrant and channel, in inserts of `FANOUT_CHUNK` users,
+   then (B22c) the inbox's DROP_STARTING rows, last. Nobody on a break or excluded gets either.
 2. **Drop events** (same job). The `drops` topic **read from the outbox table** (never only the Redis
    channel): results on `drop.closed`, refund notices on `drop.postponed` / `drop.cancelled`, new-drop alerts
    on `drop.published`. One reader at a time (the cursor row, `SKIP LOCKED`: a second tick skips the step),
@@ -23,6 +24,10 @@ between queueing and sending is respected. Sending is at least once: a crash aft
 sends it again once the lease runs out (at most one wave: a repeated reminder beats a lost one).
 
 Claims queue `CLAIM_UNREACHABLE` through `queue` in their own transaction (commit first, send second).
+
+B22c: a nudge (`core.notices.is_nudge`: a reminder, a new-drop alert) is never queued nor sent to a player on
+a break or excluded (`limits.interface.restricted_user_ids`, checked when queued and again when sent, whatever
+`SAFER_PLAY_ENABLED` says), nor written to their inbox (DROP_STARTING, and OUTBID in `inbox`).
 
 B22a: a drop's result and cancel events also write the inbox's rows (`inbox.result_rows`, `inbox.cancel_rows`)
 in the same transaction, after the fan-out mark, so they are written once per drop and retried with the event;
@@ -54,6 +59,7 @@ from app.core.notices import (
     copy_locale,
     due_reminders,
     is_marketing,
+    is_nudge,
     quiet_release_ms,
     reminder_expires_ms,
     render,
@@ -62,10 +68,10 @@ from app.modules.awards.interface import get_award
 from app.modules.bids.interface import bids_for_refund
 from app.modules.drops.interface import NoticeDrop, notice_info, starting_soon
 from app.modules.limits.interface import restricted_user_ids
-from app.modules.notifications import inbox, repo
+from app.modules.notifications import inbox, inbox_repo, repo
 from app.modules.outbox.interface import OutboxEvent, drops_events_after
 from app.modules.registrations.interface import registrant_ids
-from app.modules.users.interface import NotifyContact, alert_audience, handles_of, notification_contacts
+from app.modules.users.interface import NotifyContact, alert_audience, notification_contacts
 from app.modules.wallet.interface import drop_refunds
 from app.shared.db import db_now_ms, snapshot, tx
 from app.shared.ids import uuid7
@@ -137,25 +143,28 @@ async def queue(
     consent_version: str | None,
 ) -> int:
     """Queue notices in the caller's transaction: one row per allowed channel (§2.3), none for a user who
-    isn't ACTIVE. Marketing (new-drop alerts) also needs the current consent and no break or exclusion, waits
-    out the quiet hours and is SKIPPED (`CAP`) past 3 in 7 days. Returns the rows inserted."""
+    isn't ACTIVE. A nudge (a reminder, a new-drop alert) needs no break or exclusion (B22c). Marketing
+    (new-drop alerts) also needs the current consent, waits out the quiet hours and is SKIPPED (`CAP`) past 3
+    in 7 days. Returns the rows inserted."""
     if not notices:
         return 0
     users = {n.user_id for n in notices}
     contacts = await notification_contacts(conn, users, consent_version=consent_version or "")
     marketing_users = sorted({n.user_id for n in notices if is_marketing(n.kind)})
+    nudged = sorted({n.user_id for n in notices if is_nudge(n.kind)})
     counts: dict[uuid.UUID, int] = {}
-    restricted: set[uuid.UUID] = set()
     if marketing_users:
         counts = await repo.marketing_counts(conn, marketing_users, from_ms(to_ms(now) - MARKETING_WINDOW_MS))
-        restricted = await restricted_user_ids(conn, marketing_users, now)
+    restricted = await restricted_user_ids(conn, nudged, now) if nudged else set()
     rows: list[repo.NewRow] = []
     for n in notices:
         contact = contacts.get(n.user_id)
         if contact is None or not contact.active:
             continue
+        if is_nudge(n.kind) and n.user_id in restricted:
+            continue
         marketing = is_marketing(n.kind)
-        if marketing and (not contact.consented or n.user_id in restricted):
+        if marketing and not contact.consented:
             continue
         found = channels(
             n.kind, _prefs(contact), push_available=push_available, refund_santim=Santim(n.refund_santim)
@@ -190,7 +199,9 @@ async def queue(
 
 # ---------------------------------------------------------------- 1. reminders
 async def fan_out_reminders(engine: AsyncEngine, config: NotifyConfig, *, now: datetime) -> int:
-    """Queue the reminders due at `now` (the DB clock; tests pass a virtual one). One transaction per drop."""
+    """Queue the reminders due at `now` (the DB clock; tests pass a virtual one). One transaction per drop; a
+    drop that fails is logged (its error type) and tried again by the next tick while its window is open, and
+    the other drops go on (B22c concurrency review MINOR 1)."""
     async with snapshot(engine) as conn:
         soon = await starting_soon(conn, now, REMINDER_LEAD)
         done = await repo.fanouts_done(conn, [drop_id for drop_id, _ in soon])
@@ -199,28 +210,33 @@ async def fan_out_reminders(engine: AsyncEngine, config: NotifyConfig, *, now: d
         for kind in due_reminders(to_ms(start_at), to_ms(now)):
             if (drop_id, kind) in done:
                 continue
-            async with tx(engine) as conn:
-                queued += await _reminder(conn, config, drop_id, kind, start_at, now)
+            try:
+                async with tx(engine) as conn:
+                    queued += await _reminder(conn, config, drop_id, kind, now)
+            except Exception as exc:
+                log.warning("notifications.reminder_failed", drop_id=str(drop_id), error=type(exc).__name__)
     return queued
 
 
 async def _reminder(
-    conn: AsyncConnection,
-    config: NotifyConfig,
-    drop_id: uuid.UUID,
-    kind: str,
-    start_at: datetime,
-    now: datetime,
+    conn: AsyncConnection, config: NotifyConfig, drop_id: uuid.UUID, kind: str, now: datetime
 ) -> int:
-    if not await repo.mark_fanout(conn, drop_id, kind):
-        return 0  # another tick did it
     info = (await notice_info(conn, [drop_id])).get(drop_id)
+    # the window on the row read in this transaction, not the scan's (B22c concurrency review NIT 2)
     if info is None or info.status != "SCHEDULED":
         return 0
-    expires = from_ms(reminder_expires_ms(kind, to_ms(start_at)))
+    if kind not in due_reminders(to_ms(info.start_at), to_ms(now)):
+        return 0
+    if not await repo.mark_fanout(conn, drop_id, kind):
+        return 0  # another tick did it
+    expires = from_ms(reminder_expires_ms(kind, to_ms(info.start_at)))
     users = await registrant_ids(conn, drop_id, status="ACTIVE")
-    notices = [Notice(u, drop_id, kind, drop_id, {"product": info.product_name}, expires) for u in users]
-    return await _queue(conn, config, notices, now)
+    players = await inbox.nudge_recipients(conn, users, now)  # B22c: an ACTIVE account, no break or exclusion
+    notices = [Notice(u, drop_id, kind, drop_id, {"product": info.product_name}, expires) for u in players]
+    queued = await _queue(conn, config, notices, now)
+    if kind == "REMINDER_15M":  # B22c: the inbox row last, so its `createdAt` is just before the commit
+        await inbox.starting_rows(conn, drop_id, start_at=info.start_at, players=players)
+    return queued
 
 
 # ---------------------------------------------------------------- 2. drop events from the outbox
@@ -336,13 +352,16 @@ async def _result(
         notices = [Notice(u, drop_id, "NO_WINNER", drop_id, product, expires) for u in users]
         return await _queue(conn, config, notices, now)
     winner = award.winner_user_id
-    handle = (await handles_of(conn, [winner])).get(winner, "")
+    # B22c (B22a NIT 10): the winning bid's handle, as `DropResult.winnerHandle` and WINNER_ANNOUNCED show it
+    handle = await inbox_repo.bid_handle(conn, award.winning_bid_id)
+    if handle is None:  # pragma: no cover - an award names a bid of its drop (0001's foreign key)
+        raise RuntimeError("the award's winning bid is missing")
     lost = {**product, "winnerHandle": handle}
     notices = [Notice(winner, drop_id, "RESULT_WON", drop_id, product, expires)]
     notices += [Notice(u, drop_id, "RESULT_LOST", drop_id, lost, expires) for u in users if u != winner]
     queued = await _queue(conn, config, notices, now)
     # B22a: the inbox rows last, so their `createdAt` is just before the commit (concurrency review MINOR-2)
-    await inbox.result_rows(conn, drop_id, winner=winner, winning_bid=award.winning_bid_id, players=users)
+    await inbox.result_rows(conn, drop_id, winner=winner, handle=handle, players=users)
     return queued
 
 
@@ -441,8 +460,8 @@ async def _jobs(
         conn, {r.user_id for r in rows}, consent_version=config.consent_version
     )
     drops = await notice_info(conn, {r.drop_id for r in rows if r.kind in REMINDER_KINDS or r.marketing})
-    marketing = sorted({r.user_id for r in rows if r.marketing})
-    restricted = await restricted_user_ids(conn, marketing, now) if marketing else set()
+    nudged = sorted({r.user_id for r in rows if is_nudge(str(r.kind))})
+    restricted = await restricted_user_ids(conn, nudged, now) if nudged else set()
     jobs: list[_Job] = []
     for r in rows:
         if r.expires_at <= now:
@@ -535,10 +554,12 @@ def _skip_reason(
         info = drops.get(row.drop_id)
         if info is None or info.status != "SCHEDULED" or info.start_at <= now:
             return "DROP_NOT_SCHEDULED"
+    if is_nudge(str(row.kind)) and row.user_id in restricted:
+        return "OPTED_OUT"  # B22c: a break or an exclusion, also one taken after the row was queued
     if row.channel == "PUSH" and (not push_available or contact.open_id is None):
         return "NO_CHANNEL"  # B16c: an account made by phone has no telebirr open id to push to
-    if row.marketing and (not contact.consented or row.user_id in restricted):
-        return "OPTED_OUT"  # also a break or an exclusion taken after the alert was queued
+    if row.marketing and not contact.consented:
+        return "OPTED_OUT"
     refund = require_int(_params(row).get("refundSantim", 0), "refundSantim")
     allowed = channels(
         str(row.kind), _prefs(contact), push_available=push_available, refund_santim=Santim(refund)

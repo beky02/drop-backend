@@ -244,13 +244,13 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_prop("Me", "unreadNotifications")),  # B22a (0.13.19)
     ],
     "C38": [_new(_op("/me/drops", "get"), "B22b"), _new((*S, "MyDropRow"), "B22b")],
-    "C39": [  # built by B22a (0.13.19); the types it doesn't write yet are marked with their tasks
+    "C39": [  # built by B22a (0.13.19), DROP_STARTING by B22c (0.13.21); the other types it doesn't write yet
+        # are marked with their tasks
         _here(_op("/me/notifications", "get")),
         _here((*S, "Notification")),
         *[
             ("openapi", (*_prop("Notification", "type"), v), "value", t)
             for v, t in (
-                ("DROP_STARTING", "B22c"),
                 ("DROP_POSTPONED", "B25"),
                 ("CLAIM_UPDATE", "B22b"),
                 ("DEMO_CREDIT", "B22b"),
@@ -258,7 +258,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         ],
         *[
             ("openapi", (*_prop("Notification", "type"), v), "value", None)
-            for v in ("OUTBID", "PRIZE_WAITING", "WINNER_ANNOUNCED", "DROP_CANCELLED")
+            for v in ("OUTBID", "PRIZE_WAITING", "DROP_STARTING", "WINNER_ANNOUNCED", "DROP_CANCELLED")
         ],
     ],
     "C40": [_here(_op("/me/notifications/read", "post"))],  # B22a (0.13.19)
@@ -542,8 +542,10 @@ def test_no_b23d_mark_left(contract_full: Doc) -> None:
 def test_no_b22_mark_left(contract_full: Doc) -> None:
     """B22a (0.13.19) built the inbox and retagged the rest of B22 to B22b (the split): no mark names B22 or
     B22a, `Me.unreadNotifications` is required, and DROP_CANCELLED's `amountSantim` is a count of santim
-    (request 023)."""
-    assert not {"B22", "B22a"} & {mark.task for mark in all_marks()}
+    (request 023). B22c (0.13.21) writes DROP_STARTING: no mark names B22c, and `params.startAt` says so."""
+    assert not {"B22", "B22a", "B22c"} & {mark.task for mark in all_marks()}
+    start = _find(contract_full, _prop("Notification", "params", "startAt"))
+    assert start["format"] == "date-time" and "DROP_STARTING" in start["description"]
     assert "unreadNotifications" in _find(contract_full, (*S, "Me"))["required"]
     amount = _find(contract_full, _prop("Notification", "params", "amountSantim"))
     assert amount["type"] == "integer" and amount["minimum"] == 0

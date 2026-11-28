@@ -83,6 +83,17 @@ async def test_result_notices_winner_and_losers(rig: ApiRig) -> None:
     assert len(await notification_rows(rig.engine, drop_id=won.drop_id)) == 4
 
 
+async def test_result_lost_names_the_winning_bids_handle(rig: ApiRig) -> None:
+    """B22c (B22a NIT 10): the handle hashed with the winning bid, as `DropResult.winnerHandle`, not a rename
+    made after it."""
+    won = await awarded_drop(rig, losers=1)
+    await set_user(rig.engine, won.losers[0].user_id, sms_reminders=True)
+    await set_user(rig.engine, won.winner.user_id, handle=f"Renamed_{str(uuid.uuid4())[-6:]}")
+    await _events(rig)
+    lost = await notification_rows(rig.engine, drop_id=won.drop_id, kind="RESULT_LOST")
+    assert lost and {params_of(r)["winnerHandle"] for r in lost} == {won.winner.handle}
+
+
 async def test_no_winner_notice(rig: ApiRig) -> None:
     drop = await live_drop(rig.engine, deadline_in=timedelta(milliseconds=300))
     [member] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1)

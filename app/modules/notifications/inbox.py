@@ -11,8 +11,15 @@ request that caused them (rule 6's spirit: commit first, notify second):
   `createdAt` now, only with a higher seq. A pass that starts after the drop stopped running writes nothing
   (the result notice follows); one racing the close writes, in the upsert's own statement, only while it still
   runs. The bids, registrations and the drop are read without a lock; no foreign key holds a drop row (D4).
+  B22c (B22a NIT 9): none for a player on a break or excluded, nor a suspended or closed account
+  (`nudge_recipients`, at the database clock in the pass's transaction); the progress still moves past those
+  bids.
 - **PRIZE_WAITING / WINNER_ANNOUNCED** (`result_rows`) and **DROP_CANCELLED** (`cancel_rows`), in B10's event
   transaction for that drop, after its fan-out mark (once per drop, retried with the event; plan D8, D9).
+- **DROP_STARTING** (`starting_rows`, B22c), in B10's 15-minute reminder fan-out for that drop, after its
+  mark: `{startAt}` to each ACTIVE registrant `nudge_recipients` keeps, whatever their SMS and push switches
+  (the in-app channel; plan D4). Written once: a break taken after it leaves the row (no send-time check, as
+  for any inbox row).
 - **The 90 days** (`purge`, hourly; plan D6): reads hide older rows at once, the job deletes them (0019's
   guard allows nothing younger).
 
@@ -28,7 +35,7 @@ import base64
 import binascii
 import json
 import uuid
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -37,12 +44,15 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.clock import from_ms, to_ms
 from app.core.fees import next_fee
+from app.core.hashchain import iso_ms
 from app.core.inbox import PAGE_SIZE, RETENTION_MS, outbids
 from app.core.money import Santim
 from app.modules.drops.interface import notice_info
+from app.modules.limits.interface import restricted_user_ids
 from app.modules.notifications import inbox_repo as repo
 from app.modules.notifications.schemas import InboxOut, NotificationOut, NotificationParamsOut
-from app.shared.db import tx
+from app.modules.users.interface import active_user_ids
+from app.shared.db import db_now_ms, tx
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
 from app.shared.logging import get_logger
@@ -143,26 +153,49 @@ async def mark_read(
 
 
 # ---------------------------------------------------------------- the worker's writes
+async def nudge_recipients(
+    conn: AsyncConnection, users: Sequence[uuid.UUID], now: datetime
+) -> list[uuid.UUID]:
+    """Of `users` (in their order), those a nudge may reach (B22c): an ACTIVE account (as the SMS path's
+    USER_INACTIVE), not on a break or excluded at `now`, whatever `SAFER_PLAY_ENABLED` says. Read
+    `repo.INSERT_CHUNK` users per statement (each stays small: the jobs' statement timeout)."""
+    kept: list[uuid.UUID] = []
+    for start in range(0, len(users), repo.INSERT_CHUNK):
+        chunk = list(users[start : start + repo.INSERT_CHUNK])
+        active = await active_user_ids(conn, chunk)
+        restricted = await restricted_user_ids(conn, chunk, now)
+        kept += [u for u in chunk if u in active and u not in restricted]
+    return kept
+
+
 async def result_rows(
     conn: AsyncConnection,
     drop_id: uuid.UUID,
     *,
     winner: uuid.UUID,
-    winning_bid: uuid.UUID,
+    handle: str,
     players: Collection[uuid.UUID],
 ) -> int:
     """An awarded drop (plan D8): PRIZE_WAITING for the winner, WINNER_ANNOUNCED `{handle}` (the winning
-    bid's, as `DropResult.winnerHandle`) for every other player in `players` (the drop's ACTIVE registrants),
-    and nobody else."""
-    handle = await repo.bid_handle(conn, winning_bid)
-    if handle is None:  # pragma: no cover - an award names a bid of its drop (0001's foreign key)
-        raise RuntimeError("the award's winning bid is missing")
+    bid's, as `DropResult.winnerHandle`: `repo.bid_handle`) for every other player in `players` (the drop's
+    ACTIVE registrants), and nobody else."""
     rows = [repo.NewNotice(uuid7(), winner, drop_id, "PRIZE_WAITING", drop_id, {})]
     rows += [
         repo.NewNotice(uuid7(), u, drop_id, "WINNER_ANNOUNCED", drop_id, {"handle": handle})
         for u in players
         if u != winner
     ]
+    return await repo.insert(conn, rows)
+
+
+async def starting_rows(
+    conn: AsyncConnection, drop_id: uuid.UUID, *, start_at: datetime, players: Collection[uuid.UUID]
+) -> int:
+    """The drop starts in 15 minutes (B22c): DROP_STARTING `{startAt}` (the contract's date-time string; 0019
+    CHECKs a string) for each player in `players` (the drop's ACTIVE registrants not on a break or excluded).
+    Its reference is the drop: one per player and drop."""
+    params = {"startAt": iso_ms(start_at)}
+    rows = [repo.NewNotice(uuid7(), u, drop_id, "DROP_STARTING", drop_id, params) for u in players]
     return await repo.insert(conn, rows)
 
 
@@ -220,6 +253,9 @@ async def _outbid_drop(conn: AsyncConnection, drop_id: uuid.UUID, batch: int) ->
     if not run:  # pragma: no cover - last_seq is set in the bid's own transaction
         return None
     found = outbids(previous, run)
+    if found:  # B22c (NIT 9): none on a break or an exclusion (the database clock), nor to a closed account
+        reach = set(await nudge_recipients(conn, sorted({o.user_id for o in found}), await db_now_ms(conn)))
+        found = [o for o in found if o.user_id in reach]
     used = await repo.bids_used(conn, drop_id, [o.user_id for o in found]) if found else {}
     ladder = [Santim(f) for f in drop.ladder]
     rows: list[repo.NewNotice] = []

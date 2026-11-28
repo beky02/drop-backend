@@ -1,5 +1,5 @@
 """`app.core.notices`: when reminders are due, which channels a notice uses, quiet hours and the copy (B10
-§2.3)."""
+§2.3); B22c: one reminder (T−15, O21), and the nudges a player on a break or excluded never gets."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from app.core.notices import (
     copy_locale,
     due_reminders,
     is_marketing,
+    is_nudge,
     quiet_release_ms,
     reminder_expires_ms,
     render,
@@ -39,6 +40,13 @@ def test_constants_follow_the_docs() -> None:
     assert [k for k in KINDS if is_marketing(k)] == ["NEW_DROP"]
 
 
+def test_nudges_are_reminders_and_alerts() -> None:
+    """B22c: what a player on a break or excluded never gets; results, refunds and the claim still go."""
+    assert [k for k in KINDS if is_nudge(k)] == ["REMINDER_15M", "REMINDER_1M", "NEW_DROP"]
+    with pytest.raises(ValueError, match="kind"):
+        is_nudge("OUTBID")
+
+
 # ---------------------------------------------------------------- reminder windows (plan D11)
 @pytest.mark.parametrize(
     ("offset_ms", "due"),
@@ -50,9 +58,8 @@ def test_constants_follow_the_docs() -> None:
         (-10 * MIN - 1, ("REMINDER_15M",)),
         (-10 * MIN, ()),  # too late for "starts in 15 min": skipped, never sent late
         (-2 * MIN, ()),
-        (-MIN - 1, ()),
-        (-MIN, ("REMINDER_1M",)),
-        (-1, ("REMINDER_1M",)),
+        (-MIN, ()),  # B22c D1: no 1-minute reminder (O21: one, 15 minutes before)
+        (-1, ()),
         (0, ()),
         (5 * MIN, ()),
     ],
@@ -63,9 +70,9 @@ def test_due_reminders_boundaries(offset_ms: int, due: tuple[str, ...]) -> None:
 
 def test_reminders_expire_when_their_window_closes() -> None:
     assert reminder_expires_ms("REMINDER_15M", START) == START - 10 * MIN
-    assert reminder_expires_ms("REMINDER_1M", START) == START
-    with pytest.raises(ValueError, match="reminder"):
-        reminder_expires_ms("NEW_DROP", START)
+    for kind in ("REMINDER_1M", "NEW_DROP"):  # B22c D1: the 1-minute reminder has no window any more
+        with pytest.raises(ValueError, match="reminder"):
+            reminder_expires_ms(kind, START)
 
 
 def test_due_reminders_needs_ints() -> None:
@@ -181,7 +188,10 @@ def test_render_every_kind_every_locale(kind: str, locale: str) -> None:
 
 def test_render_en_copy() -> None:
     assert render("REMINDER_15M", "en", _PARAMS["REMINDER_15M"]) == (
-        "Galaxy A17 drop starts in 15 min. Top up now so you're ready."
+        "Galaxy A17 drop starts in 15 min. Open DROP to be ready."  # B22c D3: no top-up in phase 1
+    )
+    assert render("REMINDER_15M", "am", _PARAMS["REMINDER_15M"]) == (
+        "Galaxy A17 DROP በ15 ደቂቃ ውስጥ ይጀምራል። ዝግጁ ለመሆን DROPን ይክፈቱ።"
     )
     assert render("RESULT_LOST", "en", _PARAMS["RESULT_LOST"]) == "Galaxy A17 was won by Abel_77."
     assert render("CANCELLED", "en", _PARAMS["CANCELLED"]) == (
