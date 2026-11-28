@@ -2,9 +2,10 @@
 
 One scenario through the real stack (API in-process, the engine with its relay, the gateway on a real port)
 produces every `ServerMessage` branch: `snapshot`, `registered`, `started`, `bid` (single and coalesced),
-`phase.soon`, `paused`, `resumed`, `closed`, `cancelled`, `postponed`, `you`, `pong` and `error`. Every frame
-is validated as it arrives (`tests/_gateway.LiveClient`), and the gateway validates what it sends (the fixture
-asserts it dropped nothing). The list of types is read **from the schema**, so a type added there fails this
+`phase.soon`, `paused`, `resumed`, `closed`, `cancelled`, `postponed`, `you`, `pong` and `error` to a player
+in every drop, and `lobby` and `lobby.tick` to an outsider (B21a). Every frame is validated as it arrives
+(`tests/_gateway.LiveClient`), and the gateway validates what it sends (the fixture asserts it dropped
+nothing). The list of types is read **from the schema**, so a type added there fails this
 test until something produces it.
 """
 
@@ -77,18 +78,22 @@ async def test_every_server_message_type_is_produced_and_valid(
     # made only then, so those 4 s hold the subscriptions alone (they held nine bidders and a socket too).
     bidders = await make_bidders(api.engine, api.jwt_keys, api.settings, None, 8)
     (joiner,) = await make_bidders(api.engine, api.jwt_keys, api.settings, None, 1, prefix="Joiner")
-    watcher = await gw.client(await user_claims(api.engine, bidders[0].user_id))  # registered in `hot`: you
+    watcher = await gw.client(await user_claims(api.engine, bidders[0].user_id))  # a player in every drop
+    outsider = await gw.outsider()  # in none: the lobby (B21a)
     starting = await _scheduled(api, timedelta(seconds=4))  # registered, then started
     postponing = await _scheduled(api, timedelta(minutes=30, seconds=4), min_registrations=2)  # postponed
     hot = await live_drop(api.engine, started_ago=timedelta(seconds=1136))  # phase.soon in ~4 s; bids; pause
+    closing = await live_drop(api.engine, phases=((0, 4),), deadline_in=timedelta(seconds=4))  # closed
+    cancelling = await live_drop(api.engine)  # cancelled
     async with tx(api.engine) as conn:
         now = await db_now_ms(conn)
         for bidder in bidders:
             await register(conn, hot, bidder.user_id, 0, now)
-    closing = await live_drop(api.engine, phases=((0, 4),), deadline_in=timedelta(seconds=4))  # closed
-    cancelling = await live_drop(api.engine)  # cancelled
+        for drop in (starting, postponing, closing, cancelling):  # B21a: only players get the room
+            await register(conn, drop, bidders[0].user_id, 0, now)
     for drop in (starting, postponing, hot, closing, cancelling):
         assert (await watcher.sub(drop))["type"] == "snapshot"
+    assert (await outsider.sub(hot))["type"] == "lobby"
     assert (await watcher.sub(uuid.uuid4()))["type"] == "error"
     await watcher.send({"type": "ping", "t0": 1764608400123})
 
@@ -99,6 +104,7 @@ async def test_every_server_message_type_is_produced_and_valid(
     for bidder in bidders[1:]:  # a burst: coalesced
         assert (await post_bid(api.client, bidder, hot, 1)).status_code == 201
     await watcher.wait_for(lambda m: m["type"] == "bid" and m["seq"] == len(bidders))
+    await outsider.wait_for(lambda m: m["type"] == "lobby.tick")
     await api.two_admins(cancelling, "cancel", reason="Supplier problem")
     await watcher.wait_for(lambda m: m["type"] == "phase.soon", within=15)
     await api.two_admins(hot, "pause", reason="Network trouble")
@@ -106,8 +112,9 @@ async def test_every_server_message_type_is_produced_and_valid(
     for kind in ("started", "postponed", "closed", "cancelled", "resumed"):
         await watcher.wait_for(lambda m, k=kind: m["type"] == k, within=15)  # type: ignore[misc]
 
-    seen = {m["type"] for m in watcher.messages}
+    seen = {m["type"] for m in watcher.messages} | {m["type"] for m in outsider.messages}
     assert seen == server_message_types(ws_schema), sorted(server_message_types(ws_schema) - seen)
+    assert not {"snapshot", "bid", "you", "registered"} & {m["type"] for m in outsider.messages}
     assert any("fromSeq" in m for m in watcher.of("bid")), "a coalesced bid message"
     assert any("fromSeq" not in m for m in watcher.of("bid")), "a single bid message"
     assert not watcher.invalid  # also asserted for every client by the fixture, with the gateway's own count

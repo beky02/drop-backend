@@ -69,8 +69,8 @@ class Conn:
 
     def __init__(self, transport: Transport, claims: TicketClaims, *, queue_max: int) -> None:
         self.id = next(_ids)
-        self.user_id: uuid.UUID | None = claims.user_id
-        self.session_id: uuid.UUID | None = claims.session_id
+        self.user_id: uuid.UUID = claims.user_id  # every ticket has a session (B21a)
+        self.session_id: uuid.UUID = claims.session_id
         self.subs: dict[uuid.UUID, Subscription] = {}
         self.pending: set[uuid.UUID] = (
             set()

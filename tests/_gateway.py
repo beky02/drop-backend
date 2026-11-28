@@ -7,8 +7,10 @@ every frame they receive against `contracts/ws-events.schema.json`.
   127.0.0.1. On exit the fixture's check runs: the gateway's own validator saw no invalid message.
 - `LiveClient`: a `websockets` client. Every frame is parsed and validated (an invalid one fails the test at
   `assert_valid`); `wait_for(...)` waits for a message matching a predicate; `closed_code` after a close.
-- Tickets: `ticket(rig, ...)` mints one straight into Redis like `POST /live/ticket` does (spectator, or bound
-  to a user's session).
+- Tickets: `ticket(rig, claims)` mints one straight into Redis like `POST /live/ticket` does, bound to a
+  user's session (B21a: there are no spectator tickets). `viewers(engine, settings, drop, n)` inserts
+  signed-in users with a session each: registered in `drop` (players: the room) or not (outsiders: the lobby,
+  or nothing before the start); `rig.player(drop)` / `rig.outsider()` connect one.
 """
 
 from __future__ import annotations
@@ -36,8 +38,11 @@ from websockets.exceptions import ConnectionClosed
 
 from app.entrypoints.gateway import create_app
 from app.modules.live.hub import Hub
-from app.modules.live.tickets import SPECTATOR, TicketClaims, issue
+from app.modules.live.tickets import TicketClaims, issue
 from app.shared.config import Settings
+from app.shared.db import create_engine, db_now_ms, tx
+from app.shared.ids import uuid7
+from tests._bidders import register
 from tests._db import DbUrls
 from tools.contract_marks import implemented_view
 
@@ -75,6 +80,7 @@ class GatewayRig:
     settings: Settings
     redis: Redis
     port: int
+    db: AsyncEngine  # the app role: users, sessions and registrations for the test's sockets
     clients: list[LiveClient] = field(default_factory=list)
 
     @property
@@ -87,15 +93,29 @@ class GatewayRig:
         base = f"ws://127.0.0.1:{self.port}/v1/live"
         return base if ticket is None else f"{base}?ticket={ticket}"
 
-    async def ticket(self, claims: TicketClaims = SPECTATOR) -> str:
+    async def ticket(self, claims: TicketClaims) -> str:
         issued = await issue(self.redis, claims, ttl_s=60, timeout_s=2.0, now=datetime.now(UTC))
         return issued.ticket
 
-    async def client(self, claims: TicketClaims = SPECTATOR, *, ticket: str | None = None) -> LiveClient:
-        """A connected client (spectator by default), its frames validated as they arrive."""
-        live = await LiveClient.open(self.url(ticket or await self.ticket(claims)))
+    async def client(self, claims: TicketClaims | None = None, *, ticket: str | None = None) -> LiveClient:
+        """A connected client for `claims` (or a `ticket` already minted), its frames validated as they
+        arrive."""
+        if ticket is None:
+            assert claims is not None, "a ticket needs a session (B21a)"
+            ticket = await self.ticket(claims)
+        live = await LiveClient.open(self.url(ticket))
         self.clients.append(live)
         return live
+
+    async def player(self, drop_id: uuid.UUID) -> LiveClient:
+        """A new user registered (ACTIVE) in `drop_id`, connected: `sub` gives the room."""
+        (claims,) = await viewers(self.db, self.settings, drop_id)
+        return await self.client(claims)
+
+    async def outsider(self) -> LiveClient:
+        """A new signed-in user registered nowhere, connected: the lobby, or nothing before the start."""
+        (claims,) = await viewers(self.db, self.settings, None)
+        return await self.client(claims)
 
     async def hub_ready(self, within: float = 10.0) -> None:
         loop = asyncio.get_running_loop()
@@ -133,7 +153,8 @@ async def running_gateway(
             task.result()  # startup failed: raise it here
         await asyncio.sleep(0.01)
     redis = Redis.from_url(redis_url, socket_timeout=2.0)
-    rig = GatewayRig(app, settings, redis, port)
+    db = create_engine(urls.app, pool_size=2, max_overflow=2)
+    rig = GatewayRig(app, settings, redis, port, db)
     try:
         await rig.hub_ready()
         yield rig
@@ -143,6 +164,7 @@ async def running_gateway(
         server.should_exit = True
         await asyncio.wait_for(task, timeout=15)
         await redis.aclose()
+        await db.dispose()
         sock.close()
     invalid = [c for c in rig.clients if c.invalid]
     assert not invalid, [c.invalid[:3] for c in invalid]
@@ -191,12 +213,17 @@ class LiveClient:
         await self.ws.send(json.dumps(message))
 
     async def sub(self, drop_id: uuid.UUID) -> dict[str, Any]:
-        """`sub` and wait for the snapshot it answers with (or an error)."""
+        """`sub` and wait for its answer: the room's `snapshot`, a `lobby` (B21a) or an `error`. A sub to a
+        SCHEDULED drop the user isn't in has none: use `send_sub`."""
         start = len(self.messages)
-        await self.send({"type": "sub", "dropId": str(drop_id)})
+        await self.send_sub(drop_id)
         return await self.wait_for(
-            lambda m: m["type"] in ("snapshot", "error") and m.get("dropId") == str(drop_id), since=start
+            lambda m: m["type"] in ("snapshot", "lobby", "error") and m.get("dropId") == str(drop_id),
+            since=start,
         )
+
+    async def send_sub(self, drop_id: uuid.UUID) -> None:
+        await self.send({"type": "sub", "dropId": str(drop_id)})
 
     def of(self, kind: str, drop_id: uuid.UUID | None = None) -> list[dict[str, Any]]:
         return [
@@ -252,3 +279,43 @@ async def session_of(engine: AsyncEngine, user_id: uuid.UUID) -> uuid.UUID:
 
 async def user_claims(engine: AsyncEngine, user_id: uuid.UUID) -> TicketClaims:
     return TicketClaims(user_id, await session_of(engine, user_id))
+
+
+# viewers' numbers are +2517… (bidders' are +2519…), one after the other
+_LAST_VIEWER_NUMBER = text(
+    "SELECT coalesce(max(substr(msisdn, 6)::bigint), 0) FROM users WHERE msisdn LIKE '+2517%'"
+)
+
+
+async def viewers(
+    engine: AsyncEngine, settings: Settings, drop_id: uuid.UUID | None, n: int = 1, *, prefix: str = "Viewer"
+) -> list[TicketClaims]:
+    """`n` consented users with a session each and no money: registered (ACTIVE, no entry fee) in `drop_id`
+    when given. Their claims, for tickets."""
+    out: list[TicketClaims] = []
+    async with tx(engine) as conn:
+        now = await db_now_ms(conn)
+        last = (await conn.execute(_LAST_VIEWER_NUMBER)).scalar_one()  # numbered on: never a duplicate
+        for i in range(n):
+            user_id, session_id = uuid7(), uuid7()
+            await conn.execute(
+                text(
+                    "INSERT INTO users (id, msisdn, handle, kyc_level, dob, consent_version, consent_at) "
+                    "VALUES (:id, :m, :h, 2, DATE '1990-01-01', :cv, :now)"
+                ),
+                {
+                    "id": user_id,
+                    "m": f"+2517{int(last) + 1 + i:08d}",
+                    "h": f"{prefix}_{i}_{str(user_id)[-6:]}",
+                    "cv": settings.consent_version,
+                    "now": now,
+                },
+            )
+            await conn.execute(
+                text("INSERT INTO auth_sessions (id, user_id, created_at) VALUES (:id, :u, :now)"),
+                {"id": session_id, "u": user_id, "now": now},
+            )
+            if drop_id is not None:
+                await register(conn, drop_id, user_id, 0, now)
+            out.append(TicketClaims(user_id, session_id))
+    return out

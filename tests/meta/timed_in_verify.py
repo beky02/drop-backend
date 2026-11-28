@@ -733,12 +733,24 @@ TIMED: dict[str, Timed] = {
         15000,
         2161.7,
     ),  # measured: the wait with the least room
-    "tests/integration/test_gateway_live.py::test_spectator_gets_public_events_but_no_you": Timed(
+    "tests/integration/test_gateway_live.py::test_outsider_gets_the_lobby": Timed(
+        "guard",
+        "the lobby ticks and the messages within 10 s (a tick waits up to 1 s by design: one a second at most)",
+        10000,
+        974.9,
+    ),  # measured (B21a, DROP_MEASURE_DEADLINES=1 on the gateway files, the owner's make dev up, load 4-8): the wait with the least room. Owed: under a loaded make verify
+    "tests/integration/test_gateway_live.py::test_outsider_before_the_start": Timed(
+        "race",
+        "the start 3 s after the drop is made, against the outsider's connect and subscribe and a join; the lobby within 15 s",
+        15000,
+        3005.7,
+    ),  # measured (B21a, as above): the lobby after the 3 s start, as test_lifecycle_messages_forwarded's. Owed: under a loaded make verify
+    "tests/integration/test_gateway_live.py::test_join_then_sub_again_gives_the_room": Timed(
         "guard",
         "the messages within 10 s",
         10000,
-        16.4,
-    ),  # measured: the wait with the least room
+        3.9,
+    ),  # measured (B21a, as above): the wait with the least room. Owed: under a loaded make verify
     "tests/integration/test_gateway_live.py::test_subscribing_during_a_burst_never_leaves_a_gap": Timed(
         "guard",
         "every client at the last bid within 10 s",
@@ -827,7 +839,7 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_limits_api.py::test_raise_is_pending_then_applies_after_24h": Timed(
         "data", "`now` as a lower bound for a pending time; the raise made due 1 ms in the past"
     ),
-    "tests/integration/test_live_ticket_api.py::test_anonymous_gets_a_spectator_ticket": Timed(
+    "tests/integration/test_live_ticket_api.py::test_a_ticket_lives_60_s": Timed(
         "scaled",
         "the ticket's expiry between before + 59 s and after + 61 s: read around the request, so slowness only widens it",
     ),
@@ -919,6 +931,12 @@ TIMED: dict[str, Timed] = {
         60000,
         41.1,
     ),  # measured: the wait with the least room
+    "tests/property/test_lobby_props.py::test_lobby_ends_exact": Timed(
+        "guard",
+        "10 s per example: a hung subscription or build fails instead of hanging (the lobby's own timers are FakeTime)",
+        10000,
+        43.3,
+    ),  # measured (B21a, DROP_MEASURE_DEADLINES=1 on the file alone, the owner's make dev up): the wait with the least room. Owed: under a loaded make verify
     "tests/property/test_hub_props.py::test_snapshot_plus_stream_is_gap_free": Timed(
         "guard",
         "5 s per example: a hung subscription fails instead of hanging",
@@ -1011,6 +1029,10 @@ TIMED: dict[str, Timed] = {
     ),  # junit call time
     "tests/unit/test_admin_tokens.py::test_bad_claims_are_refused": Timed(
         "data", "tokens built around `now`: their times are what is refused"
+    ),
+    "tests/unit/live/test_tickets.py::_store": Timed(
+        "server",
+        "the ticket store's own 1 s Redis timeout, as the gateway gives it (a fake Redis answers at once)",
     ),
     "tests/unit/test_db_unavailable.py::test_the_connect_timeout_setting": Timed(
         "data", "B12 review: the setting's default and bounds; nothing waits"

@@ -19,7 +19,7 @@ Import `app.modules.auth.interface` only.
 - **Dependencies** (`interface`):
   - `CurrentUserDep`: valid token, live session, `ACTIVE` user. Else 401, or 403 `FORBIDDEN`. Costs one small read on its own connection.
   - `ConsentedUserDep`: adds "accepted the current `CONSENT_VERSION`", else 403 `CONSENT_REQUIRED`.
-  - Every write route except `POST /me/consent`, `/auth/*` and `POST /live/ticket` (an optional session, `OptionalUserDep`: B08) uses `ConsentedUserDep`. `tests/meta/test_write_routes_gated.py` fails otherwise.
+  - Every write route except `POST /me/consent`, `/auth/*` and `POST /live/ticket` (a session without consent, `CurrentUserDep`: B08; B21a: no spectator tickets) uses `ConsentedUserDep`. `tests/meta/test_write_routes_gated.py` fails otherwise.
 - Keys: `JWT_PRIVATE_KEY_PATH` / `JWT_PUBLIC_KEY_PATH`. In dev: `make keys`. Production refuses `tools/keys/`. The gateway needs no key: sockets present one-time tickets from `POST /live/ticket`, bound to the session (B08).
 - Logs carry user/session ids and outcome codes only. Never the auth code, tokens, MSISDN or name (`tests/integration/test_no_pii_in_logs.py`).
 - Tables: `auth_sessions`, `refresh_tokens` (migration 0002). Lock order for a refresh: session, then token.

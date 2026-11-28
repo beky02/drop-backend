@@ -17,6 +17,7 @@ from app.modules.live.messages import (
     ERROR_NOT_FOUND,
     ERROR_TOO_MANY_SUBSCRIPTIONS,
     LIFECYCLE_TYPES,
+    LOBBY_PHASE_FIELDS,
     PHASE_FIELDS,
     Ping,
     Sub,
@@ -155,6 +156,7 @@ def test_allowed_fields_are_the_schemas(ws_schema: dict[str, Any]) -> None:
     assert {k: set(v) for k, v in ALLOWED_FIELDS.items()} == from_schema
     assert set(BID_ROW_FIELDS) == set(defs["bidRow"]["properties"])
     assert set(PHASE_FIELDS) == set(defs["phase"]["properties"])
+    assert set(LOBBY_PHASE_FIELDS) == set(defs["lobbyFields"]["properties"]["phase"]["properties"])
 
 
 def test_trim_keeps_only_schema_fields(ws_schema: dict[str, Any]) -> None:
@@ -171,6 +173,12 @@ def test_trim_keeps_only_schema_fields(ws_schema: dict[str, Any]) -> None:
     _validator(ws_schema, "ServerMessage").validate(out)
     snap = {"type": "snapshot", "phases": [{"fromS": 0, "resetS": 300, "secret": 1}], "extra": 2}
     assert trim(snap) == {"type": "snapshot", "phases": [{"fromS": 0, "resetS": 300}]}
+    lobby = {
+        "type": "lobby.tick",
+        "phase": {"index": 1, "resetS": 180, "kind": "HEATING"},
+        "leaderHandle": "x",
+    }
+    assert trim(lobby) == {"type": "lobby.tick", "phase": {"index": 1, "resetS": 180}}  # kind: B26b's
 
 
 def test_trim_refuses_unknown_types() -> None:

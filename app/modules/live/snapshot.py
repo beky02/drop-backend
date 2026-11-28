@@ -4,7 +4,8 @@
 owning modules' interfaces: the drop with the DB clock (`drops.live_view`), its ACTIVE registration count, its
 last 20 bids, and their bidders' handles and **current** masks (`users.public_identities`). `build_snapshot`
 shapes it (pure). The result is the public part, the same for every socket of the drop; the hub adds
-`serverTime` and the socket's `isRegistered` when it sends it.
+`serverTime` and the socket's `isRegistered` when it sends it to a player (or to anyone once the drop has
+ended), and builds a non-player's `lobby` from the same read (`lobby.py`, B21a).
 
 - `seq` and `bidCount` = `drops.last_seq`; the clock fields come from `core.live.snapshot_clock` (D9).
 - `leaderHandle` / `leaderPhoneMask`: the leader (the last bidder), null before the first bid and on a
@@ -19,7 +20,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -32,6 +33,10 @@ from app.modules.drops.interface import LiveDrop, live_view
 from app.modules.registrations.interface import counts
 from app.modules.users.interface import BidIdentity, public_identities
 
+# The public statuses of a drop that is over (`core.live.SNAPSHOT_STATUSES`; the old POSTPONED status ended
+# the drop until B25): anyone may see its snapshot.
+ENDED_STATUSES: Final = frozenset({"POSTPONED", "CLOSED", "AWARDED", "NO_WINNER", "CANCELLED"})
+
 
 @dataclass(frozen=True, slots=True)
 class PublicSnapshot:
@@ -43,6 +48,13 @@ class PublicSnapshot:
     read_at_ms: int  # the DB clock of the read
     ladder: tuple[Santim, ...]
     leader_user_id: uuid.UUID | None
+    view: LiveDrop  # the drop as read: the lobby's clock inputs (B21a)
+    registered: int  # its ACTIVE registrations, as read
+
+    @property
+    def ended(self) -> bool:
+        """Over (or cancelled): its snapshot goes to anyone, its log being public (ADR-019 §3)."""
+        return self.payload["status"] in ENDED_STATUSES
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -126,4 +138,6 @@ async def read_public_snapshot(conn: AsyncConnection, drop_id: uuid.UUID) -> Pub
         wanted.add(view.leader_user_id)
     identities = await public_identities(conn, wanted)
     payload = build_snapshot(view, registered=registered, bids=bids, identities=identities)
-    return PublicSnapshot(drop_id, view.last_seq, payload, to_ms(view.now), view.ladder, view.leader_user_id)
+    return PublicSnapshot(
+        drop_id, view.last_seq, payload, to_ms(view.now), view.ladder, view.leader_user_id, view, registered
+    )
