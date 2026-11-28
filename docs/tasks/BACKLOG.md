@@ -155,6 +155,13 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `a3d021d`); `make openapi` drift OK, `timing_scan` clean; merged `a0a77ab`; `make gate` and perf owed (§3).
   No BLOCKER or MAJOR open. Left: a key reused on `/me/consent` or `/me/preferences` during a live join
   (pre-existing, §4 B21c); `isAdult`'s `Literal[True]` (pre-existing, §4 B22)
+- [ ] **B21g** — reviews on `8ada418` (launched before main `a0a77ab` was merged in as `60570b2` during them; that
+  merge touches no file they reviewed): concurrency-clock 0 BLOCKER, 0 MAJOR, 1 MINOR, 5 NIT; security-privacy 0, 0,
+  2 MINOR, 4 NIT; ledger-money and contract-keeper not on the panel (plan: no money path, no contract). Fixes
+  `a1544d2`: concurrency MINOR 1 (= security M1), NITs 1–4; security M2 (`READ_TIMEOUT_S` 20 s), N2–N4. No
+  reviewer re-read the fixes. On `a1544d2`: `make check` 3,882 passed, the four slow files 57 passed, `timing_scan`
+  exit 0; merged `9fd3bc7`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open. Left: concurrency NIT 5 (the
+  §3 A/B), security N1 (§4 No task yet, the recheck by session id)
 
 ## 2. Waiting on someone outside this repo
 
@@ -529,6 +536,17 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   shows it. Ran instead: `make check` 3,864 passed on `1aa1c80`; 93 + 201 slow tests (the three failures fixed in
   `a3323c8` and `a3d021d`) — B20b report §3, §5 — before the demo at the latest (assumed, as B21d's; the report
   names no point)
+- [ ] B21g (merged `9fd3bc7`): `make gate` owed at the owner's word. `make gate DRY=1` on `a1544d2` (the report's
+  edit uncommitted): 12 changed paths, 11 of 160 slow files, 249 of 2,564 slow tests, 19 perf tests (the B20b and
+  B21g perf row below). Run so far: 3 of those 11 slow files (`test_gateway_sessions.py`,
+  `test_admin_sessions_revoke.py`, `test_no_pii_in_logs.py`), and `test_live_reads.py`, which the gate doesn't
+  select; `test_gateway_live.py`, `test_gateway_feed.py`, `test_live_ticket_api.py` 45 passed, 1 failed (the engine
+  race, §4 No task yet). Not run: `test_b08_responses_match_contract.py`, `tests/ingress/test_ingress.py`,
+  `test_config_api.py`, `test_gateway_feed.py`, `test_gateway_live.py`, `test_live_ticket_api.py` (as the gate
+  runs them), `tests/meta/test_b13_gate.py`, `test_gates_catch_violations.py`. One run covers B21d's and B20b's gate
+  rows too: `make gate DIFF=c6e974d..9fd3bc7`; B21g alone: `make gate DIFF=9fd3bc7^1..9fd3bc7`. A replayed range
+  refuses its perf step, so the A/B below stays its own run, after this gate and never beside it — B21g report §3,
+  §8 — before the demo, as B20b's row
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -561,17 +579,21 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   wallet-wait and join-wait tests, `test_b09d_flood.py`, `test_b09b_reconcile.py`'s two). No slowdown expected (the
   bid transaction is unchanged; a pause reads one more indexed row; the allow-list has two more names), not measured
   — B21b report §5 — before the demo
-- [ ] B20b: `make perf AB=a0a77ab^1` (main before its merge: `app/modules/registrations` is a bid-path perf
-  path, and 0018 is on `users`, a bid-transaction table, B13d: every perf test), owed at the owner's word (27 Nov
-  2026; /pm, 28 Nov 2026: while `make dev` serves drop-frontend). Planned (/pm, 28 Nov 2026): one `make perf
-  AB=788b43c` on main after B21g's merge, covering B20b's and B21g's perf (`788b43c..a0a77ab^1` is board commits
-  only), if the owner says yes; else this row stays owed. The 19 perf tests, ~15–20 min, AC power, `make dev`
-  stopped, after the gate row above and never beside B21g's or B21c's runs. Quote
-  `test_bid_tx_p95_under_5ms_at_200_per_s`, `test_bid_http_p95_reported`, `test_join_wallet_wait.py` and
-  `test_bid_p99_under_a_join_burst` (p99 2,636 ms against its 1,000 ms on its first run: §4 No task yet).
-  Expected: a ticked join (every perf test's) adds one unlocked primary-key read of `users` before the drop lock
-  and nothing under it; the tick's write runs once per account; not measured — B20b report §5 — before the demo
-  (assumed, as B20a's)
+- [ ] B20b and B21g: one `make perf AB=788b43c` on main (B21g merged `9fd3bc7`; `788b43c..a0a77ab^1` is board
+  commits only), owed at the owner's word (27 Nov 2026; /pm, 28 Nov 2026: while `make dev` serves drop-frontend).
+  B20b's half: `app/modules/registrations` is a bid-path perf path, and 0018 is on `users`, a bid-transaction
+  table (B13d: every perf test). B21g's half: the gateway and `app/modules/live` (B13; `make gate DRY=1` reaches
+  all 19 perf tests). The 19 perf tests, ~15–20 min, AC power, `make dev` stopped, after the gate rows above and
+  never beside B21c's runs. Quote `test_bid_tx_p95_under_5ms_at_200_per_s`, `test_bid_http_p95_reported`,
+  `test_join_wallet_wait.py`, `test_bid_p99_under_a_join_burst` (p99 2,636 ms against its 1,000 ms on its first
+  run: §4 No task yet), and `test_gateway_fanout_load.py`'s connect-and-snapshot p50/p95 at 5,000 sockets (before
+  B21a 296/515 ms, after it 5,153/10,095 ms), recorded in ADR-014's B21g amendment. Then:
+  - if the connect p95 stays above ~2 s, add a §4 row for the players' `you` reads at connect (8
+    `GATEWAY_READ_CONCURRENCY` permits, one per socket; B21g spec criterion 5);
+  - if the session read still dominates, raise `BATCH_MAX`, never a second read in flight (B21g concurrency NIT 5).
+  Expected for B20b: a ticked join (every perf test's) adds one unlocked primary-key read of `users` before the
+  drop lock and nothing under it; the tick's write runs once per account; not measured — B20b report §5, B21g
+  report §3, §7 — before the demo (assumed, as B20a's)
 - [ ] B21a, B13a: the three new `timed_in_verify.py` entries' margins, measured alone only (the tightest 4.6x),
   under a loaded `make verify`: `DROP_MEASURE_DEADLINES=1`, then `python -m tools.timing_scan --measured` — B21a
   report §3, §5 — with the owed full `make verify` (B18's row), before the demo
@@ -807,6 +829,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   alert on them too; V14's agent UI should tell agents not to type names into notes or reasons — B23d
   security-privacy NIT 6 (pre-existing, left), report §7.5 — B12a's alerts, before the pilot (assumed); the UI hint
   with V14
+- [ ] `infra/README.md`'s `live_session_check_failed` alert line describes the recheck only: say that
+  `check="connect"` refuses sockets (1013) and `check="recheck"` closes none — B21g security-privacy N2, report §7
+  — B12a, or the next task that changes `infra/README.md` if that comes first
 
 ### B12b
 
@@ -980,17 +1005,33 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   without a session), so S1, S2 and `make chaos` (`tests/chaos/test_chaos.py`, the same viewers) answer 401 since
   B21a: give them sessions (lobby viewers and room players) — B21a report §8, the lead's scope — with the K
   re-measure (§3), before the pilot, and before any §3 load or chaos run
-- [ ] **Measured 28 Nov 2026** (`make perf AB=abbbabd`, §3): 5,000 sockets' connect-and-snapshot p50 296 → 5,153 ms,
-  p95 515 → 10,095 ms against main before B21a (fan-out after it unchanged). The connect cost now that every socket is signed in: batch the admits' session checks into one
-  `live_sessions(pairs)` read every few ms, and consider subscribing `user:<id>` only once a socket holds a ROOM
-  subscription — B21a security-privacy MINOR 3, report §7 risk 3 — with the K re-measure (§3), before the pilot;
-  proposed as B21g by the project-lead (28 Nov 2026, B21d's close; no spec yet), beside B20b (no shared file)
+- [x] **Measured 28 Nov 2026** (`make perf AB=abbbabd`, §3): 5,000 sockets' connect-and-snapshot p50 296 → 5,153 ms,
+  p95 515 → 10,095 ms against main before B21a (fan-out after it unchanged). The connect cost now that every socket
+  is signed in, its first half: batch the admits' session checks into one `live_sessions(pairs)` read per short
+  window (`app/modules/live/sessions.py`) — B21a security-privacy MINOR 3, report §7 risk 3 — **B21g** (merged
+  `9fd3bc7`; its A/B owed, §3)
+- [ ] The connect cost's second half: subscribe `user:<id>` only once a socket holds a ROOM subscription (D1 = A kept
+  it out of B21g) — B21a security-privacy MINOR 3, B21g D1 — after the §3 A/B (B20b and B21g), if the connect cost
+  still matters: the next task that changes `Hub.admit`, before the pilot
 - [ ] `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`; a module constant now) — B21a report §8 — the next task
   that changes the gateway's settings
-- [ ] The `registered` recount runs for a drop whose local sockets are all outsiders (nobody takes it): skip it when
+- [x] The `registered` recount runs for a drop whose local sockets are all outsiders (nobody takes it): skip it when
   no ROOM or undecided subscription is there (about one read a second per drop) — B21a concurrency-clock m5,
-  security-privacy NIT 8, report §8; B21b left `hub.py` unchanged (its D9) — the next task that changes
-  `app/modules/live/hub.py`
+  security-privacy NIT 8, report §8; B21b left `hub.py` unchanged (its D9) — **B21g** (`Hub._takes_registered`,
+  merged `9fd3bc7`)
+- [ ] The gateway's recheck answers by session id (`auth.live_sessions` returns session ids). Unreachable now:
+  connects decide by `(session, user)` pair, and `auth_sessions.user_id` is insert-only (`auth/repo.py`). The
+  hardening is a pair-returning `live_sessions` — B21g security-privacy N1, report §7 — the next task that changes
+  `app/modules/auth/sessions.py` (no spec names it today)
+- [ ] `tests/integration/test_gateway_live.py::test_snapshot_by_status[POSTPONED]` races the engine (an engine race
+  under load, not B21g's): the drop is created 29 min before its start, inside its funding-gate window (T−30), and
+  `tests/_bidders.make_bidders` inserts the registration in SQL (`_bidders.py:176`, no join, no status check), so
+  it can land after the gate postponed and refunded nobody: `registeredCount` 1, wanted 0. Seen once under load
+  on `a1544d2` (28 Nov 2026); alone, three times, it passes. To reproduce: a repeat run under load with
+  `-o faulthandler_timeout=600`. Fix (test only): create the drop outside the window, add the bidder, then move
+  `start_at` inside it; or wait for the gate's `drop.postponed` audit row and assert the refund there — B21g report
+  §3, §7 — the next task that changes `test_gateway_live.py` or `tests/_bidders.py`, or before the owed `make gate`
+  (§3) if it fails there
 - [ ] Hunt B23d's slow-run hang (B23d report §2.1: over an hour at ~5 % CPU, the dump lost through a `grep`; the
   fix half, the stack dump by default, is B13g's, merged `54deaa8`): run its 10 slow files a few times (the flag is
   now the default), then read `build/gate-slow.log` and `.1` after a hang (the test is the last `--verbosity=1` line
