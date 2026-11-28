@@ -87,8 +87,9 @@ For /pm (BACKLOG.md and README's Next up are not edited on this branch):
 - **README "Next up"**: B21a done (merged at /pm's merge); next B21b (B23e has merged, so its router is free) or
   B21c (either order, never alongside another bid-path task). The owner answered B21a's two asks (perf owed, merge
   now). The lead's B21c D1 (the top-up route under 020's rule) is the owner's, at B21c's plan.
-- **BACKLOG §3 (owed runs)**: add B21a's `make perf AB=main` (gateway, live; after B26a's `AB=cf43158` and B20a's
-  `AB=363ad2a`, the owner's word 28 Nov 2026) and its `make gate`; the K re-measure row re-tagged to B21a (with the
+- **BACKLOG §3 (owed runs)**: add B21a's `make perf AB=main` (gateway, live), in this order after B26a's
+  `AB=cf43158` and B20a's `AB=363ad2a`, in one quiet slot with `make dev` stopped, before the demo (the owner in
+  this session and /pm, 28 Nov 2026: owed), and its `make gate`; the K re-measure row re-tagged to B21a (with the
   lobby, before the pilot); the three new `timed_in_verify.py` margins under a loaded `make verify`.
 - **BACKLOG §4 "### B21"** (the lead's moves): the cached-snapshot row done (B21a); the 005 row and the pause row →
   "### B21b"; the 020 row, the `Config.bid` row and the `bid_labels` / `BidLabel` row → "### B21c"; the
