@@ -37,9 +37,10 @@ the try back: no registration, ledger entry, counters, outbox event or stored ke
    drop LIVE (it peeked just before the start); else `db_now_ms`. Open again under
    the lock: this check decides (O31: a join that lost to the close, or met 0:00, is `JOIN_CLOSED`).
 5. `limits.assert_can_play`: `EXCLUDED`, then `ON_BREAK`. **No lock on `user_limits`** (B04 decision 4).
-   Then (B20b) the tick: an account that hasn't acknowledged once (read unlocked before the drop lock, through
-   `users.interface.entry_fee_acknowledged`) and a join without the body → `ENTRY_FEE_ACK_REQUIRED`, a free
-   entry's too.
+   (B20b) The tick is checked before the drop lock: an account that hasn't acknowledged once (read unlocked,
+   `users.interface.entry_fee_acknowledged`; a set tick never changes) and a join without the body is sure to
+   fail, so it is answered there, as step 3's are: `assert_can_play` at the peek's clock (`EXCLUDED`,
+   `ON_BREAK` first), then `ENTRY_FEE_ACK_REQUIRED`, a free entry's too, never queueing on the drop row.
 6. `INSERT … ON CONFLICT DO NOTHING RETURNING registered_at`, with `registered_at` = the decision time (before
    the drop's `started_at` for a join before the start, before the deadline it beat for a live one). Not ticked:
    `users.interface.acknowledge_entry_fee(…, registered_at)` records it with this registration (the user's row

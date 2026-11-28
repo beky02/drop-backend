@@ -533,12 +533,13 @@ SELECT pg_advisory_xact_lock(<user, key>);    -- one key on two drops runs one a
 SELECT … FROM registrations WHERE drop_id=$d AND user_id=$u;  -- ACTIVE → 200 ALREADY_JOINED; REFUNDED → JOIN_CLOSED
 SELECT … , clock_timestamp() FROM drops WHERE id=$d;  -- no lock: paid entry, flag off → FLAG_OFF; closed → JOIN_CLOSED
 SELECT entry_fee_ack_at IS NOT NULL FROM users WHERE id=$u;  -- no lock (B20b): the account's tick, set once
+  -- not ticked, no {acknowledgeNonRefundable: true}: exclusion / break (unlocked) else ENTRY_FEE_ACK_REQUIRED
+  -- (free too), answered without the drop lock: a join sure to fail never queues on the drop row
 SELECT * FROM drops WHERE id=$d FOR SHARE;    -- before start_at: conflicts with the engine's FOR UPDATE at start
 SELECT * FROM drops WHERE id=$d FOR UPDATE;   -- from start_at on (B20a D1): queues in turn with bids, close, start
   -- the clock after the lock (FOR UPDATE: bid_now with the last bid, and the user's row FOR KEY SHARE NOWAIT)
   -- join_open(status, opens_at, deadline_at, now)                else JOIN_CLOSED (O31: lost to the close)
   -- user_limits exclusion / break                                else EXCLUDED / ON_BREAK
-  -- not ticked and no {acknowledgeNonRefundable: true}           → ENTRY_FEE_ACK_REQUIRED (B20b; free too)
 INSERT INTO registrations (drop_id, user_id, registered_at) VALUES ($d, $u, now)
   ON CONFLICT DO NOTHING RETURNING registered_at;   -- none → ALREADY_JOINED (200, return existing)
 IF not ticked:  -- B20b: with this registration, at its time; rolled back by any later refusal

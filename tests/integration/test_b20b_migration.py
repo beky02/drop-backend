@@ -91,6 +91,24 @@ async def test_other_user_updates_pass_the_guard(app_engine: AsyncEngine) -> Non
     assert tuple(row) == ("am", T0)
 
 
+async def test_the_guard_is_hardened(migrator_engine: AsyncEngine) -> None:
+    """As every guard since 0001 (`test_b19_migration::test_drop_code_is_hardened`): the migrator's, a fixed
+    search_path, not SECURITY DEFINER, and no role of the app may EXECUTE it (ledger-money NIT)."""
+    async with migrator_engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT p.proconfig, p.prosecdef, pg_get_userbyid(p.proowner), "
+                    "has_function_privilege('drop_app', p.oid, 'EXECUTE'), "
+                    "has_function_privilege('drop_readonly', p.oid, 'EXECUTE') "
+                    "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                    "WHERE n.nspname = 'public' AND p.proname = 'guard_entry_fee_ack'"
+                )
+            )
+        ).one()
+    assert tuple(row) == (["search_path=pg_catalog, pg_temp"], False, "drop_migrator", False, False)
+
+
 # ---------------------------------------------------------------- on the migration database
 async def _as_admin(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)

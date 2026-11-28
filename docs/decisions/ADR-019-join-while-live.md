@@ -120,7 +120,9 @@ Decision 4, and request 005's rest on the live socket. Contract 0.13.17.
 Decision 2's ENTRY_FEE_ACK_REQUIRED, ADR-003's amendment. Contract 0.13.18, migration 0018.
 - The order as built: replay, ALREADY_JOINED, FLAG_OFF, JOIN_CLOSED, EXCLUDED, ON_BREAK, **ENTRY_FEE_ACK_REQUIRED**,
   INSUFFICIENT_FUNDS, LIMIT_REACHED_*. Asked on any first join, a free entry's too (B20b plan D2).
-- The account's tick is read unlocked before the drop lock (a set tick never changes); it is written with the
+- The account's tick is read unlocked before the drop lock (a set tick never changes). A join without the
+  body from an un-ticked account is answered there (EXCLUDED, ON_BREAK, then the tick), never queueing on the
+  drop row, as the unlocked FLAG_OFF and JOIN_CLOSED are. The tick is written with the
   registration, under the drop lock, the user's row `FOR NO KEY UPDATE NOWAIT`: a held row (the user's own login,
   consent, preferences or rename) is a busy try, retried twice, then 503, as a busy wallet. Only a join that
   registers records it.

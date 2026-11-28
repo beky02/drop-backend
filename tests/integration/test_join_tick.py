@@ -347,6 +347,25 @@ async def test_a_busy_user_row_is_retried_then_503(rig: ApiRig, kind: str) -> No
     assert await _tick(rig, user.user_id) == await _registered_at(rig, drop, user.user_id)
 
 
+async def test_an_unticked_join_never_queues_on_a_held_drop(rig: ApiRig) -> None:
+    """Ledger-money review MINOR: sure to fail, an un-ticked join without the body is answered before the drop
+    lock, so it gets its 409 while a bid holds the live drop `FOR UPDATE`, and nothing ever waits for the
+    holder. No time bound: the probe looks for a lock wait until the join has answered."""
+    drop = await _drop(rig, "live")
+    (user,) = await _users(rig, balance_santim=5000)
+    async with rig.engine.connect() as holder:
+        await holder.begin()
+        await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        join = asyncio.create_task(_join(rig, user, drop))
+        while not join.done():
+            async with rig.engine.connect() as probe:
+                waits = "SELECT count(*) FROM pg_locks WHERE NOT granted"
+                assert (await probe.execute(text(waits))).scalar_one() == 0, "the join queued on the drop row"
+            await asyncio.sleep(0.005)
+        assert _code(join.result()) == (409, "ENTRY_FEE_ACK_REQUIRED")
+        await holder.rollback()
+
+
 # ------------------------------------------------------------------ D7: two first joins at once
 async def test_two_first_joins_at_once_tick_once(rig: ApiRig) -> None:
     """The same un-ticked user joins two free drops at once with the body (free: no wallet between them): both

@@ -25,7 +25,12 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
    burst of joins that are sure to fail (at 0:00, while paused) never queues on the drop row;
 1d. (B20b) the account's entry-fee tick, unlocked (`users.entry_fee_acknowledged`), still before the drop
    lock: a set tick never changes (0018's guard), so "ticked" is final; "not yet" can be stale by a concurrent
-   join of the same user to another drop that ticks it, and this join then asks for it once more;
+   join of the same user to another drop that ticks it, and this join then asks for it once more. Not ticked
+   and no `{acknowledgeNonRefundable: true}`: sure to fail, so it is answered here, as 1c's are, without the
+   drop lock (ledger-money review MINOR): `limits.assert_can_play` at the peek's clock (409 `EXCLUDED`, then
+   `ON_BREAK`: they come first), then 409 `ENTRY_FEE_ACK_REQUIRED`, a free entry's too (plan D2). The answer
+   is as of the peek: a drop closed or paused since gets the tick's 409, not `JOIN_CLOSED` (both write
+   nothing, and the ticked retry then meets the close);
 2. `drops.lock_for_registration`: **`FOR SHARE` before the start time, `FOR UPDATE` from it**
    (`core.schedule.join_exclusive`, B20a D1). A new `FOR SHARE` is granted ahead of a waiting `FOR UPDATE`, so
    share-locking live joins could keep the bids, the close and the start waiting for as long as they kept
@@ -39,9 +44,6 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
    nothing charged (O31);
 5. `limits.assert_can_play`: 409 `EXCLUDED`, then `ON_BREAK` + `breakUntil`. No lock on `user_limits`
    (B04 decision 4);
-5b. (B20b) not ticked (1d) and the join carries no `{acknowledgeNonRefundable: true}` → 409
-   `ENTRY_FEE_ACK_REQUIRED`, a free entry's too (plan D2): after the play checks, before the funds (ADR-019
-   §2);
 6. `INSERT … ON CONFLICT DO NOTHING RETURNING registered_at`; an existing row (a race with 1b) → as 1b;
 6b. (B20b) not ticked: record the tick with this registration, at its `registered_at`
    (`users.acknowledge_entry_fee`: the user's row `FOR NO KEY UPDATE NOWAIT`, once per account). It rolls back
@@ -219,6 +221,9 @@ async def _join_once(
     if not _is_open(peek.status, peek.registration_opens_at, peek.deadline_at, peek.now):
         raise _closed(peek.status, peek.registration_opens_at, peek.now)
     ticked = await entry_fee_acknowledged(conn, user_id)  # B20b: unlocked, before the drop lock (1d)
+    if not ticked and not acknowledge:  # sure to fail: never queues on the drop row (1d)
+        await assert_can_play(conn, user_id, peek.now)  # EXCLUDED / ON_BREAK come first (ADR-019 §2)
+        raise ProblemError(ErrorCode.ENTRY_FEE_ACK_REQUIRED, 409, ACK_REQUIRED)
     exclusive = join_exclusive(peek.status, to_ms(peek.start_at), to_ms(peek.now))
     drop = await lock_for_registration(conn, drop_id, exclusive=exclusive)
     # A join that peeked before the start time and got its share lock after the start committed holds a LIVE
@@ -229,8 +234,6 @@ async def _join_once(
     if not _is_open(drop.status, drop.registration_opens_at, drop.deadline_at, now):  # this one decides
         raise _closed(drop.status, drop.registration_opens_at, now)
     await assert_can_play(conn, user_id, now)
-    if not ticked and not acknowledge:  # B20b (5b): after the play checks, before the funds
-        raise ProblemError(ErrorCode.ENTRY_FEE_ACK_REQUIRED, 409, ACK_REQUIRED)
 
     registered_at = await repo.insert(conn, drop_id, user_id, now)
     if registered_at is None:  # defensive: 1b found none, and the gate keeps this user's other joins out

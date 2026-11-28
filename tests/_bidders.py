@@ -250,7 +250,7 @@ _SNAPSHOT_SQL: dict[str, str] = {
     "drops": "SELECT coalesce(sum(last_seq), 0) || ':' || coalesce(sum(version), 0) FROM drops",
     "sessions": "SELECT count(*) FROM auth_sessions",
     "refresh_used": "SELECT count(*) FROM refresh_tokens WHERE used_at IS NOT NULL",
-    "users": "SELECT count(*) FROM users",
+    "users": "SELECT count(*) || ':' || count(entry_fee_ack_at) FROM users",  # B20b: a stray tick shows
     "audit": "SELECT count(*) FROM audit_log",
 }
 
