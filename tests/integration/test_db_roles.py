@@ -30,6 +30,7 @@ ALL_TABLES = (
     "notifications", "notice_fanouts", "notification_cursor",  # B10 (0011)
     "daily_roots", "daily_root_drops", "support_cases",  # B11 (0012)
     "otp_numbers", "otp_sends", "signup_tokens",  # B16 (0014)
+    "inbox_notifications", "inbox_outbid_progress",  # B22a (0019)
 )  # fmt: skip
 BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, references or stored responses
     "payment_events", "topup_orders", "return_refunds", "settlement_items", "idempotency_keys",
@@ -41,6 +42,7 @@ BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, ref
 NOT_READ = (
     "idempotency_claims",  # B09d (0010): drop_readonly reads none of it
     "otp_numbers", "otp_sends", "signup_tokens",  # B16 (0014): hashes of secrets, a number
+    "inbox_notifications", "inbox_outbid_progress",  # B22a (0019): nothing drop_readonly runs needs them
 )  # fmt: skip
 
 
@@ -171,6 +173,8 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
     for t in ("otp_numbers", "signup_tokens"):  # B16 (0014): codes and tokens change, the sweep deletes
         assert app[t] == "DELETE,INSERT,SELECT,UPDATE", t
     assert app["otp_sends"] == "DELETE,INSERT,SELECT"  # B16: kept 24 h for the caps, never changed
+    for t in ("inbox_notifications", "inbox_outbid_progress"):  # B22a (0019): marks, OUTBID moves, the purge
+        assert app[t] == "DELETE,INSERT,SELECT,UPDATE", t
     assert set(app) == set(ALL_TABLES)
     assert all("TRUNCATE" not in p and "REFERENCES" not in p and "TRIGGER" not in p for p in app.values())
 

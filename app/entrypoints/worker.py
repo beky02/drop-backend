@@ -13,6 +13,10 @@ B11: `publish_daily_roots` every 5 minutes (and at startup): each past Addis day
 00:05 Addis the next day (plan D2). A published day never changes, so a run that overlaps another or repeats
 is harmless (an advisory lock, then the day's PRIMARY KEY).
 
+B22a: `inbox_outbid` every 5 s writes the inbox's OUTBID rows from the committed bids of running drops (a
+progress row per drop, SKIP LOCKED: an overlapping run skips a drop being read), and `purge_inbox` hourly
+deletes notices 90 days old. The result and cancel notices ride on `notifications_tick`'s event step.
+
 B18a: no free-token grant job any more (paid bids only, O36: the server never grants a token).
 
 B16: `purge_auth_secrets` every minute deletes the phone login's expired replay state, dead codes, idle
@@ -46,7 +50,7 @@ from app.adapters.telebirr import build_telebirr
 from app.modules.auth.interface import purge_expired_logins
 from app.modules.claims.interface import forfeit_expired, purge_contacts
 from app.modules.invariants.interface import check_all, report
-from app.modules.notifications.interface import NotifyConfig
+from app.modules.notifications.interface import NotifyConfig, outbid_pass, purge_inbox
 from app.modules.notifications.interface import fan_out as notify_fan_out
 from app.modules.notifications.interface import send as notify_send
 from app.modules.public_log.interface import publish_daily_roots as publish_roots
@@ -241,7 +245,25 @@ async def purge_auth_secrets(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> 
     return (await purge_expired_logins(ctx["jobs_engine"])).total
 
 
-NOTIFY_POOL = 4  # the tick runs one step at a time and never holds a connection while it sends
+async def inbox_outbid(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """B22a, every 5 s: the inbox's OUTBID rows from committed bids (plan D2, D7). Logs counts only."""
+    result = await outbid_pass(ctx["jobs_engine"])
+    if result.written or result.failed:
+        log.info("inbox_outbids", drops=result.drops, written=result.written, failed=result.failed)
+    return result.written
+
+
+async def purge_old_notices(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
+    """B22a, hourly: inbox notices 90 days old are deleted (plan D6). Logs counts only."""
+    result = await purge_inbox(ctx["jobs_engine"])
+    if result.notices or result.progress:
+        log.info("inbox_purged", notices=result.notices, progress=result.progress)
+    return result.notices
+
+
+# the tick (its cursor holder and one event transaction), the sender, the OUTBID pass (B22a) and two spares
+# for the minute jobs and the purges (B22a concurrency review NIT-3); nothing holds one while it sends
+NOTIFY_POOL = 6
 
 
 async def publish_daily_roots(ctx: dict[Any, Any], *args: Any, **kwargs: Any) -> int:
@@ -334,6 +356,8 @@ class WorkerSettings:
         purge_claim_contacts,
         publish_daily_roots,
         purge_auth_secrets,
+        inbox_outbid,
+        purge_old_notices,
     ]
     cron_jobs: ClassVar[list[Any]] = [
         cron(heartbeat, second={0}, run_at_startup=True),
@@ -361,6 +385,9 @@ class WorkerSettings:
             timeout=get_settings().notify_lease_s + 30,
             max_tries=1,
         ),
+        # B22a: progress rows and the seq guard make an overlapping or repeated run harmless
+        cron(inbox_outbid, second=set(range(3, 60, 5)), unique=True, timeout=60, max_tries=1),
+        cron(purge_old_notices, minute={50}, second={20}, unique=True, timeout=600, max_tries=1),
         cron(forfeit_expired_claims, second={30}, unique=True, timeout=120, max_tries=1),
         cron(purge_auth_secrets, second={40}, unique=True, timeout=60, max_tries=1),  # B16
         # 04:10 Africa/Addis_Ababa

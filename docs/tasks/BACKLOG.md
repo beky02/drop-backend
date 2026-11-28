@@ -154,7 +154,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   files 93 passed; 13 more slow files 199 of 201, both failures `test_migrations.py`'s list (9 passed on
   `a3d021d`); `make openapi` drift OK, `timing_scan` clean; merged `a0a77ab`; `make gate` and perf owed (§3).
   No BLOCKER or MAJOR open. Left: a key reused on `/me/consent` or `/me/preferences` during a live join
-  (pre-existing, §4 B21c); `isAdult`'s `Literal[True]` (pre-existing, §4 B22)
+  (pre-existing, §4 B21c); `isAdult`'s `Literal[True]` (pre-existing, §4 B22b)
 - [ ] **B21g** — reviews on `8ada418` (launched before main `a0a77ab` was merged in as `60570b2` during them; that
   merge touches no file they reviewed): concurrency-clock 0 BLOCKER, 0 MAJOR, 1 MINOR, 5 NIT; security-privacy 0, 0,
   2 MINOR, 4 NIT; ledger-money and contract-keeper not on the panel (plan: no money path, no contract). Fixes
@@ -162,6 +162,20 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   reviewer re-read the fixes. On `a1544d2`: `make check` 3,882 passed, the four slow files 57 passed, `timing_scan`
   exit 0; merged `9fd3bc7`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open. Left: concurrency NIT 5 (the
   §3 A/B), security N1 (§4 No task yet, the recheck by session id)
+- [ ] **B22a** — reviews on `8b0d060` (contract-keeper read `c88ec75`, with main `9fd3bc7` merged in):
+  security-privacy 0 BLOCKER, 0 MAJOR, 1 MINOR, 10 NIT; concurrency-clock 0, 0, 3 MINOR, 6 NIT; contract-keeper
+  0, 0, 2 MINOR, 8 NIT; ledger-money not on the panel (plan §9: no money moves; the cancel notice reads B10's
+  refund sum). Fixes: `313706b` (security M1, NITs 1, 4, 8 fixed, NIT 3 written up) and `ac053ad` (concurrency
+  MINOR 1–3 and NITs 1, 2, 3, 6 fixed, NITs 4, 5 written up; contract MINOR 1–2 and NITs 1, 2, 5–8 fixed, NITs 3, 4
+  written up). What the fixes changed in behaviour: the result and cancel rows go in in chunks of 500 and last in
+  B10's event transaction (MINOR-1, -2); a pass that races the close writes no OUTBID (NIT-2); the same `ids` in
+  another order count as one request on replay (contract NIT 6); a mark made after a clock step back skips rows
+  dated after the clock instead of answering 500 (contract NIT 7); `drop_readonly` has no grant on the inbox
+  (security NIT 1). No reviewer re-read the fixes. On `ac053ad`: `make check` 3,947 passed; 241 slow tests passed
+  (the inbox's files, the new `tests/concurrency/test_inbox_races.py` and six reached files), run on battery, so no
+  timing was judged; `make openapi` drift OK; merged `6cd6c49`; `make gate` owed (§3), no perf path. No
+  BLOCKER or MAJOR open. Left: security NIT 2 (§4 B12a), NIT 5 (accepted: one UUID in two letter cases is one id),
+  NIT 7 (§4 B12b), NITs 9 and 10 (§4 B22c; NIT 10 is pre-existing)
 
 ## 2. Waiting on someone outside this repo
 
@@ -305,6 +319,29 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   neither). Deploy: 0018, then the API; the synced mini-app may ship first (a 0.13.17 API ignores the body). No
   contract request answered. Told by /pm, 28 Nov 2026 — B20b report §7, CHANGELOG 0.13.18 — before its next
   real-backend smoke against `make dev` (an un-ticked account can't join until then)
+- [ ] drop-frontend syncs contract 0.13.19 (B22a, merged `6cd6c49`, after B20b's 0.13.18). The bell can use
+  the server (V9):
+  - `GET /me/notifications` is served: newest first, pages of 50, `unread=true`, `unreadCount`. The cursor
+    carries the filter, so pass it back with the same `unread`, or the answer is 422 `VALIDATION`.
+  - `POST /me/notifications/read` is served: exactly `{ids}` (1–100 unique) or `{all: true, upTo}`, with an
+    Idempotency-Key, answering 204. `all` must be a strict `true`. An `upTo` that is unknown, someone else's or
+    older than 90 days marks nothing and still answers 204.
+  - `Me.unreadNotifications` is required, so every `Me` fixture carries it.
+  - The server writes four types: OUTBID (one per drop, updated in place and unread again, only while the drop
+    runs; `{handle, nextFeeSantim}`, the fee null when no bids are left), PRIZE_WAITING, WINNER_ANNOUNCED (to the
+    other players only; `{handle}`) and DROP_CANCELLED (`{amountSantim}`; 0 for a free entry, so leave the amount
+    out). Nothing is written for NO_WINNER or for a funding-gate POSTPONED drop (that is B25).
+  - Notices land about 5 s after the event: keep the refetch on focus and every 60 s.
+  - Marks share the `/me/*` limit (30 a minute): send one `{all, upTo}` per view.
+  - Rows are kept 90 days.
+  - Marks table: the four inbox rows go; four `Notification.type` value rows come (DROP_STARTING B22c,
+    DROP_POSTPONED B25, CLAIM_UPDATE and DEMO_CREDIT B22b); the rest of B22's rows now read B22b.
+  - Request 023 is in the contract (0.13.19; their front matter still says `accepted`), then `synced` on their
+    side. Request 021 stays `accepted` (B22b).
+  - Deploy: 0019, then the API and the worker. The synced mini-app ships with the API or after it: a 0.13.18 API
+    answers 404 on the routes and has no `unreadNotifications`.
+  - Told by /pm, 29 Nov 2026 — B22a report §7, CHANGELOG 0.13.19 — before drop-frontend's bell (F32a) uses the
+  server (assumed)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -426,7 +463,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   — B17 report, joint plan §7 — before the demo (rule 5's replay exception: approved and applied by B16, `5e2e396`).
   B20b's two, the owner's: the PRD's Joining row sentence as proposed ("The first join asks once that entry fees
   aren't refunded"; the tick's own copy is drop-frontend's, O26–O30), and optionally rule 3's "the user's row only
-  NOWAIT under the drop (B20a, B20b)" — B20b report §7, plan §8 conflict 2 — before the demo (assumed)
+  NOWAIT under the drop (B20a, B20b)" — B20b report §7, plan §8 conflict 2 — before the demo (assumed). B22a's, the
+  owner's (optional): the PRD's notice table (Outbid as a push; Joined and Limit near in-app) against the
+  contract's eight `Notification.type` values. B22a followed the contract (plan §4 conflict 3, TDD v1.2 §0) —
+  before the demo (assumed)
 - [ ] B16 D1 (how a telebirr login links to a phone account) and D4 (the ETB 1,000 balance cap, and with it B16a's
   sign-up amount `SIGNUP_TEST_CREDIT_SANTIM`, ETB 1,000 = the cap by default): the owner's call — plan O11, P4, B16a
   report Follow-ups — after the demo (M2); D1 before telebirr login is built (phase 2)
@@ -529,8 +569,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `app/modules/invariants`
 - [ ] B20b (merged `a0a77ab`): `make gate` owed at the owner's word (27 Nov 2026; /pm, 28 Nov 2026). `make
   gate DRY=1` on `a3d021d`: 32 changed paths, 154 of 160 slow files, 2,543 of 2,564 slow tests (0018 on `users`,
-  B13d: every module naming it), 19 perf tests (the perf row below). One run covers B21d's row too: `make gate
-  DIFF=c6e974d..a0a77ab` (main before B21d's merge to B20b's), ~30+ min, AC power, `make dev` stopped, alone;
+  B13d: every module naming it), 19 perf tests (the perf row below). One run covers B21d's row too, and B21g's
+  and B22a's: `make gate DIFF=c6e974d..6cd6c49`, ~30+ min, AC power, `make dev` stopped, alone;
   B20b alone: `make gate DIFF=a0a77ab^1..a0a77ab`. The helpers tick their accounts by default
   (`consented_session`, `make_bidders`), so the other slow files should keep their joins' meaning; only this run
   shows it. Ran instead: `make check` 3,864 passed on `1aa1c80`; 93 + 201 slow tests (the three failures fixed in
@@ -543,10 +583,21 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   select; `test_gateway_live.py`, `test_gateway_feed.py`, `test_live_ticket_api.py` 45 passed, 1 failed (the engine
   race, §4 No task yet). Not run: `test_b08_responses_match_contract.py`, `tests/ingress/test_ingress.py`,
   `test_config_api.py`, `test_gateway_feed.py`, `test_gateway_live.py`, `test_live_ticket_api.py` (as the gate
-  runs them), `tests/meta/test_b13_gate.py`, `test_gates_catch_violations.py`. One run covers B21d's and B20b's gate
-  rows too: `make gate DIFF=c6e974d..9fd3bc7`; B21g alone: `make gate DIFF=9fd3bc7^1..9fd3bc7`. A replayed range
-  refuses its perf step, so the A/B below stays its own run, after this gate and never beside it — B21g report §3,
-  §8 — before the demo, as B20b's row
+  runs them), `tests/meta/test_b13_gate.py`, `test_gates_catch_violations.py`. One run covers B21d's, B20b's and
+  B22a's gate rows too: `make gate DIFF=c6e974d..6cd6c49`; B21g alone: `make gate DIFF=9fd3bc7^1..9fd3bc7`. A
+  replayed range refuses its perf step, so the A/B below stays its own run, after this gate and never beside it —
+  B21g report §3, §8 — before the demo, as B20b's row
+- [ ] B22a (merged `6cd6c49`): `make gate` owed at the owner's word (27 Nov 2026: only `make check`, the
+  migration test and the new test files ran). `make gate DRY=1` on `8b0d060`, before the review fixes and before
+  B21g was merged in: 34 changed paths, 144 of 163 slow files, 2,348 of 2,622 slow tests. The reach is wide
+  because most rigs call `/v1/me`, whose `MeOut` gained a field, and `app/modules/notifications` names 0019's
+  tables. The dry run printed "perf: no perf path changed". Ran instead: `make check` 3,947 passed on `ac053ad`;
+  slow batches of 172 (1 failure, fixed in `4d59503`), 138 and 241, all on battery. One run covers B21d's, B20b's
+  and B21g's gate rows too: `make gate DIFF=c6e974d..6cd6c49`. B22a alone: `make gate DIFF=6cd6c49^1..6cd6c49`.
+  Either takes about 30 min or more, on AC power, with `make dev` stopped and nothing else running, before the
+  B20b + B21g A/B and never beside B21c's runs. No perf row: the OUTBID pass reads `drops`, `bids` and
+  `registrations` without locks every 5 s beside a running drop. That this is harmless is reasoned, not measured
+  — B22a report §3, §5 — before the demo, as B20b's and B21g's rows
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -731,24 +782,33 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   in the `drop.paused` / `drop.resumed` audit data (B21f's "Consider") places resumes by position and closes this;
   make it a criterion or say why not — B21d report §7, B21d concurrency-clock note — B21f's plan gate
 
-### B22
+### B22b
 
 - [ ] Request 021 (drop-frontend, 28 Nov 2026; accepted by /pm under the owner's standing approval, option (a),
   additive): `MyDropRow.product` gains `image` (the main photo URL, as on `DropSummary.product`), so a row whose
   `imageSmall` is null falls back to it, as `imageSmall`'s description already says. Built with `GET /me/drops`, in
   B22b's contract patch — drop-frontend's `docs/contract-requests/021-my-drop-row-image.md` (their main)
-- [ ] Request 023 (drop-frontend F32a, 28 Nov 2026; accepted by /pm under the owner's standing approval, additive):
-  a DROP_CANCELLED notification carries that player's refunded amount: allow `Notification.params.amountSantim` on
-  DROP_CANCELLED too, described as the player's `DropResult.refundedSantim`, so the owner-approved inbox row "{product}
-  drop was cancelled · ETB {refund} is back in your balance" (money-copy `notifications.refund`) needs no extra request
-  per row. B22 writes the notice with the amount it already knows, and the contract change goes in B22's patch —
-  drop-frontend's `docs/contract-requests/023-cancelled-notice-refund.md` (branch `task/F32-inbox-claim`, f487b13)
 - [ ] `POST /me/consent`'s and `POST /auth/signup`'s `isAdult` are `Literal[True]` (`app/modules/users/schemas.py:20`,
   `app/modules/auth/schemas.py:69`), which takes `1` and `1.0` (they equal True in Python) where the contract says a
   wrong JSON type is 422. Move B20b's `AckTrue` (`app/modules/registrations/schemas.py:23`: a `StrictBool` that must
-  be true, schema `const: true`) to `app/shared/schemas.py` and use it in all three, with a test per route for `1`,
+  be true, schema `const: true`) to `app/shared/schemas.py` and use it in all three and in place of B22a's
+  `_StrictTrue` (`app/modules/notifications/schemas.py:33`, the read body's `all`), with a test per route for `1`,
   `1.0` and `"true"`; review: contract-keeper, security-privacy (the 18+ tick) — B20b's tests (pre-existing, left),
-  report §7 — B22 (it changes `users/schemas.py` for Me), or the next task that changes either schema
+  report §7 — B22b (its scope; it changes `users/schemas.py` for Me; a perf task: `registrations/schemas.py`), or
+  the next task that changes either schema first
+
+### B22c
+
+- [ ] The inbox's OUTBID, written every 5 s while a drop runs, reaches a player on a break or excluded, as the
+  T−15 reminder would. Apply the reminders' break and exclusion check to OUTBID, and to DROP_STARTING, when the
+  row is written. This doesn't matter while `SAFER_PLAY_ENABLED` is off (O20) — B22a security-privacy NIT 9
+  (left), report §4 — B22c's plan gate (the same check, read from `app/modules/limits`), or with safer play's
+  return (P5) if B22c leaves it
+- [ ] B10's RESULT_LOST SMS names the winner by their current handle (`app/modules/notifications/service.py`,
+  `_result`, near `:342`). `DropResult.winnerHandle` and B22a's WINNER_ANNOUNCED use the winning bid's handle.
+  The two differ only if the winner renames in the seconds before the worker reads. Use the winning bid's
+  handle, as `inbox.result_rows` does — B22a security-privacy NIT 10 (pre-existing, left), plan D8 — optional:
+  B22c (it changes the reminders in the same file), or the next task that changes `_result`
 
 ### B23b
 
@@ -794,6 +854,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   amendment (open for B25's gate, B17a D3) — at B25's gate
 - [ ] A postponed drop stays SCHEDULED and open to joins; the old POSTPONED status still answers JOIN_CLOSED — B20a
   plan §5 conflict 6 — B25's plan
+- [ ] The DROP_POSTPONED inbox row, written on `drop.postponed` by B25's postpone (the entry is kept). It goes
+  to each ACTIVE registrant with `params {startAt, previousStartAt}`, through B22a's writer
+  (`app/modules/notifications/inbox.py`): in the event's transaction and in `INSERT_CHUNK` chunks, as
+  `result_rows` / `cancel_rows` do. 0019's CHECKs already take the type and both keys, so the row needs no
+  migration. `Notification.type DROP_POSTPONED`'s `x-unimplemented-values` mark goes. Until then a funding-gate
+  POSTPONED drop (refunded and ended) gets no inbox row; its SMS still goes (CHANGELOG 0.13.19) — B22a plan §2,
+  D3; B22a contract-keeper MINOR 2, report §7.3 — B25's contract patch
 
 ### B26b
 
@@ -832,6 +899,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `infra/README.md`'s `live_session_check_failed` alert line describes the recheck only: say that
   `check="connect"` refuses sockets (1013) and `check="recheck"` closes none — B21g security-privacy N2, report §7
   — B12a, or the next task that changes `infra/README.md` if that comes first
+- [ ] Expired inbox rows (past 90 days) wait up to an hour for `purge_old_notices` (hourly, in batches of
+  1000). Reads already hide them and nothing returns them. Add the inbox purge to B12a's purge metrics (rows
+  deleted, the oldest row's age), with an alert if a backlog builds — B22a security-privacy NIT 2 (left),
+  report §4 — B12a's purges, before the pilot (assumed)
 
 ### B12b
 
@@ -866,6 +937,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] The unused per-IP ticket limit since tickets need a session: `rate_limit_ticket_ip_count` / `_window_s`
   (`app/shared/config.py`), `Limits.ticket_ip` (`app/shared/ratelimit.py`) and their unit test line, removed —
   B21a report §8 — B12b's rate-limit work, or the next task that changes `ratelimit.py` or the config's rate limits
+- [ ] The API's database role can write the inbox. The API and the worker share `drop_app`, so the API is also
+  granted the inbox's INSERT, the OUTBID upsert and the purge's DELETE. Only the fixed statements and 0019's
+  guards hold it back (a DELETE only past 90 days, read marks forward only). The fix is a worker role (INSERT,
+  UPDATE, DELETE) apart from the API's role (SELECT and the read-mark UPDATE). That is role separation for
+  every table the worker writes, not the inbox alone — B22a security-privacy NIT 7 (left), report §4 — B12b's
+  hardening, the owner's call, before the pilot (assumed)
 
 ### B12c
 

@@ -24,26 +24,23 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 28 Nov 2026, main `9fd3bc7` (contract 0.13.18, migration head 0018; B22a takes 0019 / 0.13.19, so the next
-contract after it is 0.13.20, the next migration 0020). M1 left: B16b (the sender ID). M2: B21c, B20c (B26b with
-V14). M3: B22 → B25; B23b, B23c.
+Updated 29 Nov 2026, main `6cd6c49` (contract 0.13.19, migration head 0019; B21c takes 0.13.20, the next migration
+is 0020). M1 left: B16b (the sender ID). M2: B21c, B20c (B26b with V14). M3: B22b, B22c, B25 (V14); B23b, B23c.
 
-- **In flight:** B22a (B22 part a) — the inbox (0019, 0.13.19; not a perf task), own worktree, report drafted.
-  [B21g](B21g/report.md) merged `9fd3bc7` (the batched connect-time session checks; gate and perf owed).
-- **Next:** [B21c](B21c/spec.md) part 1 — the bid decision ceiling (503 + `Retry-After`, nothing stored), its two
-  `x-pending` gone, `bid_labels` removed (M, ~1.5–2 h + gates). M2's critical path (V5); no file shared with B22a.
-- **Then:** [B21f](B21f/spec.md) — the time floor (a `drops` migration, 0020 after B22a; perf);
-  [B20c](B20c/spec.md) — safer play off, the production guard (perf); [B23b](B23b/spec.md); the join burst (your option).
-- **Alongside, own session:** none — B22a is the second session; B21f, B20c, B23b and the join burst are perf tasks,
-  one at a time after B21c; B21c's contract patch after B22a's 0.13.19 is 0.13.20 (the second to merge renumbers).
-- **Your asks:** restart `make dev` (0018; 0019 after B22a); one quiet slot: `make gate DIFF=c6e974d..9fd3bc7`, then
-  `make perf AB=788b43c` (B20b + B21g), then B21c's `AB=main`; PRD's tick sentence; join-burst option; KYC (a)/(b);
-  `.env` URL; B27b's DB.
-- **Owed before launch:** §3 — demo: B21d/B20b/B21g's gate, B20b + B21g's perf, rule 11's and the PRD's wording,
-  B21a/B20a's margins, B27/B27b's `make dev`; staging: deploys, 0017; pilot: B18's A/B, B21a's knee, previews, KYC;
-  launch: B12.
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.18 (0.13.18 first, told 28 Nov 2026: un-ticked accounts
-  can't join before it; 0.13.15, 0.13.17 with V5); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
+- **In flight:** [B21c](B21c/spec.md) part 1 — the bid decision ceiling (perf, 0.13.20), its own worktree.
+  [B22a](B22a/report.md) merged `6cd6c49` (the inbox; 0019, 0.13.19; gate owed, no perf path).
+- **Next:** [B22c](B22c/spec.md) — the T−15 reminder, the DROP_STARTING inbox row, no reminder on a break or an
+  exclusion (M, ~1.5–2 h + gates). The free slot beside B21c: no perf path, no code file shared; 0.13.21.
+- **Then:** [B21f](B21f/spec.md) — the time floor (0020 on `drops`, perf), after B21c; [B20c](B20c/spec.md) — the
+  production guard (perf); [B22b](B22b/spec.md) — Me, My drops, request 021 (perf); [B23b](B23b/spec.md).
+- **Alongside, own session:** none — B21c and B22c take the two slots; B21f, B20c and B22b are perf tasks, one at
+  a time after B21c.
+- **Your asks:** restart `make dev` (0019; the worker's inbox jobs); one quiet slot: `make gate DIFF=c6e974d..6cd6c49`,
+  then `make perf AB=788b43c`, then B21c's `AB=main`; B22c's gate: the 1-minute push; PRD wording; join burst; KYC; `.env`.
+- **Owed before launch:** §3 — demo: B21d/B20b/B21g/B22a's gate, B20b + B21g's perf, rule 11's and the PRD's wording,
+  B21a/B20a's margins, B27/B27b's `make dev`; staging: deploys, 0017; pilot: B18's A/B, B21a's knee, KYC; launch: B12.
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.19 (0.13.18 first: un-ticked accounts can't join; 0.13.15,
+  0.13.17 with V5; 0.13.19, told 29 Nov 2026: the bell, 023); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
 
 ## Parked
 
@@ -58,6 +55,7 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
 - [B19](B19/spec.md) — superseded: split into B19a (merged d337806) and B19b, the owner, 27 Nov 2026.
 - [B20](B20/spec.md) — superseded: split into B20a (merged 87f2b41), B20b and B20c, the owner, 28 Nov 2026.
 - [B21](B21/spec.md) — superseded: split into B21a (merged 4bf5bab), B21b and B21c, the owner, 28 Nov 2026.
+- [B22](B22/spec.md) — superseded: split into B22a (merged 6cd6c49), B22b and B22c, the owner, 29 Nov 2026.
 - [B23](B23/spec.md) — superseded: split into B23a (merged b35ab73) and B23b–B23e, the owner, 28 Nov 2026.
 - [B26](B26/spec.md) — superseded: split into B26a (merged f6b45b0) and B26b, the owner, 28 Nov 2026.
 - The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3).

@@ -13,10 +13,12 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
 
 | Route | Gate | What |
 |---|---|---|
-| `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` (`freeTokens` is always 0 since B18a) + `entryFeeAcknowledged` (B20b), in one REPEATABLE READ snapshot |
+| `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` (`freeTokens` is always 0 since B18a) + `entryFeeAcknowledged` (B20b) + `unreadNotifications` (B22a), in one REPEATABLE READ snapshot |
 | `POST /me/consent` | session | `version` must equal `CONSENT_VERSION` (else 422). Writes `consent_version`/`consent_at`. Audited once per version. 204 |
 | `PATCH /me/preferences` | consent | Subset update (strict types, no nulls, ≥ 1 field). `showMaskedPhone` changes are audited (TDD §8.2 "consent logged") |
 | `PATCH /me/handle` | consent | B16e, the rename (`rename.py`, below): O13's rule, once per 30 days, never while in a LIVE or PAUSED drop → 200 `{handle, handleChangeableAt}`. Audited `user.handle_changed` (the new and the old handle) |
+| `GET /me/notifications` | session | B22a, the inbox (`notifications.interface.page`): the caller's notices of the last 90 days, newest first, pages of 50, `unread=true`, `unreadCount`, in one REPEATABLE READ snapshot |
+| `POST /me/notifications/read` | consent | B22a: `{ids}` or `{all: true, upTo}` (`notifications.interface.mark_read`); the `/me/*` write limit, then `lock_key` → replay → mark → store the 204. No audit |
 
 Writes run in one tx: lock the `users` row (`FOR NO KEY UPDATE`, so join/bid inserts that reference the user are never blocked) → Idempotency-Key replay → change → store the response → audit last.
 
@@ -129,3 +131,7 @@ while it waits for the audit lock, a rename) raises `AckRowBusyError`, and the j
 earliest join's:** when two first joins of one user race, the one that commits its tick first sets it, so the
 tick can be later than the other's `registered_at` (both registrations are ticked joins; no invariant may assume
 "tick ≤ every registration since 0018").
+
+**B22a:** `Me.unreadNotifications` is `notifications.interface.unread_count` in `/me`'s snapshot. The inbox's two
+routes live in this router with the other `/me/*` routes (a new router would change `api.py`, the HTTP stack);
+their logic, SQL and bodies are `modules/notifications`' (`inbox.py`, `inbox_repo.py`, `schemas.py`).

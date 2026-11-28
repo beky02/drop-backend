@@ -1,7 +1,7 @@
 # B25 — Admin postpone, no funding gate
 
 **Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
-**Depends on:** B19a, B22
+**Depends on:** B19a, B22a (the inbox writer, for DROP_POSTPONED; B22 was split, 28 Nov 2026)
 **Read first:** `docs/v2-joint-plan.md` §3.1 O6, §5 (B25), Appendix A3, A5, A8; `app/modules/lifecycle`, the engine's funding
 gate, `app/modules/notifications`, ADR-003, ADR-012, ADR-013 (B17a adds postpone), ADR-020 (B17a)
 
