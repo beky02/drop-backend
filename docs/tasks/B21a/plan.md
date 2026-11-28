@@ -9,8 +9,8 @@ timing** (B21a on backend `main` before drop-frontend's V5: a breaking contract 
 Branch `task/B21a` from main `d589157` (contract 0.13.13, migration head 0016), in its own worktree, alongside
 **B23e** (the share page, its own worktree). Shared with B23e: `contracts/openapi.yaml` and
 `contracts/ws-events.schema.json` (different sections), the CHANGELOG head and
-`tests/contract/test_b17_v2_contract.py` (B23e told before it is edited). B23e takes 0.13.14 and merges first;
-this task's CHANGELOG entry is "0.13.x (B21a)" until then, 0.13.15 after (main merged in). Files left to B23e:
+`tests/contract/test_b17_v2_contract.py` (B23e told before it is edited). B23e took 0.13.14 and merged first
+(`2a0e1bf`); this task's CHANGELOG entry was "0.13.x (B21a)" until then, and is 0.13.15 since main was merged in. Files left to B23e:
 `app/modules/public_log/router.py`, `app/shared/config.py`, `app/modules/drops/interface.py`, the nginx
 templates, `tests/ingress/`.
 
