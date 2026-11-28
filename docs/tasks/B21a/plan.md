@@ -199,6 +199,10 @@ lands on both mains together (the spec, ADR-019). `phase.kind` in the lobby is B
 - **No member read on the start transition or a feed resync** for lobby and waiting subscriptions (§1.4, §1.5).
 
 ## 8. Owner asks (at the end, before /pm merges)
+**Answered by the owner, 28 Nov 2026 (this session), both the recommended answer:** the perf runs **owed** (B26a's,
+B20a's and B21a's `make perf AB=…` in BACKLOG §3, run together before M2's phone demo), and **merge now** (B21a
+on backend `main` before V5, "lands together" read as "deploy together"; drop-frontend told at the merge).
+
 1. **The perf runs:** B26a's `make perf AB=cf43158` and B20a's `AB=363ad2a` are owed before this task's
    `make perf AB=main` (gateway, live). Run the three now (on AC power, alone on the machine, ~15–20 min each,
    with the owner's `make dev` stopped), or owe them in BACKLOG §3 with B26a's and B20a's? Recommended: owe them,
