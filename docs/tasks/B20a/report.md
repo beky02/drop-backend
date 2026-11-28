@@ -122,9 +122,9 @@ All three on `8c9dd12` (before the fixes): **0 BLOCKER, 0 MAJOR**.
 **BACKLOG §1, add:**
 - [ ] **B20a** — reviews on `8c9dd12`: concurrency-clock 0 BLOCKER, 0 MAJOR, 5 MINOR, 4 NIT; ledger-money 0, 0,
   3 MINOR, 1 NIT; contract-keeper 0, 0, 4 MINOR, 3 NIT; security-privacy not run (no auth or personal-data change;
-  the new log line carries a drop id and ms). Fixed in `<fix sha>` (concurrency MINORs 1–3, NITs 6–9; money MINORs
+  the new log line carries a drop id and ms). Fixed in `9f9cacf` (concurrency MINORs 1–3, NITs 6–9; money MINORs
   1–2, NIT 1; all of contract-keeper's); no reviewer re-read it. `make check` and the changed slow files green on
-  `<fix sha>`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open. Left: concurrency MINORs 4–5 (§3), money
+  `9f9cacf`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open. Left: concurrency MINORs 4–5 (§3), money
   MINOR 3 (§4 B09f)
 - In the B26a row: "(1 MAJOR on B20's design: §4 B20)" → "(… answered by B20a's D1)".
 
