@@ -71,8 +71,8 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   final code; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: security MINOR 2's index (B12c), MINOR 3's
   span and Sentry half (B12a), NIT 3's `_AWARD` half (B23c); money MINOR 1's repo-wide half (§4, no task yet)
 - [ ] **B26a** — reviews on `abc2b3d`: contract-keeper 0 BLOCKER, 1 MAJOR, 3 MINOR, 8 NIT; concurrency-clock 0, 0
-  MAJOR in B26a's diff (1 MAJOR on B20's design: §4 B20), 6 MINOR, 3 NIT; ledger-money and security-privacy not run
-  (no money, auth or personal data path changed). Fixes: contract-keeper's MAJOR, MINORs and NITs in `c73eab4` (the
+  MAJOR in B26a's diff (1 MAJOR on B20's design, answered by B20a's D1), 6 MINOR, 3 NIT; ledger-money and
+  security-privacy not run (no money, auth or personal data path changed). Fixes: contract-keeper's MAJOR, MINORs and NITs in `c73eab4` (the
   CHANGELOG's sync / `b35ab73` rule, `contracts/README.md`'s hash-case phases, row counts, the B26b `x-pending` for
   the caps); concurrency-clock MINORs 1, 2, 4 in `29a567b`, MINORs 3, 5 and NIT 1 in `486945e`. No reviewer re-read
   the fixes. On `486945e`: `make check` 3,394 passed; `make golden` clean; contract drift OK; `tests/contract -m
@@ -87,6 +87,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   owed (§3). No BLOCKER or MAJOR open. Left: money NIT 3 (look-alikes read only in a whole code; documented), NIT 4
   (`productName` read live: §4, the admin product route row); contract NITs `app/modules/bids/README.md:86` (§4 B21)
   and "any 5-character Crockford string reads as a drop code" (kept: `GET /drops/by-code` reads it so)
+- [ ] **B20a** — reviews on `8c9dd12`: concurrency-clock 0 BLOCKER, 0 MAJOR, 5 MINOR, 4 NIT; ledger-money 0, 0,
+  3 MINOR, 1 NIT; contract-keeper 0, 0, 4 MINOR, 3 NIT; security-privacy not run (no auth or personal-data change;
+  the new log line carries a drop id and ms). Fixed in `9f9cacf` (concurrency MINORs 1–3, NITs 6–9; money MINORs
+  1–2, NIT 1; all of contract-keeper's); no reviewer re-read it. `make check` and the changed slow files green on
+  `9f9cacf`, `make check` 3,481 passed on the merged tree; merged `87f2b41`; `make gate` and perf owed (§3). No
+  BLOCKER or MAJOR open. Left: concurrency MINORs 4–5 (§3), money MINOR 3 (§4 B09f)
 
 ## 2. Waiting on someone outside this repo
 
@@ -171,6 +177,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   422s. Filter only against a 0.13.12 server (deploy: server first). F34's `q` question is answered as built (its PM
   was told the matching and the mock notes by B24's session, 28 Nov 2026). Told by /pm, 28 Nov 2026 — B24 report
   §7, CHANGELOG 0.13.12 (contract-keeper MAJOR 1) — before V10's Transactions screen reads the fields
+- [ ] drop-frontend syncs contract 0.13.13 (B20a, merged `87f2b41`; B23e's share page takes 0.13.14): the marks table
+  loses `joinOpen`, the three `maxBids` and four pending marks (B20b's and B20c's stay); mocks: `joinOpen` on every
+  `DropSummary`, `maxBids` on `MyDropState`, `snapshot` and `you`; the join mock open while LIVE before
+  `deadlineAt`, FLAG_OFF first, ALREADY_JOINED before any 409, the live 503 with `Retry-After`, WS `registered`
+  while LIVE; admin: `registeredCount` can grow while LIVE. Told by /pm, 28 Nov 2026 — B20a report §7, CHANGELOG
+  0.13.13 — with F14, before it ships (019, V4)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -235,7 +247,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B21: the capacity knee (B12 scenario K) re-measured with lobby connections, if B21 doesn't run it — B21
   spec, plan §8 — before the pilot (the plan names no point; B12's own K is owed before launch)
 - [ ] Safer play decided again (limits, breaks, self-exclusion, reality check: `SAFER_PLAY_ENABLED`, request
-  015) — plan O20, P5, ADR-021 Decision 5 (B20's guard refuses the paid flags in production while it is off).
+  015) — plan O20, P5, ADR-021 Decision 5 (B20c's guard refuses the paid flags in production while it is off).
   Before it is turned on, the reality check (O19, request 015) and the safer-play `/config` keys (a contract patch)
   are built, else turning it on lifts the guard with no reality check; turning it off again once people played with
   it on is the owner's call, running breaks and self-exclusions then unhonoured (ADR-021 Decision 6, B17a D4) —
@@ -272,10 +284,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `app/shared/redaction.py` (one alternation, `|q`, in `_QUERY_SECRET`, which `app/shared/logging.py` runs on every
   request's log line) falls inside that A/B when it runs on main after B23a's merge, so it needs no run of its own
   (the gate's perf rule reads changed files, not what a perf path imports). No slowdown expected; not measured
-- [ ] B16d, B19a, B27, B16e, B19b, B23a, B26a and B24: `make gate`, **owed at the owner's word** ("We will make any
-  make runs, let move to other processes", relayed by /pm, 27 Nov 2026): all eight merge without it. One run on `main`
-  covers them: `make gate DIFF=12a1bd2..172945e` (main before B16d's merge to B24's merge `172945e`; B26a's and B24's
-  gates fall inside it, and B20a's if it merges before the run; B26a's perf is B26a's row below). B26a's branch alone:
+- [ ] B16d, B19a, B27, B16e, B19b, B23a, B26a, B24 and B20a: `make gate`, **owed at the owner's word** ("We will make
+  any make runs, let move to other processes", relayed by /pm, 27 Nov 2026; for B20a, 27 and 28 Nov 2026): all nine
+  merge without it. One run on `main` covers them: `make gate DIFF=12a1bd2..87f2b41` (main before B16d's merge to
+  B20a's merge `87f2b41`; B26a's, B24's and B20a's gates fall inside it; B26a's and B20a's perf are their rows
+  below). B26a's branch alone:
   113 of 146 slow files, 1,875 of 2,314 slow tests (`make gate DRY=1`): `make gate DIFF=cf43158..f6b45b0` if run on
   its own. B27's `docker-compose.yml` is a fallback file, so the
   range selects every slow test (B19a's branch alone: 2,025 of 2,181; B16d's: 1,732 of 2,163 through the users routes
@@ -283,9 +296,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   gate DIFF=820bbeb..9ec9ae5` if run on its own; B23a's branch alone: 79 of 147 slow files, 1,238 of 2,331 slow tests
   (`make gate DRY=1` on `7f3ab96`, base `ebcdb1c`): `make gate DIFF=ebcdb1c..b35ab73` if run on its own; B24's branch
   alone: 16 changed paths, 95 of 150 slow files, 1,387 of 2,365 slow tests (`make gate DRY=1` on `5c0c476`, base
-  `abe303e`): `make gate DIFF=abe303e..172945e` if run on its own), ~30+ min on AC
+  `abe303e`): `make gate DIFF=abe303e..172945e` if run on its own; B20a's branch alone: 142 slow files and 19 perf
+  tests (`make gate DRY=1`): `make gate DIFF=363ad2a..87f2b41` if run on its own), ~30+ min on AC
   power, alone on the machine (assumed: from `823d7aa` the same run covers B16's gate half above too, its selection
-  being inside every slow test). A replayed range runs no perf (`tools/gate.py`): B19a's perf is the row below; B16d,
+  being inside every slow test). A replayed range runs no perf (`tools/gate.py`): B19a's, B26a's and B20a's perf are
+  their rows below; B16d,
   B27, B16e, B19b, B23a and B24 need none (no perf path, no migration; B23a: `public_log`, `redaction.py`, the
   ingress, "perf: no perf path changed", none of B13b MAJOR 3's bid-transaction files; B24: `app/modules/wallet`'s
   ledger read, `app/core/ledger_labels.py` and the contract tests' `check()`, "perf: no perf path changed"; B13b MAJOR
@@ -300,8 +315,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `c8d5e98`); B26a's 11 slow files on
   `c8695f6`: 290 passed (2 clean-up failures fixed, the file re-run, 7 passed); after the review fixes
   `test_b26_migration` + `test_migrations` 18 passed on `486945e`; the other nine not re-run (only 0016, its test and
-  the property test changed); `make check` 3,394 passed on `486945e` — B16d, B19a, B27, B16e, B19b, B23a, B26a and
-  B24 reports — before the demo at the latest (assumed, as B16's; the reports name no point)
+  the property test changed); `make check` 3,394 passed on `486945e`; B20a's criteria files (`test_join_live.py`,
+  `test_join_api.py`, `test_join_concurrency.py`, `test_join_live_races.py`), 18 more slow files it reaches most and
+  the B05/B06/B08/B19a/B24 contract files (report §2) green before and after the review fixes, `make check` 3,481
+  passed on the merged tree — B16d, B19a, B27, B16e, B19b, B23a, B26a, B24 and B20a reports — before the demo at
+  the latest (assumed, as B16's; the reports name no point)
 - [ ] B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -315,6 +333,15 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `f6b45b0`); quote `test_bid_tx_p95_under_5ms_at_200_per_s` and `test_bid_http_p95_reported`; expected neutral
   or slightly better (one CHECK and one `min` fewer), not measured — B26a report §4 — before B23b starts (its spec
   waits for B26a's gates) and before B20a's own A/B; the demo at the latest
+- [ ] B20a: `make perf AB=363ad2a` (main before its merge `87f2b41`), owed at the owner's word (27 and 28 Nov 2026):
+  after B26a's `AB=cf43158`, never at the same time; the 19 perf tests, ~15–20 min, AC power, nothing else running.
+  Quote `test_bid_tx_p95_under_5ms_at_200_per_s`, `test_bid_http_p95_reported`, `test_join_wallet_wait.py` and the
+  first number for `test_bid_p99_under_a_join_burst` (no main side; it goes into ADR-012's amendment) —
+  concurrency-clock MINOR 5, B20a report §4 — before B21's own A/B, before the demo at the latest
+- [ ] B20a, B13a: re-measure `timed_in_verify.py`'s `test_joins_racing_the_start_land_before_it_or_live` (bound
+  500 ms; its 33 ms seen predates B20a; 42–72 ms alone after it, 818 ms under load ~50, report §2):
+  `DROP_MEASURE_DEADLINES=1` at the owed full `make verify` (B18's row), then `python -m tools.timing_scan
+  --measured` — concurrency-clock MINOR 4 — with that verify, before the demo
 - [ ] B27: `make dev` (`tools/dev.sh`) by hand with `TELEBIRR_PRIVATE_KEY_PATH=` in `.env` (criterion 1's last
   clause: the preflight it runs was checked, the script itself not), the owner, once, on their own `.env` — B27
   report "Gates not run" — before drop-frontend's real-backend e2e relies on it (assumed; the report names no point)
@@ -398,28 +425,19 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `table_owners` reads "on <table>" in a string that isn't SQL (the old :128 kind) as SQL, so prose makes
   its file an owner; over-reach only — B13f report Follow-ups — the table rule's SQL reading
 
-### B20
+### B20b
 
-- [ ] 019: join while live (the phase kinds are B26b's; B26a gave the clock and Last call) — plan Appendix B
-- [ ] **Live joins under `FOR SHARE` can starve bids, the closer and the start:** Postgres grants a new `FOR SHARE`
-  ahead of a waiting `FOR UPDATE`, so a join burst holds the drop row and a 0:10 Last-call bid ends TOO_LATE or 503.
-  Option (a) live joins `FOR UPDATE`; (b) bids `FOR NO KEY UPDATE`, joins `FOR KEY SHARE` (closer, start, pause keep
-  `FOR UPDATE`); either rewords CLAUDE.md rule 3 ("join: FOR SHARE") and ADR-019, the owner's call. Also `_PEEK`
-  refuses LIVE-past-deadline and PAUSED joins before any lock, and a B20 perf case (a join burst against bid p99 in
-  a 10 s phase); B20's Scope line "drop FOR SHARE" changes with it; the start half may apply to today's pre-start
-  joins too (not checked) — B26a concurrency-clock MAJOR (on `abc2b3d`, not B26a's diff), report §3 — B20's plan
-  gate, an owner D
+- [ ] Migration 0017, or the next free number: whichever of B20b and B23d merges first takes it (### B23d) — B20a
+  report §7 — at B20b's scope
+
+### B20c
+
 - [ ] The safer-play guard, **production only** (the owner, 25 Nov 2026): production refuses `PAID_BIDDING_ENABLED`
   / `TOPUP_ENABLED` while safer play is off; staging keeps the paid flags on with demo money. It must hold a
   property: in production (fail closed: a deployment not known to be dev, test or staging), a process whose setting
   is off takes no entry fee, bid or top-up, whatever the flag rows say and whichever changed first; a check at
-  startup alone or at the flag switch alone doesn't hold it (B20's spec allows either); tests for both orders — B17
-  plan D4, ADR-021 Decision 4, B17a security-privacy, plan §5 conflict 13
-- [ ] WS `snapshot.maxBids` and `you.maxBids` (marked B20), and `registered` sent after a late join while LIVE —
-  B17 contract-keeper — in B20's spec
-- [ ] The registrations README: B16e's rename re-read assumes every ACTIVE registration is an INSERT (written in the
-  users README; a late join or B25's postpone must keep it true, or tell the rename) — B16e concurrency-clock NIT 7,
-  report §7 — B20 (join while live), or B25 if it is first
+  startup alone or at the flag switch alone doesn't hold it (B20c's plan picks the mechanism); tests for both orders
+  — B17 plan D4, ADR-021 Decision 4, B17a security-privacy, plan §5 conflict 13
 
 ### B21
 
@@ -437,7 +455,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   ledger's page statement reads the bid itself, and no test calls them. Remove them, their two exports in
   `app/modules/bids/interface.py` and the B09 line in `app/modules/bids/README.md:86` ("for wallet history
   labels"). `drops.product_names` keeps its claims caller — B24 report Follow-ups 2, B24 contract-keeper NIT (left)
-  — the next task that changes `app/modules/bids` after B24's merge (B21; `task/B20a` was cut before `172945e`)
+  — the next task that changes `app/modules/bids` (B21; B20a's merge `87f2b41` left them)
 
 ### B23b
 
@@ -460,7 +478,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   the phone) — B17 security-privacy
 - [ ] B23d needs a migration: 0011's update guard refuses any `recipient_name` change ("this prize claim column
   never changes") and the column is `NOT NULL`; the editable name and `confirmedAt` need a new migration, on head
-  0016; 0017 goes to whichever of B23d and B20's tick merges first (never edit 0011) — the lead, at B23a's close —
+  0016; 0017 goes to whichever of B23d and B20b merges first (never edit 0011) — the lead, at B23a's close —
   at B23d's scope
 
 ### B23e
@@ -487,6 +505,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   a refund window after N days? Does cancel's creator rule (D29) apply to postpone? With neither, two admins can
   postpone a drop again and again while its entry fees stay held — B18 security-privacy (on `63ecf55`), ADR-013's
   amendment (open for B25's gate, B17a D3) — at B25's gate
+- [ ] A postponed drop stays SCHEDULED and open to joins; the old POSTPONED status still answers JOIN_CLOSED — B20a
+  plan §5 conflict 6 — B25's plan
 
 ### B26b
 
@@ -494,6 +514,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `resetS`, the `RESET_BELOW_30S` rename and the 422s naming the safety stop; all in patches together with V14
   (moved from B25's lockstep row) — B18 report Follow-ups, B17 contract-keeper, B26a contract-keeper NIT — B26b's
   spec Scope
+- [ ] 019, rest: the phase kinds a live join relies on — CHANGELOG 0.13.13 "019, part", B20a report §7 — B26b's
+  Scope
 
 ### B12a
 
@@ -556,15 +578,25 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   drop now close only from LAST (60:00), not from FINAL (45:00). Dormant while `TOPUP_ENABLED` is off. The owner's
   call (PRD §7.2): close by kind FINAL / LAST (kinds stored from B26b), or keep "the last phase" — B26a
   concurrency-clock MINOR 6 — at B09f's scope, before `TOPUP_ENABLED`
+- [ ] `topups._assert_not_final_phase` blocks only users already in a final-phase drop; since B20a a non-member can
+  top up in a final phase, join live and bid. Inert while `TOPUP_ENABLED` is off. The owner's call, with the
+  `in_final_phase` row above (PRD §7.2) — B20a ledger-money MINOR 3, report §6 — at B09f's scope, before
+  `TOPUP_ENABLED`
 
 ### No task yet
 
 - [ ] The tests read the developer's `.env`: `Settings` has `env_file=".env"` (`app/shared/config.py:106`) and
   `tests/conftest.py` only `setdefault`s four variables (its line 17, "Tests never read the developer's .env", doesn't
   hold), so a line B27's validator refuses (`TELEBIRR_PRIVATE_KEY_PATH=` / `TELEBIRR_PUBLIC_KEY_PATH=`, set but empty)
-  turns `make check` red in the main checkout (worktrees have no `.env`). Build `Settings` with `_env_file=None` under
+  turns `make check` red in the main checkout (worktrees have no `.env`). The owner deleted those two lines on 28 Nov
+  2026, so the main checkout's `make check` runs again; the cause stays. Build `Settings` with `_env_file=None` under
   pytest (or no `env_file` when `DROP_ENV=test`), with a test that a broken `.env` in the working directory changes
   nothing — B27 follow-up (/pm, 27 Nov 2026) — the next task that changes `tests/conftest.py` or `Settings`' loading
+- [ ] `tests/unit/live/test_hub.py::test_a_cached_snapshot_expires` is timing-sensitive under load: it failed once
+  in the main checkout's `make check` (3,457 passed) at load ~50 while three runs shared the laptop, and passed alone
+  three times (/pm, 28 Nov 2026). List it in `tests/meta/timed_in_verify.py` with its bound and the worst seen, or
+  make it clock-free (an injected clock) — B20a's close — the next task that changes `app/modules/live/hub.py` or
+  its tests (B21)
 - [ ] 014: the top-up's final status (`mayStillBePaid`) — plan Appendix B — phase 2, with telebirr top-ups
 - [ ] 015: the reality-check flag — plan Appendix B — waits with safer play (P5, §3); the shape agreed in topic 4
   is kept for then
@@ -590,10 +622,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
 - [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
   skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
-- [ ] Five specs' Gates still say `make verify` (B16b, B20, B21, B22, B25; B16a's, B19's, B23's and B26's read as
-  `make gate`; B19b's, B23a–e's, B24's, B26a's and B26b's specs say it): read as `make gate` (B13b; the full verify
-  at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's scope. B20a's close edits
-  this row too: rebase the count when it is applied
+- [ ] Four specs' Gates still say `make verify` (B16b, B21, B22, B25; B16a's, B19's, B20's, B23's and B26's read as
+  `make gate`; B19b's, B20a–c's, B23a–e's, B24's, B26a's and B26b's specs say it): read as `make gate` (B13b; the
+  full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's scope
 - [ ] An admin product route, if the owner wants products made from the console: drop-frontend's answer (27 Nov
   2026) is not before its F11 scope (V14, after F36), as a contract request then; with it a CDN host allowlist for
   the image URLs (B19a security NIT 2), and ask whether the console wants `code` on `AdminDropRow` (contract-keeper

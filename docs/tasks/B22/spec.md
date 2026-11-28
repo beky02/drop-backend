@@ -1,7 +1,7 @@
 # B22 — Me, My drops and the notifications inbox
 
 **Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
-**Depends on:** B19a, B20
+**Depends on:** B19a, B20a, B20b
 **Read first:** `docs/v2-joint-plan.md` §5 (B22), Appendix A8; `app/modules/notifications` (B10), `app/modules/users`,
 `app/modules/preferences`, CLAUDE.md rule 11
 

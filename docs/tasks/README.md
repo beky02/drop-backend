@@ -24,24 +24,23 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 28 Nov 2026, main `172945e` (contract 0.13.12, migration head 0016). M1 left: B16b (the sender ID).
-M2: B20a → B21 (B26b with V14). M3: B22 → B25; B23b–e.
+Updated 28 Nov 2026, main `87f2b41` (contract 0.13.13, migration head 0016). M1 left: B16b (the sender ID).
+M2: B21 (B21a first), B20b, B20c (B26b with V14). M3: B22 → B25; B23b–e.
 
-- **In flight:** B20a — join while live, at its slow tests, own worktree (D1 = (a), the owner, 28 Nov 2026; no
-  migration; contract 0.13.13 at its merge; perf and gate owed at your word); splits B20 into B20a–c.
-- **Next:** [B23e](B23e/spec.md) — the share page `/d/{code}`: OG HTML, a 302 to the app, its ingress route, the
-  share `url`, `shareHost`'s `x-pending` (M, ~2 h + gates, assumed). Your order's first part beside B20a; 0.13.14.
-- **Then:** [B21](B21/spec.md) once B20a merges (M2's path); B20b (the tick, 0017 on `users`) and B20c (safer play,
-  the guard) after B20a; [B23b](B23b/spec.md) after B26a's perf; [B23d](B23d/spec.md), [B23c](B23c/spec.md).
-- **Alongside, own session:** none (B20a and B23e are the two sessions; they share only `openapi.yaml`, CHANGELOG
-  and `test_b17_v2_contract.py`: B20a takes 0.13.13, B23e 0.13.14; gates one after the other).
-- **Your asks:** merge `task/B20a` once its report is in; Parked lines for B23 and B26 (split, like B19's; B20's at
-  B20a's merge); B26a's `make perf AB=cf43158` on AC power (B23b and B20a's A/B wait); `.env`'s two empty lines, if there.
-- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..172945e`, B16's, B16/B16c/B16a/B18a/B19a/
-  B26a perf, a full `make verify`, rule 11; staging: B19a's and B26a's deploys; pilot: B18 A/B, B21 knee; launch:
-  handles; B12.
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.11 (0.13.11 with F37) and 0.13.12 (told 28 Nov 2026;
-  its `DEMO-7K2Q9A` fixture fails the pattern); V14 → B26b, B25; AfroMessage sender ID → B16b; 021 → B22.
+- **In flight:** B23e — the share page, own worktree (`task/B23e`, implementing; contract 0.13.14, no migration).
+- **Next:** [B21](B21/spec.md) part a (B21a, main checkout) — players-only room: session tickets, `sub` → room or
+  `lobby`/`lobby.tick` (M, ~2 h + gates, assumed; perf). M2's path; the bid log's refusal waits for B23e.
+- **Then:** B21b (bid log refused to non-players, `paused` 005) after B23e; [B20b](B20b/spec.md) (0018, perf);
+  [B20c](B20c/spec.md); B21c (the ceiling, 020); [B23b](B23b/spec.md) after B26a's perf; [B23c](B23c/spec.md).
+- **Alongside, own session:** [B23d](B23d/spec.md) — the claim's typed name, a worktree: 0017 on `prize_claims`, no
+  perf path; shares only the contract chain (0.13.15/16 in merge order) with B21a and B23e.
+- **Your asks:** Parked lines for B20, B23 and B26 (split, like B19's); B26a's `make perf AB=cf43158` then B20a's
+  `AB=363ad2a`, AC power, alone, between gates (B21a's own A/B and B23b wait).
+- **Owed before launch:** BACKLOG §3 — demo: `make gate DIFF=12a1bd2..87f2b41`, B16's, B16/B16c/B16a/B18a/B19a/
+  B26a/B20a perf, a full `make verify` (B20a's re-measure with it), rule 11; staging: B19a's and B26a's deploys;
+  pilot: B18 A/B, B21 knee; launch: handles; B12.
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.13 (0.13.11 with F37, 0.13.13 with F14, told 28 Nov
+  2026); V5 → B21's deploy; V14 → B26b, B25; AfroMessage sender ID → B16b; 021 → B22; 022 → B23c.
 
 ## Parked
 
