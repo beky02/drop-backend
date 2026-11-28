@@ -24,23 +24,23 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 28 Nov 2026, main `788b43c` (contract 0.13.17, migration head 0017; B20b takes 0018 and 0.13.18, B21f
-0019). M1 left: B16b (the sender ID). M2: B21c, B20b, B20c (B26b with V14). M3: B22 → B25; B23b, B23c.
+Updated 28 Nov 2026, main `a0a77ab` (contract 0.13.18, migration head 0018; the next task to merge one takes 0019
+/ 0.13.19). M1 left: B16b (the sender ID). M2: B21c, B20c (B26b with V14). M3: B22 → B25; B23b, B23c.
 
-- **In flight:** [B20b](B20b/spec.md) — its slow tests, own worktree (0018, 0.13.18, perf path).
-  [B21d](B21d/report.md) merged `788b43c` (the invariant across a pause; gate owed).
-- **Next:** B21g, beside B20b — batch the gateway's per-socket session checks, the 20× connect storm (M, ~1.5 h +
-  gates; spec to write). Only `app/modules/live`: no shared file, contract or migration; its slow tests after B20b's.
-- **Then:** [B21c](B21c/spec.md) part 1 — the bid decision ceiling, after B20b's merge (blocks M2's V5);
-  [B21f](B21f/spec.md) — the time floor (0019); [B20c](B20c/spec.md); the join-burst fix (pilot, your option first).
-- **Alongside, own session:** none — B21c, B21f, B20c and the join burst reach the bid or join path (perf, one at a
-  time), and B21c's and B20c's contract bumps follow B20b's 0.13.18.
-- **Your asks:** yes to B21g; the join-burst option (a live-join cap, a shorter hold, a lower guard); after B20b, one
-  quiet slot: `make gate DIFF=c6e974d..main`, `make perf AB=788b43c`; KYC copy (a)/(b); `.env`'s share URL; B27b's DB.
-- **Owed before launch:** §3 — demo: B21d's gate, rule 11's copy, B21a/B20a's timed margins, B27/B27b's `make dev`;
-  staging: B19a/B23e/B26a deploys, 0017's order; pilot: B18's A/B, B21a's knee, previews, KYC copy; launch: handles, B12.
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.17 (0.13.15 and 0.13.17 with V5; request 005 in-contract);
-  V5 → B21's deploy; V14 → B26b, B25; AfroMessage sender ID → B16b; 021 → B22; 022 → B23c.
+- **In flight:** B21g — the gateway's batched session checks, own worktree, its slow tests (`app/modules/live`, perf).
+  [B20b](B20b/report.md) merged `a0a77ab` (the entry-fee tick; 0018, 0.13.18; gate and perf owed).
+- **Next:** [B22](B22/spec.md) part a (B22a, proposed split) — the inbox: list, read, unread count, OUTBID / winner /
+  cancel notices with 023's refund (M, ~2 h + gates). Beside B21g: no shared file, no perf path (assumed); gates after.
+- **Then:** [B21c](B21c/spec.md) part 1 — the bid decision ceiling, after B21g's merge (M2's V5; perf);
+  [B21f](B21f/spec.md) — the time floor (next migration, perf); [B20c](B20c/spec.md); the join burst (your option).
+- **Alongside, own session:** none — B22a is the second session; B21c, B21f, B20c, B23b and the join burst are perf
+  tasks (one at a time); B22a and B21c both bump the contract: the second to merge renumbers.
+- **Your asks:** restart `make dev` (0018); after B21g, one quiet slot: `make gate DIFF=c6e974d..a0a77ab`, then one
+  `make perf AB=788b43c` (B20b + B21g); PRD's tick sentence; join-burst option; KYC (a)/(b); `.env` URL; B27b's DB.
+- **Owed before launch:** §3 — demo: B21d/B20b's gate, B20b's perf, rule 11's and the PRD's wording, B21a/B20a's
+  margins, B27/B27b's `make dev`; staging: deploys, 0017; pilot: B18's A/B, B21a's knee, previews, KYC; launch: B12.
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.18 (0.13.18 first, told 28 Nov 2026: un-ticked accounts
+  can't join before it; 0.13.15, 0.13.17 with V5); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
 
 ## Parked
 

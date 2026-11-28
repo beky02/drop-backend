@@ -142,6 +142,19 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `test_b23a_winners_api.py` 85 passed; the criterion 1 test fails on main's `service.py` (`['bid_hash_chain']`);
   merged `788b43c`; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: NIT 3 (pre-B21b data and a step back:
   plan §1.5, no code), NIT 4 (§4 B12c), the time-placement limit (§4 B21f)
+- [ ] **B20b** — reviews on `0bef157` (concurrency-clock read with `cd16ff5`): ledger-money 0 BLOCKER, 0 MAJOR, 1
+  MINOR, 4 NIT; contract-keeper 0, 2 MAJOR, 2 MINOR, 6 NIT; concurrency-clock 0, 0, 2 MINOR, 7 NIT;
+  security-privacy not run (one boolean, never logged: plan §7). Fixes `cd16ff5` (ledger-money's, concurrency
+  MINOR 2), `63c3327` (contract-keeper's, concurrency NIT 1), `b5a7aec` (concurrency-clock's): every finding fixed,
+  concurrency NIT 6 being the NIT 8 row closed below. Ledger-money's MINOR changed behaviour: an un-ticked join
+  without the body is answered before the drop lock, never queued behind a held drop. No reviewer re-read the
+  fixes. The tests then found `Literal[True]` taking `1` and `1.0` (`a3323c8`: a strict boolean that must be
+  true), the NOWAIT test's `lock_timeout` unlisted (`9c1a542`, B13a) and `test_migrations.py`'s column list
+  (`a3d021d`). On `1aa1c80` (main `788b43c` merged in): `make check` 3,864 passed; the five new and changed slow
+  files 93 passed; 13 more slow files 199 of 201, both failures `test_migrations.py`'s list (9 passed on
+  `a3d021d`); `make openapi` drift OK, `timing_scan` clean; merged `a0a77ab`; `make gate` and perf owed (§3).
+  No BLOCKER or MAJOR open. Left: a key reused on `/me/consent` or `/me/preferences` during a live join
+  (pre-existing, §4 B21c); `isAdult`'s `Literal[True]` (pre-existing, §4 B22)
 
 ## 2. Waiting on someone outside this repo
 
@@ -273,6 +286,18 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   in-contract (0.13.17; their front matter says so, 28 Nov 2026), then `synced` on their side. Deploy: the API, then
   the gateways; V5 is served only once the gateways run 0.13.17. Told by /pm, 28 Nov 2026 — B21b report §6,
   CHANGELOG 0.13.17 — with V5, before B21's deploy
+- [ ] drop-frontend syncs contract 0.13.18 (B20b, merged `a0a77ab`, after B21b's 0.13.17): the generated marks
+  table loses the three B20b rows (`POST /drops/{dropId}/registrations body`, `ErrorCode.ENTRY_FEE_ACK_REQUIRED`,
+  `Me.entryFeeAcknowledged`), so live mode sends `{acknowledgeNonRefundable: true}` (`sendsAck`). Until then a
+  0.13.18 server answers every un-ticked account's join 409 `ENTRY_FEE_ACK_REQUIRED`, free entries too, and the
+  tick can't be sent: every account from before it and every new sign-up (only the accounts `make seed` / `make
+  seed-drop` registered are ticked), against `make dev` from the merge on. `Me.entryFeeAcknowledged` is required.
+  The body is exact (`{}`, `false`, `null`, another field → 422 after the session, before a 404) and not part of
+  the Idempotency-Key's request; a busy account row is a 503 + `Retry-After` before the start too. Its mock
+  differs twice: its replay fingerprints the body, and it answers 404 before the body's 422 (the server does
+  neither). Deploy: 0018, then the API; the synced mini-app may ship first (a 0.13.17 API ignores the body). No
+  contract request answered. Told by /pm, 28 Nov 2026 — B20b report §7, CHANGELOG 0.13.18 — before its next
+  real-backend smoke against `make dev` (an un-ticked account can't join until then)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -357,7 +382,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   mode); B16's 0014 (`users`) is the first: `make gate DRY=1` selected ~1,854 of 1,899 slow tests and every perf
   test, not run (the B16 row below) — B13d report Follow-ups 2 — accepted for B19a's 0015 (`drops`, `products`)
   at its plan gate (27 Nov 2026, "Yes, run it"), the run then deferred (B19a's row below); the owner's again at
-  the next migration on a core table. B26a's 0016 (`drops`): every perf test, owed (the B26a perf row)
+  the next migration on a core table. B26a's 0016 (`drops`): every perf test, owed (the B26a perf row); B20b's 0018
+  (`users`): every perf test, owed (the B20b perf row)
 - [ ] B13b: the owner's calls on the perf trigger's minors (report "Reviews", Follow-ups 1): the reconcile's files
   (MINOR 7) and the outbox relay (MINOR 8) as perf paths; changed perf tests and perf helpers run (MINOR 6); a
   cross-session lock in `build/` for verify, gate, perf, load and chaos (Q3); optionally, perf's walk cut at
@@ -390,7 +416,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` go on in production — ADR-018 Decision 8 (B17 D4: written down, not
   enforced; no code stops it, so it rests with whoever switches the flags, the migrator, ADR-009) — before real money
 - [ ] CLAUDE.md's wording, the owner's to approve: rule 11's copy "Verified · number hidden" (drop-frontend's rule 9)
-  — B17 report, joint plan §7 — before the demo (rule 5's replay exception: approved and applied by B16, `5e2e396`)
+  — B17 report, joint plan §7 — before the demo (rule 5's replay exception: approved and applied by B16, `5e2e396`).
+  B20b's two, the owner's: the PRD's Joining row sentence as proposed ("The first join asks once that entry fees
+  aren't refunded"; the tick's own copy is drop-frontend's, O26–O30), and optionally rule 3's "the user's row only
+  NOWAIT under the drop (B20a, B20b)" — B20b report §7, plan §8 conflict 2 — before the demo (assumed)
 - [ ] B16 D1 (how a telebirr login links to a phone account) and D4 (the ETB 1,000 balance cap, and with it B16a's
   sign-up amount `SIGNUP_TEST_CREDIT_SANTIM`, ETB 1,000 = the cap by default): the owner's call — plan O11, P4, B16a
   report Follow-ups — after the demo (M2); D1 before telebirr login is built (phase 2)
@@ -491,6 +520,15 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   selection is wide: every slow test that imports it. An earlier `make check` (3,858 on `c4f8d9c`, ~21:18–21:20)
   overlapped the owed-run block — the block's row already names it — before the next gate that selects
   `app/modules/invariants`
+- [ ] B20b (merged `a0a77ab`): `make gate` owed at the owner's word (27 Nov 2026; /pm, 28 Nov 2026). `make
+  gate DRY=1` on `a3d021d`: 32 changed paths, 154 of 160 slow files, 2,543 of 2,564 slow tests (0018 on `users`,
+  B13d: every module naming it), 19 perf tests (the perf row below). One run covers B21d's row too: `make gate
+  DIFF=c6e974d..a0a77ab` (main before B21d's merge to B20b's), ~30+ min, AC power, `make dev` stopped, alone;
+  B20b alone: `make gate DIFF=a0a77ab^1..a0a77ab`. The helpers tick their accounts by default
+  (`consented_session`, `make_bidders`), so the other slow files should keep their joins' meaning; only this run
+  shows it. Ran instead: `make check` 3,864 passed on `1aa1c80`; 93 + 201 slow tests (the three failures fixed in
+  `a3323c8` and `a3d021d`) — B20b report §3, §5 — before the demo at the latest (assumed, as B21d's; the report
+  names no point)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -523,6 +561,17 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   wallet-wait and join-wait tests, `test_b09d_flood.py`, `test_b09b_reconcile.py`'s two). No slowdown expected (the
   bid transaction is unchanged; a pause reads one more indexed row; the allow-list has two more names), not measured
   — B21b report §5 — before the demo
+- [ ] B20b: `make perf AB=a0a77ab^1` (main before its merge: `app/modules/registrations` is a bid-path perf
+  path, and 0018 is on `users`, a bid-transaction table, B13d: every perf test), owed at the owner's word (27 Nov
+  2026; /pm, 28 Nov 2026: while `make dev` serves drop-frontend). Planned (/pm, 28 Nov 2026): one `make perf
+  AB=788b43c` on main after B21g's merge, covering B20b's and B21g's perf (`788b43c..a0a77ab^1` is board commits
+  only), if the owner says yes; else this row stays owed. The 19 perf tests, ~15–20 min, AC power, `make dev`
+  stopped, after the gate row above and never beside B21g's or B21c's runs. Quote
+  `test_bid_tx_p95_under_5ms_at_200_per_s`, `test_bid_http_p95_reported`, `test_join_wallet_wait.py` and
+  `test_bid_p99_under_a_join_burst` (p99 2,636 ms against its 1,000 ms on its first run: §4 No task yet).
+  Expected: a ticked join (every perf test's) adds one unlocked primary-key read of `users` before the drop lock
+  and nothing under it; the tick's write runs once per account; not measured — B20b report §5 — before the demo
+  (assumed, as B20a's)
 - [ ] B21a, B13a: the three new `timed_in_verify.py` entries' margins, measured alone only (the tightest 4.6x),
   under a loaded `make verify`: `DROP_MEASURE_DEADLINES=1`, then `python -m tools.timing_scan --measured` — B21a
   report §3, §5 — with the owed full `make verify` (B18's row), before the demo
@@ -619,12 +668,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `table_owners` reads "on <table>" in a string that isn't SQL (the old :128 kind) as SQL, so prose makes
   its file an owner; over-reach only — B13f report Follow-ups — the table rule's SQL reading
 
-### B20b
-
-- [ ] Migration 0018 on head 0017 (B23d merged `4a08492`, 28 Nov 2026): its branch starts from main at or after
-  `4a08492`; `B20b/spec.md` line 15 still says "Migration 0017"; if another migration merges first (B23c's awards
-  one), B20b takes the next number — B20a report §7, B23d's close — at B20b's scope
-
 ### B20c
 
 - [ ] The safer-play guard, **production only** (the owner, 25 Nov 2026): production refuses `PAID_BIDDING_ENABLED`
@@ -643,6 +686,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `app/modules/bids/interface.py` and the B09 line in `app/modules/bids/README.md:86` ("for wallet history
   labels"). `drops.product_names` keeps its claims caller — B24 report Follow-ups 2, B24 contract-keeper NIT (left)
   — the next task that changes `app/modules/bids` (B21c; B20a's and B21a's merges left them)
+- [ ] A ticked live join's `store()` (its Idempotency-Key row, under the drop lock) can wait up to the 2 s
+  `lock_timeout` when the client reuses the join's key on a concurrent `POST /me/consent` or `/me/preferences`:
+  those write the key under `lock_user` (`app/modules/users/router.py:78`, `:108`), not `lock_key`
+  (`app/shared/idempotency.py:98`), then wait for the audit lock, so the drop's bids queue behind the join. Take
+  `lock_key` first there, as the join does before any row lock (`registrations/service.py:211`) — B20b
+  concurrency-clock (pre-existing since B20a's live join, left), report §4 — part 2 (020, B21e: the
+  in-progress rule for a repeated key on every keyed route)
 
 ### B21f
 
@@ -667,6 +717,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   drop was cancelled · ETB {refund} is back in your balance" (money-copy `notifications.refund`) needs no extra request
   per row. B22 writes the notice with the amount it already knows, and the contract change goes in B22's patch —
   drop-frontend's `docs/contract-requests/023-cancelled-notice-refund.md` (branch `task/F32-inbox-claim`, f487b13)
+- [ ] `POST /me/consent`'s and `POST /auth/signup`'s `isAdult` are `Literal[True]` (`app/modules/users/schemas.py:20`,
+  `app/modules/auth/schemas.py:69`), which takes `1` and `1.0` (they equal True in Python) where the contract says a
+  wrong JSON type is 422. Move B20b's `AckTrue` (`app/modules/registrations/schemas.py:23`: a `StrictBool` that must
+  be true, schema `const: true`) to `app/shared/schemas.py` and use it in all three, with a test per route for `1`,
+  `1.0` and `"true"`; review: contract-keeper, security-privacy (the 18+ tick) — B20b's tests (pre-existing, left),
+  report §7 — B22 (it changes `users/schemas.py` for Me), or the next task that changes either schema
 
 ### B23b
 
@@ -829,8 +885,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   burst queues the bids behind it. Options, the lead's to scope with the owner: a cap on live joins in flight per
   drop (the rest 503 + `Retry-After`), a shorter join hold (the entry fee's spend after the drop lock is let go is
   not possible: rule 3), or a lower guard for a burst that large. Not at the demo's scale (dozens of joins) —
-  B20a report §4, the 28 Nov block (§3) — before the pilot; after B20b's merge (both change
-  `app/modules/registrations/service.py`'s join), the owner's option first
+  B20a report §4, the 28 Nov block (§3) — before the pilot, the owner's option first (B20b, merged `a0a77ab`, changed
+  the same join: a ticked join reads `users` once before the drop lock; B20b's perf row, §3, measures the burst on
+  top of it)
 - [ ] The tests read the developer's `.env`: `Settings` has `env_file=".env"` (`app/shared/config.py:106`) and
   `tests/conftest.py` only `setdefault`s four variables (its line 17, "Tests never read the developer's .env", doesn't
   hold), so a line B27's validator refuses (`TELEBIRR_PRIVATE_KEY_PATH=` / `TELEBIRR_PUBLIC_KEY_PATH=`, set but empty)
@@ -888,10 +945,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `SupportDesk` (`app/modules/admin/support_router.py`) is shared by the support cases and the revoke, so
   widening one widens the other (`test_roles` would catch it); a 404 on the revoke logs nothing — B16d
   security-privacy NIT 10 — with V14's admin console and its audit review
-- [ ] 0014 runs `LOCK TABLE auth_sessions, users IN ACCESS EXCLUSIVE MODE`, commented "the authenticated reads'
-  order": the reverse of the revoke's (and the telebirr login's) `users` → `auth_sessions`, so a migration
-  copying it could deadlock with a revoke in flight. 0014 is applied (never edited): the next migration on `users`
-  or `auth_sessions` locks in the revoke's order and says why — B16d concurrency-clock NIT 8 — that migration's task
 - [ ] The rename reads every drop not ended, twice (`drops.interface.not_ended`): a read of the user's own
   registrations through the interfaces would scale better — B16e security-privacy N4, report §7 — if drops grow
   (the next task that changes `app/modules/users/rename.py`)
