@@ -111,28 +111,26 @@ on top, and the shared `make gate` range ends at that later merge.
 
 **BACKLOG §2:** nothing (no contract change, no outside wait).
 
-**BACKLOG §3, the combined `make gate` row:**
-- "… B23d, B21b and B13g: `make gate`" → "… B23d, B21b, B13g and B21d: `make gate`"
-- "for B23d, B21b and B13g, 28 Nov 2026): all thirteen" → "for B23d, B21b, B13g and B21d, 28 Nov 2026): all fourteen"
-- "`make gate DIFF=12a1bd2..54deaa8` (main before B16d's merge to B13g's merge `54deaa8`;" → "`make gate
-  DIFF=12a1bd2..<B21d merge>` (main before B16d's merge to B21d's merge `<B21d merge>`;"
-- "B21b's (`d9f4161`) and B13g's gates fall inside it" → "B21b's (`d9f4161`), B13g's (`54deaa8`) and B21d's gates fall
-  inside it"
-- Before the ")" that follows "`make gate DIFF=d9f4161..54deaa8` if run on its own", add: "; B21d's branch alone: <n>
-  changed paths, not counted (`make gate DRY=1` not run: the owner's block), expected "perf: no perf path changed":
-  `make gate DIFF=<B21d merge>^1..<B21d merge>` if run on its own"
-- Before "B19b's perf base, were one asked for", add: "B21d none either: `app/modules/invariants`, tests and docs, no
-  migration, expected "perf: no perf path changed" (not run), none of B13b MAJOR 3's bid-transaction files; "
-- In "Ran instead", after "`make check` 3,844 on `fcd3f87` (its tests 55 passed there)", add: "; B21d's `make check`
-  3,858 passed on `c4f8d9c` (~21:18–21:20, inside the owner's block, B21a's `make verify` from ~21:04: a timing failure
-  in that log from those minutes is suspect, not a regression), then on `<final>` `make check` <to fill>,
-  `test_b15_clock_step.py` + `test_invariants.py` <to fill> passed, and the criterion 1 test red on main's
-  `service.py`"
-- "… B23d, B21b and B13g reports" → "… B23d, B21b, B13g and B21d reports"
+**BACKLOG §3** (main at `c6e974d`: the owed-run block ticked the combined `make gate` row; B21d merges after it, so
+it gets a row of its own). Append after the combined row:
+- [ ] B21d (merged `<B21d merge>`): `make gate` owed at the owner's word (27 Nov 2026: no `make gate` / `make perf` /
+  `make verify` for now). Expected "perf: no perf path changed" (`app/modules/invariants`, tests and docs, no
+  migration, none of B13b MAJOR 3's bid-transaction files); not counted (`make gate DRY=1` not run). `make gate
+  DIFF=<B21d merge>^1..<B21d merge>`, or inside the next combined range. Ran instead, on `<final>`: `make check` <to
+  fill>; `test_b15_clock_step.py` + `test_invariants.py` + `test_b23a_winners_api.py` <to fill>; the criterion 1 test
+  red on main's `service.py`. An earlier `make check` (3,858 on `c4f8d9c`, ~21:18–21:20) overlapped the owed-run
+  block — the block's row already names it — before the next gate that selects `app/modules/invariants`
+
+In the owed-run block's row, "**One real failure**: `test_b23a_winners_api.py::test_winners_are_capped` (§4 No task
+yet)" → "**One real failure**: `test_b23a_winners_api.py::test_winners_are_capped` (fixed in B21d, `<B21d merge>`)";
+and in the combined row's bold head, "one real failure, `test_winners_are_capped` (§4)" → "one real failure,
+`test_winners_are_capped` (fixed in B21d, `<B21d merge>`)".
 
 No perf row: no perf path changed. No load or chaos row.
 
 **BACKLOG §4:**
+- `### No task yet`: delete the row "`tests/integration/test_b23a_winners_api.py::test_winners_are_capped` fails on
+  `main` since B21b's merge …" (fixed in B21d: a SCHEDULED drop's public log).
 - `### B21d`: delete the heading and its three rows. Row 1 is done (this task); rows 2 and 3 move to B21f.
 - Add `### B21f` after `### B21c`:
   - [ ] A clock step back after a resume: a bid or a pause takes B15's floor (the last bid, or `started_at`), which a
@@ -183,8 +181,9 @@ No perf row: no perf path changed. No load or chaos row.
     - **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.17 (0.13.15 and 0.13.17 with V5; 0.13.17 told 28 Nov
       2026; request 005 in-contract); V5 → B21's deploy; V14 → B26b, B25; AfroMessage sender ID → B16b; 021 → B22; 022 → B23c.
 
-The README's "Your asks" and "Owed" lines are the lead's as of this close; the owner's owed-run block running now
-(B21a's `make verify` and perf A/B) may settle some of them before the merge: /pm reconciles.
+The README's "Your asks" and "Owed" lines are the lead's, written before the owed-run block ended. Main's
+`c6e974d` then settled the owed perf A/Bs and the shared `make gate` range, and added two §4 No task yet findings (the
+join-burst guard, the connect cost). /pm reconciles those lines with `c6e974d` when it applies this section.
 
 **The lead's NEXT:** B21c part 1 · M (~2 h + gates, perf) · the owner's order and M2's critical path, after B20b's
 merge. **THEN:** B21f (0019, perf), then B20c or B21c part 2 (B21e). **Alongside:** none.
@@ -208,9 +207,10 @@ merge. **THEN:** B21f (0019, perf), then B20c or B21c part 2 (B21e). **Alongside
 - **A step back right after a resume** (plan §1.6) and **the cancel's raw clock** → §4 B21f (criteria 1 and 2), moved
   from §4 B21d.
 - **B12c's "`deadline_at` never decreases"** → B21f's D2.
-- **`make gate`** owed at the owner's word → §3, the combined row (range to `<B21d merge>`). No perf, load or chaos
-  owed.
+- **`make gate`** owed at the owner's word → §3, a row of its own (main's combined row was ticked by the owed-run
+  block, `c6e974d`). No perf, load or chaos owed.
 - **The review fix `eb8be47`**, which no reviewer re-read → §1 row.
-- **The `make check` that overlapped the owner's block** (§3, ~21:18–21:20): a timing failure in B21a's `make verify`
-  log from those minutes is suspect, not a regression (noted in the §3 row).
+- **The `make check` that overlapped the owner's block** (§3, ~21:18–21:20): the block's own row (`c6e974d`) names
+  it among the loads and re-ran its timing failures alone.
+- **`test_winners_are_capped`**: fixed here; its §4 No task yet row goes.
 - **The ID:** the split is B21f, not B21e: B21c's spec (line 50) already proposes B21e for its own part 2.
