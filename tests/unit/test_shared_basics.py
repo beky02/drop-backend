@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 
@@ -17,7 +18,7 @@ from starlette.testclient import TestClient
 from app.core.clock import from_ms
 from app.entrypoints import engine
 from app.modules.lifecycle.interface import Outcome
-from app.shared.config import Settings
+from app.shared.config import Settings, share_url_template_for
 from app.shared.db import create_engine
 from app.shared.ids import uuid7
 from app.shared.logging import REDACTED, RequestIdMiddleware, configure_logging, get_logger
@@ -76,7 +77,7 @@ def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
         "ADMIN_JWT_PUBLIC_KEY_PATH",
     ):
         monkeypatch.setenv(name, f"/run/secrets/{name.lower()}.pem")
-    monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://miniapp.drop.et/drop?code={code}")
+    monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://s.drop.et/d/{code}")  # B23e: the share page
     monkeypatch.setenv("TELEBIRR_APP_ID", "app-123")
     monkeypatch.setenv("TELEBIRR_SHORT_CODE", "123456")
     monkeypatch.setenv("TELEBIRR_NOTIFY_URL", "https://api.drop.et/v1/webhooks/telebirr/payment")
@@ -217,9 +218,12 @@ def test_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(ValidationError, match="WEB_HOST must not be a local host in staging"):
         Settings(_env_file=None)
     monkeypatch.setenv("WEB_HOST", "app.staging.drop.et")
-    with pytest.raises(ValidationError, match="SHARE_URL_TEMPLATE must link to WEB_HOST"):
+    # B23e: B19a's deep link (on WEB_HOST) is no longer the share link: the share page on SHARE_HOST is
+    with pytest.raises(
+        ValidationError, match=re.escape("SHARE_URL_TEMPLATE must be https://<SHARE_HOST>/d/{code}")
+    ):
         Settings(_env_file=None)
-    monkeypatch.setenv("WEB_HOST", "staging.miniapp.drop.et")
+    monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://s.staging.drop.et/d/{code}")
     with pytest.raises(ValidationError, match="AUTH_HASH_SECRET must be set"):  # B16
         Settings(_env_file=None)
     monkeypatch.setenv("AUTH_HASH_SECRET", "h" * 40)
@@ -298,6 +302,45 @@ def test_production_refuses_plain_http_share_links(monkeypatch: pytest.MonkeyPat
     monkeypatch.setenv("SHARE_URL_TEMPLATE", "http://miniapp.drop.et/drop?code={code}")
     with pytest.raises(ValidationError, match="SHARE_URL_TEMPLATE"):
         Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("env", ["production", "staging"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "https://miniapp.drop.et/drop?code={code}",  # B19a's deep link, on WEB_HOST
+        "https://s.drop.et/drop?code={code}",
+        "https://s.drop.et/x/{code}",
+        "https://s.drop.et/d/{code}?ref=1",  # a query: nothing about the sharer goes in the link (O25)
+        "https://s.drop.et/d/{code}/",
+        "https://other.drop.et/d/{code}",
+        "https://s.drop.et:8443/d/{code}",
+        "https://S.drop.et/d/{code}",
+    ],
+)
+def test_deployed_share_links_are_the_share_page(
+    monkeypatch: pytest.MonkeyPatch, env: str, template: str
+) -> None:
+    """B23e (plan D3, criterion 7): outside dev and test the share link is exactly the share page,
+    `https://<SHARE_HOST>/d/{code}`, which the contract's `^https://` and the share host's ingress expect."""
+    _production_env(monkeypatch)
+    monkeypatch.setenv("DROP_ENV", env)
+    assert Settings(_env_file=None).share_url_template == "https://s.drop.et/d/{code}"
+    monkeypatch.setenv("SHARE_URL_TEMPLATE", template)
+    with pytest.raises(
+        ValidationError, match=re.escape("SHARE_URL_TEMPLATE must be https://<SHARE_HOST>/d/{code}")
+    ):
+        Settings(_env_file=None)
+
+
+def test_the_default_share_link_is_the_share_page() -> None:
+    """B23e (D3): the dev and test default is https on the default share host, so it passes the contract's
+    pattern everywhere; dev and test keep B19a's looser rule (http(s), one {code})."""
+    s = Settings(_env_file=None)
+    assert s.share_url_template == share_url_template_for(s.share_host) == "https://localhost:3000/d/{code}"
+    assert Settings(
+        _env_file=None, share_url_template="http://localhost:8000/v1/share/{code}"
+    ).share_url_template
 
 
 def test_production_refuses_mocks(monkeypatch: pytest.MonkeyPatch) -> None:

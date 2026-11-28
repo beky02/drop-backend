@@ -276,7 +276,11 @@ def test_production_refuses_placeholders(monkeypatch: pytest.MonkeyPatch, env: s
         ("TERMS_URL_EN", "http://drop.et/terms", "TERMS_URL_EN must be an https URL"),
         ("SUPPORT_CHAT_URL", "http://chat.drop.et", "SUPPORT_CHAT_URL must be an https URL"),
         ("SHARE_HOST", "localhost:3000", f"SHARE_HOST must not be a local host in {env}"),
-        ("WEB_HOST", "app.drop.et", "SHARE_URL_TEMPLATE must link to WEB_HOST"),
+        (
+            "SHARE_HOST",
+            "share.drop.et",
+            "SHARE_URL_TEMPLATE must be https://<SHARE_HOST>/d/\\{code\\}",
+        ),  # B23e
         ("SUPPORT_CALLS_FROM", "", f"SUPPORT_CALLS_FROM must be set explicitly in {env}"),
         # security review M2: nothing a phone on the internet can't reach
         ("CORS_ORIGINS", "https://localhost:3000", "CORS_ORIGINS must not be a local or private host"),

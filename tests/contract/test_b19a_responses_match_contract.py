@@ -66,7 +66,7 @@ async def test_b19a_bodies_match_contract(api: ApiRig, contract: dict[str, Any])
             assert resp.json()["code"] in (code, (await c.get(f"/v1/drops/{plain}")).json()["code"])
     share = await c.get(f"/v1/drops/{plain}/share", headers=api.bearer(session))
     check(contract, "GET", "/drops/{dropId}/share", share, seen)
-    assert share.json()["url"].endswith("/drop?code=" + (await c.get(f"/v1/drops/{plain}")).json()["code"])
+    assert share.json()["url"].endswith("/d/" + (await c.get(f"/v1/drops/{plain}")).json()["code"])  # B23e
 
     assert {
         "POST /admin/drops 201",
