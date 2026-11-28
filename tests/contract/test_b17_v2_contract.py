@@ -229,25 +229,43 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_op("/share/{code}", "get")),
         _here(_prop("Config", "links", "shareHost")),  # its x-pending is gone: test_no_b23e_mark_left
     ],
-    "C37": [
-        _new(_prop("Me", f), t)
-        for f, t in (
-            ("phoneMaskedOwn", "B22"),
-            ("verification", "B22"),
-            ("stats", "B22"),
-            ("onboarding", "B22"),
-            ("pendingClaim", "B22"),
-            ("handleChangeableAt", "B22"),
-            ("unreadNotifications", "B22"),
-        )
+    "C37": [  # B22's split (0.13.19): B22a built the unread count, the rest is B22b's
+        *[
+            _new(_prop("Me", f), "B22b")
+            for f in (
+                "phoneMaskedOwn",
+                "verification",
+                "stats",
+                "onboarding",
+                "pendingClaim",
+                "handleChangeableAt",
+            )
+        ],
+        _here(_prop("Me", "unreadNotifications")),  # B22a (0.13.19)
     ],
-    "C38": [_new(_op("/me/drops", "get"), "B22"), _new((*S, "MyDropRow"), "B22")],
-    "C39": [_new(_op("/me/notifications", "get"), "B22"), _new((*S, "Notification"), "B22")],
-    "C40": [_new(_op("/me/notifications/read", "post"), "B22")],
+    "C38": [_new(_op("/me/drops", "get"), "B22b"), _new((*S, "MyDropRow"), "B22b")],
+    "C39": [  # built by B22a (0.13.19); the types it doesn't write yet are marked with their tasks
+        _here(_op("/me/notifications", "get")),
+        _here((*S, "Notification")),
+        *[
+            ("openapi", (*_prop("Notification", "type"), v), "value", t)
+            for v, t in (
+                ("DROP_STARTING", "B22c"),
+                ("DROP_POSTPONED", "B25"),
+                ("CLAIM_UPDATE", "B22b"),
+                ("DEMO_CREDIT", "B22b"),
+            )
+        ],
+        *[
+            ("openapi", (*_prop("Notification", "type"), v), "value", None)
+            for v in ("OUTBID", "PRIZE_WAITING", "WINNER_ANNOUNCED", "DROP_CANCELLED")
+        ],
+    ],
+    "C40": [_here(_op("/me/notifications/read", "post"))],  # B22a (0.13.19)
     "C41": [
-        _new(_prop("Preferences", "homeChecklistHidden"), "B22"),
-        _new(_prop("PreferencesPatch", "homeChecklistHidden"), "B22"),
-        _pending((*S, "Preferences"), "B22"),
+        _new(_prop("Preferences", "homeChecklistHidden"), "B22b"),
+        _new(_prop("PreferencesPatch", "homeChecklistHidden"), "B22b"),
+        _pending((*S, "Preferences"), "B22b"),
     ],
     "C42": [  # built by B24 (0.13.12)
         _here(_prop("LedgerEntry", f)) for f in ("group", "reference", "dropCode", "productName", "bidNumber")
@@ -507,6 +525,17 @@ def test_no_b23d_mark_left(contract_full: Doc) -> None:
     claim = _find(contract_full, (*S, "Claim"))
     assert set(claim["properties"]) - set(claim["required"]) == {"showDeliveryPhoto"}
     assert claim["additionalProperties"] is False
+
+
+def test_no_b22_mark_left(contract_full: Doc) -> None:
+    """B22a (0.13.19) built the inbox and retagged the rest of B22 to B22b (the split): no mark names B22 or
+    B22a, `Me.unreadNotifications` is required, and DROP_CANCELLED's `amountSantim` is a count of santim
+    (request 023)."""
+    assert not {"B22", "B22a"} & {mark.task for mark in all_marks()}
+    assert "unreadNotifications" in _find(contract_full, (*S, "Me"))["required"]
+    amount = _find(contract_full, _prop("Notification", "params", "amountSantim"))
+    assert amount["type"] == "integer" and amount["minimum"] == 0
+    assert "DROP_CANCELLED" in amount["description"]
 
 
 def _changelog() -> str:

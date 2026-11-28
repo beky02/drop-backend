@@ -17,10 +17,12 @@ from app.entrypoints.worker import (
     WorkerSettings,
     credit_waiting_topups,
     forfeit_expired_claims,
+    inbox_outbid,
     notifications_tick,
     publish_daily_roots,
     purge_auth_secrets,
     purge_claim_contacts,
+    purge_old_notices,
     reconcile_settlement,
     reconcile_topups,
     send_notifications,
@@ -76,6 +78,16 @@ def test_b10_jobs_registered() -> None:
     assert {b - a for a, b in pairwise(_runs(_job(forfeit_expired_claims), 30))} == {timedelta(minutes=1)}
     purge = _runs(_job(purge_claim_contacts), 3)
     assert [(r.hour, r.minute) for r in purge] == [(1, 10)] * 3  # 04:10 in Addis Ababa (UTC+3)
+
+
+def test_b22a_jobs_registered() -> None:
+    """B22a: the OUTBID pass every 5 s (between the tick and the sender), the inbox's 90-day purge hourly."""
+    outbid = _runs(_job(inbox_outbid), 30)
+    assert {b - a for a, b in pairwise(outbid)} == {timedelta(seconds=5)}
+    assert {r.second % 5 for r in outbid} == {3}
+    purge = _runs(_job(purge_old_notices), 3)
+    assert {b - a for a, b in pairwise(purge)} == {timedelta(hours=1)}
+    assert {(r.minute, r.second) for r in purge} == {(50, 20)}
 
 
 async def test_shutdown_closes_what_startup_opened() -> None:

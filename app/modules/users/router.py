@@ -1,5 +1,6 @@
 """`GET /me`, `POST /me/consent`, `PATCH /me/preferences`; B16c: `GET /handles/check`, `GET /handles/suggest`;
-B16e: `PATCH /me/handle` (the rename, `rename.py`).
+B16e: `PATCH /me/handle` (the rename, `rename.py`); B22a: `GET /me/notifications`,
+`POST /me/notifications/read` (the inbox, `notifications.interface`) and `Me.unreadNotifications`.
 
 `/me` and `/me/consent` need a session but not consent (the consent screen calls them). Preferences are a
 write, so they are consent-gated (plan D3). Writes lock the `users` row, replay a stored response for a
@@ -9,6 +10,10 @@ repeated Idempotency-Key, store the new one, and write audit last. Writes are ra
 The handle routes take a sign-up token or a session (`auth.interface.handle_caller`, which also rate limits
 them) and only read: the O13 rule (`core.handles.handle_reason`) first, then whether another account holds the
 handle ignoring case (the caller's own handle counts only spelled exactly so). Nothing is held.
+
+The inbox (B22a plan D10): the list needs a session (a read, like `/me`), in one REPEATABLE READ snapshot;
+the read marks need consent (a write), the `/me/*` write limit, then `lock_key` → replay → mark → store the
+204 (no row is locked before the key, and no audit: no money, no consent).
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ from app.core.handles import handle_reason
 from app.modules.audit.interface import write as audit_write
 from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep, HandleCallerDep
 from app.modules.limits.interface import LimitsOut, limits_view
+from app.modules.notifications.interface import InboxOut, ReadIn, mark_read, page, unread_count
 from app.modules.users import rename, service
 from app.modules.users.schemas import (
     ConsentIn,
@@ -50,6 +56,7 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         now = await db_now_ms(conn)
         profile = await service.get_profile(conn, user.user_id)
         view = await limits_view(conn, user.user_id, now)
+        unread = await unread_count(conn, user.user_id, now)
     return MeOut(
         user_id=profile.user_id,
         handle=profile.handle,
@@ -65,6 +72,7 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         excluded_until=view.excluded_until,
         free_tokens=0,  # deprecated, always 0 (B18a: paid bids only)
         entry_fee_acknowledged=profile.entry_fee_acknowledged,
+        unread_notifications=unread,
     )
 
 
@@ -160,6 +168,38 @@ async def patch_handle(
             data=dict(event.data),
         )
     return out
+
+
+# ---------------------------------------------------------------- B22a: the inbox
+@router.get("/me/notifications", response_model=InboxOut, response_model_exclude_unset=True)
+async def get_notifications(
+    request: Request,
+    user: CurrentUserDep,
+    cursor: Annotated[str | None, Query(max_length=200)] = None,
+    unread: bool = False,
+) -> InboxOut:
+    async with snapshot(engine_of(request)) as conn:
+        now = await db_now_ms(conn)
+        return await page(conn, user.user_id, now, unread=unread, cursor=cursor)
+
+
+@router.post("/me/notifications/read", status_code=204, response_class=Response)
+async def post_notifications_read(
+    request: Request, body: ReadIn, key: IdempotencyKey, user: ConsentedUserDep
+) -> Response:
+    await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
+    sent = body.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    if "ids" in sent:  # the same ids in another order are the same request (contract-keeper NIT 6)
+        sent["ids"] = sorted(sent["ids"])
+    req_hash = request_hash("POST", "/me/notifications/read", sent)
+    async with tx(engine_of(request)) as conn:
+        await lock_key(conn, user.user_id, key)  # before any row lock (as the rename)
+        stored = await replay(conn, user.user_id, key, req_hash)
+        if stored is not None:
+            return Response(status_code=stored.status_code)
+        await mark_read(conn, user.user_id, ids=body.ids, up_to=body.up_to)
+        await store(conn, user.user_id, key, req_hash, 204, None)
+    return Response(status_code=204)
 
 
 # ---------------------------------------------------------------- B16c: handles

@@ -358,6 +358,19 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "updated_at",
     },
     "otp_sends": {"id", "phone_hash", "net_hash", "sent_at"},
+    # B22a (migration 0019): the inbox
+    "inbox_notifications": {
+        "id",
+        "user_id",
+        "drop_id",
+        "type",
+        "ref_id",
+        "params",
+        "seq",
+        "created_at",
+        "read_at",
+    },
+    "inbox_outbid_progress": {"drop_id", "seq", "updated_at"},
     "signup_tokens": {
         "id",
         "token_hash",

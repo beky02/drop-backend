@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.18
+  version: 0.13.19
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -78,7 +78,7 @@ info:
       state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
       `CONSENT_REQUIRED`. Reads still work. Withdrawing something is never gated: `PUT /awards/{dropId}/photo-consent
       {show: false}` (B23c), and a `PATCH /me/preferences` that only turns off `showMaskedPhone`, `smsReminders`,
-      `remindersEnabled` or `newDropAlerts` (B22). `Session.consentRequired` and `Me.consentRequired` say when to
+      `remindersEnabled` or `newDropAlerts` (B22b). `Session.consentRequired` and `Me.consentRequired` say when to
       show the consent screen; `Me.currentConsentVersion` is the version `POST /me/consent` expects. The
       mini-app ships the rules text for one version: if `currentConsentVersion` differs from its bundled
       version, it must reload (the server bumps the version only after the frontend with the new rules is
@@ -180,7 +180,7 @@ security:
   - bearer: []
 x-pending:
   - { task: B21c, change: "a repeat while its key's first request runs answers 503 at once on every keyed route" }
-  - { task: B22, change: "a preferences patch that only turns notices and the mask off works without the current consent" }
+  - { task: B22b, change: "a preferences patch that only turns notices and the mask off works without the current consent" }
 tags:
   - name: config
   - name: auth
@@ -826,10 +826,10 @@ paths:
       tags: [me]
       summary: Update settings (F2)
       description: >-
-        From B22, a patch that only turns off `showMaskedPhone`, `smsReminders`, `remindersEnabled` or
+        From B22b, a patch that only turns off `showMaskedPhone`, `smsReminders`, `remindersEnabled` or
         `newDropAlerts` works without the current consent (withdrawing is never gated); until then every patch
         needs it.
-      x-pending: [{ task: B22, change: "a patch that only turns these off works without the current consent" }]
+      x-pending: [{ task: B22b, change: "a patch that only turns these off works without the current consent" }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -950,7 +950,7 @@ paths:
   /me/drops:
     get:
       x-implemented: false
-      x-task: B22
+      x-task: B22b
       tags: [me]
       summary: My drops (Active and Finished tabs)
       description: >-
@@ -987,15 +987,17 @@ paths:
 
   /me/notifications:
     get:
-      x-implemented: false
-      x-task: B22
       tags: [me]
       summary: The notifications inbox, newest first
       description: >-
-        In-app notices, kept 90 days. OUTBID is one row per drop, updated in place (it becomes unread again and moves
-        to the top). WINNER_ANNOUNCED goes to the drop's players only. `unread=true` keeps the unread ones.
-        `unreadCount` is for the bell (also `Me.unreadNotifications`); refetch on focus and every 60 s (no live
-        updates in phase 1). Pages of 50; pass `nextCursor` back as `cursor`.
+        The caller's in-app notices, newest `createdAt` first, kept 90 days (a notice's 90 days count from its
+        `createdAt`: an OUTBID's last update). The server writes them a few seconds after what they tell (never in
+        the request that caused it). OUTBID is one row per drop, updated in place (it becomes unread again and
+        moves to the top). PRIZE_WAITING goes to the winner and WINNER_ANNOUNCED to the drop's other players, never
+        to anyone else. `unread=true` keeps the unread ones. `unreadCount` counts every unread notice of the caller
+        whatever the filter or page, for the bell (also `Me.unreadNotifications`); refetch on focus and every
+        60 s (no live updates in phase 1). Pages of 50; pass `nextCursor` back as `cursor` with the same `unread`.
+        An OUTBID updated between two pages moves to the top, so a later page may miss it or show it again.
       parameters:
         - name: cursor
           in: query
@@ -1019,22 +1021,25 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "422":
-          description: VALIDATION (a malformed cursor)
+          description: >-
+            VALIDATION (a malformed cursor, one over 200 characters or from the other `unread` filter, or an
+            `unread` that isn't a boolean)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
 
   /me/notifications/read:
     post:
-      x-implemented: false
-      x-task: B22
       tags: [me]
       summary: Mark notifications read
       description: >-
         `{ids}` marks those (unknown or someone else's ids are ignored), or `{all: true, upTo}` marks every one whose
         `createdAt` is at or before that of `upTo`, the newest item the client has seen (inbox order; an OUTBID
         updated since has a later `createdAt`), so a notice that arrived or changed after the user last looked stays
-        unread. A retry with the same Idempotency-Key changes nothing more.
+        unread. If `upTo` is itself an OUTBID updated since the client saw it, its new `createdAt` counts (send the
+        newest item of a fresh fetch). An `upTo` that is unknown, someone else's or past 90 days marks nothing.
+        Either way the answer is 204. A retry with the same Idempotency-Key changes nothing more (an OUTBID that
+        became unread again since stays unread).
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -3346,7 +3351,7 @@ components:
       type: object
       required: [locale, showMaskedPhone, remindersEnabled, smsReminders, newDropAlerts]
       x-pending:
-        - { task: B22, change: "smsReminders on by default for accounts not made by sign-up (sign-up sets it from its switch)" }
+        - { task: B22b, change: "smsReminders on by default for accounts not made by sign-up (sign-up sets it from its switch)" }
       properties:
         locale: { type: string, enum: [am, en, om], description: "en by default for a new account" }
         showMaskedPhone:
@@ -3358,11 +3363,11 @@ components:
           type: boolean
           description: >-
             Drop-start SMS reminders (one, 15 minutes before a drop you joined): set by sign-up's switch, on by
-            default for other new accounts (B22)
+            default for other new accounts (B22b)
         newDropAlerts: { type: boolean }
         homeChecklistHidden:
           x-implemented: false
-          x-task: B22
+          x-task: B22b
           type: boolean
           description: The user closed Home's "Get started" checklist
 
@@ -3378,7 +3383,7 @@ components:
         newDropAlerts: { type: boolean }
         homeChecklistHidden:
           x-implemented: false
-          x-task: B22
+          x-task: B22b
           type: boolean
 
     Limits:
@@ -3398,7 +3403,7 @@ components:
       type: object
       required: [userId, handle, displayName, phoneMasked, kycLevel, consentVersion, consentRequired,
                  currentConsentVersion, preferences, limits, breakUntil, excludedUntil, freeTokens,
-                 entryFeeAcknowledged]
+                 entryFeeAcknowledged, unreadNotifications]
       properties:
         userId: { type: string, format: uuid }
         handle: { type: string, example: Selam_42 }
@@ -3408,14 +3413,14 @@ components:
         phoneMasked: { type: string, pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$", example: "+251 9•• ••• •42" }
         phoneMaskedOwn:
           x-implemented: false
-          x-task: B22
+          x-task: B22b
           type: string
           pattern: "^\\+251 [0-9]•• ••• [0-9]{3}$"
           example: "+251 9•• ••• 642"
           description: Your own number with its last 3 digits, for your own screens only (O15)
         verification:
           x-implemented: false
-          x-task: B22
+          x-task: B22b
           type: string
           enum: [SMS, TELEBIRR_KYC]
           description: How the account was proved (SMS = a phone login; TELEBIRR_KYC from phase 2)
@@ -3443,7 +3448,7 @@ components:
           description: "Deprecated (0.13.0, paid bids only): always 0 (0.13.2)"
         stats:
           x-implemented: false
-          x-task: B22
+          x-task: B22b
           type: object
           required: [dropsJoined, wins, monthWins]
           additionalProperties: false
@@ -3453,7 +3458,7 @@ components:
             monthWins: { type: integer, minimum: 0, description: This Addis Ababa month }
         onboarding:
           x-implemented: false
-          x-task: B22
+          x-task: B22b
           type: object
           required: [dropJoined, checklistHidden]
           additionalProperties: false
@@ -3463,7 +3468,7 @@ components:
             checklistHidden: { type: boolean, description: "= preferences.homeChecklistHidden" }
         pendingClaim:
           x-implemented: false
-          x-task: B22
+          x-task: B22b
           type: [object, "null"]
           description: A prize waiting for the winner's action (the oldest), or null
           required: [dropId, code, productName, status, claimDeadline]
@@ -3482,15 +3487,14 @@ components:
             before any join, a free entry's too.
         handleChangeableAt:
           x-implemented: false
-          x-task: B22
+          x-task: B22b
           type: string
           format: date-time
           description: When `PATCH /me/handle` is next allowed (in the past = now)
         unreadNotifications:
-          x-implemented: false
-          x-task: B22
           type: integer
           minimum: 0
+          description: Your unread notices, as `GET /me/notifications`'s `unreadCount`
 
     Phase:
       type: object
@@ -4423,7 +4427,7 @@ components:
 
     MyDropRow:
       x-implemented: false
-      x-task: B22
+      x-task: B22b
       type: object
       required: [dropId, code, status, postponedFromStartAt, startAt, deadlineAt, product, mine, leaderHandle, outcome]
       additionalProperties: false
@@ -4466,8 +4470,6 @@ components:
             claimStatus: { type: [string, "null"], description: "The prize claim's `Claim.status` when you won" }
 
     Notification:
-      x-implemented: false
-      x-task: B22
       type: object
       required: [id, type, createdAt, readAt, dropId, dropCode, productName, params]
       additionalProperties: false
@@ -4477,11 +4479,16 @@ components:
           type: string
           enum: [OUTBID, PRIZE_WAITING, DROP_STARTING, WINNER_ANNOUNCED, DROP_CANCELLED, DROP_POSTPONED, CLAIM_UPDATE,
                  DEMO_CREDIT]
+          x-unimplemented-values: { DROP_STARTING: B22c, DROP_POSTPONED: B25, CLAIM_UPDATE: B22b, DEMO_CREDIT: B22b }
           description: >-
-            OUTBID: one per drop, updated in place (unread again). DROP_STARTING: the drop starts in 15 minutes.
-            WINNER_ANNOUNCED: to the drop's players only. DROP_POSTPONED: `params.startAt` is the new start and
-            `params.previousStartAt` the old one; the entry carries over and isn't refunded. DEMO_CREDIT: demo money
-            was added (TOPUP_RECEIVED comes with phase 2). The app writes the text from `type` and `params`.
+            OUTBID: someone bid after you led a running drop; one per drop, updated in place (unread again), not
+            written for a drop the worker finds no longer running. PRIZE_WAITING: you won (to the winner, when the drop is awarded).
+            DROP_STARTING: the drop starts in 15 minutes. WINNER_ANNOUNCED: the drop was won by someone else (to the
+            drop's other players only); none for a drop that ended without a winner. DROP_CANCELLED: to each player
+            of a cancelled drop, with what came back to the balance. DROP_POSTPONED: `params.startAt` is the new
+            start and `params.previousStartAt` the old one; the entry carries over and isn't refunded. DEMO_CREDIT:
+            demo money was added (TOPUP_RECEIVED comes with phase 2). The app writes the text from `type` and
+            `params`.
         createdAt: { type: string, format: date-time, description: "For OUTBID: the last update" }
         readAt: { type: [string, "null"], format: date-time }
         dropId: { type: [string, "null"], format: uuid }
@@ -4492,11 +4499,20 @@ components:
           additionalProperties: false
           description: The type's values (only those it uses)
           properties:
-            handle: { type: string, description: "OUTBID: who bid; WINNER_ANNOUNCED: the winner" }
-            amountSantim: { type: integer, description: "DEMO_CREDIT: how much" }
+            handle:
+              type: string
+              description: >-
+                OUTBID: who bid (the handle hashed with that bid, as the bid log shows it); WINNER_ANNOUNCED: the
+                winner (`DropResult.winnerHandle`). A later rename doesn't change it
+            amountSantim:
+              type: integer
+              minimum: 0
+              description: >-
+                DROP_CANCELLED: what came back to your balance, your `DropResult.refundedSantim` (0 when nothing was
+                paid: a free entry with no bids); DEMO_CREDIT: how much
             startAt: { type: string, format: date-time }
             previousStartAt: { type: string, format: date-time }
-            nextFeeSantim: { type: [integer, "null"], description: "OUTBID: your next bid's fee" }
+            nextFeeSantim: { type: [integer, "null"], description: "OUTBID: your next bid's fee when it was written; null with no bids left" }
             status: { type: string, description: "CLAIM_UPDATE: the claim's `Claim.status`" }
 
     Winner:

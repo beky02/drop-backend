@@ -151,6 +151,8 @@ Use telebirr mini-app notifications if offered to merchants; otherwise SMS throu
 
 *B10:* every notice is a `notifications` row (kind, channel, status; no text and no number), queued in the transaction that causes it or by the worker, and sent by the worker outside any transaction. Reminders at T−15 min (push + SMS by the user's switches) and T−1 min (push); results, refund notices, new-drop alerts (marketing: not 23:00–07:00 Addis, at most 3 a week) and the claim's "couldn't reach you". The worker reads the `drops` topic from the outbox table. Until telebirr answers about push (§11.4 Q3) no push is queued, and until the SMS gateway's API is known (Q6) no SMS leaves production. See `modules/notifications/README.md`.
 
+*B22a:* the in-app inbox (`GET /me/notifications`, the bell's unread count) is its own table, `inbox_notifications` (migration 0019), written only by the worker from committed rows: OUTBID (one row per drop, updated in place) from the drop's committed bids by seq, PRIZE_WAITING / WINNER_ANNOUNCED (the drop's players only) and DROP_CANCELLED (with the player's refund) with B10's result and cancel fan-outs. Kept 90 days; no phone number or mask in a row. See `modules/notifications/README.md`.
+
 ## 3. Domain model and state machines
 
 ### 3.1 Entities

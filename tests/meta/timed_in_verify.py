@@ -1117,6 +1117,9 @@ TIMED: dict[str, Timed] = {
     "tests/unit/test_worker_schedule.py::test_b10_jobs_registered": Timed(
         "data", "compares computed schedules, nothing timed"
     ),
+    "tests/unit/test_worker_schedule.py::test_b22a_jobs_registered": Timed(
+        "data", "compares computed schedules, nothing timed"
+    ),
     "tests/unit/test_worker_schedule.py::test_waiting_credits_run_every_10_seconds": Timed(
         "data", "compares computed schedules, nothing timed"
     ),

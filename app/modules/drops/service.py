@@ -826,13 +826,15 @@ async def mark_claim_ended(
 
 @dataclass(frozen=True, slots=True)
 class NoticeDrop:
-    """What a notice says about a drop: its product, start and entry fee (B10 notifications)."""
+    """What a notice says about a drop: its product, start and entry fee (B10 notifications), and its code
+    (B22a: the inbox's `dropCode`)."""
 
     id: uuid.UUID
     status: str
     start_at: datetime
     entry_fee_santim: Santim
     product_name: str
+    code: str
 
 
 async def notice_info(conn: AsyncConnection, drop_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, NoticeDrop]:
@@ -841,7 +843,7 @@ async def notice_info(conn: AsyncConnection, drop_ids: Collection[uuid.UUID]) ->
     rows = await repo.notice_info(conn, sorted(set(drop_ids)))
     return {
         r.id: NoticeDrop(
-            r.id, str(r.status), r.start_at, Santim(int(r.entry_fee_santim)), str(r.product_name)
+            r.id, str(r.status), r.start_at, Santim(int(r.entry_fee_santim)), str(r.product_name), str(r.code)
         )
         for r in rows
     }

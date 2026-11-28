@@ -378,7 +378,7 @@ _MARK_CLAIM_ENDED: Final = text(
     "UPDATE drops SET status = :s, version = version + 1 WHERE id = :id AND status = 'AWARDED'"
 )
 _NOTICE_INFO: Final = text(
-    "SELECT d.id, d.status, d.start_at, d.entry_fee_santim, p.name AS product_name "
+    "SELECT d.id, d.status, d.start_at, d.entry_fee_santim, p.name AS product_name, d.code "
     "FROM drops d JOIN products p ON p.id = d.product_id WHERE d.id = ANY(:ids)"
 )
 # SCHEDULED drops starting within `lead` (the reminders' scan; drops_scheduled_start_idx from 0005)
