@@ -6,9 +6,9 @@ change, removed protection or long run.
 
 Branch `task/B21d` from main `d1e74db` (contract 0.13.17, migration head 0017), in its own worktree, alongside
 **B20b** (users, registrations, migration 0018, the contract; its own worktree). Files here:
-`app/modules/invariants/`, `tests/integration/test_b15_clock_step.py`, `tests/meta/timed_in_verify.py`, this task's
-folder and the new `docs/tasks/B21e/spec.md`. The likely overlap with B20b is `tests/meta/timed_in_verify.py` (dict
-entries, a trivial merge).
+`app/modules/invariants/`, `tests/integration/test_b15_clock_step.py`, two new test files (§3), this task's folder
+and the new `docs/tasks/B21e/spec.md`. No file shared with B20b (`tests/meta/timed_in_verify.py` turned out not to be
+needed: §2, criterion 4).
 
 Scope brief: the project-lead (`scope B21d`, 28 Nov 2026): ready, S, part A only, no doc conflict; split part B into
 its own spec (§6 Q1).
@@ -72,7 +72,11 @@ The lead's brief proposed the resume row's `at` (hashed, one statement, no pairi
 - Every `drop.resumed` row carries `deadlineAt`, `pausedMs` and `pausedTotalMs`.
 - Before B21b, the pause was the raw clock, and the resume was refused (a `resume_deadline` 500) before its pause, so
   `pausedMs` ≥ 0 and the sum is still the resume's own clock.
-- No drop needs a fallback.
+- No drop needs a fallback read. One pre-B21b case stays a false error, as on main (review NIT 3):
+  - a step back between bid P and the pause put the raw pause, and its resume, before P;
+  - the window's lower bound then misses the resume, and a bid in [P's `deadline_after`, the resume's deadline) is
+    flagged.
+  - It needs pre-B21b data and a step back, and is left as it is (no code).
 
 ### 1.6 The gap part A leaves (B21e)
 After a resume, a clock step back stamps the next bid on B15's floor, the last bid, which can be before the resume. By
@@ -90,7 +94,7 @@ rig ends every test with `violations() == []` unless `expect_violations` is set,
 | 1 | bid → pause longer than the time left → resume → bid → no `bid_hash_chain` (fails on main) | `test_a_bid_after_a_pause_longer_than_the_time_left_is_in_time` |
 | 2 | a bid past the deadline in force is still a violation (forged, hashes recomputed) | `test_the_resumes_deadline_is_the_one_in_force[1 ms before]` (no violation), `[at it]` (`bid_hash_chain`); `test_a_resume_before_the_previous_bid_extends_nothing` (the window's lower bound, §1.3) |
 | 3 | `test_invariants.py` and `test_b15_clock_step.py` still pass | both files run whole (slow, `-o faulthandler_timeout=600`, output to a file) |
-| 4 | time moves on the fake clock or by SQL; real clock reads `perf` or listed | every new test runs on `clock.freeze`; `python -m tools.timing_scan` clean, the new tests listed as `data` in `tests/meta/timed_in_verify.py`; `tests/meta/test_b13_gate.py` (in `make check`) |
+| 4 | time moves on the fake clock or by SQL; real clock reads `perf` or listed | every new test runs on `clock.freeze`; `python -m tools.timing_scan` flags none of them (no seconds or ms `timedelta` in a comparison or a `*_in` / `*_ago` / `deadline*` argument), so `tests/meta/timed_in_verify.py` is unchanged (review NIT 5); `tests/meta/test_b13_gate.py` (in `make check`) |
 
 The run for 1 and 2 (`_paused_past_its_time`):
 - Freeze at T = start + 60 s (phase 0, reset 5:00) and bid (A): `deadline_after` = T + 5:00.
@@ -105,11 +109,12 @@ Criterion 2:
   passes, and not in the hash. Bid 3 is then late against it. Counting the resume before bid 2 would excuse bid 3.
 
 ## 3. Files
-- `app/modules/invariants/service.py`: `_resumes(conn)` (§1.2) and `_deadline_in_force(...)` (§1.3); `_bid_chain`
-  takes them; its docstring.
+- `app/modules/invariants/service.py`: `_pair_resumes(rows)` (§1.2, pure since the review) and
+  `_deadline_in_force(...)` (§1.3); `_bid_chain` takes them (bids read first, review NIT 1); its docstring.
 - `app/modules/invariants/README.md`: the `bid_hash_chain` row (the deadline in force, B21d).
 - `tests/integration/test_b15_clock_step.py`: the run helper and three tests (§2); the module docstring names B21d.
-- `tests/meta/timed_in_verify.py`: `data` entries for the new tests (whatever `tools.timing_scan` asks for).
+- `tests/unit/test_b21d_bid_chain.py`: the rule and the pairing, every unreadable row (fast, in `make check`).
+- `tests/property/test_b21d_bid_chain_props.py`: random honest histories through `core.clock` (review MINOR 1).
 - `docs/tasks/B21d/spec.md`: part B cut to a pointer to B21e; a fact corrected (§5).
 - `docs/tasks/B21e/spec.md`: new, part B's text unchanged, criteria 5–8 renumbered 1–4, D1 and D2 (§6 Q1).
 - No migration, no contract, no golden, no perf path (`app/modules/invariants` and these tests aren't perf paths), no

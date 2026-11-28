@@ -1,21 +1,19 @@
 """B21d: the bid chain's deadline in force across a pause (`invariants.service`), without a database.
 
-`_deadline_in_force` is the rule; `_resumes` reads a drop's resumes from its pause and resume audit rows. The
-database runs are in `tests/integration/test_b15_clock_step.py` (B21d's section).
+`_deadline_in_force` is the rule; `_pair_resumes` reads a drop's resumes from its pause and resume audit rows.
+Random honest histories are in `tests/property/test_b21d_bid_chain_props.py`; the database runs in
+`tests/integration/test_b15_clock_step.py` (B21d's section).
 """
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.hashchain import iso_ms
-from app.modules.invariants.service import _deadline_in_force, _resumes
+from app.modules.invariants.service import _deadline_in_force, _pair_resumes
 
 T = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 S = timedelta(seconds=1)
@@ -46,20 +44,8 @@ def test_the_larger_deadline_wins() -> None:
     assert _deadline_in_force(T + 300 * S, T, T + 9 * S, [(T + 5 * S, T + 200 * S)]) == T + 300 * S
 
 
-class _Rows:
-    def __init__(self, rows: Sequence[tuple[Any, ...]]) -> None:
-        self.rows = rows
-
-    async def execute(self, _sql: object) -> Sequence[tuple[Any, ...]]:
-        return self.rows
-
-
-def _read(*rows: tuple[Any, ...]) -> dict[str, list[tuple[datetime, datetime]]]:
-    return asyncio.run(_resumes(cast(AsyncConnection, _Rows(rows))))
-
-
-def _paused(drop: str, at: datetime) -> tuple[Any, ...]:
-    return (drop, "drop.paused", iso_ms(at), None, None)
+def _paused(drop: str, at: object) -> tuple[Any, ...]:
+    return (drop, "drop.paused", iso_ms(at) if isinstance(at, datetime) else at, None, None)
 
 
 def _resumed(drop: str, paused_ms: object, deadline: object) -> tuple[Any, ...]:
@@ -67,19 +53,16 @@ def _resumed(drop: str, paused_ms: object, deadline: object) -> tuple[Any, ...]:
 
 
 def test_a_resume_is_its_pause_plus_its_pause_length() -> None:
-    found = _read(
-        _paused("d1", T),
-        _resumed("d1", "599000", iso_ms(T + 900 * S)),
-        _paused("d1", T + 1000 * S),
-        _resumed("d1", "2000", iso_ms(T + 1300 * S)),
-        _paused("d2", T),  # still paused: no resume
-    )
-    assert found == {
-        "d1": [
-            (T + 599 * S, T + 900 * S),
-            (T + 1002 * S, T + 1300 * S),
+    found = _pair_resumes(
+        [
+            _paused("d1", T),
+            _resumed("d1", "599000", iso_ms(T + 900 * S)),
+            _paused("d1", T + 1000 * S),
+            _resumed("d1", "2000", iso_ms(T + 1300 * S)),
+            _paused("d2", T),  # still paused (or cancelled while paused): no resume
         ]
-    }
+    )
+    assert found == {"d1": [(T + 599 * S, T + 900 * S), (T + 1002 * S, T + 1300 * S)]}
 
 
 @pytest.mark.parametrize(
@@ -92,11 +75,13 @@ def test_a_resume_is_its_pause_plus_its_pause_length() -> None:
         ([_paused("d1", T), _resumed("d1", "1.5", iso_ms(T))], "a fractional pausedMs"),
         ([_paused("d1", T), _resumed("d1", "1000", "soon")], "a deadline that isn't a time"),
         ([_paused("d1", T), _resumed("d1", "1000", "2026-11-28T12:05:00")], "a naive deadline"),
-        (
-            [("d1", "drop.paused", None, None, None), _resumed("d1", "1000", iso_ms(T))],
-            "a pause without a time",
-        ),
+        ([_paused("d1", None), _resumed("d1", "1000", iso_ms(T))], "a pause without a time"),
+        ([_paused("d1", "2026-11-28T12:00:00"), _resumed("d1", "1000", iso_ms(T))], "a naive pause"),
+        ([_paused("d1", T), _resumed("d1", "1" * 30, iso_ms(T))], "a pausedMs out of range"),
+        ([_paused("d1", "9999-12-31T23:59:59.999Z"), _resumed("d1", "1000", iso_ms(T))], "past datetime.max"),
     ],
 )
 def test_an_unreadable_resume_extends_nothing(rows: list[tuple[Any, ...]], why: str) -> None:
-    assert _read(*rows).get("d1", []) == [], why
+    """Concurrency-clock MINOR 2: never an exception (the whole nightly report would be lost), never an
+    extension."""
+    assert _pair_resumes(rows).get("d1", []) == [], why

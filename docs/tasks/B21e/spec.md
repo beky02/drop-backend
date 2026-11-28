@@ -23,7 +23,10 @@ resume's deadline for it and reports a false `error`. The cancel's `ended_at` is
   back after a resume then stamps no bid or pause before the resume.
 - The cancel takes `bid_now(clock, floor)`: `ended_at` is never before the last bid.
 - B21d's invariant compares a resume's time of record (its pause's `pausedAt` + its `pausedMs`) with the bids'
-  times: with bids floored at the resume, that read is exact (B21d plan §1.3). Keep it so, or say why not.
+  times: with bids floored at the resume, that read is exact (B21d plan §1.4). Keep it so, or say why not.
+- Consider (B21d concurrency-clock review): from now on, write the last bid's `seq` (and a `resumedAt`) into the
+  `drop.paused` / `drop.resumed` audit data. The invariant could then place a resume between bids by position, not
+  by time, whatever floor D1 picks, and would need no pause/resume pairing. Older rows keep the time read.
 
 Criteria:
 1. A step back after a resume: the next bid is no earlier than the resume, and its phase comes from the true live
