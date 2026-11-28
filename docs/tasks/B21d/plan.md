@@ -7,7 +7,7 @@ change, removed protection or long run.
 Branch `task/B21d` from main `d1e74db` (contract 0.13.17, migration head 0017), in its own worktree, alongside
 **B20b** (users, registrations, migration 0018, the contract; its own worktree). Files here:
 `app/modules/invariants/`, `tests/integration/test_b15_clock_step.py`, two new test files (§3), this task's folder
-and the new `docs/tasks/B21e/spec.md`. No file shared with B20b (`tests/meta/timed_in_verify.py` turned out not to be
+and the new `docs/tasks/B21f/spec.md`. No file shared with B20b (`tests/meta/timed_in_verify.py` turned out not to be
 needed: §2, criterion 4).
 
 Scope brief: the project-lead (`scope B21d`, 28 Nov 2026): ready, S, part A only, no doc conflict; split part B into
@@ -61,9 +61,9 @@ deadline check, as today).
 ### 1.4 Why the time of record, not the audit row's `at`
 The lead's brief proposed the resume row's `at` (hashed, one statement, no pairing).
 - `at` is a later clock read: `write_command_audit` is the transaction's last statement.
-- Bids are floored at the drop's time. Once B21e floors them at the resume, a bid after a step back can be stamped at
+- Bids are floored at the drop's time. Once B21f floors them at the resume, a bid after a step back can be stamped at
   the resume's time of record and still be before its `at`. The window would miss the resume: a false error again.
-- `pausedAt` + `pausedMs` is the value B21e floors on, so the read is exact after B21e and needs no change there.
+- `pausedAt` + `pausedMs` is the value B21f floors on, so the read is exact after B21f and needs no change there.
 - The brief's premise for `at` also doesn't hold: it says the pause row carries `pausedAt` only since B21b, but B07
   (`c3bf604`) wrote it (§5).
 
@@ -78,10 +78,10 @@ The lead's brief proposed the resume row's `at` (hashed, one statement, no pairi
     flagged.
   - It needs pre-B21b data and a step back, and is left as it is (no code).
 
-### 1.6 The gap part A leaves (B21e)
+### 1.6 The gap part A leaves (B21f)
 After a resume, a clock step back stamps the next bid on B15's floor, the last bid, which can be before the resume. By
 time, that bid is then before the resume, the window misses the resume, and the drop is still flagged `error`. This is
-rare (ops see `bids.clock_behind`) and needs the step back to land right after a resume. B21e's stored floor closes
+rare (ops see `bids.clock_behind`) and needs the step back to land right after a resume. B21f's stored floor closes
 it; its spec says to keep this read (criterion 1 there). Part A's tests don't cover it.
 
 ## 2. Criteria → tests
@@ -115,8 +115,8 @@ Criterion 2:
 - `tests/integration/test_b15_clock_step.py`: the run helper and three tests (§2); the module docstring names B21d.
 - `tests/unit/test_b21d_bid_chain.py`: the rule and the pairing, every unreadable row (fast, in `make check`).
 - `tests/property/test_b21d_bid_chain_props.py`: random honest histories through `core.clock` (review MINOR 1).
-- `docs/tasks/B21d/spec.md`: part B cut to a pointer to B21e; a fact corrected (§5).
-- `docs/tasks/B21e/spec.md`: new, part B's text unchanged, criteria 5–8 renumbered 1–4, D1 and D2 (§6 Q1).
+- `docs/tasks/B21d/spec.md`: part B cut to a pointer to B21f; a fact corrected (§5).
+- `docs/tasks/B21f/spec.md`: new, part B's text unchanged, criteria 5–8 renumbered 1–4, D1 and D2 (§6 Q1).
 - No migration, no contract, no golden, no perf path (`app/modules/invariants` and these tests aren't perf paths), no
   new dependency.
 
@@ -133,8 +133,8 @@ Criterion 2:
 - **Review panel:** concurrency-clock (the deadline rule on the database clock, ADR-002; the resume and pause times;
   the step-back gap). Not ledger-money (no money path), security-privacy (no new output; this role already reads
   `audit_log`) or contract-keeper (no contract).
-- **Backlog rows taken:** §4 B21d row 1 (this task). Left: §4 B21d rows 2 and 3 → B21e. B12c's "`deadline_at` never
-  decreases" row is B21e's D2. B18a's `usable_free_token` invariant stays the owner's call.
+- **Backlog rows taken:** §4 B21d row 1 (this task). Left: §4 B21d rows 2 and 3 → B21f. B12c's "`deadline_at` never
+  decreases" row is B21f's D2. B18a's `usable_free_token` invariant stays the owner's call.
 
 ## 5. Risks and doc conflicts
 - **Doc conflicts: none.** TDD §5 says only "the hash chain verifies"; the rule lives in the module README and the
@@ -144,15 +144,15 @@ Criterion 2:
     (`git show c3bf604:app/modules/lifecycle/service.py`, `_pause`). The spec is corrected.
   - /pm's message put the new test in `test_invariants.py`. It goes in `test_b15_clock_step.py`, where the fake clock
     is (the lead's pick, §2); `test_invariants.py` is the regression run.
-- **Clock:** the step back after a resume (§1.6, B21e).
+- **Clock:** the step back after a resume (§1.6, B21f).
 - **Detection:** only resumes in [P, N] extend N's deadline (§1.3, test 2b).
 - **Cost:** one more nightly read of the pause and resume rows (few per drop). `audit_log` has no index on `action`,
   so it's a scan of `audit_log` by `entity`. Low; the nightly run already reads every bid.
 - **B13a:** the new tests use `timedelta`s on a frozen fake clock; `tools.timing_scan` will list them, as B21b's are.
 
 ## 6. Plan-gate answers (the owner's standing approval, 27 Nov 2026)
-- **Q1, part B: split into B21e (recommended) / keep it as B21d part B.**
-  - B21e, because one task is one branch and one merge, so `make board` would show B21d done with part B open.
+- **Q1, part B: split into B21f (recommended) / keep it as B21d part B.**
+  - B21f, because one task is one branch and one merge, so `make board` would show B21d done with part B open.
   - Part B also has its own wait (B20b's 0018, the perf slot), its own gates (a `drops` migration, `make perf
     AB=main`) and perf-path files.
   - The board rows move under "Board changes for the merge" (this session doesn't edit BACKLOG or README).

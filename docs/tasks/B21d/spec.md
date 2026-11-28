@@ -1,8 +1,8 @@
 # B21d — the drop's time across a pause: the bid-chain invariant
 
 **Status:** listed from B21b's concurrency-clock review (28 Nov 2026; a MAJOR and a NIT outside B21b's diff) and B21b's
-report §8; drafted by the project-lead at B21b's close. Not approved yet. The owner's standing approval (27 Nov 2026)
-takes the recommended answers.
+report §8; drafted by the project-lead at B21b's close. Approved at the plan gate (28 Nov 2026) under the owner's
+standing approval (27 Nov 2026): part A here, part B split into B21f.
 **Depends on:** B21b
 **Blocks:** nothing outright. Part A before the demo's paused drops (a false `error` every night after one).
 **Read first:** `app/modules/invariants/service.py` (`_bid_chain`), `app/modules/lifecycle/service.py` (`_pause_floor`,
@@ -32,8 +32,8 @@ Criteria:
 4. The test moves time with the fake clock or SQL. Any real clock read is `perf`-marked or listed in
    `tests/meta/timed_in_verify.py` (B13a).
 
-## Part B — split into B21e (28 Nov 2026, at this task's plan)
-The stored time floor and the cancel on it (criteria 5–8, D1, D2) are `docs/tasks/B21e/spec.md`: their own wait
+## Part B — split into B21f (28 Nov 2026, at this task's plan)
+The stored time floor and the cancel on it (criteria 5–8, D1, D2) are `docs/tasks/B21f/spec.md`: their own wait
 (B20b's 0018, the perf slot), their own gates (a `drops` migration, `make perf AB=main`) and perf-path files. One
 task, one branch, one merge: `make board` would show B21d done while part B was open.
 
@@ -41,4 +41,4 @@ task, one branch, one merge: `make board` would show B21d done while part B was 
 Part A: `make gate` ("perf: no perf path changed", expected). Reviews: concurrency-clock.
 
 ## Open decisions (plan gate)
-None for part A. D1 and D2 went to B21e with part B.
+None for part A. D1 and D2 went to B21f with part B.

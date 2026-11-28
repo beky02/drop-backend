@@ -1,8 +1,9 @@
-# B21e — the drop's time after a resume: one stored time floor, the cancel on it
+# B21f — the drop's time after a resume: one stored time floor, the cancel on it
 
 **Status:** split from B21d's spec (its part B) at B21d's plan (28 Nov 2026), from B21b's concurrency-clock review (a
 MAJOR and a NIT outside B21b's diff) and B21b's report §8. The text is B21d part B's, unchanged. Not approved yet.
-The owner's standing approval (27 Nov 2026) takes the recommended answers.
+The owner's standing approval (27 Nov 2026) takes the recommended answers. (B21f, not B21e: B21c's spec proposes B21e
+for its own part 2.)
 **Depends on:** B21d (the invariant reads the resume's deadline), B20b (the migration head 0018, the perf slot;
 assumed).
 **Blocks:** nothing.

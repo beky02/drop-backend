@@ -1,6 +1,6 @@
 """B21d (concurrency-clock MINOR 1): the bid chain's deadline in force over random honest histories.
 
-A drop runs on a database clock that never steps back (a step back right after a resume is B21e's). Bids,
+A drop runs on a database clock that never steps back (a step back right after a resume is B21f's). Bids,
 pauses and resumes come in any order the drop allows, through `core.clock` as the services call it:
 - `bid_now` on B15's floor for a bid and B21b's for a pause;
 - `new_deadline` for a bid; `resume_deadline` for a resume.
