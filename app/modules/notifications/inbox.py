@@ -78,11 +78,14 @@ def decode_cursor(unread: bool, cursor: str) -> tuple[datetime, uuid.UUID]:
         raise bad
     try:
         data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        if not isinstance(data, dict) or data.get("u") is not unread or type(data.get("c")) is not int:
+        if not isinstance(data, dict) or set(data) != {"u", "c", "i"} or data["u"] is not unread:
             raise ValueError("cursor fields")
-        if not 0 <= data["c"] <= _CURSOR_MS_MAX:
+        if type(data["c"]) is not int or not 0 <= data["c"] <= _CURSOR_MS_MAX:
             raise ValueError("cursor time out of range")
-        return from_ms(data["c"]), uuid.UUID(str(data["i"]))
+        row_id = uuid.UUID(str(data["i"]))
+        if str(row_id) != data["i"]:  # exactly the form `encode_cursor` writes
+            raise ValueError("cursor id")
+        return from_ms(data["c"]), row_id
     except (ValueError, TypeError, KeyError, OverflowError, binascii.Error, UnicodeDecodeError):
         raise bad from None
 

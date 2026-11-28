@@ -42,6 +42,7 @@ BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, ref
 NOT_READ = (
     "idempotency_claims",  # B09d (0010): drop_readonly reads none of it
     "otp_numbers", "otp_sends", "signup_tokens",  # B16 (0014): hashes of secrets, a number
+    "inbox_notifications", "inbox_outbid_progress",  # B22a (0019): nothing drop_readonly runs needs them
 )  # fmt: skip
 
 

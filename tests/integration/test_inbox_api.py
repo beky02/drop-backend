@@ -250,6 +250,30 @@ async def test_read_needs_consent(rig: ApiRig) -> None:
     assert _ids(await _inbox(rig, a)) == [str(row)]  # reading still works (a read, like /me)
 
 
+async def test_a_suspended_account_is_403(rig: ApiRig) -> None:
+    """Security-privacy M1: both routes refuse a suspended account (the session dependency checks it)."""
+    [a] = await _people(rig, 1)
+    row = await _add(rig, a)
+    await set_user(rig.engine, a.user_id, status="SUSPENDED")
+    listed = await rig.client.get(INBOX, headers=_auth(a))
+    assert listed.status_code == 403 and listed.json()["code"] == "FORBIDDEN"
+    marked = await rig.client.post(READ, json={"ids": [str(row)]}, headers=a.headers())
+    assert marked.status_code == 403 and marked.json()["code"] == "FORBIDDEN"
+    assert await _read_at(rig, row) is None
+
+
+async def test_read_marks_are_rate_limited(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> None:
+    """Security-privacy M1: the marks share the `/me/*` write limit, checked before any transaction."""
+    async with claims_rig(clean_db, telebirr_keys, redis_url, rate_limit_me_writes_count=1) as rig:
+        [a] = await _people(rig, 1)
+        one, two = await _many(rig, a, 2)
+        assert await _read(rig, a, {"ids": [str(one)]}) == 204
+        limited = await rig.client.post(READ, json={"ids": [str(two)]}, headers=a.headers())
+        assert limited.status_code == 429 and limited.json()["code"] == "RATE_LIMITED"
+        assert int(limited.headers["Retry-After"]) >= 1
+        assert await _read_at(rig, two) is None
+
+
 async def test_me_counts_unread_notifications(rig: ApiRig) -> None:
     [a] = await _people(rig, 1)
 

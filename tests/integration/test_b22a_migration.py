@@ -214,6 +214,28 @@ async def test_params_hold_only_the_contract_keys(app_engine: AsyncEngine, param
 
 
 @pytest.mark.parametrize(
+    "params",
+    [
+        {"handle": 5},
+        {"handle": {"msisdn": "+251911000000"}},  # a nested value can't smuggle a number in
+        {"amountSantim": "1200"},
+        {"amountSantim": None},
+        {"nextFeeSantim": "300"},
+        {"startAt": 1764000000000},
+        {"status": True},
+    ],
+)
+async def test_params_have_the_contract_types(app_engine: AsyncEngine, params: dict[str, Any]) -> None:
+    """Security-privacy NIT 8: each key of its JSON type (a null next fee is allowed: OUTBID's last bid)."""
+    await _refused(
+        app_engine,
+        _INSERT,
+        {"id": uuid7(), "u": uuid7(), "d": uuid7(), "t": "PRIZE_WAITING", "p": json.dumps(params), "s": None},
+        "inbox_notifications_param_types",
+    )
+
+
+@pytest.mark.parametrize(
     ("kind", "seq", "drop", "constraint"),
     [
         ("OUTBID", None, True, "inbox_notifications_seq_iff_outbid"),

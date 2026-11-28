@@ -24,6 +24,8 @@ changes. Migration 0019 (the inbox's own tables).
     someone else's or older than 90 days marks nothing (still 204). If `upTo` is an OUTBID updated since that
     fetch, its new `createdAt` counts.
   - **The cursor** carries the `unread` filter: pass it back with the same `unread`, or 422 `VALIDATION`.
+  - **Marks share the `/me/*` write limit** (30 a minute per user, with consent, preferences and the rename):
+    send one `{all: true, upTo}` when the inbox is viewed rather than one `{ids}` per row.
   - **Kept 90 days** from a notice's `createdAt` (an OUTBID's last update); older ones are no longer listed or
     counted.
   - **Sync 0.13.19.** In the generated marks table the B22 rows for the inbox go (`GET /me/notifications`,

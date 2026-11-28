@@ -94,6 +94,10 @@ def _raw(data: object) -> str:
         _raw({"u": False, "c": 1, "i": "x"}),
         _raw({"u": 0, "c": 1, "i": ID}),
         _raw({"c": 1, "i": ID}),
+        _raw({"u": False, "c": 1, "i": ID, "x": 1}),  # exactly the three keys
+        _raw({"u": False, "c": 1, "i": ID.replace("-", "")}),  # exactly the id's written form
+        _raw({"u": False, "c": 1, "i": ID.upper()}),
+        _raw({"u": False, "c": 1, "i": "{" + ID + "}"}),
         "A" * (CURSOR_MAX_LEN + 1),
         base64.urlsafe_b64encode(b"\xff\xfe").decode(),
     ],

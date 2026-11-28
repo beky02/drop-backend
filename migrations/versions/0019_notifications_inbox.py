@@ -9,9 +9,9 @@ Create Date: 2026-11-28
 - **`inbox_notifications`**: the IN_APP channel, one row per (user, type, reference). Its own table, not
   B10's `notifications` (the SMS/push send queue, forward only from PENDING and never deleted: plan D1).
   OUTBID is one row per user and drop (`ref_id` = the drop), moved forward in place by a later bid (`seq`).
-  `params` hold only the contract's keys (`Notification.params`): a public handle, amounts, times, a status;
-  never a phone number or a mask (rule 11). `created_at` (an OUTBID's last update) and `read_at` are the
-  database clock, to the millisecond.
+  `params` hold only the contract's keys (`Notification.params`), each of its JSON type: a public handle,
+  amounts, times, a status; never a phone number or a mask (rule 11). `created_at` (an OUTBID's last update)
+  and `read_at` are the database clock, to the millisecond.
 - **No foreign keys** (plan D4). A foreign-key check takes a key-share lock on the row it references: an
   OUTBID insert for a running drop would then wait on a bid's row lock of that drop, and the bid on the
   worker. The ids come from the server's own rows (registrations, bids, awards), never from a client.
@@ -23,7 +23,8 @@ Create Date: 2026-11-28
   forward; deleted 90 days after its last move). `guard_inbox_outbid_progress()` holds that.
 - Both guards are hardened as every guard since 0001: owned by `drop_migrator`, a fixed `search_path`, not
   SECURITY DEFINER, no EXECUTE for PUBLIC.
-- `drop_app` reads, writes and (the purge) deletes both; `drop_readonly` reads them.
+- `drop_app` reads, writes and (the purge) deletes both. `drop_readonly` (the gateway's and the invariants')
+  reads neither: nothing it runs needs a player's notices (B22a security-privacy NIT 1, least privilege).
 
 Runs as `drop_migrator`; statements one by one (asyncpg prepares each). Only new tables: no existing table is
 locked.
@@ -66,6 +67,13 @@ UPGRADE: tuple[str, ...] = (
       UNIQUE (user_id, type, ref_id),
       CONSTRAINT inbox_notifications_param_keys
         CHECK ((params - ARRAY[{PARAM_KEYS}]::text[]) = '{{}}'::jsonb),
+      CONSTRAINT inbox_notifications_param_types CHECK (
+        coalesce(jsonb_typeof(params->'handle'), 'string') = 'string'
+        AND coalesce(jsonb_typeof(params->'amountSantim'), 'number') = 'number'
+        AND coalesce(jsonb_typeof(params->'nextFeeSantim'), 'null') IN ('number', 'null')
+        AND coalesce(jsonb_typeof(params->'startAt'), 'string') = 'string'
+        AND coalesce(jsonb_typeof(params->'previousStartAt'), 'string') = 'string'
+        AND coalesce(jsonb_typeof(params->'status'), 'string') = 'string'),
       CONSTRAINT inbox_notifications_seq_iff_outbid CHECK ((type = 'OUTBID') = (seq IS NOT NULL)),
       CONSTRAINT inbox_notifications_drop_unless_credit CHECK ((drop_id IS NULL) = (type = 'DEMO_CREDIT')),
       CONSTRAINT inbox_notifications_created_ms CHECK (created_at = date_trunc('milliseconds', created_at)),
@@ -152,7 +160,6 @@ UPGRADE: tuple[str, ...] = (
     *(f"REVOKE EXECUTE ON FUNCTION {name}() FROM PUBLIC" for name in FUNCTIONS),
     "REVOKE ALL ON inbox_notifications, inbox_outbid_progress FROM PUBLIC",
     "GRANT SELECT, INSERT, UPDATE, DELETE ON inbox_notifications, inbox_outbid_progress TO drop_app",
-    "GRANT SELECT ON inbox_notifications, inbox_outbid_progress TO drop_readonly",
 )
 
 DOWNGRADE: tuple[str, ...] = (
