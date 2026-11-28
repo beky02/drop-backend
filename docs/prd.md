@@ -382,7 +382,7 @@ No marketing pushes between 11 PM and 7 AM, and never more than 3 marketing mess
 
 3.  **Server time decides.** The bid receipt shows the server timestamp and sequence number.
 
-4.  **Public bid log** for every drop: pseudonym, sequence number and server time for every bid. A daily hash of all bid logs is published so nobody, including DROP, can edit history after the fact.
+4.  **Public bid log** for every drop: pseudonym, sequence number and server time for every bid (public once the drop ends; while it runs, only its players read it: ADR-019 §4, B21b). A daily hash of all bid logs is published so nobody, including DROP, can edit history after the fact.
 
 5.  **Real winners.** A winners page shows the pseudonym, product, date and delivery photo (with consent).
 

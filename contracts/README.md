@@ -16,8 +16,8 @@ Owned by **drop-backend**. Copied into **drop-frontend** by `pnpm contract:sync`
   encoded; `dropId` lowercase; `startAt` is the drop's scheduled start (`GET /drops/{dropId}` `startAt`), not the
   moment it went live; `ladderSantim` comma-separated (`200,300,…`); `phases` as `[[fromS,resetS],…]` without spaces;
   times `YYYY-MM-DDTHH:MM:SS.mmmZ`; hashes lowercase hex.
-- **Log CSV** (`GET /public/drops/{dropId}/log.csv`): header `seq,handle,bid_number,accepted_at,prev_hash,hash`;
-  row 0 is the genesis (`0,,,,,<hash_0>`), then one row per bid. `golden/hash_chain_cases.csv` has the same
+- **Log CSV** (`GET /public/drops/{dropId}/log.csv`, published once the drop ends: 409 before, B21b): header
+  `seq,handle,bid_number,accepted_at,prev_hash,hash`; row 0 is the genesis (`0,,,,,<hash_0>`), then one row per bid. `golden/hash_chain_cases.csv` has the same
   columns (its last one is called `expected_hash`) after a `#` line that names its `drop_id` and `start_at`; its
   ladder is the default, `200,300,500,800,1000,1500,2000,2500,3000,4000`, and its phases are the four it was
   hashed with, `[[0,300],[1200,180],[2100,60],[2700,30]]` (not today's five defaults: B26a added Last call).
