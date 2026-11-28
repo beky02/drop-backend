@@ -18,7 +18,7 @@ nightly"). **Task:** B03.
 | `bid_debit_link` | error | every `BID_DEBIT` has exactly one bid with matching user, fee and ref (TDD) |
 | `entry_fee_link` | error | a paid registration points at its own `ENTRY_FEE_DEBIT` of the same amount |
 | `drop_head_mismatch` | error | `drops.last_seq`, `last_bid_hash`, `leader_user_id` = the last bid |
-| `bid_hash_chain` | error | seqs 1..n, each `prev_hash` = previous `hash` (seq 1 = `genesis_hash` when set), each `hash` recomputes with `core.hashchain.hn` (TDD) ; `deadline_after` never decreases; B06: `accepted_at` never decreases and is before the previous bid's `deadline_after` |
+| `bid_hash_chain` | error | seqs 1..n, each `prev_hash` = previous `hash` (seq 1 = `genesis_hash` when set), each `hash` recomputes with `core.hashchain.hn` (TDD) ; `deadline_after` never decreases; B06: `accepted_at` never decreases and is before the deadline in force: the previous bid's `deadline_after`, or (B21d) the deadline of a resume between the two bids (its time: its pause's `pausedAt` + its `pausedMs`, from the audit rows) |
 | `free_token_link` | error | B06: a used token belongs to a FREE_TOKEN bid of its owner that names it, and a token bid's token is the bidder's |
 | `reversal_mismatch` | error | a refund gives back exactly its debit, to the same user, from a matching debit type; B07: a spend refund carries its debit's ref |
 | `audit_hash_chain` | error | `audit_log` chain verifies (`audit.verify_chain`) |
