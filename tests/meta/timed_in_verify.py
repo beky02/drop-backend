@@ -21,6 +21,9 @@ from __future__ import annotations
 from tools.timing_scan import Timed
 
 TIMED: dict[str, Timed] = {
+    "tests/unit/live/test_session_checks.py::test_a_read_past_its_timeout_refuses_its_batch_1013": Timed(
+        "data", "B21g: a 0 s read timeout, already past when the held read starts: nothing races"
+    ),
     "tests/_api.py::start_api": Timed(
         "server", "the API's own Redis timeouts (200 ms), as production sets them"
     ),

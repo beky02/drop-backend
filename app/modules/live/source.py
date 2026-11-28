@@ -43,7 +43,8 @@ class LiveSource(Protocol):
 _CLOCK = text("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS ms")
 
 
-SESSION_READS: Final = 2  # session checks (connects, the recheck) have their own permits
+SESSION_READS: Final = 2  # session checks have their own permits: the connects' batch (B21g: one read at a
+# time, `sessions.py`) on one, so the recheck always has the other
 
 
 class DbLiveSource:

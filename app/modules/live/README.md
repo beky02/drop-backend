@@ -1,7 +1,7 @@
 # modules/live
 
 WebSocket tickets, live snapshots, the lobby and the gateway's fan-out (TDD §6; ADR-014 and its B21a amendment,
-ADR-019 §3). **Task:** B08, B21a (players only) · **Status:** done.
+ADR-019 §3). **Task:** B08, B21a (players only), B21g (connect checks batched) · **Status:** done.
 No tables: tickets live in Redis, and the gateway only reads, through the owners' interfaces (drops, bids,
 registrations, users, auth). Import `app.modules.live.interface` only; `app/entrypoints/gateway.py` wires it.
 
@@ -32,15 +32,20 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
   unknown id closes it (1008).
 - `coalesce.py`: `BidCoalescer` (one `bid` per `GATEWAY_BID_INTERVAL_MS`; a held window → the latest bid +
   `fromSeq` + `recentBids` ≤ 5) and `RegisteredCoalescer` (one per `GATEWAY_REGISTERED_INTERVAL_MS`, the count
-  read again when it goes out). Pure, with the caller's clock.
+  read again when it goes out; B21g: not read when no socket here on the drop takes it, all outsiders). Pure, with the caller's clock.
 - `snapshot.py`: `read_public_snapshot` (one REPEATABLE READ, READ ONLY transaction: `drops.live_view`, the
   ACTIVE count, `bids.recent_bids`, `users.public_identities`) and `build_snapshot` (pure; the clock fields from
   `core.live.snapshot_clock`). `lobby.py`: `build_lobby` (pure: the card's clock and counts from a snapshot at a
   DB time, `core.live.lobby_clock`; no bid, handle or mask).
 - `source.py`: `DbLiveSource`, everything the hub reads, at most `GATEWAY_READ_CONCURRENCY` at once (session
-  checks on their own `SESSION_READS` = 2 permits); the post-snapshot `you` is `bids.interface.you_payload`
+  checks on their own `SESSION_READS` = 2 permits: the connects' batch on one, the recheck on the other); the post-snapshot `you` is `bids.interface.you_payload`
   labelled with the snapshot's seq and leader, or None without an ACTIVE registration (`registered_among` first:
   a non-player costs one indexed read).
+- `sessions.py` (B21g): `SessionChecks`, the connects' session checks batched (group commit, no timer): one
+  `live_sessions(pairs)` read at a time, with every check that arrived before it began (at most 500 pairs, one
+  user id per session id); a check that arrives during a read waits for the next one, so it is never answered
+  by a read older than its ticket. A failed read, or one past 20 s (a hung connection), refuses each socket
+  in it (1013), logged once; shutdown refuses every check waiting.
 - `feed.py`: `RedisFeed`, one pub/sub connection: subscriptions confirmed before `subscribe` returns (counted per
   channel), a ping when idle (no answer → down), never reused after a failure: no read or write reaches a
   connection that isn't connected, redis-py's resubscribe callback is removed, and a failed SUBSCRIBE or
