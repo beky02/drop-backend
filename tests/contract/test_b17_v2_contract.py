@@ -190,8 +190,9 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here((*S, "Winner")),
         _pending(_prop("Winner", "deliveryPhotoUrl"), "B23c"),
     ],
-    "C33": [
-        _new(
+    "C33": [  # built by B23d (0.13.16): the typed name; the photo consent is B23c's
+        _here(_op(CLAIM, "post")),
+        _here(
             _op(
                 CLAIM,
                 "post",
@@ -201,14 +202,11 @@ ITEMS: Final[dict[str, list[Check]]] = {
                 "schema",
                 "properties",
                 "recipientName",
-            ),
-            "B23d",
+            )
         ),
-        *_codes("B23d", "NAME_REQUIRED", "NAME_LOCKED"),
-        *[
-            _new(_prop("Claim", f), "B23c" if f == "showDeliveryPhoto" else "B23d")
-            for f in ("nameEditable", "detailsEditable", "confirmedAt", "showDeliveryPhoto")
-        ],
+        *_codes(None, "NAME_REQUIRED", "NAME_LOCKED"),
+        *[_here(_prop("Claim", f)) for f in ("nameEditable", "detailsEditable", "confirmedAt")],
+        _new(_prop("Claim", "showDeliveryPhoto"), "B23c"),
     ],
     "C34": [_new(_op("/awards/{dropId}/photo-consent", "put"), "B23c")],
     "C35": [
@@ -487,6 +485,15 @@ def test_no_b23e_mark_left(contract_full: Doc) -> None:
         contract_full, _op(SHARE, "get", "responses", "200", "content", "application/json", "schema")
     )
     assert body["properties"]["url"]["pattern"] == "^https://"
+
+
+def test_no_b23d_mark_left(contract_full: Doc) -> None:
+    """B23d (0.13.16) builds the typed claim name: no mark names B23d, and `Claim`'s three fields are required
+    (every `Claim` field but B23c's `showDeliveryPhoto`)."""
+    assert "B23d" not in {mark.task for mark in all_marks()}
+    claim = _find(contract_full, (*S, "Claim"))
+    assert set(claim["properties"]) - set(claim["required"]) == {"showDeliveryPhoto"}
+    assert claim["additionalProperties"] is False
 
 
 def _changelog() -> str:

@@ -1,6 +1,11 @@
-"""Request bodies of the claim routes (openapi 0.11.0): exact (`ApiInput`: unknown fields, nulls and wrong
-types are 422). Responses are built by `service.claim_json` / `queue_json` (the contract's `Claim`,
-`AdminClaimRow`).
+"""Request bodies of the claim routes (openapi 0.11.0; `recipientName` 0.13.16, B23d): exact
+(`ApiInput`: unknown fields, nulls and wrong types are 422). Responses are built by `service.claim_json` /
+`queue_json` (the contract's `Claim`, `AdminClaimRow`).
+
+The recipient name a phone account types at the claim (O16) follows `core.text_rules.CLAIM_NAME_RULE` (the
+rule `GET /config` serves as `claimName`): outside it → 422 VALIDATION (plan D12). Whether one is needed or
+allowed is the service's (`core.claims.claim_name`: NAME_REQUIRED / NAME_LOCKED). The name is personal data:
+the validation message never repeats it (nor does the 422 body: `errors.py` never echoes an input).
 
 Free text that is stored for good (an attempt's `note` in the insert-only attempts, a forfeit `reason` in the
 hash-chained audit log) may hold no phone number or other personal data. The agreed `place` is an address: it
@@ -11,10 +16,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Literal, Self
+from collections.abc import Iterable
+from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
+from app.core.text_rules import CLAIM_NAME_RULE
 from app.modules.claims.service import AdminUpdate
 from app.shared.redaction import public_text_problem
 from app.shared.schemas import ApiDateTime, ApiInput
@@ -45,6 +52,34 @@ def _no_personal_data(value: str, name: str) -> str:
 
 class ClaimIn(ApiInput):
     contact_phone: str = Field(pattern=PHONE_PATTERN)
+    recipient_name: str | None = Field(
+        default=None, min_length=CLAIM_NAME_RULE.min_length, max_length=CLAIM_NAME_RULE.max_length
+    )
+
+    @field_validator("recipient_name")
+    @classmethod
+    def _name_rule(cls, name: str | None) -> str | None:
+        if name is not None and not CLAIM_NAME_RULE.matches(name):
+            low, high = CLAIM_NAME_RULE.min_length, CLAIM_NAME_RULE.max_length
+            raise ValueError(
+                f"the recipient name must be {low}–{high} Latin or Ethiopic letters, spaces and . ' -, "
+                "starting with a letter"
+            )
+        return name
+
+    @model_validator(mode="after")
+    def _no_null_name(self) -> Self:
+        if "recipient_name" in self.model_fields_set and self.recipient_name is None:
+            raise ValueError("recipientName can't be null: leave it out")
+        return self
+
+    def hashed(self) -> dict[str, object]:
+        """What the Idempotency-Key's request hash covers: the fields sent (a body without the name hashes as
+        before B23d)."""
+        return self.model_dump(mode="json", by_alias=True, exclude_unset=True)
+
+    def __repr_args__(self) -> Iterable[tuple[str | None, Any]]:  # repr and str: never the phone or the name
+        yield "name_sent", self.recipient_name is not None
 
 
 class AttemptIn(ApiInput):

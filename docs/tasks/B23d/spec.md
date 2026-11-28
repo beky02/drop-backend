@@ -1,6 +1,6 @@
 # B23d — The claim's typed recipient name
 
-**Status:** split from B23 by the project-lead (27 Nov 2026, the owner's standing approval); proposed, not started.
+**Status:** split from B23 by the project-lead (27 Nov 2026, the owner's standing approval); done, merged into main 4a08492 (28 Nov 2026).
 **Depends on:** B23a
 **Read first:** `docs/tasks/B23/spec.md`, `docs/v2-joint-plan.md` §3.2 O16, Appendix A7, `contracts/openapi.yaml`
 (`POST /awards/{dropId}/claim` `recipientName`, `NAME_REQUIRED`, `NAME_LOCKED`, `Claim.nameEditable`,

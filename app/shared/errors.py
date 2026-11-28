@@ -77,6 +77,8 @@ class ErrorCode(StrEnum):
     HANDLE_INVALID = "HANDLE_INVALID"
     HANDLE_CHANGE_TOO_SOON = "HANDLE_CHANGE_TOO_SOON"  # B16e (0.13.8)
     HANDLE_LOCKED_LIVE = "HANDLE_LOCKED_LIVE"
+    NAME_REQUIRED = "NAME_REQUIRED"  # B23d (0.13.16): the claim's typed recipient name
+    NAME_LOCKED = "NAME_LOCKED"
 
 
 def problem_type(code: ErrorCode) -> str:

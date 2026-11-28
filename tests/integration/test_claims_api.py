@@ -14,6 +14,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import text
 
+from app.core.hashchain import iso_ms
 from app.modules.lifecycle.interface import close_due
 from tests._api import ApiRig
 from tests._bidders import live_drop, make_bidders
@@ -125,7 +126,8 @@ async def test_claim_copies_the_kyc_name(rig: ApiRig, won: Awarded) -> None:
         json={"contactPhone": PHONE, "recipientName": "Someone Else"},
         headers=won.winner.headers(),
     )
-    assert resp.status_code == 422  # the name can't be sent (TDD §0: locked to KYC)
+    assert resp.status_code == 422 and resp.json()["code"] == "NAME_LOCKED"  # TDD §0: locked to KYC (B23d)
+    assert (await counts(rig.engine, "prize_claims"))["prize_claims"] == 0
     resp = await claim(rig, won)
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -148,7 +150,11 @@ async def test_claim_copies_the_kyc_name(rig: ApiRig, won: Awarded) -> None:
     assert award == "CLAIMED"
     audit = await claim_audit(rig.engine, won.drop_id)
     assert [(a.actor_type, a.action) for a in audit] == [("USER", "claim.details_confirmed")]
-    assert audit[0].data == {"from": "UNCLAIMED", "to": "DETAILS_CONFIRMED", "ownNumber": False}
+    confirmed = {"from": "UNCLAIMED", "to": "DETAILS_CONFIRMED", "ownNumber": False, "nameTyped": False}
+    assert audit[0].data == confirmed
+    assert body["nameEditable"] is False and body["detailsEditable"] is True
+    assert row.name_typed is False and body["confirmedAt"] == iso_ms(row.confirmed_at)
+    assert row.confirmed_at == row.round_started_at  # the insert's DB clock (B13a: no wall clock here)
 
 
 @pytest.mark.parametrize(

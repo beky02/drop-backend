@@ -447,7 +447,7 @@ async def test_admin_replay_reads_the_personal_fields_now(rig: ApiRig, won: Awar
             )
         ).scalar_one()
     stored = stored if isinstance(stored, dict) else json.loads(stored)
-    assert (stored["contactPhone"], stored["recipientName"]) == (None, "")
+    assert (stored["contactPhone"], stored["recipientName"]) == (None, None)  # null since B23d (was "")
 
 
 async def test_a_wrong_id_never_locks_a_live_drop(rig: ApiRig) -> None:

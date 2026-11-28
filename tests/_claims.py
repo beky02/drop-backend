@@ -147,10 +147,23 @@ async def claims_rig(
         await engine.dispose()
 
 
-async def claim(rig: ApiRig, won: Awarded, phone: str = PHONE, **kw: Any) -> httpx.Response:
-    return await rig.client.post(
-        won.url("/claim"), json={"contactPhone": phone}, headers=won.winner.headers(**kw)
-    )
+async def claim(
+    rig: ApiRig, won: Awarded, phone: str = PHONE, *, name: str | None = None, **kw: Any
+) -> httpx.Response:
+    """`POST …/claim`; `name` is the typed `recipientName` (B23d), left out when None."""
+    body: dict[str, Any] = {"contactPhone": phone}
+    if name is not None:
+        body["recipientName"] = name
+    return await rig.client.post(won.url("/claim"), json=body, headers=won.winner.headers(**kw))
+
+
+async def as_phone_account(rig: ApiRig, won: Awarded) -> None:
+    """The winner as an account made by phone (B16c): no KYC name, no telebirr open id."""
+    async with rig.engine.begin() as conn:
+        await conn.execute(
+            text("UPDATE users SET display_name = NULL, telebirr_open_id = NULL WHERE id = :u"),
+            {"u": won.winner.user_id},
+        )
 
 
 async def callback(rig: ApiRig, won: Awarded) -> httpx.Response:

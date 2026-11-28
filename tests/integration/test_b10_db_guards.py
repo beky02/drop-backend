@@ -201,6 +201,8 @@ async def test_readonly_role_cannot_select_contact_phone(rig: ApiRig, won: Award
         ("prize_claims", "agreed_slot"),
         ("prize_claims", "recipient_name"),
         ("prize_claims", "proof"),
+        ("prize_claims", "name_typed"),  # 0017 (B23d): no grant (plan D13)
+        ("prize_claims", "confirmed_at"),
         ("prize_claims", "*"),
         ("claim_contact_attempts", "note"),
         ("admin_idempotency_keys", "response_json"),
