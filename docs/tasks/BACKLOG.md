@@ -108,6 +108,16 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   check` 3,670 passed; the gateway's slow files 84 passed; `tests/ingress` 141 passed; merged `4bf5bab`; `make gate`
   and perf owed (§3). No BLOCKER or MAJOR open. Left: concurrency m5 and security NIT 8 (§4 B21b, the recount),
   security MINOR 3 (§4 No task yet, the connect cost); a runtime guard in `admit` (dead code under mypy)
+- [ ] **B23d** — reviews on `29bf307` (read with `c7ddfe8`'s test edits, then uncommitted): security-privacy 0
+  BLOCKER, 0 MAJOR, 2 MINOR, 7 NIT; contract-keeper 0, 0, 5 MINOR, 11 NIT; ledger-money and concurrency-clock not
+  run (no money path, no new lock: the claim keeps drop → award → claim; `confirmed_at` is `_claim_now`'s value,
+  guarded in the database). Fixes `8dcba4d` (contract MINORs 1–5 and most NITs; security NITs 2, 3, 4 and 7); no
+  reviewer re-read them. On `8dcba4d`: `make check` 3,658 passed, `make openapi` drift OK, `timing_scan` exit 0;
+  the 10 slow files 182 passed (the first try hung over an hour, its dump lost: §4 No task yet); `main` merged in
+  at `c4389a7`: `make check` 3,743 passed; merged `4a08492`, `make check` 3,743 passed there; `make gate` owed
+  (§3). No BLOCKER or MAJOR open. Left: security MINOR 1 (§4 B12b, the request hash), MINOR 2 (§4 B12a, the
+  owner's call), NIT 1 (§4 B23c), NIT 5 (§4 B12b), NIT 6 (§4 B12a); contract-keeper's "four fields" in README's
+  Next up (gone with B23d's close)
 
 ## 2. Waiting on someone outside this repo
 
@@ -215,6 +225,17 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   B21b or B21c, `ws:lobbyFields.phase.kind` is new. Today's spectator "Watch live" fails against backend `main`
   until V5 (the owner chose merge now). Told by /pm, 28 Nov 2026 — B21a report §6, CHANGELOG 0.13.15 — with V5,
   before B21's deploy
+- [ ] drop-frontend syncs contract 0.13.16 (B23d, merged `4a08492`, after B21a's 0.13.15; B21b takes 0.13.17):
+  `Claim` gains three required fields (`nameEditable`, `detailsEditable`, `confirmedAt`), so every claim in
+  `packages/api/src/mocks/areas/awards/fixtures.ts` carries them; the generated marks table (`implemented.gen.ts`)
+  loses B23d's six entries and the claim route's pending change. E1's name field for a phone account
+  (`recipientName` null, `nameEditable` true): typed on the first `POST /awards/{dropId}/claim`, changeable while
+  `nameEditable`, kept when left out; a KYC account sends no `recipientName` (422 `NAME_LOCKED`). The claim mock
+  answers in the server's order: 422 `VALIDATION` by `Config.claimName`, then 409 `INVALID_STATE`, then 422
+  `NAME_REQUIRED` (a first call without a name) or `NAME_LOCKED` (a KYC account). Deploy: 0017, then the server
+  (`confirmed_at`'s default covers the window). No contract request answered. Told by /pm, 28 Nov 2026 — B23d
+  report §7.6, CHANGELOG 0.13.16 — at its next contract sync, before E1's claim form for phone accounts ships
+  (assumed)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -284,7 +305,9 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B12 criterion 3: the owner's review of `docs/runbooks/` — before launch. It takes the deploy notes the rows
   below send there (B18a's 0013, B19a's 0015, B26a's 0016: 0016 refuses while a drop is LIVE or PAUSED, both ways,
   so apply it between drops, then deploy the server; B23e's share host: its DNS and TLS and the ingress's share
-  server first, then the API's template (the staging row below))
+  server first, then the API's template (the staging row below); B23d's 0017: migrate, then the server
+  (`confirmed_at`'s DB-clock default covers the window); its downgrade refuses once a typed name was purged, and
+  after a downgrade typed names are no longer purged (0017's docstring says what to do))
 - [ ] B12: load runs at size, dropped 25 Nov 2026 to save time: S3 (criteria 4b, 4c and D9's audit-lock
   decision), S4 (B12c's batched cancel), S2, K; S1 and S2 need a Linux host for 20,000 viewers — before launch
 - [ ] B12: the owner's call on the 200 bids/s target (one drop tops out near 185 bids/s on the laptop, report
@@ -330,11 +353,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `app/shared/redaction.py` (one alternation, `|q`, in `_QUERY_SECRET`, which `app/shared/logging.py` runs on every
   request's log line) falls inside that A/B when it runs on main after B23a's merge, so it needs no run of its own
   (the gate's perf rule reads changed files, not what a perf path imports). No slowdown expected; not measured
-- [ ] B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a and B23e: `make gate`, **owed at the owner's word** ("We
-  will make any make runs, let move to other processes", relayed by /pm, 27 Nov 2026; for B20a, 27 and 28 Nov 2026;
-  for B23e, 27 Nov 2026): all ten merge without it. One run on `main` covers them: `make gate DIFF=12a1bd2..2a0e1bf`
-  (main before B16d's merge to B23e's merge `2a0e1bf`; B26a's, B24's, B20a's and B23e's gates fall inside it, and
-  B21a's: it merged as `4bf5bab`, so end the range there, `make gate DIFF=12a1bd2..4bf5bab`; B21a's branch alone:
+- [ ] B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a, B23e and B23d: `make gate`, **owed at the owner's word**
+  ("We will make any make runs, let move to other processes", relayed by /pm, 27 Nov 2026; for B20a, 27 and 28 Nov
+  2026; for B23e, 27 Nov 2026; for B23d, 28 Nov 2026): all eleven merge without it. One run on `main` covers them:
+  `make gate DIFF=12a1bd2..4a08492` (main before B16d's merge to B23d's merge `4a08492`; B26a's, B24's, B20a's,
+  B23e's, B21a's (`4bf5bab`) and B23d's gates fall inside it; B21a's branch alone:
   `make gate DIFF=22602bb..4bf5bab`, not counted; B26a's, B20a's and B21a's perf are their rows below). B26a's branch alone:
   113 of 146 slow files, 1,875 of 2,314 slow tests (`make gate DRY=1`): `make gate DIFF=cf43158..f6b45b0` if run on
   its own. B27's `docker-compose.yml` is a fallback file, so the
@@ -347,7 +370,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   tests (`make gate DRY=1`): `make gate DIFF=363ad2a..87f2b41` if run on its own; B23e's branch alone: 25 changed
   paths, 88 of 154 slow files, 1,448 of 2,458 slow tests, "perf: no perf path changed" (`make gate DRY=1` on
   `d42584f`, base `87f2b41`; `bba890a` and `e8f8f7a` then added `tests/integration/test_config_api.py` and
-  `.env.example`, not re-counted): `make gate DIFF=13765a9..2a0e1bf` if run on its own), ~30+ min on AC
+  `.env.example`, not re-counted): `make gate DIFF=13765a9..2a0e1bf` if run on its own; B23d's branch alone: 28
+  changed paths, 107 of 158 slow files, 1,774 of 2,506 slow tests, "new migration 0017_claim_typed_name.py: touches
+  claim_contact_attempts, prize_claims", "perf: no perf path changed" (`make gate DRY=1` on `8dcba4d`, base
+  `b6c36a8`; not re-counted after main's merge): `make gate DIFF=4a08492^1..4a08492` if run on its own), ~30+ min on AC
   power, alone on the machine (assumed: from `823d7aa` the same run covers B16's gate half above too, its selection
   being inside every slow test). A replayed range runs no perf (`tools/gate.py`): B19a's, B26a's and B20a's perf are
   their rows below; B16d,
@@ -356,7 +382,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   ledger read, `app/core/ledger_labels.py` and the contract tests' `check()`, "perf: no perf path changed"; B23e:
   `public_log`'s share route, `app/shared/config.py`'s template check, one re-export in `drops/interface.py`, the
   ingress, "perf: no perf path changed", B13b MAJOR 3 kept (its row below); B13b MAJOR
-  3 kept for both; B19b's perf base, were one asked for, `AB=820bbeb`). Ran instead: B16d's four new slow files (32 passed), B19a's `test_b19_migration.py` (46)
+  3 kept for both; B23d needs none either, its migration on no bid table: `app/modules/claims`,
+  `app/core/claims.py`, two codes in `app/shared/errors.py`, one key in `redaction.py` (as B23a's), 0017 on
+  `prize_claims` only (B13d), "perf: no perf path changed", none of B13b MAJOR 3's bid-transaction files; B19b's
+  perf base, were one asked for, `AB=820bbeb`). Ran instead: B16d's four new slow files (32 passed), B19a's `test_b19_migration.py` (46)
   and API files (114), B16e's new slow files (49) and the slow tests it touched, B19b's four slow files (60 passed),
   B23a's slow files, 166 passed on the final code (`test_b23a_winners_api.py` 20,
   `test_b23a_responses_match_contract.py` 1, `tests/ingress/test_ingress.py` 109, `test_b19b_results_api.py` 24,
@@ -373,8 +402,12 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   passed on the merged tree; B23e's share, drops, B05 and B19a contract files (78; one test fault fixed in
   `17539e6`), `tests/ingress` 141 of 141 on `d42584f` (one test fault fixed there), seven more files it reaches (63;
   the one failure, `test_config_api.py:43`, B26a's, fixed in `bba890a`: 9 of 9), and on `b7604d9` the share and
-  B23e contract files with `tests/ingress` 165 passed, `make check` 3,556 passed (and on the merge `2a0e1bf`) —
-  B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a and B23e reports — before the demo at the latest (assumed, as
+  B23e contract files with `tests/ingress` 165 passed, `make check` 3,556 passed (and on the merge `2a0e1bf`);
+  B23d's `test_b23d_*` (34 passed after three test fixes) and 11 related slow files (267 passed; the one failure, a
+  test fault, fixed in `c7ddfe8` and passed alone) on `7be903d` + `c7ddfe8`, on `8dcba4d` its 10 slow files 182
+  passed (after the hung try: §4 No task yet), `make check` 3,658 passed (3,743 on `c4389a7` and on the merge
+  `4a08492`), `make openapi` drift OK, `timing_scan` exit 0 —
+  B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a, B23e and B23d reports — before the demo at the latest (assumed, as
   B16's; the reports name no point)
 - [ ] B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
@@ -498,8 +531,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### B20b
 
-- [ ] Migration 0018, after B23d's 0017 (/pm, 28 Nov 2026): its branch takes main after B23d's merge before its
-  gate (### B23d) — B20a report §7 — at B20b's scope
+- [ ] Migration 0018 on head 0017 (B23d merged `4a08492`, 28 Nov 2026): its branch starts from main at or after
+  `4a08492`; `B20b/spec.md` line 15 still says "Migration 0017"; if another migration merges first (B23c's awards
+  one), B20b takes the next number — B20a report §7, B23d's close — at B20b's scope
 
 ### B20c
 
@@ -545,15 +579,14 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `DropResult`'s `_AWARD` join lacks `b.user_id = a.winner_user_id` (`/winners`' join has it); a broken row
   only (guards off) — B23a security-privacy NIT 3, report Follow-ups 5 — optional, with B23c's change to
   `public_log/repo.py`'s winners read
-
-### B23d
-
-- [ ] `recipient_name` into the log redaction's keys (a typed claim name is never logged or audited, and deleted with
-  the phone) — B17 security-privacy
-- [ ] B23d needs a migration: 0011's update guard refuses any `recipient_name` change ("this prize claim column
-  never changes") and the column is `NOT NULL`; the editable name and `confirmedAt` need a new migration, on head
-  0016; 0017 goes to whichever of B23d and B20b merges first (never edit 0011) — the lead, at B23a's close —
-  at B23d's scope
+- [ ] A host-like recipient name (`www.example.com`, a TLD-like `.xx` tail) passes `CLAIM_NAME_RULE` (recorded in
+  `tests/unit/test_claim_schemas.py::test_a_name_that_looks_like_a_host_is_allowed`): a server-only refusal in
+  `ClaimIn` (`app/modules/claims/schemas.py`), no change to the contract's pattern; V14's console never renders the
+  name as a link — B23d security-privacy NIT 1 (left), report §7.3 — optional, the next task that changes
+  `app/modules/claims/schemas.py` (B23c, assumed)
+- [ ] TDD §0 / §4.1: note O16 beside "the name must stay locked to the telebirr KYC name" (still true for a KYC
+  account; a phone account types its name) — B23d plan §8 conflict 5, report §7.7 — the next task that edits TDD
+  §4.1's claim text (B23c, assumed)
 
 ### B25
 
@@ -599,6 +632,18 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   Follow-ups 4); B23a security-privacy MINOR 3's rest (report Follow-ups 2); B24 report Follow-ups 4 — before traces or Sentry are on in any
   hosted environment, staging included (a MAJOR then, the reviewer says; `OTEL_EXPORTER_OTLP_ENDPOINT` defaults to
   empty)
+- [ ] The KYC name's copy in `prize_claims.recipient_name` is kept indefinitely (B10's behaviour, stated in the
+  contract), while a typed name is NULLed with the phone 90 days after the claim ends (B23d D7);
+  `users.display_name` is overwritten on a KYC refresh, so an old KYC name may live only in `prize_claims`. The
+  owner's call: (a) purge the KYC copy at 90 days too (the handover evidence stays in `proof.idChecked` and
+  `agentId`; a new migration: 0017's `prize_claims_name_until_purge` CHECK and the guard allow NULL only for a
+  typed name), or (b) write the copy's evidence purpose and retention into TDD §8.2 — B23d security-privacy MINOR
+  2 (left), report §7.2 — the owner's call before the pilot (assumed); then B12a's purge work
+- [ ] The stuck-claim invariant (`app/modules/invariants/service.py`: UNCLAIMED or UNREACHABLE an hour past
+  `claim_deadline`) misses claims still open past the deadline in DETAILS_CONFIRMED, CALLING or CALLBACK_REQUESTED:
+  alert on them too; V14's agent UI should tell agents not to type names into notes or reasons — B23d
+  security-privacy NIT 6 (pre-existing, left), report §7.5 — B12a's alerts, before the pilot (assumed); the UI hint
+  with V14
 
 ### B12b
 
@@ -607,8 +652,15 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   merges
 - [ ] A per-admin rate limit on support's revoke (`POST /admin/users/{userId}/sessions/revoke`), as the admin user
   search has — B16d security-privacy NIT 8 — the owner's call, before any hosted admin console
-- [ ] The claim's `{contactPhone}` request hash in `idempotency_keys` (append-only, since B10): an HMAC with a server
-  secret, so the key table can't be matched against phone numbers — B17 security-privacy (left, pre-existing)
+- [ ] The claim's `{contactPhone, recipientName}` request hash (B23d) in `idempotency_keys` (append-only, since
+  B10): an HMAC with a server secret kept outside the database, so the key table or a backup can't be matched
+  against phone numbers, or by dictionary against a purged typed name. Dropping the name from the hash isn't the
+  fix: a same-key request with another name would replay (rule 5) — B17 security-privacy (left, pre-existing);
+  B23d security-privacy MINOR 1 (left), report §7.1 — before any phone-account winner claims in a hosted
+  environment
+- [ ] Hosted Postgres sets `log_error_verbosity = terse`: a CHECK failure's DETAIL prints the failing row,
+  including a claim's contact phone and typed name — B23d security-privacy NIT 5 (pre-existing, left), report §7.4
+  — into `docs/runbooks/` with B12b's hardening, before a hosted database takes real claims (assumed)
 - [ ] CORS headers on the ingress's own answers (400, 403, 404, 413, 429): an exact `map $http_origin` from the same
   allowlist, `add_header … always` in `problem.conf`, `Vary: Origin` — B18 security-privacy M6 — before any
   deployment where the mini-app's origin differs from the API's (the contract says they lack them today)
@@ -759,3 +811,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   subscription — B21a security-privacy MINOR 3, report §7 risk 3 — with the K re-measure (§3), before the pilot
 - [ ] `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`; a module constant now) — B21a report §8 — the next task
   that changes the gateway's settings
+- [ ] A slow run that hangs names no test: B23d's first run of its 10 slow files (report §2.1) hung over an hour at
+  ~5 % CPU; /pm stopped it with SIGABRT at 16:53, and the stack dump was lost because the command piped pytest
+  through `grep "passed|failed"`. Two later runs on `8dcba4d` passed (the same 10 files, 182 in 9:52; 267 of 268
+  related files and 34 B23d tests), so the hanging test and the cause (a lock wait or a Docker stall) are unproven.
+  The fix, no dependency: pytest's own `-o faulthandler_timeout=600` (every thread's stack after 10 min, the run not
+  killed) as the default of the slow pytest invocations in `tools/gate.py` and the `Makefile`, their output to a
+  file under `build/`. Not in `pyproject.toml`: a fallback file there selects every slow test. Until then every slow
+  run by hand takes the flag and writes to a file, never through a `grep`. Optional, a fresh task: hunt the hang,
+  the 10 files run with the flag a few times — B23d report §2.1, /pm (28 Nov 2026; one row for the report's §3 and
+  §4 proposals) — before the next long slow run, and before the owed full `make verify` (§3, B18's row)
