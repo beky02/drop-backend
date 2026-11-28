@@ -84,3 +84,18 @@ the tick, **B20b** builds ENTRY_FEE_ACK_REQUIRED (ADR-003's amendment), **B20c**
   drop's `last_seq`. Contract 0.13.13 answers request 019.
 - PRD §1.1 (Joining), §4.1 rule 1 and §4.4, and TDD §5.5 now say this; TDD §0 row 7, §3.2 and §6 (spectators)
   wait for B21.
+
+## As built (B21a, 28 Nov 2026)
+B21 was split at its plan gate (the owner's standing approval): **B21a** built Decision 3 (no watching without
+paying), **B21b** builds Decision 4 (the bid log for players only while live) and `paused`'s times, **B21c** the
+bid decision ceiling and request 020's in-progress rule. Contract 0.13.15.
+- `POST /live/ticket` needs a session (401 without); spectator tickets are gone, one left in Redis from before
+  the deploy closes 4401.
+- `sub`: a player gets the room at every status; a non-player gets a LIVE or PAUSED drop's `lobby` then
+  `lobby.tick` and the lifecycle messages, a SCHEDULED drop's `started` / `cancelled` / `postponed` only (and a
+  `lobby` after `started`), an ended drop's snapshot (`isRegistered` false). No `registered` to a lobby: the
+  count rides on `lobby.tick`. After a join, `sub` again.
+- `lobby.tick`: at most one a second per drop, only when a field changed for that socket, also when the clock
+  alone reaches a phase or 0:00 (`joinOpen` false); none after `closed` or `cancelled`. `lobby.phase.kind` is
+  B26b's (phases carry no kind yet): marked, and not required until then.
+- How the gateway does it is ADR-014's amendment. TDD §0 row 7, §3.2 and §6 now say this.

@@ -25,7 +25,7 @@ The mini-app is built as a **Next.js static export** (`output: 'export'`) and se
 | 4 | **Prize claim by phone call** (E1 confirm details → E2 "we'll call you" → E3 status; G7 "couldn't reach you" after 2 attempts). | `prize_claims` + `claim_contact_attempts`; admin call queue; a "call me again" request. | 4, 7 |
 | 5 | **Settings**: language, drop reminders, SMS reminders, "show my number to bidders". | User preference columns; locale is used for SMS too. | 4, 7 |
 | 6 | **Masked phone in the live feed** ("+251 9•• ••• •42") or "Verified telebirr user · number hidden". | **Opt-in, default OFF** (the design mock defaults to ON, so change that). The mask is computed on the server; the full number never goes to other clients. | 6, 8 |
-| 7 | **Spectators**: "Joining closed → Watch live" (G5). | Anyone can subscribe to a drop channel; bids are rejected with `NOT_REGISTERED`. | 6 |
+| 7 | ~~**Spectators**~~ (B21a, ADR-019 §3: no watching without paying). | A live ticket needs a session; a player's `sub` gets the room, anyone else's a LIVE or PAUSED drop's lobby (its clock and counts), a SCHEDULED drop's lifecycle messages, or an ended drop's snapshot. Bids from a non-player are `NOT_REGISTERED`. | 6 |
 | 8 | **Live bar shows today's spend vs the daily limit** (C11 at ≥ 80%). | The private `you` event carries `todaySpent` and `dailyLimit`. | 6 |
 | 9 | **Edge states G1–G7** (loading, empty + "turn on drop alerts", offline, payment failed, joining closed, on a break, unreachable). | New `newDropAlerts` preference; break end time in `/me`; error codes mapped to screens. | 7, 9 |
 | 10 | **Share** button on drop detail. | Deep link into the mini-app drop page. | 7 |
@@ -173,7 +173,7 @@ DRAFT ──publish──► SCHEDULED (registration open)
 
 Transitions happen only in the drop engine or through admin commands, each in one transaction that writes an `audit_log` row and an outbox event.
 
-*v1.1:* moving to `POSTPONED` or `CANCELLED` refunds every entry fee (`ENTRY_FEE_REFUND`) and marks registrations `REFUNDED`. After a postponement, users join again for the new time. `CANCELLED` also refunds every bid fee. Spectators can watch any `LIVE` drop without registering.
+*v1.1:* moving to `POSTPONED` or `CANCELLED` refunds every entry fee (`ENTRY_FEE_REFUND`) and marks registrations `REFUNDED`. After a postponement, users join again for the new time. `CANCELLED` also refunds every bid fee. *V2 (B21a, ADR-019 §3):* only players watch a `LIVE` drop's room; anyone else sees its lobby (the card's clock and counts).
 
 ### 3.3 Bid outcome
 
@@ -562,7 +562,7 @@ they kept coming; before the start nothing that bids or closes waits on the row.
 
 ## 6. Real-time protocol
 
-**Endpoint:** `wss://api.drop.et/v1/live?token=<short-lived ws ticket>`. The ticket comes from `POST /v1/live/ticket`, expires after 60 s and can be used once.
+**Endpoint:** `wss://api.drop.et/v1/live?token=<short-lived ws ticket>`. The ticket comes from `POST /v1/live/ticket`, expires after 60 s and can be used once. *V2 (B21a, ADR-019 §3):* the ticket needs a session. A `sub` gives a player (registered in the drop) the room below; anyone else gets a LIVE or PAUSED drop's `lobby` and then `lobby.tick` (at most one a second, only on a change) and lifecycle messages, a SCHEDULED drop's lifecycle messages only (then a `lobby` after `started`), or an ended drop's snapshot. `contracts/ws-events.schema.json` is the source of truth.
 
 ### 6.1 Client → server
 
@@ -591,7 +591,7 @@ Bids are **not** sent over the socket. They go through `POST /bids`, so idempote
 
 **v1.1 payload additions**
 
-- `snapshot`: `entryFee`, `ladder` (array), `maxSpend` (entry + ladder), `registeredCount`, `isRegistered` (false = spectator; the UI shows *Watch live* without a bid bar).
+- `snapshot`: `entryFee`, `ladder` (array), `maxSpend` (entry + ladder), `registeredCount`, `isRegistered` (false only on an ended drop's snapshot for someone not in it, B21a: no bid bar).
 - Each bid in `snapshot`/`bid`: `handle`, `seq`, `at`, and `phoneMask` **only if that bidder opted in**, otherwise `null` (the UI shows "Verified telebirr user · number hidden").
 - `you`: adds `entryPaid`, `todaySpent`, `dailyLimit`, `monthSpent`, `monthlyLimit`, `breakUntil`. The client shows the C11 near-limit line at ≥ 80% and the C9c lock at 100%.
 - `registered` event (before start): `registeredCount`, used on Home, Detail and the Waiting room.
