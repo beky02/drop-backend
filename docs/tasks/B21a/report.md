@@ -50,22 +50,30 @@ The spec's criteria (`docs/tasks/B21a/spec.md`); every test named ran green on 2
 | 10 | The live README and the contract's Frontend notes | `app/modules/live/README.md`, `contracts/CHANGELOG.md` 0.13.15 |
 
 ## 3. Runs
-- **`make check`**: green on the final tree after main was merged (3,652 passed, 1 skipped, 5 xfailed; ruff, mypy,
-  import-linter 6 kept), and on every commit before.
-- **The slow gateway files** (`pytest -m "slow and not perf"`, Testcontainers, the owner's `make dev` running, load
-  4–8, AC power): `tests/integration/test_gateway_live.py`, `test_gateway_feed.py`, `test_gateway_sessions.py`,
-  `test_live_ticket_api.py`, `test_no_pii_in_logs.py::test_b08_flows_log_no_pii`, `test_admin_sessions_revoke.py`,
-  `tests/contract/test_b08_ws_messages_match_schema.py`: **89 tests, 87 passed, 2 failed** first, both test
-  expectations of the change (`test_gateway_feed.py::test_pubsub_shows_one_connection_per_gateway` counted 3
-  channels, 12 now: every socket holds its user's channel; `::test_feed_reconnects_without_reusing_a_broken_connection`
-  waited for 1 channel, 2 now): fixed (`9842bbe`), rerun green with `test_outsider_gets_the_lobby`.
-- **`DROP_MEASURE_DEADLINES=1`** on those runs, then `python -m tools.timing_scan --measured`: every listed margin
-  ≥ 4 (the tightest: `test_b08_ws_messages_match_schema` 4.6x, `test_outsider_before_the_start` and
-  `test_lifecycle_messages_forwarded` 5.0x, `test_registered_coalesced_with_the_exact_count` 5.7x); the three new
-  entries carry these numbers (measured alone, not under a loaded `make verify`: owed).
+- **`make check`**: green on the final tree (`7fc2901`, after main was merged in and the review fixes): 3,670
+  passed, 1 skipped, 5 xfailed; ruff, mypy, import-linter 6 kept; `tools.contract_drift` OK.
+- **The slow gateway files, first pass** (`pytest -m "slow and not perf"`, Testcontainers, the owner's `make dev`
+  running, load 4–8, AC power): `tests/integration/test_gateway_live.py`, `test_gateway_feed.py`,
+  `test_gateway_sessions.py`, `test_live_ticket_api.py`, `test_no_pii_in_logs.py::test_b08_flows_log_no_pii`,
+  `test_admin_sessions_revoke.py`, `tests/contract/test_b08_ws_messages_match_schema.py`: **83 tests, 81 passed, 2
+  failed**, both test expectations of the change (`test_gateway_feed.py::test_pubsub_shows_one_connection_per_gateway`
+  counted 3 channels, 12 now: every socket holds its user's channel; `::test_feed_reconnects_without_reusing_a_broken_connection`
+  waited for 1 channel, 2 now): fixed (`9842bbe`), rerun green.
+- **After the review fixes** (`7fc2901`; load 10–15: B23d's run had just ended, the owner's `make dev` up): the same
+  files plus `tests/contract/test_b08_responses_match_contract.py`: **84 passed**; then **`tests/ingress`: 141
+  passed** (nginx, three API processes, the gateway).
+- **`DROP_MEASURE_DEADLINES=1`** on the gateway runs, then `python -m tools.timing_scan --measured`: every listed
+  margin ≥ 4 (the tightest, on the second run: `test_b08_ws_messages_match_schema` 4.6x,
+  `test_lifecycle_messages_forwarded` 4.9x, `test_outsider_before_the_start` 5.0x,
+  `test_registered_coalesced_with_the_exact_count` 5.6x); the new entries carry the first run's numbers, and
+  `tests/property/test_lobby_props.py` its own (43.3 ms of 10 s) (measured alone, not under a loaded
+  `make verify`: owed).
 - **The fan-out perf test, as a functional check only** (`DROP_FANOUT_SOCKETS=200 DROP_FANOUT_S=5`, not a
-  measurement): 200 player sockets, 236 bids, 47,200 deliveries, `problems: []` (p95 254 ms, connect p95 609 ms,
-  with the owner's `make dev` up). Its 5,000-socket run is part of the owed `make perf AB=main` (§5).
+  measurement, before the review fixes): 200 player sockets, 236 bids, 47,200 deliveries, `problems: []` (p95
+  254 ms, connect p95 609 ms, with the owner's `make dev` up). Its 5,000-socket run is part of the owed
+  `make perf AB=main` (§5).
+- **The reviewers' probes** (14, the session's scratchpad): all pass after the fixes; the ones that matter are in
+  `tests/unit/live/test_hub_modes.py`.
 - Not run: `make gate`, `make perf`, `make verify` (the owner, 27 Nov 2026), `make load` (the K re-measure, owed).
 
 ## 4. Reviews
