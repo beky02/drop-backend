@@ -84,6 +84,7 @@ from app.modules.live.messages import (
     stamped,
     trim,
 )
+from app.modules.live.sessions import SessionCheckError, SessionChecks
 from app.modules.live.snapshot import PublicSnapshot
 from app.modules.live.source import LiveSource
 from app.modules.live.validate import OutgoingValidator
@@ -264,6 +265,7 @@ class Hub:
         self._drops: dict[uuid.UUID, DropState] = {}
         self._tasks: set[asyncio.Task[Any]] = set()
         self._channels = Channels(feed, self._spawn)
+        self._sessions = SessionChecks(source.live_sessions, self._spawn)  # connects: one read per batch
         self._grace: asyncio.TimerHandle | None = None
         self._admitting = 0  # sockets between the cap check and admission
         self._missing: OrderedDict[uuid.UUID, float] = OrderedDict()  # drop id → when a read found none
@@ -304,6 +306,7 @@ class Hub:
 
     async def aclose(self) -> None:
         """Stop timers and background tasks (shutdown). Sockets are closed by the server (1012)."""
+        self._sessions.close()  # no admit waits on a read that will never come
         if self._grace is not None:
             self._grace.cancel()
         for state in self._drops.values():
@@ -317,7 +320,8 @@ class Hub:
     # ------------------------------------------------------------------ sockets
     async def admit(self, conn: Conn) -> int | None:
         """None = admitted; else the close code to refuse it with. The slot is counted before the session read
-        and the user's channel, so a connect storm can't pass `GATEWAY_MAX_SOCKETS` (concurrency review)."""
+        and the user's channel, so a connect storm can't pass `GATEWAY_MAX_SOCKETS` (concurrency review). The
+        session read is batched with the other connects' (B21g, `sessions.py`)."""
         if not self._feed.up or len(self._conns) + self._admitting >= self._settings.gateway_max_sockets:
             return CLOSE_TRY_AGAIN
         self._admitting += 1
@@ -332,11 +336,10 @@ class Hub:
 
     async def _check_user(self, conn: Conn) -> int | None:
         try:
-            live = await self._source.live_sessions([(conn.session_id, conn.user_id)])
-        except Exception as exc:
-            log.warning("live_session_check_failed", **safe_error_fields(exc))
+            live = await self._sessions.live(conn.session_id, conn.user_id)
+        except SessionCheckError:  # the batch's read failed (logged once for the batch), or shutdown
             return CLOSE_TRY_AGAIN
-        if conn.session_id not in live:
+        if not live:
             return CLOSE_TICKET
         try:
             await self._channels.acquire(user_channel(conn.user_id))
@@ -791,7 +794,7 @@ class Hub:
         while True:
             payload = state.registered_latest
             state.registered_again = False
-            if payload is None:
+            if payload is None or not self._takes_registered(state):
                 return
             count, counted_at = int(payload["registeredCount"]), None
             try:
@@ -804,6 +807,13 @@ class Hub:
             self._emit(state, {**message, "registeredCount": count}, counted_at)
             if not state.registered_again:
                 return
+
+    @staticmethod
+    def _takes_registered(state: DropState) -> bool:
+        """Whether a subscription here can still get a `registered`: a ROOM one, or one syncing (it may turn
+        out a ROOM, and its buffer is flushed then). Else no recount (B21g; B21a concurrency m5): one that
+        starts syncing later reads a snapshot that began after now, and that snapshot holds the count."""
+        return any(sub.syncing or "registered" in sub.takes for sub in state.subs.values())
 
     # ------------------------------------------------------------------ the lobby's ticks (B21a)
     def _lobby_dirty(self, state: DropState) -> None:

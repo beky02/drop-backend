@@ -57,7 +57,8 @@ number (rule 11).
 - **Anonymous sockets are bounded** (D37): an unknown drop id is remembered for 10 s and answered from memory
   (no SUBSCRIBE, no read); a socket gets 5 `NOT_FOUND`s, then 1008; a subscription or socket slot is reserved
   before any await, so a burst can't overshoot the caps; session checks have their own 2 read permits, so
-  snapshot reads can't starve them; `/readyz` is 503 above 95 % of `GATEWAY_MAX_SOCKETS`, so the load balancer
+  snapshot reads can't starve them (B21g: connects batch theirs, one read at a time, so the recheck always has
+  the other); `/readyz` is 503 above 95 % of `GATEWAY_MAX_SOCKETS`, so the load balancer
   sends new sockets elsewhere before this process refuses them; the ticket Redis pool is capped at 64
   connections. A per-IP spectator cap belongs at the edge (carrier NAT puts many users behind one IP): B12.
 - **`serverTime` is the database clock**, estimated from the lowest-RTT `clock_timestamp()` sample of the last
@@ -123,7 +124,27 @@ ADR-019 §3 (no watching without paying) changes the ticket and `sub`; everythin
   ticks less than a second apart. A buffered tick is stamped when it goes out.
 - **The edge cap** (above, and `infra/README.md`) is the per-address `limit_conn` on every `/v1/live` socket; a
   connect without a valid ticket is closed 4401 before any database read (a well-formed unknown ticket costs one
-  Redis `GETDEL`). Every socket now also costs a session read (on the 2 session permits) and its user's
-  channel SUBSCRIBE at admit: the owed fan-out A/B and the K re-measure show the connect cost.
+  Redis `GETDEL`). Every socket now also costs a session read (on the 2 session permits; batched since B21g,
+  below) and its user's channel SUBSCRIBE at admit: the owed fan-out A/B and the K re-measure show the connect
+  cost.
 - **Deploy the API before the gateways:** an old API still mints spectator tickets, which a new gateway refuses
   (4401), so its clients would loop on new tickets until the API is new too.
+
+## Amendment (B21g, 28 Nov 2026): connect-time session checks, batched
+The owed A/B of 28 Nov 2026 measured connect-and-snapshot at 5,000 sockets p95 515 → 10,095 ms after B21a: each
+admit read its own session on the 2 session permits. Now an admit joins a batch (`live/sessions.py`):
+- **Group commit, no timer.** With no read in flight a read starts at the event loop's next pass with every
+  check waiting; checks that arrive during a read wait for the next one, which starts when it ends. A lone
+  connect waits no longer than before; a storm costs one read per read time. At most 500 pairs per read.
+- **The check is as strict as one read per socket.** A read takes its pairs when it starts and answers only the
+  checks waiting then, so a session revoked before a socket's ticket was redeemed is refused (4401), even for a
+  second socket of a session already in a read in flight. A read never holds one session id with two user ids
+  (`auth.live_sessions` answers with session ids): the second pair waits for the next read.
+- **One connect read at a time**, so the 60 s recheck (one read for every socket already) always has the other
+  session permit: a storm never delays closing a revoked session. A failed read refuses each socket in it with
+  1013, logged once; `_admitting` still counts every waiting socket toward `GATEWAY_MAX_SOCKETS`.
+- **Left:** each player socket still costs its `you` read (`GATEWAY_READ_CONCURRENCY` permits) and its user's
+  SUBSCRIBE; `user:<id>` for ROOM sockets only stays a BACKLOG row. The connect p95 after B21g is owed
+  (`make perf AB=788b43c` on `test_gateway_fanout_load.py`).
+- **The `registered` recount** is skipped for a drop whose sockets here are all outsiders (none takes it); one
+  still syncing, or a ROOM one, keeps it (B21a concurrency m5).
