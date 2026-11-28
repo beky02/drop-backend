@@ -2,7 +2,8 @@
 either into the text "None" (`str(None)` in `users.claim_identity` and `users.notification_contacts`).
 
 - `claim_identity` answers `display_name` None; the winner's claim view shows `recipientName: null` (the
-  contract says so), and confirming answers 422 until B23 asks for the name (never a 500, never "None").
+  contract says so), and confirming without a typed name answers 422 NAME_REQUIRED (B23d; never a 500, never
+  "None"). The typed name itself: `test_b23d_claim_name.py`.
 - `notification_contacts` answers `open_id` None (a PUSH notice is then skipped: tests/unit).
 """
 
@@ -15,7 +16,7 @@ from sqlalchemy import text
 
 from app.modules.users.interface import claim_identity, notification_contacts
 from tests._api import ApiRig
-from tests._claims import Awarded, awarded_drop, claim, claims_rig
+from tests._claims import as_phone_account, awarded_drop, claim, claims_rig
 from tests._db import DbUrls
 from tests._keys import KeySet
 from tests._signup import NEW, signup, signup_body, signup_token
@@ -48,28 +49,20 @@ async def test_notification_contact_of_phone_account_has_no_open_id(api: ApiRig)
     assert contacts[user_id].consented is True
 
 
-async def _as_phone_account(rig: ApiRig, won: Awarded) -> None:
-    """The winner as an account made by phone: no KYC name, no open id."""
-    async with rig.engine.begin() as conn:
-        await conn.execute(
-            text("UPDATE users SET display_name = NULL, telebirr_open_id = NULL WHERE id = :u"),
-            {"u": won.winner.user_id},
-        )
-
-
 async def test_phone_winner_claim_view_has_null_name(rig: ApiRig) -> None:
     won = await awarded_drop(rig, losers=0)
-    await _as_phone_account(rig, won)
+    await as_phone_account(rig, won)
     resp = await rig.client.get(won.url(), headers=won.winner.headers())
     assert resp.status_code == 200, resp.text
     assert resp.json()["recipientName"] is None and resp.json()["status"] == "UNCLAIMED"
 
 
 async def test_phone_winner_confirm_needs_a_name_422(rig: ApiRig) -> None:
+    """B23d: 422 NAME_REQUIRED (it was VALIDATION "not taken yet" until the name was asked for)."""
     won = await awarded_drop(rig, losers=0)
-    await _as_phone_account(rig, won)
+    await as_phone_account(rig, won)
     resp = await claim(rig, won)
-    assert resp.status_code == 422 and resp.json()["code"] == "VALIDATION", resp.text
+    assert resp.status_code == 422 and resp.json()["code"] == "NAME_REQUIRED", resp.text
     async with rig.engine.connect() as conn:
         count = (
             await conn.execute(

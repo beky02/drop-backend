@@ -263,6 +263,8 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "round_started_at",  # 0011 (B10)
         "finished_at",
         "contact_purged_at",
+        "name_typed",  # 0017 (B23d)
+        "confirmed_at",
     },
     "claim_contact_attempts": {"id", "drop_id", "agent_id", "attempted_at", "outcome", "note"},
     "audit_log": {

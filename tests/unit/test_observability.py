@@ -293,6 +293,17 @@ def test_ordinary_keys(key: object) -> None:
     assert not is_sensitive_key(key)
 
 
+@pytest.mark.parametrize(
+    "key", ["recipient_name", "recipientName", "recipientname", "RecipientName", "claim.recipient_name"]
+)
+def test_recipient_name_is_redacted(key: str) -> None:
+    """B23d (BACKLOG §4, B17 security-privacy): a claim's recipient name, typed by a phone account at the
+    claim, is never logged; this is the safety net, in every spelling the code and the contract use."""
+    assert is_sensitive_key(key)
+    assert scrub_field(key, "Abebe Kebede") == REDACTED
+    assert scrub({"claim": {key: "ሰላም ገብሬ"}}) == {"claim": {key: REDACTED}}
+
+
 def test_flags_and_counts_stay_visible_under_sensitive_keys() -> None:
     assert scrub_field("token_count", 3) == 3
     assert scrub_field("phone_verified", True) is True

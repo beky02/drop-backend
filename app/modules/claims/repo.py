@@ -1,6 +1,6 @@
 """SQL for `prize_claims` and `claim_contact_attempts` (modules/claims owns them). Fixed statements only
-(bandit B608). Migration 0011's `prize_claims_guard` refuses any change the claim state machine doesn't
-allow."""
+(bandit B608). `prize_claims_guard` (0011, redefined by 0017 for B23d's typed name) refuses any change the
+claim state machine doesn't allow."""
 
 from __future__ import annotations
 
@@ -13,19 +13,23 @@ from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 _GET: Final = text(
-    "SELECT drop_id, recipient_name, contact_phone, status, agreed_slot, delivered_at, proof, updated_at, "
-    "round_started_at, finished_at, contact_purged_at FROM prize_claims WHERE drop_id = :d"
+    "SELECT drop_id, recipient_name, name_typed, contact_phone, status, agreed_slot, delivered_at, proof, "
+    "updated_at, round_started_at, finished_at, contact_purged_at, confirmed_at FROM prize_claims "
+    "WHERE drop_id = :d"
 )
 _LOCK: Final = text(
-    "SELECT drop_id, recipient_name, contact_phone, status, agreed_slot, delivered_at, proof, updated_at, "
-    "round_started_at, finished_at, contact_purged_at FROM prize_claims WHERE drop_id = :d FOR UPDATE"
+    "SELECT drop_id, recipient_name, name_typed, contact_phone, status, agreed_slot, delivered_at, proof, "
+    "updated_at, round_started_at, finished_at, contact_purged_at, confirmed_at FROM prize_claims "
+    "WHERE drop_id = :d FOR UPDATE"
 )
+# B23d: `confirmed_at` is the insert's DB clock (0017's guard checks it), `name_typed` never changes after it
 _INSERT: Final = text(
-    "INSERT INTO prize_claims (drop_id, recipient_name, contact_phone, status, round_started_at, updated_at) "
-    "VALUES (:d, :name, :phone, 'DETAILS_CONFIRMED', :now, :now)"
+    "INSERT INTO prize_claims (drop_id, recipient_name, name_typed, contact_phone, status, round_started_at, "
+    "confirmed_at, updated_at) VALUES (:d, :name, :typed, :phone, 'DETAILS_CONFIRMED', :now, :now, :now)"
 )
 _UPDATE: Final = text(
-    "UPDATE prize_claims SET status = :status, contact_phone = :phone, round_started_at = :round, "
+    "UPDATE prize_claims SET status = :status, recipient_name = :name, contact_phone = :phone, "
+    "round_started_at = :round, "
     "agreed_slot = CAST(:slot AS jsonb), delivered_at = :delivered, proof = CAST(:proof AS jsonb), "
     "finished_at = :finished, updated_at = :now WHERE drop_id = :d"
 )
@@ -42,8 +46,8 @@ _STATS: Final = text(
     "WHERE drop_id = ANY(:ids) GROUP BY drop_id"
 )
 _OPEN: Final = text(
-    "SELECT drop_id, recipient_name, contact_phone, status, agreed_slot, delivered_at, proof, updated_at, "
-    "round_started_at, finished_at, contact_purged_at FROM prize_claims "
+    "SELECT drop_id, recipient_name, name_typed, contact_phone, status, agreed_slot, delivered_at, proof, "
+    "updated_at, round_started_at, finished_at, contact_purged_at, confirmed_at FROM prize_claims "
     "WHERE status IN ('DETAILS_CONFIRMED','CALLING','UNREACHABLE','CALLBACK_REQUESTED','DELIVERY_AGREED',"
     "'OUT_FOR_DELIVERY')"
 )
@@ -52,13 +56,15 @@ _UNREACHABLE: Final = text(
     "SELECT drop_id FROM prize_claims WHERE status = 'UNREACHABLE' ORDER BY updated_at LIMIT :limit"
 )
 # The 90-day purge (plan D3). SKIP LOCKED: two runs split the rows. Only ended claims (finished_at) qualify,
-# and 0011's guard checks the 90 days again on the DB clock.
+# and 0011's guard checks the 90 days again on the DB clock. A typed name goes with the phone (B23d; 0017's
+# CHECK refuses a purge that keeps it); a KYC name stays.
 _PURGE_DUE: Final = text(
     "SELECT drop_id FROM prize_claims WHERE contact_phone IS NOT NULL AND finished_at <= :cutoff "
     "ORDER BY finished_at LIMIT :limit FOR UPDATE SKIP LOCKED"
 )
 _PURGE: Final = text(
     "UPDATE prize_claims SET contact_phone = NULL, contact_purged_at = :now, updated_at = :now, "
+    "recipient_name = CASE WHEN name_typed THEN NULL ELSE recipient_name END, "
     "agreed_slot = CASE WHEN agreed_slot IS NULL THEN NULL "
     "ELSE agreed_slot || jsonb_build_object('place', NULL) END WHERE drop_id = ANY(:ids)"
 )
@@ -76,8 +82,11 @@ async def lock(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
     return (await conn.execute(_LOCK, {"d": drop_id})).first()
 
 
-async def insert(conn: AsyncConnection, drop_id: uuid.UUID, name: str, phone: str, now: datetime) -> None:
-    await conn.execute(_INSERT, {"d": drop_id, "name": name, "phone": phone, "now": now})
+async def insert(
+    conn: AsyncConnection, drop_id: uuid.UUID, name: str, phone: str, now: datetime, *, typed: bool
+) -> None:
+    params = {"d": drop_id, "name": name, "typed": typed, "phone": phone, "now": now}
+    await conn.execute(_INSERT, params)
 
 
 async def update(
@@ -85,6 +94,7 @@ async def update(
     drop_id: uuid.UUID,
     *,
     status: str,
+    name: str | None,
     phone: str | None,
     round_started_at: datetime,
     agreed_slot: dict[str, Any] | None,
@@ -96,6 +106,7 @@ async def update(
     params = {
         "d": drop_id,
         "status": status,
+        "name": name,
         "phone": phone,
         "round": round_started_at,
         "slot": _json(agreed_slot),
