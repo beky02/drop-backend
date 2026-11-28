@@ -43,7 +43,8 @@ info:
       in UTF-16 or UTF-32 (with a byte-order mark or without), bytes that aren't UTF-8, a byte-order mark, `NaN` or
       `Infinity`, a name twice in one object, nesting deeper than the parser allows, an integer of more than 4300
       digits. An empty body, or one with another content type or none, is refused with 422 after the session is
-      checked, except where the body is optional (the join) or the operation takes none.
+      checked, except where the operation takes none, and on the join, which takes an empty body as no body
+      (its body is optional, B20b).
     - Idempotency-Key: a retry with the same key and the same request returns the stored response (same
       status and body, with one field excepted for top-ups, below, and fresh sessions for the phone login, below)
       and changes nothing. The same key with a
@@ -1205,9 +1206,9 @@ paths:
         **The entry fee is not refundable** (except when the drop is cancelled: every fee comes back). **An account
         acknowledges that once** (B20b): until it has, every join, a free entry's too, answers 409
         ENTRY_FEE_ACK_REQUIRED unless it carries the body `{acknowledgeNonRefundable: true}`. Only a join that
-        registers (201) records the tick (`Me.entryFeeAcknowledged` true from then on, for good): a join refused
-        after the check (INSUFFICIENT_FUNDS, LIMIT_REACHED_*, JOIN_CLOSED at the lock, a 503) records nothing, so
-        its retry with the same key sends the body again. A ticked account may send the body or not; it changes
+        registers (201) records the tick (`Me.entryFeeAcknowledged` true from then on, for good): any refused join
+        records nothing (e.g. INSUFFICIENT_FUNDS, LIMIT_REACHED_*, a 503), so its retry with the same key sends
+        the body again. A ticked account may send the body or not; it changes
         nothing. ALREADY_JOINED (200) and a replay answer first and record nothing. The body isn't part of the
         request for the Idempotency-Key (see the root description).
         The entry fee is charged once and counts toward the daily and monthly limits (spend is counted also while
@@ -1222,7 +1223,9 @@ paths:
         answers 503 `INTERNAL` with `Retry-After` at once (nothing charged or stored); retry it with its key.
         Before the drop's start time, a join that finds the user's wallet busy waits at most 50 ms for it, then
         answers the same 503. From the start time on (B20a) a join never waits for the wallet or the account while
-        it holds the drop: it tries again twice within about 70 ms, then answers that 503.
+        it holds the drop: it tries again twice within about 70 ms, then answers that 503. A join that records the
+        tick (B20b) never waits for the account's row, before the start or after it: it tries again twice, then
+        answers that 503 (each retry counts toward the join's rate limit).
       x-pending:
         - { task: B20c, change: "no limit checks while safer play is off" }
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]

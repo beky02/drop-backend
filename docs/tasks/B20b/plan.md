@@ -101,9 +101,9 @@ it gets the `perf` mark or a `timed_in_verify` row.
   joining line (conflict 2), this plan, the report.
 
 ## 5. Locking and clock
-- Lock order: drop (FOR SHARE before the start time, FOR UPDATE from it) → **the user's row** (live: `FOR KEY SHARE
-  NOWAIT` in `join_clock`, as B20a; the tick: `FOR NO KEY UPDATE NOWAIT`, once per account) → registration →
-  wallet → spend_counters. The rename takes drops `FOR SHARE` → users `FOR UPDATE`: the same order. Login, consent
+- Lock order: drop (FOR SHARE before the start time, FOR UPDATE from it) → (live: the user's row `FOR KEY SHARE
+  NOWAIT` in `join_clock`, as B20a) → registration → **the user's row `FOR NO KEY UPDATE NOWAIT`** (the tick, once
+  per account, after the INSERT: contract-keeper n6) → wallet → spend_counters. The rename takes drops `FOR SHARE` → users `FOR UPDATE`: the same order. Login, consent
   and preferences take the user's row and nothing a join holds but advisory locks the join's NOWAIT gives up.
   No join waits on the user's row while it holds the drop. CLAUDE.md rule 3's line already reads "drop →
   registration → wallet → spend_counters" with users outside it (B20a's KEY SHARE); CLAUDE.md is the owner's, so
@@ -140,9 +140,10 @@ it gets the `perf` mark or a `timed_in_verify` row.
 ## 9. Risks
 - **Deploy order with drop-frontend.** Its client sends the body only once the contract it builds against drops
   the mark (`implemented.gen.ts`). Between B20b's merge and drop-frontend's 0.13.18 sync, an un-ticked account's
-  join (new sign-ups in `make dev`) answers 409 ENTRY_FEE_ACK_REQUIRED and its tick can't be sent. Seeded accounts
-  are ticked (D5). The CHANGELOG's Frontend notes say "sync 0.13.18 before un-ticked accounts can join"; /pm and
-  the owner are told in the report.
+  join (every account from before B20b, every new sign-up in `make dev`) answers 409 ENTRY_FEE_ACK_REQUIRED and its
+  tick can't be sent. Accounts the seed registers are ticked (D5). A 0.13.17 API ignores the body, so the synced
+  mini-app may ship first (contract-keeper M2: the CHANGELOG's first deploy order was backwards); /pm and the
+  owner are told in the report.
 - **A running `make dev`** needs 0018 applied before the merged code reads `entry_fee_ack_at` (`make dev` migrates
   at its start): restart it after the merge.
 - **The ripple:** 26 test files join through the API; the helpers tick their accounts by default, so they keep

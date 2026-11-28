@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from datetime import timedelta
@@ -333,6 +334,37 @@ async def test_admin_create_body_matches_contract(api: ApiRig, contract: dict[st
     for body in bodies:
         allowed = validator.is_valid(body)
         resp = await api.client.post("/v1/admin/drops", json=body, headers=api.admin_headers())
+        refused = resp.status_code == 422 and resp.json()["code"] == "VALIDATION"
+        assert allowed != refused, f"{body!r}: contract allows={allowed}, got {resp.status_code} {resp.text}"
+
+
+async def test_join_body_matches_contract(api: ApiRig, contract: dict[str, Any]) -> None:
+    """B20b (contract-keeper n4): the join's optional body as the contract has it is what the server takes. A
+    free drop, so an allowed body joins (201, then 200) and a refused one is 422 `VALIDATION`."""
+    session = await api.consented_session(acknowledged=False)
+    free = await api.scheduled_drop(entry_fee_santim=0)
+    bodies: list[Any] = [
+        {"acknowledgeNonRefundable": True},
+        {},
+        {"acknowledgeNonRefundable": False},
+        {"acknowledgeNonRefundable": "true"},
+        {"acknowledgeNonRefundable": 1},
+        {"acknowledgeNonRefundable": None},
+        {"acknowledgeNonRefundable": True, "extra": True},
+        {"acknowledge_non_refundable": True},
+        None,
+        True,
+        [],
+        "true",
+    ]
+    validator = _validator(contract, _request_schema(contract, "POST", "/drops/{dropId}/registrations"))
+    for body in bodies:
+        allowed = validator.is_valid(body)
+        resp = await api.client.post(
+            f"/v1/drops/{free}/registrations",
+            content=json.dumps(body).encode(),
+            headers={**api.write_headers(session), "Content-Type": "application/json"},
+        )
         refused = resp.status_code == 422 and resp.json()["code"] == "VALIDATION"
         assert allowed != refused, f"{body!r}: contract allows={allowed}, got {resp.status_code} {resp.text}"
 

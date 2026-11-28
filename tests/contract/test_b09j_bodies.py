@@ -14,7 +14,16 @@ import pytest
 
 from app.entrypoints.api import create_app
 from tests._api import ApiRig
-from tests._bodies import UNREADABLE, Answer, answer, concrete_path, json_operations, scheme, unreadable
+from tests._bodies import (
+    UNREADABLE,
+    Answer,
+    answer,
+    concrete_path,
+    json_operations,
+    operation,
+    scheme,
+    unreadable,
+)
 from tests.conftest import CONTRACTS
 
 Doc = dict[str, Any]
@@ -177,14 +186,33 @@ NOT_READ_AS_JSON: Final = {
 }
 
 
+# B20b: the operations whose body is optional, where an empty body is no body (the join's tick: its own tests,
+# `tests/integration/test_join_tick.py::test_an_empty_body_is_no_body`). A new one is added here on purpose.
+OPTIONAL_BODY: Final = {("POST", "/v1/drops/{dropId}/registrations")}
+
+
+def test_optional_bodies_are_known() -> None:
+    schema = create_app().openapi()
+    optional = {
+        (method, path)
+        for method, path in json_operations(schema)
+        if not operation(schema, method, path)["requestBody"].get("required", False)
+    }
+    assert optional == OPTIONAL_BODY
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("name", NOT_READ_AS_JSON)
 async def test_field_errors_after_the_session(api: ApiRig, name: str) -> None:
     """Criterion 3: an empty body, field errors and a body not sent as JSON are unchanged: 401 without the
-    session an operation takes, then 422 with field errors, never `json_invalid`."""
+    session an operation takes, then 422 with field errors, never `json_invalid`. An empty body is no body
+    where the body is optional (`OPTIONAL_BODY`, B20b), so those answer as without one."""
     answers = await _walk(api, *NOT_READ_AS_JSON[name])
+    skipped = {f"{method} {path} " for method, path in OPTIONAL_BODY} if name == "empty" else set()
     wrong = {}
     for where, (status, _, code, errors) in answers.items():
+        if any(where.startswith(op) for op in skipped) and not where.endswith("without a session"):
+            continue
         if where.endswith("without a session"):
             ok = (status, code) == (401, "UNAUTHENTICATED")
         else:
