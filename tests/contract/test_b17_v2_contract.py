@@ -154,10 +154,10 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _pending(("$defs", "postponed"), "B25", "ws"),
     ],
     "C27": [_here(_ws("you", "freeTokens"), "ws"), _here(_ws("you", "maxBids"), "ws")],  # B18a 0.13.2, B20a
-    "C28": [
-        _pending((), "B21c"),
-        _pending(_op(BIDS, "post"), "B21c"),
-        _pending(_prop("Config", "bid"), "B21c"),  # the decision ceiling served, not yet enforced
+    "C28": [  # B21c (0.13.20) enforces the bid decision ceiling; 020's rule for every keyed route is B21e's
+        _pending((), "B21e"),
+        _pending(_op(BIDS, "post"), "B20c"),  # safer play off: B20c's pending stays on the bid
+        _here(_prop("Config", "bid")),
     ],
     "C29": [
         _here(_op(BIDS, "get", "parameters", "order")),  # built by B19b (0.13.9)
@@ -501,6 +501,18 @@ def test_no_b21b_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
     assert "B21b" not in {mark.task for mark in all_marks()}
     assert _find(contract_full, _op(BIDS, "get"))["security"] == [{}, {"bearer": []}]
     assert {"pausedAt", "remainingMs"} <= set(ws_schema_full["$defs"]["paused"]["required"])
+
+
+def test_no_b21c_mark_left(contract_full: Doc) -> None:
+    """B21c (0.13.20) enforces the bid decision ceiling (criterion 6): no mark names B21, B21a, B21b or B21c,
+    the bid's pendings are B20c's only, and the contract's in-progress rule on every keyed route is B21e's."""
+    assert not {"B21", "B21a", "B21b", "B21c"} & {mark.task for mark in all_marks()}
+    assert [e["task"] for e in _find(contract_full, _op(BIDS, "post")).get(PENDING, [])] == ["B20c"]
+    assert PENDING not in _find(contract_full, _prop("Config", "bid"))
+    assert "B21e" in [e["task"] for e in contract_full[PENDING]]
+    # prose names no B21c either (contract-keeper M1: the top-up's in-progress clause is B21e's, D1)
+    topup_503 = _find(contract_full, _op("/wallet/topups", "post", "responses", "503"))["description"]
+    assert "B21c" not in topup_503 and "B21e" in topup_503
 
 
 def test_no_b23_mark_left() -> None:

@@ -121,7 +121,7 @@ async def _chain_never_holds_the_drop(pay: PayRig, guard_ms: float, report_as: s
             for drop in drops:
                 async with drop_probe(pay, drop) as waits:
                     with contextlib.suppress(Exception):  # 201, or busy: the drop is what is measured
-                        await place_bid(pay.engine, _cmd(user, drop), may_retry=None)
+                        await place_bid(pay.engine, _cmd(user, drop), may_retry=None, ceiling=None)
                 longest.append(round(max(waits, default=0.0), 1))
     print("\nB09c criterion 1: longest drop wait per trial (ms)", sorted(longest))  # noqa: T201
     busy = [t.hold_ms for t in seen if t.outcome == "BUSY"]
@@ -332,10 +332,14 @@ async def test_refused_retry_answers_busy_at_once(pay: PayRig) -> None:
         async with tx(pay.engine) as holder:
             await holder.execute(text("SELECT 1 FROM wallets WHERE user_id = :u FOR UPDATE"), {"u": user})
             with pytest.raises(WalletBusyError):
-                await place_bid(pay.engine, _cmd(user, drop), may_retry=_retry_gate(False, refused_asked))
+                await place_bid(
+                    pay.engine, _cmd(user, drop), may_retry=_retry_gate(False, refused_asked), ceiling=None
+                )
             refused = list(seen)
             with pytest.raises(WalletBusyError):
-                await place_bid(pay.engine, _cmd(user, drop), may_retry=_retry_gate(True, allowed_asked))
+                await place_bid(
+                    pay.engine, _cmd(user, drop), may_retry=_retry_gate(True, allowed_asked), ceiling=None
+                )
             allowed = seen[len(refused) :]
     assert refused_asked == [False]
     assert [(t.outcome, t.reason, t.try_number) for t in refused] == [("BUSY", "RETRY_LIMITED", 1)]
