@@ -121,8 +121,29 @@ def validate_schedule(registration_opens_at: int, start_at: int, now: int) -> Sc
     return "OK"
 
 
-def registration_open(registration_opens_at: int, start_at: int, now: int) -> bool:
-    """Join window `[registration_opens_at, start_at)`: it closes at the start (PRD §1.1, TDD §5.5)."""
+def join_open(status: str, registration_opens_at: int, deadline_at: int | None, now: int) -> bool:
+    """Joining is open now (ADR-019 §1, O3; B20a): SCHEDULED from `registration_opens_at`, also past the start
+    until the engine starts the drop, and LIVE before `deadline_at`. At 0:00 it is closed, as a bid would be
+    TOO_LATE (O31). Closed while PAUSED (O3), CANCELLED, over, and for the old POSTPONED status (B25 keeps a
+    postponed drop SCHEDULED). `DropSummary.joinOpen` and the join's two checks (unlocked, then under the drop
+    lock) all use it."""
     require_int(registration_opens_at, "registration_opens_at")
+    require_int(now, "now")
+    if deadline_at is not None:
+        require_int(deadline_at, "deadline_at")
+    if status == "SCHEDULED":
+        return registration_opens_at <= now
+    if status == "LIVE":
+        return deadline_at is not None and now < deadline_at
+    return False
+
+
+def join_exclusive(status: str, start_at: int, now: int) -> bool:
+    """Whether a join takes the drop `FOR UPDATE` rather than `FOR SHARE` (B20a, D1): from the start time on,
+    so LIVE, or SCHEDULED at or past `start_at` (the engine is about to start it). A new `FOR SHARE` is
+    granted ahead of a waiting `FOR UPDATE`, so share-locking joins could keep a bid, the close or the start
+    waiting for as long as they kept coming; `FOR UPDATE` requests queue in turn. Before the start time
+    nothing that bids or closes waits on the row, and joins share it (B05)."""
     require_int(start_at, "start_at")
-    return registration_opens_at <= require_int(now, "now") < start_at
+    require_int(now, "now")
+    return status == "LIVE" or (status == "SCHEDULED" and now >= start_at)

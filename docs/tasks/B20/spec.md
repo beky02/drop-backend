@@ -1,6 +1,9 @@
 # B20 — Join while live, the entry-fee tick, the safer-play setting
 
 **Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
+**Split** at B20a's plan gate (28 Nov 2026, the owner's standing approval): **B20a** (join while live: the lock,
+`_PEEK`, `joinOpen`, `maxBids`; `docs/tasks/B20a/`), **B20b** (the entry-fee tick, migration 0017) and **B20c** (safer
+play off, the production guard). This spec stays the whole picture; each part's spec says what it builds.
 **Depends on:** B19a, B26a
 **Read first:** CLAUDE.md (rules 2–5), `docs/v2-joint-plan.md` §3.1 O3 and O20, §5 (B20), Appendix A4; request 019;
 `app/modules/registrations`, `app/modules/bids`, `app/modules/limits`, TDD §5.2, §5.5, ADR-003, ADR-012, ADR-019 and

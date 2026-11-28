@@ -101,9 +101,12 @@ and the public log its hashes (rule 4); `bid_identity` / `public_identities` rea
 commit on. A freed handle is free for anyone at once (D3, the owner's standing approval: holding freed handles
 is a before-launch row in BACKLOG §3, beside reserved names and look-alikes).
 
-How it takes turns (no cycle): a join of the user waits on the row lock (its INSERT's KEY SHARE) while holding
-its own drop `FOR SHARE`, which the rename never asks for (up to the rename's remaining waits, each ≤ the 2 s
-`lock_timeout`: rare, the user renaming and joining at once); a go-LIVE never waits on a rename (none holds a
+How it takes turns (no cycle): a join of the user before its drop's start time waits on the row lock (its
+INSERT's KEY SHARE) while holding its own drop `FOR SHARE`, which the rename never asks for (up to the rename's
+remaining waits, each ≤ the 2 s `lock_timeout`: rare, the user renaming and joining at once); a join from the
+start time on (B20a), holding its drop `FOR UPDATE` or finding it LIVE, takes the row `FOR KEY SHARE NOWAIT`
+first and on a miss lets the drop go and tries again (`registrations.repo.join_clock`), so it never waits on a
+rename while it holds a running drop; a go-LIVE never waits on a rename (none holds a
 drop in the minute before its start, and a rename holds a drop for a few lock waits at most); a bid waits on a
 rename only in the 503 window (the renamer's own bid, or its rejected-attempt row, on a drop joined meanwhile),
 for the rename's remaining statements; B16d's revoke (`lock_account`, `FOR NO KEY UPDATE`, then the user's `auth_sessions`)

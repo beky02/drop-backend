@@ -106,6 +106,7 @@ def you(
         "nextFeeSantim": 300,
         "balanceSantim": balance,
         "freeTokens": 0,
+        "maxBids": 10,
         "isLeader": False,
         "todaySpentSantim": 1200,
         "dailyLimitSantim": 30_000,

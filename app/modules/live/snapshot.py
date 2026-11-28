@@ -96,6 +96,7 @@ def build_snapshot(
         "ladderSantim": [int(f) for f in view.ladder],
         "entryFeeSantim": int(view.entry_fee_santim),
         "maxSpendSantim": int(view.max_spend_santim),
+        "maxBids": len(view.ladder),  # B20a: bids each player may make
         "bidCount": view.last_seq,
         "registeredCount": registered,
         "leaderHandle": None if leader_identity is None else leader_identity.handle,

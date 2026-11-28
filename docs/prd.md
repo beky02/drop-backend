@@ -15,7 +15,7 @@
 | Topic          | v2 decision                                                                                                                                      | Replaces                                                                               |
 |----------------|--------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------|
 | Channel        | Telebirr mini-app (H5). **Login with a phone number and an SMS code** (ADR-018: permanent, production too); telebirr login and payments come in phase 2. SMS and telebirr push for notifications only. | Standalone web + OTP + React Native (PRD v1); SMS/VAS channel (Ethio Telecom proposal); telebirr-only login (PRD v2.0 draft) |
-| Joining        | Free registration before the auction starts; registration closes at start.                                                                       | Paid participation fee (proposal)                                                      |
+| Joining        | Join with the drop's entry fee from registration opening **until the clock runs out**, also while live; closed while paused (ADR-019, O3; B20a). | Paid participation fee (proposal)                                                      |
 | Bid fee        | **Gentle rising ladder**, 10 bids max per user per auction. Default ETB 2, 3, 5, 8, 10, 15, 20, 25, 30, 40 (**max ETB 158 per auction**).        | Flat ETB 5 (PRD v1); ETB 1 → 3,000 (demo); 1 → 1,280 doubling (proposal)               |
 | Clock          | **Step-down timer**: each bid resets the clock; the reset length shrinks in phases (5:00 → 3:00 → 1:00 → 0:30 → 0:10 "Last call"). No safety stop. | 10-second reset (PRD v1, demo); undefined step-down (proposal)                         |
 | Winner         | Last valid bidder wins the product **free**. No final price.                                                                                     | Winner pays final price (PRD v1)                                                       |
@@ -97,7 +97,7 @@ Auto-bidding, double bid, multi-winner auctions, user-to-user transfers, cash-ou
 
 ### 4.1 Rules as the user sees them (must fit on one screen)
 
-1.  **Join for free** before the drop starts.
+1.  **Join** (the drop's entry fee) before the drop starts or while it is live, until the clock runs out.
 
 2.  When the drop is live, **each bid restarts the clock**.
 
@@ -160,7 +160,7 @@ A bid is valid only if, **at the moment the server records it**:
 
 - the drop is LIVE and the server clock is before the deadline;
 
-- the user registered before the start, is verified, and is not paused by a limit, self-exclusion or suspension;
+- the user is registered in the drop (before the start or while it is live: ADR-019), is verified, and is not paused by a limit, self-exclusion or suspension;
 
 - the user is **not already the leader** (no outbidding yourself);
 

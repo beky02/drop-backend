@@ -1,7 +1,7 @@
 # modules/registrations
 
 Owns `registrations`. Join with the entry fee (TDD §5.5), leave, my state in a drop, counts.
-**Task:** B05 · **Status:** done. Import `app.modules.registrations.interface` only.
+**Task:** B05, B20a (join while live) · **Status:** done. Import `app.modules.registrations.interface` only.
 
 | Route | What |
 |---|---|
@@ -9,30 +9,54 @@ Owns `registrations`. Join with the entry fee (TDD §5.5), leave, my state in a 
 | `DELETE /drops/{dropId}/registrations` | Leave while open and unpaid → 204 (also when not registered). Paid or with bids → 409 `CANNOT_LEAVE_PAID`; registration closed → 409 `JOIN_CLOSED`. |
 | `GET /drops/{dropId}/me` | `MyDropState`. `spentSantim` = entry + bid fees; `nextFeeSantim` from `core.fees.next_fee`. A REFUNDED registration counts as not registered. |
 
-**Join, in one transaction** (`service.join`). Any rejection rolls everything back: no registration, ledger
-entry, counters, outbox event or stored key.
+**Join while live (B20a, ADR-019 §1):** open while SCHEDULED from `registration_opens_at` (also past `start_at`
+until the engine starts the drop) and while LIVE before `deadline_at`; closed while PAUSED, CANCELLED or over
+(`core.schedule.join_open`, also `DropSummary.joinOpen`).
+
+**Join, one try per transaction** (`service.join(engine, …, may_retry)`, at most 3 tries). Any rejection rolls
+the try back: no registration, ledger entry, counters, outbox event or stored key.
 0. **The join gate (B09l):** `repo.try_lock_join`, an advisory lock on (drop, user) that is never waited for,
    the first lock taken. If another join of this user to this drop holds it, whatever its key → 503 +
    `Retry-After: 1` at once: nothing charged or stored, the drop never touched. So one user's joins hold the drop
    for one 50 ms wallet wait, not one each. A same-key one gets the stored answer when it retries.
 1. Idempotency-Key replay (after `lock_key`, which orders one key on two drops). The request hash uses the
    concrete path, so one key on two drops → 422.
-2. Unlocked pre-check (`drops.peek_registration`): already closed → `JOIN_CLOSED` with no lock.
-3. `drops.lock_for_registration` (`FOR SHARE`), then the DB clock. Open = SCHEDULED and
-   `registration_opens_at <= now < start_at` (`core.schedule.registration_open`); this check decides.
-4. Paid entry with `PAID_BIDDING_ENABLED` OFF → `FLAG_OFF`. The ADR-009 trigger is the backstop for a stale read.
+2. (B20a) The user's registration, unlocked: ACTIVE → 200 `ALREADY_JOINED`, before every 409, as the contract
+   orders them (a REFUNDED one goes on to the checks below, which refuse it: its drop is over; the INSERT's
+   conflict, REFUNDED → `JOIN_CLOSED` (plan D14), is the backstop). Unlocked, so a stored 200 is the answer as of
+   that read: a leave or a cancel's refund committing meanwhile isn't seen, and a replay returns that 200 (both
+   orders are valid and no money moves; a share lock here would bring share lockers back onto live drops).
+3. Unlocked pre-check (`drops.peek_registration`): a paid entry with `PAID_BIDDING_ENABLED` OFF → `FLAG_OFF`
+   (the ADR-009 trigger is the backstop for a flag switched after it), then closed → `JOIN_CLOSED`, both without
+   the drop lock, so joins sure to fail (past 0:00, paused) never queue on the drop row.
+4. `drops.lock_for_registration`: **`FOR SHARE` before the start time, `FOR UPDATE` from it**
+   (`core.schedule.join_exclusive`, B20a D1: a new `FOR SHARE` is granted ahead of a waiting `FOR UPDATE`, so
+   share-locking live joins could starve the bids, the close and the start; `FOR UPDATE` requests queue in turn).
+   Then the DB clock: exclusive, `repo.join_clock` (the clock, the drop's last bid time and the user's row
+   `FOR KEY SHARE NOWAIT`, one statement; `now = core.clock.bid_now`, B15), also for a share lock that found the
+   drop LIVE (it peeked just before the start); else `db_now_ms`. Open again under
+   the lock: this check decides (O31: a join that lost to the close, or met 0:00, is `JOIN_CLOSED`).
 5. `limits.assert_can_play`: `EXCLUDED`, then `ON_BREAK`. **No lock on `user_limits`** (B04 decision 4).
-6. `INSERT … ON CONFLICT DO NOTHING`, with `registered_at` = the decision time (so every row has
-   `registered_at < start_at`). On a conflict: replay again (a same-key retry we just waited for), a REFUNDED row
-   → `JOIN_CLOSED` (plan D14), else 200.
+6. `INSERT … ON CONFLICT DO NOTHING RETURNING registered_at`, with `registered_at` = the decision time (before
+   the drop's `started_at` for a join before the start, before the deadline it beat for a live one).
 7. Fee > 0: `wallet.spend(ENTRY_FEE_DEBIT, REGISTRATION, drop_id, "entry:<drop_id>", now)`. That locks the wallet
    and then the day/month spend counters, so entry fees count toward the limits. Then link the entry
-   (`entry_fee_santim`, `entry_ledger_entry_id`).
-8. Outbox `registered` on `drop.<id>`: `{type, dropId, seq, registeredCount}`. The gateway adds `serverTime`
-   (B08). Counts can lag when joins commit at the same moment; REST and the snapshot are exact.
+   (`entry_fee_santim`, `entry_ledger_entry_id`). Shared: B09c's true 50 ms wallet wait in a savepoint, then 503.
+   Exclusive: `NOWAIT` and no savepoint, as a bid's.
+8. Outbox `registered` on `drop.<id>`: `{type, dropId, seq, registeredCount}` (`seq` = the drop's `last_seq` under
+   the lock, also while LIVE). The gateway adds `serverTime` (B08). Counts can lag when joins commit at the same
+   moment; REST and the snapshot are exact.
 9. Store the response.
 
-Lock order: drop (share) → registration → wallet → spend_counters (CLAUDE.md rule 3). Before the drop, only
+**A join holding the drop `FOR UPDATE` never waits on anything else** (B20a): a busy wallet or user row (a
+rename's `FOR UPDATE`) rolls the whole try back, so the drop is free during the pause, then tries again after
+20 ms and 50 ms (the bid path's pauses), each retry first a hit of the join limit (`may_retry`, B09l's rule),
+then 503 + `Retry-After: 1`, nothing charged or stored. A late join is still an INSERT whose foreign-key check
+takes KEY SHARE on the user's row, so B16e's rename re-read stays final (`modules/users` README, NIT 7); a live
+join just doesn't wait for it while it holds the drop.
+
+Lock order: drop (share, or update from the start time) → registration → wallet → spend_counters (CLAUDE.md rule
+3). Before the drop, only
 advisory locks: the join gate, which never waits, then `lock_key` (user, key), which does. No audit row: the global
 audit lock would serialise joins, and the ledger entry plus the registration are the record. The DB guard
 (0003 `registrations_write_guard`) makes the entry fee link write-once and refuses a link to anyone else's
@@ -58,9 +82,12 @@ UPDATE` in user-id order, with `registered_at` = when the entry fee was charged 
 `mark_refunded` (after the entry refund: 0003 guard; `bids_used` / `spent_santim` stay). `count_active` for the
 funding gate. A REFUNDED registration is final, and the drop never reopens: a new date is a new drop.
 
-**B09:** an Idempotency-Key a top-up has claimed is 422 here. **B09c:** a join waits a true 50 ms in all for its
-wallet (`JOIN_WALLET_WAIT_MS`, `spend(wallet_wait_ms=50)`): it holds the drop `FOR SHARE`, which the engine's start
-and the admin commands wait for. Then 503 + `Retry-After`, nothing charged or stored; the same key works later.
+**B09:** an Idempotency-Key a top-up has claimed is 422 here. **B09c:** a join before the start time waits a true
+50 ms in all for its wallet (`JOIN_WALLET_WAIT_MS`, `spend(wallet_wait_ms=50)`): it holds the drop `FOR SHARE`,
+which the engine's start and the admin commands wait for. Then 503 + `Retry-After`, nothing charged or stored; the
+same key works later. From the start time on (B20a) it never waits: `NOWAIT` and two retries, as above.
+
+`MyDropState.maxBids` and the `you` events' `maxBids` (B20a) are the ladder's length; NO_BIDS_LEFT comes there.
 
 **B10:** `registrant_ids(conn, drop_id, status=ACTIVE|REFUNDED)`: who to remind or tell the result (ACTIVE) and
 who gets a postpone / cancel notice (REFUNDED). Reads no PII.

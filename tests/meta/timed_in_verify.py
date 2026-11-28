@@ -291,30 +291,24 @@ TIMED: dict[str, Timed] = {
         1500,
         24.3,
     ),  # measured: the wait with the least room
-    "tests/concurrency/test_join_concurrency.py::test_joins_racing_start_never_register_after_it": Timed(
+    "tests/concurrency/test_join_concurrency.py::test_joins_racing_the_start_land_before_it_or_live": Timed(
         "race",
-        "start_at 250 ms ahead against the first join's commit (10-13 ms in, 19x); the engine's start within 500 ms of start_at",
+        "start_at 250 ms ahead against the first join's commit (10-13 ms in, 19x); the engine's start within 500 ms of start_at, with the joins from start_at on queued FOR UPDATE beside it (B20a)",
         500,
         33.0,
-    ),  # printed: the start 27-33 ms after start_at, 3 runs; the first join 11-13 ms into its 250 ms (19x)
-    "tests/concurrency/test_join_concurrency.py::test_late_joins_never_queue_on_the_drop_lock": Timed(
+    ),  # printed (before B20a): the start 27-33 ms after start_at, 3 runs; the first join 11-13 ms into its 250 ms (19x). Owed: re-measure with DROP_MEASURE_DEADLINES=1 at the owed verify (B20a's joins from start_at queue FOR UPDATE beside the start)
+    "tests/concurrency/test_join_concurrency.py::test_closed_joins_never_queue_on_the_drop_lock": Timed(
         "guard",
-        "start_at in the past; 5 s only stops a hang (a queued join would answer 503 at 2 s)",
+        "a LIVE drop past its deadline or PAUSED; 5 s only stops a hang (a queued join would answer 503 at 2 s)",
         5000,
         90.4,
-    ),  # measured: the wait with the least room
+    ),  # measured (B05's start_at case, the same 20 joins): the wait with the least room
     "tests/concurrency/test_join_concurrency.py::test_many_users_join_paid_drop": Timed(
         "guard",
         "the held wallet is let go within 30 s of a join's 503",
         30000,
         671.4,
     ),  # measured: the wait with the least room
-    "tests/concurrency/test_join_concurrency.py::test_start_lock_rolled_back_clock_still_decides": Timed(
-        "race",
-        "start_at 300 ms ahead against the join's pre-check (29-70 ms in, 4x or more); the join then waits on the held row under its 2 s lock_timeout",
-        2000,
-        357.0,
-    ),  # printed: the join answered 308-357 ms after it was sent (its lock wait inside); queued 230-271 ms before start_at
     "tests/concurrency/test_join_wallet_wait.py::_burst_holds_the_drop_once": Timed(
         "bound",
         "the drop's longest wait while one user's 20 joins run at once, under the coarse 500 ms (before B09l: 1,294-1,322 ms, each join's 50 ms in turn in the INSERT's queue; the tight 75 ms in perf)",
@@ -820,7 +814,7 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_invariants_b11.py::test_ledger_time_backwards_is_a_warning": Timed(
         "data", "dates a ledger row in the past to break the check"
     ),
-    "tests/integration/test_join_api.py::test_join_after_start_at_join_closed": Timed(
+    "tests/integration/test_join_api.py::test_join_after_start_at_before_the_engine_starts_it_joins": Timed(
         "data", "start_at 1 s in the past"
     ),
     "tests/integration/test_join_api.py::test_leave_after_start_join_closed": Timed(

@@ -26,6 +26,7 @@ from app.shared.db import create_engine, snapshot
 from app.shared.idempotency import IDEMPOTENCY_LOCK_NS
 from tests._api import ApiRig, start_api
 from tests._db import DbUrls
+from tests._drops import move_status
 from tests._keys import KeySet
 from tools.admin_token import DEV_ADMIN_ID
 
@@ -371,7 +372,10 @@ async def _engine_start(conn: AsyncConnection, drop: uuid.UUID) -> datetime:
     return started
 
 
-async def test_join_waits_for_start_lock_then_join_closed(rig: ApiRig, side: AsyncEngine) -> None:
+async def test_join_waits_for_the_start_then_joins_live(rig: ApiRig, side: AsyncEngine) -> None:
+    """B20a: a join that peeked before the start time (so it asks `FOR SHARE`) and got its lock only after the
+    engine's start committed sees the drop LIVE before its deadline: it joins as a live join (the share lock
+    still conflicts with every bid's and the close's `FOR UPDATE`), registered after the start."""
     (session,) = await _sessions(rig, 1)
     user = await rig.user_id(session)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
@@ -379,48 +383,38 @@ async def test_join_waits_for_start_lock_then_join_closed(rig: ApiRig, side: Asy
         await engine_conn.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
         task = asyncio.create_task(_join(rig, session, drop))
         await _wait_for_lock_waiters(side, 1)
-        await _engine_start(engine_conn, drop)
+        started_at = await _engine_start(engine_conn, drop)
         await engine_conn.commit()
         resp = await task
-    assert (resp.status_code, resp.json()["code"]) == (409, "JOIN_CLOSED")
-    assert await _count(rig.engine, "SELECT count(*) FROM registrations WHERE user_id = :u", u=user) == 0
-    assert await _count(rig.engine, "SELECT balance_santim FROM wallets WHERE user_id = :u", u=user) == 5000
+    assert resp.status_code == 201, resp.text
+    registered = "SELECT registered_at FROM registrations WHERE drop_id = :d AND user_id = :u"
+    async with snapshot(rig.engine) as conn:
+        registered_at = (await conn.execute(text(registered), {"d": drop, "u": user})).scalar_one()
+    assert registered_at >= started_at
+    assert await _count(rig.engine, "SELECT balance_santim FROM wallets WHERE user_id = :u", u=user) == 4000
 
 
-async def test_start_lock_rolled_back_clock_still_decides(rig: ApiRig, side: AsyncEngine) -> None:
-    """The engine's start rolls back, but `start_at` passed while the join waited: the DB clock read after
-    the lock says closed."""
+async def test_start_rolled_back_past_start_at_the_join_still_joins(rig: ApiRig, side: AsyncEngine) -> None:
+    """B20a: `start_at` has passed and the engine's start holds the drop, then rolls back: the drop stays
+    SCHEDULED, and a join that queued behind it (`FOR UPDATE`, from the start time on) still joins. Before
+    B20a it was JOIN_CLOSED: joining closed at the start."""
     (session,) = await _sessions(rig, 1)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
     async with side.begin() as conn:
-        start: datetime = (
-            await conn.execute(
-                text(
-                    "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) "
-                    "+ interval '300 milliseconds' WHERE id = :d RETURNING start_at"
-                ),
-                {"d": drop},
-            )
-        ).scalar_one()
+        await conn.execute(
+            text(
+                "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) "
+                "- interval '1 minute' WHERE id = :d"
+            ),
+            {"d": drop},
+        )
     async with side.connect() as engine_conn:
         await engine_conn.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
-        sent = asyncio.get_running_loop().time()
         task = asyncio.create_task(_join(rig, session, drop))
         await _wait_for_lock_waiters(side, 1)
-        queued = (await engine_conn.execute(text("SELECT clock_timestamp()"))).scalar_one()
-        left_ms = (start - queued).total_seconds() * 1000  # the join passed its pre-check before this
-        print(f"\nB13a: the join was queued {left_ms:.0f} ms before start_at (of 300)")  # noqa: T201
-        # B13a (review M-b): start_at 300 ms ahead (it was 1 s): the join waits about 0.3 s on the row against
-        # its 2 s lock_timeout, and its pre-check, about 30 ms in, still sees start_at ahead
-        for _ in range(100):  # until start_at has passed on the DB clock
-            if (await engine_conn.execute(text("SELECT clock_timestamp()"))).scalar_one() > start:
-                break
-            await asyncio.sleep(0.05)
         await engine_conn.rollback()  # the drop stays SCHEDULED
         resp = await task
-        took_ms = (asyncio.get_running_loop().time() - sent) * 1000
-        print(f"\nB13a: the join answered {took_ms:.0f} ms after it was sent")  # noqa: T201
-    assert (resp.status_code, resp.json()["code"]) == (409, "JOIN_CLOSED")
+    assert resp.status_code == 201, resp.text
 
 
 async def test_join_between_check_and_insert_holds_off_the_start(
@@ -466,12 +460,12 @@ async def test_join_between_check_and_insert_holds_off_the_start(
     assert seen_by_engine == 1
 
 
-async def test_joins_racing_start_never_register_after_it(rig: ApiRig, side: AsyncEngine) -> None:
+async def test_joins_racing_the_start_land_before_it_or_live(rig: ApiRig, side: AsyncEngine) -> None:
     """A stream of 50 joins (one every 10 ms) across the real `start_at`, with the engine starting the drop at
-    `start_at` like B07 will. A smoke test of the whole flow: it can't reliably catch a missing FOR SHARE (the
-    test above does). Joins before it may commit, joins after it are JOIN_CLOSED, no registration is
-    ever later than the start, and the stream doesn't starve the engine's FOR UPDATE (the unlocked pre-check
-    turns late joins away without touching the drop lock)."""
+    `start_at` like B07 does. B20a: joining stays open, so every join lands, either before the start (the
+    engine, once it holds the row, sees exactly those) or after it as a live join; and the stream doesn't
+    starve the engine's `FOR UPDATE`, because the joins from the start time on take `FOR UPDATE` too and queue
+    in turn (before B20a the unlocked pre-check turned them away)."""
     sessions = await _sessions(rig, 50)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
     async with side.begin() as conn:
@@ -511,9 +505,8 @@ async def test_joins_racing_start_never_register_after_it(rig: ApiRig, side: Asy
     print(f"\nB13a: the start {(started_at - start_at).total_seconds() * 1000:.0f} ms after start_at")  # noqa: T201
     assert started_at - start_at < timedelta(milliseconds=500), "the start waited behind the join stream"
     codes = [r.status_code if r.status_code == 201 else r.json()["code"] for r in results]
-    assert set(codes) <= {201, "JOIN_CLOSED"}, codes
-    joined = codes.count(201)
-    assert 0 < joined < 50, f"no race: {joined} joined"
+    assert codes == [201] * 50, codes  # B20a: joining doesn't close at the start
+    assert 0 < seen_by_engine < 50, f"no race: the engine saw {seen_by_engine} joins"
     async with snapshot(rig.engine) as conn:
         regs = (
             await conn.execute(
@@ -525,34 +518,41 @@ async def test_joins_racing_start_never_register_after_it(rig: ApiRig, side: Asy
         ).scalar_one()
     first_ms = (min(r for (r,) in regs) - (start_at - timedelta(milliseconds=250))).total_seconds() * 1000
     print(f"\nB13a: the first join registered {first_ms:.0f} ms into the 250 ms before start_at")  # noqa: T201
-    assert len(regs) == joined == debits == seen_by_engine  # nothing committed after the engine held the row
-    assert all(r < start_at and r < started_at for (r,) in regs)
+    assert len(regs) == debits == 50
+    # the engine, once it held the row, saw exactly the joins registered before its start; the rest are live
+    assert sum(1 for (r,) in regs if r < started_at) == seen_by_engine
 
 
-async def test_late_joins_never_queue_on_the_drop_lock(rig: ApiRig, side: AsyncEngine) -> None:
-    """`start_at` has passed and the engine holds the drop row (mid-start). Late join attempts are turned away
-    by the unlocked pre-check at once: they never queue behind the engine's FOR UPDATE, and so never hold a
-    share lock the engine (or the next one) must wait for. Without the pre-check each would wait for the
-    engine's commit, then take a share lock just to answer JOIN_CLOSED."""
+@pytest.mark.parametrize("state", ["past_deadline", "paused"])
+async def test_closed_joins_never_queue_on_the_drop_lock(rig: ApiRig, side: AsyncEngine, state: str) -> None:
+    """B20a: a LIVE drop past its deadline (the closer not run yet) or a PAUSED one, with the drop row held (a
+    bid or the close mid-flight). Join attempts are turned away by the unlocked pre-check at once: they never
+    queue behind that `FOR UPDATE`, so a burst at 0:00 can't sit in front of the close (before B20a, the same
+    at the start)."""
     sessions = await _sessions(rig, 20, fund=5000)
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
     async with side.begin() as conn:
+        await move_status(conn, drop, "LIVE")
         await conn.execute(
             text(
-                "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) "
-                "- interval '1 second' WHERE id = :d"
+                "UPDATE drops SET started_at = date_trunc('milliseconds', clock_timestamp()) "
+                "- interval '10 minutes', deadline_at = date_trunc('milliseconds', clock_timestamp()) "
+                "- interval '1 minute' WHERE id = :d"
             ),
             {"d": drop},
         )
-    async with side.connect() as engine_conn:
-        await engine_conn.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
-        # B13: no time bound. A join that queued behind the engine's lock would hit the 2 s lock_timeout and
+        if state == "paused":
+            await move_status(conn, drop, "PAUSED")
+    async with side.connect() as holder:
+        await holder.execute(text("SELECT 1 FROM drops WHERE id = :d FOR UPDATE"), {"d": drop})
+        # B13: no time bound. A join that queued behind the held lock would hit the 2 s lock_timeout and
         # answer 503, not JOIN_CLOSED, well inside the 5 s here: the outcome proves it.
         results = await asyncio.wait_for(
             asyncio.gather(*(_join(rig, s, drop) for s in sessions)), timeout=5.0
         )
-        await engine_conn.rollback()
-    assert {r.json()["code"] for r in results} == {"JOIN_CLOSED"}  # all 20, while the engine held the lock
+        await holder.rollback()
+    assert {r.json()["code"] for r in results} == {"JOIN_CLOSED"}  # all 20, while the row was held
+    assert await _count(rig.engine, "SELECT count(*) FROM registrations WHERE drop_id = :d", d=drop) == 0
 
 
 # ------------------------------------------------------------------ B04 decision 4

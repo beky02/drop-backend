@@ -190,18 +190,30 @@ async def test_one_key_on_two_drops_is_a_different_request(api: ApiRig) -> None:
 
 # ------------------------------------------------------------------ criterion 4
 @pytest.mark.usefixtures("paid_flags_on")
-async def test_join_after_start_at_join_closed(api: ApiRig) -> None:
+async def test_join_after_start_at_before_the_engine_starts_it_joins(api: ApiRig) -> None:
+    """B20a (ADR-019 §1): joining no longer closes at `start_at`; a SCHEDULED drop the engine hasn't started
+    yet still takes joins (from the start time on, under the drop's `FOR UPDATE`)."""
     session = await api.consented_session()
     user = await api.fund(session, 5000)
     drop = await api.scheduled_drop(entry_fee_santim=FEE)
     await _set_drop_times(api.engine, drop, start_in=-timedelta(seconds=1))  # engine hasn't started it
-    before = await _footprint(api.engine, user)
     resp = await _join(api, session, drop)
-    assert (resp.status_code, resp.json()["code"]) == (409, "JOIN_CLOSED")
-    assert await _footprint(api.engine, user) == before
+    assert resp.status_code == 201, resp.text
+    assert (resp.json()["entryFeeSantim"], resp.json()["balanceAfterSantim"]) == (FEE, 5000 - FEE)
+    async with snapshot(api.engine) as conn:
+        registered_at, start_at = (
+            await conn.execute(
+                text(
+                    "SELECT r.registered_at, d.start_at FROM registrations r "
+                    "JOIN drops d ON d.id = r.drop_id WHERE r.drop_id = :d AND r.user_id = :u"
+                ),
+                {"d": drop, "u": user},
+            )
+        ).one()
+    assert registered_at >= start_at  # a registration after the start time, before the drop went LIVE
 
 
-@pytest.mark.parametrize("status", ["LIVE", "PAUSED", "POSTPONED", "CANCELLED", "AWARDED"])
+@pytest.mark.parametrize("status", ["PAUSED", "POSTPONED", "CANCELLED", "AWARDED"])  # LIVE: test_join_live.py
 async def test_join_drop_not_scheduled_join_closed(api: ApiRig, status: str) -> None:
     session = await api.consented_session()
     drop = await api.scheduled_drop(entry_fee_santim=0)
