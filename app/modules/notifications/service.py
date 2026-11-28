@@ -199,7 +199,9 @@ async def queue(
 
 # ---------------------------------------------------------------- 1. reminders
 async def fan_out_reminders(engine: AsyncEngine, config: NotifyConfig, *, now: datetime) -> int:
-    """Queue the reminders due at `now` (the DB clock; tests pass a virtual one). One transaction per drop."""
+    """Queue the reminders due at `now` (the DB clock; tests pass a virtual one). One transaction per drop; a
+    drop that fails is logged (its error type) and tried again by the next tick while its window is open, and
+    the other drops go on (B22c concurrency review MINOR 1)."""
     async with snapshot(engine) as conn:
         soon = await starting_soon(conn, now, REMINDER_LEAD)
         done = await repo.fanouts_done(conn, [drop_id for drop_id, _ in soon])
@@ -208,28 +210,28 @@ async def fan_out_reminders(engine: AsyncEngine, config: NotifyConfig, *, now: d
         for kind in due_reminders(to_ms(start_at), to_ms(now)):
             if (drop_id, kind) in done:
                 continue
-            async with tx(engine) as conn:
-                queued += await _reminder(conn, config, drop_id, kind, start_at, now)
+            try:
+                async with tx(engine) as conn:
+                    queued += await _reminder(conn, config, drop_id, kind, now)
+            except Exception as exc:
+                log.warning("notifications.reminder_failed", drop_id=str(drop_id), error=type(exc).__name__)
     return queued
 
 
 async def _reminder(
-    conn: AsyncConnection,
-    config: NotifyConfig,
-    drop_id: uuid.UUID,
-    kind: str,
-    start_at: datetime,
-    now: datetime,
+    conn: AsyncConnection, config: NotifyConfig, drop_id: uuid.UUID, kind: str, now: datetime
 ) -> int:
-    if not await repo.mark_fanout(conn, drop_id, kind):
-        return 0  # another tick did it
     info = (await notice_info(conn, [drop_id])).get(drop_id)
+    # the window on the row read in this transaction, not the scan's (B22c concurrency review NIT 2)
     if info is None or info.status != "SCHEDULED":
         return 0
-    expires = from_ms(reminder_expires_ms(kind, to_ms(start_at)))
+    if kind not in due_reminders(to_ms(info.start_at), to_ms(now)):
+        return 0
+    if not await repo.mark_fanout(conn, drop_id, kind):
+        return 0  # another tick did it
+    expires = from_ms(reminder_expires_ms(kind, to_ms(info.start_at)))
     users = await registrant_ids(conn, drop_id, status="ACTIVE")
-    restricted = await restricted_user_ids(conn, users, now) if users else set()
-    players = [u for u in users if u not in restricted]  # B22c: no reminder on a break or an exclusion
+    players = await inbox.nudge_recipients(conn, users, now)  # B22c: an ACTIVE account, no break or exclusion
     notices = [Notice(u, drop_id, kind, drop_id, {"product": info.product_name}, expires) for u in players]
     queued = await _queue(conn, config, notices, now)
     if kind == "REMINDER_15M":  # B22c: the inbox row last, so its `createdAt` is just before the commit
@@ -552,10 +554,10 @@ def _skip_reason(
         info = drops.get(row.drop_id)
         if info is None or info.status != "SCHEDULED" or info.start_at <= now:
             return "DROP_NOT_SCHEDULED"
-    if row.channel == "PUSH" and (not push_available or contact.open_id is None):
-        return "NO_CHANNEL"  # B16c: an account made by phone has no telebirr open id to push to
     if is_nudge(str(row.kind)) and row.user_id in restricted:
         return "OPTED_OUT"  # B22c: a break or an exclusion, also one taken after the row was queued
+    if row.channel == "PUSH" and (not push_available or contact.open_id is None):
+        return "NO_CHANNEL"  # B16c: an account made by phone has no telebirr open id to push to
     if row.marketing and not contact.consented:
         return "OPTED_OUT"
     refund = require_int(_params(row).get("refundSantim", 0), "refundSantim")

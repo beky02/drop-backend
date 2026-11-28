@@ -41,7 +41,9 @@ step copes (below). `tick` runs all three in order, for tests and tools.
 - **No nudge on a break or an exclusion** (B22c, `core.notices.is_nudge`: the reminders and NEW_DROP):
   `limits.interface.restricted_user_ids` is read when a nudge is queued and again when it is sent (a break taken
   after queueing stops it: SKIPPED `OPTED_OUT`), whatever `SAFER_PLAY_ENABLED` says (an exclusion set by
-  operations applies while it is off, ADR-021 §3). The inbox's DROP_STARTING and OUTBID skip them too.
+  operations applies while it is off, ADR-021 §3). The inbox's DROP_STARTING and OUTBID skip them too, and a
+  suspended or closed account (as the SMS path's USER_INACTIVE). A drop whose reminder fan-out fails is logged
+  and tried again by the next tick; the other drops go on.
 - **Marketing** (NEW_DROP): ACTIVE users with the current consent, not on a break or excluded; not between
   23:00 and 07:00 Addis (`not_before` = 07:00); at most 3 in a rolling 7 days (the 4th row is SKIPPED `CAP`);
   never once the drop started or stopped being SCHEDULED.
@@ -73,7 +75,8 @@ committed rows (`inbox.py`, `inbox_repo.py`; plan `docs/tasks/B22a/plan.md`).
   statement: a pass racing the close writes nothing after it). The first pass of a drop commits its progress row
   on its own first, so an overlapping pass skips the drop instead of waiting. Reads `drops`, `bids` and
   `registrations` without a lock (as `public_log` does): the bid path is untouched. B22c: none for a player on a
-  break or excluded (`user_limits` read at the database clock in the pass's transaction); the progress moves on.
+  break or excluded, nor a suspended or closed account (`nudge_recipients`, at the database clock in the pass's
+  transaction); the progress moves on.
 - **PRIZE_WAITING** (the winner) and **WINNER_ANNOUNCED** `{handle}` (the winning bid's; every other ACTIVE
   registrant), in the `drop.closed` event's transaction after its `RESULT` mark; nothing for NO_WINNER.
   **DROP_CANCELLED** `{amountSantim}` (each REFUNDED registrant's refund, `DropResult.refundedSantim`'s sum, 0
@@ -84,8 +87,10 @@ committed rows (`inbox.py`, `inbox_repo.py`; plan `docs/tasks/B22a/plan.md`).
   `Me.unreadNotifications` (`modules/users/router.py`). Marks lock rows in id order; `{all, upTo}` marks up to
   `upTo`'s current `createdAt` (an unknown, foreign or expired `upTo` marks nothing).
 - **DROP_STARTING** `{startAt}` (B22c; the drop's start, the contract's date-time string): in the 15-minute
-  reminder's fan-out transaction, after its mark and last, to each ACTIVE registrant not on a break or excluded,
-  whatever their switches (the in-app channel). One per player and drop; none for a missed window.
+  reminder's fan-out transaction, after its mark and last, to each ACTIVE registrant whose account is ACTIVE and
+  who is not on a break or excluded (`inbox.nudge_recipients`), whatever their switches (the in-app channel).
+  One per player and drop; none for a missed window or a later join. Written once: a break taken after it leaves
+  the row (an inbox row has no send step).
 - **Marks mark a row as it is now:** `{ids}` and `{all, upTo}` mark an OUTBID's current state, so one the pass
   moved forward after the client fetched it is marked too (the contract allows it; `{all, upTo}` keeps rows
   dated after `upTo`). The result and cancel rows are written last in their event's transaction, so their

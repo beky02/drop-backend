@@ -224,9 +224,10 @@ async def _remind(rig: ApiRig, at: datetime) -> int:
 
 async def test_drop_starting_goes_to_the_players_at_t15(rig: ApiRig, clean_db: DbUrls) -> None:
     drop, start = await _scheduled(rig)
-    keen, quiet, refunded = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 3)
+    keen, quiet, refunded, suspended = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 4)
     [outsider] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1, prefix="Out")
     await set_user(rig.engine, quiet.user_id, reminders_enabled=False, sms_reminders=False)
+    await set_user(rig.engine, suspended.user_id, status="SUSPENDED")
     await superuser_sql(
         clean_db.admin,
         "UPDATE registrations SET status = 'REFUNDED' WHERE drop_id = :d AND user_id = :u",
@@ -236,7 +237,8 @@ async def test_drop_starting_goes_to_the_players_at_t15(rig: ApiRig, clean_db: D
     assert await _rows(rig) == []
     await _remind(rig, start - timedelta(minutes=15))
     rows = await _rows(rig, type="DROP_STARTING")
-    # every ACTIVE player, whatever their switches (D4: in-app); not the refunded one, nor an outsider
+    # every ACTIVE player, whatever their switches (D4: in-app); not the refunded one, a suspended account (as
+    # no SMS: security review MINOR 1), nor an outsider
     assert {r.user_id for r in rows} == {keen.user_id, quiet.user_id}
     assert {(r.drop_id, r.ref_id, r.seq, r.read_at) for r in rows} == {(drop, drop, None, None)}
     assert [r.params for r in rows] == [{"startAt": iso_ms(start)}] * 2

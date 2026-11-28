@@ -5,26 +5,31 @@ Patch bump (after B21c's 0.13.20). B22c, part 3 of B22's split (29 Nov 2026; D1�
 **the T−15 reminder** (joint plan O21, A8, V9). Additive: no field or code goes, no golden file changes, no
 migration.
 - **Frontend (mini-app):**
-  - **DROP_STARTING is written.** When a drop's 15-minute reminder goes out (15 minutes before its `startAt`,
-    within about 5 s), each of its players gets one DROP_STARTING notice with `params {startAt}` (the drop's
-    start). It follows no switch: the inbox gets it whatever `smsReminders` says. None for a player on a break or
-    excluded, none when that moment was missed (the worker was down until 10 minutes before: a reminder is never
-    sent late), one per player and drop.
-  - **One reminder, the SMS 15 minutes before** (O21), sent to the players whose `smsReminders` is on. Show "We'll
-    text you 15 minutes before" only while it is on. **There is no 1-minute reminder** (the PRD's push one waits
-    for push and the reminder chips, phase 2).
+  - **DROP_STARTING is written.** When a drop's reminder goes out (15 minutes before its `startAt`, within about
+    5 s; after a worker restart up to 10 minutes before, never later), each player registered then gets one
+    DROP_STARTING notice with `params {startAt}`, the drop's start: write the time from it, not a fixed "15
+    minutes". It follows no switch (whatever `smsReminders` and `remindersEnabled` say). None for a player who
+    joins after that moment, nor for one on a break or excluded.
+  - **One reminder, the SMS 15 minutes before** (O21), to the players registered then whose `smsReminders` is
+    on. Show "We'll text you 15 minutes before" only while it is on **and** the drop's `startAt` is more than 15
+    minutes away: a later join gets no SMS and no DROP_STARTING. **There is no 1-minute reminder** (the PRD's
+    push one waits for push and the reminder chips, phase 2).
+  - **No OUTBID, reminder or DROP_STARTING while you are on a break or excluded** (checked when each is written
+    or queued, and the SMS again when it is sent). A player back from a break gets the next OUTBID, not the
+    ones before.
   - **Sync 0.13.21.** In the generated marks table the `Notification.type` DROP_STARTING row (B22c) goes.
 - **Frontend (admin):** nothing.
-- **Server (no client change):** a player on a break or excluded gets no reminder SMS (checked when it is queued
-  and again when it is sent), no DROP_STARTING and, from now, no OUTBID. The result SMS to the other players
-  names the winner by the winning bid's handle, as `DropResult.winnerHandle` and WINNER_ANNOUNCED do. The
-  15-minute SMS no longer says "Top up now" (phase 1 has no top-up): "{product} drop starts in 15 min. Open DROP
-  to be ready."
+- **Server (no client change):** the result SMS to the other players names the winner by the winning bid's
+  handle, as `DropResult.winnerHandle` and WINNER_ANNOUNCED do. The 15-minute SMS no longer says "Top up now"
+  (phase 1 has no top-up): "{product} drop starts in 15 min. Open DROP to be ready." A suspended or closed
+  account gets no DROP_STARTING or OUTBID (as no SMS).
 - **Deploy order:** any. A 0.13.20 worker writes no DROP_STARTING (the bell shows it once this one runs).
 
 **Retires** (once the server answers 0.13.21): any client fallback for an unwritten DROP_STARTING.
 
-**Marks removed** (B22c): `Notification.type DROP_STARTING`.
+**Contract requests answered:** none.
+
+**Marks removed** (B22c): `Notification.type DROP_STARTING`. No B22c mark is left.
 
 ## 0.13.19 — 2026-11-28
 Patch bump (after B20b's 0.13.18). B22a, part 1 of B22's split (28 Nov 2026, the owner's standing approval): **the

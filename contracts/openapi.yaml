@@ -4482,11 +4482,13 @@ components:
           x-unimplemented-values: { DROP_POSTPONED: B25, CLAIM_UPDATE: B22b, DEMO_CREDIT: B22b }
           description: >-
             OUTBID: someone bid after you led a running drop; one per drop, updated in place (unread again), not
-            written for a drop the worker finds no longer running. PRIZE_WAITING: you won (to the winner, when the drop is awarded).
-            DROP_STARTING: the drop starts in 15 minutes (`params.startAt`): to each of its players when its
-            15-minute reminder goes out, whatever their SMS switch; none to a player on a break or excluded, nor when
-            that moment was missed (a reminder is never sent late). WINNER_ANNOUNCED: the drop was won by someone
-            else (to the drop's other players only); none for a drop that ended without a winner. DROP_CANCELLED: to each player
+            written for a drop the worker finds no longer running, nor while you are on a break or excluded.
+            PRIZE_WAITING: you won (to the winner, when the drop is awarded). DROP_STARTING: the drop starts soon, at
+            `params.startAt` (write the time from it): once, to each player registered when the drop's reminder goes
+            out, between 15 and 10 minutes before the start and never later, whatever `smsReminders` and
+            `remindersEnabled` say; none to a player who joins after that, nor to one on a break or excluded.
+            WINNER_ANNOUNCED: the drop was won by someone else (to the drop's other players only); none for a drop
+            that ended without a winner. DROP_CANCELLED: to each player
             of a cancelled drop, with what came back to the balance. DROP_POSTPONED: `params.startAt` is the new
             start and `params.previousStartAt` the old one; the entry carries over and isn't refunded. DEMO_CREDIT:
             demo money was added (TOPUP_RECEIVED comes with phase 2). The app writes the text from `type` and

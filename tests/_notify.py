@@ -70,7 +70,7 @@ _RESTRICT = {  # fixed statements (no column from a caller reaches the SQL)
 
 async def restrict(admin_url: str, user_id: uuid.UUID, column: str) -> None:
     """B22c: a break (`break_until`) or an exclusion (`excluded_until`: set by staff only) for 7 days, written
-    by the superuser (safer play is off in tests: `POST /me/break` answers FLAG_OFF)."""
+    by the superuser (as B10's alert tests do; no API call, so no join or bid rule is involved)."""
     await superuser_sql(admin_url, _RESTRICT[column], {"u": user_id})
 
 

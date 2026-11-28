@@ -13,6 +13,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -230,6 +231,38 @@ async def test_opt_out_after_fan_out_is_respected(
     assert (row.status, row.skip_reason) == ("SKIPPED", "OPTED_OUT")
     [pushed] = [p for p in push.sent if p.open_id == "open-30-0"]
     assert "ደቂቃ" in pushed.body  # rendered in the locale the user has now (am), not the one at fan-out
+
+
+async def test_a_failing_drop_does_not_stop_the_others(
+    engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B22c (concurrency review MINOR 1): one drop's fan-out failing rolls back alone (its mark, its SMS rows,
+    its DROP_STARTING), the next drop is still reminded, and the next tick in the window redoes the failed
+    one."""
+    from app.modules.notifications import inbox
+
+    async with engine.connect() as conn:
+        start = await db_now_ms(conn) + 16 * MIN
+    broken = await _drop(engine, "Galaxy A17", start)
+    fine = await _drop(engine, "LG TV 43", start + timedelta(seconds=1))
+    for i, drop in enumerate((broken, fine)):
+        await _people(engine, clean_db, telebirr_keys, drop, 50 + i, "en")
+    real = inbox.starting_rows
+
+    async def failing(conn: Any, drop_id: uuid.UUID, **kw: Any) -> int:
+        if drop_id == broken:
+            raise RuntimeError("boom")
+        written: int = await real(conn, drop_id, **kw)
+        return written
+
+    monkeypatch.setattr(inbox, "starting_rows", failing)
+    now = start - 15 * MIN + timedelta(seconds=1)
+    await fan_out_reminders(engine, config(), now=now)
+    assert await notification_rows(engine, drop_id=broken) == []  # rolled back with its mark
+    assert await notification_rows(engine, drop_id=fine)
+    monkeypatch.setattr(inbox, "starting_rows", real)
+    await fan_out_reminders(engine, config(), now=now + timedelta(seconds=5))
+    assert await notification_rows(engine, drop_id=broken)
 
 
 async def test_a_break_after_the_fan_out_stops_the_reminder(

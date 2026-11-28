@@ -530,8 +530,10 @@ def test_no_b23d_mark_left(contract_full: Doc) -> None:
 def test_no_b22_mark_left(contract_full: Doc) -> None:
     """B22a (0.13.19) built the inbox and retagged the rest of B22 to B22b (the split): no mark names B22 or
     B22a, `Me.unreadNotifications` is required, and DROP_CANCELLED's `amountSantim` is a count of santim
-    (request 023)."""
-    assert not {"B22", "B22a"} & {mark.task for mark in all_marks()}
+    (request 023). B22c (0.13.21) writes DROP_STARTING: no mark names B22c, and `params.startAt` says so."""
+    assert not {"B22", "B22a", "B22c"} & {mark.task for mark in all_marks()}
+    start = _find(contract_full, _prop("Notification", "params", "startAt"))
+    assert start["format"] == "date-time" and "DROP_STARTING" in start["description"]
     assert "unreadNotifications" in _find(contract_full, (*S, "Me"))["required"]
     amount = _find(contract_full, _prop("Notification", "params", "amountSantim"))
     assert amount["type"] == "integer" and amount["minimum"] == 0
