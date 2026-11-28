@@ -64,7 +64,9 @@ on the database clock).
   2 s are left, the 2 s `lock_timeout` fires first: the shared handler's 503, now with reason `LOCK_TIMEOUT`.
 - In-process checks, free: no COMMIT begins after the ceiling (the last step inside the transaction rolls it back),
   a rejection isn't recorded after it, and a busy wallet's retry isn't tried when its pause would end past it. The
-  rejection's own transaction waits at most the time left (`lock_timeout`).
+  rejection's own transaction keeps the 2 s `lock_timeout` (its one wait, a same-key insert in flight, ends in a
+  replay of that request's answer): one from the time left would be a new SQL text, so a new prepared statement,
+  per value.
 - **Limits:** a second wait inside the locked part (only a key reused on another drop at that moment: the
   `bid_attempts` unique index) has a timer of its own `left`, so that 503 can come after the ceiling; a decision
   never does. A pool checkout is bounded by `DB_POOL_TIMEOUT_S` (B12), not cut mid-wait; the time left is read

@@ -35,7 +35,9 @@ for every keyed route, D1, the `lock_user` vs `lock_key` row) is **B21e**; its s
   (the 2 s `lock_timeout`, still first while more than 2 s are left) also gets its timing (`BUSY`, `LOCK_TIMEOUT`)
   and stays the shared handler's 503.
 - **The rejection's own transaction** (P6): `tx(lock_timeout_ms=min(2000, left))` (tx()'s existing parameter, no
-  round trip): its one possible wait (a same-key insert in flight) can't outlast the ceiling.
+  round trip): its one possible wait (a same-key insert in flight) can't outlast the ceiling. **Dropped while
+  implementing** (report §7): `tx()` writes the value into the SQL text, so each value is a new prepared statement
+  per connection; the rejection keeps the 2 s default, and its wait ends in a replay of the other request's answer.
 - **Limits, written in the README:** a second lock wait inside the locked part (only a key reused on another drop at
   the same moment: the `bid_attempts` unique index) has its own `left` timer, so its 503 can come up to `left` after
   the ceiling; the decision is still never later than the ceiling. A pool checkout before a transaction is bounded

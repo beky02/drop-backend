@@ -82,7 +82,6 @@ from app.modules.users.interface import BidIdentity, bid_identity
 from app.modules.wallet.interface import LedgerType, RefType, WalletBusyError, spend
 from app.shared.db import (
     FLAG_OFF_SQLSTATE,
-    LOCK_TIMEOUT_MS,
     LOCK_TIMEOUT_SQLSTATE,
     constraint_of,
     db_now_ms,
@@ -210,13 +209,14 @@ async def _record_rejection(
     decided_at: datetime | None,
     ceiling: Ceiling | None,
 ) -> StoredResponse:
-    """B21c: never recorded once the ceiling has passed (503, nothing stored), and its one possible wait (a
-    same-key insert in flight) can't outlast the ceiling."""
+    """B21c: never recorded once the ceiling has passed (503, nothing stored). Its one possible wait (a
+    same-key insert in flight, whose answer it then replays) keeps the default `lock_timeout`: one from the
+    time left would be a new SQL text per value (`tx()` writes it into `SET LOCAL`), so a new prepared
+    statement on every connection, just when the drop is busy."""
     if _past(ceiling):
         raise _not_in_time()
-    lock_ms = LOCK_TIMEOUT_MS if ceiling is None else max(1, min(LOCK_TIMEOUT_MS, ceiling.left_ms()))
     body = problem.body()
-    async with tx(engine, lock_timeout_ms=lock_ms) as conn:
+    async with tx(engine) as conn:
         recorded = await repo.insert_rejected(
             conn,
             attempt_id=uuid7(),
