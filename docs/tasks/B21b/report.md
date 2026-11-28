@@ -51,4 +51,77 @@ Spec: `docs/tasks/B21b/spec.md`. Scope brief: the project-lead (`scope B21b`): r
 | 7 | No B21b mark left | `tests/contract/test_b17_v2_contract.py::test_no_b21b_mark_left` (and C26 / C29 `_here`); `make openapi`: "contract drift: OK", no B21b in the marks per task |
 
 ## 3. Runs
-_(filled in below as they finish)_
+At the owner's word (27 Nov 2026): `make check` and the new and changed test files; `make gate` and `make perf
+AB=main` owed (§5). Slow runs one at a time with B23d (it said go; merged meanwhile), each under a 20-minute kill timer
+(`perl -e 'alarm 1200; exec …'`: no pytest-timeout in the lock file). The machine was on battery with load 8–25
+(drop-frontend's test workers): no timing was judged from these runs.
+- **`make check`**: green on `25a9b3e` (after fixing the one unit test that called `bids_page` without its new
+  `reader`) and, after main's merge (`ef2e24e`), 3,797 passed, 1 skipped, 5 xfailed; ruff, mypy, import-linter clean.
+- **`make openapi`** (the drift tool): "contract drift: OK"; marks per task with no B21b row.
+- **Slow, batch 1** (`1b299c9`): `test_public_log_api.py`, `test_b11_responses_match_contract.py`,
+  `test_b19b_results_api.py`, `test_admin_lifecycle_api.py`, `test_b15_clock_step.py`, `test_handle_rename_api.py`,
+  `test_daily_root.py`: **146 passed**.
+- **Slow, batch 2** (`1b299c9`, the ms check on every frame): `test_b08_ws_messages_match_schema.py`,
+  `test_gateway_live.py`, `test_gateway_feed.py`, `test_gateway_sessions.py`, `test_admin_sessions_revoke.py`,
+  `test_no_pii_in_logs.py`: **80 passed** in 131 s.
+- **Slow, batch 3** (`9403197`, after main's merge; the other files that pause, resume or join while paused):
+  `test_b07_responses_match_contract.py`, `test_engine_lifecycle.py`, `test_join_live.py`, `test_cancel_refunds.py`,
+  `test_bids_api.py`, `test_join_api.py`, `test_result_api.py`, `test_drops_api.py`, `test_admin_drops_api.py`,
+  `test_live_reads.py`: **274 passed** in 195 s.
+- **`make gate DRY=1`** (`9403197`, what the owed gate selects): 36 changed paths; slow tests 92 of 158 files, 1,405
+  of 2,513 tests; perf tests 19 (`app/modules/lifecycle/service.py`, `app/modules/live/messages.py`,
+  `app/modules/bids/interface.py`, `app/modules/bids/lifecycle.py` reach them: `test_engine_close_latency.py`,
+  `test_gateway_fanout_load.py`, `test_bid_perf.py`, the wallet-wait and join-wait tests, `test_b09d_flood.py`,
+  `test_b09b_reconcile.py`'s two).
+
+## 4. Reviews
+REVIEWS
+
+## 5. Gates not run, owed
+- **`make perf AB=main`** (required: lifecycle is the engine, `live/messages.py` the gateway, and `bids/lifecycle.py`
+  is in the bid module): **owed at the owner's word** (27 Nov 2026; /pm, 28 Nov 2026: perf stays owed while `make dev`
+  serves drop-frontend). The base is main before B21b's merge; fourth, after B26a's `AB=cf43158`, B20a's `AB=363ad2a`
+  and B21a's `AB=22602bb`, in one quiet slot, AC power, `make dev` stopped. The 19 perf tests above (`make gate
+  DRY=1`). No slowdown expected on the bid path (the bid transaction doesn't change; a pause reads one more indexed
+  row; the gateway's allow-list has two more names), not measured.
+- **`make gate`**: owed with the others in §3's row (one run on `main` covers it; this branch alone:
+  `make gate DIFF=<main before the merge>..<the merge>`, 92 of 158 slow files above).
+- **`make verify`**: not run (the owner's word).
+- **The new `timed_in_verify.py` entry** is "data" (no bound): nothing to measure.
+
+## 6. Board changes for the merge
+For /pm (this branch edits neither `docs/tasks/README.md` nor `BACKLOG.md`):
+- **README "Next up"**: B21b done (at /pm's merge, contract 0.13.17); next as the lead's close says (B20b after B21b's
+  merge; B21c never alongside another bid-path task).
+- **BACKLOG §4 "### B21b"**: the 005 row and the pause row done (B21b); the `registered` recount row stays, re-tagged
+  to the next task that changes `app/modules/live/hub.py` (B21b left `hub.py` alone: plan D9). §1: B26a's "NIT 2 (§4
+  B21b)" ticked.
+- **BACKLOG §3 (owed runs)**: add B21b's `make perf AB=<main before its merge>` (fourth, after B26a's, B20a's and
+  B21a's, the same quiet slot) and add B21b to the owed `make gate` row (its `DIFF` range).
+- **BACKLOG §2**: "drop-frontend syncs contract 0.13.17 (B21b, merged `<sha>`)": a non-player's bid log read while
+  LIVE or PAUSED is 401 / 403, `log.csv` is 409 until the end, `paused` has `pausedAt` / `remainingMs` (required); the
+  marks table loses the B21b rows; request 005 → `synced` on their side. It lands with V5, as B21a's.
+- **New §4 rows**: §8.
+
+## 7. Decisions, deviations, risks
+- **Decisions** (the owner's standing approval, plan §6): D1 the header checked before the snapshot and kept; D2
+  `registered_among`; D3 the 409 statuses; D4 `bid_accepted_at`; D5 the resume on `paused_at`, the approval's clock
+  raw; D6 both `paused` fields required; D7 no contract `pattern` for milliseconds; D8 the ping guard in settings; D9
+  `hub.py` unchanged. Doc conflicts C1–C4 (plan §5) taken as recommended.
+- **Deviations from the spec:** scope 4 named the pause only; the resume is floored too (plan §1.4: flooring the
+  pause alone would make a resume during a step back a 500). Criterion 4's "no more than the time left at the pause"
+  is read as the resume rule at the true pause time (C4). Criterion 5's "test over every server message type" is the
+  tests' tightened schema on every gateway frame plus the every-type gateway test, not a contract pattern (D7).
+  Beyond the spec: `app/modules/bids` gains `bid_accepted_at` (a read for the pause, off the bid path's
+  transaction); `app/shared/config.py` gains the ping guard.
+- **Risks:** (1) Every bid log read of an ended drop with an Authorization header now costs a session read that is
+  thrown away (D1); anonymous reads cost nothing new. (2) A client that reads a live drop's log without its token
+  now gets 401 (0.13.0's approved breaking item; V5 sends it). (3) Settings that passed before and break the ping
+  budget now refuse to start (none in the repo's environments: the defaults leave 15 spare).
+
+## 8. Follow-ups (new BACKLOG §4 rows)
+- A bid after a resume while the database clock is still behind takes the B15 floor (the last bid or `started_at`),
+  which a resume doesn't move: it can be stamped before the resume, so its phase is computed from a live time before
+  the pause's and its reset can be an earlier phase's. Store the resume's time where the bid lock reads its floor (a
+  `drops` column, a migration on a bid table: perf), with a clock-step test. Pre-existing since B15 (ADR-002's B21b
+  amendment) — B21b plan §1.4 — the next task that adds a `drops` migration (B25?).
