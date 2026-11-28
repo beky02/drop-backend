@@ -80,6 +80,13 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   slow files ran on `c8695f6` (290 passed). Merged `f6b45b0`; `make gate` and perf owed (§3). No BLOCKER or MAJOR
   open in B26a's diff. Left: contract-keeper NIT "422s naming the safety stop" (B26b's Scope); concurrency-clock
   MINOR 6 (§4 B09f), NIT 2 (§4 B21), NIT 3 (§4 B12c)
+- [ ] **B24** — reviews on `56c8a5d`: ledger-money 0 BLOCKER, 0 MAJOR, 3 MINOR, 4 NIT; contract-keeper 0, 1 MAJOR, 3
+  MINOR, 5 NIT; concurrency-clock and security-privacy not run (no lock, no clock; a read of the caller's own rows).
+  Fix `c8d5e98` (money MINORs 1–3, NITs 1–2; contract MAJOR 1, MINORs 1–3, NITs). No reviewer re-read it; `make
+  check` 3,458 passed on `c8d5e98`, the changed slow files 57 passed on `c8d5e98`; merged `172945e`; `make gate`
+  owed (§3). No BLOCKER or MAJOR open. Left: money NIT 3 (look-alikes read only in a whole code; documented), NIT 4
+  (`productName` read live: §4, the admin product route row); contract NITs `app/modules/bids/README.md:86` (§4 B21)
+  and "any 5-character Crockford string reads as a drop code" (kept: `GET /drops/by-code` reads it so)
 
 ## 2. Waiting on someone outside this repo
 
@@ -130,8 +137,9 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   its codes. Told by /pm, 27 Nov 2026 — B16e report §7, CHANGELOG 0.13.8 — before its
   rename screen calls the served route
 - [ ] drop-frontend syncs contract 0.13.9. The marks table loses `bids?order` / `?beforeSeq` and the seven
-  `DropResult` properties, so `implemented.test.ts`'s marked-query case needs another marked parameter (e.g.
-  `GET /wallet/ledger?group`). Every `DropResult` mock carries all seven fields (`winnerPhoneMask: null` included).
+  `DropResult` properties, so `implemented.test.ts`'s marked-query case needs another marked parameter (none is
+  left once it syncs 0.13.12: a synthetic fixture, or the case goes; CHANGELOG 0.13.12). Every `DropResult` mock
+  carries all seven fields (`winnerPhoneMask: null` included).
   The bids mock serves `order=desc`, `beforeSeq` and the mix 422s. F10b reads a cancelled drop's day from
   `endedAt`. Newest-first reads only against a 0.13.9 server (deploy: server first). Request 017's `endedAt` half
   is in the contract. Told by /pm, 27 Nov 2026 — B19b report §7, CHANGELOG 0.13.9 — before its result screen reads
@@ -153,6 +161,16 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   from index 4 or a short reset: `kind` is B26b's); admin create's 9 s → 422 `guardrail.reset_below_30s`; a sync that
   must stop at 0.13.10 (F23b's) takes `b35ab73`, else it ships with F37; no `minAppBuild` bump. Told by B26a,
   27 Nov 2026 — B26a report §7, CHANGELOG 0.13.11 (contract-keeper MAJOR 1) — before F37 ships
+- [ ] drop-frontend syncs contract 0.13.12 (B24, merged `172945e`; B20a's join while live takes 0.13.13). The
+  generated marks table loses `GET /wallet/ledger ?group` / `?q` and the five `LedgerEntry` properties. No B24 mark
+  is left, and no marked query parameter is left in the contract, so `implemented.test.ts`'s marked-query case needs
+  a synthetic fixture, or goes. Every `LedgerEntry` mock carries `group`, `reference`, `dropCode`, `productName` and
+  `bidNumber` (null where the CHANGELOG's table says). Mock values match the two new patterns: `reference`'s tails
+  are upper-case hex, so the `DEMO-7K2Q9A` fixture in `mocks/areas/wallet/fixtures.ts` fails; `dropCode` follows
+  `DropSummary.code`. The wallet mock serves `group`, `q` (a whole drop code read as by-code reads it) and their
+  422s. Filter only against a 0.13.12 server (deploy: server first). F34's `q` question is answered as built (its PM
+  was told the matching and the mock notes by B24's session, 28 Nov 2026). Told by /pm, 28 Nov 2026 — B24 report
+  §7, CHANGELOG 0.13.12 (contract-keeper MAJOR 1) — before V10's Transactions screen reads the fields
 
 ## 3. Owed runs and the owner's reviews
 
@@ -189,7 +207,9 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   B16d (new `users` code only, quoted in its report): **kept** for B16d, the owner, 27 Nov 2026; **kept** for B16e
   (the owner's standing approval, 27 Nov 2026: two new `users` statements, a `FOR UPDATE` and the handle's UPDATE,
   none on the bid path, quoted in its report §4); **kept** for B19b (the owner's standing approval, 27 Nov 2026, its
-  D4: `app/modules/public_log` only, no perf path, quoted in its report §4)
+  D4: `app/modules/public_log` only, no perf path, quoted in its report §4); **kept** for B24 (the owner's standing
+  approval, 27 Nov 2026, its P8: the ledger's read statement and page dataclass in `app/modules/wallet` only,
+  nothing `debit`, `credit`, `spend` or `lock_wallet` run, quoted in its report §4)
 - [ ] B13d D2's cost, the owner's to revisit: with `BID_TABLES` widened by review M1 (22 tables), nearly every
   migration on a core table runs every perf test (~15–20 min, `make perf AB=main`, at the owner's yes in chain
   mode); B16's 0014 (`users`) is the first: `make gate DRY=1` selected ~1,854 of 1,899 slow tests and every perf
@@ -252,29 +272,36 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `app/shared/redaction.py` (one alternation, `|q`, in `_QUERY_SECRET`, which `app/shared/logging.py` runs on every
   request's log line) falls inside that A/B when it runs on main after B23a's merge, so it needs no run of its own
   (the gate's perf rule reads changed files, not what a perf path imports). No slowdown expected; not measured
-- [ ] B16d, B19a, B27, B16e, B19b, B23a and B26a: `make gate`, **owed at the owner's word** ("We will make any make
-  runs, let move to other processes", relayed by /pm, 27 Nov 2026): all seven merge without it. One run on `main` covers
-  them: `make gate DIFF=12a1bd2..f6b45b0` (main before B16d's merge to B26a's merge `f6b45b0`; B26a's gate falls inside
-  it; its perf is B26a's row below). B26a's branch alone: 113 of 146 slow files, 1,875 of 2,314 slow tests (`make gate
-  DRY=1`): `make gate DIFF=cf43158..f6b45b0` if run on its own. B27's `docker-compose.yml` is a fallback file, so the
+- [ ] B16d, B19a, B27, B16e, B19b, B23a, B26a and B24: `make gate`, **owed at the owner's word** ("We will make any
+  make runs, let move to other processes", relayed by /pm, 27 Nov 2026): all eight merge without it. One run on `main`
+  covers them: `make gate DIFF=12a1bd2..172945e` (main before B16d's merge to B24's merge `172945e`; B26a's and B24's
+  gates fall inside it, and B20a's if it merges before the run; B26a's perf is B26a's row below). B26a's branch alone:
+  113 of 146 slow files, 1,875 of 2,314 slow tests (`make gate DRY=1`): `make gate DIFF=cf43158..f6b45b0` if run on
+  its own. B27's `docker-compose.yml` is a fallback file, so the
   range selects every slow test (B19a's branch alone: 2,025 of 2,181; B16d's: 1,732 of 2,163 through the users routes
   rule; B19b's branch alone: 62 of 145 slow files, 972 of 2,306 slow tests, base `820bbeb`, main before its merge: `make
   gate DIFF=820bbeb..9ec9ae5` if run on its own; B23a's branch alone: 79 of 147 slow files, 1,238 of 2,331 slow tests
-  (`make gate DRY=1` on `7f3ab96`, base `ebcdb1c`): `make gate DIFF=ebcdb1c..b35ab73` if run on its own), ~30+ min on AC
+  (`make gate DRY=1` on `7f3ab96`, base `ebcdb1c`): `make gate DIFF=ebcdb1c..b35ab73` if run on its own; B24's branch
+  alone: 16 changed paths, 95 of 150 slow files, 1,387 of 2,365 slow tests (`make gate DRY=1` on `5c0c476`, base
+  `abe303e`): `make gate DIFF=abe303e..172945e` if run on its own), ~30+ min on AC
   power, alone on the machine (assumed: from `823d7aa` the same run covers B16's gate half above too, its selection
   being inside every slow test). A replayed range runs no perf (`tools/gate.py`): B19a's perf is the row below; B16d,
-  B27, B16e, B19b and B23a need none (no perf path, no migration; B23a: `public_log`, `redaction.py`, the ingress,
-  "perf: no perf path changed", none of B13b MAJOR 3's bid-transaction files; B13b MAJOR 3 kept; B19b's perf base, were
-  one asked for, `AB=820bbeb`). Ran instead: B16d's four new slow files (32 passed), B19a's `test_b19_migration.py` (46)
+  B27, B16e, B19b, B23a and B24 need none (no perf path, no migration; B23a: `public_log`, `redaction.py`, the
+  ingress, "perf: no perf path changed", none of B13b MAJOR 3's bid-transaction files; B24: `app/modules/wallet`'s
+  ledger read, `app/core/ledger_labels.py` and the contract tests' `check()`, "perf: no perf path changed"; B13b MAJOR
+  3 kept for both; B19b's perf base, were one asked for, `AB=820bbeb`). Ran instead: B16d's four new slow files (32 passed), B19a's `test_b19_migration.py` (46)
   and API files (114), B16e's new slow files (49) and the slow tests it touched, B19b's four slow files (60 passed),
   B23a's slow files, 166 passed on the final code (`test_b23a_winners_api.py` 20,
   `test_b23a_responses_match_contract.py` 1, `tests/ingress/test_ingress.py` 109, `test_b19b_results_api.py` 24,
-  `test_result_api.py` 12), `make check` on each (B27 on `9001684`, B16e 3,245 passed, B19b 3,315 passed, also on main
-  `9ec9ae5`, B23a 3,375 passed on `7ed86e7`; `7f3ab96` changed two slow test files only); B26a's 11 slow files on
+  `test_result_api.py` 12), B24's 25 new slow tests and 244 more (every contract file, `test_wallet_api`,
+  `test_demo_money_api`, `test_admin_users_api`, `test_cancel_refunds`) green on `56c8a5d`, its changed slow files 57
+  passed on `c8d5e98`, `make check` on each (B27 on `9001684`, B16e 3,245 passed, B19b 3,315 passed, also on main
+  `9ec9ae5`, B23a 3,375 passed on `7ed86e7`; `7f3ab96` changed two slow test files only; B24 3,458 passed on
+  `c8d5e98`); B26a's 11 slow files on
   `c8695f6`: 290 passed (2 clean-up failures fixed, the file re-run, 7 passed); after the review fixes
   `test_b26_migration` + `test_migrations` 18 passed on `486945e`; the other nine not re-run (only 0016, its test and
-  the property test changed); `make check` 3,394 passed on `486945e` — B16d, B19a, B27, B16e, B19b, B23a and B26a
-  reports — before the demo at the latest (assumed, as B16's; the reports name no point)
+  the property test changed); `make check` 3,394 passed on `486945e` — B16d, B19a, B27, B16e, B19b, B23a, B26a and
+  B24 reports — before the demo at the latest (assumed, as B16's; the reports name no point)
 - [ ] B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -406,6 +433,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `paused_at` can be before the last bid, so a resume gives up to S extra and may use an earlier phase. Pre-existing
   since B15 — B26a concurrency-clock NIT 2 — B21 (the `paused` event's `pausedAt` / `remainingMs` read it), or the
   next task that changes lifecycle's pause
+- [ ] `bids.interface.bid_labels` and `BidLabel` (`app/modules/bids/labels.py`) have no caller since B24: the
+  ledger's page statement reads the bid itself, and no test calls them. Remove them, their two exports in
+  `app/modules/bids/interface.py` and the B09 line in `app/modules/bids/README.md:86` ("for wallet history
+  labels"). `drops.product_names` keeps its claims caller — B24 report Follow-ups 2, B24 contract-keeper NIT (left)
+  — the next task that changes `app/modules/bids` after B24's merge (B21; `task/B20a` was cut before `172945e`)
 
 ### B23b
 
@@ -435,11 +467,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 - [ ] 013: the https share page — plan Appendix B
 - [ ] `Config.links.shareHost`'s `x-pending` removed when the share page is served — B18 contract-keeper
-
-### B24
-
-- [ ] Ask drop-frontend whether `?q=` also matches a typed drop code (`DR-7K2Q9` vs the reference `DRP-7K2Q9-…`) —
-  B17 contract-keeper (left) — at B24's scope
 
 ### B25
 
@@ -474,10 +501,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   0.13.11), and the TOO_LATE rate per phase (the 0:10 "Last call"
   on slow 3G) — plan §8 — before the pilot
 - [ ] `scrub_span` (`app/shared/observability.py`) copies span attributes unscrubbed, so `http.target`, `url.path`
-  and OTel's `http.url` (its query unquoted) keep a typed by-code path and a `/winners?q=` search, and Sentry's raw
+  and OTel's `http.url` (its query unquoted) keep a typed by-code path, a `/winners?q=` search and a
+  `/wallet/ledger?q=` search (B24: 1–32 letters, digits and `-`, so a typed phone number fits), and Sentry's raw
   `request.query_string` misses a percent-encoded number. Fix: `redaction.scrub` over string attributes after
   `unquote_plus`, and drop or scrub `request.query_string` — B19a security-privacy MINOR 1's optional half (report
-  Follow-ups 4); B23a security-privacy MINOR 3's rest (report Follow-ups 2) — before traces or Sentry are on in any
+  Follow-ups 4); B23a security-privacy MINOR 3's rest (report Follow-ups 2); B24 report Follow-ups 4 — before traces or Sentry are on in any
   hosted environment, staging included (a MAJOR then, the reviewer says; `OTEL_EXPORTER_OTLP_ENDPOINT` defaults to
   empty)
 
@@ -562,17 +590,16 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
 - [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
   skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
-- [ ] Six specs' Gates still say `make verify` (B16b, B20, B21, B22, B24, B25; B16a's, B19's, B23's and B26's read
-  as `make gate`; B19b's, B23a–e's, B26a's and B26b's specs say it): read as `make gate` (B13b; the full verify at
-  the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's scope
-- [ ] Integers in every contract check: `tests/contract/test_b05_responses_match_contract.check()` fails when a
-  `*Santim` value isn't a JSON integer (e.g. a `parse_float` that raises); B23a's own test checks its fields — B23a
-  ledger-money MINOR 1's repo-wide half, report Follow-ups 4 — the next task that changes that file (B24's
-  `LedgerEntry` amounts fit, assumed)
+- [ ] Five specs' Gates still say `make verify` (B16b, B20, B21, B22, B25; B16a's, B19's, B23's and B26's read as
+  `make gate`; B19b's, B23a–e's, B24's, B26a's and B26b's specs say it): read as `make gate` (B13b; the full verify
+  at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's scope. B20a's close edits
+  this row too: rebase the count when it is applied
 - [ ] An admin product route, if the owner wants products made from the console: drop-frontend's answer (27 Nov
   2026) is not before its F11 scope (V14, after F36), as a contract request then; with it a CDN host allowlist for
   the image URLs (B19a security NIT 2), and ask whether the console wants `code` on `AdminDropRow` (contract-keeper
-  NIT 6) — B17 report, B19a report Follow-ups 2 and 6 — at drop-frontend's F11 scope, the owner's call
+  NIT 6); with it, whether a product's name is frozen per drop: the ledger's `productName` (and its labels since
+  B09) is read live from `products.name`, so renaming a product rewrites past history lines — B24 ledger-money NIT
+  4 (left) — B17 report, B19a report Follow-ups 2 and 6 — at drop-frontend's F11 scope, the owner's call
 - [ ] Sign-up's credit on a new wallet runs two redundant statements (`credit()` left as it is; not a perf path);
   the cap race in `tests/concurrency/test_admin_credit_races.py` has its `FOR UPDATE` step woken by one commit rather
   than held — B16a concurrency-clock NITs (left) — the next task that changes `signup.py`'s credit or
