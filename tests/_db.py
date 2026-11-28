@@ -309,7 +309,9 @@ async def seed_paid_order(
         await engine.dispose()
 
 
-_user_counter = 0
+# B21d: past `tools.seed`'s users (+251 900 0000NN, NN = 01..N_USERS, two digits). A test that seeds, then
+# inserts users before any other test in its process did (`test_invariants.py` alone), takes no seeded number.
+_user_counter = 100
 
 
 async def insert_user(conn: AsyncConnection, *, handle: str | None = None) -> str:

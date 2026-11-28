@@ -1,5 +1,6 @@
 """B15 (D1 = A): bids keep their order when the database clock steps back. B21b: so do a pause and a resume
-(the drop's time: never before the last bid, or the pause).
+(the drop's time: never before the last bid, or the pause). B21d: the nightly bid chain takes the deadline in
+force across a pause.
 
 The step is a fake `clock_timestamp()`: a schema placed before `pg_catalog` in the test engine's
 `search_path`. Postgres resolves the function when it prepares a statement, by the session's `search_path`, so
@@ -28,7 +29,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 from app.core.clock import Phase, elapsed_since_start_ms, new_deadline, phase_index, to_ms
-from app.core.hashchain import iso_ms
+from app.core.hashchain import hn, iso_ms
 from app.modules.bids.interface import BidTimings, add_observer, remove_observer
 from app.modules.bids.service import BidCommand, place_bid
 from app.modules.lifecycle.interface import CommandContext, apply_command, write_command_audit
@@ -438,3 +439,100 @@ async def test_a_pause_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock
     bid = await pay.one("SELECT accepted_at FROM bids WHERE drop_id = :d AND seq = 1", d=drop)
     row = await pay.one("SELECT status, paused_at FROM drops WHERE id = :d", d=drop)
     assert (row.status, row.paused_at) == ("PAUSED", bid.accepted_at)  # its own clock was earlier
+
+
+# ------------------------------------------------------- B21d: the nightly bid chain across a long pause
+@dataclass(frozen=True)
+class LongPause:
+    drop: uuid.UUID
+    bidders: list[uuid.UUID]
+    resumed_at: datetime
+    deadline: datetime  # the resume's: the deadline in force for the next bid
+
+
+async def _paused_past_its_time(pay: PayRig, clock: FakeClock) -> LongPause:
+    """Bid 1 at T (phase 0: reset 5:00, so the clock reads T + 5:00), a pause at T + 1 s (4:59 left), the
+    resume at R = T + 10:00, after the 4:59 ran out (deadline R + max(4:59, 5:00)), bid 2 at R + 1 s: after
+    bid 1's `deadline_after`, before the resume's. All on the frozen fake clock: no engine runs."""
+    drop, users = await _drop_with_bidders(pay, 2, started_ago=timedelta(minutes=1))
+    started = (await pay.one("SELECT started_at FROM drops WHERE id = :d", d=drop)).started_at
+    bid_at = started + timedelta(minutes=1)
+    await clock.freeze(bid_at)
+    await _bid(clock.engine, users[0], drop, 1)
+    first = await pay.one("SELECT deadline_after FROM bids WHERE drop_id = :d AND seq = 1", d=drop)
+    assert first.deadline_after == bid_at + timedelta(minutes=5)
+    await clock.freeze(bid_at + timedelta(seconds=1))
+    await _command(clock, drop, "pause")
+    resumed_at = bid_at + timedelta(minutes=10)
+    await clock.freeze(resumed_at)
+    audit = await _command(clock, drop, "resume")
+    deadline = resumed_at + timedelta(minutes=5)
+    assert (audit["pausedMs"], audit["deadlineAt"]) == (599_000, iso_ms(deadline))
+    await clock.freeze(resumed_at + timedelta(seconds=1))
+    await _bid(clock.engine, users[1], drop, 1)
+    second = await pay.one("SELECT accepted_at FROM bids WHERE drop_id = :d AND seq = 2", d=drop)
+    assert (
+        first.deadline_after < second.accepted_at < deadline
+    )  # late for bid 1's clock, in time for the resume's
+    return LongPause(drop, users, resumed_at, deadline)
+
+
+async def test_a_bid_after_a_pause_longer_than_the_time_left_is_in_time(
+    pay: PayRig, clock: FakeClock
+) -> None:
+    """B21d criterion 1 (B21b concurrency-clock MAJOR): the nightly `bid_hash_chain` checks bid 2 against
+    the resume's deadline, the one in force when it was accepted, not bid 1's `deadline_after` (a false
+    `error`)."""
+    await _paused_past_its_time(pay, clock)
+    assert await pay.violations() == []
+
+
+async def _forge_accepted_at(pay: PayRig, drop: uuid.UUID, seq: int, at: datetime) -> None:
+    """Bid `seq` (the last) accepted at `at`, its hash and the drop's head recomputed: only the time is
+    wrong."""
+    row = await pay.one(
+        "SELECT handle, bid_number, prev_hash FROM bids WHERE drop_id = :d AND seq = :s", d=drop, s=seq
+    )
+    digest = bytes.fromhex(
+        hn(bytes(row.prev_hash).hex(), str(drop), seq, row.handle, row.bid_number, iso_ms(at))
+    )
+    await pay.as_superuser(
+        "UPDATE bids SET accepted_at = :at, hash = :h WHERE drop_id = :d AND seq = :s",
+        at=at,
+        h=digest,
+        d=drop,
+        s=seq,
+    )
+    await pay.as_superuser("UPDATE drops SET last_bid_hash = :h WHERE id = :d", h=digest, d=drop)
+
+
+@pytest.mark.parametrize(
+    ("before_ms", "found"), [(1, []), (0, ["bid_hash_chain"])], ids=["1 ms before it", "at it"]
+)
+async def test_the_resumes_deadline_is_the_one_in_force(
+    pay: PayRig, clock: FakeClock, before_ms: int, found: list[str]
+) -> None:
+    """B21d criterion 2: bid 2 forged to the resume's deadline (hashes recomputed) is late; 1 ms before it, in
+    time. The bound is strict, as the bid's own TOO_LATE check."""
+    run = await _paused_past_its_time(pay, clock)
+    pay.expect_violations = True
+    await _forge_accepted_at(pay, run.drop, 2, run.deadline - timedelta(milliseconds=before_ms))
+    assert await pay.violations() == found
+
+
+async def test_a_resume_before_the_previous_bid_extends_nothing(pay: PayRig, clock: FakeClock) -> None:
+    """B21d criterion 2, the window's lower bound: after bid 2 the deadline in force is bid 2's
+    `deadline_after`, whatever the resume before it left. Bid 2's is lowered to R + 2 s (still not below bid
+    1's, and not in the hash), so bid 3 at R + 3 s is late; counting the resume before bid 2 would excuse
+    it."""
+    run = await _paused_past_its_time(pay, clock)
+    await clock.freeze(run.resumed_at + timedelta(seconds=3))
+    await _bid(clock.engine, run.bidders[0], run.drop, 2)
+    assert await pay.violations() == []
+    pay.expect_violations = True
+    await pay.as_superuser(
+        "UPDATE bids SET deadline_after = :at WHERE drop_id = :d AND seq = 2",
+        at=run.resumed_at + timedelta(seconds=2),
+        d=run.drop,
+    )
+    assert await pay.violations() == ["bid_hash_chain"]

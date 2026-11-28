@@ -266,7 +266,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
 
 ## 3. Owed runs and the owner's reviews
 
-- [ ] B27b (merged `38af5f5`): `make gate` owed at the owner's word (DRY=1: 20 slow tests in 3 files), base
+- [ ] **Its `make gate`: in the 28 Nov `make verify` (the block above); left: the by-hand empty database.** B27b (merged `38af5f5`): `make gate` owed at the owner's word (DRY=1: 20 slow tests in 3 files), base
   `4d0c940` (`make gate DIFF=4d0c940..38af5f5`). Ran instead: `make check` 3,585 passed, `test_b27b_dev_data.py`
   12 passed. Also owed to the owner, by hand: `make dev` on an older dev database and on an empty one (`docker
   compose down -v` in drop-backend only, never a Docker prune); both come up at head and `GET
@@ -277,14 +277,42 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   database case
 Gates that were skipped or dropped at the owner's word. Each one is owed before the point it names.
 
+- [x] **The owed-run block, 28 Nov 2026** (the owner, through /pm in the B21a session: "lets run any make test and
+  move to other tasks", then "One combined pass"), `make dev` stopped, AC power, on `main` `d1e74db`:
+  - **`make verify`**, 21:04–21:50: ruff, format, mypy, contract drift, import-linter, bandit and pip-audit ok;
+    pytest 6,351 passed, 5 failed, 1 error, 2 skipped, 5 xfailed (44 min 42 s). Load 35 from 21:05 to 21:10
+    (drop-frontend's Playwright e2e on its restarted `make dev`) and some from 21:18 to 21:30 (B21d's `make check`,
+    drop-frontend's mock e2e). Re-run alone (load 3–4), 11 of 12 passed: `test_bid_soak.py`'s 500-user run,
+    `test_bid_vs_closer.py::test_bid_commits_first_closer_reschedules`,
+    `test_bid_wallet_wait.py::test_wallet_chain_never_holds_the_drop`, `test_join_wallet_wait.py`'s `[keys]` case
+    (all load) and `test_gateway_live.py::test_lifecycle_messages_forwarded` (its `[closed]` setup: a Redis connect
+    timeout). **One real failure**: `test_b23a_winners_api.py::test_winners_are_capped` (§4 No task yet). This run
+    settles every owed `make gate` range since B16 (B16's, B16c's, the thirteen tasks' row, B27b's gate) and B18's
+    and B13b's full `make verify`.
+  - **`make perf AB=abbbabd`**, 21:52–22:07 (main before B18a's merge, so one A/B over B18a's, B16's, B16c's,
+    B16a's, B19a's, B26a's, B20a's, B21a's and B21b's perf rows; ABBA, `ROUNDS=2`; load 4.3, 4.3, 6.9, 6.9 and 3.6
+    on the working-only run). The bid path neutral or better: `bid_http_perf` p50 25.9 → 25.3 ms, p95 66.4/52.4 →
+    53.9/57.3 ms; `bid_perf.hold_ms` p99 15.3/13.5 → 12.6/12.4 ms; lock waits, the tx, the wallet waits and the close
+    latency the same. The fan-out's commit → client latency the same (p95 411/389 → 458/441 ms, under its 1 s). Two
+    tests failed only in the working tree's second round, at load 6.9 (the fan-out's 7 bid messages in a second
+    against its 6; `test_join_wallet_wait.py`'s tight chain), both ok in its first. **Two findings** (§4 No task
+    yet): the gateway's connect-and-snapshot at 5,000 sockets, p50 296/271 → 5,153/5,175 ms and p95 515/467 →
+    10,095/10,050 ms (B21a: each socket's session check on the 2 session permits, then its member read); and B20a's
+    `test_bid_p99_under_a_join_burst` on its first run: bids during a 300-join burst p99 2,636 ms against its
+    1,000 ms guard (every bid and join 201; joins p50 1,153 ms). Numbers in `build/perf.json` and
+    `build/bid_join_burst.json`.
+  - Not covered: B09l's perf (an older base; before `PAID_BIDDING_ENABLED`), B18's HTTP-stack A/B against
+    `26f3677` (before the pilot), B12's load and chaos runs, the K re-measure, and B27b's by-hand `make dev` on an
+    empty database.
+
 - [ ] B09l: `make perf AB=main` (not run, on battery, 25 Nov 2026), with B09c's quiet A/B — before
   `PAID_BIDDING_ENABLED`
-- [ ] B18: the full `make verify` (stopped before its pytest step) and `make perf AB=main`, not run at the owner's
+- [ ] **The full `make verify` ran 28 Nov (the block above); left: the HTTP-stack A/B against `26f3677`.** B18: the full `make verify` (stopped before its pytest step) and `make perf AB=main`, not run at the owner's
   word (25 Nov 2026); the change-scoped gate ran instead, and the three HTTP-stack perf tests once, no A/B (report
   "Gates"). B13b ran no full `make verify` either (its D2), though it changed `tools/gate.py`, which verify runs —
   one full `make verify` on main after B18's, B13b's and B18a's merges before the demo, at the owner's word; the
   HTTP-stack perf tests A/B against `26f3677` before the pilot
-- [ ] B18a: `make perf AB=main`, **owed at the owner's word** ("lets leave the make perf, we will handle it later",
+- [x] **Ran 28 Nov 2026 as `make perf AB=abbbabd` (the block above): neutral.** B18a: `make perf AB=main`, **owed at the owner's word** ("lets leave the make perf, we will handle it later",
   26 Nov 2026, through /pm): B18a merged without it. The selection: all 18 perf tests (the bid path reaches every
   perf file through `app.entrypoints.api`; the version bump in `api.py` adds the 6 HTTP ones), `ROUNDS=2`, ~15–20 min
   plus up to 3 min settle, on AC power with nothing else running. The bid lost a statement (14 → 13), so no
@@ -356,7 +384,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B16 D1 (how a telebirr login links to a phone account) and D4 (the ETB 1,000 balance cap, and with it B16a's
   sign-up amount `SIGNUP_TEST_CREDIT_SANTIM`, ETB 1,000 = the cap by default): the owner's call — plan O11, P4, B16a
   report Follow-ups — after the demo (M2); D1 before telebirr login is built (phase 2)
-- [ ] B16: `make gate` and `make perf AB=main`, **owed at the owner's word** ("lets step testing and move to other
+- [x] **Ran 28 Nov 2026 (the block above): the gate inside `make verify`, perf inside `AB=abbbabd`, neutral.** B16: `make gate` and `make perf AB=main`, **owed at the owner's word** ("lets step testing and move to other
   process to end it", 26 Nov 2026; on battery, perf refuses there): B16 merged without them (`f42f3b7`). `make gate
   DRY=1` on `6f1b6b8`: ~1,854 of 1,899 slow tests (0014 on `users` and `auth_sessions`, B13d D2) and all 18 perf
   tests (`api.py`, the migration), ~15 min then ~15–20 min on AC power, alone on the machine. B16's slow set ran
@@ -370,7 +398,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   bound to its request) change O10 or ADR-018 D3 — ADR-018 "As built" 3, B16 report Follow-ups — before real money
 - [ ] The OTP SMS text in Amharic and Afaan Oromo (`app/core/otp.py`), for the owner and drop-frontend to check —
   B16 report Follow-ups — before a non-English code SMS goes out through B16b
-- [ ] B16c: `make perf AB=main` on the 6 HTTP perf tests, **owed at the owner's word** (26 Nov 2026): only
+- [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B16c: `make perf AB=main` on the 6 HTTP perf tests, **owed at the owner's word** (26 Nov 2026): only
   `app/entrypoints/api.py`'s version string changed (0.13.4); nothing under bids, registrations, lifecycle, live or
   `ratelimit.py`. `make gate` ran without it (PERF=0). ~10 min on AC power, alone on the machine; run on `main` with
   `make perf AB=5af0b63` (main before B16c's merge `4140155`), or inside B16's owed run if that runs after this
@@ -380,7 +408,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `app/shared/redaction.py` (one alternation, `|q`, in `_QUERY_SECRET`, which `app/shared/logging.py` runs on every
   request's log line) falls inside that A/B when it runs on main after B23a's merge, so it needs no run of its own
   (the gate's perf rule reads changed files, not what a perf path imports). No slowdown expected; not measured
-- [ ] B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a, B23e, B23d, B21b and B13g: `make gate`, **owed at the
+- [x] **Ran 28 Nov 2026 inside `make verify` (the block above): one real failure, `test_winners_are_capped` (§4).** B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a, B23e, B23d, B21b and B13g: `make gate`, **owed at the
   owner's word** ("We will make any make runs, let move to other processes", relayed by /pm, 27 Nov 2026; for B20a,
   27 and 28 Nov 2026; for B23e, 27 Nov 2026; for B23d, B21b and B13g, 28 Nov 2026): all thirteen merge without it. One
   run on `main` covers them: `make gate DIFF=12a1bd2..54deaa8` (main before B16d's merge to B13g's merge `54deaa8`;
@@ -444,31 +472,31 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   passed, `make check` 3,758 on `242a1ae` and 3,844 on `fcd3f87` (its tests 55 passed there) —
   B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a, B23e, B23d, B21b and B13g reports — before the demo at the latest (assumed, as
   B16's; the reports name no point)
-- [ ] B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
+- [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
   `make perf AB=57d731b` (main before B19a's merge; B27 and B16e after it touch no perf path); it quotes
   `test_bid_tx_p95_under_5ms_at_200_per_s` and `test_bid_http_p95_reported` (concurrency-clock MINOR 2: the bid
   UPDATE's new `drops_code_uq` entry and `drops_code_valid` check; a step moves the check to an INSERT trigger) —
   B19a report "What ran" — before the demo at the latest (assumed, as B16's; the report names no point)
-- [ ] B26a: `make perf AB=main`, **owed at the owner's word** (27 Nov 2026): all 18 perf tests (0016 on `drops`,
+- [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B26a: `make perf AB=main`, **owed at the owner's word** (27 Nov 2026): all 18 perf tests (0016 on `drops`,
   a bid-transaction table, B13d; and `bids/service.py`, `lifecycle/service.py`, `live/snapshot.py`), ~15–20 min +
   up to 3 min settle, on AC power, alone on the machine; on main, `make perf AB=cf43158` (main before B26a's merge
   `f6b45b0`); quote `test_bid_tx_p95_under_5ms_at_200_per_s` and `test_bid_http_p95_reported`; expected neutral
   or slightly better (one CHECK and one `min` fewer), not measured — B26a report §4 — before B23b starts (its spec
   waits for B26a's gates) and before B20a's own A/B; the demo at the latest
-- [ ] B20a: `make perf AB=363ad2a` (main before its merge `87f2b41`), owed at the owner's word (27 and 28 Nov 2026):
+- [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral, but its join-burst guard failed (§4 No task yet).** B20a: `make perf AB=363ad2a` (main before its merge `87f2b41`), owed at the owner's word (27 and 28 Nov 2026):
   after B26a's `AB=cf43158`, never at the same time; the 19 perf tests, ~15–20 min, AC power, nothing else running.
   Quote `test_bid_tx_p95_under_5ms_at_200_per_s`, `test_bid_http_p95_reported`, `test_join_wallet_wait.py` and the
   first number for `test_bid_p99_under_a_join_burst` (no main side; it goes into ADR-012's amendment) —
   concurrency-clock MINOR 5, B20a report §4 — before B21a's own A/B (its row below), before the demo at the latest
-- [ ] B21a: `make perf AB=22602bb` (main before its merge `4bf5bab`; the gateway and `app/modules/live`, B13),
+- [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): fan-out neutral, the connect storm ~20× slower (§4 No task yet).** B21a: `make perf AB=22602bb` (main before its merge `4bf5bab`; the gateway and `app/modules/live`, B13),
   owed at the owner's word (28 Nov 2026: "Owe them"): third, after B26a's `AB=cf43158` and B20a's `AB=363ad2a`, in
   one quiet slot with `make dev` stopped, AC power, never two at once. It reaches at least
   `tests/concurrency/test_gateway_fanout_load.py`, whose 5,000 sockets are players now (D2 = A): its fan-out window
   compares like for like, its connect phase doesn't (a session read, a user channel and a member read per socket:
   report §7 risk 3) — B21a report §5 — before the demo
-- [ ] B21b: `make perf AB=bef68ca` (main before its merge `d9f4161`; the engine `app/modules/lifecycle`, the gateway
+- [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B21b: `make perf AB=bef68ca` (main before its merge `d9f4161`; the engine `app/modules/lifecycle`, the gateway
   `app/modules/live/messages.py`, `app/modules/bids/lifecycle.py`, B13), owed at the owner's word (27 Nov 2026; /pm,
   28 Nov 2026: while `make dev` serves drop-frontend). Fourth, after B26a's `AB=cf43158`, B20a's `AB=363ad2a` and
   B21a's `AB=22602bb`, in the same quiet slot: AC power, `make dev` stopped, never two at once. Runs the 19 perf tests
@@ -761,6 +789,20 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### No task yet
 
+- [ ] `tests/integration/test_b23a_winners_api.py::test_winners_are_capped` fails on `main` since B21b's merge
+  (`d9f4161`): its line 382 reads a `live_drop`'s `GET /v1/drops/{id}/bids` without a session, which B21b made 401
+  while LIVE (correctly). A stale test, not a product bug: read an ended or SCHEDULED drop's log there, or send a
+  player's bearer. It turns any gate red whose diff selects the file — the 28 Nov `make verify` (§3) — B21b's
+  session, or the next task that touches `test_b23a_winners_api.py` or `app/modules/public_log`; before the next
+  gate that selects it
+- [ ] B20a's join-burst guard fails: `tests/concurrency/test_bid_perf.py::test_bid_p99_under_a_join_burst`, on its
+  first run (28 Nov `make perf AB=abbbabd`, load 3.6), put bids during a 300-join burst over 1 s at p99 2,636 ms
+  against its 1,000 ms guard (every bid and join 201; joins p50 1,153 ms, bids before the burst p99 53 ms). Live
+  joins take the drop `FOR UPDATE` from the start time (ADR-012's amendment, the owner's "choose the best"), so a
+  burst queues the bids behind it. Options, the lead's to scope with the owner: a cap on live joins in flight per
+  drop (the rest 503 + `Retry-After`), a shorter join hold (the entry fee's spend after the drop lock is let go is
+  not possible: rule 3), or a lower guard for a burst that large. Not at the demo's scale (dozens of joins) —
+  B20a report §4, the 28 Nov block (§3) — before the pilot
 - [ ] The tests read the developer's `.env`: `Settings` has `env_file=".env"` (`app/shared/config.py:106`) and
   `tests/conftest.py` only `setdefault`s four variables (its line 17, "Tests never read the developer's .env", doesn't
   hold), so a line B27's validator refuses (`TELEBIRR_PRIVATE_KEY_PATH=` / `TELEBIRR_PUBLIC_KEY_PATH=`, set but empty)
@@ -853,7 +895,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   without a session), so S1, S2 and `make chaos` (`tests/chaos/test_chaos.py`, the same viewers) answer 401 since
   B21a: give them sessions (lobby viewers and room players) — B21a report §8, the lead's scope — with the K
   re-measure (§3), before the pilot, and before any §3 load or chaos run
-- [ ] The connect cost now that every socket is signed in: batch the admits' session checks into one
+- [ ] **Measured 28 Nov 2026** (`make perf AB=abbbabd`, §3): 5,000 sockets' connect-and-snapshot p50 296 → 5,153 ms,
+  p95 515 → 10,095 ms against main before B21a (fan-out after it unchanged). The connect cost now that every socket is signed in: batch the admits' session checks into one
   `live_sessions(pairs)` read every few ms, and consider subscribing `user:<id>` only once a socket holds a ROOM
   subscription — B21a security-privacy MINOR 3, report §7 risk 3 — with the K re-measure (§3), before the pilot
 - [ ] `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`; a module constant now) — B21a report §8 — the next task
