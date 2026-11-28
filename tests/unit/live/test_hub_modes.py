@@ -407,9 +407,185 @@ async def test_resync_keeps_each_answer_without_a_member_read(rig: Rig) -> None:
 
 
 async def test_a_lobby_socket_on_two_drops(rig: Rig) -> None:
+    """Registered in one drop only: the hub asks about the drop it serves (one socket: a lobby and a room)."""
     other = uuid.UUID("0190f0a0-0000-7000-8000-000000000002")
     c = await rig.client()
+    rig.source.registered_in.add((other, c.conn.user_id))
     await c.sub(DROP)
-    rig.source.registered_users.add(c.conn.user_id)
     await c.sub(other)
-    assert c.transport.types() == ["lobby", "snapshot", "you"]  # one socket: a lobby and a room
+    assert c.transport.types() == ["lobby", "snapshot", "you"]
+    assert c.transport.sent[0]["dropId"] == str(DROP) and c.transport.sent[1]["dropId"] == str(other)
+    rig.commit_and_publish(bid(1))  # DROP's bid: not for this socket
+    rig.feed.publish(drop_channel(other), bid(1, drop=other))
+    await settle()
+    assert [m["dropId"] for m in c.transport.of("bid")] == [str(other)]
+
+
+# ------------------------------------------------------------------ review regressions (B21a)
+async def test_a_non_players_buffer_never_reaches_the_room(rig: Rig) -> None:
+    """Security review: bids, a count and the user's own `you` arrive while a non-player's read is held;
+    the flush sends only what a lobby takes."""
+    c = await rig.client()
+    rig.source.hold()
+    task = asyncio.create_task(rig.hub.sub(c.conn, DROP))
+    await settle()
+    for seq in (1, 2):
+        rig.commit_and_publish(bid(seq))
+    rig.feed.publish(DROP_CH, registered(9))
+    rig.feed.publish(user_channel(c.conn.user_id), you(2, drop=DROP))
+    rig.source.release()
+    await task
+    await rig.time.advance(TICK_MS)
+    assert set(c.transport.types()) <= {"lobby", "lobby.tick"}
+    _no_room(c)
+
+
+async def test_a_bid_during_the_first_lobby_sync_ticks(rig: Rig) -> None:
+    """The drop's first lobby socket on this process: a bid committed after its read began (nobody counted
+    as a lobby yet to mark it) still reaches it within the interval."""
+    c = await rig.client()
+    rig.source.hold()
+    task = asyncio.create_task(rig.hub.sub(c.conn, DROP))
+    await settle()
+    rig.commit_and_publish(bid(1))
+    rig.source.release()
+    await task
+    await rig.time.advance(TICK_MS)
+    assert [m["bidCount"] for m in c.transport.sent] == [0, 1]
+
+
+async def test_a_bid_during_the_started_resync_ticks(rig: Rig) -> None:
+    rig.source.status[DROP] = "SCHEDULED"
+    c = await rig.client()
+    await c.sub()
+    rig.source.status[DROP] = "LIVE"
+    rig.source.hold()
+    rig.commit_and_publish(lifecycle("started", 0))
+    await settle()  # the resync's read began (held) at seq 0
+    rig.commit_and_publish(bid(1))
+    rig.source.release()
+    await settle()
+    await rig.time.advance(TICK_MS)
+    assert c.transport.types() == ["started", "lobby", "lobby.tick"]
+    assert c.transport.sent[-1]["bidCount"] == 1
+
+
+async def test_no_live_tick_after_closed(rig: Rig) -> None:
+    """Concurrency review M1: a build whose read began before the close finishes after `closed` went out;
+    it is dropped, and the next build sees the drop ended (no tick)."""
+    c = await rig.client()
+    await c.sub()
+    rig.commit_and_publish(bid(1))
+    rig.source.hold()
+    await rig.time.advance(0)  # a build: its read held, begun LIVE
+    rig.source.status[DROP] = "AWARDED"
+    rig.commit_and_publish(lifecycle("closed", 1))
+    await settle()
+    rig.source.release()
+    await rig.time.advance(5 * TICK_MS)
+    assert c.transport.types() == ["lobby", "closed"]
+
+
+async def test_a_pause_during_a_build_isnt_undone_by_it(rig: Rig) -> None:
+    c = await rig.client()
+    await c.sub()
+    rig.commit_and_publish(bid(1))
+    rig.source.hold()
+    await rig.time.advance(0)  # a build, its read begun LIVE
+    rig.source.status[DROP] = "PAUSED"
+    rig.commit_and_publish(lifecycle("paused", 1))
+    await settle()
+    rig.source.release()
+    await settle()  # the build ends, dropped: a pause arrived during its read
+    await rig.time.advance(2 * TICK_MS)
+    statuses = [m.get("status") for m in c.transport.sent if m["type"] in ("lobby", "lobby.tick")]
+    assert statuses == ["LIVE", "PAUSED"]  # never a LIVE tick after `paused`
+
+
+async def test_sub_again_during_a_feed_outage_after_joining_gives_the_room(rig: Rig) -> None:
+    """Concurrency review m2: the resync after the outage reads who the user is, since they asked."""
+    c = await rig.client()
+    await c.sub()
+    rig.feed.go_down()
+    rig.source.registered_users.add(c.conn.user_id)  # the join committed
+    await rig.hub.sub(c.conn, DROP)  # dropped while down, but remembered
+    rig.feed.come_back()
+    await settle()
+    assert rig.hub.modes(DROP)[c.conn.id] is Mode.ROOM
+    assert c.transport.types()[-2:] == ["snapshot", "you"]
+
+
+async def test_sub_again_queued_before_started_gives_the_room(rig: Rig) -> None:
+    rig.source.status[DROP] = "SCHEDULED"
+    c = await rig.client()
+    await c.sub()
+    rig.source.registered_users.add(c.conn.user_id)  # joined before the start
+    task = asyncio.ensure_future(rig.hub.sub(c.conn, DROP))  # queued, not run yet
+    rig.source.status[DROP] = "LIVE"
+    rig.commit_and_publish(lifecycle("started", 0))  # the resync is spawned after it
+    await task
+    await settle()
+    assert rig.hub.modes(DROP)[c.conn.id] is Mode.ROOM
+
+
+async def test_ticks_are_a_full_interval_apart_after_a_slow_read(rig: Rig) -> None:
+    """Concurrency review m3: the interval runs from when a tick goes out, not from when its read began."""
+    c = await rig.client()
+    await c.sub()
+    rig.source.hold()
+    rig.commit_and_publish(bid(1))
+    await rig.time.advance(0)  # a build begins, its read held
+    await rig.time.advance(900)
+    rig.commit_and_publish(bid(2))  # marked again during the read
+    rig.source.release()
+    await settle()  # the first tick, at 900
+    await rig.time.advance(TICK_MS - 1)
+    assert len(c.transport.of("lobby.tick")) == 1
+    await rig.time.advance(1)
+    assert [m["bidCount"] for m in c.transport.of("lobby.tick")] == [1, 2]
+
+
+async def test_paused_right_after_started_reaches_the_new_lobby(rig: Rig) -> None:
+    rig.source.status[DROP] = "SCHEDULED"
+    c = await rig.client()
+    await c.sub()
+    rig.source.status[DROP] = "LIVE"
+    rig.commit_and_publish(lifecycle("started", 0))
+    rig.source.status[DROP] = "PAUSED"
+    rig.commit_and_publish(lifecycle("paused", 0))  # before the resync ran
+    await settle()
+    assert c.transport.types() == ["started", "lobby", "paused"]
+    assert c.transport.sent[1]["status"] == "PAUSED"
+
+
+async def test_a_flushed_tick_is_stamped_when_it_goes_out(rig: Rig) -> None:
+    """Contract review 7: a tick buffered during a socket's sync goes out with a `serverTime` no earlier
+    than its `lobby`'s (a client drops lobby frames older than the one it holds)."""
+    a = await rig.client()
+    await a.sub()
+    rig.source.hold()
+    rig.commit_and_publish(bid(1))
+    await rig.time.advance(0)  # a build, held: its read began at seq 1
+    late = await rig.client()
+    sub = asyncio.create_task(rig.hub.sub(late.conn, DROP))
+    await settle()  # shares the held read
+    await rig.time.advance(50)
+    rig.commit_and_publish(bid(2))
+    rig.source.release()
+    await sub
+    await rig.time.advance(TICK_MS)
+    stamps = [_ms(m["serverTime"]) for m in late.transport.sent]
+    assert stamps == sorted(stamps)
+    assert late.transport.sent[-1]["bidCount"] == 2
+
+
+async def test_an_ended_drops_outsider_takes_lifecycle_messages_only(rig: Rig) -> None:
+    """Security review NIT 7: by design, not by lifecycle: an outsider of an ended drop takes no bid."""
+    rig.source.status[DROP] = "AWARDED"
+    c = await rig.client()
+    await c.sub()
+    assert rig.hub.modes(DROP) == {c.conn.id: Mode.ENDED}
+    rig.commit_and_publish(bid(9))  # never happens after an end; a producer bug must not reach it
+    rig.feed.publish(DROP_CH, registered(3))
+    await settle()
+    assert c.transport.types() == ["snapshot"]

@@ -149,7 +149,7 @@ def test_lobby_clock_changes_only_at_changes_at(
     first = _lobby("LIVE", phases, now=now, deadline_ms=deadline, total=total, paused_at=None)
     assert first is not None
     later = now + step
-    if first.changes_at is None:  # past 0:00: frozen until `closed`
+    if first.changes_at is None:  # past 0:00: no tick is due (the closer's `closed` follows)
         assert first.join_open is False and left <= 0
         return
     assert first.changes_at > now

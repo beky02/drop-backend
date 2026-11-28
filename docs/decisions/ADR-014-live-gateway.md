@@ -112,5 +112,18 @@ ADR-019 §3 (no watching without paying) changes the ticket and `sub`; everythin
 - **The start and feed loss**: on `started`, a WAITING subscription resyncs into a LOBBY without a member read
   (one snapshot read for the drop); after feed loss, LOBBY and WAITING subscriptions resync without one too. A
   user who joins sends `sub` again for the room (the contract).
-- The edge cap for anonymous spectators (above, and `infra/README.md`) becomes a per-IP cap on ticket-less
-  connects, which the gateway closes 4401 before any read.
+- **An ended drop the user wasn't in** is its own mode (ENDED): its snapshot, then lifecycle messages only, so
+  "an outsider never gets a bid, `registered` or `you`" holds by design, not because nothing follows an end.
+- **A client's `sub` always reads who the user is**, even when the resync that serves it is one the feed's
+  return or the start spawned (`member_read_due`, cleared only once a sync applies a member read): a user who
+  joined and sent `sub` during an outage or as the drop started gets the room.
+- **A lobby build whose read began before a lifecycle message is dropped** (`lifecycle_epoch`): a `lobby.tick`
+  never shows the drop LIVE after `paused`, `closed` or `cancelled` reached the socket; the next build decides
+  (none once the drop has ended). The interval runs from when a tick goes out, so a slow read can't put two
+  ticks less than a second apart. A buffered tick is stamped when it goes out.
+- **The edge cap** (above, and `infra/README.md`) is the per-address `limit_conn` on every `/v1/live` socket; a
+  connect without a valid ticket is closed 4401 before any database read (a well-formed unknown ticket costs one
+  Redis `GETDEL`). Every socket now also costs a session read (on the 2 session permits) and its user's
+  channel SUBSCRIBE at admit: the owed fan-out A/B and the K re-measure show the connect cost.
+- **Deploy the API before the gateways:** an old API still mints spectator tickets, which a new gateway refuses
+  (4401), so its clients would loop on new tickets until the API is new too.

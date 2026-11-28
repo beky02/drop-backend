@@ -69,7 +69,59 @@ The spec's criteria (`docs/tasks/B21a/spec.md`); every test named ran green on 2
 - Not run: `make gate`, `make perf`, `make verify` (the owner, 27 Nov 2026), `make load` (the K re-measure, owed).
 
 ## 4. Reviews
-(filled in below)
+Three reviewers on `4389920`–`d691223` (the code under review unchanged across those commits); every BLOCKER and
+MAJOR is fixed, and every MINOR except one cost item (a §8 row). Their probe tests (14, in the session's scratchpad)
+all pass after the fixes; the ones that matter are now in the repo.
+
+**contract-keeper** (1 BLOCKER, 2 MAJOR, 4 MINOR, 6 NIT):
+- BLOCKER 1, `tests/contract/test_b08_responses_match_contract.py` still minted anonymous tickets (also
+  security-privacy's MAJOR 1): **fixed**: 401 without a session, the 429 from the per-user limit, the 503 with an
+  active user's token.
+- MAJOR 2, a bid during the drop's first lobby sync (or the `started` resync) never ticked (also concurrency-clock
+  m1 and security-privacy MINOR 2): **fixed**: a LOBBY sync whose read saw the epoch move marks the lobby dirty.
+  `test_a_bid_during_the_first_lobby_sync_ticks`, `test_a_bid_during_the_started_resync_ticks`.
+- MAJOR 3, `tests/ingress/test_ingress.py`'s `_ticket()` was anonymous: **fixed**: one viewer logs in per edge.
+- MINOR 4 (the rate-limit list's per-IP words), 6 (unasked `lobby` frames; the CHANGELOG's "never a snapshot",
+  `closed`'s winner), 7 (a flushed tick kept its old `serverTime`: now stamped when it goes out,
+  `test_a_flushed_tick_is_stamped_when_it_goes_out`): **fixed**. MINOR 5 (`lobbyFields.phase.kind` optional changes
+  drop-frontend's type and breaks `live-clock.tsx` at compile time): the reviewer's verdict is that it is not a new
+  breaking item (a marked shape, the marks rule, as `Phase.kind`); the Frontend notes now name the type change and
+  that consumer, and B26b's spec now names the lobby's `kind`. NITs 8–13: **fixed** (the `lobby.tick` label, a sync
+  line and the marks-table note, the join's "`sub` again for the room", "as today", C28/C29's two pending rows, the
+  "can't read lobby views" sentence).
+
+**concurrency-clock** (1 MAJOR, 5 MINOR, 9 NIT):
+- M1, a LIVE tick could follow `closed` / `cancelled` (a build's read begun before the close): **fixed**: a build
+  whose read began before a lifecycle message is dropped (`lifecycle_epoch`); the next build decides.
+  `test_no_live_tick_after_closed`, `test_a_pause_during_a_build_isnt_undone_by_it`.
+- m1: as contract-keeper's MAJOR 2, **fixed**. m2, a `sub` again could lose to a resync that skips the member read
+  (a join during a feed outage, or `sub` queued just before `started`): **fixed** with a sticky
+  `member_read_due` cleared only when a sync applies a member read (`test_sub_again_during_a_feed_outage_after_joining_gives_the_room`,
+  `test_sub_again_queued_before_started_gives_the_room`). m3, two ticks < 1 s apart after a slow read: **fixed**
+  (the interval runs from the send; `test_ticks_are_a_full_interval_apart_after_a_slow_read`). m4, the planned
+  property test was missing: **added** (`tests/property/test_lobby_props.py::test_lobby_ends_exact`, 500 examples:
+  it found my own assertion too strict, not a bug). m5, a `registered` recount nobody takes when a process has only
+  outsiders on a drop: **left** (cost only, ≤ 1 read/s/drop; §8 row).
+- NITs: lifecycle messages right after `started` now reach the new lobby (the buffer is carried through the resync:
+  `test_paused_right_after_started_reaches_the_new_lobby`); the memo keeps its objects; `aclose` awaits the lobby
+  task; the docs on "changed" and on past 0:00 aligned; the fan-out test's numbers (5,000 players, not 1,000 × 5)
+  and its connect phase noted (§7). Same-millisecond reads tie (heals at the next build) and a lost `started`
+  without a feed loss: left as notes (pub/sub only loses messages when its connection breaks, which resyncs).
+
+**security-privacy** (0 BLOCKER, 1 MAJOR, 4 MINOR, 6 NIT): no path gives a non-player a bid, handle, mask, `you`,
+`registered` or a live snapshot.
+- MAJOR 1: as contract-keeper's BLOCKER and MAJOR 3, **fixed**.
+- MINOR 2: as above, **fixed**. MINOR 3 (connect cost: a session read on 2 permits and a user-channel SUBSCRIBE per
+  socket, beyond the member read): written into risk 3 and ADR-014's amendment; batching admits and subscribing
+  `user:` only for rooms are §8 rows. MINOR 4 (test gaps): **added** a held-read buffer test for a non-player
+  (`test_a_non_players_buffer_never_reaches_the_room`), per-drop registrations in the fake
+  (`FakeSource.registered_in`, `test_a_lobby_socket_on_two_drops` now can fail), `tests/unit/live/test_tickets.py`
+  (a stored spectator value through `RedisTickets.redeem`), the property test. MINOR 5: as contract-keeper's 6.
+- NITs: `closed`'s winner named in ADR-019 and the `lobby` description; **an ENDED mode** (an ended drop's outsider
+  takes lifecycle messages only: `test_an_ended_drops_outsider_takes_lifecycle_messages_only`); the recount (§8);
+  ADR-014's edge-cap line corrected; the plan's numbers; the chaos run named in §8's load row; deploy order (API
+  first) in ADR-014 and `infra/README.md`. Not done: a runtime guard in `admit` for a socket without a user (mypy's
+  `warn_unreachable` makes it dead code: the types and the ticket's decode enforce it).
 
 ## 5. Gates not run, owed
 - **`make perf AB=main`** (required: the gateway and `app/modules/live`): **owed, the owner (28 Nov 2026, this
@@ -114,17 +166,24 @@ For /pm (BACKLOG.md and README's Next up are not edited on this branch):
   The hub gained an injectable `call_later` (the coalescers' timers use it too; production passes the loop's).
 - **Risks:** (1) a start with many waiting sockets: one snapshot read and N `lobby` sends, no per-socket read. (2)
   The lobby's reads: at most one snapshot read per drop per second per gateway process while the drop moves. (3)
-  Every socket now does a member read on `sub` (a non-player's is one indexed read; a player's is the `you` it got
-  before): a 5,000-socket connect storm is 5,000 reads behind `GATEWAY_READ_CONCURRENCY` where spectators did
-  none; the owed fan-out A/B and the K re-measure show it. (4) Breaking for today's mini-app (0.13.0's approved
+  Every socket now costs, at admit, a session read (on the 2 session permits) and its user's channel SUBSCRIBE,
+  and on `sub` a member read (a non-player's is one indexed read; a player's is the `you` it got before): a
+  5,000-socket connect storm does all three where spectators did none. The fan-out A/B's connect phase is not like
+  for like with main (its measured fan-out window is); the owed A/B and the K re-measure show the cost. (4) Breaking for today's mini-app (0.13.0's approved
   item): its "Watch live" fails against backend main until V5.
 
 ## 8. Follow-ups (new BACKLOG §4 rows)
 - `tests/load/_clients.py`'s viewers get spectator tickets (`POST /v1/live/ticket` without a session): S1 and S2
-  answer 401 after B21a. Give them sessions (lobby viewers and room players), with the K re-measure, before the
+  (and `make chaos`, `tests/chaos/test_chaos.py`, which uses the same viewers) answer 401 after B21a. Give them sessions (lobby viewers and room players), with the K re-measure, before the
   pilot. — B21a, the lead's scope.
 - The unused per-IP ticket limit: `rate_limit_ticket_ip_count` / `_window_s` (`app/shared/config.py`) and
   `Limits.ticket_ip` (`app/shared/ratelimit.py`), and their unit test line; `app/shared/config.py` is free since
   B23e merged. — B21a — the next task that changes `app/shared/ratelimit.py` or the config's rate limits.
+- The `registered` recount runs for a drop whose local sockets are all outsiders (nobody takes it): skip it when no
+  ROOM or undecided subscription is there (about one read a second per drop) — B21a concurrency-clock m5,
+  security-privacy NIT 8 — the next task that changes `app/modules/live/hub.py`.
+- Connect cost (every socket signed in): batch the admits' session checks into one `live_sessions(pairs)` read
+  every few ms, and consider subscribing `user:<id>` only once a socket holds a ROOM subscription — B21a
+  security-privacy MINOR 3 — with the K re-measure.
 - `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`) once a task changes the gateway's settings (a module
   constant now: `app/shared/config.py` was B23e's). — B21a — the next task that changes the gateway's settings.

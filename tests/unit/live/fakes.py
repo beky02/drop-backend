@@ -166,7 +166,8 @@ class FakeSource:
         self.seq: dict[uuid.UUID, int] = {DROP: 0, OTHER_DROP: 0}
         self.status: dict[uuid.UUID, str] = {DROP: "LIVE", OTHER_DROP: "LIVE"}
         self.deadline: dict[uuid.UUID, datetime] = {}  # default START + 5 min
-        self.registered_users: set[uuid.UUID] = {ALICE, BOB}
+        self.registered_users: set[uuid.UUID] = {ALICE, BOB}  # registered in every drop
+        self.registered_in: set[tuple[uuid.UUID, uuid.UUID]] = set()  # (drop, user): in that drop only
         self.count = 7
         self.counted_at = 0
         self.live: set[uuid.UUID] | None = None  # None: every session is live
@@ -234,7 +235,8 @@ class FakeSource:
         self, drop_id: uuid.UUID, user_id: uuid.UUID, snap: PublicSnapshot
     ) -> dict[str, Any] | None:
         self.you_reads += 1
-        return you(snap.seq, drop=drop_id) if user_id in self.registered_users else None
+        player = user_id in self.registered_users or (drop_id, user_id) in self.registered_in
+        return you(snap.seq, drop=drop_id) if player else None
 
     async def registered_count(self, drop_id: uuid.UUID) -> tuple[int, int]:
         return self.count, self.counted_at

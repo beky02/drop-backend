@@ -154,7 +154,11 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _pending(("$defs", "postponed"), "B25", "ws"),
     ],
     "C27": [_here(_ws("you", "freeTokens"), "ws"), _here(_ws("you", "maxBids"), "ws")],  # B18a 0.13.2, B20a
-    "C28": [_pending((), "B21c"), _pending(_op(BIDS, "post"), "B21c")],
+    "C28": [
+        _pending((), "B21c"),
+        _pending(_op(BIDS, "post"), "B21c"),
+        _pending(_prop("Config", "bid"), "B21c"),  # the decision ceiling served, not yet enforced
+    ],
     "C29": [
         _here(_op(BIDS, "get", "parameters", "order")),  # built by B19b (0.13.9)
         _here(_op(BIDS, "get", "parameters", "beforeSeq")),
@@ -162,6 +166,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_op(BIDS, "get", "responses", "403"), "B21b"),
         _new(_op("/public/drops/{dropId}/log.csv", "get", "responses", "409"), "B21b"),
         _pending(_op(BIDS, "get"), "B21b"),
+        _pending(_op("/public/drops/{dropId}/log.csv", "get"), "B21b"),
     ],
     "C30": [
         _new(_prop("MyDropState", "bids"), "B23b"),  # retagged by B23a (0.13.10), B23's split

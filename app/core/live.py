@@ -118,7 +118,7 @@ class LobbyClock:
     reset_s: int
     next_phase_at: int | None
     join_open: bool
-    changes_at: int | None  # the next time any field above changes on its own (None: frozen, or past 0:00)
+    changes_at: int | None  # the next time a lobby ticks for the clock alone (None: PAUSED, or past 0:00)
 
 
 def lobby_clock(
@@ -133,7 +133,8 @@ def lobby_clock(
 ) -> LobbyClock | None:
     """The lobby's clock fields at `now` (the DB clock, or the gateway's estimate of it), or None unless
     the drop is LIVE or PAUSED. LIVE changes on its own at the next phase and at the deadline (the join
-    closes); past the deadline nothing more (the closer's `closed` follows). PAUSED stands still."""
+    closes); past the deadline no more ticks are due (the phase may still move on with `now`, but the closer's
+    `closed` follows). PAUSED stands still."""
     if status not in LOBBY_STATUSES:
         return None
     if started_at is None or deadline_at is None:

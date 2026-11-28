@@ -27,7 +27,8 @@ ceiling, 020's in-progress rule). `docs/tasks/B21/spec.md` stays as the parent.
 - `TicketClaims` always has a user and a session (`SPECTATOR` is gone). A stored ticket without a user (minted
   before the deploy, ≤ 60 s old) is refused like a used one: the socket closes 4401 and the client gets a new
   ticket, which now needs a session.
-- `Conn.user_id` / `session_id` are never None; the hub refuses a socket without them (4401) as a guard.
+- `Conn.user_id` / `session_id` are never None: the types and the ticket's decode enforce it (a runtime guard in
+  `admit` would be unreachable code under mypy's `warn_unreachable`).
 
 ### 1.2 Three kinds of subscription
 Every `sub` decides, after its snapshot read, what the subscription is (`Mode`):
@@ -75,9 +76,9 @@ Every `sub` decides, after its snapshot read, what the subscription is (`Mode`):
   `nextPhaseAt`) and at `deadlineAt` (`joinOpen` turns false), with no message. After each build the hub arms one
   timer at the earlier of the two (DB clock, through the gateway's offset); when it fires, the lobby is dirty. A
   PAUSED lobby stands still (no timer).
-- **"Changed" is against the last tick broadcast**, never against one subscription's `lobby`: a subscription that
-  synced from a newer read than the last tick may get one tick equal to its `lobby` (harmless), but no
-  subscription is ever left behind a change.
+- **"Changed" is per subscription** (as built, after the tests found the per-drop version wrong): each lobby
+  socket keeps the fields it last got and the read they came from; a tick goes to those whose fields differ, never
+  from an older read than theirs, never from a read that began before a lifecycle message (review fixes).
 - **A buffered `lobby.tick`** (one that arrived while a LOBBY subscription was syncing) is covered by the
   subscription's snapshot when it was built from an older read (the `registered` rule, `counted_at_ms` = the read's
   DB time).
@@ -125,8 +126,8 @@ read-only role, `serverTime`. No migration, no golden file, no flag.
 Existing tests that used spectators move to players (the room) or outsiders (the lobby): `tests/unit/live/test_hub.py`,
 `tests/unit/test_gateway_ws.py`, `tests/property/test_hub_props.py`, `tests/integration/test_gateway_live.py`,
 `test_gateway_sessions.py`, `test_gateway_feed.py`, `test_live_ticket_api.py`, and the perf test
-`tests/concurrency/test_gateway_fanout_load.py` (5,000 room sockets: 1,000 registered viewers × 5 sockets, the
-per-user cap). The load harness's viewers (`tests/load/_clients.py`) sign in (§5 row).
+`tests/concurrency/test_gateway_fanout_load.py` (5,000 room sockets of 5,000 players, a socket each). The
+load harness's viewers (`tests/load/_clients.py`) sign in later (a §4 row, with the K re-measure).
 
 ## 3. Files
 - `contracts/ws-events.schema.json`: marks removed from `lobby`, `lobbyTick`, `lobbyFields`; `lobbyFields.phase.kind`
@@ -185,7 +186,7 @@ lands on both mains together (the spec, ADR-019). `phase.kind` in the lobby is B
 - **D1 = A:** `lobbyFields.phase.kind` marked `x-implemented: false, x-task: B26b` (the implemented view drops it from
   `required`, as with `phase.kind`); B26b serves it. No kinds are stored yet.
 - **D2 = A:** the fan-out perf test's 5,000 sockets are players (its fixture inserts the users, sessions and ACTIVE
-  registrations: 1,000 viewers × 5 sockets, the per-user cap), so `AB=main` compares the room's fan-out with the
+  registrations: 5,000 players, a socket each), so `AB=main` compares the room's fan-out with the
   room's.
 - **The lobby rebuilt from a fresh snapshot, not replayed from the messages' deltas** (the spec's scope 4 asks
   for "the last snapshot and the feed's deltas"): every message only marks the lobby dirty, and the rebuild reads

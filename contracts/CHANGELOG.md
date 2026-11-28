@@ -3,10 +3,12 @@
 ## 0.13.15 — 2026-11-28
 Patch bump (after B23e's 0.13.14). B21a, part 1 of B21's split (28 Nov 2026, the owner's standing approval; B21b:
 the bid log for players only while live and `paused` with its times, B21c: the bid decision ceiling and 020's
-in-progress rule): **the players-only live room**, as 0.13.0 described it (ADR-019 §3,
-joint plan A5). No operation, `ErrorCode`, golden file or migration changes. This delivers 0.13.0's approved
-breaking items **no spectators** (`POST /live/ticket` needs a session) and **the lobby** (a non-player's `sub` gets the
-drop's clock, not the room). **B21 lands together with drop-frontend's V5**: today's mini-app can't read lobby views.
+in-progress rule): **the players-only live room**, as 0.13.0 described it (ADR-019 §3, joint plan A5). No
+operation, `ErrorCode`, golden file or migration changes. This delivers 0.13.0's approved breaking items **no
+spectators** (`POST /live/ticket` needs a session) and **the lobby** (a non-player's `sub` gets the drop's clock,
+not the room). **B21 lands together with drop-frontend's V5:** the owner chose to merge B21a into backend `main`
+now (28 Nov 2026) and deploy both together; today's spectator "Watch live" stops working against a backend at
+0.13.15, and the mini-app's lobby code needs the `phase.kind` change below.
 - **Frontend (mini-app):**
   - **`POST /live/ticket` needs a session:** without an Authorization header it answers 401 `UNAUTHENTICATED` (it gave
     a spectator ticket before); `security` is bearer only. A ticket minted before the deploy without a session closes
@@ -16,25 +18,36 @@ drop's clock, not the room). **B21 lands together with drop-frontend's V5**: tod
       `registered` and lifecycle message;
     - **not registered, LIVE or PAUSED**: one **`lobby`** (`status`, `deadlineAt`, `pausedAt`, `phase {index,
       resetS}`, `nextPhaseAt`, `registeredCount`, `bidCount`, `joinOpen`; `seq` = the latest bid seq, `serverTime`),
-      then **`lobby.tick`** (the same fields, at most one a second per drop, only when one changed) and the lifecycle
-      messages. Never `bid`, `registered`, `you` or a `snapshot`; no handle, no mask. The gap rule is for room subs only;
+      then **`lobby.tick`** (the same fields, at most one a second per drop, only when one changed for you) and the
+      lifecycle messages. Never a `bid`, `registered` or `you`, and no snapshot while the drop runs; no bidder's
+      handle or mask (until `closed` names the winner). The gap rule is for room subs only;
     - **not registered, SCHEDULED**: nothing in answer; `started` (then a `lobby`, and lobby messages from then
       on), `cancelled` and `postponed` only (no `registered`, no `phase.soon`);
     - **anyone, once the drop has ended** (AWARDED, NO_WINNER, CANCELLED, the old POSTPONED): its snapshot, with
-      `isRegistered` false for someone who wasn't in it.
+      `isRegistered` false for someone who wasn't in it, then lifecycle messages only.
+  - **Unasked lobby frames:** a lobby sub also gets a `lobby` it didn't ask for after `started` and after the
+    server lost its event feed (then a snapshot instead if the drop ended meanwhile): replace what you hold, as
+    after a sub. Apply `lobby` / `lobby.tick` in the order they arrive (each is stamped when it is sent).
   - **After joining, `sub` again** on the same socket for the room (the server doesn't move a lobby sub by itself).
   - **`lobby.tick` also comes with no bid:** when a phase is reached (`phase`, `nextPhaseAt`) and at 0:00 (`joinOpen`
     false). After `closed` or `cancelled` no more ticks: `sub` again for the ended drop's snapshot.
-  - **`lobby.phase.kind`** is not sent yet: phases carry no kind until B26b (it is marked, and no longer required).
-    Show the lobby's phase by `index` until then, as with `Phase.kind`.
+  - **`lobby.phase.kind` is not sent yet and is no longer required:** phases carry no kind until B26b, so it is
+    marked (`x-task: B26b`) and the implemented view drops it from `required`, as with `Phase.kind` and WS
+    `phase.kind`. The generated type changes (`packages/live/src/ws-types.ts`: `kind:` → `kind?:`), which breaks
+    `apps/miniapp/src/features/drops/live-clock.tsx`'s `phaseKind: live.lobby.phase.kind` at compile time: show the
+    lobby's phase by `index` (and its `resetS`) until B26b serves the kind.
+  - **Sync 0.13.15.** In the generated marks table: `ws:lobby`, `ws:lobby.tick`, `ws:lobbyFields` and the pendings of
+    `POST /live/ticket` and `ws:snapshot` go; every other B21 row becomes B21b or B21c (below);
+    `ws:lobbyFields.phase.kind` (B26b) is new.
 - **Frontend (admin):** none (the admin console doesn't use the live socket).
 - **Server (no client change):** a lobby is rebuilt from the drop's shared snapshot at most once a second per drop per
   gateway process, and only after something on the drop's stream moved it or its clock reached a phase or 0:00; no
-  new Redis traffic.
+  new Redis traffic. Deploy the API before the gateways (an old API still mints spectator tickets, which a new
+  gateway refuses).
 
 **Contract requests answered:** none (005 is B21b's, 020 B21c's).
 
-**Marks removed** (B21a): `WS lobby`, `WS lobbyTick`, `WS lobbyFields`; pending: `POST /live/ticket` (a session is
+**Marks removed** (B21a): `WS lobby`, `WS lobby.tick`, `WS lobbyFields`; pending: `POST /live/ticket` (a session is
 needed), `WS snapshot` (no snapshot of a SCHEDULED, LIVE or PAUSED drop for a sub that isn't registered).
 
 **Marks moved to B21b and B21c** (`python -m tools.contract_marks`):

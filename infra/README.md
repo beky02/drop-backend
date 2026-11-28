@@ -109,7 +109,8 @@ serve `/v1/admin/*` and `/healthz` only and sit behind the admin ingress. Stagin
   API. Its idle timeout must be longer than uvicorn's 20 s WebSocket ping. Health: `/healthz` (liveness) and
   `/readyz` (503 while the gateway's Redis feed is down or it holds 95 % of `GATEWAY_MAX_SOCKETS`: send new
   sockets to another gateway). Cap sockets per client IP at the edge (generously: carrier NAT puts many users
-  behind one IP); every socket needs a signed-in ticket (B21a), and the gateway caps per user and per process. `LIVE_WS_URL` (in
+  behind one IP); every socket needs a signed-in ticket (B21a), and the gateway caps per user and per process.
+  Deploy the API before the gateways (B21a: an old API still mints spectator tickets, which a new gateway refuses). `LIVE_WS_URL` (in
   the API's environment) is the public `wss://` URL of `/v1/live`; staging and production refuse anything else.
 - **Database.** `GATEWAY_DATABASE_URL` is the `drop_readonly` role **on the primary**, never a replica: a lagging
   replica would serve snapshots older than the stream after them. The gateway checks both at startup and refuses

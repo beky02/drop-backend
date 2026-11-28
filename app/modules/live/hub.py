@@ -25,21 +25,24 @@ timer starts. Back within `GATEWAY_FEED_GRACE_MS` → every subscription resyncs
 again; otherwise every socket is closed with 1013. While the feed is down new sockets are refused with 1013.
 
 **Players only** (B21a, ADR-019 §3: no watching without paying). Every socket has a session. After its
-snapshot read a subscription is one of three `Mode`s: **ROOM** (the user is registered in the drop, or the
-drop has ended: everything above, as before), **LOBBY** (a LIVE or PAUSED drop the user isn't in: a `lobby`
-built from the same snapshot, then lifecycle messages and `lobby.tick`), or **WAITING** (a SCHEDULED drop the
-user isn't in: nothing, then `started`, `cancelled`, `postponed`; after `started` it resyncs into a LOBBY).
-Each mode takes its own message types, checked when a message goes out and when a buffer is flushed: a lobby
-never gets a `bid`, `registered` or `you`. Only a `sub` checks the registration (a member read after the
-snapshot read); a resync after feed loss or the start keeps a LOBBY or WAITING subscription's answer without
-reading it again, and a user who joins sends `sub` again for the room (the contract).
+snapshot read a subscription is one of four `Mode`s: **ROOM** (the user is registered in the drop: everything
+above, as before), **ENDED** (an ended drop the user wasn't in: its snapshot, then lifecycle messages only),
+**LOBBY** (a LIVE or PAUSED drop the user isn't in: a `lobby` built from the same snapshot, then lifecycle
+messages and `lobby.tick`), or **WAITING** (a SCHEDULED drop the user isn't in: nothing, then `started`,
+`cancelled`, `postponed`; after `started` it resyncs into a LOBBY, what arrived meanwhile flushed after its
+`lobby`). Each mode takes its own message types, checked when a message goes out and when a buffer is
+flushed: an outsider never gets a `bid`, `registered` or `you`. Only a client's `sub` asks who the user is (a
+member read after the snapshot read, `member_read_due` until a sync applies one); a resync after feed loss or
+the start keeps an outsider's answer without reading it again, and a user who joins sends `sub` again for the
+room (the contract).
 
 **The lobby's ticks.** Any message on a drop's channel, or its clock reaching the next phase or 0:00 (one
 timer per drop, on the gateway's estimate of the DB clock), marks the drop's lobby dirty while it has LOBBY
 subscriptions. A dirty lobby is rebuilt at most once per `LOBBY_TICK_MS` from a snapshot whose read began
-after it was marked (the shared cache and single-flight read above), and goes out as `lobby.tick` only when
-its fields differ from the last tick's. So the lobby costs at most one snapshot read per drop per second per
-process, however many lobby sockets there are, and no Redis traffic.
+after it was marked (the shared cache and single-flight read above), and goes out as `lobby.tick` to each
+lobby socket whose fields differ from what it holds (never from an older read than its own; never one read
+before a lifecycle message: the next build decides). So the lobby costs at most one snapshot read per drop per
+second per process, however many lobby sockets there are, and no Redis traffic.
 """
 
 from __future__ import annotations
@@ -131,15 +134,20 @@ def _call_later(delay_s: float, callback: Callable[[], None]) -> Handle:
 class Mode(enum.Enum):
     """What a subscription is, decided after its snapshot read (B21a)."""
 
-    ROOM = "room"  # a player's, or anyone's once the drop has ended
+    ROOM = "room"  # a player's
     LOBBY = "lobby"  # a LIVE or PAUSED drop the user isn't in: its clock and counts
     WAITING = "waiting"  # a SCHEDULED drop the user isn't in: its lifecycle messages until it starts
+    ENDED = "ended"  # an ended drop the user wasn't in: its snapshot, then lifecycle messages only
+
+
+OUTSIDER_MODES: Final = frozenset({Mode.LOBBY, Mode.WAITING, Mode.ENDED})  # not registered when last read
 
 
 TAKES: Final[dict[Mode, frozenset[str]]] = {
     Mode.ROOM: ROOM_TYPES,
     Mode.LOBBY: LOBBY_TYPES,
     Mode.WAITING: WAITING_TYPES,
+    Mode.ENDED: LIFECYCLE_TYPES,  # nothing follows an end; never a bid, `registered` or `you` by design
 }
 
 
@@ -166,6 +174,7 @@ class Subscription:
     takes: frozenset[str] = frozenset()  # the message types it is sent (TAKES[mode])
     lobby_seen: dict[str, Any] | None = None  # LOBBY: the fields of the last `lobby` / `lobby.tick` it got
     lobby_read_at: int = 0  # ... and the DB time of the read they came from (an older tick is never sent)
+    member_read_due: bool = True  # a client `sub` asked who the user is; cleared once a sync applies a read
 
 
 @dataclass(eq=False)
@@ -190,6 +199,7 @@ class DropState:
     lobby_clock_timer: Handle | None = None  # the next phase or 0:00 (DB clock)
     lobby_task: asyncio.Task[None] | None = None
     lobby_again: bool = False  # marked dirty while a build was reading
+    lifecycle_epoch: int = -1  # the epoch of the last lifecycle message (a build read before it is dropped)
 
 
 class Channels:
@@ -370,6 +380,8 @@ class Hub:
         if conn.closing:
             return
         sub = conn.subs.get(drop_id)
+        if sub is not None:  # read who the user is again (after a join, the room), whichever sync runs next
+            sub.member_read_due = True
         if sub is None:
             if drop_id in conn.pending:  # its first `sub` is on its way and will answer
                 return
@@ -468,24 +480,26 @@ class Hub:
     def _current(self, sub: Subscription, generation: int) -> bool:
         return sub.generation == generation and sub.conn.subs.get(sub.drop_id) is sub and sub.conn.is_open()
 
-    async def _sync(self, sub: Subscription, *, recheck: bool = True) -> None:
+    async def _sync(self, sub: Subscription, *, keep_buffer: bool = False) -> None:
         """The snapshot read, the mode, its first answer (snapshot and `you`, a `lobby`, or nothing), then the
-        buffer minus what the snapshot covers and what the mode doesn't take; then live (§3.3, B21a).
-        `recheck=False` (a resync: feed back, the drop started) keeps a LOBBY or WAITING subscription's answer
-        without a member read."""
+        buffer minus what the snapshot covers and what the mode doesn't take; then live (§3.3, B21a). A
+        resync (feed back, the drop started) keeps an outsider's answer without a member read, unless a
+        client `sub` asked for one since (`member_read_due`). `keep_buffer`: what arrived since the caller
+        started buffering is flushed too (the start transition)."""
         state = self._drops.get(sub.drop_id)
         if state is None:
             return
         sub.generation += 1
         generation = sub.generation
         sub.syncing = True
-        sub.buffer = []
+        if not keep_buffer:
+            sub.buffer = []
         attach_epoch = state.epoch
-        outsider = not recheck and sub.mode in (Mode.LOBBY, Mode.WAITING)
+        read_member = sub.member_read_due or sub.mode not in OUTSIDER_MODES
         try:
             snap = await self._snapshot(state, attach_epoch)
             you = None
-            if snap is not None and not outsider and self._current(sub, generation):
+            if snap is not None and read_member and self._current(sub, generation):
                 you = await self._source.you(sub.drop_id, sub.conn.user_id, snap)
         except Exception as exc:  # the DB is down or slow: this socket reconnects later
             log.warning("live_snapshot_failed", **safe_error_fields(exc))
@@ -503,11 +517,18 @@ class Hub:
             self._not_found(conn, sub.drop_id)
             return
         registered = you is not None and you.get("isRegistered") is True
+        if read_member:
+            sub.member_read_due = False  # applied: a later resync may keep this answer
         lobby = None if registered or snap.ended else build_lobby(snap, self.clock.now_ms())
-        mode = Mode.ROOM if registered or snap.ended else Mode.WAITING if lobby is None else Mode.LOBBY
+        if registered:
+            mode = Mode.ROOM
+        elif snap.ended:
+            mode = Mode.ENDED
+        else:
+            mode = Mode.WAITING if lobby is None else Mode.LOBBY
         self._set_mode(state, sub, mode)
         now = self.server_time()
-        if mode is Mode.ROOM:
+        if mode in (Mode.ROOM, Mode.ENDED):
             self._send(conn, {**snap.payload, "serverTime": now, "isRegistered": registered})
             if registered and you is not None:
                 self._send(conn, stamped(you, now))
@@ -517,26 +538,28 @@ class Hub:
             sub.lobby_seen, sub.lobby_read_at = lobby.fields, snap.read_at_ms
             if state.lobby_clock_timer is None:
                 self._arm_lobby_clock(state, lobby.changes_at)
-        started = False
-        for out in sub.buffer:
+        buffered, sub.buffer = sub.buffer, []
+        for i, out in enumerate(buffered):
             if out.kind not in sub.takes or self._covered(out, snap):
                 continue
             if out.kind == LOBBY_TICK:  # newer than its lobby's read: sent only if it changes something
-                if out.lobby == sub.lobby_seen:
+                if out.lobby is None or out.lobby == sub.lobby_seen:
                     continue
                 sub.lobby_seen, sub.lobby_read_at = out.lobby, out.counted_at_ms or 0
-            elif out.kind == "you":
+                self._send(conn, stamped({"type": LOBBY_TICK, **out.lobby}, self.server_time()))  # now
+                continue
+            if out.kind == "you":
                 if out.seq < conn.last_you.get(sub.drop_id, -1):  # older than one sent: as the live path
                     continue
                 conn.last_you[sub.drop_id] = out.seq
             conn.send(out.text)
-            if out.kind == "started" and mode is Mode.WAITING:  # the rest is in the lobby's read
-                started = True
-                break
-        sub.buffer = []
+            if out.kind == "started" and mode is Mode.WAITING:  # its lobby next; what followed goes after it
+                sub.buffer = buffered[i + 1 :]
+                await self._sync(sub, keep_buffer=True)
+                return
         sub.syncing = False
-        if started:
-            await self._sync(sub, recheck=False)
+        if mode is Mode.LOBBY and state.epoch != attach_epoch:
+            self._lobby_dirty(state)  # something arrived during the read: its lobby may be behind already
 
     def _set_mode(self, state: DropState, sub: Subscription, mode: Mode | None) -> None:
         if sub.mode is Mode.LOBBY and mode is not Mode.LOBBY:
@@ -645,6 +668,7 @@ class Hub:
             else:
                 self._arm_registered_timer(state)
         elif kind in LIFECYCLE_TYPES:
+            state.lifecycle_epoch = state.epoch
             self._flush_bids(state)
             self._emit(state, payload)
         else:
@@ -706,7 +730,8 @@ class Hub:
             elif kind in sub.takes:
                 sub.conn.send(out.text)
                 if kind == "started" and sub.mode is Mode.WAITING:  # its lobby, from a read after the start
-                    self._spawn(self._sync(sub, recheck=False))
+                    sub.syncing, sub.buffer = True, []  # from now on buffered, flushed after the lobby
+                    self._spawn(self._sync(sub, keep_buffer=True))
 
     # ------------------------------------------------------------------ coalescing timers
     def _cancel_timers(self, state: DropState) -> None:
@@ -803,6 +828,8 @@ class Hub:
         if self._drops.get(state.drop_id) is not state or state.lobby_subs == 0:
             return
         task = asyncio.ensure_future(self._lobby_build(state))
+        self._tasks.add(task)  # `aclose` cancels and awaits it
+        task.add_done_callback(self._tasks.discard)
         task.add_done_callback(_retrieve)
         state.lobby_task = task
 
@@ -811,15 +838,18 @@ class Hub:
         estimate, a `lobby.tick` if the fields differ from the last tick's, and the clock timer for the
         next phase or 0:00. A failed read is tried again after the interval (logged by type)."""
         state.lobby_again = False
-        state.lobby_built_at = self._mono()
+        read_epoch = state.epoch
         snap: PublicSnapshot | None = None
         try:
-            snap = await self._snapshot(state, state.epoch)
+            snap = await self._snapshot(state, read_epoch)
         except Exception as exc:
             log.warning("live_lobby_read_failed", **safe_error_fields(exc))
             state.lobby_again = True
+        state.lobby_built_at = self._mono()  # the next one a full interval after this one goes out
         if self._drops.get(state.drop_id) is not state or state.lobby_subs == 0:
             return
+        if state.lifecycle_epoch > read_epoch:
+            snap = None  # a pause, resume, close or cancel arrived during the read: the next build decides
         if snap is not None:
             lobby = build_lobby(snap, self.clock.now_ms())
             self._arm_lobby_clock(state, None if lobby is None else lobby.changes_at)
@@ -839,15 +869,16 @@ class Hub:
         if message is None or (self.validator is not None and not self.validator.check(message)):
             return
         out = Out(LOBBY_TICK, int(message["seq"]), dumps(message), read_at_ms, lobby.fields)
-        differs: dict[int, bool] = {}
+        differs: dict[int, tuple[object, bool]] = {}  # by identity; the value keeps the object alive
         for sub in list(state.subs.values()):
             if sub.syncing:
                 self._buffer(sub, out)
             elif sub.mode is Mode.LOBBY and sub.lobby_read_at <= read_at_ms:  # never older than it holds
                 seen = sub.lobby_seen
-                changed = differs.get(id(seen))
-                if changed is None:
-                    changed = differs[id(seen)] = seen != lobby.fields
+                memo = differs.get(id(seen))
+                if memo is None:
+                    memo = differs[id(seen)] = (seen, seen != lobby.fields)
+                changed = memo[1]
                 if changed:
                     sub.lobby_seen, sub.lobby_read_at = lobby.fields, read_at_ms
                     sub.conn.send(out.text)
@@ -904,7 +935,7 @@ class Hub:
             state.cache, state.inflight = None, None
         log.info("live_resync", subscriptions=len(resync))
         for sub in resync:
-            self._spawn(self._sync(sub, recheck=False))
+            self._spawn(self._sync(sub))
 
     def _feed_lost(self) -> None:
         self._grace = None

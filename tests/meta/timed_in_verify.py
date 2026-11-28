@@ -931,6 +931,12 @@ TIMED: dict[str, Timed] = {
         60000,
         41.1,
     ),  # measured: the wait with the least room
+    "tests/property/test_lobby_props.py::test_lobby_ends_exact": Timed(
+        "guard",
+        "10 s per example: a hung subscription or build fails instead of hanging (the lobby's own timers are FakeTime)",
+        10000,
+        43.3,
+    ),  # measured (B21a, DROP_MEASURE_DEADLINES=1 on the file alone, the owner's make dev up): the wait with the least room. Owed: under a loaded make verify
     "tests/property/test_hub_props.py::test_snapshot_plus_stream_is_gap_free": Timed(
         "guard",
         "5 s per example: a hung subscription fails instead of hanging",
@@ -1023,6 +1029,10 @@ TIMED: dict[str, Timed] = {
     ),  # junit call time
     "tests/unit/test_admin_tokens.py::test_bad_claims_are_refused": Timed(
         "data", "tokens built around `now`: their times are what is refused"
+    ),
+    "tests/unit/live/test_tickets.py::_store": Timed(
+        "server",
+        "the ticket store's own 1 s Redis timeout, as the gateway gives it (a fake Redis answers at once)",
     ),
     "tests/unit/test_db_unavailable.py::test_the_connect_timeout_setting": Timed(
         "data", "B12 review: the setting's default and bounds; nothing waits"

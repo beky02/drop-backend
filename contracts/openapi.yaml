@@ -139,8 +139,8 @@ info:
       orders in 15 minutes and 20 in an Addis Ababa day, so its `Retry-After` can be hours),
       webhook bodies that count as unverified (per client IP, per IPv6 /48 and overall; see that operation:
       also a signed one for another merchant or over the size limit; a signed payment or refund notify for this
-      merchant within the size limit is never limited), `POST /live/ticket` (per user; without a session,
-      per client IP), `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
+      merchant within the size limit is never limited), `POST /live/ticket` (per user),
+      `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
       `/public/*` and `GET /winners`, per client address) and the share page (`https://<shareHost>/d/<code>`, per
       client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except the 200s of anonymous `GET /drops`, `GET /drops/{dropId}`
@@ -1198,7 +1198,7 @@ paths:
         joins (B25), also once it is live, until 0:00; its entries carry over. `joinOpen` on the drop says whether joining is
         open now. A live join can answer 503 when the wallet is busy: retry with the same key. A late joiner bids
         like everyone else: bid number 1 at the ladder's first fee, at most `maxBids` bids, the same clock; after the
-        join, send `sub` again on the live socket to get `you`.
+        join, send `sub` again on the live socket to get the room (its snapshot and `you`) instead of the lobby.
         **The entry fee is not refundable** (except when the drop is cancelled: every fee comes back). An account
         acknowledges that once, with
         `{acknowledgeNonRefundable: true}` (until then 409 ENTRY_FEE_ACK_REQUIRED; `Me.entryFeeAcknowledged`; B20b).

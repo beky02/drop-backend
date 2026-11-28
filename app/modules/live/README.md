@@ -19,12 +19,14 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
   `sub` attaches the socket (buffering), gets a snapshot whose read began at or after the attach (cache ≤
   `GATEWAY_SNAPSHOT_CACHE_MS` old, or the read in flight, or a new one), sends `snapshot`, the `you` if the user
   is registered, then the buffer minus what the snapshot covers. B21a: after the read each subscription is a
-  `Mode` (ROOM: a player, or anyone once the drop has ended; LOBBY: a LIVE or PAUSED drop the user isn't in;
-  WAITING: a SCHEDULED one), and takes only its mode's message types, live and at the flush. A lobby is rebuilt
+  `Mode` (ROOM: a player; ENDED: an ended drop the user wasn't in, its snapshot then lifecycle messages;
+  LOBBY: a LIVE or PAUSED drop the user isn't in; WAITING: a SCHEDULED one), and takes only its mode's message
+  types, live and at the flush. A lobby is rebuilt
   at most once per `LOBBY_TICK_MS` (1 s) per drop when its stream moved or its clock reached the next phase or
   0:00 (one timer per drop on the DB-clock estimate), and `lobby.tick` goes to each lobby socket whose fields
-  differ, never from an older read than the one it holds. `started` turns WAITING subscriptions into lobbies, and
-  feed loss resyncs LOBBY and WAITING ones, without a member read. Feed down → everyone buffers; back within
+  differ, never from an older read than the one it holds, and never from a read that began before a lifecycle
+  message. `started` turns WAITING subscriptions into lobbies (what arrived meanwhile flushed after the
+  `lobby`), and feed loss resyncs the outsiders' ones, without a member read unless the client sent `sub` since. Feed down → everyone buffers; back within
   `GATEWAY_FEED_GRACE_MS` → everyone resyncs; else everyone is closed 1013. A socket or subscription slot is
   reserved before any await; a drop id found missing is answered from memory for 10 s, and a socket's 6th
   unknown id closes it (1008).

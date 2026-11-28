@@ -93,8 +93,9 @@ bid decision ceiling and request 020's in-progress rule. Contract 0.13.15.
   the deploy closes 4401.
 - `sub`: a player gets the room at every status; a non-player gets a LIVE or PAUSED drop's `lobby` then
   `lobby.tick` and the lifecycle messages, a SCHEDULED drop's `started` / `cancelled` / `postponed` only (and a
-  `lobby` after `started`), an ended drop's snapshot (`isRegistered` false). No `registered` to a lobby: the
-  count rides on `lobby.tick`. After a join, `sub` again.
+  `lobby` after `started`), an ended drop's snapshot (`isRegistered` false) and then lifecycle messages only. No
+  `registered` to a lobby: the count rides on `lobby.tick`. A lobby gets the lifecycle messages, so `closed`
+  names the winner to it (the drop is over and its result public, as its snapshot is). After a join, `sub` again.
 - `lobby.tick`: at most one a second per drop, only when a field changed for that socket, also when the clock
   alone reaches a phase or 0:00 (`joinOpen` false); none after `closed` or `cancelled`. `lobby.phase.kind` is
   B26b's (phases carry no kind yet): marked, and not required until then.
