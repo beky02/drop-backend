@@ -135,7 +135,18 @@ async def test_pause_needs_a_second_admin(rig: ApiRig, ws_schema: Any) -> None:
     stored = await _approval(rig.engine, approval["approvalId"])
     assert (stored.status, stored.approved_by, stored.approval_note) == ("APPROVED", ADMIN_B, "ok, pausing")
     (event,) = await _events(rig.engine, drop)
-    assert event == {"type": "paused", "dropId": str(drop), "seq": 0, "reason": "supplier asked us to wait"}
+    left = to_ms(row.deadline_at) - to_ms(
+        row.paused_at
+    )  # B21b (criterion 3): the pause and the time left then
+    assert event == {
+        "type": "paused",
+        "dropId": str(drop),
+        "seq": 0,
+        "reason": "supplier asked us to wait",
+        "pausedAt": iso_ms(row.paused_at),
+        "remainingMs": left,
+    }
+    assert left > 0 and row.paused_at >= row.started_at  # no bid yet: the floor is the start
     _ws_valid(ws_schema, event, "paused")
     _problem(await post_bid(rig.client, bidder, drop, 1), 409, "NOT_LIVE")
     requested, paused = await _audit(rig.engine, drop)
@@ -143,6 +154,7 @@ async def test_pause_needs_a_second_admin(rig: ApiRig, ws_schema: Any) -> None:
     assert (paused.actor_id, paused.action) == (ADMIN_B, "drop.paused")
     assert paused.data["requestedBy"] == str(ADMIN_A) and paused.data["approvalId"] == approval["approvalId"]
     assert paused.data["reason"] == "supplier asked us to wait" and paused.data["note"] == "ok, pausing"
+    assert (paused.data["pausedAt"], paused.data["leftMs"]) == (event["pausedAt"], left)  # the same values
 
 
 async def test_resume_needs_a_second_admin(rig: ApiRig, ws_schema: Any) -> None:

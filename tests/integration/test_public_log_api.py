@@ -1,5 +1,7 @@
 """B11 criterion 1 and the public log: `GET /drops/{dropId}/bids`, `GET /public/drops/{dropId}/log.csv`, and
 the standalone verifier on real drops (bids through the API, closed by B07's closer, cancelled by two admins).
+B21b (ADR-019 §4): while a drop is LIVE or PAUSED its bid log is its players' (401 / 403), and `log.csv` is
+409 until it ends; a live drop's log is read here with a player's token.
 
 The verifier runs as a subprocess with `python -I` from a directory that holds only the CSV: it can't import
 the app, so it really is standalone.
@@ -14,6 +16,7 @@ from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
+from typing import Any
 
 import pytest
 from sqlalchemy import text
@@ -21,7 +24,7 @@ from sqlalchemy import text
 from app.core.hashchain import iso_ms
 from app.shared.db import tx
 from tests._api import ApiRig
-from tests._bidders import live_drop, make_bidders, post_bid
+from tests._bidders import Bidder, live_drop, make_bidders, post_bid
 from tests._db import DbUrls
 from tests._drops import insert_drop, insert_product
 from tests._keys import KeySet
@@ -44,6 +47,10 @@ COLUMNS = ["seq", "handle", "bid_number", "accepted_at", "prev_hash", "hash"]
 async def rig(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> AsyncIterator[ApiRig]:
     async with log_rig(clean_db, telebirr_keys, redis_url) as api:
         yield api
+
+
+def _as(bidder: Bidder) -> dict[str, str]:
+    return {"Authorization": f"Bearer {bidder.token}"}
 
 
 async def _csv(rig: ApiRig, drop: uuid.UUID) -> str:
@@ -177,19 +184,19 @@ async def test_cancelled_live_drop_log_verifies(rig: ApiRig, tmp_path: Path) -> 
 # ------------------------------------------------------------------ the paged log
 async def test_bids_paged_by_after_seq(rig: ApiRig) -> None:
     ran = await ran_drop(rig, bidders=2, bids=7, finish=False)
-    url = f"/v1/drops/{ran.drop_id}/bids"
-    everything = (await rig.client.get(url)).json()["items"]
+    url, player = f"/v1/drops/{ran.drop_id}/bids", _as(ran.bidders[0])
+    everything = (await rig.client.get(url, headers=player)).json()["items"]
     assert [b["seq"] for b in everything] == list(range(1, 8))
     pages: list[dict[str, object]] = []
     after = 0
     while True:
-        page = (await rig.client.get(url, params={"afterSeq": after, "limit": 3})).json()["items"]
-        pages.extend(page)
-        if len(page) < 3:
+        page = (await rig.client.get(url, params={"afterSeq": after, "limit": 3}, headers=player)).json()
+        pages.extend(page["items"])
+        if len(page["items"]) < 3:
             break
-        after = int(page[-1]["seq"])
+        after = int(page["items"][-1]["seq"])
     assert pages == everything
-    assert (await rig.client.get(url, params={"afterSeq": 7})).json() == {"items": []}
+    assert (await rig.client.get(url, params={"afterSeq": 7}, headers=player)).json() == {"items": []}
     first = everything[0]
     assert set(first) == {"seq", "handle", "bidNumber", "acceptedAt", "prevHash", "hash", "phoneMask"}
     for prev, cur in pairwise(everything):
@@ -202,7 +209,7 @@ async def test_bids_paged_by_after_seq(rig: ApiRig) -> None:
 
 
 async def test_csv_equals_paged_json(rig: ApiRig) -> None:
-    ran = await ran_drop(rig, bidders=3, bids=5, finish=False)
+    ran = await ran_drop(rig, bidders=3, bids=5)  # ended: both are public
     items = (await rig.client.get(f"/v1/drops/{ran.drop_id}/bids")).json()["items"]
     rows = _rows(await _csv(rig, ran.drop_id))[2:]
     assert rows == [
@@ -219,7 +226,7 @@ async def test_phone_mask_only_if_opted_in(rig: ApiRig) -> None:
     )
     for i, who in enumerate((hidden, shown)):
         assert (await post_bid(rig.client, who, drop, 1)).status_code == 201, i
-    items = (await rig.client.get(f"/v1/drops/{drop}/bids")).json()["items"]
+    items = (await rig.client.get(f"/v1/drops/{drop}/bids", headers=_as(hidden))).json()["items"]
     masks = {b["handle"]: b["phoneMask"] for b in items}
     assert masks[hidden.handle] is None
     assert masks[shown.handle] is not None and masks[shown.handle].startswith("+251 9")
@@ -228,49 +235,141 @@ async def test_phone_mask_only_if_opted_in(rig: ApiRig) -> None:
         await conn.execute(
             text("UPDATE users SET show_masked_phone = false WHERE id = :u"), {"u": shown.user_id}
         )
-    items = (await rig.client.get(f"/v1/drops/{drop}/bids")).json()["items"]
+    items = (await rig.client.get(f"/v1/drops/{drop}/bids", headers=_as(hidden))).json()["items"]
     assert all(b["phoneMask"] is None for b in items)
 
 
 async def test_no_full_msisdn_anywhere(rig: ApiRig) -> None:
-    ran = await ran_drop(rig, bidders=2, bids=3, show_masked_phone=True, finish=False)
+    live = await ran_drop(rig, bidders=2, bids=3, show_masked_phone=True, finish=False, prefix="Lv")
+    ended = await ran_drop(rig, bidders=2, bids=3, show_masked_phone=True, prefix="End")
     async with rig.engine.connect() as conn:
         numbers = [
             str(m)
             for m in (
                 await conn.execute(
                     text("SELECT msisdn FROM users WHERE id = ANY(:u)"),
-                    {"u": [b.user_id for b in ran.bidders]},
+                    {"u": [b.user_id for b in (*live.bidders, *ended.bidders)]},
                 )
             ).scalars()
         ]
     bodies = [
-        (await rig.client.get(f"/v1/drops/{ran.drop_id}/bids")).text,
-        await _csv(rig, ran.drop_id),
+        (await rig.client.get(f"/v1/drops/{live.drop_id}/bids", headers=_as(live.bidders[0]))).text,
+        (await rig.client.get(f"/v1/drops/{ended.drop_id}/bids")).text,
+        await _csv(rig, ended.drop_id),
     ]
     for number in numbers:
         for body in bodies:
             assert number not in body and number[4:] not in body
 
 
-async def test_live_drop_log_so_far(rig: ApiRig) -> None:
-    ran = await ran_drop(rig, bidders=2, bids=2, finish=False)
-    assert len(_rows(await _csv(rig, ran.drop_id))) == 4  # header, genesis, 2 bids
-    await post_bid(rig.client, ran.bidders[0], ran.drop_id, 2)
-    assert len(_rows(await _csv(rig, ran.drop_id))) == 5
+def _problem(resp: Any, status: int, code: str) -> None:
+    assert (resp.status_code, resp.json()["code"]) == (status, code), resp.text
+    assert resp.headers["content-type"].startswith("application/problem+json")
 
 
-async def test_scheduled_drop_header_only(rig: ApiRig) -> None:
+async def test_log_csv_409_until_the_drop_ends(rig: ApiRig) -> None:
+    """B21b criterion 2: SCHEDULED, LIVE and PAUSED answer 409 `INVALID_STATE` to everyone (a player too, with
+    any header); the file once the drop ends; the header alone for a drop cancelled before its start."""
     async with tx(rig.engine) as conn:
-        drop, _ = await insert_drop(conn, await insert_product(conn))
-    resp = await rig.client.get(f"/v1/public/drops/{drop}/log.csv")
-    assert resp.status_code == 200
-    assert resp.text == ",".join(COLUMNS) + "\r\n"
-    assert (await rig.client.get(f"/v1/drops/{drop}/bids")).json() == {"items": []}
+        scheduled, _ = await insert_drop(conn, await insert_product(conn))
+        cancel_early, _ = await insert_drop(conn, await insert_product(conn))
+    (waiting,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, scheduled, 1, prefix="Wt")
+    live = await ran_drop(rig, bidders=2, bids=2, finish=False, prefix="Lv")
+    paused = await ran_drop(rig, bidders=2, bids=2, finish=False, prefix="Ps")
+    assert (await rig.two_admins(paused.drop_id, "pause", reason="a short break"))["status"] == "PAUSED"
+    for drop, player in (
+        (scheduled, waiting),
+        (live.drop_id, live.bidders[0]),
+        (paused.drop_id, paused.bidders[0]),
+    ):
+        for headers in ({}, _as(player), {"Authorization": "Bearer junk"}):
+            _problem(
+                await rig.client.get(f"/v1/public/drops/{drop}/log.csv", headers=headers),
+                409,
+                "INVALID_STATE",
+            )
+    grew = await post_bid(
+        rig.client, live.bidders[0], live.drop_id, 2
+    )  # still 409: nothing leaks as it grows
+    assert grew.status_code == 201, grew.text
+    _problem(await rig.client.get(f"/v1/public/drops/{live.drop_id}/log.csv"), 409, "INVALID_STATE")
+    ended = await ran_drop(rig, bidders=2, bids=2, prefix="End")
+    assert len(_rows(await _csv(rig, ended.drop_id))) == 4  # header, genesis, 2 bids
+    assert (await rig.two_admins(cancel_early, "cancel", reason="the supplier pulled out"))[
+        "status"
+    ] == "CANCELLED"
+    assert await _csv(rig, cancel_early) == ",".join(COLUMNS) + "\r\n"  # ended without starting
+
+
+async def test_bid_log_access_matrix(rig: ApiRig) -> None:
+    """B21b criterion 1: no session / signed in but not registered / registered × SCHEDULED, LIVE, PAUSED,
+    ended. While LIVE or PAUSED: 401 `UNAUTHENTICATED`, 403 `NOT_REGISTERED`, 200; otherwise 200 for all."""
+    async with tx(rig.engine) as conn:
+        scheduled, _ = await insert_drop(conn, await insert_product(conn))
+    (waiting,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, scheduled, 1, prefix="Wt")
+    live = await ran_drop(rig, bidders=2, bids=2, finish=False, prefix="Lv")
+    paused = await ran_drop(rig, bidders=2, bids=3, finish=False, prefix="Ps")
+    assert (await rig.two_admins(paused.drop_id, "pause", reason="a short break"))["status"] == "PAUSED"
+    ended = await ran_drop(rig, bidders=2, bids=2, prefix="End")
+    (outsider,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1, prefix="Out")
+    drops = {
+        "SCHEDULED": (scheduled, waiting, 0),
+        "LIVE": (live.drop_id, live.bidders[1], 2),
+        "PAUSED": (paused.drop_id, paused.bidders[0], 3),
+        "AWARDED": (ended.drop_id, ended.bidders[0], 2),
+    }
+    for status, (drop, player, bids) in drops.items():
+        url = f"/v1/drops/{drop}/bids"
+        mine = await rig.client.get(url, headers=_as(player))
+        assert mine.status_code == 200 and len(mine.json()["items"]) == bids, (status, mine.text)
+        anonymous = await rig.client.get(url)
+        stranger = await rig.client.get(url, headers=_as(outsider))
+        newest = await rig.client.get(url, params={"order": "desc", "limit": 1}, headers=_as(outsider))
+        if status in ("LIVE", "PAUSED"):
+            _problem(anonymous, 401, "UNAUTHENTICATED")
+            _problem(stranger, 403, "NOT_REGISTERED")
+            _problem(newest, 403, "NOT_REGISTERED")
+        else:
+            assert anonymous.json() == stranger.json() == mine.json(), status
+            assert newest.status_code == 200, status
+    _problem(await rig.client.get(f"/v1/drops/{uuid.uuid4()}/bids"), 404, "NOT_FOUND")  # 404 before 401
+
+
+async def test_bid_log_header_ignored_unless_live(rig: ApiRig) -> None:
+    """B21b: a header that doesn't verify, a non-bearer one, an ended session and a suspended account all read
+    a SCHEDULED or ended drop's log (the header is ignored); while LIVE they are 401, 401, 401 and 403
+    `FORBIDDEN`."""
+    async with tx(rig.engine) as conn:
+        scheduled, _ = await insert_drop(conn, await insert_product(conn))
+    live = await ran_drop(rig, bidders=3, bids=2, finish=False, prefix="Lv")
+    ended = await ran_drop(rig, bidders=3, bids=2, prefix="End")
+    suspended, logged_out = live.bidders[1], live.bidders[2]
+    async with tx(rig.engine) as conn:
+        await conn.execute(
+            text("UPDATE users SET status = 'SUSPENDED' WHERE id = :u"), {"u": suspended.user_id}
+        )
+        await conn.execute(
+            text("UPDATE auth_sessions SET revoked_at = now(), revoke_reason = 'LOGOUT' WHERE user_id = :u"),
+            {"u": logged_out.user_id},
+        )
+    bad = {
+        "junk": ({"Authorization": "Bearer junk"}, 401, "UNAUTHENTICATED"),
+        "basic": ({"Authorization": "Basic YTpi"}, 401, "UNAUTHENTICATED"),
+        "logged out": (_as(logged_out), 401, "UNAUTHENTICATED"),
+        "suspended": (_as(suspended), 403, "FORBIDDEN"),
+    }
+    for name, (headers, status, code) in bad.items():
+        for drop in (scheduled, ended.drop_id):
+            resp = await rig.client.get(f"/v1/drops/{drop}/bids", headers=headers)
+            assert resp.status_code == 200, (name, resp.text)
+        _problem(await rig.client.get(f"/v1/drops/{live.drop_id}/bids", headers=headers), status, code)
+    assert (
+        await rig.client.get(f"/v1/drops/{live.drop_id}/bids", headers=_as(live.bidders[0]))
+    ).status_code == 200
 
 
 async def test_csv_content_type_and_no_store(rig: ApiRig) -> None:
-    ran = await ran_drop(rig, bidders=2, bids=2, finish=False)
+    ran = await ran_drop(rig, bidders=2, bids=2)
     resp = await rig.client.get(
         f"/v1/public/drops/{ran.drop_id}/log.csv", headers={"Authorization": "Bearer junk"}
     )
@@ -278,6 +377,9 @@ async def test_csv_content_type_and_no_store(rig: ApiRig) -> None:
     assert resp.headers["content-type"] == "text/csv; charset=utf-8"
     assert resp.headers["cache-control"] == "no-store"
     assert resp.content.count(b"\r\n") == 4
+    live = await ran_drop(rig, bidders=2, bids=2, finish=False, prefix="Lv")
+    mine = await rig.client.get(f"/v1/drops/{live.drop_id}/bids", headers=_as(live.bidders[0]))
+    assert mine.headers["cache-control"] == "no-store"  # a player's page while live is never cached
 
 
 @pytest.mark.parametrize("make", ["unknown", "draft"])
@@ -333,5 +435,8 @@ async def test_public_log_reads_are_capped(rig: ApiRig) -> None:
                 "1",
             )
         assert (await rig.client.get(f"/v1/drops/{ran.drop_id}/result")).status_code == 409  # not capped
-    assert (await rig.client.get(f"/v1/public/drops/{ran.drop_id}/log.csv")).status_code == 200
+    assert (
+        await rig.client.get(f"/v1/drops/{ran.drop_id}/bids", headers=_as(ran.bidders[0]))
+    ).status_code == 200
+    assert (await rig.client.get(f"/v1/public/drops/{ran.drop_id}/log.csv")).status_code == 409  # B21b: live
     assert cap.in_flight == 0

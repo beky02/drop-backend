@@ -1,4 +1,5 @@
-"""B15 (D1 = A): bids keep their order when the database clock steps back.
+"""B15 (D1 = A): bids keep their order when the database clock steps back. B21b: so do a pause and a resume
+(the drop's time: never before the last bid, or the pause).
 
 The step is a fake `clock_timestamp()`: a schema placed before `pg_catalog` in the test engine's
 `search_path`. Postgres resolves the function when it prepares a statement, by the session's `search_path`, so
@@ -30,6 +31,8 @@ from app.core.clock import Phase, elapsed_since_start_ms, new_deadline, phase_in
 from app.core.hashchain import iso_ms
 from app.modules.bids.interface import BidTimings, add_observer, remove_observer
 from app.modules.bids.service import BidCommand, place_bid
+from app.modules.lifecycle.interface import CommandContext, apply_command, write_command_audit
+from app.modules.lifecycle.interface import lock as lock_drop
 from app.shared.db import create_engine, db_now_ms, tx
 from app.shared.idempotency import request_hash
 from app.shared.outbox import drop_topic
@@ -306,3 +309,94 @@ async def test_a_rejection_in_a_step_back_takes_the_drop_time(pay: PayRig, clock
     assert [(t.outcome, t.clock_behind_ms) for t in seen] == [("REJECTED", 300)]
     behind = [(e["behind_ms"], e["outcome"]) for e in logs if e["event"] == "bids.clock_behind"]
     assert behind == [(300, "REJECTED")]
+
+
+# ------------------------------------------------------------- B21b: a pause and a resume on the drop's time
+async def _command(clock: FakeClock, drop: uuid.UUID, command: str) -> dict[str, Any]:
+    """An approved pause or resume as the second admin's approval applies it (`admin.router._approve`), on
+    the fake clock's engine: the drop locked, the clock read after it, the command, its audit row last."""
+    ctx = CommandContext(uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), "a short break", "ok")
+    async with tx(clock.engine) as conn:
+        locked = await lock_drop(conn, drop)
+        result = await apply_command(conn, command, locked, await db_now_ms(conn), ctx)
+        await write_command_audit(conn, drop, ctx, result)
+    return result.audit_data
+
+
+async def _paused_event(pay: PayRig, drop: uuid.UUID) -> dict[str, Any]:
+    (payload,) = await pay.rows(
+        "SELECT payload FROM outbox WHERE topic = :t AND payload->>'type' = 'paused'", t=drop_topic(drop)
+    )
+    event = payload.payload
+    return dict(event if isinstance(event, dict) else json.loads(event))
+
+
+async def test_a_pause_in_a_step_back_takes_the_drop_time(pay: PayRig, clock: FakeClock) -> None:
+    """Criterion 4 (B26a concurrency NIT 2): after a step back the pause is the last bid's time, not the
+    clock's, and `paused` says so with the time left then (criterion 3)."""
+    drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
+    await _bid(clock.engine, a, drop, 1)
+    bid = await pay.one("SELECT accepted_at, deadline_after FROM bids WHERE drop_id = :d", d=drop)
+    await clock.freeze(bid.accepted_at - STEP)
+    audit = await _command(clock, drop, "pause")
+    row = await pay.one("SELECT status, paused_at, deadline_at FROM drops WHERE id = :d", d=drop)
+    assert (row.status, row.paused_at, row.deadline_at) == ("PAUSED", bid.accepted_at, bid.deadline_after)
+    left = to_ms(bid.deadline_after) - to_ms(bid.accepted_at)  # the reset: 5:00, not 5:00.300
+    assert left == 300_000
+    event = await _paused_event(pay, drop)
+    assert (event["pausedAt"], event["remainingMs"]) == (iso_ms(bid.accepted_at), left)
+    assert (audit["pausedAt"], audit["leftMs"]) == (iso_ms(bid.accepted_at), left)
+
+
+async def test_a_pause_before_any_bid_is_never_before_the_start(pay: PayRig, clock: FakeClock) -> None:
+    drop, _ = await _drop_with_bidders(pay, 1, started_ago=timedelta(0))
+    started = await pay.one("SELECT started_at, deadline_at FROM drops WHERE id = :d", d=drop)
+    await clock.freeze(started.started_at - STEP)
+    await _command(clock, drop, "pause")
+    row = await pay.one("SELECT paused_at FROM drops WHERE id = :d", d=drop)
+    assert row.paused_at == started.started_at
+    event = await _paused_event(pay, drop)
+    assert event["remainingMs"] == to_ms(started.deadline_at) - to_ms(started.started_at)
+
+
+async def test_a_resume_after_a_step_back_gives_no_extra_time(pay: PayRig, clock: FakeClock) -> None:
+    """Criterion 4: the step crosses a phase boundary. The last bid is 100 ms into phase 1 (reset 3:00); the
+    clock steps back 300 ms, into phase 0 (reset 5:00), and the drop is paused there, then resumed 5 s
+    later. On the raw clock the resume gave max(3:00.300, 5:00) = 5:00; on the drop's time max(3:00, 3:00)."""
+    drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(seconds=1200, milliseconds=100))
+    async with tx(pay.engine) as conn:  # a deadline the bid's 3:00 reset moves (a bid never shortens it)
+        await conn.execute(
+            text("UPDATE drops SET deadline_at = started_at + interval '1210 seconds' WHERE id = :d"),
+            {"d": drop},
+        )
+    started = (await pay.one("SELECT started_at FROM drops WHERE id = :d", d=drop)).started_at
+    bid_at = started + timedelta(seconds=1200, milliseconds=100)
+    await clock.freeze(bid_at)
+    await _bid(clock.engine, a, drop, 1)
+    bid = await pay.one("SELECT accepted_at, deadline_after FROM bids WHERE drop_id = :d", d=drop)
+    assert (bid.accepted_at, bid.deadline_after) == (bid_at, bid_at + timedelta(minutes=3))
+    await clock.freeze(bid_at - STEP)
+    await _command(clock, drop, "pause")
+    resume_at = bid_at + timedelta(seconds=5)
+    await clock.freeze(resume_at)
+    audit = await _command(clock, drop, "resume")
+    row = await pay.one(
+        "SELECT status, paused_total_ms, deadline_at, phase_soon_index FROM drops WHERE id = :d", d=drop
+    )
+    assert (row.status, row.paused_total_ms, audit["pausedMs"]) == ("LIVE", 5000, 5000)
+    assert row.deadline_at == resume_at + timedelta(minutes=3)  # the time left at the pause, no more
+    assert row.phase_soon_index == 1  # still the bid's phase
+
+
+async def test_a_resume_while_the_clock_is_behind_the_pause(pay: PayRig, clock: FakeClock) -> None:
+    """A resume read while the clock is still behind the pause is a pause of 0 ms (on the raw clock it was a
+    `resume_deadline` precondition failure: a 500 on the approval)."""
+    drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
+    await _bid(clock.engine, a, drop, 1)
+    bid = await pay.one("SELECT accepted_at, deadline_after FROM bids WHERE drop_id = :d", d=drop)
+    await clock.freeze(bid.accepted_at - STEP)
+    await _command(clock, drop, "pause")
+    audit = await _command(clock, drop, "resume")  # the clock still reads 300 ms before the pause
+    row = await pay.one("SELECT status, paused_total_ms, deadline_at FROM drops WHERE id = :d", d=drop)
+    assert (row.status, row.paused_total_ms, audit["pausedMs"]) == ("LIVE", 0, 0)
+    assert row.deadline_at == bid.deadline_after  # resumed at the pause: the same time left
