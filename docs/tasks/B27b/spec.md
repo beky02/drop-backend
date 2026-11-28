@@ -25,6 +25,9 @@ drop that starts in a few minutes and a LIVE one, so the frontend's smoke can li
    `make migrate`.
 2. `make seed` does nothing once its first user exists, and its drops are timed from when it first ran: an old
    seed leaves no upcoming or live drop.
+3. On an empty dev database (no tables), `make dev` exited at the API's startup (`relation "deployment" does not
+   exist`): the migrations must run before the API starts, not only before its first request (drop-frontend's
+   finding, relayed by /pm, 28 Nov 2026).
 
 ## Scope
 1. **Migrations in `make dev` (`tools/dev.sh`).** After `docker compose up --wait` and before the four processes:
@@ -60,7 +63,8 @@ change.
 
 ## Criteria
 1. `make dev` migrates: the unit test passes. By hand once, with the owner's stack stopped: a dev database at an
-   older revision comes up at head and `GET /v1/drops?status=SCHEDULED` answers 200 (quoted in the report, or owed
+   older revision, and an empty one (What happened 3: the API starts), comes up at head and
+   `GET /v1/drops?status=SCHEDULED` answers 200 (quoted in the report, or owed
    to the owner: a worktree has no `.env` and the owner's stack holds the ports). A database at a revision this
    checkout doesn't know stops before the four processes with the message (by hand or a unit test).
 2. `make seed-drop` on a migrated, empty database (integration test): seed data created; one SCHEDULED drop with
