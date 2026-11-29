@@ -441,7 +441,7 @@ reset_s     = phases.findLast(p => elapsed_s >= p.from_s).reset_s
 new_deadline = max(current_deadline, now + reset_s)
 ```
 
-`max(current_deadline, …)` guarantees that **a bid never shortens the clock**, even right after a phase change. There is no safety stop (ADR-020): the default phases end in "Last call" (0:10 from 60 min), and every drop still ends because each player has at most 10 bids and each bid or resume moves the deadline to at most that moment plus the longest reset: a bound in bids, not time, which each late joiner raises (ADR-019, ADR-020 §3; B12a's drop-length alert watches it). `now` is always `clock_timestamp()` inside the transaction; for a bid it is never earlier than the drop's last bid (or `started_at` before the first): `now = max(clock_timestamp(), last accepted_at)` (B15, ADR-002).
+`max(current_deadline, …)` guarantees that **a bid never shortens the clock**, even right after a phase change. There is no safety stop (ADR-020): the default phases end in "Last call" (0:10 from 60 min), and every drop still ends because each player has at most 10 bids and each bid or resume moves the deadline to at most that moment plus the longest reset: a bound in bids, not time, which each late joiner raises (ADR-019, ADR-020 §3; B12a's drop-length alert watches it). `now` is always `clock_timestamp()` inside the transaction; for a bid it is never earlier than the drop's time floor: `now = max(clock_timestamp(), drops.time_floor_at)`, where the floor is the time of the drop's latest start, bid, pause or resume, read with the drop lock (B15, B21f, ADR-002). The floor is never below the last bid's `accepted_at`, and a resume moves it, so a step back of the database clock never takes a bid (or a pause) back across a resume.
 
 ### 5.2 Bid transaction (the hot path)
 
@@ -478,10 +478,11 @@ ELSE:
 -- accept
 seq := drops.last_seq + 1
 hash := sha256(drops.last_bid_hash || canonical(drop_id, seq, user_handle, bid_no, accepted_at))
-INSERT INTO bids (... seq, accepted_at = now, deadline_after = new_deadline, prev_hash, hash);  -- now = max(clock_timestamp(), last bid's accepted_at), read under the drop lock (B15)
+INSERT INTO bids (... seq, accepted_at = now, deadline_after = new_deadline, prev_hash, hash);  -- now = max(clock_timestamp(), drops.time_floor_at), the floor read with the drop lock (B15, B21f)
 UPDATE registrations SET bids_used = bid_no, spent_santim = spent_santim + fee ...;
 UPDATE drops SET last_seq = seq, leader_user_id = $user, deadline_at = new_deadline,
-                 last_bid_hash = hash, version = version + 1 WHERE id = $drop;
+                 last_bid_hash = hash, time_floor_at = now, version = version + 1
+ WHERE id = $drop AND deadline_at <= new_deadline AND time_floor_at <= now;  -- B21f: neither moves back
 INSERT INTO bid_attempts (... outcome='ACCEPTED', bid_id ...);
 INSERT INTO outbox (topic='drop.'||$drop, payload = bid.accepted event);
 COMMIT;

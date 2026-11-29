@@ -149,6 +149,9 @@ async def test_seed_drop_on_an_empty_database(
     assert live.status == "LIVE" and live.start_at == summary.now - timedelta(seconds=60)
     assert live.deadline_at == from_ms(_expected_live_deadline(summary))
     assert live.deadline_at - summary.now == timedelta(seconds=280)  # D3: at least 4 min ahead
+    async with snapshot(readonly_engine) as conn:  # B21f: the floor at the last seed bid, as a bid leaves it
+        floor = await conn.execute(text("SELECT time_floor_at FROM drops WHERE id = :d"), {"d": live.id})
+        assert floor.scalar_one() == summary.now - timedelta(seconds=20)
 
     upcoming = (await api.client.get("/v1/drops", params={"status": "upcoming"})).json()["items"]
     lives = (await api.client.get("/v1/drops", params={"status": "live"})).json()["items"]

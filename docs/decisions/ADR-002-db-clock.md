@@ -51,3 +51,25 @@ take an earlier phase's reset (up to the difference between two resets of extra 
 time floor (a `drops` column every bid, pause and resume sets, read by the bid lock and the pause instead of the last
 bid): a migration on a bid table.
 
+## Amendment (B21f, 29 Nov 2026): one stored time floor
+Closes "Left" above. **`drops.time_floor_at`** (migration 0020) is the drop's time floor: the time of its latest
+start, bid, pause or resume.
+- **Writers.** The engine's start, every bid, pause and resume set it, in the UPDATE each already runs. None moves
+  it back, and the bid's and the resume's UPDATE never lower `deadline_at` either (WHERE guards; a miss is a caller
+  bug). A live join and a cancel write none.
+- **Readers.** A bid, a pause, a cancel and a live join take `bid_now(clock, floor)`. They read the floor as
+  `greatest(time_floor_at, started_at)` in their own drop lock statement. In READ COMMITTED a `FOR UPDATE` that
+  waited re-reads the row's newest version, and expressions of its columns with it, so the floor is current after
+  the wait. That is why it can sit in the lock statement, where B15's last-bid subquery could not: a subquery keeps
+  the statement's snapshot from before the wait.
+- **What closes.** After a resume, a step back stamps no bid or pause before the resume, so it can't take an earlier
+  phase's reset. B21d's nightly `bid_hash_chain` then places every resume exactly by time.
+- **What stays.** A resume still answers 503 + `Retry-After` while the clock is behind its pause (B21b). The engine's
+  start, close and `phase.soon` keep the raw clock.
+- **The cancel** decides at the floored time, logs `lifecycle.clock_behind` and writes that time as the audit row's
+  `cancelledAt`. Its public `endedAt` is still the audit row's own time (the owner's call: BACKLOG).
+- **Ops.** Migrate and roll out the code between drops (0020 refuses while a drop is LIVE or PAUSED), with no drop
+  starting in between. Roll the code back or forward only between drops too: old code doesn't move the floor, so a
+  drop it started or bid on keeps a floor behind its bids. A clock step back could then stamp a bid before an earlier
+  one, which only the nightly `bid_hash_chain` would catch (review MINOR 1). To undo 0020, roll the code back first
+  (the new code selects the column).
