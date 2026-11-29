@@ -3,6 +3,7 @@
 **Status:** split from B21e at its plan gate (29 Nov 2026, the owner's standing approval); part 2 of 2 (B21e: the
 helper `idempotency.lock_key_nowait`, the users, limits, support, claims and admin routes, contract 0.13.22). Not
 approved yet: **D1 is the owner's** (payments).
+Done: part A merged into main `cda591f` (29 Nov 2026); part B is B21j.
 **Depends on:** B21e (merged). For the leave: B21f's perf on `main` first (both touch the bid path's perf tests).
 **Blocks:** drop-frontend's request 020 moving to in-contract; F04e's top-up resend (A4b/G4) only if D1 = A.
 **Read first:** B21e's plan and report (`docs/tasks/B21e/`); `app/shared/idempotency.py` (`lock_key`,

@@ -224,8 +224,9 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `0bac28a`; after main's merge (`d10b602`) `make check` 3,956 and two slow files 61 passed; on the report commit
   `make check` 3,956 (`lock_key`'s body back to main's); batch 2 and later ran on battery (no timing judged). Merged
   `d6a4d4b` (`make check` 3,956 on main after it, /pm); `make gate` owed (§3), no perf path. No BLOCKER or MAJOR
-  open. Left: concurrency NIT 6 (§4 B12a), the `store()` net (§4 B21h), NIT 9 with security NIT 4 and security NIT
-  6 (§4 B21h, in its spec), NIT 8 no change (that bullet lists the mini-app's 2 s routes)
+  open. Left: concurrency NIT 6 (§4 B12a), the `store()` net (done in B21h, `3e6b488`), NIT 9 with security NIT 4
+  and security NIT 6 (NIT 6's auth half done in B21h, no lock added; the rest §4 B21j), NIT 8 no change (that
+  bullet lists the mini-app's 2 s routes)
 - [ ] **B21i** — review on `250d631`: concurrency-clock 0 BLOCKER, 0 MAJOR, 3 MINOR, 5 NIT.
   - **Not run:** ledger-money, security-privacy and contract-keeper. There is no money path, the check reads times
     and a seq the role already reads, its violations hold ids only, and there is no contract change (plan §4).
@@ -258,7 +259,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - **Left:** security MINOR 1, the window: closed by B20d for the paid join and the bid, top-ups with B20e (§3, the
     owner's D3); NIT 1, the running breaks (§3; dev: 0); NIT 2, no tool sets `excluded_until` (§4 No task yet);
     NIT 5, perf times the on path (§3's B20c row); contract NIT 9's rest with security NIT 3's, the off path's 503
-    (§4 B21h); ledger NIT 7, `tools/seed.py` and
+    (done in B21h, `3e6b488`); ledger NIT 7, `tools/seed.py` and
     `seed_drop.py` keep the default (on), so `make seed-drop` checks limits while the dev API doesn't: intended
     (plan D5), no row
 - [ ] **B20d** — reviews on `f3b0580`: ledger-money 0 BLOCKER, 0 MAJOR, 1 MINOR, 3 NIT; security-privacy 0, 1 MAJOR,
@@ -290,6 +291,18 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     row); contract MINOR 2's optional Python `Literal` (no row); security's note that the consent-free opt-out stays
     B22d scope 4 (no row); plan D4, `GET /drops/{dropId}/me` answering zeros for a refunded registration
     (intended: `MyDropRow`'s description says why the two differ), no row
+- [ ] **B21h** (part A) — reviews on `d478c02`: contract-keeper 0 BLOCKER, 0 MAJOR, 3 MINOR, 3 NIT; security-privacy
+  0, 0, 2, 5; concurrency-clock 0, 0, 2, 5; ledger-money not on the panel (no money path: auth's verify and sign-up,
+  tests and contract wording only; the top-up is part B, B21j).
+  - **Fix:** `3e6b488`: contract MINOR 1–3, NITs 4–6 (NIT 6 in part: the Marks line removed); security MINOR 1–2,
+    NITs 1–5; concurrency MINOR 1–2, NITs 1–3, NIT 4 in the 503 text only. No reviewer re-read the fixes.
+  - **Runs:** see B21h's report §3 (`make check` 4,045 passed on `d478c02`, 4,046 on `3e6b488`, 1 skipped, 2
+    xfailed; slow run 3 on `3e6b488`'s tree: `test_key_in_progress.py`, `test_idempotency.py` and the no-PII flow,
+    45 passed; run 2 135 passed, 1 skipped; the auth contract and race files 19 passed; drift OK; `timing_scan`: no
+    new clock read). No timing judged.
+  - Merged `cda591f`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
+  - **Left:** concurrency NIT 4's behaviour (a wrong verify try retried with the same key is counted again: the
+    owner's, §4 No task yet); NIT 5, verify's clock read before its row lock (§4 No task yet); part B (§4 B21j)
 
 ## 2. Waiting on someone outside this repo
 
@@ -491,9 +504,9 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `KeyBusy` once built. Unchanged: bids (0.13.20), the sign-in and the sign-up; the join (its ~2 s wait behind a key
   another request of yours holds, then 422 or 503, now written down); the leave and the top-up until B21h. Marks
   table: the root row's task B21e → B21h, narrowed to the leave and the top-up; no B21e mark left. Request 020
-  answered in part (item 1 on these routes, all but B21h's): stays accepted until B21h. Deploy: any order, no
-  migration. Told by /pm, 29 Nov 2026 — B21e report §1, CHANGELOG 0.13.22 — before the handle sheet or V14's desk
-  retries on a 503
+  answered in part (item 1 on these routes, all but B21h's): stays accepted until B21j (B21h's part B). Deploy:
+  any order, no migration. Told by /pm, 29 Nov 2026 — B21e report §1, CHANGELOG 0.13.22 — before the handle sheet
+  or V14's desk retries on a 503
 - [ ] drop-frontend syncs contract 0.13.23 (B20c, merged `36af30a`, after B21e's 0.13.22; B21i changed no contract).
   Descriptions only: no field, shape, `ErrorCode` or golden change. **Mini-app**, while `flags.saferPlay` is false
   (everywhere today): `PUT /me/limits` and `POST /me/break` answer 409 `FLAG_OFF` and change nothing (a response
@@ -528,6 +541,19 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `accepted` → `in-contract`, then `synced`. Deploy: the API alone, no migration; a 0.13.23 API answers 404 on the
   route, so the synced mini-app ships with the API or after it. Told by /pm, 29 Nov 2026 — B22b report §1,
   CHANGELOG 0.13.24 — before F26a's "Your drops" strip or F30 My drops uses the server (assumed)
+- [ ] drop-frontend syncs contract 0.13.25 (B21h part A, merged `cda591f`, after B22b's 0.13.24). Wording only: no
+  behaviour, field, `ErrorCode`, WS, golden or marks change. **Mini-app:** `POST /auth/otp/verify` and
+  `POST /auth/signup` already answered a same-key repeat while the first runs with 503 `INTERNAL` + `Retry-After`
+  at once; their 503s now say so (verify's has its own text, it was the shared `Busy`). A retry with the key gets
+  B16's rule, not a stored response: after a first that succeeded, a fresh session (or sign-up token) that revokes
+  (or voids) the one held, so **don't retry once the first answer has arrived** (a double send that got both the
+  200/201 and the 503 keeps the 200/201 and drops the retry); otherwise keep the key and retry after
+  `Retry-After`. Sign-up: a first that failed with 409 or 422 leaves the token usable; a token another key used is
+  400. A 503'd verify counts as one of the number's checks (the 429), never a wrong try; a same-key retry of a
+  wrong code is counted again. Match on 503 + `INTERNAL`, never on `detail`. Check the sign-in and sign-up
+  screens' retry logic and their mocks' 503 against this. Admin: none. Request 020 answered further in part (these
+  two routes): stays `accepted` until B21j. Deploy: any order, no migration. Told by /pm, 29 Nov 2026 — B21h
+  report §1, CHANGELOG 0.13.25 — before the sign-in screens' retry on a 503 ships (assumed)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -808,6 +834,16 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   - **Ran instead:** see B22b's §1 row.
   - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B22b report §3, §5 — before the
     demo (assumed, as B22a's)
+- [ ] **B21h** part A (merged `cda591f`): `make gate` owed at the owner's word (27 Nov 2026).
+  - **Selection:** `make gate DRY=1` on `3e6b488`'s tree (9 changed paths): 27 of 170 slow files, 225 of 2,754
+    slow tests (the three changed slow files and the 24 slow contract files every `contracts/openapi.yaml` change
+    reaches). "perf: no perf path changed"; no migration.
+  - **Gate command:** `make gate DIFF=cda591f^1..cda591f`, or the combined `make gate DIFF=c6e974d..cda591f` (which
+    also covers the rows from B21d's to B22b's).
+  - **No perf row:** no perf path (no file under `app/` changed; tests and contracts only).
+  - **Ran instead:** see B21h's §1 row.
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B21h report §3, §5 — before the
+    demo (assumed, as B22b's)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -980,24 +1016,17 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   processes (B20d plan §5 risk 2). Rejected for now — ADR-021's B20d amendment, B20d plan D1, §5 risks 1–2 — the
   owner's call at B20e's plan gate, else before real money
 
-### B21h
+### B21j (B21h's part B)
 
-- [ ] 020, rest — plan Appendix B, B21c's split, B21e plan §4 — B21h scope 1–4, criteria 1–4: the leave
-  (`lock_key_nowait` and a `KeyBusy` 503; a bid-path perf path: `make perf AB=main`, after B21f's perf on main); the
-  top-up create (D1, the owner's); auth's verify and sign-up (D2: a code check, a same-key test, their 503s' wording);
-  the root `x-pending` gone (B21e criterion 5 in full); 020 answered in full
-- [ ] Two lock-text rules — B21e concurrency-clock NIT 9, security-privacy NITs 4 and 6 — B21h scope 2 and 3: the
-  top-up's new-orders slot (`lock_key(user, "topups")`) is a predictable text in the keys' lock space (a crafted
-  colliding key could tell "a top-up is being created now"; not reachable while user ids stay private): give it a
-  lock space of its own; if auth gains a lock, never build its text from the MSISDN or the raw key (use the
-  server-secret hashes those routes keep)
-- [ ] `store()`'s `ON CONFLICT` → 422 net is unreachable from the routes since B21e (every writer holds the key
-  first) and has no direct test: add one, or a line saying why not — B21e concurrency-clock NIT 7 (left), report §6
-  — optional, with B21h
-- [ ] With safer play off, a same-key repeat on `PUT /me/limits` or `POST /me/break` while the first holds its key
-  answers 503 `KeyBusy` (the key lock is the off branch's first statement, as when on): untested. Add an off case
-  to `tests/concurrency/test_key_in_progress.py` beside B21h's new cases — B20c contract-keeper NIT 9 and
-  security-privacy NIT 3 (left in part) — optional, with B21h
+- [ ] 020, rest — plan Appendix B, B21c's split, B21e plan §4; the sign-in and the sign-up done in B21h part A
+  (`cda591f`) — B21j (B21h's spec scope 1, 3 and 4; criteria 1 for the leave, 2 and 4): the leave
+  (`lock_key_nowait` and a `KeyBusy` 503; a bid-path perf path: `make perf AB=main`, after the perf on main,
+  `make perf AB=788b43c`); the top-up create (D1, the owner's); the root `x-pending` gone (B21e criterion 5 in
+  full); `OWN_IN_PROGRESS_RULE` losing the leave (and the top-up if D1 = A); 020 answered in full
+- [ ] The top-up's new-orders slot (`lock_key(user, "topups")`) is a predictable text in the keys' lock space (a
+  crafted colliding key could tell "a top-up is being created now"; not reachable while user ids stay private):
+  give it a lock space of its own — B21e concurrency-clock NIT 9, security-privacy NIT 4 (the auth half, security
+  NIT 6, done in B21h: no lock added) — B21j scope 3, with D1 (held with phase 2 if the top-up is)
 
 ### B22d
 
@@ -1296,6 +1325,15 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   for that path, not for the replays (they hold a session first); it changes B16's login path — B16d
   concurrency-clock MINOR 2's stronger fix (security m1's residual) — the owner's call; the next task that changes
   the verify (`app/modules/auth/otp.py`)
+- [ ] A same-key, same-code retry of a wrong verify try is checked afresh and counted again (B16: only a success
+  keeps replay state), so a client that resends after a 503 while a wrong first runs can spend 2 of its 3 tries on
+  one typed code (0.13.25's verify 503 says so). Option: keep the wrong try's key and code HMACs on the number's
+  row and answer the same retry its 400 uncounted. It changes the credential path's counting — B21h
+  concurrency-clock NIT 4 (text only), report §6 — the owner's call; the next task that changes the verify
+  (`app/modules/auth/otp.py`)
+- [ ] `verify_code` reads the database clock before its `FOR UPDATE NOWAIT` row lock, while the code request and
+  sign-up read it after their lock: harmless (the NOWAIT never waits), but move the read after the lock — B21h
+  concurrency-clock NIT 5 (no change), report §6 — the next task that changes the verify (`app/modules/auth/otp.py`)
 - [ ] `SupportDesk` (`app/modules/admin/support_router.py`) is shared by the support cases and the revoke, so
   widening one widens the other (`test_roles` would catch it); a 404 on the revoke logs nothing — B16d
   security-privacy NIT 10 — with V14's admin console and its audit review

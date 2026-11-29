@@ -24,24 +24,23 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 29 Nov 2026, main `6f05447` (contract 0.13.24, migration head 0020; next 0021). M1 left: B16b (the sender
+Updated 29 Nov 2026, main `cda591f` (contract 0.13.25, migration head 0020; next 0021). M1 left: B16b (the sender
 ID). M2: B26b (V14). M3: B22d, B25 (V14); B23b, B23c. Before paid production: B20e (top-ups), P5, KYC.
 
 - **In flight:** none
-- **Next:** [B21h](B21h/spec.md) part A — auth's verify and sign-up (scope 2: a code check, a same-key test each,
-  their 503s' wording) (S, ~1 h + gates; assumed). The leave waits on the perf on main, the top-up on D1 (phase 2).
-- **Then:** [B22d](B22d/spec.md) part 1 — Me's read fields and the consent-free patch (M; L as written, its `scope`
-  splits off the `users` migration and the `registrations` index with `AckTrue` (perf) and the two inbox types);
-  B21h's leave, after the perf on main.
-- **Alongside, own session:** none. B21h and B22d both bump the contract; B16b waits on the sender ID; B20e is
+- **Next:** [B22d](B22d/spec.md) part 1 — Me's fields and the consent-free patch (M, ~2 h + gates; assumed). The
+  stats need the `registrations` index first (scope 6): its `scope` decides if part 1 carries it (perf) or waits.
+- **Then:** [B21j](B21j/spec.md) — B21h's part B, the leave's 503 at once (S, ~1 h + gates + perf), after the perf
+  on main; [B22d](B22d/spec.md)'s next part — the `users` migration, the `registrations` index, `AckTrue` (perf).
+- **Alongside, own session:** none. B22d and B21j both bump the contract; B16b waits on the sender ID; B20e is
   held with phase 2.
-- **Your asks:** one quiet slot: `make gate DIFF=c6e974d..6f05447`, then `make perf AB=788b43c` (B21h's leave waits
-  on it); B21h's D1, or its top-up held with phase 2; rule 2, PRD; `endedAt`; join burst; KYC; `.env`.
-- **Owed before launch:** §3 — demo: gates B21d…B22b, perf B20b…B20d, full verify, rule 2/11, PRD, B27b's `make dev`;
+- **Your asks:** one quiet slot: `make gate DIFF=c6e974d..cda591f`, then `make perf AB=788b43c` (B21j's leave waits on
+  it); B21j's D1, or its top-up held with phase 2; verify's wrong-try recount; rule 2, PRD; `endedAt`; join burst; KYC; `.env`.
+- **Owed before launch:** §3 — demo: gates B21d…B21h, perf B20b…B20d, full verify, rule 2/11, PRD, B27b's `make dev`;
   staging: deploys, 0017, 0020, break count; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12, the
   `registrations` index (B22d).
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.24 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
-  0.13.22–0.13.24 told 29 Nov 2026); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.25 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
+  0.13.22–0.13.25 told 29 Nov 2026); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
 
 ## Parked
 
