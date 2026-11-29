@@ -14,14 +14,16 @@ is **B20e** (`docs/tasks/B20e/spec.md`, written here), held with phase 2's top-u
 - **The join** (`registrations/service.py`, `router.py`): `join(…, paid_play_allowed=)`, passed by the router from
   the settings on each request. False and a paid entry → 409 `FLAG_OFF` at the unlocked pre-check (right after the
   paid flag's check, so `FLAG_OFF` stays first and the drop lock is never touched) and again on the locked row's fee
-  (the decider). After the key's replay and `ALREADY_JOINED`; nothing written. A free entry goes through. The detail
-  is the flag's own ("paid entry is switched off", now `PAID_ENTRY_OFF`): the guard isn't something the app shows.
+  (the decider), and the spend site `_pay_entry` refuses too (its `paid_play_allowed` has no default). After the
+  key's replay and `ALREADY_JOINED`; nothing written. A free entry goes through. The detail is the flag's own ("paid
+  entry is switched off", now `PAID_ENTRY_OFF`): the guard isn't something the app shows.
 - **The bid** (`bids/service.py`, `router.py`): `BidCommand.paid_play_allowed`, from the router. False → `FLAG_OFF`
   at the flag pre-check, before any transaction (404 for a missing drop first), recorded under the key as a
-  flag-off bid's refusal is.
+  flag-off bid's refusal is; the spend site `_accept` re-checks it.
 - **Ops**: `paid_play.guard_refused` (WARNING; `route`, `drop_id` only) on each refusal by the guard while the paid
-  flag is on; `paid_play_refused` (WARNING) once at API start (`app/entrypoints/api.py`) when the process takes no
-  paid play. New runbook `docs/runbooks/paid-flags.md` (linked from the runbooks README).
+  flag is on; `paid_play.off_at_start` (WARNING; `surface`, `reason`) once at the start of a public or `all` API
+  process that takes no paid play (`app/entrypoints/api.py`). New runbook `docs/runbooks/paid-flags.md` (linked from
+  the runbooks README).
 - **Docs**: ADR-021's B20d amendment (the mechanism, why not the database, replays, `/config`, B20e); TDD §11.2;
   the bids, registrations and flags READMEs; `config.py`'s comment on the setting; `test_who_reads_safer_play`'s
   docstring.
@@ -39,17 +41,20 @@ is **B20e** (`docs/tasks/B20e/spec.md`, written here), held with phase 2's top-u
 | C5 | A free entry joins | `test_free_entry_join_goes_through`: passed |
 | C6 | Replays | `test_flags_on_then_a_restart_with_safer_play_off` (stored 201s, `ALREADY_JOINED`), `test_a_refused_bid_key_keeps_its_answer`: passed |
 | C7 | The locked fee decides | `test_the_locked_fee_decides`: passed. Mutation (the locked check removed): it fails |
-| C8 | No paid path in `app/` skips the guard | unit `test_every_paid_call_in_app_passes_the_guard`, `test_paid_readers_are_pinned`: passed |
-| C9 | Ops lines, nothing personal | `test_refusal_logs_route_and_drop_only[flag_on, flag_off]`; unit `test_a_process_warns_at_start_when_it_takes_no_paid_play` (4 cases): passed |
+| C8 | No paid path in `app/` skips the guard | unit `test_every_paid_call_in_app_passes_the_guard`, `test_every_spend_site_refuses_unless_allowed`, `test_paid_readers_are_pinned` (per function, by AST, after security MAJOR 1): passed. Planted paths (a new spend function; a `join(…, may_retry=None)`): each fails a test |
+| C9 | Ops lines, nothing personal | `test_refusal_logs_route_and_drop_only[flag_on, flag_off]`; unit `test_a_process_warns_at_start_when_it_takes_no_paid_play` (5 cases, the admin surface among them): passed |
 | C10 | Docs; B20e's spec | §1 |
 
 ## 3. Runs (at the owner's word, 27 Nov 2026: no `make gate`, `make perf` or `make verify`)
 
 All with `-o faulthandler_timeout=600`, output to a file. On AC power at the time; no other pytest running.
-- **`make check`** on the final code (`f3b0580`'s tree): ruff, ruff format, mypy (strict, changed files), import-linter
-  (6 contracts kept), **4,009 passed**, 1 skipped, 3 xfailed (143 s).
+- **`make check`** on `f3b0580`'s tree: ruff, ruff format, mypy (strict, changed files), import-linter (6 contracts
+  kept), **4,009 passed**, 1 skipped, 3 xfailed (143 s). After the review fixes (`0dfbc24`'s tree): **4,011
+  passed**, 1 skipped, 3 xfailed (75 s); again on the committed `0dfbc24`: **4,011 passed**, 1 skipped, 3 xfailed
+  (78 s).
 - **New slow file**: `tests/integration/test_paid_play_guard.py` **12 passed**, with `test_api_startup.py` (the API's
-  lifespan, which this task touches): 15 passed on the final code.
+  lifespan, which this task touches): 15 passed on `f3b0580`. After the fixes, with `test_join_api.py` and
+  `test_bids_api.py`: **101 passed** on `0dfbc24`'s tree.
 - **The changed services' own suites** (not changed files, run because the join and the bid changed):
   `test_join_api.py`, `test_bids_api.py`, `test_safer_play_off.py`, `test_flags_in_db.py`, `test_join_tick.py`:
   **170 passed**, on the code before the line-length rewrap (which changed comments and docstrings, and one line of
@@ -58,7 +63,8 @@ All with `-o faulthandler_timeout=600`, output to a file. On AC power at the tim
   `test_join_live.py` (the join service called directly, with the default): **22 passed** on the final code.
 - **Mutation checks** (reverted at once, never committed): `Settings.paid_play_allowed` forced to True → 6 of the 12
   integration tests fail (every refusal test; the pass-through, start-up and flag-off cases pass, as they should);
-  the join's locked-fee check removed → `test_the_locked_fee_decides` fails.
+  the join's locked-fee check removed → `test_the_locked_fee_decides` fails; after the fixes, a planted spend
+  function and a planted `join(…, may_retry=None)` each fail a structural test.
 - **`python -m tools.timing_scan`**: no entry for the new or changed tests (no new clock read or deadline).
 - No timing judged anywhere (B13): perf is owed (§5).
 
@@ -97,23 +103,33 @@ statement, transaction setting or clock change), contract-keeper (no contract ch
   - B20e's spec: its three gaps (the worker's setting if a paid webhook is parked, the start-up line's wording, the
     per-function structural test) are B20e scope 5–7.
   - `de5bfc9`: security MAJOR 1 and MINOR 2 hold.
-- **The fixes' re-read:** RE_READ_PLACEHOLDER
+- **The fixes' re-read:** security-privacy re-read `0dfbc24`: **MAJOR 1, MINOR 2 and MINOR 3 closed** (and its NIT 2),
+  nothing new above NIT. Three new NITs, left: A, the AST test can't see `spend` passed by value (`partial`,
+  `getattr`, a callback) or a `not paid_play_allowed` that doesn't raise (none of these happens by forgetting);
+  B, `_pay_entry`'s refusal logs `guard_refused` even with the flag off (its NIT 1 again, unreachable); C,
+  `_accept`'s re-check runs after the slot and deadline checks, so if it were ever reached `TOO_LATE` and the others
+  would answer before `FLAG_OFF` (unreachable: the pre-check answers first). Ledger-money's fixes (MINOR 1, NITs
+  2–4) weren't re-read by ledger-money; MINOR 1's fix is the one security re-read.
 - **No BLOCKER or MAJOR open.**
 
 ## 5. Gates not run, owed
 - **`make gate`** (at the owner's word): not run. The diff reaches the bid and join paths (`app/modules/bids`,
   `app/modules/registrations`) and `app/entrypoints/api.py`, so the gate's selection takes their slow tests.
 - **`make perf AB=main`** (required: the bid and join paths, the API's lifespan): not run. Per request the change is
-  one boolean read from the settings and one comparison on each path, plus a log call only on a refusal; no SQL,
-  statement, lock or round trip added or removed. The start-up line runs once.
+  one boolean read from the settings and two boolean checks on each path (the pre-check and the spend site), plus a
+  log call only on a refusal; no SQL, statement, lock or round trip added or removed (`test_bid_round_trips.py`
+  passed). The start-up line runs once.
 - No new clock read or deadline in the tests (drops made by the helpers), so no `perf` mark or `timed_in_verify` entry.
 
 ## 6. Deviations and follow-ups
 - **D8 — the services' default is `True`** (the lead asked for a required keyword with no default): a required
   keyword would change about 18 direct calls in 12 test files (the bid perf test and the join and bid concurrency
   suites among them). The structural tests (C8) hold the same line for `app/` code.
-- **The rewrap**: line-length fixes were made by a script and then checked by hand; three code lines it merged were
-  restored before any commit.
+- **The rewrap**: line-length fixes were made by a script and then checked by hand; the code lines it merged were
+  restored before any commit (`make check` and the integration runs above are on the restored code).
+- **The spend-site checks** (security MAJOR 1) go beyond the plan's §1.1: a third check on the join (`_pay_entry`)
+  and a second on the bid (`_accept`). Neither is reachable through today's routes; they make the money's own
+  call sites refuse.
 - Follow-ups (§7): B20e; the database backstop (ADR-021's B20d amendment, "Rejected for now") as optional hardening;
   the admin flag route's courtesy refusal, when that route is built.
 
@@ -137,12 +153,14 @@ contract-request line wasn't checked; no contract change here, so none is answer
   - [ ] **B20d** — reviews on `f3b0580`: ledger-money 0 BLOCKER, 0 MAJOR, 1 MINOR, 3 NIT; security-privacy 0, 1 MAJOR,
     2 MINOR, 2 NIT (each also re-reading B20c's `de5bfc9`, plan D7); concurrency-clock and contract-keeper not on the
     panel (plan §4: no lock, statement, transaction setting or clock change; no contract change).
-    - **Fix:** `<fix>`: security MAJOR 1 with ledger MINOR 1 (the spend sites refuse; the structural tests per function
-      by AST), MINOR 2–3, NIT 2; ledger NITs 2–4. RE_READ_ROW
-    - **Runs:** see B20d's report §3 (`make check` 4,0xx passed on `<fix>`; `test_paid_play_guard.py` and the join, bid
+    - **Fix:** `0dfbc24`: security MAJOR 1 with ledger MINOR 1 (the spend sites refuse; the structural tests per function
+      by AST), MINOR 2–3, NIT 2; ledger NITs 2–4. Security-privacy re-read `0dfbc24`: all closed; NITs A–C new,
+      left (unreachable or not by forgetting). Ledger-money didn't re-read its NITs' fixes (tests and docs only).
+    - **Runs:** see B20d's report §3 (`make check` 4,011 passed on `0dfbc24`; `test_paid_play_guard.py` and the join, bid
       and start-up suites passed; mutants and planted paths caught; `timing_scan`: no new clock read). No timing judged.
     - Merged `<merge>`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
-    - **Left:** security NIT 1 (the locked-fee refusal's log line with the flag off: unreachable today); the top-up
+    - **Left:** security NIT 1 / B (the guard's log line with the flag off on the locked fee or the spend site:
+      unreachable today), NITs A and C (the AST test's blind spots by value; `_accept`'s re-check order); the top-up
       half (B20e, §3); the database backstop (§4 B20e, optional); the admin flag route's refusal (§4 No task yet)
   ```
 - **§3, rewrite** "B20d before any production deploy with `PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` on" as:
