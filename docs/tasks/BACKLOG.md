@@ -154,7 +154,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   files 93 passed; 13 more slow files 199 of 201, both failures `test_migrations.py`'s list (9 passed on
   `a3d021d`); `make openapi` drift OK, `timing_scan` clean; merged `a0a77ab`; `make gate` and perf owed (§3).
   No BLOCKER or MAJOR open. Left: a key reused on `/me/consent` or `/me/preferences` during a live join
-  (pre-existing, done in B21e, `d6a4d4b`); `isAdult`'s `Literal[True]` (pre-existing, §4 B22d)
+  (pre-existing, done in B21e, `d6a4d4b`); `isAdult`'s `Literal[True]` (pre-existing, §4 B22e)
 - [ ] **B21g** — reviews on `8ada418` (launched before main `a0a77ab` was merged in as `60570b2` during them; that
   merge touches no file they reviewed): concurrency-clock 0 BLOCKER, 0 MAJOR, 1 MINOR, 5 NIT; security-privacy 0, 0,
   2 MINOR, 4 NIT; ledger-money and contract-keeper not on the panel (plan: no money path, no contract). Fixes
@@ -278,7 +278,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   2, 5; ledger-money 0, 0, 3, 6; concurrency-clock not on the panel (plan §7: no lock, no deadline, no clock read,
   no write; one REPEATABLE READ snapshot).
   - **Fix:** `92277f5`: contract MINOR 1–4, NITs 1–9; security MINOR-1 (the index into B22d's scope, a launch
-    blocker, §4 B22d), MINOR-2, NITs 1–5; ledger MINOR 1–3, NITs 1–6 (NIT 4 and NIT 6 in part). No reviewer
+    blocker, §4 B22e since B22d's split), MINOR-2, NITs 1–5; ledger MINOR 1–3, NITs 1–6 (NIT 4 and NIT 6 in part). No reviewer
     re-read the fixes.
   - **Runs:** see B22b's report §3 (`make check` 4,040 passed on `03f39ff`, 4,041 on `92277f5`, 1 skipped, 2
     xfailed; `test_my_drops_api.py` 19 then 20 passed, with the result and winner suites 99 on `92277f5`; the claims
@@ -287,10 +287,10 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - Merged `6f05447`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
   - **Left:** ledger MINOR 3 written in the lifecycle and registrations READMEs and B12c's spec, not in
     `lifecycle/service.py` / `registrations/repo.py` (perf paths); ledger NIT 4's two inline gross formulas in
-    `registrations/service.py` (§4 B22d); ledger NIT 6's `DropDetail.maxSpendSantim` minimum (a served shape, no
+    `registrations/service.py` (§4 B22e); ledger NIT 6's `DropDetail.maxSpendSantim` minimum (a served shape, no
     row); contract MINOR 2's optional Python `Literal` (no row); security's note that the consent-free opt-out stays
-    B22d scope 4 (no row); plan D4, `GET /drops/{dropId}/me` answering zeros for a refunded registration
-    (intended: `MyDropRow`'s description says why the two differ), no row
+    B22d scope 4 (no row; done in B22d part 1, `1cfb168`); plan D4, `GET /drops/{dropId}/me` answering zeros for
+    a refunded registration (intended: `MyDropRow`'s description says why the two differ), no row
 - [ ] **B21h** (part A) — reviews on `d478c02`: contract-keeper 0 BLOCKER, 0 MAJOR, 3 MINOR, 3 NIT; security-privacy
   0, 0, 2, 5; concurrency-clock 0, 0, 2, 5; ledger-money not on the panel (no money path: auth's verify and sign-up,
   tests and contract wording only; the top-up is part B, B21j).
@@ -303,6 +303,20 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - Merged `cda591f`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
   - **Left:** concurrency NIT 4's behaviour (a wrong verify try retried with the same key is counted again: the
     owner's, §4 No task yet); NIT 5, verify's clock read before its row lock (§4 No task yet); part B (§4 B21j)
+- [ ] **B22d** (part 1) — reviews on `816f5f4`: contract-keeper 0 BLOCKER, 0 MAJOR, 6 MINOR, 7 NIT;
+  security-privacy 0, 0, 1, 4; ledger-money and concurrency-clock not on the panel (plan §7: no money; no lock,
+  lock order or deadline change, `/me` stays one REPEATABLE READ snapshot).
+  - **Fix:** `02ad991`: contract MINOR 1–6 (Retires and deploy order; `verification`'s words; `pendingClaim`
+    waiting-on-you first; the route's own 403; not breaking; the full order) and NITs; security MINOR-1 (the
+    opt-out's rate-limit test), NITs 1–3. No reviewer re-read the fixes.
+  - **Runs:** see B22d's report §3 (`make check` 4,078 passed on `816f5f4`, 4,080 on `02ad991`, 1 skipped, 2
+    xfailed; the new and changed slow files 54 cases on `816f5f4` (53 on the first run, the rename's 10-day fake
+    fixed to a `timedelta`), 58 and 7 after the fixes; the reached suites 189 and 202 passed; bandit clean;
+    `timing_scan`: no new clock read; `make gate DRY=1`: 140 of 171 slow files, "perf: no perf path changed").
+    No timing judged.
+  - Merged `1cfb168`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
+  - **Left:** security NIT-4 (pre-existing: a suspended account's opted-in mask, §4 No task yet);
+    `pendingClaim`'s scan of `awards` by winner (§4 B22e)
 
 ## 2. Waiting on someone outside this repo
 
@@ -554,6 +568,31 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   screens' retry logic and their mocks' 503 against this. Admin: none. Request 020 answered further in part (these
   two routes): stays `accepted` until B21j. Deploy: any order, no migration. Told by /pm, 29 Nov 2026 — B21h
   report §1, CHANGELOG 0.13.25 — before the sign-in screens' retry on a 503 ships (assumed)
+- [ ] drop-frontend syncs contract 0.13.26 (B22d part 1, merged `1cfb168`, after B21h's 0.13.25). Not breaking: no
+  field or `ErrorCode` goes, no WS or golden change. **Mini-app:** `Me` gains four required fields:
+  `phoneMaskedOwn` (your own number, its first digit and last 3, `+251 9•• ••• 642`, O15, for Settings and Me; only
+  `GET /me` sends it, others still see the 2-digit mask, opt-in); `verification` (`SMS` for an account made by
+  phone, every production account in phase 1; `TELEBIRR_KYC` for one made by the telebirr login, and in dev/test
+  for the mock's and `make seed`'s accounts); `pendingClaim` (one prize whose claim hasn't ended, or null: the
+  oldest waiting on you, UNCLAIMED or UNREACHABLE, first, else the oldest waiting on DROP; `status` is
+  `Claim.status`, never DELIVERED or FORFEITED: show it by status, as the claim screen does; one claim only, My
+  drops' `claimStatus` shows each; an UNCLAIMED or UNREACHABLE one past its `claimDeadline` stays until the
+  every-minute job forfeits it; no personal claim field; `code` has `DropSummary.code`'s pattern);
+  `handleChangeableAt` (the last rename + 30 days while they run, else this answer's time: not in the future means
+  allowed now; the 409 `HANDLE_LOCKED_LIVE` of a LIVE or PAUSED drop isn't shown by it). `PATCH /me/preferences`
+  with only `showMaskedPhone`, `smsReminders`, `remindersEnabled` and/or `newDropAlerts`, each `false`, answers 200
+  without the current rules version (one already off passes too; the `/me/*` rate limit still applies); any other
+  patch is still 403 `CONSENT_REQUIRED`, nothing changed, with its own 403 description. **The order changed:**
+  after the session, an invalid body is 422 `VALIDATION` with or without the consent (it was 403 without it),
+  then 403, then 429: check Settings' error handling and the mock's order. **Not yet:** `Me.stats`,
+  `Me.onboarding`, `homeChecklistHidden`, `smsReminders`' default (B22e); the inbox's CLAIM_UPDATE and DEMO_CREDIT
+  (B22f): keep the mock's fields. **Mocks:** the four fields are required, so add them to the mock `Me`. Marks
+  table: the B22d rows for the four fields and the two pendings go; the other B22d rows read B22e (`stats`,
+  `onboarding`, `homeChecklistHidden` ×2, `Preferences`' pending) or B22f (the two `Notification.type` values).
+  **Retires:** tolerating a `Me` without the four fields; any client rule that kept the opt-outs behind the
+  consent screen. Admin: none. Requests answered: none. Deploy: the API first, or together (no migration).
+  Told by /pm, 29 Nov 2026 — B22d report §1, CHANGELOG 0.13.26 — before the Me tab, Settings' opt-outs or Home's
+  prize card read the server (assumed)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -829,7 +868,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
     also covers the rows from B21d's to B20d's).
   - **No perf row:** no perf path (the route sits in the users router; `api.py`, `app/modules/registrations` and
     `app/modules/lifecycle` code are unchanged, only two READMEs there). The read scans `registrations` by user
-    without a lock (plan D8; the index is §4 B22d). That this is harmless beside a running drop is reasoned, not
+    without a lock (plan D8; the index is §4 B22e). That this is harmless beside a running drop is reasoned, not
     measured.
   - **Ran instead:** see B22b's §1 row.
   - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B22b report §3, §5 — before the
@@ -844,6 +883,18 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   - **Ran instead:** see B21h's §1 row.
   - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B21h report §3, §5 — before the
     demo (assumed, as B22b's)
+- [ ] **B22d** part 1 (merged `1cfb168`): `make gate` owed at the owner's word (27 Nov 2026).
+  - **Selection:** `make gate DRY=1` on `02ad991`'s tree: 140 of 171 slow files, 2,275 of 2,787 slow tests. Wide
+    because most rigs call `/v1/me` (`app/modules/users/router.py` reaches them). "perf: no perf path changed";
+    no migration.
+  - **Gate command:** `make gate DIFF=1cfb168^1..1cfb168`, or the combined `make gate DIFF=c6e974d..1cfb168`
+    (which also covers the rows from B21d's to B21h's).
+  - **No perf row:** no perf path (users, claims, auth's deps and interface, `core/phone.py`, contracts; no
+    `api.py`, bids, registrations, lifecycle or live code). `pendingClaim` adds one unlocked read of `awards` by
+    winner to `GET /me` (no index: §4 B22e); harmless at launch size is assumed, not measured.
+  - **Ran instead:** see B22d's §1 row.
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B22d report §3, §5 — before
+    the demo (assumed, as B21h's)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -1028,30 +1079,37 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   give it a lock space of its own — B21e concurrency-clock NIT 9, security-privacy NIT 4 (the auth half, security
   NIT 6, done in B21h: no lock added) — B21j scope 3, with D1 (held with phase 2 if the top-up is)
 
-### B22d
+### B22e
 
 - [ ] **A launch blocker:** a `registrations (user_id, drop_id)` index. `GET /me/drops`
   (`app/modules/users/my_drops.py`) reads the caller's registrations by `user_id`, and `registrations` has only its
   `(drop_id, user_id)` key (Postgres 16: no skip scan), so every page is a sequential scan whose Finished cost grows
-  with all history (fine at demo and pilot size: assumed, not measured). B22d's `stats` and `onboarding.dropJoined`
+  with all history (fine at demo and pilot size: assumed, not measured). B22e's `stats` and `onboarding.dropJoined`
   would put the same lookup on `GET /me`, on every app open. A migration on a table the bid transaction uses (B13d:
-  every perf test, `make perf AB=main`); the plan says how it is built on a live table (a plain `CREATE INDEX` holds
-  off joins while it runs; `CONCURRENTLY` needs its own autocommit block) and shows `EXPLAIN (ANALYZE, BUFFERS)` of
-  both tabs and the stats read, before and after, on a launch-size table; if it slips past launch, an in-flight cap
-  on the route as `public_log_in_flight` — B22b plan D8, security-privacy MINOR-1, report §4 — B22d (scope 6),
-  before B22d's Me stats ship and before launch at the latest
+  every perf test, `make perf AB=main`); the plan says how it is built on a live table (a plain `CREATE INDEX`
+  holds off joins while it runs; `CONCURRENTLY` needs its own autocommit block) and shows `EXPLAIN (ANALYZE,
+  BUFFERS)` of both tabs and the stats read, before and after, on a launch-size table; if it slips past launch, an
+  in-flight cap on the route as `public_log_in_flight` — B22b plan D8, security-privacy MINOR-1, report §4; moved
+  from "### B22d" at B22d's split (B22d plan §2) — B22e (scope 1, 0021), before B22e's Me stats ship and before
+  launch at the latest
 - [ ] `registrations/service.py` `my_state` and `member_state` still write the gross formula inline
   (`entry + spent_santim`); use `core.fees.gross_spend` (B22b moved it there from `public_log`; My drops and
-  `DropResult` use it) — B22b ledger-money NIT 4 (in part), report §4 — B22d (it changes `app/modules/registrations`
-  for `AckTrue`, a perf task anyway)
+  `DropResult` use it) — B22b ledger-money NIT 4 (in part), report §4; moved from "### B22d" at B22d's split —
+  B22e scope 6 (it changes `app/modules/registrations` for `AckTrue`, a perf task anyway; B22g if split off)
 - [ ] `POST /me/consent`'s and `POST /auth/signup`'s `isAdult` are `Literal[True]` (`app/modules/users/schemas.py`,
   `app/modules/auth/schemas.py:69`), which takes `1` and `1.0` (they equal True in Python) where the contract says a
   wrong JSON type is 422. Move B20b's `AckTrue` (`app/modules/registrations/schemas.py:23`: a `StrictBool` that must
   be true, schema `const: true`) to `app/shared/schemas.py` and use it in all three and in place of B22a's
   `_StrictTrue` (`app/modules/notifications/schemas.py:33`, the read body's `all`), with a test per route for `1`,
   `1.0` and `"true"`; review: contract-keeper, security-privacy (the 18+ tick) — B20b's tests (pre-existing, left),
-  report §7; moved from "### B22b" at B22b's split (B22b plan §2) — B22d scope 7 (a perf task:
-  `registrations/schemas.py`), or the next task that changes either schema first
+  report §7; moved from "### B22b" at B22b's split (B22b plan §2) and from "### B22d" at B22d's split (B22d plan
+  §2) — B22e scope 6 (a perf task: `registrations/schemas.py`; B22g if split off), or the next task that changes
+  either schema first
+- [ ] `awards` has no index by `winner_user_id`: B22d's `pendingClaim` (`claims.interface.pending_claim`) scans it
+  by winner on every `GET /me` (one row per awarded drop: fine at launch size, assumed, not measured), and
+  `stats.wins` / `monthWins` would too. Weigh `awards (winner_user_id, closed_at)` in 0021; `awards` is written by
+  the engine's close (a perf path: the plan says whether the close stays neutral) — B22d plan D3, report §6, B22e
+  spec scope 1 — B22e (0021), before launch at the latest
 
 ### B23b
 
@@ -1250,6 +1308,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### No task yet
 
+- [ ] A SUSPENDED or CLOSED account can't withdraw `showMaskedPhone` (`current_user` answers 403 for it), and
+  `users.service.public_identities` / `bid_identity` have no status filter, so its opted-in 2-digit mask stays in
+  the public log, the winners list and live views. Either hide the mask for a non-ACTIVE account in
+  `public_identities` (and `bid_identity`), or let support turn it off — B22d security-privacy NIT-4 (pre-existing,
+  next to the contract's "withdrawing is never gated"), report §4 — the next task that changes `public_identities`,
+  before launch at the latest
 - [ ] B20a's join-burst guard fails: `tests/concurrency/test_bid_perf.py::test_bid_p99_under_a_join_burst`, on its
   first run (28 Nov `make perf AB=abbbabd`, load 3.6), put bids during a 300-join burst over 1 s at p99 2,636 ms
   against its 1,000 ms guard (every bid and join 201; joins p50 1,153 ms, bids before the burst p99 53 ms). Live
@@ -1339,7 +1403,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   security-privacy NIT 10 — with V14's admin console and its audit review
 - [ ] The rename reads every drop not ended, twice (`drops.interface.not_ended`): a read of the user's own
   registrations through the interfaces would scale better — B16e security-privacy N4, report §7 — if drops grow
-  (the next task that changes `app/modules/users/rename.py`)
+  (the next task that changes `app/modules/users/rename.py`) (B22e's `registrations (user_id, drop_id)` index serves
+  that read)
 - [ ] `tests/contract/test_b16e_responses_match_contract.py` checks no ms on the rename's two date fields (the
   integration test asserts exact `iso_ms` values), and C7 doesn't pin the rename's 503 — B16e contract-keeper NITs
   (left) — the next task that changes those tests
