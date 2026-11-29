@@ -90,7 +90,7 @@ async def test_user_lock_does_not_block_child_inserts(api: ApiRig, clean_db: DbU
         await engine.dispose()
 
 
-# ------------------------------------------------ contract #2 / concurrency #3: a raced key is 422
+# ------------------------------------------ contract #2 / concurrency #3: a raced key is 422 or 503 (B21e)
 async def test_same_key_raced_across_routes_is_422_or_503_not_500(api: ApiRig) -> None:
     """Never a 500. Since B21e both routes take the key first without waiting: the second is 503 while the
     first holds it, or 422 after it committed (the key answers for another request)."""

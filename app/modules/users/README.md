@@ -20,7 +20,7 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
 | `GET /me/notifications` | session | B22a, the inbox (`notifications.interface.page`): the caller's notices of the last 90 days, newest first, pages of 50, `unread=true`, `unreadCount`, in one REPEATABLE READ snapshot |
 | `POST /me/notifications/read` | consent | B22a: `{ids}` or `{all: true, upTo}` (`notifications.interface.mark_read`); the `/me/*` write limit, then `lock_key_nowait` → replay → mark → store the 204. No audit |
 
-Writes run in one tx: the Idempotency-Key's lock without waiting (`idempotency.lock_key_nowait`, B21e: a same-key request still running → 503 `INTERNAL` + `Retry-After` at once, nothing written) → lock the `users` row (`FOR NO KEY UPDATE`, so join/bid inserts that reference the user are never blocked) → Idempotency-Key replay → change → store the response → audit last. The key before the row: a live join holding the same key waits for it before the drop, never under it (B21e criterion 3).
+Writes run in one tx: the Idempotency-Key's lock without waiting (`idempotency.lock_key_nowait`, B21e: a same-key request still running → 503 `INTERNAL` + `Retry-After` at once, nothing written) → lock the `users` row (`FOR NO KEY UPDATE`, so join/bid inserts that reference the user are never blocked) → Idempotency-Key replay → change → store the response → audit last. The key before the row: a live join with the same key waits for it at its `lock_key`, before the drop, never under it (B21e criterion 3).
 
 **B06:** `bid_identity(conn, user_id) -> BidIdentity(handle, phone_mask)`: what other users see of a bidder.
 `phone_mask` (`+251 9•• ••• •NN`) only if `show_masked_phone` is on, else None; the MSISDN never leaves this

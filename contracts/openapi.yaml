@@ -73,7 +73,10 @@ info:
       at once, without waiting: nothing was changed or stored by the repeat, and the first one goes on. Retry after
       the delay with the same key: you get the first one's stored response, or a fresh evaluation if it failed.
       Bids differ: a same-key repeat gets the first one's decision (see that operation). The join keeps its own
-      rule (another join of yours to that drop, same key or not, answers 503 at once, 0.12.1). The sign-in
+      rule (another join of yours to that drop, same key or not, answers 503 at once, 0.12.1); a join whose key
+      another request of yours is still using (on another route, or a join to another drop) waits for it, about
+      2 s at most and before it touches the drop, then answers 422 `VALIDATION` (the key answers for that other
+      request) or, if that one still runs, 503 with `Retry-After`. The sign-in
       (`POST /auth/otp/verify`) and the sign-up (`POST /auth/signup`) say what a repeat gets there. Every other
       keyed route answers as above since 0.13.22 (its 503 says so), except two that, until B21h, may still make
       the repeat wait for the first one: the leave (`DELETE /drops/{dropId}/registrations`) and the top-up create

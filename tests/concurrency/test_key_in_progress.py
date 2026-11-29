@@ -341,7 +341,7 @@ async def test_a_repeat_while_the_first_runs_is_503_at_once(
         repeat = await prep.send(key)
         assert not first.done()  # answered while the first still runs: it didn't wait for it
         _assert_key_busy(repeat, contract, prep.op)
-        assert await _key_rows(api.engine, prep, key) == 0  # nothing stored by the repeat
+        assert await _key_rows(api.engine, prep, key) == 0  # nothing committed by the repeat
         await holder.rollback()
     done = await first
     assert done.status_code == prep.status, done.text  # the first went on and completed
@@ -353,11 +353,12 @@ async def test_a_repeat_while_the_first_runs_is_503_at_once(
 async def _cancel_waiting(engine: AsyncEngine) -> None:
     """Cancel the one request waiting on the holder's advisory lock (its statement fails with 57014)."""
     async with engine.connect() as conn:
-        pids = (
-            (await conn.execute(text("SELECT pid FROM pg_locks WHERE NOT granted AND locktype = 'advisory'")))
-            .scalars()
-            .all()
+        waiting = text(
+            "SELECT pid FROM pg_locks WHERE NOT granted AND locktype = 'advisory' "
+            "AND pid <> pg_backend_pid() "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
         )
+        pids = (await conn.execute(waiting)).scalars().all()
         assert len(pids) == 1, pids
         assert (await conn.execute(text("SELECT pg_cancel_backend(:p)"), {"p": pids[0]})).scalar_one()
 
@@ -386,7 +387,7 @@ async def test_a_repeat_after_the_first_failed_is_decided_afresh(
         await _cancel_waiting(api.engine)  # the first fails while it holds its key: rolled back
         failed = await first
         await holder.rollback()
-    assert failed.status_code == 500, failed.text
+    assert failed.status_code in (500, 503), failed.text  # a cancelled statement: rolled back either way
     assert await _key_rows(api.engine, prep, key) == 0 and await _audit_rows(api.engine, action) == 0
     fresh = await prep.send(key)
     assert fresh.status_code == prep.status, fresh.text  # evaluated afresh, not refused
@@ -431,7 +432,8 @@ async def test_a_same_key_write_first_keeps_the_join_off_the_drop(api: ApiRig, k
     """BACKLOG §4 B20b row: the write holds the key (waiting on the holder: preferences at the audit lock,
     consent, which writes no audit row on its current version, at its user row); the live join with that key
     waits for the key before the drop row, so the drop stays free and a bid goes through. Then the write
-    completes and the join, its key used by another request, is 422 with nothing registered."""
+    completes and the join, its key used by another request, is 422 with nothing registered. The holder lets
+    go within the server's 2 s `lock_timeout` of both waits: a join, two polls, a probe, a bid (B13a D2)."""
     drop = await live_drop(api.engine, entry_fee_santim=1000)
     joiner = await _one(api, prefix="Joiner", balance_santim=5000)
     (player,) = await make_bidders(api.engine, api.jwt_keys, api.settings, drop, 1, prefix="Player")

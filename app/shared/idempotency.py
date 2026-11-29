@@ -7,7 +7,8 @@ Usage inside one `tx()`:
    + `Retry-After: 1` at once, nothing written, and the first one goes on. Granted → held until the
    transaction ends, so a same-key retry finds the first one's stored response.
 2. `replay(conn, user_id, key, request_hash(...))`: the stored response, or None. The same key with a
-   different request raises 422 `VALIDATION`.
+   different request raises 422 `VALIDATION`. A route may lock its own row first (consent, preferences, limits
+   and the break do): under the key's lock the replay's answer is the same either way.
 3. Lock the rows the endpoint changes, do the work, then `store(...)` the response in the same transaction.
 
 Only successes are stored: a rejected request (4xx) is re-evaluated on retry, which is safe because it wrote

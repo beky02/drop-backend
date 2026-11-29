@@ -19,7 +19,10 @@ they could already answer; no golden file, no migration.
     notifications read, limits and the break had no 503 listed (the conventions' "any operation may return 503"
     covered it). `PUT /awards/{dropId}/photo-consent` (not built yet, B23c) gets `KeyBusy` too.
   - **Unchanged:** bids (a same-key repeat gets the first's decision, 0.13.20), the join (0.12.1), the sign-in and the
-    sign-up (each already answers a repeat while one runs with 503 at once, as its description says). Until B21h the
+    sign-up (each already answers a repeat while one runs with 503 at once, as its description says). The
+    conventions now also say what a join gets when another request of yours still uses its key (one on another
+    route, or a join to another drop): it waits, about 2 s at most and before it touches the drop, then answers 422
+    `VALIDATION` or 503 (as it always did; written down now). Until B21h the
     leave (`DELETE /drops/{dropId}/registrations`) and the top-up create may still make a repeat wait; the top-up's
     503 names B21h instead of B21e (D1, wording only).
   - **Sync 0.13.22.** In the generated marks table the root row's task becomes B21h (its change narrowed to the leave

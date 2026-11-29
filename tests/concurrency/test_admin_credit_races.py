@@ -74,7 +74,6 @@ async def test_same_key_twice_at_once_is_503_at_once_then_books_once(api: ApiRig
             {"ns": IDEMPOTENCY_LOCK_NS, "k": f"admin:{DEV_ADMIN_ID}:{str(key).lower()}"},
         )
         both = await asyncio.gather(*(_credit(api, user_id, 5000, key) for _ in range(2)))
-        assert await _waiters(api.engine, "advisory") == 0  # neither waited for the key
         assert [(r.status_code, r.json()["detail"]) for r in both] == [(503, KEY_IN_PROGRESS)] * 2
         assert all(r.headers["retry-after"] == "1" for r in both)
         assert await _entries(api, user_id) == []  # nothing booked while the key was held

@@ -23,7 +23,7 @@ from app.modules.lifecycle.interface import start_drop
 from app.modules.registrations import repo as registrations_repo
 from app.modules.registrations.service import entry_key
 from app.shared.db import create_engine, snapshot
-from app.shared.idempotency import IDEMPOTENCY_LOCK_NS
+from app.shared.idempotency import IDEMPOTENCY_LOCK_NS, KEY_IN_PROGRESS
 from tests._api import ApiRig, start_api
 from tests._db import DbUrls
 from tests._drops import move_status
@@ -575,18 +575,21 @@ async def test_join_not_blocked_by_user_limits_lock(rig: ApiRig, side: AsyncEngi
 
 # ------------------------------------------------------------------ admin idempotency
 async def test_admin_create_same_key_concurrent(rig: ApiRig, side: AsyncEngine) -> None:
-    """Five retries with one key are forced to queue on the key lock (concurrency review L5)."""
+    """Five retries with one key while it is held (concurrency review L5). Since B21e (`lock_key_nowait`) none
+    queues on the key: each answers 503 + `Retry-After` at once and creates nothing; once the holder lets go,
+    one creates the drop and the next four replay it."""
     body, key = await rig.drop_body(), uuid.uuid4()
+
+    async def create() -> Any:
+        return await rig.client.post("/v1/admin/drops", json=body, headers=rig.admin_headers("OPS", key))
+
     async with side.begin() as holder:
         await _hold_key(holder, "admin", DEV_ADMIN_ID, key)
-        tasks = [
-            asyncio.create_task(
-                rig.client.post("/v1/admin/drops", json=body, headers=rig.admin_headers("OPS", key))
-            )
-            for _ in range(5)
-        ]
-        await _wait_for_lock_waiters(side, 5)
-    results = await asyncio.gather(*tasks)
+        held = await asyncio.gather(*(create() for _ in range(5)))
+        assert [(r.status_code, r.json()["detail"]) for r in held] == [(503, KEY_IN_PROGRESS)] * 5
+        assert all(r.headers["retry-after"] == "1" for r in held)
+        assert await _count(rig.engine, "SELECT count(*) FROM drops") == 0
+    results = [await create() for _ in range(5)]
     assert [r.status_code for r in results] == [201] * 5
     assert len({r.json()["id"] for r in results}) == 1
     assert await _count(rig.engine, "SELECT count(*) FROM drops") == 1
