@@ -233,7 +233,7 @@
         "dailyLimitSantim": { "type": "integer" },
         "monthSpentSantim": { "type": "integer" },
         "monthlyLimitSantim": { "type": "integer" },
-        "breakUntil": { "type": ["string", "null"], "format": "date-time" }
+        "breakUntil": { "type": ["string", "null"], "format": "date-time", "description": "A break or self-exclusion still running, as GET /me breakUntil. While safer play is off one doesn't stop a bid, so the bidder's own you after a bid can carry it too (B20c)" }
       }
     },
     "lobbyFields": {

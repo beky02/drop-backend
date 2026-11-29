@@ -135,6 +135,27 @@ def test_who_reads_safer_play() -> None:
     ]
 
 
+def test_nothing_turns_safer_play_off_by_hand() -> None:
+    """B20c plan D4/D5 (security-privacy m2): below the routers `safer_play` is only passed on, never set to
+    False in code, and only the join, bid, wallet and limits modules take it; the top-up keeps the default."""
+    passing = sorted(
+        str(path.relative_to(ROOT))
+        for path in (ROOT / "app").rglob("*.py")
+        if "safer_play=" in path.read_text(encoding="utf-8")
+    )
+    assert passing == [
+        "app/modules/bids/router.py",
+        "app/modules/bids/service.py",
+        "app/modules/limits/service.py",
+        "app/modules/registrations/router.py",
+        "app/modules/registrations/service.py",
+        "app/modules/wallet/service.py",
+    ]
+    for path in (ROOT / "app").rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        assert "safer_play=False" not in source and "safer_play = False" not in source, path
+
+
 def test_the_body_is_canonical_json_with_a_strong_etag() -> None:
     body = config_body(_settings(), topup=False, paid_bidding=False)
     content = encode(body)

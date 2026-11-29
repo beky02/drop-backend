@@ -94,8 +94,8 @@ async def charge_counters(
     One statement locks (creating if missing) both rows and adds the charge; `core.limits.limit_check` then
     judges the counters **before** it. On a breach the charge is given back (same transaction, same locks)
     before the error is raised, so nothing is charged even if the caller catches it and commits (rows the
-    charge created stay, at 0). `safer_play` False (B20c): the same charge and the same snapshot, no verdict:
-    the spend is counted and never refused.
+    charge created stay, at 0). `safer_play` False (B20c): the same charge, check and snapshot, but the
+    verdict refuses nothing: the spend is counted and never refused.
     """
     value = require_int(amount, "amount")
     if value <= 0:
@@ -106,12 +106,14 @@ async def charge_counters(
     day, month = addis_day_key(now), addis_month_key(now)
     after = await repo.charge(conn, user_id, day, month, value)
     today, this_month = Santim(after[day] - value), Santim(after[month] - value)
-    verdict = (
-        limit_check(limits.daily_limit_santim, today, limits.monthly_limit_santim, this_month, Santim(value))
-        if safer_play
-        else "OK"  # B20c: counted, not judged
+    # judged either way (its input checks still run: a negative counter raises), refused only while safer
+    # play is on (B20c: off, counted and never refused)
+    verdict = limit_check(
+        limits.daily_limit_santim, today, limits.monthly_limit_santim, this_month, Santim(value)
     )
-    if verdict != "OK":  # give it back first: a caller that catches this and commits is never charged
+    if (
+        safer_play and verdict != "OK"
+    ):  # give it back first: a caller that catches this and commits isn't charged
         await repo.uncharge(conn, user_id, day, month, value)
         raise ProblemError(ErrorCode(verdict), 409)
     return SpendSnapshot(

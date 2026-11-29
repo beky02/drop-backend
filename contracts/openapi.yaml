@@ -917,8 +917,8 @@ paths:
         lasts, join, bid and a new top-up return 409 `ON_BREAK` with `breakUntil`, and a replayed top-up hands
         out no payment sheet. **Safer play off (phase 1, B20c):** while the server's safer-play setting is off, this
         answers 409 `FLAG_OFF` and no break or self-exclusion can start (an exclusion set by DROP operations,
-        `excludedUntil`, still applies). A break taken while it was on then no longer stops a join or a bid (no
-        `ON_BREAK`); a new top-up still answers `ON_BREAK` until it ends.
+        `excludedUntil`, still applies). A break or self-exclusion taken while it was on then no longer stops a join
+        or a bid (no `ON_BREAK`, ADR-021 §6); a new top-up still answers `ON_BREAK` until it ends.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -1405,8 +1405,9 @@ paths:
             decided) | ALREADY_LEADING | NOT_REGISTERED (not registered in the drop, or the registration was
             refunded) | NO_BIDS_LEFT (all `maxBids` bids used: the ladder's length) | FEE_CHANGED (expectedBidNumber isn't the next bid number: the UI showed a stale fee;
             refresh `GET /drops/{dropId}/me`) | EXCLUDED | ON_BREAK (with breakUntil) | INSUFFICIENT_FUNDS (with
-            shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY. FLAG_OFF (paid bidding is switched
-            off, whatever `useFreeToken` says) is checked before all of these and again when the fee is paid; while a flag is off it may answer even for a drop that doesn't exist. A retry with the
+            shortfallSantim) | LIMIT_REACHED_DAILY | LIMIT_REACHED_MONTHLY. While safer play is off, ON_BREAK and
+            LIMIT_REACHED_* are never decided (EXCLUDED is; a decision stored before still replays).
+            FLAG_OFF (paid bidding is switched off, whatever `useFreeToken` says) is checked before all of these and again when the fee is paid; while a flag is off it may answer even for a drop that doesn't exist. A retry with the
             same Idempotency-Key returns this stored response again.
           content:
             application/problem+json:
@@ -2906,7 +2907,8 @@ paths:
         - `responsible_play`: `daily_limit_refused_users` and `monthly_limit_refused_users` (distinct users with a bid
           refused by that limit), and `daily_limit_refused_users_bp` and `monthly_limit_refused_users_bp`, their
           share of the users who tried to bid (accepted or refused); `breaks_started.24h`, `.7d`, `.30d` and
-          `self_exclusions_started` (6 months); `top1pct.users` and `top1pct.share_bp`, `top5pct.users` and
+          `self_exclusions_started` (6 months) (all 0 while safer play is off: nothing is refused or started);
+          `top1pct.users` and `top1pct.share_bp`, `top5pct.users` and
           `top5pct.share_bp`: the top ceil(n × p) spenders by net fees and their share of `spenders_net_santim`
           (PRD §7.2). That total leaves out users whose net is 0 or below (a refund this month of an earlier
           month's fee), so it can exceed `fees.net_santim`.
@@ -3417,8 +3419,12 @@ components:
       properties:
         dailyLimitSantim: { type: integer }
         monthlyLimitSantim: { type: integer }
-        todaySpentSantim: { type: integer }
-        monthSpentSantim: { type: integer }
+        todaySpentSantim:
+          type: integer
+          description: May be above dailyLimitSantim while safer play is off (counted, not limited, B20c)
+        monthSpentSantim:
+          type: integer
+          description: May be above monthlyLimitSantim while safer play is off (counted, not limited, B20c)
         pendingDailyLimitSantim: { type: [integer, "null"] }
         pendingMonthlyLimitSantim: { type: [integer, "null"] }
         pendingEffectiveAt: { type: [string, "null"], format: date-time }
@@ -3862,7 +3868,9 @@ components:
           type: integer
           deprecated: true
           description: "Deprecated (0.13.0, paid bids only): always 0 (0.13.2)"
-        todaySpentSantim: { type: integer }
+        todaySpentSantim:
+          type: integer
+          description: May be above dailyLimitSantim while safer play is off (counted, not limited, B20c)
         dailyLimitSantim: { type: integer }
         waitingTopupSantim:
           type: integer
@@ -4297,7 +4305,9 @@ components:
             saferPlay:
               type: boolean
               description: >-
-                false in phase 1: no limits, breaks, self-exclusion or reality check (their screens are hidden)
+                false in phase 1: no limits, breaks, self-exclusion or reality check (their screens are hidden).
+                While false, `PUT /me/limits` and `POST /me/break` answer 409 FLAG_OFF, and joins and bids never
+                answer ON_BREAK or LIMIT_REACHED_* (a new top-up still answers ON_BREAK for a break taken before)
         money:
           type: object
           required: [demo]

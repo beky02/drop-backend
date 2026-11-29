@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 import pytest
+import structlog
 from sqlalchemy import text
 
 from app.core.fees import DEFAULT_LADDER_SANTIM
@@ -36,6 +37,8 @@ pytestmark = pytest.mark.slow
 
 FEE = 1_000  # ETB 10, the entry fee
 LOW = 100  # ETB 1: a daily limit any fee here goes over
+FUNDS = 50_000  # make_bidders' balance
+GIVE_BACK_WARNINGS = {"limits.give_back_clipped", "limits.give_back_missing_counter"}
 BOTH = pytest.mark.parametrize("rig", [False, True], indirect=True, ids=["safer_off", "safer_on"])
 
 
@@ -110,6 +113,23 @@ def _code(resp: httpx.Response) -> tuple[int, str]:
     return resp.status_code, resp.json().get("code", "")
 
 
+async def _money(rig: ApiRig, user: uuid.UUID) -> tuple[int, list[tuple[str, int]]]:
+    """The balance and the user's spend debits (type, amount) in order (the ledger behind the counters)."""
+    async with snapshot(rig.engine) as conn:
+        balance = await conn.scalar(
+            text("SELECT balance_santim FROM wallets WHERE user_id = :u"), {"u": user}
+        )
+        rows = await conn.execute(
+            text(
+                "SELECT type, amount_santim FROM ledger_entries WHERE user_id = :u "
+                "AND type IN ('ENTRY_FEE_DEBIT', 'BID_DEBIT') ORDER BY created_at, id"
+            ),
+            {"u": user},
+        )
+        debits = [(str(t), int(a)) for t, a in rows]
+    return int(balance or 0), debits
+
+
 # ---------------------------------------------------------------- criterion 1: the join
 @BOTH
 async def test_join_on_a_break_registers_and_counts(rig: ApiRig, clean_db: DbUrls) -> None:
@@ -125,6 +145,7 @@ async def test_join_on_a_break_registers_and_counts(rig: ApiRig, clean_db: DbUrl
         assert resp.status_code == 201, resp.text
         assert await _registered(rig, drop, who.user_id)
         assert await _counters(rig, who.user_id) == (FEE, FEE)  # counted while off
+        assert await _money(rig, who.user_id) == (FUNDS - FEE, [("ENTRY_FEE_DEBIT", -FEE)])
 
 
 @BOTH
@@ -132,14 +153,19 @@ async def test_join_over_the_limit_registers_and_counts(rig: ApiRig) -> None:
     drop = await live_drop(rig.engine, entry_fee_santim=FEE)
     who = await _player(rig)
     await _low_limit(rig, who.user_id)
-    resp = await _join(rig, who, drop)
+    key = uuid.uuid4()
+    resp = await _join(rig, who, drop, key)
     if _on(rig):
         assert _code(resp) == (409, "LIMIT_REACHED_DAILY")
         assert await _counters(rig, who.user_id) == (0, 0)  # the charge given back
-    else:
-        assert resp.status_code == 201, resp.text
-        assert resp.json()["entryFeeSantim"] == FEE
-        assert await _counters(rig, who.user_id) == (FEE, FEE)
+        assert await _money(rig, who.user_id) == (FUNDS, [])
+        return
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["balanceAfterSantim"] == FUNDS - FEE
+    again = await _join(rig, who, drop, key)  # a same-key replay: the stored 201, nothing booked again
+    assert (again.status_code, again.json()) == (201, resp.json())
+    assert await _counters(rig, who.user_id) == (FEE, FEE)
+    assert await _money(rig, who.user_id) == (FUNDS - FEE, [("ENTRY_FEE_DEBIT", -FEE)])
 
 
 # ---------------------------------------------------------------- criterion 2: the bid
@@ -156,6 +182,7 @@ async def test_bid_on_a_break_is_accepted_and_counts(rig: ApiRig, clean_db: DbUr
         return
     assert resp.status_code == 201, resp.text
     assert await _counters(rig, who.user_id) == (fee, fee)
+    assert await _money(rig, who.user_id) == (FUNDS - fee, [("BID_DEBIT", -fee)])
     you = await _last_you(rig, who.user_id)  # the bidder's own `you` (plan D8): the break still running
     me = (await rig.client.get("/v1/me", headers={"Authorization": f"Bearer {who.token}"})).json()
     assert you["type"] == "you" and you["isLeader"] is True
@@ -170,14 +197,31 @@ async def test_bid_over_the_limit_is_accepted_and_counts(rig: ApiRig) -> None:
     await _low_limit(rig, who.user_id)
     fee = DEFAULT_LADDER_SANTIM[0]
     assert fee > LOW  # the first fee alone goes over the daily limit
-    resp = await post_bid(rig.client, who, drop, 1)
+    key = uuid.uuid4()
+    resp = await post_bid(rig.client, who, drop, 1, key=key)
     if _on(rig):
         assert _code(resp) == (409, "LIMIT_REACHED_DAILY")
         assert await _counters(rig, who.user_id) == (0, 0)
-    else:
-        assert resp.status_code == 201, resp.text
-        assert await _counters(rig, who.user_id) == (fee, fee)
-        assert (await _last_you(rig, who.user_id))["dailyLimitSantim"] == LOW  # shown as stored
+        assert await _money(rig, who.user_id) == (FUNDS, [])
+        return
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["balanceAfterSantim"] == FUNDS - fee
+    again = await post_bid(rig.client, who, drop, 1, key=key)  # the key's first decision is final
+    assert (again.status_code, again.json()) == (201, resp.json())
+    assert await _counters(rig, who.user_id) == (fee, fee)
+    assert await _money(rig, who.user_id) == (FUNDS - fee, [("BID_DEBIT", -fee)])
+    you = await _last_you(rig, who.user_id)
+    assert you["dailyLimitSantim"] == LOW and you["todaySpentSantim"] == fee  # over it, shown as stored
+
+
+@BOTH
+async def test_insufficient_funds_still_answers_while_off(rig: ApiRig) -> None:
+    """Only the limits and the break stop checking: a join the balance can't pay is refused either way."""
+    drop = await live_drop(rig.engine, entry_fee_santim=FEE)
+    [poor] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1, balance_santim=FEE - 1)
+    resp = await _join(rig, poor, drop)
+    assert _code(resp) == (409, "INSUFFICIENT_FUNDS") and resp.json()["shortfallSantim"] == 1
+    assert await _counters(rig, poor.user_id) == (0, 0)
 
 
 # ---------------------------------------------------------------- criterion 3: EXCLUDED stays
@@ -234,9 +278,9 @@ async def test_settings_routes_answer_flag_off_and_write_nothing(
 ) -> None:
     who = await _player(rig)
     resp = await rig.client.request(method, path, json=body, headers=who.headers())
-    if _on(rig):
+    if _on(rig):  # the same queries find what an accepted request writes
         assert resp.status_code == 200, resp.text
-        assert (await _written(rig, who.user_id))["keys"] == 1
+        assert await _written(rig, who.user_id) == {"user_limits": 1, "keys": 1, "audit": 1}
         return
     assert _code(resp) == (409, "FLAG_OFF")
     assert resp.headers["content-type"].startswith("application/problem+json")
@@ -255,6 +299,7 @@ async def test_a_response_stored_while_on_replays_while_off(
         first = await on.client.request(method, path, json=body, headers=who.headers(key))
         assert first.status_code == 200, first.text
         before = await _written(on, who.user_id)
+        assert before == {"user_limits": 1, "keys": 1, "audit": 1}
     async with claims_rig(clean_db, telebirr_keys, redis_url, safer_play_enabled=False) as off:
         again = await off.client.request(method, path, json=body, headers=who.headers(key))
         assert (again.status_code, again.json()) == (200, first.json())
@@ -262,6 +307,9 @@ async def test_a_response_stored_while_on_replays_while_off(
             409,
             "FLAG_OFF",
         )
+        other = {"dailyLimitSantim": 150} if "limits" in path else {"duration": "7d"}
+        reused = await off.client.request(method, path, json=other, headers=who.headers(key))
+        assert _code(reused) == (422, "VALIDATION")  # the replay check answers before the 409, as when on
         assert await _written(off, who.user_id) == before
 
 
@@ -276,12 +324,43 @@ async def test_counters_count_over_the_limit_and_give_back_while_off(rig: ApiRig
         spent = await charge_counters(conn, who.user_id, Santim(FEE), now, limits=tight, safer_play=False)
         again = await charge_counters(conn, who.user_id, Santim(FEE), now, limits=tight, safer_play=False)
     assert (spent.today_spent_santim, spent.month_spent_santim) == (FEE, FEE)
-    assert (again.today_spent_santim, again.daily_limit_santim) == (
-        2 * FEE,
-        LOW,
-    )  # the limit is still reported
+    assert (again.today_spent_santim, again.daily_limit_santim) == (2 * FEE, LOW)  # the limit still reported
     assert await _counters(rig, who.user_id) == (2 * FEE, 2 * FEE)
-    async with tx(rig.engine) as conn:
-        await give_back_counters(conn, who.user_id, Santim(FEE), now)
-        await give_back_counters(conn, who.user_id, Santim(FEE), now)
+    with structlog.testing.capture_logs() as logs:
+        async with tx(rig.engine) as conn:
+            await give_back_counters(conn, who.user_id, Santim(FEE), now)
+        assert await _counters(rig, who.user_id) == (FEE, FEE)  # each refund takes back its own charge
+        async with tx(rig.engine) as conn:
+            await give_back_counters(conn, who.user_id, Santim(FEE), now)
     assert await _counters(rig, who.user_id) == (0, 0)
+    assert not GIVE_BACK_WARNINGS & {e["event"] for e in logs}  # no clip, no missing row
+
+
+async def test_a_cancel_gives_everything_back_while_off(rig: ApiRig) -> None:
+    """The real refund path (two admins cancel, `wallet.refund_spend`) after an entry fee and a bid that both
+    went over the limit while off: every debit refunded exactly, the balance whole, the counters back to 0."""
+    drop = await live_drop(rig.engine, entry_fee_santim=FEE)
+    who = await _player(rig)
+    await _low_limit(rig, who.user_id)
+    assert (await _join(rig, who, drop)).status_code == 201
+    bid = await post_bid(rig.client, who, drop, 1)
+    assert bid.status_code == 201, bid.text
+    fee = DEFAULT_LADDER_SANTIM[0]
+    assert await _counters(rig, who.user_id) == (FEE + fee, FEE + fee)
+    with structlog.testing.capture_logs() as logs:
+        done = await rig.two_admins(drop, "cancel", reason="the supplier could not deliver")
+    assert done["status"] == "CANCELLED"
+    async with snapshot(rig.engine) as conn:
+        unmatched = await conn.scalar(
+            text(
+                "SELECT count(*) FROM ledger_entries o LEFT JOIN ledger_entries r "
+                "ON r.reverses_entry_id = o.id AND r.user_id = o.user_id "
+                "AND r.amount_santim = -o.amount_santim "
+                "WHERE o.user_id = :u AND o.type IN ('ENTRY_FEE_DEBIT', 'BID_DEBIT') AND r.id IS NULL"
+            ),
+            {"u": who.user_id},
+        )
+    assert unmatched == 0  # each debit has its exact refund
+    assert (await _money(rig, who.user_id))[0] == FUNDS
+    assert await _counters(rig, who.user_id) == (0, 0)
+    assert not GIVE_BACK_WARNINGS & {e["event"] for e in logs}

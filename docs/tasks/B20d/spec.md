@@ -17,18 +17,30 @@ whichever changed first. Staging and dev don't: the demo runs on staging with th
 
 ## Scope
 1. **The property, production only** (ADR-021 §4). "Production" fails closed: a deployment not known to be dev,
-   test or staging counts as production (as for `TEST_CREDIT`, migration 0001). In production, with the setting
-   off in the process that serves the request:
+   test or staging counts as production (as for `TEST_CREDIT`, migration 0001). **Which source says so**
+   (B20c security-privacy m3): production unless the `deployment` row (0001) says dev, test or staging; where the
+   process's `Settings.drop_env` is read too (it defaults to `"dev"`, so a process started without `DROP_ENV`
+   would count as dev), production wins whenever either says production or the two disagree. In production, with
+   the setting off in the process that serves the request:
    - a paid join (entry fee > 0), any bid and a new top-up answer 409 `FLAG_OFF` and move nothing;
+   - **a top-up order made while it was on** (then a restart with it off): a replay of its sheet (R9) is never
+     "allowed now" (`telebirrPayload` null), so no new payment starts; **but a webhook for an order telebirr has
+     already paid is never refused** (there are no returns, ADR-016: refusing it strands the money): credit it, or
+     park it as not credited the way BALANCE_CAP does, and say which (B20c security-privacy m5);
+   - **replays:** say where the guard sits against the join's and the bid's replays (a stored 201 moves nothing
+     and should still replay; a bid's stored decision is final);
    - it holds **in both orders**: the setting off at the start and a paid flag switched on later by the migrator
      (`make flags-on` or the two-admin flag route), and the paid flags on and a restart with the setting off. **A
      check at startup alone or at the flag switch alone doesn't hold it** (ADR-021 §4).
    - A free-entry join still goes through (it moves no money and can't be bid on: every bid is paid, O36).
 2. **The mechanism is the plan's** (BACKLOG §4 B20d's row). Candidates to weigh, not chosen here:
    - **(a) In the database** (as ADR-009's flags and 0001's `TEST_CREDIT` guard): the process tells the database
-     its setting per transaction (a `SET LOCAL` the paid paths send, or a session setting at connect), and 0002's
-     triggers refuse a `BID_DEBIT`, an `ENTRY_FEE_DEBIT` and a new top-up order in production while it says off,
-     failing closed when it says nothing. Migration **0021** (a new migration on tables the bid transaction uses: the
+     its setting **per transaction** (a `SET LOCAL` the paid paths send; a missing value means off), and 0002's
+     triggers refuse a `BID_DEBIT`, an `ENTRY_FEE_DEBIT` and a new top-up order in production while it says off.
+     **Not a session setting at connect** (B20c security-privacy m4): behind a transaction-mode pooler (ADR-012,
+     `docs/runbooks/engine-failover.md`) one process's session setting can serve another's transaction, and 0001
+     rejected a GUC for `TEST_CREDIT` because any session can `SET` one. The value is only the process's own
+     claim: it catches a path that forgets, not a compromised app role. Migration **0021** (a new migration on tables the bid transaction uses: the
      gate runs every perf test, B13d). The trigger already runs on every paid insert, so the read is cheap; a
      missing `SET LOCAL` must refuse, not pass.
    - **(b) In the process**: the paid paths' flag checks (`flags.is_enabled` / `is_enabled_cached`, the bid's
@@ -49,7 +61,10 @@ whichever changed first. Staging and dev don't: the demo runs on staging with th
   no ledger row, counter, registration, bid or order, in both orders of scope 1.
 - Production, setting on: unchanged.
 - Staging and dev, setting off, paid flags on: paid joins and bids work (the demo).
-- An unknown or unset deployment counts as production.
+- An unknown or unset deployment counts as production: the `deployment` row unset or unknown, and a process
+  whose `DROP_ENV` disagrees with the row (scope 1).
+- A top-up order paid at telebirr before or during the switch is credited or parked, never lost; a replayed sheet
+  starts no payment while the guard holds.
 - `make gate` (with every perf test if 0021 touches a bid-transaction table) and `make perf AB=main`.
 
 ## Gates

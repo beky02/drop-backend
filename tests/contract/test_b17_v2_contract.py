@@ -494,6 +494,7 @@ def test_no_b20c_mark_left(contract_full: Doc) -> None:
         assert PENDING not in _find(contract_full, op)
     for op in (_op("/me/limits", "put"), _op("/me/break", "post")):
         assert "FLAG_OFF" in _find(contract_full, (*op, "responses", "409"))["description"]
+        assert "Until B20c" not in _find(contract_full, op)["description"]
 
 
 def test_no_b21a_mark_left(contract_full: Doc) -> None:

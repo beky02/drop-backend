@@ -28,7 +28,7 @@ Import `app.modules.limits.interface` only.
     - Audited.
   - `POST /me/break {24h|7d|30d|6m}` → `take_break`. `break_until = max(current, now + duration)`, where `6m` = 6 calendar months in Addis time (plan D6). Audited.
   - `limits_view(conn, user_id, now)`: what `/me` and `PUT` return. Live limits (a matured raise folded in, not written), the pending raise, today's and this month's spend, and `breakUntil` / `excludedUntil` while in the future.
-  - `assert_can_play(conn, user_id, now)`: **the B05 join hook**. 409 `EXCLUDED` (checked first), then 409 `ON_BREAK` with `breakUntil`. Bids use `read_for_bid` + `check_play` (the same rule).
+  - `assert_can_play(conn, user_id, now, *, safer_play=True)`: **the B05 join hook**. 409 `EXCLUDED` (checked first), then 409 `ON_BREAK` with `breakUntil`. Bids use `read_for_bid` + `check_play` (the same rule).
   - `restricted_user_ids(conn, ids, now)`: who is on a break or excluded, whatever the safer-play setting says
     (B20c plan D2, the owner): the free-token grant, B10 marketing, and since B22c the T−15 reminder (queued and
     sent), DROP_STARTING and OUTBID.

@@ -4,15 +4,21 @@
 Patch bump (after B21e's 0.13.22). B20c, part 1 of its split (29 Nov 2026, the owner's standing approval; part 2,
 the production guard, is B20d): **safer play off** does what 0.13.0 announced (O20, ADR-021 §3). Its six marks go:
 the `x-implemented: false` 409s of `PUT /me/limits` and `POST /me/break`, and the `x-pending` B20c entries on those
-two, the join and the bid. No field, `ErrorCode` or WS change; no golden file, no migration.
+two, the join and the bid. No field, `ErrorCode` or shape change (descriptions only, WS included); no golden file,
+no migration.
 - **Frontend (mini-app):**
   - **While `GET /config` `flags.saferPlay` is false** (phase 1, everywhere today): `PUT /me/limits` and
     `POST /me/break` answer **409 `FLAG_OFF`** and change nothing (a response stored with that key while it was on
-    replays instead). A join and a bid never answer `ON_BREAK`, `LIMIT_REACHED_DAILY` or `LIMIT_REACHED_MONTHLY`;
-    `EXCLUDED` (set by DROP operations) still answers. Spend is still counted, so `Me.limits`' spend fields and the
-    `you` limit fields keep moving (don't show them while it is off, as before). A break taken while it was on no
-    longer stops a join or a bid; a new top-up still answers `ON_BREAK` until it ends (`Me.breakUntil` says so).
-    Nothing to build: the screens are hidden behind `flags.saferPlay` already (V11 waits for P5).
+    replays instead). A join and a bid never answer `ON_BREAK`, `LIMIT_REACHED_DAILY` or `LIMIT_REACHED_MONTHLY`
+    (a bid's decision stored before still replays: its first decision is final); `EXCLUDED` (set by DROP
+    operations) still answers. Spend is still counted, so `Me.limits`' and `Wallet`'s spend fields and the `you`
+    limit fields keep moving and **may be above the limit** (don't show them while it is off, as before; clamp a
+    meter if you do). A break or self-exclusion taken while it was on no longer stops a join or a bid (ADR-021 §6),
+    and the bidder's own `you` after a bid can then carry its `breakUntil` (it was always null there); a new
+    top-up still answers `ON_BREAK` until it ends (`Me.breakUntil` says so).
+    Nothing to build in the app: the screens are hidden behind `flags.saferPlay` already (V11 waits for P5).
+    **Mocks:** `PUT /me/limits` and `POST /me/break` answer 409 `FLAG_OFF` while `flags.saferPlay` is false (the
+    join's mock already follows it).
   - **Wording:** "Until B20c it is always on" leaves both routes' descriptions; their 409s say nothing is changed or
     stored and that a stored response replays first.
   - **Sync 0.13.23.** In the generated marks table the B20c rows go (the two 409s and the four pendings).

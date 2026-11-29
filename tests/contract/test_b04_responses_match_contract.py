@@ -20,8 +20,11 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
-from tests._api import CONSENT_VERSION, MSISDN, ApiRig
+from tests._api import CONSENT_VERSION, MSISDN, ApiRig, start_api, stop_api
+from tests._db import DbUrls
+from tests._keys import KeySet
 
 pytestmark = pytest.mark.slow
 MS_UTC = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
@@ -255,3 +258,28 @@ async def test_idempotency_key_pattern_matches_contract(
     headers = api.bearer(session) | {"Idempotency-Key": key}
     resp = await api.client.put("/v1/me/limits", json={"dailyLimitSantim": 1}, headers=headers)
     assert allowed == (resp.status_code == 200), (key, resp.status_code)
+
+
+async def test_safer_play_off_bodies_match_contract(
+    app_engine: AsyncEngine,
+    clean_db: DbUrls,
+    telebirr_keys: KeySet,
+    redis_url: str,
+    contract: dict[str, Any],
+) -> None:
+    """B20c (contract-keeper MINOR 2): what phase 1 serves on the two settings routes, safer play off: a 409
+    `FLAG_OFF` that is the contract's `Problem` (the rig above runs with it on)."""
+    rig, lifespan = await start_api(app_engine, telebirr_keys, clean_db, redis_url, safer_play_enabled=False)
+    try:
+        session = await rig.consented_session()
+        for method, path, body in (
+            ("PUT", "/me/limits", {"dailyLimitSantim": 10_000}),
+            ("POST", "/me/break", {"duration": "24h"}),
+        ):
+            resp = await rig.client.request(
+                method, "/v1" + path, json=body, headers=rig.write_headers(session)
+            )
+            assert (resp.status_code, resp.json()["code"]) == (409, "FLAG_OFF"), resp.text
+            check(contract, method, path, resp)
+    finally:
+        await stop_api(rig, lifespan)
