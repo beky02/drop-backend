@@ -534,8 +534,8 @@ def test_no_b21c_mark_left(contract_full: Doc) -> None:
 # its own rule or its task (B21h: the leave gains `KeyBusy`, the top-up per its D1).
 KEY_BUSY: Final = {"$ref": "#/components/responses/KeyBusy"}
 OWN_IN_PROGRESS_RULE: Final = {
-    ("/auth/otp/verify", "post"): "B16: the number's row NOWAIT, its 503 says so",
-    ("/auth/signup", "post"): "B16c: the token's row NOWAIT, its 503 says so",
+    ("/auth/otp/verify", "post"): "B16: the number's row NOWAIT, its 503 says so (0.13.25)",
+    ("/auth/signup", "post"): "B16c: the token's row NOWAIT, its 503 says so (0.13.25)",
     (REG, "post"): "0.12.1: the join gate, then the waiting lock_key (one key on two drops)",
     (REG, "delete"): "B21h: the leave",
     (BIDS, "post"): "0.13.20: a same-key repeat gets the first's decision",
@@ -582,6 +582,19 @@ def test_every_keyed_route_documents_its_in_progress_503(contract_full: Doc) -> 
     described = _find(contract_full, ("components", "responses", "KeyBusy"))
     assert "Idempotency-Key is still in progress" in described["description"]
     assert "Retry-After" in described["headers"]
+
+
+@pytest.mark.parametrize("path", ["/auth/otp/verify", "/auth/signup"])
+def test_the_sign_in_routes_503_say_a_key_may_be_in_progress(contract_full: Doc, path: str) -> None:
+    """B21h part A (0.13.25): the sign-in and the sign-up keep their own 503 (a retry after the first
+    succeeded mints a fresh session or token, B16, never `KeyBusy`'s stored response), and it says what
+    `KeyBusy` says: a request with this key may still be in progress, answered at once, with `Retry-After`."""
+    busy = _find(contract_full, _op(path, "post", "responses", "503"))
+    assert busy != KEY_BUSY and "$ref" not in busy
+    text = " ".join(busy["description"].split())
+    assert "or a request with this Idempotency-Key is still in progress" in text
+    assert "answered at once" in text and "fresh session" in text and "stored response" not in text
+    assert "Retry-After" in busy["headers"]
 
 
 def test_no_b23_mark_left() -> None:

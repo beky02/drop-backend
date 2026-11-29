@@ -71,8 +71,11 @@ counted) is respected: each case makes at most 4 checks of its number, on a fres
 - `tests/unit/auth/test_otp_repo.py` (new): verify's NOWAIT pin.
 - `tests/integration/test_idempotency.py`: row 3's test.
 - `tests/contract/test_b17_v2_contract.py`: the 503 wording test; verify's `OWN_IN_PROGRESS_RULE` reason.
-- `app/shared/idempotency.py`: the module doc's line on `store`'s net names its test (doc only).
 - `docs/tasks/B21h/plan.md`, `report.md`.
+
+No file under `app/` changes (the doc pointer from `idempotency.py`'s `store` note to its new test was dropped while
+implementing: an edit there, even a docstring, pulls every slow test that imports the module into the owed
+`make gate`; the test's own docstring names the net).
 
 The new 503 texts:
 - verify: "INTERNAL with `Retry-After`: another check of this number's code is still running, or a request with this

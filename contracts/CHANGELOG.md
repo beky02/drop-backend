@@ -1,5 +1,30 @@
 # Contract changelog
 
+## 0.13.25 — 2026-11-29
+Patch bump (after B22b's 0.13.24). B21h, part A of its split (29 Nov 2026, the owner's standing approval; part B is
+the leave and the top-up): **the sign-in's and the sign-up's 503 now say that a request with the same
+Idempotency-Key may still be in progress** (request 020, these two routes). Wording only: no behaviour, field,
+`ErrorCode` or WS change, no golden file, no migration.
+- **Frontend (mini-app):**
+  - **`POST /auth/otp/verify`** and **`POST /auth/signup`** already answered a repeat while the first request with
+    its key runs with 503 `INTERNAL` + `Retry-After` at once (their descriptions said so since 0.13.3 / 0.13.4; the
+    server takes the number's or the token's row without waiting). Their 503 responses now say it too: verify's was
+    the shared `Busy` text and is now its own, sign-up's gains the key. What a retry with the same key gets is
+    B16's rule, not `KeyBusy`'s stored response: if the one in progress was yours and succeeded, a fresh session (or,
+    on verify for a new number, a fresh sign-up token), within the replay window; otherwise a fresh check (verify)
+    or evaluation (sign-up; 400 if a sign-up with another key used the token). Sign-up's old "otherwise 400" was too
+    broad: a first that failed (409, 422) leaves the token usable.
+  - Nothing to change if a 503 there already keeps the key and retries after `Retry-After` (match on 503 +
+    `INTERNAL`, not on `detail`: on these two routes it is the shared busy text, and it may change).
+  - **Sync 0.13.25.** No mark changes: the root `x-pending` (B21h) still names the leave and the top-up.
+- **Frontend (admin):** nothing.
+- **Deploy order:** any.
+
+**Contract requests answered:** 020 further in part (the sign-in and the sign-up; the leave and the top-up are
+B21h's part B, the top-up's item 2 with D1). Its status stays accepted.
+
+**Marks:** none added, removed or moved.
+
 ## 0.13.24 — 2026-11-29
 Patch bump (after B20c's 0.13.23). B22b, part 1 of its split (29 Nov 2026, the owner's standing approval; the rest
 is B22d): **My drops** (joint plan A8, F26a, F30): `GET /me/drops` and `MyDropRow`, declared in 0.13.0 and built
