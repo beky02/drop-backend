@@ -7,14 +7,16 @@ pauses and resumes come in any order the drop allows, through `core.clock` as th
 
 The steps include 0 ms (a pause or a resume in a bid's own millisecond), pauses before the first bid, pauses
 longer than the time left, and several pauses between two bids. The pause and resume audit rows are written
-as `lifecycle._pause` / `_resume` write them and read back through `_pair_resumes`.
+as `lifecycle._pause` / `_resume` write them and read back through `_pair_resumes`: since B21f (B21i), with
+`lastSeq` and `resumedAt`, or (drawn) as before B21f, without them.
 
 For every bid after the first, `_deadline_in_force` is:
 - never earlier than the true deadline (`drops.deadline_at` when the bid was accepted), so an honest bid is
   never flagged;
-- exactly it, unless a pause and its resume follow the bid in the bid's own millisecond (they raise that
-  bid's bound alone: `_deadline_in_force`'s docstring). So a bid accepted at or after its true deadline is
-  flagged.
+- exactly it, so a bid accepted at or after its true deadline is flagged. The one exception is on rows from
+  before B21f: a pause and its resume that follow the bid in its own millisecond raise that bid's bound alone
+  (`_deadline_in_force`'s docstring). On B21f's rows the resume is placed by `lastSeq`, after the bid
+  (B21i criterion 2).
 """
 
 from __future__ import annotations
@@ -55,11 +57,13 @@ class History:
     bids: list[Bid]
     rows: list[tuple[Any, ...]]  # the drop's `drop.paused` / `drop.resumed` rows, in the chain's order
     resumed_after: list[tuple[int, int]]  # (a resume's time, how many bids came before it)
+    placed: bool  # B21i: the rows carry B21f's `lastSeq` and `resumedAt`
 
 
 @st.composite
 def histories(draw: st.DrawFn) -> History:
     phases: tuple[Phase, ...] = draw(st.one_of(st.just(DEFAULT_PHASES), step_down_phases()))
+    placed = draw(st.booleans())
     started = draw(st.integers(1_700_000_000_000, 1_900_000_000_000))
     clock, total, deadline = started, 0, start_deadline(started, phases)
     floor = started  # B15: the last bid, or the start before the first
@@ -80,19 +84,23 @@ def histories(draw: st.DrawFn) -> History:
                 floor, deadline = at, after
             else:
                 paused_at = at
-                rows.append((DROP, "drop.paused", iso_ms(from_ms(at)), None, None))
+                last_seq = str(len(bids)) if placed else None  # the drop's `last_seq` at the command
+                rows.append((DROP, "drop.paused", iso_ms(from_ms(at)), None, None, last_seq, None))
         else:
             clock += draw(st.one_of(st.just(0), st.integers(1, 2_000), st.integers(2_000, 1_800_000)))
             at, behind = bid_now(clock, paused_at)
             assert behind == 0
             total, deadline = resume_deadline(started, total, paused_at, deadline, at, phases)
-            rows.append((DROP, "drop.resumed", None, str(at - paused_at), iso_ms(from_ms(deadline))))
+            resumed = (str(len(bids)), iso_ms(from_ms(at))) if placed else (None, None)
+            paused_ms, deadline_at = str(at - paused_at), iso_ms(from_ms(deadline))
+            rows.append((DROP, "drop.resumed", None, paused_ms, deadline_at, *resumed))
             resumed_after.append((at, len(bids)))
             paused_at = None
-    return History(bids, rows, resumed_after)
+    return History(bids, rows, resumed_after, placed)
 
 
 def _label(h: History) -> None:
+    event("rows with lastSeq (B21f)" if h.placed else "rows from before B21f")
     gaps = [sum(1 for _, n in h.resumed_after if n == i) for i in range(1, len(h.bids))]
     if any(n >= 2 for n in gaps):
         event("two or more resumes between two bids")
@@ -111,12 +119,16 @@ def test_the_deadline_in_force_is_the_true_one(h: History) -> None:
     _label(h)
     resumes = _pair_resumes(h.rows).get(DROP, [])
     assert len(resumes) == len(h.resumed_after)  # every honest row is read
+    positions = [n if h.placed else None for _, n in h.resumed_after]
+    assert [r.after_seq for r in resumes] == positions  # B21i: placed after the bids before it, or by time
     for i in range(1, len(h.bids)):
         prev, bid = h.bids[i - 1], h.bids[i]
         found = to_ms(
-            _deadline_in_force(from_ms(prev.deadline_after), from_ms(prev.at), from_ms(bid.at), resumes)
+            _deadline_in_force(
+                from_ms(prev.deadline_after), from_ms(prev.at), from_ms(bid.at), resumes, seq=i + 1
+            )
         )
         assert bid.at < bid.deadline_before <= found  # an honest bid is in time, and never flagged
-        tie_after = any(n > i and at == bid.at for at, n in h.resumed_after)
+        tie_after = not h.placed and any(n > i and at == bid.at for at, n in h.resumed_after)
         if not tie_after:
             assert found == bid.deadline_before  # exact: a bid at or after it is flagged

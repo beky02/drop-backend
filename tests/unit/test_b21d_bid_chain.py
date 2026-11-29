@@ -1,8 +1,12 @@
-"""B21d: the bid chain's deadline in force across a pause (`invariants.service`), without a database.
+"""B21d: the bid chain's deadline in force across a pause (`invariants.service`), without a database. B21i: a
+resume whose audit rows carry `lastSeq` (B21f) is placed by it.
 
 `_deadline_in_force` is the rule; `_pair_resumes` reads a drop's resumes from its pause and resume audit rows.
 Random honest histories are in `tests/property/test_b21d_bid_chain_props.py`; the database runs in
-`tests/integration/test_b15_clock_step.py` (B21d's section).
+`tests/integration/test_b15_clock_step.py` (B21d's and B21i's sections).
+
+B21i (plan §0): the rows have `_PAUSES_SQL`'s two new columns (`lastSeq`, `resumedAt`; `None` = a row from
+before B21f) and a resume its position (`None` = placed by time). B21d's cases and verdicts are unchanged.
 """
 
 from __future__ import annotations
@@ -20,36 +24,84 @@ S = timedelta(seconds=1)
 
 
 def test_no_resume_keeps_the_previous_deadline() -> None:
-    assert _deadline_in_force(T + 300 * S, T, T + 10 * S, ()) == T + 300 * S
+    assert _deadline_in_force(T + 300 * S, T, T + 10 * S, (), seq=2) == T + 300 * S
 
 
 def test_a_resume_between_the_bids_sets_the_deadline() -> None:
-    assert _deadline_in_force(T + 300 * S, T, T + 601 * S, [(T + 600 * S, T + 900 * S)]) == T + 900 * S
+    resumes = [(T + 600 * S, T + 900 * S, None)]
+    assert _deadline_in_force(T + 300 * S, T, T + 601 * S, resumes, seq=2) == T + 900 * S
 
 
 def test_both_ends_are_inclusive() -> None:
-    assert _deadline_in_force(T + 300 * S, T, T + 9 * S, [(T, T + 400 * S)]) == T + 400 * S
-    assert _deadline_in_force(T + 300 * S, T, T + 9 * S, [(T + 9 * S, T + 500 * S)]) == T + 500 * S
+    assert _deadline_in_force(T + 300 * S, T, T + 9 * S, [(T, T + 400 * S, None)], seq=2) == T + 400 * S
+    resumes = [(T + 9 * S, T + 500 * S, None)]
+    assert _deadline_in_force(T + 300 * S, T, T + 9 * S, resumes, seq=2) == T + 500 * S
 
 
 def test_resumes_outside_the_gap_extend_nothing() -> None:
-    resumes = [(T - S, T + 900 * S), (T + 10 * S, T + 900 * S)]
-    assert _deadline_in_force(T + 300 * S, T, T + 9 * S, resumes) == T + 300 * S
+    resumes = [(T - S, T + 900 * S, None), (T + 10 * S, T + 900 * S, None)]
+    assert _deadline_in_force(T + 300 * S, T, T + 9 * S, resumes, seq=2) == T + 300 * S
 
 
 def test_the_larger_deadline_wins() -> None:
     """Two pauses between the bids: the later resume's deadline; never below the previous bid's."""
-    resumes = [(T + 100 * S, T + 700 * S), (T + 800 * S, T + 1200 * S)]
-    assert _deadline_in_force(T + 300 * S, T, T + 801 * S, resumes) == T + 1200 * S
-    assert _deadline_in_force(T + 300 * S, T, T + 9 * S, [(T + 5 * S, T + 200 * S)]) == T + 300 * S
+    resumes = [(T + 100 * S, T + 700 * S, None), (T + 800 * S, T + 1200 * S, None)]
+    assert _deadline_in_force(T + 300 * S, T, T + 801 * S, resumes, seq=2) == T + 1200 * S
+    resumes = [(T + 5 * S, T + 200 * S, None)]
+    assert _deadline_in_force(T + 300 * S, T, T + 9 * S, resumes, seq=2) == T + 300 * S
 
 
-def _paused(drop: str, at: object) -> tuple[Any, ...]:
-    return (drop, "drop.paused", iso_ms(at) if isinstance(at, datetime) else at, None, None)
+# ------------------------------------------------------------------ B21i: a resume placed by its `lastSeq`
+def test_a_placed_resume_counts_for_the_next_bid_only() -> None:
+    """A resume with `lastSeq = 3` lies between bid 3 and bid 4: it raises bid 4's bound and no other bid's,
+    whatever the times say. One placed after the drop's last bid (no bid `lastSeq + 1`) raises none (plan §0,
+    criterion 4's "past the drop's last seq")."""
+    resumes = [(T + 5 * S, T + 900 * S, 3)]
+    for seq in range(1, 8):
+        found = _deadline_in_force(T + 300 * S, T, T + 9 * S, resumes, seq=seq)
+        assert found == (T + 900 * S if seq == 4 else T + 300 * S), seq
 
 
-def _resumed(drop: str, paused_ms: object, deadline: object) -> tuple[Any, ...]:
-    return (drop, "drop.resumed", None, paused_ms, deadline)
+def test_a_bid_forged_past_a_following_resume_isnt_excused() -> None:
+    """Criterion 1 (B21d report §7): bid 2 forged (and re-hashed) to 1 s after the resume that follows it
+    (`lastSeq` 2). By time alone that resume lies between bid 1 and bid 2, and its deadline excused bid 2; by
+    position it is bid 3's, so bid 2 has the first resume's deadline, and is late."""
+    first, second = (T + 600 * S, T + 900 * S), (T + 1800 * S, T + 2100 * S)
+    forged = T + 1801 * S
+    placed = [(*first, 1), (*second, 2)]
+    assert _deadline_in_force(T + 300 * S, T, forged, placed, seq=2) == T + 900 * S
+    by_time = [(*first, None), (*second, None)]
+    assert _deadline_in_force(T + 300 * S, T, forged, by_time, seq=2) == T + 2100 * S  # B21d: excused
+
+
+def test_a_placed_resume_counts_only_in_its_window() -> None:
+    """D1 = both: two resumes between bids 1 and 2 by position, the second after a pause longer than the time
+    left. Bid 2 forged to between the first resume's deadline and the second resume: by time only the first
+    lies before it, so the second's later deadline doesn't count (position alone would excuse the bid)."""
+    resumes = [(T + 100 * S, T + 400 * S, 1), (T + 1000 * S, T + 1300 * S, 1)]
+    assert _deadline_in_force(T + 300 * S, T, T + 500 * S, resumes, seq=2) == T + 400 * S
+
+
+def test_a_placed_resume_in_a_bids_millisecond_is_the_next_bids() -> None:
+    """A pause and its resume in bid 2's own millisecond, after it (`lastSeq` 2). By time alone it raised bid
+    2's bound (B21d's carve-out: `_deadline_in_force`'s docstring); by position it is bid 3's only."""
+    resumes = [(T + 9 * S, T + 900 * S, 2)]
+    assert _deadline_in_force(T + 300 * S, T, T + 9 * S, resumes, seq=2) == T + 300 * S
+    assert _deadline_in_force(T + 309 * S, T + 9 * S, T + 9 * S, resumes, seq=3) == T + 900 * S
+    by_time = [(T + 9 * S, T + 900 * S, None)]
+    assert _deadline_in_force(T + 300 * S, T, T + 9 * S, by_time, seq=2) == T + 900 * S  # B21d
+
+
+# -------------------------------------------------------------------------------------- reading the rows
+def _paused(drop: str, at: object, last_seq: object = None) -> tuple[Any, ...]:
+    return (drop, "drop.paused", iso_ms(at) if isinstance(at, datetime) else at, None, None, last_seq, None)
+
+
+def _resumed(
+    drop: str, paused_ms: object, deadline: object, last_seq: object = None, resumed_at: object = None
+) -> tuple[Any, ...]:
+    resumed = iso_ms(resumed_at) if isinstance(resumed_at, datetime) else resumed_at
+    return (drop, "drop.resumed", None, paused_ms, deadline, last_seq, resumed)
 
 
 def test_a_resume_is_its_pause_plus_its_pause_length() -> None:
@@ -62,7 +114,7 @@ def test_a_resume_is_its_pause_plus_its_pause_length() -> None:
             _paused("d2", T),  # still paused (or cancelled while paused): no resume
         ]
     )
-    assert found == {"d1": [(T + 599 * S, T + 900 * S), (T + 1002 * S, T + 1300 * S)]}
+    assert found == {"d1": [(T + 599 * S, T + 900 * S, None), (T + 1002 * S, T + 1300 * S, None)]}
 
 
 @pytest.mark.parametrize(
@@ -85,3 +137,62 @@ def test_an_unreadable_resume_extends_nothing(rows: list[tuple[Any, ...]], why: 
     """Concurrency-clock MINOR 2: never an exception (the whole nightly report would be lost), never an
     extension."""
     assert _pair_resumes(rows).get("d1", []) == [], why
+
+
+def _pair(pause_seq: object, resume_seq: object, resumed_at: object) -> list[tuple[Any, ...]]:
+    """A pause at T and its resume 1 s later, with B21f's data as given."""
+    return [
+        _paused("d1", T, pause_seq),
+        _resumed("d1", "1000", iso_ms(T + 300 * S), resume_seq, resumed_at),
+    ]
+
+
+def test_a_pair_with_b21f_data_is_placed() -> None:
+    """B21f's rows: `lastSeq` on both (the drop's `last_seq` at each command), `resumedAt` = `pausedAt` +
+    `pausedMs`. A resume before the first bid is placed after bid 0."""
+    found = _pair_resumes(
+        [
+            *_pair("0", "0", T + S),
+            _paused("d1", T + 10 * S, "3"),
+            _resumed("d1", "0", iso_ms(T + 400 * S), "3", T + 10 * S),  # in the pause's millisecond
+        ]
+    )
+    assert found == {"d1": [(T + S, T + 300 * S, 0), (T + 10 * S, T + 400 * S, 3)]}
+
+
+@pytest.mark.parametrize(
+    ("pause_seq", "resume_seq", "resumed_at", "why"),
+    [
+        ("1", None, None, "lastSeq on the pause only"),
+        (None, "1", T + S, "lastSeq on the resume only"),
+        ("1", "1", None, "lastSeq without resumedAt"),
+        (None, None, T + S, "resumedAt without lastSeq"),
+        ("1.5", "1.5", T + S, "a fractional lastSeq"),
+        ("one", "one", T + S, "a lastSeq that isn't a number"),
+        ("-1", "-1", T + S, "a negative lastSeq"),
+        ("1", "2", T + S, "the pause's and the resume's differ (a bid while paused)"),
+        ("1", "1", T + S + timedelta(milliseconds=1), "D2: resumedAt isn't pausedAt + pausedMs"),
+        ("1", "1", "2026-11-28T12:00:01", "a naive resumedAt"),
+        ("1", "1", "soon", "a resumedAt that isn't a time"),
+    ],
+)
+def test_an_unreadable_position_extends_nothing(
+    pause_seq: object, resume_seq: object, resumed_at: object, why: str
+) -> None:
+    """Criterion 4 (B21d MINOR 2's rule): a pair with B21f's data that can't be read is neither placed nor
+    read by time. Never an exception, never an extension: its drop can be flagged, never excused."""
+    assert _pair_resumes(_pair(pause_seq, resume_seq, resumed_at)).get("d1", []) == [], why
+
+
+def test_an_unreadable_pair_doesnt_stop_the_next() -> None:
+    """Criterion 4: a pair that can't be read is skipped; the drop's next pair and other drops' are read."""
+    found = _pair_resumes(
+        [
+            *_pair("1", "2", T + S),  # mismatched: skipped
+            _paused("d1", T + 10 * S, "2"),
+            _resumed("d1", "1000", iso_ms(T + 400 * S), "2", T + 11 * S),
+            _paused("d2", T),
+            _resumed("d2", "1000", iso_ms(T + 300 * S)),  # from before B21f: placed by time
+        ]
+    )
+    assert found == {"d1": [(T + 11 * S, T + 400 * S, 2)], "d2": [(T + S, T + 300 * S, None)]}
