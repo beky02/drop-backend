@@ -3,6 +3,7 @@
 **Status:** split from B20 at its plan gate (28 Nov 2026, the owner's standing approval); after B20a (either order
 with B20b). **Part 1 built on `task/B20c` (29 Nov 2026): safer play off (scope 1 and 3; `plan.md`, `report.md`).
 The guard (scope 2) is B20d** (`docs/tasks/B20d/spec.md`), split at this task's plan gate.
+Done: part 1 merged into main `36af30a` (29 Nov 2026).
 **Depends on:** B20a
 **Read first:** `docs/tasks/B20/spec.md`, ADR-021 (all of it, Decision 4 above all), ADR-009, B17 plan D4,
 `contracts/openapi.yaml` (every `x-task: B20c` mark and B20c `x-pending`), `app/modules/limits`, `app/modules/flags`,

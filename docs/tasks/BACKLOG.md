@@ -195,7 +195,8 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   checked on the in-transaction row). In behaviour: a suspended or closed account gets no DROP_STARTING or OUTBID.
   No reviewer re-read the fix. `make check` 3,950 and the four changed slow files 75 passed on `0fddf20`; merged
   `7aca598`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open. Left: security MINOR 2 and concurrency
-  NIT 3 = security NIT 6 (§4 B20c), concurrency NIT 4 (§3), NIT 5 (§4 B20c)
+  NIT 3 = security NIT 6 (decided at B20c's gate, D2: the read-once fix in §4 No task yet, P5), concurrency NIT 4
+  (§3), NIT 5 (done in B20c, `36af30a`)
 - [ ] **B21f** — review on `dd19302`: concurrency-clock 0 BLOCKER, 0 MAJOR, 2 MINOR, 9 NIT.
   - **Not run:** ledger-money, security-privacy and contract-keeper. The refunds are unchanged, the audit data holds
     only times and a seq, and there is no contract change (plan §4).
@@ -241,6 +242,21 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     - each position/time disagreement flagged on its own, a `resumedAt` warning kind, and `deadline_after`
       outside the hash (review MINOR 1, older than B21i) (§4 B12c);
     - a half-written pair (§3, B21f's deploy row).
+- [ ] **B20c** — reviews on `d4f12d6` (the code as at `60f6058`): ledger-money 0 BLOCKER, 0 MAJOR, 3 MINOR, 7 NIT;
+  contract-keeper 0, 0, 2 MINOR, 9 NIT (patch confirmed); security-privacy 0, 1 MAJOR, 5 MINOR, 5 NIT;
+  concurrency-clock not on the panel (plan §4: no lock or clock change; the off branch of the settings routes takes
+  fewer locks).
+  - **Fix:** `de5bfc9`: ledger MINOR 1–3, NITs 4–6, 8–10; contract MINOR 1–2, NITs 1–8, NIT 9 in part (the
+    reused-key 422); security MAJOR 1 (`test_config_api.py` followed the rig, now on; a new test pins `/config`'s
+    phase-1 off over HTTP), MINOR 2–5 (3–5 written into B20d's spec), NIT 3 in part, NIT 4. No reviewer re-read it.
+  - **Runs:** `make check` 3,963 passed on `60f6058`; slow batch 1 (11 files) 241 passed on `60f6058`; on `de5bfc9`
+    `make check` 3,964 passed, slow batch 2 (9 files) 153 passed; `timing_scan`: no new clock read. No timing judged.
+  - Merged `36af30a`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
+  - **Left:** security MINOR 1, the window until B20d (§3, the owner's D3); NIT 1, the running breaks (§3; dev: 0);
+    NIT 2, no tool sets `excluded_until` (§4 No task yet); NIT 5, perf times the on path (§3's B20c row); contract
+    NIT 9's rest with security NIT 3's, the off path's 503 (§4 B21h); ledger NIT 7, `tools/seed.py` and
+    `seed_drop.py` keep the default (on), so `make seed-drop` checks limits while the dev API doesn't: intended
+    (plan D5), no row
 
 ## 2. Waiting on someone outside this repo
 
@@ -445,6 +461,18 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   answered in part (item 1 on these routes, all but B21h's): stays accepted until B21h. Deploy: any order, no
   migration. Told by /pm, 29 Nov 2026 — B21e report §1, CHANGELOG 0.13.22 — before the handle sheet or V14's desk
   retries on a 503
+- [ ] drop-frontend syncs contract 0.13.23 (B20c, merged `36af30a`, after B21e's 0.13.22; B21i changed no contract).
+  Descriptions only: no field, shape, `ErrorCode` or golden change. **Mini-app**, while `flags.saferPlay` is false
+  (everywhere today): `PUT /me/limits` and `POST /me/break` answer 409 `FLAG_OFF` and change nothing (a response
+  stored with that key while it was on replays); a join and a bid never answer `ON_BREAK` or `LIMIT_REACHED_*` (a
+  bid's stored decision still replays); `EXCLUDED` still answers. Spend is still counted: `Me.limits`', `Wallet`'s
+  and `you`'s spend fields may be above the limit (don't show them while off; clamp a meter if you do). A break or
+  self-exclusion taken while it was on no longer stops a join or a bid, and the bidder's `you` can carry
+  `breakUntil`; a new top-up still answers `ON_BREAK` until it ends. Nothing to build (the screens wait behind
+  `flags.saferPlay`, V11 with P5). **Mocks:** the two routes answer 409 `FLAG_OFF` while `flags.saferPlay` is
+  false. Marks table: the six B20c rows go (two 409s, four pendings); no B20c mark left. Admin: none. No request
+  answered. Deploy: the API alone, no migration; no production deploy with paid flags on until B20d (§3). Told by
+  /pm, 29 Nov 2026 — B20c report §1, CHANGELOG 0.13.23 — before its mocks of the two routes are next used (assumed)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -550,11 +578,16 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   load harness's viewers on session tickets first (§4 No task yet), with the connect-cost row — B21 spec, plan §8,
   B21a report §5 — before the pilot (B12's own K is owed before launch)
 - [ ] Safer play decided again (limits, breaks, self-exclusion, reality check: `SAFER_PLAY_ENABLED`, request
-  015) — plan O20, P5, ADR-021 Decision 5 (B20c's guard refuses the paid flags in production while it is off).
+  015) — plan O20, P5, ADR-021 Decision 5 (B20d's guard refuses the paid flags in production while it is off).
   Before it is turned on, the reality check (O19, request 015) and the safer-play `/config` keys (a contract patch)
   are built, else turning it on lifts the guard with no reality check; turning it off again once people played with
   it on is the owner's call, running breaks and self-exclusions then unhonoured (ADR-021 Decision 6, B17a D4) —
   before real money (`PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` in production), or sooner if Ethio Telecom asks
+- [ ] **B20d before any production deploy with `PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` on** (the owner, 29 Nov
+  2026, B20c plan D3). Since B20c (`36af30a`), a process with `SAFER_PLAY_ENABLED` off (the default) checks no limit
+  or break on a paid join or bid (`EXCLUDED` only), and nothing refuses the paid flags in production until B20d's
+  guard; before B20c, production enforced them. No money can reach production today (`TEST_CREDIT` is refused
+  there, ADR-018; top-ups OFF, phase 2) — B20c security-privacy MINOR 1 (left), report §4 — before that deploy
 - [ ] A real age check (telebirr KYC or another), covering the accounts that only ticked 18+, before
   `PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` go on in production — ADR-018 Decision 8 (B17 D4: written down, not
   enforced; no code stops it, so it rests with whoever switches the flags, the migrator, ADR-009) — before real money
@@ -675,6 +708,21 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   - **Ran instead:** see B21i's §1 row.
   - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B21i report §3 — before the demo
     (assumed, as B21d's).
+- [ ] **B20c** (merged `36af30a`): `make gate` and `make perf AB=main` owed at the owner's word (27 Nov 2026).
+  - **Selection:** not counted (`make gate DRY=1` not run). Expected wide: `tests/_api.py`'s `api_settings` changed,
+    so most slow tests are reached through `ApiRig` (as B21e's 146 of 166 files). Perf paths changed
+    (`app/modules/bids`, `app/modules/registrations`); no migration.
+  - **Gate command:** `make gate DIFF=36af30a^1..36af30a`, or the combined `make gate DIFF=c6e974d..36af30a` (which
+    also covers the rows from B21d's to B21i's).
+  - **Perf is required** (the bid and join paths, B13): the perf tests the change reaches. Quote
+    `test_bid_tx_p95_under_5ms_at_200_per_s`, `test_bid_http_p95_reported` and `test_join_wallet_wait.py`. It is
+    Python only, with no statement or round trip added or removed on either path. Expected neutral, not measured.
+    `test_bid_perf.py` builds `BidCommand` with the default (on), so it times the on path; phase 1 runs off on the
+    same SQL (security-privacy NIT 5). The B20b + B21g row's `make perf AB=788b43c` on main after `36af30a` measures
+    B20c too (a neutral result closes this row); otherwise `make perf AB=36af30a^1`.
+  - **Ran instead:** see B20c's §1 row.
+  - **Conditions:** AC power, `make dev` stopped, alone, gate first and perf after, never side by side — B20c report
+    §3, §5 — before the demo (assumed, as B21c's)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -708,7 +756,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   Expected for B20b: a ticked join (every perf test's) adds one unlocked primary-key read of `users` before the
   drop lock and nothing under it; the tick's write runs once per account; not measured. Run on main after B21c's
   merge (`e1ad723`), it also measures B21c's bid-path change (its row above): neutral closes B21c's perf too,
-  and B21f's (its row above); otherwise `make perf AB=e1ad723^1` isolates it — B20b report §5, B21g report §3, §7
+  and B21f's (its row above); otherwise `make perf AB=e1ad723^1` isolates it; on main after `36af30a` it measures
+  B20c's join and bid change too (B20c's row above) — B20b report §5, B21g report §3, §7
   — before the demo (assumed, as B20a's)
 - [ ] B21a, B13a: the three new `timed_in_verify.py` entries' margins, measured alone only (the tightest 4.6x),
   under a loaded `make verify`: `DROP_MEASURE_DEADLINES=1`, then `python -m tools.timing_scan --measured` — B21a
@@ -761,6 +810,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
     rows from before B21f — B21i plan §1.4, report §6.
   - It goes into `docs/runbooks/` with the owner's runbook review (B12 criterion 3) — 0020's docstring, ADR-002's
     B21f amendment — before B21f reaches staging.
+- [ ] **B20c, before it reaches staging** (dev counted at B20c's close, 29 Nov 2026: 0 breaks, 0 exclusions
+  running): `SELECT count(*) FROM user_limits WHERE break_until > now()` on staging before its deploy. If it isn't
+  zero, tell the owner: with safer play off those breaks stop holding joins and bids (ADR-021 §6; nudges stay
+  silent, plan D2) — B20c security-privacy NIT 1, report §4 — before B20c's first staging deploy
 - [ ] B23e: the share previews checked by hand on staging, with the page's copy (plan D5's draft: by state,
   English, O8): WhatsApp, Telegram and Facebook Messenger each show the tags, the 720 px WebP image and the copy,
   and a tap opens the app. The preview-agent list (`app/modules/public_log/share_page.py`) is an assumption until
@@ -818,7 +871,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   (the `api` fixture alone 404) — B13e report Follow-ups 2 — only if a gate shows a `tests/_api.py` change at
   near-full reach (B16c, B16a and B19a changed no `tests/_api.py`; B16a's 1,936 of 2,133 slow tests came from the routes
   rule: every test that logs in or makes a drop through `tests/_api.py` names an `auth`, `admin`, `users` or
-  `wallet` route, B16a report "Gates")
+  `wallet` route, B16a report "Gates"); B20c changed `tests/_api.py`'s `api_settings`: its owed gate (§3) will show
+  the reach
 - [ ] The walk's named gaps (the docstring's "Not seen"): `setattr` on another module (`tests/_deadlines.py`'s
   wraps, only under `DROP_MEASURE_DEADLINES=1`), names through computed strings or `getattr`, a pytest hook inside
   a conditional block; none misses a test today — B13e report Follow-ups 4 — when one does
@@ -832,26 +886,15 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `table_owners` reads "on <table>" in a string that isn't SQL (the old :128 kind) as SQL, so prose makes
   its file an owner; over-reach only — B13f report Follow-ups — the table rule's SQL reading
 
-### B20c
+### B20d
 
 - [ ] The safer-play guard, **production only** (the owner, 25 Nov 2026): production refuses `PAID_BIDDING_ENABLED`
   / `TOPUP_ENABLED` while safer play is off; staging keeps the paid flags on with demo money. It must hold a
   property: in production (fail closed: a deployment not known to be dev, test or staging), a process whose setting
   is off takes no entry fee, bid or top-up, whatever the flag rows say and whichever changed first; a check at
-  startup alone or at the flag switch alone doesn't hold it (B20c's plan picks the mechanism); tests for both orders
-  — B17 plan D4, ADR-021 Decision 4, B17a security-privacy, plan §5 conflict 13
-- [ ] Nudges and breaks with safer play off: B22c withholds the T−15 reminder (queued and sent), DROP_STARTING and
-  OUTBID from a player on a break or excluded whatever `SAFER_PLAY_ENABLED` says (plan D5). Once B20c stops
-  honouring breaks for joins and bids while it is off, an older break still silences them mid-drop for a player
-  who can bid. Decide whether nudges keep following breaks while it is off (exclusions apply either way, ADR-021
-  §3). If the check changes, read the set once per reminder chunk and pass it to `service.queue` (today
-  `inbox.nudge_recipients` and `queue` each read it; a break between them: DROP_STARTING, no SMS) — B22c
-  security-privacy MINOR 2 (left), plan D5, C3; concurrency-clock NIT 3 / security NIT 6 (accepted) — B20c's plan
-  gate
-- [ ] `restricted_user_ids`' docstring (`app/modules/limits/service.py:323`) and `app/modules/limits/README.md:25`
-  say "free-token grant; B10 marketing"; since B22c it also serves the reminders, DROP_STARTING and OUTBID. Reword
-  both (B22c left them: limits is imported by the bid path) — B22c concurrency-clock NIT 5 — B20c (it changes
-  `app/modules/limits`), or the next task that does
+  startup alone or at the flag switch alone doesn't hold it (B20d's plan picks the mechanism, its spec scope 2);
+  tests for both orders — B17 plan D4, ADR-021 Decision 4, B17a security-privacy, plan §5 conflict 13; B20c plan
+  D3 and D10, security-privacy MINOR 1 (left), MINOR 3–5 in the spec — B20d (`docs/tasks/B20d/spec.md`)
 
 ### B21h
 
@@ -867,6 +910,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `store()`'s `ON CONFLICT` → 422 net is unreachable from the routes since B21e (every writer holds the key
   first) and has no direct test: add one, or a line saying why not — B21e concurrency-clock NIT 7 (left), report §6
   — optional, with B21h
+- [ ] With safer play off, a same-key repeat on `PUT /me/limits` or `POST /me/break` while the first holds its key
+  answers 503 `KeyBusy` (the key lock is the off branch's first statement, as when on): untested. Add an off case
+  to `tests/concurrency/test_key_in_progress.py` beside B21h's new cases — B20c contract-keeper NIT 9 and
+  security-privacy NIT 3 (left in part) — optional, with B21h
 
 ### B22b
 
@@ -1100,6 +1147,17 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] 014: the top-up's final status (`mayStillBePaid`) — plan Appendix B — phase 2, with telebirr top-ups
 - [ ] 015: the reality-check flag — plan Appendix B — waits with safer play (P5, §3); the shape agreed in topic 4
   is kept for then
+- [ ] When safer play comes back on (P5): read the restricted set once per reminder chunk and pass it to
+  `service.queue` (today `inbox.nudge_recipients` and `queue` each read it; a break between the two reads gives
+  DROP_STARTING with no SMS). Not reachable while it is off: no break can start (`POST /me/break` answers 409
+  `FLAG_OFF`). Nudges stay silent on a break or an exclusion whatever the setting (the owner, 29 Nov 2026, B20c
+  plan D2) — B22c security-privacy MINOR 2, concurrency-clock NIT 3 / security NIT 6; B20c plan §3 — with P5,
+  before safer play is turned on (§3)
+- [ ] No tool sets `user_limits.excluded_until` (`app/modules/limits/README.md`: ops-imposed, no endpoint sets it).
+  Since B20c an exclusion is the only thing that stops a player's joins and bids while safer play is off (phase 1),
+  so a request to stop a player has no path but hand SQL. The owner's call: a runbook SQL (who runs it, its audit
+  row) or a two-admin route (V14, a contract change) — B20c security-privacy NIT 2 (left), report §6 — before the
+  pilot (assumed: real players)
 - [ ] drop-frontend's V14 admin console reads `/config` from the public address (the contract says so); serving it
   on the admin surface too would change ADR-017's "admin serves `/admin/*` only" — B18 report Follow-ups — the owner's
   call, with V14
