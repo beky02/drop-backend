@@ -229,19 +229,12 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_op("/share/{code}", "get")),
         _here(_prop("Config", "links", "shareHost")),  # its x-pending is gone: test_no_b23e_mark_left
     ],
-    "C37": [  # B22's split (0.13.19): B22a built the unread count; B22b's split (0.13.24): the rest is B22d's
+    "C37": [  # B22a built the unread count (0.13.19); B22d part 1 four fields (0.13.26); B22e the stats
+        *[_new(_prop("Me", f), "B22e") for f in ("stats", "onboarding")],
         *[
-            _new(_prop("Me", f), "B22d")
-            for f in (
-                "phoneMaskedOwn",
-                "verification",
-                "stats",
-                "onboarding",
-                "pendingClaim",
-                "handleChangeableAt",
-            )
+            _here(_prop("Me", f))
+            for f in ("phoneMaskedOwn", "verification", "pendingClaim", "handleChangeableAt", "unreadNotifications")
         ],
-        _here(_prop("Me", "unreadNotifications")),  # B22a (0.13.19)
     ],
     "C38": [  # built by B22b (0.13.24), with request 021's `product.image`; B25 sets postponedFromStartAt
         _here(_op("/me/drops", "get")),
@@ -256,8 +249,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
             ("openapi", (*_prop("Notification", "type"), v), "value", t)
             for v, t in (
                 ("DROP_POSTPONED", "B25"),
-                ("CLAIM_UPDATE", "B22d"),
-                ("DEMO_CREDIT", "B22d"),
+                ("CLAIM_UPDATE", "B22f"),
+                ("DEMO_CREDIT", "B22f"),
             )
         ],
         *[
@@ -267,9 +260,10 @@ ITEMS: Final[dict[str, list[Check]]] = {
     ],
     "C40": [_here(_op("/me/notifications/read", "post"))],  # B22a (0.13.19)
     "C41": [
-        _new(_prop("Preferences", "homeChecklistHidden"), "B22d"),
-        _new(_prop("PreferencesPatch", "homeChecklistHidden"), "B22d"),
-        _pending((*S, "Preferences"), "B22d"),
+        _new(_prop("Preferences", "homeChecklistHidden"), "B22e"),
+        _new(_prop("PreferencesPatch", "homeChecklistHidden"), "B22e"),
+        _pending((*S, "Preferences"), "B22e"),
+        _here(_op("/me/preferences", "patch")),  # B22d (0.13.26): the consent-free opt-out, its pending gone
     ],
     "C42": [  # built by B24 (0.13.12)
         _here(_prop("LedgerEntry", f)) for f in ("group", "reference", "dropCode", "productName", "bidNumber")
@@ -649,6 +643,24 @@ def test_no_b22b_mark_left(contract_full: Doc) -> None:
     assert set(_find(contract_full, (*S, "MyDropRow"))["required"]) == set(
         _find(contract_full, (*S, "MyDropRow"))["properties"]
     )
+
+
+def test_no_b22d_mark_left(contract_full: Doc) -> None:
+    """B22d part 1 (0.13.26) serves four of Me's fields and the consent-free opt-out, and retags the rest of its
+    scope to B22e and B22f (the split): no mark names B22d; the four fields are required; the own mask shows 3
+    digits; `pendingClaim` is nullable, closed, with `Claim.status`'s values that aren't final; the root and
+    `PATCH /me/preferences` lost their pendings."""
+    assert "B22d" not in {mark.task for mark in all_marks()}
+    me = _find(contract_full, (*S, "Me"))
+    assert {"phoneMaskedOwn", "verification", "pendingClaim", "handleChangeableAt"} <= set(me["required"])
+    assert me["properties"]["phoneMaskedOwn"]["pattern"] == "^\\+251 [0-9]•• ••• [0-9]{3}$"
+    pending = me["properties"]["pendingClaim"]
+    assert pending["type"] == ["object", "null"] and pending["additionalProperties"] is False
+    assert set(pending["required"]) == set(pending["properties"])
+    claim_status = _find(contract_full, _prop("Claim", "status"))["enum"]
+    assert pending["properties"]["status"]["enum"] == [s for s in claim_status if s not in ("DELIVERED", "FORFEITED")]
+    assert PENDING not in _find(contract_full, _op("/me/preferences", "patch"))
+    assert not [p for p in contract_full.get(PENDING, []) if p["task"] == "B22d"]
 
 
 def _changelog() -> str:

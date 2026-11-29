@@ -1,5 +1,53 @@
 # Contract changelog
 
+## 0.13.26 — 2026-11-29
+Patch bump (after B21h's 0.13.25). B22d, part 1 of its split (29 Nov 2026, the owner's standing approval; the rest
+is B22e and B22f): **four of Me's fields are served** (joint plan A8, declared in 0.13.0) and **a preferences
+patch that only turns notices or the mask off works without the current consent** (0.13.0's "withdrawing is never
+consent-gated"). Additive: no field or `ErrorCode` goes, no WS change, no golden file, no migration.
+- **Frontend (mini-app):**
+  - **`Me` gains four required fields:**
+    - `phoneMaskedOwn`: your own number with its first digit and its last 3 (`+251 9•• ••• 642`, O15), for your own
+      screens (Settings, Me). Only `GET /me` sends it. Others still see only the 2-digit mask, opt-in.
+    - `verification`: `SMS` for every account in phase 1 (made or signed in by phone); `TELEBIRR_KYC` for an account
+      made by the telebirr login (phase 2).
+    - `pendingClaim`: your oldest prize whose claim hasn't ended (by when you won it), or null. Its `status` is
+      `Claim.status` (never DELIVERED or FORFEITED), so it may wait on you (UNCLAIMED) or on DROP (CALLING, the
+      delivery): show it by status, as the claim screen does. An UNCLAIMED one past its `claimDeadline` stays,
+      with that status, until the server forfeits it (a job that runs every minute). No personal claim field
+      is in it. `code` carries `DropSummary.code`'s pattern.
+    - `handleChangeableAt`: when the 30-day rule next allows a rename. The last rename + 30 days while they run,
+      else the time of this answer: not in the future = allowed now. A rename is also refused while you're in a
+      LIVE or PAUSED drop (409 `HANDLE_LOCKED_LIVE`), which this field doesn't show.
+  - **Settings' opt-outs work before the consent screen:** `PATCH /me/preferences` with only `showMaskedPhone`,
+    `smsReminders`, `remindersEnabled` and/or `newDropAlerts`, each `false` (nothing else in the body), answers
+    200 without the current rules version. Turning off one that is already off passes too. Any other patch
+    (`locale`, or one of them `true`) is still 403 `CONSENT_REQUIRED`, and nothing is changed. **The order
+    changed:** the body is checked first, so an invalid body is 422 `VALIDATION` with or without the consent (it
+    was 403 without it), then the consent, then the rate limit (429).
+  - **Not yet:** `Me.stats`, `Me.onboarding`, `homeChecklistHidden` and `smsReminders`' default are B22e's (with
+    the database index the stats need). The inbox's CLAIM_UPDATE and DEMO_CREDIT rows are B22f's. Keep the mock's
+    fields for them.
+  - **Sync 0.13.26.** In the generated marks table the B22d rows for the four fields and the two pendings go. The
+    other B22d rows now read B22e (`stats`, `onboarding`, `homeChecklistHidden` ×2, `Preferences`' pending) or
+    B22f (the two `Notification.type` values).
+- **Frontend (admin):** nothing.
+- **Server (no client change):** `/me` stays one read in one snapshot. `pendingClaim` reads the award and the claim's
+  status only. The own mask is built only for its owner's `/me` and never logged.
+- **Deploy order:** any. A 0.13.25 API leaves the four fields out (a mini-app synced to 0.13.26 should treat them as
+  absent until the API ships) and keeps the opt-outs consent-gated.
+
+**Contract requests answered:** none.
+
+**Marks removed** (B22d): `Me.phoneMaskedOwn`, `Me.verification`, `Me.pendingClaim`, `Me.handleChangeableAt`;
+pending: `the contract` and `PATCH /me/preferences` (a patch that only turns these off works without the current
+consent).
+
+**Marks moved to B22e and B22f** (B22d's split; `python -m tools.contract_marks`):
+- **B22e**: `Preferences.homeChecklistHidden`, `PreferencesPatch.homeChecklistHidden`, `Me.stats`, `Me.onboarding`
+- **B22e** (changes later): `Preferences` (smsReminders on by default for accounts not made by sign-up (sign-up sets it from its switch))
+- **B22f**: `Notification.type CLAIM_UPDATE`, `Notification.type DEMO_CREDIT`
+
 ## 0.13.25 — 2026-11-29
 Patch bump (after B22b's 0.13.24). B21h, part A of its split (29 Nov 2026, the owner's standing approval; part B is
 the leave and the top-up): **the sign-in's and the sign-up's 503 now say that a request with the same
