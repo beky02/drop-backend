@@ -121,7 +121,7 @@ class DropForJoin:
     last_seq: int
     started_at: datetime | None
     deadline_at: datetime | None
-    floor_at: datetime | None  # B21f: the drop's time floor (`repo._FLOOR`); None before the start
+    floor_at: datetime | None  # B21f: the drop's time floor, read with the lock; None before the start
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +142,7 @@ class DropForBid:
     leader_user_id: uuid.UUID | None
     last_bid_hash: bytes | None
     genesis_hash: bytes | None
-    floor_at: datetime | None  # B21f: the drop's time floor (`repo._FLOOR`); None before the start
+    floor_at: datetime | None  # B21f: the drop's time floor, read with the lock; None before the start
 
 
 @dataclass(frozen=True, slots=True)
@@ -556,7 +556,7 @@ class DropForLifecycle:
     closed_at: datetime | None
     funding_checked_at: datetime | None
     phase_soon_index: int
-    floor_at: datetime | None  # B21f: the drop's time floor (`repo._FLOOR`); None before the start
+    floor_at: datetime | None  # B21f: the drop's time floor, read with the lock; None before the start
 
 
 def _phases(raw: object) -> tuple[Phase, ...]:

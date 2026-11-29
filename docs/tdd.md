@@ -481,7 +481,8 @@ hash := sha256(drops.last_bid_hash || canonical(drop_id, seq, user_handle, bid_n
 INSERT INTO bids (... seq, accepted_at = now, deadline_after = new_deadline, prev_hash, hash);  -- now = max(clock_timestamp(), drops.time_floor_at), the floor read with the drop lock (B15, B21f)
 UPDATE registrations SET bids_used = bid_no, spent_santim = spent_santim + fee ...;
 UPDATE drops SET last_seq = seq, leader_user_id = $user, deadline_at = new_deadline,
-                 last_bid_hash = hash, version = version + 1 WHERE id = $drop;
+                 last_bid_hash = hash, time_floor_at = now, version = version + 1
+ WHERE id = $drop AND deadline_at <= new_deadline AND time_floor_at <= now;  -- B21f: neither moves back
 INSERT INTO bid_attempts (... outcome='ACCEPTED', bid_id ...);
 INSERT INTO outbox (topic='drop.'||$drop, payload = bid.accepted event);
 COMMIT;

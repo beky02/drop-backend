@@ -519,15 +519,20 @@ async def apply_command(
     conn: AsyncConnection, command: str, drop: DropForLifecycle, now: datetime, ctx: CommandContext
 ) -> CommandResult:
     """Apply an approved pause / resume / cancel to `drop` (locked by `lock`; `now` read after it). A command
-    that doesn't apply any more answers 409 `INVALID_STATE` and the caller's transaction rolls back."""
-    problem = command_problem(command, drop.status, now, drop.deadline_at)
+    that doesn't apply any more answers 409 `INVALID_STATE` and the caller's transaction rolls back.
+
+    B21f (review NIT 7): a pause and a cancel are checked and written at one time, the drop's (`_drop_time`),
+    so the 409 check and their UPDATE's own `deadline_at > :at` can't disagree. A resume is checked on its
+    status only; its time and its 503 are `_resume`'s."""
+    at = now if command == "resume" else from_ms(_drop_time(drop, now, command))
+    problem = command_problem(command, drop.status, at, drop.deadline_at)
     if problem is not None:
         raise problem
     if command == "pause":
-        return await _pause(conn, drop, now, ctx)
+        return await _pause(conn, drop, at, ctx)
     if command == "resume":
         return await _resume(conn, drop, now, ctx)
-    return await _cancel(conn, drop, now, ctx)
+    return await _cancel(conn, drop, at, ctx)
 
 
 def _ctx_data(ctx: CommandContext) -> dict[str, Any]:
@@ -570,19 +575,18 @@ def _drop_time(drop: DropForLifecycle, now: datetime, command: str) -> int:
 
 
 async def _pause(
-    conn: AsyncConnection, drop: DropForLifecycle, now: datetime, ctx: CommandContext
+    conn: AsyncConnection, drop: DropForLifecycle, at: datetime, ctx: CommandContext
 ) -> CommandResult:
-    """→ PAUSED at the drop's time (`_drop_time`), so after a database clock step back the pause can't
-    precede the last bid or a resume (a resume would give the step as extra time, or an earlier phase's
-    reset). `apply_command` checked `now < deadline` on the raw clock; the floored time decides the same,
-    because the floor is always before the deadline: every writer of `deadline_at` leaves it after the floor
-    (the start: `started_at` + a reset ≥ 1 s; a bid: its time + a reset; a resume: its time + the time left or
-    the reset). A new writer must keep it. The pause moves the floor to its time. `paused` carries the pause
-    and the time left then (B21b, 005); its audit row the last bid's seq (B21f D4, for B21h)."""
+    """→ PAUSED at `at`, the drop's time (`_drop_time`, from `apply_command`), so after a database clock step
+    back the pause can't precede the last bid or a resume (a resume would give the step as extra time, or an
+    earlier phase's reset). `apply_command` checked `at < deadline`. On the raw clock it would decide the
+    same, because the floor is always before the deadline: every writer of `deadline_at` leaves it after the
+    floor (the start: `started_at` + a reset ≥ 1 s; a bid: its time + a reset; a resume: its time + the time
+    left or the reset). The pause moves the floor to `at`. `paused` carries the pause and the time left then
+    (B21b, 005); its audit row the last bid's seq (B21f D4, for B21i)."""
     if drop.deadline_at is None:  # pragma: no cover - command_check refused a LIVE drop without one
         raise RuntimeError("a LIVE drop without a deadline")
-    at_ms = _drop_time(drop, now, "pause")
-    at = from_ms(at_ms)
+    at_ms = to_ms(at)
     left = to_ms(drop.deadline_at) - at_ms
     await mark_paused(conn, drop.id, at)
     payload: dict[str, JsonValue] = {
@@ -607,7 +611,7 @@ async def _resume(
     while the database clock is behind the pause (it stepped back) answers 503 with `Retry-After` and changes
     nothing (the caller's transaction rolls back, the approval stays PENDING): B21b's rule, kept (ADR-002).
     Before B21b it was a `resume_deadline` precondition failure, a 500. Its audit row carries `resumedAt` and
-    the last bid's seq (B21f D4, for B21h)."""
+    the last bid's seq (B21f D4, for B21i)."""
     if drop.started_at is None or drop.paused_at is None or drop.deadline_at is None:
         raise RuntimeError("a PAUSED drop without its start, pause or deadline")
     started = to_ms(drop.started_at)
@@ -656,14 +660,14 @@ async def _resume(
 
 
 async def _cancel(
-    conn: AsyncConnection, drop: DropForLifecycle, now: datetime, ctx: CommandContext
+    conn: AsyncConnection, drop: DropForLifecycle, at: datetime, ctx: CommandContext
 ) -> CommandResult:
     """CANCELLED, then every entry fee and bid fee refunded (TDD §5.3, PRD §4.6), in this transaction.
     `bids_used` / `spent_santim` stay (they never go down). B18a: no token is given back (paid bids only).
-    B21f (plan D3): decided at the drop's time (`_drop_time`; the same decision as the raw clock, the floor
-    being before the deadline), written as the audit row's `cancelledAt`: never before the last bid. It moves
-    no floor (the drop has ended). `endedAt` keeps the audit row's own time (plan §0)."""
-    at = from_ms(_drop_time(drop, now, "cancel"))
+    B21f (plan D3): decided at `at`, the drop's time (`_drop_time`, from `apply_command`; the same decision as
+    the raw clock, the floor being before the deadline), written as the audit row's `cancelledAt`: never
+    before the last bid. It moves no floor (the drop has ended). `endedAt` keeps the audit row's own time
+    (plan §0)."""
     await mark_cancelled(conn, drop.id, ctx.reason, at)
     refunds = await _refund_drop(conn, drop.id, with_bids=True)
     payload: dict[str, JsonValue] = {

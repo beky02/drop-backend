@@ -270,9 +270,11 @@ async def _until_waiting(pay: PayRig, n: int, *tasks: asyncio.Task[Any]) -> None
 
 async def test_a_bid_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock: FakeClock) -> None:
     """Plan reading 1 (review L1): bid B waits for the drop behind bid A, and the clock falls 1 ms on
-    every read, so B reads an earlier clock than A's time. B still takes A's time: the statement that reads
-    the last bid starts after the drop lock was granted, so it sees A. (Read in the drop's own `FOR UPDATE`
-    statement, the subquery would keep the snapshot from before the wait, miss A, and B would be earlier.)"""
+    every read, so B reads an earlier clock than A's time. B still takes A's time. Since B21f the floor is a
+    column of the drop row, read in the drop's own `FOR UPDATE`: after the wait Postgres re-reads the row's
+    newest version (A's commit moved the floor), and the expression with it. (B15's subquery in that statement
+    would have kept the snapshot from before the wait and missed A.) A stale read here would give the stand-in
+    drop's start, so B would take its own, earlier, clock."""
     drop, (a, b) = await _drop_with_bidders(pay, 2, started_ago=timedelta(minutes=1))
     await clock.fall()
     async with tx(pay.engine) as holder:  # holds A's registration: A takes the drop, then waits here
@@ -425,8 +427,8 @@ async def test_a_resume_while_the_clock_is_behind_the_pause(pay: PayRig, clock: 
 async def test_a_pause_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock: FakeClock) -> None:
     """Concurrency-clock MINOR 1, as `test_a_bid_that_waited_sees_the_bid_it_waited_for`: the pause waits
     for the drop behind bid A, and the clock falls 1 ms on every read, so the pause reads an earlier clock
-    than A's time. It still takes A's time: the floor's statement starts after the drop lock was granted, so
-    it sees A. (Read in the lock statement, it would keep the snapshot from before the wait and miss A.)"""
+    than A's time. It still takes A's time: since B21f the floor is read in the lifecycle lock statement,
+    which after the wait re-reads the row A's commit changed (a subquery there would have missed A)."""
     drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
     await clock.fall()
     async with tx(pay.engine) as holder:  # holds A's registration: A takes the drop, then waits here
@@ -603,7 +605,6 @@ async def test_a_bid_in_a_step_back_after_a_resume_takes_the_resume_time(
     the nightly `bid_hash_chain` flagged it. On the drop's stored floor it is the resume's time, in
     phase 1."""
     run = await _resumed_on_a_phase_boundary(pay, clock)
-    assert await _floor(pay, run.drop) == run.resumed_at
     await clock.freeze(run.resumed_at - STEP)
     with structlog.testing.capture_logs() as logs:
         body = await _bid(clock.engine, run.bidders[1], run.drop, 1)
@@ -612,8 +613,8 @@ async def test_a_bid_in_a_step_back_after_a_resume_takes_the_resume_time(
     event = (await _events(pay, run.drop, "bid"))[-1]
     assert (event["seq"], event["phaseIndex"], event["resetS"]) == (2, 1, 180)  # the true live time's phase
     assert [e["behind_ms"] for e in logs if e["event"] == "bids.clock_behind"] == [300]
-    assert await _floor(pay, run.drop) == run.resumed_at
     assert await pay.violations() == []
+    assert await _floor(pay, run.drop) == run.resumed_at  # last: main has no such column (review NIT 3)
 
 
 async def test_a_pause_in_a_step_back_after_a_resume_takes_the_resume_time(
@@ -663,10 +664,47 @@ async def test_a_live_join_in_a_step_back_after_a_resume_takes_the_resume_time(
     assert await _floor(pay, run.drop) == run.resumed_at  # a join is not on the bid chain: it sets no floor
 
 
+async def test_a_live_join_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock: FakeClock) -> None:
+    """B21f review NIT 4, as `test_a_bid_that_waited_sees_the_bid_it_waited_for`: an exclusive live join
+    (B20a) waits for the drop behind bid A, and the clock falls 1 ms on every read. The join still registers
+    at A's time: the floor comes with its own `FOR UPDATE` of the drop, re-read after the wait (B15 read the
+    last bid in `_JOIN_CLOCK`, after the lock)."""
+    drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
+    _, late = await pay.user(1)
+    body = {"acknowledgeNonRefundable": True}
+    await clock.fall()
+    async with tx(pay.engine) as holder:  # holds A's registration: A takes the drop, then waits here
+        await holder.execute(
+            text("SELECT 1 FROM registrations WHERE drop_id = :d AND user_id = :u FOR UPDATE"),
+            {"d": drop, "u": a},
+        )
+        bidding = asyncio.create_task(place_bid(clock.engine, _cmd(a, drop, 1), may_retry=None, ceiling=None))
+        await _until_waiting(pay, 1, bidding)
+        joining = asyncio.create_task(
+            join(
+                clock.engine,
+                late,
+                drop,
+                str(uuid.uuid4()),
+                request_hash("POST", f"/drops/{drop}/registrations", body),
+                acknowledge=True,
+                may_retry=None,
+            )
+        )
+        await _until_waiting(pay, 2, bidding, joining)
+    answer, joined = await asyncio.gather(bidding, joining)
+    assert (answer.status_code, joined.status_code) == (201, 201), (answer.body, joined.body)
+    bid = await pay.one("SELECT accepted_at FROM bids WHERE drop_id = :d AND seq = 1", d=drop)
+    registered = await pay.one(
+        "SELECT registered_at FROM registrations WHERE drop_id = :d AND user_id = :u", d=drop, u=late
+    )
+    assert registered.registered_at == bid.accepted_at  # its own clock was earlier
+
+
 async def test_every_event_sets_the_drops_time_floor(pay: PayRig, clock: FakeClock) -> None:
     """B21f (plan D1, D4): the engine's start, a bid, a pause and a resume each leave the drop's floor at
     their own time, and the pause and resume audit rows carry the last bid's seq (and the resume its time),
-    for B21h's placement of a resume by position."""
+    for B21i's placement of a resume by position."""
     _, user = await pay.user(0)
     await pay.fund(user, 50_000)
     async with tx(pay.engine) as conn:

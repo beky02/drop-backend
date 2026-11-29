@@ -23,8 +23,11 @@ Create Date: 2026-11-29
     while the lock waits behind a reader every bid's `FOR UPDATE` queues behind it.
   - Then 55006 `object_in_use` if any drop is LIVE or PAUSED. Apply it between drops, both ways.
 - **Deploy order: migrate, then the code**, between drops, with no drop starting until the new code runs. Old code
-  doesn't write the floor: a drop it started or bid on would leave the floor behind its bids. Rolling the code
-  back is safe (old code ignores the column); downgrade only between drops.
+  doesn't write the floor, so a drop it started or bid on would leave the floor behind its bids (concurrency
+  review MINOR 1). A clock step back could then stamp a bid before an earlier one, and only the nightly
+  `bid_hash_chain` would see it (time order).
+  - Roll the code back or forward only between drops.
+  - To undo 0020: roll the code back first (the new code selects the column), then downgrade, between drops.
 - Grants: `drop_app` has table-level `SELECT, INSERT, UPDATE` on `drops` (0001). 0003's `drops_terms_frozen` and
   0005's guards name their own columns.
 

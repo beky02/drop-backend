@@ -57,7 +57,7 @@ _DELETE: Final = text("DELETE FROM registrations WHERE drop_id = :d AND user_id 
 # and every other writer of this row takes the drop lock first (joins `FOR SHARE` before the start time,
 # `FOR UPDATE` from it, B20a; the engine `FOR UPDATE`), so this lock never waits: the clock is read under the
 # drop lock, after it was granted (ADR-002). The bid's floor (B15: its `now` is never earlier) comes with the
-# drop lock since B21f, its stored time floor (`drops.repo._FLOOR`), not from the last bid here.
+# drop lock since B21f, its stored time floor (`floor_at` of the drop lock), not from the last bid here.
 _LOCK_FOR_BID: Final = text(
     "WITH r AS (SELECT bids_used, spent_santim, entry_fee_santim, status FROM registrations "
     "WHERE drop_id = :d AND user_id = :u FOR UPDATE) "

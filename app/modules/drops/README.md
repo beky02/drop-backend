@@ -63,8 +63,9 @@ postponed drop is rescheduled as a **new** drop (plan D14, B07).
 
 **The time floor** (B21f, migration 0020, ADR-002): `drops.time_floor_at` is the time of the drop's latest
 start, bid, pause or resume: `mark_live`, `record_bid`, `mark_paused` and `mark_resumed` set it in their own
-UPDATE. The bid, lifecycle and join locks read it as `floor_at` = `greatest(time_floor_at, started_at)`
-(`repo._FLOOR`; NULL before the start; a drop started outside the engine, a test's stand-in, has its start).
+UPDATE. The bid, lifecycle and join locks read it as `floor_at` = `greatest(time_floor_at, started_at)`, the
+expression written out in each lock statement (`repo.py`): NULL before the start; a drop started outside the
+engine (a test's stand-in) has its start.
 A `FOR UPDATE` that waited re-reads the row's newest version, so the floor is current after the wait, as
 `last_seq` is. No writer moves the floor or `deadline_at` back (plan D2: `AND deadline_at <= :dl` in the bid's
 and the resume's UPDATE, `time_floor_at <= :at` in the bid's, the pause's and the resume's; a miss is a

@@ -69,4 +69,7 @@ start, bid, pause or resume.
 - **The cancel** decides at the floored time, logs `lifecycle.clock_behind` and writes that time as the audit row's
   `cancelledAt`. Its public `endedAt` is still the audit row's own time (the owner's call: BACKLOG).
 - **Ops.** Migrate and roll out the code between drops (0020 refuses while a drop is LIVE or PAUSED), with no drop
-  starting in between: old code doesn't move the floor.
+  starting in between. Roll the code back or forward only between drops too: old code doesn't move the floor, so a
+  drop it started or bid on keeps a floor behind its bids. A clock step back could then stamp a bid before an earlier
+  one, which only the nightly `bid_hash_chain` would catch (review MINOR 1). To undo 0020, roll the code back first
+  (the new code selects the column).

@@ -8,7 +8,8 @@ from `main` at `776fef2` (contract 0.13.21, migration head `0019_notifications_i
 
 - The spec says migration "0019" on head "0018" and depends on B20b for it. Head is now **0019**, so this is
   **`0020_drop_time_floor` on `0019_notifications_inbox`**. B20b is merged.
-- The lead proposed calling the split **B21g**, but B21g is taken (the connect storm). The split is **B21h**
+- The lead proposed calling the split **B21g**, but B21g is taken (the connect storm), and B21h is B21e's split
+  (on `task/B21e`; review MINOR 2). The split is **B21i**
   (§6).
 - **Criterion 2 can't be met as written** (the lead's scope; checked in the code). No `ended_at` column exists.
   A cancel's public `endedAt` (`DropResult`, the daily roots' `_ENDED_IN`, `public_log/repo.py`) and the
@@ -87,7 +88,7 @@ Audit rows can't be backfilled, so these are written from now on:
 - `drop.paused` and `drop.resumed` carry `lastSeq` (the drop's `last_seq` at the command);
 - `drop.resumed` also carries `resumedAt`.
 
-Nothing reads them yet. B21h places a resume between bids by `lastSeq`, which closes BACKLOG §4 B21f row 3.
+Nothing reads them yet. B21i places a resume between bids by `lastSeq`, which closes BACKLOG §4 B21f row 3.
 `cancelledAt` (D3) is the same kind. No contract names audit data keys (`grep pausedMs contracts/` finds
 nothing).
 
@@ -190,7 +191,7 @@ the B15 test, as before. `tests/conftest.py`, `tests/_db.py`, `pyproject.toml` a
   perf run. This closes BACKLOG §4 B12c's "`deadline_at` never decreases" row (B26a concurrency-clock NIT 3).
 - **D3 = restate criterion 2:** the cancel's decision, log and audit `cancelledAt` are floored, and `endedAt`
   keeps the audit `at`. Changing `endedAt`'s source is the owner's call (Follow-ups).
-- **D4 = write `lastSeq` / `resumedAt` now, read in B21h:** the lead's split. B21f stays M, and B21h is S
+- **D4 = write `lastSeq` / `resumedAt` now, read in B21i:** the lead's split. B21f stays M, and B21i is S
   (`modules/invariants` only, no migration, no perf path).
 - **D5 = 0020 refuses while a drop runs**, both ways, with no backfill (0015's and 0016's rule).
 
