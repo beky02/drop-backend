@@ -79,7 +79,8 @@ callers that don't pass it.
 **The production guard** (B20d, ADR-021 §4): `join(…, paid_play_allowed=)` is `Settings.paid_play_allowed`,
 passed by the router on each request: False (production, fail closed, with safer play off) → a paid entry
 answers 409 `FLAG_OFF` at 1c and again on the locked fee (2), after the key's replay and `ALREADY_JOINED` (a
-stored answer moves nothing), with nothing written; a free entry goes through. It reads neither the flag row
+stored answer moves nothing), with nothing written; a free entry goes through. The spend site, `_pay_entry`,
+refuses too (its `paid_play_allowed` has no default). It reads neither the flag row
 nor its cache, so it holds whichever changed first (a flag switched on later, or a restart with the setting
 off). A refusal with the paid flag on (the misconfiguration) logs `paid_play.guard_refused` (route, drop id:
 nothing personal). The default is True (allowed) for the tests that call the service; every caller in `app/`
@@ -287,7 +288,16 @@ async def _join_once(
 
     fee = drop.entry_fee_santim
     if fee > 0:
-        balance = await _pay_entry(conn, user_id, drop_id, fee, now, live=live, safer_play=safer_play)
+        balance = await _pay_entry(
+            conn,
+            user_id,
+            drop_id,
+            fee,
+            now,
+            live=live,
+            safer_play=safer_play,
+            paid_play_allowed=paid_play_allowed,
+        )
     else:
         balance = int(await get_balance(conn, user_id))
     await _registered_event(conn, drop)
@@ -344,10 +354,15 @@ async def _pay_entry(
     *,
     live: bool,
     safer_play: bool,
+    paid_play_allowed: bool,
 ) -> int:
     """Book the entry fee and link it; the balance after. Live (the drop held from its start time on):
     `NOWAIT`, no savepoint (a bid's options); a busy wallet is `_Busy`. Before: B09c's true 50 ms wait in a
-    savepoint, then the 503. `safer_play` False (B20c): counted, never `LIMIT_REACHED_*`."""
+    savepoint, then the 503. `safer_play` False (B20c): counted, never `LIMIT_REACHED_*`. `paid_play_allowed`
+    (B20d) has no default: the spend site refuses too, so a caller that skipped the join's checks can't pay
+    (B20d security review MAJOR 1)."""
+    if not paid_play_allowed:
+        raise _guard_refused(drop_id)
     try:
         paid = await spend(
             conn,

@@ -145,7 +145,7 @@ async def test_flags_on_then_a_restart_with_safer_play_off(
             await live_drop(rig.engine, entry_fee_santim=FEE),
             await live_drop(rig.engine),
         )
-        who = await _player(rig, live)
+        who, rival = await _player(rig, live), await _player(rig, live)
         joined = await _join(rig, who, paid, join_key)
         assert joined.status_code == 201, joined.text
         bid = await post_bid(rig.client, who, live, 1, key=bid_key)
@@ -160,7 +160,8 @@ async def test_flags_on_then_a_restart_with_safer_play_off(
         already = await _join(rig, who, paid)  # ALREADY_JOINED: a 200 stored under its key, nothing charged
         assert already.status_code == 200 and already.json()["entryFeeSantim"] == FEE, already.text
         assert {**await snapshot_counts(rig.engine), "idempotency": None} == {**before, "idempotency": None}
-        await _refused_moves_nothing(rig, who, other, live)
+        # the rival's bid 1 would be accepted but for the guard (`who` leads: ALREADY_LEADING; ledger NIT 2)
+        await _refused_moves_nothing(rig, rival, other, live)
 
 
 # ---------------------------------------------------------------- C2, C3: where paid play goes on

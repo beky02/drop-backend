@@ -33,7 +33,14 @@ taken**. Staging and dev don't: they keep today's rules.
    Either way: no row is lost, the invariants hold, and `notCreditedReason` (if (b)) is a contract change.
 4. **Both orders**, as B20d: the setting off at the start and `TOPUP_ENABLED` switched on later by the migrator; the
    flags on and a restart with the setting off.
-5. **The runbook** (`docs/runbooks/paid-flags.md`, B20d) gains the top-up flag's line.
+5. **The runbook** (`docs/runbooks/paid-flags.md`, B20d) gains the top-up flag's line, and the API's start-up line
+   (`paid_play.off_at_start`, "paid joins and bids") names top-ups too.
+6. **Whose setting decides off the request path** (B20d security review): if scope 3 parks, reconciliation and the
+   waiting credits run in the **worker** (`app/entrypoints/worker.py`), so say which process's `SAFER_PLAY_ENABLED`
+   decides there, pass it the same way (the worker's `Settings`), and have the runbook cover worker processes.
+7. **The structural test** pins the top-up's guard per function, as B20d's does for the join and the bid (by AST:
+   every caller of `_assert_may_pay`, and every function that reads `TOPUP_ENABLED` outside `flags/` and
+   `client_config/`, refuses unless allowed), not by file (B20d security review MAJOR 1).
 
 ## Criteria (for the plan to finish)
 - Production, setting off: a new top-up answers 409 `FLAG_OFF` and writes no order or stored key, in both orders.

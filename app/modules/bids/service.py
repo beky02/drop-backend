@@ -7,7 +7,7 @@ limited the request):
    (`Settings.paid_play_allowed`, passed by the router on each request): False (production, fail closed, with
    safer play off) → `FLAG_OFF` too, recorded under the key as the flag's is (a key's stored decision
    replays), whatever the flag row says, and logged `paid_play.guard_refused` (route, drop id: nothing
-   personal);
+   personal). `_accept`, the spend site, checks it again;
 2. the per-process final-status cache: a drop this process saw CLOSED (or later) → `NOT_LIVE` (plan D9);
 3. the bidder's handle and phone mask (`users.bid_identity`; a handle never changes while its user is in a
    LIVE or PAUSED drop, B16e), so that read doesn't sit in the locked transaction.
@@ -321,6 +321,8 @@ async def _accept(
     now: datetime,
     received_at: datetime,
 ) -> _Accepted:
+    if not cmd.paid_play_allowed:  # B20d: the spend site refuses too (security review MAJOR 1); the pre-check
+        raise _Rejected(_problem(ErrorCode.FLAG_OFF))  # answers first, so no request reaches this today
     bid_id = uuid7()
     effective = limits.effective(now)  # settled at `now`: a matured raise counts
     paid = await spend(

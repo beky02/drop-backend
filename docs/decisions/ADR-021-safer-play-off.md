@@ -75,7 +75,8 @@ the process:
 - **`Settings.paid_play_allowed`**: `SAFER_PLAY_ENABLED`, or a deployment known to be dev, test or staging
   (`DROP_ENV`). Anything else is production (fail closed, as 0001's `TEST_CREDIT` guard). Start-up already refuses a
   `deployment` row that disagrees with `DROP_ENV`, or a missing one (`assert_deployment_env`, all four processes), so
-  a running process's deployment is its database's.
+  a running process's deployment is its database's. An unset `DROP_ENV` is `dev` in the process (the setting's
+  default), so on a production database the guard rests on that start-up check, which refuses it.
 - **Checked on every request**: the join's and the bid's routers pass it, and while it is false a paid join (entry
   fee > 0: at the unlocked pre-check, next to the paid flag's, and again on the locked row's fee) and every bid (at
   the flag pre-check) answer 409 `FLAG_OFF`. It reads neither the flag rows nor their cache, so it holds in both
@@ -85,10 +86,12 @@ the process:
   recorded under its key as a flag-off bid's is, and a key's stored decision stays final.
 - **Not in `/config`** (Decision 1 and Rejected): `flags.paidBidding` still reports the row; a write it refuses
   answers `FLAG_OFF` whatever `/config` says, as the contract already states. No contract change.
-- **Ops**: a production API process with the setting off logs `paid_play_refused` at start; each refusal with the
-  paid flag on logs `paid_play.guard_refused` (route, drop id); `docs/runbooks/paid-flags.md` says the order.
-- **No paid path can skip it in `app/`**: a structural test pins the readers of `PAID_BIDDING_ENABLED` and the
-  callers of `wallet.spend` to the join and the bid, and checks that every caller passes the guard.
+- **Ops**: a public production API process with the setting off logs `paid_play.off_at_start`; each refusal with
+  the paid flag on logs `paid_play.guard_refused` (route, drop id); `docs/runbooks/paid-flags.md` says the order.
+- **No paid path can skip it in `app/`**: the two spend sites refuse too (the join's `_pay_entry`, whose
+  `paid_play_allowed` has no default, and the bid's `_accept`), and a structural test (AST) checks that every
+  function in `app/` calling `wallet.spend` or reading `PAID_BIDDING_ENABLED` refuses unless paid play is allowed,
+  and that every caller of the join and every `BidCommand` passes the guard from the settings.
 - **Rejected for now**, kept as the hardening a later task may take: the database as well (a per-transaction
   `set_config('drop.safer_play', …, true)` from the paid paths and a trigger refusing `BID_DEBIT` / `ENTRY_FEE_DEBIT`
   in production unless it says on). The value would be the process's own claim, so it adds a second reader of the

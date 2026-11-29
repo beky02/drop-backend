@@ -78,10 +78,59 @@ def _keywords(call: ast.Call) -> set[str]:
     return {k.arg for k in call.keywords if k.arg is not None}
 
 
+def _own_nodes(fn: ast.AST) -> list[ast.AST]:
+    """The nodes of a function's own code: not those of a function or lambda defined inside it."""
+    out: list[ast.AST] = []
+    todo = list(ast.iter_child_nodes(fn))
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        out.append(node)
+        todo.extend(ast.iter_child_nodes(node))
+    return out
+
+
+def _spend_names(tree: ast.Module) -> set[str]:
+    """What the wallet's `spend` is called in a module: its imports of it, aliased or not."""
+    return {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("app.modules.wallet")
+        for alias in node.names
+        if alias.name == "spend"
+    }
+
+
+def _spends(call: ast.Call, names: set[str]) -> bool:
+    """A call of the wallet's `spend`: by an imported name, or as an attribute (`wallet.spend(…)`)."""
+    func = call.func
+    return (isinstance(func, ast.Name) and func.id in names) or (
+        isinstance(func, ast.Attribute) and func.attr == "spend"
+    )
+
+
+def _refuses_unless_allowed(fn: ast.AST) -> bool:
+    """`not paid_play_allowed` or `not <x>.paid_play_allowed` in the function's own code (a comment or a
+    string doesn't count)."""
+    for node in _own_nodes(fn):
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            operand = node.operand
+            if isinstance(operand, ast.Name) and operand.id == "paid_play_allowed":
+                return True
+            if isinstance(operand, ast.Attribute) and operand.attr == "paid_play_allowed":
+                return True
+    return False
+
+
+def _functions(tree: ast.Module) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    return [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
 def test_every_paid_call_in_app_passes_the_guard() -> None:
     """Plan D8: the services default to allowed (the tests call them directly), so every caller in `app/` must
-    say it: each `BidCommand(…)` and each `registrations.join(…)` (the call that takes `may_retry=` and
-    `acknowledge=`) passes `paid_play_allowed=`, and only the routers build them, from the settings."""
+    say it: each `BidCommand(…)` and each `registrations.join(…)` (the call that passes `may_retry=`, its
+    required keyword) passes `paid_play_allowed=`, and only the routers build them, from the settings."""
     commands: list[str] = []
     joins: list[str] = []
     for path, tree in _sources().items():
@@ -89,7 +138,7 @@ def test_every_paid_call_in_app_passes_the_guard() -> None:
             commands.append(path)
             assert "paid_play_allowed" in _keywords(call), path
         for call in _calls(tree, "join"):
-            if {"may_retry", "acknowledge"} <= _keywords(call):
+            if "may_retry" in _keywords(call):
                 joins.append(path)
                 assert "paid_play_allowed" in _keywords(call), path
     assert commands == ["app/modules/bids/router.py"]
@@ -99,25 +148,57 @@ def test_every_paid_call_in_app_passes_the_guard() -> None:
         assert "paid_play_allowed=settings_of(request).paid_play_allowed" in source, path
 
 
+def test_every_spend_site_refuses_unless_allowed() -> None:
+    """Security review MAJOR 1: the guard sits where the money moves, not only in the files that hold it.
+    Every function in `app/` (outside the wallet) that calls `wallet.spend`, the only booking of
+    `ENTRY_FEE_DEBIT` / `BID_DEBIT`, refuses unless paid play is allowed, and one that takes the guard as a
+    parameter takes it keyword-only with no default. A new spend site, or a new caller of one, fails here or
+    at its own required keyword until it takes the guard."""
+    sites: dict[str, list[str]] = {}
+    importers: list[str] = []
+    for path, tree in _sources().items():
+        if path.startswith("app/modules/wallet/"):
+            continue
+        names = _spend_names(tree)
+        if names:
+            importers.append(path)
+        assert not any(  # a module-level spend would have no function to hold the guard
+            isinstance(node, ast.Call) and _spends(node, names) for node in _own_nodes(tree)
+        ), path
+        for fn in _functions(tree):
+            if not any(isinstance(node, ast.Call) and _spends(node, names) for node in _own_nodes(fn)):
+                continue
+            sites.setdefault(path, []).append(fn.name)
+            assert _refuses_unless_allowed(fn), (path, fn.name)
+            arguments = fn.args
+            assert "paid_play_allowed" not in [a.arg for a in (*arguments.posonlyargs, *arguments.args)]
+            for arg, default in zip(arguments.kwonlyargs, arguments.kw_defaults, strict=True):
+                if arg.arg == "paid_play_allowed":
+                    assert default is None, (path, fn.name)  # required: a caller must say it
+    assert sites == {
+        "app/modules/bids/service.py": ["_accept"],
+        "app/modules/registrations/service.py": ["_pay_entry"],
+    }
+    assert sorted(importers) == PAID_PATHS
+
+
 def test_paid_readers_are_pinned() -> None:
-    """A new paid path fails here until it takes the guard: the modules that read `PAID_BIDDING_ENABLED`
-    (outside the flags themselves and `GET /config`, which reports the row, plan D2) and the ones that call
-    `wallet.spend` (the only booking of `ENTRY_FEE_DEBIT` / `BID_DEBIT`) are the join and the bid, and both
-    apply `paid_play_allowed`."""
-    sources = _sources()
-    readers = sorted(
-        path
-        for path in sources
-        if "FlagKey.PAID_BIDDING_ENABLED" in (ROOT / path).read_text(encoding="utf-8")
-        and not path.startswith(("app/modules/flags/", "app/modules/client_config/"))
-    )
-    spenders = sorted(
-        path
-        for path, tree in sources.items()
-        if _calls(tree, "spend") and not path.startswith("app/modules/wallet/")
-    )
-    assert readers == PAID_PATHS
-    assert spenders == PAID_PATHS
-    for path in PAID_PATHS:
-        source = (ROOT / path).read_text(encoding="utf-8")
-        assert "not paid_play_allowed" in source or "not cmd.paid_play_allowed" in source, path
+    """The modules that read `PAID_BIDDING_ENABLED` (outside the flags themselves and `GET /config`, which
+    reports the row, plan D2) are the join and the bid, and the function that reads it refuses unless paid
+    play is allowed too: a new reader fails here until it takes the guard."""
+    readers: dict[str, list[str]] = {}
+    for path, tree in _sources().items():
+        if path.startswith(("app/modules/flags/", "app/modules/client_config/")):
+            continue
+        for fn in _functions(tree):
+            reads = any(
+                isinstance(node, ast.Attribute) and node.attr == "PAID_BIDDING_ENABLED"
+                for node in _own_nodes(fn)
+            )
+            if reads:
+                readers.setdefault(path, []).append(fn.name)
+                assert _refuses_unless_allowed(fn), (path, fn.name)
+    assert readers == {
+        "app/modules/bids/service.py": ["place_bid"],
+        "app/modules/registrations/service.py": ["_join_once"],
+    }

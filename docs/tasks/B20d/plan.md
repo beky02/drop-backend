@@ -41,6 +41,10 @@ The guard is a per-request check in the process that serves the request, on the 
   `PAID_BIDDING_ENABLED` in `app/modules` (outside `flags/` and `client_config/`) are pinned to the join and the bid,
   and so are the callers of `wallet.spend` (the only function that books `ENTRY_FEE_DEBIT` / `BID_DEBIT`). A new paid
   path fails that test until its author wires the guard.
+  **After the security review (MAJOR 1):** the two spend sites refuse too (`_pay_entry`'s `paid_play_allowed` has no
+  default; `_accept` re-checks the command), and the structural test works per function by AST: every function
+  calling `spend` or reading `PAID_BIDDING_ENABLED` refuses unless allowed, and a `join` call is any that passes
+  `may_retry=` (its required keyword).
 
 **Why (b), not (a) or (c)** (the lead's recommendation, taken):
 - The input is the process's own setting. Under (a) the database would only know it from that process's claim
@@ -79,15 +83,15 @@ built, refuse a paid flag ON in production while safer play is off (a courtesy: 
 409 `FLAG_OFF`.
 
 ### 1.5 Ops (D5)
-- **At API start**, a process with `paid_play_allowed` False logs one WARNING `paid_play_refused` (what it means:
-  paid joins and bids answer 409 `FLAG_OFF`, ADR-021 §4), after `api_started` (`app/entrypoints/api.py`'s
-  lifespan). Not a refusal to start: production with safer play off and free-entry drops only is a valid state.
+- **At API start**, a process with `paid_play_allowed` False logs one WARNING `paid_play.off_at_start` (what it
+  means: paid joins and bids answer 409 `FLAG_OFF`, ADR-021 §4), after `api_started` (`app/entrypoints/api.py`'s
+  lifespan); not an admin-surface process, which serves no join or bid (security review m2). Not a refusal to start: production with safer play off and free-entry drops only is a valid state.
 - **On each refusal by the guard** (the paid flag on, the guard refusing: the misconfiguration), one WARNING
   `paid_play.guard_refused` with `route` (`join` / `bid`) and `drop_id`. No user id, phone, key or token (rule 11).
   With the flag off the flag answers and nothing is logged (nothing is misconfigured).
 - **Runbook** `docs/runbooks/paid-flags.md` (new, linked from the runbooks README): before a paid flag goes on in
-  production, `SAFER_PLAY_ENABLED=true` on every API process and a restart (check `/config` `flags.saferPlay` and that
-  `paid_play_refused` is gone), then the flag; turning them off, the flag first. How you notice: the two log lines.
+  production, `SAFER_PLAY_ENABLED=true` on every API process and a restart (check each instance's start-up log for
+  `paid_play.off_at_start`), then the flag; turning them off, the flag first. How you notice: the two log lines.
 
 ### 1.6 Docs
 - ADR-021: an amendment "B20d: the guard's mechanism (29 Nov 2026)" (§1.1's answer and why, the replays, B20e).
@@ -174,7 +178,7 @@ Players are made and funded in the database first (`tests/_bidders.make_bidders`
 | D2 | `/config`'s paid flags in production while off | **The rows, unchanged** (ADR-021 §1); no contract change |
 | D3 | The admin flag route's courtesy refusal | **None: no route exists**; a §4 row for when it is built (409 `FLAG_OFF`) |
 | D4 | Where the guard sits against replays | **Join: after the key's replay and `ALREADY_JOINED`; bid: at the flag pre-check, the key's stored decision final** (§1.2) |
-| D5 | Ops | **A start-up WARNING `paid_play_refused`, a per-refusal WARNING `paid_play.guard_refused` (route, drop id), the runbook** (§1.5) |
+| D5 | Ops | **A start-up WARNING `paid_play.off_at_start`, a per-refusal WARNING `paid_play.guard_refused` (route, drop id), the runbook** (§1.5) |
 | D6 | The split | **B20d: the join and the bid; B20e: the top-up half**, held with phase 2 (§1.7) |
 | D7 | Fold B20c's §1 row (re-read `de5bfc9`) | **Yes**, in this task's ledger-money and security-privacy pass |
 | D8 | The services' `paid_play_allowed` default | **`True`, with the structural test** (§1.1, risk 7) |
