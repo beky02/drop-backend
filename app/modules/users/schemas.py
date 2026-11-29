@@ -4,13 +4,13 @@ B22b's `GET /me/drops` (`MyDropRow`)."""
 from __future__ import annotations
 
 import uuid
-from typing import Literal, Self
+from typing import Final, Literal, Self
 
 from pydantic import Field, model_validator
 
 from app.core.handles import HandleReason
 from app.modules.limits.interface import LimitsOut
-from app.modules.users.service import Preferences
+from app.modules.users.service import Preferences, Verification
 from app.shared.schemas import ApiInput, ApiModel, UtcMs
 
 Locale = Literal["am", "en", "om"]
@@ -19,6 +19,11 @@ Locale = Literal["am", "en", "om"]
 class ConsentIn(ApiInput):
     version: str = Field(min_length=1, max_length=64)
     is_adult: Literal[True]
+
+
+# B22d: the switches a patch may turn off without the current consent (withdrawing is never gated: the
+# contract's consent gate). `locale` is not one: changing it is not a withdrawal.
+OPT_OUTS: Final = frozenset({"show_masked_phone", "reminders_enabled", "sms_reminders", "new_drop_alerts"})
 
 
 class PreferencesPatch(ApiInput):
@@ -35,6 +40,13 @@ class PreferencesPatch(ApiInput):
         if any(getattr(self, name) is None for name in self.model_fields_set):
             raise ValueError("preferences can't be null")
         return self
+
+    def only_turns_off(self) -> bool:
+        """B22d: every field sent is one of `OPT_OUTS` and is `False` (the bool, never a falsy stand-in), so
+        the patch needs no consent. Fails closed: an empty set of fields is not a patch (the validator refuses
+        it)."""
+        sent = self.model_fields_set
+        return bool(sent) and sent <= OPT_OUTS and all(getattr(self, name) is False for name in sent)
 
 
 class PreferencesOut(ApiModel):
@@ -123,6 +135,16 @@ class MyDropsOut(ApiModel):
     next_cursor: str | None
 
 
+class PendingClaimOut(ApiModel):
+    """B22d, `Me.pendingClaim`: the claim's status only, never its personal fields."""
+
+    drop_id: uuid.UUID
+    code: str
+    product_name: str
+    status: str
+    claim_deadline: UtcMs
+
+
 class MeOut(ApiModel):
     user_id: uuid.UUID
     handle: str
@@ -139,3 +161,7 @@ class MeOut(ApiModel):
     free_tokens: int
     entry_fee_acknowledged: bool  # B20b (0.13.18)
     unread_notifications: int = Field(ge=0)  # B22a (0.13.19)
+    phone_masked_own: str  # B22d (0.13.26): the owner's own mask, last 3 digits (O15), only in their own /me
+    verification: Verification  # B22d
+    pending_claim: PendingClaimOut | None  # B22d
+    handle_changeable_at: UtcMs  # B22d: the 30-day rule (`core.handles.next_handle_change`), else now

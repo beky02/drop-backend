@@ -87,6 +87,8 @@ async def test_auth_flow_logs_contain_no_pii(api: ApiRig, capsys: pytest.Capture
         rotated["accessToken"],
         rotated["refreshToken"],
         me["displayName"],
+        me["phoneMaskedOwn"],  # B22d: the owner's own mask (last 3 digits) is never logged
+        me["phoneMaskedOwn"][-10:],
     ]
     for secret in secrets:
         assert secret not in out, f"PII/secret leaked into logs: {secret[:6]}…"

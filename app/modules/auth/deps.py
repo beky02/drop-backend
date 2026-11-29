@@ -10,7 +10,10 @@
 
 `consented_user` adds: the user accepted the **current** `CONSENT_VERSION`, else 403 `CONSENT_REQUIRED`.
 Every state-changing route except `POST /me/consent` and `/auth/*` must depend on it
-(`tests/meta/test_write_routes_gated.py` enforces this for every route under /v1).
+(`tests/meta/test_write_routes_gated.py` enforces this for every route under /v1), except a route whose body
+decides (B22d: `PATCH /me/preferences`, where a patch that only turns things off needs no consent). Such a
+route takes `current_user`, calls `require_consent` itself for every other body, and is listed in the meta
+test's `CONSENT_BY_BODY`.
 
 `handle_caller` (B16c, `GET /handles/*`): per client IP first; then an `Authorization` header is read as
 `current_user` (401 if it doesn't verify, whatever else is sent), else a `Signup-Token` header must name a
@@ -85,13 +88,19 @@ async def current_user(
     return CurrentUser(claims.user_id, claims.session_id, state.consent_version)
 
 
-async def consented_user(
-    request: Request, user: Annotated[CurrentUser, Depends(current_user)]
-) -> CurrentUser:
+def require_consent(request: Request, user: CurrentUser) -> None:
+    """The consent gate's one check: 403 `CONSENT_REQUIRED` unless the user accepted the current version (read
+    at auth, unlocked: consent only moves forward, so a stale read can only refuse)."""
     if user.consent_version != settings_of(request).consent_version:
         raise ProblemError(
             ErrorCode.CONSENT_REQUIRED, 403, "accept the current rules first (POST /me/consent)"
         )
+
+
+async def consented_user(
+    request: Request, user: Annotated[CurrentUser, Depends(current_user)]
+) -> CurrentUser:
+    require_consent(request, user)
     return user
 
 

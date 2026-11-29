@@ -37,6 +37,20 @@ def mask_msisdn(msisdn: str) -> str:
     return f"+251 {first}•• ••• •{last_two}"
 
 
+def own_phone_mask(msisdn: str) -> str:
+    """`+251912345642` → `+251 9•• ••• 642` (first national digit and last three: O15, "your own screens show
+    the last 3"; B22d).
+
+    For the owner's own screens only (`/me` `phoneMaskedOwn`): never for anything another user sees, which is
+    `public_phone_mask` (two digits, opt-in). Input that isn't E.164 raises ValueError with `mask_msisdn`'s
+    fixed message: it never shows the input and never puts it in the exception.
+    """
+    m = _MOBILE.fullmatch(msisdn) if type(msisdn) is str else None
+    if m is None:
+        raise ValueError("msisdn is not an E.164 Ethiopian mobile number")
+    return f"+251 {m.group(1)}•• ••• {msisdn[-3:]}"
+
+
 def public_phone_mask(msisdn: str, *, show_masked_phone: bool) -> str | None:
     """What other users may see: the mask if the owner opted in, otherwise None ("number hidden").
 

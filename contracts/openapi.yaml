@@ -3531,9 +3531,9 @@ components:
           description: >-
             Your oldest prize whose claim hasn't ended (by when you won it), or null when every one is DELIVERED
             or FORFEITED (or you have none). It may wait on you (UNCLAIMED: confirm your details) or on DROP (the
-            call desk, the delivery): show it by `status`, as `GET /awards/{dropId}` does. An UNCLAIMED one past
-            its `claimDeadline` stays here, with that status, until the server forfeits it (a job that runs every
-            minute). The claim's status only: the claim's own fields (name, contact phone, slot) are on
+            call desk, the delivery): show it by `status`, as `GET /awards/{dropId}` does. An UNCLAIMED or
+            UNREACHABLE one past its `claimDeadline` stays here, with that status, until the server forfeits it (a
+            job that runs every minute). The claim's status only: the claim's own fields (name, contact phone, slot) are on
             `GET /awards/{dropId}`.
           required: [dropId, code, productName, status, claimDeadline]
           additionalProperties: false

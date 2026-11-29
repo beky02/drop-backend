@@ -33,6 +33,17 @@ _UPDATE: Final = text(
     "agreed_slot = CAST(:slot AS jsonb), delivered_at = :delivered, proof = CAST(:proof AS jsonb), "
     "finished_at = :finished, updated_at = :now WHERE drop_id = :d"
 )
+# B22d (`Me.pendingClaim`): the oldest award `:u` won whose award (`:open_awards`) and claim (not `:final`)
+# are still open, with the drop's code and product name. The award's status and the claim's status only, never
+# a personal column of `prize_claims` (rule 11).
+_PENDING: Final = text(
+    "SELECT a.drop_id, a.claim_deadline, a.fulfilment_status, c.status AS claim_status, d.code, "
+    "p.name AS product_name FROM awards a JOIN drops d ON d.id = a.drop_id "
+    "JOIN products p ON p.id = d.product_id "
+    "LEFT JOIN prize_claims c ON c.drop_id = a.drop_id "
+    "WHERE a.winner_user_id = :u AND a.fulfilment_status = ANY(:open_awards) "
+    "AND (c.status IS NULL OR c.status <> ALL(:final)) ORDER BY a.closed_at, a.drop_id LIMIT 1"
+)
 # B22b: the awards `:u` won among `:ids` and their claim's status (never a personal column: rule 11)
 _WON_STATUSES: Final = text(
     "SELECT a.drop_id, a.fulfilment_status, c.status AS claim_status FROM awards a "
@@ -150,6 +161,13 @@ async def attempt_stats(
 
 async def won_statuses(conn: AsyncConnection, winner: uuid.UUID, drop_ids: list[uuid.UUID]) -> list[Row[Any]]:
     return list((await conn.execute(_WON_STATUSES, {"u": winner, "ids": drop_ids})).all())
+
+
+async def pending(
+    conn: AsyncConnection, winner: uuid.UUID, *, open_awards: list[str], final: list[str]
+) -> Row[Any] | None:
+    params = {"u": winner, "open_awards": open_awards, "final": final}
+    return (await conn.execute(_PENDING, params)).one_or_none()
 
 
 async def open_claims(conn: AsyncConnection) -> list[Row[Any]]:

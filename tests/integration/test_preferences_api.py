@@ -1,7 +1,9 @@
-"""PATCH /me/preferences: subset updates, strict validation, opt-in to the masked phone is audited."""
+"""PATCH /me/preferences: subset updates, strict validation, opt-in to the masked phone is audited; B22d:
+a patch that only turns notices or the mask off needs no consent, any other still does (plan D5)."""
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
@@ -67,3 +69,96 @@ async def test_show_masked_phone_changes_are_audited_locale_is_not(api: ApiRig) 
             .all()
         )
     assert [r["showMaskedPhone"] for r in rows] == [True, False]
+
+
+# ---------------------------------------------------------------- B22d: the consent-free opt-out (plan D5)
+SWITCHES = ["showMaskedPhone", "remindersEnabled", "smsReminders", "newDropAlerts"]
+
+
+async def _stale_session(api: ApiRig, *, never: bool) -> dict[str, Any]:
+    """A session without the current consent: never accepted (`never`), or an older version than today's.
+    Every switch on first (while consented), so turning them off changes something."""
+    session = await api.consented_session()
+    assert (await _patch(api, session, dict.fromkeys(SWITCHES, True))).status_code == 200
+    async with api.engine.begin() as conn:
+        version = None if never else "2025-01-01"
+        await conn.execute(text("UPDATE users SET consent_version = :v"), {"v": version})
+    assert (await api.me(session))["consentRequired"] is True
+    return session
+
+
+async def _written(api: ApiRig) -> tuple[int, int]:
+    """(idempotency rows, audit rows of the mask's switch) so far."""
+    async with api.engine.connect() as conn:
+        keys = (await conn.execute(text("SELECT count(*) FROM idempotency_keys"))).scalar_one()
+        audits = (
+            await conn.execute(
+                text("SELECT count(*) FROM audit_log WHERE action = 'user.show_masked_phone_changed'")
+            )
+        ).scalar_one()
+    return int(keys), int(audits)
+
+
+@pytest.mark.parametrize("never", [True, False], ids=["never-consented", "old-version"])
+@pytest.mark.parametrize(
+    "body",
+    [*({name: False} for name in SWITCHES), dict.fromkeys(SWITCHES, False)],
+    ids=[*SWITCHES, "all-four"],
+)
+async def test_off_only_patch_needs_no_consent(api: ApiRig, body: dict[str, Any], never: bool) -> None:
+    session = await _stale_session(api, never=never)
+    keys, audits = await _written(api)
+    key = uuid.uuid4()
+    resp = await api.client.patch("/v1/me/preferences", json=body, headers=api.write_headers(session, key))
+    assert resp.status_code == 200, resp.text
+    assert {name: resp.json()[name] for name in SWITCHES} == {name: name not in body for name in SWITCHES}
+    assert (await api.me(session))["preferences"] == resp.json()
+    masked = "showMaskedPhone" in body
+    assert await _written(api) == (
+        keys + 1,
+        audits + masked,
+    )  # stored under the key; the mask's change audited
+    replay = await api.client.patch("/v1/me/preferences", json=body, headers=api.write_headers(session, key))
+    assert (replay.status_code, replay.json()) == (200, resp.json())
+    again = await _patch(api, session, body)  # turning off what is already off passes too, nothing audited
+    assert again.status_code == 200 and await _written(api) == (keys + 2, audits + masked)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"locale": "en"},
+        *({name: True} for name in SWITCHES),
+        {"showMaskedPhone": False, "locale": "am"},  # a withdrawal with something else
+        {"smsReminders": False, "newDropAlerts": True},
+    ],
+)
+async def test_other_patches_still_need_consent(api: ApiRig, body: dict[str, Any]) -> None:
+    session = await _stale_session(api, never=False)
+    before = (await api.me(session))["preferences"]
+    written = await _written(api)
+    resp = await _patch(api, session, body)
+    assert (resp.status_code, resp.json()["code"]) == (403, "CONSENT_REQUIRED")
+    assert resp.headers["content-type"] == "application/problem+json"
+    assert (await api.me(session))["preferences"] == before  # nothing written
+    assert await _written(api) == written  # no key stored, no audit row
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"showMaskedPhone": "false"}, {"showMaskedPhone": 0}, {"smsReminders": None}, {"theme": "dark"}],
+)
+async def test_bad_body_is_422_before_the_consent_check(api: ApiRig, body: dict[str, Any]) -> None:
+    """The body is parsed first (the route's order, the contract): 422 with or without the consent."""
+    session = await _stale_session(api, never=True)
+    written = await _written(api)
+    resp = await _patch(api, session, body)
+    assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
+    assert await _written(api) == written
+
+
+async def test_off_only_patch_needs_a_session(api: ApiRig) -> None:
+    resp = await api.client.patch(
+        "/v1/me/preferences", json={"smsReminders": False}, headers={"Idempotency-Key": str(uuid.uuid4())}
+    )
+    assert (resp.status_code, resp.json()["code"]) == (401, "UNAUTHENTICATED")

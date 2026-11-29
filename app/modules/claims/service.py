@@ -28,7 +28,9 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.claims import (
+    AWARD_TRANSITIONS,
     CONTACT_RETENTION_MS,
+    FINAL_STATUSES,
     Attempt,
     NameRefusal,
     Refusal,
@@ -197,6 +199,35 @@ async def claim_statuses(
         return {}
     rows = await repo.won_statuses(conn, winner, sorted(set(drop_ids)))
     return {r.drop_id: claim_status(r.claim_status, r.fulfilment_status) for r in rows}
+
+
+@dataclass(frozen=True, slots=True)
+class PendingClaim:
+    """B22d (`Me.pendingClaim`): a prize whose claim hasn't ended, by its status only (no personal field)."""
+
+    drop_id: uuid.UUID
+    code: str
+    product_name: str
+    status: str
+    claim_deadline: datetime
+
+
+# The award statuses a claim can still leave (UNCLAIMED, CLAIMED): FULFILLED and FORFEITED are final, and the
+# award follows the claim (`award_status_for`, in the claim's own transaction; 0011's guard)
+_OPEN_AWARDS: Final = sorted(s for s, after in AWARD_TRANSITIONS.items() if after)
+
+
+async def pending_claim(conn: AsyncConnection, winner: uuid.UUID) -> PendingClaim | None:
+    """B22d (`Me.pendingClaim`): `winner`'s oldest award (`closed_at`, then the drop id) whose `Claim.status`
+    hasn't ended (not DELIVERED or FORFEITED), or None. `Claim.status` is `claim_status`, the one rule (the
+    claim's own view, My drops). Reads the award, the claim's `status`, the drop's code and the product's name
+    only, never a personal column. Unlocked, in the caller's snapshot."""
+    row = await repo.pending(conn, winner, open_awards=_OPEN_AWARDS, final=sorted(FINAL_STATUSES))
+    if row is None:
+        return None
+    # never final: the SQL keeps a stored status that isn't, and an open award without a claim is UNCLAIMED
+    status = claim_status(row.claim_status, row.fulfilment_status)
+    return PendingClaim(row.drop_id, str(row.code), str(row.product_name), status, row.claim_deadline)
 
 
 def _forbidden() -> ProblemError:

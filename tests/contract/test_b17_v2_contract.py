@@ -233,7 +233,13 @@ ITEMS: Final[dict[str, list[Check]]] = {
         *[_new(_prop("Me", f), "B22e") for f in ("stats", "onboarding")],
         *[
             _here(_prop("Me", f))
-            for f in ("phoneMaskedOwn", "verification", "pendingClaim", "handleChangeableAt", "unreadNotifications")
+            for f in (
+                "phoneMaskedOwn",
+                "verification",
+                "pendingClaim",
+                "handleChangeableAt",
+                "unreadNotifications",
+            )
         ],
     ],
     "C38": [  # built by B22b (0.13.24), with request 021's `product.image`; B25 sets postponedFromStartAt
@@ -646,10 +652,10 @@ def test_no_b22b_mark_left(contract_full: Doc) -> None:
 
 
 def test_no_b22d_mark_left(contract_full: Doc) -> None:
-    """B22d part 1 (0.13.26) serves four of Me's fields and the consent-free opt-out, and retags the rest of its
-    scope to B22e and B22f (the split): no mark names B22d; the four fields are required; the own mask shows 3
-    digits; `pendingClaim` is nullable, closed, with `Claim.status`'s values that aren't final; the root and
-    `PATCH /me/preferences` lost their pendings."""
+    """B22d part 1 (0.13.26) serves four of Me's fields and the consent-free opt-out, and retags the rest of
+    its scope to B22e and B22f (the split): no mark names B22d; the four fields are required; the own mask
+    shows 3 digits; `pendingClaim` is nullable, closed, with `Claim.status`'s values that aren't final; the
+    root and `PATCH /me/preferences` lost their pendings."""
     assert "B22d" not in {mark.task for mark in all_marks()}
     me = _find(contract_full, (*S, "Me"))
     assert {"phoneMaskedOwn", "verification", "pendingClaim", "handleChangeableAt"} <= set(me["required"])
@@ -658,7 +664,9 @@ def test_no_b22d_mark_left(contract_full: Doc) -> None:
     assert pending["type"] == ["object", "null"] and pending["additionalProperties"] is False
     assert set(pending["required"]) == set(pending["properties"])
     claim_status = _find(contract_full, _prop("Claim", "status"))["enum"]
-    assert pending["properties"]["status"]["enum"] == [s for s in claim_status if s not in ("DELIVERED", "FORFEITED")]
+    assert pending["properties"]["status"]["enum"] == [
+        s for s in claim_status if s not in ("DELIVERED", "FORFEITED")
+    ]
     assert PENDING not in _find(contract_full, _op("/me/preferences", "patch"))
     assert not [p for p in contract_full.get(PENDING, []) if p["task"] == "B22d"]
 

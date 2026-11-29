@@ -13,9 +13,9 @@ consent-gated"). Additive: no field or `ErrorCode` goes, no WS change, no golden
       made by the telebirr login (phase 2).
     - `pendingClaim`: your oldest prize whose claim hasn't ended (by when you won it), or null. Its `status` is
       `Claim.status` (never DELIVERED or FORFEITED), so it may wait on you (UNCLAIMED) or on DROP (CALLING, the
-      delivery): show it by status, as the claim screen does. An UNCLAIMED one past its `claimDeadline` stays,
-      with that status, until the server forfeits it (a job that runs every minute). No personal claim field
-      is in it. `code` carries `DropSummary.code`'s pattern.
+      delivery): show it by status, as the claim screen does. An UNCLAIMED or UNREACHABLE one past its
+      `claimDeadline` stays, with that status, until the server forfeits it (a job that runs every minute). No
+      personal claim field is in it. `code` carries `DropSummary.code`'s pattern.
     - `handleChangeableAt`: when the 30-day rule next allows a rename. The last rename + 30 days while they run,
       else the time of this answer: not in the future = allowed now. A rename is also refused while you're in a
       LIVE or PAUSED drop (409 `HANDLE_LOCKED_LIVE`), which this field doesn't show.

@@ -1,7 +1,12 @@
 # B22d — Me's other fields, the consent-free preferences patch, and the inbox's CLAIM_UPDATE and DEMO_CREDIT rows
 
 **Status:** split from B22b at its plan gate (29 Nov 2026, the owner's standing approval to take the recommended
-split); B22b's scope after its part 1 (`GET /me/drops` with request 021, contract 0.13.24). Proposed.
+split); B22b's scope after its part 1 (`GET /me/drops` with request 021, contract 0.13.24). **Split again at its
+plan gate** (29 Nov 2026, the project-lead's split, the owner's standing approval): **part 1, built here**, is
+scope 1's `phoneMaskedOwn`, `verification`, `pendingClaim` and `handleChangeableAt`, plus scope 4 (the consent-free
+patch), in contract 0.13.26 (plan and report in this folder). **B22e** (`docs/tasks/B22e/spec.md`) takes scope 1's
+`stats` and `onboarding` and scopes 2, 3, 6 and 7 (migration 0021, every perf test). **B22f**
+(`docs/tasks/B22f/spec.md`) takes scope 5.
 **Depends on:** B22b (part 1, merged; the contract's B22b marks that remain were retagged to B22d in 0.13.24), B22a
 (the inbox writer), B16e (`handle_changed_at`, the rename's 30 days).
 **Read first:** `docs/tasks/B22b/spec.md` (the scope as first written), `docs/tasks/B22b/plan.md` and `report.md`,
