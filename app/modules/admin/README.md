@@ -22,8 +22,9 @@ B11 reports (`/admin/reports/*`) live in `modules/reports`.
 
 - Auth: `require_admin_roles(...)` from `modules/auth` (admin token, separate key and audience). Other roles →
   403. A user session never opens these routes.
-- Writes use admin-scoped Idempotency-Keys (`admin_idempotency_keys`, keyed by the admin's `sub`). `lock_key`
-  serialises same-key retries, so a concurrent retry replays instead of getting 422.
+- Writes use admin-scoped Idempotency-Keys (`admin_idempotency_keys`, keyed by the admin's `sub`), the key's lock
+  taken first and never waited for (`lock_key_nowait`, B21e): a same-key retry while the first runs answers 503
+  `INTERNAL` + `Retry-After` at once; after it, it replays the stored answer (never a 422).
 - Order in a write: key lock → replay → the drop's row lock (publish) → the DB clock → change → store → **audit
   last** (global audit lock).
 - Products have no API yet (A1): they come from the seed or SQL, with at least one image.

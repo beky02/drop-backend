@@ -14,12 +14,13 @@ account by its number → its balance → the audit row last (the global audit l
 **Test credit.** Refused where demo money isn't allowed (`Settings.demo_money`, production) with 409
 `FLAG_OFF` before any transaction; a database that refuses it anyway answers the same (`wallet.demo_credit`).
 Then, in one transaction (lock order: the admin's key → the wallet → `ledger_entries` (its foreign-key KEY
-SHARE on the `users` row) → `admin_idempotency_keys` → the audit row): the admin-scope
-Idempotency-Key (`lock_key`, `replay`), the account (404), `wallet.demo_credit` under a fresh server-made
-ledger key (`test-credit:<ref>`: the client's key never reaches the ledger; the key store makes it once per
-key), the stored answer, and the audit row last (`user.test_credited`). Over the cap: 409 `BALANCE_CAP`,
-nothing written or stored, so a retry is evaluated afresh. The wallet waits as `lock_timeout` allows (then 503
-+ `Retry-After`); a bid on that wallet meanwhile answers 503 at once (its `NOWAIT`), briefly.
+SHARE on the `users` row) → `admin_idempotency_keys` → the audit row): the admin-scope Idempotency-Key
+(`lock_key_nowait`: 503 at once while a same-key request runs, B21e; `replay`), the account (404),
+`wallet.demo_credit` under a fresh server-made ledger key (`test-credit:<ref>`: the client's key never reaches
+the ledger; the key store makes it once per key), the stored answer, and the audit row last
+(`user.test_credited`). Over the cap: 409 `BALANCE_CAP`, nothing written or stored, so a retry is evaluated
+afresh. The wallet waits as `lock_timeout` allows (then 503 + `Retry-After`); a bid on that wallet meanwhile
+answers 503 at once (its `NOWAIT`), briefly.
 
 **Session revoke** (B16d): roles SUPPORT and OPS (`SupportDesk`), one admin, an admin-scope Idempotency-Key.
 One transaction, lock order: the admin's key → the `users` row **`FOR NO KEY UPDATE`**, never `FOR UPDATE`
@@ -58,7 +59,7 @@ from app.modules.wallet.interface import demo_credit, get_balance
 from app.shared.config import Settings, settings_of
 from app.shared.db import engine_of, tx
 from app.shared.errors import ErrorCode, ProblemError
-from app.shared.idempotency import IdempotencyKey, lock_key, replay, request_hash, store
+from app.shared.idempotency import IdempotencyKey, lock_key_nowait, replay, request_hash, store
 from app.shared.ids import uuid7
 from app.shared.json_body import JsonRoute
 from app.shared.logging import get_logger
@@ -125,7 +126,7 @@ async def credit_demo_money(
         "POST", f"/admin/users/{user_id}/test-credit", body.model_dump(mode="json", by_alias=True)
     )
     async with tx(engine_of(request)) as conn:
-        await lock_key(conn, admin.admin_id, key, scope="admin")
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)
@@ -167,7 +168,7 @@ async def revoke_sessions(
         "POST", f"/admin/users/{user_id}/sessions/revoke", body.model_dump(mode="json", by_alias=True)
     )
     async with tx(engine_of(request)) as conn:
-        await lock_key(conn, admin.admin_id, key, scope="admin")
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
             return Response(status_code=stored.status_code)

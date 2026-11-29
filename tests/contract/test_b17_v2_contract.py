@@ -154,7 +154,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _pending(("$defs", "postponed"), "B25", "ws"),
     ],
     "C27": [_here(_ws("you", "freeTokens"), "ws"), _here(_ws("you", "maxBids"), "ws")],  # B18a 0.13.2, B20a
-    "C28": [  # B21c (0.13.20) enforces the bid decision ceiling; B21e (0.13.22) 020's rule on most keyed routes
+    "C28": [  # B21c (0.13.20): the bid decision ceiling; B21e (0.13.22): 020's rule on most keyed routes
         _pending((), "B21h"),  # the leave, the top-up and the sign-in routes
         _pending(_op(BIDS, "post"), "B20c"),  # safer play off: B20c's pending stays on the bid
         _here(_prop("Config", "bid")),
@@ -511,7 +511,7 @@ def test_no_b21c_mark_left(contract_full: Doc) -> None:
     assert [e["task"] for e in _find(contract_full, _op(BIDS, "post")).get(PENDING, [])] == ["B20c"]
     assert PENDING not in _find(contract_full, _prop("Config", "bid"))
     assert "B21h" in [e["task"] for e in contract_full[PENDING]]
-    # prose names no B21c either (contract-keeper M1: the top-up's in-progress clause is B21h's since 0.13.22, D1)
+    # prose names no B21c either (contract-keeper M1: the top-up's in-progress clause is B21h's, 0.13.22, D1)
     topup_503 = _find(contract_full, _op("/wallet/topups", "post", "responses", "503"))["description"]
     assert "B21c" not in topup_503 and "B21h" in topup_503
 
@@ -538,19 +538,20 @@ KEY_BUSY: Final = {"$ref": "#/components/responses/KeyBusy"}
 
 
 def test_no_b21e_mark_left(contract_full: Doc) -> None:
-    """B21e (0.13.22), part 1 of its split: no mark names B21e; the root rule's rest (the leave, the top-up, the
-    sign-in routes) is B21h's, and the conventions no longer say "Until B21e"."""
+    """B21e (0.13.22), part 1 of its split: no mark names B21e; the root rule's rest (the leave, the top-up,
+    the sign-in routes) is B21h's, and the conventions no longer say "Until B21e"."""
     assert "B21e" not in {mark.task for mark in all_marks()}
     assert [e["task"] for e in contract_full[PENDING] if "503 at once" in e["change"]] == ["B21h"]
     conventions = contract_full["info"]["description"]
     assert "Until B21e" not in conventions and "until B21h" in conventions
-    assert "B21e" not in _find(contract_full, _op("/wallet/topups", "post", "responses", "503"))["description"]
+    topup_503 = _find(contract_full, _op("/wallet/topups", "post", "responses", "503"))["description"]
+    assert "B21e" not in topup_503
 
 
 @pytest.mark.parametrize(("path", "method"), KEY_BUSY_OPS, ids=[f"{m} {p}" for p, m in KEY_BUSY_OPS])
 def test_b21e_keyed_routes_document_the_key_busy_503(contract_full: Doc, path: str, method: str) -> None:
-    """B21e: each route taking `idempotency.lock_key_nowait` documents its 503 as `KeyBusy` ("or a request with
-    this Idempotency-Key is still in progress"); `Busy` stays for the routes without a key."""
+    """B21e: each route taking `idempotency.lock_key_nowait` documents its 503 as `KeyBusy` ("or a request
+    with this Idempotency-Key is still in progress"); `Busy` stays for the routes without a key."""
     op = _find(contract_full, _op(path, method))
     assert any("Idempotency" in p.get("$ref", "") for p in op["parameters"]), "not a keyed route"
     assert op["responses"]["503"] == KEY_BUSY

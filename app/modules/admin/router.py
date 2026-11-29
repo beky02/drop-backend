@@ -9,8 +9,9 @@ route checks the admin token and the role (PRD §8):
 | create, publish, pause, resume, cancel | ADMIN, OPS |
 | list | ADMIN, OPS, FINANCE, COMPLIANCE |
 
-Writes: Idempotency-Key in the admin scope, serialised per key (`lock_key`), stored with the response, and an
-audit row written **last** (it takes the global audit lock).
+Writes: Idempotency-Key in the admin scope, one request per key at a time (`lock_key_nowait`, B21e: a
+same-key request while one runs answers 503 at once), stored with the response, and an audit row written
+**last** (it takes the global audit lock).
 
 Pause / resume / cancel (ADR-013): without `approvalId` the command is a request → 202 `AdminApproval`;
 another admin sends the same command with that `approvalId` → it is approved and applied in one transaction
@@ -68,7 +69,7 @@ from app.modules.registrations.interface import admin_stats
 from app.shared.config import settings_of
 from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, db_now_ms, engine_of, snapshot, tx
 from app.shared.errors import ErrorCode, ProblemError
-from app.shared.idempotency import IdempotencyKey, lock_key, replay, request_hash, store
+from app.shared.idempotency import IdempotencyKey, lock_key_nowait, replay, request_hash, store
 from app.shared.json_body import JsonRoute
 from app.shared.schemas import DropIdPath
 
@@ -113,7 +114,7 @@ async def create_drop(
 ) -> JSONResponse:
     req_hash = request_hash("POST", "/admin/drops", body.model_dump(mode="json", by_alias=True))
     async with tx(engine_of(request)) as conn:
-        await lock_key(conn, admin.admin_id, key, scope="admin")
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)
@@ -171,7 +172,7 @@ async def _publish(
     req_hash: bytes,
 ) -> JSONResponse:
     async with tx(engine_of(request)) as conn:
-        await lock_key(conn, admin.admin_id, key, scope="admin")
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)
@@ -204,7 +205,7 @@ async def _request(
     """The first admin: a PENDING approval record; nothing about the drop changes yet."""
     ttl = timedelta(seconds=settings_of(request).admin_approval_ttl_s)
     async with tx(engine_of(request)) as conn:
-        await lock_key(conn, admin.admin_id, key, scope="admin")
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)
@@ -247,7 +248,7 @@ async def _approve(
     """The second admin: approve and apply, in one transaction (plan D8). Any refusal rolls it all back and
     leaves the request PENDING."""
     async with tx(engine_of(request), lock_timeout_ms=LIFECYCLE_LOCK_TIMEOUT_MS) as conn:
-        await lock_key(conn, admin.admin_id, key, scope="admin")
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)

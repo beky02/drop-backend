@@ -1,6 +1,7 @@
 """`PUT /me/limits` and `POST /me/break` (consent-gated, Idempotency-Key, `user_limits FOR UPDATE`).
 
-Order inside the transaction: lock `user_limits` → replay check → change → store the response → audit last.
+Order inside the transaction: the key's lock without waiting (`lock_key_nowait`, B21e: a same-key request
+still running → 503 at once) → lock `user_limits` → replay check → change → store the response → audit last.
 Before it, the per-user `/me/*` write limit (B06).
 """
 
@@ -17,7 +18,7 @@ from app.modules.auth.interface import ConsentedUserDep
 from app.modules.limits import service
 from app.modules.limits.schemas import BreakIn, BreakOut, LimitsIn, LimitsOut
 from app.shared.db import db_now_ms, engine_of, tx
-from app.shared.idempotency import IdempotencyKey, replay, request_hash, store
+from app.shared.idempotency import IdempotencyKey, lock_key_nowait, replay, request_hash, store
 from app.shared.json_body import JsonRoute
 from app.shared.ratelimit import enforce, limits_of
 
@@ -37,6 +38,7 @@ async def put_limits(
         "PUT", "/me/limits", body.model_dump(mode="json", by_alias=True, exclude_unset=True)
     )
     async with tx(engine_of(request)) as conn:
+        await lock_key_nowait(conn, user.user_id, key)  # B21e: the key first, before `user_limits`
         await service.lock_limits(conn, user.user_id)
         stored = await replay(conn, user.user_id, key, req_hash)
         if stored is not None:
@@ -72,6 +74,7 @@ async def post_break(
     await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
     req_hash = request_hash("POST", "/me/break", body.model_dump(mode="json", by_alias=True))
     async with tx(engine_of(request)) as conn:
+        await lock_key_nowait(conn, user.user_id, key)  # B21e: the key first, before `user_limits`
         await service.lock_limits(conn, user.user_id)
         stored = await replay(conn, user.user_id, key, req_hash)
         if stored is not None:
