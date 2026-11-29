@@ -2,7 +2,7 @@
 
 **auto-approved** (chain mode, /pm). The recommended answers below are taken under **the owner's standing approval
 (27 Nov 2026)**, "Yeah lets accept there recommendations", the split included. **D1, D2 and D3 are the owner's**,
-asked at this gate in this session (§6); nothing that depends on them merges before the answers.
+asked at this gate in this session: **answered 29 Nov 2026, each with the recommended option** (§6).
 
 Scope from the project-lead (`scope B20c`, 29 Nov 2026): READY TO PLAN yes, M (~2 h + gates). Part 1 of 2: the
 setting's effects (ADR-021 §3). Part 2 is **B20d**, the production guard (ADR-021 §4), its spec written here
@@ -140,9 +140,9 @@ stay while safer play is off").
 ## 6. Decisions
 | # | Decision | Answer |
 |---|---|---|
-| D1 | PRD §7.2 and S7's wording | **The owner's** (asked; draft in the question) |
-| D2 | Nudges (T−15 reminder, DROP_STARTING, OUTBID) stay withheld from a player on a break while safer play is off? | **The owner's.** Recommended yes, unchanged: a player who asked for a break asked not to be pulled back in; no break can start while off; no notifications code |
-| D3 | No production deploy with paid flags on between B20c and B20d? | **The owner's** (a protection gap, §5.4). Recommended: B20d before any production deploy; a BACKLOG §3 blocker row |
+| D1 | PRD §7.2 and S7's wording | **The owner (29 Nov 2026): draft A as written.** §7.2 is retitled "Responsible play (off in phase 1)" and gains the phase-1 paragraph (what's off, spend still counted, back before real money or when Ethio Telecom asks, what stays on); the limits, reality-check and break bullets say "(when safer play is on)"; S7 says "(hidden while safer play is off, phase 1)" |
+| D2 | Nudges (T−15 reminder, DROP_STARTING, OUTBID) stay withheld from a player on a break while safer play is off? | **The owner (29 Nov 2026): yes, they stay silent.** No notifications code; the reminder test runs with both settings; §4 B20c row 2's read-once fix stays for P5 |
+| D3 | No production deploy with paid flags on between B20c and B20d? | **The owner (29 Nov 2026): confirmed, B20d first.** A BACKLOG §3 row records B20d as a blocker before any production deploy (the report's board changes) |
 | D4 | A new top-up still answers `ON_BREAK` for an older break while off | Recommended, taken: unchanged (the contract says so; top-ups are phase 2) |
 | D5 | The switch from the routers, protective default `True` below | Recommended, taken (§1.1) |
 | D6 | Settings routes while off: key → replay → 409, never `lock_limits` | Recommended, taken (§1.3) |

@@ -133,7 +133,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         *_codes(None, "ENTRY_FEE_ACK_REQUIRED"),
         _here(_prop("Me", "entryFeeAcknowledged")),
     ],
-    "C21": [_pending(_op(REG, "post"), "B20c")],  # safer play off: B20c's
+    "C21": [_here(_op(REG, "post"))],  # safer play off: built by B20c (0.13.23)
     "C22": [("openapi", _op(REG, "post", "responses", "503"), "here", None)],
     "C23": [_here(_op("/live/ticket", "post"))],  # B21a (0.13.15): a session is needed
     "C24": [  # B21's split (0.13.15): B21a built the room or the lobby
@@ -156,7 +156,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C27": [_here(_ws("you", "freeTokens"), "ws"), _here(_ws("you", "maxBids"), "ws")],  # B18a 0.13.2, B20a
     "C28": [  # B21c (0.13.20): the bid decision ceiling; B21e (0.13.22): 020's rule on most keyed routes
         _pending((), "B21h"),  # the leave and the top-up
-        _pending(_op(BIDS, "post"), "B20c"),  # safer play off: B20c's pending stays on the bid
+        _here(_op(BIDS, "post")),  # safer play off: B20c (0.13.23) took its pending
         _here(_prop("Config", "bid")),
     ],
     "C29": [
@@ -274,11 +274,11 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_op("/wallet/ledger", "get", "parameters", "group")),
         _here(_op("/wallet/ledger", "get", "parameters", "q")),
     ],
-    "C44": [
-        _new(_op("/me/limits", "put", "responses", "409"), "B20c"),  # B20's split (0.13.13)
-        _new(_op("/me/break", "post", "responses", "409"), "B20c"),
-        _pending(_op("/me/limits", "put"), "B20c"),
-        _pending(_op("/me/break", "post"), "B20c"),
+    "C44": [  # built by B20c (0.13.23): safer play off
+        _here(_op("/me/limits", "put", "responses", "409")),
+        _here(_op("/me/break", "post", "responses", "409")),
+        _here(_op("/me/limits", "put")),
+        _here(_op("/me/break", "post")),
     ],
     "C45": [  # built by B18a (0.13.2): deprecated, fixed values, no marks
         _here(_prop("BidRequest", "useFreeToken")),
@@ -476,7 +476,7 @@ def test_no_b20_mark_left() -> None:
 
 def test_no_b20b_mark_left(contract_full: Doc) -> None:
     """B20b (0.13.18) built the entry-fee tick: no mark names B20b, `Me.entryFeeAcknowledged` is required, the
-    join's body is optional and exact, and B20c's pending on the join stays."""
+    join's body is optional and exact."""
     assert "B20b" not in {mark.task for mark in all_marks()}
     assert "entryFeeAcknowledged" in _find(contract_full, (*S, "Me"))["required"]
     body = _find(contract_full, _op(REG, "post", "requestBody"))
@@ -484,7 +484,16 @@ def test_no_b20b_mark_left(contract_full: Doc) -> None:
     schema = body["content"]["application/json"]["schema"]
     assert schema["required"] == ["acknowledgeNonRefundable"] and schema["additionalProperties"] is False
     assert schema["properties"]["acknowledgeNonRefundable"] == {"type": "boolean", "const": True}
-    assert "B20c" in {mark.task for mark in all_marks()}
+
+
+def test_no_b20c_mark_left(contract_full: Doc) -> None:
+    """B20c (0.13.23) built safer play off (part 1; the production guard is B20d): no mark names B20c, the
+    join and the bid carry no pending, and both settings routes document their 409 `FLAG_OFF`."""
+    assert "B20c" not in {mark.task for mark in all_marks()}
+    for op in (_op(REG, "post"), _op(BIDS, "post"), _op("/me/limits", "put"), _op("/me/break", "post")):
+        assert PENDING not in _find(contract_full, op)
+    for op in (_op("/me/limits", "put"), _op("/me/break", "post")):
+        assert "FLAG_OFF" in _find(contract_full, (*op, "responses", "409"))["description"]
 
 
 def test_no_b21a_mark_left(contract_full: Doc) -> None:
@@ -505,10 +514,10 @@ def test_no_b21b_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
 
 def test_no_b21c_mark_left(contract_full: Doc) -> None:
     """B21c (0.13.20) enforces the bid decision ceiling (criterion 6): no mark names B21, B21a, B21b or B21c,
-    the bid's pendings are B20c's only, and the contract's in-progress rule on the last keyed routes is B21h's
-    (B21e's split, 0.13.22)."""
+    the bid has no pending left (B20c took the last, 0.13.23), and the contract's in-progress rule on the last
+    keyed routes is B21h's (B21e's split, 0.13.22)."""
     assert not {"B21", "B21a", "B21b", "B21c"} & {mark.task for mark in all_marks()}
-    assert [e["task"] for e in _find(contract_full, _op(BIDS, "post")).get(PENDING, [])] == ["B20c"]
+    assert [e["task"] for e in _find(contract_full, _op(BIDS, "post")).get(PENDING, [])] == []
     assert PENDING not in _find(contract_full, _prop("Config", "bid"))
     assert "B21h" in [e["task"] for e in contract_full[PENDING]]
     # prose names no B21c either (contract-keeper M1: the top-up's in-progress clause is B21h's, 0.13.22, D1)

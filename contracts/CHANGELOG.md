@@ -1,5 +1,28 @@
 # Contract changelog
 
+## 0.13.23 — 2026-11-29
+Patch bump (after B21e's 0.13.22). B20c, part 1 of its split (29 Nov 2026, the owner's standing approval; part 2,
+the production guard, is B20d): **safer play off** does what 0.13.0 announced (O20, ADR-021 §3). Its six marks go:
+the `x-implemented: false` 409s of `PUT /me/limits` and `POST /me/break`, and the `x-pending` B20c entries on those
+two, the join and the bid. No field, `ErrorCode` or WS change; no golden file, no migration.
+- **Frontend (mini-app):**
+  - **While `GET /config` `flags.saferPlay` is false** (phase 1, everywhere today): `PUT /me/limits` and
+    `POST /me/break` answer **409 `FLAG_OFF`** and change nothing (a response stored with that key while it was on
+    replays instead). A join and a bid never answer `ON_BREAK`, `LIMIT_REACHED_DAILY` or `LIMIT_REACHED_MONTHLY`;
+    `EXCLUDED` (set by DROP operations) still answers. Spend is still counted, so `Me.limits`' spend fields and the
+    `you` limit fields keep moving (don't show them while it is off, as before). A break taken while it was on no
+    longer stops a join or a bid; a new top-up still answers `ON_BREAK` until it ends (`Me.breakUntil` says so).
+    Nothing to build: the screens are hidden behind `flags.saferPlay` already (V11 waits for P5).
+  - **Wording:** "Until B20c it is always on" leaves both routes' descriptions; their 409s say nothing is changed or
+    stored and that a stored response replays first.
+  - **Sync 0.13.23.** In the generated marks table the B20c rows go (the two 409s and the four pendings).
+- **Frontend (admin):** none.
+- **Server (no client change):** the setting comes from each process's settings (`SAFER_PLAY_ENABLED`, read when it
+  starts), not a flag row. A refused `PUT /me/limits` or `POST /me/break` takes its key's lock, replays a stored
+  response if there is one, and answers 409 before touching `user_limits` (no row is created). Until B20d,
+  production enforces nothing more than staging does with the setting off: the owner holds production deploys with
+  paid flags until B20d merges (29 Nov 2026).
+
 ## 0.13.22 — 2026-11-29
 Patch bump (after B22c's 0.13.21). B21e, part 1 of its split (29 Nov 2026, the owner's standing approval; part 2 is
 B21h): **a repeat while its key's first request still runs answers 503 at once** on the account's and the admin's
