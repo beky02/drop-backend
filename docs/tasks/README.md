@@ -24,20 +24,22 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 29 Nov 2026, main `d6a4d4b` (contract 0.13.22, migration head 0020; next 0.13.23, 0021). M1 left: B16b
-(the sender ID). M2: B20c (B26b with V14). M3: B22b, B25 (V14); B23b, B23c.
+Updated 29 Nov 2026, main `d0ecb7e` (contract 0.13.22, migration head 0020; B20c takes 0.13.23, next 0021).
+M1 left: B16b (the sender ID). M2: B20c (B26b with V14). M3: B22b, B25 (V14); B23b, B23c.
 
-- **In flight:** none
-- **Next:** [B20c](B20c/spec.md) part 1 — safer play off: no limit or break checks, the two 409s, the marks (M, ~2 h
-  + gates; perf; 0.13.23). M2. The spec is L: its `scope` splits off the production guard (B20d, proposed).
-- **Then:** B20d (proposed) — the production guard (perf; B20c's limits and flags files, so after it);
-  [B22b](B22b/spec.md) — Me, My drops, request 021 (L: split at its scope; perf); [B21h](B21h/spec.md) after D1.
-- **Alongside, own session:** [B21i](B21i/spec.md) — S, `app/modules/invariants` only, no contract, migration or
-  perf; no file shared with B20c (risk: both adding a `timed_in_verify.py` entry). Its gate first, never beside B20c's.
-- **Your asks:** one quiet slot: `make gate DIFF=c6e974d..d6a4d4b`, then `make perf AB=788b43c` (B21h's leave);
-  B21h's D1; B20c's gate: PRD §7.2/S7, nudges on a break; rule 2, PRD wording; `endedAt`; join burst; KYC; `.env`.
-- **Owed before launch:** §3 — demo: the gates B21d…B21e, perf B20b+B21g+B21c+B21f, the full verify, rule 2/11 and
-  PRD wording, B27/B27b's `make dev`; staging: deploys, 0017, 0020; pilot: B18's A/B, B21a's knee, KYC; launch: B12.
+- **In flight:** [B20c](B20c/spec.md) part 1 — in review (D1–D3 the owner's, 29 Nov 2026; plan, contract 0.13.23
+  `b40dac9`, code and docs with B20d's spec committed on `task/B20c`, `d4f12d6`).
+- **Next:** B20d (proposed) — the production guard (perf; B20c's limits and flags files, so after it; before
+  any production deploy with paid flags on, B20c D3).
+- **Then:** [B22b](B22b/spec.md) — Me, My drops, request 021 (L: split at its scope; perf); [B21h](B21h/spec.md)
+  after D1.
+- **Alongside, own session:** none. B21h, B22b and B23b change the contract (B20c holds 0.13.23), and B16b
+  waits on the sender ID.
+- **Your asks:** one quiet slot: `make gate DIFF=c6e974d..d0ecb7e`, then `make perf AB=788b43c` (B21h's
+  leave waits on it); B21h's D1; rule 2, PRD wording; `endedAt`; join burst; KYC; `.env`.
+- **Owed before launch:** §3 — demo: the gates B21d…B21i, perf B20b+B21g+B21c+B21f, the full verify, rule 2/11
+  and PRD wording, B27/B27b's `make dev`; staging: deploys, 0017, 0020; pilot: B18's A/B, B21a's knee, KYC;
+  launch: B12.
 - **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.22 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
   0.13.22 the 503 at once, told 29 Nov 2026); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
 

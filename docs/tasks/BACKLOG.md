@@ -141,7 +141,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   alone failed on main). On `f8e4aaa`: `make check` 3,862 passed; `test_b15_clock_step.py` + `test_invariants.py` +
   `test_b23a_winners_api.py` 85 passed; the criterion 1 test fails on main's `service.py` (`['bid_hash_chain']`);
   merged `788b43c`; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: NIT 3 (pre-B21b data and a step back:
-  plan §1.5, no code), NIT 4 (§4 B12c), the time-placement limit (§4 B21i)
+  plan §1.5, no code), NIT 4 (§4 B12c), the time-placement limit (done in B21i, `d0ecb7e`)
 - [ ] **B20b** — reviews on `0bef157` (concurrency-clock read with `cd16ff5`): ledger-money 0 BLOCKER, 0 MAJOR, 1
   MINOR, 4 NIT; contract-keeper 0, 2 MAJOR, 2 MINOR, 6 NIT; concurrency-clock 0, 0, 2 MINOR, 7 NIT;
   security-privacy not run (one boolean, never logged: plan §7). Fixes `cd16ff5` (ledger-money's, concurrency
@@ -208,7 +208,8 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     - the changed six slow files on `0b98cd2`: 95 passed;
     - the four step-back tests fail on main's `app/`.
   - Merged `8dfaf28`; `make gate` and perf owed (§3). No BLOCKER or MAJOR open.
-  - **Left:** placement by seq (§4 B21i), `endedAt` for a cancel (§4 No task yet), CLAUDE.md rule 2 (§3).
+  - **Left:** placement by seq (done in B21i, `d0ecb7e`), `endedAt` for a cancel (§4 No task yet), CLAUDE.md rule 2
+    (§3).
 - [ ] **B21e** — reviews on `611d28f`: concurrency-clock 0 BLOCKER, 1 MAJOR, 1 MINOR, 9 NIT (re-checked on
   `82871be`); security-privacy 0, 0, 1 MINOR, 5 NIT; contract-keeper 0, 0, 4 MINOR, 9 NIT; ledger-money not on the
   panel (plan §5: the test credit still books once). Fixes `82871be` (contract-keeper MINOR 1–4, NITs 5–13;
@@ -224,6 +225,22 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `d6a4d4b` (`make check` 3,956 on main after it, /pm); `make gate` owed (§3), no perf path. No BLOCKER or MAJOR
   open. Left: concurrency NIT 6 (§4 B12a), the `store()` net (§4 B21h), NIT 9 with security NIT 4 and security NIT
   6 (§4 B21h, in its spec), NIT 8 no change (that bullet lists the mini-app's 2 s routes)
+- [ ] **B21i** — review on `250d631`: concurrency-clock 0 BLOCKER, 0 MAJOR, 3 MINOR, 5 NIT.
+  - **Not run:** ledger-money, security-privacy and contract-keeper. There is no money path, the check reads times
+    and a seq the role already reads, its violations hold ids only, and there is no contract change (plan §4).
+  - **Fixes:** `1a2a818` (MINOR 2 and 3, NIT 2–5). MINOR 1 is older than B21i (`deadline_after` isn't hashed)
+    and goes to §4 B12c. NIT 1 needs no change. No reviewer re-read the fixes.
+  - **Runs:**
+    - `make check`: 3,973 passed on `250d631`, 3,979 on `1a2a818`;
+    - unit and property: 41 passed on `1a2a818` (two properties, 500 examples each, both row shapes);
+    - `test_b15_clock_step.py` + `test_invariants.py`: 73 passed, on `250d631` and on `1a2a818`;
+    - criterion 1's database test fails on main's `service.py` (`assert [] == ['bid_hash_chain']`);
+    - three mutants killed; `timing_scan` exit 0.
+  - Merged `d0ecb7e`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
+  - **Left:**
+    - each position/time disagreement flagged on its own, a `resumedAt` warning kind, and `deadline_after`
+      outside the hash (review MINOR 1, older than B21i) (§4 B12c);
+    - a half-written pair (§3, B21f's deploy row).
 
 ## 2. Waiting on someone outside this repo
 
@@ -477,13 +494,6 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   "Gates"). B13b ran no full `make verify` either (its D2), though it changed `tools/gate.py`, which verify runs —
   one full `make verify` on main after B18's, B13b's and B18a's merges before the demo, at the owner's word; the
   HTTP-stack perf tests A/B against `26f3677` before the pilot
-- [x] **Ran 28 Nov 2026 as `make perf AB=abbbabd` (the block above): neutral.** B18a: `make perf AB=main`, **owed at the owner's word** ("lets leave the make perf, we will handle it later",
-  26 Nov 2026, through /pm): B18a merged without it. The selection: all 18 perf tests (the bid path reaches every
-  perf file through `app.entrypoints.api`; the version bump in `api.py` adds the 6 HTTP ones), `ROUNDS=2`, ~15–20 min
-  plus up to 3 min settle, on AC power with nothing else running. The bid lost a statement (14 → 13), so no
-  slowdown is expected; that is not measured. Run it with `AB=abbbabd` (main before B18a's merge; main has moved
-  since) — the owner's "later", before the demo at the latest. Its full `make gate`
-  selection (1,881 of 1,883 slow tests; 390 + 203 ran, report "What ran") — the full `make verify` above covers it
 - [ ] B18a, the owner's calls on ledger-money MINORs 3 and 4 (report "Reviews", Follow-ups): revoke `drop_app`'s
   INSERT/UPDATE on `free_tokens` in a new migration ("no grant" is code-enforced only; token test helpers then
   write as the migrator); a `usable_free_token` invariant (an unused, unvoided row after 0013); `cancel_refund_missing`'s
@@ -579,85 +589,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] The OTP SMS text in Amharic and Afaan Oromo (`app/core/otp.py`), and B22c's 15-minute reminder in Amharic
   (`app/core/notices.py`, plan D3's draft), for the owner and drop-frontend to check — B16 report Follow-ups —
   before a non-English code SMS goes out through B16b or a non-English reminder SMS
-- [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B16c: `make perf AB=main` on the 6 HTTP perf tests, **owed at the owner's word** (26 Nov 2026): only
-  `app/entrypoints/api.py`'s version string changed (0.13.4); nothing under bids, registrations, lifecycle, live or
-  `ratelimit.py`. `make gate` ran without it (PERF=0). ~10 min on AC power, alone on the machine; run on `main` with
-  `make perf AB=5af0b63` (main before B16c's merge `4140155`), or inside B16's owed run if that runs after this
-  merge (`AB=823d7aa` then spans B16 and B16c). **B16a** joins it: its gate ran the same 6 tests A/B, all passed but
-  loaded (7.5–17.7, other sessions open), judged no measurable cost (report "Gates"); run after B16a's merge,
-  `AB=5af0b63` spans B16c, B13f (no perf path) and B16a — before the demo at the latest. B23a's
-  `app/shared/redaction.py` (one alternation, `|q`, in `_QUERY_SECRET`, which `app/shared/logging.py` runs on every
-  request's log line) falls inside that A/B when it runs on main after B23a's merge, so it needs no run of its own
-  (the gate's perf rule reads changed files, not what a perf path imports). No slowdown expected; not measured
-- [x] **Ran 28 Nov 2026 inside `make verify` (the block above): one real failure, `test_winners_are_capped` (fixed in B21d, `788b43c`).** B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a, B23e, B23d, B21b and B13g: `make gate`, **owed at the
-  owner's word** ("We will make any make runs, let move to other processes", relayed by /pm, 27 Nov 2026; for B20a,
-  27 and 28 Nov 2026; for B23e, 27 Nov 2026; for B23d, B21b and B13g, 28 Nov 2026): all thirteen merge without it. One
-  run on `main` covers them: `make gate DIFF=12a1bd2..54deaa8` (main before B16d's merge to B13g's merge `54deaa8`;
-  B26a's, B24's, B20a's, B23e's, B21a's (`4bf5bab`), B23d's, B21b's (`d9f4161`) and B13g's gates fall inside it;
-  the slow logs are `build/gate-slow.log` / `build/verify-pytest.log` (`.1` the run before), never piped through
-  `grep`; B21a's branch alone:
-  `make gate DIFF=22602bb..4bf5bab`, not counted; B26a's, B20a's, B21a's and B21b's perf are their rows below). B26a's branch alone:
-  113 of 146 slow files, 1,875 of 2,314 slow tests (`make gate DRY=1`): `make gate DIFF=cf43158..f6b45b0` if run on
-  its own. B27's `docker-compose.yml` is a fallback file, so the
-  range selects every slow test (B19a's branch alone: 2,025 of 2,181; B16d's: 1,732 of 2,163 through the users routes
-  rule; B19b's branch alone: 62 of 145 slow files, 972 of 2,306 slow tests, base `820bbeb`, main before its merge: `make
-  gate DIFF=820bbeb..9ec9ae5` if run on its own; B23a's branch alone: 79 of 147 slow files, 1,238 of 2,331 slow tests
-  (`make gate DRY=1` on `7f3ab96`, base `ebcdb1c`): `make gate DIFF=ebcdb1c..b35ab73` if run on its own; B24's branch
-  alone: 16 changed paths, 95 of 150 slow files, 1,387 of 2,365 slow tests (`make gate DRY=1` on `5c0c476`, base
-  `abe303e`): `make gate DIFF=abe303e..172945e` if run on its own; B20a's branch alone: 142 slow files and 19 perf
-  tests (`make gate DRY=1`): `make gate DIFF=363ad2a..87f2b41` if run on its own; B23e's branch alone: 25 changed
-  paths, 88 of 154 slow files, 1,448 of 2,458 slow tests, "perf: no perf path changed" (`make gate DRY=1` on
-  `d42584f`, base `87f2b41`; `bba890a` and `e8f8f7a` then added `tests/integration/test_config_api.py` and
-  `.env.example`, not re-counted): `make gate DIFF=13765a9..2a0e1bf` if run on its own; B23d's branch alone: 28
-  changed paths, 107 of 158 slow files, 1,774 of 2,506 slow tests, "new migration 0017_claim_typed_name.py: touches
-  claim_contact_attempts, prize_claims", "perf: no perf path changed" (`make gate DRY=1` on `8dcba4d`, base
-  `b6c36a8`; not re-counted after main's merge): `make gate DIFF=4a08492^1..4a08492` if run on its own; B21b's
-  branch alone: 36 changed paths, 92 of 158 slow files, 1,405 of 2,513 slow tests, 19 perf tests (`make gate DRY=1`
-  on `9403197`; not re-counted after `f565b4c`): `make gate DIFF=bef68ca..d9f4161` if run on its own; B13g's branch
-  alone: 2 of 158 slow files, 8 tests, "perf: no perf path changed" (`make gate DRY=1` on `242a1ae`, the same after
-  main's merge): `make gate DIFF=d9f4161..54deaa8` if run on its own), ~30+ min on AC
-  power, alone on the machine (assumed: from `823d7aa` the same run covers B16's gate half above too, its selection
-  being inside every slow test). A replayed range runs no perf (`tools/gate.py`): B19a's, B26a's, B20a's, B21a's and
-  B21b's perf are their rows below; B16d,
-  B27, B16e, B19b, B23a, B24 and B23e need none (no perf path, no migration; B23a: `public_log`, `redaction.py`, the
-  ingress, "perf: no perf path changed", none of B13b MAJOR 3's bid-transaction files; B24: `app/modules/wallet`'s
-  ledger read, `app/core/ledger_labels.py` and the contract tests' `check()`, "perf: no perf path changed"; B23e:
-  `public_log`'s share route, `app/shared/config.py`'s template check, one re-export in `drops/interface.py`, the
-  ingress, "perf: no perf path changed", B13b MAJOR 3 kept (its row below); B13b MAJOR
-  3 kept for both; B23d needs none either, its migration on no bid table: `app/modules/claims`,
-  `app/core/claims.py`, two codes in `app/shared/errors.py`, one key in `redaction.py` (as B23a's), 0017 on
-  `prize_claims` only (B13d), "perf: no perf path changed", none of B13b MAJOR 3's bid-transaction files; B19b's
-  perf base, were one asked for, `AB=820bbeb`). Ran instead: B16d's four new slow files (32 passed), B19a's `test_b19_migration.py` (46)
-  and API files (114), B16e's new slow files (49) and the slow tests it touched, B19b's four slow files (60 passed),
-  B23a's slow files, 166 passed on the final code (`test_b23a_winners_api.py` 20,
-  `test_b23a_responses_match_contract.py` 1, `tests/ingress/test_ingress.py` 109, `test_b19b_results_api.py` 24,
-  `test_result_api.py` 12), B24's 25 new slow tests and 244 more (every contract file, `test_wallet_api`,
-  `test_demo_money_api`, `test_admin_users_api`, `test_cancel_refunds`) green on `56c8a5d`, its changed slow files 57
-  passed on `c8d5e98`, `make check` on each (B27 on `9001684`, B16e 3,245 passed, B19b 3,315 passed, also on main
-  `9ec9ae5`, B23a 3,375 passed on `7ed86e7`; `7f3ab96` changed two slow test files only; B24 3,458 passed on
-  `c8d5e98`); B26a's 11 slow files on
-  `c8695f6`: 290 passed (2 clean-up failures fixed, the file re-run, 7 passed); after the review fixes
-  `test_b26_migration` + `test_migrations` 18 passed on `486945e`; the other nine not re-run (only 0016, its test and
-  the property test changed); `make check` 3,394 passed on `486945e`; B20a's criteria files (`test_join_live.py`,
-  `test_join_api.py`, `test_join_concurrency.py`, `test_join_live_races.py`), 18 more slow files it reaches most and
-  the B05/B06/B08/B19a/B24 contract files (report §2) green before and after the review fixes, `make check` 3,481
-  passed on the merged tree; B23e's share, drops, B05 and B19a contract files (78; one test fault fixed in
-  `17539e6`), `tests/ingress` 141 of 141 on `d42584f` (one test fault fixed there), seven more files it reaches (63;
-  the one failure, `test_config_api.py:43`, B26a's, fixed in `bba890a`: 9 of 9), and on `b7604d9` the share and
-  B23e contract files with `tests/ingress` 165 passed, `make check` 3,556 passed (and on the merge `2a0e1bf`);
-  B23d's `test_b23d_*` (34 passed after three test fixes) and 11 related slow files (267 passed; the one failure, a
-  test fault, fixed in `c7ddfe8` and passed alone) on `7be903d` + `c7ddfe8`, on `8dcba4d` its 10 slow files 182
-  passed (after the hung try: §4 No task yet), `make check` 3,658 passed (3,743 on `c4389a7` and on the merge
-  `4a08492`), `make openapi` drift OK, `timing_scan` exit 0; B21b's slow batches, 146 + 80 + 274 passed (`1b299c9`,
-  `9403197`), then 74 after the review fixes, and `make check` 3,829 passed on `f565b4c`; B13g's meta file 14
-  passed, `make check` 3,758 on `242a1ae` and 3,844 on `fcd3f87` (its tests 55 passed there) —
-  B16d, B19a, B27, B16e, B19b, B23a, B26a, B24, B20a, B23e, B23d, B21b and B13g reports — before the demo at the latest (assumed, as
-  B16's; the reports name no point)
 - [ ] B21d (merged `788b43c`): `make gate` owed at the owner's word (27 Nov 2026: no `make gate` / `make perf` /
   `make verify` for now). Expected "perf: no perf path changed" (`app/modules/invariants`, tests and docs, no
   migration, none of B13b MAJOR 3's bid-transaction files); not counted (`make gate DRY=1` not run). `make gate
-  DIFF=788b43c^1..788b43c` (`c6e974d..788b43c`), or inside the combined range `make gate DIFF=c6e974d..d6a4d4b`. Ran
-  instead, on `f8e4aaa`: `make check` 3,862 passed; `test_b15_clock_step.py` + `test_invariants.py` + `test_b23a_winners_api.py` 85 passed; the
+  DIFF=788b43c^1..788b43c` (`c6e974d..788b43c`), or inside the combined range `make gate DIFF=c6e974d..d6a4d4b`, or
+  `c6e974d..d0ecb7e` with B21i's (the same `app/modules/invariants`). Ran instead, on `f8e4aaa`: `make check` 3,862 passed; `test_b15_clock_step.py` + `test_invariants.py` + `test_b23a_winners_api.py` 85 passed; the
   criterion 1 test red on main's `service.py`. `tests/_db.py` changed (`insert_user`'s counter), so the gate's
   selection is wide: every slow test that imports it. An earlier `make check` (3,858 on `c4f8d9c`, ~21:18–21:20)
   overlapped the owed-run block — the block's row already names it — before the next gate that selects
@@ -730,6 +666,15 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `make gate DIFF=d6a4d4b^1..d6a4d4b`, or within the combined `make gate DIFF=c6e974d..d6a4d4b` (B21d, B20b, B21g,
   B22a, B21c, B22c, B21f, B21e). Ran instead: see B21e's §1 row. Conditions: AC power, `make dev` stopped, alone,
   never beside a perf run — B21e report §3, §5 — before the demo
+- [ ] **B21i** (merged `d0ecb7e`): `make gate` owed at the owner's word (27 Nov 2026).
+  - **Selection:** not counted (`make gate DRY=1` not run). Expected small (assumed): `app/modules/invariants` and
+    three test files, no migration, no shared test helper. Expected "perf: no perf path changed" (B13).
+  - **Gate command:** `make gate DIFF=d0ecb7e^1..d0ecb7e`, or the combined `make gate
+    DIFF=c6e974d..d0ecb7e`. The combined range also covers the rows from B21d's to B21e's, since their
+    `c6e974d..d6a4d4b` lies inside it.
+  - **Ran instead:** see B21i's §1 row.
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B21i report §3 — before the demo
+    (assumed, as B21d's).
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -748,20 +693,6 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   Quote `test_bid_tx_p95_under_5ms_at_200_per_s`, `test_bid_http_p95_reported`, `test_join_wallet_wait.py` and the
   first number for `test_bid_p99_under_a_join_burst` (no main side; it goes into ADR-012's amendment) —
   concurrency-clock MINOR 5, B20a report §4 — before B21a's own A/B (its row below), before the demo at the latest
-- [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): fan-out neutral, the connect storm ~20× slower (§4 No task yet).** B21a: `make perf AB=22602bb` (main before its merge `4bf5bab`; the gateway and `app/modules/live`, B13),
-  owed at the owner's word (28 Nov 2026: "Owe them"): third, after B26a's `AB=cf43158` and B20a's `AB=363ad2a`, in
-  one quiet slot with `make dev` stopped, AC power, never two at once. It reaches at least
-  `tests/concurrency/test_gateway_fanout_load.py`, whose 5,000 sockets are players now (D2 = A): its fan-out window
-  compares like for like, its connect phase doesn't (a session read, a user channel and a member read per socket:
-  report §7 risk 3) — B21a report §5 — before the demo
-- [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B21b: `make perf AB=bef68ca` (main before its merge `d9f4161`; the engine `app/modules/lifecycle`, the gateway
-  `app/modules/live/messages.py`, `app/modules/bids/lifecycle.py`, B13), owed at the owner's word (27 Nov 2026; /pm,
-  28 Nov 2026: while `make dev` serves drop-frontend). Fourth, after B26a's `AB=cf43158`, B20a's `AB=363ad2a` and
-  B21a's `AB=22602bb`, in the same quiet slot: AC power, `make dev` stopped, never two at once. Runs the 19 perf tests
-  `make gate DRY=1` picked (`test_engine_close_latency.py`, `test_gateway_fanout_load.py`, `test_bid_perf.py`, the
-  wallet-wait and join-wait tests, `test_b09d_flood.py`, `test_b09b_reconcile.py`'s two). No slowdown expected (the
-  bid transaction is unchanged; a pause reads one more indexed row; the allow-list has two more names), not measured
-  — B21b report §5 — before the demo
 - [ ] B20b and B21g: one `make perf AB=788b43c` on main (B21g merged `9fd3bc7`; `788b43c..a0a77ab^1` is board
   commits only), owed at the owner's word (27 Nov 2026; /pm, 28 Nov 2026: while `make dev` serves drop-frontend).
   B20b's half: `app/modules/registrations` is a bid-path perf path, and 0018 is on `users`, a bid-transaction
@@ -824,6 +755,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] **B21f, at its first staging deploy:** 0020 refuses (55006) while a drop is LIVE or PAUSED, both ways.
   - Apply it between drops, then deploy the server, with no drop starting in between.
   - To undo: roll the code back first, then 0020, only between drops (concurrency-clock MINOR 1).
+  - A deploy or rollback while a drop is PAUSED also leaves a half-written pair (`lastSeq` on only one of the two
+    rows). B21i's `bid_hash_chain` extends nothing for it, so a pause longer than the time left can raise a false
+    `error` at 02:00. The between-drops rule prevents it. If that rule ever bends, read a half pair by time, as
+    rows from before B21f — B21i plan §1.4, report §6.
   - It goes into `docs/runbooks/` with the owner's runbook review (B12 criterion 3) — 0020's docstring, ADR-002's
     B21f amendment — before B21f reaches staging.
 - [ ] B23e: the share previews checked by hand on staging, with the page's copy (plan D5's draft: by state,
@@ -932,13 +867,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `store()`'s `ON CONFLICT` → 422 net is unreachable from the routes since B21e (every writer holds the key
   first) and has no direct test: add one, or a line saying why not — B21e concurrency-clock NIT 7 (left), report §6
   — optional, with B21h
-
-### B21i
-
-- [ ] B21d places a resume between bids by time, so a bid forged (and re-hashed) to a time after a following pause
-  and resume can be excused by that resume's deadline. Since B21f, `drop.paused` and `drop.resumed` carry
-  `lastSeq`, and `drop.resumed` also carries `resumedAt`. Place resumes by `lastSeq`; older rows keep the time
-  read — B21d report §7, B21f plan D4 — B21i criteria 1–4
 
 ### B22b
 
@@ -1122,6 +1050,19 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   not against `started_at` + the first reset, nor against a resume's deadline before it (B21d's `_deadline_in_force`
   with the start as bid 0 would do it). Pre-existing, detection only — B21d concurrency-clock NIT 4 — with B12c's
   deadline-at-the-last-bid invariant (same file, B12 concurrency L6)
+- [ ] `bid_hash_chain`'s placement, the rest (`app/modules/invariants/service.py`). Flag each disagreement
+  between a resume's `lastSeq` and its time on its own: bid k's `accepted_at` ≤ its following pause's `pausedAt`,
+  and the resume's time ≤ bid k + 1's `accepted_at`. That also catches a bid forged to another time that still
+  meets its bound (harmless to the outcome). It needs order checks before the first bid and after the last, so it
+  goes with the row above. Optionally, a warning kind for a pair whose `resumedAt` differs from `pausedAt +
+  pausedMs` (D2: today it extends nothing and goes unseen unless a bid needed that resume) — B21i plan §1.3, §1.4,
+  report §6 — with B12c's deadline invariants.
+- [ ] `bid_hash_chain` trusts each bid's `deadline_after`, which isn't in the hash. A forger who re-hashes a
+  bid's time can also raise the `deadline_after` of the bids before it (it never goes down, no hash changes) and
+  get the forgery excused. Recompute it as `new_deadline(started, paused_total_at_bid, in_force, accepted_at,
+  phases)`: the paused total at bid k + 1 is the `pausedTotalMs` of the last resume with `lastSeq ≤ k`, which
+  B21i's placement makes readable — B21i concurrency-clock MINOR 1 (older than B21i), report §6.4 — with B12c's
+  deadline invariants.
 
 ### B09f (parked)
 

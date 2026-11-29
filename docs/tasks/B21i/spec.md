@@ -2,6 +2,7 @@
 
 **Status:** listed from B21f's plan (D4, the lead's split, 29 Nov 2026) and B21d's concurrency-clock note (BACKLOG §4
 B21f row 3); drafted by the project-lead at B21f's close. Not approved yet.
+Done: merged into main `d0ecb7e` (29 Nov 2026).
 **Depends on:** B21f (the `lastSeq` and `resumedAt` audit data).
 **Blocks:** nothing.
 **Read first:** `app/modules/invariants/service.py` (`_PAUSES_SQL`, `_pair_resumes`, `_deadline_in_force`,
