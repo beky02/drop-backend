@@ -1,7 +1,7 @@
 # B21e — A repeat while its key's first request runs answers 503 at once, on every keyed route (020)
 
 **Status:** split from B21c at its plan gate (29 Nov 2026, the owner's standing approval); part 2 of 2 (B21c: the bid
-decision ceiling, contract 0.13.20). Not approved yet: **D1 is the owner's** (payments).
+decision ceiling, contract 0.13.20). Done: part 1 merged into main d6a4d4b (29 Nov 2026); D1 (the owner's, payments) moved to B21h with part 2.
 **Depends on:** B21c (merged; the contract's root `x-pending` is this task's since 0.13.20); B22a (merged first: it
 rewrites `app/modules/users/router.py`, which this task changes).
 **Blocks:** drop-frontend's request 020 (accepted, "the in-progress rule for every keyed route"); F04e's top-up resend
