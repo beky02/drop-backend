@@ -42,14 +42,15 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
    `FOR KEY SHARE NOWAIT` (`repo.join_clock`); else the clock;
 4. `join_open` again: the one that decides. A join that lost to the closer (or to a pause) → `JOIN_CLOSED`,
    nothing charged (O31);
-5. `limits.assert_can_play`: 409 `EXCLUDED`, then `ON_BREAK` + `breakUntil`. No lock on `user_limits`
-   (B04 decision 4);
+5. `limits.assert_can_play`: 409 `EXCLUDED`, then `ON_BREAK` + `breakUntil` (not while safer play is off,
+   B20c). No lock on `user_limits` (B04 decision 4);
 6. `INSERT … ON CONFLICT DO NOTHING RETURNING registered_at`; an existing row (a race with 1b) → as 1b;
 6b. (B20b) not ticked: record the tick with this registration, at its `registered_at`
    (`users.acknowledge_entry_fee`: the user's row `FOR NO KEY UPDATE NOWAIT`, once per account). It rolls back
    with any later refusal (plan D3), so only a join that registers records it;
 7. fee > 0: `wallet.spend(ENTRY_FEE_DEBIT, REGISTRATION, drop_id, "entry:<drop_id>")` (wallet lock, then the
-   spend counters: entry fees count toward the limits) and link the entry. Shared: the wallet wait is a true
+   spend counters: entry fees count toward the limits, and are counted while safer play is off, B20c, when no
+   limit refuses them) and link the entry. Shared: the wallet wait is a true
    50 ms (B09c, `JOIN_WALLET_WAIT_MS`), in a savepoint, then 503 + Retry-After. Exclusive (or LIVE under a
    share lock): `NOWAIT` and no savepoint, as a bid's (every refusal is raised before a write, and the try
    rolls back on any error);
@@ -66,6 +67,11 @@ way.
 
 No audit row: the global audit lock would serialise every join; the ledger entry and the registration are the
 record.
+
+**Safer play** (B20c, ADR-021 §3): `join(…, safer_play=)` is the `SAFER_PLAY_ENABLED` setting, passed by
+the router. Off: neither play gate (1d, 5) answers `ON_BREAK` (`EXCLUDED` still answers) and the entry fee is
+counted in `spend_counters` but never `LIMIT_REACHED_*`. The default is True (everything checked), for
+callers that don't pass it.
 """
 
 from __future__ import annotations
@@ -181,15 +187,19 @@ async def join(
     *,
     acknowledge: bool = False,
     may_retry: RetryGate | None,
+    safer_play: bool = True,
 ) -> StoredResponse:
     """Join the drop: at most 3 tries, each its own transaction (module docstring). `acknowledge` (B20b):
     the join carries `{acknowledgeNonRefundable: true}`. `may_retry` (B09l's rule for bids): asked after a
     busy try, before the pause, outside any transaction; False → the busy 503 at once. It has no default, so a
-    new caller can't leave the count out by accident; None retries uncounted (tests)."""
+    new caller can't leave the count out by accident; None retries uncounted (tests). `safer_play` (B20c): the
+    setting; False checks no break or limit (module docstring)."""
     for pause_ms in (*JOIN_RETRY_PAUSES_MS, None):
         try:
             async with tx(engine) as conn:
-                return await _join_once(conn, user_id, drop_id, key, req_hash, acknowledge=acknowledge)
+                return await _join_once(
+                    conn, user_id, drop_id, key, req_hash, acknowledge=acknowledge, safer_play=safer_play
+                )
         except _Busy:
             if pause_ms is None or (may_retry is not None and not await may_retry()):
                 raise ProblemError(ErrorCode.INTERNAL, 503, BUSY, retry_after=1) from None
@@ -205,6 +215,7 @@ async def _join_once(
     req_hash: bytes,
     *,
     acknowledge: bool,
+    safer_play: bool,
 ) -> StoredResponse:
     if not await repo.try_lock_join(conn, drop_id, user_id):  # B09l: one join of a user to a drop at a time
         raise ProblemError(ErrorCode.INTERNAL, 503, JOIN_IN_PROGRESS, retry_after=1)
@@ -222,7 +233,8 @@ async def _join_once(
         raise _closed(peek.status, peek.registration_opens_at, peek.now)
     ticked = await entry_fee_acknowledged(conn, user_id)  # B20b: unlocked, before the drop lock (1d)
     if not ticked and not acknowledge:  # sure to fail: never queues on the drop row (1d)
-        await assert_can_play(conn, user_id, peek.now)  # EXCLUDED / ON_BREAK come first (ADR-019 §2)
+        # EXCLUDED / ON_BREAK come first (ADR-019 §2); ON_BREAK only while safer play is on (B20c)
+        await assert_can_play(conn, user_id, peek.now, safer_play=safer_play)
         raise ProblemError(ErrorCode.ENTRY_FEE_ACK_REQUIRED, 409, ACK_REQUIRED)
     exclusive = join_exclusive(peek.status, to_ms(peek.start_at), to_ms(peek.now))
     drop = await lock_for_registration(conn, drop_id, exclusive=exclusive)
@@ -233,7 +245,7 @@ async def _join_once(
     now = await _decision_time(conn, drop, user_id, live=live)
     if not _is_open(drop.status, drop.registration_opens_at, drop.deadline_at, now):  # this one decides
         raise _closed(drop.status, drop.registration_opens_at, now)
-    await assert_can_play(conn, user_id, now)
+    await assert_can_play(conn, user_id, now, safer_play=safer_play)
 
     registered_at = await repo.insert(conn, drop_id, user_id, now)
     if registered_at is None:  # defensive: 1b found none, and the gate keeps this user's other joins out
@@ -246,7 +258,7 @@ async def _join_once(
 
     fee = drop.entry_fee_santim
     if fee > 0:
-        balance = await _pay_entry(conn, user_id, drop_id, fee, now, live=live)
+        balance = await _pay_entry(conn, user_id, drop_id, fee, now, live=live, safer_play=safer_play)
     else:
         balance = int(await get_balance(conn, user_id))
     await _registered_event(conn, drop)
@@ -294,10 +306,11 @@ async def _pay_entry(
     now: datetime,
     *,
     live: bool,
+    safer_play: bool,
 ) -> int:
     """Book the entry fee and link it; the balance after. Live (the drop held from its start time on):
     `NOWAIT`, no savepoint (a bid's options); a busy wallet is `_Busy`. Before: B09c's true 50 ms wait in a
-    savepoint, then the 503."""
+    savepoint, then the 503. `safer_play` False (B20c): counted, never `LIMIT_REACHED_*`."""
     try:
         paid = await spend(
             conn,
@@ -310,6 +323,7 @@ async def _pay_entry(
             now,
             savepoint=not live,  # live: the try rolls back on any error, as a bid's
             wallet_wait_ms=0 if live else JOIN_WALLET_WAIT_MS,
+            safer_play=safer_play,
         )
     except WalletBusyError:
         if live:

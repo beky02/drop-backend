@@ -75,6 +75,7 @@ async def place_bid(
         sent_hash=request_hash("POST", f"/drops/{drop_id}/bids", body.model_dump(by_alias=True))
         if body.use_free_token
         else None,
+        safer_play=settings_of(request).safer_play_enabled,  # B20c: off checks no break or limit
     )
     after = BackgroundTasks()  # the previous leader's `you`, once the response is sent
     limiter = limiter_of(request)

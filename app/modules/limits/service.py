@@ -9,6 +9,12 @@ rolled-back caller leaves no rows at all. The happy path is one round trip.
 
 Effective limits: `user_limits` (defaults if the user has no row). A pending raise counts once
 `pending_effective_at <= now` (raises wait 24 h; lowering is written straight to the live columns by B04).
+
+**Safer play off** (B20c, ADR-021 §3; `SAFER_PLAY_ENABLED`, a deployment setting the routers read and pass
+down as `safer_play`): the spend is charged exactly the same, but no limit is judged (never
+`LIMIT_REACHED_*`), and a break stops nothing (never `ON_BREAK`); an exclusion set by DROP operations
+(`EXCLUDED`) still does. Every `safer_play` keyword defaults to True, the protective side: a caller that
+doesn't pass the setting checks everything (the top-up's play gate keeps `ON_BREAK` that way, plan D4).
 """
 
 from __future__ import annotations
@@ -78,6 +84,7 @@ async def charge_counters(
     now: datetime,
     *,
     limits: EffectiveLimits | None = None,
+    safer_play: bool = True,
 ) -> SpendSnapshot:
     """Charge `amount` (> 0) to today's and this month's counters, or raise LIMIT_REACHED_*.
 
@@ -87,7 +94,8 @@ async def charge_counters(
     One statement locks (creating if missing) both rows and adds the charge; `core.limits.limit_check` then
     judges the counters **before** it. On a breach the charge is given back (same transaction, same locks)
     before the error is raised, so nothing is charged even if the caller catches it and commits (rows the
-    charge created stay, at 0).
+    charge created stay, at 0). `safer_play` False (B20c): the same charge and the same snapshot, no verdict:
+    the spend is counted and never refused.
     """
     value = require_int(amount, "amount")
     if value <= 0:
@@ -98,8 +106,10 @@ async def charge_counters(
     day, month = addis_day_key(now), addis_month_key(now)
     after = await repo.charge(conn, user_id, day, month, value)
     today, this_month = Santim(after[day] - value), Santim(after[month] - value)
-    verdict = limit_check(
-        limits.daily_limit_santim, today, limits.monthly_limit_santim, this_month, Santim(value)
+    verdict = (
+        limit_check(limits.daily_limit_santim, today, limits.monthly_limit_santim, this_month, Santim(value))
+        if safer_play
+        else "OK"  # B20c: counted, not judged
     )
     if verdict != "OK":  # give it back first: a caller that catches this and commits is never charged
         await repo.uncharge(conn, user_id, day, month, value)
@@ -270,20 +280,27 @@ async def take_break(
     return until, LimitsAudit("limits.break_started", user_id, data)
 
 
-def _check_play(break_until: datetime | None, excluded_until: datetime | None, now: datetime) -> None:
+def _check_play(
+    break_until: datetime | None, excluded_until: datetime | None, now: datetime, *, safer_play: bool
+) -> None:
     if _active(excluded_until, now) is not None:
         raise ProblemError(ErrorCode.EXCLUDED, 409)
+    if not safer_play:  # B20c: a break stops nothing while safer play is off; an exclusion still does
+        return
     active_break = _active(break_until, now)
     if active_break is not None:
         raise ProblemError(ErrorCode.ON_BREAK, 409, breakUntil=iso_ms(active_break))
 
 
-async def assert_can_play(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> None:
-    """Join gate (B05): 409 `EXCLUDED`, or 409 `ON_BREAK` with `breakUntil`. Reads without a lock (B04
-    decision 4: join and bid never lock `user_limits`). The bid path reads once with `read_for_bid`."""
+async def assert_can_play(
+    conn: AsyncConnection, user_id: uuid.UUID, now: datetime, *, safer_play: bool = True
+) -> None:
+    """Join gate (B05): 409 `EXCLUDED`, or 409 `ON_BREAK` with `breakUntil` (only while `safer_play`, B20c).
+    Reads without a lock (B04 decision 4: join and bid never lock `user_limits`). The bid path reads once with
+    `read_for_bid`. The top-up calls it without `safer_play`, so a new top-up keeps `ON_BREAK` (plan D4)."""
     require_aware(now)
     break_until, excluded_until = await repo.read_restrictions(conn, user_id)
-    _check_play(break_until, excluded_until, now)
+    _check_play(break_until, excluded_until, now, safer_play=safer_play)
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,10 +312,16 @@ class BidLimits:
     break_until: datetime | None
     excluded_until: datetime | None
 
-    def check_play(self, now: datetime) -> None:
-        """409 `EXCLUDED`, then 409 `ON_BREAK` + `breakUntil`, at `now` (the DB clock after the drop lock)."""
+    def check_play(self, now: datetime, *, safer_play: bool = True) -> None:
+        """409 `EXCLUDED`, then 409 `ON_BREAK` + `breakUntil` (only while `safer_play`, B20c), at `now` (the
+        DB clock after the drop lock)."""
         require_aware(now)
-        _check_play(self.break_until, self.excluded_until, now)
+        _check_play(self.break_until, self.excluded_until, now, safer_play=safer_play)
+
+    def break_at(self, now: datetime) -> datetime | None:
+        """The break still running at `now`, if any: the bidder's `you` shows it (B20c plan D8; with safer
+        play on, a bid that passed `check_play` has none)."""
+        return _active(self.break_until, now)
 
     def effective(self, now: datetime) -> EffectiveLimits:
         live = settle(self.state, now)
@@ -322,7 +345,9 @@ async def read_for_bid(conn: AsyncConnection, user_id: uuid.UUID) -> BidLimits:
 async def restricted_user_ids(
     conn: AsyncConnection, user_ids: list[uuid.UUID], now: datetime
 ) -> set[uuid.UUID]:
-    """Which of `user_ids` are on a break or excluded at `now` (no incentives then: free-token grant, B10
-    marketing)."""
+    """Which of `user_ids` are on a break or excluded at `now`, whatever the safer-play setting says (B20c
+    plan D2, the owner, 29 Nov 2026): nothing that pulls them back in goes to them then. Its readers: the
+    free-token grant and B10 marketing, and since B22c the T−15 reminder (when queued and when sent),
+    DROP_STARTING and OUTBID."""
     require_aware(now)
     return await repo.restricted_among(conn, user_ids, now) if user_ids else set()

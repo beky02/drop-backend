@@ -117,14 +117,22 @@ def test_safer_play_is_off_by_default() -> None:
     assert config_body(_settings(), topup=False, paid_bidding=False)["flags"]["saferPlay"] is False
 
 
-def test_only_config_reads_safer_play() -> None:
-    """G2: until B20 wires join, bid and the production guard, `/config` is the setting's only reader."""
+def test_who_reads_safer_play() -> None:
+    """G2, B20c (plan D5): `/config` and the routers read the setting; the routers pass it to the services
+    as `safer_play` (the limits routes' 409, the join's and the bid's checks). Nothing else reads it (B20d
+    adds the production guard)."""
     found = sorted(
         str(path.relative_to(ROOT))
         for path in (ROOT / "app").rglob("*.py")
         if "safer_play_enabled" in path.read_text(encoding="utf-8")
     )
-    assert found == ["app/modules/client_config/service.py", "app/shared/config.py"]
+    assert found == [
+        "app/modules/bids/router.py",
+        "app/modules/client_config/service.py",
+        "app/modules/limits/router.py",
+        "app/modules/registrations/router.py",
+        "app/shared/config.py",
+    ]
 
 
 def test_the_body_is_canonical_json_with_a_strong_etag() -> None:
