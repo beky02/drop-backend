@@ -23,3 +23,10 @@ first decides; the other finds nothing to do.
 
 Events never hold PII; handles only in `closed.winnerHandle` (the hashed snapshot). No per-user `you` on cancel or
 postpone: clients refetch `/drops/{id}/me` on `cancelled` / `postponed`.
+
+**B22b (a reader of the refund):** My drops (`users/my_drops.py`) reports `entry_fee_santim + spent_santim` of a
+REFUNDED registration as what came back to it. That holds because `_refund_drop` is the only path to REFUNDED and,
+in one transaction, refunds the entry and every BALANCE bid fee of that registration before marking it. A new or
+partial refund path (a batched cancel, a dispute refund before a cancel) must keep each registration's refunds and
+its REFUNDED mark together and complete, or move My drops to the ledger (`wallet.interface.drop_refunds`, as
+`DropResult.refundedSantim` reads it) — B22b ledger-money MINOR 3.

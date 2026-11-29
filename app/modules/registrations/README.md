@@ -94,7 +94,9 @@ debit.
 
 **Postpone / cancel** (B07, called by `modules/lifecycle`): `lock_for_refund(conn, drop_id)` (ACTIVE rows `FOR
 UPDATE` in user-id order, with `registered_at` = when the entry fee was charged to the limits) and
-`mark_refunded` (after the entry refund: 0003 guard; `bids_used` / `spent_santim` stay). `count_active` for the
+`mark_refunded` (after the entry refund: 0003 guard; `bids_used` / `spent_santim` stay). My drops (B22b, `users/my_drops.py`)
+reads a REFUNDED row's `entry_fee_santim + spent_santim` as its refund: mark a row REFUNDED only after all of its
+refunds (the lifecycle README, B22b). `count_active` for the
 funding gate. A REFUNDED registration is final, and the drop never reopens: a new date is a new drop.
 
 **B09:** an Idempotency-Key a top-up has claimed is 422 here. **B09c:** a join before the start time waits a true

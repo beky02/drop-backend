@@ -9,6 +9,7 @@ from app.core.fees import (
     DEFAULT_LADDER_SANTIM,
     MAX_BIDS,
     fee_for,
+    gross_spend,
     max_spend,
     next_fee,
     require_ladder,
@@ -155,3 +156,17 @@ def test_validate_ladder_santim_rejects_part_etb(ladder: list[int], entry: int) 
 def test_validate_ladder_santim_rejects_non_int() -> None:
     with pytest.raises(TypeError):
         validate_ladder_santim([200.0], Santim(0))  # type: ignore[list-item]
+
+
+def test_gross_spend() -> None:
+    """B22b: the entry fee + the balance bid fees, before any refund (B23a money NIT 4's one formula)."""
+    assert gross_spend(1000, 500) == 1500
+    assert gross_spend(0, 0) == 0
+    with pytest.raises(ValueError):
+        gross_spend(-1, 0)
+    with pytest.raises(ValueError):
+        gross_spend(0, -1)
+    with pytest.raises(TypeError):
+        gross_spend(Decimal("1000"), 0)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        gross_spend(1000, True)

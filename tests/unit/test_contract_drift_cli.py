@@ -36,8 +36,15 @@ def test_cli_exit_codes(
     assert "DRIFT: GET /v1/config is served but still marked x-implemented: false" in capsys.readouterr().out
 
     unmarked = copy.deepcopy(REAL)
-    history = unmarked["paths"]["/me/drops"]["get"]  # B22b's: marked long after B16e serves the rename
-    assert history.pop("x-implemented") is False and history.pop("x-task") == "B22b"
+    # an operation still marked (B22b serves /me/drops, once the example), unmarked: the first one there is
+    path, method = next(
+        (path, method)
+        for path, ops in unmarked["paths"].items()
+        for method, op in ops.items()
+        if isinstance(op, dict) and op.get("x-implemented") is False
+    )
+    pending = unmarked["paths"][path][method]
+    assert pending.pop("x-implemented") is False and pending.pop("x-task")
     assert _run(monkeypatch, tmp_path, unmarked) == 1
-    drift = "DRIFT: GET /v1/me/drops is declared, not served and not marked"
+    drift = f"DRIFT: {method.upper()} /v1{path} is declared, not served and not marked"
     assert drift in capsys.readouterr().out

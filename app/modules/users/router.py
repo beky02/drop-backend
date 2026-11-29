@@ -1,6 +1,7 @@
 """`GET /me`, `POST /me/consent`, `PATCH /me/preferences`; B16c: `GET /handles/check`, `GET /handles/suggest`;
 B16e: `PATCH /me/handle` (the rename, `rename.py`); B22a: `GET /me/notifications`,
-`POST /me/notifications/read` (the inbox, `notifications.interface`) and `Me.unreadNotifications`.
+`POST /me/notifications/read` (the inbox, `notifications.interface`) and `Me.unreadNotifications`; B22b:
+`GET /me/drops` (My drops, `my_drops.py`).
 
 `/me` and `/me/consent` need a session but not consent (the consent screen calls them). Preferences are a
 write, so they are consent-gated (plan D3). Writes take the Idempotency-Key's lock without waiting
@@ -15,11 +16,14 @@ handle ignoring case (the caller's own handle counts only spelled exactly so). N
 The inbox (B22a plan D10): the list needs a session (a read, like `/me`), in one REPEATABLE READ snapshot;
 the read marks need consent (a write), the `/me/*` write limit, then `lock_key_nowait` → replay → mark → store
 the 204 (no row is locked before the key, and no audit: no money, no consent).
+
+My drops (B22b plan D11) needs a session (a read, like `/me`): one REPEATABLE READ snapshot, no lock, no
+write.
 """
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -29,7 +33,7 @@ from app.modules.audit.interface import write as audit_write
 from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep, HandleCallerDep
 from app.modules.limits.interface import LimitsOut, limits_view
 from app.modules.notifications.interface import InboxOut, ReadIn, mark_read, page, unread_count
-from app.modules.users import rename, service
+from app.modules.users import my_drops, rename, service
 from app.modules.users.schemas import (
     ConsentIn,
     HandleCheckOut,
@@ -37,6 +41,7 @@ from app.modules.users.schemas import (
     HandleOut,
     HandleSuggestOut,
     MeOut,
+    MyDropsOut,
     PreferencesOut,
     PreferencesPatch,
 )
@@ -203,6 +208,19 @@ async def post_notifications_read(
         await mark_read(conn, user.user_id, ids=body.ids, up_to=body.up_to)
         await store(conn, user.user_id, key, req_hash, 204, None)
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------- B22b: My drops
+@router.get("/me/drops", response_model=MyDropsOut)
+async def get_my_drops(
+    request: Request,
+    user: CurrentUserDep,
+    tab: Annotated[Literal["active", "finished"], Query()],
+    cursor: Annotated[str | None, Query(max_length=my_drops.CURSOR_MAX_LEN)] = None,
+) -> MyDropsOut:
+    after = None if cursor is None else my_drops.decode_cursor(tab, cursor)  # before a connection is taken
+    async with snapshot(engine_of(request)) as conn:
+        return await my_drops.page(conn, user.user_id, tab, after)
 
 
 # ---------------------------------------------------------------- B16c: handles
