@@ -4,7 +4,12 @@ B16e: `PATCH /me/handle` (the rename, `rename.py`); B22a: `GET /me/notifications
 `GET /me/drops` (My drops, `my_drops.py`).
 
 `/me` and `/me/consent` need a session but not consent (the consent screen calls them). Preferences are a
-write, so they are consent-gated (plan D3). Writes take the Idempotency-Key's lock without waiting
+write, so they are consent-gated (plan D3), except a patch that only turns notices or the mask off (B22d plan
+D5: withdrawing is never gated): the route takes a session, its body is parsed first (422), then
+`require_consent` unless `PreferencesPatch.only_turns_off()` (403), then the rate limit (429). `/me` (B22d)
+adds the owner's own mask, how the account was proved, the oldest open prize claim (`claims.interface`, its
+status only) and when the 30-day rename rule next allows a rename, all in its one snapshot. Writes take the
+Idempotency-Key's lock without waiting
 (`lock_key_nowait`, B21e: held by a same-key request still running → 503 at once), lock the `users` row,
 replay a stored response for a repeated key, store the new one, and write audit last. Writes are rate limited
 per user (one `/me/*` bucket, B06) before any transaction.
@@ -28,9 +33,11 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
 
-from app.core.handles import handle_reason
+from app.core.clock import from_ms, to_ms
+from app.core.handles import handle_reason, next_handle_change
 from app.modules.audit.interface import write as audit_write
-from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep, HandleCallerDep
+from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep, HandleCallerDep, require_consent
+from app.modules.claims.interface import pending_claim
 from app.modules.limits.interface import LimitsOut, limits_view
 from app.modules.notifications.interface import InboxOut, ReadIn, mark_read, page, unread_count
 from app.modules.users import my_drops, rename, service
@@ -42,6 +49,7 @@ from app.modules.users.schemas import (
     HandleSuggestOut,
     MeOut,
     MyDropsOut,
+    PendingClaimOut,
     PreferencesOut,
     PreferencesPatch,
 )
@@ -63,6 +71,9 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         profile = await service.get_profile(conn, user.user_id)
         view = await limits_view(conn, user.user_id, now)
         unread = await unread_count(conn, user.user_id, now)
+        claim = await pending_claim(conn, user.user_id)
+    changed = None if profile.handle_changed_at is None else to_ms(profile.handle_changed_at)
+    changeable = next_handle_change(changed, to_ms(now))  # B16e's rule; None = allowed now
     return MeOut(
         user_id=profile.user_id,
         handle=profile.handle,
@@ -79,6 +90,18 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         free_tokens=0,  # deprecated, always 0 (B18a: paid bids only)
         entry_fee_acknowledged=profile.entry_fee_acknowledged,
         unread_notifications=unread,
+        phone_masked_own=profile.phone_masked_own,  # the owner's own /me only (O15, rule 11)
+        verification=profile.verification,
+        pending_claim=None
+        if claim is None
+        else PendingClaimOut(
+            drop_id=claim.drop_id,
+            code=claim.code,
+            product_name=claim.product_name,
+            status=claim.status,
+            claim_deadline=claim.claim_deadline,
+        ),
+        handle_changeable_at=now if changeable is None else from_ms(changeable),
     )
 
 
@@ -113,8 +136,13 @@ async def post_consent(
 
 @router.patch("/me/preferences", response_model=PreferencesOut)
 async def patch_preferences(
-    request: Request, body: PreferencesPatch, key: IdempotencyKey, user: ConsentedUserDep
+    request: Request, body: PreferencesPatch, key: IdempotencyKey, user: CurrentUserDep
 ) -> PreferencesOut | JSONResponse:
+    """B22d plan D5: a patch that only turns notices or the mask off needs no consent (withdrawing is never
+    gated); every other one does, checked before the rate limit as `ConsentedUserDep` would. The meta test
+    lists this route in `CONSENT_BY_BODY`."""
+    if not body.only_turns_off():
+        require_consent(request, user)
     await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
     req_hash = request_hash(
         "PATCH", "/me/preferences", body.model_dump(mode="json", by_alias=True, exclude_unset=True)

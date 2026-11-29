@@ -37,7 +37,7 @@ The mini-app is built as a **Next.js static export** (`output: 'export'`) and se
 - The Wallet (F1) must say that **top-ups can't be returned to telebirr** and show a *paid, waiting* payment (v1.3). It needs no return action.
 - E1 lets the winner **edit their name**. The name must stay locked to the telebirr KYC name (it is checked against ID at handover); allow a different *contact phone* only.
 - "Show my number" defaults to **ON**; it must default to **OFF**.
-- Masking is inconsistent (Settings shows the last 3 digits, the feed shows the last 2). Use the last 2 everywhere.
+- Masking is inconsistent (Settings shows the last 3 digits, the feed shows the last 2). Use the last 2 everywhere. *Superseded by O15 (the owner, 25 Nov 2026; `docs/v2-joint-plan.md`): others see the last 2, only if the player opts in; your own screens show the last 3 (`Me.phoneMaskedOwn`, B22d).*
 - PRD v2.0 says *joining is free*; the design charges ETB 10. This doc supports both (`entry_fee_santim` = 0 or 1000). Confirm the business decision and update the PRD.
 
 ## 1. Architecture overview
@@ -119,7 +119,9 @@ password"). The SMS provider sits behind `SmsPort` (AfroMessage first, B16b).
    static export). The refresh token is single-use and slides 30 days; a session ends 90 days after its login at
    the latest (O34). `POST /v1/auth/logout` ends one; support ends every session of a user at once
    (`POST /v1/admin/users/{userId}/sessions/revoke`, B16d: a lost phone).
-5. Until the current consent version is accepted, every write API answers `CONSENT_REQUIRED`.
+5. Until the current consent version is accepted, every write API answers `CONSENT_REQUIRED`, except a withdrawal
+   (contract 0.13.0): a `PATCH /me/preferences` that only turns notices or the mask off (B22d) and B23c's photo
+   consent `{show: false}`.
 
 **telebirr login is phase 2** (after Ethio Telecom accepts the proposal): the mini-app's JS bridge returns an auth
 code, `POST /v1/auth/telebirr {authCode}` exchanges it server-to-server for the open id, MSISDN, name and KYC

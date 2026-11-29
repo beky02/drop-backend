@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.25
+  version: 0.13.26
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -85,7 +85,8 @@ info:
       state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
       `CONSENT_REQUIRED`. Reads still work. Withdrawing something is never gated: `PUT /awards/{dropId}/photo-consent
       {show: false}` (B23c), and a `PATCH /me/preferences` that only turns off `showMaskedPhone`, `smsReminders`,
-      `remindersEnabled` or `newDropAlerts` (B22d). `Session.consentRequired` and `Me.consentRequired` say when to
+      `remindersEnabled` or `newDropAlerts` (each `false`, nothing else in the body; since 0.13.26).
+      `Session.consentRequired` and `Me.consentRequired` say when to
       show the consent screen; `Me.currentConsentVersion` is the version `POST /me/consent` expects. The
       mini-app ships the rules text for one version: if `currentConsentVersion` differs from its bundled
       version, it must reload (the server bumps the version only after the frontend with the new rules is
@@ -187,7 +188,6 @@ security:
   - bearer: []
 x-pending:
   - { task: B21h, change: "a repeat while its key's first request runs answers 503 at once on the leave and the top-up too" }
-  - { task: B22d, change: "a preferences patch that only turns notices and the mask off works without the current consent" }
 tags:
   - name: config
   - name: auth
@@ -854,10 +854,14 @@ paths:
       tags: [me]
       summary: Update settings (F2)
       description: >-
-        From B22d, a patch that only turns off `showMaskedPhone`, `smsReminders`, `remindersEnabled` or
-        `newDropAlerts` works without the current consent (withdrawing is never gated); until then every patch
-        needs it.
-      x-pending: [{ task: B22d, change: "a patch that only turns these off works without the current consent" }]
+        A patch that only turns off `showMaskedPhone`, `smsReminders`, `remindersEnabled` or `newDropAlerts`
+        (one or more of them, each `false`, nothing else in the body) works without the current consent:
+        withdrawing is never gated. Turning off one that is already off passes too. Any other patch (`locale`,
+        or any of them `true`) needs the current consent, else 403 `CONSENT_REQUIRED` and nothing is changed.
+        The order: the session (401, or 403 `FORBIDDEN` for a suspended or closed account), then the body and
+        the Idempotency-Key header (an invalid one is 422 `VALIDATION` with or without the consent), then the
+        consent (403 `CONSENT_REQUIRED`), then the rate limit (429, the `/me/*` writes' bucket, opt-outs too);
+        a reused Idempotency-Key (422) is checked last, inside the write.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -871,7 +875,16 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Preferences" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
-        "403": { $ref: "#/components/responses/ConsentRequired" }
+        "403":
+          description: >-
+            CONSENT_REQUIRED: the patch isn't an opt-out only (`locale`, or a switch turned on) and the user
+            hasn't accepted the current rules; checked after the body (an invalid body is 422 first), nothing
+            changed. Show the rules screen as the consent gate says, then send it again. | FORBIDDEN: the account
+            is suspended or closed (checked first).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              example: { type: "https://drop.et/problems/consent-required", title: Consent required, status: 403, code: CONSENT_REQUIRED }
         "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (empty body, unknown field, or Idempotency-Key reused)
@@ -3401,7 +3414,7 @@ components:
       type: object
       required: [locale, showMaskedPhone, remindersEnabled, smsReminders, newDropAlerts]
       x-pending:
-        - { task: B22d, change: "smsReminders on by default for accounts not made by sign-up (sign-up sets it from its switch)" }
+        - { task: B22e, change: "smsReminders on by default for accounts not made by sign-up (sign-up sets it from its switch)" }
       properties:
         locale: { type: string, enum: [am, en, om], description: "en by default for a new account" }
         showMaskedPhone:
@@ -3413,11 +3426,11 @@ components:
           type: boolean
           description: >-
             Drop-start SMS reminders (one, 15 minutes before a drop you joined): set by sign-up's switch, on by
-            default for other new accounts (B22d)
+            default for other new accounts (B22e)
         newDropAlerts: { type: boolean }
         homeChecklistHidden:
           x-implemented: false
-          x-task: B22d
+          x-task: B22e
           type: boolean
           description: The user closed Home's "Get started" checklist
 
@@ -3433,7 +3446,7 @@ components:
         newDropAlerts: { type: boolean }
         homeChecklistHidden:
           x-implemented: false
-          x-task: B22d
+          x-task: B22e
           type: boolean
 
     Limits:
@@ -3457,7 +3470,8 @@ components:
       type: object
       required: [userId, handle, displayName, phoneMasked, kycLevel, consentVersion, consentRequired,
                  currentConsentVersion, preferences, limits, breakUntil, excludedUntil, freeTokens,
-                 entryFeeAcknowledged, unreadNotifications]
+                 entryFeeAcknowledged, unreadNotifications, phoneMaskedOwn, verification, pendingClaim,
+                 handleChangeableAt]
       properties:
         userId: { type: string, format: uuid }
         handle: { type: string, example: Selam_42 }
@@ -3466,18 +3480,21 @@ components:
           description: "KYC name, private (only ever sent to its owner); null for an account made by phone"
         phoneMasked: { type: string, pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$", example: "+251 9•• ••• •42" }
         phoneMaskedOwn:
-          x-implemented: false
-          x-task: B22d
           type: string
           pattern: "^\\+251 [0-9]•• ••• [0-9]{3}$"
           example: "+251 9•• ••• 642"
-          description: Your own number with its last 3 digits, for your own screens only (O15)
+          description: >-
+            Your own number: its first digit and its last 3 (O15), for your own screens only. Only `GET /me` sends
+            it, to its owner; what others may see is the 2-digit `phoneMask`, and only if you turn
+            `showMaskedPhone` on.
         verification:
-          x-implemented: false
-          x-task: B22d
           type: string
           enum: [SMS, TELEBIRR_KYC]
-          description: How the account was proved (SMS = a phone login; TELEBIRR_KYC from phase 2)
+          description: >-
+            How the account was proved: `SMS` for an account made by phone (sign-up), the only kind in production
+            in phase 1; `TELEBIRR_KYC` for one made by the telebirr login (`POST /auth/telebirr`, phase 2; in dev
+            and test also the telebirr mock's and `make seed`'s accounts), which carries telebirr's KYC, however it
+            signs in later (a code login keeps it `TELEBIRR_KYC`).
         kycLevel: { type: integer }
         consentVersion: { type: [string, "null"], description: The rules version this user accepted }
         consentRequired: { type: boolean, description: True while consentVersion != currentConsentVersion }
@@ -3503,7 +3520,7 @@ components:
           description: "Deprecated (0.13.0, paid bids only): always 0 (0.13.2)"
         stats:
           x-implemented: false
-          x-task: B22d
+          x-task: B22e
           type: object
           required: [dropsJoined, wins, monthWins]
           additionalProperties: false
@@ -3513,7 +3530,7 @@ components:
             monthWins: { type: integer, minimum: 0, description: This Addis Ababa month }
         onboarding:
           x-implemented: false
-          x-task: B22d
+          x-task: B22e
           type: object
           required: [dropJoined, checklistHidden]
           additionalProperties: false
@@ -3522,15 +3539,22 @@ components:
             dropJoined: { type: boolean }
             checklistHidden: { type: boolean, description: "= preferences.homeChecklistHidden" }
         pendingClaim:
-          x-implemented: false
-          x-task: B22d
           type: [object, "null"]
-          description: A prize waiting for the winner's action (the oldest), or null
+          description: >-
+            One prize whose claim hasn't ended, or null when every one is DELIVERED or FORFEITED (or you have
+            none). The oldest (by when you won it) of those waiting on you (UNCLAIMED: confirm your details;
+            UNREACHABLE: we couldn't reach you, ask for a call back; both are forfeited at `claimDeadline`) comes
+            first; with none waiting on you, the oldest of those waiting on DROP (DETAILS_CONFIRMED, CALLING,
+            CALLBACK_REQUESTED, the delivery). One claim only: with several prizes, My drops' `claimStatus` shows
+            each. Show it by `status`, as `GET /awards/{dropId}` does. An UNCLAIMED or UNREACHABLE one past its
+            `claimDeadline` stays here, with that status, until the server forfeits it (a job that runs every
+            minute). The claim's status only: the claim's own fields (name, contact phone, slot) are on
+            `GET /awards/{dropId}`.
           required: [dropId, code, productName, status, claimDeadline]
           additionalProperties: false
           properties:
             dropId: { type: string, format: uuid }
-            code: { type: string }
+            code: { type: string, pattern: "^DR-[0-9A-HJKMNP-TV-Z]{5}$", description: "As `DropSummary.code`" }
             productName: { type: string }
             status: { type: string, enum: [UNCLAIMED, DETAILS_CONFIRMED, CALLING, UNREACHABLE, CALLBACK_REQUESTED, DELIVERY_AGREED, OUT_FOR_DELIVERY], description: "The claim's `Claim.status` (not ended)" }
             claimDeadline: { type: string, format: date-time }
@@ -3541,11 +3565,13 @@ components:
             carried `{acknowledgeNonRefundable: true}`. Never false again once true. While false, show the tick
             before any join, a free entry's too.
         handleChangeableAt:
-          x-implemented: false
-          x-task: B22d
           type: string
           format: date-time
-          description: When `PATCH /me/handle` is next allowed (in the past = now)
+          description: >-
+            When the 30-day rule next allows `PATCH /me/handle`: the last rename + 30 days while they run, else
+            the time of this answer (never renamed, or the 30 days are over). Not in the future = allowed now.
+            Only the 30-day rule: a rename is also refused while you're in a LIVE or PAUSED drop (409
+            `HANDLE_LOCKED_LIVE`).
         unreadNotifications:
           type: integer
           minimum: 0
@@ -4576,7 +4602,7 @@ components:
           type: string
           enum: [OUTBID, PRIZE_WAITING, DROP_STARTING, WINNER_ANNOUNCED, DROP_CANCELLED, DROP_POSTPONED, CLAIM_UPDATE,
                  DEMO_CREDIT]
-          x-unimplemented-values: { DROP_POSTPONED: B25, CLAIM_UPDATE: B22d, DEMO_CREDIT: B22d }
+          x-unimplemented-values: { DROP_POSTPONED: B25, CLAIM_UPDATE: B22f, DEMO_CREDIT: B22f }
           description: >-
             OUTBID: someone bid after you led a running drop; one per drop, updated in place (unread again), not
             written for a drop the worker finds no longer running, nor while you are on a break or excluded.

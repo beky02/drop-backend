@@ -7,6 +7,8 @@ Walks the real app's routes, so a route added later without `ConsentedUserDep` (
 
 from __future__ import annotations
 
+import inspect
+
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 
@@ -22,6 +24,11 @@ EXEMPT = {
     ("POST", "/v1/live/ticket"),
 }
 READ_METHODS = {"GET", "HEAD", "OPTIONS"}
+# Writes whose body decides whether the consent is needed (B22d plan D5: a preferences patch that only turns
+# notices or the mask off needs none, withdrawing is never gated). They take a session and call
+# `require_consent` themselves for every other body: tests/integration/test_preferences_api.py holds them
+# to it.
+CONSENT_BY_BODY = {("PATCH", "/v1/me/preferences")}
 
 
 def _calls(dependant: Dependant) -> set[object]:
@@ -53,14 +60,38 @@ def test_every_write_route_requires_consent() -> None:
     ungated = [
         f"{m} {p}"
         for m, p, calls in writes
-        if (m, p) not in EXEMPT and current_user in calls and consented_user not in calls
+        if (m, p) not in EXEMPT | CONSENT_BY_BODY and current_user in calls and consented_user not in calls
     ]
     assert not ungated, f"write routes with a session but no consent gate: {ungated}"
 
 
+def test_routes_whose_body_decides_take_a_session() -> None:
+    """B22d: a `CONSENT_BY_BODY` route takes a session (never anonymous) and not the blanket gate, which would
+    refuse its consent-free bodies; the list names only routes that exist."""
+    by_route = {(m, p): calls for m, p, calls in _write_routes()}
+    for route in CONSENT_BY_BODY:
+        assert current_user in by_route[route], route
+        assert consented_user not in by_route[route], route
+
+
+def test_routes_whose_body_decides_call_the_consent_check() -> None:
+    """B22d (security-privacy NIT-1): the handler of each `CONSENT_BY_BODY` route calls `require_consent`, the
+    gate's one check, for every body but the consent-free ones (a fast guard; the slow
+    `test_other_patches_still_need_consent` proves the 403)."""
+    for ctx in iter_route_contexts(create_app().routes):
+        route, path = ctx.original_route, str(ctx.path or "")
+        if not isinstance(route, APIRoute):
+            continue
+        for method in set(ctx.methods or set()) & {m for m, _ in CONSENT_BY_BODY}:
+            if (method, path) in CONSENT_BY_BODY:
+                source = inspect.getsource(route.endpoint)
+                assert "require_consent(request, user)" in source, (method, path)
+                assert "if not body.only_turns_off():" in source, (method, path)
+
+
 def test_b04_writes_are_gated_and_exemptions_exist() -> None:
     by_route = {(m, p): calls for m, p, calls in _write_routes()}
-    for route in [("PATCH", "/v1/me/preferences"), ("PUT", "/v1/me/limits"), ("POST", "/v1/me/break")]:
+    for route in [("PUT", "/v1/me/limits"), ("POST", "/v1/me/break")]:  # preferences: CONSENT_BY_BODY (B22d)
         assert consented_user in by_route[route], route
     assert current_user in by_route[("POST", "/v1/me/consent")]
     assert consented_user not in by_route[("POST", "/v1/me/consent")]

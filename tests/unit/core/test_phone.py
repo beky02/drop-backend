@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
+
 import pytest
 
-from app.core.phone import mask_msisdn, normalize_msisdn, public_phone_mask
+from app.core.phone import mask_msisdn, normalize_msisdn, own_phone_mask, public_phone_mask
 
 
 def test_mask_matches_spec_example() -> None:
@@ -63,6 +65,43 @@ def test_public_mask_fails_closed_on_malformed_number(stored: str) -> None:
 def test_public_mask_hidden_never_parses() -> None:
     # a malformed stored number must not break the feed for a user who keeps their number hidden
     assert public_phone_mask("garbage", show_masked_phone=False) is None
+
+
+# ---------------------------------------------------------------- own_phone_mask (B22d, O15)
+def test_own_mask_shows_the_last_three() -> None:
+    assert own_phone_mask("+251912345642") == "+251 9•• ••• 642"
+    assert own_phone_mask("+251712345107") == "+251 7•• ••• 107"  # the real first digit (Safaricom)
+
+
+def test_own_mask_matches_the_contract_pattern() -> None:
+    assert re.fullmatch(r"\+251 [0-9]•• ••• [0-9]{3}", own_phone_mask("+251900000001"))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "0912345642",
+        "251912345642",
+        "+25191234564",
+        "+2519123456422",
+        "+251812345642",
+        "+251 912 345 642",
+        "+251٩١٢٣٤٥٦٤٢",
+        "+251912345642\n",
+        "",
+    ],
+)
+def test_own_mask_rejects_non_e164_without_echoing_input(bad: str) -> None:
+    with pytest.raises(ValueError) as exc:
+        own_phone_mask(bad)
+    if bad:
+        assert bad not in str(exc.value)
+    assert "642" not in str(exc.value)
+
+
+def test_own_mask_rejects_non_str() -> None:
+    with pytest.raises(ValueError, match=r"E\.164"):
+        own_phone_mask(251912345642)  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------- normalize_msisdn (B04: telebirr → E.164)

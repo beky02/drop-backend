@@ -24,15 +24,19 @@ PREFERENCE_COLUMNS: Final = (
 # they serialise a user's own consent/preference writes and logins, but don't block the foreign-key checks
 # that every insert into wallets / ledger_entries / registrations / bids … makes on the user row (a plain
 # FOR UPDATE would stall a B05/B06 join or bid of the same user while it holds the drop lock).
+# B22d: `telebirr_made` (`Me.verification`: the account came from the telebirr login; never the open id
+# itself) and `handle_changed_at` (`Me.handleChangeableAt`).
 _PROFILE_SQL: Final = text(
     "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
     "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts, "
-    "entry_fee_ack_at IS NOT NULL AS entry_fee_acknowledged FROM users WHERE id = :id"
+    "entry_fee_ack_at IS NOT NULL AS entry_fee_acknowledged, "
+    "telebirr_open_id IS NOT NULL AS telebirr_made, handle_changed_at FROM users WHERE id = :id"
 )
 _PROFILE_FOR_UPDATE_SQL: Final = text(
     "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
     "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts, "
-    "entry_fee_ack_at IS NOT NULL AS entry_fee_acknowledged FROM users WHERE id = :id "
+    "entry_fee_ack_at IS NOT NULL AS entry_fee_acknowledged, "
+    "telebirr_open_id IS NOT NULL AS telebirr_made, handle_changed_at FROM users WHERE id = :id "
     "FOR NO KEY UPDATE"
 )
 # NULL = "not sent": every preference column is NOT NULL, and the API refuses null values.

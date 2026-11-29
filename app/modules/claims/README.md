@@ -1,7 +1,7 @@
 # modules/claims
 
 Prize claims by phone call (TDD §0 row 4, §4.1, §8.2): E1 confirm details → E2 "we'll call you" → E3 status,
-G7 "couldn't reach you". Owns `prize_claims` and `claim_contact_attempts`. **Task:** B10, B23d (the typed name) ·
+G7 "couldn't reach you". Owns `prize_claims` and `claim_contact_attempts`. **Task:** B10, B23d (the typed name), B22b, B22d ·
 **Status:** done.
 Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.py` (plan §2.1).
 
@@ -61,3 +61,12 @@ Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.p
 or UNCLAIMED from the award), used by the claim's own view and locks; `claim_statuses(conn, winner, drop_ids)`
 gives My drops (`users/my_drops.py`) the status of each drop `winner` won, reading the award and the claim's
 `status` only, never a personal column.
+
+**B22d:** `pending_claim(conn, winner) -> PendingClaim | None` is `Me.pendingClaim`: `winner`'s oldest award
+(`closed_at`, then the drop id) whose `Claim.status` hasn't ended (not DELIVERED or FORFEITED), with the drop's
+code and the product's name. One statement in the caller's snapshot, unlocked: the award open (UNCLAIMED or
+CLAIMED, `AWARD_TRANSITIONS`' non-final ones: the award follows its claim) and the claim row's status not final,
+then `claim_status` for the status. It reads the award, `prize_claims.status`, `drops.code` and `products.name`
+only, never a personal column. `awards` has no index by `winner_user_id` (one row per awarded drop): a scan, fine
+at launch size; B22e weighs one with `stats.wins`. An UNCLAIMED or UNREACHABLE award past its deadline stays
+pending, with its status, until `forfeit_expired` (every minute) ends it, as `GET /awards/{dropId}` shows it.

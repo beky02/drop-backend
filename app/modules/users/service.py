@@ -13,7 +13,7 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -28,7 +28,7 @@ from app.core.handles import (
     suggestion_number_range,
 )
 from app.core.limits import addis_date
-from app.core.phone import mask_msisdn, normalize_msisdn, public_phone_mask
+from app.core.phone import mask_msisdn, normalize_msisdn, own_phone_mask, public_phone_mask
 from app.modules.users import repo
 from app.shared.db import constraint_of
 from app.shared.errors import ErrorCode, ProblemError
@@ -39,6 +39,7 @@ MAX_HANDLE_ATTEMPTS: Final = 25
 DISPLAY_NAME_MAX: Final = 200
 ACTIVE: Final = "ACTIVE"
 MSISDN_UNIQUE: Final = "users_msisdn_uq"  # migration 0014
+Verification = Literal["SMS", "TELEBIRR_KYC"]  # `Me.verification` (B22d)
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,15 +76,22 @@ class Preferences:
 
 @dataclass(frozen=True, slots=True)
 class Profile:
+    """The user's own view of their account: only ever sent to its owner (`GET /me`)."""
+
     user_id: uuid.UUID
     handle: str
     display_name: str | None = field(repr=False)  # B16: None for an account made by phone (no KYC name)
     phone_masked: str
+    # B22d: the owner's own mask, last 3 digits (O15; `Me.phoneMaskedOwn`): never in a repr, a log or another
+    # user's response
+    phone_masked_own: str = field(repr=False)
     kyc_level: int
     status: str
     consent_version: str | None
     preferences: Preferences
     entry_fee_acknowledged: bool  # B20b: `users.entry_fee_ack_at` is set (`Me.entryFeeAcknowledged`)
+    verification: Verification  # B22d: TELEBIRR_KYC for an account from the telebirr login, else SMS
+    handle_changed_at: datetime | None  # B16e: the last rename (None: never renamed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -294,6 +302,7 @@ def _profile(row: Any) -> Profile:
         handle=row.handle,
         display_name=row.display_name,
         phone_masked=mask_msisdn(row.msisdn),
+        phone_masked_own=own_phone_mask(row.msisdn),
         kyc_level=int(row.kyc_level),
         status=row.status,
         consent_version=row.consent_version,
@@ -301,6 +310,8 @@ def _profile(row: Any) -> Profile:
             row.locale, row.show_masked_phone, row.reminders_enabled, row.sms_reminders, row.new_drop_alerts
         ),
         entry_fee_acknowledged=bool(row.entry_fee_acknowledged),
+        verification="TELEBIRR_KYC" if row.telebirr_made else "SMS",
+        handle_changed_at=row.handle_changed_at,
     )
 
 

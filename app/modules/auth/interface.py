@@ -21,6 +21,7 @@ from app.modules.auth.deps import (
     current_user,
     handle_caller,
     optional_user,
+    require_consent,
 )
 from app.modules.auth.otp import purge_expired as purge_expired_logins
 from app.modules.auth.sessions import live_sessions, revoke_user_sessions
@@ -54,6 +55,7 @@ __all__ = [
     "optional_user",
     "purge_expired_logins",
     "require_admin_roles",
+    "require_consent",
     "revoke_user_sessions",
     "verify_access_token",
     "verify_admin_token",

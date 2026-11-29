@@ -1,7 +1,7 @@
 # modules/users
 
 Owns `users`, **including the preference columns** (plan D4: `modules/preferences` is folded in here).
-**Task:** B04, B16, B16c, B16d, B16e, B20b, B22b · **Status:** done. Import `app.modules.users.interface` only.
+**Task:** B04, B16, B16c, B16d, B16e, B20b, B22b, B22d · **Status:** done. Import `app.modules.users.interface` only.
 
 - `upsert_from_telebirr(conn, identity, now)`. It is keyed on `telebirr_open_id`, and it refuses **before writing anything**:
   - 401 `UNAUTHENTICATED`: the MSISDN isn't an Ethiopian mobile number. It is stored E.164 via `core.phone.normalize_msisdn`.
@@ -13,9 +13,9 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
 
 | Route | Gate | What |
 |---|---|---|
-| `GET /me` | session | Profile + `phoneMasked` (the owner's own mask; never the full number) + preferences + `limits.limits_view` (`freeTokens` is always 0 since B18a) + `entryFeeAcknowledged` (B20b) + `unreadNotifications` (B22a), in one REPEATABLE READ snapshot |
+| `GET /me` | session | Profile + `phoneMasked` (the owner's own 2-digit mask; never the full number) + preferences + `limits.limits_view` (`freeTokens` is always 0 since B18a) + `entryFeeAcknowledged` (B20b) + `unreadNotifications` (B22a) + B22d's `phoneMaskedOwn`, `verification`, `pendingClaim`, `handleChangeableAt`, in one REPEATABLE READ snapshot |
 | `POST /me/consent` | session | `version` must equal `CONSENT_VERSION` (else 422). Writes `consent_version`/`consent_at`. Audited once per version. 204 |
-| `PATCH /me/preferences` | consent | Subset update (strict types, no nulls, ≥ 1 field). `showMaskedPhone` changes are audited (TDD §8.2 "consent logged") |
+| `PATCH /me/preferences` | consent, or a session for an opt-out (B22d) | Subset update (strict types, no nulls, ≥ 1 field). `showMaskedPhone` changes are audited (TDD §8.2 "consent logged"). A patch that only turns the four switches off needs no consent (below) |
 | `PATCH /me/handle` | consent | B16e, the rename (`rename.py`, below): O13's rule, once per 30 days, never while in a LIVE or PAUSED drop → 200 `{handle, handleChangeableAt}`. Audited `user.handle_changed` (the new and the old handle) |
 | `GET /me/notifications` | session | B22a, the inbox (`notifications.interface.page`): the caller's notices of the last 90 days, newest first, pages of 50, `unread=true`, `unreadCount`, in one REPEATABLE READ snapshot |
 | `POST /me/notifications/read` | consent | B22a: `{ids}` or `{all: true, upTo}` (`notifications.interface.mark_read`); the `/me/*` write limit, then `lock_key_nowait` → replay → mark → store the 204. No audit |
@@ -159,3 +159,24 @@ left one is deleted); a drop whose product has no image is hidden, as in every p
 - **Privacy:** only the caller's rows; another player by handle only; no phone, mask, name or claim contact read.
 - **Scale:** `registrations` has no index by user (its key is `(drop_id, user_id)`), so the read scans the table:
   fine at pilot size; the index is a migration on a bid-transaction table (perf), BACKLOG §4 "### B22d".
+
+**B22d part 1** (contract 0.13.26; plan `docs/tasks/B22d/plan.md` D1–D5). `Me` adds four fields, read in `/me`'s
+snapshot with the rest (`db_now_ms` first; no lock, no write):
+- `phoneMaskedOwn` = `core.phone.own_phone_mask` (the first national digit and the last 3, O15), computed into
+  `Profile.phone_masked_own` (`repr=False`). `Profile` is the owner's own view and only `GET /me` sends it; what
+  others see is `bid_identity` / `public_identities` (2 digits, opt-in), so the own mask has no other way out.
+- `verification`: `TELEBIRR_KYC` when the account has a `telebirr_open_id` (made by the telebirr login, which
+  copies telebirr's KYC), else `SMS` (sign-up, the code login): every phase-1 account. The profile query reads
+  `telebirr_open_id IS NOT NULL`, never the id.
+- `pendingClaim`: `claims.interface.pending_claim` (its status only, never a claim's personal field).
+- `handleChangeableAt`: `core.handles.next_handle_change(handle_changed_at, now)` (B16e's 30 days), or `now` when
+  that is None. The rename's other refusal (in a LIVE or PAUSED drop) isn't in it.
+- `stats` and `onboarding` are B22e's (they read `registrations` by user: the index first).
+
+**The consent-free opt-out** (plan D5; the contract's "withdrawing is never consent-gated"): `PATCH /me/preferences`
+takes a session (`CurrentUserDep`), and FastAPI parses the body first (422). Then
+`auth.interface.require_consent` (the gate's one check, shared with `consented_user`) runs unless
+`PreferencesPatch.only_turns_off()`: every field sent is one of `OPT_OUTS` (`showMaskedPhone`,
+`remindersEnabled`, `smsReminders`, `newDropAlerts`) and is `false`. Then the `/me/*` limit (429), then the
+transaction as before. `locale` never passes. The meta test lists the route in `CONSENT_BY_BODY`
+(`tests/meta/test_write_routes_gated.py`).
