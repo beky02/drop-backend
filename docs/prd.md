@@ -2,7 +2,7 @@
 
 2026-11-18 · Bereket · Telebirr mini-app · Status: Draft for review
 
-> **Status note (19 Nov 2026):** the design review (TDD §0) introduced an **ETB 10 entry fee**, a **one-tap bid button**, a **practice drop**, and **prize claim by phone call**. These are not yet reflected below. Until this PRD is updated, follow TDD v1.2 §0 for these points (now in v1.3). **22 Nov 2026:** there are no returns to telebirr (ADR-016); this PRD says so below. The entry fee is configurable per drop (`entry_fee_santim`, 0 = free), so both versions can be built. **26 Nov 2026:** paid bids only (O36, ADR-F09, request 018): there are no free bid tokens, in any phase; every bid is paid from the DROP balance. Where a section below mentions free tokens (§1.1, §4.6, §6, §7.3, §10.1, §11.2), this wins. **26 Nov 2026 (B16c):** the way in is a phone number and an SMS code, permanently and in production too (ADR-018); §1.1 (Channel), §5.1 (principle 1), §7.1 (item 6) and §7.2 (18+) are rewritten to it. **27 Nov 2026 (B26a):** no maximum drop length and no safety stop; the clock's last phase is "Last call", 0:10 from 60 min, and the shortest reset is 10 s (ADR-020, the owner's O4/O18); §1.1 (Clock), §4.1 (rule 5), §4.3 and §8 (the drop scheduler) are rewritten to it. The funding gate (§9) is B25's.
+> **Status note (19 Nov 2026):** the design review (TDD §0) introduced an **ETB 10 entry fee**, a **one-tap bid button**, a **practice drop**, and **prize claim by phone call**. These are not yet reflected below. Until this PRD is updated, follow TDD v1.2 §0 for these points (now in v1.3). **22 Nov 2026:** there are no returns to telebirr (ADR-016); this PRD says so below. The entry fee is configurable per drop (`entry_fee_santim`, 0 = free), so both versions can be built. **26 Nov 2026:** paid bids only (O36, ADR-F09, request 018): there are no free bid tokens, in any phase; every bid is paid from the DROP balance. Where a section below mentions free tokens (§1.1, §4.6, §6, §7.3, §10.1, §11.2), this wins. **26 Nov 2026 (B16c):** the way in is a phone number and an SMS code, permanently and in production too (ADR-018); §1.1 (Channel), §5.1 (principle 1), §7.1 (item 6) and §7.2 (18+) are rewritten to it. **27 Nov 2026 (B26a):** no maximum drop length and no safety stop; the clock's last phase is "Last call", 0:10 from 60 min, and the shortest reset is 10 s (ADR-020, the owner's O4/O18); §1.1 (Clock), §4.1 (rule 5), §4.3 and §8 (the drop scheduler) are rewritten to it. The funding gate (§9) is B25's. **29 Nov 2026 (B20c):** safer play is off in phase 1 (O20, ADR-021); §7.2 and S7 are rewritten to it (the owner's wording).
 
 ## 1. Product summary
 
@@ -309,7 +309,7 @@ Confirm name (prefilled from telebirr KYC) → choose delivery or pickup → con
 
 - A payment that arrived over the limit shows as *paid, waiting*: "it will be added when your balance has room".
 
-**S7 · My limits** (reachable from Wallet and Profile)
+**S7 · My limits** (reachable from Wallet and Profile; hidden while safer play is off, phase 1)
 
 - Daily and monthly spend limits (defaults ETB 300/day, ETB 2,000/month; the user can lower them instantly, and raising them takes effect after 24 h).
 
@@ -388,17 +388,19 @@ No marketing pushes between 11 PM and 7 AM, and never more than 3 marketing mess
 
 6.  **One person, one account.** An account is a phone number proved by an SMS code, and a number holds one account (ADR-018); duplicates are detected and blocked. Accounts are tied to the telebirr KYC identity once phase 2's telebirr login links to them (how: decided after the demo).
 
-### 7.2 Responsible play (on by default)
+### 7.2 Responsible play (off in phase 1)
+
+Phase 1 plays demo money only, and one server setting (`SAFER_PLAY_ENABLED`) switches safer play off: no daily or monthly limits, no breaks, no self-exclusion, no reality check, and S7 is hidden. Spend is still counted. It comes back before real money, or sooner if Ethio Telecom asks (P5). Still on in phase 1: 18+, the per-drop cap, no top-ups in the final phase, no "win big" language, exclusions set by DROP operations, monitoring.
 
 - **18+ only**: a tick at sign-up (O9; no date of birth). A real age check (telebirr KYC or another), covering the accounts that only ticked, is a condition before paid bidding or top-ups go on in production (ADR-018 Decision 8).
 
 - **Per-drop cap:** 10 bids and ETB 158.
 
-- **Default limits:** ETB 300/day and ETB 2,000/month. Users can lower them instantly; raising them takes 24 h.
+- **Default limits** (when safer play is on): ETB 300/day and ETB 2,000/month. Users can lower them instantly; raising them takes 24 h.
 
-- **Reality check:** after every 3 drops lost in a row where the user spent more than ETB 100, show a pause screen: "You've spent ETB X over the last 3 drops without a win. Take a break?"
+- **Reality check** (when safer play is on): after every 3 drops lost in a row where the user spent more than ETB 100, show a pause screen: "You've spent ETB X over the last 3 drops without a win. Take a break?"
 
-- **Take a break** (24 h, 7 days, 30 days) and **self-exclusion** (6 months, cannot be undone early).
+- **Take a break** (24 h, 7 days, 30 days) and **self-exclusion** (6 months, cannot be undone early) (when safer play is on).
 
 - **No top-ups during the final phase** of a drop. Top up before, not in the heat of the moment.
 

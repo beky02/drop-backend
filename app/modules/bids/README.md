@@ -5,7 +5,7 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
 
 | Route | What |
 |---|---|
-| `POST /drops/{dropId}/bids` | `{expectedBidNumber, useFreeToken?}` (exact; `useFreeToken` ignored since B18a) + `Idempotency-Key` → 201 `BidAccepted`, or 409 with the first failing code: `NOT_LIVE`, `TOO_LATE` + `lateByMs`, `ALREADY_LEADING`, `NOT_REGISTERED`, `NO_BIDS_LEFT`, `FEE_CHANGED`, `EXCLUDED`, `ON_BREAK` + `breakUntil`, `INSUFFICIENT_FUNDS` + `shortfallSantim`, `LIMIT_REACHED_DAILY`/`_MONTHLY`. `FLAG_OFF` comes first (pre-check) or at payment. 401/403 (consent), 404, 422, 429, 503. |
+| `POST /drops/{dropId}/bids` | `{expectedBidNumber, useFreeToken?}` (exact; `useFreeToken` ignored since B18a) + `Idempotency-Key` → 201 `BidAccepted`, or 409 with the first failing code: `NOT_LIVE`, `TOO_LATE` + `lateByMs`, `ALREADY_LEADING`, `NOT_REGISTERED`, `NO_BIDS_LEFT`, `FEE_CHANGED`, `EXCLUDED`, `ON_BREAK` + `breakUntil`, `INSUFFICIENT_FUNDS` + `shortfallSantim`, `LIMIT_REACHED_DAILY`/`_MONTHLY` (`ON_BREAK` and `LIMIT_REACHED_*` not while safer play is off, B20c). `FLAG_OFF` comes first (pre-check) or at payment. 401/403 (consent), 404, 422, 429, 503. |
 
 **Before any transaction** (`router.py`, then `service.place_bid`):
 1. `ConsentedUserDep`; the body and the key (422).
@@ -28,7 +28,10 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
    `now`; `BidTimings.clock_behind_ms` and a `bids.clock_behind` log line (after the transaction) say by
    how much. Nobody else can hold that registration while the drop is locked, so it never waits.
 4. `core.bidding.check_drop`, `check_member`, then `limits.read_for_bid` (one unlocked read of `user_limits`,
-   B04 decision 4) and `BidLimits.check_play(now)`.
+   B04 decision 4) and `BidLimits.check_play(now, safer_play=…)`. **Safer play off** (B20c, ADR-021 §3:
+   `BidCommand.safer_play`, the `SAFER_PLAY_ENABLED` setting the router passes): no `ON_BREAK` (`EXCLUDED` still
+   answers), and step 6 counts the fee without a limit check (never `LIMIT_REACHED_*`); the bidder's `you` shows a
+   break still running (`BidLimits.break_at`), as `/me` does.
 5. (Until B18a, a token step: gone. Free tokens are never spent; every bid pays its ladder fee.)
 6. Balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>", now, limits=…, savepoint=False,
    fresh_key=True, wallet_wait_ms=0)`. The drop is held, so the bid never waits for its bidder's wallet (B09c,

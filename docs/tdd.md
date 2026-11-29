@@ -461,7 +461,8 @@ SELECT * FROM registrations WHERE drop_id=$drop AND user_id=$user FOR UPDATE;
   -- bid_no := bids_used + 1 ; bid_no <= 10         else NO_BIDS_LEFT
   -- bid_no = $expectedBidNumber                    else FEE_CHANGED (UI showed a stale fee)
   -- fee := fee_ladder_santim[bid_no]
--- limits / exclusion check (user_limits)           else EXCLUDED / LIMIT_REACHED
+-- limits / exclusion check (user_limits)           else EXCLUDED / ON_BREAK / LIMIT_REACHED
+--   (SAFER_PLAY_ENABLED off, §11.2: EXCLUDED only; spend still counted, never LIMIT_REACHED)
 IF use free token:
   UPDATE free_tokens SET used_at=clock_timestamp(), used_bid_id=$bidId
    WHERE id = (SELECT id FROM free_tokens WHERE user_id=$user AND used_at IS NULL
@@ -472,7 +473,7 @@ ELSE:
   SELECT balance_santim FROM wallets WHERE user_id=$user FOR UPDATE NOWAIT;  -- >= fee else INSUFFICIENT_FUNDS
     -- busy: roll back (the drop is free), try again twice, then 503 (ADR-015, B09c: never wait holding the drop)
     -- each retry first counts against the per-user bid limit; refused → that 503 at once (B09l)
-  INSERT INTO spend_counters ... ON CONFLICT DO UPDATE ... RETURNING spent_santim;  -- <= limits else LIMIT_REACHED
+  INSERT INTO spend_counters ... ON CONFLICT DO UPDATE ... RETURNING spent_santim;  -- <= limits else LIMIT_REACHED (§11.2)
   INSERT INTO ledger_entries (type='BID_DEBIT', amount=-fee, before, after, ref=bid) ...;
   UPDATE wallets SET balance_santim = balance_santim - fee, version = version + 1 ...;
 -- accept
@@ -544,7 +545,7 @@ SELECT * FROM drops WHERE id=$d FOR SHARE;    -- before start_at: conflicts with
 SELECT * FROM drops WHERE id=$d FOR UPDATE;   -- from start_at on (B20a D1): queues in turn with bids, close, start
   -- the clock after the lock (FOR UPDATE: bid_now with the last bid, and the user's row FOR KEY SHARE NOWAIT)
   -- join_open(status, opens_at, deadline_at, now)                else JOIN_CLOSED (O31: lost to the close)
-  -- user_limits exclusion / break                                else EXCLUDED / ON_BREAK
+  -- user_limits exclusion / break                                else EXCLUDED / ON_BREAK (off: EXCLUDED only, §11.2)
 INSERT INTO registrations (drop_id, user_id, registered_at) VALUES ($d, $u, now)
   ON CONFLICT DO NOTHING RETURNING registered_at;   -- none → ALREADY_JOINED (200, return existing)
 IF not ticked:  -- B20b: with this registration, at its time; rolled back by any later refusal
@@ -554,7 +555,7 @@ IF drops.entry_fee_santim > 0:
   SELECT balance_santim FROM wallets WHERE user_id=$u FOR UPDATE;   -- < fee → INSUFFICIENT_FUNDS + shortfall
     -- FOR SHARE: waits a true 50 ms in all (statement_timeout), then 503 (ADR-015, B09c)
     -- FOR UPDATE: NOWAIT; a miss rolls the try back (the drop is free), two retries after 20 and 50 ms, then 503
-  upsert spend_counters (day, month) … RETURNING spent;              -- over limit → LIMIT_REACHED
+  upsert spend_counters (day, month) … RETURNING spent;              -- over limit → LIMIT_REACHED (not while off, §11.2)
   INSERT INTO ledger_entries (type='ENTRY_FEE_DEBIT', amount=-fee, ref=registration);
   UPDATE wallets SET balance_santim = balance_santim - fee;
   UPDATE registrations SET entry_fee_santim = fee, entry_ledger_entry_id = <ledger id>;
@@ -791,6 +792,16 @@ The **practice drop has no API**: it runs entirely in the mini-app.
 ### 11.2 Feature flags
 
 Stored in `feature_flags`, cached for 5 s, and checked on the server before every guarded action. Turning on `TOPUP_ENABLED`, `PAID_BIDDING_ENABLED` or `PRIZE_FULFILLMENT_ENABLED` requires two admin approvals plus a `clearance_ref`; each change is written to `audit_log` and announced on the ops channel. The phone login is a setting, not a flag (it moves no money): `OTP_LOGIN_ENABLED` (on by default), served outside dev and test only with a real SMS provider (`Settings.otp_login_served`), which `GET /config` `flags.otpLogin` reports (ADR-018; B16, B16c).
+
+**Safer play is a setting too, `SAFER_PLAY_ENABLED`, off in phase 1** (O20, ADR-021; B18 added it, B20c built it).
+It is read when each process starts, not from `feature_flags`, and `GET /config` reports it (`flags.saferPlay`). Its
+polarity is the other way round from the flags': off turns protections off (ADR-021 §2). While it is off, joins and
+bids check no daily or monthly limit and no break (never `LIMIT_REACHED_*` or `ON_BREAK`), spend is still counted in
+`spend_counters`, `EXCLUDED` (set by DROP operations) still applies, a new top-up still answers `ON_BREAK` for a
+break taken while it was on, nudges still skip a player on a break or excluded, and `PUT /me/limits` and
+`POST /me/break` answer 409 `FLAG_OFF` (a response stored while it was on still replays). The reality check has no
+code yet (request 015, P5). **Production takes no paid entry, bid or top-up while it is off** (ADR-021 §4): B20d
+builds that guard, and no production deploy with the paid flags on comes before it (the owner, 29 Nov 2026).
 
 ### 11.3 Milestones (solo founder + 1–2 contractors, estimate)
 

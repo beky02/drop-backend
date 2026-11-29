@@ -22,6 +22,8 @@ Rules:
   on any error raised here: without the savepoint a LIMIT_REACHED_* leaves the debit in the transaction until
   it rolls back), `fresh_key=True` (the key holds an id made in this transaction, `bid:<uuid7>`: no replay
   lookup; a collision fails on UNIQUE `(user_id, idempotency_key)`, never a second charge).
+- **`safer_play=` (B20c, ADR-021 §3):** the `SAFER_PLAY_ENABLED` setting, which the join and the bid pass from
+  their routers (default True). False: the counters are charged the same, and no LIMIT_REACHED_* refuses it.
 - `debit()` is for flows without spend limits (admin adjustments); `credit()` for money in. Nothing here
   pays out to telebirr (ADR-016): 0008 refuses a return entry.
 - `spend(wallet_wait_ms=…)` bounds the wait for the wallet alone, for callers that hold a drop (B09c, R13 = A).
