@@ -229,9 +229,9 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_op("/share/{code}", "get")),
         _here(_prop("Config", "links", "shareHost")),  # its x-pending is gone: test_no_b23e_mark_left
     ],
-    "C37": [  # B22's split (0.13.19): B22a built the unread count, the rest is B22b's
+    "C37": [  # B22's split (0.13.19): B22a built the unread count; B22b's split (0.13.24): the rest is B22d's
         *[
-            _new(_prop("Me", f), "B22b")
+            _new(_prop("Me", f), "B22d")
             for f in (
                 "phoneMaskedOwn",
                 "verification",
@@ -243,7 +243,11 @@ ITEMS: Final[dict[str, list[Check]]] = {
         ],
         _here(_prop("Me", "unreadNotifications")),  # B22a (0.13.19)
     ],
-    "C38": [_new(_op("/me/drops", "get"), "B22b"), _new((*S, "MyDropRow"), "B22b")],
+    "C38": [  # built by B22b (0.13.24), with request 021's `product.image`; B25 sets postponedFromStartAt
+        _here(_op("/me/drops", "get")),
+        _here((*S, "MyDropRow")),
+        _pending(_prop("MyDropRow", "postponedFromStartAt"), "B25"),
+    ],
     "C39": [  # built by B22a (0.13.19), DROP_STARTING by B22c (0.13.21); the other types it doesn't write yet
         # are marked with their tasks
         _here(_op("/me/notifications", "get")),
@@ -252,8 +256,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
             ("openapi", (*_prop("Notification", "type"), v), "value", t)
             for v, t in (
                 ("DROP_POSTPONED", "B25"),
-                ("CLAIM_UPDATE", "B22b"),
-                ("DEMO_CREDIT", "B22b"),
+                ("CLAIM_UPDATE", "B22d"),
+                ("DEMO_CREDIT", "B22d"),
             )
         ],
         *[
@@ -263,9 +267,9 @@ ITEMS: Final[dict[str, list[Check]]] = {
     ],
     "C40": [_here(_op("/me/notifications/read", "post"))],  # B22a (0.13.19)
     "C41": [
-        _new(_prop("Preferences", "homeChecklistHidden"), "B22b"),
-        _new(_prop("PreferencesPatch", "homeChecklistHidden"), "B22b"),
-        _pending((*S, "Preferences"), "B22b"),
+        _new(_prop("Preferences", "homeChecklistHidden"), "B22d"),
+        _new(_prop("PreferencesPatch", "homeChecklistHidden"), "B22d"),
+        _pending((*S, "Preferences"), "B22d"),
     ],
     "C42": [  # built by B24 (0.13.12)
         _here(_prop("LedgerEntry", f)) for f in ("group", "reference", "dropCode", "productName", "bidNumber")
@@ -615,6 +619,19 @@ def test_no_b22_mark_left(contract_full: Doc) -> None:
     amount = _find(contract_full, _prop("Notification", "params", "amountSantim"))
     assert amount["type"] == "integer" and amount["minimum"] == 0
     assert "DROP_CANCELLED" in amount["description"]
+
+
+def test_no_b22b_mark_left(contract_full: Doc) -> None:
+    """B22b (0.13.24) builds `GET /me/drops` and retags the rest of its scope to B22d (the split): no mark names
+    B22b; request 021's `MyDropRow.product.image` is a required URI, as `DropSummary.product.image`."""
+    assert "B22b" not in {mark.task for mark in all_marks()}
+    product = _find(contract_full, _prop("MyDropRow", "product"))
+    assert "image" in product["required"] and product["properties"]["image"]["format"] == "uri"
+    summary = _find(contract_full, _prop("DropSummary", "product", "image"))
+    assert product["properties"]["image"]["type"] == summary["type"] == "string"
+    assert set(_find(contract_full, (*S, "MyDropRow"))["required"]) == set(
+        _find(contract_full, (*S, "MyDropRow"))["properties"]
+    )
 
 
 def _changelog() -> str:

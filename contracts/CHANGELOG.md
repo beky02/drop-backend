@@ -1,5 +1,53 @@
 # Contract changelog
 
+## 0.13.24 — 2026-11-29
+Patch bump (after B20c's 0.13.23). B22b, part 1 of its split (29 Nov 2026, the owner's standing approval; the rest
+is B22d): **My drops** (joint plan A8, F26a, F30): `GET /me/drops` and `MyDropRow`, declared in 0.13.0 and built
+now, with **request 021** (`MyDropRow.product.image`). Additive: no field or `ErrorCode` goes, no WS change, no
+golden file, no migration.
+- **Frontend (mini-app):**
+  - **My drops and Home's "Your drops" can use the server.** `GET /me/drops?tab=active|finished&cursor` is served:
+    pages of 20, `nextCursor` back as `cursor` with the same `tab` (a cursor from the other tab, a malformed one, or
+    a missing or unknown `tab` is 422 `VALIDATION`). It needs a session, not the current consent (a read, as
+    `GET /me`).
+  - **Which drops:** every drop you joined and didn't leave, refunded ones included (a cancelled drop stays in
+    Finished with its refund). `active`: SCHEDULED, LIVE and PAUSED, **LIVE and PAUSED first**, then the soonest
+    `startAt`; a LIVE drop past its `deadlineAt` stays in Active until its result (show "result coming").
+    `finished`: the rest, newest end first: a drop the clock ended by its close time, a cancelled one by when it was
+    cancelled, an old POSTPONED one by the funding check. A drop that starts or ends between two pages may be missed
+    or shown twice: reload from the first page on focus.
+  - **Request 021:** `MyDropRow.product.image` (required) is the main photo, as `DropSummary.product.image`. Show
+    `imageSmall` when it isn't null, else `image`.
+  - **A row's figures:** `mine.spentSantim` is your entry fee + bid fees as `MyDropState.spentSantim`, also on a
+    cancelled drop (`outcome.refundedSantim` is what came back: the entry fee and the bid fees; 0 otherwise), where
+    `GET /drops/{dropId}/me` answers as not registered. `mine.nextFeeSantim` is null on a finished drop.
+    `mine.isLeader` is never true on a CANCELLED drop. `leaderHandle` is the last bidder while it runs and the
+    winner once awarded (null on NO_WINNER, CANCELLED and POSTPONED). `outcome` is null while the drop is Active;
+    `outcome.claimStatus` is your claim's `Claim.status` when you won (UNCLAIMED until you confirm the details).
+  - **`postponedFromStartAt` is always null until B25** (marked `x-pending`).
+  - **Sync 0.13.24.** In the generated marks table the B22b rows for `GET /me/drops` and `MyDropRow` go; every other
+    B22b row now reads B22d (the same fields, the next task); one B25 pending row comes
+    (`MyDropRow.postponedFromStartAt`).
+- **Frontend (admin):** nothing.
+- **Server (no client change):** the list is one read in a single snapshot, the caller's registrations only;
+  another player appears by handle only (`leaderHandle`), and a claim by its status only.
+- **Deploy order:** none (no migration). A 0.13.23 API doesn't serve `GET /me/drops` (404), so the mini-app synced
+  to 0.13.24 ships with the API or after it.
+
+**Retires** (once the server answers 0.13.24): any client fallback for the unbuilt My drops (mocks, or rows put
+together from other routes), and showing a row with no photo when `imageSmall` is null.
+
+**Contract requests answered:** 021 (`MyDropRow.product.image`, option (a)).
+
+**Marks removed** (B22b): `GET /me/drops`, `MyDropRow`.
+
+**Marked** (B22b): `MyDropRow.postponedFromStartAt`, null until B25 (`python -m tools.contract_marks`).
+- **B25** (changes later): `MyDropRow.postponedFromStartAt` (set for a drop an admin postponed)
+
+**Marks moved to B22d** (B22b's split; `python -m tools.contract_marks`):
+- **B22d**: `Preferences.homeChecklistHidden`, `PreferencesPatch.homeChecklistHidden`, `Me.phoneMaskedOwn`, `Me.verification`, `Me.stats`, `Me.onboarding`, `Me.pendingClaim`, `Me.handleChangeableAt`, `Notification.type CLAIM_UPDATE`, `Notification.type DEMO_CREDIT`
+- **B22d** (changes later): `the contract` (a preferences patch that only turns notices and the mask off works without the current consent); `PATCH /me/preferences` (a patch that only turns these off works without the current consent); `Preferences` (smsReminders on by default for accounts not made by sign-up (sign-up sets it from its switch))
+
 ## 0.13.23 — 2026-11-29
 Patch bump (after B21e's 0.13.22). B20c, part 1 of its split (29 Nov 2026, the owner's standing approval; part 2,
 the production guard, is B20d): **safer play off** does what 0.13.0 announced (O20, ADR-021 §3). Its six marks go:
