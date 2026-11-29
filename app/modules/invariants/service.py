@@ -9,6 +9,7 @@ MSISDNs, names or payloads (rule 11).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -424,6 +425,9 @@ _PAUSES_SQL = text(
 )
 
 
+_SEQ: Final = re.compile(r"[0-9]+")  # a `lastSeq` as JSON writes it: ASCII digits, no sign (review NIT 5)
+
+
 class Resume(NamedTuple):
     at: datetime  # its time: its pause's `pausedAt` plus its `pausedMs` (since B21f, also its `resumedAt`)
     deadline: datetime  # the deadline it set (`deadlineAt`)
@@ -436,13 +440,15 @@ def _position(
     """B21i: a resume's place among the bids, from B21f's audit data: the drop's `last_seq` at its pause and
     at itself (`lastSeq`), which agree (no bid while paused), and its `resumedAt`, which is its time `at`
     (plan D2). None when the pair has none of them: rows from before B21f, placed by time alone. ValueError
-    when they can't be read: one missing, not an integer, negative, or disagreeing."""
+    when they can't be read: one missing, not a non-negative integer in ASCII digits, or disagreeing."""
     if paused_seq is None and resumed_seq is None and resumed_at is None:
         return None
     if paused_seq is None or resumed_seq is None or resumed_at is None:
         raise ValueError("a pair with part of B21f's audit data")
-    seq = int(resumed_seq)
-    if seq < 0 or int(paused_seq) != seq or datetime.fromisoformat(resumed_at) != at:  # naive != aware
+    if not (_SEQ.fullmatch(paused_seq) and _SEQ.fullmatch(resumed_seq)):
+        raise ValueError("a lastSeq that isn't a non-negative integer")
+    seq = int(resumed_seq)  # ValueError past 4,300 digits
+    if int(paused_seq) != seq or datetime.fromisoformat(resumed_at) != at:  # naive != aware: True
         raise ValueError("B21f's audit data disagrees")
     return seq
 
@@ -518,8 +524,8 @@ async def _bid_chain(conn: AsyncConnection) -> list[str]:
     following resume isn't excused by it.
 
     Run it in `snapshot()`, as `check_all`. The bids are read first: even without the snapshot, a resume
-    committed between the two reads comes after every bid read (by time, and by its `lastSeq`), so it moves
-    no deadline that was checked."""
+    committed between the two reads is at or after every bid read by time (in the last one's millisecond, its
+    `lastSeq` places it after), so it moves no deadline that was checked."""
     rows = await conn.execute(
         text(
             "SELECT b.drop_id, b.seq, b.handle, b.bid_number, b.accepted_at, b.deadline_after, "

@@ -2,7 +2,8 @@
 
 A drop runs on a database clock that never steps back (a step back right after a resume is B21f's). Bids,
 pauses and resumes come in any order the drop allows, through `core.clock` as the services call it:
-- `bid_now` on B15's floor for a bid and B21b's for a pause;
+- `bid_now` on B15's floor for a bid and B21b's for a pause. B21f's stored floor (the latest start, bid,
+  pause or resume) gives the same times here, because the model's clock never steps back (B21i review NIT 4);
 - `new_deadline` for a bid; `resume_deadline` for a resume.
 
 The steps include 0 ms (a pause or a resume in a bid's own millisecond), pauses before the first bid, pauses
@@ -17,6 +18,9 @@ For every bid after the first, `_deadline_in_force` is:
   before B21f: a pause and its resume that follow the bid in its own millisecond raise that bid's bound alone
   (`_deadline_in_force`'s docstring). On B21f's rows the resume is placed by `lastSeq`, after the bid
   (B21i criterion 2).
+
+On B21f's rows a bid forged to a later time keeps that bound, so a following resume never excuses it
+(`test_a_forged_later_time_gains_nothing`, B21i review MINOR 3).
 """
 
 from __future__ import annotations
@@ -61,9 +65,10 @@ class History:
 
 
 @st.composite
-def histories(draw: st.DrawFn) -> History:
+def histories(draw: st.DrawFn, placed: bool | None = None) -> History:
+    """`placed`: the rows' shape (None: drawn)."""
     phases: tuple[Phase, ...] = draw(st.one_of(st.just(DEFAULT_PHASES), step_down_phases()))
-    placed = draw(st.booleans())
+    placed = draw(st.booleans()) if placed is None else placed
     started = draw(st.integers(1_700_000_000_000, 1_900_000_000_000))
     clock, total, deadline = started, 0, start_deadline(started, phases)
     floor = started  # B15: the last bid, or the start before the first
@@ -100,17 +105,18 @@ def histories(draw: st.DrawFn) -> History:
 
 
 def _label(h: History) -> None:
-    event("rows with lastSeq (B21f)" if h.placed else "rows from before B21f")
+    shape = "lastSeq" if h.placed else "before B21f"  # B21i review NIT 4: each event by the rows' shape
+    event(f"{shape}: rows")
     gaps = [sum(1 for _, n in h.resumed_after if n == i) for i in range(1, len(h.bids))]
     if any(n >= 2 for n in gaps):
-        event("two or more resumes between two bids")
+        event(f"{shape}: two or more resumes between two bids")
     if any(n == 0 for _, n in h.resumed_after):
-        event("a resume before the first bid")
+        event(f"{shape}: a resume before the first bid")
     if any(b.at >= a.deadline_after for a, b in zip(h.bids, h.bids[1:], strict=False)):
-        event("a bid after the previous bid's deadline_after (a pause longer than the time left)")
+        event(f"{shape}: a bid after the previous bid's deadline_after (a pause longer than the time left)")
     bid_times = {b.at for b in h.bids}
     if any(at in bid_times for at, _ in h.resumed_after):
-        event("a resume in a bid's own millisecond")
+        event(f"{shape}: a resume in a bid's own millisecond")
 
 
 @PROPERTY
@@ -132,3 +138,27 @@ def test_the_deadline_in_force_is_the_true_one(h: History) -> None:
         tie_after = not h.placed and any(n > i and at == bid.at for at, n in h.resumed_after)
         if not tie_after:
             assert found == bid.deadline_before  # exact: a bid at or after it is flagged
+
+
+@PROPERTY
+@given(histories(placed=True), st.data())
+def test_a_forged_later_time_gains_nothing(h: History, data: st.DataObject) -> None:
+    """B21i (review MINOR 3), on B21f's rows: bid i's `accepted_at` forged to any later time, past the pauses
+    and resumes that follow it and up to 30 min after the drop's last event, keeps its true bound, so it is
+    flagged once it reaches it (criterion 1; by time alone a following resume could raise it, B21d report §7).
+    Forged earlier, back to the previous bid, its bound is never higher."""
+    resumes = _pair_resumes(h.rows).get(DROP, [])
+    last = max([b.at for b in h.bids] + [at for at, _ in h.resumed_after], default=0)  # 0: no bid to forge
+    for i in range(1, len(h.bids)):
+        prev, bid = h.bids[i - 1], h.bids[i]
+
+        def bound(at: int, prev: Bid = prev, seq: int = i + 1) -> int:
+            in_force = _deadline_in_force(
+                from_ms(prev.deadline_after), from_ms(prev.at), from_ms(at), resumes, seq=seq
+            )
+            return to_ms(in_force)
+
+        later = data.draw(st.integers(bid.at, last + 1_800_000))
+        earlier = data.draw(st.integers(prev.at, bid.at))
+        assert bound(later) == bid.deadline_before
+        assert bound(earlier) <= bid.deadline_before

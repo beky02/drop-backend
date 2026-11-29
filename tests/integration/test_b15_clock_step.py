@@ -429,7 +429,8 @@ async def test_a_pause_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock
     """Concurrency-clock MINOR 1, as `test_a_bid_that_waited_sees_the_bid_it_waited_for`: the pause waits
     for the drop behind bid A, and the clock falls 1 ms on every read, so the pause reads an earlier clock
     than A's time. It still takes A's time: since B21f the floor is read in the lifecycle lock statement,
-    which after the wait re-reads the row A's commit changed (a subquery there would have missed A)."""
+    which after the wait re-reads the row A's commit changed (a subquery there would have missed A). B21i
+    (review MINOR 2): so is its `lastSeq`, which now places its resume."""
     drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
     await clock.fall()
     async with tx(pay.engine) as holder:  # holds A's registration: A takes the drop, then waits here
@@ -441,11 +442,12 @@ async def test_a_pause_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock
         await _until_waiting(pay, 1, bidding)
         pausing = asyncio.create_task(_command(clock, drop, "pause"))
         await _until_waiting(pay, 2, bidding, pausing)
-    answer, _ = await asyncio.gather(bidding, pausing)
+    answer, paused = await asyncio.gather(bidding, pausing)
     assert answer.status_code == 201, answer.body
     bid = await pay.one("SELECT accepted_at FROM bids WHERE drop_id = :d AND seq = 1", d=drop)
     row = await pay.one("SELECT status, paused_at FROM drops WHERE id = :d", d=drop)
     assert (row.status, row.paused_at) == ("PAUSED", bid.accepted_at)  # its own clock was earlier
+    assert paused["lastSeq"] == 1  # the bid it waited for
 
 
 # ------------------------------------------------------- B21d: the nightly bid chain across a long pause

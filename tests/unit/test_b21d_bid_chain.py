@@ -160,21 +160,30 @@ def test_a_pair_with_b21f_data_is_placed() -> None:
     assert found == {"d1": [(T + S, T + 300 * S, 0), (T + 10 * S, T + 400 * S, 3)]}
 
 
+_UNREADABLE_POSITIONS: list[tuple[object, object, object, str]] = [
+    ("1", None, None, "lastSeq on the pause only"),
+    (None, "1", T + S, "lastSeq on the resume only"),
+    ("1", "1", None, "lastSeq without resumedAt"),
+    (None, None, T + S, "resumedAt without lastSeq"),
+    ("1.5", "1.5", T + S, "a fractional lastSeq"),
+    ("one", "one", T + S, "a lastSeq that isn't a number"),
+    ("-1", "-1", T + S, "a negative lastSeq"),
+    ("+1", "+1", T + S, "a signed lastSeq (review NIT 5)"),
+    (" 1", " 1", T + S, "a lastSeq with a space"),
+    ("1_0", "1_0", T + S, "a lastSeq with an underscore"),
+    ("\u0661", "\u0661", T + S, "a lastSeq in non-ASCII digits"),
+    ("1" * 5000, "1" * 5000, T + S, "a lastSeq past int()'s 4,300 digits"),
+    ("1", "2", T + S, "the pause's and the resume's differ (a bid while paused)"),
+    ("1", "1", T + S + timedelta(milliseconds=1), "D2: resumedAt isn't pausedAt + pausedMs"),
+    ("1", "1", "2026-11-28T12:00:01", "a naive resumedAt"),
+    ("1", "1", "soon", "a resumedAt that isn't a time"),
+]
+
+
 @pytest.mark.parametrize(
     ("pause_seq", "resume_seq", "resumed_at", "why"),
-    [
-        ("1", None, None, "lastSeq on the pause only"),
-        (None, "1", T + S, "lastSeq on the resume only"),
-        ("1", "1", None, "lastSeq without resumedAt"),
-        (None, None, T + S, "resumedAt without lastSeq"),
-        ("1.5", "1.5", T + S, "a fractional lastSeq"),
-        ("one", "one", T + S, "a lastSeq that isn't a number"),
-        ("-1", "-1", T + S, "a negative lastSeq"),
-        ("1", "2", T + S, "the pause's and the resume's differ (a bid while paused)"),
-        ("1", "1", T + S + timedelta(milliseconds=1), "D2: resumedAt isn't pausedAt + pausedMs"),
-        ("1", "1", "2026-11-28T12:00:01", "a naive resumedAt"),
-        ("1", "1", "soon", "a resumedAt that isn't a time"),
-    ],
+    _UNREADABLE_POSITIONS,
+    ids=[case[3] for case in _UNREADABLE_POSITIONS],
 )
 def test_an_unreadable_position_extends_nothing(
     pause_seq: object, resume_seq: object, resumed_at: object, why: str
