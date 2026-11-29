@@ -24,20 +24,19 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 29 Nov 2026, main `7aca598` (contract 0.13.21, migration head 0019; B21f takes 0020, B21e 0.13.22). M1
-left: B16b (the sender ID). M2: B20c (B26b with V14). M3: B22b, B25 (V14); B23b, B23c.
+Updated 29 Nov 2026, main `8dfaf28` (contract 0.13.21, migration head 0020; B21e takes 0.13.22). M1 left: B16b
+(the sender ID). M2: B20c (B26b with V14). M3: B22b, B25 (V14); B23b, B23c.
 
-- **In flight:** none
-- **Next:** [B21f](B21f/spec.md) — one stored time floor for bids, pauses and resumes; the cancel on it (M, ~1.5–2 h
-  + gates; 0020 on `drops`, perf; D1–D2 at the plan gate). The clock bug from B21b's review, first in the order.
-- **Then:** [B20c](B20c/spec.md) — the production guard (perf; B22c's nudge and limits rows); [B22b](B22b/spec.md) —
-  Me, My drops, request 021 (perf). Both after B21e part 1 (the limits and users routers, assumed).
-- **Alongside, own session:** [B21e](B21e/spec.md) part 1 — 503 at once on the user and admin keyed routes (M, ~2 h +
-  gates; 0.13.22, no migration, no perf path). No file shared with B21f; its gate runs before or after B21f's.
-- **Your asks:** one quiet slot: `make gate DIFF=c6e974d..7aca598`, then `make perf AB=788b43c` (B20b, B21g, B21c);
-  B21e's D1 (the top-up; A recommended); the PRD's wording (B22a's, B22c's §5.4); join burst; KYC; `.env`.
-- **Owed before launch:** §3 — demo: B21d/B20b/B21g/B22a/B21c/B22c's gate, B20b+B21g+B21c's perf, the full verify,
-  rule 11/PRD wording, B27/B27b's `make dev`; staging: deploys, 0017; pilot: B18's A/B, B21a's knee, KYC; launch: B12.
+- **In flight:** [B21e](B21e/spec.md) part 1 — own worktree; review fixes in (`0bac28a`), slow batch, report next.
+- **Next:** [B21i](B21i/spec.md) — the bid chain places a resume by its `lastSeq` (S, ~1 h + gates; no contract, no
+  migration, no perf). Beside B21e part 1: `app/modules/invariants` only; its gate after B21e's slow batch.
+- **Then:** [B20c](B20c/spec.md) — the production guard (perf; B22c's nudge and limits rows), after B21e part 1
+  (`limits/router.py`); [B22b](B22b/spec.md) — Me, My drops, request 021 (perf; `users/router.py`).
+- **Alongside, own session:** none — B20c, B22b and B23b each change the contract, and B21e holds 0.13.22.
+- **Your asks:** one quiet slot: `make gate DIFF=c6e974d..8dfaf28`, then `make perf AB=788b43c`; `endedAt` for a
+  cancel (B21f §8.2); CLAUDE.md rule 2, PRD wording (B22a, B22c §5.4); join burst; KYC; `.env`.
+- **Owed before launch:** §3 — demo: B21d…B22c and B21f's gate, B20b+B21g+B21c+B21f's perf, the full verify, rule
+  2/11, PRD wording, B27/B27b's `make dev`; staging: deploys, 0017, 0020; pilot: B18's A/B, B21a's knee, KYC; launch: B12.
 - **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.21 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
   0.13.21 DROP_STARTING, told 29 Nov 2026); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
 

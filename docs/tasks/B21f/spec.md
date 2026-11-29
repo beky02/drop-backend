@@ -11,7 +11,7 @@ assumed).
 `app/modules/bids/service.py` (the drop lock, B15's floor), `app/core/clock.py` (`bid_now`, `resume_deadline`),
 `docs/decisions/ADR-002-db-clock.md` (B21b's amendment, "Left"), `docs/tasks/B21b/report.md` (§4, §8),
 `docs/tasks/B21d/plan.md` (§1: the invariant's read of a resume, and the gap this task closes),
-`tests/integration/test_b15_clock_step.py`
+`tests/integration/test_b15_clock_step.py` Done, merged into main 8dfaf28 (29 Nov 2026).
 
 ## Goal
 The drop's time never goes back across a resume. Today a bid or a pause takes B15's floor (the last bid, or
