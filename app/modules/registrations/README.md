@@ -32,8 +32,9 @@ the try back: no registration, ledger entry, counters, outbox event or stored ke
 4. `drops.lock_for_registration`: **`FOR SHARE` before the start time, `FOR UPDATE` from it**
    (`core.schedule.join_exclusive`, B20a D1: a new `FOR SHARE` is granted ahead of a waiting `FOR UPDATE`, so
    share-locking live joins could starve the bids, the close and the start; `FOR UPDATE` requests queue in turn).
-   Then the DB clock: exclusive, `repo.join_clock` (the clock, the drop's last bid time and the user's row
-   `FOR KEY SHARE NOWAIT`, one statement; `now = core.clock.bid_now`, B15), also for a share lock that found the
+   Then the DB clock: exclusive, `repo.join_clock` (the clock and the user's row `FOR KEY SHARE NOWAIT`, one
+   statement; `now = core.clock.bid_now` on the drop's time floor, read with the drop lock: B15, B21f; a join
+   writes no floor), also for a share lock that found the
    drop LIVE (it peeked just before the start); else `db_now_ms`. Open again under
    the lock: this check decides (O31: a join that lost to the close, or met 0:00, is `JOIN_CLOSED`).
 5. `limits.assert_can_play`: `EXCLUDED`, then `ON_BREAK`. **No lock on `user_limits`** (B04 decision 4).
@@ -73,11 +74,10 @@ debit.
 `entry_key`.
 
 **Bids** (B06, called by `modules/bids`):
-- `lock_for_bid(conn, drop_id, user_id) -> (MemberForBid, clock, last_bid_at)`: the registration `FOR UPDATE`,
-  the DB clock and the drop's last bid time (B15: the bid's `now` is never earlier) in one statement, under the
-  caller's drop lock (nobody else can hold the row then, so it never waits). The statement starts after the
-  drop lock was granted, so its snapshot has every committed bid. A missing or REFUNDED registration →
-  `registered=False`.
+- `lock_for_bid(conn, drop_id, user_id) -> (MemberForBid, clock)`: the registration `FOR UPDATE` and the DB
+  clock in one statement, under the caller's drop lock (nobody else can hold the row then, so it never waits).
+  The bid's floor (B15: its `now` is never earlier) comes with the drop lock since B21f, the drop's stored time
+  floor; this statement no longer reads the last bid. A missing or REFUNDED registration → `registered=False`.
 - `record_bid(conn, drop_id, user_id, bid_number, balance_fee)`: `bids_used = bid_number` (only from
   `bid_number - 1`), `spent_santim += balance_fee` (0 for a token bid: the `registration_spent_mismatch`
   invariant counts BALANCE bids only).

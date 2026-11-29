@@ -121,6 +121,7 @@ class DropForJoin:
     last_seq: int
     started_at: datetime | None
     deadline_at: datetime | None
+    floor_at: datetime | None  # B21f: the drop's time floor, read with the lock; None before the start
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +142,7 @@ class DropForBid:
     leader_user_id: uuid.UUID | None
     last_bid_hash: bytes | None
     genesis_hash: bytes | None
+    floor_at: datetime | None  # B21f: the drop's time floor, read with the lock; None before the start
 
 
 @dataclass(frozen=True, slots=True)
@@ -317,6 +319,7 @@ async def lock_for_registration(
         last_seq=int(row.last_seq),
         started_at=row.started_at,
         deadline_at=row.deadline_at,
+        floor_at=row.floor_at,
     )
 
 
@@ -341,6 +344,7 @@ async def lock_for_bid(conn: AsyncConnection, drop_id: uuid.UUID) -> DropForBid:
         leader_user_id=row.leader_user_id,
         last_bid_hash=None if row.last_bid_hash is None else bytes(row.last_bid_hash),
         genesis_hash=None if row.genesis_hash is None else bytes(row.genesis_hash),
+        floor_at=row.floor_at,
     )
 
 
@@ -353,11 +357,14 @@ async def record_bid(
     deadline: datetime,
     last_hash: bytes,
     genesis: bytes,
+    at: datetime,
 ) -> None:
     """The drop's projection after an accepted bid, in the bid's transaction (TDD §5.2): `last_seq`, leader,
-    deadline, chain head, `version + 1`; `genesis_hash` filled if the start didn't set it."""
+    deadline, chain head, `version + 1`; `genesis_hash` filled if the start didn't set it; B21f: the time
+    floor at the bid's time `at`. A deadline or a floor that would move back is refused (plan D2): a caller
+    bug."""
     if not await repo.record_bid(
-        conn, drop.id, seq=seq, leader=leader, deadline=deadline, last_hash=last_hash, genesis=genesis
+        conn, drop.id, seq=seq, leader=leader, deadline=deadline, last_hash=last_hash, genesis=genesis, at=at
     ):
         raise RuntimeError("drop row changed under its own lock (caller bug)")
 
@@ -549,6 +556,7 @@ class DropForLifecycle:
     closed_at: datetime | None
     funding_checked_at: datetime | None
     phase_soon_index: int
+    floor_at: datetime | None  # B21f: the drop's time floor, read with the lock; None before the start
 
 
 def _phases(raw: object) -> tuple[Phase, ...]:
@@ -582,6 +590,7 @@ async def lock_for_lifecycle(conn: AsyncConnection, drop_id: uuid.UUID) -> DropF
         closed_at=row.closed_at,
         funding_checked_at=row.funding_checked_at,
         phase_soon_index=int(row.phase_soon_index),
+        floor_at=row.floor_at,
     )
 
 
@@ -654,7 +663,8 @@ async def mark_postponed(conn: AsyncConnection, drop_id: uuid.UUID, now: datetim
 async def mark_live(
     conn: AsyncConnection, drop_id: uuid.UUID, started: datetime, deadline: datetime, genesis: bytes
 ) -> None:
-    """SCHEDULED → LIVE with the start, the first deadline and the genesis hash (kept if a bid filled it)."""
+    """SCHEDULED → LIVE with the start, the first deadline and the genesis hash (kept if a bid filled it);
+    the time floor at the start (B21f)."""
     _changed(await repo.mark_live(conn, drop_id, started, deadline, genesis), "LIVE")
 
 
@@ -674,6 +684,8 @@ async def mark_phase_announced(conn: AsyncConnection, drop_id: uuid.UUID, index:
 
 
 async def mark_paused(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> None:
+    """LIVE → PAUSED at `now`, the drop's time (B21b): `paused_at` and the time floor (B21f), which never
+    moves back (plan D2)."""
     _changed(await repo.mark_paused(conn, drop_id, now), "PAUSED")
 
 
@@ -684,9 +696,17 @@ async def mark_resumed(
     paused_total_ms: int,
     deadline: datetime,
     phase_soon_index: int,
+    at: datetime,
 ) -> None:
+    """PAUSED → LIVE at `at`: the new total and deadline, and the time floor at `at` (B21f). Neither the
+    deadline nor the floor moves back (plan D2)."""
     ok = await repo.mark_resumed(
-        conn, drop_id, paused_total_ms=paused_total_ms, deadline=deadline, phase_soon_index=phase_soon_index
+        conn,
+        drop_id,
+        paused_total_ms=paused_total_ms,
+        deadline=deadline,
+        phase_soon_index=phase_soon_index,
+        at=at,
     )
     _changed(ok, "LIVE (resume)")
 

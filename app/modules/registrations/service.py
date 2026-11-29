@@ -268,17 +268,18 @@ async def _record_tick(conn: AsyncConnection, user_id: uuid.UUID, at: datetime) 
 async def _decision_time(
     conn: AsyncConnection, drop: DropForJoin, user_id: uuid.UUID, *, live: bool
 ) -> datetime:
-    """The join's `now`, read after the drop lock (ADR-002). Exclusive: B15's floor (never earlier than the
-    drop's last bid, or its start), with the user's row `FOR KEY SHARE NOWAIT`. Since a deadline is always
-    later than the last bid, the floor never changes the decision, only keeps `registered_at` in step with the
-    bids."""
+    """The join's `now`, read after the drop lock (ADR-002). Exclusive: on the drop's time floor (B15, B21f:
+    never earlier than its last bid, pause or resume, or its start; read with the drop lock), with the user's
+    row `FOR KEY SHARE NOWAIT`. Since a deadline is always later than the floor, the floor never changes the
+    decision, only keeps `registered_at` in step with the drop's time. A join sets no floor (it is not on the
+    bid chain)."""
     if not live:
         return await db_now_ms(conn)
     try:
-        clock, last_bid_at = await repo.join_clock(conn, drop.id, user_id)
+        clock = await repo.join_clock(conn, user_id)
     except repo.UserRowBusyError:
         raise _Busy from None
-    floor = last_bid_at or drop.started_at
+    floor = drop.floor_at
     now_ms, behind_ms = bid_now(to_ms(clock), None if floor is None else to_ms(floor))
     if behind_ms:  # as `bids.clock_behind` (B15): a clock step stays visible
         log.warning("registrations.clock_behind", drop_id=str(drop.id), behind_ms=behind_ms)
@@ -392,18 +393,19 @@ class MemberForBid:
 
 async def lock_for_bid(
     conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID
-) -> tuple[MemberForBid, datetime, datetime | None]:
+) -> tuple[MemberForBid, datetime]:
     """`FOR UPDATE` on the registration, the second lock of a bid (drop → registration → token/wallet →
-    spend_counters), **the DB clock** (ms) and **the drop's last bid time** (None before the first bid), read
-    in the same statement under the caller's drop lock: the bid's one `now` comes from them (ADR-002, B15),
-    without a round trip of its own. Not registered → `registered=False`."""
+    spend_counters), and **the DB clock** (ms), read in the same statement under the caller's drop lock: the
+    bid's one `now` comes from it and the drop's time floor (ADR-002, B15, B21f), without a round trip of its
+    own. Not registered → `registered=False`."""
     row = await repo.lock_for_bid(conn, drop_id, user_id)
+    now: datetime = row.now
     if row.status != ACTIVE:  # no row (status NULL) or REFUNDED
-        return MemberForBid(False, 0, Santim(0), Santim(0)), row.now, row.last_bid_at
+        return MemberForBid(False, 0, Santim(0), Santim(0)), now
     member = MemberForBid(
         True, int(row.bids_used), Santim(int(row.spent_santim)), Santim(int(row.entry_fee_santim))
     )
-    return member, row.now, row.last_bid_at
+    return member, now
 
 
 async def record_bid(

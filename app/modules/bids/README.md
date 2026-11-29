@@ -19,12 +19,13 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
 
 **The locked transaction** (`tx()`, `lock_timeout` 2 s). Ten round trips while the drop row is held:
 1. The stored answer for (user, key), with the DB clock as `received_at` → replay it, or 422 for another body.
-2. `drops.lock_for_bid` (`FOR UPDATE`); 404 for missing/DRAFT.
-3. `registrations.lock_for_bid` (`FOR UPDATE`) + the DB clock and the drop's last bid time in the same
-   statement. The bid's one `now` is `core.clock.bid_now`: the later of the clock and the last bid's time
-   (`started_at` before the first bid; B15, ADR-002), so times along the chain never go down. After a step back
-   of the database clock the drop's time stands still (bids carry the last bid's millisecond) until the clock
-   catches up; `BidTimings.clock_behind_ms` and a `bids.clock_behind` log line (after the transaction) say by
+2. `drops.lock_for_bid` (`FOR UPDATE`) with the drop's time floor (B21f: `drops.time_floor_at`, the time of its
+   latest start, bid, pause or resume; current after a lock wait, as `last_seq` is); 404 for missing/DRAFT.
+3. `registrations.lock_for_bid` (`FOR UPDATE`) + the DB clock in the same statement. The bid's one `now` is
+   `core.clock.bid_now`: the later of the clock and that floor (B15, B21f, ADR-002), so times along the chain
+   never go down, and never back across a resume. After a step back of the database clock the drop's time
+   stands still (bids carry the floor's millisecond) until the clock catches up; the bid moves the floor to
+   `now`; `BidTimings.clock_behind_ms` and a `bids.clock_behind` log line (after the transaction) say by
    how much. Nobody else can hold that registration while the drop is locked, so it never waits.
 4. `core.bidding.check_drop`, `check_member`, then `limits.read_for_bid` (one unlocked read of `user_limits`,
    B04 decision 4) and `BidLimits.check_play(now)`.
@@ -105,8 +106,8 @@ Performance (criterion 5, see `docs/tasks/B06/report.md`): about 4–5 ms of dro
 which is just under 200 bids/s. The p95 < 5 ms target (lock wait included) is not met here; B12 has the gap plan.
 
 **B07:** `lifecycle.py` gives the engine the winning bid (`winning_bid`: the `seq = last_seq` bid with its hashed
-handle) and a cancel the bids to refund (`bids_for_refund`), both under the caller's drop lock. B21b: a pause the
-last bid's time (`bid_accepted_at`, one row on `UNIQUE (drop_id, seq)`), the floor of the drop's time. Final statuses
+handle) and a cancel the bids to refund (`bids_for_refund`), both under the caller's drop lock. (B21b gave a pause
+the last bid's time, `bid_accepted_at`; B21f removed it: the drop's stored time floor comes with the drop lock.) Final statuses
 never become LIVE again in the database either (migration 0005 `drops_status_guard`), so the status cache can't
 go stale.
 

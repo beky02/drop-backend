@@ -6,7 +6,6 @@ from app.modules.bids.feed import RECENT_LIMIT, RecentBid, recent_bids
 from app.modules.bids.lifecycle import (
     BidForRefund,
     WinningBid,
-    bid_accepted_at,
     bids_for_refund,
     winning_bid,
 )
@@ -20,7 +19,6 @@ __all__ = [
     "RecentBid",
     "WinningBid",
     "add_observer",
-    "bid_accepted_at",
     "bids_for_refund",
     "recent_bids",
     "remove_observer",

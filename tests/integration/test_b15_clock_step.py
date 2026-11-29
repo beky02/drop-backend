@@ -1,6 +1,7 @@
 """B15 (D1 = A): bids keep their order when the database clock steps back. B21b: so do a pause and a resume
 (the drop's time: never before the last bid, or the pause). B21d: the nightly bid chain takes the deadline in
-force across a pause.
+force across a pause. B21f: the drop's stored time floor (`drops.time_floor_at`), which every start, bid,
+pause and resume sets, keeps bids, pauses, live joins and a cancel from going back across a resume.
 
 The step is a fake `clock_timestamp()`: a schema placed before `pg_catalog` in the test engine's
 `search_path`. Postgres resolves the function when it prepares a statement, by the session's `search_path`, so
@@ -32,14 +33,16 @@ from app.core.clock import Phase, elapsed_since_start_ms, new_deadline, phase_in
 from app.core.hashchain import hn, iso_ms
 from app.modules.bids.interface import BidTimings, add_observer, remove_observer
 from app.modules.bids.service import BidCommand, place_bid
-from app.modules.lifecycle.interface import CommandContext, apply_command, write_command_audit
+from app.modules.lifecycle.interface import CommandContext, apply_command, run_action, write_command_audit
 from app.modules.lifecycle.interface import lock as lock_drop
+from app.modules.registrations.service import join
 from app.shared.db import create_engine, db_now_ms, tx
 from app.shared.errors import ProblemError
 from app.shared.idempotency import request_hash
 from app.shared.outbox import drop_topic
 from tests._bidders import live_drop, register
 from tests._drops import DEFAULT_PHASES as DROP_PHASES
+from tests._drops import insert_drop, insert_product
 from tests._payments import PayRig
 
 pytestmark = pytest.mark.slow  # a database test (B13d D3: tests/meta/test_slow_marks.py)
@@ -267,9 +270,11 @@ async def _until_waiting(pay: PayRig, n: int, *tasks: asyncio.Task[Any]) -> None
 
 async def test_a_bid_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock: FakeClock) -> None:
     """Plan reading 1 (review L1): bid B waits for the drop behind bid A, and the clock falls 1 ms on
-    every read, so B reads an earlier clock than A's time. B still takes A's time: the statement that reads
-    the last bid starts after the drop lock was granted, so it sees A. (Read in the drop's own `FOR UPDATE`
-    statement, the subquery would keep the snapshot from before the wait, miss A, and B would be earlier.)"""
+    every read, so B reads an earlier clock than A's time. B still takes A's time. Since B21f the floor is a
+    column of the drop row, read in the drop's own `FOR UPDATE`: after the wait Postgres re-reads the row's
+    newest version (A's commit moved the floor), and the expression with it. (B15's subquery in that statement
+    would have kept the snapshot from before the wait and missed A.) A stale read here would give the stand-in
+    drop's start, so B would take its own, earlier, clock."""
     drop, (a, b) = await _drop_with_bidders(pay, 2, started_ago=timedelta(minutes=1))
     await clock.fall()
     async with tx(pay.engine) as holder:  # holds A's registration: A takes the drop, then waits here
@@ -315,8 +320,9 @@ async def test_a_rejection_in_a_step_back_takes_the_drop_time(pay: PayRig, clock
 
 # ------------------------------------------------------------- B21b: a pause and a resume on the drop's time
 async def _command(clock: FakeClock, drop: uuid.UUID, command: str) -> dict[str, Any]:
-    """An approved pause or resume as the second admin's approval applies it (`admin.router._approve`), on
-    the fake clock's engine: the drop locked, the clock read after it, the command, its audit row last."""
+    """An approved pause, resume or cancel as the second admin's approval applies it
+    (`admin.router._approve`), on the fake clock's engine: the drop locked, the clock read after it, the
+    command, its audit row last."""
     ctx = CommandContext(uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), "a short break", "ok")
     async with tx(clock.engine) as conn:
         locked = await lock_drop(conn, drop)
@@ -421,8 +427,8 @@ async def test_a_resume_while_the_clock_is_behind_the_pause(pay: PayRig, clock: 
 async def test_a_pause_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock: FakeClock) -> None:
     """Concurrency-clock MINOR 1, as `test_a_bid_that_waited_sees_the_bid_it_waited_for`: the pause waits
     for the drop behind bid A, and the clock falls 1 ms on every read, so the pause reads an earlier clock
-    than A's time. It still takes A's time: the floor's statement starts after the drop lock was granted, so
-    it sees A. (Read in the lock statement, it would keep the snapshot from before the wait and miss A.)"""
+    than A's time. It still takes A's time: since B21f the floor is read in the lifecycle lock statement,
+    which after the wait re-reads the row A's commit changed (a subquery there would have missed A)."""
     drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
     await clock.fall()
     async with tx(pay.engine) as holder:  # holds A's registration: A takes the drop, then waits here
@@ -536,3 +542,211 @@ async def test_a_resume_before_the_previous_bid_extends_nothing(pay: PayRig, clo
         d=run.drop,
     )
     assert await pay.violations() == ["bid_hash_chain"]
+
+
+# ----------------------------------------- B21f: the drop's stored time floor, a step back after a resume
+async def _floor(pay: PayRig, drop: uuid.UUID) -> datetime | None:
+    floor: datetime | None = (
+        await pay.one("SELECT time_floor_at FROM drops WHERE id = :d", d=drop)
+    ).time_floor_at
+    return floor
+
+
+async def _events(pay: PayRig, drop: uuid.UUID, kind: str) -> list[dict[str, Any]]:
+    rows = await pay.rows(
+        "SELECT payload FROM outbox WHERE topic = :t AND payload->>'type' = :k ORDER BY id",
+        t=drop_topic(drop),
+        k=kind,
+    )
+    return [dict(p if isinstance(p, dict) else json.loads(p)) for (p,) in rows]
+
+
+@dataclass(frozen=True)
+class Resumed:
+    drop: uuid.UUID
+    bidders: list[uuid.UUID]
+    resumed_at: datetime
+    pause_audit: dict[str, Any]
+    resume_audit: dict[str, Any]
+
+
+async def _resumed_on_a_phase_boundary(pay: PayRig, clock: FakeClock) -> Resumed:
+    """Bid 1 at S + 20:00, the first moment of phase 1 (reset 3:00; the deadline is set to S + 20:10 first,
+    so the bid moves it to S + 23:00). The pause 100 ms later (live time 20:00.100, 2:59.900 left), the resume
+    R 200 s after the pause, when those 2:59.900 had run out: its deadline is R + max(2:59.900, 3:00) =
+    R + 3:00. At R the live time is 20:00.100 again; 300 ms earlier it would be 19:59.800, in phase 0 (reset
+    5:00), and after bid 1's deadline. All on the frozen fake clock: no engine runs."""
+    drop, users = await _drop_with_bidders(pay, 2, started_ago=timedelta(seconds=1200))
+    async with tx(pay.engine) as conn:  # a deadline the bid's 3:00 reset moves (a bid never shortens it)
+        await conn.execute(
+            text("UPDATE drops SET deadline_at = started_at + interval '1210 seconds' WHERE id = :d"),
+            {"d": drop},
+        )
+    started = (await pay.one("SELECT started_at FROM drops WHERE id = :d", d=drop)).started_at
+    bid_at = started + timedelta(seconds=1200)
+    await clock.freeze(bid_at)
+    await _bid(clock.engine, users[0], drop, 1)
+    paused_at = bid_at + timedelta(milliseconds=100)
+    await clock.freeze(paused_at)
+    pause_audit = await _command(clock, drop, "pause")
+    resumed_at = paused_at + timedelta(seconds=200)
+    await clock.freeze(resumed_at)
+    resume_audit = await _command(clock, drop, "resume")
+    assert resume_audit["deadlineAt"] == iso_ms(resumed_at + timedelta(minutes=3))
+    return Resumed(drop, users, resumed_at, pause_audit, resume_audit)
+
+
+async def test_a_bid_in_a_step_back_after_a_resume_takes_the_resume_time(
+    pay: PayRig, clock: FakeClock
+) -> None:
+    """B21f criterion 1 (ADR-002's "Left", B21b report §8): the clock steps back 300 ms right after the
+    resume. On B15's floor (bid 1) the next bid was stamped R − 300 ms: live time 19:59.800, so phase 0's 5:00
+    reset (the deadline R + 4:59.700, not R + 3:00), and after bid 1's deadline with the resume after it, so
+    the nightly `bid_hash_chain` flagged it. On the drop's stored floor it is the resume's time, in
+    phase 1."""
+    run = await _resumed_on_a_phase_boundary(pay, clock)
+    await clock.freeze(run.resumed_at - STEP)
+    with structlog.testing.capture_logs() as logs:
+        body = await _bid(clock.engine, run.bidders[1], run.drop, 1)
+    assert body["acceptedAt"] == iso_ms(run.resumed_at)
+    assert body["deadlineAt"] == iso_ms(run.resumed_at + timedelta(minutes=3))
+    event = (await _events(pay, run.drop, "bid"))[-1]
+    assert (event["seq"], event["phaseIndex"], event["resetS"]) == (2, 1, 180)  # the true live time's phase
+    assert [e["behind_ms"] for e in logs if e["event"] == "bids.clock_behind"] == [300]
+    assert await pay.violations() == []
+    assert await _floor(pay, run.drop) == run.resumed_at  # last: main has no such column (review NIT 3)
+
+
+async def test_a_pause_in_a_step_back_after_a_resume_takes_the_resume_time(
+    pay: PayRig, clock: FakeClock
+) -> None:
+    """B21f criterion 1, the pause: on B15's floor it was R − 300 ms, before the resume, and the next resume
+    would give those 300 ms as extra time. On the drop's floor it is R, with the resume's 3:00 left."""
+    run = await _resumed_on_a_phase_boundary(pay, clock)
+    await clock.freeze(run.resumed_at - STEP)
+    with structlog.testing.capture_logs() as logs:
+        audit = await _command(clock, run.drop, "pause")
+    assert [(e["command"], e["behind_ms"]) for e in logs if e["event"] == "lifecycle.clock_behind"] == [
+        ("pause", 300)
+    ]
+    row = await pay.one("SELECT status, paused_at, time_floor_at FROM drops WHERE id = :d", d=run.drop)
+    assert (row.status, row.paused_at, row.time_floor_at) == ("PAUSED", run.resumed_at, run.resumed_at)
+    assert (audit["pausedAt"], audit["leftMs"], audit["lastSeq"]) == (iso_ms(run.resumed_at), 180_000, 1)
+    event = (await _events(pay, run.drop, "paused"))[-1]
+    assert (event["pausedAt"], event["remainingMs"]) == (iso_ms(run.resumed_at), 180_000)
+
+
+async def test_a_live_join_in_a_step_back_after_a_resume_takes_the_resume_time(
+    pay: PayRig, clock: FakeClock
+) -> None:
+    """B21f: a live join (B20a) reads the same floor, so its `registered_at` keeps in step with the drop's
+    time (never before the resume)."""
+    run = await _resumed_on_a_phase_boundary(pay, clock)
+    _, late = await pay.user(2)
+    body = {"acknowledgeNonRefundable": True}
+    await clock.freeze(run.resumed_at - STEP)
+    with structlog.testing.capture_logs() as logs:
+        joined = await join(
+            clock.engine,
+            late,
+            run.drop,
+            str(uuid.uuid4()),
+            request_hash("POST", f"/drops/{run.drop}/registrations", body),
+            acknowledge=True,
+            may_retry=None,
+        )
+    assert joined.status_code == 201, joined.body
+    registered = await pay.one(
+        "SELECT registered_at FROM registrations WHERE drop_id = :d AND user_id = :u", d=run.drop, u=late
+    )
+    assert registered.registered_at == run.resumed_at
+    assert [e["behind_ms"] for e in logs if e["event"] == "registrations.clock_behind"] == [300]
+    assert await _floor(pay, run.drop) == run.resumed_at  # a join is not on the bid chain: it sets no floor
+
+
+async def test_a_live_join_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock: FakeClock) -> None:
+    """B21f review NIT 4, as `test_a_bid_that_waited_sees_the_bid_it_waited_for`: an exclusive live join
+    (B20a) waits for the drop behind bid A, and the clock falls 1 ms on every read. The join still registers
+    at A's time: the floor comes with its own `FOR UPDATE` of the drop, re-read after the wait (B15 read the
+    last bid in `_JOIN_CLOCK`, after the lock)."""
+    drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
+    _, late = await pay.user(1)
+    body = {"acknowledgeNonRefundable": True}
+    await clock.fall()
+    async with tx(pay.engine) as holder:  # holds A's registration: A takes the drop, then waits here
+        await holder.execute(
+            text("SELECT 1 FROM registrations WHERE drop_id = :d AND user_id = :u FOR UPDATE"),
+            {"d": drop, "u": a},
+        )
+        bidding = asyncio.create_task(place_bid(clock.engine, _cmd(a, drop, 1), may_retry=None, ceiling=None))
+        await _until_waiting(pay, 1, bidding)
+        joining = asyncio.create_task(
+            join(
+                clock.engine,
+                late,
+                drop,
+                str(uuid.uuid4()),
+                request_hash("POST", f"/drops/{drop}/registrations", body),
+                acknowledge=True,
+                may_retry=None,
+            )
+        )
+        await _until_waiting(pay, 2, bidding, joining)
+    answer, joined = await asyncio.gather(bidding, joining)
+    assert (answer.status_code, joined.status_code) == (201, 201), (answer.body, joined.body)
+    bid = await pay.one("SELECT accepted_at FROM bids WHERE drop_id = :d AND seq = 1", d=drop)
+    registered = await pay.one(
+        "SELECT registered_at FROM registrations WHERE drop_id = :d AND user_id = :u", d=drop, u=late
+    )
+    assert registered.registered_at == bid.accepted_at  # its own clock was earlier
+
+
+async def test_every_event_sets_the_drops_time_floor(pay: PayRig, clock: FakeClock) -> None:
+    """B21f (plan D1, D4): the engine's start, a bid, a pause and a resume each leave the drop's floor at
+    their own time, and the pause and resume audit rows carry the last bid's seq (and the resume its time),
+    for B21i's placement of a resume by position."""
+    _, user = await pay.user(0)
+    await pay.fund(user, 50_000)
+    async with tx(pay.engine) as conn:
+        product = await insert_product(conn)
+        drop, start_at = await insert_drop(
+            conn, product, entry_fee_santim=0, min_registrations=0, start_in=timedelta(minutes=1)
+        )
+        await register(conn, drop, user, 0, await db_now_ms(conn))
+    assert await _floor(pay, drop) is None  # NULL until the start
+    started = start_at + timedelta(seconds=1)
+    await clock.freeze(started)
+    outcome = await run_action(clock.engine, "start", drop)
+    assert (outcome.result, outcome.detail) == ("DONE", "STARTED")
+    assert await _floor(pay, drop) == started
+    await clock.freeze(started + timedelta(seconds=1))
+    await _bid(clock.engine, user, drop, 1)
+    assert await _floor(pay, drop) == started + timedelta(seconds=1)
+    await clock.freeze(started + timedelta(seconds=2))
+    paused = await _command(clock, drop, "pause")
+    assert await _floor(pay, drop) == started + timedelta(seconds=2)
+    await clock.freeze(started + timedelta(seconds=5))
+    resumed = await _command(clock, drop, "resume")
+    assert await _floor(pay, drop) == started + timedelta(seconds=5)
+    assert paused["lastSeq"] == resumed["lastSeq"] == 1
+    assert resumed["resumedAt"] == iso_ms(started + timedelta(seconds=5))
+    assert resumed["pausedMs"] == 3000  # B21d's time of record: `pausedAt` + `pausedMs` = `resumedAt`
+
+
+async def test_a_cancel_in_a_step_back_takes_the_drop_time(pay: PayRig, clock: FakeClock) -> None:
+    """B21f criterion 2, restated (plan D3): a cancel 300 ms behind the last bid decides at the drop's time,
+    logs it as a pause does, and writes that time as its audit `cancelledAt`: never before the last bid. It
+    writes no floor (the drop has ended). `endedAt` keeps the audit row's own time (plan §0, Follow-ups)."""
+    drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
+    await _bid(clock.engine, a, drop, 1)
+    bid = await pay.one("SELECT accepted_at FROM bids WHERE drop_id = :d AND seq = 1", d=drop)
+    await clock.freeze(bid.accepted_at - STEP)
+    with structlog.testing.capture_logs() as logs:
+        audit = await _command(clock, drop, "cancel")
+    assert [(e["command"], e["behind_ms"]) for e in logs if e["event"] == "lifecycle.clock_behind"] == [
+        ("cancel", 300)
+    ]
+    assert audit["cancelledAt"] == iso_ms(bid.accepted_at)
+    row = await pay.one("SELECT status, time_floor_at FROM drops WHERE id = :d", d=drop)
+    assert (row.status, row.time_floor_at) == ("CANCELLED", bid.accepted_at)
+    assert await pay.violations() == []

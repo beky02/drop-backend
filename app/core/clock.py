@@ -5,13 +5,16 @@ Rules for callers (B06 bid, B07 engine, B08 gateway):
 - **One `now`.** Read `clock_timestamp()` once, after taking the drop row lock, and use that single value
   for the TOO_LATE check, `accepted_at` and the new deadline (ADR-002). Never use an app server's clock,
   including when the gateway builds a snapshot: read the DB time with the snapshot query.
-- **A bid's `now` never goes back** (B15, ADR-002): it is `bid_now(clock, floor)`, the later of the DB clock
-  and the drop's last bid time (`started_at` before the first bid). After a step back of the database clock
-  the drop's time stands still, and bids carry the last bid's millisecond, until the clock catches up.
+- **A bid's `now` never goes back** (B15, B21f, ADR-002): it is `bid_now(clock, floor)`, the later of the DB
+  clock and the drop's time floor (`drops.time_floor_at`: the time of its latest start, bid, pause or resume,
+  read with the drop lock; never below the last bid). A pause, a cancel and a live join take the same. After a
+  step back of the database clock the drop's time stands still, and bids carry the floor's millisecond, until
+  the clock catches up; a resume moves the floor, so nothing goes back across it.
 - **Millisecond-aligned columns.** Write every stored clock column (`started_at`, `deadline_at`,
-  `paused_at`, `closed_at`) as `from_ms(...)` or `date_trunc('milliseconds', clock_timestamp())`, so that
-  `to_ms` is exact on read and SQL and Python agree on `now < deadline`. In SQL, convert with
-  `floor(extract(epoch FROM ts) * 1000)::bigint`; a plain `::bigint` cast *rounds*, `to_ms` *floors*.
+  `paused_at`, `closed_at`, `time_floor_at`) as `from_ms(...)` or
+  `date_trunc('milliseconds', clock_timestamp())`, so that `to_ms` is exact on read and SQL and Python agree
+  on `now < deadline`. In SQL, convert with `floor(extract(epoch FROM ts) * 1000)::bigint`; a plain
+  `::bigint` cast *rounds*, `to_ms` *floors*.
 - **Pauses.** `paused_total_ms` counts completed pauses only. While a drop is PAUSED, pass
   `now = paused_at` so the phase and next-phase time stay frozen. A resume (B07) adds the pause to the total
   and sets the deadline with `resume_deadline` (TDD §5.3).
@@ -85,10 +88,10 @@ def reset_seconds(elapsed_ms: int, phases: Sequence[Phase]) -> int:
 
 
 def bid_now(clock: int, floor: int | None) -> tuple[int, int]:
-    """(now, behind_ms) for a bid (B15, D1 = A): the later of the DB clock and the drop's `floor` (its last
-    bid's time, or `started_at` before the first bid; None if it never started), and by how many ms the
-    clock was behind that floor (0 when it wasn't). Ties are allowed: the chain accepts the same
-    millisecond."""
+    """(now, behind_ms) for a bid (B15, D1 = A): the later of the DB clock and the drop's `floor` (B21f: its
+    stored time floor, the time of its latest start, bid, pause or resume; None if it never started), and by
+    how many ms the clock was behind that floor (0 when it wasn't). Ties are allowed: the chain accepts the
+    same millisecond."""
     require_int(clock, "clock")
     if floor is None:
         return clock, 0

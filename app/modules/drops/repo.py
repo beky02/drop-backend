@@ -52,6 +52,13 @@ _LIST: Final = {
 }
 _ADMIN_LIST: Final = text(f"SELECT {_COLS}{_FROM}ORDER BY d.start_at DESC, d.id DESC")
 
+# B21f: the drop's time floor, as every lock below reads it (plan §1.1): `greatest(time_floor_at, started_at)
+# AS floor_at`, the time of its latest start, bid, pause or resume, never before its start. `greatest` skips a
+# NULL: a drop started outside the engine (a test's stand-in) has B15's floor before its first bid, the start.
+# A `FOR UPDATE` that waited for the row re-reads its newest version, and an expression of the row's own
+# columns with it, so this is current after the wait (only a subquery here would keep the statement's snapshot
+# from before it). Written out in each statement: fixed statements only (bandit B608).
+
 # The join/leave lock (TDD §5.5). Before the start time, FOR SHARE: many joins share it at once, and it
 # conflicts with the engine's FOR UPDATE at start, so a join either commits before the drop goes LIVE or sees
 # it LIVE (B16e's rename takes it too). From the start time on (B20a, D1), a join takes FOR UPDATE instead,
@@ -59,8 +66,8 @@ _ADMIN_LIST: Final = text(f"SELECT {_COLS}{_FROM}ORDER BY d.start_at DESC, d.id 
 # the bids, the close and the start waiting for as long as they kept coming, where FOR UPDATE requests queue
 # in turn.
 _JOIN_COLS: Final = (
-    "SELECT id, status, registration_opens_at, start_at, entry_fee_santim, last_seq, started_at, deadline_at "
-    "FROM drops WHERE id = :id "
+    "SELECT id, status, registration_opens_at, start_at, entry_fee_santim, last_seq, started_at, "
+    "deadline_at, greatest(time_floor_at, started_at) AS floor_at FROM drops WHERE id = :id "
 )
 _LOCK_SHARE: Final = text(_JOIN_COLS + "FOR SHARE")
 _LOCK_JOIN_EXCLUSIVE: Final = text(_JOIN_COLS + "FOR UPDATE")
@@ -89,16 +96,18 @@ _PRODUCT: Final = text("SELECT id, images FROM products WHERE id = :id FOR SHARE
 # The bid lock (TDD §5.2, B06): FOR UPDATE serialises every bid and the close on this row.
 _LOCK_BID: Final = text(
     "SELECT id, status, start_at, fee_ladder_santim, phases, max_duration_s, started_at, deadline_at, "
-    "paused_total_ms, last_seq, leader_user_id, last_bid_hash, genesis_hash "
-    "FROM drops WHERE id = :id FOR UPDATE"
+    "paused_total_ms, last_seq, leader_user_id, last_bid_hash, genesis_hash, "
+    "greatest(time_floor_at, started_at) AS floor_at FROM drops WHERE id = :id FOR UPDATE"
 )
 # The bid's projection update. `last_seq = :prev` and LIVE: the caller holds the row, so this guards against a
 # caller bug, not a race. The genesis hash is filled once (the first bid computes it from the frozen terms
-# when the start didn't set it: B06 plan D6).
+# when the start didn't set it: B06 plan D6). B21f: the floor moves to the bid's time; neither it nor the
+# deadline ever moves back (plan D2: a miss is a caller bug, as a wrong status is).
 _RECORD_BID: Final = text(
     "UPDATE drops SET last_seq = :seq, leader_user_id = :u, deadline_at = :dl, last_bid_hash = :h, "
-    "genesis_hash = coalesce(genesis_hash, :g), version = version + 1 "
-    "WHERE id = :id AND last_seq = :prev AND status = 'LIVE'"
+    "genesis_hash = coalesce(genesis_hash, :g), time_floor_at = :at, version = version + 1 "
+    "WHERE id = :id AND last_seq = :prev AND status = 'LIVE' AND deadline_at <= :dl "
+    "AND (time_floor_at IS NULL OR time_floor_at <= :at)"
 )
 _INSERT: Final = text(
     "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, phases, "
@@ -208,6 +217,7 @@ async def record_bid(
     deadline: datetime,
     last_hash: bytes,
     genesis: bytes,
+    at: datetime,
 ) -> bool:
     params = {
         "id": drop_id,
@@ -217,6 +227,7 @@ async def record_bid(
         "dl": deadline,
         "h": last_hash,
         "g": genesis,
+        "at": at,
     }
     return (await conn.execute(_RECORD_BID, params)).rowcount == 1
 
@@ -227,8 +238,8 @@ async def record_bid(
 _LOCK_LIFECYCLE: Final = text(
     "SELECT id, status, registration_opens_at, start_at, fee_ladder_santim, phases, max_duration_s, "
     "min_registrations, entry_fee_santim, started_at, deadline_at, paused_at, paused_total_ms, last_seq, "
-    "leader_user_id, last_bid_hash, genesis_hash, closed_at, funding_checked_at, phase_soon_index "
-    "FROM drops WHERE id = :id FOR UPDATE"
+    "leader_user_id, last_bid_hash, genesis_hash, closed_at, funding_checked_at, phase_soon_index, "
+    "greatest(time_floor_at, started_at) AS floor_at FROM drops WHERE id = :id FOR UPDATE"
 )
 # Unlocked, with the DB clock: for an admin's request (the approval re-checks everything under the lock).
 _PEEK_COMMAND: Final = text(
@@ -255,8 +266,8 @@ _MARK_POSTPONED: Final = text(
 )
 _MARK_LIVE: Final = text(
     "UPDATE drops SET status = 'LIVE', started_at = :started, deadline_at = :deadline, "
-    "genesis_hash = coalesce(genesis_hash, :g), phase_soon_index = 0, version = version + 1 "
-    "WHERE id = :id AND status = 'SCHEDULED'"
+    "genesis_hash = coalesce(genesis_hash, :g), phase_soon_index = 0, time_floor_at = :started, "
+    "version = version + 1 WHERE id = :id AND status = 'SCHEDULED'"
 )
 _MARK_CLOSED: Final = text(
     "UPDATE drops SET status = :status, closed_at = deadline_at, version = version + 1 "
@@ -266,13 +277,18 @@ _MARK_PHASE_ANNOUNCED: Final = text(
     "UPDATE drops SET phase_soon_index = :i, version = version + 1 "
     "WHERE id = :id AND status = 'LIVE' AND phase_soon_index < :i"
 )
+# B21f: a pause and a resume move the floor to their own time, never back; a resume never lowers the deadline
+# (plan D2).
 _MARK_PAUSED: Final = text(
-    "UPDATE drops SET status = 'PAUSED', paused_at = :now, version = version + 1 "
-    "WHERE id = :id AND status = 'LIVE' AND deadline_at > :now"
+    "UPDATE drops SET status = 'PAUSED', paused_at = :at, time_floor_at = :at, version = version + 1 "
+    "WHERE id = :id AND status = 'LIVE' AND deadline_at > :at "
+    "AND (time_floor_at IS NULL OR time_floor_at <= :at)"
 )
 _MARK_RESUMED: Final = text(
     "UPDATE drops SET status = 'LIVE', paused_at = NULL, paused_total_ms = :total, deadline_at = :deadline, "
-    "phase_soon_index = :i, version = version + 1 WHERE id = :id AND status = 'PAUSED'"
+    "phase_soon_index = :i, time_floor_at = :at, version = version + 1 "
+    "WHERE id = :id AND status = 'PAUSED' AND deadline_at <= :deadline "
+    "AND (time_floor_at IS NULL OR time_floor_at <= :at)"
 )
 # A LIVE drop past its deadline is being closed (plan D10): its last bidder wins, and a late cancel can't take
 # that away.
@@ -335,7 +351,7 @@ async def mark_phase_announced(conn: AsyncConnection, drop_id: uuid.UUID, index:
 
 
 async def mark_paused(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> bool:
-    return (await conn.execute(_MARK_PAUSED, {"id": drop_id, "now": now})).rowcount == 1
+    return (await conn.execute(_MARK_PAUSED, {"id": drop_id, "at": now})).rowcount == 1
 
 
 async def mark_resumed(
@@ -345,8 +361,9 @@ async def mark_resumed(
     paused_total_ms: int,
     deadline: datetime,
     phase_soon_index: int,
+    at: datetime,
 ) -> bool:
-    params = {"id": drop_id, "total": paused_total_ms, "deadline": deadline, "i": phase_soon_index}
+    params = {"id": drop_id, "total": paused_total_ms, "deadline": deadline, "i": phase_soon_index, "at": at}
     return (await conn.execute(_MARK_RESUMED, params)).rowcount == 1
 
 

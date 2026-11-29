@@ -94,6 +94,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "phase_soon_index",
         "cancel_reason",
         "code",  # B19a (migration 0015)
+        "time_floor_at",  # B21f (migration 0020): the drop's time floor
     },
     "registrations": {
         "drop_id",
