@@ -9,10 +9,11 @@ MSISDNs, names or payloads (rule 11).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, NamedTuple
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -415,57 +416,99 @@ def _violation(kind: str, severity: Severity, ids: Sequence[str]) -> Violation |
 
 
 # B21d: every pause and resume of a drop, in the audit chain's order (rows are written under its advisory
-# lock, held to commit, so a resume's row follows its own pause's)
+# lock, held to commit, so a resume's row follows its own pause's). B21i: with B21f's `lastSeq` (both rows)
+# and `resumedAt` (the resume)
 _PAUSES_SQL = text(
-    "SELECT entity_id, action, data->>'pausedAt', data->>'pausedMs', data->>'deadlineAt' FROM audit_log "
+    "SELECT entity_id, action, data->>'pausedAt', data->>'pausedMs', data->>'deadlineAt', "
+    "data->>'lastSeq', data->>'resumedAt' FROM audit_log "
     "WHERE entity = 'drop' AND action IN ('drop.paused', 'drop.resumed') ORDER BY entity_id, id"
 )
 
-Resume = tuple[datetime, datetime]  # (its time, the deadline it set)
+
+_SEQ: Final = re.compile(r"[0-9]+")  # a `lastSeq` as JSON writes it: ASCII digits, no sign (review NIT 5)
+
+
+class Resume(NamedTuple):
+    at: datetime  # its time: its pause's `pausedAt` plus its `pausedMs` (since B21f, also its `resumedAt`)
+    deadline: datetime  # the deadline it set (`deadlineAt`)
+    after_seq: int | None  # B21i: its `lastSeq`, the last bid before it; None: rows from before B21f
+
+
+def _position(
+    paused_seq: str | None, resumed_seq: str | None, resumed_at: str | None, at: datetime
+) -> int | None:
+    """B21i: a resume's place among the bids, from B21f's audit data: the drop's `last_seq` at its pause and
+    at itself (`lastSeq`), which agree (no bid while paused), and its `resumedAt`, which is its time `at`
+    (plan D2). None when the pair has none of them: rows from before B21f, placed by time alone. ValueError
+    when they can't be read: one missing, not a non-negative integer in ASCII digits, or disagreeing."""
+    if paused_seq is None and resumed_seq is None and resumed_at is None:
+        return None
+    if paused_seq is None or resumed_seq is None or resumed_at is None:
+        raise ValueError("a pair with part of B21f's audit data")
+    if not (_SEQ.fullmatch(paused_seq) and _SEQ.fullmatch(resumed_seq)):
+        raise ValueError("a lastSeq that isn't a non-negative integer")
+    seq = int(resumed_seq)  # ValueError past 4,300 digits
+    if int(paused_seq) != seq or datetime.fromisoformat(resumed_at) != at:  # naive != aware: True
+        raise ValueError("B21f's audit data disagrees")
+    return seq
 
 
 def _pair_resumes(rows: Iterable[Sequence[Any]]) -> dict[str, list[Resume]]:
     """B21d: each drop's resumes, from its `drop.paused` / `drop.resumed` rows in the chain's order
     (`_PAUSES_SQL`). A resume's time is the one it decided on (`lifecycle._resume`): its pause's `pausedAt`
-    plus its `pausedMs`. Every row since B07 carries them, and the deadline it set (`deadlineAt`). A resume
-    that can't be read (no pause before it, a field missing, malformed, naive or out of range) extends
-    nothing: its drop can then be flagged, never excused, and the nightly run goes on."""
+    plus its `pausedMs`. Every row since B07 carries them, and the deadline it set (`deadlineAt`). B21i: since
+    B21f, its place too (`_position`). A resume that can't be read (no pause before it, a field missing,
+    malformed, naive or out of range, or a place that can't be read) extends nothing: its drop can then be
+    flagged, never excused, and the nightly run goes on."""
     out: dict[str, list[Resume]] = {}
-    paused: dict[str, str | None] = {}
-    for drop_id, action, paused_at, paused_ms, deadline_at in rows:
+    paused: dict[str, tuple[str | None, str | None]] = {}  # (`pausedAt`, `lastSeq`)
+    for drop_id, action, paused_at, paused_ms, deadline_at, last_seq, resumed_at in rows:
         did = str(drop_id)
         if action == "drop.paused":
-            paused[did] = paused_at
+            paused[did] = (paused_at, last_seq)
             continue
-        pause = paused.pop(did, None)
-        if pause is None or paused_ms is None or deadline_at is None:
+        pause_at, pause_seq = paused.pop(did, (None, None))
+        if pause_at is None or paused_ms is None or deadline_at is None:
             continue
         try:
-            at = datetime.fromisoformat(pause) + timedelta(milliseconds=int(paused_ms))
+            at = datetime.fromisoformat(pause_at) + timedelta(milliseconds=int(paused_ms))
             deadline = datetime.fromisoformat(deadline_at)
+            after_seq = _position(pause_seq, last_seq, resumed_at, at)
         except (ValueError, OverflowError):
             continue
         if at.tzinfo is None or deadline.tzinfo is None:  # `iso_ms` writes UTC: a naive time can't compare
             continue
-        out.setdefault(did, []).append((at, deadline))
+        out.setdefault(did, []).append(Resume(at, deadline, after_seq))
     return out
 
 
 def _deadline_in_force(
-    prev_deadline: datetime, prev_accepted: datetime, accepted_at: datetime, resumes: Sequence[Resume]
+    prev_deadline: datetime,
+    prev_accepted: datetime,
+    accepted_at: datetime,
+    resumes: Sequence[Resume],
+    *,
+    seq: int,
 ) -> datetime:
-    """B21d: the deadline a bid accepted at `accepted_at` had to beat: the previous bid's `deadline_after`,
-    or the deadline of a resume between the two bids. A resume never shortens the clock (`resume_deadline`),
-    so the larger is the last one's. Both ends are inclusive, so a resume in a bid's own millisecond is never
-    missed:
+    """B21d: the deadline bid `seq`, accepted at `accepted_at`, had to beat: the previous bid's
+    `deadline_after`, or the deadline of a resume between the two bids. A resume never shortens the clock
+    (`resume_deadline`), so the larger is the last one's. A resume is between the two bids:
+    - by time (every resume): it lies in [`prev_accepted`, `accepted_at`]. Both ends are inclusive, so a
+      resume in a bid's own millisecond is never missed;
+    - and by position (B21i plan D1, on rows since B21f): its `lastSeq` is `seq - 1`. A resume with
+      `lastSeq = k` counts for bid k + 1 only, and only if its time agrees.
+
+    On rows from before B21f, placed by time alone:
     - a resume before the previous bid counted here adds nothing: that bid's `deadline_after` is at least the
       resume's deadline (a bid never shortens the clock either);
     - a resume after this bid is counted only if its pause and itself fell in this bid's millisecond. It
       raises the bound of this bid alone, which an honest bid already meets: it can excuse only a forged one.
+      By position it is the next bid's.
     """
     in_force = prev_deadline
-    for at, deadline in resumes:
-        if prev_accepted <= at <= accepted_at:
+    for at, deadline, after_seq in resumes:
+        in_gap = after_seq is None or after_seq == seq - 1
+        if in_gap and prev_accepted <= at <= accepted_at:
             in_force = max(in_force, deadline)
     return in_force
 
@@ -476,10 +519,13 @@ async def _bid_chain(conn: AsyncConnection) -> list[str]:
     `accepted_at` that goes down or isn't before the deadline in force when the bid was accepted (ADR-002:
     the clock is read under the drop lock, so accepted bids are in time order and each was in time). The
     deadline in force is the previous bid's `deadline_after`, or (B21d) the deadline of a resume between the
-    two bids: a drop paused longer than its time left, then bid on again, is in time.
+    two bids: a drop paused longer than its time left, then bid on again, is in time. B21i: since B21f a
+    resume is between two bids by its `lastSeq` and its time (`_deadline_in_force`), so a bid forged past a
+    following resume isn't excused by it.
 
     Run it in `snapshot()`, as `check_all`. The bids are read first: even without the snapshot, a resume
-    committed between the two reads comes after every bid read, so it moves no deadline that was checked."""
+    committed between the two reads is at or after every bid read by time (in the last one's millisecond, its
+    `lastSeq` places it after), so it moves no deadline that was checked."""
     rows = await conn.execute(
         text(
             "SELECT b.drop_id, b.seq, b.handle, b.bid_number, b.accepted_at, b.deadline_after, "
@@ -506,7 +552,9 @@ async def _bid_chain(conn: AsyncConnection) -> list[str]:
         link_ok = seq == expected_seq and (prev_hash is None or prev_b == prev_hash)
         link_ok = link_ok and (prev_deadline is None or deadline_after >= prev_deadline)
         if prev_deadline is not None and prev_accepted is not None:
-            in_force = _deadline_in_force(prev_deadline, prev_accepted, accepted_at, drop_resumes)
+            in_force = _deadline_in_force(
+                prev_deadline, prev_accepted, accepted_at, drop_resumes, seq=int(seq)
+            )
             link_ok = link_ok and accepted_at < in_force
         link_ok = link_ok and (prev_accepted is None or accepted_at >= prev_accepted)
         prev_deadline, prev_accepted = deadline_after, accepted_at

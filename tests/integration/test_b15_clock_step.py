@@ -49,6 +49,7 @@ pytestmark = pytest.mark.slow  # a database test (B13d D3: tests/meta/test_slow_
 
 SCHEMA = "b15clock"
 STEP = timedelta(milliseconds=300)
+SECOND = timedelta(seconds=1)
 _SETUP = (
     f"DROP SCHEMA IF EXISTS {SCHEMA} CASCADE",
     f"CREATE SCHEMA {SCHEMA}",
@@ -428,7 +429,8 @@ async def test_a_pause_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock
     """Concurrency-clock MINOR 1, as `test_a_bid_that_waited_sees_the_bid_it_waited_for`: the pause waits
     for the drop behind bid A, and the clock falls 1 ms on every read, so the pause reads an earlier clock
     than A's time. It still takes A's time: since B21f the floor is read in the lifecycle lock statement,
-    which after the wait re-reads the row A's commit changed (a subquery there would have missed A)."""
+    which after the wait re-reads the row A's commit changed (a subquery there would have missed A). B21i
+    (review MINOR 2): so is its `lastSeq`, which now places its resume."""
     drop, (a,) = await _drop_with_bidders(pay, 1, started_ago=timedelta(minutes=1))
     await clock.fall()
     async with tx(pay.engine) as holder:  # holds A's registration: A takes the drop, then waits here
@@ -440,11 +442,12 @@ async def test_a_pause_that_waited_sees_the_bid_it_waited_for(pay: PayRig, clock
         await _until_waiting(pay, 1, bidding)
         pausing = asyncio.create_task(_command(clock, drop, "pause"))
         await _until_waiting(pay, 2, bidding, pausing)
-    answer, _ = await asyncio.gather(bidding, pausing)
+    answer, paused = await asyncio.gather(bidding, pausing)
     assert answer.status_code == 201, answer.body
     bid = await pay.one("SELECT accepted_at FROM bids WHERE drop_id = :d AND seq = 1", d=drop)
     row = await pay.one("SELECT status, paused_at FROM drops WHERE id = :d", d=drop)
     assert (row.status, row.paused_at) == ("PAUSED", bid.accepted_at)  # its own clock was earlier
+    assert paused["lastSeq"] == 1  # the bid it waited for
 
 
 # ------------------------------------------------------- B21d: the nightly bid chain across a long pause
@@ -542,6 +545,64 @@ async def test_a_resume_before_the_previous_bid_extends_nothing(pay: PayRig, clo
         d=run.drop,
     )
     assert await pay.violations() == ["bid_hash_chain"]
+
+
+# ------------------------------------------ B21i: the nightly bid chain places a resume by its `lastSeq`
+async def test_a_bid_forged_past_a_following_resume_is_flagged(pay: PayRig, clock: FakeClock) -> None:
+    """B21i criterion 1 (B21d report §7). After B21d's long pause (resumed at R1; bid 2 at R1 + 1 s, deadline
+    R1 + 5:01), a second pause 1 s after bid 2 is resumed at R2 = R1 + 20:00, long after bid 2's deadline.
+    Bid 2 forged (and re-hashed) to R2 + 1 s: by time both resumes lie between bid 1 and bid 2, and R2's
+    deadline excused it (main). Both rows carry `lastSeq` 2, so R2 lies after bid 2: bid 2 has R1's deadline,
+    and is late."""
+    run = await _paused_past_its_time(pay, clock)
+    await clock.freeze(run.resumed_at + timedelta(seconds=2))
+    pause = await _command(clock, run.drop, "pause")
+    second = run.resumed_at + timedelta(minutes=20)
+    await clock.freeze(second)
+    resume = await _command(clock, run.drop, "resume")
+    assert (pause["lastSeq"], resume["lastSeq"], resume["resumedAt"]) == (2, 2, iso_ms(second))
+    assert resume["deadlineAt"] == iso_ms(second + timedelta(minutes=5))  # max(4:59 left, phase 0's 5:00)
+    assert await pay.violations() == []
+    pay.expect_violations = True
+    await _forge_accepted_at(pay, run.drop, 2, second + timedelta(seconds=1))  # late for R1's, not R2's
+    assert await pay.violations() == ["bid_hash_chain"]
+
+
+async def _pause_and_resume(clock: FakeClock, drop: uuid.UUID, at: datetime, until: datetime) -> list[Any]:
+    """Paused at `at`, resumed at `until`: the two audit rows' `lastSeq`."""
+    await clock.freeze(at)
+    pause = await _command(clock, drop, "pause")
+    await clock.freeze(until)
+    resume = await _command(clock, drop, "resume")
+    return [pause["lastSeq"], resume["lastSeq"]]
+
+
+async def test_honest_pauses_around_bids_raise_nothing(pay: PayRig, clock: FakeClock) -> None:
+    """B21i criterion 2, on rows with `lastSeq`: a pause and resume before the first bid (placed after bid 0);
+    two pauses between bids 1 and 2, the second longer than the time left (bid 2 is after bid 1's deadline,
+    before the resume's); a pause and its resume in bid 2's own millisecond, and bid 3 in it too. Each resume
+    is placed between its two bids, and nothing is flagged."""
+    drop, (a, b) = await _drop_with_bidders(pay, 2, started_ago=timedelta(minutes=1))
+    started = (await pay.one("SELECT started_at FROM drops WHERE id = :d", d=drop)).started_at
+    seqs = await _pause_and_resume(clock, drop, started + 10 * SECOND, started + 40 * SECOND)
+    first_at = started + 50 * SECOND
+    await clock.freeze(first_at)
+    await _bid(clock.engine, a, drop, 1)
+    seqs += await _pause_and_resume(clock, drop, first_at + SECOND, first_at + 2 * SECOND)
+    resumed_at = first_at + timedelta(minutes=10)
+    seqs += await _pause_and_resume(clock, drop, first_at + 3 * SECOND, resumed_at)
+    second_at = resumed_at + SECOND
+    await clock.freeze(second_at)
+    await _bid(clock.engine, b, drop, 1)
+    seqs += await _pause_and_resume(clock, drop, second_at, second_at)
+    await _bid(clock.engine, a, drop, 2)
+    assert seqs == [0, 0, 1, 1, 1, 1, 2, 2]
+    bids = await pay.rows(
+        "SELECT accepted_at, deadline_after FROM bids WHERE drop_id = :d ORDER BY seq", d=drop
+    )
+    assert [r.accepted_at for r in bids] == [first_at, second_at, second_at]
+    assert bids[0].deadline_after < second_at  # late for bid 1's clock: the resume's deadline is in force
+    assert await pay.violations() == []
 
 
 # ----------------------------------------- B21f: the drop's stored time floor, a step back after a resume
