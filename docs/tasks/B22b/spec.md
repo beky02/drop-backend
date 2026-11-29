@@ -5,6 +5,7 @@ approval); part 2 of 3 (B22a: the inbox; B22c: the T−15 reminders). **Split ag
 /pm's split, the owner's standing approval): **part 1, built here**, is `GET /me/drops` with request 021 (contract
 0.13.24; plan and report in this folder); the rest of the scope below (Me's fields, preferences, the two inbox
 types, `AckTrue`) is **B22d** (`docs/tasks/B22d/spec.md`).
+Done: part 1 merged into main `6f05447` (29 Nov 2026); the rest is B22d.
 **Depends on:** B22a (the inbox writer for CLAIM_UPDATE and DEMO_CREDIT; the contract order)
 **Read first:** `docs/tasks/B22/spec.md`, `docs/tasks/B22a/report.md`, `docs/v2-joint-plan.md` Appendix A8,
 `contracts/openapi.yaml` (every `x-task: B22b` mark and B22b `x-pending`, retagged from B22 in 0.13.19), drop-frontend's request 021

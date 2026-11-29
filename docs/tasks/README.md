@@ -24,22 +24,24 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 29 Nov 2026, main `de303dc` (contract 0.13.23, migration head 0020; next 0021). M1 left: B16b (the sender
-ID). M2: B26b (V14). M3: B22b, B25 (V14); B23b, B23c. Before paid production: B20e (top-ups), P5, KYC.
+Updated 29 Nov 2026, main `6f05447` (contract 0.13.24, migration head 0020; next 0021). M1 left: B16b (the sender
+ID). M2: B26b (V14). M3: B22d, B25 (V14); B23b, B23c. Before paid production: B20e (top-ups), P5, KYC.
 
 - **In flight:** none
-- **Next:** [B22b](B22b/spec.md) part 1 — `GET /me/drops` with request 021 (M, ~2 h + gates; assumed). L as
-  written: its `scope` splits off Me's other fields, the two inbox types and `AckTrue` (B22d, perf).
-- **Then:** [B21h](B21h/spec.md) — 020's auth half now (the leave after the perf on main, the top-up after D1);
-  B22d — Me's other fields, CLAIM_UPDATE / DEMO_CREDIT, `AckTrue` (perf: `registrations/schemas.py`).
-- **Alongside, own session:** none. B22b and B21h both bump the contract; B16b waits on the sender ID; B20e is
+- **Next:** [B21h](B21h/spec.md) part A — auth's verify and sign-up (scope 2: a code check, a same-key test each,
+  their 503s' wording) (S, ~1 h + gates; assumed). The leave waits on the perf on main, the top-up on D1 (phase 2).
+- **Then:** [B22d](B22d/spec.md) part 1 — Me's read fields and the consent-free patch (M; L as written, its `scope`
+  splits off the `users` migration and the `registrations` index with `AckTrue` (perf) and the two inbox types);
+  B21h's leave, after the perf on main.
+- **Alongside, own session:** none. B21h and B22d both bump the contract; B16b waits on the sender ID; B20e is
   held with phase 2.
-- **Your asks:** one quiet slot: `make gate DIFF=c6e974d..de303dc`, then `make perf AB=788b43c` (B20c's and B20d's
-  perf inside; B21h's leave waits on it); B21h's D1; rule 2, PRD; `endedAt`; join burst; KYC; `.env`.
-- **Owed before launch:** §3 — demo: gates B21d…B20d, perf B20b…B20d, full verify, rule 2/11, PRD, B27b's `make dev`;
-  staging: deploys, 0017, 0020, break count; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12.
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.23 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
-  0.13.22–0.13.23 told 29 Nov 2026); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
+- **Your asks:** one quiet slot: `make gate DIFF=c6e974d..6f05447`, then `make perf AB=788b43c` (B21h's leave waits
+  on it); B21h's D1, or its top-up held with phase 2; rule 2, PRD; `endedAt`; join burst; KYC; `.env`.
+- **Owed before launch:** §3 — demo: gates B21d…B22b, perf B20b…B20d, full verify, rule 2/11, PRD, B27b's `make dev`;
+  staging: deploys, 0017, 0020, break count; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12, the
+  `registrations` index (B22d).
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.24 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
+  0.13.22–0.13.24 told 29 Nov 2026); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
 
 ## Parked
 
@@ -55,7 +57,8 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
 - [B20](B20/spec.md) — superseded: split into B20a (merged 87f2b41), B20b and B20c, the owner, 28 Nov 2026.
 - [B20e](B20e/spec.md) — deferred: held with phase 2's top-ups (`TOPUP_ENABLED` OFF), B20d plan D6, 29 Nov 2026.
 - [B21](B21/spec.md) — superseded: split into B21a (merged 4bf5bab), B21b and B21c, the owner, 28 Nov 2026.
-- [B22](B22/spec.md) — superseded: split into B22a (merged 6cd6c49), B22b and B22c, the owner, 29 Nov 2026.
+- [B22](B22/spec.md) — superseded: split into B22a (merged 6cd6c49), B22b (merged 6f05447), B22c (merged 7aca598)
+  and B22d, the owner, 29 Nov 2026.
 - [B23](B23/spec.md) — superseded: split into B23a (merged b35ab73) and B23b–B23e, the owner, 28 Nov 2026.
 - [B26](B26/spec.md) — superseded: split into B26a (merged f6b45b0) and B26b, the owner, 28 Nov 2026.
 - The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3).

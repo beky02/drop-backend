@@ -154,7 +154,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   files 93 passed; 13 more slow files 199 of 201, both failures `test_migrations.py`'s list (9 passed on
   `a3d021d`); `make openapi` drift OK, `timing_scan` clean; merged `a0a77ab`; `make gate` and perf owed (§3).
   No BLOCKER or MAJOR open. Left: a key reused on `/me/consent` or `/me/preferences` during a live join
-  (pre-existing, done in B21e, `d6a4d4b`); `isAdult`'s `Literal[True]` (pre-existing, §4 B22b)
+  (pre-existing, done in B21e, `d6a4d4b`); `isAdult`'s `Literal[True]` (pre-existing, §4 B22d)
 - [ ] **B21g** — reviews on `8ada418` (launched before main `a0a77ab` was merged in as `60570b2` during them; that
   merge touches no file they reviewed): concurrency-clock 0 BLOCKER, 0 MAJOR, 1 MINOR, 5 NIT; security-privacy 0, 0,
   2 MINOR, 4 NIT; ledger-money and contract-keeper not on the panel (plan: no money path, no contract). Fixes
@@ -273,6 +273,23 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - **Left:** security NIT 1 / B (the guard's log line with the flag off on the locked fee or the spend site:
     unreachable today), NITs A and C (the AST test's blind spots by value; `_accept`'s re-check order); the top-up
     half (B20e, §3); the database backstop (§4 B20e, optional); the admin flag route's refusal (§4 No task yet)
+- [ ] **B22b** — reviews on `03f39ff`: contract-keeper 0 BLOCKER, 0 MAJOR, 4 MINOR, 9 NIT; security-privacy 0, 0,
+  2, 5; ledger-money 0, 0, 3, 6; concurrency-clock not on the panel (plan §7: no lock, no deadline, no clock read,
+  no write; one REPEATABLE READ snapshot).
+  - **Fix:** `92277f5`: contract MINOR 1–4, NITs 1–9; security MINOR-1 (the index into B22d's scope, a launch
+    blocker, §4 B22d), MINOR-2, NITs 1–5; ledger MINOR 1–3, NITs 1–6 (NIT 4 and NIT 6 in part). No reviewer
+    re-read the fixes.
+  - **Runs:** see B22b's report §3 (`make check` 4,040 passed on `03f39ff`, 4,041 on `92277f5`, 1 skipped, 2
+    xfailed; `test_my_drops_api.py` 19 then 20 passed, with the result and winner suites 99 on `92277f5`; the claims
+    suites 118 and the other `/me` suites 79 on `03f39ff`; `tests/meta/test_b13_gate.py` 59; `timing_scan`: no new
+    clock read). No timing judged.
+  - Merged `6f05447`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
+  - **Left:** ledger MINOR 3 written in the lifecycle and registrations READMEs and B12c's spec, not in
+    `lifecycle/service.py` / `registrations/repo.py` (perf paths); ledger NIT 4's two inline gross formulas in
+    `registrations/service.py` (§4 B22d); ledger NIT 6's `DropDetail.maxSpendSantim` minimum (a served shape, no
+    row); contract MINOR 2's optional Python `Literal` (no row); security's note that the consent-free opt-out stays
+    B22d scope 4 (no row); plan D4, `GET /drops/{dropId}/me` answering zeros for a refunded registration
+    (intended: `MyDropRow`'s description says why the two differ), no row
 
 ## 2. Waiting on someone outside this repo
 
@@ -434,7 +451,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - Marks table: the four inbox rows go; four `Notification.type` value rows come (DROP_STARTING B22c,
     DROP_POSTPONED B25, CLAIM_UPDATE and DEMO_CREDIT B22b); the rest of B22's rows now read B22b.
   - Request 023 is in the contract (0.13.19; their front matter still says `accepted`), then `synced` on their
-    side. Request 021 stays `accepted` (B22b).
+    side. Request 021 stays `accepted` (B22b; answered in 0.13.24).
   - Deploy: 0019, then the API and the worker. The synced mini-app ships with the API or after it: a 0.13.18 API
     answers 404 on the routes and has no `unreadNotifications`.
   - Told by /pm, 29 Nov 2026 — B22a report §7, CHANGELOG 0.13.19 — before drop-frontend's bell (F32a) uses the
@@ -489,6 +506,28 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   false. Marks table: the six B20c rows go (two 409s, four pendings); no B20c mark left. Admin: none. No request
   answered. Deploy: the API alone, no migration; no production deploy with paid flags on until B20d (top-ups: B20e)
   (§3). Told by /pm, 29 Nov 2026 — B20c report §1, CHANGELOG 0.13.23 — before its mocks of the two routes are next used (assumed)
+- [ ] drop-frontend syncs contract 0.13.24 (B22b part 1, merged `6f05447`, after B20c's 0.13.23; B20d changed no
+  contract). Additive: no field or `ErrorCode` goes, no WS or golden change. **Mini-app:** `GET /me/drops?tab=active|finished&cursor`
+  is served: pages of 20, `nextCursor` back as `cursor` with the same `tab` (another tab's cursor, a malformed one,
+  one over 200 characters, or a missing or unknown `tab` is 422 `VALIDATION`); a session, not the current consent.
+  Every drop joined and not left, refunded ones included. Active: SCHEDULED, LIVE, PAUSED, LIVE and PAUSED first,
+  then the soonest `startAt`, then `dropId`; a LIVE drop past its `deadlineAt` stays until its result ("result
+  coming", no "bid back": its `nextFeeSantim` is still set). Finished: the rest, newest end first, `dropId`
+  descending. A drop that starts or ends between two pages may be missed or shown twice: reload from the first page
+  on focus. Request 021: `MyDropRow.product.image` (required, the main photo): show `imageSmall` when not null, else
+  `image`. A cancelled row keeps `mine.spentSantim` (entry + bid fees, gross, as `DropResult.mine.spentSantim`) and
+  shows `outcome.refundedSantim` (the same figure as `DropResult.refundedSantim` and the DROP_CANCELLED notice's
+  `amountSantim`), where `GET /drops/{dropId}/me` answers as not registered; `mine.nextFeeSantim` null when
+  finished; `mine.isLeader` never on CANCELLED; `leaderHandle` the last bidder, then the winner (null before the
+  first bid, on NO_WINNER, CANCELLED, POSTPONED); `outcome` null while Active, `outcome.claimStatus` your claim's
+  `Claim.status` (its enum, or null). `postponedFromStartAt` always null until B25. **Mocks:** the route and
+  `MyDropRow` with `image` (required, `additionalProperties: false`: a mock row without it fails their type check
+  and F30b's ajv check); drop any rows put together from other routes. Marks table: the B22b rows for
+  `GET /me/drops` and `MyDropRow` go; every other B22b row now reads B22d; one B25 pending row comes
+  (`MyDropRow.postponedFromStartAt`). Admin: none. Request 021 is in the contract (0.13.24): their front matter moves
+  `accepted` → `in-contract`, then `synced`. Deploy: the API alone, no migration; a 0.13.23 API answers 404 on the
+  route, so the synced mini-app ships with the API or after it. Told by /pm, 29 Nov 2026 — B22b report §1,
+  CHANGELOG 0.13.24 — before F26a's "Your drops" strip or F30 My drops uses the server (assumed)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -755,6 +794,20 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   - **Ran instead:** B20d's report §3.
   - **Conditions:** AC power, `make dev` stopped, alone, gate first and perf after, never side by side — B20d report
     §3, §5 — before the demo (assumed, as B20c's)
+- [ ] **B22b** (merged `6f05447`): `make gate` owed at the owner's word (27 Nov 2026).
+  - **Selection:** `make gate DRY=1` on `92277f5`'s tree (27 changed paths): 140 of 170 slow files, 2,235 of 2,743
+    slow tests. Wide because most rigs call `/v1/me` through `tests._api.ApiRig`, so `app/modules/users/router.py`
+    reaches them (and `public_log`'s `gross_spend` moved to `app/core/fees.py`). "perf: no perf path changed"; no
+    migration.
+  - **Gate command:** `make gate DIFF=6f05447^1..6f05447`, or the combined `make gate DIFF=c6e974d..6f05447` (which
+    also covers the rows from B21d's to B20d's).
+  - **No perf row:** no perf path (the route sits in the users router; `api.py`, `app/modules/registrations` and
+    `app/modules/lifecycle` code are unchanged, only two READMEs there). The read scans `registrations` by user
+    without a lock (plan D8; the index is §4 B22d). That this is harmless beside a running drop is reasoned, not
+    measured.
+  - **Ran instead:** see B22b's §1 row.
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B22b report §3, §5 — before the
+    demo (assumed, as B22a's)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -946,20 +999,30 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   to `tests/concurrency/test_key_in_progress.py` beside B21h's new cases — B20c contract-keeper NIT 9 and
   security-privacy NIT 3 (left in part) — optional, with B21h
 
-### B22b
+### B22d
 
-- [ ] Request 021 (drop-frontend, 28 Nov 2026; accepted by /pm under the owner's standing approval, option (a),
-  additive): `MyDropRow.product` gains `image` (the main photo URL, as on `DropSummary.product`), so a row whose
-  `imageSmall` is null falls back to it, as `imageSmall`'s description already says. Built with `GET /me/drops`, in
-  B22b's contract patch — drop-frontend's `docs/contract-requests/021-my-drop-row-image.md` (their main)
-- [ ] `POST /me/consent`'s and `POST /auth/signup`'s `isAdult` are `Literal[True]` (`app/modules/users/schemas.py:20`,
+- [ ] **A launch blocker:** a `registrations (user_id, drop_id)` index. `GET /me/drops`
+  (`app/modules/users/my_drops.py`) reads the caller's registrations by `user_id`, and `registrations` has only its
+  `(drop_id, user_id)` key (Postgres 16: no skip scan), so every page is a sequential scan whose Finished cost grows
+  with all history (fine at demo and pilot size: assumed, not measured). B22d's `stats` and `onboarding.dropJoined`
+  would put the same lookup on `GET /me`, on every app open. A migration on a table the bid transaction uses (B13d:
+  every perf test, `make perf AB=main`); the plan says how it is built on a live table (a plain `CREATE INDEX` holds
+  off joins while it runs; `CONCURRENTLY` needs its own autocommit block) and shows `EXPLAIN (ANALYZE, BUFFERS)` of
+  both tabs and the stats read, before and after, on a launch-size table; if it slips past launch, an in-flight cap
+  on the route as `public_log_in_flight` — B22b plan D8, security-privacy MINOR-1, report §4 — B22d (scope 6),
+  before B22d's Me stats ship and before launch at the latest
+- [ ] `registrations/service.py` `my_state` and `member_state` still write the gross formula inline
+  (`entry + spent_santim`); use `core.fees.gross_spend` (B22b moved it there from `public_log`; My drops and
+  `DropResult` use it) — B22b ledger-money NIT 4 (in part), report §4 — B22d (it changes `app/modules/registrations`
+  for `AckTrue`, a perf task anyway)
+- [ ] `POST /me/consent`'s and `POST /auth/signup`'s `isAdult` are `Literal[True]` (`app/modules/users/schemas.py`,
   `app/modules/auth/schemas.py:69`), which takes `1` and `1.0` (they equal True in Python) where the contract says a
   wrong JSON type is 422. Move B20b's `AckTrue` (`app/modules/registrations/schemas.py:23`: a `StrictBool` that must
   be true, schema `const: true`) to `app/shared/schemas.py` and use it in all three and in place of B22a's
   `_StrictTrue` (`app/modules/notifications/schemas.py:33`, the read body's `all`), with a test per route for `1`,
   `1.0` and `"true"`; review: contract-keeper, security-privacy (the 18+ tick) — B20b's tests (pre-existing, left),
-  report §7 — B22b (its scope; it changes `users/schemas.py` for Me; a perf task: `registrations/schemas.py`), or
-  the next task that changes either schema first
+  report §7; moved from "### B22b" at B22b's split (B22b plan §2) — B22d scope 7 (a perf task:
+  `registrations/schemas.py`), or the next task that changes either schema first
 
 ### B23b
 
@@ -1299,8 +1362,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   report §8 — the next task that changes `app/shared/db.py`
 - [ ] `endedAt` for a cancel: `DropResult.endedAt`, the daily roots (`_ENDED_IN`) and the monthly report read the
   `drop.cancelled` row's own `at`. Since B21f the row also carries `cancelledAt`, the floored time. Read that
-  instead, with older rows keeping `at`. This is a public, root-hashed rule and needs a contract note — B21f plan
-  D3, report §8.2 — the owner's call (assumed: before the pilot)
+  instead, with older rows keeping `at`. This is a public, root-hashed rule and needs a contract note. My drops'
+  Finished order (`app/modules/users/my_drops.py`, B22b plan D3) reads the same `at`, unhashed: switch it with the
+  rest, one line — B21f plan D3, report §8.2; B22b plan D3 — the owner's call (assumed: before the pilot)
 - [ ] When TDD §11.2's two-admin flag route is built (`PUT /admin/flags/{key}`; none exists, ADR-009's B18a
   amendment): switching `PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` on in production while the process's safer play is
   off answers 409 `FLAG_OFF`, as a courtesy (B20d's guard holds without it) — B20d plan D3, §5 conflict 1 — the task
