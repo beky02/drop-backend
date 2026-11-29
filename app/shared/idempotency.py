@@ -108,7 +108,9 @@ def request_hash(method: str, route: str, body: Any) -> bytes:
 
 
 def _lock_params(scope: Scope, owner_id: uuid.UUID, key: str) -> dict[str, Any]:
-    """The key's lock, the same for `lock_key` and `lock_key_nowait` (B21e criterion 3 relies on it)."""
+    """`lock_key_nowait`'s lock: `lock_key`'s namespace and text, which B21e criterion 3 relies on (a waiting
+    join and a same-key consent exclude each other). `lock_key` keeps its own copy, unchanged since before
+    B21e (the join runs it: a perf path); `tests/unit/test_idempotency_nowait.py` pins the two equal."""
     return {"ns": IDEMPOTENCY_LOCK_NS, "k": f"{scope}:{owner_id}:{key.lower()}"}
 
 
@@ -117,7 +119,7 @@ async def lock_key(conn: AsyncConnection, owner_id: uuid.UUID, key: str, *, scop
     transaction's `lock_timeout`). Hash collisions only make two unrelated keys wait for each other. Take it
     first, before any row lock. The keyed routes take `lock_key_nowait` instead since B21e; the join, the
     leave and the top-up still wait here (module doc)."""
-    await conn.execute(_LOCK, _lock_params(scope, owner_id, key))
+    await conn.execute(_LOCK, {"ns": IDEMPOTENCY_LOCK_NS, "k": f"{scope}:{owner_id}:{key.lower()}"})
 
 
 async def lock_key_nowait(
