@@ -3,6 +3,7 @@
 **Status:** split from B20c at its plan gate (29 Nov 2026, the owner's standing approval); part 2 of 2 (B20c: the
 setting's effects, contract 0.13.23). Proposed; its plan gate is to come. **A blocker before any production deploy
 with the paid flags on** (the owner, 29 Nov 2026, B20c plan D3).
+Done: part 1 merged into main `de303dc` (29 Nov 2026); the top-up half is B20e.
 **Depends on:** B20c (merged).
 **Read first:** ADR-021 (all of it, Decision 4 above all), ADR-009 (flags enforced in the database), ADR-018
 (demo money, production refuses `TEST_CREDIT`), B17 plan D4 and its correction, B17a plan D4, B20c's plan and report

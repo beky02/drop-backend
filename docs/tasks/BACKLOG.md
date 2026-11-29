@@ -248,15 +248,31 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   fewer locks).
   - **Fix:** `de5bfc9`: ledger MINOR 1–3, NITs 4–6, 8–10; contract MINOR 1–2, NITs 1–8, NIT 9 in part (the
     reused-key 422); security MAJOR 1 (`test_config_api.py` followed the rig, now on; a new test pins `/config`'s
-    phase-1 off over HTTP), MINOR 2–5 (3–5 written into B20d's spec), NIT 3 in part, NIT 4. No reviewer re-read it.
+    phase-1 off over HTTP), MINOR 2–5 (3–5 written into B20d's spec), NIT 3 in part, NIT 4. Re-read on `f3b0580`
+    by B20d's ledger-money (ledger MINOR 1–3, NITs 4–6, 8–10 hold) and security-privacy (MAJOR 1, MINOR 2 hold)
+    (B20d plan D7). Contract-keeper's half (contract MINOR 1–2, NITs 1–8, NIT 9 in part) was not re-read by its
+    reviewer.
   - **Runs:** `make check` 3,963 passed on `60f6058`; slow batch 1 (11 files) 241 passed on `60f6058`; on `de5bfc9`
     `make check` 3,964 passed, slow batch 2 (9 files) 153 passed; `timing_scan`: no new clock read. No timing judged.
   - Merged `36af30a`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
-  - **Left:** security MINOR 1, the window until B20d (§3, the owner's D3); NIT 1, the running breaks (§3; dev: 0);
-    NIT 2, no tool sets `excluded_until` (§4 No task yet); NIT 5, perf times the on path (§3's B20c row); contract
-    NIT 9's rest with security NIT 3's, the off path's 503 (§4 B21h); ledger NIT 7, `tools/seed.py` and
+  - **Left:** security MINOR 1, the window: closed by B20d for the paid join and the bid, top-ups with B20e (§3, the
+    owner's D3); NIT 1, the running breaks (§3; dev: 0); NIT 2, no tool sets `excluded_until` (§4 No task yet);
+    NIT 5, perf times the on path (§3's B20c row); contract NIT 9's rest with security NIT 3's, the off path's 503
+    (§4 B21h); ledger NIT 7, `tools/seed.py` and
     `seed_drop.py` keep the default (on), so `make seed-drop` checks limits while the dev API doesn't: intended
     (plan D5), no row
+- [ ] **B20d** — reviews on `f3b0580`: ledger-money 0 BLOCKER, 0 MAJOR, 1 MINOR, 3 NIT; security-privacy 0, 1 MAJOR,
+  2 MINOR, 2 NIT (each also re-reading B20c's `de5bfc9`, plan D7); concurrency-clock and contract-keeper not on the
+  panel (plan §4: no lock, statement, transaction setting or clock change; no contract change).
+  - **Fix:** `0dfbc24`: security MAJOR 1 with ledger MINOR 1 (the spend sites refuse; the structural tests per function
+    by AST), MINOR 2–3, NIT 2; ledger NITs 2–4. Security-privacy re-read `0dfbc24`: all closed; NITs A–C new,
+    left (unreachable or not by forgetting). Ledger-money didn't re-read its NITs' fixes (tests and docs only).
+  - **Runs:** see B20d's report §3 (`make check` 4,011 passed on `0dfbc24`; `test_paid_play_guard.py` and the join, bid
+    and start-up suites passed; mutants and planted paths caught; `timing_scan`: no new clock read). No timing judged.
+  - Merged `de303dc`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
+  - **Left:** security NIT 1 / B (the guard's log line with the flag off on the locked fee or the spend site:
+    unreachable today), NITs A and C (the AST test's blind spots by value; `_accept`'s re-check order); the top-up
+    half (B20e, §3); the database backstop (§4 B20e, optional); the admin flag route's refusal (§4 No task yet)
 
 ## 2. Waiting on someone outside this repo
 
@@ -471,8 +487,8 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `breakUntil`; a new top-up still answers `ON_BREAK` until it ends. Nothing to build (the screens wait behind
   `flags.saferPlay`, V11 with P5). **Mocks:** the two routes answer 409 `FLAG_OFF` while `flags.saferPlay` is
   false. Marks table: the six B20c rows go (two 409s, four pendings); no B20c mark left. Admin: none. No request
-  answered. Deploy: the API alone, no migration; no production deploy with paid flags on until B20d (§3). Told by
-  /pm, 29 Nov 2026 — B20c report §1, CHANGELOG 0.13.23 — before its mocks of the two routes are next used (assumed)
+  answered. Deploy: the API alone, no migration; no production deploy with paid flags on until B20d (top-ups: B20e)
+  (§3). Told by /pm, 29 Nov 2026 — B20c report §1, CHANGELOG 0.13.23 — before its mocks of the two routes are next used (assumed)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -578,16 +594,17 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   load harness's viewers on session tickets first (§4 No task yet), with the connect-cost row — B21 spec, plan §8,
   B21a report §5 — before the pilot (B12's own K is owed before launch)
 - [ ] Safer play decided again (limits, breaks, self-exclusion, reality check: `SAFER_PLAY_ENABLED`, request
-  015) — plan O20, P5, ADR-021 Decision 5 (B20d's guard refuses the paid flags in production while it is off).
-  Before it is turned on, the reality check (O19, request 015) and the safer-play `/config` keys (a contract patch)
-  are built, else turning it on lifts the guard with no reality check; turning it off again once people played with
+  015) — plan O20, P5, ADR-021 Decision 5 (B20d's and B20e's guards refuse paid play in production while it is off:
+  B20d the join and the bid, B20e top-ups). Before it is turned on, the reality check (O19, request 015) and the
+  safer-play `/config` keys (a contract patch) are built, else turning it on lifts the guards with no reality check; turning it off again once people played with
   it on is the owner's call, running breaks and self-exclusions then unhonoured (ADR-021 Decision 6, B17a D4) —
   before real money (`PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` in production), or sooner if Ethio Telecom asks
-- [ ] **B20d before any production deploy with `PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` on** (the owner, 29 Nov
-  2026, B20c plan D3). Since B20c (`36af30a`), a process with `SAFER_PLAY_ENABLED` off (the default) checks no limit
-  or break on a paid join or bid (`EXCLUDED` only), and nothing refuses the paid flags in production until B20d's
-  guard; before B20c, production enforced them. No money can reach production today (`TEST_CREDIT` is refused
-  there, ADR-018; top-ups OFF, phase 2) — B20c security-privacy MINOR 1 (left), report §4 — before that deploy
+- [ ] **B20e before any production deploy with `TOPUP_ENABLED` on** (the owner, 29 Nov 2026, B20c plan D3; B20d
+  plan D6). B20d (merged `de303dc`) holds ADR-021 §4's property for the paid join and the bid: a production process
+  (any deployment not known to be dev, test or staging) with `SAFER_PLAY_ENABLED` off answers them 409 `FLAG_OFF`,
+  whatever the flag rows say (`docs/runbooks/paid-flags.md`). No new top-up is guarded until B20e, and a paid
+  webhook's credit-or-park is the owner's money decision (B20e scope 3); `TOPUP_ENABLED` stays OFF (phase 2) — B20c
+  security-privacy MINOR 1, B20d report §6 — before `TOPUP_ENABLED` in production
 - [ ] A real age check (telebirr KYC or another), covering the accounts that only ticked 18+, before
   `PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` go on in production — ADR-018 Decision 8 (B17 D4: written down, not
   enforced; no code stops it, so it rests with whoever switches the flags, the migrator, ADR-009) — before real money
@@ -723,6 +740,21 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   - **Ran instead:** see B20c's §1 row.
   - **Conditions:** AC power, `make dev` stopped, alone, gate first and perf after, never side by side — B20c report
     §3, §5 — before the demo (assumed, as B21c's)
+- [ ] **B20d** (merged `de303dc`): `make gate` and `make perf AB=main` owed at the owner's word (27 Nov 2026).
+  - **Selection:** not counted (`make gate DRY=1` not run). Expected wide: `app/shared/config.py` is imported by
+    most modules and the rigs. Perf paths changed (`app/modules/bids`, `app/modules/registrations`,
+    `app/entrypoints/api.py`'s lifespan); no migration.
+  - **Gate command:** `make gate DIFF=de303dc^1..de303dc`, or the combined `make gate DIFF=c6e974d..de303dc` (which
+    also covers the rows from B21d's to B20c's).
+  - **Perf is required** (the bid and join paths, the HTTP stack, B13). Quote `test_bid_tx_p95_under_5ms_at_200_per_s`,
+    `test_bid_http_p95_reported` and `test_join_wallet_wait.py`. Each request adds one settings read and two
+    boolean checks per path (the pre-check and the spend site); no SQL, statement, lock or round trip
+    (`test_bid_round_trips.py` passed); the start-up line runs once. Expected neutral, not measured.
+    `test_bid_perf.py`'s `BidCommand` takes the default (allowed, D8). The B20b + B21g row's `make perf AB=788b43c`
+    on main after `de303dc` measures B20d too (a neutral result closes this row); otherwise `make perf AB=de303dc^1`.
+  - **Ran instead:** B20d's report §3.
+  - **Conditions:** AC power, `make dev` stopped, alone, gate first and perf after, never side by side — B20d report
+    §3, §5 — before the demo (assumed, as B20c's)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -886,15 +918,14 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `table_owners` reads "on <table>" in a string that isn't SQL (the old :128 kind) as SQL, so prose makes
   its file an owner; over-reach only — B13f report Follow-ups — the table rule's SQL reading
 
-### B20d
+### B20e (held with phase 2's top-ups)
 
-- [ ] The safer-play guard, **production only** (the owner, 25 Nov 2026): production refuses `PAID_BIDDING_ENABLED`
-  / `TOPUP_ENABLED` while safer play is off; staging keeps the paid flags on with demo money. It must hold a
-  property: in production (fail closed: a deployment not known to be dev, test or staging), a process whose setting
-  is off takes no entry fee, bid or top-up, whatever the flag rows say and whichever changed first; a check at
-  startup alone or at the flag switch alone doesn't hold it (B20d's plan picks the mechanism, its spec scope 2);
-  tests for both orders — B17 plan D4, ADR-021 Decision 4, B17a security-privacy, plan §5 conflict 13; B20c plan
-  D3 and D10, security-privacy MINOR 1 (left), MINOR 3–5 in the spec — B20d (`docs/tasks/B20d/spec.md`)
+- [ ] Optional hardening: the database as a second check of ADR-021 §4's property (a per-transaction
+  `set_config('drop.safer_play', …, true)` from the paid paths and a trigger refusing `BID_DEBIT` / `ENTRY_FEE_DEBIT`
+  in production unless it says on). It needs a migration on `ledger_entries` and new SQL in the drop-locked
+  transactions, so every perf test. It would also see a `deployment` row the migrator changes under running
+  processes (B20d plan §5 risk 2). Rejected for now — ADR-021's B20d amendment, B20d plan D1, §5 risks 1–2 — the
+  owner's call at B20e's plan gate, else before real money
 
 ### B21h
 
@@ -1270,3 +1301,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `drop.cancelled` row's own `at`. Since B21f the row also carries `cancelledAt`, the floored time. Read that
   instead, with older rows keeping `at`. This is a public, root-hashed rule and needs a contract note — B21f plan
   D3, report §8.2 — the owner's call (assumed: before the pilot)
+- [ ] When TDD §11.2's two-admin flag route is built (`PUT /admin/flags/{key}`; none exists, ADR-009's B18a
+  amendment): switching `PAID_BIDDING_ENABLED` or `TOPUP_ENABLED` on in production while the process's safer play is
+  off answers 409 `FLAG_OFF`, as a courtesy (B20d's guard holds without it) — B20d plan D3, §5 conflict 1 — the task
+  that builds the route

@@ -24,23 +24,22 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 29 Nov 2026, main `36af30a` (contract 0.13.23, migration head 0020; next 0021). M1 left: B16b (the sender
-ID). M2: B26b (V14). M3: B22b, B25 (V14); B23b, B23c. Before production with paid flags: B20d.
+Updated 29 Nov 2026, main `de303dc` (contract 0.13.23, migration head 0020; next 0021). M1 left: B16b (the sender
+ID). M2: B26b (V14). M3: B22b, B25 (V14); B23b, B23c. Before paid production: B20e (top-ups), P5, KYC.
 
 - **In flight:** none
-- **Next:** [B20d](B20d/spec.md) part 1 — the production guard on the paid join and the bid (M, ~2 h + gates; perf,
-  every perf test if 0021). L as written: its `scope` splits off the top-up half (B20e, held with phase 2).
-- **Then:** [B22b](B22b/spec.md) — Me, My drops, request 021 (L: split at its scope; perf); [B21h](B21h/spec.md) —
-  020 in full (auth now; the leave after the perf on main; the top-up after D1).
-- **Alongside, own session:** none. B20d may take 0021 and patch `/config`; B21h shares the join's file; B22b and
-  B21h change the contract; B16b waits on the sender ID.
-- **Your asks:** one quiet slot: `make gate DIFF=c6e974d..36af30a`, then `make perf AB=788b43c` (B20c's perf inside;
-  B21h's leave waits on it); B20d's split and plan; B21h's D1; rule 2, PRD wording; `endedAt`; join burst; KYC; `.env`.
-- **Owed before launch:** §3 — demo: gates B21d…B20c, perf B20b…B20c, full verify, rule 2/11, PRD, B27b's `make
-  dev`; staging: deploys, 0017, 0020, break count; paid production: B20d; pilot: B18 A/B, B21a knee, KYC; launch: B12.
+- **Next:** [B22b](B22b/spec.md) part 1 — `GET /me/drops` with request 021 (M, ~2 h + gates; assumed). L as
+  written: its `scope` splits off Me's other fields, the two inbox types and `AckTrue` (B22d, perf).
+- **Then:** [B21h](B21h/spec.md) — 020's auth half now (the leave after the perf on main, the top-up after D1);
+  B22d — Me's other fields, CLAIM_UPDATE / DEMO_CREDIT, `AckTrue` (perf: `registrations/schemas.py`).
+- **Alongside, own session:** none. B22b and B21h both bump the contract; B16b waits on the sender ID; B20e is
+  held with phase 2.
+- **Your asks:** one quiet slot: `make gate DIFF=c6e974d..de303dc`, then `make perf AB=788b43c` (B20c's and B20d's
+  perf inside; B21h's leave waits on it); B21h's D1; rule 2, PRD; `endedAt`; join burst; KYC; `.env`.
+- **Owed before launch:** §3 — demo: gates B21d…B20d, perf B20b…B20d, full verify, rule 2/11, PRD, B27b's `make dev`;
+  staging: deploys, 0017, 0020, break count; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12.
 - **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.23 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
-  0.13.22 the 503 at once, 0.13.23 the mocks, both told 29 Nov 2026); V5 → B21's deploy; V14 → B26b, B25; sender ID
-  → B16b; 022 → B23c.
+  0.13.22–0.13.23 told 29 Nov 2026); V5 → B21's deploy; V14 → B26b, B25; sender ID → B16b; 022 → B23c.
 
 ## Parked
 
@@ -54,6 +53,7 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
   (confirmed 25 Nov 2026). `TOPUP_ENABLED` stays OFF.
 - [B19](B19/spec.md) — superseded: split into B19a (merged d337806) and B19b, the owner, 27 Nov 2026.
 - [B20](B20/spec.md) — superseded: split into B20a (merged 87f2b41), B20b and B20c, the owner, 28 Nov 2026.
+- [B20e](B20e/spec.md) — deferred: held with phase 2's top-ups (`TOPUP_ENABLED` OFF), B20d plan D6, 29 Nov 2026.
 - [B21](B21/spec.md) — superseded: split into B21a (merged 4bf5bab), B21b and B21c, the owner, 28 Nov 2026.
 - [B22](B22/spec.md) — superseded: split into B22a (merged 6cd6c49), B22b and B22c, the owner, 29 Nov 2026.
 - [B23](B23/spec.md) — superseded: split into B23a (merged b35ab73) and B23b–B23e, the owner, 28 Nov 2026.
