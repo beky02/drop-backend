@@ -2,7 +2,8 @@
 
 Only the winner gets an answer: everyone else 403, decided by an unlocked read of the award before any lock
 or key is touched. Writes: rate limited per user (`claims`), consent-gated, then one transaction:
-Idempotency-Key lock → replay → the claim flow's locks (drop → award → claim) → the DB clock → change →
+Idempotency-Key lock, never waited for (`lock_key_nowait`, B21e: 503 at once while a same-key request runs) →
+replay → the claim flow's locks (drop → award → claim) → the DB clock → change →
 store the response → audit last. The response is the winner's own claim, with their own contact phone and
 recipient name (typed by a phone account: B23d). The stored copy leaves the name, the phone and the place out
 (the key tables are append-only and the 90-day purge can't reach them); a replay puts them back as they are
@@ -24,7 +25,7 @@ from app.modules.claims import service
 from app.modules.claims.schemas import ClaimIn
 from app.shared.config import settings_of
 from app.shared.db import engine_of, snapshot, tx
-from app.shared.idempotency import IdempotencyKey, lock_key, replay, request_hash, store
+from app.shared.idempotency import IdempotencyKey, lock_key_nowait, replay, request_hash, store
 from app.shared.json_body import JsonRoute
 from app.shared.ratelimit import enforce, limits_of
 from app.shared.schemas import DropIdPath
@@ -47,7 +48,7 @@ async def post_claim(
     req_hash = request_hash("POST", f"/awards/{drop_id}/claim", body.hashed())  # what was sent (B23d)
     async with tx(engine_of(request)) as conn:
         await service.winner_award(conn, user.user_id, drop_id)  # 403 before any lock (plan D5)
-        await lock_key(conn, user.user_id, key)
+        await lock_key_nowait(conn, user.user_id, key)
         stored = await replay(conn, user.user_id, key, req_hash)
         if stored is not None:
             return await _replayed(request, conn, user.user_id, drop_id, stored.body, stored.status_code)
@@ -65,7 +66,7 @@ async def post_callback(
     req_hash = request_hash("POST", f"/awards/{drop_id}/callback", None)
     async with tx(engine_of(request)) as conn:
         await service.winner_award(conn, user.user_id, drop_id)
-        await lock_key(conn, user.user_id, key)
+        await lock_key_nowait(conn, user.user_id, key)
         stored = await replay(conn, user.user_id, key, req_hash)
         if stored is not None:
             return await _replayed(request, conn, user.user_id, drop_id, stored.body, stored.status_code)

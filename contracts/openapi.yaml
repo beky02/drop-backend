@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.21
+  version: 0.13.22
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -72,8 +72,15 @@ info:
       **A repeat while the first request with its key is still running** answers 503 `INTERNAL` with `Retry-After`
       at once, without waiting: nothing was changed or stored by the repeat, and the first one goes on. Retry after
       the delay with the same key: you get the first one's stored response, or a fresh evaluation if it failed.
-      Bids differ: a same-key repeat gets the first one's decision (see that operation). Until B21e some routes
-      may make the repeat wait for the first one instead (the join already answers at once, 0.12.1).
+      Bids differ: a same-key repeat gets the first one's decision (see that operation). The join keeps its own
+      rule (another join of yours to that drop, same key or not, answers 503 at once, 0.12.1); a join whose key
+      another request of yours is still using (on another route, or a join to another drop) waits for it, about
+      2 s at most and before it touches the drop, then answers 422 `VALIDATION` (the key answers for that other
+      request) or, if that one still runs, 503 with `Retry-After`. The sign-in
+      (`POST /auth/otp/verify`) and the sign-up (`POST /auth/signup`) say what a repeat gets there. Every other
+      keyed route answers as above since 0.13.22 (its 503 says so), except two that, until B21h, may still make
+      the repeat wait for the first one: the leave (`DELETE /drops/{dropId}/registrations`) and the top-up create
+      (`POST /wallet/topups`).
     - Consent gate: until the current rules version is accepted (`POST /me/consent`), every authenticated
       state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
       `CONSENT_REQUIRED`. Reads still work. Withdrawing something is never gated: `PUT /awards/{dropId}/photo-consent
@@ -179,7 +186,7 @@ servers:
 security:
   - bearer: []
 x-pending:
-  - { task: B21e, change: "a repeat while its key's first request runs answers 503 at once on every keyed route" }
+  - { task: B21h, change: "a repeat while its key's first request runs answers 503 at once on the leave and the top-up too" }
   - { task: B22b, change: "a preferences patch that only turns notices and the mask off works without the current consent" }
 tags:
   - name: config
@@ -787,7 +794,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /me/consent:
     post:
@@ -820,6 +827,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /me/preferences:
     patch:
@@ -850,6 +858,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /me/limits:
     put:
@@ -897,6 +906,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /me/break:
     post:
@@ -946,6 +956,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /me/drops:
     get:
@@ -1068,6 +1079,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /drops:
     get:
@@ -1762,7 +1774,7 @@ paths:
         "503":
           description: >-
             INTERNAL (briefly busy, or the database couldn't be reached for a moment, or a request with this
-            Idempotency-Key is still in progress: B21e, D1). This answer moved no money and holds no payload. An order may already be recorded for the key, and then holds its room as Cap
+            Idempotency-Key is still in progress: B21h, D1). This answer moved no money and holds no payload. An order may already be recorded for the key, and then holds its room as Cap
             says. Retry after `Retry-After` with the same Idempotency-Key: that order is continued.
           headers:
             Retry-After: { $ref: "#/components/headers/RetryAfter" }
@@ -1903,7 +1915,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /awards/{dropId}/callback:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
@@ -1941,7 +1953,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /awards/{dropId}/photo-consent:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
@@ -1986,6 +1998,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /winners:
     get:
@@ -2156,7 +2169,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /live/ticket:
     post:
@@ -2417,6 +2430,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
     get:
       tags: [admin]
       summary: All drops with ops fields
@@ -2543,7 +2557,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /admin/drops/{dropId}/postpone:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
@@ -2619,7 +2633,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /admin/claims:
     get:
@@ -2709,7 +2723,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /admin/claims/{dropId}:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
@@ -2805,7 +2819,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /admin/reports/drops/{dropId}:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
@@ -3084,7 +3098,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /admin/users/{userId}/sessions/revoke:
     parameters:
@@ -3129,7 +3143,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
 components:
   securitySchemes:
@@ -3241,6 +3255,18 @@ components:
         INTERNAL: the server is briefly busy (e.g. a lock wait timed out, or the database couldn't be reached for
         a moment). Nothing was changed; retry after `Retry-After` (with the same Idempotency-Key where the route
         takes one).
+      headers:
+        Retry-After: { $ref: "#/components/headers/RetryAfter" }
+      content:
+        application/problem+json:
+          schema: { $ref: "#/components/schemas/Problem" }
+    KeyBusy:
+      description: >-
+        INTERNAL: the server is briefly busy (e.g. a lock wait timed out, or the database couldn't be reached for
+        a moment), or a request with this Idempotency-Key is still in progress (answered at once, without waiting
+        for it; 0.13.22). Nothing was changed or stored by this request, and it doesn't mean the one in progress
+        failed: keep the key, and retry after `Retry-After` with it. You get the stored response of the request
+        that held the key, or a fresh evaluation (if it failed, or the server was only busy).
       headers:
         Retry-After: { $ref: "#/components/headers/RetryAfter" }
       content:

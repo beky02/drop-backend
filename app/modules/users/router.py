@@ -3,17 +3,18 @@ B16e: `PATCH /me/handle` (the rename, `rename.py`); B22a: `GET /me/notifications
 `POST /me/notifications/read` (the inbox, `notifications.interface`) and `Me.unreadNotifications`.
 
 `/me` and `/me/consent` need a session but not consent (the consent screen calls them). Preferences are a
-write, so they are consent-gated (plan D3). Writes lock the `users` row, replay a stored response for a
-repeated Idempotency-Key, store the new one, and write audit last. Writes are rate limited per user (one
-`/me/*` bucket, B06) before any transaction.
+write, so they are consent-gated (plan D3). Writes take the Idempotency-Key's lock without waiting
+(`lock_key_nowait`, B21e: held by a same-key request still running → 503 at once), lock the `users` row,
+replay a stored response for a repeated key, store the new one, and write audit last. Writes are rate limited
+per user (one `/me/*` bucket, B06) before any transaction.
 
 The handle routes take a sign-up token or a session (`auth.interface.handle_caller`, which also rate limits
 them) and only read: the O13 rule (`core.handles.handle_reason`) first, then whether another account holds the
 handle ignoring case (the caller's own handle counts only spelled exactly so). Nothing is held.
 
 The inbox (B22a plan D10): the list needs a session (a read, like `/me`), in one REPEATABLE READ snapshot;
-the read marks need consent (a write), the `/me/*` write limit, then `lock_key` → replay → mark → store the
-204 (no row is locked before the key, and no audit: no money, no consent).
+the read marks need consent (a write), the `/me/*` write limit, then `lock_key_nowait` → replay → mark → store
+the 204 (no row is locked before the key, and no audit: no money, no consent).
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ from app.modules.users.schemas import (
 from app.shared.config import settings_of
 from app.shared.db import db_now_ms, engine_of, snapshot, tx
 from app.shared.errors import ErrorCode, ProblemError
-from app.shared.idempotency import IdempotencyKey, lock_key, replay, request_hash, store
+from app.shared.idempotency import IdempotencyKey, lock_key_nowait, replay, request_hash, store
 from app.shared.json_body import JsonRoute
 from app.shared.ratelimit import enforce, limits_of
 
@@ -83,6 +84,7 @@ async def post_consent(
     await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
     req_hash = request_hash("POST", "/me/consent", body.model_dump(mode="json", by_alias=True))
     async with tx(engine_of(request)) as conn:
+        await lock_key_nowait(conn, user.user_id, key)  # B21e: the key first, before the user's row
         current = await service.lock_user(conn, user.user_id)
         stored = await replay(conn, user.user_id, key, req_hash)
         if stored is not None:
@@ -113,6 +115,7 @@ async def patch_preferences(
         "PATCH", "/me/preferences", body.model_dump(mode="json", by_alias=True, exclude_unset=True)
     )
     async with tx(engine_of(request)) as conn:
+        await lock_key_nowait(conn, user.user_id, key)  # B21e: the key first, before the user's row
         current = await service.lock_user(conn, user.user_id)
         stored = await replay(conn, user.user_id, key, req_hash)
         if stored is not None:
@@ -145,7 +148,7 @@ async def patch_handle(
     await enforce(request, limits_of(request).me_writes, str(user.user_id))  # B06: before any tx
     req_hash = request_hash("PATCH", "/me/handle", body.model_dump(mode="json", by_alias=True))
     async with tx(engine_of(request)) as conn:
-        await lock_key(conn, user.user_id, key)  # before any row lock (as the join)
+        await lock_key_nowait(conn, user.user_id, key)  # before any row lock (as the join)
         stored = await replay(conn, user.user_id, key, req_hash)
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)
@@ -193,7 +196,7 @@ async def post_notifications_read(
         sent["ids"] = sorted(sent["ids"])
     req_hash = request_hash("POST", "/me/notifications/read", sent)
     async with tx(engine_of(request)) as conn:
-        await lock_key(conn, user.user_id, key)  # before any row lock (as the rename)
+        await lock_key_nowait(conn, user.user_id, key)  # before any row lock (as the rename)
         stored = await replay(conn, user.user_id, key, req_hash)
         if stored is not None:
             return Response(status_code=stored.status_code)

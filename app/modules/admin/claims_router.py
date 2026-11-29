@@ -2,9 +2,10 @@
 delivery, delivered, forfeited). B10, TDD §7.1 v1.1, plan D4.
 
 Roles (criterion 4: contact phones are for OPS and SUPPORT only): the queue and attempts OPS and SUPPORT;
-`PATCH` OPS only. Every other role → 403. Writes: Idempotency-Key in the admin scope (`lock_key`, replay,
-store), the claim flow's locks (drop → award → claim), and the audit row last. The stored response leaves the
-name, the phone and the place out; a replay reads them now (B10 security review H1).
+`PATCH` OPS only. Every other role → 403. Writes: Idempotency-Key in the admin scope (`lock_key_nowait`: 503
+at once while a same-key request runs, B21e; replay, store), the claim flow's locks (drop → award → claim),
+and the audit row last. The stored response leaves the name, the phone and the place out; a replay reads them
+now (B10 security review H1).
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ from app.modules.claims.interface import (
 )
 from app.shared.config import settings_of
 from app.shared.db import db_now_ms, engine_of, snapshot, tx
-from app.shared.idempotency import IdempotencyKey, lock_key, replay, request_hash, store
+from app.shared.idempotency import IdempotencyKey, lock_key_nowait, replay, request_hash, store
 from app.shared.json_body import JsonRoute
 from app.shared.logging import get_logger
 from app.shared.schemas import DropIdPath
@@ -65,7 +66,7 @@ async def post_attempt(
     )
     push = settings_of(request).push_mode != "none"
     async with tx(engine_of(request)) as conn:
-        await lock_key(conn, admin.admin_id, key, scope="admin")
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
             again = with_personal(stored.body, await current_view(conn, drop_id))
@@ -82,7 +83,7 @@ async def patch_claim(
 ) -> JSONResponse:
     req_hash = request_hash("PATCH", f"/admin/claims/{drop_id}", body.model_dump(mode="json", by_alias=True))
     async with tx(engine_of(request)) as conn:
-        await lock_key(conn, admin.admin_id, key, scope="admin")
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
             again = with_personal(stored.body, await current_view(conn, drop_id))
