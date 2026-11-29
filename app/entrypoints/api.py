@@ -461,6 +461,11 @@ def create_app(
                 )
             # B12 (ADR-017): the surface this process serves, readable in its log (a first line in every log)
             get_logger(__name__).info("api_started", surface=settings.api_surface, version=app.version)
+            if not settings.paid_play_allowed:  # B20d (ADR-021 §4): said at deploy, not at the first refusal
+                get_logger(__name__).warning(
+                    "paid_play_refused",
+                    reason="production with SAFER_PLAY_ENABLED off: paid joins and bids answer 409 FLAG_OFF",
+                )
             yield
         finally:
             stop.set()

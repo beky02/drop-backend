@@ -3,7 +3,11 @@
 **Pre-checks, no transaction and no lock** (the router has already authenticated, consent-gated and rate
 limited the request):
 1. the 5 s flag cache: `PAID_BIDDING_ENABLED` → `FLAG_OFF`, for every bid (B18a, paid bids only, O36:
-   `useFreeToken` is ignored);
+   `useFreeToken` is ignored); then (B20d, ADR-021 §4) the production guard, `BidCommand.paid_play_allowed`
+   (`Settings.paid_play_allowed`, passed by the router on each request): False (production, fail closed, with
+   safer play off) → `FLAG_OFF` too, recorded under the key as the flag's is (a key's stored decision
+   replays), whatever the flag row says, and logged `paid_play.guard_refused` (route, drop id: nothing
+   personal);
 2. the per-process final-status cache: a drop this process saw CLOSED (or later) → `NOT_LIVE` (plan D9);
 3. the bidder's handle and phone mask (`users.bid_identity`; a handle never changes while its user is in a
    LIVE or PAUSED drop, B16e), so that read doesn't sit in the locked transaction.
@@ -170,6 +174,10 @@ class BidCommand:
     # B20c (ADR-021 §3): the SAFER_PLAY_ENABLED setting. False: no ON_BREAK and no LIMIT_REACHED_* (spend
     # still counted; EXCLUDED still answers). True by default, the protective side: the router passes it
     safer_play: bool = True
+    # B20d (ADR-021 §4): `Settings.paid_play_allowed`. False (production with safer play off): every bid
+    # answers FLAG_OFF. True by default for the tests that build commands; every BidCommand in `app/` passes
+    # it (a structural test, plan D8)
+    paid_play_allowed: bool = True
 
 
 class _Rejected(Exception):  # noqa: N818 - control flow inside this module, never raised out of it
@@ -468,10 +476,14 @@ async def place_bid(
     nothing stored. No default either, for the same reason; None (no ceiling) for tests that call the service
     directly."""
     # pre-checks: no transaction, no lock
-    # first, as the contract orders FLAG_OFF; paid bidding for every bid (B18a: `useFreeToken` is ignored)
-    if not await is_enabled_cached(engine, FlagKey.PAID_BIDDING_ENABLED):
+    # first, as the contract orders FLAG_OFF; paid bidding for every bid (B18a: `useFreeToken` is ignored),
+    # and (B20d) none where paid play isn't allowed, whatever the flag says
+    flag_on = await is_enabled_cached(engine, FlagKey.PAID_BIDDING_ENABLED)
+    if not flag_on or not cmd.paid_play_allowed:
         async with engine.connect() as conn:  # a missing/DRAFT drop: 404, never recorded (security review M2)
             await peek_registration(conn, cmd.drop_id)
+        if flag_on:  # the guard, not the flag: the flag is on while safer play is off (the misconfiguration)
+            log.warning("paid_play.guard_refused", route="bid", drop_id=str(cmd.drop_id))
         return await _record_rejection(
             engine, cmd, _problem(ErrorCode.FLAG_OFF), received_at=None, decided_at=None, ceiling=ceiling
         )

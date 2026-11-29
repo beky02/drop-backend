@@ -67,3 +67,33 @@ on.
   patch in B20): the owner chose to write the consequence down instead (6).
 - **The guard written into `/config`:** it is the server's rule, not something the app shows (B17's contract
   review).
+
+## Amendment: the guard's mechanism (29 Nov 2026, B20d) · built for the join and the bid; top-ups are B20e
+Decision 4 left the mechanism to the plan. B20d's plan (D1, the owner's standing approval of 27 Nov 2026) puts it in
+the process:
+
+- **`Settings.paid_play_allowed`**: `SAFER_PLAY_ENABLED`, or a deployment known to be dev, test or staging
+  (`DROP_ENV`). Anything else is production (fail closed, as 0001's `TEST_CREDIT` guard). Start-up already refuses a
+  `deployment` row that disagrees with `DROP_ENV`, or a missing one (`assert_deployment_env`, all four processes), so
+  a running process's deployment is its database's.
+- **Checked on every request**: the join's and the bid's routers pass it, and while it is false a paid join (entry
+  fee > 0: at the unlocked pre-check, next to the paid flag's, and again on the locked row's fee) and every bid (at
+  the flag pre-check) answer 409 `FLAG_OFF`. It reads neither the flag rows nor their cache, so it holds in both
+  orders: a flag switched on later by the migrator, and a restart with the setting off while the flags are on. A
+  free-entry join goes through.
+- **Replays**: a join's stored answer and `ALREADY_JOINED` still answer (they move nothing); a bid's refusal is
+  recorded under its key as a flag-off bid's is, and a key's stored decision stays final.
+- **Not in `/config`** (Decision 1 and Rejected): `flags.paidBidding` still reports the row; a write it refuses
+  answers `FLAG_OFF` whatever `/config` says, as the contract already states. No contract change.
+- **Ops**: a production API process with the setting off logs `paid_play_refused` at start; each refusal with the
+  paid flag on logs `paid_play.guard_refused` (route, drop id); `docs/runbooks/paid-flags.md` says the order.
+- **No paid path can skip it in `app/`**: a structural test pins the readers of `PAID_BIDDING_ENABLED` and the
+  callers of `wallet.spend` to the join and the bid, and checks that every caller passes the guard.
+- **Rejected for now**, kept as the hardening a later task may take: the database as well (a per-transaction
+  `set_config('drop.safer_play', …, true)` from the paid paths and a trigger refusing `BID_DEBIT` / `ENTRY_FEE_DEBIT`
+  in production unless it says on). The value would be the process's own claim, so it adds a second reader of the
+  same fact; it would need a migration on `ledger_entries` and new SQL in the drop-locked transactions, for a state
+  production can't reach today. It would also see a `deployment` row changed by the migrator under running
+  processes, which this guard sees only at their restart.
+- **Top-ups (B20e)**: a new order, a replayed sheet and a paid webhook (credited or parked, never refused, ADR-016)
+  are B20e's, held with phase 2; `TOPUP_ENABLED` doesn't go on in production before it.

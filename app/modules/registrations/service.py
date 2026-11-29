@@ -21,8 +21,10 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
    isn't seen (both orders are valid; a share lock here would bring share lockers back onto live drops);
 1c. the unlocked pre-check (`drops.peek_registration`, the DB clock in the same statement): a paid entry while
    `PAID_BIDDING_ENABLED` is off → 409 `FLAG_OFF` (first: the ADR-009 trigger stays the backstop for a flag
-   switched after this read), then a closed window → `JOIN_CLOSED`, both without touching the drop lock, so a
-   burst of joins that are sure to fail (at 0:00, while paused) never queues on the drop row;
+   switched after this read), then (B20d) a paid entry where paid play isn't allowed (production with safer
+   play off, `paid_play_allowed`) → 409 `FLAG_OFF`, then a closed window → `JOIN_CLOSED`, all without touching
+   the drop lock, so a burst of joins that are sure to fail (at 0:00, while paused) never queues on the drop
+   row;
 1d. (B20b) the account's entry-fee tick, unlocked (`users.entry_fee_acknowledged`), still before the drop
    lock: a set tick never changes (0018's guard), so "ticked" is final; "not yet" can be stale by a concurrent
    join of the same user to another drop that ticks it, and this join then asks for it once more. Not ticked
@@ -35,7 +37,8 @@ the start until the engine starts the drop), LIVE before `deadline_at`; closed w
    (`core.schedule.join_exclusive`, B20a D1). A new `FOR SHARE` is granted ahead of a waiting `FOR UPDATE`, so
    share-locking live joins could keep the bids, the close and the start waiting for as long as they kept
    coming; `FOR UPDATE` requests queue in turn, and a live join decides against the deadline the close and the
-   bids decide against;
+   bids decide against. (B20d) The locked row's fee decides the guard: paid, where paid play isn't allowed →
+   `FLAG_OFF` (the peek's fee can't let it through);
 3. the decision time, read **after** the lock (ADR-002): exclusive, or a share lock that found the drop LIVE
    (it peeked before the start and the start committed meanwhile), `core.clock.bid_now` (B15: the later of the
    clock and the drop's last bid, or `started_at`) in one statement that also takes the user's row
@@ -72,6 +75,15 @@ record.
 the router. Off: neither play gate (1d, 5) answers `ON_BREAK` (`EXCLUDED` still answers) and the entry fee is
 counted in `spend_counters` but never `LIMIT_REACHED_*`. The default is True (everything checked), for
 callers that don't pass it.
+
+**The production guard** (B20d, ADR-021 §4): `join(…, paid_play_allowed=)` is `Settings.paid_play_allowed`,
+passed by the router on each request: False (production, fail closed, with safer play off) → a paid entry
+answers 409 `FLAG_OFF` at 1c and again on the locked fee (2), after the key's replay and `ALREADY_JOINED` (a
+stored answer moves nothing), with nothing written; a free entry goes through. It reads neither the flag row
+nor its cache, so it holds whichever changed first (a flag switched on later, or a restart with the setting
+off). A refusal with the paid flag on (the misconfiguration) logs `paid_play.guard_refused` (route, drop id:
+nothing personal). The default is True (allowed) for the tests that call the service; every caller in `app/`
+passes it (a structural test, plan D8).
 """
 
 from __future__ import annotations
@@ -118,6 +130,9 @@ JOIN_IN_PROGRESS: Final = "another join to this drop is in progress, retry short
 REFUNDED: Final = "REFUNDED"
 # B20b: the 409 until the account has acknowledged once (ADR-019 §2, ADR-003's amendment)
 ACK_REQUIRED: Final = "acknowledge once that entry fees aren't refunded ({acknowledgeNonRefundable: true})"
+# The 409 detail of a paid entry while paid bidding is off, and (B20d, ADR-021 §4) while the guard refuses it:
+# the same words, as the guard isn't something the app shows (ADR-021 §1)
+PAID_ENTRY_OFF: Final = "paid entry is switched off"
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,17 +203,26 @@ async def join(
     acknowledge: bool = False,
     may_retry: RetryGate | None,
     safer_play: bool = True,
+    paid_play_allowed: bool = True,
 ) -> StoredResponse:
     """Join the drop: at most 3 tries, each its own transaction (module docstring). `acknowledge` (B20b):
     the join carries `{acknowledgeNonRefundable: true}`. `may_retry` (B09l's rule for bids): asked after a
     busy try, before the pause, outside any transaction; False → the busy 503 at once. It has no default, so a
     new caller can't leave the count out by accident; None retries uncounted (tests). `safer_play` (B20c): the
-    setting; False checks no break or limit (module docstring)."""
+    setting; False checks no break or limit (module docstring). `paid_play_allowed` (B20d): False → a paid
+    entry answers 409 `FLAG_OFF` (module docstring)."""
     for pause_ms in (*JOIN_RETRY_PAUSES_MS, None):
         try:
             async with tx(engine) as conn:
                 return await _join_once(
-                    conn, user_id, drop_id, key, req_hash, acknowledge=acknowledge, safer_play=safer_play
+                    conn,
+                    user_id,
+                    drop_id,
+                    key,
+                    req_hash,
+                    acknowledge=acknowledge,
+                    safer_play=safer_play,
+                    paid_play_allowed=paid_play_allowed,
                 )
         except _Busy:
             if pause_ms is None or (may_retry is not None and not await may_retry()):
@@ -216,6 +240,7 @@ async def _join_once(
     *,
     acknowledge: bool,
     safer_play: bool,
+    paid_play_allowed: bool,
 ) -> StoredResponse:
     if not await repo.try_lock_join(conn, drop_id, user_id):  # B09l: one join of a user to a drop at a time
         raise ProblemError(ErrorCode.INTERNAL, 503, JOIN_IN_PROGRESS, retry_after=1)
@@ -228,7 +253,9 @@ async def _join_once(
         return await _already_joined(conn, user_id, drop_id, existing, key, req_hash)
     peek = await peek_registration(conn, drop_id)  # no lock
     if peek.entry_fee_santim > 0 and not await is_enabled(conn, FlagKey.PAID_BIDDING_ENABLED):
-        raise ProblemError(ErrorCode.FLAG_OFF, 409, "paid entry is switched off")
+        raise ProblemError(ErrorCode.FLAG_OFF, 409, PAID_ENTRY_OFF)
+    if peek.entry_fee_santim > 0 and not paid_play_allowed:  # B20d: production with safer play off
+        raise _guard_refused(drop_id)
     if not _is_open(peek.status, peek.registration_opens_at, peek.deadline_at, peek.now):
         raise _closed(peek.status, peek.registration_opens_at, peek.now)
     ticked = await entry_fee_acknowledged(conn, user_id)  # B20b: unlocked, before the drop lock (1d)
@@ -238,6 +265,8 @@ async def _join_once(
         raise ProblemError(ErrorCode.ENTRY_FEE_ACK_REQUIRED, 409, ACK_REQUIRED)
     exclusive = join_exclusive(peek.status, to_ms(peek.start_at), to_ms(peek.now))
     drop = await lock_for_registration(conn, drop_id, exclusive=exclusive)
+    if drop.entry_fee_santim > 0 and not paid_play_allowed:  # B20d: the locked fee decides
+        raise _guard_refused(drop_id)
     # A join that peeked before the start time and got its share lock after the start committed holds a LIVE
     # drop: it follows the live rules too (never wait while it holds it), its share lock still conflicting
     # with every bid's and the close's `FOR UPDATE` (concurrency-clock review MINOR 1)
@@ -265,6 +294,14 @@ async def _join_once(
     body = _join_result(drop_id, fee, balance, registered_at)
     await store(conn, user_id, key, req_hash, 201, body)
     return StoredResponse(201, body)
+
+
+def _guard_refused(drop_id: uuid.UUID) -> ProblemError:
+    """B20d: the guard's 409 and its line for ops (route and drop id only). At the peek the paid flag's own
+    refusal comes first, so there the line means the flag is on while safer play is off: the
+    misconfiguration."""
+    log.warning("paid_play.guard_refused", route="join", drop_id=str(drop_id))
+    return ProblemError(ErrorCode.FLAG_OFF, 409, PAID_ENTRY_OFF)
 
 
 async def _record_tick(conn: AsyncConnection, user_id: uuid.UUID, at: datetime) -> None:

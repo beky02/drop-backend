@@ -109,14 +109,14 @@ The spec's criteria, its top-up parts moved to B20e.
 | # | Criterion | Test(s) |
 |---|---|---|
 | C1 | Production, safer play off: a paid join and a bid answer 409 `FLAG_OFF` and leave no registration, ledger row, counter, bid, stored join key or outbox event (the bid's REJECTED attempt as for a flag-off bid), **in both orders** | `tests/integration/test_paid_play_guard.py::test_off_from_the_start_then_the_flag_switched_on`, `::test_flags_on_then_a_restart_with_safer_play_off` |
-| C2 | Production, safer play on: unchanged (a paid join and a bid go through) | `::test_flags_on_then_a_restart_with_safer_play_off` (its first process), `::test_production_with_safer_play_on_takes_paid_play` |
-| C3 | Staging and dev, safer play off, paid flags on: paid joins and bids work (the demo) | `::test_demo_deployments_take_paid_play_while_off[dev, staging]`; `tests/integration/test_safer_play_off.py` (test env, unchanged) |
-| C4 | Unknown or unset counts as production; a process whose `DROP_ENV` disagrees with the row doesn't run | unit `tests/unit/test_b20d_paid_play_guard.py::test_production_fails_closed`, `::test_settings_property`; `::test_startup_refuses_a_missing_or_disagreeing_deployment[missing, production]` (integration); `tests/integration/test_api_startup.py::test_refuses_db_of_another_env` (existing) |
+| C2 | Production, safer play on: unchanged (a paid join and a bid go through) | `::test_flags_on_then_a_restart_with_safer_play_off` (its first process), `::test_paid_play_goes_through[production-on]` |
+| C3 | Staging and dev, safer play off, paid flags on: paid joins and bids work (the demo) | `::test_paid_play_goes_through[dev-off, staging-off]`; `tests/integration/test_safer_play_off.py` (test env, unchanged) |
+| C4 | Unknown or unset counts as production; a process whose `DROP_ENV` disagrees with the row doesn't run | unit `tests/unit/test_b20d_paid_play_guard.py::test_production_fails_closed`, `::test_settings_property`, `::test_not_production_is_0001s_list`; `::test_startup_refuses_a_missing_or_disagreeing_deployment[missing, production]` (integration); `tests/integration/test_api_startup.py::test_refuses_db_of_another_env` (existing) |
 | C5 | A free-entry join goes through in production while off | `::test_free_entry_join_goes_through` |
 | C6 | Replays (D4): a join's stored 201 replays and `ALREADY_JOINED` answers; a bid's stored 201 and stored `FLAG_OFF` replay | `::test_flags_on_then_a_restart_with_safer_play_off`, `::test_a_refused_bid_key_keeps_its_answer` |
 | C7 | The join's locked fee decides (a peek that says free can't let a paid entry through) | `::test_the_locked_fee_decides` |
 | C8 | App code can't skip the guard (D8) | unit `::test_every_paid_call_in_app_passes_the_guard`, `::test_paid_readers_are_pinned` |
-| C9 | Ops (D5): the start-up warning and the refusal line, with no personal data | `::test_refusal_logs_route_and_drop_only`, `::test_startup_warns_when_paid_play_is_refused` |
+| C9 | Ops (D5): the start-up warning and the refusal line, with no personal data | `::test_refusal_logs_route_and_drop_only[flag_on, flag_off]`; unit `tests/unit/test_api_surface.py::test_a_process_warns_at_start_when_it_takes_no_paid_play` |
 | C10 | Docs: ADR-021 amendment, TDD §11.2, runbook, READMEs; B20e's spec | the documents (report) |
 | — | `make gate` and `make perf AB=main` | **owed** at the owner's word (report §5, §7) |
 

@@ -25,6 +25,18 @@ from app.core.otp import max_web_host_length
 from app.core.schedule import validate_phase_kinds, validate_phases
 
 Env = Literal["dev", "test", "staging", "production"]
+# The deployments known not to be production (0001's `TEST_CREDIT` guard lists the same three). Anything else
+# is production: demo money and the paid-play guard fail closed (ADR-018 Decision 7, ADR-021 §4).
+NOT_PRODUCTION: Final = ("dev", "test", "staging")
+
+
+def paid_play_allowed(drop_env: str, *, safer_play_enabled: bool) -> bool:
+    """B20d (ADR-021 §4): whether a process may take paid play (an entry fee, a bid). Production takes none
+    while safer play is off, whatever the flag rows say; "production" is any deployment not known to be dev,
+    test or staging (fail closed). The paid flags still decide everywhere (ADR-009): this only takes play
+    away."""
+    return safer_play_enabled or drop_env in NOT_PRODUCTION
+
 
 DEV_RATE_LIMIT_KEY: Final = "dev-only-rate-limit-key"
 DEV_AUTH_HASH_SECRET: Final = "dev-only-auth-hash-secret"  # noqa: S105 - dev only; refused when deployed
@@ -185,7 +197,9 @@ class Settings(BaseSettings):
     # G2: safer play (limits, breaks, self-exclusion, the reality check), off in phase 1 (O20, ADR-021). Its
     # polarity: OFF turns protections off (ADR-021 §2). GET /config reports it (`flags.saferPlay`). B20c:
     # while off, join and bid check no limit or break (spend still counted, EXCLUDED kept) and PUT /me/limits
-    # and POST /me/break answer 409 FLAG_OFF. B20d: the production guard.
+    # and POST /me/break answer 409 FLAG_OFF. B20d: production (fail closed) takes no paid join or bid while
+    # it is off (`paid_play_allowed`; the routers pass it on each request, so it holds whichever changed
+    # first).
     safer_play_enabled: bool = False
     # G5: the exact origins a browser may call this process from (CORS), comma-separated, e.g.
     # "https://app.drop.et". Empty (the default): no CORS headers at all. No wildcard and no credentials
@@ -617,7 +631,14 @@ class Settings(BaseSettings):
         """ADR-018 Decision 7: demo money (`TEST_CREDIT`) is allowed in dev, test and staging, as 0001's guard
         allows it (`GET /config` `money.demo`). Production never: sign-up credits nothing there and an admin
         credit is 409 FLAG_OFF, decided here before any insert reaches the guard."""
-        return self.drop_env in ("dev", "test", "staging")
+        return self.drop_env in NOT_PRODUCTION
+
+    @property
+    def paid_play_allowed(self) -> bool:
+        """B20d (ADR-021 §4): `paid_play_allowed` for this process. False (production with safer play off): a
+        paid join and every bid answer 409 FLAG_OFF. Start-up refuses a `deployment` row that disagrees with
+        DROP_ENV (`assert_deployment_env`), so a running process's `drop_env` is its database's."""
+        return paid_play_allowed(self.drop_env, safer_play_enabled=self.safer_play_enabled)
 
     @property
     def signup_credit_santim(self) -> int:

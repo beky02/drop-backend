@@ -27,8 +27,13 @@ the try back: no registration, ledger entry, counters, outbox event or stored ke
    that read: a leave or a cancel's refund committing meanwhile isn't seen, and a replay returns that 200 (both
    orders are valid and no money moves; a share lock here would bring share lockers back onto live drops).
 3. Unlocked pre-check (`drops.peek_registration`): a paid entry with `PAID_BIDDING_ENABLED` OFF → `FLAG_OFF`
-   (the ADR-009 trigger is the backstop for a flag switched after it), then closed → `JOIN_CLOSED`, both without
-   the drop lock, so joins sure to fail (past 0:00, paused) never queue on the drop row.
+   (the ADR-009 trigger is the backstop for a flag switched after it), then (B20d) a paid entry where paid play
+   isn't allowed → `FLAG_OFF`, then closed → `JOIN_CLOSED`, all without the drop lock, so joins sure to fail (past
+   0:00, paused) never queue on the drop row. **The production guard** (B20d, ADR-021 §4): `join(…,
+   paid_play_allowed=)` is `Settings.paid_play_allowed`, passed by the router on each request; False (production,
+   fail closed, with safer play off) refuses a paid entry here and again on the locked row's fee (step 4), after the
+   key's replay and `ALREADY_JOINED`, writing nothing, and logs `paid_play.guard_refused` (route, drop id). A free
+   entry goes through.
 4. `drops.lock_for_registration`: **`FOR SHARE` before the start time, `FOR UPDATE` from it**
    (`core.schedule.join_exclusive`, B20a D1: a new `FOR SHARE` is granted ahead of a waiting `FOR UPDATE`, so
    share-locking live joins could starve the bids, the close and the start; `FOR UPDATE` requests queue in turn).

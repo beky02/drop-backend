@@ -126,6 +126,34 @@ def test_a_process_logs_the_surface_it_serves(telebirr_keys: KeySet, surface: st
     assert app.version == CONTRACT_VERSION  # held to the contract (test_contract_valid checks the same)
 
 
+@pytest.mark.parametrize(
+    ("env", "safer_play", "warned"),
+    [
+        ("production", False, True),
+        ("production", True, False),
+        ("staging", False, False),
+        ("test", False, False),
+    ],
+)
+def test_a_process_warns_at_start_when_it_takes_no_paid_play(
+    telebirr_keys: KeySet, env: Env, safer_play: bool, warned: bool
+) -> None:
+    """B20d (plan D5, ADR-021 §4): a production process with safer play off says at start that paid joins and
+    bids answer 409 FLAG_OFF, before the first refusal does, with nothing personal in the line. The deployed
+    settings are copies: a validated production `Settings` needs production keys and services."""
+    settings = _settings(telebirr_keys, api_surface="public").model_copy(
+        update={"drop_env": env, "safer_play_enabled": safer_play}
+    )
+    app = create_app(settings, resources=_resources(telebirr_keys))
+    with structlog.testing.capture_logs() as logs, TestClient(app):  # the app set logging up: capture now
+        pass
+    refused = [line for line in logs if line["event"] == "paid_play_refused"]
+    assert len(refused) == int(warned)
+    if warned:
+        assert refused[0]["log_level"] == "warning" and set(refused[0]) == {"event", "log_level", "reason"}
+        assert "FLAG_OFF" in refused[0]["reason"]
+
+
 def test_the_api_drops_uvicorns_websocket_request_lines(telebirr_keys: KeySet) -> None:
     """B12 security re-review L3: a refused WebSocket makes uvicorn log `<ip> - "WebSocket <path?query>"` on
     `uvicorn.error`, a ticket included; the API drops those lines as the gateway does."""
