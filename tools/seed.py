@@ -135,9 +135,10 @@ async def _drop(
     await conn.execute(
         text(
             "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, "
-            "phases, min_registrations, entry_fee_santim, started_at, deadline_at, genesis_hash) "
+            "phases, min_registrations, entry_fee_santim, started_at, deadline_at, genesis_hash, "
+            "time_floor_at) "  # B21f: a started drop's floor at its start, as the engine's start sets it
             "VALUES (:id, :p, :s, :opens, :start, :ladder, CAST(:phases AS jsonb), 2, :fee, :started, "
-            ":deadline, :genesis)"
+            ":deadline, :genesis, :started)"
         ),
         {
             "id": did,
@@ -260,10 +261,17 @@ async def _bids(
         await conn.execute(
             text(
                 "UPDATE drops SET last_seq = :seq, leader_user_id = :u, deadline_at = :dl, "
-                "last_bid_hash = :h, "
+                "last_bid_hash = :h, time_floor_at = :at, "  # B21f: the floor at the bid, as a bid sets it
                 "version = version + 1 WHERE id = :d"
             ),
-            {"seq": seq, "u": user_id, "dl": from_ms(deadline_ms), "h": bytes.fromhex(digest), "d": drop_id},
+            {
+                "seq": seq,
+                "u": user_id,
+                "dl": from_ms(deadline_ms),
+                "h": bytes.fromhex(digest),
+                "at": accepted,
+                "d": drop_id,
+            },
         )
         used[user_id] = bids_used + 1
         prev_hex, last_bid, last_user = digest, bid_id, user_id
