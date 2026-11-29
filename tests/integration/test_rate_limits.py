@@ -179,6 +179,28 @@ async def test_me_writes_over_limit(make_rig: Rig, route: str) -> None:
         await _over(rig, lambda: _me_write(rig, a, other), lambda: _me_write(rig, a, route))
 
 
+async def _opt_out(rig: ApiRig, bidder: Bidder) -> httpx.Response:
+    return await rig.client.patch(
+        "/v1/me/preferences", json={"smsReminders": False}, headers=bidder.headers()
+    )
+
+
+async def test_consent_free_opt_out_is_rate_limited(make_rig: Rig) -> None:
+    """B22d (security-privacy MINOR-1): a patch that only turns things off skips the consent gate, not the
+    `/me/*` bucket: a session without the current consent gets 200, then 429 with nothing written."""
+    async with make_rig(rate_limit_me_writes_count=1) as rig:
+        a = await _bidder(rig)
+        async with rig.engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE users SET consent_version = NULL WHERE id = :u"), {"u": a.user_id}
+            )
+        first = await _opt_out(rig, a)
+        assert first.status_code == 200, first.text
+        before = await snapshot_counts(rig.engine)
+        _limited(await _opt_out(rig, a))
+        assert await snapshot_counts(rig.engine) == before
+
+
 async def test_join_over_limit(make_rig: Rig) -> None:
     async with make_rig(rate_limit_registrations_count=1) as rig:
         drops = [await rig.scheduled_drop(entry_fee_santim=0) for _ in range(2)]

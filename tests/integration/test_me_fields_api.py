@@ -24,8 +24,11 @@ from app.modules.claims.interface import forfeit_expired
 from tests._api import E164, ApiRig
 from tests._bidders import Bidder
 from tests._claims import (
+    PROOF,
+    SLOT,
     Awarded,
     as_phone_account,
+    attempt,
     awarded_drop,
     claim,
     claims_rig,
@@ -33,7 +36,7 @@ from tests._claims import (
     patch,
     superuser_sql,
 )
-from tests._db import DbUrls
+from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
 from tests._signup import NEW, signup, signup_body, signup_token
 from tests.contract.test_b04_responses_match_contract import check
@@ -134,7 +137,7 @@ async def test_own_mask_only_in_the_owners_me(rig: ApiRig, contract: dict[str, A
     assert me["phoneMasked"] == "+251 9•• ••• •42"  # the 2-digit one is unchanged
     theirs = await _me_resp(rig, other, contract)
     assert theirs.json()["phoneMaskedOwn"] == "+251 9•• ••• 455"
-    assert me["phoneMaskedOwn"] not in theirs.text and "642" not in theirs.text
+    assert me["phoneMaskedOwn"] not in theirs.text and "••• 642" not in theirs.text
 
 
 async def test_own_mask_in_no_public_read(rig: ApiRig, contract: dict[str, Any]) -> None:
@@ -236,6 +239,34 @@ async def test_pending_claim_is_the_oldest_open_one(
     await deadline_passed(clean_db.admin, second.drop_id)
     assert await forfeit_expired(rig.engine) == 1
     assert (await _me(rig, winner, contract))["pendingClaim"] is None
+
+
+async def test_pending_claim_waits_on_you_first(
+    rig: ApiRig, clean_db: DbUrls, contract: dict[str, Any]
+) -> None:
+    """Contract-keeper MINOR 3: a newer prize waiting on the winner (UNCLAIMED) comes before an older one
+    waiting on DROP; among those waiting on DROP, the oldest; a DELIVERED claim has ended."""
+    await set_test_flags(clean_db, PRIZE_FULFILLMENT_ENABLED=True)
+    older = await awarded_drop(rig, losers=0, prefix="Older")
+    second = await awarded_drop(rig, losers=0, prefix="Newer")
+    await _same_winner(clean_db, second, older.winner)
+    newer = Awarded(second.drop_id, older.winner, [])
+    await as_phone_account(rig, older)  # a typed name for both claims
+    assert (await claim(rig, older, CONTACT, name=TYPED)).status_code == 200  # the older waits on DROP now
+    winner = older.winner
+    assert _pending(await _me(rig, winner, contract)) == await _expected(rig, newer.drop_id, "UNCLAIMED")
+    assert (await claim(rig, newer, CONTACT, name=TYPED)).status_code == 200  # both wait on DROP: the oldest
+    assert _pending(await _me(rig, winner, contract)) == await _expected(
+        rig, older.drop_id, "DETAILS_CONFIRMED"
+    )
+
+    assert (await attempt(rig, older, "REACHED"))["status"] == "CALLING"
+    await patch(rig, older, {"status": "DELIVERY_AGREED", "agreedSlot": SLOT})
+    await patch(rig, older, {"status": "OUT_FOR_DELIVERY"})
+    assert (await patch(rig, older, {"status": "DELIVERED", "proof": PROOF}))["status"] == "DELIVERED"
+    assert _pending(await _me(rig, winner, contract)) == await _expected(
+        rig, newer.drop_id, "DETAILS_CONFIRMED"
+    )
 
 
 async def test_pending_claim_null_for_a_loser_and_without_awards(

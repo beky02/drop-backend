@@ -135,13 +135,24 @@ class MyDropsOut(ApiModel):
     next_cursor: str | None
 
 
+OpenClaimStatus = Literal[
+    "UNCLAIMED",
+    "DETAILS_CONFIRMED",
+    "CALLING",
+    "UNREACHABLE",
+    "CALLBACK_REQUESTED",
+    "DELIVERY_AGREED",
+    "OUT_FOR_DELIVERY",
+]
+
+
 class PendingClaimOut(ApiModel):
     """B22d, `Me.pendingClaim`: the claim's status only, never its personal fields."""
 
     drop_id: uuid.UUID
-    code: str
+    code: str = Field(pattern=r"^DR-[0-9A-HJKMNP-TV-Z]{5}$")  # `DropSummary.code`'s (0015's CHECK)
     product_name: str
-    status: str
+    status: OpenClaimStatus  # `Claim.status` not ended (contract-keeper NIT 4)
     claim_deadline: UtcMs
 
 

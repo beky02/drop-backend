@@ -7,6 +7,8 @@ Walks the real app's routes, so a route added later without `ConsentedUserDep` (
 
 from __future__ import annotations
 
+import inspect
+
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 
@@ -70,6 +72,21 @@ def test_routes_whose_body_decides_take_a_session() -> None:
     for route in CONSENT_BY_BODY:
         assert current_user in by_route[route], route
         assert consented_user not in by_route[route], route
+
+
+def test_routes_whose_body_decides_call_the_consent_check() -> None:
+    """B22d (security-privacy NIT-1): the handler of each `CONSENT_BY_BODY` route calls `require_consent`, the
+    gate's one check, for every body but the consent-free ones (a fast guard; the slow
+    `test_other_patches_still_need_consent` proves the 403)."""
+    for ctx in iter_route_contexts(create_app().routes):
+        route, path = ctx.original_route, str(ctx.path or "")
+        if not isinstance(route, APIRoute):
+            continue
+        for method in set(ctx.methods or set()) & {m for m, _ in CONSENT_BY_BODY}:
+            if (method, path) in CONSENT_BY_BODY:
+                source = inspect.getsource(route.endpoint)
+                assert "require_consent(request, user)" in source, (method, path)
+                assert "if not body.only_turns_off():" in source, (method, path)
 
 
 def test_b04_writes_are_gated_and_exemptions_exist() -> None:

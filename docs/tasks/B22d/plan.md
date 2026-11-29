@@ -51,8 +51,11 @@ WS change, no perf path.
   `awards.{drop_id, closed_at, claim_deadline, fulfilment_status}`, `prize_claims.status`, `drops.code` and
   `products.name`, never `recipient_name`, `contact_phone`, `agreed_slot` or `proof`. It filters in SQL on the
   award's stored status: UNCLAIMED or CLAIMED, because the award follows the claim (`award_status_for`; 0011's
-  guard), so FULFILLED and FORFEITED are exactly "ended". Then it applies `claim_status` and skips a final status
-  (a defensive check of the same rule). An UNCLAIMED or UNREACHABLE award past its `claimDeadline` that the 14-day
+  guard), so FULFILLED and FORFEITED are exactly "ended". Then it applies `claim_status`. *As built:* no
+  separate defensive check, because the SQL already keeps only statuses that aren't final. *After contract-keeper
+  MINOR 3*, the ones waiting on the winner come first: UNCLAIMED and UNREACHABLE, the statuses
+  `core.claims.forfeits_at_deadline` forfeits at the deadline. So an older claim waiting on DROP never hides a
+  newer one whose 14 days are running. Within each group the oldest comes first. An UNCLAIMED or UNREACHABLE award past its `claimDeadline` that the 14-day
   job hasn't forfeited yet stays shown with its status. The job runs every minute (`forfeit_expired_claims`,
   second 30), and `GET /awards/{dropId}` shows the same status, so one rule holds: the client reads
   `claimDeadline`. `awards` has no index by `winner_user_id` (one row per awarded drop). That is fine at launch size
@@ -106,11 +109,12 @@ WS change, no perf path.
    part 1 has no perf path (checked with `make gate DRY=1`), and `make gate` is owed (report §7).
 
 ## 5. Acceptance criteria → tests
-New: `tests/integration/test_me_fields_api.py` (slow), `tests/unit/test_preferences_patch.py`. Changed:
-`tests/unit/core/test_phone.py`, `tests/property/test_phone_props.py`, `tests/integration/test_preferences_api.py`,
-`tests/integration/test_consent_gate.py`, `tests/integration/test_no_pii_in_logs.py`,
-`tests/meta/test_write_routes_gated.py`, `tests/contract/test_b17_v2_contract.py`,
-`tests/contract/test_b04_responses_match_contract.py`.
+New: `tests/integration/test_me_fields_api.py` (slow), `tests/unit/test_preferences_patch.py`,
+`tests/unit/test_me_schemas.py`. Changed: `tests/unit/core/test_phone.py`, `tests/property/test_phone_props.py`,
+`tests/integration/test_preferences_api.py`, `tests/integration/test_no_pii_in_logs.py`,
+`tests/integration/test_rate_limits.py`, `tests/meta/test_write_routes_gated.py`,
+`tests/contract/test_b17_v2_contract.py`. *As built:* `test_consent_gate.py` and
+`test_b04_responses_match_contract.py` hold as written and were run unchanged.
 
 | # | Criterion | Test(s) |
 |---|---|---|
@@ -118,7 +122,7 @@ New: `tests/integration/test_me_fields_api.py` (slow), `tests/unit/test_preferen
 | 2 | `phoneMaskedOwn` in `GET /me` for its owner only; never in another user's `/me`, the public reads (drop, bid log, winners, my drops) or the logs | `test_own_mask_only_in_the_owners_me`, `test_own_mask_in_no_public_read`; `test_auth_flow_logs_contain_no_pii` (the own mask added to its secrets) |
 | 3 | `verification`: SMS for an account made by sign-up and one signed in by code; TELEBIRR_KYC for one made by `POST /auth/telebirr` | `test_verification_by_how_the_account_was_made` |
 | 4 | `handleChangeableAt`: now (the snapshot clock) when never renamed; the rename + 30 days after one; now once that is past (B13a: compared to `clock_timestamp()` reads before and after, no time bound) | `test_handle_changeable_at_follows_the_rename` |
-| 5 | `pendingClaim`: null with no award; UNCLAIMED with code, product name and deadline after a win; the claim's status after `POST …/claim`; null once DELIVERED or FORFEITED; the oldest of two; null for a loser | `test_pending_claim_follows_the_claim`, `test_pending_claim_is_the_oldest_open_one`, `test_pending_claim_null_for_a_loser_and_once_ended` |
+| 5 | `pendingClaim`: null with no award; UNCLAIMED with code, product name and deadline after a win; the claim's status after `POST …/claim`; null once DELIVERED or FORFEITED; the oldest of two; one waiting on you first; null for a loser | `test_pending_claim_follows_the_claim`, `test_pending_claim_is_the_oldest_open_one`, `test_pending_claim_waits_on_you_first`, `test_pending_claim_null_for_a_loser_and_without_awards` |
 | 6 | `pendingClaim` carries exactly its five keys: no recipient name, contact phone, slot or proof | `test_pending_claim_has_no_personal_fields` |
 | 7 | `Me` validates against the contract for a phone account and a telebirr account, with and without a pending claim | `test_me_matches_the_contract` (new file); `test_b04_bodies_match_contract` (unchanged flow, now with the required fields) |
 | 8 | `only_turns_off()`: true only for the four switches set to false (alone or together) | unit `test_only_turns_off` (parametrized: each switch false, all four, each true, `locale`, mixed) |

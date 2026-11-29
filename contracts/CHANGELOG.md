@@ -4,18 +4,25 @@
 Patch bump (after B21h's 0.13.25). B22d, part 1 of its split (29 Nov 2026, the owner's standing approval; the rest
 is B22e and B22f): **four of Me's fields are served** (joint plan A8, declared in 0.13.0) and **a preferences
 patch that only turns notices or the mask off works without the current consent** (0.13.0's "withdrawing is never
-consent-gated"). Additive: no field or `ErrorCode` goes, no WS change, no golden file, no migration.
+consent-gated"). Not breaking: no field or `ErrorCode` goes, no WS change, no golden file, no migration. Two
+behaviours change for a session without the current consent: an opt-out answers 200 where it answered 403, and an
+invalid body answers 422 where it answered 403 (a client bug either way, and the 422 it gets after consenting).
 - **Frontend (mini-app):**
   - **`Me` gains four required fields:**
     - `phoneMaskedOwn`: your own number with its first digit and its last 3 (`+251 9•• ••• 642`, O15), for your own
       screens (Settings, Me). Only `GET /me` sends it. Others still see only the 2-digit mask, opt-in.
-    - `verification`: `SMS` for every account in phase 1 (made or signed in by phone); `TELEBIRR_KYC` for an account
-      made by the telebirr login (phase 2).
-    - `pendingClaim`: your oldest prize whose claim hasn't ended (by when you won it), or null. Its `status` is
-      `Claim.status` (never DELIVERED or FORFEITED), so it may wait on you (UNCLAIMED) or on DROP (CALLING, the
-      delivery): show it by status, as the claim screen does. An UNCLAIMED or UNREACHABLE one past its
-      `claimDeadline` stays, with that status, until the server forfeits it (a job that runs every minute). No
-      personal claim field is in it. `code` carries `DropSummary.code`'s pattern.
+    - `verification`: `SMS` for an account made by phone (sign-up), the only kind in production in phase 1;
+      `TELEBIRR_KYC` for one made by the telebirr login (phase 2), however it signs in later. **In dev and test**
+      the telebirr mock's and `make seed`'s accounts are `TELEBIRR_KYC`: on `make dev` expect it.
+    - `pendingClaim`: one prize whose claim hasn't ended, or null. **The one waiting on you comes first:** the
+      oldest (by when you won it) UNCLAIMED (confirm your details) or UNREACHABLE (ask for a call back) one, both
+      forfeited at `claimDeadline`; with none waiting on you, the oldest waiting on DROP (DETAILS_CONFIRMED,
+      CALLING, CALLBACK_REQUESTED, the delivery). Its `status` is `Claim.status` (never DELIVERED or FORFEITED):
+      show it by status, as the claim screen does. **One claim only:** with several prizes, My drops'
+      `claimStatus` shows each. An UNCLAIMED or UNREACHABLE one past its `claimDeadline` stays, with that status,
+      until the server forfeits it (a job that runs every minute). No personal claim field is in it. `code`
+      carries `DropSummary.code`'s pattern. (0.13.0's words, "a prize waiting for the winner's action", didn't
+      match its enum, which always listed the statuses waiting on DROP: the ranking keeps both.)
     - `handleChangeableAt`: when the 30-day rule next allows a rename. The last rename + 30 days while they run,
       else the time of this answer: not in the future = allowed now. A rename is also refused while you're in a
       LIVE or PAUSED drop (409 `HANDLE_LOCKED_LIVE`), which this field doesn't show.
@@ -23,8 +30,10 @@ consent-gated"). Additive: no field or `ErrorCode` goes, no WS change, no golden
     `smsReminders`, `remindersEnabled` and/or `newDropAlerts`, each `false` (nothing else in the body), answers
     200 without the current rules version. Turning off one that is already off passes too. Any other patch
     (`locale`, or one of them `true`) is still 403 `CONSENT_REQUIRED`, and nothing is changed. **The order
-    changed:** the body is checked first, so an invalid body is 422 `VALIDATION` with or without the consent (it
-    was 403 without it), then the consent, then the rate limit (429).
+    changed:** after the session (401, 403 `FORBIDDEN`), the body is checked, so an invalid body is 422
+    `VALIDATION` with or without the consent (it was 403 without it), then the consent, then the rate limit (429);
+    a reused Idempotency-Key (422) is checked last, inside the write, as before. The opt-outs share the `/me/*`
+    rate limit. This route's 403 now has its own description (it was the shared `ConsentRequired`).
   - **Not yet:** `Me.stats`, `Me.onboarding`, `homeChecklistHidden` and `smsReminders`' default are B22e's (with
     the database index the stats need). The inbox's CLAIM_UPDATE and DEMO_CREDIT rows are B22f's. Keep the mock's
     fields for them.
@@ -33,9 +42,14 @@ consent-gated"). Additive: no field or `ErrorCode` goes, no WS change, no golden
     B22f (the two `Notification.type` values).
 - **Frontend (admin):** nothing.
 - **Server (no client change):** `/me` stays one read in one snapshot. `pendingClaim` reads the award and the claim's
-  status only. The own mask is built only for its owner's `/me` and never logged.
-- **Deploy order:** any. A 0.13.25 API leaves the four fields out (a mini-app synced to 0.13.26 should treat them as
-  absent until the API ships) and keeps the opt-outs consent-gated.
+  status only. The own mask is sent only in its owner's `/me` (it is computed with the owner's profile) and never
+  logged.
+- **Deploy order:** the API first, or together (no migration): a 0.13.25 API leaves the four fields out and keeps the
+  opt-outs consent-gated, so a mini-app synced to 0.13.26 that relies on them ships with the API or after it.
+
+**Retires** (once the server answers 0.13.26): tolerating a `Me` without `phoneMaskedOwn`, `verification`,
+`pendingClaim` or `handleChangeableAt` (the mock's values for them), and any client rule that kept Settings'
+opt-outs behind the consent screen.
 
 **Contract requests answered:** none.
 

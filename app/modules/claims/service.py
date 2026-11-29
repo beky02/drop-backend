@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.claims import (
     AWARD_TRANSITIONS,
+    CLAIM_STATUSES,
     CONTACT_RETENTION_MS,
     FINAL_STATUSES,
     Attempt,
@@ -215,14 +216,20 @@ class PendingClaim:
 # The award statuses a claim can still leave (UNCLAIMED, CLAIMED): FULFILLED and FORFEITED are final, and the
 # award follows the claim (`award_status_for`, in the claim's own transaction; 0011's guard)
 _OPEN_AWARDS: Final = sorted(s for s, after in AWARD_TRANSITIONS.items() if after)
+# The claims waiting on the winner (UNCLAIMED: confirm the details; UNREACHABLE: "call me back", G7): the ones
+# the 14-day job forfeits at their deadline (contract-keeper MINOR 3: they come before those waiting on DROP)
+_YOURS: Final = sorted(s for s in CLAIM_STATUSES if forfeits_at_deadline(s))
 
 
 async def pending_claim(conn: AsyncConnection, winner: uuid.UUID) -> PendingClaim | None:
-    """B22d (`Me.pendingClaim`): `winner`'s oldest award (`closed_at`, then the drop id) whose `Claim.status`
-    hasn't ended (not DELIVERED or FORFEITED), or None. `Claim.status` is `claim_status`, the one rule (the
-    claim's own view, My drops). Reads the award, the claim's `status`, the drop's code and the product's name
-    only, never a personal column. Unlocked, in the caller's snapshot."""
-    row = await repo.pending(conn, winner, open_awards=_OPEN_AWARDS, final=sorted(FINAL_STATUSES))
+    """B22d (`Me.pendingClaim`): of `winner`'s awards whose `Claim.status` hasn't ended (not DELIVERED or
+    FORFEITED), one waiting on the winner (`_YOURS`: UNCLAIMED, UNREACHABLE) if any, else one waiting on
+    DROP; the oldest of them (`closed_at`, then the drop id); None if there is none. `Claim.status` is
+    `claim_status`, the one rule (the claim's own view, My drops). Reads the award, the claim's `status`, the
+    drop's code and the product's name only, never a personal column. Unlocked, in the caller's snapshot."""
+    row = await repo.pending(
+        conn, winner, open_awards=_OPEN_AWARDS, final=sorted(FINAL_STATUSES), yours=_YOURS
+    )
     if row is None:
         return None
     # never final: the SQL keeps a stored status that isn't, and an open award without a claim is UNCLAIMED

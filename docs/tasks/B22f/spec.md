@@ -2,8 +2,8 @@
 
 **Status:** split from B22d at its plan gate (29 Nov 2026, the project-lead's split, the owner's standing approval):
 B22d's scope 5, after B22d part 1 (contract 0.13.26). Proposed.
-**Depends on:** B22a (the inbox writer, `inbox_repo.insert`), B22d part 1 (merged). It doesn't depend on B22e, but
-both bump the contract and touch `users` / `claims` docs, so they run one after the other.
+**Depends on:** B22a (the inbox writer, `inbox_repo.insert`), B22d part 1 (merged). Not on Me's stats task: both
+bump the contract and touch the `users` / `claims` docs, so they run one after the other, in either order.
 **Read first:** `docs/tasks/B22d/spec.md` (scope 5 as first written), `docs/tasks/B22a/report.md` and its hand-over
 (how to write a new inbox type: `inbox_repo.insert`, the `params` keys the DB CHECK allows, `drop_id` NULL only for
 DEMO_CREDIT, rows written **last** in the transaction), `contracts/openapi.yaml` `Notification` (`type`'s

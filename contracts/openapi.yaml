@@ -858,8 +858,10 @@ paths:
         (one or more of them, each `false`, nothing else in the body) works without the current consent:
         withdrawing is never gated. Turning off one that is already off passes too. Any other patch (`locale`,
         or any of them `true`) needs the current consent, else 403 `CONSENT_REQUIRED` and nothing is changed.
-        The body is checked first: an invalid one is 422 `VALIDATION` with or without the consent, then the
-        consent, then the rate limit (429).
+        The order: the session (401, or 403 `FORBIDDEN` for a suspended or closed account), then the body and
+        the Idempotency-Key header (an invalid one is 422 `VALIDATION` with or without the consent), then the
+        consent (403 `CONSENT_REQUIRED`), then the rate limit (429, the `/me/*` writes' bucket, opt-outs too);
+        a reused Idempotency-Key (422) is checked last, inside the write.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -873,7 +875,16 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Preferences" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
-        "403": { $ref: "#/components/responses/ConsentRequired" }
+        "403":
+          description: >-
+            CONSENT_REQUIRED: the patch isn't an opt-out only (`locale`, or a switch turned on) and the user
+            hasn't accepted the current rules; checked after the body (an invalid body is 422 first), nothing
+            changed. Show the rules screen as the consent gate says, then send it again. | FORBIDDEN: the account
+            is suspended or closed (checked first).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+              example: { type: "https://drop.et/problems/consent-required", title: Consent required, status: 403, code: CONSENT_REQUIRED }
         "429": { $ref: "#/components/responses/RateLimited" }
         "422":
           description: VALIDATION (empty body, unknown field, or Idempotency-Key reused)
@@ -3480,9 +3491,10 @@ components:
           type: string
           enum: [SMS, TELEBIRR_KYC]
           description: >-
-            How the account was proved: `SMS` for an account made or signed in by phone (sign-up, a code), the
-            only kind in phase 1; `TELEBIRR_KYC` for one made by the telebirr login (`POST /auth/telebirr`, phase
-            2), which carries telebirr's KYC.
+            How the account was proved: `SMS` for an account made by phone (sign-up), the only kind in production
+            in phase 1; `TELEBIRR_KYC` for one made by the telebirr login (`POST /auth/telebirr`, phase 2; in dev
+            and test also the telebirr mock's and `make seed`'s accounts), which carries telebirr's KYC, however it
+            signs in later (a code login keeps it `TELEBIRR_KYC`).
         kycLevel: { type: integer }
         consentVersion: { type: [string, "null"], description: The rules version this user accepted }
         consentRequired: { type: boolean, description: True while consentVersion != currentConsentVersion }
@@ -3529,11 +3541,14 @@ components:
         pendingClaim:
           type: [object, "null"]
           description: >-
-            Your oldest prize whose claim hasn't ended (by when you won it), or null when every one is DELIVERED
-            or FORFEITED (or you have none). It may wait on you (UNCLAIMED: confirm your details) or on DROP (the
-            call desk, the delivery): show it by `status`, as `GET /awards/{dropId}` does. An UNCLAIMED or
-            UNREACHABLE one past its `claimDeadline` stays here, with that status, until the server forfeits it (a
-            job that runs every minute). The claim's status only: the claim's own fields (name, contact phone, slot) are on
+            One prize whose claim hasn't ended, or null when every one is DELIVERED or FORFEITED (or you have
+            none). The oldest (by when you won it) of those waiting on you (UNCLAIMED: confirm your details;
+            UNREACHABLE: we couldn't reach you, ask for a call back; both are forfeited at `claimDeadline`) comes
+            first; with none waiting on you, the oldest of those waiting on DROP (DETAILS_CONFIRMED, CALLING,
+            CALLBACK_REQUESTED, the delivery). One claim only: with several prizes, My drops' `claimStatus` shows
+            each. Show it by `status`, as `GET /awards/{dropId}` does. An UNCLAIMED or UNREACHABLE one past its
+            `claimDeadline` stays here, with that status, until the server forfeits it (a job that runs every
+            minute). The claim's status only: the claim's own fields (name, contact phone, slot) are on
             `GET /awards/{dropId}`.
           required: [dropId, code, productName, status, claimDeadline]
           additionalProperties: false
@@ -3555,7 +3570,7 @@ components:
           description: >-
             When the 30-day rule next allows `PATCH /me/handle`: the last rename + 30 days while they run, else
             the time of this answer (never renamed, or the 30 days are over). Not in the future = allowed now.
-            The rule's only part: a rename is also refused while you're in a LIVE or PAUSED drop (409
+            Only the 30-day rule: a rename is also refused while you're in a LIVE or PAUSED drop (409
             `HANDLE_LOCKED_LIVE`).
         unreadNotifications:
           type: integer
