@@ -91,7 +91,9 @@ async def test_user_lock_does_not_block_child_inserts(api: ApiRig, clean_db: DbU
 
 
 # ------------------------------------------------ contract #2 / concurrency #3: a raced key is 422
-async def test_same_key_raced_across_routes_is_422_not_500(api: ApiRig) -> None:
+async def test_same_key_raced_across_routes_is_422_or_503_not_500(api: ApiRig) -> None:
+    """Never a 500. Since B21e both routes take the key first without waiting: the second is 503 while the
+    first holds it, or 422 after it committed (the key answers for another request)."""
     session = await api.consented_session()
     for _ in range(5):
         key = uuid.uuid4()
@@ -105,10 +107,7 @@ async def test_same_key_raced_across_routes_is_422_not_500(api: ApiRig) -> None:
         )
         statuses = sorted(r.status_code for r in results)
         assert 500 not in statuses, statuses
-        assert statuses[0] == 200 and statuses[1] in (
-            200,
-            422,
-        )  # 200/200 only if they ran one after the other
+        assert statuses[0] == 200 and statuses[1] in (422, 503), statuses
 
 
 # ---------------------------------------------------------------- security M3: no audit for no-ops
