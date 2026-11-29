@@ -464,6 +464,9 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_b15_clock_step.py::<module>": Timed(
         "data", "the fake clock's SQL: a falling clock ticks back 1 ms per read"
     ),
+    "tests/integration/test_b15_clock_step.py::_resumed_on_a_phase_boundary": Timed(
+        "data", "B21f: times from the drop's start, decided on the frozen fake clock (no engine runs)"
+    ),
     "tests/integration/test_b15_clock_step.py::_until_waiting": Timed(
         "guard",
         "5 s for the queue to form",
@@ -476,12 +479,23 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_b15_clock_step.py::test_a_resume_while_the_clock_is_behind_the_pause": Timed(
         "data", "B21b: the fake clock frozen 2 s after the bid: the resume decides on it (no engine runs)"
     ),
+    "tests/integration/test_b15_clock_step.py::test_every_event_sets_the_drops_time_floor": Timed(
+        "data",
+        "B21f: each event at a frozen fake-clock time after start_at (the engine's start runs on it once)",
+    ),
     "tests/integration/test_b15_clock_step.py::test_fake_clock_shadows_clock_timestamp": Timed(
         "bound",
         "fake and real clock read in one statement differ by under 50 ms (the truncation to ms and two calls)",
         50,
         1.0,
     ),  # one statement: below 1 ms of truncation plus microseconds
+    "tests/integration/test_b21f_migration.py::test_no_writer_lowers_the_deadline_or_the_floor": Timed(
+        "data", "B21f: fixed 2026 times written straight to a test drop and compared: no clock is read"
+    ),
+    "tests/integration/test_b21f_migration.py::test_the_floor_column_its_checks_and_comment": Timed(
+        "data",
+        "B21f: a floor 1 ms or 1 µs off the drop's fixed start, refused by the CHECKs: no clock is read",
+    ),
     "tests/integration/test_bids_api.py::test_deadline_not_capped_past_three_hours": Timed(
         "race",
         "the 5 s deadline against the one bid that must land first (set by SQL: the plugin can't see it)",

@@ -10,12 +10,12 @@ limited the request):
 
 **The locked transaction** (READ COMMITTED, `lock_timeout` 2 s), TDD §5.2 order:
 0. the stored answer for this Idempotency-Key, if any (and the DB clock as `received_at`);
-1. `drops.lock_for_bid` (`FOR UPDATE`; 404 for a missing/DRAFT drop);
-2. `registrations.lock_for_bid` (`FOR UPDATE`) and, in the same statement, the DB clock and the drop's last
-   bid time: `now` = `core.clock.bid_now`, the later of the clock and that time (`started_at` before the
-   first bid; B15), once, under the drop lock, for every check, `accepted_at` and the new deadline (ADR-002).
-   A clock that stepped back leaves the drop's time standing still: the timings and one log line, after the
-   transaction, say by how many ms;
+1. `drops.lock_for_bid` (`FOR UPDATE`; 404 for a missing/DRAFT drop), with the drop's time floor (B21f: the
+   time of its latest start, bid, pause or resume; current after a lock wait, as `last_seq` is);
+2. `registrations.lock_for_bid` (`FOR UPDATE`) and, in the same statement, the DB clock: `now` =
+   `core.clock.bid_now`, the later of the clock and that floor (B15, B21f), once, under the drop lock, for
+   every check, `accepted_at` and the new deadline (ADR-002). A clock that stepped back leaves the drop's time
+   standing still: the timings and one log line, after the transaction, say by how many ms;
 3. `core.bidding.check_drop`: NOT_LIVE → TOO_LATE (+ `lateByMs`) → ALREADY_LEADING;
 4. `core.bidding.check_member`: NOT_REGISTERED → NO_BIDS_LEFT → FEE_CHANGED; the fee is the frozen ladder's;
 5. `limits.read_for_bid` (one unlocked read of `user_limits`, B04 decision 4; under the drop lock, as the spec
@@ -28,7 +28,8 @@ limited the request):
    `may_retry`, and if refused answers that 503 at once): wallet lock, ledger row,
    wallet, then the spend counters in one statement (INSUFFICIENT_FUNDS + `shortfallSantim`, LIMIT_REACHED_*;
    SQLSTATE DRF01 → FLAG_OFF: the 0002 trigger refuses the `BID_DEBIT` while paid bidding is OFF, ADR-009);
-8. `core.clock.new_deadline`, `core.hashchain.hn`; the registration and drop projections; the bid, its outbox
+8. `core.clock.new_deadline`, `core.hashchain.hn`; the registration and drop projections (the drop's floor
+   moves to `now`); the bid, its outbox
    `bid` event and its ACCEPTED attempt in one statement; COMMIT. Ten round trips while the drop is held.
 
 **The decision ceiling** (B21c, contract 0.13.20): a bid is decided within `bid.decisionCeilingMs` of
@@ -356,7 +357,7 @@ async def _accept(
 
     await record_member_bid(conn, drop.id, cmd.user_id, slot.bid_number, slot.fee_santim)
     await record_drop_bid(
-        conn, drop, seq=seq, leader=cmd.user_id, deadline=deadline, last_hash=digest, genesis=genesis
+        conn, drop, seq=seq, leader=cmd.user_id, deadline=deadline, last_hash=digest, genesis=genesis, at=now
     )
     event: dict[str, JsonValue] = {
         "type": "bid",
@@ -520,10 +521,11 @@ async def place_bid(
             lock_wait = t_locked - t_lock
             if _past(ceiling):  # B21c: got the drop row at its ceiling: let it go now, not after the work
                 raise _CeilingPassed
-            # `now`: read with the registration lock, under the drop lock (ADR-002), never earlier than the
-            # drop's last bid, or its start before the first bid (B15, D1 = A)
-            member, clock_at, last_bid_at = await lock_member(conn, drop.id, cmd.user_id)
-            floor = last_bid_at or drop.started_at
+            # `now`: the clock read with the registration lock, under the drop lock (ADR-002), never
+            # earlier than the drop's time floor, read with the drop lock (B15, B21f: its last bid, pause or
+            # resume, or its start before the first bid)
+            member, clock_at = await lock_member(conn, drop.id, cmd.user_id)
+            floor = drop.floor_at
             now_ms, behind_ms = bid_now(to_ms(clock_at), None if floor is None else to_ms(floor))
             now = from_ms(now_ms)
             limits = await read_for_bid(conn, cmd.user_id)  # unlocked (B04 decision 4), under the drop lock

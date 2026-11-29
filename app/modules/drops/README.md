@@ -55,10 +55,20 @@ postponed drop is rescheduled as a **new** drop (plan D14, B07).
 
 **Bid locks** (B06, called by `modules/bids`):
 - `lock_for_bid`: `FOR UPDATE` (TDD §5.2: every bid and the close serialise on this row); 404 for missing/DRAFT.
-  Returns `DropForBid` (status, times, ladder, phases, safety stop, `paused_total_ms`, chain head, genesis).
-- `record_bid(conn, drop, seq=…, leader=…, deadline=…, last_hash=…, genesis=…)`: the projection after an
+  Returns `DropForBid` (status, times, ladder, phases, safety stop, `paused_total_ms`, chain head, genesis, the
+  time floor).
+- `record_bid(conn, drop, seq=…, leader=…, deadline=…, last_hash=…, genesis=…, at=…)`: the projection after an
   accepted bid, guarded by `last_seq = seq - 1` and LIVE; fills `genesis_hash` once if the start didn't (B06
-  plan D6; B07's start sets it).
+  plan D6; B07's start sets it); the time floor at the bid's time `at`.
+
+**The time floor** (B21f, migration 0020, ADR-002): `drops.time_floor_at` is the time of the drop's latest
+start, bid, pause or resume: `mark_live`, `record_bid`, `mark_paused` and `mark_resumed` set it in their own
+UPDATE. The bid, lifecycle and join locks read it as `floor_at` = `greatest(time_floor_at, started_at)`
+(`repo._FLOOR`; NULL before the start; a drop started outside the engine, a test's stand-in, has its start).
+A `FOR UPDATE` that waited re-reads the row's newest version, so the floor is current after the wait, as
+`last_seq` is. No writer moves the floor or `deadline_at` back (plan D2: `AND deadline_at <= :dl` in the bid's
+and the resume's UPDATE, `time_floor_at <= :at` in the bid's, the pause's and the resume's; a miss is a
+caller bug). A join and a cancel write none.
 
 **Lifecycle** (B07, called by `modules/lifecycle`):
 - `lock_for_lifecycle` (`FOR UPDATE`, the whole row; read the DB clock after it) and the guarded writers

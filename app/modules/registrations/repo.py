@@ -30,16 +30,13 @@ _INSERT: Final = text(
     "ON CONFLICT (drop_id, user_id) DO NOTHING RETURNING registered_at"
 )
 # B20a: the clock of a join that holds the drop `FOR UPDATE` (from the start time on), read after that lock
-# was granted, with the drop's last bid time (the bid's floor, B15: the statement's snapshot is taken after
-# the lock, so it sees every committed bid) and the user's row `FOR KEY SHARE NOWAIT`: the INSERT's
-# foreign-key check takes that lock anyway, and without NOWAIT it would wait behind the user's own rename
-# (B16e holds the row `FOR UPDATE` through its unique check and its audit row) while every bid of the drop
-# waits behind the join. A miss is 55P03.
+# was granted (the drop's time floor comes with the lock itself since B21f), with the user's row
+# `FOR KEY SHARE NOWAIT`: the INSERT's foreign-key check takes that lock anyway, and without NOWAIT it would
+# wait behind the user's own rename (B16e holds the row `FOR UPDATE` through its unique check and its audit
+# row) while every bid of the drop waits behind the join. A miss is 55P03.
 _JOIN_CLOCK: Final = text(
     "WITH u AS MATERIALIZED (SELECT 1 AS one FROM users WHERE id = :u FOR KEY SHARE NOWAIT) "
-    "SELECT date_trunc('milliseconds', clock_timestamp()) AS now, "
-    "(SELECT b.accepted_at FROM bids b WHERE b.drop_id = :d ORDER BY b.seq DESC LIMIT 1) AS last_bid_at, "
-    "(SELECT count(*) FROM u) AS users_locked"
+    "SELECT date_trunc('milliseconds', clock_timestamp()) AS now, (SELECT count(*) FROM u) AS users_locked"
 )
 _GET: Final = text(
     "SELECT drop_id, user_id, registered_at, bids_used, spent_santim, entry_fee_santim, "
@@ -56,20 +53,16 @@ _SET_ENTRY: Final = text(
 _DELETE: Final = text("DELETE FROM registrations WHERE drop_id = :d AND user_id = :u")
 # B06: the bid path. `bids_used = :n` only from `:n - 1` (counters only grow: 0003 guard); a token bid adds no
 # money to `spent_santim` (balance fee 0).
-# Always one row: the DB clock, the locked registration, if any, and the drop's last bid time (B15: the bid's
-# `now` is never earlier, ADR-002). The caller holds the drop `FOR UPDATE`, and every other writer of this row
-# takes the drop lock first (joins `FOR SHARE` before the start time, `FOR UPDATE` from it, B20a; the engine
-# `FOR UPDATE`), so this lock never waits: the clock
-# is read under the drop lock, after it was granted. The last bid comes from this statement's snapshot,
-# taken after the drop lock was granted, so it sees every committed bid (not the drop's `FOR UPDATE`
-# statement: after a lock wait Postgres re-reads the locked row, but a subquery there keeps the snapshot from
-# before the wait). One probe of `UNIQUE (drop_id, seq)`, backwards.
+# Always one row: the DB clock and the locked registration, if any. The caller holds the drop `FOR UPDATE`,
+# and every other writer of this row takes the drop lock first (joins `FOR SHARE` before the start time,
+# `FOR UPDATE` from it, B20a; the engine `FOR UPDATE`), so this lock never waits: the clock is read under the
+# drop lock, after it was granted (ADR-002). The bid's floor (B15: its `now` is never earlier) comes with the
+# drop lock since B21f, its stored time floor (`drops.repo._FLOOR`), not from the last bid here.
 _LOCK_FOR_BID: Final = text(
     "WITH r AS (SELECT bids_used, spent_santim, entry_fee_santim, status FROM registrations "
     "WHERE drop_id = :d AND user_id = :u FOR UPDATE) "
     "SELECT date_trunc('milliseconds', clock_timestamp()) AS now, r.bids_used, r.spent_santim, "
-    "r.entry_fee_santim, r.status, "
-    "(SELECT b.accepted_at FROM bids b WHERE b.drop_id = :d ORDER BY b.seq DESC LIMIT 1) AS last_bid_at "
+    "r.entry_fee_santim, r.status "
     "FROM (SELECT 1) AS one LEFT JOIN r ON true"
 )
 _RECORD_BID: Final = text(
@@ -104,18 +97,17 @@ class UserRowBusyError(Exception):
     exclusively won't wait for it. The statement failed, so the transaction is aborted."""
 
 
-async def join_clock(
-    conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID
-) -> tuple[datetime, datetime | None]:
-    """(the DB clock, the drop's last bid time or None) for an exclusive join, with the user's row
-    `FOR KEY SHARE NOWAIT`; `UserRowBusyError` if it is held."""
+async def join_clock(conn: AsyncConnection, user_id: uuid.UUID) -> datetime:
+    """The DB clock for an exclusive join, with the user's row `FOR KEY SHARE NOWAIT`; `UserRowBusyError` if
+    it is held."""
     try:
-        row = (await conn.execute(_JOIN_CLOCK, {"d": drop_id, "u": user_id})).one()
+        row = (await conn.execute(_JOIN_CLOCK, {"u": user_id})).one()
     except DBAPIError as exc:
         if sqlstate_of(exc) == LOCK_TIMEOUT_SQLSTATE:
             raise UserRowBusyError from exc
         raise
-    return row.now, row.last_bid_at
+    now: datetime = row.now
+    return now
 
 
 async def insert(
