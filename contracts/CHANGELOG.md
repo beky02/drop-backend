@@ -14,16 +14,18 @@ Idempotency-Key may still be in progress** (request 020, these two routes). Word
     on verify for a new number, a fresh sign-up token), within the replay window; otherwise a fresh check (verify)
     or evaluation (sign-up; 400 if a sign-up with another key used the token). Sign-up's old "otherwise 400" was too
     broad: a first that failed (409, 422) leaves the token usable.
-  - Nothing to change if a 503 there already keeps the key and retries after `Retry-After` (match on 503 +
-    `INTERNAL`, not on `detail`: on these two routes it is the shared busy text, and it may change).
+  - **Don't retry once the first answer has arrived:** on these two routes a retry with the key after the first
+    succeeded mints a fresh session (or sign-up token) and revokes (or voids) the one you hold, so a double send
+    that got both the 200/201 and this 503 keeps the 200/201 and drops the retry. Otherwise keep the key and retry
+    after `Retry-After`. Match on 503 + `INTERNAL`, not on `detail` (on these two routes it is the shared busy
+    text, and it may change). A 503'd verify still counts as one of the number's checks (the 429's 6 per network
+    in 10 minutes), but never as a wrong try.
   - **Sync 0.13.25.** No mark changes: the root `x-pending` (B21h) still names the leave and the top-up.
 - **Frontend (admin):** nothing.
 - **Deploy order:** any.
 
 **Contract requests answered:** 020 further in part (the sign-in and the sign-up; the leave and the top-up are
 B21h's part B, the top-up's item 2 with D1). Its status stays accepted.
-
-**Marks:** none added, removed or moved.
 
 ## 0.13.24 — 2026-11-29
 Patch bump (after B20c's 0.13.23). B22b, part 1 of its split (29 Nov 2026, the owner's standing approval; the rest

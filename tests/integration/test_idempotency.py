@@ -110,12 +110,17 @@ async def _stored(engine: AsyncEngine, scope: Scope, owner: uuid.UUID, key: str)
         return list((await conn.execute(text(sql), {"o": owner, "k": key})).scalars().all())
 
 
-async def _until_waiting(engine: AsyncEngine) -> None:
+async def _until_waiting(engine: AsyncEngine, first_pid: int) -> None:
+    """A wait the first one's transaction blocks (concurrency NIT 1: never another backend's)."""
     for _ in range(100):  # the insert's wait on the unique index is bounded by the 2 s lock_timeout
         async with engine.connect() as probe:
             waiting = (
                 await probe.execute(
-                    text("SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype = 'transactionid'")
+                    text(
+                        "SELECT count(*) FROM pg_locks WHERE NOT granted "
+                        "AND CAST(:b AS int) = ANY(pg_blocking_pids(pid))"
+                    ),
+                    {"b": first_pid},
                 )
             ).scalar_one()
         if waiting:
@@ -139,13 +144,14 @@ async def test_store_under_a_key_stored_by_another_request_is_422(
             await store(conn, owner, key, req, 200, {"second": True}, scope=scope)
 
     async with api.engine.connect() as first:
+        first_pid = int((await first.execute(text("SELECT pg_backend_pid()"))).scalar_one())
         await store(first, owner, key, req, 200, {"first": True}, scope=scope)
         if when == "before":
             await first.commit()
             racing = asyncio.create_task(second())
         else:  # stored, not committed: the second's insert waits on the key's unique index entry
             racing = asyncio.create_task(second())
-            await _until_waiting(api.engine)
+            await _until_waiting(api.engine, first_pid)
             await first.commit()
         with pytest.raises(ProblemError) as lost:
             await racing

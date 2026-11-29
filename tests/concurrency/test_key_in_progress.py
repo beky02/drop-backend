@@ -42,12 +42,12 @@ import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.modules.audit.interface import AUDIT_LOCK_KEY
 from app.modules.auth.hashing import AuthHasher
 from app.shared.db import tx
-from app.shared.idempotency import IDEMPOTENCY_LOCK_NS, KEY_IN_PROGRESS, Scope
+from app.shared.idempotency import IDEMPOTENCY_LOCK_NS, KEY_IN_PROGRESS, Scope, request_hash
 from app.shared.ids import uuid7
 from tests._api import E164, ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid
@@ -367,13 +367,12 @@ async def test_a_repeat_while_the_first_runs_is_503_at_once(
 
 async def _cancel_waiting(engine: AsyncEngine) -> None:
     """Cancel the one request waiting on the holder's lock, advisory or a row's (its statement fails with
-    57014)."""
+    57014). Only a backend of this database: a `transactionid` wait names no database (concurrency NIT 1)."""
     async with engine.connect() as conn:
         waiting = text(
-            "SELECT DISTINCT pid FROM pg_locks WHERE NOT granted "
-            "AND locktype IN ('tuple', 'transactionid', 'relation', 'advisory') AND pid <> pg_backend_pid() "
-            "AND (database IS NULL "
-            "OR database = (SELECT oid FROM pg_database WHERE datname = current_database()))"
+            "SELECT DISTINCT l.pid FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+            "WHERE NOT l.granted AND l.locktype IN ('tuple', 'transactionid', 'relation', 'advisory') "
+            "AND l.pid <> pg_backend_pid() AND a.datname = current_database()"
         )
         pids = (await conn.execute(waiting)).scalars().all()
         assert len(pids) == 1, pids
@@ -530,7 +529,10 @@ def _assert_busy(resp: httpx.Response, contract: dict[str, Any], op: tuple[str, 
     """The sign-in routes' own 503 (0.13.25): the shared handler's for their NOWAIT row lock."""
     assert resp.status_code == 503, resp.text
     assert resp.headers["retry-after"] == "1"
-    assert resp.json()["code"] == "INTERNAL"
+    body = resp.json()
+    # the shared handler's body, nothing of the request echoed (plan §1: no detail of its own on these routes)
+    assert set(body) == {"type", "title", "status", "code", "detail"}, body
+    assert (body["code"], body["detail"]) == ("INTERNAL", "busy, retry shortly"), body
     check(contract, op[0], op[1], resp)
 
 
@@ -586,9 +588,11 @@ async def test_a_same_key_verify_while_the_first_runs_is_503_at_once(
         repeat = await api.otp_verify(code, phone, key)
         assert not first.done()  # answered while the first still runs: it didn't wait for it
         _assert_busy(repeat, contract, VERIFY)
+        # the committed row: unchanged (the first's writes are uncommitted here; the failed-first case
+        # below checks the row once the first has rolled back, where a count by the repeat would show)
         number = await _number(api.engine, hasher.phone(phone))
         assert (number.code_used_at, number.wrong_tries, number.replay_key_hash) == (None, 0, None)
-        await holder.rollback()  # nothing counted or written by the repeat
+        await holder.rollback()
     done = await first
     assert (done.status_code, done.json()["result"]) == (200, result), done.text  # the first completed
     again = await api.otp_verify(code, phone, key)  # after the first committed: B16's replay
@@ -632,14 +636,17 @@ async def test_a_same_key_signup_while_the_first_runs_is_503_at_once(
     assert again.json()["refreshToken"] != done.json()["refreshToken"]  # fresh, never the stored one
     assert await _refresh(api, done.json()) == 401 and await _count(api.engine, REPLAYED) == 1
     assert await _count(api.engine, "SELECT count(*) FROM users") == 1
-    token_hash = AuthHasher(api.settings.auth_hash_secret).signup_token(token)
+    hasher = AuthHasher(api.settings.auth_hash_secret)
     async with api.engine.connect() as conn:  # the replay state: HMACs, with the token
         kept = (
             await conn.execute(
-                text("SELECT replay_key_hash FROM signup_tokens WHERE token_hash = :h"), {"h": token_hash}
+                text("SELECT replay_key_hash, replay_body_hash FROM signup_tokens WHERE token_hash = :h"),
+                {"h": hasher.signup_token(token)},
             )
-        ).scalar_one()
-    assert bytes(kept) == AuthHasher(api.settings.auth_hash_secret).signup_key(token, str(key))
+        ).one()
+    sent = request_hash("POST", "/auth/signup", {k: v for k, v in body.items() if k != "signupToken"})
+    assert bytes(kept.replay_key_hash) == hasher.signup_key(token, str(key))
+    assert bytes(kept.replay_body_hash) == hasher.signup_body(token, str(key), sent)
     assert await _count(api.engine, "SELECT count(*) FROM idempotency_keys") == 0  # the key tables keep none
 
 
@@ -647,9 +654,12 @@ async def test_a_same_key_signup_while_the_first_runs_is_503_at_once(
 async def test_an_auth_repeat_after_the_first_failed_is_decided_afresh(
     api: ApiRig, contract: dict[str, Any], route: str
 ) -> None:
-    """The first is cancelled while held (rolled back): the code or the token is still usable, and the same
-    key is evaluated afresh (a sign-in, not a replay: nothing revoked)."""
+    """The first is cancelled while held (rolled back): nothing of the repeat or the first stayed (the
+    number's row unchanged: no wrong try counted; the token unused, no account, no audit row), the code or
+    the token is still usable, and the same key is evaluated afresh (a sign-in, not a replay: nothing
+    revoked)."""
     key = uuid.uuid4()
+    hasher = AuthHasher(api.settings.auth_hash_secret)
     if route == "verify":
         user_id = await _phone_account(api.engine)
         assert (await api.otp_request()).status_code == 202
@@ -660,7 +670,8 @@ async def test_an_auth_repeat_after_the_first_failed_is_decided_afresh(
 
         hold, op, status = _user_row(user_id), VERIFY, 200
     else:
-        body = signup_body(await signup_token(api))
+        token = await signup_token(api)
+        body = signup_body(token)
 
         async def send() -> httpx.Response:
             return await signup(api, body, key)
@@ -676,6 +687,14 @@ async def test_an_auth_repeat_after_the_first_failed_is_decided_afresh(
         await holder.rollback()
     assert failed.status_code in (500, 503), failed.text  # a cancelled statement: rolled back either way
     assert await _count(api.engine, "SELECT count(*) FROM auth_sessions") == 0
+    if route == "verify":
+        number = await _number(api.engine, hasher.phone(E164))
+        assert (number.code_used_at, number.wrong_tries, number.replay_key_hash) == (None, 0, None)
+    else:
+        unused = "SELECT count(*) FROM signup_tokens WHERE token_hash = :h AND used_at IS NULL"
+        assert await _count(api.engine, unused, {"h": hasher.signup_token(token)}) == 1
+        assert await _count(api.engine, "SELECT count(*) FROM users") == 0
+        assert await _count(api.engine, "SELECT count(*) FROM audit_log WHERE action = 'user.signed_up'") == 0
     fresh = await send()
     assert fresh.status_code == status, fresh.text  # evaluated afresh, the code or token still usable
     assert await _count(api.engine, "SELECT count(*) FROM auth_sessions") == 1
@@ -696,28 +715,24 @@ async def api_off(
 
 
 # the off branch takes no row after the key, only its replay read: the holder stops that read. `drop_app` may
-# only SELECT and INSERT there, so the holder is the tables' owner (`drop_migrator`).
+# only SELECT and INSERT there, so the holder is the tables' owner (`drop_migrator`, `migrator_engine`).
 KEYS_TABLE_HOLD: tuple[str, dict[str, Any]] = ("LOCK TABLE idempotency_keys IN ACCESS EXCLUSIVE MODE", {})
 
 
 @pytest.mark.parametrize("case", ["limits", "break"])
 async def test_safer_play_off_a_repeat_while_the_first_runs_is_503_at_once(
-    api_off: ApiRig, clean_db: DbUrls, contract: dict[str, Any], case: str
+    api_off: ApiRig, migrator_engine: AsyncEngine, contract: dict[str, Any], case: str
 ) -> None:
     prep = await CASES[case](api_off)
     key = uuid.uuid4()
-    owner = create_async_engine(clean_db.migrator)
-    try:
-        async with owner.connect() as holder:
-            await _hold(holder, KEYS_TABLE_HOLD)
-            first = asyncio.create_task(prep.send(key))
-            await _until_waiting(api_off.engine)  # the first holds its key and waits at its replay read
-            repeat = await prep.send(key)
-            assert not first.done()  # answered while the first still runs
-            _assert_key_busy(repeat, contract, prep.op)  # the key first, as when on: never the off 409
-            await holder.rollback()
-    finally:
-        await owner.dispose()
+    async with migrator_engine.connect() as holder:
+        await _hold(holder, KEYS_TABLE_HOLD)
+        first = asyncio.create_task(prep.send(key))
+        await _until_waiting(api_off.engine)  # the first holds its key and waits at its replay read
+        repeat = await prep.send(key)
+        assert not first.done()  # answered while the first still runs
+        _assert_key_busy(repeat, contract, prep.op)  # the key first, as when on: never the off branch's 409
+        await holder.rollback()
     done = await first
     assert (done.status_code, done.json()["code"]) == (409, "FLAG_OFF"), done.text  # the first completed
     again = await prep.send(key)

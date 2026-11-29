@@ -15,6 +15,7 @@ import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.modules.auth.hashing import AuthHasher
 from app.shared.logging import configure_logging, get_logger
 from tests._api import MSISDN, ApiRig, start_api, stop_api
 from tests._bidders import grant_tokens, live_drop, make_bidders, post_bid
@@ -548,7 +549,9 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
     string), a sign-up's 422 and 409, the sign-up, its replay and the same key with another body; the used
     token's row keeps no number. B16d criterion 5: support's session revoke and its replay log neither the
     reason, the key nor the admin token. B16e criterion 4: a rename, its replay and the same key with another
-    handle log neither the key nor a token."""
+    handle log neither the key nor a token. B21h (security-privacy MINOR 2): a verify and a sign-up whose row
+    another request holds answer 503 at once, and the shared handler's `db_busy` line names neither the
+    number, the token nor the key."""
     configure_logging("DEBUG", json=True)
     capsys.readouterr()
     log = get_logger("test")
@@ -634,6 +637,22 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
     assert (
         await c.patch("/v1/me/handle", json={"handle": "Kebede_9"}, headers=rename_headers)
     ).status_code == 422
+    # B21h: the number's row and the (used) token's row held, as a running check or sign-up holds them: each
+    # NOWAIT answers 503 before anything else is looked at
+    hasher = AuthHasher(api.settings.auth_hash_secret)
+    busy_verify_key, busy_signup_key = uuid.uuid4(), uuid.uuid4()
+    async with api.engine.connect() as holder:
+        await holder.execute(
+            text("SELECT 1 FROM otp_numbers WHERE phone_hash = :p FOR UPDATE"), {"p": hasher.phone(e164)}
+        )
+        await holder.execute(
+            text("SELECT 1 FROM signup_tokens WHERE token_hash = :h FOR UPDATE"),
+            {"h": hasher.signup_token(token)},
+        )
+        assert (await api.otp_verify(code, e164, key=busy_verify_key)).status_code == 503
+        busy = await c.post("/v1/auth/signup", json=body, headers={"Idempotency-Key": str(busy_signup_key)})
+        assert busy.status_code == 503, busy.text
+        await holder.rollback()
     log.debug("flow_end")
 
     out = capsys.readouterr().out
@@ -641,6 +660,7 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
     assert '"event": "auth.otp_request"' in out and '"event": "auth.logout"' in out
     assert '"event": "auth.signup"' in out
     assert '"event": "admin.sessions_revoked"' in out
+    assert out.count('"event": "db_busy"') >= 2  # B21h: the two held rows' 503s were logged (safe fields)
     secrets = [
         *_msisdn_spellings(MSISDN),
         *_msisdn_spellings(new_number[1:]),
@@ -665,6 +685,8 @@ async def test_phone_login_logs_contain_no_pii(api: ApiRig, capsys: pytest.Captu
         str(rename_key),
         renamer["accessToken"],
         renamer["refreshToken"],
+        str(busy_verify_key),
+        str(busy_signup_key),
     ]
     for (
         secret

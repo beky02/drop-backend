@@ -594,6 +594,9 @@ def test_the_sign_in_routes_503_say_a_key_may_be_in_progress(contract_full: Doc,
     text = " ".join(busy["description"].split())
     assert "or a request with this Idempotency-Key is still in progress" in text
     assert "answered at once" in text and "fresh session" in text and "stored response" not in text
+    assert "don't retry" in text  # a retry after a first that succeeded revokes the session it gave
+    if path == "/auth/otp/verify":  # the 503 is one of the number's counted checks, never a wrong try
+        assert "No wrong try was counted" in text and "under 429" in text
     assert "Retry-After" in busy["headers"]
 
 
