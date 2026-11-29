@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.modules.audit.interface import AUDIT_LOCK_KEY
 from app.shared.db import tx
-from app.shared.idempotency import KEY_IN_PROGRESS, Scope
+from app.shared.idempotency import IDEMPOTENCY_LOCK_NS, KEY_IN_PROGRESS, Scope
 from app.shared.ids import uuid7
 from tests._api import ApiRig
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid
@@ -479,3 +479,22 @@ async def test_a_same_key_write_during_a_live_join_is_503_at_once(
     assert await _registered(api.engine, drop, joiner.user_id) == 1
     again = await _write(api, joiner, kind, key)
     assert (again.status_code, again.json()["code"]) == (422, "VALIDATION"), again.text
+
+
+# ---------------------------------------------------------------- B10 plan D5 under a held key
+@pytest.mark.usefixtures("paid_flags_on")
+async def test_a_non_winner_is_403_before_the_key_even_while_it_is_held(api: ApiRig) -> None:
+    """Security-privacy review (optional): the claims routes' 403 for anyone but the winner comes from an
+    unlocked read before the key, so a non-winner whose own key is held still gets 403, never the 503."""
+    won = await awarded_drop(api, losers=1, prefix="Held")
+    (loser,) = won.losers
+    key = uuid.uuid4()
+    async with api.engine.connect() as holder:
+        await holder.execute(
+            text("SELECT pg_advisory_xact_lock(:ns, hashtext(:k))"),
+            {"ns": IDEMPOTENCY_LOCK_NS, "k": f"user:{loser.user_id}:{key}"},
+        )
+        for path, body in (("/claim", {"contactPhone": PHONE}), ("/callback", None)):
+            resp = await api.client.post(won.url(path), json=body, headers=loser.headers(key))
+            assert (resp.status_code, resp.json()["code"]) == (403, "FORBIDDEN"), resp.text
+        await holder.rollback()

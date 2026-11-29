@@ -183,7 +183,7 @@ servers:
 security:
   - bearer: []
 x-pending:
-  - { task: B21h, change: "a repeat while its key's first request runs answers 503 at once on the leave, the top-up and the sign-in routes too" }
+  - { task: B21h, change: "a repeat while its key's first request runs answers 503 at once on the leave and the top-up too" }
   - { task: B22b, change: "a preferences patch that only turns notices and the mask off works without the current consent" }
 tags:
   - name: config
@@ -1995,6 +1995,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /winners:
     get:
@@ -2629,7 +2630,7 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
-        "503": { $ref: "#/components/responses/Busy" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /admin/claims:
     get:
@@ -3260,8 +3261,9 @@ components:
       description: >-
         INTERNAL: the server is briefly busy (e.g. a lock wait timed out, or the database couldn't be reached for
         a moment), or a request with this Idempotency-Key is still in progress (answered at once, without waiting
-        for it; 0.13.22). Nothing was changed or stored by this request: retry after `Retry-After` with the same
-        Idempotency-Key, and you get the first one's stored response, or a fresh evaluation if it failed.
+        for it; 0.13.22). Nothing was changed or stored by this request, and it doesn't mean the one in progress
+        failed: keep the key, and retry after `Retry-After` with it. You get the stored response of the request
+        that held the key, or a fresh evaluation (if it failed, or the server was only busy).
       headers:
         Retry-After: { $ref: "#/components/headers/RetryAfter" }
       content:

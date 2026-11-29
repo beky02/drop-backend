@@ -155,7 +155,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
     ],
     "C27": [_here(_ws("you", "freeTokens"), "ws"), _here(_ws("you", "maxBids"), "ws")],  # B18a 0.13.2, B20a
     "C28": [  # B21c (0.13.20): the bid decision ceiling; B21e (0.13.22): 020's rule on most keyed routes
-        _pending((), "B21h"),  # the leave, the top-up and the sign-in routes
+        _pending((), "B21h"),  # the leave and the top-up
         _pending(_op(BIDS, "post"), "B20c"),  # safer play off: B20c's pending stays on the bid
         _here(_prop("Config", "bid")),
     ],
@@ -516,30 +516,31 @@ def test_no_b21c_mark_left(contract_full: Doc) -> None:
     assert "B21c" not in topup_503 and "B21h" in topup_503
 
 
-# B21e (0.13.22): the keyed routes whose same-key repeat answers 503 at once while the first runs (`KeyBusy`)
-KEY_BUSY_OPS: Final = [
-    ("/me/consent", "post"),
-    ("/me/preferences", "patch"),
-    ("/me/handle", "patch"),
-    ("/me/notifications/read", "post"),
-    ("/me/limits", "put"),
-    ("/me/break", "post"),
-    ("/support/cases", "post"),
-    (CLAIM, "post"),
-    ("/awards/{dropId}/callback", "post"),
-    ("/admin/drops", "post"),
-    ("/admin/drops/{dropId}/{action}", "post"),
-    ("/admin/claims/{dropId}/attempts", "post"),
-    ("/admin/claims/{dropId}", "patch"),
-    ("/admin/users/{userId}/test-credit", "post"),
-    ("/admin/users/{userId}/sessions/revoke", "post"),
-]
+# B21e (0.13.22): every keyed operation documents its in-progress 503 as `KeyBusy`, except these, each with
+# its own rule or its task (B21h: the leave gains `KeyBusy`, the top-up per its D1).
 KEY_BUSY: Final = {"$ref": "#/components/responses/KeyBusy"}
+OWN_IN_PROGRESS_RULE: Final = {
+    ("/auth/otp/verify", "post"): "B16: the number's row NOWAIT, its 503 says so",
+    ("/auth/signup", "post"): "B16c: the token's row NOWAIT, its 503 says so",
+    (REG, "post"): "0.12.1: the join gate, then the waiting lock_key (one key on two drops)",
+    (REG, "delete"): "B21h: the leave",
+    (BIDS, "post"): "0.13.20: a same-key repeat gets the first's decision",
+    ("/wallet/topups", "post"): "B21h: the top-up, D1",
+}
+
+
+def _keyed_ops(contract: Doc) -> set[tuple[str, str]]:
+    return {
+        (path, method)
+        for path, item in contract[P].items()
+        for method, op in item.items()
+        if isinstance(op, dict) and any("Idempotency" in p.get("$ref", "") for p in op.get("parameters", []))
+    }
 
 
 def test_no_b21e_mark_left(contract_full: Doc) -> None:
-    """B21e (0.13.22), part 1 of its split: no mark names B21e; the root rule's rest (the leave, the top-up,
-    the sign-in routes) is B21h's, and the conventions no longer say "Until B21e"."""
+    """B21e (0.13.22), part 1 of its split: no mark names B21e; the root rule's rest (the leave and the
+    top-up) is B21h's, and the conventions no longer say "Until B21e"."""
     assert "B21e" not in {mark.task for mark in all_marks()}
     assert [e["task"] for e in contract_full[PENDING] if "503 at once" in e["change"]] == ["B21h"]
     conventions = contract_full["info"]["description"]
@@ -548,16 +549,25 @@ def test_no_b21e_mark_left(contract_full: Doc) -> None:
     assert "B21e" not in topup_503
 
 
-@pytest.mark.parametrize(("path", "method"), KEY_BUSY_OPS, ids=[f"{m} {p}" for p, m in KEY_BUSY_OPS])
-def test_b21e_keyed_routes_document_the_key_busy_503(contract_full: Doc, path: str, method: str) -> None:
-    """B21e: each route taking `idempotency.lock_key_nowait` documents its 503 as `KeyBusy` ("or a request
-    with this Idempotency-Key is still in progress"); `Busy` stays for the routes without a key."""
-    op = _find(contract_full, _op(path, method))
-    assert any("Idempotency" in p.get("$ref", "") for p in op["parameters"]), "not a keyed route"
-    assert op["responses"]["503"] == KEY_BUSY
-    key_busy = _find(contract_full, ("components", "responses", "KeyBusy"))
-    assert "Idempotency-Key is still in progress" in key_busy["description"]
-    assert "Retry-After" in key_busy["headers"]
+def test_every_keyed_route_documents_its_in_progress_503(contract_full: Doc) -> None:
+    """B21e (contract-keeper MINOR 4): every keyed operation, built or not, answers its 503 as `KeyBusy` ("or
+    a request with this Idempotency-Key is still in progress"), except the named ones with their own rule; no
+    unkeyed operation claims it. A new keyed route fails here until it takes `KeyBusy` or is named."""
+    keyed = _keyed_ops(contract_full)
+    assert set(OWN_IN_PROGRESS_RULE) <= keyed
+    key_busy = {
+        (path, method)
+        for path, item in contract_full[P].items()
+        for method, op in item.items()
+        if isinstance(op, dict) and op.get("responses", {}).get("503") == KEY_BUSY
+    }
+    assert key_busy == keyed - set(OWN_IN_PROGRESS_RULE)
+    assert (
+        len(key_busy) == 17
+    )  # the 15 served by B21e's helper, the postpone (B25) and the photo consent (B23c)
+    described = _find(contract_full, ("components", "responses", "KeyBusy"))
+    assert "Idempotency-Key is still in progress" in described["description"]
+    assert "Retry-After" in described["headers"]
 
 
 def test_no_b23_mark_left() -> None:

@@ -3,43 +3,48 @@
 ## 0.13.22 — 2026-11-29
 Patch bump (after B22c's 0.13.21). B21e, part 1 of its split (29 Nov 2026, the owner's standing approval; part 2 is
 B21h): **a repeat while its key's first request still runs answers 503 at once** on the account's and the admin's
-keyed routes, as the conventions have said since 0.13.0 (request 020, item 1). Additive: no field, status or
-`ErrorCode` changes; one shared response is added, six operations gain the 503 they could already answer; no golden
-file, no migration.
+keyed routes, as the conventions have said since 0.13.0 (request 020, item 1). Additive: no field or `ErrorCode`
+changes; one shared response (`KeyBusy`) is added, and six served operations (and one not built yet) gain the 503
+they could already answer; no golden file, no migration.
 - **Frontend (mini-app):**
-  - **A same-key repeat while the first is still running answers 503 `INTERNAL` with `Retry-After: 1` at once**
-    (detail "a request with this Idempotency-Key is still in progress, retry shortly"): nothing was changed or stored
-    by it, and the first one goes on. Retry after the delay with the same key: you get the first's stored response,
-    or a fresh evaluation if it failed. Until now these routes made the repeat wait for the first (up to about 2 s,
-    then the same 503 or the stored answer). On `POST /me/consent`, `PATCH /me/preferences`, `PATCH /me/handle`,
-    `POST /me/notifications/read`, `PUT /me/limits`, `POST /me/break`, `POST /support/cases`,
-    `POST /awards/{dropId}/claim` and `POST /awards/{dropId}/callback`. Their 503 is the new shared `KeyBusy`
-    response; the first six had no 503 listed (the conventions' "any operation may return 503" covered it).
+  - **A same-key repeat while the first is still running answers 503 `INTERNAL` with `Retry-After: 1` at once**:
+    nothing was changed or stored by it, and the first one goes on. Retry after the delay with the same key: you get
+    the first's stored response, or a fresh evaluation if it failed. Until now these routes made the repeat wait for
+    the first (up to about 2 s, then the same 503 or the stored answer), so **a resend after a lost answer may now
+    get this 503**: keep the key and send it again after `Retry-After`. Match on 503 + `INTERNAL`, not on the
+    `detail` text (it reads "a request with this Idempotency-Key is still in progress, retry shortly" and may
+    change). On `POST /me/consent`, `PATCH /me/preferences`, `PATCH /me/handle`, `POST /me/notifications/read`,
+    `PUT /me/limits`, `POST /me/break`, `POST /support/cases`, `POST /awards/{dropId}/claim` and
+    `POST /awards/{dropId}/callback`. Their 503 is the new shared `KeyBusy` response; consent, preferences,
+    notifications read, limits and the break had no 503 listed (the conventions' "any operation may return 503"
+    covered it). `PUT /awards/{dropId}/photo-consent` (not built yet, B23c) gets `KeyBusy` too.
   - **Unchanged:** bids (a same-key repeat gets the first's decision, 0.13.20), the join (0.12.1), the sign-in and the
-    sign-up (each says what a repeat gets). Until B21h the leave (`DELETE /drops/{dropId}/registrations`) and the
-    top-up create may still make a repeat wait; the top-up's 503 names B21h instead of B21e (D1, wording only).
-  - **Sync 0.13.22.** In the generated marks table the root row's task becomes B21h (its change: the leave, the
-    top-up and the sign-in routes).
+    sign-up (each already answers a repeat while one runs with 503 at once, as its description says). Until B21h the
+    leave (`DELETE /drops/{dropId}/registrations`) and the top-up create may still make a repeat wait; the top-up's
+    503 names B21h instead of B21e (D1, wording only).
+  - **Sync 0.13.22.** In the generated marks table the root row's task becomes B21h (its change narrowed to the leave
+    and the top-up).
 - **Frontend (admin):** the same rule on `POST /admin/drops`, `POST /admin/drops/{dropId}/{action}` (publish, pause,
   resume, cancel: the request and the approval), `POST /admin/claims/{dropId}/attempts`, `PATCH /admin/claims/{dropId}`,
   `POST /admin/users/{userId}/test-credit` and `POST /admin/users/{userId}/sessions/revoke`: a second send with the key
-  of one still running answers 503 at once instead of waiting and replaying (a test credit is still booked once:
-  retry with the same key). Their 503 is `KeyBusy` (`POST /admin/drops` had none listed).
+  of one still running answers 503 at once instead of waiting and replaying. **A 503 here doesn't mean the first
+  failed:** keep the key until an answer that isn't 503 (a test credit is still booked once with it; a fresh key
+  would book another). Their 503 is `KeyBusy` (`POST /admin/drops` had none listed); so is the postpone's
+  (`POST /admin/drops/{dropId}/postpone`, not built yet, B25).
 - **Server (no client change):** each of these routes takes its key's lock without waiting
   (`pg_try_advisory_xact_lock`, the same lock space as before) as its first lock, before any row lock: consent,
   preferences, limits and the break took their row first until now. A ticked live join and a same-key consent or
-  preferences no longer meet under the drop lock (BACKLOG B20b row): the join waits for its key, if at all, before
-  the drop.
+  preferences no longer meet under the drop lock (found in B20b's review): the join waits for its key, if at all,
+  before the drop.
 - **Deploy order:** any.
+
+**Retires:** nothing (020: nothing is built on it).
 
 **Contract requests answered:** 020 in part (item 1 on these routes; the top-up's item 2 is B21h's, D1). Its status
 stays accepted.
 
-**Marks removed** (B21e): pending: `the contract` (a repeat while its key's first request runs answers 503 at once
-on every keyed route). No B21e mark is left.
-
-**Marks moved to B21h** (`python -m tools.contract_marks`):
-- **B21h** (changes later): `the contract` (a repeat while its key's first request runs answers 503 at once on the leave, the top-up and the sign-in routes too)
+**Marks moved to B21h** (narrowed to the leave and the top-up; `python -m tools.contract_marks`). No B21e mark is left.
+- **B21h** (changes later): `the contract` (a repeat while its key's first request runs answers 503 at once on the leave and the top-up too)
 
 ## 0.13.21 — 2026-11-29
 Patch bump (after B21c's 0.13.20). B22c, part 3 of B22's split (29 Nov 2026; D1–D3 the owner's, at its plan gate):

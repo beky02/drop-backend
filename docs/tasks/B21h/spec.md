@@ -18,20 +18,28 @@ once, nothing changed or stored by it), or say in the contract why they differ; 
 
 ## Scope
 1. **The leave** (`DELETE /drops/{dropId}/registrations`, `registrations/service.py` `leave`: `lock_key` today, a
-   repeat waits up to the 2 s `lock_timeout`): `lock_key_nowait`. A perf path (`app/modules/registrations`): `make
+   repeat waits up to the 2 s `lock_timeout`): `lock_key_nowait`, and the operation gains a `KeyBusy` 503 (none is
+   documented today: additive). A perf path (`app/modules/registrations`): `make
    perf AB=main` on the join's perf tests. Consider the join's own `lock_key` (one key on two drops: "one after the
    other", 0.12.1): keep it (a different request, not a repeat; the join gate already answers a same-drop repeat at
    once), unless the plan finds a reason; say which.
-2. **Auth's keyed routes (D2):** `POST /auth/otp/verify` and `POST /auth/signup`. Their docs say the number's row
-   (verify) and the token's row (sign-up) are taken `FOR UPDATE NOWAIT` first and a parallel one answers 503 at once;
-   check that in code and tests for a same-key repeat, keep B16's rule (a replay after the first finished mints a new
-   session or sign-up token, never the stored one; the replay state hashed with the code or token), and give their
-   503s the in-progress wording (`KeyBusy`'s, or their own text where it says more).
+2. **Auth's keyed routes (D2):** `POST /auth/otp/verify` and `POST /auth/signup`. Their docs and contract text say the
+   number's row (verify) and the token's row (sign-up) are taken `FOR UPDATE NOWAIT` first and a parallel one answers
+   503 at once (B21e's contract-keeper read the code the same way), so 0.13.22's conventions already call them
+   unchanged and the B21h mark no longer names them: here it is a code check and a test for a same-key repeat, keeping
+   B16's rule (a replay after the first finished mints a new session or sign-up token, never the stored one; the
+   replay state hashed with the code or token), and their 503s' wording. **If a lock is added there, never build its
+   text from the MSISDN or the raw key** (on these routes the key is half a credential): use the server-secret
+   hashes those routes already keep (B21e security-privacy NIT 6).
 3. **The top-up create (D1):** `POST /wallet/topups` spans two transactions with a telebirr call between them, so
    the key's advisory lock is released during the call: "in progress" there is the `idempotency_claims` row (B09 X11)
-   without a stored response, not a held lock. D1 decides what a repeat then gets.
-4. **Contract:** the root `x-pending` (B21h) removed; the conventions name only the routes that differ (bids; the join's
-   own rule; the top-up per D1); each of these routes' 503 says "or a request with this Idempotency-Key is still in
+   without a stored response, not a held lock. D1 decides what a repeat then gets. Consider moving its new-orders
+   slot (`lock_key(user, "topups")`, a predictable text in the keys' lock space) to a lock space of its own (B21e
+   security-privacy NIT 4: a crafted colliding key could tell "a top-up is being created now"; not reachable while
+   user ids stay private).
+4. **Contract:** the root `x-pending` (B21h: "… on the leave and the top-up too") removed; the conventions name only the
+   routes that differ (bids; the join's own rule; the sign-in routes' own text; the top-up per D1);
+   `tests/contract/test_b17_v2_contract.py` `OWN_IN_PROGRESS_RULE` loses the leave (and the top-up if D1 = A); each of these routes' 503 says "or a request with this Idempotency-Key is still in
    progress" (020's item 2 wording for the top-up if D1 = A). CHANGELOG under Frontend (mini-app); request 020
    answered in full (its status can move to in-contract).
 
