@@ -964,9 +964,9 @@ paths:
       description: >-
         The caller's registrations (a drop you left isn't one; a refunded one is). `active`: SCHEDULED, LIVE and
         PAUSED drops, LIVE and PAUSED first, then the soonest start (a postponed drop by its new start), then
-        `dropId`; a LIVE drop past its `deadlineAt` stays here until its result. `finished`: the rest, newest end
-        first, then `dropId`: a drop the clock ended by its close time, a cancelled one by the time it was
-        cancelled, an old POSTPONED one by the funding check. Pages of 20; pass `nextCursor` back as `cursor` with
+        `dropId`, all ascending; a LIVE drop past its `deadlineAt` stays here until its result. `finished`: the
+        rest, newest end first, then `dropId`, both descending: a drop the clock ended by its close time, a
+        cancelled one by the time it was cancelled, an old POSTPONED one by the funding check. Pages of 20; pass `nextCursor` back as `cursor` with
         the same `tab`. A drop that starts or ends between two pages may be missed or shown twice: reload the tab
         from the first page when you need it exact. Needs a session, not the current consent (a read).
       parameters:
@@ -992,7 +992,9 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "422":
-          description: VALIDATION (unknown tab, or a cursor that is malformed or from another tab)
+          description: >-
+            VALIDATION (a missing or unknown `tab`, or a `cursor` that is malformed, over 200 characters, out of
+            range or from the other tab)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -4465,13 +4467,13 @@ components:
       type: object
       description: >-
         One of your drops (`GET /me/drops`). Its figures are your registration's as they stand, also after a
-        cancel refunded it (`outcome.refundedSantim` says what came back), where `GET /drops/{dropId}/me` answers
-        as not registered.
+        cancel (or the old funding gate's postpone) refunded it (`outcome.refundedSantim` says what came back),
+        where `GET /drops/{dropId}/me` answers as not registered.
       required: [dropId, code, status, postponedFromStartAt, startAt, deadlineAt, product, mine, leaderHandle, outcome]
       additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
-        code: { type: string, description: "As `DropSummary.code`" }
+        code: { type: string, pattern: "^DR-[0-9A-HJKMNP-TV-Z]{5}$", description: "As `DropSummary.code`" }
         status: { $ref: "#/components/schemas/DropStatus" }
         postponedFromStartAt:
           type: [string, "null"]
@@ -4487,7 +4489,11 @@ components:
           properties:
             name: { type: string }
             image: { type: string, format: uri, description: "The main photo, as `DropSummary.product.image` (request 021)" }
-            imageSmall: { type: [string, "null"], format: uri, description: "As `Product.imageSmall` (160 px); null without one: use `image`" }
+            imageSmall:
+              type: [string, "null"]
+              format: uri
+              pattern: "^https://"
+              description: "As `Product.imageSmall` (160 px); null without one: use `image`"
             category: { $ref: "#/components/schemas/ProductCategory" }
             referencePriceSantim: { type: [integer, "null"], description: "As `Product.referencePriceSantim`" }
         mine:
@@ -4500,14 +4506,20 @@ components:
             spentSantim:
               type: integer
               minimum: 0
-              description: Entry fee + bid fees paid from the balance, as `MyDropState.spentSantim` (before any refund)
-            maxSpendSantim: { type: integer, description: "The drop's entry + sum(ladder), as DropDetail's (\"Spent ETB 28 of 168\")" }
+              description: >-
+                Entry fee + bid fees paid from the balance, as `DropResult.mine.spentSantim`: gross, also after a
+                refund
+            maxSpendSantim:
+              type: integer
+              minimum: 1
+              description: "The drop's entry + sum(ladder), as DropDetail's (\"Spent ETB 28 of 168\")"
             isLeader: { type: boolean, description: "As `MyDropState.isLeader`: never on a CANCELLED drop" }
             nextFeeSantim:
               type: [integer, "null"]
               description: >-
                 The fee of your next bid while the drop is in the `active` tab; null once your bids are used up, on a
-                finished drop, and on a refunded registration
+                finished drop, and on a refunded registration. Still set on a LIVE drop past its `deadlineAt`: no
+                bid is taken then (show "result coming", not "bid back")
         leaderHandle:
           type: [string, "null"]
           description: >-
@@ -4525,10 +4537,13 @@ components:
               type: integer
               minimum: 0
               description: >-
-                What came back to your balance when the drop was cancelled (or, before B25, postponed): the entry fee
-                and the bid fees; 0 otherwise
+                What came back to your balance when the drop was cancelled, or postponed by the funding gate (drops
+                before B25): the entry fee and the bid fees paid from the balance, the same figure as
+                `DropResult.refundedSantim` and the DROP_CANCELLED notice's `params.amountSantim`; 0 otherwise
             claimStatus:
               type: [string, "null"]
+              enum: [UNCLAIMED, DETAILS_CONFIRMED, CALLING, UNREACHABLE, CALLBACK_REQUESTED, DELIVERY_AGREED,
+                     OUT_FOR_DELIVERY, DELIVERED, FORFEITED, null]
               description: "The prize claim's `Claim.status` when you won (UNCLAIMED until you confirm the details), else null"
 
     Notification:

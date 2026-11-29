@@ -69,8 +69,8 @@ contract is retagged B22d in this task's patch.
 - **D10 — the tabs' statuses and the cursor.** Active: SCHEDULED, LIVE, PAUSED. Finished: POSTPONED, CLOSED,
   AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED. DRAFT never (no registration can exist on one). Every
   registration of the caller is listed, ACTIVE or REFUNDED; a left one is deleted, so never listed. The cursor is
-  opaque base64url JSON tied to its tab (`{t, r, s, i}` active: rank, start ms, id; `{t, e, i}` finished: end ms,
-  id), at most 200 characters; malformed, from the other tab, or out of range → 422 `VALIDATION` (as the inbox's
+  opaque base64url JSON tied to its tab (`{t, m, i, r}` active: the tab's letter, start ms, id, rank; `{t, m, i}`
+  finished: end ms, id; as built, security NIT-2), at most 200 characters; malformed, from the other tab, or out of range → 422 `VALIDATION` (as the inbox's
   and drops' cursors). A drop that changes tab or rank between two pages may be missed or shown twice: the
   description says so (as `/me/notifications`'s).
 - **D11 — the read:** a session, no consent (a read, as `/me` and `/me/notifications`); one REPEATABLE READ

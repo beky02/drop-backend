@@ -1,7 +1,10 @@
 # B22b — Me's other fields and My drops
 
 **Status:** split from B22 at its scope (28 Nov 2026, the project-lead's split, taken under the owner's standing
-approval); part 2 of 3 (B22a: the inbox; B22c: the T−15 reminders). Not approved yet.
+approval); part 2 of 3 (B22a: the inbox; B22c: the T−15 reminders). **Split again at its plan gate** (29 Nov 2026,
+/pm's split, the owner's standing approval): **part 1, built here**, is `GET /me/drops` with request 021 (contract
+0.13.24; plan and report in this folder); the rest of the scope below (Me's fields, preferences, the two inbox
+types, `AckTrue`) is **B22d** (`docs/tasks/B22d/spec.md`).
 **Depends on:** B22a (the inbox writer for CLAIM_UPDATE and DEMO_CREDIT; the contract order)
 **Read first:** `docs/tasks/B22/spec.md`, `docs/tasks/B22a/report.md`, `docs/v2-joint-plan.md` Appendix A8,
 `contracts/openapi.yaml` (every `x-task: B22b` mark and B22b `x-pending`, retagged from B22 in 0.13.19), drop-frontend's request 021

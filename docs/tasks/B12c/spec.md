@@ -21,7 +21,9 @@ for it, and make a cancel scale to launch size.
 - **A batched cancel, if S4 says so** (B07 plan D14): B12's `make load SCENARIO=s4` measured one cancel of a drop
   with 5,000 registrations and about 10,000 bids in one transaction (the time and what other drops' bids saw are
   in the B12 report). If that is too long for launch size: CANCELLED first, then refunds per user batch,
-  idempotent per debit, with the invariants unchanged.
+  idempotent per debit, with the invariants unchanged. Keep each registration's refunds and its REFUNDED mark in one transaction: My drops
+  (B22b, `users/my_drops.py`) reports a REFUNDED row's entry + `spent_santim` as its refund; a dispute refund
+  booked before a cancel would break it too (and the cancel's `UNIQUE (reverses_entry_id)`) — B22b ledger-money MINOR 3.
 - **The ETB 2,000 refund ceiling** (B07, ADR-015): a cancel answers 409 `BALANCE_CAP` and a postpone fails every
   tick when one refund would pass the hard ceiling. Decide: leave it (very rare: new money is capped at ETB 1,000,
   so only refunds of spends can get there), or book the excess somewhere a human settles.

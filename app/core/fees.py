@@ -60,6 +60,15 @@ def max_spend(entry: Santim, ladder: Sequence[Santim]) -> Santim:
     return Santim(entry + sum(ladder))
 
 
+def gross_spend(entry_fee_santim: int, spent_santim: int) -> Santim:
+    """A registration's spend in its drop: the entry fee + the bid fees paid from the balance, gross (before
+    any refund: `spent_santim` never goes down). The one formula of `mine.spentSantim`, `MyDropRow`'s (B22b),
+    `DropResult.winnerSpentSantim` and `Winner.winnerSpentSantim` (B23a money review NIT 4, B22b's NIT 4)."""
+    if require_int(entry_fee_santim, "entry_fee_santim") < 0 or require_int(spent_santim, "spent_santim") < 0:
+        raise ValueError("a registration's fees are >= 0")
+    return Santim(entry_fee_santim + spent_santim)
+
+
 def validate_ladder(ladder_etb: Sequence[int], entry_etb: int) -> LadderCheck:
     """'OK' or the first guardrail broken, checked in this order (whole ETB, as in the golden CSV)."""
     for f in ladder_etb:

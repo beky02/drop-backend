@@ -28,8 +28,8 @@ def _true(value: bool) -> bool:
     return value
 
 
-# A strict boolean that must be true (as B20b's `AckTrue`: `Literal[True]` would take `1` and `1.0`). B22b
-# moves both into `app/shared/schemas.py` (BACKLOG §4 "### B22").
+# A strict boolean that must be true (as B20b's `AckTrue`: `Literal[True]` would take `1` and `1.0`). B22d
+# moves both into `app/shared/schemas.py` (BACKLOG §4 "### B22d", from B22b's split).
 _StrictTrue = Annotated[StrictBool, AfterValidator(_true), WithJsonSchema({"type": "boolean", "const": True})]
 
 

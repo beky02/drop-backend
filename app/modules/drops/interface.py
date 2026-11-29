@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.modules.drops.schemas import DropDetailOut, detail_out, to_json
 from app.modules.drops.service import (
+    WINNER_STATUSES,
     AwardedDrop,
     CommandPeek,
     DraftSpec,
@@ -49,6 +50,7 @@ from app.modules.drops.service import (
 )
 
 __all__ = [
+    "WINNER_STATUSES",
     "AwardedDrop",
     "CommandPeek",
     "DraftSpec",

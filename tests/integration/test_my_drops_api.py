@@ -34,7 +34,14 @@ from app.shared.db import db_now_ms, tx
 from app.shared.ids import uuid7
 from tests._api import ApiRig
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid, register
-from tests._claims import awarded_drop, claim, claims_rig, deadline_passed, superuser_sql
+from tests._claims import (
+    as_phone_account,
+    awarded_drop,
+    claim,
+    claims_rig,
+    deadline_passed,
+    superuser_sql,
+)
 from tests._db import DbUrls
 from tests._drops import IMAGE, insert_drop, insert_product
 from tests._keys import KeySet
@@ -47,6 +54,7 @@ LADDER = DEFAULT_LADDER_SANTIM
 FEE = 1000  # an entry fee (ETB 10)
 SMALL = "https://cdn.drop.example/p/galaxy-a17-160.webp"
 AT = datetime(2026, 12, 1, 17, 0, 12, 345000, tzinfo=UTC)
+CONTACT = "+251933445566"  # the claim's own number, not the account's
 
 
 @pytest.fixture
@@ -105,9 +113,9 @@ async def _no_winner(rig: ApiRig, *who: Bidder, ended_ago: timedelta) -> uuid.UU
     return drop
 
 
-async def _postponed(rig: ApiRig, *who: Bidder) -> uuid.UUID:
+async def _postponed(rig: ApiRig, *who: Bidder, fee: int = FEE) -> uuid.UUID:
     """The old funding gate: too few players 10 minutes before the start → POSTPONED, entries refunded."""
-    drop = await _scheduled(rig, *who, start_in=timedelta(minutes=10), fee=FEE, min_registrations=5)
+    drop = await _scheduled(rig, *who, start_in=timedelta(minutes=10), fee=fee, min_registrations=5)
     await run_action(rig.engine, "gate", drop)
     return drop
 
@@ -211,6 +219,40 @@ async def test_pages_of_20_in_both_tabs(rig: ApiRig, clean_db: DbUrls, contract:
         assert wrong.status_code == 422 and wrong.json()["code"] == "VALIDATION", wrong.text
 
 
+async def test_ties_page_by_drop_id(rig: ApiRig, clean_db: DbUrls, contract: dict[str, Any]) -> None:
+    """25 drops with one start time (Active, after a LIVE one: page 2's cursor is rank 1 with a rank-0 row
+    before it) and 25 with one end time (Finished): the id breaks the tie, and the two pages split each set
+    exactly, nothing missed or repeated (security NIT-5, contract MINOR 3)."""
+    [me] = await _people(rig, 1)
+    live = await _live(rig, me, started_ago=timedelta(minutes=1), deadline_in=timedelta(minutes=5))
+    upcoming = [await _scheduled(rig, me, start_in=timedelta(hours=1)) for _ in range(25)]
+    ended = [await _scheduled(rig, me, start_in=timedelta(hours=-1)) for _ in range(25)]
+    await superuser_sql(  # data: one start (and end) time for each set
+        clean_db.admin,
+        "UPDATE drops SET start_at = (SELECT min(start_at) FROM drops WHERE id = ANY(:a)) WHERE id = ANY(:a)",
+        {"a": upcoming},
+    )
+    await superuser_sql(
+        clean_db.admin,
+        "UPDATE drops SET status = 'NO_WINNER', "
+        "start_at = (SELECT min(start_at) FROM drops WHERE id = ANY(:e)), "
+        "started_at = (SELECT min(start_at) FROM drops WHERE id = ANY(:e)), "
+        "deadline_at = (SELECT min(start_at) FROM drops WHERE id = ANY(:e)), "
+        "closed_at = (SELECT min(start_at) FROM drops WHERE id = ANY(:e)) WHERE id = ANY(:e)",
+        {"e": ended},
+    )
+    cases: list[tuple[str, list[uuid.UUID], bool, list[str]]] = [
+        ("active", upcoming, False, [str(live)]),
+        ("finished", ended, True, []),
+    ]
+    for tab, drops, newest_first, before in cases:
+        first = await _page(rig, me, contract, tab)
+        second = await _page(rig, me, contract, tab, cursor=first["nextCursor"])
+        assert second["nextCursor"] is None
+        want = before + sorted((str(d) for d in drops), key=uuid.UUID, reverse=newest_first)
+        assert _ids(first) + _ids(second) == want and len(_ids(first)) == 20
+
+
 @pytest.mark.parametrize(
     "query",
     [
@@ -287,46 +329,76 @@ async def test_mine_while_running(rig: ApiRig, contract: dict[str, Any]) -> None
     assert theirs[str(live)]["mine"]["isLeader"] is True and theirs[str(live)]["leaderHandle"] == rival.handle
 
 
-async def test_a_cancelled_drop_shows_its_refund(rig: ApiRig, contract: dict[str, Any]) -> None:
-    me, rival = await _people(rig, 2)
-    drop = await _live(
-        rig, me, rival, started_ago=timedelta(minutes=1), deadline_in=timedelta(minutes=5), fee=FEE
-    )
-    for who, number in ((me, 1), (rival, 1), (me, 2)):
-        resp = await post_bid(rig.client, who, drop, number)
-        assert resp.status_code == 201, resp.text
-    await _command(rig, drop, "cancel")
-    postponed = await _postponed(rig, me)
+async def _ledger_refund(rig: ApiRig, who: Bidder, drop: uuid.UUID) -> int:
+    """What the ledger gave `who` back for `drop`: its entry fee refund and its bids' cancel refunds."""
+    async with rig.engine.connect() as conn:
+        refunded = (
+            await conn.execute(
+                text(
+                    "SELECT coalesce(sum(amount_santim), 0) FROM ledger_entries WHERE user_id = :u AND ("
+                    "(type = 'ENTRY_FEE_REFUND' AND ref_id = :d) OR (type = 'DROP_CANCEL_REFUND' "
+                    "AND ref_id IN (SELECT id FROM bids WHERE drop_id = :d AND user_id = :u)))"
+                ),
+                {"u": who.user_id, "d": drop},
+            )
+        ).scalar_one()
+    return int(refunded)
 
-    rows = _by_id(await _page(rig, me, contract, "finished"))
-    spent = FEE + LADDER[0] + LADDER[1]
-    assert rows[str(drop)]["status"] == "CANCELLED"
-    assert rows[str(drop)]["mine"] == {  # the figures as they were (plan D4)
+
+async def test_a_cancelled_drop_shows_its_refund(rig: ApiRig, contract: dict[str, Any]) -> None:
+    """Plan D4: a refunded row keeps its figures, and `refundedSantim` is what the ledger gave back, per user
+    and drop, as `DropResult.refundedSantim` says (ledger-money MINOR 1): paid and free entries, a cancel with
+    bids and the old funding gate's postpone."""
+    me, rival = await _people(rig, 2)
+    cancelled = {}
+    for fee in (FEE, 0):
+        drop = await _live(
+            rig, me, rival, started_ago=timedelta(minutes=1), deadline_in=timedelta(minutes=5), fee=fee
+        )
+        for who, number in ((me, 1), (rival, 1), (me, 2)):
+            resp = await post_bid(rig.client, who, drop, number)
+            assert resp.status_code == 201, resp.text
+        await _command(rig, drop, "cancel")
+        cancelled[fee] = drop
+    postponed = {fee: await _postponed(rig, me, rival, fee=fee) for fee in (FEE, 0)}
+    expected = {
+        (me.user_id, cancelled[FEE]): FEE + LADDER[0] + LADDER[1],
+        (rival.user_id, cancelled[FEE]): FEE + LADDER[0],
+        (me.user_id, cancelled[0]): LADDER[0] + LADDER[1],
+        (rival.user_id, cancelled[0]): LADDER[0],
+        (me.user_id, postponed[FEE]): FEE,
+        (rival.user_id, postponed[FEE]): FEE,
+        (me.user_id, postponed[0]): 0,
+        (rival.user_id, postponed[0]): 0,
+    }
+
+    for who in (me, rival):
+        rows = _by_id(await _page(rig, who, contract, "finished"))
+        assert len(rows) == 4
+        for drop in (*cancelled.values(), *postponed.values()):
+            refund = expected[(who.user_id, drop)]
+            row = rows[str(drop)]
+            assert row["outcome"] == {"won": False, "refundedSantim": refund, "claimStatus": None}
+            assert row["mine"]["spentSantim"] == refund  # everything paid came back: the gross figure kept
+            assert row["mine"]["nextFeeSantim"] is None and row["leaderHandle"] is None
+            assert await _ledger_refund(rig, who, drop) == refund
+            result = await rig.client.get(f"/v1/drops/{drop}/result", headers=who.headers())
+            assert result.status_code == 200 and result.json()["refundedSantim"] == refund, result.text
+
+    row = _by_id(await _page(rig, me, contract, "finished"))[str(cancelled[FEE])]
+    assert row["status"] == "CANCELLED"
+    assert row["mine"] == {  # the figures as they were (plan D4)
         "bidsUsed": 2,
         "maxBids": len(LADDER),
-        "spentSantim": spent,
+        "spentSantim": FEE + LADDER[0] + LADDER[1],
         "maxSpendSantim": FEE + sum(LADDER),
         "isLeader": False,  # nobody leads a cancelled drop, the last bidder neither
         "nextFeeSantim": None,
     }
-    assert rows[str(drop)]["leaderHandle"] is None
-    assert rows[str(drop)]["outcome"] == {"won": False, "refundedSantim": spent, "claimStatus": None}
-    assert rows[str(postponed)]["outcome"] == {"won": False, "refundedSantim": FEE, "claimStatus": None}
-    assert rows[str(postponed)]["mine"]["spentSantim"] == FEE and rows[str(postponed)]["leaderHandle"] is None
-    async with rig.engine.connect() as conn:  # the projection is what the ledger gave back (ledger-money)
-        refunds = (
-            await conn.execute(
-                text(
-                    "SELECT coalesce(sum(amount_santim), 0) FROM ledger_entries WHERE user_id = :u "
-                    "AND type IN ('ENTRY_FEE_REFUND', 'DROP_CANCEL_REFUND')"
-                ),
-                {"u": me.user_id},
-            )
-        ).scalar_one()
-    assert refunds == spent + FEE
-    theirs = _by_id(await _page(rig, rival, contract, "finished"))
-    assert theirs[str(drop)]["mine"]["isLeader"] is False
-    assert theirs[str(drop)]["outcome"]["refundedSantim"] == FEE + LADDER[0]
+    assert (
+        _by_id(await _page(rig, rival, contract, "finished"))[str(cancelled[FEE])]["mine"]["isLeader"]
+        is False
+    )
 
 
 async def test_mine_on_a_drop_nobody_won(rig: ApiRig, contract: dict[str, Any]) -> None:
@@ -356,12 +428,14 @@ async def test_outcome_of_a_won_drop_follows_the_claim(
     assert theirs["leaderHandle"] == winner.handle and theirs["mine"]["isLeader"] is False
     assert theirs["outcome"] == {"won": False, "refundedSantim": 0, "claimStatus": None}
 
-    resp = await claim(rig, won)
+    await as_phone_account(rig, won)  # a typed name, so the claim row holds a name of its own
+    resp = await claim(rig, won, CONTACT, name="Tsehay Recipient")
     assert resp.status_code == 200, resp.text
-    assert (
-        row(await _page(rig, winner, contract, "finished"))["outcome"]["claimStatus"] == "DETAILS_CONFIRMED"
-    )
-    assert row(await _page(rig, loser, contract, "finished"))["outcome"]["claimStatus"] is None
+    for who, status in ((winner, "DETAILS_CONFIRMED"), (loser, None)):
+        page = await _get(rig, who, contract, tab="finished")
+        assert row(page.json())["outcome"]["claimStatus"] == status
+        for secret in (CONTACT, CONTACT[-8:], "Tsehay", "+251", "•"):  # security MINOR-2: no claim contact
+            assert secret not in page.text, secret
 
     lapsed = await awarded_drop(rig, losers=0, prefix="Lapsed")
     await deadline_passed(clean_db.admin, lapsed.drop_id)

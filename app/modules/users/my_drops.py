@@ -42,9 +42,10 @@ from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.clock import from_ms, to_ms
-from app.core.fees import max_spend, next_fee
+from app.core.fees import gross_spend, max_spend, next_fee
 from app.core.money import Santim
 from app.modules.claims.interface import claim_statuses
+from app.modules.drops.interface import WINNER_STATUSES
 from app.modules.users.schemas import (
     MyDropMineOut,
     MyDropOutcomeOut,
@@ -63,8 +64,9 @@ _CURSOR_MS_MAX: Final = 4_102_444_800_000  # 2100-01-01: no OverflowError → 50
 _TAB_KEY: Final[dict[Tab, str]] = {"active": "a", "finished": "f"}
 
 RUNNING: Final = frozenset({"LIVE", "PAUSED"})
-WON: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})  # the drops an award (a winner) belongs to
-LEADER_SHOWN: Final = RUNNING | WON  # plan D7: null on SCHEDULED, NO_WINNER, CANCELLED, POSTPONED
+# The drops with a winner: the public rule (`DropSummary.winnerHandle`), one constant (security NIT 4)
+LEADER_SHOWN: Final = RUNNING | WINNER_STATUSES  # plan D7: null on SCHEDULED, NO_WINNER, CANCELLED, POSTPONED
+REFUND_STATUSES: Final = frozenset({"CANCELLED", "POSTPONED"})  # as `DropResult.refundedSantim`'s
 REFUNDED: Final = "REFUNDED"
 ACTIVE: Final = "ACTIVE"
 
@@ -120,9 +122,9 @@ def decode_cursor(tab: Tab, cursor: str) -> After:
 _ROWS: Final = (
     "SELECT * FROM (SELECT r.drop_id, r.bids_used, r.spent_santim, r.entry_fee_santim AS entry_paid_santim, "
     "r.status AS reg_status, d.code, d.status, d.start_at, d.deadline_at, d.fee_ladder_santim, "
-    "d.entry_fee_santim, d.leader_user_id, p.name AS p_name, p.images[1] AS p_image, "
-    "p.image_small AS p_image_small, p.category AS p_category, "
-    "p.reference_price_santim AS p_reference_price, "
+    "d.entry_fee_santim AS drop_entry_fee_santim, d.leader_user_id, p.name AS p_name, "
+    "p.images[1] AS p_image, p.image_small AS p_image_small, p.category AS p_category, "
+    "p.reference_price_santim AS p_reference_price_santim, "
 )
 _WHERE: Final = (
     " FROM registrations r JOIN drops d ON d.id = r.drop_id JOIN products p ON p.id = d.product_id "
@@ -165,13 +167,17 @@ def _row(
 ) -> MyDropRowOut:
     ladder = tuple(Santim(int(fee)) for fee in row.fee_ladder_santim)
     used, active = int(row.bids_used), row.reg_status == ACTIVE
-    paid = int(row.entry_paid_santim) + int(row.spent_santim)  # gross: `spent_santim` never goes down
+    # what was paid (the registration's fee) and, refunded, what came back: the cancel (or the old funding
+    # gate) refunds the entry and every balance bid fee in one transaction, the only path to REFUNDED
+    # (`lifecycle` `_refund_drop`; its README says this read depends on it: ledger-money MINOR 3)
+    gross_santim = gross_spend(int(row.entry_paid_santim), int(row.spent_santim))
     leader = row.leader_user_id if row.status in LEADER_SHOWN else None
     outcome = None
     if tab == "finished":
+        refunded = row.reg_status == REFUNDED and row.status in REFUND_STATUSES  # ledger-money NIT 5
         outcome = MyDropOutcomeOut(
             won=row.drop_id in claims,
-            refunded_santim=paid if row.reg_status == REFUNDED else 0,
+            refunded_santim=gross_santim if refunded else 0,
             claim_status=claims.get(row.drop_id),
         )
     return MyDropRowOut(
@@ -186,13 +192,14 @@ def _row(
             image=row.p_image,
             image_small=row.p_image_small,
             category=row.p_category,
-            reference_price_santim=row.p_reference_price,
+            reference_price_santim=row.p_reference_price_santim,
         ),
         mine=MyDropMineOut(
             bids_used=used,
             max_bids=len(ladder),
-            spent_santim=paid,
-            max_spend_santim=max_spend(Santim(int(row.entry_fee_santim)), ladder),
+            spent_santim=gross_santim,
+            # the drop's entry fee, as DropDetail's (equal to the registration's for every paid row: 0003)
+            max_spend_santim=max_spend(Santim(int(row.drop_entry_fee_santim)), ladder),
             is_leader=row.leader_user_id == user_id and row.status != "CANCELLED",  # as `my_state`
             next_fee_santim=next_fee(used, ladder) if tab == "active" and active else None,
         ),
@@ -205,14 +212,14 @@ def _after(row: Row[Any]) -> After:
     return After(int(row.rank), row.at, row.drop_id)
 
 
-async def page(conn: AsyncConnection, user_id: uuid.UUID, tab: Tab, cursor: str | None) -> MyDropsOut:
-    """One page of the caller's `tab`, in the caller's snapshot."""
-    after = None if cursor is None else decode_cursor(tab, cursor)
+async def page(conn: AsyncConnection, user_id: uuid.UUID, tab: Tab, after: After | None) -> MyDropsOut:
+    """One page of the caller's `tab` after `after` (`decode_cursor`, done before the snapshot is taken: a
+    junk cursor costs no pool connection, security NIT 1), in the caller's snapshot."""
     rows = await _rows(conn, user_id, tab, after)
     more = len(rows) > PAGE_SIZE
     shown: Sequence[Row[Any]] = rows[:PAGE_SIZE]
     handles = await handles_of(conn, (r.leader_user_id for r in shown if r.status in LEADER_SHOWN))
-    won = [r.drop_id for r in shown if r.status in WON]
+    won = [r.drop_id for r in shown if r.status in WINNER_STATUSES]
     claims = await claim_statuses(conn, user_id, won) if tab == "finished" else {}
     return MyDropsOut(
         items=[_row(r, tab, user_id, handles, claims) for r in shown],

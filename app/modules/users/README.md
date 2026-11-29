@@ -147,8 +147,10 @@ left one is deleted); a drop whose product has no image is hidden, as in every p
   DRAFT, newest end first (the reports rule: `closed_at`, a cancel's first `drop.cancelled` audit time, the old
   POSTPONED's `funding_checked_at`), then the id.
 - **The cursor:** base64url JSON with the tab's letter and its key (rank, start ms, id / end ms, id), ≤ 200
-  characters; anything else (another tab's, malformed, out of range) is 422 `VALIDATION`.
-- **A row:** `mine` from the registration as stored (`spent_santim` never goes down, so a refunded row keeps its
+  characters; anything else (another tab's, malformed, out of range) is 422 `VALIDATION`, decided in the router
+  before the snapshot is taken (a junk cursor costs no pool connection).
+- **A row:** `mine` from the registration as stored (`spentSantim` is `core.fees.gross_spend`, the one formula with
+  `DropResult`'s; `spent_santim` never goes down, so a refunded row keeps its
   figures; `GET /drops/{id}/me` answers zeros then); `nextFeeSantim` only in Active and while ACTIVE;
   `outcome.refundedSantim` = entry + bid fees of a REFUNDED registration (what the cancel or the old postpone gave
   back); `leaderHandle` the leader's current handle (`handles_of`) on LIVE, PAUSED, AWARDED, FULFILLED,

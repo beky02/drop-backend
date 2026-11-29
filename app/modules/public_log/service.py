@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.clock import Phase, from_ms, to_ms
 from app.core.drop_codes import parse as parse_code
+from app.core.fees import gross_spend  # B22b: moved to app/core (one formula with My drops)
 from app.core.hashchain import ChainRow, daily_root, iso_ms, verify_chain
 from app.core.limits import addis_date
 from app.core.money import Santim
@@ -225,13 +226,6 @@ def ended_at(drop: PublicDrop, cancelled_at: datetime | None) -> datetime | None
 
 
 WINNER_FIELDS: Final = ("winningBid", "winnerBidsUsed", "winnerSpentSantim", "winnerPhoneMask")
-
-
-def gross_spend(entry_fee_santim: int, spent_santim: int) -> int:
-    """A registration's spend in its drop: the entry fee + the bid fees paid from the balance, gross (before
-    any refund: `spent_santim` never goes down). The one formula of `mine.spentSantim`,
-    `DropResult.winnerSpentSantim` and `Winner.winnerSpentSantim` (B23a money review NIT 4)."""
-    return int(entry_fee_santim) + int(spent_santim)
 
 
 def _winner(award: Any | None, mask: str | None) -> dict[str, Any]:

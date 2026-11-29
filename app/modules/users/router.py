@@ -218,8 +218,9 @@ async def get_my_drops(
     tab: Annotated[Literal["active", "finished"], Query()],
     cursor: Annotated[str | None, Query(max_length=my_drops.CURSOR_MAX_LEN)] = None,
 ) -> MyDropsOut:
+    after = None if cursor is None else my_drops.decode_cursor(tab, cursor)  # before a connection is taken
     async with snapshot(engine_of(request)) as conn:
-        return await my_drops.page(conn, user.user_id, tab, cursor)
+        return await my_drops.page(conn, user.user_id, tab, after)
 
 
 # ---------------------------------------------------------------- B16c: handles
