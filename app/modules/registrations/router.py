@@ -19,6 +19,7 @@ from fastapi.responses import JSONResponse, Response
 from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep
 from app.modules.registrations import service
 from app.modules.registrations.schemas import JoinIn, JoinResultOut, MyDropStateOut
+from app.shared.config import settings_of
 from app.shared.db import engine_of, snapshot, tx
 from app.shared.idempotency import IdempotencyKey, request_hash
 from app.shared.json_body import JsonRoute
@@ -60,6 +61,7 @@ async def join(
         req_hash,
         acknowledge=body is not None,
         may_retry=may_retry,
+        safer_play=settings_of(request).safer_play_enabled,  # B20c: off checks no break or limit
     )
     return JSONResponse(result.body, status_code=result.status_code)
 

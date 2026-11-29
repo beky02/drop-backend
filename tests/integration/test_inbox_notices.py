@@ -43,9 +43,17 @@ COLUMNS = ("id", "user_id", "drop_id", "type", "ref_id", "params", "seq", "creat
 
 
 @pytest.fixture
-async def rig(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> AsyncIterator[ApiRig]:
-    async with claims_rig(clean_db, telebirr_keys, redis_url) as api:
+async def rig(
+    request: pytest.FixtureRequest, clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str
+) -> AsyncIterator[ApiRig]:
+    """`SAFER_PLAY_ENABLED` from an indirect parameter (B20c), else the rig's default (on)."""
+    safer_play = bool(getattr(request, "param", True))
+    async with claims_rig(clean_db, telebirr_keys, redis_url, safer_play_enabled=safer_play) as api:
         yield api
+
+
+# B20c plan D2 (the owner, 29 Nov 2026): breaks and exclusions silence the nudges whatever the setting says
+BOTH_SETTINGS = pytest.mark.parametrize("rig", [False, True], indirect=True, ids=["safer_off", "safer_on"])
 
 
 async def _rows(rig: ApiRig, **where: Any) -> list[Any]:
@@ -190,9 +198,10 @@ async def test_a_pass_reads_a_drop_in_batches(rig: ApiRig) -> None:
     assert {(r.user_id, r.seq) for r in await _rows(rig)} == {(a.user_id, 4)}
 
 
+@BOTH_SETTINGS
 async def test_no_outbid_on_a_break_or_an_exclusion(rig: ApiRig, clean_db: DbUrls) -> None:
     """B22c (B22a NIT 9): checked when the row is written; the pass still moves past those bids, and a player
-    back from a break gets the next OUTBID."""
+    back from a break gets the next OUTBID. With safer play on and off (B20c plan D2)."""
     drop = await live_drop(rig.engine)
     a, b, c = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 3)
     await _bid(rig, a, drop, 1)
@@ -271,16 +280,16 @@ async def test_drop_starting_once_and_not_for_a_missed_window(rig: ApiRig, clean
     assert {b.user_id, c.user_id}.isdisjoint({r.user_id for r in await notification_rows(rig.engine)})
 
 
+@BOTH_SETTINGS
 async def test_no_reminder_on_a_break_or_an_exclusion(rig: ApiRig, clean_db: DbUrls) -> None:
-    """B22c: no SMS or push queued and no DROP_STARTING for a player on a break or excluded (checked whatever
-    `SAFER_PLAY_ENABLED` says: it is off here)."""
+    """B22c: no SMS or push queued and no DROP_STARTING for a player on a break or excluded, whatever
+    `SAFER_PLAY_ENABLED` says (B20c plan D2: run with it off and on)."""
     drop, start = await _scheduled(rig)
     free, resting, excluded = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 3)
     for who in (free, resting, excluded):
         await set_user(rig.engine, who.user_id, sms_reminders=True)
     await restrict(clean_db.admin, resting.user_id, "break_until")
     await restrict(clean_db.admin, excluded.user_id, "excluded_until")
-    assert rig.settings.safer_play_enabled is False
     await _remind(rig, start - timedelta(minutes=15))
     assert {r.user_id for r in await notification_rows(rig.engine, drop_id=drop)} == {free.user_id}
     assert {r.user_id for r in await _rows(rig, drop_id=drop)} == {free.user_id}

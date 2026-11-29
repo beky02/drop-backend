@@ -5,7 +5,7 @@ Owns `registrations`. Join with the entry fee (TDD §5.5), leave, my state in a 
 
 | Route | What |
 |---|---|
-| `POST /drops/{dropId}/registrations` | Join. Optional body `{acknowledgeNonRefundable: true}` (B20b, `JoinIn`; not hashed). 201 `JoinResult`; a same-key retry replays the stored 201; another key on an existing registration → 200 (`ALREADY_JOINED`, current balance). 409 `FLAG_OFF` / `JOIN_CLOSED` / `EXCLUDED` / `ON_BREAK` + `breakUntil` / `ENTRY_FEE_ACK_REQUIRED` / `INSUFFICIENT_FUNDS` + `shortfallSantim` / `LIMIT_REACHED_*`, in that order. |
+| `POST /drops/{dropId}/registrations` | Join. Optional body `{acknowledgeNonRefundable: true}` (B20b, `JoinIn`; not hashed). 201 `JoinResult`; a same-key retry replays the stored 201; another key on an existing registration → 200 (`ALREADY_JOINED`, current balance). 409 `FLAG_OFF` / `JOIN_CLOSED` / `EXCLUDED` / `ON_BREAK` + `breakUntil` / `ENTRY_FEE_ACK_REQUIRED` / `INSUFFICIENT_FUNDS` + `shortfallSantim` / `LIMIT_REACHED_*`, in that order; `ON_BREAK` and `LIMIT_REACHED_*` not while safer play is off (B20c). |
 | `DELETE /drops/{dropId}/registrations` | Leave while open and unpaid → 204 (also when not registered). Paid or with bids → 409 `CANNOT_LEAVE_PAID`; registration closed → 409 `JOIN_CLOSED`. |
 | `GET /drops/{dropId}/me` | `MyDropState`. `spentSantim` = entry + bid fees; `nextFeeSantim` from `core.fees.next_fee`. A REFUNDED registration counts as not registered. |
 
@@ -38,6 +38,9 @@ the try back: no registration, ledger entry, counters, outbox event or stored ke
    drop LIVE (it peeked just before the start); else `db_now_ms`. Open again under
    the lock: this check decides (O31: a join that lost to the close, or met 0:00, is `JOIN_CLOSED`).
 5. `limits.assert_can_play`: `EXCLUDED`, then `ON_BREAK`. **No lock on `user_limits`** (B04 decision 4).
+   **Safer play off** (B20c, ADR-021 §3: `join(…, safer_play=)`, the `SAFER_PLAY_ENABLED` setting the router
+   passes): this check and step 3's answer `EXCLUDED` only, and the entry fee is counted in `spend_counters`
+   without a limit check (never `LIMIT_REACHED_*`).
    (B20b) The tick is checked before the drop lock: an account that hasn't acknowledged once (read unlocked,
    `users.interface.entry_fee_acknowledged`; a set tick never changes) and a join without the body is sure to
    fail, so it is answered there, as step 3's are: `assert_can_play` at the peek's clock (`EXCLUDED`,

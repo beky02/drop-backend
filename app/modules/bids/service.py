@@ -19,14 +19,16 @@ limited the request):
 3. `core.bidding.check_drop`: NOT_LIVE → TOO_LATE (+ `lateByMs`) → ALREADY_LEADING;
 4. `core.bidding.check_member`: NOT_REGISTERED → NO_BIDS_LEFT → FEE_CHANGED; the fee is the frozen ladder's;
 5. `limits.read_for_bid` (one unlocked read of `user_limits`, B04 decision 4; under the drop lock, as the spec
-   asks), then the play gate at `now`: EXCLUDED → ON_BREAK;
+   asks), then the play gate at `now`: EXCLUDED → ON_BREAK (B20c: no ON_BREAK while safer play is off,
+   `BidCommand.safer_play`, the setting the router passes);
 6. (B18a) no token step: free tokens are never spent, every bid pays from the balance;
 7. the balance: `wallet.spend(BID_DEBIT, BID, bid_id, "bid:<bid_id>")` with those limits, no savepoint
    (this transaction rolls back on any error), no replay lookup (a fresh key) and no wait for the wallet
    (`NOWAIT`, B09c: a miss rolls back, freeing the drop, and the bid tries again after a pause, twice, then
    503 + Retry-After with nothing recorded; B09l: each retry first takes a hit of the per-user bid limit,
    `may_retry`, and if refused answers that 503 at once): wallet lock, ledger row,
-   wallet, then the spend counters in one statement (INSUFFICIENT_FUNDS + `shortfallSantim`, LIMIT_REACHED_*;
+   wallet, then the spend counters in one statement (INSUFFICIENT_FUNDS + `shortfallSantim`, LIMIT_REACHED_*
+   only while safer play is on: off, the fee is counted and never refused, B20c;
    SQLSTATE DRF01 → FLAG_OFF: the 0002 trigger refuses the `BID_DEBIT` while paid bidding is OFF, ADR-009);
 8. `core.clock.new_deadline`, `core.hashchain.hn`; the registration and drop projections (the drop's floor
    moves to `now`); the bid, its outbox
@@ -165,6 +167,9 @@ class BidCommand:
     # B18a: the hash of the body as sent, when it differs (`useFreeToken: true`): an attempt stored before
     # 0.13.2 was hashed that way, so its retry still replays (rule 5) instead of answering 422
     sent_hash: bytes | None = None
+    # B20c (ADR-021 §3): the SAFER_PLAY_ENABLED setting. False: no ON_BREAK and no LIMIT_REACHED_* (spend
+    # still counted; EXCLUDED still answers). True by default, the protective side: the router passes it
+    safer_play: bool = True
 
 
 class _Rejected(Exception):  # noqa: N818 - control flow inside this module, never raised out of it
@@ -320,6 +325,7 @@ async def _accept(
         f"bid:{bid_id}",
         now,
         limits=effective,
+        safer_play=cmd.safer_play,  # B20c: off, counted and never LIMIT_REACHED_*
         savepoint=False,  # any error rolls this whole transaction back
         fresh_key=True,  # bid_id is a uuid7 made just above
         # the drop is held: never wait for the bidder's own wallet (B09c); a miss is WalletBusyError
@@ -382,6 +388,7 @@ async def _accept(
         daily_limit_santim=effective.daily_limit_santim,
         month_spent_santim=month,
         monthly_limit_santim=effective.monthly_limit_santim,
+        break_until=limits.break_at(now),  # B20c plan D8: a break safer play off let through
     )
     topic, mine = drop_topic(drop.id), user_topic(cmd.user_id)
     await repo.insert_accepted(
@@ -542,7 +549,7 @@ async def place_bid(
             slot = check_member(member.registered, member.bids_used, drop.ladder, cmd.expected_bid_number)
             if not isinstance(slot, BidSlot):
                 raise _Rejected(_problem(ErrorCode(slot)))
-            limits.check_play(now)  # 409 EXCLUDED / ON_BREAK
+            limits.check_play(now, safer_play=cmd.safer_play)  # 409 EXCLUDED / ON_BREAK (B20c: not while off)
             accepted = await _accept(conn, cmd, identity, limits, member, drop, slot, now, received_at)
             if _past(ceiling):  # B21c: no COMMIT begins after the ceiling (the rollback stores nothing)
                 raise _CeilingPassed

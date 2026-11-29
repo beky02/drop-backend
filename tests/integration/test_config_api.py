@@ -19,7 +19,7 @@ from app.modules.auth.interface import load_jwt_keys
 from app.modules.flags.interface import clear_cache as clear_flag_cache
 from app.modules.live.interface import DbClock
 from app.shared.config import Settings
-from tests._api import ApiRig, api_settings
+from tests._api import ApiRig, api_settings, start_api, stop_api
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet, mock_telebirr
 
@@ -36,7 +36,7 @@ async def test_config_reads_settings_and_flags(api: ApiRig) -> None:
         "telebirrLogin": False,
         "topup": False,
         "paidBidding": False,
-        "saferPlay": False,
+        "saferPlay": True,  # B20c plan D7: the rig runs with safer play on (phase 1's off: the next test)
     }
     assert body["consent"]["currentVersion"] == api.settings.consent_version
     assert body["money"] == {"demo": True}
@@ -49,6 +49,21 @@ async def test_config_reads_settings_and_flags(api: ApiRig) -> None:
         {"fromS": 2700, "resetS": 30, "kind": "FINAL"},
         {"fromS": 3600, "resetS": 10, "kind": "LAST"},
     ]
+
+
+async def test_config_says_safer_play_is_off_in_phase_1(
+    app_engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str
+) -> None:
+    """B20c (security-privacy M1): the deployment's default, off (phase 1, O20), is what `/config` serves."""
+    default = Settings.model_fields["safer_play_enabled"].default  # the declared default, not this env's
+    rig, lifespan = await start_api(
+        app_engine, telebirr_keys, clean_db, redis_url, safer_play_enabled=default
+    )
+    try:
+        assert rig.settings.safer_play_enabled is False
+        assert (await rig.client.get("/v1/config")).json()["flags"]["saferPlay"] is False
+    finally:
+        await stop_api(rig, lifespan)
 
 
 async def test_flags_follow_the_table(api: ApiRig, clean_db: DbUrls) -> None:

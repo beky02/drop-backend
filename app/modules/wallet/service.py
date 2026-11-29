@@ -345,6 +345,7 @@ async def spend(
     savepoint: bool = True,
     fresh_key: bool = False,
     wallet_wait_ms: int | None = None,
+    safer_play: bool = True,
 ) -> SpendResult:
     """Debit a bid or entry fee **and** charge the spend limits, atomically (one savepoint).
 
@@ -368,6 +369,9 @@ async def spend(
     - `fresh_key=True`: only for `BID_DEBIT` with the key `bid:<ref_id>`, where `ref_id` was made in this
       transaction (a uuid7), so it can't have been booked: no replay lookup. If it somehow had been, the
       insert fails on UNIQUE `(user_id, idempotency_key)` (an error, never a second charge).
+
+    `safer_play` (B20c, ADR-021 §3): the `SAFER_PLAY_ENABLED` setting, which the join and the bid pass from
+    their routers. False: the spend is counted the same, and no limit refuses it (`limits.charge_counters`).
     """
     if LedgerType(type_) not in SPEND_TYPES:
         raise ValueError(f"{type_} is not a spend type (use debit())")
@@ -377,7 +381,20 @@ async def spend(
         )
     if wallet_wait_ms is not None and (type(wallet_wait_ms) is not int or not 0 <= wallet_wait_ms <= 60_000):
         raise ValueError("wallet_wait_ms must be an int between 0 and 60000")
-    args = (conn, user_id, amount, type_, ref_type, ref_id, idem_key, now, limits, fresh_key, wallet_wait_ms)
+    args = (
+        conn,
+        user_id,
+        amount,
+        type_,
+        ref_type,
+        ref_id,
+        idem_key,
+        now,
+        limits,
+        fresh_key,
+        wallet_wait_ms,
+        safer_play,
+    )
     if not savepoint:
         return await _spend(*args)
     async with conn.begin_nested():
@@ -396,6 +413,7 @@ async def _spend(
     limits: EffectiveLimits | None,
     fresh_key: bool,
     wallet_wait_ms: int | None,
+    safer_play: bool,
 ) -> SpendResult:
     plan = await _plan_debit(
         conn,
@@ -412,7 +430,9 @@ async def _spend(
         return SpendResult(plan, None)
     # B06: the counters before the ledger row, so every refusal (INSUFFICIENT_FUNDS above, LIMIT_REACHED_*
     # here, which gives its charge back) is raised before anything is written
-    snapshot = await charge_counters(conn, user_id, Santim(int(amount)), now, limits=limits)
+    snapshot = await charge_counters(
+        conn, user_id, Santim(int(amount)), now, limits=limits, safer_play=safer_play
+    )
     entry = await _book_debit(conn, user_id, plan, ref_id, idem_key)
     return SpendResult(entry, snapshot)
 

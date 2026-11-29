@@ -40,8 +40,11 @@ def bidder_you(
     daily_limit_santim: Santim,
     month_spent_santim: Santim,
     monthly_limit_santim: Santim,
+    break_until: datetime | None,
 ) -> dict[str, Any]:
-    """The bidder's `you` right after an accepted bid: the leader, no break (the play gate just passed)."""
+    """The bidder's `you` right after an accepted bid: the leader. `break_until`: the break still running at
+    the bid's `now`, None with safer play on (the play gate just passed); with it off, a break doesn't stop
+    the bid, and the `you` shows it as `/me` does (B20c plan D8)."""
     fee = next_fee(bids_used, ladder)
     return {
         "type": "you",
@@ -61,7 +64,7 @@ def bidder_you(
         "dailyLimitSantim": int(daily_limit_santim),
         "monthSpentSantim": int(month_spent_santim),
         "monthlyLimitSantim": int(monthly_limit_santim),
-        "breakUntil": None,
+        "breakUntil": None if break_until is None else iso_ms(break_until),
     }
 
 

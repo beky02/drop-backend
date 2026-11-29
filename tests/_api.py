@@ -66,6 +66,10 @@ def api_settings(keys: KeySet, urls: DbUrls, **overrides: Any) -> Settings:
         "consent_version": CONSENT_VERSION,
         "log_json": True,
         "log_level": "DEBUG",
+        # B20c (plan D7): the rig runs with safer play on, P5's rules, which the limits, breaks, join and bid
+        # suites check; a test of phase 1's off state passes `safer_play_enabled=False`. The processes started
+        # from the environment (`tests/_stack.py`) keep the deployment's default, off.
+        "safer_play_enabled": True,
     }
     return Settings(_env_file=None, **{**values, **overrides})
 

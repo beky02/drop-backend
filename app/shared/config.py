@@ -182,8 +182,10 @@ class Settings(BaseSettings):
 
     # B18 `GET /config` (contract 0.13.1). Dev placeholders below; staging and production refuse them
     # (the real values are set per deployment before the pilot, G4). Nothing personal: one body for everyone.
-    # G2: safer play (limits, breaks, self-exclusion, the reality check), off in phase 1 (O20, ADR-021). Only
-    # GET /config reads it (`flags.saferPlay`); B20 wires join, bid and the production guard to it.
+    # G2: safer play (limits, breaks, self-exclusion, the reality check), off in phase 1 (O20, ADR-021). Its
+    # polarity: OFF turns protections off (ADR-021 §2). GET /config reports it (`flags.saferPlay`). B20c:
+    # while off, join and bid check no limit or break (spend still counted, EXCLUDED kept) and PUT /me/limits
+    # and POST /me/break answer 409 FLAG_OFF. B20d: the production guard.
     safer_play_enabled: bool = False
     # G5: the exact origins a browser may call this process from (CORS), comma-separated, e.g.
     # "https://app.drop.et". Empty (the default): no CORS headers at all. No wildcard and no credentials

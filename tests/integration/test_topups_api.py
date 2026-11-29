@@ -316,6 +316,19 @@ async def test_break_and_excluded_409(pay: PayRig, column: str, code: str) -> No
     assert ("breakUntil" in resp.json()) is (code == "ON_BREAK")
 
 
+@pytest.mark.parametrize(("column", "code"), [("break_until", "ON_BREAK"), ("excluded_until", "EXCLUDED")])
+async def test_break_and_excluded_409_while_safer_play_off(
+    clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, column: str, code: str
+) -> None:
+    """B20c plan D4 (security-privacy m2): with safer play off a new top-up still answers ON_BREAK for a break
+    taken before (and EXCLUDED), as the contract says; only the join and the bid stop checking breaks."""
+    async with pay_rig(clean_db, telebirr_keys, redis_url, safer_play_enabled=False) as pay:
+        session, user = await pay.user()
+        await pay.restrict(user, column)
+        resp = await pay.topup(session)
+        assert (resp.status_code, resp.json()["code"]) == (409, code)
+
+
 # ---------------------------------------------------------------- poll
 async def test_poll_pending_then_paid_with_balance_after(pay: PayRig) -> None:
     session, user = await pay.user()
