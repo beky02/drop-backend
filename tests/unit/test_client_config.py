@@ -119,8 +119,8 @@ def test_safer_play_is_off_by_default() -> None:
 
 def test_who_reads_safer_play() -> None:
     """G2, B20c (plan D5): `/config` and the routers read the setting; the routers pass it to the services
-    as `safer_play` (the limits routes' 409, the join's and the bid's checks). Nothing else reads it (B20d
-    adds the production guard)."""
+    as `safer_play` (the limits routes' 409, the join's and the bid's checks). Nothing else reads it: B20d's
+    production guard reads it through `Settings.paid_play_allowed`, in `app/shared/config.py`."""
     found = sorted(
         str(path.relative_to(ROOT))
         for path in (ROOT / "app").rglob("*.py")

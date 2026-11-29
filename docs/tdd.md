@@ -800,8 +800,12 @@ bids check no daily or monthly limit and no break (never `LIMIT_REACHED_*` or `O
 `spend_counters`, `EXCLUDED` (set by DROP operations) still applies, a new top-up still answers `ON_BREAK` for a
 break taken while it was on, nudges still skip a player on a break or excluded, and `PUT /me/limits` and
 `POST /me/break` answer 409 `FLAG_OFF` (a response stored while it was on still replays). The reality check has no
-code yet (request 015, P5). **Production takes no paid entry, bid or top-up while it is off** (ADR-021 §4): B20d
-builds that guard, and no production deploy with the paid flags on comes before it (the owner, 29 Nov 2026).
+code yet (request 015, P5). **Production takes no paid entry, bid or top-up while it is off** (ADR-021 §4). B20d
+built the guard for the join and the bid, in the process: `Settings.paid_play_allowed` (false in a deployment not
+known to be dev, test or staging while the setting is off), which the routers pass on each request, so a paid join
+and every bid answer 409 `FLAG_OFF` whatever the flag rows say and whichever changed first; a free entry goes
+through, a stored answer replays, `/config` still reports the rows. The top-up half is B20e, before `TOPUP_ENABLED`
+goes on in production (`docs/runbooks/paid-flags.md`).
 
 ### 11.3 Milestones (solo founder + 1–2 contractors, estimate)
 

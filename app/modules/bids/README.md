@@ -14,7 +14,11 @@ The bid transaction (TDD §5.2), idempotent attempts, the private `you` events. 
 3. `status_cache.FINAL_SEEN`: a drop this process saw CLOSED or later (from a decision under the lock) →
    `NOT_LIVE` without the lock. Only final statuses (`core.bidding.FINAL_STATUSES`) are cached: they never
    change.
-4. The 5 s flag cache: `PAID_BIDDING_ENABLED` → `FLAG_OFF`, for every bid (B18a: paid bids only, O36).
+4. The 5 s flag cache: `PAID_BIDDING_ENABLED` → `FLAG_OFF`, for every bid (B18a: paid bids only, O36). Then
+   **the production guard** (B20d, ADR-021 §4): `BidCommand.paid_play_allowed` (`Settings.paid_play_allowed`, the
+   router passes it on each request) False, production (fail closed) with safer play off → `FLAG_OFF` too,
+   whatever the flag row says, recorded under the key as the flag's refusal is (a key's stored decision replays),
+   and logged `paid_play.guard_refused` (route, drop id). Every `BidCommand` in `app/` passes it (a structural test).
 5. On a pooled connection: `users.bid_identity` (handle, phone mask if opted in).
 
 **The locked transaction** (`tx()`, `lock_timeout` 2 s). Ten round trips while the drop row is held:

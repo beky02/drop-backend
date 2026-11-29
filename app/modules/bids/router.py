@@ -76,6 +76,7 @@ async def place_bid(
         if body.use_free_token
         else None,
         safer_play=settings_of(request).safer_play_enabled,  # B20c: off checks no break or limit
+        paid_play_allowed=settings_of(request).paid_play_allowed,  # B20d: production, safer play off: no bid
     )
     after = BackgroundTasks()  # the previous leader's `you`, once the response is sent
     limiter = limiter_of(request)

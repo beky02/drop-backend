@@ -126,6 +126,38 @@ def test_a_process_logs_the_surface_it_serves(telebirr_keys: KeySet, surface: st
     assert app.version == CONTRACT_VERSION  # held to the contract (test_contract_valid checks the same)
 
 
+@pytest.mark.parametrize(
+    ("env", "safer_play", "surface", "warned"),
+    [
+        ("production", False, "public", True),
+        ("production", False, "admin", False),  # an admin process takes no join or bid (security review m2)
+        ("production", True, "public", False),
+        ("staging", False, "public", False),
+        ("test", False, "all", False),
+    ],
+)
+def test_a_process_warns_at_start_when_it_takes_no_paid_play(
+    telebirr_keys: KeySet, env: Env, safer_play: bool, surface: str, warned: bool
+) -> None:
+    """B20d (plan D5, ADR-021 §4): a production public process with safer play off says at start that paid
+    joins and bids answer 409 FLAG_OFF, before the first refusal does, with nothing personal in the line. The
+    deployed settings are copies: a validated production `Settings` needs production keys and services."""
+    settings = _settings(telebirr_keys, api_surface=surface).model_copy(
+        update={"drop_env": env, "safer_play_enabled": safer_play}
+    )
+    app = create_app(settings, resources=_resources(telebirr_keys))
+    with structlog.testing.capture_logs() as logs, TestClient(app):  # the app set logging up: capture now
+        pass
+    refused = [line for line in logs if line["event"] == "paid_play.off_at_start"]
+    assert len(refused) == int(warned)
+    if warned:
+        assert refused[0]["log_level"] == "warning" and refused[0]["surface"] == surface
+        assert (
+            set(refused[0]) == {"event", "log_level", "surface", "reason"}
+            and "FLAG_OFF" in refused[0]["reason"]
+        )
+
+
 def test_the_api_drops_uvicorns_websocket_request_lines(telebirr_keys: KeySet) -> None:
     """B12 security re-review L3: a refused WebSocket makes uvicorn log `<ip> - "WebSocket <path?query>"` on
     `uvicorn.error`, a ticket included; the API drops those lines as the gateway does."""

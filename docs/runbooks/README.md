@@ -13,6 +13,7 @@ the steps here are the ones the system was seen to recover with.
 | [cancel-a-drop.md](cancel-a-drop.md) | A drop must be cancelled (or postponed, paused, resumed) |
 | [restore-backup.md](restore-backup.md) | Data must come back from a backup; the quarterly restore drill |
 | [db-clock-step.md](db-clock-step.md) | The database host's clock jumped |
+| [paid-flags.md](paid-flags.md) | A paid flag goes on (or off) in production; the safer-play guard refuses paid play (B20d) |
 
 Not here yet:
 - **Payment mismatch** (one entry per `finance_cases` kind): with the telebirr phase (B12 plan D1), once B09f

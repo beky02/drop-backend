@@ -10,6 +10,11 @@ task. Import `app.modules.flags.interface` only.
   - New `topup_orders` need `TOPUP_ENABLED`. B09 also reads it uncached when a retry would hand out a payment
     payload for an existing order. Crediting, refunding and returning never read it.
   - Refunds, reversals, admin adjustments and `TOPUP_CREDIT` are never gated.
+- **The production guard** (B20d, ADR-021 §4) isn't a flag and isn't here: a process in production (fail closed)
+  with `SAFER_PLAY_ENABLED` off takes no paid join and no bid, whatever these rows say (`Settings.paid_play_allowed`,
+  checked by the join and the bid next to their `PAID_BIDDING_ENABLED` checks). `GET /config` still reports the rows.
+  A new reader of `PAID_BIDDING_ENABLED` outside this module and `client_config` fails
+  `tests/unit/test_b20d_paid_play_guard.py` until it takes the guard too. The top-up half is B20e.
   - A refusal is SQLSTATE `DRF01`. `wallet` maps it to 409 `FLAG_OFF`, and so do the problem handlers if anything slips through.
 - `PRIZE_FULFILLMENT_ENABLED` moves no ETB and stays app-enforced.
 - **`FREE_TOKENS_ENABLED` is locked OFF** (B18a, O36: no free bids, ever; ADR-009 amendment): migration 0013's
