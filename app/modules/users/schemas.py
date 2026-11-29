@@ -1,4 +1,5 @@
-"""Bodies for `/me`, `/me/consent`, `/me/preferences` (contract `Me`, `Preferences`, `PreferencesPatch`)."""
+"""Bodies for `/me`, `/me/consent`, `/me/preferences` (contract `Me`, `Preferences`, `PreferencesPatch`) and
+B22b's `GET /me/drops` (`MyDropRow`)."""
 
 from __future__ import annotations
 
@@ -78,6 +79,48 @@ class HandleOut(ApiModel):
 
     handle: str
     handle_changeable_at: UtcMs
+
+
+# ---------------------------------------------------------------- B22b: My drops (`MyDropRow`)
+class MyDropProductOut(ApiModel):
+    name: str
+    image: str  # request 021: the main photo, as `DropSummary.product.image`
+    image_small: str | None
+    category: str
+    reference_price_santim: int | None
+
+
+class MyDropMineOut(ApiModel):
+    bids_used: int
+    max_bids: int
+    spent_santim: int
+    max_spend_santim: int
+    is_leader: bool
+    next_fee_santim: int | None
+
+
+class MyDropOutcomeOut(ApiModel):
+    won: bool
+    refunded_santim: int
+    claim_status: str | None
+
+
+class MyDropRowOut(ApiModel):
+    drop_id: uuid.UUID
+    code: str
+    status: str
+    postponed_from_start_at: UtcMs | None
+    start_at: UtcMs
+    deadline_at: UtcMs | None
+    product: MyDropProductOut
+    mine: MyDropMineOut
+    leader_handle: str | None
+    outcome: MyDropOutcomeOut | None
+
+
+class MyDropsOut(ApiModel):
+    items: list[MyDropRowOut]
+    next_cursor: str | None
 
 
 class MeOut(ApiModel):

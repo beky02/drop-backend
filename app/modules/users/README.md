@@ -1,7 +1,7 @@
 # modules/users
 
 Owns `users`, **including the preference columns** (plan D4: `modules/preferences` is folded in here).
-**Task:** B04, B16, B16c, B16d, B16e, B20b · **Status:** done. Import `app.modules.users.interface` only.
+**Task:** B04, B16, B16c, B16d, B16e, B20b, B22b · **Status:** done. Import `app.modules.users.interface` only.
 
 - `upsert_from_telebirr(conn, identity, now)`. It is keyed on `telebirr_open_id`, and it refuses **before writing anything**:
   - 401 `UNAUTHENTICATED`: the MSISDN isn't an Ethiopian mobile number. It is stored E.164 via `core.phone.normalize_msisdn`.
@@ -19,6 +19,7 @@ Owns `users`, **including the preference columns** (plan D4: `modules/preference
 | `PATCH /me/handle` | consent | B16e, the rename (`rename.py`, below): O13's rule, once per 30 days, never while in a LIVE or PAUSED drop → 200 `{handle, handleChangeableAt}`. Audited `user.handle_changed` (the new and the old handle) |
 | `GET /me/notifications` | session | B22a, the inbox (`notifications.interface.page`): the caller's notices of the last 90 days, newest first, pages of 50, `unread=true`, `unreadCount`, in one REPEATABLE READ snapshot |
 | `POST /me/notifications/read` | consent | B22a: `{ids}` or `{all: true, upTo}` (`notifications.interface.mark_read`); the `/me/*` write limit, then `lock_key_nowait` → replay → mark → store the 204. No audit |
+| `GET /me/drops` | session | B22b, My drops (`my_drops.py`): the caller's registrations, `tab=active\|finished`, pages of 20, a cursor tied to its tab, in one REPEATABLE READ snapshot |
 
 Writes run in one tx: the Idempotency-Key's lock without waiting (`idempotency.lock_key_nowait`, B21e: a same-key request still running → 503 `INTERNAL` + `Retry-After` at once, nothing written) → lock the `users` row (`FOR NO KEY UPDATE`, so join/bid inserts that reference the user are never blocked) → Idempotency-Key replay → change → store the response → audit last. The key before the row: a live join with the same key waits for it at its `lock_key`, before the drop, never under it (B21e criterion 3).
 
@@ -135,3 +136,24 @@ tick can be later than the other's `registered_at` (both registrations are ticke
 **B22a:** `Me.unreadNotifications` is `notifications.interface.unread_count` in `/me`'s snapshot. The inbox's two
 routes live in this router with the other `/me/*` routes (a new router would change `api.py`, the HTTP stack);
 their logic, SQL and bodies are `modules/notifications`' (`inbox.py`, `inbox_repo.py`, `schemas.py`).
+
+**B22b, My drops** (`GET /me/drops`, `my_drops.py`; contract 0.13.24, B22b plan §3). A read: a session, no
+consent, one REPEATABLE READ snapshot, no lock, no write, no clock read. The SQL reads `registrations`, `drops`,
+`products` (and, for a cancel's time, `audit_log`) read-only, as `public_log` and the inbox do, so nothing in
+`modules/registrations` (the bid path) changed. Every registration of the caller is a row, ACTIVE or REFUNDED (a
+left one is deleted); a drop whose product has no image is hidden, as in every public read.
+- **Active:** SCHEDULED, LIVE, PAUSED; LIVE and PAUSED first, then the soonest start, then the id (the stored
+  status decides: a LIVE drop past its deadline stays until the engine closes it). **Finished:** the rest but
+  DRAFT, newest end first (the reports rule: `closed_at`, a cancel's first `drop.cancelled` audit time, the old
+  POSTPONED's `funding_checked_at`), then the id.
+- **The cursor:** base64url JSON with the tab's letter and its key (rank, start ms, id / end ms, id), ≤ 200
+  characters; anything else (another tab's, malformed, out of range) is 422 `VALIDATION`.
+- **A row:** `mine` from the registration as stored (`spent_santim` never goes down, so a refunded row keeps its
+  figures; `GET /drops/{id}/me` answers zeros then); `nextFeeSantim` only in Active and while ACTIVE;
+  `outcome.refundedSantim` = entry + bid fees of a REFUNDED registration (what the cancel or the old postpone gave
+  back); `leaderHandle` the leader's current handle (`handles_of`) on LIVE, PAUSED, AWARDED, FULFILLED,
+  FORFEITED; `won` and `claimStatus` from `claims.interface.claim_statuses` (the award's winner, the claim's
+  status only).
+- **Privacy:** only the caller's rows; another player by handle only; no phone, mask, name or claim contact read.
+- **Scale:** `registrations` has no index by user (its key is `(drop_id, user_id)`), so the read scans the table:
+  fine at pilot size; the index is a migration on a bid-transaction table (perf), BACKLOG §4 "### B22d".

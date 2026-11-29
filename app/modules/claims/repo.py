@@ -33,6 +33,11 @@ _UPDATE: Final = text(
     "agreed_slot = CAST(:slot AS jsonb), delivered_at = :delivered, proof = CAST(:proof AS jsonb), "
     "finished_at = :finished, updated_at = :now WHERE drop_id = :d"
 )
+# B22b: the awards `:u` won among `:ids` and their claim's status (never a personal column: rule 11)
+_WON_STATUSES: Final = text(
+    "SELECT a.drop_id, a.fulfilment_status, c.status AS claim_status FROM awards a "
+    "LEFT JOIN prize_claims c ON c.drop_id = a.drop_id WHERE a.winner_user_id = :u AND a.drop_id = ANY(:ids)"
+)
 _ATTEMPTS_SINCE: Final = text(
     "SELECT attempted_at, outcome FROM claim_contact_attempts WHERE drop_id = :d AND attempted_at >= :since "
     "ORDER BY attempted_at, id"
@@ -141,6 +146,10 @@ async def attempt_stats(
     if not drop_ids:
         return {}
     return {r.drop_id: (int(r.n), r.last_at) for r in await conn.execute(_STATS, {"ids": drop_ids})}
+
+
+async def won_statuses(conn: AsyncConnection, winner: uuid.UUID, drop_ids: list[uuid.UUID]) -> list[Row[Any]]:
+    return list((await conn.execute(_WON_STATUSES, {"u": winner, "ids": drop_ids})).all())
 
 
 async def open_claims(conn: AsyncConnection) -> list[Row[Any]]:

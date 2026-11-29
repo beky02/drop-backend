@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
@@ -173,12 +174,31 @@ class _Locked:
 
     @property
     def status(self) -> str:
-        if self.claim is not None:
-            return str(self.claim.status)
-        return "FORFEITED" if self.award.fulfilment_status == "FORFEITED" else "UNCLAIMED"
+        return claim_status(None if self.claim is None else self.claim.status, self.award.fulfilment_status)
 
 
 # ---------------------------------------------------------------- reading
+def claim_status(stored: str | None, fulfilment_status: str) -> str:
+    """`Claim.status`: the `prize_claims` row's once there is one; before it, FORFEITED if the award was
+    forfeited unclaimed, else UNCLAIMED. The one rule of the claim's own view, its locks and B22b's My
+    drops."""
+    if stored is not None:
+        return str(stored)
+    return "FORFEITED" if fulfilment_status == "FORFEITED" else "UNCLAIMED"
+
+
+async def claim_statuses(
+    conn: AsyncConnection, winner: uuid.UUID, drop_ids: Collection[uuid.UUID]
+) -> dict[uuid.UUID, str]:
+    """B22b (My drops' `outcome`): `Claim.status` of each of `drop_ids` whose award `winner` won; drops
+    they didn't win (or with no award) are left out. Reads the award and the claim's `status` only, never a
+    personal column. Unlocked, in the caller's snapshot."""
+    if not drop_ids:
+        return {}
+    rows = await repo.won_statuses(conn, winner, sorted(set(drop_ids)))
+    return {r.drop_id: claim_status(r.claim_status, r.fulfilment_status) for r in rows}
+
+
 def _forbidden() -> ProblemError:
     return ProblemError(ErrorCode.FORBIDDEN, 403, "only the winner of this drop can see or claim its prize")
 
@@ -202,8 +222,8 @@ async def _view(conn: AsyncConnection, award: AwardState, claim: Any, now: datet
         delivered, confirmed = claim.delivered_at, claim.confirmed_at
     else:
         who = await claim_identity(conn, award.winner_user_id)
-        forfeited = award.fulfilment_status == "FORFEITED"
-        status = "FORFEITED" if forfeited else "UNCLAIMED"
+        status = claim_status(None, award.fulfilment_status)
+        forfeited = status == "FORFEITED"
         typed, name = who.display_name is None, who.display_name  # a phone account types it (O16)
         phone = None if forfeited else who.msisdn  # E1's prefill: the owner's own number (plan D6)
         slot, delivered, confirmed = None, None, None

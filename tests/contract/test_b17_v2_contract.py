@@ -622,8 +622,9 @@ def test_no_b22_mark_left(contract_full: Doc) -> None:
 
 
 def test_no_b22b_mark_left(contract_full: Doc) -> None:
-    """B22b (0.13.24) builds `GET /me/drops` and retags the rest of its scope to B22d (the split): no mark names
-    B22b; request 021's `MyDropRow.product.image` is a required URI, as `DropSummary.product.image`."""
+    """B22b (0.13.24) builds `GET /me/drops` and retags the rest of its scope to B22d (the split): no mark
+    names B22b; request 021's `MyDropRow.product.image` is a required URI, as `DropSummary.product.image`;
+    every `MyDropRow` field is required."""
     assert "B22b" not in {mark.task for mark in all_marks()}
     product = _find(contract_full, _prop("MyDropRow", "product"))
     assert "image" in product["required"] and product["properties"]["image"]["format"] == "uri"

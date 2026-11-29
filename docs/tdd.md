@@ -653,6 +653,7 @@ All JSON. Errors use `{code, message, details}`. Every POST that changes state n
 | `DELETE /v1/drops/:id/registrations` | Only when the entry fee is 0 and the drop hasn't started |
 | `GET /v1/me` | Adds `breakUntil`, `limits`, `todaySpent`, `preferences` |
 | `PATCH /v1/me/preferences` | `{locale, showMaskedPhone, remindersEnabled, smsReminders, newDropAlerts}` |
+| `GET /v1/me/drops?tab=active\|finished` | *B22b (contract 0.13.24):* My drops, the caller's registrations in pages of 20: Active (SCHEDULED, LIVE, PAUSED; running first, then the soonest start), Finished (the rest, newest end first), with the player's figures, the leader's handle and the outcome (a refund, the claim's status). A read: a session, no consent, one snapshot |
 | `POST /v1/awards/:dropId/claim` | `{contactPhone}`; the name comes from KYC → `DETAILS_CONFIRMED` (E1 → E2). B10: the three award routes answer 403 to anyone but the winner, also for a drop with no award |
 | `GET /v1/awards/:dropId` | Claim status, attempts count, agreed slot (E3, G7) |
 | `POST /v1/awards/:dropId/callback` | "Call me again" → `CALLBACK_REQUESTED` |

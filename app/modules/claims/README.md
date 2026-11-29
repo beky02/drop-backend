@@ -56,3 +56,8 @@ Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.p
 - Every status change is audited (`claim.details_confirmed`, `claim.contact_changed`, `claim.callback_requested`,
   `claim.attempt_logged`, `claim.updated`, `claim.forfeited`, `claim.contact_purged`; entity `claim`, the drop
   id). The jobs audit as `WORKER`.
+
+**B22b:** `claim_status(stored, fulfilment_status)` is `Claim.status`'s one rule (the claim row's, else FORFEITED
+or UNCLAIMED from the award), used by the claim's own view and locks; `claim_statuses(conn, winner, drop_ids)`
+gives My drops (`users/my_drops.py`) the status of each drop `winner` won, reading the award and the claim's
+`status` only, never a personal column.
