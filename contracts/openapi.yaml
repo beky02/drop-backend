@@ -3599,7 +3599,8 @@ components:
             admin create until B26c) is named by its number of phases: 5 → WARMUP, HEATING, HOT, FINAL, LAST;
             1–4 → the first ones of WARMUP, HEATING, HOT, then FINAL last (4 → WARMUP, HEATING, HOT, FINAL, the
             defaults before B26a; 1 → FINAL). **null** on every phase of a drop of 6–8 phases, which admin create
-            accepts until B26c caps phases at 5: show those phases by index. Never hashed: the genesis hash keeps
+            accepts until B26c caps phases at 5: a null `kind` has no phase word and no FINAL / LAST red (show a
+            neutral phase, its number), never a name taken from the index. Never hashed: the genesis hash keeps
             `phases` as `[[fromS,resetS],…]`. The defaults (`GET /config` `defaultDrop`): Warm-up 5:00 from 0,
             Heating 3:00 from 20 min, Hot 1:00 from 35, Final 0:30 from 45, Last call 0:10 from 60.
 

@@ -19,7 +19,8 @@ Admin create and the drop views follow ADR-020: no `maxDurationS`, and every pha
 - **(B26c)** An upper cap on `fromS` and `resetS` now that no safety stop bounds them (BACKLOG §4 B26, B18 report).
 - The kinds are stored with the phases (`drops.phases` jsonb; `kind` is never hashed: `hash_0` keeps
   `[[fromS,resetS],…]`), served on `Phase.kind` in `DropDetail` and the WS snapshot; a drop created before B26b
-  gets its kinds by the plan's rule (by index from the defaults, or none).
+  gets its kinds by the plan's rule (by index from the defaults, or none). *(Plan D1: by count, anchored at the
+  end; D2: null for 6–8 phases.)*
 - **The lobby's phase too** (B21a, 0.13.15): `lobbyFields.phase.kind` is marked B26b and not required. B26b sends
   it (`app/modules/live/lobby.py` `build_lobby`, `messages.LOBBY_PHASE_FIELDS` gains `kind`), removes the mark and
   puts `kind` back in `lobbyFields.phase.required` (a drop without kinds can't make it required: say how at the
