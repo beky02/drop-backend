@@ -385,14 +385,40 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     reading it: kept), the optional index invariant (§4 B12c), the paid-join timing (MINOR-2's gap, §4 No task
     yet)
 
+- [ ] **B16b** — review on `968ba13` (addendum on `ce62541`: none new): security-privacy 0 BLOCKER, 1 MAJOR, 4
+  MINOR, 8 NIT; ledger-money, concurrency-clock and contract-keeper not on the panel (plan §7: no cost or balance
+  read, no lock or deadline, no contract change).
+  - **Fix:** `b869d68` (M1 in part: a Sentry alert per spent spell and the residual recorded; m1: only explicit
+    refusal words refuse, and the worker FAILs a maybe-sent SMS notice, `MAYBE_SENT`; m2: a surely-unsent send
+    given back, `RateLimiter.release`, and the 503's `Retry-After` from the window; m3: the base URL exactly
+    `https://api.afromessage.com` when deployed; m4: https but to a local mock; NITs 1, 2, 3, 6, 7). No reviewer
+    re-read the fixes. Before the review's result: `2d0de52` (the token one ASCII word), `58e1ce7` (`Settings`
+    hides its input in errors: a settings error printed its input dict, database URL passwords and
+    `AUTH_HASH_SECRET` included, a pre-existing leak found here; nothing owed), `ce62541` (the owner's
+    `AFROMESSAGE_SENDER=AfroMessage` goes as no sender outside production and is refused in production).
+  - **Runs:** see B16b's report §3 (`make check` 4,320 passed on `b869d68`, 1 skipped, 2 xfailed; the new and
+    changed fast files passed; the changed slow files `test_sms_budget_redis.py`, `test_notifications.py`,
+    `test_otp_api.py` 84 passed; `timing_scan`: nothing unlisted; bandit clean; contract drift OK; `make gate
+    DRY=1` on `b869d68`: 145 of 173 slow files, 2,313 of 2,813 slow tests, perf `app/shared/ratelimit.py`, 6
+    tests). On AC power.
+  - Merged `1d7fe15`; `make gate` and `make perf AB=main` owed (§3). M1's per-source share left for the owner (§3).
+  - **Left:** M1's share per source network (§3, the owner's); NIT 4, one window for every notice (§4 No task
+    yet); NIT 5, the status limit per process (B16f's spec); NIT 8, Sentry's trace headers to third parties (§4 No
+    task yet)
 ## 2. Waiting on someone outside this repo
 
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
   (B09f, B09i, B09k, B09m, login with telebirr)
 - [ ] telebirr's answers to Q1–Q4 (`docs/telebirr.md`) and the legal check — B09 — unblock the real adapter
   (`app/adapters/telebirr/real.py`)
-- [ ] The owner's AfroMessage account and its registered sender ID (approval time unverified, may take days; ask
-  the questions at the end of `docs/sms-providers.md`) — plan O11, 25 Nov 2026 — unblocks B16b and M1's real SMS
+- [ ] The owner's AfroMessage account (created 30 Nov 2026). The token is in hand: in the main checkout's `.env`
+  with `AFROMESSAGE_SENDER=AfroMessage` (the beta default sender, for testing) and `AFROMESSAGE_IDENTIFIER`;
+  `SMS_MODE` stays `sink`, the budgets unset (/pm, 30 Nov 2026). Left: the approved sender name (AfroMessage's
+  approval, time unverified), before production, which refuses an empty sender or `AfroMessage`; the owner's two
+  hourly budgets `SMS_HOURLY_BUDGET_LOGIN` / `_NOTICES` (no default, required with `SMS_MODE=afromessage`) and the
+  token in the staging secret store; the questions at the end of `docs/sms-providers.md` (+2517 delivery: the test
+  send, §3). B16b built the adapter (merged `1d7fe15`) and waits only on these — plan O11, 25 Nov 2026; B16b plan
+  §9, report §5 — the budgets and the staging token unblock a hosted phone demo, the sender name production SMS
 - [ ] Ethio Telecom's word on safer play: limits, breaks, self-exclusion and the reality check are off in phase 1
   (the owner, O20: "we will add if Ethio Telecom asked us") — plan O20 — decides P5 (§3) and request 015
 - [ ] drop-frontend syncs contract 0.13.3: verify's Idempotency-Key a random UUIDv4 (422 otherwise), sessions slide
@@ -406,7 +432,9 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `handle.pattern` (and `claimName`'s letters), `/handles/check` and `/handles/suggest` with a `Signup-Token`
   header or a session (403 for a suspended or closed account), suggestions a Latin word + `_` + 2–4 digits, no demo
   credit at sign-up (balance 0; 0.13.5 adds it, the row below); a staging build on the telebirr mock has no sign-in
-  until B16b (told by /pm, 27 Nov 2026) — B16c report Follow-ups, CHANGELOG 0.13.4 — before its phone sign-up calls
+  until B16b (built, merged `1d7fe15`, no contract change: a staging API with `SMS_MODE=afromessage`, the
+  token and both hourly budgets serves the phone login, `flags.otpLogin` true; told 30 Nov 2026, FYI) (told by /pm,
+  27 Nov 2026) — B16c report Follow-ups, CHANGELOG 0.13.4 — before its phone sign-up calls
   the served routes
 - [ ] drop-frontend syncs contract 0.13.5: a new account starts at ETB 1,000 (the cap, so `topupRoomSantim` 0) as one
   `TEST_CREDIT` labelled "Demo money" where `money.demo` (0 in production); sign-up's 409 may be `FLAG_OFF`; V14's
@@ -883,8 +911,12 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   owner's carrier-NAT address shares the owner's counts; the full fixes (tries counted per network, or a verify
   bound to its request) change O10 or ADR-018 D3 — ADR-018 "As built" 3, B16 report Follow-ups — before real money
 - [ ] The OTP SMS text in Amharic and Afaan Oromo (`app/core/otp.py`), and B22c's 15-minute reminder in Amharic
-  (`app/core/notices.py`, plan D3's draft), for the owner and drop-frontend to check — B16 report Follow-ups —
-  before a non-English code SMS goes out through B16b or a non-English reminder SMS
+  (`app/core/notices.py`, plan D3's draft), for the owner and drop-frontend to check; with them the notices'
+  Amharic lengths (B16b plan D7, report §6: 9–65 characters before the product name, so most notices go out as 2
+  parts with a real product name, each billed; CLAIM_UNREACHABLE_LINE, 65 + the support number, always 2; English
+  REMINDER_1M's em dash sends it as UCS-2, 70 a part): shorten them or accept 2 parts, at M6's copy review — B16
+  report Follow-ups, B16b report §6 — before a non-English code SMS goes out through B16b (`make sms-test
+  LOCALE=am|om`, B16b's test-send row) or a non-English reminder SMS
 - [ ] B21d (merged `788b43c`): `make gate` owed at the owner's word (27 Nov 2026: no `make gate` / `make perf` /
   `make verify` for now). Expected "perf: no perf path changed" (`app/modules/invariants`, tests and docs, no
   migration, none of B13b MAJOR 3's bid-transaction files); not counted (`make gate DRY=1` not run). `make gate
@@ -1104,6 +1136,33 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   - **Reusing the A/B:** the quiet slot's `make perf AB=788b43c` on main after `ee72fc5` measures B22e too, and a
     neutral result closes this row. Otherwise `make perf AB=3b4d352` (`ee72fc5^1`, B22e alone). AC power,
     `make dev` stopped, alone, after the gate — B22e report §5 — before the demo (assumed, as B26b's)
+- [ ] **B16b** (merged `1d7fe15`): `make gate` owed at the owner's word (27 Nov 2026: `make check` and the changed
+  tests for now).
+  - **Selection:** `make gate DRY=1` on `b869d68` (38 changed paths): 145 of 173 slow files, 2,313 of 2,813 slow
+    tests. Wide because `app/shared/config.py`, `app/core/otp.py`, `app/modules/auth/otp.py` and
+    `app/entrypoints/worker.py` reach every test that logs in by phone. No migration.
+  - **Gate command:** `make gate DIFF=1d7fe15^1..1d7fe15`, or the combined `make gate DIFF=c6e974d..1d7fe15`
+    (which also covers the rows from B21d's to B22e's and B27c's).
+  - **Ran instead:** see B16b's §1 row.
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B16b report §3 — before the demo
+    (assumed, as B22e's)
+- [ ] **B16b** (merged `1d7fe15`): `make perf AB=main` owed at the owner's word: `app/shared/ratelimit.py` gained
+  `RateLimiter.release` (the review's m2), which no hot path calls; the 6 perf tests the HTTP stack reaches
+  (`test_b09d_flood.py` ×2, `test_bid_perf.py`, …) — B16b report §3, §6 — with the gate above, AB=1d7fe15^1
+- [ ] **B16b** (merged `1d7fe15`): the owner's real test send, never run by Claude: `make sms-test STATUS_AFTER=20`
+  in the main checkout (the `.env` already holds the token, `AFROMESSAGE_SENDER=AfroMessage` and the identifier;
+  `SMS_MODE` stays `sink`; the tool needs no budget). Per locale (`LOCALE=en`, `am`, `om`): the From name, the text
+  and the last line `@<WEB_HOST> #<code>` (WebOTP); the `to` format AfroMessage accepts; one Safaricom `07…` number
+  if there is one (`docs/sms-providers.md`: is +2517 delivered?); the status lookup's `DELIVRD` and parts. Each
+  send spends balance; "refused" with `http_status=401` in the log line is a wrong or inactive token — B16b report
+  §5, plan §7 — before a hosted phone demo (staging with `SMS_MODE=afromessage`)
+- [ ] **B16b security-privacy M1's residual, the owner's call:** one source sending codes to many fresh numbers
+  (720 an hour from one IPv4 at the per-IP limit, more from a /48 or several hosts) can spend the hourly login
+  window, and then nobody gets a code until it opens (alerted: Sentry "sms budget spent: login" once per spell).
+  AfroMessage's daily plan cap does the same without the budget. The fix: a share of the window per source network
+  (an IPv4 address, an IPv6 /64 and /48), counted when a code is about to be sent; it can refuse users behind one
+  carrier-NAT address at a busy hour, so its size is the owner's — B16b report §4, ADR-018 "As built · B16b" 3 —
+  before launch (with B16's MAJOR 1 residual, "before real money")
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -1229,20 +1288,6 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 
 drop-frontend's contract requests (`../drop-frontend/docs/contract-requests/`) go to the task the V2 joint plan
 names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
-
-### B16b
-
-- [ ] Reword B16b's spec line "Retries through the notifications worker": settled by B16 (plan §3.3, ADR-018 "As
-  built" 2): the plain code goes only from the request to `SmsPort`; a failed code SMS is retried by the user
-  (resend), the adapter may retry inside `send_sms`; notices may still use the worker — B17a plan §5 conflict 12 —
-  at B16b's scope
-- [ ] `SmsUnavailable.maybe_sent` in the AfroMessage adapter: set on a timeout or an unclear 2xx (the code stays live
-  and counted), unset on a refusal (the code is voided) — B16 security-privacy MINOR 2 — B16b
-- [ ] A global hourly SMS budget (all numbers, all networks) before a paid provider sends — ADR-018 "As built" 3 —
-  B16b, before the first paid send
-- [ ] Outside dev and test the phone login is served only with a real SMS provider (`otp_login_served`, the owner,
-  26 Nov 2026): a staging or hosted phone demo waits for B16b (support's revoke, ADR-018 Consequences, is built:
-  B16d; B16c is done) — B16 security-privacy MAJOR 2 — B16b's spec names it under Blocks
 
 ### tools/selection.py (no task yet: the next task that changes it)
 
@@ -1426,6 +1471,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] The in-progress 503s are neither logged nor counted (`KeyBusy` since 0.13.22, and the join's
   `JOIN_IN_PROGRESS`): a metric by route, never carrying the key, so a client's resend storm or a stuck first request
   shows — B21e concurrency-clock NIT 6 (left), report §6 — with B12a's metrics, before the pilot
+- [ ] The SMS provider is watched by warnings and one Sentry message: alert on `sms.afromessage_failed
+  reason=REFUSED http_status=401` (a wrong, revoked or expired token; AfroMessage's docs say nothing on its
+  lifetime; every code is voided and the OTP request answers 503), on "sms budget spent: login|notices" (Sentry,
+  once per spell), and on the share of `maybe_sent` failures (notices FAILED `MAYBE_SENT`); delivery rates need
+  B16f's delivery state — B16b plan §8, report §1 — B12a's alerts, before a hosted phone demo relies on real SMS
+  (assumed; before the pilot at the latest)
 
 ### B12b
 
@@ -1504,6 +1555,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   failed `REINDEX CONCURRENTLY` or a hand repair can leave an INVALID index that Postgres never reads, so
   `GET /me` and `GET /me/drops` silently fall back to the scans 0021 removed — B22e concurrency-clock review
   (left, report §4) — B12c, with its invariants
+- [ ] The hourly SMS budget (`app/adapters/sms/budget.py`) counts in each process's memory while Redis is down
+  (`RateLimiter`, ADR-011), so N processes may send up to N× the owner's numbers for that spell; its fixed
+  windows also let a burst at a window's edge reach 2× in an hour (AfroMessage's plan caps the day). If too loose
+  for paid SMS: refuse notices (or every send) while Redis is down, or split the number by process — B16b plan
+  D4, §8, report §6 — B12c, before the pilot (assumed)
 
 ### B09f (parked)
 
@@ -1585,7 +1641,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
 - [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
   skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
-- [ ] Three specs' Gates still say `make verify` (B16b, B22, B25; B16a's, B19's, B20's, B21's, B23's and B26's read
+- [ ] Two specs' Gates still say `make verify` (B22, B25; B16a's, B16b's, B19's, B20's, B21's, B23's and B26's read
   as `make gate`; B19b's, B20a–c's, B21a–c's, B23a–e's, B24's, B26a's, B26b's and B26c's specs say it): read as `make gate`
   (B13b; the full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's
   scope
@@ -1718,3 +1774,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `docs/tdd.md:394` still says `locale … DEFAULT 'am'`; `0014_phone_login.py` set `'en'` (O8). A one-word doc
   fix in the block B22e updated — B22e report §6 — the next task that edits `docs/tdd.md`'s `users` block (docs
   only: any session)
+- [ ] One hourly window for every notice (B16b's budget): a T−15 reminder burst can push result and claim
+  notices into the next window (the worker's backoff, 20 tries, recovers them within ~75 min). A third window or
+  a priority for results, if the owner wants it — B16b security-privacy NIT 4 — the owner's call, when reminder
+  volume is known
+- [ ] Sentry's httpx integration likely adds `sentry-trace` and `baggage` headers (public key, environment,
+  trace id; nothing personal) to every outgoing request, AfroMessage's and telebirr's included: set
+  `trace_propagation_targets` to first-party hosts in `init_sentry` (`app/shared/observability.py`) if unwanted
+  (unverified) — B16b security-privacy NIT 8 (older than B16b) — the next task that touches observability
