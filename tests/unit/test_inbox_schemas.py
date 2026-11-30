@@ -1,4 +1,5 @@
-"""B22a: the read body (`ReadIn`, plan D13), the inbox's cursor (D11) and the params' shape."""
+"""B22a: the read body (`ReadIn`, plan D13), the inbox's cursor (D11) and the params' shape. B22f: a
+CLAIM_UPDATE row takes only a claim row's status."""
 
 from __future__ import annotations
 
@@ -11,8 +12,15 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from app.core.claims import ROW_STATUSES
 from app.core.inbox import RETENTION_MS
-from app.modules.notifications.inbox import CURSOR_MAX_LEN, cut_of, decode_cursor, encode_cursor
+from app.modules.notifications.inbox import (
+    CURSOR_MAX_LEN,
+    claim_update_row,
+    cut_of,
+    decode_cursor,
+    encode_cursor,
+)
 from app.modules.notifications.schemas import NotificationParamsOut, ReadIn
 from app.shared.errors import ProblemError
 
@@ -125,3 +133,13 @@ def test_params_keep_only_what_was_stored() -> None:
 def test_params_refuse_an_unknown_key() -> None:
     with pytest.raises(ValidationError):
         NotificationParamsOut.of({"phone": "+251911000000"})
+
+
+# ---------------------------------------------------------------- B22f: CLAIM_UPDATE's status
+@pytest.mark.parametrize("status", ["UNCLAIMED", "delivered", "", "+251911000000", "DELIVERED "])
+async def test_a_claim_update_takes_only_a_claim_rows_status(status: str) -> None:
+    """Refused before any statement (the connection is never touched): only a status literal reaches `params`,
+    never UNCLAIMED (the award is PRIZE_WAITING's)."""
+    assert status not in ROW_STATUSES
+    with pytest.raises(ValueError, match="not a claim status"):
+        await claim_update_row(None, uuid.UUID(ID), uuid.UUID(OTHER), status)  # type: ignore[arg-type]
