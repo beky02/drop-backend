@@ -60,13 +60,19 @@ Every pytest run used `-o faulthandler_timeout=600` with output to a file. No ot
 slow run started (`ps`). **The Mac was on battery (50 %), load ~5, 26 GiB free: nothing here is timed.**
 - **`make check`** on `284d6f1`'s tree: ruff, ruff format, mypy (strict, 18 changed files: no issue),
   import-linter (6 kept). **4,191 passed**, 1 skipped, 2,841 deselected, 2 xfailed (74 s). The first try stopped at
-  ruff (21 long lines and format in my edits; fixed, then green).
+  ruff (21 long lines and format in my edits; fixed, then green). **On the final code (`1530203`, after the review
+  fixes): 4,193 passed**, 1 skipped, 2 xfailed (72 s), import-linter 6 kept; strict mypy on all 23 changed `.py`
+  files: no issue.
 - **The new and changed slow files** (Testcontainers, no coverage): `test_drops_api.py`, `test_invariants.py`,
   `test_gateway_live.py`, contract `test_b05_responses_match_contract.py` and `test_b08_ws_messages_match_schema.py`:
   **138 passed**, first run.
 - `tests/property/test_schedule_props.py` + `tests/unit/core/test_schedule.py` at **500 examples**: 129 passed;
   `app/core/schedule.py` **100 %** statements and branches.
-- `tests/contract -m "not slow"`: passed; `python -m tools.contract_drift`: OK.
+- `tests/contract -m "not slow"`: passed, again after the contract-keeper fixes; `python -m tools.contract_drift`:
+  OK; `python -m tools.contract_marks`: exit 0. The new `tests/unit/test_admin_create_phases.py`: 2 passed.
+- **After the reviews' fixes** (`3b533a9`, `1530203`): `tests/unit/core/test_schedule.py` and `tests/unit/live`
+  passed; the slow files above were **not re-run** (the fixes after them: the jsonb parsed once in `_view` /
+  `live_view`, `kind_at`'s negative index, descriptions, docs and a fast test).
 - `bandit -c pyproject.toml` on the seven changed app and tool files: no issue. `python -m tools.timing_scan`: exit
   0 (no new clock read or deadline: the lobby and snapshot tests are pure, with fixed times).
 - **`make gate DRY=1`** (prints only), on `9425aa0`: slow tests **114 of 172 files, 1,959 of 2,810 tests** (wide:
@@ -75,7 +81,48 @@ slow run started (`ps`). **The Mac was on battery (50 %), load ~5, 26 GiB free: 
 
 ## 4. Reviews
 
-(filled after the reviews)
+Both read-only, on `be23bd0` (the code as in `284d6f1` plus a comment tidy). No reviewer re-read the fixes; the runs
+in §3 cover them.
+
+**concurrency-clock: 0 BLOCKER, 0 MAJOR, 0 MINOR, 3 NIT.** Every claim confirmed: no lock, lock order, transaction
+scope, DB clock, deadline, outbox or bid-path change (`_view`'s work inside admin create and publish is pure CPU
+after the lock); every `h0` caller passes the 2-tuple `Phase` (bids, lifecycle, seed, invariants, public log,
+`tools/verify_hash_chain.py --from-detail` reads only `fromS` / `resetS`); 0003's `guard_drop_terms` still freezes
+the jsonb, kinds included, once published; the lobby's kind is `snapshot.phases[index].kind` at build time (the
+same tuple, so no `IndexError`), frozen with the index while PAUSED; no extra read or tick (a published drop's
+kinds are fixed, so the kind changes only with the index; `changes_at` unchanged). It ran the unit, property,
+golden and contract files it needed, ruff, mypy, lint-imports and `timing_scan`.
+- **NIT 1** `row.phases` parsed twice per read → **fixed** in `3b533a9` (parsed once in `_view` and `live_view`;
+  the list rows still work the kinds out, microseconds, unused there).
+- **NIT 2** `kind_at` took a negative index (the last phase) → **fixed** in `3b533a9` (IndexError, a unit case).
+- **NIT 3** two `PhaseKind` Literals (`app/shared/config.py` keeps its own, `_DEFAULT_KINDS` duplicates
+  `PHASE_KINDS`; start-up validation keeps the values equal) → **left** for B26c: `app/shared/config.py` is
+  imported by every process, so touching it here would widen the owed gate for a type-only cleanup; B26c changes
+  admin create's terms next to it.
+
+**contract-keeper: 0 BLOCKER, 0 MAJOR, 5 MINOR, 3 NIT.** The contract and the server agree; a patch bump is right
+(`kind` was marked and never sent; only output is added; 0.13.7's precedent); required-and-nullable beats optional;
+**D3's `AdminPhase` split beats a note** (a shared schema would make the request require a `kind` the server
+refuses); the marks, C14 / C16 / C25 and `test_no_b26b_mark_left` are right; no golden change. It compiled the WS
+schema with drop-frontend's own Ajv settings (2020, strict): `kind: null` and `"LAST"` pass, a missing or unknown
+`kind` fails. It ran `make openapi` (drift OK), `tools.contract_marks`, the fast contract tests and the slow
+contract files b05, b07, b08, b09 and b19a (**27 passed**, admin create's 201 and the WS messages with `kind`
+required). All fixed in `1530203`:
+- **MINOR 1** "Deploy order: any" → the API and the gateways first, or together; until all run 0.13.28 a phase can
+  arrive without `kind`: treat a missing `kind` like null.
+- **MINOR 2** "Nothing on the wire changes" for admin → the request is unchanged; the 201 (`DropDetail`) now carries
+  `kind` by the rule; a replay of a pre-0.13.28 create returns its stored 201 without it (read the drop again).
+- **MINOR 3** "show those by index, as today" (CHANGELOG, `Phase.kind`, both WS descriptions) → a null `kind` has
+  no phase word and no FINAL / LAST red: a neutral phase (its number), never an index-based name; today's
+  `assertPhase` throws past five phases.
+- **MINOR 4** nothing tested `AdminPhase`'s 422 for `kind` → `tests/unit/test_admin_create_phases.py` (a phase
+  without `kind` is taken; with one, `extra_forbidden` at `phases.0.kind`).
+- **MINOR 5** B26c's spec didn't say what publish does with a DRAFT stored without kinds → a plan question there.
+- **NIT 1** B26c's spec names the "until B26c" prose to rewrite, and says `DropDetail` (admin create's 201), not
+  "the admin views". **NIT 2** "Marks moved to B26c" → "Marks for B26c". **NIT 3** B26b's spec notes D1 / D2 by
+  its "by index from the defaults, or none".
+
+ledger-money and security-privacy: not on the panel (no money, auth or personal data path).
 
 ## 5. Gates not run, owed
 
