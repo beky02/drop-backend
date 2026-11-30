@@ -166,23 +166,50 @@ def test_sender_and_identifier_are_plain(name: str, value: str) -> None:
 
 @pytest.mark.parametrize(
     "url",
-    ["ftp://api.afromessage.com", "https://api.afromessage.com/api", "https://u:p@x.et", "https://x.et?a=1"],
+    [
+        "ftp://api.afromessage.com",
+        "https://api.afromessage.com/api",
+        "https://u:p@x.et",
+        "https://x.et?a=1",
+        "https://api.afromessage.com\n",  # urlsplit drops it; httpx would refuse it at start-up (NIT 7)
+    ],
 )
 def test_afromessage_base_url_is_an_origin(url: str) -> None:
     with pytest.raises(ValidationError, match="AFROMESSAGE_BASE_URL must be an http"):
         _settings(**{**AFRO, "afromessage_base_url": url})
 
 
-def test_dev_may_point_afromessage_at_a_local_mock() -> None:
-    assert _settings(**{**AFRO, "afromessage_base_url": "http://localhost:9093"}).sms_mode == "afromessage"
+@pytest.mark.parametrize("url", ["http://localhost:9093", "http://127.0.0.1:9093", "http://[::1]:9093"])
+def test_dev_may_point_afromessage_at_a_local_mock(url: str) -> None:
+    assert _settings(**{**AFRO, "afromessage_base_url": url}).sms_mode == "afromessage"
+
+
+@pytest.mark.parametrize("url", ["http://api.afromessage.com", "http://mock.dev.internal:9093"])
+def test_the_token_never_goes_in_the_clear(url: str) -> None:
+    """Review m4: dev's `.env` holds the real token (`make sms-test`): http only to this host."""
+    with pytest.raises(ValidationError, match="AFROMESSAGE_BASE_URL must be https"):
+        _settings(afromessage_base_url=url)  # the sink too: the tool reads it whatever SMS_MODE says
 
 
 @pytest.mark.parametrize("env", ["staging", "production"])
-def test_afromessage_base_url_is_https_when_deployed(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://sms-mock.staging.drop.et",
+        "https://api.afromessage.com:8443",
+        "https://api.afromessage.com.evil.et",
+    ],
+)
+def test_a_deployment_sends_only_to_afromessage(monkeypatch: pytest.MonkeyPatch, env: str, url: str) -> None:
+    """Review m3: a hosted mock would collect every code while the phone login is served (B16's MAJOR 2)."""
     _deployed(monkeypatch, env)
     assert Settings(_env_file=None).sms_mode == "afromessage"
-    monkeypatch.setenv("AFROMESSAGE_BASE_URL", "http://api.afromessage.com")  # the token in the clear
-    with pytest.raises(ValidationError, match=f"AFROMESSAGE_BASE_URL must be https in {env}"):
+    monkeypatch.setenv("AFROMESSAGE_BASE_URL", "https://api.afromessage.com/")
+    assert Settings(_env_file=None).afromessage_base_url == "https://api.afromessage.com/"
+    monkeypatch.setenv("AFROMESSAGE_BASE_URL", url)
+    with pytest.raises(
+        ValidationError, match=r"AFROMESSAGE_BASE_URL must be https://api\.afromessage\.com in"
+    ):
         Settings(_env_file=None)
 
 

@@ -136,3 +136,27 @@ BACKLOG §4's row 4 is done in code; a staging phone demo still waits for the ow
 - The two hourly budgets (`SMS_HOURLY_BUDGET_LOGIN`, `_NOTICES`), set with them: the plan's daily cap is the
   ceiling AfroMessage enforces anyway (`docs/sms-providers.md`).
 - The Amharic and Afaan Oromo code SMS and the Amharic notices (BACKLOG §3's copy row), before non-English sends.
+
+## 10. After the security-privacy review (30 Nov 2026; the standing approval's recommended answers)
+- **M1** (one source spends the login window → nobody gets a code): an alert (Sentry, once per spell) and the
+  residual recorded (ADR-018 "As built · B16b", the adapter README). AfroMessage's daily plan cap does the same
+  without B16b. **The real fix, a share of the window per source network, is the owner's call** (it trades against
+  carrier NAT): a BACKLOG row, before launch.
+- **m1:** only `acknowledge` "error", "fail", "failed", "failure" refuse; any other word is unclear (maybe sent).
+  **D8 is replaced:** the worker FAILs a maybe-sent SMS notice at once (`MAYBE_SENT`) instead of retrying it, so
+  a misread answer can't bill a notice `MAX_TRIES` times (`app/modules/notifications/service.py`). The adapter's
+  deadline is 0.8 × `NOTIFY_SEND_TIMEOUT_S`, inside the worker's own `wait_for`, so its answer is the one seen.
+- **m2:** a send that surely never went out is given back to its window (`RateLimiter.release`, a new method in
+  `app/shared/ratelimit.py`: **a perf-path file**, so `make perf AB=main` joins the owed gate; nothing on a hot
+  path calls it), and a spent window's 503 carries its rest as `Retry-After` (`SmsUnavailable.retry_after_s`;
+  the contract already says "ask again after `Retry-After`").
+- **m3, m4:** `AFROMESSAGE_BASE_URL` is https everywhere but to a mock on this host, and exactly
+  `https://api.afromessage.com` in staging and production.
+- **NITs:** 1 (no httpx exception kept as the context), 2 (the pool wait ≤ 2 s, under the deadline), 3 (2× at a
+  window's edge, documented), 6 (the tool's wording), 7 (whitespace in the base URL) fixed; 4 (one notices window),
+  5 (the status limit per process: B16f's spec), 8 (Sentry's trace headers to third parties, app-wide and older)
+  left as rows.
+- **Tests added:** `tests/unit/test_ratelimit.py` (release, 4), `tests/integration/test_sms_budget_redis.py`
+  (the budget shared and given back on a real Redis), `tests/integration/test_notifications.py::
+  test_a_maybe_sent_sms_is_never_sent_again`, `tests/integration/test_otp_api.py::
+  test_a_spent_sms_budget_answers_its_wait`, and rows in `test_afromessage.py` and `test_phone_login_settings.py`.

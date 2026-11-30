@@ -166,7 +166,11 @@ ECHO = {"acknowledge": "error", "response": {"errors": [f"bad {NUMBER}"], "messa
     ("handler", "maybe_sent"),
     [
         pytest.param(_status(200, ECHO), False, id="acknowledge-error"),
-        pytest.param(_status(200, {**SENT, "acknowledge": "failed"}), False, id="acknowledge-other"),
+        pytest.param(_status(200, {**SENT, "acknowledge": "failed"}), False, id="acknowledge-failed"),
+        pytest.param(_status(200, {**SENT, "acknowledge": " Failure "}), False, id="acknowledge-failure"),
+        pytest.param(_status(200, {**SENT, "acknowledge": "fail"}), False, id="acknowledge-fail"),
+        pytest.param(_status(200, {**SENT, "acknowledge": "queued"}), True, id="acknowledge-unknown-word"),
+        pytest.param(_status(200, {**SENT, "acknowledge": "Success!"}), True, id="acknowledge-near-success"),
         pytest.param(_status(400, ECHO), False, id="400"),
         pytest.param(_status(401), False, id="401-bad-token"),
         pytest.param(_status(403), False, id="403"),
@@ -241,7 +245,7 @@ async def test_failures_carry_nothing_personal(handler: Handler) -> None:
     exc = caught.value
     assert _clean(str(exc)) and _clean(exc.args)
     # no httpx exception (it holds the request) is chained or shown as the context
-    assert exc.__cause__ is None and (exc.__context__ is None or exc.__suppress_context__)
+    assert exc.__cause__ is None and exc.__context__ is None  # not even kept (review NIT 1)
     await sms.aclose()
 
 
@@ -296,6 +300,7 @@ async def test_budget_refuses_before_any_request() -> None:
     with pytest.raises(SmsUnavailable, match="budget") as caught:
         await _send(sms)
     assert caught.value.maybe_sent is False  # surely not sent: a login code is voided and uncounted
+    assert caught.value.retry_after_s == 3600  # the 503's Retry-After: the window's rest (review m2)
     assert len(mock.requests) == 2  # the third never left
     clock.now += 3600  # a new hour, a new window
     assert await _send(sms) == "afromessage:abc-123"
@@ -331,7 +336,40 @@ async def test_budget_is_one_window_for_every_sender() -> None:
     await second.aclose()
 
 
-async def test_budget_warns_once_per_spell() -> None:
+@pytest.mark.parametrize(
+    ("handler", "given_back"),
+    [
+        pytest.param(_raises(httpx.ConnectError("down")), True, id="unreachable"),
+        pytest.param(_status(401), True, id="refused-401"),
+        pytest.param(_status(200, ECHO), True, id="refused-acknowledge"),
+        pytest.param(_raises(httpx.ReadTimeout("slow")), False, id="no-answer"),
+        pytest.param(_status(500), False, id="server-error"),
+        pytest.param(_status(200), False, id="unclear"),
+    ],
+)
+async def test_a_send_that_surely_never_went_out_is_given_back(handler: Handler, given_back: bool) -> None:
+    """Review m2: AfroMessage down (or refusing) spends nothing; a send that may have gone out does."""
+    clock = Clock()
+    sms, _ = _adapter(handler, budget=_budget(clock, login=1))
+    with pytest.raises(SmsUnavailable, match="AfroMessage"):
+        await _send(sms)
+    if given_back:
+        with pytest.raises(SmsUnavailable, match="AfroMessage"):  # the slot came back: AfroMessage again
+            await _send(sms)
+    else:
+        with pytest.raises(SmsUnavailable, match="budget"):
+            await _send(sms)
+    await sms.aclose()
+
+
+async def test_budget_warns_once_per_spell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One log line and one Sentry message per spell (review M1: a spent login window means nobody gets a
+    code), with no number."""
+    alerts: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "app.adapters.sms.budget.sentry_sdk.capture_message",
+        lambda message, level: alerts.append((message, level)),
+    )
     clock = Clock()
     sms, _ = _adapter(budget=_budget(clock, login=1))
     with capture_logs() as logs:
@@ -345,6 +383,7 @@ async def test_budget_warns_once_per_spell() -> None:
             await _send(sms)
     spent = [e for e in logs if e["event"] == "sms.budget_spent"]
     assert [e["budget"] for e in spent] == ["login", "login"]  # once per spell, not per refusal
+    assert alerts == [("sms budget spent: login", "warning")] * 2
     assert all(_clean(e) for e in logs)
     await sms.aclose()
 

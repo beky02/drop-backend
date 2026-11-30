@@ -9,11 +9,13 @@ owner's test send (`make sms-test`) checks it. What this adapter does:
   `callback` (B16f): nothing unsigned is trusted.
   No retry here (plan D2): a retry after an unclear answer could send a second code and bill twice.
 - **The answer → `SmsUnavailable.maybe_sent`** (B16 security review MINOR 2): never reached (a connect error
-  or timeout, no free connection) or refused (a 3xx or 4xx, or an `acknowledge` other than "success") →
+  or timeout, no free connection) or refused (a 3xx or 4xx, or an `acknowledge` of error, fail(ed), failure) →
   False: surely not sent, so a login code is voided and uncounted. No answer (a read or write timeout, a
   dropped connection, the total deadline), a 5xx, or a 2xx we can't read (not JSON, no `acknowledge`,
-  "success" without a usable message id) → True: it may arrive, so the code stays live and counted.
-- **The budget** (`SmsBudget`, plan D4) is taken before the request: spent → surely not sent, no request.
+  any other word, "success" without a usable message id) → True: it may arrive, so the code stays live and
+  counted, and the worker never sends that notice again.
+- **The budget** (`SmsBudget`, plan D4) is taken before the request: spent → surely not sent, no request, with
+  the wait until it opens again; given back when the send surely never went out (never reached, refused).
 - **The status lookup** (`delivery_status`): `GET /api/status?id=<message id>`, the truth about a delivery (a
   callback is only a hint, B16f). AfroMessage allows 30 a minute and blocks for 2 minutes past that, so this
   process makes at most `STATUS_PER_MINUTE` and none for `STATUS_BLOCK_S` after a 429. `cost` isn't read
@@ -49,8 +51,13 @@ STATUS_PER_MINUTE: Final = 25  # AfroMessage: 30 a minute; a margin for clocks a
 STATUS_WINDOW_S: Final = 60.0
 STATUS_BLOCK_S: Final = 120.0  # AfroMessage blocks status lookups for 2 minutes past the limit
 CONNECT_TIMEOUT_S: Final = 2.0
+# The adapter's own deadline, as a share of NOTIFY_SEND_TIMEOUT_S: it ends first, so the worker's `wait_for`
+# (the same timeout) sees the adapter's answer (`maybe_sent`), not a bare TimeoutError.
+SEND_DEADLINE_SHARE: Final = 0.8
 _MESSAGE_ID: Final = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 _STATUS: Final = re.compile(r"[A-Za-z0-9 _-]{1,32}")
+# `acknowledge` words that refuse (security-privacy m1); any other word but "success" is unclear: maybe sent.
+_REFUSALS: Final = frozenset({"error", "fail", "failed", "failure"})
 # Never reached: nothing went out, so nothing can arrive.
 _NOT_SENT: Final = (
     httpx.ConnectError,
@@ -87,6 +94,7 @@ class AfroMessageSms:
         transport: httpx.AsyncBaseTransport | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        """`timeout_s`: the whole call's deadline (connect, a free connection, send and answer together)."""
         if not token:
             raise ValueError("AfroMessage needs a token")
         # AfroMessage's default sender is what no `sender` sends as: leave it out, as its docs say
@@ -97,10 +105,11 @@ class AfroMessageSms:
         self._clock = clock
         self._status_times: deque[float] = deque()
         self._status_blocked_until = 0.0
+        short = min(timeout_s / 2, CONNECT_TIMEOUT_S)  # a wait for a connection never uses the whole deadline
         self._client = httpx.AsyncClient(
             base_url=base_url,
             headers={"Authorization": f"Bearer {token}"},  # the only place the token lives here
-            timeout=httpx.Timeout(timeout_s, connect=min(timeout_s, CONNECT_TIMEOUT_S)),
+            timeout=httpx.Timeout(timeout_s, connect=short, pool=short),
             follow_redirects=False,  # a redirect is a refusal: the token never follows one
             transport=transport,
         )
@@ -109,21 +118,35 @@ class AfroMessageSms:
         return "AfroMessageSms()"
 
     async def send_sms(self, msisdn: str, text: str, *, purpose: str, locale: str) -> str:
-        if self._budget is not None and not await self._budget.take(purpose):
-            raise SmsUnavailable("the hourly SMS budget is spent")
+        if self._budget is not None:
+            wait_s = await self._budget.take(purpose)
+            if wait_s is not None:
+                raise SmsUnavailable("the hourly SMS budget is spent", retry_after_s=wait_s)
         body = {"to": msisdn, "message": text}
         if self._sender:
             body["sender"] = self._sender
         if self._identifier:
             body["from"] = self._identifier
+        resp: httpx.Response | None = None
+        reason: str | None = None
         try:
             async with asyncio.timeout(self._timeout_s):
                 resp = await self._client.post(SEND_PATH, json=body)
         except _NOT_SENT:
-            raise _failed("UNREACHABLE", purpose) from None
+            reason = "UNREACHABLE"
         except (httpx.HTTPError, TimeoutError):  # the request may have gone out; the answer didn't come back
-            raise _failed("NO_ANSWER", purpose) from None
-        return _message_ref(resp, purpose)
+            reason = "NO_ANSWER"
+        # raised out here, so no httpx exception (it holds the request: the token, the number, the text) is
+        # even kept as the context
+        ref = None
+        if resp is not None:
+            reason, ref = _read_send(resp)
+        if reason is None and ref is not None:
+            return ref
+        failure = _failed(reason or "UNCLEAR", purpose, None if resp is None else resp.status_code)
+        if not failure.maybe_sent and self._budget is not None:
+            await self._budget.give_back(purpose)  # surely never went out: it spends nothing (m2)
+        raise failure
 
     async def delivery_status(self, provider_ref: str) -> SmsDelivery:
         """The status of a message `send_sms` returned (`afromessage:<id>`, or the bare id). ValueError for an
@@ -132,11 +155,14 @@ class AfroMessageSms:
         if not _MESSAGE_ID.fullmatch(message_id):
             raise ValueError("not an AfroMessage message id")
         self._status_slot()
+        resp: httpx.Response | None = None
         try:
             async with asyncio.timeout(self._timeout_s):
                 resp = await self._client.get(STATUS_PATH, params={"id": message_id})
         except (httpx.HTTPError, TimeoutError):
-            raise SmsStatusUnavailable("AfroMessage did not answer the status lookup") from None
+            pass
+        if resp is None:
+            raise SmsStatusUnavailable("AfroMessage did not answer the status lookup")
         if resp.status_code == 429:
             self._status_blocked_until = self._clock() + STATUS_BLOCK_S
             raise SmsStatusUnavailable("AfroMessage is limiting status lookups: wait 2 minutes")
@@ -190,25 +216,29 @@ def _json_object(resp: httpx.Response) -> dict[str, Any] | None:
     return answer if isinstance(answer, dict) else None
 
 
-def _message_ref(resp: httpx.Response, purpose: str) -> str:
+def _read_send(resp: httpx.Response) -> tuple[str | None, str | None]:
+    """(None, the provider ref) when AfroMessage took the message, else (the failure's reason, None)."""
     status = resp.status_code
     if 300 <= status < 500:  # refused before sending (a redirect isn't followed)
-        raise _failed("REFUSED", purpose, status)
+        return "REFUSED", None
     if not 200 <= status < 300:
-        raise _failed("SERVER_ERROR", purpose, status)
+        return "SERVER_ERROR", None
     answer = _json_object(resp)
     acknowledge = None if answer is None else answer.get("acknowledge")
-    if not isinstance(acknowledge, str):
-        raise _failed("UNCLEAR", purpose, status)
-    if acknowledge.strip().lower() != "success":
-        raise _failed("REFUSED", purpose, status)
-    inner = answer.get("response") if answer is not None else None
+    if answer is None or not isinstance(acknowledge, str):
+        return "UNCLEAR", None
+    word = acknowledge.strip().lower()
+    if word in _REFUSALS:
+        return "REFUSED", None
+    if word != "success":
+        return "UNCLEAR", None
+    inner = answer.get("response")
     message_id = inner.get("message_id") if isinstance(inner, dict) else None
     if isinstance(message_id, int) and not isinstance(message_id, bool):
         message_id = str(message_id)
     if not isinstance(message_id, str) or not _MESSAGE_ID.fullmatch(message_id):
-        raise _failed("UNCLEAR", purpose, status)
-    return PROVIDER_REF_PREFIX + message_id
+        return "UNCLEAR", None
+    return None, PROVIDER_REF_PREFIX + message_id
 
 
 def _delivery(resp: httpx.Response) -> SmsDelivery:
@@ -241,7 +271,7 @@ def afromessage_from_settings(
         token=settings.afromessage_token.get_secret_value(),
         sender=settings.afromessage_sender,
         identifier=settings.afromessage_identifier,
-        timeout_s=settings.notify_send_timeout_s,
+        timeout_s=settings.notify_send_timeout_s * SEND_DEADLINE_SHARE,
         budget=budget,
         transport=transport,
     )

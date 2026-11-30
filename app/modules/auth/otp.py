@@ -177,8 +177,11 @@ async def request_code(
                 await otp_repo.delete_send(conn, send_id)
         log.warning("auth.otp_request", outcome="SMS_UNAVAILABLE", maybe_sent=exc.maybe_sent)
         allow_busy_after_commit()  # the contract's request 503, after the compensation only
-        raise ProblemError(
-            ErrorCode.INTERNAL, 503, "the code could not be sent: ask again", retry_after=1
+        raise ProblemError(  # B16b: the hourly budget's wait when spent (security-privacy m2), else 1 s
+            ErrorCode.INTERNAL,
+            503,
+            "the code could not be sent: ask again",
+            retry_after=exc.retry_after_s or 1,
         ) from None
     log.info("auth.otp_request", outcome="SENT")
     return times

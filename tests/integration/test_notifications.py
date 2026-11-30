@@ -370,6 +370,30 @@ class _DownSms:
         return None
 
 
+class _MaybeSentSms:
+    calls = 0
+
+    async def send_sms(self, msisdn: str, text: str, *, purpose: str, locale: str) -> str:
+        self.calls += 1
+        raise SmsUnavailable("no answer", maybe_sent=True)
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_a_maybe_sent_sms_is_never_sent_again(rig: ApiRig) -> None:
+    """B16b (security-privacy m1): a paid SMS the provider may have taken is FAILED at once, not retried (a
+    misread answer would otherwise bill the notice MAX_TRIES times)."""
+    drop, now = await _one_pending(rig)
+    sms = _MaybeSentSms()
+    first = await send_due(rig.engine, sms, mock_push(), config(push=False), now=now)
+    assert (first.failed, first.retried, first.errors) == (1, 0, {"MAYBE_SENT": 1})
+    [row] = await notification_rows(rig.engine, drop_id=drop)
+    assert (row.status, row.last_error, row.lease_until) == ("FAILED", "MAYBE_SENT", None)
+    later = await send_due(rig.engine, sms, mock_push(), config(push=False), now=now + timedelta(hours=1))
+    assert later.sent == later.failed == 0 and sms.calls == 1
+
+
 async def test_sms_down_retries_until_expiry_then_expired(rig: ApiRig) -> None:
     drop, now = await _one_pending(rig)
     first = await send_due(rig.engine, _DownSms(), mock_push(), config(push=False), now=now)

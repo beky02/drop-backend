@@ -166,11 +166,13 @@ class SmsUnavailable(Exception):  # noqa: N818 - reads better at call sites than
     """The SMS could not be handed to the provider (down, timed out, refused, or over the hourly budget).
     Fixed message, never the number or the text. `maybe_sent` (B16, security review MINOR 2): the provider may
     have taken it anyway (a timeout after the request went out, a 5xx, an answer it can't read); False means
-    it surely wasn't sent (never reached, refused, or the budget spent before any request)."""
+    it surely wasn't sent (never reached, refused, or the budget spent before any request). `retry_after_s`
+    (B16b): when sending can work again, if the adapter knows (the hourly budget's window)."""
 
-    def __init__(self, message: str, *, maybe_sent: bool = False) -> None:
+    def __init__(self, message: str, *, maybe_sent: bool = False, retry_after_s: int | None = None) -> None:
         super().__init__(message)
         self.maybe_sent = maybe_sent
+        self.retry_after_s = retry_after_s
 
 
 class PushUnavailable(Exception):  # noqa: N818

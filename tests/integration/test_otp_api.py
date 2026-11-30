@@ -204,6 +204,15 @@ async def test_sms_failure_answers_503_and_frees_resend(api: ApiRig) -> None:
     assert len(api.sms.sent) == 1
 
 
+async def test_a_spent_sms_budget_answers_its_wait(api: ApiRig) -> None:
+    """B16b (security-privacy m2): the hourly budget's 503 says when to ask again; the code is void, as for
+    any surely-unsent SMS."""
+    api.sms.fail_next, api.sms.retry_after_s = 1, 1234
+    resp = await _request(api)
+    assert resp.status_code == 503 and resp.headers["retry-after"] == "1234"
+    assert (await _row(api)).code_hash is None
+
+
 async def test_sms_maybe_sent_keeps_the_code_and_the_count(api: ApiRig) -> None:
     """A timeout after the request went out: the code may arrive, so it stays live and counted."""
     api.sms.fail_next, api.sms.maybe_sent = 1, True

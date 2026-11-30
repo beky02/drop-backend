@@ -7,7 +7,8 @@ name and the number format. It spends AfroMessage balance, so only the owner run
 It reads `AFROMESSAGE_TOKEN`, `AFROMESSAGE_SENDER`, `AFROMESSAGE_IDENTIFIER`, `AFROMESSAGE_BASE_URL` and
 `WEB_HOST` from the environment (`make` loads `.env`), whatever `SMS_MODE` says: `make dev` can keep the sink.
 It asks for the number without echoing it (never on the command line, which `ps` and the shell history keep),
-shows it masked, and sends only after a typed `y`; it refuses to run without a terminal, so no script sends.
+shows it masked, and sends only after a typed `y`; it refuses to run without a terminal, so it can't send by
+accident from a pipe or CI.
 What it sends is the login SMS (`core.otp.sms_text`) with a random sample code that logs nobody in: the copy,
 its length and the WebOTP line are checked on a real phone. No budget is taken (one SMS, by hand).
 

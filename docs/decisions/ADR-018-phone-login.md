@@ -284,18 +284,28 @@ first real send. Details: `app/adapters/sms/README.md`.
   in a URL), `Authorization: Bearer` with `AFROMESSAGE_TOKEN` (a `SecretStr` from the secret store, required with
   `afromessage`), `sender` (an approved name in production; empty or `AfroMessage`, the beta default, elsewhere) and `from` when
   set, no `callback`. No retry inside `send_sms` (a second code, a second charge): a code's retry stays the user's
-  resend. `maybe_sent` is False when never reached, refused (3xx, 4xx, `acknowledge` not "success") or over the
-  budget; True on no answer, a 5xx or an answer it can't read. Fixed messages raised `from None`; one warning per
-  failure with a reason code, the HTTP status and the purpose.
+  resend. `maybe_sent` is False when never reached, refused (3xx, 4xx, `acknowledge` "error" or "fail…") or over
+  the budget; True on no answer, a 5xx or an answer it can't read (another word included). The worker FAILs a
+  maybe-sent notice at once (`MAYBE_SENT`): never billed twice. Fixed messages, no httpx exception kept as the
+  context; one warning per failure with a reason code, the HTTP status and the purpose. The base URL is exactly
+  `https://api.afromessage.com` in staging and production (no hosted mock collects the codes), https elsewhere but
+  to this host.
 - **A callback has no effect without a status lookup** (2): none is sent yet. `delivery_status` (`GET
   /api/status`, at most 25 a minute per process, none for 2 minutes after a 429) is the truth B16f's callback will
   confirm by; `make sms-test` reads it. `cost` isn't read.
 - **3, the global hourly SMS budget** (the residual above): two windows, login codes and notices, the owner's
   numbers (`SMS_HOURLY_BUDGET_LOGIN`, `_NOTICES`; no default, required with `afromessage`), on Redis through
-  `RateLimiter` and taken before each request; spent → `SmsUnavailable(maybe_sent=False)`, so a code is voided
-  and uncounted and the request answers its 503. Redis down → each process counts alone (N×) for that spell.
+  `RateLimiter` and taken before each request; spent → `SmsUnavailable(maybe_sent=False)` with the window's rest,
+  so a code is voided and uncounted and the request answers its 503 with that `Retry-After`; a send that surely
+  never went out is given back. Redis down → each process counts alone (N×) for that spell; a window's edge can
+  let 2× out in a rolling hour. A spent window logs and alerts (Sentry) once per spell. **Residual
+  (security-privacy M1, the owner's call before launch):** one source sending to many fresh numbers can spend the
+  login window, and nobody gets a code until it opens; AfroMessage's daily plan cap does the same without it. The
+  fix is a share per source network, traded against carrier NAT (BACKLOG).
 - **Where it is served:** `otp_login_served` is dev and test, or `afromessage`; staging with the sink stays
-  unserved. Production requires `afromessage`, a token, a sender name, both budgets and an https base URL; staging
-  with `afromessage` the same but the sender. A staging phone demo waits only for the owner's token and sender.
+  unserved. Production requires `afromessage`, a token, an approved sender name (not empty, not `AfroMessage`),
+  both budgets and AfroMessage's own https URL; staging with `afromessage` the same but the sender. A settings error
+  never prints its input (`hide_input_in_errors`: the token, the secrets, the database URLs). A staging phone demo
+  waits only for the token in its secret store and the two budgets.
 - **The owner's check:** `make sms-test` sends one sample code SMS (a code that logs nobody in) after a typed `y`,
   never printing the full number or the token.

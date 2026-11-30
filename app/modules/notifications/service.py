@@ -16,7 +16,10 @@ Two worker jobs (`tick` runs all three steps, each isolated, for tests and tools
    LOCKED`, `lease_until` and a `lease_token`) and the lease committed; the SMS or push goes out **outside
    any transaction**, `concurrency` at a time, each within a hard timeout, and each wave's outcomes are
    recorded at once (SENT, a retry with backoff, EXPIRED, or FAILED after `MAX_TRIES`), only by the lease
-   holder. Settings keep a pass well inside its lease, so no row is sent twice by two passes.
+   holder. Settings keep a pass well inside its lease, so no row is sent twice by two passes. B16b: an SMS the
+   provider may have taken (`SmsUnavailable.maybe_sent`: no answer, a 5xx, an answer it couldn't read) is
+   FAILED at once (`MAYBE_SENT`), never sent again: each send is billed, and a misread answer would otherwise
+   bill every notice `MAX_TRIES` times (security-privacy m1).
 
 Rows hold no personal data (rule 11): no text, no number. The number and open id are read when sending, the
 text is rendered then (the user's current locale), and the user's switches are checked again, so an opt-out
@@ -76,7 +79,7 @@ from app.modules.wallet.interface import drop_refunds
 from app.shared.db import db_now_ms, snapshot, tx
 from app.shared.ids import uuid7
 from app.shared.logging import get_logger
-from app.shared.ports import PushPort, SmsPort
+from app.shared.ports import PushPort, SmsPort, SmsUnavailable
 
 log = get_logger("notifications")
 
@@ -499,6 +502,9 @@ async def _jobs(
     return jobs
 
 
+MAYBE_SENT: Final = "MAYBE_SENT"  # `last_error` of an SMS the provider may have taken: never sent again
+
+
 async def _send(
     sms: SmsPort, push: PushPort, job: _Job, timeout_s: float
 ) -> tuple[_Job, str | None, str | None]:
@@ -508,7 +514,9 @@ async def _send(
         else:
             send = push.push(job.to, PUSH_TITLE, job.text)
         ref = await asyncio.wait_for(send, timeout=timeout_s)
-    except Exception as exc:  # any failure is retried: nothing was confirmed sent
+    except SmsUnavailable as exc:  # B16b: retried only when it surely wasn't sent
+        return job, None, MAYBE_SENT if exc.maybe_sent else type(exc).__name__
+    except Exception as exc:  # any other failure is retried: nothing was confirmed sent
         return job, None, type(exc).__name__[:64]
     return job, ref, None
 
@@ -529,7 +537,7 @@ async def _record(
             err = error or "Exception"
             result.error(err)
             retry = done_at + _backoff(job.tries)
-            if job.tries >= MAX_TRIES:
+            if job.tries >= MAX_TRIES or err == MAYBE_SENT:
                 await repo.finish(conn, job.row_id, token, "FAILED", error=err)
                 result.failed += 1
             elif retry >= job.expires_at:

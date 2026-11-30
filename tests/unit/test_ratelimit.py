@@ -255,3 +255,44 @@ def test_limit_settings_are_positive(monkeypatch: pytest.MonkeyPatch, env: str, 
     monkeypatch.setenv(env, value)
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+# ------------------------------------------------------------------ B16b: release
+def test_release_gives_one_hit_back_in_an_open_window() -> None:
+    clock = FakeClock()
+    mem = MemoryWindows(clock=clock)
+    for _ in range(3):
+        mem.hit("k", THREE_PER_10S)
+    mem.release("k")
+    assert mem.hit("k", THREE_PER_10S).allowed  # the third slot again
+    assert not mem.hit("k", THREE_PER_10S).allowed
+    mem.release("nobody")  # no window: nothing happens
+    clock.advance(10)
+    mem.release("k")  # an ended window isn't touched
+    assert [mem.hit("k", THREE_PER_10S).allowed for _ in range(4)] == [True, True, True, False]
+
+
+def test_release_never_goes_below_zero() -> None:
+    mem = MemoryWindows(clock=FakeClock())
+    mem.hit("k", THREE_PER_10S)
+    for _ in range(5):
+        mem.release("k")
+    assert [mem.hit("k", THREE_PER_10S).allowed for _ in range(4)] == [True, True, True, False]
+
+
+async def test_limiter_release_without_redis_uses_memory() -> None:
+    limiter = RateLimiter(None, clock=FakeClock())
+    assert (await limiter.hit(BID, "u")).allowed
+    await limiter.release(BID, "u")
+    assert (await limiter.hit(BID, "u")).allowed
+
+
+async def test_limiter_release_falls_back_when_redis_fails() -> None:
+    clock = FakeClock()
+    redis = BrokenRedis()
+    limiter = RateLimiter(redis, clock=clock, circuit_s=1.0)  # type: ignore[arg-type]
+    await limiter.release(BID, "u")  # Redis failed: the circuit opens, memory has nothing to give back
+    assert redis.calls == 1 and limiter.using_fallback
+    assert (await limiter.hit(BID, "u")).allowed
+    await limiter.release(BID, "u")
+    assert (await limiter.hit(BID, "u")).allowed and redis.calls == 1

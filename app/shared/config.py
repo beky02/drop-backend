@@ -43,6 +43,8 @@ DEV_AUTH_HASH_SECRET: Final = "dev-only-auth-hash-secret"  # noqa: S105 - dev on
 
 # B16b: AfroMessage's default sender (what no `sender` sends as), "only if beta testing": never in production.
 AFROMESSAGE_DEFAULT_SENDER: Final = "AfroMessage"
+AFROMESSAGE_API_HOST: Final = "api.afromessage.com"  # the only host a deployment sends its token and codes to
+_LOOPBACK: Final = ("localhost", "127.0.0.1", "::1")
 # Dev-only keys live here (`make keys`); production refuses any key path inside it.
 DEV_KEYS_DIR: Final = Path(__file__).resolve().parents[2] / "tools" / "keys"
 
@@ -596,8 +598,17 @@ class Settings(BaseSettings):
             or base.path not in ("", "/")
             or base.query
             or base.fragment
+            or any(c.isspace() for c in self.afromessage_base_url)
         ):
             raise ValueError("AFROMESSAGE_BASE_URL must be an http(s) origin (no path, no credentials)")
+        if base.scheme != "https" and base.hostname not in _LOOPBACK:  # the token never in the clear (m4)
+            raise ValueError("AFROMESSAGE_BASE_URL must be https (http only to a local mock on this host)")
+        if self.drop_env in ("staging", "production") and (
+            base.hostname != AFROMESSAGE_API_HOST or base.port not in (None, 443)
+        ):  # security-privacy m3: a hosted mock would collect the codes while the phone login is served
+            raise ValueError(
+                f"AFROMESSAGE_BASE_URL must be https://{AFROMESSAGE_API_HOST} in {self.drop_env}"
+            )
         if self.sms_mode != "afromessage":
             return
         if not token:
@@ -605,8 +616,6 @@ class Settings(BaseSettings):
         for name in ("sms_hourly_budget_login", "sms_hourly_budget_notices"):
             if getattr(self, name) is None:
                 raise ValueError(f"{name.upper()} must be set with SMS_MODE=afromessage (the owner's number)")
-        if self.drop_env in ("staging", "production") and base.scheme != "https":
-            raise ValueError(f"AFROMESSAGE_BASE_URL must be https in {self.drop_env}")
         if self.drop_env == "production" and self.afromessage_sender.casefold() in (
             "",
             AFROMESSAGE_DEFAULT_SENDER.casefold(),

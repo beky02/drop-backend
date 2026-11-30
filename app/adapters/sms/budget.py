@@ -7,15 +7,23 @@ for all numbers and all networks together, taken before each send.
 - **Shared by every process** through `RateLimiter` on Redis (fixed one-hour windows from the first send; the
   key is keyed-hashed, ADR-011). Redis down or slow → this process's memory answers for that spell, so N
   processes may send up to N× the budget then, as every rate limit does.
-- **Spent** → `take` is False: the adapter raises `SmsUnavailable` (surely not sent) before any request, so a
-  login code is voided and uncounted (B16) and a notice waits for the worker's retry. One warning per window
-  kind per spell, with no number.
+- **Fixed windows:** a burst at a window's edge can let up to 2× a budget out in one rolling hour (and N×
+  while Redis is down): size the numbers knowing it.
+- **Spent** → `take` gives the seconds until the window opens again: the adapter raises `SmsUnavailable`
+  (surely not sent, with that wait) before any request, so a login code is voided and uncounted (B16) and the
+  request's 503 says how long to wait; a notice waits for the worker's retry. One warning and one Sentry
+  message per window kind per spell, with no number: a spent login window means nobody gets a code
+  (security-privacy M1: one source sending to many fresh numbers can spend it; the share per source is the
+  owner's call, ADR-018 "As built · B16b").
+- **Given back** (`give_back`) when a send surely never went out (never reached, refused): an outage of the
+  provider doesn't spend the window (security-privacy m2).
 """
 
 from __future__ import annotations
 
 from typing import Final, Literal
 
+import sentry_sdk
 from redis.asyncio import Redis
 
 from app.core.otp import SMS_PURPOSE
@@ -52,17 +60,23 @@ class SmsBudget:
         self._spent: set[BudgetKind] = set()  # the windows refused since their last pass: warned once
         self._redis = redis  # owned (closed by `aclose`) when built from the settings
 
-    async def take(self, purpose: str) -> bool:
-        """Count one send against its window; False (and nothing to send) when that window is spent."""
+    async def take(self, purpose: str) -> int | None:
+        """Count one send against its window: None when it may go, else the whole seconds until the window
+        opens again (and nothing is sent)."""
         kind = budget_kind(purpose)
         decision = await self._limiter.hit(self._policies[kind], BUDGET_SUBJECT)
         if decision.allowed:
             self._spent.discard(kind)
-            return True
+            return None
         if kind not in self._spent:
             self._spent.add(kind)
             log.warning("sms.budget_spent", budget=kind, retry_after_s=decision.retry_after_s)
-        return False
+            sentry_sdk.capture_message(f"sms budget spent: {kind}", level="warning")
+        return decision.retry_after_s
+
+    async def give_back(self, purpose: str) -> None:
+        """One send back to its window: it surely never went out (never reached, or refused)."""
+        await self._limiter.release(self._policies[budget_kind(purpose)], BUDGET_SUBJECT)
 
     async def aclose(self) -> None:
         if self._redis is not None:

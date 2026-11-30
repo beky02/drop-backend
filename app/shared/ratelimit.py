@@ -53,6 +53,12 @@ local t = redis.call('PTTL', KEYS[1])
 if t < 0 then redis.call('PEXPIRE', KEYS[1], ARGV[1]); t = tonumber(ARGV[1]) end
 return {c, t}
 """
+# B16b: give one hit back (never below 0, never a window that has ended).
+_RELEASE_LUA: Final = """
+local c = tonumber(redis.call('GET', KEYS[1]) or '0')
+if c > 0 then redis.call('DECR', KEYS[1]) end
+return 0
+"""
 # One hit per window, remembering which request took it: the same request (token) passes again.
 _SAME_REQUEST_LUA: Final = """
 if redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[1], 'NX') then return {1, 0} end
@@ -120,6 +126,12 @@ class MemoryWindows:
             self._sweep(now)
         return _decide(count + 1, policy.limit, remaining_ms)
 
+    def release(self, key: str) -> None:
+        """B16b: one hit back in a window still open (a send that surely never went out)."""
+        entry = self._windows.get(key)
+        if entry is not None and entry[1] > self._clock() and entry[0] > 0:
+            self._windows[key] = (entry[0] - 1, entry[1], entry[2])
+
     def _sweep(self, now: float) -> None:
         """O(1) per hit when full: drop the oldest window; the full O(n) sweep of expired ones runs at most
         once per `SWEEP_EVERY_S`, so a flood of new subjects can't block the event loop on every request."""
@@ -159,6 +171,7 @@ class RateLimiter:
         self._redis_down = False
         self._window: Any = None if redis is None else redis.register_script(_WINDOW_LUA)
         self._token: Any = None if redis is None else redis.register_script(_SAME_REQUEST_LUA)
+        self._release: Any = None if redis is None else redis.register_script(_RELEASE_LUA)
 
     @property
     def using_fallback(self) -> bool:
@@ -181,6 +194,20 @@ class RateLimiter:
                     log.info("ratelimit.redis_recovered")
                 return decision
         return self._memory.hit(key, policy, token)
+
+    async def release(self, policy: Policy, subject: str) -> None:
+        """Give one `hit` back (B16b: the SMS budget, for a send that surely never went out), where the next
+        hit would go: Redis, or this process's memory while Redis is down. Never below 0; best effort."""
+        key = _key(policy, subject, self._key_secret)
+        if not self.using_fallback:
+            try:
+                async with asyncio.timeout(self._op_timeout_s):
+                    await self._release(keys=[key])
+            except (RedisError, OSError, TimeoutError):
+                self._skip_redis_until = self._clock() + self._circuit_s
+            else:
+                return
+        self._memory.release(key)
 
     async def _redis_hit(self, key: str, policy: Policy, token: str | None) -> Decision:
         if token is None:
