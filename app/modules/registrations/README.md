@@ -7,7 +7,7 @@ Owns `registrations`. Join with the entry fee (TDD §5.5), leave, my state in a 
 |---|---|
 | `POST /drops/{dropId}/registrations` | Join. Optional body `{acknowledgeNonRefundable: true}` (B20b, `JoinIn`; not hashed). 201 `JoinResult`; a same-key retry replays the stored 201; another key on an existing registration → 200 (`ALREADY_JOINED`, current balance). 409 `FLAG_OFF` / `JOIN_CLOSED` / `EXCLUDED` / `ON_BREAK` + `breakUntil` / `ENTRY_FEE_ACK_REQUIRED` / `INSUFFICIENT_FUNDS` + `shortfallSantim` / `LIMIT_REACHED_*`, in that order; `ON_BREAK` and `LIMIT_REACHED_*` not while safer play is off (B20c). |
 | `DELETE /drops/{dropId}/registrations` | Leave while open and unpaid → 204 (also when not registered). Paid or with bids → 409 `CANNOT_LEAVE_PAID`; registration closed → 409 `JOIN_CLOSED`. |
-| `GET /drops/{dropId}/me` | `MyDropState`. `spentSantim` = entry + bid fees; `nextFeeSantim` from `core.fees.next_fee`. A REFUNDED registration counts as not registered. |
+| `GET /drops/{dropId}/me` | `MyDropState`. `spentSantim` = entry + bid fees (`core.fees.gross_spend`, B22g); `nextFeeSantim` from `core.fees.next_fee`. A REFUNDED registration counts as not registered. |
 
 **Join while live (B20a, ADR-019 §1):** open while SCHEDULED from `registration_opens_at` (also past `start_at`
 until the engine starts the drop) and while LIVE before `deadline_at`; closed while PAUSED, CANCELLED or over
