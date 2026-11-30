@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.26
+  version: 0.13.27
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -4602,7 +4602,7 @@ components:
           type: string
           enum: [OUTBID, PRIZE_WAITING, DROP_STARTING, WINNER_ANNOUNCED, DROP_CANCELLED, DROP_POSTPONED, CLAIM_UPDATE,
                  DEMO_CREDIT]
-          x-unimplemented-values: { DROP_POSTPONED: B25, CLAIM_UPDATE: B22f, DEMO_CREDIT: B22f }
+          x-unimplemented-values: { DROP_POSTPONED: B25 }
           description: >-
             OUTBID: someone bid after you led a running drop; one per drop, updated in place (unread again), not
             written for a drop the worker finds no longer running, nor while you are on a break or excluded.
@@ -4613,12 +4613,16 @@ components:
             WINNER_ANNOUNCED: the drop was won by someone else (to the drop's other players only); none for a drop
             that ended without a winner. DROP_CANCELLED: to each player
             of a cancelled drop, with what came back to the balance. DROP_POSTPONED: `params.startAt` is the new
-            start and `params.previousStartAt` the old one; the entry carries over and isn't refunded. DEMO_CREDIT:
-            demo money was added (TOPUP_RECEIVED comes with phase 2). The app writes the text from `type` and
-            `params`.
+            start and `params.previousStartAt` the old one; the entry carries over and isn't refunded. CLAIM_UPDATE:
+            your prize claim's status changed, to `params.status` (the claim's `Claim.status`, never UNCLAIMED: the
+            award itself is PRIZE_WAITING); one per change, whoever made it (you, the call desk, the delivery, the
+            14-day forfeit), none for a change that keeps the status (a new number or name, a new delivery slot), and
+            the same status can come again (a claim can go back to one it had). DEMO_CREDIT: demo money was added,
+            `params.amountSantim`, at sign-up or by support (`dropId` null; only where demo money is allowed: dev,
+            test and staging). TOPUP_RECEIVED comes with phase 2. The app writes the text from `type` and `params`.
         createdAt: { type: string, format: date-time, description: "For OUTBID: the last update" }
         readAt: { type: [string, "null"], format: date-time }
-        dropId: { type: [string, "null"], format: uuid }
+        dropId: { type: [string, "null"], format: uuid, description: "Null only for DEMO_CREDIT" }
         dropCode: { type: [string, "null"] }
         productName: { type: [string, "null"] }
         params:
