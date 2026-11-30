@@ -17,8 +17,11 @@ from app.core.schedule import (
     MAX_DURATION_S,
     MAX_PHASES,
     MIN_RESET_S,
+    PHASE_KINDS,
     join_exclusive,
     join_open,
+    phase_kinds,
+    validate_phase_kinds,
     validate_phases,
 )
 from tests.property._settings import PROPERTY
@@ -143,3 +146,22 @@ def test_exclusive_once_never_shared_again(status: str, start: int, now: int, la
     always locked exclusively."""
     assert join_exclusive(status, start, now) <= join_exclusive(status, start, now + later)
     assert join_exclusive("LIVE", start, now)
+
+
+_STORED_KIND = st.one_of(st.none(), st.sampled_from(PHASE_KINDS), st.text(max_size=8), st.integers())
+
+
+@PROPERTY
+@given(st.lists(_STORED_KIND, max_size=MAX_PHASES))
+def test_served_kinds_are_valid_or_none(stored: list[object]) -> None:
+    """B26b: whatever a drop's phases hold, it is served a valid naming of exactly its phases (the stored one
+    when that is whole and valid), or none at all: only for no phase or more than five."""
+    kinds = phase_kinds(stored)
+    if kinds is None:
+        event("none")
+        assert not 1 <= len(stored) <= len(PHASE_KINDS)
+        return
+    event("stored" if list(kinds) == stored else "the rule")
+    assert len(kinds) == len(stored) and validate_phase_kinds(kinds) == "OK"
+    if all(isinstance(k, str) for k in stored) and validate_phase_kinds([str(k) for k in stored]) == "OK":
+        assert list(kinds) == stored

@@ -28,6 +28,7 @@ from typing import Any
 from app.core.clock import DEFAULT_PHASES, from_ms, to_ms
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.money import Santim
+from app.core.schedule import PHASE_KINDS
 from app.modules.bids.interface import RecentBid
 from app.modules.drops.interface import LiveDrop
 from app.modules.live.clock_sync import DbClock
@@ -223,6 +224,7 @@ class FakeSource:
             start_at=START,
             ladder=DEFAULT_LADDER_SANTIM,
             phases=DEFAULT_PHASES,
+            phase_kinds=PHASE_KINDS,
             max_duration_s=10_800,
             entry_fee_santim=Santim(1000),
             started_at=START if started else None,

@@ -3,9 +3,10 @@ sees of it. Pure: built from the drop's public snapshot at a time on the databas
 estimate of it, never earlier than the read itself), so the phase is right even for a snapshot read a moment
 earlier.
 
-It is the drop card's clock and counts (`status`, `deadlineAt`, `pausedAt`, `phase {index, resetS}`,
+It is the drop card's clock and counts (`status`, `deadlineAt`, `pausedAt`, `phase {index, kind, resetS}`,
 `nextPhaseAt`, `registeredCount`, `bidCount`, `joinOpen`): no bid, no handle, no mask, nothing per user.
-`phase.kind` waits for B26b (phases carry no kind yet). `seq` is the drop's last bid seq, as everywhere.
+`phase.kind` (B26b) is the kind of the phase at `index`, from the kinds the snapshot read (null for a drop of
+6–8 phases). `seq` is the drop's last bid seq, as everywhere.
 `changes_at` is when the fields next change with nothing else happening (`core.live.lobby_clock`): the hub
 ticks then.
 """
@@ -18,6 +19,7 @@ from typing import Any
 from app.core.clock import from_ms, to_ms
 from app.core.hashchain import iso_ms
 from app.core.live import lobby_clock
+from app.core.schedule import kind_at
 from app.modules.live.messages import LOBBY
 from app.modules.live.snapshot import PublicSnapshot
 
@@ -59,7 +61,11 @@ def build_lobby(snap: PublicSnapshot, now_ms: int) -> LobbyView | None:
         "status": view.status,
         "deadlineAt": _iso(clock.deadline_at),
         "pausedAt": _iso(clock.paused_at),
-        "phase": {"index": clock.phase_index, "resetS": clock.reset_s},
+        "phase": {
+            "index": clock.phase_index,
+            "kind": kind_at(view.phase_kinds, clock.phase_index),
+            "resetS": clock.reset_s,
+        },
         "nextPhaseAt": _iso(clock.next_phase_at),
         "registeredCount": snap.registered,
         "bidCount": view.last_seq,

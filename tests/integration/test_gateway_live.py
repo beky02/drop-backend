@@ -381,7 +381,7 @@ async def test_snapshot_by_status(stack: Stack, status: str) -> None:
         "status": status,
         "deadlineAt": iso_ms(row.deadline_at),
         "pausedAt": None if row.paused_at is None else iso_ms(row.paused_at),
-        "phase": {"index": 0, "resetS": 300},
+        "phase": {"index": 0, "kind": "WARMUP", "resetS": 300},  # B26b: 4 phases stored without kinds
         "nextPhaseAt": iso_ms(row.started_at + timedelta(minutes=20)),
         "registeredCount": detail["registeredCount"],
         "bidCount": row.last_seq,

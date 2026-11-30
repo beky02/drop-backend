@@ -34,7 +34,7 @@ from app.core.hashchain import iso_ms
 from app.core.lifecycle import FUNDING_GATE_LEAD_MS
 from app.core.limits import ADDIS_ABABA
 from app.core.money import Santim, format_etb
-from app.core.schedule import join_open, validate_phases, validate_schedule
+from app.core.schedule import PhaseKind, join_open, phase_kinds, validate_phases, validate_schedule
 from app.modules.drops import repo
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
@@ -82,6 +82,8 @@ class DropView:
     start_at: datetime
     ladder: tuple[Santim, ...]
     phases: tuple[Phase, ...]
+    # B26b: one kind per phase (`core.schedule.phase_kinds`), None past five phases; never hashed
+    phase_kinds: tuple[PhaseKind, ...] | None
     max_duration_s: int
     min_registrations: int
     entry_fee_santim: Santim
@@ -162,7 +164,7 @@ def _json(value: object) -> Any:
 
 
 def _view(row: Any) -> DropView:
-    phases = tuple(Phase(int(p["from_s"]), int(p["reset_s"])) for p in _json(row.phases))
+    phases = _json(row.phases)  # parsed once: the clock's phases and the kinds read the same list
     specs = _json(row.p_specs)
     product = ProductView(
         id=row.product_id,
@@ -187,7 +189,8 @@ def _view(row: Any) -> DropView:
         registration_opens_at=row.registration_opens_at,
         start_at=row.start_at,
         ladder=tuple(Santim(int(f)) for f in row.fee_ladder_santim),
-        phases=phases,
+        phases=_phases(phases),
+        phase_kinds=_kinds(phases),
         max_duration_s=int(row.max_duration_s),
         min_registrations=int(row.min_registrations),
         entry_fee_santim=Santim(int(row.entry_fee_santim)),
@@ -390,7 +393,7 @@ _PHASE_MSG: Final = {
     "MAX_DURATION_OUT_OF_RANGE": "the safety stop must be between the first reset and 10800 s",
     "PHASES_LENGTH": "give 1 to 8 phases",
     "FIRST_PHASE_NOT_AT_0": "the first phase must start at 0 s",
-    "RESET_BELOW_30S": "a reset must be at least 10 s",  # MIN_RESET_S (B26a); the code renamed in B26b
+    "RESET_BELOW_30S": "a reset must be at least 10 s",  # MIN_RESET_S (B26a); the code renamed in B26c
     "PHASES_NOT_INCREASING": "phase start times must increase",
     "RESET_INCREASES": "a later phase can't have a longer reset",
     "PHASE_AFTER_SAFETY_STOP": "a phase must start before the safety stop",
@@ -561,6 +564,12 @@ class DropForLifecycle:
 
 def _phases(raw: object) -> tuple[Phase, ...]:
     return tuple(Phase(int(p["from_s"]), int(p["reset_s"])) for p in _json(raw))
+
+
+def _kinds(raw: object) -> tuple[PhaseKind, ...] | None:
+    """B26b: the kinds the phases are served with: each item's stored `kind` (seed now, admin create from
+    B26c), else `core.schedule`'s rule. Only the views read it: `hash_0` and the clock take `_phases`."""
+    return phase_kinds([p.get("kind") for p in _json(raw)])
 
 
 async def lock_for_lifecycle(conn: AsyncConnection, drop_id: uuid.UUID) -> DropForLifecycle | None:
@@ -739,6 +748,8 @@ class LiveDrop:
     start_at: datetime
     ladder: tuple[Santim, ...]
     phases: tuple[Phase, ...]
+    # B26b: one kind per phase (`core.schedule.phase_kinds`), None past five phases; never hashed
+    phase_kinds: tuple[PhaseKind, ...] | None
     max_duration_s: int
     entry_fee_santim: Santim
     started_at: datetime | None
@@ -760,12 +771,14 @@ async def live_view(conn: AsyncConnection, drop_id: uuid.UUID) -> LiveDrop | Non
     row = await repo.live_view(conn, drop_id)
     if row is None:
         return None
+    phases = _json(row.phases)  # parsed once, as in `_view`
     return LiveDrop(
         id=row.id,
         status=row.status,
         start_at=row.start_at,
         ladder=tuple(Santim(int(f)) for f in row.fee_ladder_santim),
-        phases=_phases(row.phases),
+        phases=_phases(phases),
+        phase_kinds=_kinds(phases),
         max_duration_s=int(row.max_duration_s),
         entry_fee_santim=Santim(int(row.entry_fee_santim)),
         started_at=row.started_at,

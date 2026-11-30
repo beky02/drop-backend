@@ -12,9 +12,9 @@
     "uuid": { "type": "string", "format": "uuid" },
     "phase": {
       "type": "object",
-      "required": ["fromS", "resetS"],
+      "required": ["fromS", "resetS", "kind"],
       "properties": { "fromS": { "type": "integer" }, "resetS": { "type": "integer" },
-        "kind": { "x-implemented": false, "x-task": "B26b", "enum": ["WARMUP", "HEATING", "HOT", "FINAL", "LAST"], "description": "The phase's name: in this order, each at most once, the last FINAL or LAST. Show phases by kind, not by index (FINAL and LAST in red; LAST is 'Last call': read its resetS, 10 s by default). Never hashed." } },
+        "kind": { "type": ["string", "null"], "enum": ["WARMUP", "HEATING", "HOT", "FINAL", "LAST", null], "description": "The phase's name (B26b, 0.13.28), as openapi Phase.kind: in this order, each at most once, the last FINAL or LAST. Show phases by kind, not by index (FINAL and LAST in red; LAST is 'Last call': read its resetS, 10 s by default); the server's kind is the authority, never infer it from the index or the reset. null on every phase of a drop of 6-8 phases (admin create accepts them until B26c): a null kind has no phase word and no FINAL/LAST red (show a neutral phase, its number), never a name taken from the index. Never hashed." } },
       "additionalProperties": false
     },
     "bidRow": {
@@ -245,8 +245,8 @@
         "pausedAt": { "type": ["string", "null"], "format": "date-time", "description": "Set only while PAUSED: when the pause began" },
         "phase": {
           "type": "object",
-          "required": ["index", "resetS"],
-          "properties": { "index": { "type": "integer", "minimum": 0 }, "kind": { "x-implemented": false, "x-task": "B26b", "enum": ["WARMUP", "HEATING", "HOT", "FINAL", "LAST"], "description": "The phase's name (B26b: phases carry no kind yet; until then show the phase by index)" }, "resetS": { "type": "integer" } },
+          "required": ["index", "kind", "resetS"],
+          "properties": { "index": { "type": "integer", "minimum": 0 }, "kind": { "type": ["string", "null"], "enum": ["WARMUP", "HEATING", "HOT", "FINAL", "LAST", null], "description": "The phase's name (B26b, 0.13.28): the kind of the drop's phase at index, as phase.kind (null only for a drop of 6-8 phases: a neutral phase, never a name taken from the index)" }, "resetS": { "type": "integer" } },
           "additionalProperties": false
         },
         "nextPhaseAt": { "type": ["string", "null"], "format": "date-time" },

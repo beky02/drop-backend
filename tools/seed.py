@@ -32,6 +32,7 @@ from app.core.clock import DEFAULT_PHASES, from_ms, new_deadline, start_deadline
 from app.core.fees import next_fee
 from app.core.hashchain import h0, hn, iso_ms
 from app.core.money import Santim
+from app.core.schedule import PHASE_KINDS
 from app.modules.audit.interface import write as audit_write
 from app.modules.wallet.interface import LedgerType, RefType, credit, spend
 from app.shared.config import get_settings
@@ -64,7 +65,13 @@ def _ms(dt: datetime) -> datetime:
 
 
 def _phases_json() -> str:
-    return json.dumps([{"from_s": p.from_s, "reset_s": p.reset_s} for p in DEFAULT_PHASES])
+    """The five default phases with their kinds (B26b: stored beside `from_s` / `reset_s`, never hashed)."""
+    return json.dumps(
+        [
+            {"from_s": p.from_s, "reset_s": p.reset_s, "kind": kind}
+            for p, kind in zip(DEFAULT_PHASES, PHASE_KINDS, strict=True)
+        ]
+    )
 
 
 async def _users(conn: AsyncConnection) -> list[uuid.UUID]:

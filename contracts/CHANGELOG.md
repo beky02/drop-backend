@@ -1,5 +1,58 @@
 # Contract changelog
 
+## 0.13.28 — 2026-11-30
+Patch bump (after B22f's 0.13.27). B26b, part 1 of its split (30 Nov 2026, the owner's standing approval; the rest
+is **B26c**, with drop-frontend's V14 admin console): **every phase is sent with its `kind`** (joint plan A3, declared
+in 0.13.0; ADR-020 §2). Not breaking: `kind` was marked and never sent, and only output is added. No operation,
+`ErrorCode` or golden file changes, no migration, and admin create accepts exactly what it accepted.
+- **Frontend (mini-app):**
+  - **`kind` comes in three places, required and nullable:** `DropDetail.phases[].kind` (openapi `Phase`), the WS
+    snapshot's `phases[].kind` and the lobby's `phase.kind` (`lobby`, `lobby.tick`). Each is WARMUP, HEATING, HOT,
+    FINAL or LAST, in this order, each at most once, the last FINAL or LAST. Show the phase word and the red of FINAL
+    and LAST by `kind`; the lobby's `phase.kind` is the kind of the drop's phase at `phase.index`.
+  - **null only for a drop of 6–8 phases** (admin create accepts up to 8 until B26c caps them at 5; none of the seed
+    or default drops): every phase of such a drop is null. A null `kind` has no phase word and no FINAL / LAST red:
+    show a neutral phase (its number), never a name taken from the index (index 4 of a six-phase drop is not Last
+    call). Today's `assertPhase` throws on more than five phases: a null `kind` must not reach it.
+  - **The server's `kind` is the authority.** 0.13.11 said "don't infer Last call from index 4: `kind` comes with
+    B26b": it has come. Never infer it from the index or the reset, even for an old drop: the server names a drop
+    stored without kinds (made before B26b, or by admin create until B26c) by its number of phases: 5 → WARMUP,
+    HEATING, HOT, FINAL, LAST; 1–4 → the first ones of WARMUP, HEATING, HOT, then FINAL last (4 → WARMUP, HEATING,
+    HOT, FINAL, the defaults before B26a; 1 → FINAL). A drop stored with its kinds (`make seed`, `make seed-drop`;
+    admin create from B26c) is sent with them.
+  - **Sync 0.13.28.** The generated types: `kind?:` → `kind: "WARMUP" | "HEATING" | "HOT" | "FINAL" | "LAST" | null`
+    on openapi `Phase`, WS `phase` and `lobbyFields.phase` (`packages/live/src/ws-types.ts`). The mocks, fixtures and
+    samples need a `kind` on every phase (the five defaults' kinds, as `GET /config` `defaultDrop` already gives
+    them). In the generated marks table, `Phase.kind`, `ws:phase.kind` and `ws:lobbyFields.phase.kind` (B26b) go;
+    `AdminPhase.kind` (B26c) is new, and every other B26b row becomes B26c (below). `packages/ui/src/phase/phases.ts`
+    can name phases by `kind` (Last call its own) instead of by index.
+- **Frontend (admin):** admin create's phases are their own schema now, **`AdminPhase`** (`{fromS, resetS}`; its
+  `kind` marked B26c): the response's `Phase` requires a `kind` that admin create still refuses (422 `VALIDATION`
+  on an unknown field, `loc` `["body","phases",i,"kind"]`) until B26c, with V14. The request is unchanged (only the
+  generated type's name for `AdminDropCreate.phases[]`). Its 201 (`DropDetail`) now carries a `kind` on every phase,
+  named by the rule above, since admin create stores no kinds until B26c. A replay of a create first sent before
+  0.13.28 returns its stored 201 without `kind`: read the drop again (`GET /drops/{dropId}`).
+- **Server (no client change):** the kinds are stored with the phases in `drops.phases` (each item's `kind`
+  beside `from_s` and `reset_s`) and never hashed: `hash_0` keeps `phases` as `[[fromS,resetS],…]`, so every genesis
+  hash and the golden files stay as they are. No backfill: an older drop is named at read time by the rule above.
+- **Deploy order:** the API and the gateways first, or together (no migration). Until every API and gateway runs
+  0.13.28, a phase can arrive without `kind` (an older process, or an anonymous drop read cached a moment before):
+  treat a missing `kind` like null.
+
+**Retires** (once the server answers 0.13.28): the index-based phase names in live mode (`phases.ts`' "the fifth
+reads as Final"); a null `kind` shows a neutral phase, not an index-based name.
+
+**Contract requests answered:** 019, the rest (the phase kinds a live join relies on; join while live was synced in
+0.13.13).
+
+**Marks removed** (B26b): `Phase.kind`, `WS phase.kind`, `WS lobbyFields.phase.kind`.
+
+**Marked** (B26c): `AdminPhase.kind`.
+
+**Marks for B26c** (`python -m tools.contract_marks`):
+- **B26c**: `AdminPhase.kind`
+- **B26c** (changes later): `DropDetail.maxDurationS` (always null); `AdminDropCreate` (phases take a kind (1–5 phases, the last FINAL or LAST); fromS and resetS get upper caps); `AdminDropCreate.maxDurationS` (removed: admin create refuses maxDurationS)
+
 ## 0.13.27 — 2026-11-30
 Patch bump (after B22d's 0.13.26). B22f (30 Nov 2026, the owner's standing approval): **the inbox writes
 CLAIM_UPDATE and DEMO_CREDIT** (joint plan A8, declared in 0.13.0). Not breaking: no field, operation or `ErrorCode`

@@ -8,7 +8,7 @@ and the drop locks join/leave take. **Task:** B05, B19a (codes and the catalogue
 |---|---|
 | `GET /drops?status=live\|upcoming\|results&cursor=` | Pages of 20 (keyset on `start_at, id`; opaque cursor tied to the status). live = LIVE, PAUSED; upcoming = SCHEDULED (soonest first); results = every final status, POSTPONED included since B07 (newest first). Optional bearer → `isRegistered`; a bad token → 401. |
 | `GET /drops/by-code/{code}` | B19a: as `GET /drops/{dropId}`, found by the drop's code (`core.drop_codes.parse`: any case, with or without `DR-`, O → 0, I/L → 1). A DRAFT's code, an unknown one and anything that isn't a code → 404 (never 422). Declared before every `/drops/{dropId}/…` route: `share` is a code (DR-SHARE). |
-| `GET /drops/{dropId}` | `DropDetail`: product, ladder, phases, `maxSpendSantim` (`core.fees.max_spend`), `registrationOpensAt`, `registrationClosesAt` (= start). DRAFT and unknown → 404. |
+| `GET /drops/{dropId}` | `DropDetail`: product, ladder, phases (B26b: each with its `kind`, `DropView.phase_kinds`; null for a drop of 6–8 phases), `maxSpendSantim` (`core.fees.max_spend`), `registrationOpensAt`, `registrationClosesAt` (= start). DRAFT and unknown → 404. |
 | `GET /drops/{dropId}/share` | `{url, text}`: `SHARE_URL_TEMPLATE` with the drop's code (`{code}`; a template with `{drop_id}` refuses to start). B23e: the share page, `https://<SHARE_HOST>/d/<code>` (exactly that in staging and production; served by `modules/public_log`, which sends people on to `/drop?code=`); text in the user's locale (am, en; `om` → en for now). The copy is a draft for the M6 review. |
 
 Reads run in a REPEATABLE READ, READ ONLY snapshot, so a page's drops and their counts agree. They never return

@@ -8,6 +8,8 @@ shapes it (pure). The result is the public part, the same for every socket of th
 ended), and builds a non-player's `lobby` from the same read (`lobby.py`, B21a).
 
 - `seq` and `bidCount` = `drops.last_seq`; the clock fields come from `core.live.snapshot_clock` (D9).
+- `phases[i].kind` (B26b): the drop's kinds as `drops.live_view` read them (`core.schedule.phase_kinds`);
+  null on every phase of a drop of 6–8 phases.
 - `leaderHandle` / `leaderPhoneMask`: the leader (the last bidder), null before the first bid and on a
   CANCELLED drop (nobody won it).
 - `recentBids`: oldest first; each row's `handle` is the one the bid was hashed with, its `phoneMask` the
@@ -28,6 +30,7 @@ from app.core.clock import from_ms, to_ms
 from app.core.hashchain import iso_ms
 from app.core.live import public_status, snapshot_clock
 from app.core.money import Santim
+from app.core.schedule import kind_at
 from app.modules.bids.interface import RecentBid, recent_bids
 from app.modules.drops.interface import LiveDrop, live_view
 from app.modules.registrations.interface import counts
@@ -104,7 +107,10 @@ def build_snapshot(
         "phaseIndex": clock.phase_index,
         "resetS": clock.reset_s,
         "nextPhaseAt": _iso_ms(clock.next_phase_at),
-        "phases": [{"fromS": p.from_s, "resetS": p.reset_s} for p in view.phases],
+        "phases": [
+            {"fromS": p.from_s, "resetS": p.reset_s, "kind": kind_at(view.phase_kinds, i)}
+            for i, p in enumerate(view.phases)
+        ],
         "ladderSantim": [int(f) for f in view.ladder],
         "entryFeeSantim": int(view.entry_fee_santim),
         "maxSpendSantim": int(view.max_spend_santim),

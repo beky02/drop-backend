@@ -153,8 +153,8 @@ def guard_masks(message: dict[str, Any]) -> dict[str, Any]:
 # (`tests/unit/live/test_messages.py::test_allowed_fields_are_the_schemas` keeps the two equal).
 _BASE: Final = frozenset({"type", "dropId", "seq", "serverTime"})
 BID_ROW_FIELDS: Final = frozenset({"seq", "handle", "phoneMask", "at"})
-PHASE_FIELDS: Final = frozenset({"fromS", "resetS"})
-LOBBY_PHASE_FIELDS: Final = frozenset({"index", "resetS"})  # `kind` is B26b's (phases carry none yet)
+PHASE_FIELDS: Final = frozenset({"fromS", "resetS", "kind"})  # `kind`: B26b (0.13.28)
+LOBBY_PHASE_FIELDS: Final = frozenset({"index", "kind", "resetS"})
 _LOBBY: Final = _BASE | {
     "status",
     "deadlineAt",

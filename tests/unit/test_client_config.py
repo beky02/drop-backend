@@ -196,7 +196,7 @@ def test_if_none_match(header: str | None, expected: bool) -> None:
         ({"default_drop_phases": ()}, "PHASES_LENGTH"),
         (
             {"default_drop_phases": [{"from_s": 0, "reset_s": 9, "kind": "LAST"}]},
-            "RESET_BELOW_30S",  # below B26a's 10 s minimum (the code keeps its old name until B26b)
+            "RESET_BELOW_30S",  # below B26a's 10 s minimum (the code keeps its old name until B26c)
         ),
         (
             {"default_drop_phases": [{"from_s": 60, "reset_s": 300, "kind": "FINAL"}]},

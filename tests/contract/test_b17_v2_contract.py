@@ -104,9 +104,10 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here((*S, "ProductCategory")),  # B19a (0.13.7)
     ],
     "C14": [
-        _new(_prop("Phase", "kind"), "B26b"),  # B26's split (0.13.11): B26a built the clock, B26b the kinds
-        _new(_ws("phase", "kind"), "B26b", "ws"),
-        _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26b"),
+        _here(_prop("Phase", "kind")),  # B26b (0.13.28) serves the kinds; B26a (0.13.11) built the clock
+        _here(_ws("phase", "kind"), "ws"),
+        _new(_prop("AdminPhase", "kind"), "B26c"),  # admin create takes kinds with V14 (B26b's split)
+        _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26c"),
         _here((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt")),  # B20a (0.13.13)
     ],
     "C15": [
@@ -121,8 +122,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _new(_prop("AdminDropRow", "postponedFromStartAt"), "B25"),
     ],
     "C16": [
-        _pending((*S, "AdminDropCreate"), "B26b"),  # B26a (0.13.11) built the 10 s minimum
-        _pending(_prop("AdminDropCreate", "maxDurationS"), "B26b"),
+        _pending((*S, "AdminDropCreate"), "B26c"),  # B26a (0.13.11) built the 10 s minimum; B26b's split
+        _pending(_prop("AdminDropCreate", "maxDurationS"), "B26c"),
         _pending(_prop("AdminDropCreate", "minRegistrations"), "B25"),
     ],
     "C17": [_here(_op("/drops/by-code/{code}", "get"))],  # built by B19a (0.13.7)
@@ -144,7 +145,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
     ],
     "C25": [
         _here(("$defs", "lobbyFields"), "ws"),
-        _new(_ws("lobbyFields", "phase", "kind"), "B26b", "ws"),  # phases carry no kind until B26b
+        _here(_ws("lobbyFields", "phase", "kind"), "ws"),  # B26b (0.13.28)
     ],
     "C26": [
         _here(_ws("paused", "pausedAt"), "ws"),  # B21b (0.13.17)
@@ -464,6 +465,27 @@ def test_no_b26_mark_left() -> None:
     """B26a (0.13.11) built the clock without a hard stop and Last call in the defaults, and retagged the
     kinds and admin create's changes B26b: no mark names B26."""
     assert "B26" not in {mark.task for mark in all_marks()}
+
+
+def test_no_b26b_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
+    """B26b (0.13.28) serves `kind` and retagged admin create's changes B26c (its split): no mark names B26b.
+    `kind` is required wherever it is sent (openapi `Phase`, WS `phase`, the lobby's `phase`) and nullable
+    (null only for a drop of 6-8 phases); admin create's phases are `AdminPhase`, whose `kind` is B26c's."""
+    assert "B26b" not in {mark.task for mark in all_marks()}
+    kinds = ["WARMUP", "HEATING", "HOT", "FINAL", "LAST", None]
+    phase = _find(contract_full, (*S, "Phase"))
+    lobby = _find(ws_schema_full, _ws("lobbyFields", "phase"))
+    for shape in (phase, _find(ws_schema_full, ("$defs", "phase")), lobby):
+        assert "kind" in shape["required"]
+        assert shape["properties"]["kind"]["type"] == ["string", "null"]
+        assert shape["properties"]["kind"]["enum"] == kinds
+    create = _find(contract_full, _prop("AdminDropCreate", "phases"))
+    assert create["items"] == {"$ref": "#/components/schemas/AdminPhase"}
+    admin_phase = _find(contract_full, (*S, "AdminPhase"))
+    assert admin_phase["required"] == ["fromS", "resetS"]
+    assert {k: v for k, v in admin_phase["properties"].items() if k != "kind"} == {
+        k: v for k, v in phase["properties"].items() if k != "kind"
+    }
 
 
 def test_b19b_result_fields_required(contract_full: Doc) -> None:
