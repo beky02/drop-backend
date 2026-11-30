@@ -35,7 +35,7 @@ The mini-app is built as a **Next.js static export** (`output: 'export'`) and se
 **Gaps found in the design** (to fix in Claude Design before build):
 
 - The Wallet (F1) must say that **top-ups can't be returned to telebirr** and show a *paid, waiting* payment (v1.3). It needs no return action.
-- E1 lets the winner **edit their name**. The name must stay locked to the telebirr KYC name (it is checked against ID at handover); allow a different *contact phone* only.
+- E1 lets the winner **edit their name**. The name must stay locked to the telebirr KYC name (it is checked against ID at handover); allow a different *contact phone* only. *Amended by O16 (the owner, 25 Nov 2026; B23d): still true for an account with a telebirr KYC name; an account made by phone has none, so it types the recipient's name at the claim and may change it until a delivery is agreed (`Claim.nameEditable`).*
 - "Show my number" defaults to **ON**; it must default to **OFF**.
 - Masking is inconsistent (Settings shows the last 3 digits, the feed shows the last 2). Use the last 2 everywhere. *Superseded by O15 (the owner, 25 Nov 2026; `docs/v2-joint-plan.md`): others see the last 2, only if the player opts in; your own screens show the last 3 (`Me.phoneMaskedOwn`, B22d).*
 - PRD v2.0 says *joining is free*; the design charges ETB 10. This doc supports both (`entry_fee_santim` = 0 or 1000). Confirm the business decision and update the PRD.
@@ -353,7 +353,10 @@ CREATE TABLE awards (
   closed_at timestamptz NOT NULL,
   claim_deadline timestamptz NOT NULL,
   fulfilment_status text NOT NULL DEFAULT 'UNCLAIMED',
-  delivery jsonb, proof jsonb
+  delivery jsonb, proof jsonb,
+  show_delivery_photo boolean NOT NULL DEFAULT false,  -- 0022 (B23c, O24): the winner's photo consent, any time
+  public_photo_url text  -- 0022: the call desk's publishable photo (DELIVERED; FULFILLED only; set once; hidden
+                         -- from drop_readonly); never the ID check's; published by B23f (re-encoded, no metadata)
 );
 
 CREATE TABLE audit_log (
@@ -402,7 +405,8 @@ ALTER TABLE products ADD COLUMN retailer_reference text;      -- "Sold in Addis 
 
 CREATE TABLE prize_claims (
   drop_id uuid PRIMARY KEY REFERENCES awards(drop_id),
-  recipient_name text NOT NULL,          -- copied from telebirr KYC, not editable
+  recipient_name text NOT NULL,          -- copied from telebirr KYC, not editable (O16, B23d: an account made
+                                         -- by phone types it, editable until DELIVERY_AGREED; 0017)
   contact_phone text NOT NULL,           -- may differ from the telebirr MSISDN
   status text NOT NULL CHECK (status IN ('DETAILS_CONFIRMED','CALLING','UNREACHABLE',
         'CALLBACK_REQUESTED','DELIVERY_AGREED','OUT_FOR_DELIVERY','DELIVERED','FORFEITED')),

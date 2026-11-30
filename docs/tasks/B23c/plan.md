@@ -80,10 +80,15 @@ DELIVERED`, never an address, a date or a phone), or a statement that the Winner
 
 **The owner's answer (30 Nov 2026, at this gate, word for word):** "B: DELIVERED only (Recommended)".
 
-So `Winner.deliveryStatus` (required, `[string, null]`, enum `[DELIVERED, null]`): `DELIVERED` when the award is
-FULFILLED (the prize was handed over), else null (not delivered yet, and always for a forfeited win). Read from
-`awards.fulfilment_status` in the winners statement already joined (no claim join, nothing personal). Additive in
-0.13.30; request 022 answered (B). BACKLOG row 4 (`_AWARD`'s join) is taken with it.
+So `Winner.deliveryStatus` (required, `[string, null]`, enum `[DELIVERED, null]`): `DELIVERED` when the drop is
+FULFILLED (the prize was handed over; the claim flow moves the award and the drop together), else null (not
+delivered yet, and always for a forfeited win). Read from `drops.status` in the winners statement (no claim join,
+nothing personal). Additive in 0.13.30; request 022 answered (B). BACKLOG row 4 (`_AWARD`'s join) is taken with
+it.
+
+**As built (deviations from §3/§5, recorded here):** the set-once rule is its own trigger (`awards_public_photo_
+guard`, as 0018's) instead of a redefined `guard_award()`, so 0011's guard stays exactly as it is (no verbatim
+downgrade to test); `deliveryStatus` reads `drops.status`, which the contract names, not the award's column.
 
 ## 7. Criteria → tests
 | # | Criterion | Test(s) |
