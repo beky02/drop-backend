@@ -209,3 +209,16 @@ def test_staging_may_use_the_beta_sender(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.delenv("AFROMESSAGE_TOKEN")
     with pytest.raises(ValidationError, match="AFROMESSAGE_TOKEN must be set"):
         Settings(_env_file=None)
+
+
+def test_a_settings_error_never_prints_its_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B16b: pydantic prints a model error's input by default; the settings hide it (the token, the hash
+    secrets and the database URLs' passwords would reach the start-up log)."""
+    monkeypatch.setenv("AFROMESSAGE_TOKEN", TOKEN)
+    monkeypatch.setenv("AUTH_HASH_SECRET", "hash-Secret-" + "h" * 30)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://drop_app:pw-Secret-1@db.internal:5432/drop")
+    monkeypatch.setenv("SMS_MODE", "afromessage")  # no budgets: a model-level error
+    with pytest.raises(ValidationError, match="SMS_HOURLY_BUDGET_LOGIN must be set") as caught:
+        Settings(_env_file=None)
+    shown = str(caught.value) + repr(caught.value)  # what a crash prints (`errors()` keeps it: never logged)
+    assert TOKEN not in shown and "hash-Secret-" not in shown and "pw-Secret-1" not in shown

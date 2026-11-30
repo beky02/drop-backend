@@ -120,7 +120,10 @@ def _url_ok(url: str, *, https_only: bool) -> bool:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # B16b: a start-up error never prints its input (it holds the token, the secrets and the database URLs)
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
+    )
 
     drop_env: Env = "dev"
 
