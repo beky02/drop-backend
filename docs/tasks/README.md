@@ -48,7 +48,7 @@ Before paid production: B20e (top-ups), P5, KYC.
   deploys, 0017, 0020, 0021, break count; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12,
   B16b's M1 share.
 - **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.29 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
-  0.13.22–0.13.29 told, the last three 30 Nov 2026); F12e's wss room on the `DEV_TLS=1` stack → drop-frontend;
+  0.13.22–0.13.29 told, the last three 30 Nov 2026); F12e's wss room: done (their F44, 30 Nov 2026);
   V5 → B21's deploy; V14 → B26c, B25's admin create; AfroMessage's sender-name approval → production SMS.
 
 ## Parked

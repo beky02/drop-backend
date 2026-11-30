@@ -782,7 +782,9 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   at `make dev` 7 days before its end by the same CA (365 days), so nothing is re-trusted; a new CA says "made a new
   CA and leaf (trust the new CA cert)". Nothing goes in a trust store; the CA covers only TLS servers named
   localhost, 127.0.0.1 and ::1 — waits on the owner's stack restarted with `DEV_TLS=1 make dev` (/pm; until then
-  it serves `ws://`), then on drop-frontend: F12e opens the room over wss against it
+  it serves `ws://`), then on drop-frontend: F12e opens the room over wss against it. **Done, 30 Nov 2026:** the
+  stack runs `DEV_TLS=1` since 12:45, and drop-frontend's F44 (their main `172c7d2`) ran the room end to end over
+  wss (§3's B27c row)
 
 ## 3. Owed runs and the owner's reviews
 
@@ -1089,7 +1091,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   - **Ran instead:** see B22d's §1 row.
   - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B22d report §3, §5 — before
     the demo (assumed, as B21h's)
-- [ ] **B27c** (merged `d121b8d`): `make gate` owed at the owner's word (27 Nov 2026), and its room proof by hand.
+- [ ] **B27c** (merged `d121b8d`): `make gate` owed at the owner's word (27 Nov 2026). Its room proof by hand is
+  **done** (drop-frontend's F44, below).
   - **Selection:** `make gate DRY=1` on `1f6c738`'s tree (9 changed paths): 2 of 171 slow files, 8 slow tests
     (`tests/meta/test_b13_gate.py` [3], `tests/meta/test_gates_catch_violations.py` [5], reached through `tools/`).
     "perf: no perf path changed"; no migration.
@@ -1102,6 +1105,13 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
     `tools/keys/dev_tls_ca.pem` gets the room's first frame (drop-frontend's F12e smoke counts), plain `make dev`
     unchanged. Proven in the task on free ports against the real gateway app with fake resources (report §3) —
     B27c report §3, criterion 4 — before the demo (assumed, as B22d's)
+  - **Done, 30 Nov 2026 (drop-frontend's F44, their main `172c7d2`, relayed by their PM):** on this stack at main
+    `3b4d352` with `DEV_TLS=1` (the CA made 12:45), `make seed-drop`, then their smoke at ~13:07 EAT: 24 passed, 2
+    skipped by their own conditions. The room's context took `wss://localhost:8001` trusting only
+    `tools/keys/dev_tls_ca.pem`; the snapshot's phase from `kind`; three bids tapped in the room, a rival's by API
+    reached it; a socket cut (a pass-through route's 4000: Chromium's offline mode keeps a WebSocket open) and the
+    fresh snapshot on reconnect; the drop closed on the server's clock, the result, one CLAIM_UPDATE row. Plain
+    `ws://` `make dev` not re-run here (its branch read, not run, on their side)
 - [ ] **B22f** (merged `a9e0d75`): `make gate` owed at the owner's word (27 Nov 2026).
   - **Selection:** `make gate DRY=1` on `984aae1`'s tree: 136 of 172 slow files, 2,217 of 2,803 slow tests. Wide
     because `app/modules/auth/signup.py` and `app/modules/admin/users_router.py` reach every rig that calls the
