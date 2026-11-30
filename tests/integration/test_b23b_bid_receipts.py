@@ -16,7 +16,8 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.fees import DEFAULT_LADDER_SANTIM
-from app.shared.db import db_now_ms, tx
+from app.modules.invariants.interface import check_all
+from app.shared.db import db_now_ms, snapshot, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, grant_tokens, live_drop, make_bidders, post_bid, register
 from tests._claims import awarded_drop, superuser_sql
@@ -67,9 +68,12 @@ def _receipt(accepted: dict[str, Any]) -> dict[str, Any]:
 
 
 def _agrees(state: dict[str, Any]) -> None:
-    """One snapshot: as many receipts as `bidsUsed`, and `spentSantim` = entry + the BALANCE fees."""
+    """One snapshot: as many receipts as `bidsUsed`, and `spentSantim` = entry + the BALANCE fees. Santim are
+    JSON integers (`200`, never `200.0`: `==` alone wouldn't tell them apart)."""
     bids = state["bids"]
     assert len(bids) == state["bidsUsed"], state
+    assert all(type(r["feeSantim"]) is int and r["feeSantim"] > 0 for r in bids), state
+    assert type(state["spentSantim"]) is int, state
     paid = sum(r["feeSantim"] for r in bids if r["paidWith"] == "BALANCE")
     assert state["spentSantim"] == state["entryPaidSantim"] + paid, state
     assert [r["seq"] for r in bids] == sorted(r["seq"] for r in bids), state  # oldest first
@@ -144,6 +148,8 @@ async def test_a_full_ladder_read_while_bidding_agrees_every_time(rig: ApiRig) -
             done.set()
 
     await asyncio.gather(read(), bid())
+    counts = [s["bidsUsed"] for s in seen]
+    assert any(0 < n < len(LADDER) for n in counts), counts  # reads landed mid-ladder, between bids
     for state in seen:
         _agrees(state)
     last = await _mine(rig, a, drop)
@@ -151,6 +157,8 @@ async def test_a_full_ladder_read_while_bidding_agrees_every_time(rig: ApiRig) -
     assert [r["feeSantim"] for r in last["bids"]] == [int(f) for f in LADDER]
     assert last["nextBidNumber"] is None
     _agrees(last)
+    async with snapshot(rig.engine) as conn:
+        assert await check_all(conn) == []
 
 
 async def test_receipts_stay_after_the_drop_ends(rig: ApiRig) -> None:
@@ -164,23 +172,32 @@ async def test_receipts_stay_after_the_drop_ends(rig: ApiRig) -> None:
 
 async def test_a_refunded_registration_has_no_receipts(rig: ApiRig) -> None:
     """Plan D1 = A: a cancel refunds the registration, and `/me` answers as not registered, `bids` too. The
-    wallet history keeps each bid's debit and its refund under the bid's reference."""
+    wallet history keeps each receipt's debit (its `feeSantim`) and its refund (the same amount back) under
+    the bid's reference, and the entry fee's both ways (ledger-money MINOR 1)."""
     drop = await live_drop(rig.engine, entry_fee_santim=ENTRY)
     a, b = await _bidders(rig, drop, 2, entry_fee_santim=ENTRY)
     for n in (1, 2):
         await _bid(rig, a, drop, n)
         await _bid(rig, b, drop, n)
-    assert len((await _mine(rig, a, drop))["bids"]) == 2
+    before = await _mine(rig, a, drop)
+    assert len(before["bids"]) == 2
+    _agrees(before)
     await rig.two_admins(drop, "cancel")
     state = await _mine(rig, a, drop)
     refunded = (state["isRegistered"], state["bidsUsed"], state["spentSantim"], state["bids"])
     assert refunded == (False, 0, 0, [])
-    ledger = await rig.client.get(
-        "/v1/wallet/ledger", params={"group": "BID"}, headers={"Authorization": f"Bearer {a.token}"}
-    )
+    ledger = await rig.client.get("/v1/wallet/ledger", headers={"Authorization": f"Bearer {a.token}"})
     assert ledger.status_code == 200, ledger.text
-    refs = sorted(e["reference"] for e in ledger.json()["items"] if e["dropId"] == str(drop))
-    assert [r[-3:] for r in refs] == ["B01", "B02"]  # each bid still quotable from the history
+    entries = [e for e in ledger.json()["items"] if e["dropId"] == str(drop)]
+    amounts = {(e["type"], e["reference"].rsplit("-", 1)[-1]): e["amountSantim"] for e in entries}
+    assert len(amounts) == len(entries) == 2 * len(before["bids"]) + 2, entries  # nothing else, no repeats
+    for r in before["bids"]:
+        tag = f"B{r['bidNumber']:02d}"  # each bid still quotable from the history, debit and refund alike
+        debit, refund = amounts[("BID_DEBIT", tag)], amounts[("DROP_CANCEL_REFUND", tag)]
+        assert (debit, refund) == (-r["feeSantim"], r["feeSantim"]), r
+    assert (amounts[("ENTRY_FEE_DEBIT", "E")], amounts[("ENTRY_FEE_REFUND", "E")]) == (-ENTRY, ENTRY)
+    async with snapshot(rig.engine) as conn:
+        assert await check_all(conn) == []
 
 
 async def test_an_old_token_bid_is_served_as_stored(rig: ApiRig, clean_db: DbUrls) -> None:

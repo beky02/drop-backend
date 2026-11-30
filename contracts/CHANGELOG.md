@@ -17,14 +17,20 @@ in 0.13.0). Not breaking: one response field is built as declared and is now alw
     `BidAccepted` to the list, or read `/me` again when a `you`'s `bidsUsed` is ahead of it (a bid from another
     phone).
   - **Report a problem (F10d, PRD S9):** prefill `POST /support/cases` `bidIds` from `bids[].bidId` (at most 10, the
-    route's own limit), after a reload, on another phone or from the result screen. `paidWith` is `BALANCE` for every
-    bid since 0.13.2 (`FREE_TOKEN` only on test data from before).
-  - **A cancelled drop's bids:** `bids` is `[]` there (above); the wallet history (`GET /wallet/ledger`) keeps each
-    bid's `BID_DEBIT` and its `DROP_CANCEL_REFUND`, both with the bid's `reference` (`DRP-XXXXX-B04`) to quote. If the
-    report flow needs a cancelled drop's `bidId`s, ask (an additive patch).
+    route's own limit), after a reload, on another phone or from the result screen of a drop that ended. `paidWith`
+    is `BALANCE` for every bid since 0.13.2 (`FREE_TOKEN` only on test data from before, which moved no money: don't
+    show its `feeSantim` as paid). A receipt is the bid as charged; its refunds are in the wallet history.
+  - **A cancelled drop's bids:** `bids` is `[]` there (above), though `GET /drops/{id}/result`'s `mine` still shows
+    `bidsUsed` and the gross `spentSantim` beside `refundedSantim`. For a report about it, attach `dropId` and quote
+    the wallet history's reference: `GET /wallet/ledger` keeps each bid's `BID_DEBIT` and its `DROP_CANCEL_REFUND`,
+    both with the bid's `reference` (`DRP-XXXXX-B04`), which names one bid. If the report flow needs a cancelled
+    drop's `bidId`s, ask (an additive patch).
   - **Sync 0.13.31.** The generated types: `MyDropState.bids: MyBidReceipt[]` required. In the generated marks table
     the two B23b rows go (`MyDropState.bids`, `MyBidReceipt`). **Mocks, fixtures and samples** that build a
     `MyDropState` need `bids` (`[]` is fine); the `GET /drops/{id}/me` mock can serve the bids it accepted.
+- **Descriptions only:** `MyBidReceipt.feeSantim` says when it was debited and has `minimum: 1` (as the database
+  holds it); `DropResult.mine.spentSantim` says it is gross also for a cancelled drop, where `/me` answers "not
+  registered" (it said "as `MyDropState`").
 - **Frontend (admin):** nothing.
 - **Server (no client change):** one more statement in `GET /drops/{id}/me`'s read-only snapshot, only for a
   registration with bids: at most 10 rows by `bids (drop_id, user_id)`. No lock; the bid path is unchanged.

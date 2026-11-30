@@ -77,6 +77,12 @@ def test_receipts_map_to_the_contracts_fields_in_order() -> None:
     }
 
 
+def test_santim_go_out_as_json_integers() -> None:
+    """Ledger-money NIT 2: `200`, never `200.0` (`==` in Python can't tell them apart)."""
+    text = MyDropStateOut.of(MyDrop(STATE, (FIRST,))).model_dump_json(by_alias=True)
+    assert '"feeSantim":200,' in text and '"spentSantim":1500,' in text
+
+
 def test_no_receipts_is_an_empty_list_never_left_out() -> None:
     assert _json(MyDrop(STATE, ()))["bids"] == []
 
