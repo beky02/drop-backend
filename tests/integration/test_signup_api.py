@@ -258,6 +258,7 @@ async def test_bad_body_is_422_validation(api: ApiRig, change: dict[str, Any]) -
     resp = await signup(api, signup_body(token, **change))
     assert resp.status_code == 422 and resp.json()["code"] == "VALIDATION", resp.text
     assert token not in resp.text and (await _token_row(api, token)).used_at is None
+    assert await _user(api) is None  # no account either (B22g, contract review NIT 6)
 
 
 async def test_token_msisdn_null_once_used(api: ApiRig) -> None:

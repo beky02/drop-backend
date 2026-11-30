@@ -17,7 +17,8 @@ Branch `task/B22g`, cut from `main` at `b1b932d` (contract 0.13.29, migration he
    - `app/modules/auth/schemas.py`: `SignupIn.is_adult: AckTrue` (was `Literal[True]`).
    - `app/modules/notifications/schemas.py`: `ReadIn.mark_all: AckTrue | None` in place of `_StrictTrue` (its `_true`,
      `_StrictTrue` and the stale "B22d moves both" comment go).
-2. **`registrations/service.py` `my_state` and `member_state`** return
+2. **`registrations/service.py` `my_state` and `member_state`**, and (after the ledger-money review's MINOR)
+   **`bids/you.py` `bidder_you`**, the bidder's own `you`, return
    `spent_santim=gross_spend(entry, int(row.spent_santim))` (from `app.core.fees`) instead of
    `Santim(entry + int(row.spent_santim))`. Same figure; one formula with My drops, `DropResult` and `Winner`.
    `core.fees.gross_spend`'s docstring names `MyDropState.spentSantim` and the `you` event among its users.
@@ -30,7 +31,7 @@ No migration. No contract change (§3). No golden change. No new dependency.
 |---|---|
 | `1`, `1.0`, `"true"` are refused for all four fields (the models) | `tests/unit/test_ack_true.py::test_only_a_json_true_is_taken` (each model × `1`, `1.0`, `"true"`, `false`, `0`, `null`, `"1"`, `[true]`), `::test_true_is_taken` |
 | no request body uses `Literal[True]` again (a guard) | `tests/unit/test_ack_true.py::test_no_request_body_takes_literal_true` (every `ApiInput` subclass under `app.modules`) |
-| the generated schema of each field is the contract's `{type: boolean, const: true}` | `tests/unit/test_ack_true.py::test_the_schema_is_the_contracts`; `make openapi` (no drift; inside `make check`'s contract step if it has one, else run on its own) |
+| the generated schema of each field is the contract's `{type: boolean, const: true}` | `tests/unit/test_ack_true.py::test_the_schema_is_the_contracts` (each field against `contracts/openapi.yaml`); main's and the branch's generated OpenAPI compared byte for byte (contract-keeper); `make openapi` (routes only: no drift) |
 | `POST /me/consent`: `isAdult` `1`, `1.0`, `"true"` → 422 `VALIDATION`, nothing written | `tests/integration/test_consent_gate.py::test_consent_wrong_body_422` (+ `1`, `1.0`; `"true"` was there; asserts `consentVersion` stays null) |
 | `POST /auth/signup`: `isAdult` `1`, `1.0`, `"true"` → 422 `VALIDATION`, nothing written | `tests/integration/test_signup_api.py::test_bad_body_is_422_validation` (+ the three; asserts the token is unused) |
 | the join: `acknowledgeNonRefundable` `1`, `1.0`, `"true"` → 422, nothing written | `tests/integration/test_join_tick.py::test_the_body_is_exact` (+ `1.0`; `1` and `"true"` were there; snapshot counts and no tick) |
@@ -41,7 +42,7 @@ No migration. No contract change (§3). No golden change. No new dependency.
 
 None: no bump, no CHANGELOG entry. All four fields are already `{type: boolean, const: true}` in
 `contracts/openapi.yaml`, and `info.description` (lines 36–37) already says a wrong JSON type, "`1` for a boolean", is
-422 `VALIDATION` (announced as Breaking in 0.1.3). **The 422 for `1` / `1.0` is the contract's existing rule, not a
+422 `VALIDATION` (announced as Breaking in 0.2.0: `contracts/CHANGELOG.md`, the 0.2.0 entry). **The 422 for `1` / `1.0` is the contract's existing rule, not a
 breaking change:** the server was out of step with its contract on `isAdult` and now conforms. A generated client
 sends `true`; drop-frontend has nothing to do.
 
@@ -67,9 +68,13 @@ strict `ApiInput` with a model validator, so it already refuses `1`, `1.0` and `
 
 - No lock, lock order, clock read or flag change. A schema 422 is raised before the handler: no consent or audit
   row, no registration, ledger or idempotency row, no used sign-up token, no read mark.
-- `member_state` runs in the bid transaction: `gross_spend` raises `ValueError` on a negative input, which would roll
-  a bid back, but the database CHECKs (`0001_initial.py`: `spent_santim >= 0`, `entry_fee_santim BETWEEN 0 AND 5000`)
-  make it unreachable. Santim integers throughout (rule 1).
+- `gross_spend` raises `ValueError` on a negative input; the database CHECKs (`0001_initial.py`: `spent_santim >= 0`,
+  `entry_fee_santim BETWEEN 0 AND 5000`) and 0003's guard (neither goes down once paid) make it unreachable.
+  Where it runs (corrected after the ledger-money review, NIT 1): `my_state` under `GET /drops/{id}/me`'s read
+  snapshot; `member_state` in the outbid player's `you`, built in its own small transaction after the bid commits
+  (a raise is logged as `bids.you_event_failed`, the bid stands), and in the gateway's snapshot `you`; and, added
+  after the review's MINOR, `bids/you.py` `bidder_you`, inside the bid transaction (a raise there would roll the bid
+  back, nothing charged; unreachable as above, and ladder fees are > 0). Santim integers throughout (rule 1).
 - No new clock read or deadline in a test (B13a): no `perf` marker, no `timed_in_verify` entry.
 
 ## 7. Gates (the owner's word, 30 Nov 2026)
