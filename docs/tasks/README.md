@@ -24,30 +24,31 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 30 Nov 2026, main `b85a3b8` (contract 0.13.28, migration head 0020; next 0021). M1 left: B16b (the sender
-ID). M2: B26c (V14). M3: B22e, B25 (V14); B23b, B23c. Before paid production: B20e (top-ups), P5, KYC.
+Updated 30 Nov 2026, main `ee72fc5` (contract 0.13.29, migration head 0021; next 0022). M1 left: B16b (the sender
+ID). M2: B26c (V14). M3: B22g, B23b, B23c, B25 (V14). Before paid production: B20e (top-ups), P5, KYC.
 
-- **In flight:** none
-- **Next:** [B22e](B22e/spec.md) — 0021's `registrations` index (launch blocker), Me's stats and onboarding (M, ~2 h
-  + gates, assumed; its spec's B22g split if the index work grows). The owner's order (30 Nov 2026). Perf owed, not
-  waited for.
-- **Then (the owner's order, 30 Nov 2026, relayed word for word by drop-frontend's PM: "i want to complete
-  functionalies and integration with our backend", perf and hardening later):** [B23b](B23b/spec.md);
-  [B23c](B23c/spec.md) (022 asked at its plan); [B25](B25/spec.md) (its admin-create change after B26c's). One at
-  a time: each bumps the contract. [B21j](B21j/spec.md) later, with the perf work.
+- **In flight:** [B16b](B16b/spec.md) — the AfroMessage SMS adapter, alongside (no contract bump; tests with
+  AfroMessage's default sender "AfroMessage" until the owner's sender name is approved; the owner's token in `.env`)
+- **Next:** [B22g](B22g/spec.md) — `AckTrue` on the four `true` fields (consent, sign-up, join, read-all) and
+  `gross_spend` in `my_state` / `member_state` (S, ~45 min + gates, assumed). B22e's remainder, in its slot of the
+  owner's order; it and B23b both change `app/modules/registrations` (a perf path), so it goes first.
+- **Then (the owner's order, 30 Nov 2026: features and integration first, perf and hardening later):**
+  [B23b](B23b/spec.md) — bid receipts; [B23c](B23c/spec.md) (022 asked at its plan); [B25](B25/spec.md) (its
+  admin-create change after B26c's). One at a time: each bumps the contract. [B21j](B21j/spec.md) later, with perf.
 - **Not to pick yet:** [B26c](B26c/spec.md) — the board lists it ready, but it is timed with drop-frontend's V14
   admin console (on hold): start it when V14 is scheduled.
-- **Alongside, own session:** none. Every ready feature bumps the contract; B16b waits on the sender ID; B12a–c are
-  hardening (later, the owner's order).
-- **Your asks:** one quiet slot, deferred (30 Nov 2026): `make gate DIFF=c6e974d..b85a3b8`, then `make perf
-  AB=788b43c` (now also B26b's); B22e's D1; B21j's D1 or its top-up held; verify's wrong-try recount; rule 2,
-  PRD; `endedAt`; join burst; KYC; `.env` (add `ADMIN_JWT_PUBLIC_KEY_PATH` from `.env.example`).
-- **Owed before launch:** §3 — demo: gates B21d…B26b and B27c, perf B20b…B20d and B26b, full verify, rule 2/11,
-  PRD, B27b's `make dev`, B27c's wss room; staging: deploys, 0017, 0020, break count; paid production: B20e, KYC;
-  pilot: B18 A/B, B21a knee; launch: B12, the `registrations` index (B22e).
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.28 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
-  0.13.22–0.13.28 told, the last two 30 Nov 2026); F12e's wss room run on the `DEV_TLS=1` stack → drop-frontend;
-  V5 → B21's deploy; V14 → B26c, B25's admin create; sender ID → B16b; 022 → B23c.
+- **Alongside, own session:** none. B22g and B23b share `app/modules/registrations`; every ready feature bumps the
+  contract; B16b runs now; B12a–c are hardening (later, the owner's order).
+- **Your asks:** one quiet slot, deferred (30 Nov 2026): `make gate DIFF=c6e974d..ee72fc5`, then `make perf
+  AB=788b43c` (now also B22e's, with the joins' `join_ms`); B21j's D1 or its top-up held; verify's wrong-try
+  recount; rule 2, PRD; `endedAt`; join burst; KYC; `.env` (add `ADMIN_JWT_PUBLIC_KEY_PATH` from `.env.example`).
+  FYI, nothing to decide now: `smsReminders`' wider scope (§4, before the telebirr login).
+- **Owed before launch:** §3 — demo: gates B21d…B22e and B27c, perf B20b…B20d, B26b and B22e, full verify, rule
+  2/11, PRD, B27b's `make dev`, B27c's wss room; staging: deploys, 0017, 0020, 0021, break count; paid production:
+  B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12.
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.29 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
+  0.13.22–0.13.29 told, the last three 30 Nov 2026); F12e's wss room on the `DEV_TLS=1` stack → drop-frontend;
+  V5 → B21's deploy; V14 → B26c, B25's admin create; the owner's sender name (B16b tests with "AfroMessage"); 022 → B23c.
 
 ## Parked
 
@@ -64,7 +65,7 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
 - [B20e](B20e/spec.md) — deferred: held with phase 2's top-ups (`TOPUP_ENABLED` OFF), B20d plan D6, 29 Nov 2026.
 - [B21](B21/spec.md) — superseded: split into B21a (merged 4bf5bab), B21b and B21c, the owner, 28 Nov 2026.
 - [B22](B22/spec.md) — superseded: split into B22a (merged 6cd6c49), B22b (merged 6f05447), B22c (merged 7aca598),
-  B22d (merged 1cfb168), B22f (merged a9e0d75) and B22e, the owner, 29 Nov 2026.
+  B22d (merged 1cfb168), B22f (merged a9e0d75), B22e (merged ee72fc5) and B22g, the owner, 29 Nov 2026.
 - [B23](B23/spec.md) — superseded: split into B23a (merged b35ab73) and B23b–B23e, the owner, 28 Nov 2026.
 - [B26](B26/spec.md) — superseded: split into B26a (merged f6b45b0), B26b (merged b85a3b8) and B26c, the owner, 28 Nov 2026.
 - The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3).
