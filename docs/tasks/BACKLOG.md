@@ -444,6 +444,24 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     fetch hardening, a content check) and two NITs (`deliveryStatus` tells a poller the handover time; `show: false`
     shares the `claims` bucket): all in B23f's spec (§4 B23f); concurrency NIT 4, a race test, correct by
     construction (§4 B23f, optional)
+- [ ] **B23b** — reviews on `0784a71` (security-privacy, the working tree as it changed), `7e85670` (contract-keeper)
+  and `7fcc336` (ledger-money): security-privacy 0 BLOCKER, 0 MAJOR, 1 MINOR, 4 NIT; contract-keeper 0, 0, 1 MINOR,
+  5 NIT; ledger-money 0, 0, 2 MINOR, 5 NIT; concurrency-clock not on the panel (no lock, no clock: one read in
+  `GET /me`'s read-only snapshot, the bid transaction untouched).
+  - **Fix:** `7e85670` (security MINOR 1: `test_my_drop_state`'s exact bodies carry `bids: []`), `99f0e6b`
+    (security NITs 1–3; contract NIT 6), `7fcc336` (contract MINOR 1: 017's front matter; NITs 2–5), `06cd26a`
+    (money MINOR 1: each receipt tied to its `BID_DEBIT` and `DROP_CANCEL_REFUND`, the entry fee both ways,
+    `check_all`; MINOR 2: the CHANGELOG's report-a-problem line, D1's reasoning; NITs 1–5). No reviewer re-read
+    the fixes.
+  - **Runs:** on `06cd26a`: `make check` 4,467 passed, 1 skipped, 1 xfailed; the three new files 13 passed; `make
+    openapi` drift OK, `tools.contract_marks` exit 0. `test_drops_api.py` 56 passed on `7e85670` (its 404 test
+    with `/me` on `99f0e6b`); `test_b05_responses_match_contract.py` 4 passed on `0784a71`. `make gate DRY=1` on
+    `06cd26a`: 13 changed paths, 78 of 180 slow files, 1,108 of 2,878 slow tests, 19 perf tests. On battery; no
+    timing judged.
+  - Merged `daffd9f`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
+  - **Left:** security NIT 4 (no per-user rate limit on `GET /drops/{id}/me`, pre-existing: §4 B12b); money NIT 4's
+    later half (how a receipt shows a dispute refund once one is booked: §4 No task yet); D1's B (a cancelled
+    drop's receipts: §4 No task yet, if drop-frontend asks)
 ## 2. Waiting on someone outside this repo
 
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
@@ -514,7 +532,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   mock's errors gain `503: ["INTERNAL"]`, `e2e/live-backend.smoke.ts` shows "Recent winners" against a server with a
   won drop); the winners mock matches a code exactly (read leniently), trims `q`, serves the 422s, the 503 and
   `deliveryPhotoUrl: null`; F31 treats a 404 as "not yet"; deploy order: the server and the ingress first. Request
-  011: the list in contract (the photo consent B23c's, served in 0.13.30; the photo B23f's); 013 → B23e, 017's receipts → B23b, 022 stays proposed (answered in 0.13.30, the B23c row below). Told
+  011: the list in contract (the photo consent B23c's, served in 0.13.30; the photo B23f's); 013 → B23e, 017's receipts → B23b (served in 0.13.31, the row below), 022 stays proposed (answered in 0.13.30, the B23c row below). Told
   by /pm, 27 Nov 2026 — B23a report §7.6, CHANGELOG 0.13.10 — before its Winners tab reads the served list. Since
   B26a's merge (`f6b45b0`), a sync that stops at 0.13.10 takes drop-backend at `b35ab73` (CHANGELOG 0.13.11)
 - [ ] drop-frontend syncs contract 0.13.11 in V5a's PR (its **F37**): `clock_cases.csv` (11 → 15 rows),
@@ -811,6 +829,24 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `Winner` without `deliveryStatus`, the consent route answers 404 and a PATCH with `publicPhotoUrl` 422: keep the
   fallback until then. Told by /pm, 30 Nov 2026 — B23c report §6, CHANGELOG 0.13.30 — before V7's photo toggle or
   the Winners tab's pill reads the server
+- [ ] drop-frontend syncs contract 0.13.31 (B23b, merged `daffd9f`, after B23c's 0.13.30). Not breaking: one
+  declared response field built and now always sent; no operation, request, `ErrorCode`, WS, migration or golden
+  change. **Mini-app:** `GET /drops/{dropId}/me` → `MyDropState.bids` (required): the caller's own accepted bids
+  in that drop, oldest first (by `seq`), at most 10, each `MyBidReceipt {bidId, seq, bidNumber, feeSantim,
+  paidWith, acceptedAt}` as its 201 `BidAccepted` gave; one snapshot with the rest (`bidsUsed` items;
+  `spentSantim` = `entryPaidSantim` + the BALANCE receipts' `feeSantim`); `[]` when not registered, before the
+  first bid and after a cancel's refund (the answer is then "not registered"); kept after the drop ends. The live
+  room's `you` has no receipts: add each 201, or read `/me` again when `you.bidsUsed` is ahead. F10d prefills
+  `POST /support/cases` `bidIds` from `bids[].bidId`; for a cancelled drop it sends `dropId` alone and quotes the
+  wallet history's per-bid `reference` (`DRP-XXXXX-B04`); a `FREE_TOKEN` receipt (test data before 0.13.2) moved
+  no money. **Types and mocks:** `MyDropState.bids: MyBidReceipt[]` required; every mock, fixture and sample
+  `MyDropState` needs `bids` (`[]` is fine); the marks table's two B23b rows go (`MyDropState.bids`,
+  `MyBidReceipt`). **Admin:** nothing. **Requests:** 017 answered in full (the receipts here, `endedAt` since
+  0.13.9): its front matter `accepted` → `in-contract`, then `synced` with this sync; if the report flow needs a
+  cancelled drop's `bidId`s, a new request (an additive patch, §4 No task yet). **Retires** (once the server
+  answers 0.13.31): F10d's fallback for a `MyDropState` without `bids`. **Deploy:** none (no migration); until
+  every API runs 0.13.31 a `MyDropState` can come without `bids`: keep the fallback until then. Told by /pm, 30 Nov
+  2026 — B23b report §6, CHANGELOG 0.13.31 — before F10d's report flow or the result screen reads the receipts
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -1284,6 +1320,22 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `make perf AB=788b43c` on main after `fce2cd9` measures B23c too, and a neutral result closes this row; otherwise
   `make perf AB=fce2cd9^1` (B23c alone). AC power, `make dev` stopped, alone, after the gate — B23c report §3 —
   before the demo
+- [ ] **B23b** (merged `daffd9f`): `make gate` owed at the owner's word (30 Nov 2026).
+  - **Selection:** `make gate DRY=1` on `06cd26a` (13 changed paths; the report adds a 14th, docs only): 78 of 180
+    slow files, 1,108 of 2,878 slow tests (assumed: `app/modules/registrations` reaches the rigs that join or read
+    `/me`). No migration. Perf paths: `app/modules/registrations/{repo,router,schemas,service}.py`: the row below.
+  - **Gate command:** `make gate DIFF=daffd9f^1..daffd9f`, or the combined `make gate DIFF=c6e974d..daffd9f` (which
+    also covers the rows from B21d's to B23c's and B27c's).
+  - **Ran instead:** see B23b's §1 row.
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B23b report §3 — before the demo
+- [ ] **B23b** (merged `daffd9f`): `make perf AB=main` **required, owed** (the owner, 30 Nov 2026):
+  `app/modules/registrations/{repo,router,schemas,service}.py` are perf paths (B13); 19 perf tests. Expected
+  neutral: no perf, load or chaos test calls `GET /drops/{id}/me`, and `member_state`, `you_payload` and the bid
+  transaction are unchanged (one read-only statement, at most 10 rows by `bids (drop_id, user_id)`, only for a
+  registration with bids). It must show the bid's p95 and the join's drop hold in line with main. **Reusing the
+  A/B:** the quiet slot's `make perf AB=788b43c` on main after `daffd9f` measures B23b too, and a neutral result
+  closes this row; otherwise `make perf AB=daffd9f^1` (B23b alone; that is `4005a55` if main doesn't move before
+  the merge). AC power, `make dev` stopped, alone, after the gate — B23b report §3 — before the demo
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -1468,10 +1520,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   give it a lock space of its own — B21e concurrency-clock NIT 9, security-privacy NIT 4 (the auth half, security
   NIT 6, done in B21h: no lock added) — B21j scope 3, with D1 (held with phase 2 if the top-up is)
 
-### B23b
-
-- [ ] 017, part: bid receipts (`MyDropState.bids`) — plan Appendix B — after B26a's gates
-
 ### B23f
 
 - [ ] 011, rest: the delivery photo on `Winner.deliveryPhotoUrl` (the consent is served since 0.13.30, B23c) — plan
@@ -1627,6 +1675,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   renders the name as a link — B23d security-privacy NIT 1 (left), report §7.3; B23c left it (a new 422 on the
   claim, with false positives, outside the photo's review: its report §6) — B12b's hardening, or the next task
   that changes `ClaimIn`
+- [ ] A per-user rate limit on `GET /drops/{dropId}/me` (it has none; pre-existing; B23b adds at most one indexed
+  read of ≤ 10 rows, only for a registration with bids) — B23b security-privacy NIT 4 (left), report §4 — B12b's
+  rate-limit work, or the next task that changes `registrations/router.py`'s `/me` route
 
 ### B12c
 
@@ -1905,3 +1956,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   to `_follow`, so a future claim write can't change `Claim.status` without its CLAIM_UPDATE row (all pass it
   today; the purge writes without a status change; B23c added no claim write) — B22f security-privacy NIT-2 (left,
   the reviewer's "optionally"), report §4; B23c report §6 — the next task that adds a claim write
+- [ ] Optional, if drop-frontend asks (a new contract request): receipts for a REFUNDED registration, i.e. a
+  cancelled drop's `MyDropState.bids` (today `[]`, the answer is "not registered"; a report sends `dropId` and
+  quotes the wallet history's per-bid `reference`). An additive patch — B23b plan D1's B, report §5, CHANGELOG
+  0.13.31 ("If the report flow needs a cancelled drop's `bidId`s, ask") — the task that answers that request
+- [ ] When a dispute refund of one bid is first booked (`DISPUTE_REFUND` is a ledger type with its invariant today;
+  no route writes one, assumed from a grep): decide how `MyBidReceipt` shows it (today a receipt is the bid "as
+  charged" and refunds are in `GET /wallet/ledger`), with the same question B12c's spec asks for My Drops and the
+  spend counters — B23b ledger-money NIT 4 (its description half fixed in `06cd26a`), report §6 — the task that
+  books dispute refunds
