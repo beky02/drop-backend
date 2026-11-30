@@ -282,10 +282,11 @@ async def test_my_drop_state(api: ApiRig) -> None:
 
     assert await state() == {"isRegistered": False, "entryPaidSantim": 0, "bidsUsed": 0, "spentSantim": 0,
                              "nextBidNumber": None, "nextFeeSantim": None, "isLeader": False,
-                             "maxBids": 10}  # fmt: skip
+                             "maxBids": 10, "bids": []}  # fmt: skip
     await api.client.post(f"/v1/drops/{drop}/registrations", headers=api.write_headers(session))
     joined = {"isRegistered": True, "entryPaidSantim": 1000, "bidsUsed": 0, "spentSantim": 1000,
-              "nextBidNumber": 1, "nextFeeSantim": 200, "isLeader": False, "maxBids": 10}  # fmt: skip
+              "nextBidNumber": 1, "nextFeeSantim": 200, "isLeader": False, "maxBids": 10,
+              "bids": []}  # fmt: skip
     assert await state() == joined
     async with tx(
         api.engine
