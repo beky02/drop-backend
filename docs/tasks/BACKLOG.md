@@ -593,6 +593,11 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   consent screen. Admin: none. Requests answered: none. Deploy: the API first, or together (no migration).
   Told by /pm, 29 Nov 2026 — B22d report §1, CHANGELOG 0.13.26 — before the Me tab, Settings' opt-outs or Home's
   prize card read the server (assumed)
+- [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
+  that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
+  it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
+  `docs/tasks/B27c/spec.md`) — drop-frontend's PM, relayed by /pm, 30 Nov 2026 — waits on B27c's merge, then on
+  drop-frontend: its Playwright trusts the cert B27c's `make dev` prints, and F12e opens the room over wss
 
 ## 3. Owed runs and the owner's reviews
 

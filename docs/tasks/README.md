@@ -24,7 +24,7 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 29 Nov 2026, main `1cfb168` (contract 0.13.26, migration head 0020; next 0021). M1 left: B16b (the sender
+Updated 30 Nov 2026, main `177afc4` (contract 0.13.26, migration head 0020; next 0021). M1 left: B16b (the sender
 ID). M2: B26b (V14). M3: B22e, B22f, B25 (V14); B23b, B23c. Before paid production: B20e (top-ups), P5, KYC.
 
 - **In flight:** none
@@ -32,8 +32,8 @@ ID). M2: B26b (V14). M3: B22e, B22f, B25 (V14); B23b, B23c. Before paid producti
   (0019 allows both types), no perf path (assumed): the one ready B22 part not waiting on the perf on main.
 - **Then:** [B22e](B22e/spec.md) — 0021's `registrations` index (launch blocker), Me's stats and onboarding (M + perf;
   `AckTrue` and `gross_spend` split off as B22g, S), after the perf on main; [B21j](B21j/spec.md) — the leave, after it.
-- **Alongside, own session:** none. B22f, B22e and B21j each bump the contract; B16b waits on the sender ID; B20e is
-  held with phase 2.
+- **Alongside, own session:** [B27c](B27c/spec.md) — opt-in wss `make dev` for drop-frontend's F12e (S, ~1 h + gates;
+  proposed). `tools/`, unit tests, docs only: no file B22f, B22e or B21j names, no contract or migration; a worktree.
 - **Your asks:** one quiet slot: `make gate DIFF=c6e974d..1cfb168`, then `make perf AB=788b43c` (B22e and B21j wait
   on it); B22e's D1; B21j's D1 or its top-up held; verify's wrong-try recount; rule 2, PRD; `endedAt`; join burst; KYC; `.env`.
 - **Owed before launch:** §3 — demo: gates B21d…B22d, perf B20b…B20d, full verify, rule 2/11, PRD, B27b's `make dev`;
