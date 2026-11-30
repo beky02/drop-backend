@@ -53,7 +53,7 @@ Read before any task: `docs/tdd.md` (technical design, v1.2 — the source of tr
 - Don't edit applied migrations; add a new one.
 
 ## Commands
-- `make dev` — docker compose (postgres, redis, telebirr-mock) + api, gateway, engine, worker with reload; migrates the dev database to head first (B27b; a revision this checkout doesn't know stops it)
+- `make dev` — docker compose (postgres, redis, telebirr-mock) + api, gateway, engine, worker with reload; migrates the dev database to head first (B27b; a revision this checkout doesn't know stops it). `DEV_TLS=1 make dev` (B27c): the gateway over `wss://localhost:8001/v1/live` with a dev CA's localhost cert (`tools/dev_tls.py`); trust `tools/keys/dev_tls_ca.pem` (printed), never installed in a trust store
 - `make check` — ruff, mypy (strict) on changed files, unit tests, golden tests, import-linter (~5 s)
 - `make gate` — the change-scoped gate, every task's gate (B13b): ruff, mypy, import-linter, contract drift, `make golden`, bandit/pip-audit, every non-slow test as verify runs them (500 property examples, app/core at 100 %), the slow tests the diff against `main` reaches (no coverage), then `make perf AB=main` on the perf tests a perf-path change reaches. Prints what it picked and why; every step runs, then a table (`tools/gate.py --scoped`). `EXTRA=` adds tests the graph can't see, `DIFF=A..B` replays a range, `DRY=1` only prints
 - `make verify` — the full gate, at the owner's word (B13b): all tests but `perf`, `load` and `chaos` (incl. Testcontainers integration + concurrency), contract drift, WS schema, invariants, bandit/pip-audit. Every step runs even after one fails, then a table (`tools/gate.py`)
