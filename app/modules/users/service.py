@@ -72,6 +72,7 @@ class Preferences:
     reminders_enabled: bool
     sms_reminders: bool
     new_drop_alerts: bool
+    home_checklist_hidden: bool  # B22e: Home's "Get started" closed (`Me.onboarding.checklistHidden`)
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,7 +308,12 @@ def _profile(row: Any) -> Profile:
         status=row.status,
         consent_version=row.consent_version,
         preferences=Preferences(
-            row.locale, row.show_masked_phone, row.reminders_enabled, row.sms_reminders, row.new_drop_alerts
+            row.locale,
+            row.show_masked_phone,
+            row.reminders_enabled,
+            row.sms_reminders,
+            row.new_drop_alerts,
+            row.home_checklist_hidden,
         ),
         entry_fee_acknowledged=bool(row.entry_fee_acknowledged),
         verification="TELEBIRR_KYC" if row.telebirr_made else "SMS",
@@ -376,6 +382,7 @@ def _merge(prefs: Preferences, changes: Mapping[str, object]) -> Preferences:
         "reminders_enabled": prefs.reminders_enabled,
         "sms_reminders": prefs.sms_reminders,
         "new_drop_alerts": prefs.new_drop_alerts,
+        "home_checklist_hidden": prefs.home_checklist_hidden,
     }
     values.update(changes)
     return Preferences(**values)
@@ -485,6 +492,7 @@ async def notification_contacts(
                 reminders_enabled=bool(r.reminders_enabled),
                 sms_reminders=bool(r.sms_reminders),
                 new_drop_alerts=bool(r.new_drop_alerts),
+                home_checklist_hidden=False,  # not read here: never needed to notify
             ),
         )
         for r in await repo.contacts(conn, ids)

@@ -35,6 +35,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "new_drop_alerts",
         "handle_changed_at",  # B16 (0014)
         "entry_fee_ack_at",  # B20b (0018): the entry-fee tick
+        "home_checklist_hidden",  # B22e (0021): Home's checklist closed
     },
     "user_limits": {
         "user_id",

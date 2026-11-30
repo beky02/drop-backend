@@ -23,7 +23,7 @@ def _contact(open_id: str | None) -> NotifyContact:
         locale="en",
         active=True,
         consented=True,
-        preferences=Preferences("en", False, True, True, False),
+        preferences=Preferences("en", False, True, True, False, False),
     )
 
 

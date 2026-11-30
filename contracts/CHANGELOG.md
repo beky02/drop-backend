@@ -1,5 +1,65 @@
 # Contract changelog
 
+## 0.13.29 — 2026-11-30
+Patch bump (after B26b's 0.13.28). B22e (30 Nov 2026, the owner's standing approval; `AckTrue` and a server-only
+refactor split off as B22g, with no contract change): **Me's stats and Home's "Get started" come from the server**,
+**Home's checklist can be closed**, and **`smsReminders` is on by default for an account not made by sign-up** (joint
+plan O14, O42, A8; declared in 0.13.0).
+Not breaking: only output and one optional patch field are added; no operation, `ErrorCode`, WS or golden change.
+Migration 0021 (the database index the stats need; the new column; the new default).
+- **Frontend (mini-app):**
+  - **`Me` gains two required objects**, read in the same answer as the rest of `/me`, your own only:
+    - `stats {dropsJoined, wins, monthWins}`: `dropsJoined` counts each drop you joined, a refunded one included
+      (the drop was cancelled or postponed); leaving before the start removes it. `wins` counts the prizes you won,
+      a forfeited one included (as `GET /winners`). `monthWins` is those of `wins` whose drop closed in this Addis
+      Ababa calendar month (UTC+3), on the server's clock at the answer: it goes back to 0 at Addis midnight on the
+      1st.
+    - `onboarding {dropJoined, checklistHidden}`: Home's 2-step "Get started". `dropJoined` is `stats.dropsJoined` >
+      0; `checklistHidden` is `preferences.homeChecklistHidden`.
+  - **`Preferences.homeChecklistHidden`** (required in the answer; false for a new account) and
+    **`PreferencesPatch.homeChecklistHidden`**: close the checklist with `PATCH /me/preferences
+    {homeChecklistHidden: true}` (false shows it again). **It needs the current consent**, like `locale`: it isn't
+    an opt-out, so on a session without it the patch is 403 `CONSENT_REQUIRED` and nothing changes. A phone account
+    accepted the rules at sign-up, so in phase 1 that is only after the rules version changes.
+  - **A replay** of a `PATCH /me/preferences` first sent before 0.13.29 (the same Idempotency-Key) returns its stored
+    200, which has no `homeChecklistHidden`: treat it as false, or read `GET /me`.
+  - **`smsReminders`' default:** sign-up's switch still decides for a phone account (every account in production in
+    phase 1). An account made any other way (the telebirr login: phase 2; in dev and test the telebirr mock's and
+    `make seed`'s accounts) now starts with it on. An account made before 0.13.29 keeps its value (no backfill: the
+    owner's D1). **What the switch covers, written down:** the drop-start reminder, and the result and cancel
+    notices that aren't about money or a win (a drop you lost; a drop that ended without a winner; a drop postponed
+    or cancelled with nothing to refund), as the server has sent them since 0.11.0 (B10). Money and win notices go
+    by SMS whatever it says; new-drop alerts follow `newDropAlerts`. Its descriptions (`Preferences.smsReminders` and
+    sign-up's `smsReminders`) say so now: they named the reminder only. **Copy:** the A4 sign-up switch and Settings'
+    switch should say what it covers ("SMS notices: reminders, results, schedule changes" or similar), not
+    "reminders" only.
+  - **Sync 0.13.29.** The generated types: `Me.stats` and `Me.onboarding` become required; `homeChecklistHidden:
+    boolean` required on `Preferences`, optional on `PreferencesPatch`. In the generated marks table the five B22e
+    rows go (`Me.stats`, `Me.onboarding`, `Preferences.homeChecklistHidden`, `PreferencesPatch.homeChecklistHidden`,
+    and `Preferences`' pending). The Me tab, Home's checklist and Settings can drop their mocks for these fields.
+    **Mocks, fixtures and samples** that build a `Me` need `stats` and `onboarding`, and those that build a
+    `Preferences` need `homeChecklistHidden` (the generated types make them required).
+- **Frontend (admin):** nothing.
+- **Server (no client change):** migration **0021** adds `registrations_user_drop_idx` on `registrations (user_id,
+  drop_id)`, which `GET /me/drops` and the stats read by (built without blocking joins or bids), the column
+  `users.home_checklist_hidden` (false), and `true` as `users.sms_reminders`' default. `/me` stays one read in one
+  snapshot, with one more statement (the counts).
+- **Deploy order:** migrate first, **between drops** (0021 refuses while a drop is LIVE or PAUSED or a SCHEDULED one
+  starts within 5 minutes, as 0015, 0016 and 0020 do for running drops), then the API: the new API reads the new
+  column. A 0.13.28 API runs on the new schema, and the new default holds from the migration on. Roll back the code
+  first, then downgrade, between drops. **Until every API runs 0.13.29**, `/me` can come without `stats`,
+  `onboarding` or `homeChecklistHidden`, and a patch carrying `homeChecklistHidden` sent to an older process answers
+  422 `VALIDATION` (an unknown field): keep the local fallback (the checklist closed on the device) until then.
+
+**Retires** (once the server answers 0.13.29): the mocks for `Me.stats`, `Me.onboarding` and
+`Preferences.homeChecklistHidden`, and a local-only "checklist closed" flag.
+
+**Contract requests answered:** none (O14 and O42, declared in 0.13.0).
+
+**Marks removed** (B22e): `Me.stats`, `Me.onboarding`, `Preferences.homeChecklistHidden`,
+`PreferencesPatch.homeChecklistHidden`; pending: `Preferences` (smsReminders on by default for accounts not made by
+sign-up).
+
 ## 0.13.28 — 2026-11-30
 Patch bump (after B22f's 0.13.27). B26b, part 1 of its split (30 Nov 2026, the owner's standing approval; the rest
 is **B26c**, with drop-frontend's V14 admin console): **every phase is sent with its `kind`** (joint plan A3, declared

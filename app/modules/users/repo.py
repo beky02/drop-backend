@@ -19,22 +19,23 @@ PREFERENCE_COLUMNS: Final = (
     "reminders_enabled",
     "sms_reminders",
     "new_drop_alerts",
+    "home_checklist_hidden",  # B22e: Home's "Get started" closed (not an opt-out: consent-gated)
 )
 # Fixed statements only (no SQL built from strings; bandit B608). User-row locks are `FOR NO KEY UPDATE`:
 # they serialise a user's own consent/preference writes and logins, but don't block the foreign-key checks
 # that every insert into wallets / ledger_entries / registrations / bids … makes on the user row (a plain
 # FOR UPDATE would stall a B05/B06 join or bid of the same user while it holds the drop lock).
 # B22d: `telebirr_made` (`Me.verification`: the account came from the telebirr login; never the open id
-# itself) and `handle_changed_at` (`Me.handleChangeableAt`).
+# itself) and `handle_changed_at` (`Me.handleChangeableAt`). B22e: `home_checklist_hidden` (0021).
 _PROFILE_SQL: Final = text(
     "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
-    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts, "
+    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts, home_checklist_hidden, "
     "entry_fee_ack_at IS NOT NULL AS entry_fee_acknowledged, "
     "telebirr_open_id IS NOT NULL AS telebirr_made, handle_changed_at FROM users WHERE id = :id"
 )
 _PROFILE_FOR_UPDATE_SQL: Final = text(
     "SELECT id, handle, display_name, msisdn, kyc_level, status, consent_version, "
-    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts, "
+    "locale, show_masked_phone, reminders_enabled, sms_reminders, new_drop_alerts, home_checklist_hidden, "
     "entry_fee_ack_at IS NOT NULL AS entry_fee_acknowledged, "
     "telebirr_open_id IS NOT NULL AS telebirr_made, handle_changed_at FROM users WHERE id = :id "
     "FOR NO KEY UPDATE"
@@ -45,7 +46,8 @@ _SET_PREFERENCES_SQL: Final = text(
     "show_masked_phone = COALESCE(:show_masked_phone, show_masked_phone), "
     "reminders_enabled = COALESCE(:reminders_enabled, reminders_enabled), "
     "sms_reminders = COALESCE(:sms_reminders, sms_reminders), "
-    "new_drop_alerts = COALESCE(:new_drop_alerts, new_drop_alerts) WHERE id = :id"
+    "new_drop_alerts = COALESCE(:new_drop_alerts, new_drop_alerts), "
+    "home_checklist_hidden = COALESCE(:home_checklist_hidden, home_checklist_hidden) WHERE id = :id"
 )
 
 
@@ -92,7 +94,8 @@ async def insert_user(
     dob: date | None,
 ) -> bool:
     """True if inserted; False on a unique conflict (open id taken by a concurrent login, handle taken or,
-    B16, the number held by another account)."""
+    B16, the number held by another account). `sms_reminders` takes the column default (on since 0021, O14,
+    B22e): a telebirr-made account starts with SMS on."""
     inserted = (
         await conn.execute(
             text(

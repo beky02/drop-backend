@@ -1,14 +1,14 @@
 # modules/users
 
 Owns `users`, **including the preference columns** (plan D4: `modules/preferences` is folded in here).
-**Task:** B04, B16, B16c, B16d, B16e, B20b, B22b, B22d · **Status:** done. Import `app.modules.users.interface` only.
+**Task:** B04, B16, B16c, B16d, B16e, B20b, B22b, B22d, B22e · **Status:** done. Import `app.modules.users.interface` only.
 
 - `upsert_from_telebirr(conn, identity, now)`. It is keyed on `telebirr_open_id`, and it refuses **before writing anything**:
   - 401 `UNAUTHENTICATED`: the MSISDN isn't an Ethiopian mobile number. It is stored E.164 via `core.phone.normalize_msisdn`.
   - 403 `AGE_RESTRICTED`: `core.eligibility.age_gate` fails. A DOB under 18, or no DOB and KYC < 2, on the Addis date of the DB clock. No row is created for a refused newcomer.
   - 403 `FORBIDDEN`: the account is SUSPENDED or CLOSED.
 
-  New users get the handle `Name_NN`, with the base from the **first word** of the KYC name (`core.handles`) and a random NN. Insert uses `ON CONFLICT DO NOTHING`. If the open id now exists, a concurrent first login won and its row is used; otherwise the handle collided, so it retries with a wider number. KYC fields are refreshed on every login; a login never changes the handle (only the user's rename does, B16e below).
+  New users get the handle `Name_NN`, with the base from the **first word** of the KYC name (`core.handles`) and a random NN, and `sms_reminders` on (the column default since 0021, B22e, O14; sign-up sets it from its switch). Insert uses `ON CONFLICT DO NOTHING`. If the open id now exists, a concurrent first login won and its row is used; otherwise the handle collided, so it retries with a wider number. KYC fields are refreshed on every login; a login never changes the handle (only the user's rename does, B16e below).
 - `auth_state(conn, user_id)` → status + consent version. Used by `auth.current_user` and refresh.
 
 | Route | Gate | What |
@@ -157,8 +157,8 @@ left one is deleted); a drop whose product has no image is hidden, as in every p
   FORFEITED; `won` and `claimStatus` from `claims.interface.claim_statuses` (the award's winner, the claim's
   status only).
 - **Privacy:** only the caller's rows; another player by handle only; no phone, mask, name or claim contact read.
-- **Scale:** `registrations` has no index by user (its key is `(drop_id, user_id)`), so the read scans the table:
-  fine at pilot size; the index is a migration on a bid-transaction table (perf), BACKLOG §4 "### B22d".
+- **Scale:** the read goes by `registrations_user_drop_idx` (`(user_id, drop_id)`, migration 0021, B22e); before it
+  every page scanned the table (its key is `(drop_id, user_id)`).
 
 **B22d part 1** (contract 0.13.26; plan `docs/tasks/B22d/plan.md` D1–D5). `Me` adds four fields, read in `/me`'s
 snapshot with the rest (`db_now_ms` first; no lock, no write):
@@ -171,7 +171,7 @@ snapshot with the rest (`db_now_ms` first; no lock, no write):
 - `pendingClaim`: `claims.interface.pending_claim` (its status only, never a claim's personal field).
 - `handleChangeableAt`: `core.handles.next_handle_change(handle_changed_at, now)` (B16e's 30 days), or `now` when
   that is None. The rename's other refusal (in a LIVE or PAUSED drop) isn't in it.
-- `stats` and `onboarding` are B22e's (they read `registrations` by user: the index first).
+- `stats` and `onboarding` are B22e's (below).
 
 **The consent-free opt-out** (plan D5; the contract's "withdrawing is never consent-gated"): `PATCH /me/preferences`
 takes a session (`CurrentUserDep`), and FastAPI parses the body first (422). Then
@@ -180,3 +180,21 @@ takes a session (`CurrentUserDep`), and FastAPI parses the body first (422). The
 `remindersEnabled`, `smsReminders`, `newDropAlerts`) and is `false`. Then the `/me/*` limit (429), then the
 transaction as before. `locale` never passes. The meta test lists the route in `CONSENT_BY_BODY`
 (`tests/meta/test_write_routes_gated.py`).
+
+**B22e** (contract 0.13.29, migration 0021; plan `docs/tasks/B22e/plan.md` P2–P11):
+- `Me.stats {dropsJoined, wins, monthWins}` and `Me.onboarding {dropJoined, checklistHidden}`, read in `/me`'s
+  snapshot (`me_stats.py`: one read-only statement, no lock, no write). `dropsJoined` counts the caller's
+  registrations, ACTIVE or REFUNDED (a left one is deleted), on `registrations_user_drop_idx` (index-only where the
+  visibility map allows); `dropJoined` is
+  `dropsJoined > 0`. `wins` counts the caller's awards, every fulfilment status (a forfeited prize too);
+  `monthWins` those whose `closed_at` is in [start, end) of the Addis month holding the snapshot's `db_now_ms`
+  (`core.reports.addis_month_bounds_at`). The SQL reads `registrations` and `awards` read-only, as `my_drops.py`
+  does, so neither the bid path nor the close changed. `awards` has no index by winner (plan P5: about one row per
+  awarded drop; revisit at about 10,000). Counts of the caller's own rows only.
+- `homeChecklistHidden` (`users.home_checklist_hidden`, 0021) is a preference column (`PREFERENCE_COLUMNS`,
+  `Preferences`, `PreferencesPatch`): not one of `OPT_OUTS`, so changing it needs the current consent, like
+  `locale`. Not audited. `onboarding.checklistHidden` is the same value.
+- `sms_reminders` defaults to `true` (0021): the telebirr login's `insert_user` takes it; sign-up's
+  `create_phone_account` sets it from its switch. Existing accounts keep theirs (the owner's D1: no backfill). The
+  switch covers the reminder and the result and cancel SMS that aren't about money or a win (a lost drop, one
+  without a winner, a refund-free postpone or cancel: `core.notices.channels`); new-drop alerts follow their own.

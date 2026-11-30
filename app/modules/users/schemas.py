@@ -22,7 +22,8 @@ class ConsentIn(ApiInput):
 
 
 # B22d: the switches a patch may turn off without the current consent (withdrawing is never gated: the
-# contract's consent gate). `locale` is not one: changing it is not a withdrawal.
+# contract's consent gate). `locale` is not one: changing it is not a withdrawal. Nor is B22e's
+# `home_checklist_hidden`: hiding Home's checklist (or showing it again) withdraws nothing.
 OPT_OUTS: Final = frozenset({"show_masked_phone", "reminders_enabled", "sms_reminders", "new_drop_alerts"})
 
 
@@ -32,6 +33,7 @@ class PreferencesPatch(ApiInput):
     reminders_enabled: bool | None = None
     sms_reminders: bool | None = None
     new_drop_alerts: bool | None = None
+    home_checklist_hidden: bool | None = None  # B22e: not in OPT_OUTS (needs the current consent)
 
     @model_validator(mode="after")
     def _at_least_one_and_no_nulls(self) -> Self:
@@ -55,6 +57,7 @@ class PreferencesOut(ApiModel):
     reminders_enabled: bool
     sms_reminders: bool
     new_drop_alerts: bool
+    home_checklist_hidden: bool  # B22e (0.13.29)
 
     @classmethod
     def of(cls, prefs: Preferences) -> PreferencesOut:
@@ -64,6 +67,7 @@ class PreferencesOut(ApiModel):
             reminders_enabled=prefs.reminders_enabled,
             sms_reminders=prefs.sms_reminders,
             new_drop_alerts=prefs.new_drop_alerts,
+            home_checklist_hidden=prefs.home_checklist_hidden,
         )
 
 
@@ -156,6 +160,21 @@ class PendingClaimOut(ApiModel):
     claim_deadline: UtcMs
 
 
+class MeStatsOut(ApiModel):
+    """B22e, `Me.stats`: the caller's own counts (`me_stats.read`)."""
+
+    drops_joined: int = Field(ge=0)
+    wins: int = Field(ge=0)
+    month_wins: int = Field(ge=0)
+
+
+class MeOnboardingOut(ApiModel):
+    """B22e, `Me.onboarding` (O42): Home's 2-step "Get started"."""
+
+    drop_joined: bool
+    checklist_hidden: bool
+
+
 class MeOut(ApiModel):
     user_id: uuid.UUID
     handle: str
@@ -176,3 +195,5 @@ class MeOut(ApiModel):
     verification: Verification  # B22d
     pending_claim: PendingClaimOut | None  # B22d
     handle_changeable_at: UtcMs  # B22d: the 30-day rule (`core.handles.next_handle_change`), else now
+    stats: MeStatsOut  # B22e (0.13.29)
+    onboarding: MeOnboardingOut  # B22e
