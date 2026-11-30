@@ -5,6 +5,8 @@ from __future__ import annotations
 from app.modules.notifications.inbox import (
     OutbidResult,
     PurgeResult,
+    claim_update_row,
+    demo_credit_row,
     mark_read,
     outbid_pass,
     page,
@@ -37,6 +39,8 @@ __all__ = [
     "ReadIn",
     "SendResult",
     "TickResult",
+    "claim_update_row",
+    "demo_credit_row",
     "fan_out",
     "fan_out_reminders",
     "handle_drop_events",

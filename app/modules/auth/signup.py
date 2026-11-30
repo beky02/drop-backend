@@ -21,14 +21,16 @@ One transaction (READ COMMITTED), in this order:
    `TEST_CREDIT` through `wallet.demo_credit`, ledger key `signup:demo-credit` and ref the user, so once per
    account (UNIQUE `(user_id, idempotency_key)`); a replay never gets here. A database that refuses it
    anyway (it disagrees with `DROP_ENV`, which start-up refuses) is 409 `FLAG_OFF`: nothing is made, the
-   token stays live (fails closed). 8. The audit rows last (`user.consent_accepted`, as `POST /me/consent`
+   token stays live (fails closed). B22f: the credit's inbox row (DEMO_CREDIT `{amountSantim}`, its reference
+   the user, so once per account). 8. The audit rows last (`user.consent_accepted`, as `POST /me/consent`
    writes it, and `user.signed_up`; the audit lock is global).
 
 **Lock order:** `signup_tokens` → {the first `auth_sessions` row, a replay} → `users` (the insert; a replay
 reads it, then takes the new session's foreign-key KEY SHARE, so it waits behind a `users FOR UPDATE`: B16e's
 rename, an `update_kyc` that changes the number) → the new `auth_sessions` → `refresh_tokens` → the number's
 other tokens (`SKIP LOCKED`) → the new account's `wallets` row (an empty `FOR UPDATE` read, the insert, then
-`FOR UPDATE`: nobody else can hold it, the account isn't committed) → `ledger_entries` → `audit_log`. Never
+`FOR UPDATE`: nobody else can hold it, the account isn't committed) → `ledger_entries` →
+`inbox_notifications` (a fresh key: never waits) → `audit_log`. Never
 `otp_numbers` (a verify replay takes `otp_numbers` → `signup_tokens`). A refresh or logout of the first family
 takes session → token and never the sign-up token, so a replay's revoke waits for it, never the reverse.
 
@@ -53,6 +55,7 @@ from app.modules.auth.otp import ACTIVE, REPLAYED, audit_replay, hasher
 from app.modules.auth.service import IssuedSession, issue, start_session
 from app.modules.auth.signup_repo import SignupToken
 from app.modules.auth.tokens import JwtKeys
+from app.modules.notifications.interface import demo_credit_row
 from app.modules.users.interface import auth_state, create_phone_account
 from app.modules.wallet.interface import demo_credit
 from app.shared.config import Settings
@@ -191,9 +194,11 @@ async def _create(
     )
     await signup_repo.void_others(conn, row.id, row.phone_hash, now)  # they could only answer 400 now
     if settings.signup_credit_santim:  # B16a: demo money, in this transaction (ADR-018 Decisions 4, 7)
-        await demo_credit(
+        entry = await demo_credit(
             conn, user_id, Santim(settings.signup_credit_santim), ref_id=user_id, idem_key=DEMO_CREDIT_KEY
         )
+        if not entry.replayed:  # B22f: its inbox row, the credit's ref (the user): once per account
+            await demo_credit_row(conn, user_id, amount_santim=entry.amount_santim, ref_id=entry.ref_id)
     await audit_write(  # last: the audit lock is global; the consent as POST /me/consent records it
         conn,
         actor_type="USER",

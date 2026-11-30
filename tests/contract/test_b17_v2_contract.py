@@ -247,21 +247,22 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here((*S, "MyDropRow")),
         _pending(_prop("MyDropRow", "postponedFromStartAt"), "B25"),
     ],
-    "C39": [  # built by B22a (0.13.19), DROP_STARTING by B22c (0.13.21); the other types it doesn't write yet
-        # are marked with their tasks
+    "C39": [  # built by B22a (0.13.19), DROP_STARTING by B22c (0.13.21), CLAIM_UPDATE and DEMO_CREDIT by B22f
+        # (0.13.27); DROP_POSTPONED, not written yet, is marked with its task
         _here(_op("/me/notifications", "get")),
         _here((*S, "Notification")),
-        *[
-            ("openapi", (*_prop("Notification", "type"), v), "value", t)
-            for v, t in (
-                ("DROP_POSTPONED", "B25"),
-                ("CLAIM_UPDATE", "B22f"),
-                ("DEMO_CREDIT", "B22f"),
-            )
-        ],
+        ("openapi", (*_prop("Notification", "type"), "DROP_POSTPONED"), "value", "B25"),
         *[
             ("openapi", (*_prop("Notification", "type"), v), "value", None)
-            for v in ("OUTBID", "PRIZE_WAITING", "DROP_STARTING", "WINNER_ANNOUNCED", "DROP_CANCELLED")
+            for v in (
+                "OUTBID",
+                "PRIZE_WAITING",
+                "DROP_STARTING",
+                "WINNER_ANNOUNCED",
+                "DROP_CANCELLED",
+                "CLAIM_UPDATE",
+                "DEMO_CREDIT",
+            )
         ],
     ],
     "C40": [_here(_op("/me/notifications/read", "post"))],  # B22a (0.13.19)
@@ -669,6 +670,24 @@ def test_no_b22d_mark_left(contract_full: Doc) -> None:
     ]
     assert PENDING not in _find(contract_full, _op("/me/preferences", "patch"))
     assert not [p for p in contract_full.get(PENDING, []) if p["task"] == "B22d"]
+
+
+def test_no_b22f_mark_left(contract_full: Doc) -> None:
+    """B22f (0.13.27) writes CLAIM_UPDATE and DEMO_CREDIT: no mark names B22f; only DROP_POSTPONED (B25) is
+    still unwritten; the type's description says what each carries; `dropId`, `dropCode` and `productName` are
+    null only for DEMO_CREDIT; the inbox says the two are written with their change, not by the worker."""
+    assert "B22f" not in {mark.task for mark in all_marks()}
+    kind = _find(contract_full, _prop("Notification", "type"))
+    assert kind["x-unimplemented-values"] == {"DROP_POSTPONED": "B25"}
+    assert "CLAIM_UPDATE: your prize claim's status changed, to `params.status`" in kind["description"]
+    assert "DEMO_CREDIT: demo money was added, `params.amountSantim`" in kind["description"]
+    for field in ("dropId", "dropCode", "productName"):
+        assert (
+            _find(contract_full, _prop("Notification", field))["description"] == "Null only for DEMO_CREDIT"
+        )
+    inbox = _find(contract_full, _op("/me/notifications", "get"))["description"]
+    assert "never in the request that caused it)" in inbox  # the worker's notices
+    assert "CLAIM_UPDATE and DEMO_CREDIT are written with the change or the credit itself" in inbox
 
 
 def _changelog() -> str:

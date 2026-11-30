@@ -10,6 +10,9 @@
   UNREACHABLE (queueing the G7 SMS), DELIVERED → award and drop FULFILLED, FORFEITED → FORFEITED.
 - **Privacy** (rule 11, criterion 4): the contact phone is returned to its owner and to the OPS / SUPPORT
   routes only. Audit rows, notification rows and logs never hold it, the name or the place.
+- **The inbox** (B22f): each change of `Claim.status` writes the winner's CLAIM_UPDATE `{status}` in its own
+  transaction (`_follow`, before the key store and the audit row), whoever made it; none for the award itself
+  (PRIZE_WAITING) nor for a write that keeps the status.
 - **The recipient's name** (O16, B23d): an account with a KYC name claims with it, locked (`NAME_LOCKED` if
   one is sent); an account without one (made by phone) types it at its first claim (`NAME_REQUIRED` without
   one) and may change it while `nameEditable`. A typed name is deleted with the phone by the 90-day purge.
@@ -64,7 +67,7 @@ from app.modules.claims import repo
 from app.modules.drops.interface import AwardedDrop, lock_awarded, mark_claim_ended, product_names
 from app.modules.flags.interface import FlagKey
 from app.modules.flags.interface import require as require_flag
-from app.modules.notifications.interface import queue_claim_notice
+from app.modules.notifications.interface import claim_update_row, queue_claim_notice
 from app.modules.users.interface import claim_identity, handles_of
 from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, LOCK_TIMEOUT_SQLSTATE, db_now_ms, sqlstate_of, tx
 from app.shared.errors import ErrorCode, ProblemError
@@ -381,11 +384,16 @@ async def _write(
 
 
 async def _follow(conn: AsyncConnection, locked: _Locked, claim_status: str) -> None:
-    """The award's and the drop's status follow the claim's (plan D13)."""
+    """The award's and the drop's status follow the claim's (plan D13). Every change of `Claim.status` passes
+    here (`repo.insert` and `repo.update` are called only before it; the 90-day purge changes no status), so
+    here a change from the status read under the locks writes the winner's CLAIM_UPDATE (B22f), before the key
+    store and the audit row: the status only, never a personal field."""
     await set_fulfilment(conn, locked.award, award_status_for(claim_status))
     drop_status = drop_status_for(claim_status)
     if drop_status in ("FULFILLED", "FORFEITED") and locked.drop.status == "AWARDED":
         await mark_claim_ended(conn, locked.drop.id, drop_status)  # type: ignore[arg-type]
+    if claim_status != locked.status:
+        await claim_update_row(conn, locked.award.winner_user_id, locked.award.drop_id, claim_status)
 
 
 async def _reload(conn: AsyncConnection, locked: _Locked, now: datetime) -> ClaimView:

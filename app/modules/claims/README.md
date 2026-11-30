@@ -19,8 +19,14 @@ Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.p
   routes answer 404 the same way, before any lock, and the drop lock matches only drops with an award, so a
   wrong id never locks a LIVE drop.
 - **Locks** (rule 3): Idempotency-Key lock → replay → drop `FOR UPDATE` → award `FOR UPDATE` → claim
-  `FOR UPDATE` → `db_now_ms` → change → notification rows → store → audit last. An awarded drop takes no bids,
-  so the drop lock never waits on the bid path. Default 2 s lock timeout → 503 + `Retry-After`.
+  `FOR UPDATE` → `db_now_ms` → change → the inbox row → notification rows → store → audit last. An awarded drop
+  takes no bids, so the drop lock never waits on the bid path. Default 2 s lock timeout → 503 + `Retry-After`.
+- **The inbox** (B22f): every change of `Claim.status` writes the winner's CLAIM_UPDATE `{status}` (the new
+  status only, never a personal field) in the change's transaction, from `_follow` (the one place every change
+  of the status passes): the winner's confirm and callback, the call desk's attempts (CALLING, UNREACHABLE), the admin's
+  four targets, the 14-day forfeit. None for the award (PRIZE_WAITING) or a write that keeps the status (a new
+  number or name, a new slot, a call that changes nothing). Its reference is a fresh UUIDv7 (a claim can go back
+  to a status it had); a replayed key never re-runs the change, and the forfeit job re-checks under the locks.
 - **Rounds:** confirming details and every callback start a round (`round_started_at`). UNREACHABLE when the
   round has ≥ 2 NO_ANSWERs after its last REACHED, the first and last ≥ 2 h apart; WRONG_NUMBER at once; BUSY
   doesn't count (plan D2). Entering UNREACHABLE queues `CLAIM_UNREACHABLE` (SMS to the account's own number and

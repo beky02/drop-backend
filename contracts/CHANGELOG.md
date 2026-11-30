@@ -1,5 +1,53 @@
 # Contract changelog
 
+## 0.13.27 — 2026-11-30
+Patch bump (after B22d's 0.13.26). B22f (30 Nov 2026, the owner's standing approval): **the inbox writes
+CLAIM_UPDATE and DEMO_CREDIT** (joint plan A8, declared in 0.13.0). Not breaking: no field, operation or `ErrorCode`
+changes, no WS change, no golden file, no migration. Two `Notification.type` values the server didn't send yet now
+come, with the `params` they always declared.
+- **Frontend (mini-app):**
+  - **CLAIM_UPDATE** `{status}`: your prize claim's status changed; `params.status` is the new `Claim.status` (never
+    UNCLAIMED: the award itself is PRIZE_WAITING), `dropId` / `dropCode` / `productName` the prize's drop. **One per
+    change, whoever made it:** your own (confirming your details → DETAILS_CONFIRMED; "call me again" while we're
+    calling or after we couldn't reach you, or sending your details again after we couldn't reach you →
+    CALLBACK_REQUESTED), the call desk's (CALLING, UNREACHABLE), an admin's (DELIVERY_AGREED, OUT_FOR_DELIVERY,
+    DELIVERED, FORFEITED) and the 14-day job's (FORFEITED, for an unclaimed or unreachable prize). **None when the
+    status stays the same:** a new name; a new number before we stopped reaching you; a new slot while a delivery is
+    agreed; a call that changes nothing. **The same status can come again** (a claim can go back to CALLING, or
+    between DELIVERY_AGREED and OUT_FOR_DELIVERY, a new slot after a failed delivery included): show each row, and
+    take the claim's current state from `GET /awards/{dropId}`. A row carries the status only: no name, number, slot
+    or address. Your own action makes an unread row too (it raises the bell by one); render it as you see fit.
+  - **Written with the change:** unlike the drop notices (a few seconds later, by the worker), both rows are in the
+    inbox once the request that made them has answered: after your own claim, callback or sign-up, refetching the
+    bell shows it. `GET /me/notifications`' description says so now.
+  - **DEMO_CREDIT** `{amountSantim}`: demo money was added: once at sign-up (`SIGNUP_TEST_CREDIT_SANTIM`, ETB 1,000
+    by default) and for each credit an admin adds (`POST /admin/users/{userId}/test-credit`, OPS or FINANCE).
+    `dropId`, `dropCode` and `productName` are null (their descriptions now say so: null only for DEMO_CREDIT).
+    Only where demo money is allowed (dev, test, staging): production never sends it. **In dev:** a fresh sign-up's
+    inbox holds one DEMO_CREDIT row. A fresh sign-up is already at the ETB 1,000 cap, so `make test-credit` answers
+    409 `BALANCE_CAP` (and writes no row) until the account spends; then it adds one. A telebirr mock login gets no
+    demo money, and the balances `make seed` and `make seed-drop` give their accounts come with no row (they show as
+    "Demo money" in the history all the same).
+  - **No backfill:** rows start with this server. A claim that changed, or a credit made, before it has no row.
+  - **Marks:** these two rows are dated a moment before their change commits (as the result rows are), so an
+    `{all, upTo}` sent in that moment, with an `upTo` newer than one of them, can mark it read before it was shown.
+    It stays in the list; only the bell counts one fewer.
+  - **Sync 0.13.27.** The two B22f rows of the generated marks table (`implemented.gen.ts`) go; no renderer change
+    (both types are already rendered from `type` and `params`).
+- **Frontend (admin):** nothing.
+- **Server (no client change):** both are written in the transaction that commits the change or the credit, before
+  its audit row (a claim's also before its key store), so a row is never seen before its change commits. A replayed request (its Idempotency-Key) or a
+  second run of the 14-day job writes no second row. Neither is a nudge: a break, an exclusion or a switch doesn't
+  stop them (as PRIZE_WAITING and DROP_CANCELLED).
+- **Deploy order:** any (no migration): a 0.13.26 API simply doesn't write the two types.
+
+**Retires** (once the server answers 0.13.27): nothing in live mode (both types were already rendered from `type` and
+`params`); the mock's rows stay, now matching the server.
+
+**Contract requests answered:** none.
+
+**Marks removed** (B22f): `Notification.type CLAIM_UPDATE`, `Notification.type DEMO_CREDIT`.
+
 ## 0.13.26 — 2026-11-29
 Patch bump (after B21h's 0.13.25). B22d, part 1 of its split (29 Nov 2026, the owner's standing approval; the rest
 is B22e and B22f): **four of Me's fields are served** (joint plan A8, declared in 0.13.0) and **a preferences

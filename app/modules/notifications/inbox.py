@@ -1,7 +1,9 @@
 """The notifications inbox (B22a; joint plan A8; contract `Notification`): the IN_APP channel.
 
-Rows live in `inbox_notifications` (0019), written by the worker only, from committed rows, never in the
-request that caused them (rule 6's spirit: commit first, notify second):
+Rows live in `inbox_notifications` (0019). The drop notices are written by the worker from committed rows,
+never in the request that caused them (rule 6's spirit: commit first, notify second); a claim's change and a
+demo credit write theirs in the transaction that commits them (B22f), before its audit row, so neither is seen
+before its change commits:
 
 - **OUTBID** (`outbid_pass`, the `inbox_outbid` job, every 5 s; plan D2, D7). For each LIVE or PAUSED drop
   whose `last_seq` is past its `inbox_outbid_progress` row: in one transaction, the progress row `FOR UPDATE
@@ -20,6 +22,15 @@ request that caused them (rule 6's spirit: commit first, notify second):
   mark: `{startAt}` to each ACTIVE registrant `nudge_recipients` keeps, whatever their SMS and push switches
   (the in-app channel; plan D4). Written once: a break taken after it leaves the row (no send-time check, as
   for any inbox row).
+- **CLAIM_UPDATE** (`claim_update_row`, B22f): `{status}`, the new `Claim.status`, to the winner, one per
+  change of the status after the award (`claims.service._follow`, under the claim's locks), whoever made it.
+  Its reference is a fresh id per change (a claim can go back to a status it had); a replayed request never
+  re-runs the change (its Idempotency-Key), nor a second run of the 14-day job (the status is checked again
+  under the locks).
+- **DEMO_CREDIT** (`demo_credit_row`, B22f): `{amountSantim}`, the booked credit's amount, `drop_id` NULL, in
+  the credit's transaction (sign-up's, an admin's). Its reference is the credit's: once per credit. The dev
+  seed tools' `TEST_CREDIT`s (`tools/seed.py`, `tools/seed_drop.py`) write none.
+- Neither is a nudge: written whatever a break, an exclusion or a switch says (as PRIZE_WAITING).
 - **The 90 days** (`purge`, hourly; plan D6): reads hide older rows at once, the job deletes them (0019's
   guard allows nothing younger).
 
@@ -42,11 +53,12 @@ from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.core.claims import ROW_STATUSES
 from app.core.clock import from_ms, to_ms
 from app.core.fees import next_fee
 from app.core.hashchain import iso_ms
 from app.core.inbox import PAGE_SIZE, RETENTION_MS, outbids
-from app.core.money import Santim
+from app.core.money import Santim, require_int
 from app.modules.drops.interface import notice_info
 from app.modules.limits.interface import restricted_user_ids
 from app.modules.notifications import inbox_repo as repo
@@ -207,6 +219,31 @@ async def cancel_rows(conn: AsyncConnection, drop_id: uuid.UUID, refunds: Mappin
         for u, amount in refunds.items()
     ]
     return await repo.insert(conn, rows)
+
+
+async def claim_update_row(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, status: str) -> int:
+    """A prize claim's status changed (B22f): CLAIM_UPDATE `{status}` to its winner, in the change's
+    transaction. `params` is this literal only, one of the claim row's statuses (never UNCLAIMED: the award is
+    PRIZE_WAITING), never a field of the claim row (its name, phone, slot or proof: rule 11). A fresh
+    reference per change: the change itself happens once (its key, its locks)."""
+    if status not in ROW_STATUSES:
+        raise ValueError("not a claim status a change can reach")
+    row = repo.NewNotice(uuid7(), user_id, drop_id, "CLAIM_UPDATE", uuid7(), {"status": status})
+    return await repo.insert(conn, [row])
+
+
+async def demo_credit_row(
+    conn: AsyncConnection, user_id: uuid.UUID, *, amount_santim: Santim, ref_id: uuid.UUID
+) -> int:
+    """Demo money was booked (B22f): DEMO_CREDIT `{amountSantim}`, no drop, in the credit's transaction.
+    `ref_id` is the credit's (the ledger entry's `ref_id`): one row per credit. The amount is the booked
+    credit's, an integer above 0 (rule 1: a float, a bool or a debit is a programming error, and the credit's
+    transaction rolls back with it)."""
+    amount = require_int(amount_santim, "amount_santim")
+    if amount <= 0:
+        raise ValueError("a demo credit's amount is above 0")
+    params = {"amountSantim": amount}
+    return await repo.insert(conn, [repo.NewNotice(uuid7(), user_id, None, "DEMO_CREDIT", ref_id, params)])
 
 
 @dataclass(frozen=True, slots=True)

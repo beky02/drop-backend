@@ -1,7 +1,7 @@
 # modules/notifications
 
 SMS and push notices (PRD §5.4, TDD §2.4). Owns `notifications`, `notice_fanouts`, `notification_cursor`
-(0011), and the inbox's `inbox_notifications` and `inbox_outbid_progress` (0019). **Task:** B10, B22a, B22c · **Status:** done. Import `app.modules.notifications.interface` only. Rules are pure in
+(0011), and the inbox's `inbox_notifications` and `inbox_outbid_progress` (0019). **Task:** B10, B22a, B22c, B22f · **Status:** done. Import `app.modules.notifications.interface` only. Rules are pure in
 `app/core/notices.py` (windows, channels, quiet hours, copy).
 
 Two worker jobs, every 5 s: `notifications_tick` (steps 1 and 2, `fan_out`) and `send_notifications` (step 3,
@@ -62,8 +62,9 @@ step copes (below). `tick` runs all three in order, for tests and tools.
 
 ## The inbox (B22a, migration 0019; contract `Notification`)
 
-The IN_APP channel: `inbox_notifications`, one row per (user, type, reference), written by the worker only, from
-committed rows (`inbox.py`, `inbox_repo.py`; plan `docs/tasks/B22a/plan.md`).
+The IN_APP channel: `inbox_notifications`, one row per (user, type, reference) (`inbox.py`, `inbox_repo.py`;
+plan `docs/tasks/B22a/plan.md`). The drop notices are written by the worker from committed rows; CLAIM_UPDATE and
+DEMO_CREDIT (B22f) in the transaction of the change or credit that causes them, before its audit row.
 
 - **OUTBID** (`outbid_pass`, the `inbox_outbid` job every 5 s). Not from the outbox: no outbox event names the
   outbid user (the `bid` event is public, the previous leader's `you` is best effort). For each LIVE or PAUSED
@@ -81,6 +82,17 @@ committed rows (`inbox.py`, `inbox_repo.py`; plan `docs/tasks/B22a/plan.md`).
   registrant), in the `drop.closed` event's transaction after its `RESULT` mark; nothing for NO_WINNER.
   **DROP_CANCELLED** `{amountSantim}` (each REFUNDED registrant's refund, `DropResult.refundedSantim`'s sum, 0
   included; request 023) in the `drop.cancelled` event's. Once per drop, retried with the event.
+- **CLAIM_UPDATE** `{status}` (B22f, `claim_update_row`): the new `Claim.status` (never UNCLAIMED), to the
+  winner, one per change of the status, from `claims.service._follow` in the change's transaction, under the
+  claim's locks (an awarded drop: no bid waits). The status is checked against the claim row's statuses, and
+  `params` is that literal only. Reference: a fresh UUIDv7 per change (a claim can go back to a status it had);
+  idempotent through the change itself (its Idempotency-Key, the forfeit job's re-check under the locks).
+- **DEMO_CREDIT** `{amountSantim}` (B22f, `demo_credit_row`): the booked `TEST_CREDIT`'s amount, `drop_id` NULL,
+  written by the credit's caller in its transaction (sign-up's `_create`, the admin's test credit), before the
+  audit row; reference: the credit's ledger `ref_id` (the user at sign-up, the fresh id of an admin credit), so
+  once per such credit. Not from `wallet.demo_credit` (notifications imports wallet: no cycle). The dev seed
+  tools book `TEST_CREDIT` through `wallet.credit` and write none (no backfill either: plan D7).
+- CLAIM_UPDATE and DEMO_CREDIT aren't nudges: a break, an exclusion or a switch doesn't stop them.
 - **No foreign keys:** an FK check would take a key-share lock on a running drop's row, which a bid's `FOR UPDATE`
   waits on. **No PII:** `params` hold only the contract's keys (a CHECK), never a phone number or a mask.
 - **Reads** (`page`, `unread_count`, `mark_read`) serve `GET /me/notifications`, `POST /me/notifications/read` and
@@ -95,9 +107,14 @@ committed rows (`inbox.py`, `inbox_repo.py`; plan `docs/tasks/B22a/plan.md`).
   moved forward after the client fetched it is marked too (the contract allows it; `{all, upTo}` keeps rows
   dated after `upTo`). The result and cancel rows are written last in their event's transaction, so their
   `createdAt` is milliseconds before they commit and `{all, upTo}` can't mark one the client couldn't see.
+  CLAIM_UPDATE and DEMO_CREDIT come before their transaction's audit row (the audit lock is the last lock a
+  transaction takes); a claim's row also comes before its G7 notice, reload and key store. So the window is those
+  steps and the audit lock's wait (plan §3.1: accepted, and said in the contract's read description).
 - **The clock:** times are the database's. If it steps back, an OUTBID of a row dated after it fails its pass
   (the guard: `createdAt` never goes back) until the clock passes that time, and marks skip such a row; both
-  heal themselves.
+  heal themselves. Since B22f the insert guard (`createdAt` between the transaction's start and the clock) also
+  runs in a claim change, a sign-up and an admin credit: a step back of 1 ms or more inside one of those
+  transactions fails it (500, all rolled back), and a retry passes.
 - **90 days:** reads hide older rows at once; `purge_inbox` (hourly) deletes them in batches of 1000, and the
   progress rows of drops that ended 90 days ago. 0019's guard allows nothing younger to be deleted, a row to
   change only by a read mark or an OUTBID moving forward, and its times only from the database clock.
