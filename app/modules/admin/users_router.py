@@ -14,13 +14,14 @@ account by its number → its balance → the audit row last (the global audit l
 **Test credit.** Refused where demo money isn't allowed (`Settings.demo_money`, production) with 409
 `FLAG_OFF` before any transaction; a database that refuses it anyway answers the same (`wallet.demo_credit`).
 Then, in one transaction (lock order: the admin's key → the wallet → `ledger_entries` (its foreign-key KEY
-SHARE on the `users` row) → `admin_idempotency_keys` → the audit row): the admin-scope Idempotency-Key
-(`lock_key_nowait`: 503 at once while a same-key request runs, B21e; `replay`), the account (404),
-`wallet.demo_credit` under a fresh server-made ledger key (`test-credit:<ref>`: the client's key never reaches
-the ledger; the key store makes it once per key), the stored answer, and the audit row last
-(`user.test_credited`). Over the cap: 409 `BALANCE_CAP`, nothing written or stored, so a retry is evaluated
-afresh. The wallet waits as `lock_timeout` allows (then 503 + `Retry-After`); a bid on that wallet meanwhile
-answers 503 at once (its `NOWAIT`), briefly.
+SHARE on the `users` row) → `admin_idempotency_keys` → `inbox_notifications` → the audit row): the admin-scope
+Idempotency-Key (`lock_key_nowait`: 503 at once while a same-key request runs, B21e; `replay`), the account
+(404), `wallet.demo_credit` under a fresh server-made ledger key (`test-credit:<ref>`: the client's key never
+reaches the ledger; the key store makes it once per key), the stored answer, the player's inbox row (B22f:
+DEMO_CREDIT `{amountSantim}`, the credit's ref) and the audit row last (`user.test_credited`). Over the cap:
+409 `BALANCE_CAP`, nothing written or stored, so a retry is evaluated afresh. The wallet waits as
+`lock_timeout` allows (then 503 + `Retry-After`); a bid on that wallet meanwhile answers 503 at once (its
+`NOWAIT`), briefly.
 
 **Session revoke** (B16d): roles SUPPORT and OPS (`SupportDesk`), one admin, an admin-scope Idempotency-Key.
 One transaction, lock order: the admin's key → the `users` row **`FOR NO KEY UPDATE`**, never `FOR UPDATE`
@@ -54,6 +55,7 @@ from app.modules.admin.schemas import (
 from app.modules.admin.support_router import SupportDesk
 from app.modules.audit.interface import write as audit_write
 from app.modules.auth.interface import AdminPrincipal, AdminRole, require_admin_roles, revoke_user_sessions
+from app.modules.notifications.interface import demo_credit_row
 from app.modules.users.interface import auth_state, lock_account, lookup_by_msisdn
 from app.modules.wallet.interface import demo_credit, get_balance
 from app.shared.config import Settings, settings_of
@@ -142,6 +144,8 @@ async def credit_demo_money(
             entry_id=entry.id, balance_after_santim=int(entry.balance_after_santim)
         ).model_dump(mode="json", by_alias=True)
         await store(conn, admin.admin_id, key, req_hash, 200, out, scope="admin")
+        # B22f: the player's inbox row, the credit's ref (a replayed key never gets here)
+        await demo_credit_row(conn, user_id, amount_santim=entry.amount_santim, ref_id=entry.ref_id)
         await audit_write(  # last: the global audit lock
             conn,
             actor_type="ADMIN",
