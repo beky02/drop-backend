@@ -76,6 +76,9 @@ _UNREACHABLE: Final = text(
 # The 90-day purge (plan D3). SKIP LOCKED: two runs split the rows. Only ended claims (finished_at) qualify,
 # and 0011's guard checks the 90 days again on the DB clock. A typed name goes with the phone (B23d; 0017's
 # CHECK refuses a purge that keeps it); a KYC name stays.
+# B23c (security review M1): every ID-check photo recorded, so a public photo never names one (a DELIVERED
+# with `publicPhotoUrl` only: one row per delivered claim, a scan, fine at launch size)
+_PROOF_PHOTOS: Final = text("SELECT proof->>'photoUrl' AS url FROM prize_claims WHERE proof ? 'photoUrl'")
 _PURGE_DUE: Final = text(
     "SELECT drop_id FROM prize_claims WHERE contact_phone IS NOT NULL AND finished_at <= :cutoff "
     "ORDER BY finished_at LIMIT :limit FOR UPDATE SKIP LOCKED"
@@ -178,6 +181,10 @@ async def open_claims(conn: AsyncConnection) -> list[Row[Any]]:
 
 async def unreachable_drop_ids(conn: AsyncConnection, *, limit: int) -> list[uuid.UUID]:
     return [r.drop_id for r in await conn.execute(_UNREACHABLE, {"limit": limit})]
+
+
+async def proof_photo_urls(conn: AsyncConnection) -> list[str]:
+    return [str(r.url) for r in await conn.execute(_PROOF_PHOTOS)]
 
 
 async def lock_purge_due(conn: AsyncConnection, cutoff: datetime, limit: int) -> list[uuid.UUID]:

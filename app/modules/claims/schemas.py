@@ -10,6 +10,12 @@ the validation message never repeats it (nor does the 422 body: `errors.py` neve
 Free text that is stored for good (an attempt's `note` in the insert-only attempts, a forfeit `reason` in the
 hash-chained audit log) may hold no phone number or other personal data. The agreed `place` is an address: it
 is stored on the claim only and deleted with the contact phone after 90 days.
+
+B23c (contract 0.13.30): `PhotoConsentIn` is the winner's `{show}`; `ClaimPatchIn.public_photo_url` is the
+call desk's publishable delivery photo, only with DELIVERED and never this request's proof photo (here), only
+a plain path on DROP's media host (`app.shared.photo_urls.public_photo_problem`, which needs the settings: the
+router calls it before any transaction, as part of the body's rules), and never any claim's stored proof
+photo (the service, under the claim flow's locks).
 """
 
 from __future__ import annotations
@@ -23,8 +29,9 @@ from pydantic import Field, field_validator, model_validator
 
 from app.core.text_rules import CLAIM_NAME_RULE
 from app.modules.claims.service import AdminUpdate
+from app.shared.photo_urls import PHOTO_URL_MAX, same_photo
 from app.shared.redaction import public_text_problem
-from app.shared.schemas import ApiDateTime, ApiInput
+from app.shared.schemas import AckTrue, ApiDateTime, ApiInput
 
 # ASCII digits only: Python's `\d` would also take Arabic-Indic or full-width digits, which the DB CHECK
 # refuses (a 500 instead of the contract's 422: B10 security review M2)
@@ -112,13 +119,21 @@ class SlotIn(ApiInput):
 
 class ProofIn(ApiInput):
     photo_url: str = Field(max_length=500, pattern=r"^https://[^\s]+$")
-    id_checked: bool
+    id_checked: AckTrue  # B23c (B22g security NIT 7): the contract's `{type: boolean, const: true}`
+
+
+class PhotoConsentIn(ApiInput):
+    """B23c: `PUT /awards/{dropId}/photo-consent`. Exact: `show` a JSON boolean (strict), nothing else."""
+
+    show: bool
 
 
 class ClaimPatchIn(ApiInput):
     status: Literal["DELIVERY_AGREED", "OUT_FOR_DELIVERY", "DELIVERED", "FORFEITED"]
     agreed_slot: SlotIn | None = None
     proof: ProofIn | None = None
+    # B23c: only with DELIVERED (beside `proof`), never the proof's URL; the host is `public_photo_problem`'s
+    public_photo_url: str | None = Field(default=None, max_length=PHOTO_URL_MAX, pattern=r"^https://[^\s]+$")
     reason: str | None = Field(default=None, min_length=5, max_length=500)
 
     @field_validator("reason")
@@ -129,7 +144,7 @@ class ClaimPatchIn(ApiInput):
     @model_validator(mode="after")
     def _fields_for_the_status(self) -> Self:
         sent = self.model_fields_set
-        for name in ("agreed_slot", "proof", "reason"):
+        for name in ("agreed_slot", "proof", "reason", "public_photo_url"):
             if name in sent and getattr(self, name) is None:
                 raise ValueError(f"{name} can't be null")
         needed = {"DELIVERY_AGREED": "agreed_slot", "DELIVERED": "proof", "FORFEITED": "reason"}.get(
@@ -144,7 +159,22 @@ class ClaimPatchIn(ApiInput):
             raise ValueError(
                 "a prize is delivered only after the recipient's ID was checked (idChecked: true)"
             )
+        if self.public_photo_url is not None:
+            if self.status != "DELIVERED":
+                raise ValueError("publicPhotoUrl is only allowed with DELIVERED")
+            if self.proof is not None and same_photo(self.public_photo_url, self.proof.photo_url):
+                raise ValueError(
+                    "publicPhotoUrl must not be the proof's photo (the ID check is never published)"
+                )
         return self
+
+    def hashed(self) -> dict[str, object]:
+        """What the Idempotency-Key's request hash covers: every field as before B23c (nulls included), and
+        `publicPhotoUrl` only when sent, so a key stored before 0.13.30 hashes its request as it did."""
+        body = self.model_dump(mode="json", by_alias=True)
+        if self.public_photo_url is None:
+            body.pop("publicPhotoUrl")
+        return body
 
     def command(self) -> AdminUpdate:
         slot, proof = self.agreed_slot, self.proof
@@ -153,5 +183,6 @@ class ClaimPatchIn(ApiInput):
             slot_at=None if slot is None else slot.at,
             place=None if slot is None else slot.place,
             photo_url=None if proof is None else proof.photo_url,
+            public_photo_url=self.public_photo_url,
             reason=self.reason,
         )

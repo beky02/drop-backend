@@ -363,7 +363,9 @@ def _winner_item(row: Any, mask: str | None) -> dict[str, Any]:
         "winnerBidsUsed": int(row.bids_used),
         "winnerSpentSantim": gross_spend(row.entry_fee_santim, row.spent_santim),  # as `DropResult`'s
         "closedAt": iso_ms(row.closed_at),
-        "deliveryPhotoUrl": None,  # B23c: the publishable photo, only while the winner consents
+        "deliveryPhotoUrl": None,  # B23f: the publishable photo, only while the winner consents
+        # request 022, the owner's B (B23c): handed over or not, nothing else (no "booked", no date or place)
+        "deliveryStatus": "DELIVERED" if row.status == "FULFILLED" else None,
     }
 
 
@@ -377,7 +379,7 @@ async def winners(
     """`GET /winners`' page: `Winner` items newest `closedAt` first and the next cursor (null on the last
     page). The figures are the result's (B19b: the registration's gross spend, before any refund); the mask
     is read now through `public_identities` (the winner's current opt-in, rule 11); never a photo yet
-    (B23c)."""
+    (B23f); `deliveryStatus` from the drop's status (B23c, request 022)."""
     if not 1 <= limit <= WINNERS_PAGE:
         raise ValueError("1 <= limit <= 20")
     await repo.limit_statements(conn, WINNERS_STATEMENT_TIMEOUT_MS)

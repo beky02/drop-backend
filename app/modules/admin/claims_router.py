@@ -5,7 +5,8 @@ Roles (criterion 4: contact phones are for OPS and SUPPORT only): the queue and 
 `PATCH` OPS only. Every other role → 403. Writes: Idempotency-Key in the admin scope (`lock_key_nowait`: 503
 at once while a same-key request runs, B21e; replay, store), the claim flow's locks (drop → award → claim),
 and the audit row last. The stored response leaves the name, the phone and the place out; a replay reads them
-now (B10 security review H1).
+now (B10 security review H1). B23c: `publicPhotoUrl` (with DELIVERED) must be a path on DROP's media host
+(`MEDIA_HOST`), checked with the body's rules, before any transaction (422, nothing stored).
 """
 
 from __future__ import annotations
@@ -34,9 +35,11 @@ from app.modules.claims.interface import (
 )
 from app.shared.config import settings_of
 from app.shared.db import db_now_ms, engine_of, snapshot, tx
+from app.shared.errors import ErrorCode, ProblemError
 from app.shared.idempotency import IdempotencyKey, lock_key_nowait, replay, request_hash, store
 from app.shared.json_body import JsonRoute
 from app.shared.logging import get_logger
+from app.shared.photo_urls import public_photo_problem
 from app.shared.schemas import DropIdPath
 
 log = get_logger("admin.claims")
@@ -81,7 +84,12 @@ async def post_attempt(
 async def patch_claim(
     request: Request, drop_id: DropIdPath, body: ClaimPatchIn, key: IdempotencyKey, admin: OpsOnly
 ) -> JSONResponse:
-    req_hash = request_hash("PATCH", f"/admin/claims/{drop_id}", body.model_dump(mode="json", by_alias=True))
+    if body.public_photo_url is not None:  # B23c: the body's last rule, which needs the settings
+        problem = public_photo_problem(body.public_photo_url, settings_of(request).media_host)
+        if problem is not None:
+            error = {"loc": ["body", "publicPhotoUrl"], "msg": problem, "type": "value_error"}
+            raise ProblemError(ErrorCode.VALIDATION, 422, "Request validation failed", errors=[error])
+    req_hash = request_hash("PATCH", f"/admin/claims/{drop_id}", body.hashed())
     async with tx(engine_of(request)) as conn:
         await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")

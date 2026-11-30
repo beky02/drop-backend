@@ -186,12 +186,13 @@ ITEMS: Final[dict[str, list[Check]]] = {
             "winnerPhoneMask",
         )
     ],
-    "C32": [  # built by B23a (0.13.10); the photo is B23c's
+    "C32": [  # built by B23a (0.13.10); the photo is B23f's (B23c's split, 0.13.30)
         _here(_op("/winners", "get")),
         _here((*S, "Winner")),
-        _pending(_prop("Winner", "deliveryPhotoUrl"), "B23c"),
+        _pending(_prop("Winner", "deliveryPhotoUrl"), "B23f"),
+        _here(_prop("Winner", "deliveryStatus")),  # request 022, the owner's B (B23c, 0.13.30)
     ],
-    "C33": [  # built by B23d (0.13.16): the typed name; the photo consent is B23c's
+    "C33": [  # built by B23d (0.13.16): the typed name; the photo consent by B23c (0.13.30)
         _here(_op(CLAIM, "post")),
         _here(
             _op(
@@ -207,11 +208,11 @@ ITEMS: Final[dict[str, list[Check]]] = {
         ),
         *_codes(None, "NAME_REQUIRED", "NAME_LOCKED"),
         *[_here(_prop("Claim", f)) for f in ("nameEditable", "detailsEditable", "confirmedAt")],
-        _new(_prop("Claim", "showDeliveryPhoto"), "B23c"),
+        _here(_prop("Claim", "showDeliveryPhoto")),
     ],
-    "C34": [_new(_op("/awards/{dropId}/photo-consent", "put"), "B23c")],
+    "C34": [_here(_op("/awards/{dropId}/photo-consent", "put"))],  # built by B23c (0.13.30)
     "C35": [
-        _new(
+        _here(
             _op(
                 "/admin/claims/{dropId}",
                 "patch",
@@ -221,8 +222,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
                 "schema",
                 "properties",
                 "publicPhotoUrl",
-            ),
-            "B23c",
+            )
         )
     ],
     "C36": [  # built by B23e (0.13.14): the share page, and the share url's https pattern
@@ -602,7 +602,7 @@ def test_every_keyed_route_documents_its_in_progress_503(contract_full: Doc) -> 
     assert key_busy == keyed - set(OWN_IN_PROGRESS_RULE)
     assert (
         len(key_busy) == 17
-    )  # the 15 served by B21e's helper, the postpone (B25) and the photo consent (B23c)
+    )  # the 16 served by B21e's helper (the photo consent since B23c, 0.13.30) and the postpone (B25)
     described = _find(contract_full, ("components", "responses", "KeyBusy"))
     assert "Idempotency-Key is still in progress" in described["description"]
     assert "Retry-After" in described["headers"]
@@ -641,11 +641,27 @@ def test_no_b23e_mark_left(contract_full: Doc) -> None:
 
 def test_no_b23d_mark_left(contract_full: Doc) -> None:
     """B23d (0.13.16) builds the typed claim name: no mark names B23d, and `Claim`'s three fields are required
-    (every `Claim` field but B23c's `showDeliveryPhoto`)."""
+    (B23c, 0.13.30: every `Claim` field, `showDeliveryPhoto` too)."""
     assert "B23d" not in {mark.task for mark in all_marks()}
     claim = _find(contract_full, (*S, "Claim"))
-    assert set(claim["properties"]) - set(claim["required"]) == {"showDeliveryPhoto"}
+    assert set(claim["properties"]) == set(claim["required"])
     assert claim["additionalProperties"] is False
+
+
+def test_no_b23c_mark_left(contract_full: Doc) -> None:
+    """B23c (0.13.30) builds the photo consent and the admin's `publicPhotoUrl`; the photo itself is B23f's
+    (the split): no mark names B23c, `Winner.deliveryPhotoUrl` is pending B23f, and `Winner.deliveryStatus`
+    (request 022, the owner's B) is `DELIVERED` or null, required."""
+    assert "B23c" not in {mark.task for mark in all_marks()}
+    assert {m.label for m in all_marks() if m.task == "B23f"} == {"Winner.deliveryPhotoUrl"}
+    winner = _find(contract_full, (*S, "Winner"))
+    assert set(winner["properties"]) == set(winner["required"])
+    assert winner["properties"]["deliveryStatus"]["enum"] == ["DELIVERED", None]
+    body = _find(
+        contract_full,
+        _op("/admin/claims/{dropId}", "patch", "requestBody", "content", "application/json", "schema"),
+    )
+    assert "publicPhotoUrl" not in body["required"]
 
 
 def test_no_b22_mark_left(contract_full: Doc) -> None:

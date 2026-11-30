@@ -33,10 +33,13 @@ _ALL_BIDS: Final = text(
 )
 # The award, its bid and the winner's registration (B19b: `winningBid`, `winnerBidsUsed`,
 # `winnerSpentSantim`). Every winner has a registration (a bid needs one); the LEFT JOIN keeps `winnerHandle`
-# even on a broken row.
+# even on a broken row. The bid is the winner's own, in this drop (B23c, B23a security NIT 3, as `/winners`'
+# join): a winning bid of another user or drop (only with the guards off; `award_winner_wrong` reports it)
+# reads as no award, never another bidder's handle beside the winner's figures.
 _AWARD: Final = text(
     "SELECT a.winner_user_id, b.handle, b.seq, b.accepted_at, "
     "r.bids_used, r.entry_fee_santim, r.spent_santim FROM awards a JOIN bids b ON b.id = a.winning_bid_id "
+    "AND b.drop_id = a.drop_id AND b.user_id = a.winner_user_id "
     "LEFT JOIN registrations r ON r.drop_id = a.drop_id AND r.user_id = a.winner_user_id "
     "WHERE a.drop_id = :d"
 )
@@ -53,8 +56,9 @@ _REGISTRATION: Final = text(
 )
 _MY_BIDS: Final = text("SELECT id FROM bids WHERE drop_id = :d AND user_id = :u")
 
-# B23a: `GET /winners`. Drops won (O23: forfeited ones too), with their product, the award, its bid (the
-# handle hashed with it) and the winner's registration (the result's figures, B19b); newest `closed_at`
+# B23a: `GET /winners`. Drops won (O23: forfeited ones too; B23c: the drop's status for 022's
+# `deliveryStatus`), with their product, the award (never `public_photo_url`), its bid (the handle hashed with
+# it) and the winner's registration (the result's figures, B19b); newest `closed_at`
 # first, ties by id. The inner join leaves out a broken award without a registration (the invariants report
 # it). `q` reads only the product's name and the drop's code, never a `users` column (O23: no search by
 # phone). Four fixed statements (with or without the cursor, with or without `q`), as `drops/repo.py`'s
@@ -65,9 +69,10 @@ _MY_BIDS: Final = text("SELECT id FROM bids WHERE drop_id = :d AND user_id = :u"
 # snapshot's transaction, so the pooled connection keeps its own setting.
 _STATEMENT_TIMEOUT: Final = text("SELECT set_config('statement_timeout', :ms, true)")
 _WINNERS_HEAD: Final = (
-    "SELECT d.id, d.code, d.closed_at, p.name, p.images[1] AS image, p.image_small, p.image_medium, "
-    "p.reference_price_santim, p.category, a.winner_user_id, b.handle, r.bids_used, r.entry_fee_santim, "
-    "r.spent_santim FROM drops d JOIN products p ON p.id = d.product_id JOIN awards a ON a.drop_id = d.id "
+    "SELECT d.id, d.code, d.status, d.closed_at, p.name, p.images[1] AS image, p.image_small, "
+    "p.image_medium, p.reference_price_santim, p.category, a.winner_user_id, b.handle, r.bids_used, "
+    "r.entry_fee_santim, r.spent_santim FROM drops d JOIN products p ON p.id = d.product_id "
+    "JOIN awards a ON a.drop_id = d.id "
     "JOIN bids b ON b.id = a.winning_bid_id AND b.drop_id = a.drop_id AND b.user_id = a.winner_user_id "
     "JOIN registrations r ON r.drop_id = a.drop_id AND r.user_id = a.winner_user_id "
     "WHERE d.status IN ('AWARDED', 'FULFILLED', 'FORFEITED') AND cardinality(p.images) > 0 "

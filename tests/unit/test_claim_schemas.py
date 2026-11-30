@@ -1,6 +1,7 @@
 """B23d: `POST /awards/{dropId}/claim`'s body (`ClaimIn`): the typed recipient name follows `CLAIM_NAME_RULE`
 (the rule `GET /config` serves), explicit null is refused, the request hash covers only what was sent, and the
-model never prints the phone or the name (rule 11)."""
+model never prints the phone or the name (rule 11). B23c: the photo consent's body (`PhotoConsentIn`) and the
+call desk's `publicPhotoUrl` (only with DELIVERED, never the proof's, a path on DROP's media host)."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.text_rules import CLAIM_NAME_RULE
-from app.modules.claims.schemas import ClaimIn
+from app.modules.claims.schemas import ClaimIn, ClaimPatchIn, PhotoConsentIn
 
 PHONE = "+251911223344"
 
@@ -80,3 +81,74 @@ def test_a_name_that_looks_like_a_host_is_allowed() -> None:
     winner and the call desk see the name; a server-only refusal is a follow-up (the report's §7)."""
     body = ClaimIn.model_validate({"contactPhone": PHONE, "recipientName": "www.example.com"})
     assert body.recipient_name == "www.example.com"
+
+
+# ---------------------------------------------------------------- B23c: the photo consent, `publicPhotoUrl`
+MEDIA = "media.drop.et"
+PROOF = {"photoUrl": "https://media.drop.et/proof/0190c5a0.jpg", "idChecked": True}
+PUBLIC = "https://media.drop.et/public/0190c5a0.jpg"
+
+
+@pytest.mark.parametrize("show", [True, False])
+def test_photo_consent_body_takes_a_boolean(show: bool) -> None:
+    assert PhotoConsentIn.model_validate({"show": show}).show is show
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"show": None}, {"show": 1}, {"show": "true"}, {"show": True, "other": 1}, {"Show": True}],
+)
+def test_photo_consent_body_is_exact(body: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        PhotoConsentIn.model_validate(body)
+
+
+def test_public_photo_comes_with_delivered() -> None:
+    body = ClaimPatchIn.model_validate({"status": "DELIVERED", "proof": PROOF, "publicPhotoUrl": PUBLIC})
+    assert body.command().public_photo_url == PUBLIC
+    assert body.hashed()["publicPhotoUrl"] == PUBLIC
+
+
+def test_public_photo_is_optional_and_left_out_of_the_hash_when_not_sent() -> None:
+    """A key stored before 0.13.30 hashes its request as it did (every field, nulls included, no new one)."""
+    body = ClaimPatchIn.model_validate({"status": "DELIVERED", "proof": PROOF})
+    assert body.command().public_photo_url is None
+    assert body.hashed() == {
+        "status": "DELIVERED",
+        "agreedSlot": None,
+        "proof": PROOF,
+        "reason": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"status": "OUT_FOR_DELIVERY", "publicPhotoUrl": PUBLIC},
+        {"status": "FORFEITED", "reason": "never answered", "publicPhotoUrl": PUBLIC},
+        {"status": "DELIVERED", "proof": PROOF, "publicPhotoUrl": None},
+        {"status": "DELIVERED", "proof": PROOF, "publicPhotoUrl": "http://media.drop.et/p.jpg"},
+        {"status": "DELIVERED", "proof": PROOF, "publicPhotoUrl": "https://media.drop.et/a b.jpg"},
+        {"status": "DELIVERED", "proof": PROOF, "publicPhotoUrl": "https://media.drop.et/" + "a" * 480},
+        {"status": "DELIVERED", "proof": PROOF, "publicPhotoUrl": PROOF["photoUrl"]},  # the ID check's photo
+        {"status": "DELIVERED", "proof": PROOF, "publicPhotoUrl": "https://MEDIA.drop.et/proof/0190c5a0.jpg"},
+        {
+            "status": "DELIVERED",
+            "proof": PROOF,
+            "publicPhotoUrl": "https://media.drop.et:443/proof/0190c5a0.jpg",
+        },
+        {
+            "status": "DELIVERED",
+            "proof": PROOF,
+            "publicPhotoUrl": "https://media.drop.et/proof/0190c5a0%2Ejpg",
+        },
+        {
+            "status": "DELIVERED",
+            "proof": PROOF,
+            "publicPhotoUrl": "https://media.drop.et/proof/0190c5a0.jpg#x",
+        },
+    ],
+)
+def test_public_photo_rules_in_the_body(body: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        ClaimPatchIn.model_validate(body)

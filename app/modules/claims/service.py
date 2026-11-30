@@ -16,6 +16,10 @@
 - **The recipient's name** (O16, B23d): an account with a KYC name claims with it, locked (`NAME_LOCKED` if
   one is sent); an account without one (made by phone) types it at its first claim (`NAME_REQUIRED` without
   one) and may change it while `nameEditable`. A typed name is deleted with the phone by the 90-day purge.
+- **The delivery photo** (O24, B23c): the winner's consent (`set_photo_consent`, any time, either way) and the
+  call desk's publishable photo (`publicPhotoUrl`, with DELIVERED only) live on the award (0022), written
+  through `modules/awards`; neither changes `Claim.status`, so neither passes `_follow` or writes a
+  CLAIM_UPDATE. Nothing is published here (B23f).
 """
 
 from __future__ import annotations
@@ -61,7 +65,11 @@ from app.modules.awards.interface import (
     get_award,
     lock_award,
     set_fulfilment,
+    set_public_photo,
     unclaimed_past_deadline,
+)
+from app.modules.awards.interface import (
+    set_photo_consent as set_award_photo_consent,
 )
 from app.modules.claims import repo
 from app.modules.drops.interface import AwardedDrop, lock_awarded, mark_claim_ended, product_names
@@ -73,6 +81,7 @@ from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, LOCK_TIMEOUT_SQLSTATE, db_n
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
 from app.shared.logging import get_logger
+from app.shared.photo_urls import same_photo
 
 log = get_logger("claims")
 
@@ -98,6 +107,7 @@ class ClaimView:
     name_editable: bool
     details_editable: bool
     confirmed_at: datetime | None
+    show_delivery_photo: bool  # B23c: the award's (the winner's photo consent)
     contact_phone: str | None
     attempts: int
     last_attempt_at: datetime | None
@@ -122,6 +132,7 @@ def claim_json(view: ClaimView, support_number: str) -> dict[str, Any]:
         "nameEditable": view.name_editable,
         "detailsEditable": view.details_editable,
         "confirmedAt": None if view.confirmed_at is None else iso_ms(view.confirmed_at),
+        "showDeliveryPhoto": view.show_delivery_photo,
         "contactPhone": view.contact_phone,
         "attempts": view.attempts,
         "lastAttemptAt": None if view.last_attempt_at is None else iso_ms(view.last_attempt_at),
@@ -145,11 +156,13 @@ def stored_json(body: dict[str, Any]) -> dict[str, Any]:
 def with_personal(stored: Any, view: ClaimView) -> dict[str, Any]:
     """A replayed `Claim`: the stored body, with the personal fields read now. A body stored before B23d has
     none of `Claim`'s three later fields: they are filled from the claim as it is now (contract-keeper
-    MINOR 2), so a replay is always a whole `Claim`."""
+    MINOR 2), so a replay is always a whole `Claim`. `showDeliveryPhoto` is always read now (B23c security
+    review M4): a retried withdrawal never says "hidden" while a later request showed it."""
     body = dict(stored) if isinstance(stored, dict) else json.loads(stored)
     body.setdefault("nameEditable", view.name_editable)
     body.setdefault("detailsEditable", view.details_editable)
     body.setdefault("confirmedAt", None if view.confirmed_at is None else iso_ms(view.confirmed_at))
+    body["showDeliveryPhoto"] = view.show_delivery_photo
     body["recipientName"], body["contactPhone"] = view.recipient_name, view.contact_phone
     if isinstance(body.get("agreedSlot"), dict):
         place = None if view.agreed_slot is None else view.agreed_slot.get("place")
@@ -276,6 +289,7 @@ async def _view(conn: AsyncConnection, award: AwardState, claim: Any, now: datet
         name_editable=name_editable(status, typed=typed, **window),
         details_editable=details_editable(status, **window),
         confirmed_at=confirmed,
+        show_delivery_photo=award.show_delivery_photo,
         contact_phone=phone,
         attempts=count,
         last_attempt_at=last,
@@ -470,6 +484,24 @@ async def request_callback(conn: AsyncConnection, user_id: uuid.UUID, drop_id: u
     return Change(await _reload(conn, locked, now), audit)
 
 
+async def set_photo_consent(
+    conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID, show: bool
+) -> Change:
+    """`PUT /awards/{dropId}/photo-consent` (O24, B23c): the winner shows or hides the delivery photo on
+    `GET /winners`, at any time (UNCLAIMED, past the deadline, forfeited: a forfeited win never has a photo).
+    The claim flow's locks (drop → award → claim), then the award's column; no status change, so no
+    CLAIM_UPDATE. The value it already has changes nothing and writes no audit row; a change writes
+    `claim.photo_consent` `{show}`."""
+    locked = await _lock(conn, drop_id)
+    if locked is None or locked.award.winner_user_id != user_id:  # pragma: no cover - checked unlocked first
+        raise _forbidden()
+    now = await _claim_now(conn, locked)
+    if show == locked.award.show_delivery_photo:
+        return Change(await _reload(conn, locked, now), None)
+    await set_award_photo_consent(conn, locked.award, show)
+    return Change(await _reload(conn, locked, now), AuditEntry("claim.photo_consent", {"show": show}))
+
+
 # ---------------------------------------------------------------- the call desk
 def _no_award() -> ProblemError:
     return ProblemError(ErrorCode.NOT_FOUND, 404, "this drop has no award")
@@ -523,6 +555,7 @@ class AdminUpdate:
     slot_at: datetime | None = None
     place: str | None = None
     photo_url: str | None = None
+    public_photo_url: str | None = None  # B23c: only with DELIVERED (the schema), checked against MEDIA_HOST
     reason: str | None = None
 
     def __repr__(self) -> str:  # never the place (an address)
@@ -559,8 +592,26 @@ async def admin_update(
     if cmd.status == "DELIVERED":
         proof = {"photoUrl": cmd.photo_url, "idChecked": True, "agentId": str(admin_id)}
         data["idChecked"] = True
+    if cmd.public_photo_url is not None:
+        await _never_a_proof(conn, cmd.public_photo_url)
     await _write(conn, locked, step, now, slot=slot, proof=proof)
+    if cmd.public_photo_url is not None:  # B23c: on the award `_write` just made FULFILLED; never audited
+        await set_public_photo(conn, locked.award, cmd.public_photo_url)
+        data["publicPhoto"] = True
     return Change(await _reload(conn, locked, now), AuditEntry("claim.updated", data))
+
+
+async def _never_a_proof(conn: AsyncConnection, public_photo_url: str) -> None:
+    """B23c (security review M1): the public photo names no claim's ID-check photo, of this drop or any
+    other, however spelled (`same_photo`); this request's own proof was refused by the schema. 422 VALIDATION,
+    nothing written. B23f re-checks by content when it publishes."""
+    if any(same_photo(public_photo_url, proof) for proof in await repo.proof_photo_urls(conn)):
+        error = {
+            "loc": ["body", "publicPhotoUrl"],
+            "msg": "publicPhotoUrl must not be an ID-check photo (a claim's proof.photoUrl)",
+            "type": "value_error",
+        }
+        raise ProblemError(ErrorCode.VALIDATION, 422, "Request validation failed", errors=[error])
 
 
 async def _forfeit(conn: AsyncConnection, locked: _Locked, now: datetime) -> None:

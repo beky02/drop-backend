@@ -41,6 +41,7 @@ FIELDS = {
     "winnerSpentSantim",
     "closedAt",
     "deliveryPhotoUrl",
+    "deliveryStatus",  # B23c (0.13.30): request 022, the owner's B
 }
 # The winner's spend in the ledger: the entry fee's debit and each of their bids' debits (as B19b's test)
 _SPENT_IN_LEDGER = (
@@ -272,7 +273,8 @@ async def test_mask_follows_current_opt_in(rig: ApiRig) -> None:
 
 
 async def test_no_delivery_photo_yet(rig: ApiRig, clean_db: DbUrls) -> None:
-    """The ID-check photo (`awards.proof`) is never published; the publishable one is B23c's."""
+    """The ID-check photo (`awards.proof`) is never published; the publishable one is B23f's (B23c stores it:
+    `test_b23c_photo_consent.py`)."""
     won = await awarded_drop(rig)
     proof = "https://media.drop.example/proof/id-check.jpg"
     await superuser_sql(

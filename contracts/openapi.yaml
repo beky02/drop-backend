@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.29
+  version: 0.13.30
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -84,7 +84,7 @@ info:
     - Consent gate: until the current rules version is accepted (`POST /me/consent`), every authenticated
       state-changing endpoint except `POST /me/consent` and `POST /live/ticket` returns 403
       `CONSENT_REQUIRED`. Reads still work. Withdrawing something is never gated: `PUT /awards/{dropId}/photo-consent
-      {show: false}` (B23c), and a `PATCH /me/preferences` that only turns off `showMaskedPhone`, `smsReminders`,
+      {show: false}` (since 0.13.30), and a `PATCH /me/preferences` that only turns off `showMaskedPhone`, `smsReminders`,
       `remindersEnabled` or `newDropAlerts` (each `false`, nothing else in the body; since 0.13.26).
       `Session.consentRequired` and `Me.consentRequired` say when to
       show the consent screen; `Me.currentConsentVersion` is the version `POST /me/consent` expects. The
@@ -152,7 +152,8 @@ info:
       webhook bodies that count as unverified (per client IP, per IPv6 /48 and overall; see that operation:
       also a signed one for another merchant or over the size limit; a signed payment or refund notify for this
       merchant within the size limit is never limited), `POST /live/ticket` (per user),
-      `POST /support/cases` (per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
+      `POST /support/cases` (per user), the winner's `/awards/{dropId}/*` writes (the claim, the callback and the
+      photo consent: one bucket per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
       `/public/*` and `GET /winners`, per client address) and the share page (`https://<shareHost>/d/<code>`, per
       client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except the 200s of anonymous `GET /drops`, `GET /drops/{dropId}`
@@ -1996,15 +1997,19 @@ paths:
   /awards/{dropId}/photo-consent:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     put:
-      x-implemented: false
-      x-task: B23c
       tags: [awards]
       summary: Show or hide your delivery photo on the winners page (O24)
       description: >-
-        The winner's opt-in for the publishable delivery photo (a second photo, never the ID check's). Changeable any
-        time; `show: false` withdraws it: within a minute it is gone from `GET /winners` and its public URL stops
-        resolving (the object is deleted or moved, cached at most 60 s). `show: false` needs no current consent. A
-        retry with the same Idempotency-Key returns the stored response.
+        The winner's opt-in for the publishable delivery photo (a second photo, never the ID check's), answered with
+        the claim (`Claim.showDeliveryPhoto`). **The photo itself is published from B23f**: until then the consent
+        is recorded and `GET /winners` shows no photo, whatever it says (`Winner.deliveryPhotoUrl`). Only the
+        winner of the drop (403 for anyone else, also for an unknown drop id or a drop without an award).
+        Changeable any time: while UNCLAIMED, after `claimDeadline`, and for a forfeited win, which never shows a
+        photo. Once photos are published (B23f), `show: false` takes it down: within a minute it is gone from
+        `GET /winners` and its public URL stops resolving (the object is deleted or moved, cached at most 60 s).
+        `show: false` needs no current consent; `show: true` does. Sending the value it already has changes
+        nothing (200). A retry with the same Idempotency-Key returns the stored response, with the personal
+        fields (see `…/claim`) and `showDeliveryPhoto` as they are now.
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
@@ -2050,7 +2055,8 @@ paths:
         drop's code exactly, read as `GET /drops/by-code/{code}` reads it (`dr-7k2q9` and `7K2Q9` find `DR-7K2Q9`);
         it never searches a phone number or anything else about the winner (don't send one: it finds nothing). Omit
         an empty `q` (`?q=` is 422). `winnerPhoneMask` only if the winner opted in, `deliveryPhotoUrl` only while
-        the winner consents (`PUT /awards/{dropId}/photo-consent`: B23c; null until then). A per-process cap of
+        the winner consents (`PUT /awards/{dropId}/photo-consent`; null until B23f publishes photos),
+        `deliveryStatus` DELIVERED once the prize was handed over. A per-process cap of
         reads in flight and a time limit on the read: over either, 503 at once, nothing changed.
       security: []
       parameters:
@@ -2806,18 +2812,21 @@ paths:
                     photoUrl: { type: string, format: uri, maxLength: 500, pattern: "^https://\\S+$" }
                     idChecked: { type: boolean, const: true, description: "The recipient's ID matched the claim's recipientName (the KYC name, or the one typed at the claim)" }
                 publicPhotoUrl:
-                  x-implemented: false
-                  x-task: B23c
                   type: string
                   format: uri
                   maxLength: 500
                   pattern: "^https://\\S+$"
                   description: >-
                     A second, publishable delivery photo (O24), separate from `proof.photoUrl` (the ID check's, never
-                    published): the same URL as any proof photo of the claim → 422, and only DROP's media host is
-                    taken. Before it is public the server re-encodes it without its metadata (no EXIF or XMP, so no
-                    GPS position). Shown on `GET /winners` only while the winner consents. B23c says with which
-                    status it is sent.
+                    published). Optional, and only with `status: DELIVERED` (beside `proof`): it is set once, when
+                    the delivery is recorded; a later PATCH can't add or change it (DELIVERED is final: 409
+                    INVALID_STATE). A plain path on DROP's media host (the deployment's `MEDIA_HOST`, its host and
+                    port exactly): segments of ASCII letters, digits and `_ ~ - .`, none empty or starting with a
+                    dot, no percent-encoding, user info, query or fragment. Never an ID-check photo: not this
+                    request's `proof.photoUrl` nor any claim's recorded one, however spelled (the host's case or
+                    `:443`, percent-encoding, the path's case, `..`, a query) → 422. Before it is public the server re-encodes it without its metadata (no EXIF or XMP, so no
+                    GPS position). Shown on `GET /winners` only while the winner consents
+                    (`PUT /awards/{dropId}/photo-consent`), from B23f; until then it is stored, not shown.
                 reason:
                   type: string
                   minLength: 5
@@ -2851,9 +2860,10 @@ paths:
         "422":
           description: >-
             VALIDATION (dropId is not a UUID, a field missing for the status or sent with another one, `idChecked`
-            false, a photo URL that isn't https, a place with control or formatting characters, a reason that is too
-            short or holds personal data, a missing or malformed Idempotency-Key, or the key was used for a
-            different request)
+            false, a photo URL that isn't https, a `publicPhotoUrl` with another status than DELIVERED, off DROP's
+            media host, not a plain path (see the field), or naming an ID-check photo (this request's proof or any
+            claim's), a place with control or formatting characters, a reason that is too short or holds personal data, a missing or malformed
+            Idempotency-Key, or the key was used for a different request)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -4083,7 +4093,7 @@ components:
         (status, with `agreedSlot` and `deliveredAt`); UNREACHABLE → G7 ("we couldn't reach you", with "call me
         again"); FORFEITED → the prize was forfeited (the claim period ended, or the call desk ended it). An
         unclaimed prize is re-dropped as a new drop.
-      required: [dropId, status, recipientName, nameEditable, detailsEditable, confirmedAt, contactPhone, attempts, lastAttemptAt, agreedSlot, deliveredAt, claimDeadline, supportNumber]
+      required: [dropId, status, recipientName, nameEditable, detailsEditable, confirmedAt, showDeliveryPhoto, contactPhone, attempts, lastAttemptAt, agreedSlot, deliveredAt, claimDeadline, supportNumber]
       additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
@@ -4114,10 +4124,11 @@ components:
           format: date-time
           description: When the details were first confirmed (the first `POST …/claim`); null while UNCLAIMED and for an award forfeited unclaimed
         showDeliveryPhoto:
-          x-implemented: false
-          x-task: B23c
           type: boolean
-          description: The winner lets `GET /winners` show the delivery photo (`PUT /awards/{dropId}/photo-consent`)
+          description: >-
+            The winner lets `GET /winners` show the delivery photo (`PUT /awards/{dropId}/photo-consent`); false
+            until they say so. The photo is shown from B23f, only while true, and never for a forfeited win. A
+            replay of any claim route's Idempotency-Key reads it as it is now
         contactPhone:
           type: [string, "null"]
           description: >-
@@ -4692,7 +4703,7 @@ components:
         `winnerBidsUsed`, `winnerSpentSantim`, `winnerPhoneMask` and `closedAt`). `imageSmall` and `imageMedium` are
         sent as null when the catalogue has none, where `Product` and `DropSummary.product` leave them out.
       required: [dropId, code, productName, image, imageSmall, imageMedium, referencePriceSantim, category, winnerHandle,
-                 winnerPhoneMask, winnerBidsUsed, winnerSpentSantim, closedAt, deliveryPhotoUrl]
+                 winnerPhoneMask, winnerBidsUsed, winnerSpentSantim, closedAt, deliveryPhotoUrl, deliveryStatus]
       additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
@@ -4721,6 +4732,13 @@ components:
           type: [string, "null"]
           format: uri
           description: >-
-            The publishable delivery photo, only while the winner consents (never for a forfeited win). Until B23c
-            it is always null
-          x-pending: [{ task: B23c, change: "set while the winner consents (PUT /awards/{dropId}/photo-consent)" }]
+            The publishable delivery photo, only while the winner consents (never for a forfeited win). Until B23f
+            it is always null (the consent is recorded since 0.13.30; the photo isn't published yet)
+          x-pending: [{ task: B23f, change: "set while the winner consents (PUT /awards/{dropId}/photo-consent)" }]
+        deliveryStatus:
+          type: [string, "null"]
+          enum: [DELIVERED, null]
+          description: >-
+            DELIVERED once the prize was handed over to the winner (the drop is FULFILLED), else null: not delivered
+            yet, and always for a forfeited win (request 022, the owner's call: no "booked" state is published, and
+            never an address, a date or a phone)

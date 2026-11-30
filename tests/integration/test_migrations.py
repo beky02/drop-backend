@@ -253,6 +253,8 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "fulfilment_status",
         "delivery",
         "proof",
+        "show_delivery_photo",  # B23c (0022): the winner's photo consent
+        "public_photo_url",  # B23c (0022): the publishable delivery photo (stored, not published)
     },
     "prize_claims": {
         "drop_id",

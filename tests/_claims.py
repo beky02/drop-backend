@@ -170,6 +170,14 @@ async def callback(rig: ApiRig, won: Awarded) -> httpx.Response:
     return await rig.client.post(won.url("/callback"), headers=won.winner.headers())
 
 
+async def photo_consent(
+    rig: ApiRig, won: Awarded, show: bool, *, who: Bidder | None = None, key: uuid.UUID | None = None
+) -> httpx.Response:
+    """B23c: `PUT …/photo-consent {show}`, as the winner unless `who` is given."""
+    bidder = who or won.winner
+    return await rig.client.put(won.url("/photo-consent"), json={"show": show}, headers=bidder.headers(key))
+
+
 async def attempt_raw(
     rig: ApiRig, won: Awarded, outcome: str, role: str = "OPS", **body: Any
 ) -> httpx.Response:
