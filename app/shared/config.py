@@ -581,8 +581,8 @@ class Settings(BaseSettings):
             if len(value) > 64 or not value.isprintable() or value != value.strip():
                 raise ValueError(f"{name.upper()} must be printable, unpadded and at most 64 characters")
         token = self.afromessage_token.get_secret_value()
-        if len(token) > 4096 or not token.isprintable() or token != token.strip() or " " in token:
-            raise ValueError("AFROMESSAGE_TOKEN must be one printable word")  # never echoed
+        if len(token) > 4096 or not (token.isascii() and token.isprintable()) or " " in token:
+            raise ValueError("AFROMESSAGE_TOKEN must be one printable ASCII word")  # never echoed (a header)
         base = urlsplit(self.afromessage_base_url)
         if (
             base.scheme not in ("http", "https")

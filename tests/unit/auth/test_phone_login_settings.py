@@ -150,9 +150,9 @@ def test_afromessage_token_is_hidden() -> None:
         assert TOKEN not in shown
 
 
-@pytest.mark.parametrize("token", ["tok en", " tok", "tok\n", "tok\x00", "t" * 4097])
+@pytest.mark.parametrize("token", ["tok en", " tok", "tok\n", "tok\x00", "tök", "t" * 4097])
 def test_afromessage_token_must_be_one_word(token: str) -> None:
-    with pytest.raises(ValidationError, match="AFROMESSAGE_TOKEN must be one printable word") as caught:
+    with pytest.raises(ValidationError, match="AFROMESSAGE_TOKEN must be one printable ASCII word") as caught:
         _settings(**{**AFRO, "afromessage_token": token})
     assert token.strip() not in str(caught.value)  # never echoed
 
