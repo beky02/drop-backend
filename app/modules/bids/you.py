@@ -19,7 +19,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from app.core.fees import next_fee
+from app.core.fees import gross_spend, next_fee
 from app.core.hashchain import iso_ms
 from app.core.money import Santim
 from app.modules.limits.interface import limits_view
@@ -53,7 +53,7 @@ def bidder_you(
         "isRegistered": True,
         "entryPaidSantim": int(entry_fee_santim),
         "bidsUsed": bids_used,
-        "spentSantim": int(entry_fee_santim) + int(bid_fees_santim),
+        "spentSantim": int(gross_spend(int(entry_fee_santim), int(bid_fees_santim))),  # B22g
         "nextBidNumber": None if fee is None else bids_used + 1,
         "nextFeeSantim": None if fee is None else int(fee),
         "balanceSantim": int(balance_santim),

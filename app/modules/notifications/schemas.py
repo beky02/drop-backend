@@ -4,11 +4,11 @@ routes live in `modules/users/router.py` with the other `/me/*` routes (B22a pla
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any, Literal, Self
+from typing import Any, Literal, Self
 
-from pydantic import AfterValidator, Field, StrictBool, WithJsonSchema, model_validator
+from pydantic import Field, model_validator
 
-from app.shared.schemas import ApiInput, ApiModel, ApiUuid, UtcMs
+from app.shared.schemas import AckTrue, ApiInput, ApiModel, ApiUuid, UtcMs
 
 NotificationType = Literal[
     "OUTBID",
@@ -22,22 +22,11 @@ NotificationType = Literal[
 ]
 
 
-def _true(value: bool) -> bool:
-    if value is not True:
-        raise ValueError("must be true")
-    return value
-
-
-# A strict boolean that must be true (as B20b's `AckTrue`: `Literal[True]` would take `1` and `1.0`). B22d
-# moves both into `app/shared/schemas.py` (BACKLOG §4 "### B22d", from B22b's split).
-_StrictTrue = Annotated[StrictBool, AfterValidator(_true), WithJsonSchema({"type": "boolean", "const": True})]
-
-
 class ReadIn(ApiInput):
     """`{ids}` (1–100 unique notification ids) or `{all: true, upTo}`, exactly one of the two (plan D13)."""
 
     ids: list[ApiUuid] | None = Field(default=None, min_length=1, max_length=100)
-    mark_all: _StrictTrue | None = Field(default=None, alias="all")
+    mark_all: AckTrue | None = Field(default=None, alias="all")
     up_to: ApiUuid | None = None
 
     @model_validator(mode="after")

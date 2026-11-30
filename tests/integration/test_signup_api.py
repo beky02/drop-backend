@@ -244,6 +244,9 @@ async def test_ethiopic_handle_signs_up(api: ApiRig) -> None:
     [
         {"consentVersion": "2020-01-01"},
         {"isAdult": False},
+        {"isAdult": 1},  # B22g: the 18+ tick is a JSON true; 1 and 1.0 equal True in Python only
+        {"isAdult": 1.0},
+        {"isAdult": "true"},
         {"locale": "fr"},
         {"smsReminders": "yes"},
         {"handle": "A" * 65},
@@ -255,6 +258,7 @@ async def test_bad_body_is_422_validation(api: ApiRig, change: dict[str, Any]) -
     resp = await signup(api, signup_body(token, **change))
     assert resp.status_code == 422 and resp.json()["code"] == "VALIDATION", resp.text
     assert token not in resp.text and (await _token_row(api, token)).used_at is None
+    assert await _user(api) is None  # no account either (B22g, contract review NIT 6)
 
 
 async def test_token_msisdn_null_once_used(api: ApiRig) -> None:

@@ -11,14 +11,14 @@ from pydantic import Field, model_validator
 from app.core.handles import HandleReason
 from app.modules.limits.interface import LimitsOut
 from app.modules.users.service import Preferences, Verification
-from app.shared.schemas import ApiInput, ApiModel, UtcMs
+from app.shared.schemas import AckTrue, ApiInput, ApiModel, UtcMs
 
 Locale = Literal["am", "en", "om"]
 
 
 class ConsentIn(ApiInput):
     version: str = Field(min_length=1, max_length=64)
-    is_adult: Literal[True]
+    is_adult: AckTrue  # B22g: the 18+ tick is a JSON `true` (not `1` or `1.0`)
 
 
 # B22d: the switches a patch may turn off without the current consent (withdrawing is never gated: the

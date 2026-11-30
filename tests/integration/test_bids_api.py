@@ -749,6 +749,12 @@ async def test_you_events_for_bidder_and_previous_leader(rig: ApiRig, ws_schema:
         assert not list(validator.iter_errors({**event, "serverTime": "2026-12-01T17:00:12.345Z"})), event
     you = b_events[0]
     assert (you["bidsUsed"], you["spentSantim"], you["entryPaidSantim"]) == (1, 1000 + LADDER[0], 1000)
+    outbid = a_events[1]  # B22g: `member_state`'s figures (the bidder's above are `bidder_you`'s)
+    assert (outbid["bidsUsed"], outbid["spentSantim"], outbid["entryPaidSantim"]) == (
+        1,
+        1000 + LADDER[0],
+        1000,
+    )
     assert (you["nextBidNumber"], you["nextFeeSantim"]) == (2, LADDER[1])
     assert you["balanceSantim"] == 20_000 - 1000 - LADDER[0]
     assert (

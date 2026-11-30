@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 import pytest
 from sqlalchemy import text
 
 from tests._api import CONSENT_VERSION, ApiRig
+from tests._bidders import snapshot_counts
 
 pytestmark = pytest.mark.slow
 
@@ -75,14 +77,22 @@ async def test_old_consent_version_is_required_again(api: ApiRig) -> None:
         {"version": CONSENT_VERSION, "isAdult": False},
         {"version": CONSENT_VERSION},
         {"version": CONSENT_VERSION, "isAdult": "true"},  # strict: no string booleans
+        {"version": CONSENT_VERSION, "isAdult": 1},  # B22g: 1 and 1.0 equal True in Python, not in JSON
+        {"version": CONSENT_VERSION, "isAdult": 1.0},
         {"version": "", "isAdult": True},
     ],
 )
 async def test_consent_wrong_body_422(api: ApiRig, body: dict[str, Any]) -> None:
     session = await api.login()
-    resp = await api.client.post("/v1/me/consent", json=body, headers=api.write_headers(session))
+    before = await snapshot_counts(api.engine)
+    key = uuid.uuid4()
+    resp = await api.client.post("/v1/me/consent", json=body, headers=api.write_headers(session, key))
     assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
     assert (await api.me(session))["consentVersion"] is None
+    assert await snapshot_counts(api.engine) == before  # no idempotency row, no audit row (B22g)
+    good = {"version": CONSENT_VERSION, "isAdult": True}  # the same key takes a good body: nothing was kept
+    again = await api.client.post("/v1/me/consent", json=good, headers=api.write_headers(session, key))
+    assert again.status_code == 204, again.text
 
 
 async def test_consent_requires_session(api: ApiRig) -> None:
