@@ -31,7 +31,7 @@ from app.core.text_rules import CLAIM_NAME_RULE
 from app.modules.claims.service import AdminUpdate
 from app.shared.photo_urls import PHOTO_URL_MAX, same_photo
 from app.shared.redaction import public_text_problem
-from app.shared.schemas import ApiDateTime, ApiInput
+from app.shared.schemas import AckTrue, ApiDateTime, ApiInput
 
 # ASCII digits only: Python's `\d` would also take Arabic-Indic or full-width digits, which the DB CHECK
 # refuses (a 500 instead of the contract's 422: B10 security review M2)
@@ -119,7 +119,7 @@ class SlotIn(ApiInput):
 
 class ProofIn(ApiInput):
     photo_url: str = Field(max_length=500, pattern=r"^https://[^\s]+$")
-    id_checked: bool
+    id_checked: AckTrue  # B23c (B22g security NIT 7): the contract's `{type: boolean, const: true}`
 
 
 class PhotoConsentIn(ApiInput):

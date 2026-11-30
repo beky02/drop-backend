@@ -19,6 +19,7 @@ from pydantic import BaseModel, ValidationError
 
 import app.modules
 from app.modules.auth.schemas import SignupIn
+from app.modules.claims.schemas import ProofIn
 from app.modules.notifications.schemas import ReadIn
 from app.modules.registrations.schemas import JoinIn
 from app.modules.users.schemas import ConsentIn
@@ -38,6 +39,8 @@ FIELDS: list[tuple[type[BaseModel], str, dict[str, Any], str]] = [
         "/auth/signup",
     ),
     (ReadIn, "all", {"upTo": ID}, "/me/notifications/read"),
+    # B23c (B22g security NIT 7): the delivery's ID check, nested in `PATCH /admin/claims/{dropId}`'s `proof`
+    (ProofIn, "idChecked", {"photoUrl": "https://media.drop.et/proof/p.jpg"}, "/admin/claims/{dropId}"),
 ]
 IDS = [f"{model.__name__}.{name}" for model, name, _, _ in FIELDS]
 
@@ -64,12 +67,14 @@ def test_only_a_json_true_is_taken(
 
 
 def _contract_field(route: str, name: str) -> dict[str, Any]:
-    """The field's schema in the contract's request body (of a `oneOf` body, the branch that has it)."""
-    body = yaml.safe_load(CONTRACT.read_text(encoding="utf-8"))["paths"][route]["post"]["requestBody"]
-    schema = body["content"]["application/json"]["schema"]
-    (found,) = [
-        b["properties"][name] for b in schema.get("oneOf", [schema]) if name in b.get("properties", {})
-    ]
+    """The field's schema in the contract's request body (of a `oneOf` body, the branch that has it; B23c: or
+    an object property of the body, as `proof.idChecked` in the claim PATCH)."""
+    item = yaml.safe_load(CONTRACT.read_text(encoding="utf-8"))["paths"][route]
+    (operation,) = [item[method] for method in ("post", "patch") if method in item]
+    schema = operation["requestBody"]["content"]["application/json"]["schema"]
+    branches = schema.get("oneOf", [schema])
+    nested = [p for b in branches for p in b.get("properties", {}).values() if p.get("type") == "object"]
+    (found,) = [b["properties"][name] for b in [*branches, *nested] if name in b.get("properties", {})]
     return {k: v for k, v in found.items() if k not in ("description", "example")}
 
 
