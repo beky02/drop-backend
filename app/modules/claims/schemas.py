@@ -19,6 +19,7 @@ transaction, as part of the body's rules).
 
 from __future__ import annotations
 
+import posixpath
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -130,19 +131,28 @@ class PhotoConsentIn(ApiInput):
 PHOTO_URL_MAX: Final = 500
 
 
+def _object_key(url: str) -> tuple[str, str]:
+    """The object an https URL names, as loosely as a server might read it: the host without user info, in
+    lower case, without `:443`; the path percent-decoded, its `//`, `.` and `..` resolved, in lower case. The
+    query and the fragment are left out (a signed URL's query names the same object)."""
+    parts = urlsplit(url)
+    host = parts.netloc.rsplit("@", 1)[-1].lower().removesuffix(":443")
+    path = posixpath.normpath(re.sub("/+", "/", "/" + unquote(parts.path)))
+    return host, path.lower()
+
+
 def same_photo(first: str, second: str) -> bool:
-    """Two https URLs that name the same object however they are spelled: the host in any case and with or
-    without `:443`, the path percent-decoded, the fragment left out (B23c: the public photo is never the
-    proof's)."""
-    a, b = urlsplit(first), urlsplit(second)
-    host_a, host_b = (p.netloc.lower().removesuffix(":443") for p in (a, b))
-    return (host_a, unquote(a.path), a.query) == (host_b, unquote(b.path), b.query)
+    """B23c: the public photo is never the proof's. True when two URLs may name the same object however they
+    are spelled (`_object_key`): a false "same" only refuses a photo; a false "different" would publish the ID
+    check's."""
+    return _object_key(first) == _object_key(second)
 
 
 def public_photo_problem(url: str, media_host: str) -> str | None:
-    """B23c: why `publicPhotoUrl` can't be taken, or None. A path on DROP's media host (`MEDIA_HOST`: the
-    host and port exactly, as the setting spells them, lower case), printable ASCII only, without user info, a
-    query or a fragment. The schema already checked https, the length and no whitespace."""
+    """B23c: why `publicPhotoUrl` can't be taken, or None. A plain path on DROP's media host (`MEDIA_HOST`:
+    the host and port exactly, as the setting spells them, lower case), printable ASCII only, without user
+    info, a query, a fragment, a backslash or an empty, `.` or `..` segment (decoded too). The schema already
+    checked https, the length and no whitespace."""
     if any(not 0x21 <= ord(c) <= 0x7E for c in url):
         return "publicPhotoUrl must be printable ASCII (percent-encode anything else)"
     if "?" in url or "#" in url:
@@ -154,6 +164,9 @@ def public_photo_problem(url: str, media_host: str) -> str | None:
         return "publicPhotoUrl must be on DROP's media host"
     if parts.path in ("", "/"):
         return "publicPhotoUrl must name a photo (a path) on DROP's media host"
+    segments = unquote(parts.path).split("/")[1:]
+    if "\\" in url or any(segment in ("", ".", "..") for segment in segments):
+        return "publicPhotoUrl must be a plain path (no empty, . or .. segment, no backslash)"
     return None
 
 

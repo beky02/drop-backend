@@ -179,6 +179,12 @@ def test_public_photo_rules_in_the_body(body: dict[str, Any]) -> None:
         ("https://media.drop.et/ፎቶ.jpg", "ASCII"),
         ("https://media.drop.et/p\x00.jpg", "ASCII"),
         ("https://media.drop.et/p\x7f.jpg", "ASCII"),
+        ("https://media.drop.et/a//p.jpg", "plain path"),
+        ("https://media.drop.et/a/./p.jpg", "plain path"),
+        ("https://media.drop.et/a/../proof/p.jpg", "plain path"),
+        ("https://media.drop.et/a/%2E%2E/proof/p.jpg", "plain path"),
+        ("https://media.drop.et/a/p.jpg/", "plain path"),
+        ("https://media.drop.et/a\\p.jpg", "plain path"),
     ],
 )
 def test_public_photo_problem(url: str, problem: str | None) -> None:
@@ -198,13 +204,12 @@ def test_public_photo_problem_with_a_port() -> None:
         ("https://media.drop.et/p.jpg", "https://MEDIA.drop.et:443/p.jpg", True),
         ("https://media.drop.et/p.jpg", "https://media.drop.et/%70.jpg", True),
         ("https://media.drop.et/p.jpg", "https://media.drop.et/p.jpg#x", True),
-        (
-            "https://media.drop.et/p.jpg",
-            "https://media.drop.et/P.jpg",
-            False,
-        ),  # object keys are case-sensitive
+        ("https://media.drop.et/p.jpg", "https://media.drop.et/P.JPG", True),  # a server may ignore case
+        ("https://media.drop.et/p.jpg", "https://media.drop.et/p.jpg?X-Amz-Signature=1", True),  # signed
+        ("https://media.drop.et/a/p.jpg", "https://media.drop.et/a//b/../p.jpg", True),
+        ("https://media.drop.et/a/p.jpg", "https://staff@media.drop.et/a/%2e/p.jpg", True),
         ("https://media.drop.et/p.jpg", "https://media.drop.et/q.jpg", False),
-        ("https://media.drop.et/p.jpg", "https://media.drop.et/p.jpg?v=2", False),
+        ("https://media.drop.et/p.jpg", "https://cdn.drop.et/p.jpg", False),
     ],
 )
 def test_same_photo(first: str, second: str, same: bool) -> None:

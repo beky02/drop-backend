@@ -28,9 +28,10 @@ output is added. No `ErrorCode`, WS or golden change. Migration 0022 (on `awards
     that build a `Claim` need `showDeliveryPhoto`, and those that build a `Winner` need `deliveryStatus`.
 - **Frontend (admin, V14):** `PATCH /admin/claims/{dropId}` takes **`publicPhotoUrl` only with `status:
   DELIVERED`** (beside `proof`), optional, set once when the delivery is recorded: a path on DROP's media host (the
-  deployment's `MEDIA_HOST`, exactly its host and port; `localhost:3000` in `make dev`), https, at most 500, without
-  user info, a query or a fragment, and never the same URL as `proof.photoUrl`. Otherwise 422 `VALIDATION`, nothing
-  stored. It is stored, not published, until B23f.
+  deployment's `MEDIA_HOST`, exactly its host and port; `localhost:3000` in `make dev`), https, at most 500, a plain
+  path in printable ASCII (no user info, query, fragment, backslash, or empty, `.` or `..` segment), and never the
+  proof's photo (`proof.photoUrl` however spelled: host case, `:443`, percent-encoding, path case, a query).
+  Otherwise 422 `VALIDATION`, nothing stored. It is stored, not published, until B23f.
 - **Server (no client change):** migration **0022** adds `awards.show_delivery_photo` (false) and
   `awards.public_photo_url` (only on a FULFILLED award; set once: `guard_award()` keeps 0011's rules and adds that),
   and hides the photo's URL from the read-only role. New setting **`MEDIA_HOST`**, required in staging and

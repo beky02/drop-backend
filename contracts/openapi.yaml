@@ -2817,9 +2817,10 @@ paths:
                   description: >-
                     A second, publishable delivery photo (O24), separate from `proof.photoUrl` (the ID check's, never
                     published). Optional, and only with `status: DELIVERED` (beside `proof`): it is set once, when
-                    the delivery is recorded. A path on DROP's media host (the deployment's `MEDIA_HOST`, its host
-                    and port exactly), without user info, a query or a fragment; the same URL as `proof.photoUrl` →
-                    422. Before it is public the server re-encodes it without its metadata (no EXIF or XMP, so no
+                    the delivery is recorded. A plain path on DROP's media host (the deployment's `MEDIA_HOST`, its
+                    host and port exactly), printable ASCII, without user info, a query, a fragment, a backslash or
+                    an empty, `.` or `..` segment; never the proof's photo (`proof.photoUrl` however spelled: the
+                    host's case or `:443`, percent-encoding, the path's case, `..`, a query) → 422. Before it is public the server re-encodes it without its metadata (no EXIF or XMP, so no
                     GPS position). Shown on `GET /winners` only while the winner consents
                     (`PUT /awards/{dropId}/photo-consent`), from B23f; until then it is stored, not shown.
                 reason:
@@ -2856,8 +2857,9 @@ paths:
           description: >-
             VALIDATION (dropId is not a UUID, a field missing for the status or sent with another one, `idChecked`
             false, a photo URL that isn't https, a `publicPhotoUrl` with another status than DELIVERED, off DROP's
-            media host, with user info, a query or a fragment, or the same as `proof.photoUrl`, a place with control
-            or formatting characters, a reason that is too short or holds personal data, a missing or malformed
+            media host, not a plain path (user info, a query, a fragment, a backslash, an empty, `.` or `..`
+            segment, a character outside printable ASCII), or naming the proof's photo, a place with control or
+            formatting characters, a reason that is too short or holds personal data, a missing or malformed
             Idempotency-Key, or the key was used for a different request)
           content:
             application/problem+json:
