@@ -170,9 +170,9 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_op("/public/drops/{dropId}/log.csv", "get")),
     ],
     "C30": [
-        _new(_prop("MyDropState", "bids"), "B23b"),  # retagged by B23a (0.13.10), B23's split
+        _here(_prop("MyDropState", "bids")),  # built by B23b (0.13.31): your receipts, request 017
         _here(_prop("MyDropState", "maxBids")),  # B20a (0.13.13)
-        _new((*S, "MyBidReceipt"), "B23b"),
+        _here((*S, "MyBidReceipt")),
     ],
     "C31": [
         _here(_prop("DropResult", f))  # built by B19b (0.13.9)
@@ -628,6 +628,18 @@ def test_no_b23_mark_left() -> None:
     """B23a (0.13.10) built `GET /winners` and retagged the rest of B23 to its parts (B23b–B23e, the split):
     no mark names B23."""
     assert "B23" not in {mark.task for mark in all_marks()}
+
+
+def test_no_b23b_mark_left(contract_full: Doc) -> None:
+    """B23b (0.13.31) serves your bid receipts: no mark names B23b, `MyDropState.bids` is required (always
+    sent, `[]` when there are none) and holds exact `MyBidReceipt`s, all six fields required."""
+    assert "B23b" not in {mark.task for mark in all_marks()}
+    state = _find(contract_full, (*S, "MyDropState"))
+    assert "bids" in state["required"]
+    assert state["properties"]["bids"]["maxItems"] == 10
+    receipt = _find(contract_full, (*S, "MyBidReceipt"))
+    assert set(receipt["properties"]) == set(receipt["required"])
+    assert receipt["additionalProperties"] is False
 
 
 def test_no_b23e_mark_left(contract_full: Doc) -> None:

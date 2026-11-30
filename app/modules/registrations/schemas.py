@@ -1,11 +1,12 @@
-"""Contract schemas `JoinResult` and `MyDropState` (openapi 0.3.0; `maxBids`: B20a), and the join's optional
-body (B20b: the entry-fee tick)."""
+"""Contract schemas `JoinResult` and `MyDropState` (openapi 0.3.0; `maxBids`: B20a; `bids`, `MyBidReceipt`:
+B23b), and the join's optional body (B20b: the entry-fee tick)."""
 
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 
-from app.modules.registrations.service import MyState
+from app.modules.registrations.service import BidReceipt, MyDrop
 from app.shared.schemas import AckTrue, ApiInput, ApiModel, UtcMs
 
 
@@ -22,6 +23,28 @@ class JoinResultOut(ApiModel):
     registered_at: UtcMs
 
 
+class MyBidReceiptOut(ApiModel):
+    """B23b: `MyBidReceipt`, exact (the contract's `additionalProperties: false`)."""
+
+    bid_id: uuid.UUID
+    seq: int
+    bid_number: int
+    fee_santim: int
+    paid_with: Literal["BALANCE", "FREE_TOKEN"]
+    accepted_at: UtcMs
+
+    @classmethod
+    def of(cls, receipt: BidReceipt) -> MyBidReceiptOut:
+        return cls(
+            bid_id=receipt.bid_id,
+            seq=receipt.seq,
+            bid_number=receipt.bid_number,
+            fee_santim=int(receipt.fee_santim),
+            paid_with=receipt.paid_with,
+            accepted_at=receipt.accepted_at,
+        )
+
+
 class MyDropStateOut(ApiModel):
     is_registered: bool
     entry_paid_santim: int
@@ -31,9 +54,11 @@ class MyDropStateOut(ApiModel):
     next_fee_santim: int | None
     is_leader: bool
     max_bids: int
+    bids: list[MyBidReceiptOut]  # B23b: required, `[]` when there are none
 
     @classmethod
-    def of(cls, state: MyState) -> MyDropStateOut:
+    def of(cls, mine: MyDrop) -> MyDropStateOut:
+        state = mine.state
         return cls(
             is_registered=state.is_registered,
             entry_paid_santim=state.entry_paid_santim,
@@ -43,4 +68,5 @@ class MyDropStateOut(ApiModel):
             next_fee_santim=state.next_fee_santim,
             is_leader=state.is_leader,
             max_bids=state.max_bids,
+            bids=[MyBidReceiptOut.of(r) for r in mine.bids],
         )

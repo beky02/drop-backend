@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.30
+  version: 0.13.31
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -3775,7 +3775,7 @@ components:
 
     MyDropState:
       type: object
-      required: [isRegistered, entryPaidSantim, bidsUsed, spentSantim, nextBidNumber, nextFeeSantim, isLeader, maxBids]
+      required: [isRegistered, entryPaidSantim, bidsUsed, spentSantim, nextBidNumber, nextFeeSantim, isLeader, maxBids, bids]
       properties:
         isRegistered: { type: boolean }
         entryPaidSantim: { type: integer }
@@ -3786,11 +3786,14 @@ components:
           maximum: 10
           description: The ladder's length (NO_BIDS_LEFT once bidsUsed reaches it)
         bids:
-          x-implemented: false
-          x-task: B23b
           type: array
           maxItems: 10
-          description: Your bid receipts in this drop, oldest first (quote a `bidId` in support cases)
+          description: >-
+            Your own accepted bids in this drop, oldest first (by `seq`): their receipts (quote a `bidId` in
+            `POST /support/cases` `bidIds`). Read with the rest of this state, so it holds `bidsUsed` items. Empty
+            when you aren't registered (also after a cancel refunded your registration: the answer is "not
+            registered", with zero counts) and before your first bid. Never anyone else's bids. The live room's
+            `you` carries no receipts.
           items: { $ref: "#/components/schemas/MyBidReceipt" }
         spentSantim: { type: integer, description: entry fee + bid fees paid from the balance }
         nextBidNumber: { type: [integer, "null"] }
@@ -3943,7 +3946,10 @@ components:
             spentSantim:
               type: integer
               minimum: 0
-              description: Entry fee + bid fees paid from the balance, as `MyDropState`, before any refund
+              description: >-
+                Entry fee + bid fees paid from the balance (the formula of `MyDropState.spentSantim`), gross: before
+                any refund. A cancelled drop still shows it here (`refundedSantim` says what came back), where
+                `GET /drops/{dropId}/me` answers "not registered" with zero counts
 
     Wallet:
       type: object
@@ -4542,18 +4548,24 @@ components:
             signupExpiresAt: { type: string, format: date-time }
 
     MyBidReceipt:
-      x-implemented: false
-      x-task: B23b
       type: object
+      description: >-
+        One of your accepted bids, as its `BidAccepted` said (the same values; built since 0.13.31, B23b): as
+        charged. Refunds of it (a cancel's, a dispute's) are in `GET /wallet/ledger`, under the bid's `reference`
       required: [bidId, seq, bidNumber, feeSantim, paidWith, acceptedAt]
       additionalProperties: false
       properties:
-        bidId: { type: string, format: uuid }
+        bidId: { type: string, format: uuid, description: "As `BidAccepted.bidId`: the receipt id" }
         seq: { type: integer, minimum: 1 }
         bidNumber: { type: integer, minimum: 1, maximum: 10 }
-        feeSantim: { type: integer }
+        feeSantim:
+          type: integer
+          minimum: 1
+          description: >-
+            The ladder fee of this bid number, as `BidAccepted.feeSantim`. Debited from the balance only when
+            `paidWith` is BALANCE (a FREE_TOKEN bid, test data from before 0.13.2, moved no money)
         paidWith: { type: string, enum: [BALANCE, FREE_TOKEN], description: "FREE_TOKEN only for bids made before 0.13.2 (test data)" }
-        acceptedAt: { type: string, format: date-time }
+        acceptedAt: { type: string, format: date-time, description: "As `BidAccepted.acceptedAt`" }
 
     MyDropRow:
       type: object

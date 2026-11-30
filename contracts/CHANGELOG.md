@@ -1,5 +1,50 @@
 # Contract changelog
 
+## 0.13.31 — 2026-11-30
+Patch bump (after B23c's 0.13.30). B23b (30 Nov 2026, the owner's standing approval): **your bid receipts on
+`GET /drops/{dropId}/me`** (request 017's receipts; its other half, `endedAt`, since 0.13.9; joint plan A6; declared
+in 0.13.0). Not breaking: one response field is built as declared and is now always sent. No operation, request,
+`ErrorCode`, WS, migration or golden change.
+- **Frontend (mini-app):**
+  - **`MyDropState.bids`** (required now): your own accepted bids in this drop, **oldest first** (by `seq`), at most
+    10, each a `MyBidReceipt` `{bidId, seq, bidNumber, feeSantim, paidWith, acceptedAt}` with the values that bid's
+    `BidAccepted` (201) gave. Read in the same snapshot as the rest of the answer, so it has `bidsUsed` items, and
+    `spentSantim` = `entryPaidSantim` + the `feeSantim` of the `BALANCE` receipts. **`[]`** when you aren't
+    registered, before your first bid, and after a cancel refunded your registration (the answer is then "not
+    registered", `isRegistered: false` with zero counts, B22b). It stays after the drop ends (AWARDED, FULFILLED,
+    FORFEITED). Never anyone else's bids: the server reads them by your session, never by anything you send.
+  - **During a live drop** the room's `you` still carries no receipts (no WS change): add each of your bid's 201
+    `BidAccepted` to the list, or read `/me` again when a `you`'s `bidsUsed` is ahead of it (a bid from another
+    phone).
+  - **Report a problem (F10d, PRD S9):** prefill `POST /support/cases` `bidIds` from `bids[].bidId` (at most 10, the
+    route's own limit), after a reload, on another phone or from the result screen of a drop that ended. `paidWith`
+    is `BALANCE` for every bid since 0.13.2 (`FREE_TOKEN` only on test data from before, which moved no money: don't
+    show its `feeSantim` as paid). A receipt is the bid as charged; its refunds are in the wallet history.
+  - **A cancelled drop's bids:** `bids` is `[]` there (above), though `GET /drops/{id}/result`'s `mine` still shows
+    `bidsUsed` and the gross `spentSantim` beside `refundedSantim`. For a report about it, attach `dropId` and quote
+    the wallet history's reference: `GET /wallet/ledger` keeps each bid's `BID_DEBIT` and its `DROP_CANCEL_REFUND`,
+    both with the bid's `reference` (`DRP-XXXXX-B04`), which names one bid. If the report flow needs a cancelled
+    drop's `bidId`s, ask (an additive patch).
+  - **Sync 0.13.31.** The generated types: `MyDropState.bids: MyBidReceipt[]` required. In the generated marks table
+    the two B23b rows go (`MyDropState.bids`, `MyBidReceipt`). **Mocks, fixtures and samples** that build a
+    `MyDropState` need `bids` (`[]` is fine); the `GET /drops/{id}/me` mock can serve the bids it accepted.
+- **Descriptions only:** `MyBidReceipt.feeSantim` says when it was debited and has `minimum: 1` (as the database
+  holds it); `DropResult.mine.spentSantim` says it is gross also for a cancelled drop, where `/me` answers "not
+  registered" (it said "as `MyDropState`").
+- **Frontend (admin):** nothing.
+- **Server (no client change):** one more statement in `GET /drops/{id}/me`'s read-only snapshot, only for a
+  registration with bids: at most 10 rows by `bids (drop_id, user_id)`. No lock; the bid path is unchanged.
+- **Deploy order:** none (no migration). **Until every API runs 0.13.31**, `MyDropState` can come without `bids`:
+  keep F10d's "the drop is attached" fallback until then.
+
+**Retires** (once the server answers 0.13.31): F10d's fallback for a `MyDropState` without `bids`. A report whose
+`bids` is `[]` (no bid yet, a cancelled drop) still sends the drop alone.
+
+**Contract requests answered:** **017** in full (the receipts here; `DropResult.endedAt` since 0.13.9, B19b): its
+front matter moves from `accepted` to `in-contract` (then `synced` with drop-frontend's 0.13.31 sync).
+
+**Marks removed** (B23b): `MyDropState.bids`, `MyBidReceipt`. No B23b mark is left.
+
 ## 0.13.30 — 2026-11-30
 Patch bump (after B22e's 0.13.29). B23c, part 1 of the delivery photo (30 Nov 2026, the owner's standing approval;
 the media pipeline is split off as **B23f**): **the winner's photo consent**, **the admin's `publicPhotoUrl`**

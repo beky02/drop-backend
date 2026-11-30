@@ -99,7 +99,7 @@ from typing import Any, Final, Literal
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.clock import bid_now, from_ms, to_ms
-from app.core.fees import gross_spend, next_fee
+from app.core.fees import MAX_BIDS, gross_spend, next_fee
 from app.core.hashchain import iso_ms
 from app.core.money import Santim
 from app.core.schedule import join_exclusive, join_open
@@ -146,6 +146,27 @@ class MyState:
     next_fee_santim: Santim | None
     is_leader: bool
     max_bids: int  # B20a: the ladder's length (NO_BIDS_LEFT once bids_used reaches it)
+
+
+@dataclass(frozen=True, slots=True)
+class BidReceipt:
+    """B23b: one of the caller's accepted bids (`MyBidReceipt`), the values its `BidAccepted` gave."""
+
+    bid_id: uuid.UUID
+    seq: int
+    bid_number: int
+    fee_santim: Santim  # the ladder fee of `bid_number` as stored (also for an old token bid)
+    paid_with: Literal["BALANCE", "FREE_TOKEN"]  # FREE_TOKEN: bids before 0.13.2 only (test data)
+    accepted_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class MyDrop:
+    """B23b: `GET /drops/{id}/me`, the state and the caller's own receipts, oldest first, read in one
+    snapshot. `MyState` alone stays what `member_state` gives the WS `you` (no receipts there: plan D5)."""
+
+    state: MyState
+    bids: tuple[BidReceipt, ...]
 
 
 def entry_key(drop_id: uuid.UUID) -> str:
@@ -444,6 +465,31 @@ async def my_state(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID
         is_leader=is_leader,
         max_bids=len(drop.ladder),
     )
+
+
+async def my_drop(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID) -> MyDrop:
+    """`GET /drops/{id}/me` (B23b): `my_state` and the caller's receipts, both on `conn`, which must be one
+    snapshot (the router's `snapshot()`, REPEATABLE READ): a bid writes its row in `bids` and the
+    registration's `bids_used` / `spent_santim` in one transaction, so one snapshot sees both or neither, and
+    the receipts are `bids_used` long. Empty without an ACTIVE registration (a REFUNDED one counts as none, as
+    for every other field: plan D1) or before the first bid, without a query. `user_id` is the session's: the
+    caller's own bids only."""
+    state = await my_state(conn, user_id, drop_id)  # an unknown or DRAFT drop is 404 here, before any read
+    if state.bids_used == 0:  # also every not-registered state (zeros)
+        return MyDrop(state, ())
+    rows = await repo.my_bids(conn, drop_id, user_id, MAX_BIDS)
+    receipts = tuple(
+        BidReceipt(
+            bid_id=r.id,
+            seq=int(r.seq),
+            bid_number=int(r.bid_number),
+            fee_santim=Santim(int(r.fee_santim)),
+            paid_with=r.paid_with,
+            accepted_at=r.accepted_at,
+        )
+        for r in rows
+    )
+    return MyDrop(state, receipts)
 
 
 @dataclass(frozen=True, slots=True)

@@ -223,7 +223,7 @@ async def test_detail_phase_kinds_null_past_five(api: ApiRig) -> None:
 async def test_draft_and_unknown_404(api: ApiRig) -> None:
     draft = await api.create_drop(await api.drop_body(entry_fee_santim=0))
     for drop_id in (draft["id"], str(uuid.uuid4())):
-        for suffix in ("", "/share"):
+        for suffix in ("", "/share", "/me"):  # B23b: `/me` too, 404 before any registration or bids read
             resp = await api.client.get(
                 f"/v1/drops/{drop_id}{suffix}", headers=api.bearer(await api.consented_session())
             )
@@ -282,10 +282,11 @@ async def test_my_drop_state(api: ApiRig) -> None:
 
     assert await state() == {"isRegistered": False, "entryPaidSantim": 0, "bidsUsed": 0, "spentSantim": 0,
                              "nextBidNumber": None, "nextFeeSantim": None, "isLeader": False,
-                             "maxBids": 10}  # fmt: skip
+                             "maxBids": 10, "bids": []}  # fmt: skip
     await api.client.post(f"/v1/drops/{drop}/registrations", headers=api.write_headers(session))
     joined = {"isRegistered": True, "entryPaidSantim": 1000, "bidsUsed": 0, "spentSantim": 1000,
-              "nextBidNumber": 1, "nextFeeSantim": 200, "isLeader": False, "maxBids": 10}  # fmt: skip
+              "nextBidNumber": 1, "nextFeeSantim": 200, "isLeader": False, "maxBids": 10,
+              "bids": []}  # fmt: skip
     assert await state() == joined
     async with tx(
         api.engine
