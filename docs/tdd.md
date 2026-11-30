@@ -271,6 +271,7 @@ CREATE TABLE registrations (
   spent_santim bigint NOT NULL DEFAULT 0,
   PRIMARY KEY (drop_id, user_id)
 );
+CREATE INDEX registrations_user_drop_idx ON registrations (user_id, drop_id);  -- 0021 (B22e): My drops, Me's stats
 
 -- Bids (accepted only) and attempts (everything)
 CREATE TABLE bids (
@@ -394,7 +395,8 @@ ALTER TABLE users
   ADD COLUMN show_masked_phone boolean NOT NULL DEFAULT false,   -- opt-in
   ADD COLUMN reminders_enabled boolean NOT NULL DEFAULT true,
   ADD COLUMN sms_reminders boolean NOT NULL DEFAULT true,     -- 0021 (B22e, O14): sign-up sets it; no backfill
-  ADD COLUMN new_drop_alerts boolean NOT NULL DEFAULT false;
+  ADD COLUMN new_drop_alerts boolean NOT NULL DEFAULT false,
+  ADD COLUMN home_checklist_hidden boolean NOT NULL DEFAULT false;  -- 0021 (B22e): Home's checklist closed
 
 ALTER TABLE products ADD COLUMN retailer_reference text;      -- "Sold in Addis at …"
 

@@ -4,8 +4,8 @@ One read-only statement in `/me`'s REPEATABLE READ snapshot: no lock, no write, 
 month's bounds come from the snapshot's `db_now_ms`, rule 2).
 
 - **`dropsJoined`**: the caller's registrations, ACTIVE or REFUNDED (a refunded one: you joined and the drop
-  was cancelled or postponed); a left one is deleted. Counted on `registrations_user_drop_idx` (0021), index
-  only.
+  was cancelled or postponed); a left one is deleted. Counted on `registrations_user_drop_idx` (0021): an
+  index-only scan where the visibility map allows (every bid's UPDATE clears it for its page until vacuum).
 - **`wins`**: the caller's awards, every fulfilment status (a forfeited prize included, as `GET /winners`). An
   award exists only for an AWARDED, FULFILLED or FORFEITED drop and is never deleted.
 - **`monthWins`**: of those, the ones whose `closed_at` is in [start, end) of the Addis month holding `now`

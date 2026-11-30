@@ -11,7 +11,10 @@ Me's stats read, before and after migration 0021.
 - An award per won drop; the sample user (`User_1`) wins the two latest of the drops they joined.
 - The statements are the routes' own (`my_drops._PAGE`, `me_stats._STATS`), with the parameters the routes
   pass.
-- Not a gate: run it by hand, and its output goes into the report.
+- Not a gate: run it by hand, and its output goes into the report. It is evidence as of B22e (it reads the
+  private statements `my_drops._PAGE`, `me_stats._STATS` and `tests._db._roles_sql`, which no test runs it
+  against): check those names before running it again. It isn't `tools/heavy.py`-guarded: the plans' buffer
+  counts are the measure (not timings), and a run takes under a minute and about 400 MB in the container.
 
     uv run python docs/tasks/B22e/explain_launch_size.py > build/b22e_explain.md
 """

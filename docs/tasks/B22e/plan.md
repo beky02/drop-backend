@@ -46,16 +46,18 @@
   - While the plain build waits for its lock, each of those queues behind it.
   - `CREATE INDEX CONCURRENTLY` takes SHARE UPDATE EXCLUSIVE, which no join, bid, leave or refund conflicts with
     (they take ROW EXCLUSIVE). Nothing queues behind it.
-  - The cost: two passes over the table, and a wait for transactions already running. It blocks no one meanwhile.
-  - **No `lock_timeout` on the build.** Its waits are for older transactions (virtual xid locks) and block nobody.
-    A timeout would only make it fail half-built.
+  - The cost: two passes over the table, and a wait for transactions already running. No join, bid, leave or
+    refund waits on it; it does hold off autovacuum, ANALYZE and other DDL on `registrations` while it runs
+    (concurrency review NIT-4).
+  - **No `lock_timeout` on the build.** Its waits are for older transactions (virtual xid locks), which no join
+    or bid waits behind. A timeout would only make it fail half-built.
   - **The re-run plan.** A failed or cancelled build leaves an INVALID index. 0021 runs
     `DROP INDEX CONCURRENTLY IF EXISTS registrations_user_drop_idx` before the build. Alembic's version stays at
     0020 until the whole migration commits, so running `alembic upgrade head` again drops the invalid index and
-    builds it again.
+    builds it again. The build runs only when no valid index of that name exists (concurrency review NIT-1).
   - The `users` part comes **after** the build, in the migration's own transaction. A failure in it leaves the
-    built index and version 0020, and the re-run rebuilds the index (the drop-if-exists). It is the same plan.
-  - No single transaction holds `registrations` and `users` together. That rules out the deadlock the scope found,
+    built index and version 0020, and the re-run keeps that valid index and retries the `users` part.
+  - No migration transaction holds `registrations` and `users` together. That rules out the deadlock the scope found,
     where a join holds one of them while it waits for the other.
 - **P3. The `users` part follows 0018: `SET LOCAL lock_timeout = '2s'`, then one `ALTER TABLE users`.**
   - The statement is `ADD COLUMN home_checklist_hidden boolean NOT NULL DEFAULT false, ALTER COLUMN sms_reminders
@@ -65,10 +67,11 @@
   - No new grants: `users` has table-level grants (0001: `drop_app` SELECT, INSERT, UPDATE; `drop_readonly`
     SELECT) and no column grants.
 - **P4. Between drops, as 0015, 0016 and 0020.** Both directions start with a check that refuses with 55006
-  `object_in_use` while a drop is LIVE or PAUSED. The `users` part runs it again before its ALTER, since the build
-  can take a while.
+  `object_in_use` while a drop is LIVE or PAUSED, or a SCHEDULED one starts within 5 minutes (concurrency review
+  NIT-2). The `users` part runs it again before its ALTER, since the build can take a while.
   - The check takes no lock, so it is best effort: a drop that goes LIVE between the check and the ALTER is not
-    caught. Taking `drops` in ACCESS EXCLUSIVE mode, as 0020 does, would stall what the build avoids.
+    caught. Taking `drops` in ACCESS EXCLUSIVE mode, as 0020 does, would stall what the build avoids, and `drops`
+    then `users` would take turns badly with `/me` (`users`, then `drops`).
   - The ALTER's 2 s `lock_timeout` bounds any stall of that drop's bids.
   - A join or bid that waits behind the ALTER waits at most those 2 s. If its own lock timeout fires first, it
     answers 503 + `Retry-After` and changes nothing (retry with the same key).
@@ -99,8 +102,10 @@
   - It has one round trip, in `/me`'s REPEATABLE READ snapshot, takes no lock and makes no write.
   - It filters on `user_id = :caller` / `winner_user_id = :caller` only, and returns counts only.
 - **P10. `smsReminders`' contract text says what the switch governs today.** It covers the drop-start reminder
-  and the other SMS that aren't about money or a win (`core.notices.channels`: a lost result; a postpone or cancel
-  with nothing refunded). Behaviour is unchanged (doc conflict 2).
+  and the result and cancel SMS that aren't about money or a win (`core.notices.channels`: a lost drop; a drop
+  that ended without a winner; a postpone or cancel with nothing refunded); new-drop alerts follow `newDropAlerts`.
+  Sign-up's `smsReminders` says the same. Behaviour is unchanged (doc conflict 2; security MINOR-1, 2, contract
+  MINOR-1, 3).
 - **P11. A replayed `PATCH /me/preferences`** first sent before 0.13.29 returns its stored 200 without
   `homeChecklistHidden` (the key tables keep the old body: rule 5). The CHANGELOG says so: treat a missing field as
   false, or read `GET /me`. B26b handled its replays the same way.
@@ -115,8 +120,8 @@
    - `docs/tdd.md:396` is updated to `DEFAULT true` (0021, B22e, O14).
 2. **What `smsReminders` governs.**
    - The contract (openapi.yaml:3429–3432) and O14 describe one drop-start reminder.
-   - `app/core/notices.py:10–12, 132` (B10, B22c) also sends a lost result and a refund-free postpone or cancel by
-     SMS under the same switch.
+   - `app/core/notices.py:10–12, 132` (B10, B22c) also sends a lost result, a drop without a winner and a
+     refund-free postpone or cancel by SMS under the same switch.
    - So the new default turns on more than the reminder, for accounts made by the telebirr login (phase 2: none in
      production today; dev, test and seed accounts).
    - Recommendation (P10, taken): make the contract text true and change no behaviour. Whether those notices
@@ -143,7 +148,7 @@
 | 6a | The index exists (valid, `(user_id, drop_id)`) | `test_b22e_migration.py::test_the_index_and_columns_at_head` |
 | 6b | Up, down, up; the re-run after an INVALID index; the refusal while a drop runs | `::test_up_down_up`, `::test_a_rerun_rebuilds_an_invalid_index`, `::test_refuses_while_a_drop_runs` (both ways); `tests/integration/test_migrations.py` (`EXPECTED_COLUMNS`, the round trips) |
 | 6c | `EXPLAIN (ANALYZE, BUFFERS)` of both My drops tabs and the stats read, before and after, launch size | The report's §EXPLAIN (one run on a throwaway Testcontainers Postgres: 10,000 users × 100 drops = 1,000,000 registrations, assumed launch size). Not a gate |
-| 6d | `make perf AB=main` neutral on the join and the bid | **Owed** (the owner, 30 Nov 2026). The bid's UPDATEs stay HOT (`user_id` and `drop_id` never change); the join's INSERT and the leave's DELETE write one more index entry |
+| 6d | `make perf AB=main` neutral on the join and the bid | **Owed** (the owner, 30 Nov 2026). The bid's UPDATEs stay HOT (`user_id` and `drop_id` never change); a free join writes one more index entry, a paid join two (its non-HOT fee-link UPDATE), a leave none; no perf test times a join (concurrency review MINOR-2) |
 
 ## 5. Files
 
@@ -222,5 +227,6 @@
 - **A real month boundary during a test:** the wins test seeds relative to the bounds of a DB clock read and checks
   the answer's month against reads before and after. If they straddle a month start, it reads again (an order, not
   a bound: B13a).
-- **Perf, unmeasured until the owed run.** The bid stays HOT; the join and the leave write one more index entry.
+- **Perf, unmeasured until the owed run.** The bid stays HOT; a free join writes one more index entry, a paid join
+  two, a leave none (corrected by concurrency review MINOR-2).
   The report says so.

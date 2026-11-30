@@ -589,9 +589,10 @@ paths:
                 smsReminders:
                   type: boolean
                   description: >-
-                    The A4 switch (O14): drop-start SMS reminders (one, 15 minutes before a drop you joined), on in the
-                    app by default. `newDropAlerts` (new drops announced) isn't asked here: it starts at the server's
-                    default (off) and Me changes it later.
+                    The A4 switch (O14), on in the app by default: sets `Preferences.smsReminders`, the SMS notices
+                    (the drop-start reminder, and the result and cancel notices that aren't about money or a win: see
+                    there). `newDropAlerts` (new drops announced) isn't asked here: it starts at the server's default
+                    (off) and Me changes it later.
                 isAdult: { type: boolean, const: true }
                 consentVersion: { type: string, minLength: 1, maxLength: 64 }
       responses:
@@ -749,7 +750,7 @@ paths:
   /me:
     get:
       tags: [me]
-      summary: Profile, limits, today's spend, preferences, break status
+      summary: Profile, limits, today's spend, preferences, break status, your stats, Home's Get started
       responses:
         "200":
           description: Me
@@ -880,8 +881,8 @@ paths:
           description: >-
             CONSENT_REQUIRED: the patch isn't an opt-out only (`locale`, `homeChecklistHidden`, or a switch turned
             on) and the user hasn't accepted the current rules; checked after the body (an invalid body is 422
-            first), nothing changed. Show the rules screen as the consent gate says, then send it again. | FORBIDDEN: the account
-            is suspended or closed (checked first).
+            first), nothing changed. Show the rules screen as the consent gate says, then send it again. |
+            FORBIDDEN: the account is suspended or closed (checked first).
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -3427,10 +3428,11 @@ components:
         smsReminders:
           type: boolean
           description: >-
-            SMS notices: the drop-start reminder (one, 15 minutes before a drop you joined), and the other notices
-            that aren't about money or a win (a drop you lost; a drop postponed or cancelled with nothing to refund).
-            Money and win notices go by SMS whatever it says. Set by sign-up's switch; on for an account made any
-            other way (the telebirr login: 0.13.29, B22e). An account made before 0.13.29 keeps its value.
+            SMS notices: the drop-start reminder (one, 15 minutes before a drop you joined), and the result and
+            cancel notices that aren't about money or a win (a drop you lost; a drop that ended without a winner; a
+            drop postponed or cancelled with nothing to refund). Money and win notices go by SMS whatever it says;
+            new-drop alerts follow `newDropAlerts`. Set by sign-up's switch; since 0.13.29 on by default for an
+            account made any other way (the telebirr login). An account made before 0.13.29 keeps its value.
         newDropAlerts: { type: boolean }
         homeChecklistHidden:
           type: boolean

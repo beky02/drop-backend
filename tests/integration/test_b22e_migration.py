@@ -46,6 +46,12 @@ _PRODUCT = (
     "INSERT INTO products (id, name, specs, condition, cost_santim, reference_evidence, stock, images) "
     "VALUES (:id, 'p', '{}', 'NEW', 1, '{}', 1, ARRAY['https://cdn.drop.example/p.webp'])"
 )
+_SOON_DROP = (  # SCHEDULED, starting in a minute
+    "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, phases, "
+    "max_duration_s, min_registrations) VALUES (:id, :p, 'SCHEDULED', "
+    "date_trunc('milliseconds', clock_timestamp()) - interval '1 day', "
+    "date_trunc('milliseconds', clock_timestamp()) + interval '1 minute', '{200}', '[]', 3600, 0)"
+)
 _STARTED_DROP = (
     "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, phases, "
     "max_duration_s, min_registrations, started_at, deadline_at) VALUES (:id, :p, :s, "
@@ -88,6 +94,11 @@ def _version(urls: DbUrls) -> str:
     return str(found)
 
 
+def _index_oid(urls: DbUrls) -> int:
+    [(found,)] = _admin(urls, f"SELECT 'public.{INDEX}'::regclass::oid")
+    return int(found)
+
+
 def _index(urls: DbUrls) -> tuple[bool, bool] | None:
     found = _admin(urls, _INDEX_SQL)
     return None if not found else (bool(found[0][0]), bool(found[0][1]))
@@ -126,9 +137,13 @@ def _sms(urls: DbUrls, user: uuid.UUID) -> bool:
 
 
 def _insert_drop(urls: DbUrls, status: str) -> uuid.UUID:
+    """A LIVE or PAUSED drop, or (`SOON`) a SCHEDULED one starting in a minute."""
     product, drop = uuid7(), uuid7()
     _admin(urls, _PRODUCT, {"id": product})
-    _admin(urls, _STARTED_DROP, {"id": drop, "p": product, "s": status})
+    if status == "SOON":
+        _admin(urls, _SOON_DROP, {"id": drop, "p": product})
+    else:
+        _admin(urls, _STARTED_DROP, {"id": drop, "p": product, "s": status})
     return drop
 
 
@@ -157,33 +172,43 @@ def test_up_down_up_and_no_backfill(db_urls: DbUrls) -> None:
 
 def test_a_rerun_rebuilds_an_invalid_index(db_urls: DbUrls) -> None:
     """Plan P2's re-run plan. (1) A build that failed half way leaves an INVALID index of this name: running
-    the upgrade again drops it and builds a valid one. (2) A failure after the build (here: the column already
-    there) leaves the built index and version 0020: the re-run rebuilds it and finishes."""
+    the upgrade again drops it and builds a valid one (a new index). (2) A failure after the build (here: the
+    column already there) leaves the built index and version 0020: the re-run keeps that valid index (the same
+    one, not built again) and finishes (concurrency review NIT-1)."""
     cfg = alembic_config(db_urls.mig_db_migrator)
     command.upgrade(cfg, BEFORE)
     try:
         _admin(db_urls, f"CREATE INDEX {INDEX} ON registrations (user_id, drop_id)")
         _admin(db_urls, f"UPDATE pg_index SET indisvalid = false WHERE indexrelid = '{INDEX}'::regclass")
         assert _index(db_urls) == (False, True)  # what a cancelled CONCURRENTLY build leaves
+        invalid = _index_oid(db_urls)
         command.upgrade(cfg, STATS)
         assert (_version(db_urls), _index(db_urls)) == (STATS, (True, True))
+        assert _index_oid(db_urls) != invalid  # dropped and built again
 
         command.downgrade(cfg, BEFORE)
         _admin(db_urls, "ALTER TABLE users ADD COLUMN home_checklist_hidden boolean")  # the ALTER will fail
         with pytest.raises(Exception, match="home_checklist_hidden"):
             command.upgrade(cfg, STATS)
         assert (_version(db_urls), _index(db_urls), _sms_default(db_urls)) == (BEFORE, (True, True), "false")
+        built = _index_oid(db_urls)
         _admin(db_urls, "ALTER TABLE users DROP COLUMN home_checklist_hidden")
         command.upgrade(cfg, STATS)
         assert (_version(db_urls), _index(db_urls), _has_column(db_urls)) == (STATS, (True, True), True)
+        assert _index_oid(db_urls) == built  # kept, not built again
     finally:
         command.downgrade(cfg, "base")
 
 
-@pytest.mark.parametrize("status", ["LIVE", "PAUSED"])
+def _stored(status: str) -> str:
+    return "SCHEDULED" if status == "SOON" else status
+
+
+@pytest.mark.parametrize("status", ["LIVE", "PAUSED", "SOON"])
 def test_refuses_while_a_drop_runs(db_urls: DbUrls, status: str) -> None:
-    """Plan P4, as 0015, 0016 and 0020: the `users` ALTER would queue every bid's foreign-key check behind it.
-    Checked first, so a refused upgrade builds nothing and a refused downgrade drops nothing."""
+    """Plan P4, as 0015, 0016 and 0020: the `users` ALTER would queue every bid's foreign-key check behind
+    it. Also while a SCHEDULED drop starts within 5 minutes (concurrency review NIT-2). Checked first, so a
+    refused upgrade builds nothing and a refused downgrade drops nothing."""
     cfg = alembic_config(db_urls.mig_db_migrator)
     command.upgrade(cfg, BEFORE)
     try:
@@ -193,7 +218,7 @@ def test_refuses_while_a_drop_runs(db_urls: DbUrls, status: str) -> None:
         assert (_version(db_urls), _index(db_urls), _has_column(db_urls)) == (BEFORE, None, False)
         _admin(db_urls, "UPDATE drops SET status = 'CANCELLED' WHERE id = :i", {"i": drop})
         command.upgrade(cfg, STATS)
-        _admin(db_urls, "UPDATE drops SET status = :s WHERE id = :i", {"s": status, "i": drop})
+        _admin(db_urls, "UPDATE drops SET status = :s WHERE id = :i", {"s": _stored(status), "i": drop})
         with pytest.raises(Exception, match="apply 0021 between drops"):
             command.downgrade(cfg, BEFORE)
         assert (_version(db_urls), _index(db_urls), _has_column(db_urls)) == (STATS, (True, True), True)

@@ -184,7 +184,8 @@ transaction as before. `locale` never passes. The meta test lists the route in `
 **B22e** (contract 0.13.29, migration 0021; plan `docs/tasks/B22e/plan.md` P2–P11):
 - `Me.stats {dropsJoined, wins, monthWins}` and `Me.onboarding {dropJoined, checklistHidden}`, read in `/me`'s
   snapshot (`me_stats.py`: one read-only statement, no lock, no write). `dropsJoined` counts the caller's
-  registrations, ACTIVE or REFUNDED (a left one is deleted), on `registrations_user_drop_idx`; `dropJoined` is
+  registrations, ACTIVE or REFUNDED (a left one is deleted), on `registrations_user_drop_idx` (index-only where the
+  visibility map allows); `dropJoined` is
   `dropsJoined > 0`. `wins` counts the caller's awards, every fulfilment status (a forfeited prize too);
   `monthWins` those whose `closed_at` is in [start, end) of the Addis month holding the snapshot's `db_now_ms`
   (`core.reports.addis_month_bounds_at`). The SQL reads `registrations` and `awards` read-only, as `my_drops.py`
@@ -195,4 +196,5 @@ transaction as before. `locale` never passes. The meta test lists the route in `
   `locale`. Not audited. `onboarding.checklistHidden` is the same value.
 - `sms_reminders` defaults to `true` (0021): the telebirr login's `insert_user` takes it; sign-up's
   `create_phone_account` sets it from its switch. Existing accounts keep theirs (the owner's D1: no backfill). The
-  switch covers every SMS that isn't about money or a win (`core.notices.channels`), not only the reminder.
+  switch covers the reminder and the result and cancel SMS that aren't about money or a win (a lost drop, one
+  without a winner, a refund-free postpone or cancel: `core.notices.channels`); new-drop alerts follow their own.

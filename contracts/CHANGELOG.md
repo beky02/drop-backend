@@ -1,9 +1,10 @@
 # Contract changelog
 
 ## 0.13.29 — 2026-11-30
-Patch bump (after B26b's 0.13.28). B22e (30 Nov 2026, the owner's standing approval; `AckTrue` and `gross_spend` split
-off as B22g): **Me's stats and Home's "Get started" come from the server**, **Home's checklist can be closed**, and
-**`smsReminders` is on by default for an account not made by sign-up** (joint plan O14, O42, A8; declared in 0.13.0).
+Patch bump (after B26b's 0.13.28). B22e (30 Nov 2026, the owner's standing approval; `AckTrue` and a server-only
+refactor split off as B22g, with no contract change): **Me's stats and Home's "Get started" come from the server**,
+**Home's checklist can be closed**, and **`smsReminders` is on by default for an account not made by sign-up** (joint
+plan O14, O42, A8; declared in 0.13.0).
 Not breaking: only output and one optional patch field are added; no operation, `ErrorCode`, WS or golden change.
 Migration 0021 (the database index the stats need; the new column; the new default).
 - **Frontend (mini-app):**
@@ -25,22 +26,30 @@ Migration 0021 (the database index the stats need; the new column; the new defau
   - **`smsReminders`' default:** sign-up's switch still decides for a phone account (every account in production in
     phase 1). An account made any other way (the telebirr login: phase 2; in dev and test the telebirr mock's and
     `make seed`'s accounts) now starts with it on. An account made before 0.13.29 keeps its value (no backfill: the
-    owner's D1). **What the switch covers, written down:** the drop-start reminder and the other SMS that aren't
-    about money or a win (a drop you lost; a drop postponed or cancelled with nothing to refund), as the server has
-    sent them since 0.13.0. Money and win notices go by SMS whatever it says. Its description says so now (it named
-    the reminder only).
+    owner's D1). **What the switch covers, written down:** the drop-start reminder, and the result and cancel
+    notices that aren't about money or a win (a drop you lost; a drop that ended without a winner; a drop postponed
+    or cancelled with nothing to refund), as the server has sent them since 0.11.0 (B10). Money and win notices go
+    by SMS whatever it says; new-drop alerts follow `newDropAlerts`. Its descriptions (`Preferences.smsReminders` and
+    sign-up's `smsReminders`) say so now: they named the reminder only. **Copy:** the A4 sign-up switch and Settings'
+    switch should say what it covers ("SMS notices: reminders, results, schedule changes" or similar), not
+    "reminders" only.
   - **Sync 0.13.29.** The generated types: `Me.stats` and `Me.onboarding` become required; `homeChecklistHidden:
     boolean` required on `Preferences`, optional on `PreferencesPatch`. In the generated marks table the five B22e
     rows go (`Me.stats`, `Me.onboarding`, `Preferences.homeChecklistHidden`, `PreferencesPatch.homeChecklistHidden`,
     and `Preferences`' pending). The Me tab, Home's checklist and Settings can drop their mocks for these fields.
+    **Mocks, fixtures and samples** that build a `Me` need `stats` and `onboarding`, and those that build a
+    `Preferences` need `homeChecklistHidden` (the generated types make them required).
 - **Frontend (admin):** nothing.
 - **Server (no client change):** migration **0021** adds `registrations_user_drop_idx` on `registrations (user_id,
   drop_id)`, which `GET /me/drops` and the stats read by (built without blocking joins or bids), the column
   `users.home_checklist_hidden` (false), and `true` as `users.sms_reminders`' default. `/me` stays one read in one
   snapshot, with one more statement (the counts).
-- **Deploy order:** migrate first, **between drops** (0021 refuses while a drop is LIVE or PAUSED, as 0015, 0016 and
-  0020), then the API: the new API reads the new column. A 0.13.28 API runs on the new schema, and the new default
-  holds from the migration on. Roll back the code first, then downgrade, between drops.
+- **Deploy order:** migrate first, **between drops** (0021 refuses while a drop is LIVE or PAUSED or a SCHEDULED one
+  starts within 5 minutes, as 0015, 0016 and 0020 do for running drops), then the API: the new API reads the new
+  column. A 0.13.28 API runs on the new schema, and the new default holds from the migration on. Roll back the code
+  first, then downgrade, between drops. **Until every API runs 0.13.29**, `/me` can come without `stats`,
+  `onboarding` or `homeChecklistHidden`, and a patch carrying `homeChecklistHidden` sent to an older process answers
+  422 `VALIDATION` (an unknown field): keep the local fallback (the checklist closed on the device) until then.
 
 **Retires** (once the server answers 0.13.29): the mocks for `Me.stats`, `Me.onboarding` and
 `Preferences.homeChecklistHidden`, and a local-only "checklist closed" flag.
