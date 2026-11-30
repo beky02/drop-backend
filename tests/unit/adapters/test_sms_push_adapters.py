@@ -1,5 +1,5 @@
-"""B10 adapters: the SMS sink and the gateway placeholder (plan D10), the push mock and `NoPush`. Errors carry
-fixed messages: never the number, the open id or the text (rule 11)."""
+"""B10 adapters: the SMS sink, the push mock and `NoPush` (B16b: AfroMessage replaced the gateway placeholder,
+`test_afromessage.py`). Errors carry fixed messages: never the number, the open id or the text (rule 11)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import tools.sms_sink as sink
 from app.adapters.push import build_push
 from app.adapters.push.mock import MockPush, NoPush
 from app.adapters.sms import build_sms
-from app.adapters.sms.gateway import GatewaySms
+from app.adapters.sms.afromessage import AfroMessageSms
 from app.adapters.sms.sink import SinkSms
 from app.shared.config import Settings
 from app.shared.ports import PushPort, PushUnavailable, SmsPort, SmsUnavailable
@@ -68,15 +68,6 @@ async def test_sink_failures_are_sms_unavailable_without_pii(handler: object, ma
     await sms.aclose()
 
 
-async def test_gateway_placeholder_fails_closed() -> None:
-    gateway = GatewaySms()
-    assert isinstance(gateway, SmsPort)
-    with pytest.raises(SmsUnavailable, match="no SMS gateway") as caught:
-        await gateway.send_sms(NUMBER, TEXT, purpose="RESULT_WON", locale="am")
-    assert caught.value.maybe_sent is False  # surely not sent: a login code is voided
-    await gateway.aclose()
-
-
 async def test_no_push_is_unavailable() -> None:
     push = NoPush()
     assert isinstance(push, PushPort) and push.available is False
@@ -103,8 +94,17 @@ async def test_mock_push_sink_down_is_push_unavailable() -> None:
     await push.aclose()
 
 
-def test_builders_follow_the_settings() -> None:
+async def test_builders_follow_the_settings() -> None:
     assert isinstance(build_sms(Settings(_env_file=None, sms_mode="sink")), SinkSms)
-    assert isinstance(build_sms(Settings(_env_file=None, sms_mode="gateway")), GatewaySms)
+    afromessage = Settings(
+        _env_file=None,
+        sms_mode="afromessage",
+        afromessage_token="tok-1",
+        sms_hourly_budget_login=10,
+        sms_hourly_budget_notices=10,
+    )
+    sms = build_sms(afromessage)
+    assert isinstance(sms, AfroMessageSms)  # B16b
+    await sms.aclose()
     assert isinstance(build_push(Settings(_env_file=None)), NoPush)  # the default: no push channel
     assert isinstance(build_push(Settings(_env_file=None, push_mode="mock")), MockPush)

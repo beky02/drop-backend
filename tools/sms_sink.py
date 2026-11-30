@@ -1,7 +1,7 @@
 """Local SMS sink (dev/test only). Run: `uvicorn tools.sms_sink:app --port 9091`.
 
 Keeps the last 200 messages in memory so tests and developers can read what would have been sent.
-Never used outside dev and tests (production requires `SMS_MODE=gateway`). B10: each SMS carries its
+Never used outside dev and tests (production requires `SMS_MODE=afromessage`). B10: each SMS carries its
 `purpose` (the notice kind); `POST /push` / `GET /push` hold what the mock push adapter sent
 (`PUSH_MODE=mock`).
 """

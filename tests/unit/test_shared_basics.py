@@ -51,7 +51,7 @@ def test_settings_read_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_production_requires_explicit_db_urls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DROP_ENV", "production")
     monkeypatch.setenv("TELEBIRR_MODE", "real")
-    monkeypatch.setenv("SMS_MODE", "gateway")
+    _afromessage(monkeypatch)
     with pytest.raises(ValidationError, match="DATABASE_URL"):
         Settings(_env_file=None)
     for name in ("DATABASE_URL", "DATABASE_MIGRATOR_URL", "DATABASE_READONLY_URL"):
@@ -104,10 +104,19 @@ def b18_deployment(monkeypatch: pytest.MonkeyPatch, *, web_host: str) -> None:
     monkeypatch.setenv("SHARE_HOST", "s.drop.et")
 
 
+def _afromessage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B16b: production sends through AfroMessage, with its token, sender name and the owner's budgets."""
+    monkeypatch.setenv("SMS_MODE", "afromessage")
+    monkeypatch.setenv("AFROMESSAGE_TOKEN", "tok-from-the-secret-store")
+    monkeypatch.setenv("AFROMESSAGE_SENDER", "DROP")
+    monkeypatch.setenv("SMS_HOURLY_BUDGET_LOGIN", "300")
+    monkeypatch.setenv("SMS_HOURLY_BUDGET_NOTICES", "2000")
+
+
 def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DROP_ENV", "production")
     monkeypatch.setenv("TELEBIRR_MODE", "real")
-    monkeypatch.setenv("SMS_MODE", "gateway")
+    _afromessage(monkeypatch)
     for name in ("DATABASE_URL", "DATABASE_MIGRATOR_URL", "DATABASE_READONLY_URL"):
         monkeypatch.setenv(name, "postgresql+asyncpg://u:s3cret@db.internal:5432/drop")
     monkeypatch.setenv(

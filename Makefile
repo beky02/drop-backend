@@ -6,7 +6,7 @@ UV ?= uv
 # Python files changed vs HEAD plus untracked ones (used by check-changed / check).
 CHANGED_PY = $(shell { git diff --name-only --diff-filter=ACMR HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | grep -E '\.py$$' | grep -vE '^migrations/versions/' | sort -u | while read -r f; do [ -f "$$f" ] && echo "$$f"; done)
 
-.PHONY: help install dev up down keys admin-token test-credit flags-on flags-off check check-changed verify gate perf load chaos smoke-reconcile golden openapi migrate seed seed-drop invariants board fmt clean
+.PHONY: help install dev up down keys admin-token test-credit sms-test flags-on flags-off check check-changed verify gate perf load chaos smoke-reconcile golden openapi migrate seed seed-drop invariants board fmt clean
 
 help: ## list targets
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-14s %s\n", $$1, $$2}'
@@ -29,6 +29,11 @@ admin-token: keys ## dev/test only: print an admin token (ROLE=ADMIN|OPS|FINANCE
 
 test-credit: ## dev/test only: add demo money (AMOUNT whole ETB) to the account holding PHONE, through the admin API (B16a)
 	@set -a; [ -f .env ] && . ./.env; set +a; PHONE="$(PHONE)" $(UV) run --frozen python -m tools.demo_credit --amount-etb "$(AMOUNT)"
+
+LOCALE ?= en
+STATUS_AFTER ?= 0
+sms-test: ## send ONE real SMS through AfroMessage (B16b; the owner only: spends balance): asks for the number and a y (LOCALE=en|am|om, STATUS_AFTER=seconds)
+	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.sms_test --locale "$(LOCALE)" --status-after "$(STATUS_AFTER)"
 
 flags-on: ## dev/test only: switch the three switchable flags ON as the migrator (ADR-009; FREE_TOKENS_ENABLED is locked OFF)
 	@set -a; [ -f .env ] && . ./.env; set +a; $(UV) run --frozen python -m tools.dev_flags on

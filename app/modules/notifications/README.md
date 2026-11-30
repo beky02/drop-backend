@@ -55,7 +55,7 @@ step copes (below). `tick` runs all three in order, for tests and tools.
   lease runs out.
 - `queue_claim_notice` is the one producer outside the worker: `modules/claims` queues `CLAIM_UNREACHABLE` in
   the claim's transaction (commit first, send second).
-- Ports: `SmsPort` (`adapters/sms`: the dev sink, or the gateway placeholder that fails closed) and `PushPort`
+- Ports: `SmsPort` (`adapters/sms`: the dev sink, or AfroMessage within the hourly notices budget, B16b; a spent budget is a failure the worker retries) and `PushPort`
   (`adapters/push`: `none`, or the mock). `PUSH_MODE=none` (production) queues no push rows.
 - Rows are never deleted (the purge of old rows is a B12 follow-up, with the outbox purge). That is
   `notifications`, the SMS/push queue; the inbox below is deleted after 90 days.

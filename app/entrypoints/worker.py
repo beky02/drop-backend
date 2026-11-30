@@ -299,8 +299,6 @@ async def startup(ctx: dict[str, Any]) -> None:
     # B10: notifications and the claim jobs (created before the payments pool)
     ctx["sms"] = build_sms(settings)
     ctx["push"] = build_push(settings)
-    if settings.sms_mode == "gateway":
-        log.warning("sms_gateway_not_configured")  # plan D10: SMS rows wait, retry and expire
     ctx["notify_config"] = NotifyConfig(
         push_available=ctx["push"].available,
         consent_version=settings.consent_version,

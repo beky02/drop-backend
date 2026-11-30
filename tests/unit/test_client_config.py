@@ -29,9 +29,9 @@ def _settings(**overrides: Any) -> Settings:
         ("test", "sink", True, True),
         ("test", "sink", False, False),
         ("staging", "sink", True, False),  # the sink would hand out codes: no phone login there
-        ("staging", "gateway", True, True),
-        ("production", "gateway", True, True),
-        ("production", "gateway", False, False),
+        ("staging", "afromessage", True, True),  # B16b
+        ("production", "afromessage", True, True),
+        ("production", "afromessage", False, False),
     ],
 )
 def test_otp_login_follows_otp_login_served(env: str, sms: str, enabled: bool, served: bool) -> None:

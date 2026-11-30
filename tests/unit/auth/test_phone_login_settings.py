@@ -86,8 +86,8 @@ def test_the_hash_key_never_shows_in_a_repr() -> None:
         ("dev", "sink", True),
         ("test", "sink", True),
         ("staging", "sink", False),  # the sink lists every message: it would hand out login codes
-        ("staging", "gateway", True),
-        ("production", "gateway", True),
+        ("staging", "afromessage", True),  # B16b: the real provider
+        ("production", "afromessage", True),
     ],
 )
 def test_phone_login_needs_a_real_sms_provider_when_deployed(env: str, sms: str, served: bool) -> None:
@@ -96,3 +96,116 @@ def test_phone_login_needs_a_real_sms_provider_when_deployed(env: str, sms: str,
     assert on.otp_login_served is served
     off = Settings.model_construct(drop_env=cast(Any, env), sms_mode=cast(Any, sms), otp_login_enabled=False)
     assert off.otp_login_served is False
+
+
+# ---------------------------------------------------------------- B16b: AfroMessage's settings
+TOKEN = "tok-Secret-9f8e7d"
+AFRO: dict[str, Any] = {
+    "sms_mode": "afromessage",
+    "afromessage_token": TOKEN,
+    "sms_hourly_budget_login": 300,
+    "sms_hourly_budget_notices": 2000,
+}
+
+
+def _deployed(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
+    """A full staging or production environment (production's AfroMessage lines included)."""
+    from tests.unit.test_shared_basics import _production_env
+
+    _production_env(monkeypatch)
+    monkeypatch.setenv("DROP_ENV", env)
+
+
+def test_the_sink_needs_no_afromessage_setting() -> None:
+    s = _settings()
+    assert s.sms_mode == "sink" and s.afromessage_token.get_secret_value() == ""
+    assert s.sms_hourly_budget_login is None and s.sms_hourly_budget_notices is None
+    assert s.afromessage_base_url == "https://api.afromessage.com"
+
+
+def test_afromessage_needs_a_token_and_budgets() -> None:
+    _settings(**AFRO)
+    with pytest.raises(ValidationError, match="AFROMESSAGE_TOKEN must be set with SMS_MODE=afromessage"):
+        _settings(**{**AFRO, "afromessage_token": ""})
+    for name in ("sms_hourly_budget_login", "sms_hourly_budget_notices"):
+        with pytest.raises(ValidationError, match=f"{name.upper()} must be set with SMS_MODE=afromessage"):
+            _settings(**{**AFRO, name: None})
+    with pytest.raises(ValidationError, match="greater than or equal to 1"):
+        _settings(**{**AFRO, "sms_hourly_budget_login": 0})
+
+
+def test_empty_budget_lines_mean_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`.env.example`'s `SMS_HOURLY_BUDGET_*=` lines (copied by `make dev`) start the sink."""
+    monkeypatch.setenv("SMS_HOURLY_BUDGET_LOGIN", "")
+    monkeypatch.setenv("SMS_HOURLY_BUDGET_NOTICES", " ")
+    monkeypatch.setenv("AFROMESSAGE_TOKEN", "")
+    s = Settings(_env_file=None)
+    assert s.sms_hourly_budget_login is None and s.sms_hourly_budget_notices is None
+
+
+def test_afromessage_token_is_hidden() -> None:
+    s = _settings(**AFRO)
+    assert s.afromessage_token.get_secret_value() == TOKEN
+    for shown in (repr(s), str(s), str(s.model_dump()), s.model_dump_json()):
+        assert TOKEN not in shown
+
+
+@pytest.mark.parametrize("token", ["tok en", " tok", "tok\n", "tok\x00", "t" * 4097])
+def test_afromessage_token_must_be_one_word(token: str) -> None:
+    with pytest.raises(ValidationError, match="AFROMESSAGE_TOKEN must be one printable word") as caught:
+        _settings(**{**AFRO, "afromessage_token": token})
+    assert token.strip() not in str(caught.value)  # never echoed
+
+
+@pytest.mark.parametrize("name", ["afromessage_sender", "afromessage_identifier"])
+@pytest.mark.parametrize("value", ["DROP\n", " DROP", "DROP ", "x" * 65])
+def test_sender_and_identifier_are_plain(name: str, value: str) -> None:
+    with pytest.raises(ValidationError, match=f"{name.upper()} must be printable"):
+        _settings(**{**AFRO, name: value})
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["ftp://api.afromessage.com", "https://api.afromessage.com/api", "https://u:p@x.et", "https://x.et?a=1"],
+)
+def test_afromessage_base_url_is_an_origin(url: str) -> None:
+    with pytest.raises(ValidationError, match="AFROMESSAGE_BASE_URL must be an http"):
+        _settings(**{**AFRO, "afromessage_base_url": url})
+
+
+def test_dev_may_point_afromessage_at_a_local_mock() -> None:
+    assert _settings(**{**AFRO, "afromessage_base_url": "http://localhost:9093"}).sms_mode == "afromessage"
+
+
+@pytest.mark.parametrize("env", ["staging", "production"])
+def test_afromessage_base_url_is_https_when_deployed(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
+    _deployed(monkeypatch, env)
+    assert Settings(_env_file=None).sms_mode == "afromessage"
+    monkeypatch.setenv("AFROMESSAGE_BASE_URL", "http://api.afromessage.com")  # the token in the clear
+    with pytest.raises(ValidationError, match=f"AFROMESSAGE_BASE_URL must be https in {env}"):
+        Settings(_env_file=None)
+
+
+def test_production_needs_afromessage_and_a_sender_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    _deployed(monkeypatch, "production")
+    s = Settings(_env_file=None)
+    assert s.afromessage_sender == "DROP" and s.otp_login_served is True
+    monkeypatch.setenv("AFROMESSAGE_SENDER", "")  # AfroMessage's default sender: beta tests only
+    with pytest.raises(ValidationError, match="AFROMESSAGE_SENDER must be set in production"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("SMS_MODE", "sink")
+    with pytest.raises(ValidationError, match="SMS_MODE must be 'afromessage' in production"):
+        Settings(_env_file=None)
+    monkeypatch.setenv("SMS_MODE", "gateway")  # B16b: the placeholder is gone
+    with pytest.raises(ValidationError, match="sms_mode"):
+        Settings(_env_file=None)
+
+
+def test_staging_may_use_the_beta_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+    _deployed(monkeypatch, "staging")
+    monkeypatch.setenv("AFROMESSAGE_SENDER", "")
+    s = Settings(_env_file=None)
+    assert s.afromessage_sender == "" and s.otp_login_served is True
+    monkeypatch.delenv("AFROMESSAGE_TOKEN")
+    with pytest.raises(ValidationError, match="AFROMESSAGE_TOKEN must be set"):
+        Settings(_env_file=None)
