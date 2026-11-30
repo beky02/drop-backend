@@ -674,14 +674,20 @@ def test_no_b22d_mark_left(contract_full: Doc) -> None:
 
 def test_no_b22f_mark_left(contract_full: Doc) -> None:
     """B22f (0.13.27) writes CLAIM_UPDATE and DEMO_CREDIT: no mark names B22f; only DROP_POSTPONED (B25) is
-    still unwritten; the type's description says what each carries, and `dropId` is null only for
-    DEMO_CREDIT."""
+    still unwritten; the type's description says what each carries; `dropId`, `dropCode` and `productName` are
+    null only for DEMO_CREDIT; the inbox says the two are written with their change, not by the worker."""
     assert "B22f" not in {mark.task for mark in all_marks()}
     kind = _find(contract_full, _prop("Notification", "type"))
     assert kind["x-unimplemented-values"] == {"DROP_POSTPONED": "B25"}
     assert "CLAIM_UPDATE: your prize claim's status changed, to `params.status`" in kind["description"]
     assert "DEMO_CREDIT: demo money was added, `params.amountSantim`" in kind["description"]
-    assert _find(contract_full, _prop("Notification", "dropId"))["description"] == "Null only for DEMO_CREDIT"
+    for field in ("dropId", "dropCode", "productName"):
+        assert (
+            _find(contract_full, _prop("Notification", field))["description"] == "Null only for DEMO_CREDIT"
+        )
+    inbox = _find(contract_full, _op("/me/notifications", "get"))["description"]
+    assert "never in the request that caused it)" in inbox  # the worker's notices
+    assert "CLAIM_UPDATE and DEMO_CREDIT are written with the change or the credit itself" in inbox
 
 
 def _changelog() -> str:

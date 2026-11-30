@@ -384,9 +384,10 @@ async def _write(
 
 
 async def _follow(conn: AsyncConnection, locked: _Locked, claim_status: str) -> None:
-    """The award's and the drop's status follow the claim's (plan D13). Every write of a claim passes here, so
-    here a change of `Claim.status` (from the one read under the locks) writes the winner's CLAIM_UPDATE
-    (B22f), before the key store and the audit row: the status only, never a personal field."""
+    """The award's and the drop's status follow the claim's (plan D13). Every change of `Claim.status` passes
+    here (`repo.insert` and `repo.update` are called only before it; the 90-day purge changes no status), so
+    here a change from the status read under the locks writes the winner's CLAIM_UPDATE (B22f), before the key
+    store and the audit row: the status only, never a personal field."""
     await set_fulfilment(conn, locked.award, award_status_for(claim_status))
     drop_status = drop_status_for(claim_status)
     if drop_status in ("FULFILLED", "FORFEITED") and locked.drop.status == "AWARDED":

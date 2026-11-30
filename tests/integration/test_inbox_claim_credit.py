@@ -27,8 +27,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.modules.admin import users_router
+from app.modules.auth import signup as signup_module
 from app.modules.claims import router as claims_router
 from app.modules.claims.interface import forfeit_expired
+from app.modules.notifications.interface import demo_credit_row
 from app.shared.config import Settings
 from app.shared.errors import ErrorCode, ProblemError
 from tests._api import ApiRig
@@ -40,6 +42,7 @@ from tests._claims import (
     Awarded,
     as_phone_account,
     attempt,
+    attempt_raw,
     attempts_back,
     awarded_drop,
     callback,
@@ -59,6 +62,8 @@ pytestmark = pytest.mark.slow
 
 COLUMNS = {"id", "user_id", "drop_id", "type", "ref_id", "params", "seq", "created_at", "read_at"}
 NAME = "Almaz Tesfaye"  # a typed recipient name (B23d)
+NOTE = "spoke to Almaz at the Bole office"  # an attempt's note
+REASON = "Kebede declined the prize"  # a forfeit's reason
 LATER_SLOT = {"at": "2026-12-02T15:30:00.000Z", "place": "Piassa, the blue gate"}
 INBOX = "/v1/me/notifications"
 
@@ -295,20 +300,23 @@ async def test_claim_rows_hold_no_personal_field(rig: ApiRig, clean_db: DbUrls) 
     assert (await claim(rig, won, name=NAME)).status_code == 200
     await attempt(rig, won, "WRONG_NUMBER")
     assert (await claim(rig, won, OTHER, name="Almaz T. Haile")).status_code == 200
-    await attempt(rig, won, "REACHED")
+    noted = await attempt_raw(rig, won, "REACHED", note=NOTE)  # the call desk's free text
+    assert noted.status_code == 200, noted.text
     await patch(rig, won, {"status": "DELIVERY_AGREED", "agreedSlot": SLOT})
     await patch(rig, won, {"status": "OUT_FOR_DELIVERY"})
     await patch(rig, won, {"status": "DELIVERED", "proof": PROOF})
+    declined = await awarded_drop(rig, losers=0, prefix="Declined")
+    await patch(rig, declined, {"status": "FORFEITED", "reason": REASON})  # the admin's free text
     async with rig.engine.connect() as conn:
         msisdn = (
             await conn.execute(text("SELECT msisdn FROM users WHERE id = :u"), {"u": won.winner.user_id})
         ).scalar_one()
         rows = list(await conn.execute(text("SELECT * FROM inbox_notifications")))
-    assert len(rows) == 7 and {r.type for r in rows} == {"CLAIM_UPDATE"}
+    assert len(rows) == 8 and {r.type for r in rows} == {"CLAIM_UPDATE"}
     whole = json.dumps([dict(r._mapping) for r in rows], default=str, ensure_ascii=False)
     number = str(msisdn)
     for secret in (PHONE, PHONE[4:], OTHER, OTHER[4:], number, number[4:], NAME, "Haile", str(SLOT["place"]),
-                   str(PROOF["photoUrl"]), str(DEV_ADMIN_ID)):  # fmt: skip
+                   str(PROOF["photoUrl"]), str(DEV_ADMIN_ID), NOTE, "Kebede"):  # fmt: skip
         assert secret not in whole
     assert all(r.params == {"status": r.params["status"]} for r in rows)
 
@@ -335,9 +343,17 @@ async def test_an_admin_credit_refused_writes_no_row(
     rig: ApiRig, monkeypatch: pytest.MonkeyPatch, migrator_engine: AsyncEngine
 ) -> None:
     user = await rig.user_id(await rig.consented_session())
-    with monkeypatch.context() as patched:
-        patched.setattr(users_router, "audit_write", _busy)  # an error after the row: both rolled back
+    written: list[int] = []
+
+    async def counted(*args: Any, **kwargs: Any) -> int:
+        written.append(await demo_credit_row(*args, **kwargs))
+        return written[-1]
+
+    with monkeypatch.context() as patched:  # the row is written, then the audit row fails: both rolled back
+        patched.setattr(users_router, "demo_credit_row", counted)
+        patched.setattr(users_router, "audit_write", _busy)
         assert (await _credit(rig, user, 100)).status_code == 503
+    assert written == [1]
     with monkeypatch.context() as patched:  # production: refused before any transaction
         patched.setattr(Settings, "demo_money", property(lambda self: False))
         assert (await _credit(rig, user, 100)).status_code == 409
@@ -368,6 +384,28 @@ async def test_signup_credit_writes_one_row(rig: ApiRig) -> None:
     assert (row.user_id, row.drop_id, row.ref_id, row.params) == (user, None, user, {"amountSantim": 100_000})
     [entry] = await _ledger(rig.engine, user)
     assert entry.ref_id == row.ref_id
+
+
+async def test_a_failed_signup_takes_its_row_with_it(rig: ApiRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The row is written in sign-up's transaction, before its audit rows: an error there rolls back the
+    account, the credit and the row; the token stays live and a second try writes one row."""
+    token = await signup_token(rig)
+    written: list[int] = []
+
+    async def counted(*args: Any, **kwargs: Any) -> int:
+        written.append(await demo_credit_row(*args, **kwargs))
+        return written[-1]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(signup_module, "demo_credit_row", counted)
+        patched.setattr(signup_module, "audit_write", _busy)
+        assert (await signup(rig, signup_body(token))).status_code == 503
+    assert written == [1]
+    assert await _rows(rig, "DEMO_CREDIT") == []
+    resp = await signup(rig, signup_body(token))
+    assert resp.status_code == 201, resp.text
+    [row] = await _rows(rig, "DEMO_CREDIT")
+    assert row.user_id == await rig.user_id(resp.json())
 
 
 async def test_no_signup_credit_no_row(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> None:

@@ -157,7 +157,7 @@ Use telebirr mini-app notifications if offered to merchants; otherwise SMS throu
 
 *B22c:* the T−15 reminder fan-out also writes DROP_STARTING `{startAt}` to each player's inbox. No nudge (the reminder, a new-drop alert, DROP_STARTING, OUTBID) reaches a player on a break or excluded: checked when queued or written and again when sent, whatever `SAFER_PLAY_ENABLED` says.
 
-*B22f:* two inbox types are written in the transaction that causes them, not by the worker: CLAIM_UPDATE `{status}` (the winner's, one per change of the claim's status after the award, whoever made it: the winner, the call desk, the delivery, a forfeit) and DEMO_CREDIT `{amountSantim}` (sign-up's and an admin's demo credit; no drop). Each comes just before its transaction's audit row and holds no personal field; a replayed request or a second job run writes none.
+*B22f:* two inbox types are written in the transaction that causes them, not by the worker: CLAIM_UPDATE `{status}` (the winner's, one per change of the claim's status after the award, whoever made it: the winner, the call desk, the delivery, a forfeit) and DEMO_CREDIT `{amountSantim}` (sign-up's and an admin's demo credit; no drop). Each comes before its transaction's key store and audit row and holds no personal field; a replayed request or a second job run writes none.
 
 ## 3. Domain model and state machines
 

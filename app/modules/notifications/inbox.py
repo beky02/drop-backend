@@ -28,7 +28,8 @@ before its change commits:
   re-runs the change (its Idempotency-Key), nor a second run of the 14-day job (the status is checked again
   under the locks).
 - **DEMO_CREDIT** (`demo_credit_row`, B22f): `{amountSantim}`, the booked credit's amount, `drop_id` NULL, in
-  the credit's transaction (sign-up's, an admin's). Its reference is the credit's: once per credit.
+  the credit's transaction (sign-up's, an admin's). Its reference is the credit's: once per credit. The dev
+  seed tools' `TEST_CREDIT`s (`tools/seed.py`, `tools/seed_drop.py`) write none.
 - Neither is a nudge: written whatever a break, an exclusion or a switch says (as PRIZE_WAITING).
 - **The 90 days** (`purge`, hourly; plan D6): reads hide older rows at once, the job deletes them (0019's
   guard allows nothing younger).
@@ -57,7 +58,7 @@ from app.core.clock import from_ms, to_ms
 from app.core.fees import next_fee
 from app.core.hashchain import iso_ms
 from app.core.inbox import PAGE_SIZE, RETENTION_MS, outbids
-from app.core.money import Santim
+from app.core.money import Santim, require_int
 from app.modules.drops.interface import notice_info
 from app.modules.limits.interface import restricted_user_ids
 from app.modules.notifications import inbox_repo as repo
@@ -235,8 +236,13 @@ async def demo_credit_row(
     conn: AsyncConnection, user_id: uuid.UUID, *, amount_santim: Santim, ref_id: uuid.UUID
 ) -> int:
     """Demo money was booked (B22f): DEMO_CREDIT `{amountSantim}`, no drop, in the credit's transaction.
-    `ref_id` is the credit's (the ledger entry's `ref_id`): one row per credit."""
-    params = {"amountSantim": int(amount_santim)}
+    `ref_id` is the credit's (the ledger entry's `ref_id`): one row per credit. The amount is the booked
+    credit's, an integer above 0 (rule 1: a float, a bool or a debit is a programming error, and the credit's
+    transaction rolls back with it)."""
+    amount = require_int(amount_santim, "amount_santim")
+    if amount <= 0:
+        raise ValueError("a demo credit's amount is above 0")
+    params = {"amountSantim": amount}
     return await repo.insert(conn, [repo.NewNotice(uuid7(), user_id, None, "DEMO_CREDIT", ref_id, params)])
 
 

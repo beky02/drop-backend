@@ -90,7 +90,8 @@ DEMO_CREDIT (B22f) in the transaction of the change or credit that causes them, 
 - **DEMO_CREDIT** `{amountSantim}` (B22f, `demo_credit_row`): the booked `TEST_CREDIT`'s amount, `drop_id` NULL,
   written by the credit's caller in its transaction (sign-up's `_create`, the admin's test credit), before the
   audit row; reference: the credit's ledger `ref_id` (the user at sign-up, the fresh id of an admin credit), so
-  once per credit. Not from `wallet.demo_credit` (notifications imports wallet: no cycle).
+  once per such credit. Not from `wallet.demo_credit` (notifications imports wallet: no cycle). The dev seed
+  tools book `TEST_CREDIT` through `wallet.credit` and write none (no backfill either: plan D7).
 - CLAIM_UPDATE and DEMO_CREDIT aren't nudges: a break, an exclusion or a switch doesn't stop them.
 - **No foreign keys:** an FK check would take a key-share lock on a running drop's row, which a bid's `FOR UPDATE`
   waits on. **No PII:** `params` hold only the contract's keys (a CHECK), never a phone number or a mask.
@@ -106,11 +107,14 @@ DEMO_CREDIT (B22f) in the transaction of the change or credit that causes them, 
   moved forward after the client fetched it is marked too (the contract allows it; `{all, upTo}` keeps rows
   dated after `upTo`). The result and cancel rows are written last in their event's transaction, so their
   `createdAt` is milliseconds before they commit and `{all, upTo}` can't mark one the client couldn't see.
-  CLAIM_UPDATE and DEMO_CREDIT come just before their transaction's audit row (the audit lock is the last lock a
-  transaction takes), so the window is that lock's wait.
+  CLAIM_UPDATE and DEMO_CREDIT come before their transaction's key store and audit row (the audit lock is the
+  last lock a transaction takes; a claim's G7 notice and reload come between too), so the window is those steps
+  and the audit lock's wait (plan §3.1: accepted, and said in the contract's read description).
 - **The clock:** times are the database's. If it steps back, an OUTBID of a row dated after it fails its pass
   (the guard: `createdAt` never goes back) until the clock passes that time, and marks skip such a row; both
-  heal themselves.
+  heal themselves. Since B22f the insert guard (`createdAt` between the transaction's start and the clock) also
+  runs in a claim change, a sign-up and an admin credit: a step back of 1 ms or more inside one of those
+  transactions fails it (500, all rolled back), and a retry passes.
 - **90 days:** reads hide older rows at once; `purge_inbox` (hourly) deletes them in batches of 1000, and the
   progress rows of drops that ended 90 days ago. 0019's guard allows nothing younger to be deleted, a row to
   change only by a read mark or an OUTBID moving forward, and its times only from the database clock.

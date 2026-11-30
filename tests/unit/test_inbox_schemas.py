@@ -1,5 +1,5 @@
 """B22a: the read body (`ReadIn`, plan D13), the inbox's cursor (D11) and the params' shape. B22f: a
-CLAIM_UPDATE row takes only a claim row's status."""
+CLAIM_UPDATE row takes only a claim row's status, a DEMO_CREDIT row only an integer amount above 0."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from app.modules.notifications.inbox import (
     claim_update_row,
     cut_of,
     decode_cursor,
+    demo_credit_row,
     encode_cursor,
 )
 from app.modules.notifications.schemas import NotificationParamsOut, ReadIn
@@ -143,3 +144,13 @@ async def test_a_claim_update_takes_only_a_claim_rows_status(status: str) -> Non
     assert status not in ROW_STATUSES
     with pytest.raises(ValueError, match="not a claim status"):
         await claim_update_row(None, uuid.UUID(ID), uuid.UUID(OTHER), status)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("amount", "error"), [(0, ValueError), (-500, ValueError), (500.0, TypeError), (True, TypeError)]
+)
+async def test_a_demo_credit_takes_only_an_amount_above_0(amount: object, error: type[Exception]) -> None:
+    """Rule 1: the booked credit's integer santim, never a float, a bool or a debit; refused before any
+    statement."""
+    with pytest.raises(error):
+        await demo_credit_row(None, uuid.UUID(ID), amount_santim=amount, ref_id=uuid.UUID(OTHER))  # type: ignore[arg-type]

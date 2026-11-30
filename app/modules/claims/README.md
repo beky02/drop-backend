@@ -22,8 +22,8 @@ Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.p
   `FOR UPDATE` → `db_now_ms` → change → the inbox row → notification rows → store → audit last. An awarded drop
   takes no bids, so the drop lock never waits on the bid path. Default 2 s lock timeout → 503 + `Retry-After`.
 - **The inbox** (B22f): every change of `Claim.status` writes the winner's CLAIM_UPDATE `{status}` (the new
-  status only, never a personal field) in the change's transaction, from `_follow` (the one place every claim
-  write passes): the winner's confirm and callback, the call desk's attempts (CALLING, UNREACHABLE), the admin's
+  status only, never a personal field) in the change's transaction, from `_follow` (the one place every change
+  of the status passes): the winner's confirm and callback, the call desk's attempts (CALLING, UNREACHABLE), the admin's
   four targets, the 14-day forfeit. None for the award (PRIZE_WAITING) or a write that keeps the status (a new
   number or name, a new slot, a call that changes nothing). Its reference is a fresh UUIDv7 (a claim can go back
   to a status it had); a replayed key never re-runs the change, and the forfeit job re-checks under the locks.
