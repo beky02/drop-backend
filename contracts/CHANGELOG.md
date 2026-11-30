@@ -1,5 +1,53 @@
 # Contract changelog
 
+## 0.13.30 — 2026-11-30
+Patch bump (after B22e's 0.13.29). B23c, part 1 of the delivery photo (30 Nov 2026, the owner's standing approval;
+the media pipeline is split off as **B23f**): **the winner's photo consent**, **the admin's `publicPhotoUrl`**
+(stored, not published yet) and **`Winner.deliveryStatus`** (request 022, the owner's call). Joint plan O24, A7;
+declared in 0.13.0. Not breaking: one operation and one optional request field are built as declared, and only
+output is added. No `ErrorCode`, WS or golden change. Migration 0022 (on `awards`).
+- **Frontend (mini-app):**
+  - **`PUT /awards/{dropId}/photo-consent {show}`** + Idempotency-Key → 200 `Claim` (V7's toggle). Only the winner
+    (403 `FORBIDDEN` for anyone else). `show: true` needs the current rules (403 `CONSENT_REQUIRED`); **`show:
+    false` never does**: don't gate the withdrawal behind the consent screen. Any time: while UNCLAIMED, after
+    `claimDeadline`, for a forfeited win. The value it already has: 200, nothing changed. 429 with the claim routes'
+    per-user limit; 503 `KeyBusy` at once while the same key's first request runs: retry with the same key.
+  - **`Claim.showDeliveryPhoto`** is required now, on every `Claim` (`GET /awards/{dropId}`, the claim, the callback,
+    the consent, the admin routes): false until the winner says so. A replay of a `Claim` first answered before
+    0.13.30 has it too (read now).
+  - **The photo itself isn't shown yet:** `Winner.deliveryPhotoUrl` stays null until **B23f** (its `x-pending` moves
+    from B23c to B23f): the server publishes a photo only after re-encoding it without metadata, which B23f builds.
+    Keep the Winners tab's card without the photo (or with the product image).
+  - **`Winner.deliveryStatus`** (required, `DELIVERED | null`; request 022): DELIVERED once the prize was handed over
+    (the drop is FULFILLED), else null, and always null for a forfeited win. **The owner's answer to 022 was B,
+    "DELIVERED only"**: show the "Delivered" pill for DELIVERED and no pill otherwise; there is no public "Delivery
+    booked" state (it would tell everyone that a valuable prize is about to change hands).
+  - **Sync 0.13.30.** The generated types: `Claim.showDeliveryPhoto: boolean` required; `Winner.deliveryStatus:
+    "DELIVERED" | null` required; the consent operation unmarked. In the marks table the C34 operation,
+    `Claim.showDeliveryPhoto` and `publicPhotoUrl` go; `Winner.deliveryPhotoUrl`'s pending row names B23f. **Mocks**
+    that build a `Claim` need `showDeliveryPhoto`, and those that build a `Winner` need `deliveryStatus`.
+- **Frontend (admin, V14):** `PATCH /admin/claims/{dropId}` takes **`publicPhotoUrl` only with `status:
+  DELIVERED`** (beside `proof`), optional, set once when the delivery is recorded: a path on DROP's media host (the
+  deployment's `MEDIA_HOST`, exactly its host and port; `localhost:3000` in `make dev`), https, at most 500, without
+  user info, a query or a fragment, and never the same URL as `proof.photoUrl`. Otherwise 422 `VALIDATION`, nothing
+  stored. It is stored, not published, until B23f.
+- **Server (no client change):** migration **0022** adds `awards.show_delivery_photo` (false) and
+  `awards.public_photo_url` (only on a FULFILLED award; set once: `guard_award()` keeps 0011's rules and adds that),
+  and hides the photo's URL from the read-only role. New setting **`MEDIA_HOST`**, required in staging and
+  production. `DropResult`'s award read now keeps only the winner's own bid (a broken row only, B23a's NIT).
+- **Deploy order:** set `MEDIA_HOST`, migrate (any time: 0022 waits at most 2 s for `awards`, which a drop's close
+  writes; retry it if it times out), then the API. A 0.13.29 API runs on the new schema. Roll back the code first,
+  then downgrade. **Until every API runs 0.13.30**, a `Claim` can come without `showDeliveryPhoto`, a `Winner`
+  without `deliveryStatus`, and the consent route answers 404.
+
+**Retires** (once the server answers 0.13.30): the mocks for the consent route and `Claim.showDeliveryPhoto`.
+
+**Contract requests answered:** 011, the consent half (the photo shows with B23f); **022** (the owner's B:
+`deliveryStatus: DELIVERED | null`).
+
+**Marks removed** (B23c): `PUT /awards/{dropId}/photo-consent`, `PATCH /admin/claims/{dropId} body.publicPhotoUrl`,
+`Claim.showDeliveryPhoto`; retagged: `Winner.deliveryPhotoUrl` (pending B23f).
+
 ## 0.13.29 — 2026-11-30
 Patch bump (after B26b's 0.13.28). B22e (30 Nov 2026, the owner's standing approval; `AckTrue` and a server-only
 refactor split off as B22g, with no contract change): **Me's stats and Home's "Get started" come from the server**,
