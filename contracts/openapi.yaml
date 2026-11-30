@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.27
+  version: 0.13.28
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -226,7 +226,7 @@ paths:
         per-locale URLs: copy lives in the app. `defaultDrop` is what the admin console's create form starts from,
         checked at the server's start with the admin guardrails (without `maxDurationS`: drops have no hard stop
         since B26a); admin create still takes every term, and a real drop's own terms always win (read them from
-        the drop). Until B26b admin create takes phases without `kind` (drop it) and needs `maxDurationS` (at most
+        the drop). Until B26c admin create takes phases without `kind` (drop it) and needs `maxDurationS` (at most
         10800, above the last `fromS`; stored, not enforced); until B25 it needs `minRegistrations`. `minAppBuild`: a
         cached app build below it reloads (the safety valve for breaking changes). Top-up rules come with phase 2
         (not here while `flags.topup` is false), and the safer-play keys come back with safer play
@@ -2437,7 +2437,7 @@ paths:
         at once (the 201 carries it; never changed). The product (`productId`) comes from DROP's catalogue, which
         has no admin route yet: its `category` and image sizes are set there. `GET /config` `defaultDrop` holds
         the default terms to start from. Resets go down to 10 s (B26a). **V2:** phases carry a `kind` and there is
-        no maximum length (B26b: `maxDurationS` is refused; the clock ignores it since B26a); there is no funding
+        no maximum length (B26c: `maxDurationS` is refused; the clock ignores it since B26a); there is no funding
         gate (B25: `minRegistrations` is refused). Until then both stay required, as `AdminDropCreate` says.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
@@ -2501,7 +2501,7 @@ paths:
         publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is at least 30 minutes away (the funding
         gate runs at T−30 min; B25 removes the gate) and the product has an image (else 409 INVALID_STATE); the
         guardrails are checked again. Once published, a drop's product, entry fee, ladder, phases and
-        `maxDurationS` never change (no hard stop since B26a: the clock ignores `maxDurationS`; B26b: null).
+        `maxDurationS` never change (no hard stop since B26a: the clock ignores `maxDurationS`; B26c: null).
         publish ignores `approvalId`. To move a
         SCHEDULED drop's start, use `POST /admin/drops/{dropId}/postpone` (B25).
         **pause, resume and cancel** (roles ADMIN, OPS) need two different admins. The first sends the command
@@ -3582,6 +3582,30 @@ components:
 
     Phase:
       type: object
+      description: A drop's phase as the server sends it (`DropDetail.phases`). Admin create takes `AdminPhase`.
+      required: [fromS, resetS, kind]
+      additionalProperties: false
+      properties:
+        fromS: { type: integer, description: Seconds since start (pauses excluded) }
+        resetS: { type: integer, description: "The clock's reset in this phase: at least 10 s (B26a; 30 s before)" }
+        kind:
+          type: [string, "null"]
+          enum: [WARMUP, HEATING, HOT, FINAL, LAST, null]
+          description: >-
+            The phase's name (B26b, 0.13.28): in this order, each at most once, the last phase FINAL or LAST, so 1–5
+            phases. Show it by `kind`, not by index (FINAL and LAST in red; LAST is "Last call": read its `resetS`,
+            10 s by default). The server's `kind` is the authority: never infer it from the index or the reset.
+            A drop stored with its kinds is sent with them. A drop stored without them (made before B26b, or by
+            admin create until B26c) is named by its number of phases: 5 → WARMUP, HEATING, HOT, FINAL, LAST;
+            1–4 → the first ones of WARMUP, HEATING, HOT, then FINAL last (4 → WARMUP, HEATING, HOT, FINAL, the
+            defaults before B26a; 1 → FINAL). **null** on every phase of a drop of 6–8 phases, which admin create
+            accepts until B26c caps phases at 5: show those phases by index. Never hashed: the genesis hash keeps
+            `phases` as `[[fromS,resetS],…]`. The defaults (`GET /config` `defaultDrop`): Warm-up 5:00 from 0,
+            Heating 3:00 from 20 min, Hot 1:00 from 35, Final 0:30 from 45, Last call 0:10 from 60.
+
+    AdminPhase:
+      type: object
+      description: A phase in admin create's request (`AdminDropCreate.phases`). Until B26c, `kind` is refused (422).
       required: [fromS, resetS]
       additionalProperties: false
       properties:
@@ -3589,15 +3613,12 @@ components:
         resetS: { type: integer, description: "The clock's reset in this phase: at least 10 s (B26a; 30 s before)" }
         kind:
           x-implemented: false
-          x-task: B26b
+          x-task: B26c
           type: string
           enum: [WARMUP, HEATING, HOT, FINAL, LAST]
           description: >-
-            The phase's name (B26b): in this order, each at most once, the last phase FINAL or LAST, so 1–5 phases.
-            Show it by `kind`, not by index (FINAL and LAST in red; LAST is "Last call": read its `resetS`, 10 s by
-            default). Never hashed: the genesis hash keeps `phases` as `[[fromS,resetS],…]`. The defaults (`GET /config`
-            `defaultDrop`): Warm-up 5:00 from 0, Heating 3:00 from 20 min, Hot 1:00 from 35, Final 0:30 from 45,
-            Last call 0:10 from 60.
+            The phase's name (B26c, with drop-frontend's V14 admin console): every phase takes one, in this order,
+            each at most once, the last FINAL or LAST, so 1–5 phases. Never hashed.
 
     Product:
       type: object
@@ -3711,9 +3732,9 @@ components:
               description: >-
                 Deprecated (0.13.0): drops have no hard stop (B26a): every drop still ends (the clock runs out in
                 its last phase, whose reset is short, 10 s by default, and each player has at most `maxBids` bids:
-                a bound in bids, not time, which each late joiner raises). Until B26b the value admin create
-                stored, which the clock ignores; null from B26b.
-              x-pending: [{ task: B26b, change: "always null" }]
+                a bound in bids, not time, which each late joiner raises). Until B26c the value admin create
+                stored, which the clock ignores; null from B26c.
+              x-pending: [{ task: B26c, change: "always null" }]
             maxSpendSantim: { type: integer, description: entry + sum(ladder) }
             registrationClosesAt:
               type: string
@@ -4119,7 +4140,7 @@ components:
         fee ETB 0–50, entry + ladder at most ETB 200. Phases (→ 422 VALIDATION): 1–8 phases, the first at fromS 0,
         fromS strictly increasing and before maxDurationS, resetS at least 10 (B26a; 30 before) and never
         increasing. maxDurationS is between the first resetS and 10800: stored, but no longer a stop (B26a).
-        **V2 (B26b):** each phase has a `kind` (in order, each at most once, the last FINAL or LAST: 1–5 phases),
+        **V2 (B26c):** each phase has a `kind` (in order, each at most once, the last FINAL or LAST: 1–5 phases),
         and no `maxDurationS` (refused).
         **V2 (B25):** no funding gate, so no `minRegistrations` (refused) and no T−30 rule for registration. Schedule (→ 422 VALIDATION): startAt at least
         30 minutes in the future and registrationOpensAt at least 30 minutes before startAt (the funding gate counts
@@ -4129,7 +4150,7 @@ components:
         The product must exist and have at least one image.
       required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases, maxDurationS, minRegistrations]
       x-pending:
-        - { task: B26b, change: "phases take a kind (1–5 phases, the last FINAL or LAST); fromS and resetS get upper caps" }
+        - { task: B26c, change: "phases take a kind (1–5 phases, the last FINAL or LAST); fromS and resetS get upper caps" }
         - { task: B25, change: "no T−30 rule for registration (no funding gate)" }
       additionalProperties: false
       properties:
@@ -4138,13 +4159,13 @@ components:
         registrationOpensAt: { type: string, format: date-time }
         ladderSantim: { type: array, items: { type: integer }, maxItems: 50 }
         entryFeeSantim: { type: integer }
-        phases: { type: array, items: { $ref: "#/components/schemas/Phase" }, maxItems: 50 }
+        phases: { type: array, items: { $ref: "#/components/schemas/AdminPhase" }, maxItems: 50 }
         maxDurationS:
           type: integer
           example: 10800
           deprecated: true
-          description: Deprecated (0.13.0); stored but not enforced since B26a (no hard stop); B26b refuses it
-          x-pending: [{ task: B26b, change: "removed: admin create refuses maxDurationS" }]
+          description: Deprecated (0.13.0); stored but not enforced since B26a (no hard stop); B26c refuses it
+          x-pending: [{ task: B26c, change: "removed: admin create refuses maxDurationS" }]
         minRegistrations:
           type: integer
           minimum: 1
