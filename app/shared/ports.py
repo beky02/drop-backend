@@ -163,10 +163,10 @@ class TelebirrPort(Protocol):
 
 
 class SmsUnavailable(Exception):  # noqa: N818 - reads better at call sites than ...Error
-    """The SMS could not be handed to the provider (down, timed out, refused, or over the hourly budget). Fixed
-    message, never the number or the text. `maybe_sent` (B16, security review MINOR 2): the provider may have
-    taken it anyway (a timeout after the request went out, a 5xx, an answer it can't read); False means it
-    surely wasn't sent (never reached, refused, or the budget spent before any request)."""
+    """The SMS could not be handed to the provider (down, timed out, refused, or over the hourly budget).
+    Fixed message, never the number or the text. `maybe_sent` (B16, security review MINOR 2): the provider may
+    have taken it anyway (a timeout after the request went out, a 5xx, an answer it can't read); False means
+    it surely wasn't sent (never reached, refused, or the budget spent before any request)."""
 
     def __init__(self, message: str, *, maybe_sent: bool = False) -> None:
         super().__init__(message)
