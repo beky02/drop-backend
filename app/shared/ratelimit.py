@@ -293,7 +293,7 @@ class Limits:
     ticket_user: Policy  # B08: POST /live/ticket with a session
     ticket_ip: Policy  # B08: POST /live/ticket without one (spectators), per client IP
     topups: Policy  # B09: POST /wallet/topups, per user
-    claims: Policy  # B10: POST /awards/{dropId}/claim and /callback, per user
+    claims: Policy  # B10: POST /awards/{dropId}/claim and /callback, B23c: PUT …/photo-consent; per user
     support: Policy  # B11: POST /support/cases, per user
     webhook_invalid_ip: Policy  # B09: webhook bodies that don't verify, per client IP
     webhook_invalid_net: Policy  # … per IPv6 /48 (a site is handed that much: review R6)

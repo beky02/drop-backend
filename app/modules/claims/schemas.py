@@ -12,24 +12,24 @@ hash-chained audit log) may hold no phone number or other personal data. The agr
 is stored on the claim only and deleted with the contact phone after 90 days.
 
 B23c (contract 0.13.30): `PhotoConsentIn` is the winner's `{show}`; `ClaimPatchIn.public_photo_url` is the
-call desk's publishable delivery photo, only with DELIVERED and never the proof's URL (here), and only a path
-on DROP's media host (`public_photo_problem`, which needs the settings: the router calls it before any
-transaction, as part of the body's rules).
+call desk's publishable delivery photo, only with DELIVERED and never this request's proof photo (here), only
+a plain path on DROP's media host (`app.shared.photo_urls.public_photo_problem`, which needs the settings: the
+router calls it before any transaction, as part of the body's rules), and never any claim's stored proof
+photo (the service, under the claim flow's locks).
 """
 
 from __future__ import annotations
 
-import posixpath
 import re
 import unicodedata
 from collections.abc import Iterable
-from typing import Any, Final, Literal, Self
-from urllib.parse import unquote, urlsplit
+from typing import Any, Literal, Self
 
 from pydantic import Field, field_validator, model_validator
 
 from app.core.text_rules import CLAIM_NAME_RULE
 from app.modules.claims.service import AdminUpdate
+from app.shared.photo_urls import PHOTO_URL_MAX, same_photo
 from app.shared.redaction import public_text_problem
 from app.shared.schemas import ApiDateTime, ApiInput
 
@@ -126,48 +126,6 @@ class PhotoConsentIn(ApiInput):
     """B23c: `PUT /awards/{dropId}/photo-consent`. Exact: `show` a JSON boolean (strict), nothing else."""
 
     show: bool
-
-
-PHOTO_URL_MAX: Final = 500
-
-
-def _object_key(url: str) -> tuple[str, str]:
-    """The object an https URL names, as loosely as a server might read it: the host without user info, in
-    lower case, without `:443`; the path percent-decoded, its `//`, `.` and `..` resolved, in lower case. The
-    query and the fragment are left out (a signed URL's query names the same object)."""
-    parts = urlsplit(url)
-    host = parts.netloc.rsplit("@", 1)[-1].lower().removesuffix(":443")
-    path = posixpath.normpath(re.sub("/+", "/", "/" + unquote(parts.path)))
-    return host, path.lower()
-
-
-def same_photo(first: str, second: str) -> bool:
-    """B23c: the public photo is never the proof's. True when two URLs may name the same object however they
-    are spelled (`_object_key`): a false "same" only refuses a photo; a false "different" would publish the ID
-    check's."""
-    return _object_key(first) == _object_key(second)
-
-
-def public_photo_problem(url: str, media_host: str) -> str | None:
-    """B23c: why `publicPhotoUrl` can't be taken, or None. A plain path on DROP's media host (`MEDIA_HOST`:
-    the host and port exactly, as the setting spells them, lower case), printable ASCII only, without user
-    info, a query, a fragment, a backslash or an empty, `.` or `..` segment (decoded too). The schema already
-    checked https, the length and no whitespace."""
-    if any(not 0x21 <= ord(c) <= 0x7E for c in url):
-        return "publicPhotoUrl must be printable ASCII (percent-encode anything else)"
-    if "?" in url or "#" in url:
-        return "publicPhotoUrl must have no query or fragment"
-    parts = urlsplit(url)
-    if "@" in parts.netloc:
-        return "publicPhotoUrl must have no user info"
-    if parts.netloc != media_host:
-        return "publicPhotoUrl must be on DROP's media host"
-    if parts.path in ("", "/"):
-        return "publicPhotoUrl must name a photo (a path) on DROP's media host"
-    segments = unquote(parts.path).split("/")[1:]
-    if "\\" in url or any(segment in ("", ".", "..") for segment in segments):
-        return "publicPhotoUrl must be a plain path (no empty, . or .. segment, no backslash)"
-    return None
 
 
 class ClaimPatchIn(ApiInput):

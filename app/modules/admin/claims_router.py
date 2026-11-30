@@ -29,7 +29,6 @@ from app.modules.claims.interface import (
     claim_json,
     current_view,
     log_attempt,
-    public_photo_problem,
     queue_json,
     stored_json,
     with_personal,
@@ -40,6 +39,7 @@ from app.shared.errors import ErrorCode, ProblemError
 from app.shared.idempotency import IdempotencyKey, lock_key_nowait, replay, request_hash, store
 from app.shared.json_body import JsonRoute
 from app.shared.logging import get_logger
+from app.shared.photo_urls import public_photo_problem
 from app.shared.schemas import DropIdPath
 
 log = get_logger("admin.claims")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.modules.claims.schemas import AttemptIn, ClaimPatchIn, public_photo_problem
+from app.modules.claims.schemas import AttemptIn, ClaimPatchIn
 from app.modules.claims.service import (
     AdminUpdate,
     Change,
@@ -41,7 +41,6 @@ __all__ = [
     "forfeit_expired",
     "log_attempt",
     "pending_claim",
-    "public_photo_problem",
     "purge_contacts",
     "queue_json",
     "stored_json",

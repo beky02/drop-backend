@@ -1,11 +1,11 @@
 """B21e (request 020): a repeat while its key's first request still runs answers 503 at once, on the account's
 and the admin's keyed routes (`idempotency.lock_key_nowait`).
 
-- **Criterion 1–2, per route** (17 paths in five families): the first request is held inside its transaction,
-  after its key, by a holder connection (the global audit lock, or the row the route locks after the key), and
-  seen waiting in `pg_locks`. The repeat with the same key answers 503 + `Retry-After: 1` with the key's own
-  detail while the first still waits: nothing of it is stored. The holder lets go; the first completes; a
-  third send gets the first's stored response.
+- **Criterion 1–2, per route** (18 paths in five families; B23c's photo consent the 18th): the first request
+  is held inside its transaction, after its key, by a holder connection (the global audit lock, or the row the
+  route locks after the key), and seen waiting in `pg_locks`. The repeat with the same key answers 503 +
+  `Retry-After: 1` with the key's own detail while the first still waits: nothing of it is stored. The holder
+  lets go; the first completes; a third send gets the first's stored response.
 - **Criterion 2, a failed first:** the first is cancelled while held (500, rolled back): the repeat afterwards
   is decided afresh and stored once.
 - **Criterion 3, the live join** (BACKLOG B20b row): a same-key consent or preferences write holds the key; a

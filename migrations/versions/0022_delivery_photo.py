@@ -21,12 +21,17 @@ Create Date: 2026-11-30
   flow's status moves, the consent) off plpgsql. Hardened as every guard since 0001: owned by
   `drop_migrator`, a fixed `search_path`, not SECURITY DEFINER, no EXECUTE for PUBLIC.
 - **`drop_readonly` no longer reads `public_photo_url`** (D6): table-wide SELECT on `awards` is replaced by
-  SELECT on every other column, as 0011 did for `prize_claims` (its `proof`, a photo of a person, is hidden
-  from that role). No code reads `awards.*` as that role; `count(*)` needs one readable column.
+  SELECT on the columns it uses, as 0011 did for `prize_claims` (its `proof`, a photo of a person, is hidden
+  from that role). The unused `delivery` and `proof` (0001; never written: the claim's proof is on
+  `prize_claims`) are left out too, so the role fails closed if a photo is ever stored there (security review
+  NIT). No code reads `awards.*` as that role; `count(*)` needs one readable column.
 - The engine's close only INSERTs an award (`awards/repo.py`), which the trigger (BEFORE UPDATE) doesn't see
   and the CHECKs pass at once (both columns NULL).
-- `lock_timeout` 2 s: the ALTERs take `awards` in ACCESS EXCLUSIVE mode, which a drop's close (its INSERT) and
-  the claim flow wait on; behind a long transaction the deploy fails fast (retry it) rather than queue them.
+- `lock_timeout` 2 s: the ALTER takes `awards` in ACCESS EXCLUSIVE mode (one statement: the columns and both
+  CHECKs in one pass), which a drop's close (its INSERT) and the claim flow wait on; behind a long transaction
+  the deploy fails fast (retry on 55P03) rather than queue them. **Apply it outside a drop's closing window**
+  (no LIVE drop near its deadline): a close that comes in while the ALTER waits queues behind it with its drop
+  row held, so late bids on that drop may answer 503 for those seconds (concurrency review MINOR 1).
 - Downgrade drops the trigger, the function, the CHECKs and the columns (consents and stored URLs are lost)
   and gives `drop_readonly` the whole table back.
 
@@ -57,10 +62,10 @@ GUARD = """
 UPGRADE: tuple[str, ...] = (
     "SET LOCAL lock_timeout = '2s'",
     "ALTER TABLE awards ADD COLUMN show_delivery_photo boolean NOT NULL DEFAULT false, "
-    "ADD COLUMN public_photo_url text",
-    "ALTER TABLE awards ADD CONSTRAINT awards_public_photo_url CHECK (public_photo_url IS NULL OR "
-    "(length(public_photo_url) <= 500 AND public_photo_url ~ '^https://\\S+$'))",
-    "ALTER TABLE awards ADD CONSTRAINT awards_public_photo_fulfilled "
+    "ADD COLUMN public_photo_url text, "
+    "ADD CONSTRAINT awards_public_photo_url CHECK (public_photo_url IS NULL OR "
+    "(length(public_photo_url) <= 500 AND public_photo_url ~ '^https://\\S+$')), "
+    "ADD CONSTRAINT awards_public_photo_fulfilled "
     "CHECK (public_photo_url IS NULL OR fulfilment_status = 'FULFILLED')",
     GUARD,
     "REVOKE EXECUTE ON FUNCTION guard_public_photo() FROM PUBLIC",
@@ -68,15 +73,15 @@ UPGRADE: tuple[str, ...] = (
     "WHEN (OLD.public_photo_url IS NOT NULL AND NEW.public_photo_url IS DISTINCT FROM OLD.public_photo_url) "
     "EXECUTE FUNCTION guard_public_photo()",
     "REVOKE SELECT ON awards FROM drop_readonly",
-    # every `awards` column but `public_photo_url`
+    # the columns it uses: not `public_photo_url`, nor the unused `delivery` and `proof`
     "GRANT SELECT (drop_id, winner_user_id, winning_bid_id, closed_at, claim_deadline, fulfilment_status, "
-    "delivery, proof, show_delivery_photo) ON awards TO drop_readonly",
+    "show_delivery_photo) ON awards TO drop_readonly",
 )
 
 DOWNGRADE: tuple[str, ...] = (
     "SET LOCAL lock_timeout = '2s'",
     "REVOKE SELECT (drop_id, winner_user_id, winning_bid_id, closed_at, claim_deadline, fulfilment_status, "
-    "delivery, proof, show_delivery_photo) ON awards FROM drop_readonly",
+    "show_delivery_photo) ON awards FROM drop_readonly",
     "GRANT SELECT ON awards TO drop_readonly",
     "DROP TRIGGER IF EXISTS awards_public_photo_guard ON awards",
     "DROP FUNCTION IF EXISTS guard_public_photo()",

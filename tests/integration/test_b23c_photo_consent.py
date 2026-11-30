@@ -163,13 +163,14 @@ async def test_audit_only_on_change(rig: ApiRig, won: Awarded) -> None:
 
 async def test_replay_and_key_rules(rig: ApiRig, won: Awarded) -> None:
     """Criterion 6: a retry with the key returns the stored answer and changes nothing (one audit row), even
-    after a later change; the key with another body is 422; the stored copy holds no personal field."""
+    after a later change, with `showDeliveryPhoto` as it is now (security review M4); the key with another
+    body is 422; the stored copy holds no personal field."""
     key = uuid.uuid4()
     first = await photo_consent(rig, won, True, key=key)
     assert first.status_code == 200
     assert (await photo_consent(rig, won, False)).status_code == 200  # another key withdraws it
     again = await photo_consent(rig, won, True, key=key)
-    assert (again.status_code, again.json()) == (200, first.json())  # the stored answer, personal fields now
+    assert again.status_code == 200 and again.json() == {**first.json(), "showDeliveryPhoto": False}
     assert await _award(rig, won) == (False, None)  # the replay changed nothing
     other = await photo_consent(rig, won, False, key=key)
     assert (other.status_code, other.json()["code"]) == (422, "VALIDATION")
@@ -236,6 +237,26 @@ async def test_public_photo_stored_once(rig: ApiRig, won: Awarded, clean_db: DbU
                 {"u": f"https://{MEDIA}/another.jpg", "d": won.drop_id},
             )
     assert getattr(caught.value.orig, "sqlstate", None) == "23514"
+
+
+async def test_public_photo_is_never_another_claims_proof(
+    rig: ApiRig, won: Awarded, clean_db: DbUrls
+) -> None:
+    """Security review M1: a public photo naming any claim's recorded ID-check photo, however spelled, is 422
+    VALIDATION with nothing written (the delivery isn't recorded either)."""
+    earlier = await awarded_drop(rig, losers=0, prefix="Earlier")
+    await _out_for_delivery(rig, earlier, clean_db)
+    their_proof = {**PROOF, "photoUrl": f"https://{MEDIA}/proof/0190c5a0-id.jpg"}
+    await patch(rig, earlier, {"status": "DELIVERED", "proof": their_proof})
+    await _out_for_delivery(rig, won, clean_db)
+    before = await counts(rig.engine)
+    leak = {"status": "DELIVERED", "proof": PROOF, "publicPhotoUrl": f"https://{MEDIA}/proof/0190C5A0-ID.JPG"}
+    resp = await patch_raw(rig, won, leak)
+    assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION"), resp.text
+    assert resp.json()["errors"][0]["loc"] == ["body", "publicPhotoUrl"]
+    assert await counts(rig.engine) == before and await _award(rig, won) == (False, None)
+    status = (await rig.client.get(won.url(), headers=won.winner.headers())).json()["status"]
+    assert status == "OUT_FOR_DELIVERY"
 
 
 async def test_winners_still_without_photo(rig: ApiRig, won: Awarded, clean_db: DbUrls) -> None:

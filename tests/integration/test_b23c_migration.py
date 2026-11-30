@@ -122,8 +122,8 @@ async def test_the_consent_changes_freely(rig: ApiRig, won: Awarded, clean_db: D
 
 
 async def test_readonly_never_reads_the_photo_url(won: Awarded, readonly_engine: AsyncEngine) -> None:
-    """Plan D6: `drop_readonly` reads every `awards` column but `public_photo_url` (as `prize_claims`'
-    `proof`)."""
+    """Plan D6: `drop_readonly` reads the `awards` columns it uses, never `public_photo_url` (as
+    `prize_claims`' `proof`) nor the unused `delivery` / `proof` (security review NIT)."""
     async with readonly_engine.connect() as conn:
         row = (
             await conn.execute(
@@ -135,9 +135,11 @@ async def test_readonly_never_reads_the_photo_url(won: Awarded, readonly_engine:
             )
         ).one()
         assert (row.n, row.shown, row.s) == (1, False, "UNCLAIMED")
-        with pytest.raises(DBAPIError) as caught:
-            await conn.execute(text("SELECT public_photo_url FROM awards"))
-    assert getattr(caught.value.orig, "sqlstate", None) == "42501"  # insufficient_privilege
+    for column in ("public_photo_url", "proof", "delivery"):
+        async with readonly_engine.connect() as conn:
+            with pytest.raises(DBAPIError) as caught:
+                await conn.execute(text(f"SELECT {column} FROM awards"))  # a fixed name from this test
+        assert getattr(caught.value.orig, "sqlstate", None) == "42501"  # insufficient_privilege
 
 
 # ---------------------------------------------------------------- on the migration database
@@ -174,7 +176,7 @@ def test_upgrade_over_an_award_and_downgrade(db_urls: DbUrls) -> None:
         assert _admin(db_urls, _READONLY_TABLE) == [(False,)]
         readable = [name for (name,) in _admin(db_urls, _READONLY_COLUMNS)]
         everything = {name for (name,) in _admin(db_urls, _COLUMNS)}
-        assert set(readable) == everything - {"public_photo_url"}
+        assert set(readable) == everything - {"public_photo_url", "delivery", "proof"}
         assert _admin(db_urls, _PHOTO_OBJECTS) == [(4,)]
         assert _admin(db_urls, _GUARD_AWARD) == guard_0011  # 0011's guard left exactly as it is
 
