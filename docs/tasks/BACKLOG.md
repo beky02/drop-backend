@@ -154,7 +154,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   files 93 passed; 13 more slow files 199 of 201, both failures `test_migrations.py`'s list (9 passed on
   `a3d021d`); `make openapi` drift OK, `timing_scan` clean; merged `a0a77ab`; `make gate` and perf owed (§3).
   No BLOCKER or MAJOR open. Left: a key reused on `/me/consent` or `/me/preferences` during a live join
-  (pre-existing, done in B21e, `d6a4d4b`); `isAdult`'s `Literal[True]` (pre-existing, §4 B22g)
+  (pre-existing, done in B21e, `d6a4d4b`); `isAdult`'s `Literal[True]` (pre-existing, done in B22g, `0e04f1b`)
 - [ ] **B21g** — reviews on `8ada418` (launched before main `a0a77ab` was merged in as `60570b2` during them; that
   merge touches no file they reviewed): concurrency-clock 0 BLOCKER, 0 MAJOR, 1 MINOR, 5 NIT; security-privacy 0, 0,
   2 MINOR, 4 NIT; ledger-money and contract-keeper not on the panel (plan: no money path, no contract). Fixes
@@ -287,7 +287,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - Merged `6f05447`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
   - **Left:** ledger MINOR 3 written in the lifecycle and registrations READMEs and B12c's spec, not in
     `lifecycle/service.py` / `registrations/repo.py` (perf paths); ledger NIT 4's two inline gross formulas in
-    `registrations/service.py` (§4 B22g); ledger NIT 6's `DropDetail.maxSpendSantim` minimum (a served shape, no
+    `registrations/service.py` (done in B22g, `0e04f1b`); ledger NIT 6's `DropDetail.maxSpendSantim` minimum (a served shape, no
     row); contract MINOR 2's optional Python `Literal` (no row); security's note that the consent-free opt-out stays
     B22d scope 4 (no row; done in B22d part 1, `1cfb168`); plan D4, `GET /drops/{dropId}/me` answering zeros for
     a refunded registration (intended: `MyDropRow`'s description says why the two differ), no row
@@ -363,7 +363,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - **Left:** concurrency NIT 3, the duplicate `PhaseKind` in `app/shared/config.py` (§4 B26c)
 - [ ] **B22e** — reviews on `9ed18eb`: security-privacy 0 BLOCKER, 0 MAJOR, 3 MINOR, 5 NIT; contract-keeper 0,
   0, 4, 4; concurrency-clock 0, 0, 2, 5; ledger-money not on the panel (plan P1: no money read or moved;
-  `AckTrue` and `gross_spend` split off as B22g).
+  `AckTrue` and `gross_spend` split off as B22g, merged `0e04f1b`).
   - **Fix:** `2c7b88a`: security MINOR-1 (sign-up's `smsReminders` text = `Preferences`'; the CHANGELOG's copy
     ask), MINOR-2 (NO_WINNER in the text, the CHANGELOG and the plan), NITs 1, 2, 4; contract MINOR 1–4
     (NO_WINNER and new-drop alerts; "since 0.11.0 (B10)"; sign-up's text; Sync and Deploy order), NITs 5–8;
@@ -405,6 +405,26 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - **Left:** M1's share per source network (§3, the owner's); NIT 4, one window for every notice (§4 No task
     yet); NIT 5, the status limit per process (B16f's spec); NIT 8, Sentry's trace headers to third parties (§4 No
     task yet)
+- [ ] **B22g** — reviews on `97e854c`: contract-keeper 0 BLOCKER, 0 MAJOR, 2 MINOR, 4 NIT; security-privacy 0, 0,
+  0, 8; ledger-money 0, 0, 1, 2; concurrency-clock not on the panel (plan §8: no lock, lock order or clock change).
+  - **Fix:** `03eca94`: contract MINOR 1 (CHANGELOG 0.2.0, not 0.1.3), MINOR 2 (the schema test reads
+    `contracts/openapi.yaml`), NITs 5, 6; ledger MINOR (`bids/you.py` `bidder_you` uses `gross_spend`, in the bid
+    transaction: a deviation from the spec), NITs 1, 2. `e9651f0`: security NITs 1–6 (the guard: any bool or int
+    `Literal`, nested, app models only; the field named in the error; consent's and the read body's same key; no
+    account after sign-up's 422). No reviewer re-read the fixes.
+  - **Runs:** see B22g's report §3 and §3a (`make check` 4,371 passed on `97e854c`, 1 skipped, 2 xfailed; mypy
+    on the 12 changed files clean; the slow suites 326 passed on `97e854c`; `test_ack_true.py` 49 + 8; `make
+    openapi` drift OK; the reviewers' runs: contract-keeper 38 integration, ledger-money `make invariants` OK and
+    44 integration, the bid, join, inbox and sign-up concurrency suites 38 passed, 2 failed (the join timing
+    tests, on battery at load 27–35, §3); the final `make check` 4,379 passed and the changed slow tests 216
+    passed on `e9651f0`, §3a; `make gate DRY=1`
+    on `e9651f0` plus the report, 17 paths: 152 of 175 slow files, 2,539 of 2,844 slow tests, 19 perf tests). On
+    battery; no timing judged.
+  - Merged `0e04f1b`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
+  - **Left:** contract NIT 3 = security NIT 8 (`/me/consent`'s 422 text, §4 No task yet); contract NIT 4 (the
+    422's `errors[].type` text for `isAdult`: a free string, not breaking, no row); security NIT 7
+    (`ProofIn.id_checked`, §4 B23c); the info note (sign-up's and consent's schema 422s come before the rate
+    limit: pre-existing, they write nothing, no row)
 ## 2. Waiting on someone outside this repo
 
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
@@ -1166,6 +1186,30 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   (an IPv4 address, an IPv6 /64 and /48), counted when a code is about to be sent; it can refuse users behind one
   carrier-NAT address at a busy hour, so its size is the owner's — B16b report §4, ADR-018 "As built · B16b" 3 —
   before launch (with B16's MAJOR 1 residual, "before real money")
+- [ ] **B22g** (merged `0e04f1b`): `make gate` owed at the owner's word (30 Nov 2026).
+  - **Selection:** `make gate DRY=1` on `e9651f0` plus the report (17 changed paths, run at the close): 152 of 175
+    slow files, 2,539 of 2,844 slow tests. Wide because `registrations/service.py`, `bids/you.py` and the users /
+    auth schemas reach every rig that joins, bids or signs up. No migration. Perf paths: the row below.
+  - **Gate command:** `make gate DIFF=0e04f1b^1..0e04f1b`, or the combined `make gate DIFF=c6e974d..0e04f1b`
+    (which also covers the rows from B21d's to B16b's and B27c's).
+  - **Ran instead:** see B22g's §1 row.
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B22g report §3, §5 — before the
+    demo (assumed, as B16b's)
+- [ ] **B22g** (merged `0e04f1b`): `make perf AB=main` owed at the owner's word: `app/modules/registrations` (the
+  join body's type, `my_state`, `member_state`) and `app/modules/bids/you.py` (`bidder_you`, one `gross_spend`
+  call in the bid transaction) are perf paths; 19 perf tests (`test_bid_perf.py` ×3, `test_bid_wallet_wait.py`
+  ×4, `test_join_wallet_wait.py` ×3, `test_engine_close_latency.py` ×2, `test_gateway_fanout_load.py`,
+  `test_b09d_flood.py` ×2, `test_wallet_wait.py` ×2, `test_b09b_reconcile.py` ×2). It must show the bid's p95
+  and the join's drop hold in line with main. **Reusing the A/B:** the quiet slot's `make perf AB=788b43c` on
+  main after `0e04f1b` measures B22g too, and a neutral result closes this row; otherwise `make perf AB=b1b932d`
+  (`0e04f1b^1`, B22g alone) — B22g report §5 — after the gate above, before the demo (assumed)
+- [ ] **B22g** (merged `0e04f1b`): re-run the two join timing tests that failed in a reviewer's run on battery at
+  load 27–35: `tests/concurrency/test_join_concurrency.py::test_join_between_check_and_insert_holds_off_the_start`
+  (TimeoutError; guard 2 s) and `::test_joins_racing_the_start_land_before_it_or_live` (start 675 ms after
+  `start_at`, bound 500 ms). Both are in `tests/meta/timed_in_verify.py`; B22g changes no lock or timing. The owed
+  gate runs them (`test_join_concurrency.py` is in its selection). Green on AC power closes this row; a failure
+  there, or on main too, goes to the B20a re-measure row (the race test: 818 ms already seen under load ~50) —
+  B22g report §3, §5 — with the gate above, before the demo (assumed)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -1214,7 +1258,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B20a, B13a: re-measure `timed_in_verify.py`'s `test_joins_racing_the_start_land_before_it_or_live` (bound
   500 ms; its 33 ms seen predates B20a; 42–72 ms alone after it, 818 ms under load ~50, report §2):
   `DROP_MEASURE_DEADLINES=1` at the owed full `make verify` (B18's row), then `python -m tools.timing_scan
-  --measured` — concurrency-clock MINOR 4 — with that verify, before the demo
+  --measured`; 675 ms in B22g's reviewer run, on battery at load 27–35 (B22g's §3 row) — concurrency-clock MINOR 4 —
+  with that verify, before the demo
 - [ ] B22c, B13a: re-measure `tests/integration/test_reminders.py::test_reminders_on_the_db_clock` (moved from the
   1-minute to the 15-minute window; its `timed_in_verify.py` entry keeps B10's 50.6 ms worst, not re-measured):
   `DROP_MEASURE_DEADLINES=1` at the owed full `make verify` (B18's row), then `python -m tools.timing_scan
@@ -1343,20 +1388,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   give it a lock space of its own — B21e concurrency-clock NIT 9, security-privacy NIT 4 (the auth half, security
   NIT 6, done in B21h: no lock added) — B21j scope 3, with D1 (held with phase 2 if the top-up is)
 
-### B22g
-
-- [ ] `registrations/service.py` `my_state` and `member_state` still write the gross formula inline
-  (`entry + spent_santim`); use `core.fees.gross_spend` (My drops, `DropResult` and `Winner` use it) — B22b
-  ledger-money NIT 4 (in part), report §4; moved from "### B22d" at B22d's split and from "### B22e" at B22e's
-  (plan P1) — B22g scope 2
-- [ ] `POST /me/consent`'s and `POST /auth/signup`'s `isAdult` are `Literal[True]` (`app/modules/users/schemas.py`,
-  `app/modules/auth/schemas.py`), which takes `1` and `1.0` where the contract says a wrong JSON type is 422. Move
-  B20b's `AckTrue` (`app/modules/registrations/schemas.py`) to `app/shared/schemas.py` and use it in all three
-  and in place of B22a's `_StrictTrue` (`app/modules/notifications/schemas.py`, the read body's `all`), with a
-  test per route for `1`, `1.0` and `"true"`; review: contract-keeper, security-privacy (the 18+ tick) — B20b's
-  tests (pre-existing), report §7; moved from "### B22b", "### B22d" and "### B22e" at their splits — B22g
-  scope 1
-
 ### B23b
 
 - [ ] 017, part: bid receipts (`MyDropState.bids`) — plan Appendix B — after B26a's gates
@@ -1388,6 +1419,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   today; the purge writes without a status change) — B22f security-privacy NIT-2 (left, the reviewer's
   "optionally"), report §4 — B23c (it changes `app/modules/claims` for `publicPhotoUrl`, assumed), or the next
   task that adds a claim write
+- [ ] Optional: `ProofIn.id_checked` (`app/modules/claims/schemas.py:115`, `PATCH /admin/claims`) is a plain
+  `bool`. Its behaviour is right (strict, and a model validator refuses `false`), but its generated schema is
+  `{type: boolean}` where the contract says `{type: boolean, const: true}` (`openapi.yaml:2807`), a drift
+  `make openapi` can't see. Use `AckTrue` (`app/shared/schemas.py`, B22g) and add the field to
+  `tests/unit/test_ack_true.py`'s cases — B22g security-privacy NIT 7, report §6 — B23c if its branch takes main
+  after `0e04f1b` (it changes the same claim-status body: `publicPhotoUrl` beside `proof`, its plan D3), else the
+  next task that changes `app/modules/claims/schemas.py` (B23f, assumed)
 
 ### B25
 
@@ -1785,3 +1823,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   trace id; nothing personal) to every outgoing request, AfroMessage's and telebirr's included: set
   `trace_propagation_targets` to first-party hosts in `init_sentry` (`app/shared/observability.py`) if unwanted
   (unverified) — B16b security-privacy NIT 8 (older than B16b) — the next task that touches observability
+- [ ] `tools/contract_drift.py` (`make openapi`) compares routes only, not field schemas: `ProofIn.id_checked`'s
+  `{type: boolean}` against the contract's `const: true` (the row in ### B23c) passes it. Add a field-level
+  comparison of the generated request and response schemas with `contracts/openapi.yaml` (`type`, `const`,
+  `enum`, `required`, bounds, `pattern`; descriptions and `x-` marks left out), with an allow-list for known
+  differences (size unknown, assumed M) — B22g contract-keeper MINOR 2, report §6 — the next task that changes
+  `tools/contract_drift.py`; before launch (assumed)
+- [ ] Optional: `POST /me/consent`'s 422 response description doesn't name a non-exact body (`1`, `"true"` for
+  `isAdult`); `info.description` covers it — B22g contract-keeper NIT 3 = security-privacy NIT 8 (left), report §4
+  — the next contract patch that touches `/me/consent` (docs only)
