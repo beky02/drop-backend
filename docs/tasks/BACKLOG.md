@@ -327,6 +327,24 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     171 slow files, "perf: no perf path changed"). MAJOR 1's test fails with the EKU removed (mutation).
   - Merged `d121b8d`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
   - **Left:** NIT 4 (`*.localhost`) and NIT 9 (pre-existing `UVICORN_HOST`), both §4 No task yet
+- [ ] **B22f** — reviews on `e243818`: contract-keeper 0 BLOCKER, 1 MAJOR, 3 MINOR, 4 NIT; ledger-money 0, 0, 1,
+  3; security-privacy 0, 0, 0, 4; concurrency-clock not on the panel (plan §6: no new lock or clock read; the
+  insert takes a fresh key, the inbox has no foreign key).
+  - **Fix:** `984aae1`: contract MAJOR 1 (`GET /me/notifications` said no notice is written in the request that
+    caused it; now the two are written with their change, a CHANGELOG line, the test asserts it), MINOR 2–4 (the
+    "status stays the same" list, Retires and Sync, the dev note), NITs 5–8; ledger MINOR (the rollback tests
+    spy the row before the error; sign-up's twin), NITs 1–3 (`demo_credit_row` takes only an integer above 0,
+    the seed tools write no row, the clock note); security NITs 1–4. Also the test-only `d992df2` (the status
+    guard's unit test, after the reviews' commit), and the close's wording catch (the admin credit's row after
+    its key store). No reviewer re-read the fixes.
+  - **Runs:** see B22f's report §3 (`make check` 4,081 passed on `e243818`, 4,090 on `984aae1`, 1 skipped, 2
+    xfailed; the new and changed slow files 14 + 5 on `e243818`, 20 after the security and ledger fixes;
+    `tests/contract` passed, then its fast part after the contract fixes, drift OK; ledger-money's five files 57
+    passed on `e243818`; the reached suites (12 files, 267 tests) stopped at ~30 %, all passing; bandit clean;
+    `timing_scan`: no new clock read; `make gate DRY=1` on `984aae1`: 136 of 172 slow files, "perf: no perf path
+    changed"). On battery; no timing judged.
+  - Merged `a9e0d75`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
+  - **Left:** security NIT-2's optional structural test (§4 B23c)
 
 ## 2. Waiting on someone outside this repo
 
@@ -486,7 +504,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - Marks share the `/me/*` limit (30 a minute): send one `{all, upTo}` per view.
   - Rows are kept 90 days.
   - Marks table: the four inbox rows go; four `Notification.type` value rows come (DROP_STARTING B22c,
-    DROP_POSTPONED B25, CLAIM_UPDATE and DEMO_CREDIT B22b); the rest of B22's rows now read B22b.
+    DROP_POSTPONED B25, CLAIM_UPDATE and DEMO_CREDIT B22b (B22f since, served in 0.13.27)); the rest of B22's rows now read B22b.
   - Request 023 is in the contract (0.13.19; their front matter still says `accepted`), then `synced` on their
     side. Request 021 stays `accepted` (B22b; answered in 0.13.24).
   - Deploy: 0019, then the API and the worker. The synced mini-app ships with the API or after it: a 0.13.18 API
@@ -596,13 +614,28 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   after the session, an invalid body is 422 `VALIDATION` with or without the consent (it was 403 without it),
   then 403, then 429: check Settings' error handling and the mock's order. **Not yet:** `Me.stats`,
   `Me.onboarding`, `homeChecklistHidden`, `smsReminders`' default (B22e); the inbox's CLAIM_UPDATE and DEMO_CREDIT
-  (B22f): keep the mock's fields. **Mocks:** the four fields are required, so add them to the mock `Me`. Marks
+  (B22f): keep the mock's fields (served in 0.13.27, the row below). **Mocks:** the four fields are required, so add them to the mock `Me`. Marks
   table: the B22d rows for the four fields and the two pendings go; the other B22d rows read B22e (`stats`,
   `onboarding`, `homeChecklistHidden` ×2, `Preferences`' pending) or B22f (the two `Notification.type` values).
   **Retires:** tolerating a `Me` without the four fields; any client rule that kept the opt-outs behind the
   consent screen. Admin: none. Requests answered: none. Deploy: the API first, or together (no migration).
   Told by /pm, 29 Nov 2026 — B22d report §1, CHANGELOG 0.13.26 — before the Me tab, Settings' opt-outs or Home's
   prize card read the server (assumed)
+- [ ] drop-frontend syncs contract 0.13.27 (B22f, merged `a9e0d75`, after B22d's 0.13.26). Not breaking: no field,
+  operation or `ErrorCode` changes, no WS, golden or migration. **Mini-app:** the inbox now sends two types it
+  always declared. **CLAIM_UPDATE** `{status}`: one per change of your claim's `Claim.status`, whoever made it
+  (you, the call desk, an admin, the 14-day job), never UNCLAIMED, none when the status stays the same; the same
+  status can come again: show each row and read the claim from `GET /awards/{dropId}`; no name, number, slot or
+  address; your own action makes an unread row too (the bell +1). **DEMO_CREDIT** `{amountSantim}`: one at
+  sign-up, one per admin credit; `dropId`, `dropCode`, `productName` null (only for this type); dev, test and
+  staging only. **Both are in the inbox once their request has answered** (drop notices still come ~5 s later
+  from the worker). **In dev:** a fresh sign-up holds one DEMO_CREDIT and sits at the ETB 1,000 cap, so `make
+  test-credit` is 409 `BALANCE_CAP` (no row) until it spends; telebirr mock logins and `make seed` /
+  `seed-drop` balances get no row. **No backfill.** **Marks:** an `{all, upTo}` sent while one commits can mark
+  it read unseen (the bell counts one fewer; the row stays). Marks table: the two B22f rows go; only
+  DROP_POSTPONED (B25) stays. No renderer change. **Retires:** nothing live; the mock's rows stay. Admin: none.
+  Requests answered: none. Deploy: any order. Told by /pm, 30 Nov 2026 — B22f report §1, CHANGELOG 0.13.27 —
+  before the bell reads claims and demo credits from the server (assumed)
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -931,6 +964,18 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
     `tools/keys/dev_tls_ca.pem` gets the room's first frame (drop-frontend's F12e smoke counts), plain `make dev`
     unchanged. Proven in the task on free ports against the real gateway app with fake resources (report §3) —
     B27c report §3, criterion 4 — before the demo (assumed, as B22d's)
+- [ ] **B22f** (merged `a9e0d75`): `make gate` owed at the owner's word (27 Nov 2026).
+  - **Selection:** `make gate DRY=1` on `984aae1`'s tree: 136 of 172 slow files, 2,217 of 2,803 slow tests. Wide
+    because `app/modules/auth/signup.py` and `app/modules/admin/users_router.py` reach every rig that calls the
+    API. "perf: no perf path changed"; no migration.
+  - **Gate command:** `make gate DIFF=a9e0d75^1..a9e0d75`, or the combined `make gate DIFF=c6e974d..a9e0d75`
+    (which also covers the rows from B21d's to B22d's and B27c's).
+  - **No perf row:** no perf path (notifications, claims, auth's sign-up, the admin users router, contracts; no
+    `api.py`, bids, registrations, lifecycle or live code). The insert waits on no bid-path lock
+    (`test_claim_and_credit_rows_never_wait_on_the_bid_path`); its cost on a claim or a credit isn't measured.
+  - **Ran instead:** see B22f's §1 row (the reached suites stopped at ~30 %, all passing).
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B22f report §3, §5 — before
+    the demo (assumed, as B22d's)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -1173,6 +1218,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   unlocked 403 (B10 D5, as the claim does); its contract's `KeyBusy` 503 has said so since 0.13.22 and
   `test_every_keyed_route_documents_its_in_progress_503` already counts it; add the route to
   `tests/concurrency/test_key_in_progress.py`'s cases — B21e contract-keeper MINOR 3, plan §4 — B23c's route
+- [ ] Optional: a structural test that `claims/service.py` reaches `repo.insert` / `repo.update` only on the way
+  to `_follow`, so a future claim write can't change `Claim.status` without its CLAIM_UPDATE row (all pass it
+  today; the purge writes without a status change) — B22f security-privacy NIT-2 (left, the reviewer's
+  "optionally"), report §4 — B23c (it changes `app/modules/claims` for `publicPhotoUrl`, assumed), or the next
+  task that adds a claim write
 
 ### B25
 
@@ -1199,8 +1249,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   to each ACTIVE registrant with `params {startAt, previousStartAt}`, through B22a's writer
   (`app/modules/notifications/inbox.py`): in the event's transaction and in `INSERT_CHUNK` chunks, as
   `result_rows` / `cancel_rows` do. 0019's CHECKs already take the type and both keys, so the row needs no
-  migration. `Notification.type DROP_POSTPONED`'s `x-unimplemented-values` mark goes. Until then a funding-gate
-  POSTPONED drop (refunded and ended) gets no inbox row; its SMS still goes (CHANGELOG 0.13.19) — B22a plan §2,
+  migration. `Notification.type DROP_POSTPONED`'s `x-unimplemented-values` mark goes (the last one since 0.13.27). Until then a funding-gate
+  POSTPONED drop (refunded and ended) gets no inbox row; its SMS still goes (CHANGELOG 0.13.19). B22f wrote its two types in the change's own transaction before the audit
+  row; B25's plan may do the same in the admin postpone's transaction (it holds the drop row: weigh the fan-out's
+  size) instead of on the event (B22f report §6) — B22a plan §2,
   D3; B22a contract-keeper MINOR 2, report §7.3 — B25's contract patch
 - [ ] A drop postponed after its T−15 fan-out (it stays SCHEDULED with a new `startAt`) gets no second reminder and
   no second DROP_STARTING: the fan-out is keyed `notice_fanouts (drop, kind)`, the inbox row `(user, type, ref =

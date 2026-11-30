@@ -7,7 +7,7 @@ scope 1's `phoneMaskedOwn`, `verification`, `pendingClaim` and `handleChangeable
 patch), in contract 0.13.26 (plan and report in this folder). **B22e** (`docs/tasks/B22e/spec.md`) takes scope 1's
 `stats` and `onboarding` and scopes 2, 3, 6 and 7 (migration 0021, every perf test). **B22f**
 (`docs/tasks/B22f/spec.md`) takes scope 5.
-Done: part 1 merged into main `1cfb168` (29 Nov 2026); the rest is B22e and B22f.
+Done: part 1 merged into main `1cfb168` (29 Nov 2026); B22f merged `a9e0d75` (30 Nov 2026); the rest is B22e.
 **Depends on:** B22b (part 1, merged; the contract's B22b marks that remain were retagged to B22d in 0.13.24), B22a
 (the inbox writer), B16e (`handle_changed_at`, the rename's 30 days).
 **Read first:** `docs/tasks/B22b/spec.md` (the scope as first written), `docs/tasks/B22b/plan.md` and `report.md`,
