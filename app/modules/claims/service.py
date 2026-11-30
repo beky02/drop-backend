@@ -155,9 +155,9 @@ def stored_json(body: dict[str, Any]) -> dict[str, Any]:
 
 def with_personal(stored: Any, view: ClaimView) -> dict[str, Any]:
     """A replayed `Claim`: the stored body, with the personal fields read now. A body stored before B23d has
-    none of `Claim`'s three later fields: they are filled from the claim as it is now (contract-keeper MINOR 2),
-    so a replay is always a whole `Claim`. `showDeliveryPhoto` is always read now (B23c security review M4): a
-    retried withdrawal never says "hidden" while a later request showed it."""
+    none of `Claim`'s three later fields: they are filled from the claim as it is now (contract-keeper
+    MINOR 2), so a replay is always a whole `Claim`. `showDeliveryPhoto` is always read now (B23c security
+    review M4): a retried withdrawal never says "hidden" while a later request showed it."""
     body = dict(stored) if isinstance(stored, dict) else json.loads(stored)
     body.setdefault("nameEditable", view.name_editable)
     body.setdefault("detailsEditable", view.details_editable)
