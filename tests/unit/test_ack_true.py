@@ -9,7 +9,6 @@ from __future__ import annotations
 import importlib
 import json
 import pkgutil
-import types
 import typing
 from pathlib import Path
 from typing import Any, Literal
@@ -54,10 +53,14 @@ def test_true_is_taken(model: type[BaseModel], name: str, rest: dict[str, Any], 
 def test_only_a_json_true_is_taken(
     model: type[BaseModel], name: str, rest: dict[str, Any], route: str, value: Any
 ) -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as py:
         model.model_validate({**rest, name: value})
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as js:
         model.model_validate_json(json.dumps({**rest, name: value}))
+    if value is None and name == "all":
+        return  # `all` is optional: a null is refused by the read body's one-of-two check, not by the field
+    for error in (py, js):  # the field refused it (security review NIT 3)
+        assert any(e["loc"][:1] == (name,) for e in error.value.errors()), error.value.errors()
 
 
 def _contract_field(route: str, name: str) -> dict[str, Any]:
@@ -91,25 +94,45 @@ def _input_models() -> list[type[ApiInput]]:
             if sub not in seen:
                 seen.append(sub)
                 todo.append(sub)
-    return seen
+    return [m for m in seen if m.__module__.startswith("app.")]  # not a model a test defines
 
 
-def _is_literal_true(annotation: Any) -> bool:
+def _numeric_literal(annotation: Any) -> bool:
+    """A `Literal` of a bool or an int anywhere in the type (`Literal[True]`, `list[Literal[1]] | None`, ...):
+    pydantic's literal check matches by equality, so `Literal[True]` takes `1` and `1.0`, `Literal[1]` takes
+    `True` and `1.0`, even in strict mode."""
     if typing.get_origin(annotation) is Literal:
-        return True in typing.get_args(annotation) and all(a is True for a in typing.get_args(annotation))
-    if typing.get_origin(annotation) in (typing.Union, types.UnionType):
-        return any(_is_literal_true(a) for a in typing.get_args(annotation))
-    return False
+        return any(isinstance(a, int) for a in typing.get_args(annotation))  # bool is an int
+    return any(_numeric_literal(a) for a in typing.get_args(annotation))
+
+
+@pytest.mark.parametrize(
+    ("annotation", "found"),
+    [
+        (Literal[True], True),
+        (Literal[True] | None, True),
+        (list[Literal[True]], True),
+        (dict[str, Literal[1, 2]], True),
+        (Literal[False], True),
+        (Literal["am", "en"], False),
+        (bool | None, False),
+        (list[int], False),
+    ],
+    ids=repr,
+)
+def test_the_guard_finds_a_numeric_literal(annotation: Any, found: bool) -> None:
+    assert _numeric_literal(annotation) is found
 
 
 def test_no_request_body_takes_literal_true() -> None:
-    """A guard: a new `Literal[True]` on a request body would take `1` and `1.0` again; use `AckTrue`."""
+    """A guard: a new `Literal[True]` (or any bool or int literal) on a request body would take `1` and `1.0`
+    again; use `AckTrue` (security review NIT 1, 2)."""
     models = _input_models()
     assert {JoinIn, ConsentIn, SignupIn, ReadIn} <= set(models)
     found = [
         f"{model.__module__}.{model.__name__}.{name}"
         for model in models
         for name, field in model.model_fields.items()
-        if _is_literal_true(field.annotation)
+        if _numeric_literal(field.annotation)
     ]
     assert found == []
