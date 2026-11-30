@@ -230,11 +230,12 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_op("/share/{code}", "get")),
         _here(_prop("Config", "links", "shareHost")),  # its x-pending is gone: test_no_b23e_mark_left
     ],
-    "C37": [  # B22a built the unread count (0.13.19); B22d part 1 four fields (0.13.26); B22e the stats
-        *[_new(_prop("Me", f), "B22e") for f in ("stats", "onboarding")],
+    "C37": [  # built by B22a (unread, 0.13.19), B22d part 1 (four, 0.13.26), B22e (the stats: 0.13.29)
         *[
             _here(_prop("Me", f))
             for f in (
+                "stats",
+                "onboarding",
                 "phoneMaskedOwn",
                 "verification",
                 "pendingClaim",
@@ -267,10 +268,10 @@ ITEMS: Final[dict[str, list[Check]]] = {
         ],
     ],
     "C40": [_here(_op("/me/notifications/read", "post"))],  # B22a (0.13.19)
-    "C41": [
-        _new(_prop("Preferences", "homeChecklistHidden"), "B22e"),
-        _new(_prop("PreferencesPatch", "homeChecklistHidden"), "B22e"),
-        _pending((*S, "Preferences"), "B22e"),
+    "C41": [  # built by B22e (0.13.29): the checklist switch and `smsReminders`' default, its pending gone
+        _here(_prop("Preferences", "homeChecklistHidden")),
+        _here(_prop("PreferencesPatch", "homeChecklistHidden")),
+        _here((*S, "Preferences")),
         _here(_op("/me/preferences", "patch")),  # B22d (0.13.26): the consent-free opt-out, its pending gone
     ],
     "C42": [  # built by B24 (0.13.12)
@@ -710,6 +711,29 @@ def test_no_b22f_mark_left(contract_full: Doc) -> None:
     inbox = _find(contract_full, _op("/me/notifications", "get"))["description"]
     assert "never in the request that caused it)" in inbox  # the worker's notices
     assert "CLAIM_UPDATE and DEMO_CREDIT are written with the change or the credit itself" in inbox
+
+
+def test_no_b22e_mark_left(contract_full: Doc) -> None:
+    """B22e (0.13.29) serves `Me.stats`, `Me.onboarding` and `homeChecklistHidden`, and `smsReminders` is on
+    by default for an account not made by sign-up: no mark names B22e; the two objects and the switch are
+    required and closed; `Preferences` lost its pending; the patch says the switch needs the consent."""
+    assert "B22e" not in {mark.task for mark in all_marks()}
+    me = _find(contract_full, (*S, "Me"))
+    assert {"stats", "onboarding"} <= set(me["required"])
+    for name, fields in (
+        ("stats", {"dropsJoined", "wins", "monthWins"}),
+        ("onboarding", {"dropJoined", "checklistHidden"}),
+    ):
+        part = me["properties"][name]
+        assert (
+            set(part["required"]) == set(part["properties"]) == fields
+            and part["additionalProperties"] is False
+        )
+    prefs = _find(contract_full, (*S, "Preferences"))
+    assert set(prefs["required"]) == set(prefs["properties"]) and PENDING not in prefs
+    assert "homeChecklistHidden" in _find(contract_full, (*S, "PreferencesPatch"))["properties"]
+    patch = _find(contract_full, _op("/me/preferences", "patch"))["description"]
+    assert "`homeChecklistHidden` either way" in patch
 
 
 def _changelog() -> str:

@@ -28,8 +28,9 @@ async def test_mock_auth_code_gives_session_and_me_defaults(api: ApiRig) -> None
         "locale": "en",  # B16 (O8): English by default
         "showMaskedPhone": False,
         "remindersEnabled": True,
-        "smsReminders": False,
+        "smsReminders": True,  # B22e (0021, O14): on for an account not made by sign-up
         "newDropAlerts": False,
+        "homeChecklistHidden": False,  # B22e
     }
     assert me["limits"] == {
         "dailyLimitSantim": 30_000,

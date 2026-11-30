@@ -139,6 +139,15 @@ async def test_signup_makes_account_consent_preference_and_session(api: ApiRig) 
     assert await _refresh(api, session) == 200
 
 
+async def test_signups_switch_decides_sms_reminders(api: ApiRig) -> None:
+    """B22e criterion 4b: on by default only for an account not made by sign-up (0021); sign-up's switch
+    decides for a phone account, on as well as off (the off case is the test above)."""
+    resp = await signup(api, signup_body(await signup_token(api), "Selam_43", smsReminders=True))
+    assert resp.status_code == 201, resp.text
+    me = await api.me(resp.json())
+    assert me["preferences"]["smsReminders"] is True and me["preferences"]["homeChecklistHidden"] is False
+
+
 async def test_signup_session_needs_no_consent(api: ApiRig) -> None:
     session = (await signup(api, signup_body(await signup_token(api)))).json()
     resp = await api.client.patch(

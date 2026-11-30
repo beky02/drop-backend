@@ -393,7 +393,7 @@ ALTER TABLE users
   ADD COLUMN locale text NOT NULL DEFAULT 'am' CHECK (locale IN ('am','en','om')),
   ADD COLUMN show_masked_phone boolean NOT NULL DEFAULT false,   -- opt-in
   ADD COLUMN reminders_enabled boolean NOT NULL DEFAULT true,
-  ADD COLUMN sms_reminders boolean NOT NULL DEFAULT false,
+  ADD COLUMN sms_reminders boolean NOT NULL DEFAULT true,     -- 0021 (B22e, O14): sign-up sets it; no backfill
   ADD COLUMN new_drop_alerts boolean NOT NULL DEFAULT false;
 
 ALTER TABLE products ADD COLUMN retailer_reference text;      -- "Sold in Addis at …"

@@ -100,8 +100,10 @@ async def test_no_winner_notice(rig: ApiRig) -> None:
     await asyncio.sleep(0.4)
     assert (await close_due(rig.engine, drop)).status == "NO_WINNER"
     await _events(rig)
+    # the default switches: push on (0001), SMS on since 0021 (B22e): `smsReminders` covers a lost result too
     assert _kinds(await notification_rows(rig.engine, drop_id=drop)) == {
-        (member.user_id, "NO_WINNER", "PUSH")
+        (member.user_id, "NO_WINNER", "PUSH"),
+        (member.user_id, "NO_WINNER", "SMS"),
     }
 
 
@@ -167,11 +169,16 @@ async def test_free_drop_postponed_notice_by_prefs(rig: ApiRig) -> None:
             min_registrations=5,
         )
     a, b = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2)
-    await set_user(rig.engine, b.user_id, reminders_enabled=False)
+    await set_user(rig.engine, b.user_id, reminders_enabled=False, sms_reminders=False)
     async with tx(rig.engine) as conn:
         await check_funding(conn, drop)
     await _events(rig)
-    assert _kinds(await notification_rows(rig.engine, drop_id=drop)) == {(a.user_id, "POSTPONED", "PUSH")}
+    # nothing refunded: the switches decide; `a` has the defaults (SMS on since 0021, B22e), `b` turned both
+    # off
+    assert _kinds(await notification_rows(rig.engine, drop_id=drop)) == {
+        (a.user_id, "POSTPONED", "PUSH"),
+        (a.user_id, "POSTPONED", "SMS"),
+    }
 
 
 async def test_join_and_limit_near_send_nothing(rig: ApiRig) -> None:

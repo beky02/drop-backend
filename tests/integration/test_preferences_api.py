@@ -1,5 +1,7 @@
 """PATCH /me/preferences: subset updates, strict validation, opt-in to the masked phone is audited; B22d:
-a patch that only turns notices or the mask off needs no consent, any other still does (plan D5)."""
+a patch that only turns notices or the mask off needs no consent, any other still does (plan D5); B22e:
+`homeChecklistHidden` round-trips and needs the consent, and an account not made by sign-up starts with
+`smsReminders` on (plan criteria 3, 4a)."""
 
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ import pytest
 from sqlalchemy import text
 
 from tests._api import ApiRig
+from tests.contract.test_b04_responses_match_contract import check
 
 pytestmark = pytest.mark.slow
 
@@ -28,6 +31,7 @@ async def test_patch_subset_returns_full_preferences(api: ApiRig) -> None:
         "remindersEnabled": True,
         "smsReminders": True,
         "newDropAlerts": False,
+        "homeChecklistHidden": False,
     }
     assert (await api.me(session))["preferences"] == resp.json()
 
@@ -131,6 +135,9 @@ async def test_off_only_patch_needs_no_consent(api: ApiRig, body: dict[str, Any]
         *({name: True} for name in SWITCHES),
         {"showMaskedPhone": False, "locale": "am"},  # a withdrawal with something else
         {"smsReminders": False, "newDropAlerts": True},
+        {"homeChecklistHidden": True},  # B22e: not an opt-out, either way
+        {"homeChecklistHidden": False},
+        {"smsReminders": False, "homeChecklistHidden": False},
     ],
 )
 async def test_other_patches_still_need_consent(api: ApiRig, body: dict[str, Any]) -> None:
@@ -146,7 +153,17 @@ async def test_other_patches_still_need_consent(api: ApiRig, body: dict[str, Any
 
 @pytest.mark.parametrize(
     "body",
-    [{}, {"showMaskedPhone": "false"}, {"showMaskedPhone": 0}, {"smsReminders": None}, {"theme": "dark"}],
+    [
+        {},
+        {"showMaskedPhone": "false"},
+        {"showMaskedPhone": 0},
+        {"smsReminders": None},
+        {"theme": "dark"},
+        {"homeChecklistHidden": None},
+        {"homeChecklistHidden": "true"},
+        {"homeChecklistHidden": 1},
+        {"home_checklist_hidden": True},
+    ],
 )
 async def test_bad_body_is_422_before_the_consent_check(api: ApiRig, body: dict[str, Any]) -> None:
     """The body is parsed first (the route's order, the contract): 422 with or without the consent."""
@@ -162,3 +179,64 @@ async def test_off_only_patch_needs_a_session(api: ApiRig) -> None:
         "/v1/me/preferences", json={"smsReminders": False}, headers={"Idempotency-Key": str(uuid.uuid4())}
     )
     assert (resp.status_code, resp.json()["code"]) == (401, "UNAUTHENTICATED")
+
+
+# ---------------------------------------------------------------- B22e: Home's checklist, the SMS default
+async def test_home_checklist_hidden_round_trips(api: ApiRig, contract: dict[str, Any]) -> None:
+    """Criterion 3: false for a new account; closed and shown again through the patch; `GET /me` shows it in
+    `preferences` and `onboarding`. A replay returns its stored answer and changes nothing; nothing is audited
+    (only the mask is)."""
+    session = await api.consented_session()
+    me = await api.me(session)
+    assert (me["preferences"]["homeChecklistHidden"], me["onboarding"]["checklistHidden"]) == (False, False)
+    keys, audits = await _written(api)
+    first = uuid.uuid4()
+    answers = []
+    for hidden, key in ((True, first), (False, None)):
+        resp = await api.client.patch(
+            "/v1/me/preferences",
+            json={"homeChecklistHidden": hidden},
+            headers=api.write_headers(session, key),
+        )
+        check(contract, "PATCH", "/me/preferences", resp)
+        assert resp.status_code == 200 and resp.json()["homeChecklistHidden"] is hidden, resp.text
+        got = await api.client.get("/v1/me", headers=api.bearer(session))
+        check(contract, "GET", "/me", got)
+        assert got.json()["preferences"] == resp.json()
+        assert got.json()["onboarding"]["checklistHidden"] is hidden
+        answers.append(resp.json())
+    replay = await api.client.patch(
+        "/v1/me/preferences", json={"homeChecklistHidden": True}, headers=api.write_headers(session, first)
+    )
+    assert (replay.status_code, replay.json()) == (200, answers[0])
+    assert (await api.me(session))["preferences"]["homeChecklistHidden"] is False  # the replay wrote nothing
+    assert await _written(api) == (keys + 2, audits)
+
+
+async def test_home_checklist_hidden_needs_consent(api: ApiRig) -> None:
+    """Criterion 3: not an opt-out (B22d's `OPT_OUTS`): 403 without the current consent, either way; nothing
+    written."""
+    session = await _stale_session(api, never=False)
+    written = await _written(api)
+    for hidden in (True, False):
+        resp = await _patch(api, session, {"homeChecklistHidden": hidden})
+        assert (resp.status_code, resp.json()["code"]) == (403, "CONSENT_REQUIRED")
+    assert (await api.me(session))["preferences"]["homeChecklistHidden"] is False
+    assert await _written(api) == written
+
+
+async def test_a_telebirr_account_starts_with_sms_reminders_on(api: ApiRig, contract: dict[str, Any]) -> None:
+    """Criterion 4a (O14, 0021's default): an account made by the telebirr login (`insert_user`) starts with
+    SMS on; the other switches keep their defaults. Sign-up's switch decides for a phone account
+    (`test_signup_api.py`)."""
+    session = await api.login()
+    resp = await api.client.get("/v1/me", headers=api.bearer(session))
+    check(contract, "GET", "/me", resp)
+    assert resp.json()["preferences"] == {
+        "locale": "en",
+        "showMaskedPhone": False,
+        "remindersEnabled": True,
+        "smsReminders": True,
+        "newDropAlerts": False,
+        "homeChecklistHidden": False,
+    }

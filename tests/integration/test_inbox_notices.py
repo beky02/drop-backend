@@ -235,7 +235,7 @@ async def test_drop_starting_goes_to_the_players_at_t15(rig: ApiRig, clean_db: D
     drop, start = await _scheduled(rig)
     keen, quiet, refunded, suspended = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 4)
     [outsider] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 1, prefix="Out")
-    await set_user(rig.engine, keen.user_id, sms_reminders=True)  # 0001's default is off
+    await set_user(rig.engine, keen.user_id, sms_reminders=True)  # on by default since 0021 (B22e)
     await set_user(rig.engine, quiet.user_id, reminders_enabled=False, sms_reminders=False)
     await set_user(rig.engine, suspended.user_id, status="SUSPENDED")
     await superuser_sql(
