@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
-from app.core.limits import addis_date
+from app.core.limits import addis_date, addis_month_key
 from app.core.reports import (
     addis_day_bounds,
     addis_month_bounds,
+    addis_month_bounds_at,
     funding_ratio_x10000,
     month_days,
     share_bp,
@@ -114,6 +115,49 @@ def test_addis_month_bounds() -> None:
 def test_addis_month_bounds_refuses(bad: object) -> None:
     with pytest.raises(ValueError):
         addis_month_bounds(bad)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- B22e: the month holding an instant
+DEC_START = datetime(2026, 11, 30, 21, 0, tzinfo=UTC)  # Addis midnight, 1 December 2026
+ONE_MS = timedelta(milliseconds=1)
+
+
+def test_month_bounds_at_the_addis_month_start() -> None:
+    """`Me.stats.monthWins`' month: Addis midnight on the 1st (21:00 UTC the evening before) to the next."""
+    december = (DEC_START, datetime(2026, 12, 31, 21, 0, tzinfo=UTC))
+    assert addis_month_bounds_at(DEC_START) == december
+    assert addis_month_bounds_at(DEC_START - ONE_MS) == addis_month_bounds("2026-11")
+    assert addis_month_bounds_at(december[1] - ONE_MS) == december
+    assert addis_month_bounds_at(december[1])[0] == december[1]  # 1 January 2027, Addis
+
+
+def test_month_bounds_at_a_new_year() -> None:
+    assert addis_month_bounds_at(datetime(2026, 12, 31, 22, 0, tzinfo=UTC)) == (
+        datetime(2026, 12, 31, 21, 0, tzinfo=UTC),
+        datetime(2027, 1, 31, 21, 0, tzinfo=UTC),
+    )
+
+
+def test_month_bounds_at_any_zone_is_the_same_instant() -> None:
+    plus_three = timezone(timedelta(hours=3))
+    assert addis_month_bounds_at(datetime(2026, 12, 1, 0, 0, tzinfo=plus_three)) == addis_month_bounds(
+        "2026-12"
+    )
+    assert addis_month_bounds_at(datetime(2026, 12, 1, 2, 59, tzinfo=timezone(timedelta(hours=6)))) == (
+        addis_month_bounds("2026-11")
+    )
+
+
+def test_month_bounds_at_refuses_a_naive_time() -> None:
+    with pytest.raises(ValueError):
+        addis_month_bounds_at(datetime(2026, 12, 1, 12, 0))  # noqa: DTZ001 — deliberately naive
+
+
+def test_month_bounds_at_agrees_with_the_month_key() -> None:
+    for at in (DEC_START - ONE_MS, DEC_START, datetime(2028, 2, 29, 20, 59, tzinfo=UTC)):
+        start, end = addis_month_bounds_at(at)
+        assert addis_month_key(start) == addis_month_key(at) == addis_month_key(end - ONE_MS)
+        assert addis_month_key(end) != addis_month_key(at)
 
 
 def test_month_days() -> None:

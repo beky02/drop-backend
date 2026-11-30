@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, time, timedelta
 from typing import Final
 
-from app.core.limits import ADDIS_ABABA
+from app.core.limits import ADDIS_ABABA, addis_date
 from app.core.money import require_int
 
 FULL_BP: Final = 10_000
@@ -62,14 +62,25 @@ def addis_day_bounds(day: date) -> tuple[datetime, datetime]:
     return start, start + timedelta(days=1)
 
 
+def _month_bounds(year: int, mon: int) -> tuple[datetime, datetime]:
+    """The one Addis month rule: Addis midnight on the 1st to Addis midnight on the next month's 1st."""
+    nxt = date(year + 1, 1, 1) if mon == 12 else date(year, mon + 1, 1)
+    return addis_day_bounds(date(year, mon, 1))[0], addis_day_bounds(nxt)[0]
+
+
 def addis_month_bounds(month: str) -> tuple[datetime, datetime]:
     """[start, end) of an Addis month given as `YYYY-MM` (2000-01 … 2099-12, the contract's `ReportMonth`)."""
     found = _MONTH.fullmatch(month) if type(month) is str else None
     if found is None:
         raise ValueError("month must be YYYY-MM between 2000-01 and 2099-12")
-    year, mon = int(found.group(1)), int(found.group(2))
-    nxt = date(year + 1, 1, 1) if mon == 12 else date(year, mon + 1, 1)
-    return addis_day_bounds(date(year, mon, 1))[0], addis_day_bounds(nxt)[0]
+    return _month_bounds(int(found.group(1)), int(found.group(2)))
+
+
+def addis_month_bounds_at(ts: datetime) -> tuple[datetime, datetime]:
+    """[start, end) of the Addis month holding instant `ts` (any aware datetime): B22e's `Me.stats.monthWins`,
+    from the snapshot's DB clock. The same month `core.limits.addis_month_key(ts)` names."""
+    day = addis_date(ts)  # refuses a naive time
+    return _month_bounds(day.year, day.month)
 
 
 def month_days(month: str) -> list[date]:
