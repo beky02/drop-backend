@@ -1,6 +1,7 @@
 # B23c — The delivery photo (`publicPhotoUrl`, photo consent)
 
 **Status:** split from B23 by the project-lead (27 Nov 2026, the owner's standing approval); proposed, not started.
+Done: part 1 merged into main `fce2cd9` (30 Nov 2026); the photo's publish is B23f.
 **Depends on:** B23a
 **Read first:** `docs/tasks/B23/spec.md`, `docs/v2-joint-plan.md` §3.2 O24, Appendix A7, request 011 (photo
 consent), `contracts/openapi.yaml` (`PUT /awards/{dropId}/photo-consent`, `Claim.showDeliveryPhoto`,

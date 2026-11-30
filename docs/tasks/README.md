@@ -24,32 +24,30 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 30 Nov 2026, main `0e04f1b` (contract 0.13.29, migration head 0021; next 0022, B23c's). M1 built: the
-owner's AfroMessage test send left (B16b: am, om, a Safaricom number). M2: B26c (V14). M3: B23b, B23c, B25 (V14).
-Before paid production: B20e (top-ups), P5, KYC.
+Updated 30 Nov 2026, main `fce2cd9` (contract 0.13.30, migration head 0022; next 0023, B25's). M1 built: the
+owner's AfroMessage test send left (B16b: am, om, a Safaricom number). M2: B26c (V14). M3: B23b, B25 (V14), B23f
+(the photo). Before paid production: B20e (top-ups), P5, KYC.
 
-- **In flight:** [B23c](B23c/spec.md) — implementing, own session (0022 on `awards`, contract 0.13.30, 022's files).
+- **In flight:** none
 - **Next:** [B23b](B23b/spec.md) — bid receipts, `MyDropState.bids` (S, ~1 h + gates, assumed: one field already in
-  the contract, one read, no migration; a perf path). The owner's order; its code after B23c merges (both bump the
-  contract), its plan before.
-- **Then:** [B25](B25/spec.md) — admin postpone (a migration after 0022; its admin-create change after B26c's);
+  the contract, one read, no migration; a perf path). The owner's order; B23c's 0.13.30 is in, so its bump is free.
+- **Then:** [B25](B25/spec.md) — admin postpone (migration 0023; its admin-create change after B26c's);
   [B21j](B21j/spec.md) later, with perf. One contract bump at a time.
-- **Not to pick yet:** [B26c](B26c/spec.md) — with drop-frontend's V14 (on hold); [B16f](B16f/spec.md) — the
-  AfroMessage delivery callback, when something reads delivery state.
-- **Alongside, own session:** none beside B23c: every ready feature bumps the contract (B25 adds a migration too);
-  B12a–c are hardening (later, the owner's order).
-- **Your asks:** `make sms-test STATUS_AFTER=20 LOCALE=am|om` in the main checkout (a Safaricom `07…` if any); the
-  two hourly SMS budgets and the staging token, for a hosted phone demo; B16b's M1 residual (before launch); 022 at
-  B23c's plan gate; one quiet slot, deferred: `make gate DIFF=c6e974d..0e04f1b` (it re-runs B22g's two join timing
-  tests), then `make perf AB=788b43c` (B22g's too); B21j's D1 or its top-up held; verify's wrong-try recount; rule
-  2, PRD; `endedAt`; join burst; KYC; `.env` (`ADMIN_JWT_PUBLIC_KEY_PATH`). FYI: `smsReminders`' wider scope (§4).
-- **Owed before launch:** §3 — demo: gates B21d…B22g and B27c, perf B20b…B20d, B26b, B22e, B16b and B22g, full
-  verify, rule 2/11, PRD, B27b's `make dev`, B27c's wss room; hosted phone demo: B16b's am/om sends; staging:
-  deploys, 0017, 0020, 0021, break count; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12,
+- **Not to pick yet:** [B23f](B23f/spec.md) — the photo's publish (L, assumed: split at its scope), after the media
+  answer; [B26c](B26c/spec.md) — with V14 (on hold); [B16f](B16f/spec.md) — when something reads delivery state.
+- **Alongside, own session:** none beside B23b: every other ready feature bumps the contract (B25 adds a migration
+  too); B12a–c are hardening (later, the owner's order).
+- **Your asks:** where DROP's media lives (`MEDIA_HOST`, the public copy) → B23f and any staging deploy; `make sms-test
+  STATUS_AFTER=20 LOCALE=am|om` (a Safaricom `07…` if any); the two SMS budgets and the staging token; one quiet
+  slot: `make gate DIFF=c6e974d..fce2cd9`, then `make perf AB=788b43c` (B22g's and B23c's too); B16b's M1; B21j's D1;
+  wrong-try recount; rule 2, PRD; `endedAt`; join burst; KYC; `.env`; B23's Parked line. FYI: `smsReminders` (§4).
+- **Owed before launch:** §3 — demo: gates B21d…B23c and B27c, perf B20b…B20d, B26b, B22e, B16b, B22g and B23c, full
+  verify, rule 2/11, PRD, B27b's `make dev`; hosted phone demo: B16b's am/om sends; staging: deploys, 0017,
+  0020–0022 (`MEDIA_HOST`), break count; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12,
   B16b's M1 share.
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.29 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
-  0.13.22–0.13.29 told, the last three 30 Nov 2026); F12e's wss room: done (their F44, 30 Nov 2026);
-  V5 → B21's deploy; V14 → B26c, B25's admin create; AfroMessage's sender-name approval → production SMS.
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.30 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
+  0.13.22–0.13.30 told, the last four 30 Nov 2026; 022 answered in 0.13.30); V5 → B21's deploy; V14 → B26c, B25's
+  admin create; AfroMessage's sender-name approval → production SMS; the media host (owner, ops) → B23f.
 
 ## Parked
 
@@ -67,7 +65,8 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
 - [B21](B21/spec.md) — superseded: split into B21a (merged 4bf5bab), B21b and B21c, the owner, 28 Nov 2026.
 - [B22](B22/spec.md) — superseded: split into B22a (merged 6cd6c49), B22b (merged 6f05447), B22c (merged 7aca598),
   B22d (merged 1cfb168), B22f (merged a9e0d75), B22e (merged ee72fc5) and B22g, the owner, 29 Nov 2026.
-- [B23](B23/spec.md) — superseded: split into B23a (merged b35ab73) and B23b–B23e, the owner, 28 Nov 2026.
+- [B23](B23/spec.md) — superseded: split into B23a (merged b35ab73), B23b, B23c (merged fce2cd9), B23d, B23e and
+  B23f, the owner, 28 Nov 2026.
 - [B26](B26/spec.md) — superseded: split into B26a (merged f6b45b0), B26b (merged b85a3b8) and B26c, the owner, 28 Nov 2026.
 - The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3).
   No drop `kind`, eligibility, `starterDrop` config, Home card or airtime prize in phase 1.

@@ -69,7 +69,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   NITs 1–3; contract MAJORs 1–2, MINORs 1–2, NITs 1–4) and `7f3ab96` (two test faults: the contract test's cap, the
   ingress zone). No reviewer re-read them; `make check` 3,375 passed on `7ed86e7`, the 166 slow tests green on the
   final code; `make gate` owed (§3). No BLOCKER or MAJOR open. Left: security MINOR 2's index (B12c), MINOR 3's
-  span and Sentry half (B12a), NIT 3's `_AWARD` half (B23c); money MINOR 1's repo-wide half (§4, no task yet)
+  span and Sentry half (B12a), NIT 3's `_AWARD` half (done in B23c, `fce2cd9`); money MINOR 1's repo-wide half (§4, no task yet)
 - [ ] **B26a** — reviews on `abc2b3d`: contract-keeper 0 BLOCKER, 1 MAJOR, 3 MINOR, 8 NIT; concurrency-clock 0, 0
   MAJOR in B26a's diff (1 MAJOR on B20's design, answered by B20a's D1), 6 MINOR, 3 NIT; ledger-money and
   security-privacy not run (no money, auth or personal data path changed). Fixes: contract-keeper's MAJOR, MINORs and NITs in `c73eab4` (the
@@ -116,7 +116,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   the 10 slow files 182 passed (the first try hung over an hour, its dump lost: §4 No task yet); `main` merged in
   at `c4389a7`: `make check` 3,743 passed; merged `4a08492`, `make check` 3,743 passed there; `make gate` owed
   (§3). No BLOCKER or MAJOR open. Left: security MINOR 1 (§4 B12b, the request hash), MINOR 2 (§4 B12a, the
-  owner's call), NIT 1 (§4 B23c), NIT 5 (§4 B12b), NIT 6 (§4 B12a); contract-keeper's "four fields" in README's
+  owner's call), NIT 1 (§4 B12b; B23c left it), NIT 5 (§4 B12b), NIT 6 (§4 B12a); contract-keeper's "four fields" in README's
   Next up (gone with B23d's close)
 - [ ] **B21b** — reviews on `9403197`: concurrency-clock 0 BLOCKER, 0 MAJOR, 2 MINOR, 5 NIT in B21b's diff (outside it,
   pre-existing, 1 MAJOR and 1 NIT: the MAJOR done in B21d, `788b43c`; the NIT done in B21f, `8dfaf28`);
@@ -344,7 +344,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     `timing_scan`: no new clock read; `make gate DRY=1` on `984aae1`: 136 of 172 slow files, "perf: no perf path
     changed"). On battery; no timing judged.
   - Merged `a9e0d75`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
-  - **Left:** security NIT-2's optional structural test (§4 B23c)
+  - **Left:** security NIT-2's optional structural test (§4 No task yet; B23c left it)
 - [ ] **B26b** — reviews on `be23bd0`: concurrency-clock 0 BLOCKER, 0 MAJOR, 0 MINOR, 3 NIT; contract-keeper 0, 0,
   5 MINOR, 3 NIT; ledger-money and security-privacy not on the panel (no money, auth or personal data path).
   - **Fix:** `3b533a9` (concurrency NIT 1: `row.phases` parsed once in `_view` / `live_view`; NIT 2: `kind_at`
@@ -423,8 +423,27 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - Merged `0e04f1b`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
   - **Left:** contract NIT 3 = security NIT 8 (`/me/consent`'s 422 text, §4 No task yet); contract NIT 4 (the
     422's `errors[].type` text for `isAdult`: a free string, not breaking, no row); security NIT 7
-    (`ProofIn.id_checked`, §4 B23c); the info note (sign-up's and consent's schema 422s come before the rate
+    (`ProofIn.id_checked`, done in B23c, `fce2cd9`); the info note (sign-up's and consent's schema 422s come before the rate
     limit: pre-existing, they write nothing, no row)
+- [ ] **B23c** — reviews on `f89fdc3` (security-privacy, contract-keeper) and `e14e21f` (concurrency-clock):
+  security-privacy 0 BLOCKER, 0 MAJOR, 6 MINOR, 4 NIT; contract-keeper 0, 0, 3 MINOR, 5 NIT; concurrency-clock 0, 0,
+  1 MINOR, 3 NIT; ledger-money not on the panel (no santim moves).
+  - **Fix:** `f89fdc3` (the plain path; `same_photo` compares the object), `7415977` (security M1: never any
+    recorded proof, under the locks; M2: the allow-list path, decoded until stable; M4: every replay reads the
+    consent now; NITs: the CHANGELOG's guard wording, `drop_readonly` off `delivery` / `proof`; contract MINORs 1,
+    2, NITs 4–8; concurrency MINOR 1, the deploy note: outside a closing window, retry on 55P03; NITs 2, 3),
+    `516b979` (line length), `02c7c4e` (contract MINOR 3: `ProofIn.id_checked` is `AckTrue`, after main merged in
+    at `a360800`). No reviewer re-read the fixes.
+  - **Runs:** see B23c's report §3 (on `ab31815`: the new slow files 23 passed; the affected slow set 708 passed,
+    1 failed, 1 skipped, 1 xfailed, the failure `test_changelog_lists_every_mark` fixed in `7415977`; on `02c7c4e`:
+    `make check` 4,461 passed, 1 skipped, 1 xfailed, and the post-fix slow re-run, see the report §3;
+    `tools.contract_drift` OK, bandit and ruff clean; `make gate DRY=1` on `02c7c4e` plus the report, 39 changed
+    paths: 158 of 178 slow files, 2,600 of 2,870 slow tests, 19 perf tests). On battery; no timing judged.
+  - Merged `fce2cd9`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
+  - **Left:** security M3 (a SUSPENDED or CLOSED winner can't withdraw), M5 (no takedown), M6 (the source store,
+    fetch hardening, a content check) and two NITs (`deliveryStatus` tells a poller the handover time; `show: false`
+    shares the `claims` bucket): all in B23f's spec (§4 B23f); concurrency NIT 4, a race test, correct by
+    construction (§4 B23f, optional)
 ## 2. Waiting on someone outside this repo
 
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
@@ -495,7 +514,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   mock's errors gain `503: ["INTERNAL"]`, `e2e/live-backend.smoke.ts` shows "Recent winners" against a server with a
   won drop); the winners mock matches a code exactly (read leniently), trims `q`, serves the 422s, the 503 and
   `deliveryPhotoUrl: null`; F31 treats a 404 as "not yet"; deploy order: the server and the ingress first. Request
-  011: the list in contract (the photo consent B23c's); 013 → B23e, 017's receipts → B23b, 022 stays proposed. Told
+  011: the list in contract (the photo consent B23c's, served in 0.13.30; the photo B23f's); 013 → B23e, 017's receipts → B23b, 022 stays proposed (answered in 0.13.30, the B23c row below). Told
   by /pm, 27 Nov 2026 — B23a report §7.6, CHANGELOG 0.13.10 — before its Winners tab reads the served list. Since
   B26a's merge (`f6b45b0`), a sync that stops at 0.13.10 takes drop-backend at `b35ab73` (CHANGELOG 0.13.11)
 - [ ] drop-frontend syncs contract 0.13.11 in V5a's PR (its **F37**): `clock_cases.csv` (11 → 15 rows),
@@ -624,8 +643,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   Additive: no field, `ErrorCode` or golden change. **Mini-app:** a same-key repeat while the first still runs now
   answers 503 `INTERNAL` + `Retry-After: 1` at once (the shared `KeyBusy`), nothing changed or stored by it, the first
   goes on: `POST /me/consent`, `PATCH /me/preferences`, `PATCH /me/handle`, `POST /me/notifications/read`,
-  `PUT /me/limits`, `POST /me/break`, `POST /support/cases`, the claim and the callback (B23c's photo consent once
-  built). A resend after a lost answer may now get this 503 (the handle sheet's one resend included): keep the key,
+  `PUT /me/limits`, `POST /me/break`, `POST /support/cases`, the claim and the callback (B23c's photo consent, served in 0.13.30, the row below). A resend after a lost answer may now get this 503 (the handle sheet's one resend included): keep the key,
   resend after `Retry-After`; match on 503 + `INTERNAL`, never on `detail`. Mocks: consent, preferences,
   notifications read, limits, break and admin create gain a 503. **Admin (V14):** the same on admin create, publish,
   pause / resume / cancel (request and approval), claims attempts and patch, test credit, sessions revoke; a 503
@@ -770,6 +788,29 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   and a patch carrying `homeChecklistHidden` sent to an older process is 422 `VALIDATION`: keep the local
   fallback until then. Told by /pm, 30 Nov 2026 — B22e report §1, CHANGELOG 0.13.29 — before the Me tab's
   stats, Home's checklist or Settings read the server (assumed)
+- [ ] drop-frontend syncs contract 0.13.30 (B23c, merged `fce2cd9`, after B22e's 0.13.29; B22g changed no contract).
+  Not breaking: one declared operation and one optional request field built, only output added; no `ErrorCode`,
+  WS or golden change; migration 0022. **Mini-app:** `PUT /awards/{dropId}/photo-consent {show}` + Idempotency-Key
+  → 200 `Claim` (V7's toggle): the winner only (403 `FORBIDDEN` for anyone else, an unknown drop id too); `show:
+  true` needs the current rules (403 `CONSENT_REQUIRED`), `show: false` never does (don't gate the withdrawal behind
+  the consent screen); any time (UNCLAIMED, past `claimDeadline`, forfeited); the same value is a 200 no-op; 429 in
+  the claim routes' bucket; 503 `KeyBusy` at once (retry with the same key). The mock's answer order changes (today
+  it answers 403 before 422 and never `CONSENT_REQUIRED`): CHANGELOG 0.13.30 lists the server's.
+  `Claim.showDeliveryPhoto` required on every `Claim`; a replay reads it now. `Winner.deliveryStatus` required,
+  `DELIVERED | null` (the owner's B for 022: the "Delivered" pill only, no "Delivery booked"). `Winner.deliveryPhotoUrl`
+  stays null until B23f: keep the card without the photo. **Types and mocks:** every mock `Claim` needs
+  `showDeliveryPhoto`, every `Winner` `deliveryStatus`; a test deleting `showDeliveryPhoto` won't type-check. Marks
+  table: the consent operation, `Claim.showDeliveryPhoto` and `publicPhotoUrl` go; `Winner.deliveryPhotoUrl`'s
+  pending row names B23f. **Admin (V14):** `PATCH /admin/claims/{dropId}` takes `publicPhotoUrl` only with `status:
+  DELIVERED`, set once (later 409 `INVALID_STATE`), a plain https path on `MEDIA_HOST`, never an ID-check photo (422
+  `VALIDATION`); stored, not published; leave it out outside dev until B23f says where DROP's media lives.
+  **Requests:** 022 answered (B): its front matter `proposed` → `in-contract`, then `synced`; 011 stays `accepted`
+  (the consent here, the photo B23f's). **Retires** (once the server answers 0.13.30): the consent route's and
+  `showDeliveryPhoto`'s mocks, the claim screen's fallback. **Deploy:** set `MEDIA_HOST`, migrate outside a drop's
+  closing window, then the API; until every API runs 0.13.30 a `Claim` can come without `showDeliveryPhoto`, a
+  `Winner` without `deliveryStatus`, the consent route answers 404 and a PATCH with `publicPhotoUrl` 422: keep the
+  fallback until then. Told by /pm, 30 Nov 2026 — B23c report §6, CHANGELOG 0.13.30 — before V7's photo toggle or
+  the Winners tab's pill reads the server
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -785,6 +826,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   it serves `ws://`), then on drop-frontend: F12e opens the room over wss against it. **Done, 30 Nov 2026:** the
   stack runs `DEV_TLS=1` since 12:45, and drop-frontend's F44 (their main `172c7d2`) ran the room end to end over
   wss (§3's B27c row)
+- [ ] Where DROP's media lives: the call desk's source store (`MEDIA_HOST`; not publicly readable, the raw upload
+  keeps its EXIF and GPS; not the product images' CDN, `WEB_HOST` or `SHARE_HOST`) and where the re-encoded public
+  copy is served from (a store port with adapters, or the API behind the ingress, cached ≤ 60 s) — the owner or ops
+  (a hosting call), B23f spec Scope 1, B23c security-privacy M6a, CHANGELOG 0.13.30 — blocks B23f's plan and any
+  staging deploy from `fce2cd9` on (staging and production refuse to start without `MEDIA_HOST` set explicitly);
+  until then V14 leaves `publicPhotoUrl` out outside dev
 
 ## 3. Owed runs and the owner's reviews
 
@@ -1220,6 +1267,23 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   gate runs them (`test_join_concurrency.py` is in its selection). Green on AC power closes this row; a failure
   there, or on main too, goes to the B20a re-measure row (the race test: 818 ms already seen under load ~50) —
   B22g report §3, §5 — with the gate above, before the demo (assumed)
+- [ ] **B23c** (merged `fce2cd9`): `make gate` owed at the owner's word (30 Nov 2026).
+  - **Selection:** `make gate DRY=1` on `02c7c4e` plus the report (39 changed paths, run at the close): 158 of 178
+    slow files, 2,600 of 2,870 slow tests. Wide because 0022 is a new migration on `awards` (its tests and the
+    tables its triggers guard) and `admin/claims_router.py` and `public_log` reach every rig that creates a drop or
+    bids. Perf paths: `migrations/versions/0022_delivery_photo.py`, `app/shared/ratelimit.py` (a comment): the row
+    below.
+  - **Gate command:** `make gate DIFF=fce2cd9^1..fce2cd9`, or the combined `make gate DIFF=c6e974d..fce2cd9`
+    (which also covers the rows from B21d's to B22g's and B27c's).
+  - **Ran instead:** see B23c's §1 row.
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B23c report §3 — before the demo
+- [ ] **B23c** (merged `fce2cd9`): `make perf AB=main` **required, owed** (the owner, 30 Nov 2026): 0022 is a
+  migration on `awards`, a bid-transaction table (B13d: every perf test, 19). It must show `test_engine_close_latency`
+  unchanged (the close only INSERTs an award; the new trigger is BEFORE UPDATE, 0022's docstring; two defaulted
+  columns) and the bid's p95 and the join's drop hold in line with main. **Reusing the A/B:** the quiet slot's
+  `make perf AB=788b43c` on main after `fce2cd9` measures B23c too, and a neutral result closes this row; otherwise
+  `make perf AB=fce2cd9^1` (B23c alone). AC power, `make dev` stopped, alone, after the gate — B23c report §3 —
+  before the demo
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -1315,6 +1379,12 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   an INVALID index from a cancelled build is rebuilt by re-running the upgrade. Into `docs/runbooks/` with the
   owner's runbook review (B12 criterion 3) — CHANGELOG 0.13.29's deploy order, concurrency-clock MINOR-1, NIT 4
   — before B22e reaches staging
+- [ ] **B23c, at its first staging deploy:** set `MEDIA_HOST` first (staging refuses to start without it; §2's
+  media row), then migrate 0022 outside a drop's closing window (no LIVE drop near its deadline: 0022 waits at most
+  2 s for `awards`, a close meanwhile waits behind it and late bids may get 503 for those seconds; on 55P03 retry),
+  then the API (a 0.13.29 API runs on the new schema). To undo: roll the code back first, then downgrade. Into
+  `docs/runbooks/` with the owner's runbook review (B12 criterion 3) — CHANGELOG 0.13.30's deploy order,
+  concurrency-clock MINOR 1 — before B23c reaches staging
 - [ ] **B20c, before it reaches staging** (dev counted at B20c's close, 29 Nov 2026: 0 breaks, 0 exclusions
   running): `SELECT count(*) FROM user_limits WHERE break_until > now()` on staging before its deploy. If it isn't
   zero, tell the owner: with safer play off those breaks stop holding joins and bids (ADR-021 §6; nudges stay
@@ -1402,40 +1472,23 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 - [ ] 017, part: bid receipts (`MyDropState.bids`) — plan Appendix B — after B26a's gates
 
-### B23c
+### B23f
 
-- [ ] 011, rest: the winner's photo consent (the list is served since B23a) — plan Appendix B
-- [ ] The delivery photo: served from DROP's host only, re-encoded without metadata, unpublished within a minute of
-  a withdrawn consent, never a proof URL — B17 security-privacy, 0.13.0's photo rules
-- [ ] 022: a public delivery status on `Winner` (proposed by drop-frontend): the owner's product call (it publishes
-  a winner's delivery state), asked at B23c's plan gate; stays proposed until then — B23a plan D6, report §5
-- [ ] `DropResult`'s `_AWARD` join lacks `b.user_id = a.winner_user_id` (`/winners`' join has it); a broken row
-  only (guards off) — B23a security-privacy NIT 3, report Follow-ups 5 — optional, with B23c's change to
-  `public_log/repo.py`'s winners read
-- [ ] A host-like recipient name (`www.example.com`, a TLD-like `.xx` tail) passes `CLAIM_NAME_RULE` (recorded in
-  `tests/unit/test_claim_schemas.py::test_a_name_that_looks_like_a_host_is_allowed`): a server-only refusal in
-  `ClaimIn` (`app/modules/claims/schemas.py`), no change to the contract's pattern; V14's console never renders the
-  name as a link — B23d security-privacy NIT 1 (left), report §7.3 — optional, the next task that changes
-  `app/modules/claims/schemas.py` (B23c, assumed)
-- [ ] TDD §0 / §4.1: note O16 beside "the name must stay locked to the telebirr KYC name" (still true for a KYC
-  account; a phone account types its name) — B23d plan §8 conflict 5, report §7.7 — the next task that edits TDD
-  §4.1's claim text (B23c, assumed)
-- [ ] `PUT /awards/{dropId}/photo-consent` takes `idempotency.lock_key_nowait` as its first lock, after the winner's
-  unlocked 403 (B10 D5, as the claim does); its contract's `KeyBusy` 503 has said so since 0.13.22 and
-  `test_every_keyed_route_documents_its_in_progress_503` already counts it; add the route to
-  `tests/concurrency/test_key_in_progress.py`'s cases — B21e contract-keeper MINOR 3, plan §4 — B23c's route
-- [ ] Optional: a structural test that `claims/service.py` reaches `repo.insert` / `repo.update` only on the way
-  to `_follow`, so a future claim write can't change `Claim.status` without its CLAIM_UPDATE row (all pass it
-  today; the purge writes without a status change) — B22f security-privacy NIT-2 (left, the reviewer's
-  "optionally"), report §4 — B23c (it changes `app/modules/claims` for `publicPhotoUrl`, assumed), or the next
-  task that adds a claim write
-- [ ] Optional: `ProofIn.id_checked` (`app/modules/claims/schemas.py:115`, `PATCH /admin/claims`) is a plain
-  `bool`. Its behaviour is right (strict, and a model validator refuses `false`), but its generated schema is
-  `{type: boolean}` where the contract says `{type: boolean, const: true}` (`openapi.yaml:2807`), a drift
-  `make openapi` can't see. Use `AckTrue` (`app/shared/schemas.py`, B22g) and add the field to
-  `tests/unit/test_ack_true.py`'s cases — B22g security-privacy NIT 7, report §6 — B23c if its branch takes main
-  after `0e04f1b` (it changes the same claim-status body: `publicPhotoUrl` beside `proof`, its plan D3), else the
-  next task that changes `app/modules/claims/schemas.py` (B23f, assumed)
+- [ ] 011, rest: the delivery photo on `Winner.deliveryPhotoUrl` (the consent is served since 0.13.30, B23c) — plan
+  Appendix B — request 011 then answered in full
+- [ ] The delivery photo re-encoded without metadata (EXIF, XMP, ICC, GPS), served from DROP's host only,
+  unpublished within a minute of a withdrawn consent (the host and never-a-proof-URL halves done in B23c) — B17
+  security-privacy, 0.13.0's photo rules — B23f's scope; its plan waits on §2's media row
+- [ ] B23c's review findings left for the publish, each in B23f's spec: security-privacy M3 (a SUSPENDED or CLOSED
+  winner can't withdraw: publish only while ACTIVE, or clear the consent at close), M5 (no takedown:
+  `public_photo_url` is set once), M6 (the source store not public, fetch hardening, a content check against the
+  proofs); NITs: `deliveryStatus` tells a poller the handover time (the owner chose B knowingly), `show: false`
+  shares the `claims` bucket — B23c report §4 — B23f
+- [ ] `_never_a_proof` reads every recorded proof URL on each DELIVERED with `publicPhotoUrl` (one row per
+  delivered claim, fine at launch size): an index or a hash column if it grows — B23c report §6 — B23f, with the
+  content check
+- [ ] Optional: a race test of the photo consent against the forfeit job and DELIVERED (all serialize on the drop
+  row: correct by construction) — B23c concurrency-clock NIT 4 (left), report §4 — B23f, with its publish path
 
 ### B25
 
@@ -1568,6 +1621,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   UPDATE, DELETE) apart from the API's role (SELECT and the read-mark UPDATE). That is role separation for
   every table the worker writes, not the inbox alone — B22a security-privacy NIT 7 (left), report §4 — B12b's
   hardening, the owner's call, before the pilot (assumed)
+- [ ] Optional: a host-like recipient name (`www.example.com`, a TLD-like `.xx` tail) passes `CLAIM_NAME_RULE`
+  (recorded in `tests/unit/test_claim_schemas.py::test_a_name_that_looks_like_a_host_is_allowed`): a server-only
+  refusal in `ClaimIn` (`app/modules/claims/schemas.py`), no change to the contract's pattern; V14's console never
+  renders the name as a link — B23d security-privacy NIT 1 (left), report §7.3; B23c left it (a new 422 on the
+  claim, with false positives, outside the photo's review: its report §6) — B12b's hardening, or the next task
+  that changes `ClaimIn`
 
 ### B12c
 
@@ -1834,7 +1893,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `trace_propagation_targets` to first-party hosts in `init_sentry` (`app/shared/observability.py`) if unwanted
   (unverified) — B16b security-privacy NIT 8 (older than B16b) — the next task that touches observability
 - [ ] `tools/contract_drift.py` (`make openapi`) compares routes only, not field schemas: `ProofIn.id_checked`'s
-  `{type: boolean}` against the contract's `const: true` (the row in ### B23c) passes it. Add a field-level
+  `{type: boolean}` against the contract's `const: true` passed it (B22g's NIT 7; that field fixed in B23c, `fce2cd9`). Add a field-level
   comparison of the generated request and response schemas with `contracts/openapi.yaml` (`type`, `const`,
   `enum`, `required`, bounds, `pattern`; descriptions and `x-` marks left out), with an allow-list for known
   differences (size unknown, assumed M) — B22g contract-keeper MINOR 2, report §6 — the next task that changes
@@ -1842,3 +1901,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] Optional: `POST /me/consent`'s 422 response description doesn't name a non-exact body (`1`, `"true"` for
   `isAdult`); `info.description` covers it — B22g contract-keeper NIT 3 = security-privacy NIT 8 (left), report §4
   — the next contract patch that touches `/me/consent` (docs only)
+- [ ] Optional: a structural test that `claims/service.py` reaches `repo.insert` / `repo.update` only on the way
+  to `_follow`, so a future claim write can't change `Claim.status` without its CLAIM_UPDATE row (all pass it
+  today; the purge writes without a status change; B23c added no claim write) — B22f security-privacy NIT-2 (left,
+  the reviewer's "optionally"), report §4; B23c report §6 — the next task that adds a claim write
