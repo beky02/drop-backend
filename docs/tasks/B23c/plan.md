@@ -110,7 +110,7 @@ FULFILLED (the prize was handed over), else null (not delivered yet, and always 
   `tests/integration/test_b23c_migration.py`, `docs/tasks/B23f/spec.md`.
 - **Code:** `app/modules/awards/{repo,service,interface,README}`, `app/modules/claims/{schemas,service,router,
   interface,README}`, `app/modules/admin/claims_router.py`, `app/shared/config.py` (`MEDIA_HOST`);
-  `app/modules/public_log/{repo,service}.py` only if 022 is A or B.
+  `app/modules/public_log/{repo,service}.py` (022's `deliveryStatus`, row 4's join).
 - **Contract and docs:** `contracts/openapi.yaml`, `contracts/CHANGELOG.md`, `docs/tdd.md` (§0, §4, §4.1),
   `.env.example` if it lists the hosts.
 - **Tests:** the files in §7, plus `tests/_claims.py` helpers.
