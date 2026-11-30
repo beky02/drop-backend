@@ -393,7 +393,7 @@ _PHASE_MSG: Final = {
     "MAX_DURATION_OUT_OF_RANGE": "the safety stop must be between the first reset and 10800 s",
     "PHASES_LENGTH": "give 1 to 8 phases",
     "FIRST_PHASE_NOT_AT_0": "the first phase must start at 0 s",
-    "RESET_BELOW_30S": "a reset must be at least 10 s",  # MIN_RESET_S (B26a); the code renamed in B26b
+    "RESET_BELOW_30S": "a reset must be at least 10 s",  # MIN_RESET_S (B26a); the code renamed in B26c
     "PHASES_NOT_INCREASING": "phase start times must increase",
     "RESET_INCREASES": "a later phase can't have a longer reset",
     "PHASE_AFTER_SAFETY_STOP": "a phase must start before the safety stop",

@@ -91,6 +91,19 @@ B26 was split at its plan gate (the owner's standing approval): **B26a** built t
 - PRD §1.1, §4.1 rule 5, §4.3 and §8, and TDD §3.2, §4, §5.1 and §5.3 now say this; ADR-008's decision stands
   (its "Why" mentions the hard stop it no longer has).
 
+## As built (B26b part 1, 30 Nov 2026)
+B26b was split at its plan gate (the owner's standing approval): **part 1** stores and serves the kinds; **B26c**
+(with drop-frontend's V14) is admin create's half (it refuses `maxDurationS`, takes and checks the kinds, caps
+`fromS` / `resetS`, renames `RESET_BELOW_30S`) and serves `maxDurationS` as null.
+- `drops.phases` items carry `kind` beside `from_s` / `reset_s` when the drop was made with kinds (`make seed` now,
+  admin create from B26c). `kind` is never hashed: `hash_0` and the clock read `core.clock.Phase(from_s, reset_s)`.
+- Every phase is sent with its `kind` (contract 0.13.28): `DropDetail.phases[]`, the WS snapshot's `phases[]`, the
+  lobby's `phase`. Required and nullable: `core.schedule.phase_kinds` gives the stored kinds when they are whole
+  and valid, else names a drop stored without them by its number of phases, anchored at the end (5 → the five,
+  1–4 → the first n−1 of WARMUP, HEATING, HOT, then FINAL), so every result keeps Decision 2's rule; a drop of
+  6–8 phases (admin create accepts them until B26c) has no valid naming and is sent `null`. No backfill (no
+  migration): the rule is read time.
+
 ## Rejected
 - **A safety stop of any length:** the owner wants none (O4); pause and cancel remain.
 - **A 3 s last phase** (the owner's first suggestion): a bid on slow 3G would often arrive too late.

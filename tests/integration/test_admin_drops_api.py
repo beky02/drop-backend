@@ -147,7 +147,7 @@ async def test_create_keys_are_per_admin(api: ApiRig) -> None:
 
 PHASE_RULES: list[tuple[str, dict[str, Any], list[str | int], str]] = [
     ("reset_below_10s", {"phases": [{"fromS": 0, "resetS": 9}]}, ["body", "phases", 0, "resetS"],
-     "reset_below_30s"),  # B26a: the minimum is 10 s; the type keeps its old name until B26b
+     "reset_below_30s"),  # B26a: the minimum is 10 s; the type keeps its old name until B26c
     ("first_not_at_0", {"phases": [{"fromS": 10, "resetS": 300}]}, ["body", "phases", 0, "fromS"],
      "first_phase_not_at_0"),
     ("reset_increases", {"phases": [{"fromS": 0, "resetS": 60}, {"fromS": 600, "resetS": 300}]},

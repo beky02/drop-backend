@@ -29,7 +29,7 @@ def P(*pairs: tuple[int, int]) -> tuple[Phase, ...]:  # noqa: N802 - reads like 
 
 def test_constants_follow_the_prd() -> None:
     assert MIN_RESET_S == 10  # B26a (ADR-020, PRD §4.3): Last call's 0:10 is the minimum reset
-    assert MAX_DURATION_S == 10_800  # admin create's `maxDurationS` bound until B26b (no longer a stop)
+    assert MAX_DURATION_S == 10_800  # admin create's `maxDurationS` bound until B26c (no longer a stop)
     assert MAX_PHASES == 8
 
 

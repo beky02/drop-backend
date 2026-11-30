@@ -4,11 +4,11 @@ Times are integer epoch milliseconds (like `core.clock`); the caller floors the 
 
 Phases (`validate_phases`), checked in this order, first failure wins:
 1. `MAX_DURATION_OUT_OF_RANGE`: admin create's `maxDurationS` is 1..10800 s (the old safety stop: stored, but
-   the clock ignores it since B26a, ADR-020; B26b refuses the field).
+   the clock ignores it since B26a, ADR-020; B26c refuses the field).
 2. `PHASES_LENGTH`: 1..8 phases.
 3. `FIRST_PHASE_NOT_AT_0`: the clock starts in a phase.
 4. Phase by phase, in list order: `RESET_BELOW_30S` (below `MIN_RESET_S`, 10 s since B26: "Last call"
-   resets to 0:10, ADR-020; the code keeps its old name, the API's `guardrail.reset_below_30s`, until B26b
+   resets to 0:10, ADR-020; the code keeps its old name, the API's `guardrail.reset_below_30s`, until B26c
    renames it with admin create's changes), `PHASES_NOT_INCREASING` (`from_s` strictly increasing),
    `RESET_INCREASES` (the clock steps down, never up), `PHASE_AFTER_SAFETY_STOP` (a phase that would never
    start).
@@ -19,7 +19,7 @@ The result names the phase index for the per-phase rules, so the API can point a
 
 `max_duration_s=None` (B18, G3) skips the three safety-stop rules (1, the per-phase `PHASE_AFTER_SAFETY_STOP`,
 5) and keeps the others in the same order: the default drop terms are checked so at start-up. The clock has no
-hard stop since B26a (ADR-020); admin create still checks `maxDurationS` until B26b passes None everywhere.
+hard stop since B26a (ADR-020); admin create still checks `maxDurationS` until B26c passes None everywhere.
 
 Phase kinds (`validate_phase_kinds`, joint plan A3): `PHASE_KINDS` in that order, each at most once, the last
 one FINAL or LAST, so 1–5 phases. B26c wires it into admin create; B18 checks the default drop terms with it.

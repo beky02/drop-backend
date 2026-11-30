@@ -249,7 +249,7 @@ CREATE TABLE drops (
   registration_opens_at timestamptz NOT NULL,
   start_at timestamptz NOT NULL,
   fee_ladder_santim bigint[] NOT NULL,       -- e.g. {200,300,500,800,1000,1500,2000,2500,3000,4000}
-  phases jsonb NOT NULL,                     -- [{"from_s":0,"reset_s":300},{"from_s":1200,"reset_s":180},...]
+  phases jsonb NOT NULL,                     -- [{"from_s":0,"reset_s":300,"kind":"WARMUP"},...]; kind (B26b) optional, never hashed
   max_duration_s int NOT NULL DEFAULT 10800, -- unused since 0016 (B26a, ADR-020): no hard stop
   min_registrations int NOT NULL,
   started_at timestamptz, deadline_at timestamptz,
