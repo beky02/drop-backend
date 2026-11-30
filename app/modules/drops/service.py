@@ -82,9 +82,8 @@ class DropView:
     start_at: datetime
     ladder: tuple[Santim, ...]
     phases: tuple[Phase, ...]
-    phase_kinds: (
-        tuple[PhaseKind, ...] | None
-    )  # B26b: one per phase (`core.schedule.phase_kinds`), never hashed
+    # B26b: one kind per phase (`core.schedule.phase_kinds`), None past five phases; never hashed
+    phase_kinds: tuple[PhaseKind, ...] | None
     max_duration_s: int
     min_registrations: int
     entry_fee_santim: Santim
@@ -748,9 +747,8 @@ class LiveDrop:
     start_at: datetime
     ladder: tuple[Santim, ...]
     phases: tuple[Phase, ...]
-    phase_kinds: (
-        tuple[PhaseKind, ...] | None
-    )  # B26b: one per phase (`core.schedule.phase_kinds`), never hashed
+    # B26b: one kind per phase (`core.schedule.phase_kinds`), None past five phases; never hashed
+    phase_kinds: tuple[PhaseKind, ...] | None
     max_duration_s: int
     entry_fee_santim: Santim
     started_at: datetime | None
