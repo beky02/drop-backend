@@ -61,9 +61,16 @@ expected (assumed: no scheme or Origin check found in `app/entrypoints/gateway.p
 ## Open decisions (the owner's, at the plan gate)
 - **D1** — the switch: **A** `DEV_TLS=1 make dev` (recommended: one script, the default path untouched, the shape
   drop-frontend asked for); **B** a `make dev-tls` target that sets it (a `help` line and `.PHONY`, same script).
-- **D2** — the cert: **A** one self-signed localhost cert (recommended: one file to trust, no CA key on disk);
+- **D2** — the cert: **A** one self-signed localhost cert (one file to trust, no CA key on disk);
   **B** a dev CA and a localhost cert it signs, as mkcert does (two certs; a client that checks strictly may need
   this shape). Either way the plan checks which shape drop-frontend's Playwright and live client accept.
+  **drop-frontend's answer (its PM, relayed by /pm, 30 Nov 2026): B.** Its Playwright runs with
+  `ignoreHTTPSErrors` (either shape works there), but its Node-side clients trust a CA through
+  `NODE_EXTRA_CA_CERTS`, which a bare self-signed leaf (`CA:false`) can fail, and a dev CA is the usual way onto a
+  simulator or a LAN phone. Its two wishes: the CA key stays in `tools/keys/` (gitignored, 0600) and `make dev`
+  never installs anything in the system trust store; `make dev` prints the CA cert's path as well as the leaf's.
+  Its live client needs nothing beyond the `wss://` ticket `url`. So the recommendation is **B**, with both wishes
+  in scope.
 - **D3** — the proof for criterion 4: **A** by hand once on the owner's stack (`DEV_TLS=1 make dev`,
   `make seed-drop`, a ticket from `POST /live/ticket`, a client trusting the cert gets the room's first frame),
   quoted in the report or owed to the owner (recommended: a worktree has no `.env` and the owner's stack holds the
