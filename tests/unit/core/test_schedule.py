@@ -308,5 +308,8 @@ def test_kind_at() -> None:
     assert kind_at(None, 3) is None  # a drop the rule can't name: every phase null
     with pytest.raises(IndexError):
         kind_at(("FINAL",), 1)
+    for kinds in (FIVE, None):  # never the last phase by a negative index (concurrency-clock NIT 2)
+        with pytest.raises(IndexError):
+            kind_at(kinds, -1)
     with pytest.raises(TypeError):
         kind_at(FIVE, 1.0)  # type: ignore[arg-type]

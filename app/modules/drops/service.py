@@ -164,6 +164,7 @@ def _json(value: object) -> Any:
 
 
 def _view(row: Any) -> DropView:
+    phases = _json(row.phases)  # parsed once: the clock's phases and the kinds read the same list
     specs = _json(row.p_specs)
     product = ProductView(
         id=row.product_id,
@@ -188,8 +189,8 @@ def _view(row: Any) -> DropView:
         registration_opens_at=row.registration_opens_at,
         start_at=row.start_at,
         ladder=tuple(Santim(int(f)) for f in row.fee_ladder_santim),
-        phases=_phases(row.phases),
-        phase_kinds=_kinds(row.phases),
+        phases=_phases(phases),
+        phase_kinds=_kinds(phases),
         max_duration_s=int(row.max_duration_s),
         min_registrations=int(row.min_registrations),
         entry_fee_santim=Santim(int(row.entry_fee_santim)),
@@ -770,13 +771,14 @@ async def live_view(conn: AsyncConnection, drop_id: uuid.UUID) -> LiveDrop | Non
     row = await repo.live_view(conn, drop_id)
     if row is None:
         return None
+    phases = _json(row.phases)  # parsed once, as in `_view`
     return LiveDrop(
         id=row.id,
         status=row.status,
         start_at=row.start_at,
         ladder=tuple(Santim(int(f)) for f in row.fee_ladder_santim),
-        phases=_phases(row.phases),
-        phase_kinds=_kinds(row.phases),
+        phases=_phases(phases),
+        phase_kinds=_kinds(phases),
         max_duration_s=int(row.max_duration_s),
         entry_fee_santim=Santim(int(row.entry_fee_santim)),
         started_at=row.started_at,

@@ -137,8 +137,11 @@ def phase_kinds(stored: Sequence[object]) -> tuple[PhaseKind, ...] | None:
 
 
 def kind_at(kinds: Sequence[PhaseKind] | None, index: int) -> PhaseKind | None:
-    """Phase `index`'s kind as sent (B26b): None for a drop `phase_kinds` can't name (plan D2)."""
-    return None if kinds is None else kinds[require_int(index, "index")]
+    """Phase `index`'s kind as sent (B26b): None for a drop `phase_kinds` can't name (plan D2). A negative
+    index is a caller bug (IndexError), not the last phase."""
+    if require_int(index, "index") < 0:
+        raise IndexError("index must be >= 0")
+    return None if kinds is None else kinds[index]
 
 
 def validate_schedule(registration_opens_at: int, start_at: int, now: int) -> ScheduleCheck:
