@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
 
 from app.shared.config import Settings
 from tools import dev_preflight
@@ -240,6 +241,9 @@ def test_tls_leaf_not_from_the_ca_fails(
         "wss://s3cret.example:8001/v1/live",
         "wss://localhost/v1/live?s3cret",
         "wss://localhost:s3cret/v1/live",
+        "wss://[s3cret]:8001/v1/live",  # security review MINOR 2: urlsplit itself raises
+        "wss://[::1:8001/v1/live?s3cret",
+        "wss://[::1]:8001/v1/live?s3cret",  # the leaf names ::1, but the gateway binds 127.0.0.1 only (NIT 8)
     ],
 )
 def test_tls_url_must_be_wss_on_the_gateway(
@@ -252,8 +256,8 @@ def test_tls_url_must_be_wss_on_the_gateway(
     assert "s3cret" not in out  # the setting's value is never printed
 
 
-@pytest.mark.parametrize("url", ["wss://127.0.0.1:8001/v1/live", "wss://[::1]:8001/v1/live"])
-def test_tls_loopback_ip_urls_pass(
+@pytest.mark.parametrize("url", ["wss://127.0.0.1:8001/v1/live"])
+def test_tls_loopback_ip_url_passes(
     tls: TlsFiles, capsys: pytest.CaptureFixture[str], dev_env: pytest.MonkeyPatch, url: str
 ) -> None:
     dev_env.setenv("LIVE_WS_URL", url)
@@ -271,6 +275,42 @@ def test_tls_output_has_no_key_content_or_url(
     assert "-----BEGIN" not in out
     assert "ws://localhost:8001/v1/live" not in out
     for key in (tls.ca_key, tls.leaf_key):
+        for line in key.read_text(encoding="utf-8").splitlines()[1:-1]:
+            assert line not in out
+
+
+def _encrypted(files: TlsFiles) -> None:
+    key = serialization.load_pem_private_key(files.leaf_key.read_bytes(), password=None)
+    pem = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.BestAvailableEncryption(b"pw"),
+    )
+    files.leaf_key.write_bytes(pem)  # still 0600
+
+
+@pytest.mark.parametrize("case", ["key-as-cert", "other-key", "other-ca", "encrypted-key"])
+def test_tls_failures_after_reading_print_no_key_content(
+    tls: TlsFiles, capsys: pytest.CaptureFixture[str], tmp_path_factory: pytest.TempPathFactory, case: str
+) -> None:
+    """Security review MINOR 3: the checks that read the cert and key bytes fail without printing them (and an
+    encrypted key fails at once: no password prompt)."""
+    other = TlsFiles.in_dir(tmp_path_factory.mktemp("other"))
+    ensure_tls(other.ca_cert.parent, now=NOW)
+    if case == "key-as-cert":
+        shutil.copy2(tls.leaf_key, tls.leaf_cert)
+    elif case == "other-key":
+        shutil.copy2(other.leaf_key, tls.leaf_key)
+    elif case == "other-ca":
+        shutil.copy2(other.leaf_cert, tls.leaf_cert)
+        shutil.copy2(other.leaf_key, tls.leaf_key)
+    else:
+        _encrypted(tls)
+    code, out = _run_tls(capsys, tls)
+    assert code == 1
+    assert out.startswith("make dev: ")
+    assert "-----BEGIN" not in out
+    for key in (tls.ca_key, tls.leaf_key, tls.leaf_cert, other.leaf_key):
         for line in key.read_text(encoding="utf-8").splitlines()[1:-1]:
             assert line not in out
 

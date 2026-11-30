@@ -16,7 +16,9 @@ from pathlib import Path
 
 import pytest
 from cryptography import x509
-from cryptography.x509.oid import ExtendedKeyUsageOID
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 from tools import dev_tls
 from tools.dev_tls import TlsFiles, ensure_tls
@@ -54,6 +56,8 @@ def test_ca_is_a_localhost_only_ca(made: TlsFiles) -> None:
         x509.IPAddress(ipaddress.ip_network("::1/128")),
     }
     assert constraints.value.excluded_subtrees is None
+    eku = ca.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value  # security review MAJOR 1
+    assert list(eku) == [ExtendedKeyUsageOID.SERVER_AUTH]
     assert ca.not_valid_after_utc - ca.not_valid_before_utc >= timedelta(days=365)
 
 
@@ -152,11 +156,58 @@ def test_broken_file_is_remade(made: TlsFiles, broken: str, remade: list[str]) -
     assert sorted(written) == sorted(getattr(made, name) for name in remade)
 
 
+def _old_shape_ca(now: datetime) -> dev_tls.Pair:
+    """A CA as this task's first commit made it: no EKU."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "old dev CA")])
+    cert = (
+        dev_tls._builder(name, name, key, now, 365)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+        .add_extension(
+            x509.NameConstraints(permitted_subtrees=list(dev_tls.PERMITTED), excluded_subtrees=None),
+            critical=True,
+        )
+        .sign(key, hashes.SHA256())
+    )
+    return cert, key
+
+
+def test_ca_without_the_eku_is_remade(made: TlsFiles) -> None:
+    cert, key = _old_shape_ca(NOW)
+    dev_tls._write_cert(made.ca_cert, cert)
+    dev_tls._write_key(made.ca_key, key)
+    assert sorted(ensure_tls(made.ca_cert.parent, now=NOW)) == sorted(vars(made).values())
+    assert dev_tls.is_our_ca(_cert(made.ca_cert))
+
+
+def test_rsa_pair_is_remade(made: TlsFiles) -> None:
+    """Not our key type (security review NIT 5: an odd pair is made again, never a traceback)."""
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")])
+    builder = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+    cert = (
+        builder.serial_number(1)
+        .not_valid_before(NOW - timedelta(days=1))
+        .not_valid_after(NOW + timedelta(days=30))
+        .sign(key, hashes.SHA256())
+    )
+    dev_tls._write_cert(made.leaf_cert, cert)
+    made.leaf_key.unlink()
+    pem = key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    made.leaf_key.write_bytes(pem)
+    made.leaf_key.chmod(0o600)
+    assert sorted(ensure_tls(made.ca_cert.parent, now=NOW)) == sorted([made.leaf_cert, made.leaf_key])
+
+
 def test_output_names_paths_never_key_content(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert dev_tls.main(["--dir", str(tmp_path)]) == 0
-    first = capsys.readouterr().out
+    captured = capsys.readouterr()
+    first = captured.out + captured.err
     assert dev_tls.main(["--dir", str(tmp_path)]) == 0
-    second = capsys.readouterr().out
+    captured = capsys.readouterr()
+    second = captured.out + captured.err
     files = TlsFiles.in_dir(tmp_path.resolve())
     assert "made a new CA and leaf" in first and "kept the CA and leaf" in second
     for out in (first, second):
@@ -168,12 +219,17 @@ def test_output_names_paths_never_key_content(tmp_path: Path, capsys: pytest.Cap
                 assert line not in out
 
 
-def _handshake(files: TlsFiles, hostname: str) -> None:
-    """A strict client that trusts only the dev CA, against a server holding the leaf, in memory."""
+def _handshake(files: TlsFiles, hostname: str, client_cert: tuple[Path, Path] | None = None) -> None:
+    """A strict client that trusts only the dev CA, against a server holding the leaf, in memory. With
+    `client_cert`, the server asks for a client cert and trusts the dev CA for it (mutual TLS)."""
     server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     server_ctx.load_cert_chain(files.leaf_cert, files.leaf_key)
     client_ctx = ssl.create_default_context(cafile=files.ca_cert)  # only this CA, not the system's
     client_ctx.verify_flags |= ssl.VERIFY_X509_STRICT
+    if client_cert is not None:
+        server_ctx.verify_mode = ssl.CERT_REQUIRED
+        server_ctx.load_verify_locations(cafile=files.ca_cert)
+        client_ctx.load_cert_chain(*client_cert)
     to_server, to_client = ssl.MemoryBIO(), ssl.MemoryBIO()
     client = client_ctx.wrap_bio(to_client, to_server, server_hostname=hostname)
     from_client, from_server = ssl.MemoryBIO(), ssl.MemoryBIO()
@@ -221,3 +277,27 @@ def test_ca_cannot_vouch_for_another_name(current: TlsFiles) -> None:
     dev_tls._write_key(current.leaf_key, key)
     with pytest.raises(ssl.SSLCertVerificationError, match=r"(?i)permitted|name constraint|subtree"):
         _handshake(current, "example.com")
+
+
+def test_ca_cannot_vouch_for_a_client(current: TlsFiles, tmp_path: Path) -> None:
+    """Security review MAJOR 1: the CA's EKU is serverAuth only, so a client cert its own key signs, for a
+    name its constraints allow, is still refused by a server that trusts the CA."""
+    ca = dev_tls.load_pair(current.ca_cert, current.ca_key)
+    assert ca is not None
+    made_at = ca[0].not_valid_before_utc + dev_tls.BACKDATE
+    key = ec.generate_private_key(ec.SECP256R1())
+    cert = (
+        dev_tls._builder(
+            x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")]), ca[0].subject, key, made_at, 30
+        )
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca[1].public_key()), critical=False)
+        .sign(ca[1], hashes.SHA256())
+    )
+    client = (tmp_path / "client.pem", tmp_path / "client_key.pem")
+    dev_tls._write_cert(client[0], cert)
+    dev_tls._write_key(client[1], key)
+    with pytest.raises(ssl.SSLError, match=r"(?i)purpose"):
+        _handshake(current, "localhost", client)

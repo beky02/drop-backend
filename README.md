@@ -30,7 +30,9 @@ DEV_TLS=1 make dev          # the same, with the gateway on wss://localhost:8001
 keys 0600, kept while valid, the leaf renewed a week before its 30 days end), serves the gateway with it and hands
 out `wss://` tickets (`LIVE_WS_URL`, over `.env`'s `ws://` line). It prints the CA cert's path: trust that file in
 the client (`NODE_EXTRA_CA_CERTS=…/tools/keys/dev_tls_ca.pem`, Playwright, a simulator). Nothing is installed in
-the system trust store. The CA can only vouch for `localhost`, `127.0.0.1` and `::1` (name constraints).
+the system trust store. The CA is limited to TLS servers named `localhost` (and names under it), `127.0.0.1`
+and `::1` (name constraints and a `serverAuth`-only EKU) in clients that apply a root's limits (OpenSSL, Node):
+trust it only in dev clients.
 
 ```bash
 make seed-drop              # a SCHEDULED drop starting in 5 min and a LIVE one (runs make seed first)

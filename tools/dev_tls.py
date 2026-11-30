@@ -4,8 +4,10 @@
 gateway serves `wss://localhost:8001/v1/live`. A client trusts the CA cert (`dev_tls_ca.pem`: drop-frontend's
 `NODE_EXTRA_CA_CERTS`, a simulator). Nothing is ever installed in a system trust store.
 
-- `dev_tls_ca.pem` / `dev_tls_ca_key.pem`: the CA, `CA:true, pathlen:0`, with name constraints that permit
-  only `localhost`, `127.0.0.1` and `::1`: a leaked dev CA key can't vouch for any other name. 365 days.
+- `dev_tls_ca.pem` / `dev_tls_ca_key.pem`: the CA, `CA:true, pathlen:0`, EKU `serverAuth` only, and name
+  constraints that permit only `localhost` (and names under it), `127.0.0.1` and `::1`. So a leaked dev CA key
+  can't vouch for another TLS server, nor sign mail or client certs, in clients that apply a root's name
+  constraints and EKU (OpenSSL, Node; RFC 5280 leaves a trust anchor's constraints to the client). 365 days.
 - `dev_tls_localhost.pem` / `dev_tls_localhost_key.pem`: the leaf, SANs exactly `localhost`, `127.0.0.1` and
   `::1`, `serverAuth`, signed by the CA. 30 days.
 
@@ -30,7 +32,7 @@ from pathlib import Path
 from typing import Final
 
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
@@ -92,9 +94,10 @@ def load_pair(cert_path: Path, key_path: Path) -> Pair | None:
             return None
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
         key = serialization.load_pem_private_key(key_path.read_bytes(), password=None)
-    except (OSError, ValueError, TypeError):
+        public = cert.public_key()
+        cert.extensions  # noqa: B018  # parsed here: a duplicate or broken extension raises now, not later
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
         return None
-    public = cert.public_key()
     if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(public, ec.EllipticCurvePublicKey):
         return None
     return (cert, key) if _spki(public) == _spki(key.public_key()) else None
@@ -107,17 +110,20 @@ def fresh(cert: x509.Certificate, now: datetime) -> bool:
 def _extension[T: x509.ExtensionType](cert: x509.Certificate, kind: type[T]) -> T | None:
     try:
         return cert.extensions.get_extension_for_class(kind).value
-    except x509.ExtensionNotFound:
+    except (x509.ExtensionNotFound, ValueError):
         return None
 
 
 def is_our_ca(cert: x509.Certificate) -> bool:
     basic = _extension(cert, x509.BasicConstraints)
     constraints = _extension(cert, x509.NameConstraints)
+    usage = _extension(cert, x509.ExtendedKeyUsage)
     return (
         basic is not None
         and basic.ca
         and basic.path_length == 0
+        and usage is not None
+        and list(usage) == [ExtendedKeyUsageOID.SERVER_AUTH]
         and constraints is not None
         and set(constraints.permitted_subtrees or ()) == set(PERMITTED)
         and not constraints.excluded_subtrees
@@ -157,8 +163,11 @@ def _write_key(path: Path, key: ec.EllipticCurvePrivateKey) -> None:
 
 
 def _write_cert(path: Path, cert: x509.Certificate) -> None:
+    """As `_write_key`, 0644: public, but no symlink followed."""
     path.unlink(missing_ok=True)
-    path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(cert.public_bytes(serialization.Encoding.PEM))
 
 
 def _builder(
@@ -199,6 +208,9 @@ def issue_ca(now: datetime) -> Pair:
         .add_extension(
             x509.NameConstraints(permitted_subtrees=list(PERMITTED), excluded_subtrees=None), critical=True
         )
+        # security review MAJOR 1: name constraints list DNS and IP only, so without this a leaked key could
+        # still sign S/MIME, client-auth or code-signing certs that a client trusting the CA would accept
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         .sign(key, hashes.SHA256())
     )
     return cert, key

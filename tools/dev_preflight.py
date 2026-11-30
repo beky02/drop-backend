@@ -7,7 +7,7 @@ start, 1 if not.
 
 `--tls` (B27c, `DEV_TLS=1 make dev`): the dev CA cert, the leaf and its key (`tools/dev_tls.py`) are readable
 files, both keys are owner-only, both certs are valid now, the leaf and its key make a pair the CA signed, and
-`LIVE_WS_URL` is `wss://` on a host the leaf names and the gateway's port.
+`LIVE_WS_URL` is `wss://` on `localhost` or `127.0.0.1` (where the gateway listens) and the gateway's port.
 
 A warning (not a stop): a loopback database URL on another port than `POSTGRES_HOST_PORT` (compose publishes
 Postgres there; B27's four URLs are edited by hand). It names the variable and the ports, never the URL.
@@ -41,6 +41,7 @@ FIX = "run `make keys`, or copy the line from .env.example"
 REQUIRED = ("telebirr_private_key_path", "telebirr_public_key_path")
 FIX_TLS = "`uv run --frozen python -m tools.dev_tls` makes it again (`DEV_TLS=1 make dev` runs it first)"
 GATEWAY_PORT = 8001  # tools/dev.sh's `--port` for the gateway
+SERVED_HOSTS = ("localhost", "127.0.0.1")  # the leaf also names ::1, but uvicorn binds 127.0.0.1 only
 COMPOSE_POSTGRES_PORT = "5432"  # docker-compose.yml: `${POSTGRES_HOST_PORT:-5432}`
 DATABASE_URLS = ("database_url", "database_migrator_url", "database_readonly_url", "gateway_database_url")
 
@@ -90,21 +91,23 @@ def tls_problems(files: dev_tls.TlsFiles, live_ws_url: str, now: datetime) -> li
             elif not cert.not_valid_before_utc <= now < cert.not_valid_after_utc:
                 found.append(f"{path} has expired or isn't valid yet: {FIX_TLS}")
         try:  # as uvicorn will load them
-            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(files.leaf_cert, files.leaf_key)
+            ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(  # a password key fails, never prompts
+                files.leaf_cert, files.leaf_key, password=lambda: b""
+            )
         except (ssl.SSLError, OSError, ValueError):
             found.append(f"{files.leaf_cert} and {files.leaf_key} are not a cert and its key: {FIX_TLS}")
         ca, leaf = certs[files.ca_cert], certs[files.leaf_cert]
         if ca is not None and leaf is not None and not dev_tls.signed_by(leaf, ca):
             found.append(f"{files.leaf_cert} is not signed by {files.ca_cert}: {FIX_TLS}")
-    url = urlsplit(live_ws_url)
-    try:
-        port = url.port
+    try:  # `wss://[x]:8001` raises in either step: a bad URL, never a traceback that shows its value
+        url = urlsplit(live_ws_url)
+        served = url.scheme == "wss" and url.hostname in SERVED_HOSTS and url.port == GATEWAY_PORT
     except ValueError:
-        port = None
-    if url.scheme != "wss" or url.hostname not in dev_tls.HOSTS or port != GATEWAY_PORT:
+        served = False
+    if not served:
         found.append(
-            f"LIVE_WS_URL must be wss://localhost:{GATEWAY_PORT}/v1/live with DEV_TLS=1 (a host the cert "
-            "names, the gateway's port): tools/dev.sh exports it"
+            f"LIVE_WS_URL must be wss://localhost:{GATEWAY_PORT}/v1/live with DEV_TLS=1 (localhost or "
+            "127.0.0.1, the gateway's port): tools/dev.sh exports it"
         )
     return found
 
