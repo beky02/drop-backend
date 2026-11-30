@@ -120,7 +120,7 @@ async def test_only_my_bids_in_this_drop(rig: ApiRig) -> None:
     assert (await _mine(rig, a, one))["bids"] == [_receipt(x) for x in a_one]
     assert (await _mine(rig, a, two))["bids"] == [_receipt(x) for x in a_two]
     assert (await _mine(rig, b, one))["bids"] == [_receipt(x) for x in b_one]
-    assert (await _mine(rig, b, two))["bids"] == []  # b isn't in drop two: a's bid there never shows
+    assert (await _mine(rig, b, two))["bids"] == []  # not registered there: answered without a bids read
 
 
 async def test_a_full_ladder_read_while_bidding_agrees_every_time(rig: ApiRig) -> None:

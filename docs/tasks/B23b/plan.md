@@ -70,8 +70,8 @@ field: D1) and before their first bid. Always sent (`required`, D2).
 | 1 | `bids` lists the caller's accepted bids, oldest first, with the six fields equal to each bid's `BidAccepted` | `tests/integration/test_b23b_bid_receipts.py::test_receipts_are_the_bids_201s_oldest_first` |
 | 2 | Empty without a registration (a spectator, a stranger), before the first bid, and for a REFUNDED registration (D1) | `…::test_empty_without_a_registration_or_a_bid`, `…::test_a_refunded_registration_has_no_receipts` |
 | 3 | Only the caller's own: another bidder's bids in the same drop and the caller's bids in another drop never show | `…::test_only_my_bids_in_this_drop` |
-| 4 | One snapshot: `len(bids) == bidsUsed`, `spentSantim == entryPaidSantim + Σ BALANCE fees` (with an entry fee), also after the drop ends (the winner's and a loser's) | `…::test_receipts_agree_with_bids_used_and_spent`, `…::test_receipts_stay_after_the_drop_ends` |
-| 5 | At most 10, the 10th included (a full ladder) | `…::test_a_full_ladder_gives_ten_receipts` |
+| 4 | One snapshot: `len(bids) == bidsUsed`, `spentSantim == entryPaidSantim + Σ BALANCE fees` (with an entry fee), also while bids land and after the drop ends (the winner's and a loser's) | `…::test_a_full_ladder_read_while_bidding_agrees_every_time` (every answer read while 20 bids land), `…::test_receipts_stay_after_the_drop_ends`; `_agrees` in every receipts test |
+| 5 | At most 10, the 10th included (a full ladder) | `…::test_a_full_ladder_read_while_bidding_agrees_every_time` |
 | 6 | An old `FREE_TOKEN` bid (test data) is served as stored | `…::test_an_old_token_bid_is_served_as_stored` |
 | 7 | The bodies match the contract (implemented view; `bids` required, `MyBidReceipt` exact, ms UTC times) | `tests/contract/test_b23b_responses_match_contract.py::test_b23b_bodies_match_contract`; the existing `test_b05_responses_match_contract.py` (`bids: []`) |
 | 8 | No B23b mark left; `MyDropState.bids` required; C30 rows `here` | `tests/contract/test_b17_v2_contract.py` (C30 → `_here`, `test_no_b23b_mark_left`) |

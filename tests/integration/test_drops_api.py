@@ -223,7 +223,7 @@ async def test_detail_phase_kinds_null_past_five(api: ApiRig) -> None:
 async def test_draft_and_unknown_404(api: ApiRig) -> None:
     draft = await api.create_drop(await api.drop_body(entry_fee_santim=0))
     for drop_id in (draft["id"], str(uuid.uuid4())):
-        for suffix in ("", "/share"):
+        for suffix in ("", "/share", "/me"):  # B23b: `/me` too, 404 before any registration or bids read
             resp = await api.client.get(
                 f"/v1/drops/{drop_id}{suffix}", headers=api.bearer(await api.consented_session())
             )
