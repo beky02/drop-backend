@@ -171,14 +171,21 @@ def test_trim_keeps_only_schema_fields(ws_schema: dict[str, Any]) -> None:
     assert out is not None and "userId" not in out and "userId" not in out["bid"]
     assert all(set(r) <= BID_ROW_FIELDS for r in out["recentBids"])
     _validator(ws_schema, "ServerMessage").validate(out)
-    snap = {"type": "snapshot", "phases": [{"fromS": 0, "resetS": 300, "secret": 1}], "extra": 2}
-    assert trim(snap) == {"type": "snapshot", "phases": [{"fromS": 0, "resetS": 300}]}
+    snap = {
+        "type": "snapshot",
+        "phases": [{"fromS": 0, "resetS": 300, "kind": "WARMUP", "secret": 1}],
+        "extra": 2,
+    }
+    assert trim(snap) == {"type": "snapshot", "phases": [{"fromS": 0, "resetS": 300, "kind": "WARMUP"}]}
     lobby = {
         "type": "lobby.tick",
-        "phase": {"index": 1, "resetS": 180, "kind": "HEATING"},
+        "phase": {"index": 1, "resetS": 180, "kind": "HEATING", "fromS": 1200},
         "leaderHandle": "x",
     }
-    assert trim(lobby) == {"type": "lobby.tick", "phase": {"index": 1, "resetS": 180}}  # kind: B26b's
+    assert trim(lobby) == {
+        "type": "lobby.tick",
+        "phase": {"index": 1, "resetS": 180, "kind": "HEATING"},
+    }  # B26b
 
 
 def test_trim_refuses_unknown_types() -> None:

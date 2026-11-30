@@ -10,9 +10,10 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
-from app.core.clock import DEFAULT_PHASES
+from app.core.clock import DEFAULT_PHASES, Phase
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.money import Santim
+from app.core.schedule import PHASE_KINDS
 from app.modules.bids.interface import RecentBid
 from app.modules.drops.interface import LiveDrop
 from app.modules.live.snapshot import build_snapshot
@@ -30,6 +31,7 @@ def view(status: str, **kw: Any) -> LiveDrop:
         "start_at": START,
         "ladder": DEFAULT_LADDER_SANTIM,
         "phases": DEFAULT_PHASES,
+        "phase_kinds": PHASE_KINDS,
         "max_duration_s": 10_800,
         "entry_fee_santim": Santim(1000),
         "started_at": START,
@@ -90,7 +92,29 @@ def test_live_clock_fields() -> None:
     assert (p["deadlineAt"], p["phaseIndex"], p["resetS"]) == ("2026-11-22T17:05:00.000Z", 0, 300)
     assert p["nextPhaseAt"] == "2026-11-22T17:20:00.000Z" and p["pausedAt"] is None
     assert p["startedAt"] == "2026-11-22T17:00:00.000Z" and p["pausedTotalMs"] == 0
-    assert p["phases"][1] == {"fromS": 1200, "resetS": 180}
+    assert p["phases"][1] == {"fromS": 1200, "resetS": 180, "kind": "HEATING"}
+
+
+def test_phases_carry_their_kinds(ws_schema: dict[str, Any]) -> None:
+    """B26b: every phase with the kind `drops.live_view` read (here the five defaults', Last call last)."""
+    p = build_snapshot(view("LIVE"), registered=2, bids=BIDS, identities=IDS)
+    assert p["phases"] == [
+        {"fromS": 0, "resetS": 300, "kind": "WARMUP"},
+        {"fromS": 1200, "resetS": 180, "kind": "HEATING"},
+        {"fromS": 2100, "resetS": 60, "kind": "HOT"},
+        {"fromS": 2700, "resetS": 30, "kind": "FINAL"},
+        {"fromS": 3600, "resetS": 10, "kind": "LAST"},
+    ]
+    validate(ws_schema, sent(p))
+
+
+def test_kinds_null_past_five_phases(ws_schema: dict[str, Any]) -> None:
+    """Plan D2: a drop of 6-8 phases (admin create accepts them until B26c) has no kinds: every phase's is
+    null, still sent, and valid."""
+    six = tuple(Phase(60 * i, 300 - 30 * i) for i in range(6))
+    p = build_snapshot(view("LIVE", phases=six, phase_kinds=None), registered=2, bids=BIDS, identities=IDS)
+    assert [ph["kind"] for ph in p["phases"]] == [None] * 6
+    validate(ws_schema, sent(p))
 
 
 def test_paused_is_frozen_with_paused_at() -> None:

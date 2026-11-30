@@ -22,14 +22,19 @@ The result names the phase index for the per-phase rules, so the API can point a
 hard stop since B26a (ADR-020); admin create still checks `maxDurationS` until B26b passes None everywhere.
 
 Phase kinds (`validate_phase_kinds`, joint plan A3): `PHASE_KINDS` in that order, each at most once, the last
-one FINAL or LAST, so 1–5 phases. B26b wires it into admin create; B18 checks the default drop terms with it.
+one FINAL or LAST, so 1–5 phases. B26c wires it into admin create; B18 checks the default drop terms with it.
+
+The kinds a drop is served with (`phase_kinds`, B26b): its stored kinds when they are whole and valid; else,
+for a drop stored without them (made before B26b, or by admin create until B26c), by its number of phases
+(`default_kinds`, anchored at the end: five → all five, 1–4 → the first n−1 of WARMUP, HEATING, HOT, then
+FINAL); else none (6–8 phases, which admin create accepts until B26c: no valid naming exists). Never hashed.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from itertools import pairwise
-from typing import Final, Literal
+from typing import Final, Literal, TypeGuard
 
 from app.core.clock import Phase
 from app.core.lifecycle import FUNDING_GATE_LEAD_MS
@@ -38,7 +43,8 @@ from app.core.money import require_int
 MIN_RESET_S: Final = 10  # B26 (ADR-020): Last call's 0:10; 30 s before
 MAX_PHASES: Final = 8
 MAX_DURATION_S: Final = 10_800
-PHASE_KINDS: Final[tuple[str, ...]] = ("WARMUP", "HEATING", "HOT", "FINAL", "LAST")
+PhaseKind = Literal["WARMUP", "HEATING", "HOT", "FINAL", "LAST"]
+PHASE_KINDS: Final[tuple[PhaseKind, ...]] = ("WARMUP", "HEATING", "HOT", "FINAL", "LAST")
 _ENDING_KINDS: Final = frozenset({"FINAL", "LAST"})
 
 PhaseCheck = Literal[
@@ -103,6 +109,36 @@ def validate_phase_kinds(kinds: Sequence[str]) -> KindCheck:
     if kinds[-1] not in _ENDING_KINDS:
         return "LAST_KIND_NOT_FINAL"
     return "OK"
+
+
+def _is_kind(value: object) -> TypeGuard[PhaseKind]:
+    return isinstance(value, str) and value in PHASE_KINDS
+
+
+def default_kinds(count: int) -> tuple[PhaseKind, ...] | None:
+    """The kinds of a drop of `count` phases stored without them (B26b plan D1): five → the five; 1–4 → the
+    first `count − 1` of WARMUP, HEATING, HOT, then FINAL (four → the defaults before B26a); else None (D2: no
+    valid naming of 0 or of 6–8 phases). Every result passes `validate_phase_kinds`."""
+    if require_int(count, "count") == len(PHASE_KINDS):
+        return PHASE_KINDS
+    if 1 <= count < len(PHASE_KINDS):
+        return (*PHASE_KINDS[: count - 1], "FINAL")
+    return None
+
+
+def phase_kinds(stored: Sequence[object]) -> tuple[PhaseKind, ...] | None:
+    """The kinds a drop's phases are served with (B26b): `stored` holds each phase's stored kind (None where
+    it has none). The stored kinds when every phase has one and they pass `validate_phase_kinds`; else
+    `default_kinds` of the number of phases."""
+    kinds = tuple(k for k in stored if _is_kind(k))
+    if len(kinds) == len(stored) and validate_phase_kinds(kinds) == "OK":
+        return kinds
+    return default_kinds(len(stored))
+
+
+def kind_at(kinds: Sequence[PhaseKind] | None, index: int) -> PhaseKind | None:
+    """Phase `index`'s kind as sent (B26b): None for a drop `phase_kinds` can't name (plan D2)."""
+    return None if kinds is None else kinds[require_int(index, "index")]
 
 
 def validate_schedule(registration_opens_at: int, start_at: int, now: int) -> ScheduleCheck:

@@ -5,13 +5,14 @@ nothing per user and no bid, handle or mask."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
-from app.core.clock import to_ms
+from app.core.clock import Phase, to_ms
 from app.modules.live.lobby import build_lobby
 from app.modules.live.messages import LOBBY, LOBBY_TICK, trim
 from app.modules.live.snapshot import PublicSnapshot
@@ -45,7 +46,7 @@ async def test_live_lobby(ws_schema: dict[str, Any]) -> None:
         "status": "LIVE",
         "deadlineAt": "2026-11-22T17:05:00.000Z",
         "pausedAt": None,
-        "phase": {"index": 0, "resetS": 300},
+        "phase": {"index": 0, "kind": "WARMUP", "resetS": 300},
         "nextPhaseAt": "2026-11-22T17:20:00.000Z",
         "registeredCount": 7,
         "bidCount": 3,
@@ -61,7 +62,26 @@ async def test_live_lobby(ws_schema: dict[str, Any]) -> None:
 async def test_the_phase_is_at_build_time_not_read_time() -> None:
     snap = await _snap(deadline_in=timedelta(minutes=30))
     lobby = build_lobby(snap, to_ms(START + timedelta(minutes=21)))  # the read was at 17:01
-    assert lobby is not None and lobby.fields["phase"] == {"index": 1, "resetS": 180}
+    assert lobby is not None and lobby.fields["phase"] == {"index": 1, "kind": "HEATING", "resetS": 180}
+
+
+async def test_last_call_in_the_lobby(ws_schema: dict[str, Any]) -> None:
+    """B26b: past 60 minutes of live time the lobby names Last call (LAST, 0:10), as the snapshot's phases."""
+    snap = await _snap(deadline_in=timedelta(minutes=70))
+    lobby = build_lobby(snap, to_ms(START + timedelta(minutes=61)))
+    assert lobby is not None and lobby.fields["phase"] == {"index": 4, "kind": "LAST", "resetS": 10}
+    assert lobby.fields["phase"]["kind"] == snap.payload["phases"][4]["kind"]
+    _valid(ws_schema, {**lobby.message(), "serverTime": "2026-11-22T18:01:00.000Z"})
+
+
+async def test_lobby_kind_null_past_five_phases(ws_schema: dict[str, Any]) -> None:
+    """Plan D2: a drop of 6-8 phases has no kinds: the lobby's `phase.kind` is null, sent and valid."""
+    snap = await _snap(deadline_in=timedelta(minutes=30))
+    six = tuple(Phase(60 * i, 300 - 30 * i) for i in range(6))
+    snap = replace(snap, view=replace(snap.view, phases=six, phase_kinds=None))
+    lobby = build_lobby(snap, to_ms(START + timedelta(minutes=3, seconds=30)))
+    assert lobby is not None and lobby.fields["phase"] == {"index": 3, "kind": None, "resetS": 210}
+    _valid(ws_schema, {**lobby.message(), "serverTime": "2026-11-22T17:03:30.000Z"})
 
 
 async def test_never_before_the_read() -> None:

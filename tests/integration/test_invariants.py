@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -10,7 +11,11 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
+from app.core.clock import Phase
+from app.core.hashchain import h0, iso_ms
 from app.core.money import Santim
+from app.core.schedule import PHASE_KINDS
+from app.modules.drops.interface import live_view
 from app.modules.invariants.interface import SQL_CHECKS, Violation, check_all
 from app.modules.lifecycle.interface import CommandContext, apply_command, lock, write_command_audit
 from app.modules.wallet.interface import LedgerType, RefType, credit, get_balance
@@ -78,6 +83,33 @@ async def _tamper(
 async def test_seeded_db_has_zero_violations(seeded: SeedSummary, readonly_engine: AsyncEngine) -> None:
     assert seeded.created and seeded.bids == 9
     assert await _kinds(readonly_engine) == {}
+
+
+async def test_seeded_drops_store_kinds_and_keep_their_genesis(
+    seeded: SeedSummary, readonly_engine: AsyncEngine
+) -> None:
+    """B26b: `make seed` stores each phase's kind beside `from_s` / `reset_s`; `hash_0` never takes it (the
+    genesis hash is of `[[fromS,resetS],…]`), and the live view serves the stored kinds."""
+    async with readonly_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "SELECT id, start_at, fee_ladder_santim, phases, genesis_hash FROM drops "
+                    "WHERE id = ANY(:ids)"
+                ),
+                {"ids": list(seeded.drops.values())},
+            )
+        ).all()
+        live = await live_view(conn, seeded.drops["live"])
+    assert len(rows) == len(seeded.drops) and any(r.genesis_hash is not None for r in rows)
+    for row in rows:
+        stored = json.loads(row.phases) if isinstance(row.phases, str) else row.phases
+        assert [p["kind"] for p in stored] == list(PHASE_KINDS)
+        if row.genesis_hash is not None:
+            phases = tuple(Phase(p["from_s"], p["reset_s"]) for p in stored)
+            ladder = [Santim(int(f)) for f in row.fee_ladder_santim]
+            assert bytes(row.genesis_hash).hex() == h0(str(row.id), iso_ms(row.start_at), ladder, phases)
+    assert live is not None and live.phase_kinds == PHASE_KINDS
 
 
 async def test_seed_is_idempotent(seeded: SeedSummary, app_engine: AsyncEngine) -> None:

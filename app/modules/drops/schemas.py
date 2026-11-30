@@ -1,5 +1,6 @@
 """Contract schemas `DropSummary`, `DropDetail`, `Product`, `Phase` and the share body (openapi 0.3.0; B19a's
-code and catalogue fields, 0.13.7; B20a's `joinOpen`).
+code and catalogue fields, 0.13.7; B20a's `joinOpen`; B26b's `Phase.kind`, 0.13.28: always sent, null only for
+a drop of 6–8 phases).
 
 `to_json` drops the members the contract makes optional and non-nullable when there is no value:
 `isRegistered` (only with a valid token), `product.deliveryTerms`, and (B19a) `product.imageSmall` /
@@ -13,6 +14,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
+from app.core.schedule import PhaseKind, kind_at
 from app.modules.drops.service import DropView
 from app.shared.schemas import ApiModel, UtcMs
 
@@ -20,6 +22,7 @@ from app.shared.schemas import ApiModel, UtcMs
 class PhaseOut(ApiModel):
     from_s: int
     reset_s: int
+    kind: PhaseKind | None
 
 
 class ProductSummaryOut(ApiModel):
@@ -161,7 +164,10 @@ def detail_out(
         **_summary_fields(view, registered_count, winner_handles, is_registered, now),
         product=product,
         ladder_santim=list(view.ladder),
-        phases=[PhaseOut(from_s=ph.from_s, reset_s=ph.reset_s) for ph in view.phases],
+        phases=[
+            PhaseOut(from_s=ph.from_s, reset_s=ph.reset_s, kind=kind_at(view.phase_kinds, i))
+            for i, ph in enumerate(view.phases)
+        ],
         max_duration_s=view.max_duration_s,
         max_spend_santim=view.max_spend_santim,
         registration_closes_at=view.start_at,

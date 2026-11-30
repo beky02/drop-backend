@@ -129,7 +129,7 @@ async def test_lobby_is_the_cards_clock_only(rig: Rig) -> None:
         "status": "LIVE",
         "deadlineAt": "2026-11-22T17:05:00.000Z",
         "pausedAt": None,
-        "phase": {"index": 0, "resetS": 300},
+        "phase": {"index": 0, "kind": "WARMUP", "resetS": 300},
         "nextPhaseAt": "2026-11-22T17:20:00.000Z",
         "registeredCount": 7,
         "bidCount": 4,
@@ -245,7 +245,10 @@ async def test_a_phase_boundary_ticks_with_no_bid(rig: Rig) -> None:
     await rig.time.advance(2)
     assert c.transport.types() == ["lobby", "lobby.tick"]
     tick = c.transport.sent[-1]
-    assert (tick["phase"], tick["nextPhaseAt"]) == ({"index": 1, "resetS": 180}, "2026-11-22T17:35:00.000Z")
+    assert (tick["phase"], tick["nextPhaseAt"]) == (
+        {"index": 1, "kind": "HEATING", "resetS": 180},  # B26b: the kind changes with the phase
+        "2026-11-22T17:35:00.000Z",
+    )
 
 
 async def test_0_00_ticks_join_closed(rig: Rig) -> None:

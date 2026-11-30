@@ -13,6 +13,7 @@ from sqlalchemy import text
 from app.core.clock import DEFAULT_PHASES
 from app.core.drop_codes import PATTERN
 from app.core.fees import DEFAULT_LADDER_SANTIM
+from app.core.schedule import PHASE_KINDS
 from app.shared.db import tx
 from tests._api import ApiRig
 from tests._drops import IMAGE, insert_drop, insert_product, move_status
@@ -151,7 +152,10 @@ async def test_detail_fields(api: ApiRig) -> None:
     d = resp.json()
     assert d["status"] == "SCHEDULED"
     assert d["ladderSantim"] == list(DEFAULT_LADDER_SANTIM)
-    assert d["phases"] == [{"fromS": p.from_s, "resetS": p.reset_s} for p in DEFAULT_PHASES]
+    assert d["phases"] == [  # B26b: admin create stores no kinds until B26c, so five phases → the five
+        {"fromS": p.from_s, "resetS": p.reset_s, "kind": k}
+        for p, k in zip(DEFAULT_PHASES, PHASE_KINDS, strict=True)
+    ]
     assert d["maxSpendSantim"] == 1000 + sum(DEFAULT_LADDER_SANTIM) == 16_800  # ETB 168 (TDD §0 #1)
     assert d["registrationClosesAt"] == d["startAt"] == body["startAt"]
     assert d["registrationOpensAt"] == body["registrationOpensAt"]
@@ -167,6 +171,53 @@ async def test_detail_fields(api: ApiRig) -> None:
     assert product["referencePriceSantim"] == 3_960_000
     assert "isRegistered" not in d  # anonymous
     assert "costSantim" not in product and "cost" not in str(product)  # the acquisition cost is ops-only
+
+
+async def _phases_of(api: ApiRig, **drop: Any) -> list[dict[str, Any]]:
+    async with tx(api.engine) as conn:
+        drop_id, _ = await insert_drop(conn, await insert_product(conn), **drop)
+    resp = await api.client.get(f"/v1/drops/{drop_id}")
+    assert resp.status_code == 200, resp.text
+    phases: list[dict[str, Any]] = resp.json()["phases"]
+    return phases
+
+
+async def test_detail_phase_kinds_stored_win(api: ApiRig) -> None:
+    """B26b: a drop stored with its kinds (as `make seed`; admin create from B26c) is sent with them, even
+    where the rule would name it otherwise."""
+    phases = ((0, 300), (1200, 60), (2700, 10))
+    got = await _phases_of(api, phases=phases, kinds=("WARMUP", "HOT", "LAST"))
+    assert got == [
+        {"fromS": 0, "resetS": 300, "kind": "WARMUP"},
+        {"fromS": 1200, "resetS": 60, "kind": "HOT"},
+        {"fromS": 2700, "resetS": 10, "kind": "LAST"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("phases", "kinds"),
+    [
+        (((0, 300), (1200, 180), (2100, 60), (2700, 30)), ["WARMUP", "HEATING", "HOT", "FINAL"]),  # pre-B26a
+        (((0, 300), (1200, 180), (2100, 60), (2700, 30), (3600, 10)), list(PHASE_KINDS)),
+        (((0, 60),), ["FINAL"]),
+        (((0, 120), (600, 30)), ["WARMUP", "FINAL"]),
+    ],
+)
+async def test_detail_phase_kinds_by_the_rule(
+    api: ApiRig, phases: tuple[tuple[int, int], ...], kinds: list[str]
+) -> None:
+    """Plan D1: a drop stored without kinds (before B26b, or admin create until B26c) is named by its number
+    of phases, anchored at the end."""
+    got = await _phases_of(api, phases=phases)
+    assert [(p["fromS"], p["resetS"]) for p in got] == list(phases)
+    assert [p["kind"] for p in got] == kinds
+
+
+async def test_detail_phase_kinds_null_past_five(api: ApiRig) -> None:
+    """Plan D2: no valid naming of 6 phases (admin create accepts up to 8 until B26c): `kind` sent, null."""
+    six = tuple((60 * i, 300 - 30 * i) for i in range(6))
+    got = await _phases_of(api, phases=six)
+    assert [p["kind"] for p in got] == [None] * 6 and all("kind" in p for p in got)
 
 
 async def test_draft_and_unknown_404(api: ApiRig) -> None:

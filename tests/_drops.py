@@ -24,8 +24,15 @@ DEFAULT_PHASES: tuple[tuple[int, int], ...] = ((0, 300), (1200, 180), (2100, 60)
 IMAGE = "https://cdn.drop.example/p/galaxy-a17.webp"
 
 
-def phases_json(phases: tuple[tuple[int, int], ...] = DEFAULT_PHASES) -> str:
-    return json.dumps([{"from_s": f, "reset_s": r} for f, r in phases])
+def phases_json(
+    phases: tuple[tuple[int, int], ...] = DEFAULT_PHASES, kinds: tuple[str, ...] | None = None
+) -> str:
+    """B26b: `kinds` stores a kind with each phase (as `make seed`); without, it is stored as before B26b."""
+    if kinds is None:
+        return json.dumps([{"from_s": f, "reset_s": r} for f, r in phases])
+    return json.dumps(
+        [{"from_s": f, "reset_s": r, "kind": k} for (f, r), k in zip(phases, kinds, strict=True)]
+    )
 
 
 async def insert_product(
@@ -76,6 +83,7 @@ async def insert_drop(
     entry_fee_santim: int = 1000,
     ladder: tuple[int, ...] = DEFAULT_LADDER_SANTIM,
     phases: tuple[tuple[int, int], ...] = DEFAULT_PHASES,
+    kinds: tuple[str, ...] | None = None,
     start_at: datetime | None = None,
     min_registrations: int = 2,
     max_duration_s: int = 10800,
@@ -100,7 +108,7 @@ async def insert_drop(
             "opens": start_at - opens_before_start,
             "start": start_at,
             "ladder": list(ladder),
-            "phases": phases_json(phases),
+            "phases": phases_json(phases, kinds),
             "fee": entry_fee_santim,
             "max_s": max_duration_s,
             "min_reg": min_registrations,

@@ -11,8 +11,12 @@ from app.core.schedule import (
     MAX_PHASES,
     MIN_RESET_S,
     PHASE_KINDS,
+    PhaseKind,
+    default_kinds,
     join_exclusive,
     join_open,
+    kind_at,
+    phase_kinds,
     validate_phase_kinds,
     validate_phases,
     validate_schedule,
@@ -232,3 +236,77 @@ def test_phase_kinds(kinds: tuple[str, ...], expected: str) -> None:
     """Joint plan A3: in order, each at most once, the last FINAL or LAST (so 1–5 phases). B26 wires it into
     admin create; B18 checks the default drop terms with it."""
     assert validate_phase_kinds(kinds) == expected
+
+
+# ------------------------------------------------------------------ B26b: the kinds a drop is served with
+FIVE: tuple[PhaseKind, ...] = ("WARMUP", "HEATING", "HOT", "FINAL", "LAST")
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    [
+        (1, ("FINAL",)),
+        (2, ("WARMUP", "FINAL")),
+        (3, ("WARMUP", "HEATING", "FINAL")),
+        (4, ("WARMUP", "HEATING", "HOT", "FINAL")),  # the defaults before B26a
+        (5, FIVE),  # the five defaults (B26a): the only valid naming of five phases
+    ],
+)
+def test_default_kinds_by_count(count: int, expected: tuple[str, ...]) -> None:
+    """Plan D1: by count, anchored at the end: the first n-1 of WARMUP, HEATING, HOT, then FINAL; 5 → all."""
+    assert default_kinds(count) == expected
+
+
+@pytest.mark.parametrize("count", range(1, len(PHASE_KINDS) + 1))
+def test_default_kinds_pass_the_kind_rule(count: int) -> None:
+    kinds = default_kinds(count)
+    assert kinds is not None and len(kinds) == count and validate_phase_kinds(kinds) == "OK"
+
+
+@pytest.mark.parametrize("count", [0, 6, 7, MAX_PHASES])
+def test_no_kinds_past_five_phases(count: int) -> None:
+    """Plan D2: no valid naming of 6-8 phases (admin create accepts them until B26c), and none of none."""
+    assert default_kinds(count) is None
+    assert phase_kinds([None] * count) is None
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        ("WARMUP", "HOT", "LAST"),
+        ("HOT", "FINAL"),
+        ("LAST",),
+        FIVE,
+    ],
+)
+def test_stored_kinds_win(stored: tuple[str, ...]) -> None:
+    assert phase_kinds(stored) == stored
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ((None, None, None, None), ("WARMUP", "HEATING", "HOT", "FINAL")),  # stored before B26b
+        (("WARMUP", None, "LAST"), ("WARMUP", "HEATING", "FINAL")),  # one missing
+        (("WARMUP", "HEATING", "HOT"), ("WARMUP", "HEATING", "FINAL")),  # the last not FINAL or LAST
+        (("HOT", "WARMUP"), ("WARMUP", "FINAL")),  # out of order
+        (("BOOST",), ("FINAL",)),  # unknown
+        (("final",), ("FINAL",)),
+        ((300,), ("FINAL",)),  # not a string
+        (("WARMUP", "HEATING", "HOT", "FINAL", "LAST", "LAST"), None),  # six phases: none
+    ],
+)
+def test_incomplete_or_invalid_stored_kinds_fall_back(
+    stored: tuple[object, ...], expected: tuple[str, ...] | None
+) -> None:
+    """Stored kinds are used only whole and valid; anything else is named by the rule (or not at all)."""
+    assert phase_kinds(stored) == expected
+
+
+def test_kind_at() -> None:
+    assert [kind_at(FIVE, i) for i in range(5)] == list(FIVE)
+    assert kind_at(None, 3) is None  # a drop the rule can't name: every phase null
+    with pytest.raises(IndexError):
+        kind_at(("FINAL",), 1)
+    with pytest.raises(TypeError):
+        kind_at(FIVE, 1.0)  # type: ignore[arg-type]
