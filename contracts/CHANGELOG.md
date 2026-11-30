@@ -2,16 +2,20 @@
 
 ## 0.13.31 — 2026-11-30
 Patch bump (after B23c's 0.13.30). B23b (30 Nov 2026, the owner's standing approval): **your bid receipts on
-`GET /drops/{dropId}/me`** (request 017's second half; joint plan A6; declared in 0.13.0). Not breaking: one response
-field is built as declared and is now always sent. No operation, request, `ErrorCode`, WS, migration or golden change.
+`GET /drops/{dropId}/me`** (request 017's receipts; its other half, `endedAt`, since 0.13.9; joint plan A6; declared
+in 0.13.0). Not breaking: one response field is built as declared and is now always sent. No operation, request,
+`ErrorCode`, WS, migration or golden change.
 - **Frontend (mini-app):**
   - **`MyDropState.bids`** (required now): your own accepted bids in this drop, **oldest first** (by `seq`), at most
     10, each a `MyBidReceipt` `{bidId, seq, bidNumber, feeSantim, paidWith, acceptedAt}` with the values that bid's
     `BidAccepted` (201) gave. Read in the same snapshot as the rest of the answer, so it has `bidsUsed` items, and
     `spentSantim` = `entryPaidSantim` + the `feeSantim` of the `BALANCE` receipts. **`[]`** when you aren't
-    registered, before your first bid, and after a cancel refunded your registration (as every other field there:
-    the answer is "not registered", B22b). It stays after the drop ends (AWARDED, FULFILLED, FORFEITED).
-    Never anyone else's bids: the server reads them by your session, never by anything you send.
+    registered, before your first bid, and after a cancel refunded your registration (the answer is then "not
+    registered", `isRegistered: false` with zero counts, B22b). It stays after the drop ends (AWARDED, FULFILLED,
+    FORFEITED). Never anyone else's bids: the server reads them by your session, never by anything you send.
+  - **During a live drop** the room's `you` still carries no receipts (no WS change): add each of your bid's 201
+    `BidAccepted` to the list, or read `/me` again when a `you`'s `bidsUsed` is ahead of it (a bid from another
+    phone).
   - **Report a problem (F10d, PRD S9):** prefill `POST /support/cases` `bidIds` from `bids[].bidId` (at most 10, the
     route's own limit), after a reload, on another phone or from the result screen. `paidWith` is `BALANCE` for every
     bid since 0.13.2 (`FREE_TOKEN` only on test data from before).
@@ -27,9 +31,11 @@ field is built as declared and is now always sent. No operation, request, `Error
 - **Deploy order:** none (no migration). **Until every API runs 0.13.31**, `MyDropState` can come without `bids`:
   keep F10d's "the drop is attached" fallback until then.
 
-**Retires** (once the server answers 0.13.31): the receipts gap in F10d (it sent the drop without `bidIds`).
+**Retires** (once the server answers 0.13.31): F10d's fallback for a `MyDropState` without `bids`. A report whose
+`bids` is `[]` (no bid yet, a cancelled drop) still sends the drop alone.
 
-**Contract requests answered:** **017** in full (the receipts here; `DropResult.endedAt` since 0.13.9, B19b).
+**Contract requests answered:** **017** in full (the receipts here; `DropResult.endedAt` since 0.13.9, B19b): its
+front matter moves from `accepted` to `in-contract` (then `synced` with drop-frontend's 0.13.31 sync).
 
 **Marks removed** (B23b): `MyDropState.bids`, `MyBidReceipt`. No B23b mark is left.
 

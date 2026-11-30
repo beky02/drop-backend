@@ -3791,8 +3791,9 @@ components:
           description: >-
             Your own accepted bids in this drop, oldest first (by `seq`): their receipts (quote a `bidId` in
             `POST /support/cases` `bidIds`). Read with the rest of this state, so it holds `bidsUsed` items. Empty
-            when you aren't registered (also after a cancel refunded your registration, as every other field here)
-            and before your first bid. Never anyone else's bids.
+            when you aren't registered (also after a cancel refunded your registration: the answer is "not
+            registered", with zero counts) and before your first bid. Never anyone else's bids. The live room's
+            `you` carries no receipts.
           items: { $ref: "#/components/schemas/MyBidReceipt" }
         spentSantim: { type: integer, description: entry fee + bid fees paid from the balance }
         nextBidNumber: { type: [integer, "null"] }
