@@ -80,6 +80,13 @@ async def test_sends_one_sms_after_a_y_and_shows_the_number_masked() -> None:
     assert _clean(lines) and _clean(questions)
 
 
+async def test_the_owners_test_sender_goes_as_the_default() -> None:
+    """The owner's `.env` (30 Nov 2026): `AFROMESSAGE_SENDER=AfroMessage`, the default, goes as none."""
+    code, _, questions, mock, _ = await _run(_settings(afromessage_sender="AfroMessage"))
+    assert code == 0 and "AfroMessage's default sender" in questions[0]
+    assert "sender" not in json.loads(mock.requests[0].content)
+
+
 @pytest.mark.parametrize("answer", ["", "n", "yes please", "Y "])
 async def test_nothing_goes_out_without_a_y(answer: str) -> None:
     code, lines, _, mock, _ = await _run(_settings(), answer=answer)

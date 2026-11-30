@@ -31,7 +31,7 @@ import httpx
 from app.adapters.sms.afromessage import SmsStatusUnavailable, afromessage_from_settings
 from app.core.otp import SMS_LOCALES, format_code, sms_text
 from app.core.phone import mask_msisdn, normalize_msisdn
-from app.shared.config import Settings
+from app.shared.config import AFROMESSAGE_DEFAULT_SENDER, Settings
 from app.shared.ports import SmsUnavailable
 
 PURPOSE: Final = "SMS_TEST"  # the outbound log's code: not a login code
@@ -59,7 +59,8 @@ async def run(
         out("That is not an Ethiopian mobile number (09…, 07…, +2519… or +2517…). Nothing sent.")
         return 1
     name = settings.afromessage_sender
-    sender = f'sender "{name}"' if name else "AfroMessage's default sender"
+    default = name.casefold() in ("", AFROMESSAGE_DEFAULT_SENDER.casefold())
+    sender = "AfroMessage's default sender" if default else f'sender "{name}"'
     question = (
         f"Send one test SMS ({locale}, {sender}) to {mask_msisdn(msisdn)}? "
         "It spends AfroMessage balance. Type y to send: "

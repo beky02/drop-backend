@@ -19,7 +19,7 @@ behaviour, until the owner's first real send (`make sms-test`).
 
 | | |
 |---|---|
-| Send | `POST /api/send`, `Authorization: Bearer <token>`, JSON `{to, message}` + `sender` and `from` when set. POST only: no number or code in a URL. No `callback` (B16f), no `template` (0, the default). `to` is E.164 (`+2519…`, `+2517…`) |
+| Send | `POST /api/send`, `Authorization: Bearer <token>`, JSON `{to, message}` + `sender` and `from` when set (`sender` `AfroMessage`, the default sender, is left out, as the docs describe it). POST only: no number or code in a URL. No `callback` (B16f), no `template` (0, the default). `to` is E.164 (`+2519…`, `+2517…`) |
 | Answer | `{acknowledge, response: {status, message_id, message, to}}` → returns `afromessage:<message_id>` (`notifications.provider_ref`) |
 | `maybe_sent` | **False** (surely not sent: a login code is voided and uncounted): a connect error or timeout, no free connection, a 3xx (never followed) or 4xx, `acknowledge` other than "success", the budget spent. **True** (it may arrive: the code stays live and counted): a read or write timeout, a dropped connection, the total deadline (`NOTIFY_SEND_TIMEOUT_S`), a 5xx, a 2xx that isn't JSON or has no `acknowledge`, "success" without a usable message id |
 | Retry | none here (a retry after an unclear answer could send and bill twice): the user's resend retries a code (B16), the worker retries a notice (`modules/notifications`) |
@@ -28,8 +28,8 @@ behaviour, until the owner's first real send (`make sms-test`).
 | Not used | `/api/challenge` and `/api/verify` (the server makes and checks its codes, B16), `/api/bulk_send`, `/api/balance` |
 
 **Settings** (`.env.example`): `AFROMESSAGE_TOKEN` (a `SecretStr` from the secret store; required with
-`afromessage`), `AFROMESSAGE_SENDER` (the approved sender name; required in production; empty elsewhere means
-AfroMessage's default sender, for beta testing only), `AFROMESSAGE_IDENTIFIER` (`from`; empty is the account's
+`afromessage`), `AFROMESSAGE_SENDER` (the approved sender name, required in production; empty or `AfroMessage`
+means AfroMessage's default sender, for beta testing only: the owner's test setting, refused in production), `AFROMESSAGE_IDENTIFIER` (`from`; empty is the account's
 default), `AFROMESSAGE_BASE_URL` (default `https://api.afromessage.com`; https in staging and production), and the
 budgets below.
 

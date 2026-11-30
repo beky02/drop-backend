@@ -282,7 +282,7 @@ first real send. Details: `app/adapters/sms/README.md`.
 - **2, the provider:** `SMS_MODE=afromessage` (`AfroMessageSms`); the `gateway` placeholder is gone, so a deployed
   `flags.otpLogin` is no longer true while no code can be sent. One `POST /api/send` (POST only: no number or code
   in a URL), `Authorization: Bearer` with `AFROMESSAGE_TOKEN` (a `SecretStr` from the secret store, required with
-  `afromessage`), `sender` (required in production; empty elsewhere is AfroMessage's beta default) and `from` when
+  `afromessage`), `sender` (an approved name in production; empty or `AfroMessage`, the beta default, elsewhere) and `from` when
   set, no `callback`. No retry inside `send_sms` (a second code, a second charge): a code's retry stays the user's
   resend. `maybe_sent` is False when never reached, refused (3xx, 4xx, `acknowledge` not "success") or over the
   budget; True on no answer, a 5xx or an answer it can't read. Fixed messages raised `from None`; one warning per

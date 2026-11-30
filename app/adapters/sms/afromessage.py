@@ -4,8 +4,9 @@ The API is the docs' word (https://afromessage.com/developers, read 30 Nov 2026)
 owner's test send (`make sms-test`) checks it. What this adapter does:
 
 - **Send:** one `POST /api/send` with `Authorization: Bearer <token>` and a JSON body `{to, message}`, plus
-  `sender` (the approved sender name) and `from` (the identifier) when set. **POST only:** the number and the
-  text never sit in a URL, so no access log holds a code. No `callback` (B16f): nothing unsigned is trusted.
+  `sender` (the approved sender name; `AfroMessage`, its default, is left out) and `from` (the identifier)
+  when set. **POST only:** the number and the text never sit in a URL, so no access log holds a code. No
+  `callback` (B16f): nothing unsigned is trusted.
   No retry here (plan D2): a retry after an unclear answer could send a second code and bill twice.
 - **The answer → `SmsUnavailable.maybe_sent`** (B16 security review MINOR 2): never reached (a connect error
   or timeout, no free connection) or refused (a 3xx or 4xx, or an `acknowledge` other than "success") →
@@ -35,7 +36,7 @@ from typing import Any, Final
 import httpx
 
 from app.adapters.sms.budget import SmsBudget
-from app.shared.config import Settings
+from app.shared.config import AFROMESSAGE_DEFAULT_SENDER, Settings
 from app.shared.logging import get_logger
 from app.shared.ports import SmsUnavailable
 
@@ -88,7 +89,8 @@ class AfroMessageSms:
     ) -> None:
         if not token:
             raise ValueError("AfroMessage needs a token")
-        self._sender = sender
+        # AfroMessage's default sender is what no `sender` sends as: leave it out, as its docs say
+        self._sender = "" if sender.casefold() == AFROMESSAGE_DEFAULT_SENDER.casefold() else sender
         self._identifier = identifier
         self._timeout_s = timeout_s
         self._budget = budget

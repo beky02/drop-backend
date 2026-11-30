@@ -123,6 +123,16 @@ async def test_sender_and_identifier_only_when_set() -> None:
     await sms.aclose()
 
 
+@pytest.mark.parametrize("sender", ["AfroMessage", "afromessage", "AFROMESSAGE"])
+async def test_the_default_sender_is_left_out(sender: str) -> None:
+    """The owner's test setting (30 Nov 2026): `AfroMessage` is AfroMessage's default sender, which its docs
+    describe as no `sender` at all."""
+    sms, mock = _adapter(sender=sender)
+    await _send(sms)
+    assert json.loads(mock.requests[0].content) == {"to": NUMBER, "message": TEXT}
+    await sms.aclose()
+
+
 async def test_a_numeric_message_id_is_kept() -> None:
     def numeric(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"acknowledge": "success", "response": {"message_id": 42}})

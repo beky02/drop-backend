@@ -190,9 +190,10 @@ def test_production_needs_afromessage_and_a_sender_name(monkeypatch: pytest.Monk
     _deployed(monkeypatch, "production")
     s = Settings(_env_file=None)
     assert s.afromessage_sender == "DROP" and s.otp_login_served is True
-    monkeypatch.setenv("AFROMESSAGE_SENDER", "")  # AfroMessage's default sender: beta tests only
-    with pytest.raises(ValidationError, match="AFROMESSAGE_SENDER must be set in production"):
-        Settings(_env_file=None)
+    for default in ("", "AfroMessage", "afromessage"):  # AfroMessage's default sender: beta tests only
+        monkeypatch.setenv("AFROMESSAGE_SENDER", default)
+        with pytest.raises(ValidationError, match="AFROMESSAGE_SENDER must be the approved sender name"):
+            Settings(_env_file=None)
     monkeypatch.setenv("SMS_MODE", "sink")
     with pytest.raises(ValidationError, match="SMS_MODE must be 'afromessage' in production"):
         Settings(_env_file=None)
@@ -201,11 +202,13 @@ def test_production_needs_afromessage_and_a_sender_name(monkeypatch: pytest.Monk
         Settings(_env_file=None)
 
 
-def test_staging_may_use_the_beta_sender(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("sender", ["", "AfroMessage"])
+def test_staging_may_use_the_beta_sender(monkeypatch: pytest.MonkeyPatch, sender: str) -> None:
+    """The owner's test setting (30 Nov 2026): `AFROMESSAGE_SENDER=AfroMessage` (or empty) off production."""
     _deployed(monkeypatch, "staging")
-    monkeypatch.setenv("AFROMESSAGE_SENDER", "")
+    monkeypatch.setenv("AFROMESSAGE_SENDER", sender)
     s = Settings(_env_file=None)
-    assert s.afromessage_sender == "" and s.otp_login_served is True
+    assert s.afromessage_sender == sender and s.otp_login_served is True
     monkeypatch.delenv("AFROMESSAGE_TOKEN")
     with pytest.raises(ValidationError, match="AFROMESSAGE_TOKEN must be set"):
         Settings(_env_file=None)

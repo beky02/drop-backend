@@ -66,7 +66,8 @@ The spec has no Criteria section; these are the lead's draft, made exact.
   `cost` (ETB, a decimal) is not read, so no money arithmetic enters (rule 1); `description` is not returned.
 - **D6. The token comes from the environment as a `SecretStr`** (the secret store injects it, as it does
   `AUTH_HASH_SECRET`); required with `afromessage` everywhere, since no send works without it. The sender name
-  may stay empty outside production (AfroMessage's beta default), never in production. The identifier (`from`)
+  may stay empty or `AfroMessage` outside production (AfroMessage's beta default: the owner's test setting, 30
+  Nov 2026, via /pm), never in production; `AfroMessage` is sent as no `sender` (the docs' form of the default). The identifier (`from`)
   may stay empty everywhere (the default identifier). `AFROMESSAGE_BASE_URL` defaults to
   `https://api.afromessage.com`, https in staging and production (the token never in the clear).
 - **D7. Notice templates stay as they are.** The spec's "≤ 70 characters in Amharic" holds for the code SMS

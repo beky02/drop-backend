@@ -41,6 +41,8 @@ def paid_play_allowed(drop_env: str, *, safer_play_enabled: bool) -> bool:
 DEV_RATE_LIMIT_KEY: Final = "dev-only-rate-limit-key"
 DEV_AUTH_HASH_SECRET: Final = "dev-only-auth-hash-secret"  # noqa: S105 - dev only; refused when deployed
 
+# B16b: AfroMessage's default sender (what no `sender` sends as), "only if beta testing": never in production.
+AFROMESSAGE_DEFAULT_SENDER: Final = "AfroMessage"
 # Dev-only keys live here (`make keys`); production refuses any key path inside it.
 DEV_KEYS_DIR: Final = Path(__file__).resolve().parents[2] / "tools" / "keys"
 
@@ -184,9 +186,9 @@ class Settings(BaseSettings):
     sms_sink_url: str = "http://localhost:9091"
     # B16b: AfroMessage. The token comes from the secret store (never logged: `SecretStr`); with
     # SMS_MODE=afromessage it is required everywhere, and https in staging and production. The sender name
-    # (the approved sender ID shown as From) may stay empty only outside production: AfroMessage then uses its
-    # default sender, "only if beta testing". The identifier (`from`, for several short codes) may stay empty:
-    # the account's default.
+    # (the approved sender ID shown as From) may stay empty or `AfroMessage` (its default sender, "only if
+    # beta testing": the owner's test setting, 30 Nov 2026) only outside production. The identifier
+    # (`from`, for several short codes) may stay empty: the account's default.
     afromessage_base_url: str = "https://api.afromessage.com"
     afromessage_token: SecretStr = SecretStr("")
     afromessage_sender: str = ""
@@ -605,8 +607,14 @@ class Settings(BaseSettings):
                 raise ValueError(f"{name.upper()} must be set with SMS_MODE=afromessage (the owner's number)")
         if self.drop_env in ("staging", "production") and base.scheme != "https":
             raise ValueError(f"AFROMESSAGE_BASE_URL must be https in {self.drop_env}")
-        if self.drop_env == "production" and not self.afromessage_sender:
-            raise ValueError("AFROMESSAGE_SENDER must be set in production (the default sender is for beta)")
+        if self.drop_env == "production" and self.afromessage_sender.casefold() in (
+            "",
+            AFROMESSAGE_DEFAULT_SENDER.casefold(),
+        ):
+            raise ValueError(
+                "AFROMESSAGE_SENDER must be the approved sender name in production (AfroMessage's default "
+                "sender is for beta tests)"
+            )
 
     def _client_config_guards(self) -> None:
         """B18: what `GET /config` serves and the CORS allowlist, checked at start-up (G3, G4, G5)."""
