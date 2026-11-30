@@ -673,8 +673,9 @@ def test_no_b22d_mark_left(contract_full: Doc) -> None:
 
 
 def test_no_b22f_mark_left(contract_full: Doc) -> None:
-    """B22f (0.13.27) writes CLAIM_UPDATE and DEMO_CREDIT: no mark names B22f; only DROP_POSTPONED (B25) is still
-    unwritten; the type's description says what each carries, and `dropId` is null only for DEMO_CREDIT."""
+    """B22f (0.13.27) writes CLAIM_UPDATE and DEMO_CREDIT: no mark names B22f; only DROP_POSTPONED (B25) is
+    still unwritten; the type's description says what each carries, and `dropId` is null only for
+    DEMO_CREDIT."""
     assert "B22f" not in {mark.task for mark in all_marks()}
     kind = _find(contract_full, _prop("Notification", "type"))
     assert kind["x-unimplemented-values"] == {"DROP_POSTPONED": "B25"}
