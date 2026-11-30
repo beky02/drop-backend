@@ -99,7 +99,7 @@ from typing import Any, Final, Literal
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.clock import bid_now, from_ms, to_ms
-from app.core.fees import next_fee
+from app.core.fees import gross_spend, next_fee
 from app.core.hashchain import iso_ms
 from app.core.money import Santim
 from app.core.schedule import join_exclusive, join_open
@@ -438,7 +438,7 @@ async def my_state(conn: AsyncConnection, user_id: uuid.UUID, drop_id: uuid.UUID
         is_registered=True,
         entry_paid_santim=Santim(entry),
         bids_used=used,
-        spent_santim=Santim(entry + int(row.spent_santim)),
+        spent_santim=gross_spend(entry, int(row.spent_santim)),
         next_bid_number=None if fee is None else used + 1,
         next_fee_santim=fee,
         is_leader=is_leader,
@@ -498,7 +498,7 @@ async def member_state(
         is_registered=True,
         entry_paid_santim=Santim(entry),
         bids_used=used,
-        spent_santim=Santim(entry + int(row.spent_santim)),
+        spent_santim=gross_spend(entry, int(row.spent_santim)),
         next_bid_number=None if fee is None else used + 1,
         next_fee_santim=fee,
         is_leader=False,

@@ -63,7 +63,8 @@ def max_spend(entry: Santim, ladder: Sequence[Santim]) -> Santim:
 def gross_spend(entry_fee_santim: int, spent_santim: int) -> Santim:
     """A registration's spend in its drop: the entry fee + the bid fees paid from the balance, gross (before
     any refund: `spent_santim` never goes down). The one formula of `mine.spentSantim`, `MyDropRow`'s (B22b),
-    `DropResult.winnerSpentSantim` and `Winner.winnerSpentSantim` (B23a money review NIT 4, B22b's NIT 4)."""
+    `DropResult.winnerSpentSantim`, `Winner.winnerSpentSantim` (B23a money review NIT 4, B22b's NIT 4) and
+    `MyDropState.spentSantim`, as `GET /drops/{id}/me` and every `you` event send it (B22g)."""
     if require_int(entry_fee_santim, "entry_fee_santim") < 0 or require_int(spent_santim, "spent_santim") < 0:
         raise ValueError("a registration's fees are >= 0")
     return Santim(entry_fee_santim + spent_santim)

@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from app.shared.schemas import ApiInput, ApiModel, UtcMs
+from app.shared.schemas import AckTrue, ApiInput, ApiModel, UtcMs
 
 Locale = Literal["am", "en", "om"]
 
@@ -66,5 +66,5 @@ class SignupIn(ApiInput):
     handle: str = Field(min_length=1, max_length=64)  # the O13 rule is checked by the route (HANDLE_INVALID)
     locale: Locale
     sms_reminders: bool
-    is_adult: Literal[True]
+    is_adult: AckTrue  # B22g: the 18+ tick is a JSON `true` (not `1` or `1.0`)
     consent_version: str = Field(min_length=1, max_length=64)
