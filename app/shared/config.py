@@ -238,6 +238,9 @@ class Settings(BaseSettings):
     support_chat_url: str | None = None
     web_host: str = "localhost:3000"  # the app's host: links are https://<web host>/drop?code=
     share_host: str = "localhost:3000"  # the share page's host (B23e: https://<share host>/d/<code>)
+    # B23c: DROP's media host, host[:port]: the only host an admin's `publicPhotoUrl` (the publishable
+    # delivery photo) may name, exactly (lower case, the port included)
+    media_host: str = "localhost:3000"
     min_app_build: int = Field(default=0, ge=0)  # a cached app build below it reloads
     # The phone login's numbers, served by GET /config; B16 enforces them (O10: 3 wrong tries, a 10 min lock)
     otp_code_ttl_s: int = Field(default=300, ge=60, le=900)
@@ -652,7 +655,7 @@ class Settings(BaseSettings):
         for name, url in urls.items():
             if not _url_ok(url, https_only=deployed):
                 raise ValueError(f"{name.upper()} must be an {'https' if deployed else 'http(s)'} URL")
-        for name in ("web_host", "share_host"):
+        for name in ("web_host", "share_host", "media_host"):
             if not _HOST.fullmatch(getattr(self, name)):
                 raise ValueError(f"{name.upper()} must be a lower-case host[:port] (no scheme, no path)")
         if self.otp_resend_after_s >= self.otp_code_ttl_s:
@@ -667,10 +670,11 @@ class Settings(BaseSettings):
                 "support_calls_from",
                 "web_host",
                 "share_host",
+                "media_host",
             ):
                 if name not in self.model_fields_set or not getattr(self, name):
                     raise ValueError(f"{name.upper()} must be set explicitly in {self.drop_env}")
-            for name in ("web_host", "share_host"):
+            for name in ("web_host", "share_host", "media_host"):
                 if not _reachable(getattr(self, name).split(":")[0]):
                     raise ValueError(f"{name.upper()} must not be a local host in {self.drop_env}")
             for name, url in urls.items():

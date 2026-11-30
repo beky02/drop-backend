@@ -200,12 +200,13 @@ async def _support(api: ApiRig) -> Prepared:
 
 
 def _claims(kind: str) -> Prepare:
-    """A winner's claim or callback, or the desk's attempt or patch, on an AWARDED drop: the claim flow locks
-    the drop row first (rule 3), which the holder holds (the drop has ended: nothing else needs it)."""
+    """A winner's claim, callback or photo consent (B23c), or the desk's attempt or patch, on an AWARDED drop:
+    the claim flow locks the drop row first (rule 3), which the holder holds (the drop has ended: nothing else
+    needs it)."""
 
     async def prepare(api: ApiRig) -> Prepared:
         won = await awarded_drop(api, losers=0, prefix=f"Won{kind}")
-        if kind != "claim":
+        if kind not in ("claim", "photo-consent"):  # the consent needs no claim (B23c: any time)
             assert (await claim(api, won)).status_code == 200
         if kind == "patch":
             reached = await api.client.post(
@@ -222,6 +223,10 @@ def _claims(kind: str) -> Prepare:
                 )
             if kind == "callback":
                 return await api.client.post(won.url("/callback"), headers=won.winner.headers(key))
+            if kind == "photo-consent":
+                return await api.client.put(
+                    won.url("/photo-consent"), json={"show": True}, headers=won.winner.headers(key)
+                )
             if kind == "attempt":
                 return await api.client.post(
                     f"/v1/admin/claims/{won.drop_id}/attempts",
@@ -237,10 +242,11 @@ def _claims(kind: str) -> Prepare:
         ops = {
             "claim": ("POST", "/awards/{dropId}/claim"),
             "callback": ("POST", "/awards/{dropId}/callback"),
+            "photo-consent": ("PUT", "/awards/{dropId}/photo-consent"),
             "attempt": ("POST", "/admin/claims/{dropId}/attempts"),
             "patch": ("PATCH", "/admin/claims/{dropId}"),
         }
-        if kind in ("claim", "callback"):
+        if kind in ("claim", "callback", "photo-consent"):
             return Prepared(send, _drop_row(won.drop_id), ops[kind], 200, won.winner.user_id)
         return Prepared(send, _drop_row(won.drop_id), ops[kind], 200, DEV_ADMIN_ID, "admin")
 
@@ -330,6 +336,7 @@ CASES: dict[str, Prepare] = {  # the users, limits, support, claims and admin fa
     "support": _support,
     "claim": _claims("claim"),
     "callback": _claims("callback"),
+    "photo-consent": _claims("photo-consent"),  # B23c (B21e contract-keeper MINOR 3)
     "admin-create": _admin_create,
     "admin-publish": _admin_publish,
     "admin-pause-request": _admin_request,

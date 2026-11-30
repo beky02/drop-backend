@@ -10,6 +10,11 @@ the validation message never repeats it (nor does the 422 body: `errors.py` neve
 Free text that is stored for good (an attempt's `note` in the insert-only attempts, a forfeit `reason` in the
 hash-chained audit log) may hold no phone number or other personal data. The agreed `place` is an address: it
 is stored on the claim only and deleted with the contact phone after 90 days.
+
+B23c (contract 0.13.30): `PhotoConsentIn` is the winner's `{show}`; `ClaimPatchIn.public_photo_url` is the
+call desk's publishable delivery photo, only with DELIVERED and never the proof's URL (here), and only a path
+on DROP's media host (`public_photo_problem`, which needs the settings: the router calls it before any
+transaction, as part of the body's rules).
 """
 
 from __future__ import annotations
@@ -17,7 +22,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
-from typing import Any, Literal, Self
+from typing import Any, Final, Literal, Self
+from urllib.parse import unquote, urlsplit
 
 from pydantic import Field, field_validator, model_validator
 
@@ -115,10 +121,48 @@ class ProofIn(ApiInput):
     id_checked: bool
 
 
+class PhotoConsentIn(ApiInput):
+    """B23c: `PUT /awards/{dropId}/photo-consent`. Exact: `show` a JSON boolean (strict), nothing else."""
+
+    show: bool
+
+
+PHOTO_URL_MAX: Final = 500
+
+
+def same_photo(first: str, second: str) -> bool:
+    """Two https URLs that name the same object however they are spelled: the host in any case and with or
+    without `:443`, the path percent-decoded, the fragment left out (B23c: the public photo is never the
+    proof's)."""
+    a, b = urlsplit(first), urlsplit(second)
+    host_a, host_b = (p.netloc.lower().removesuffix(":443") for p in (a, b))
+    return (host_a, unquote(a.path), a.query) == (host_b, unquote(b.path), b.query)
+
+
+def public_photo_problem(url: str, media_host: str) -> str | None:
+    """B23c: why `publicPhotoUrl` can't be taken, or None. A path on DROP's media host (`MEDIA_HOST`: the
+    host and port exactly, as the setting spells them, lower case), printable ASCII only, without user info, a
+    query or a fragment. The schema already checked https, the length and no whitespace."""
+    if any(not 0x21 <= ord(c) <= 0x7E for c in url):
+        return "publicPhotoUrl must be printable ASCII (percent-encode anything else)"
+    if "?" in url or "#" in url:
+        return "publicPhotoUrl must have no query or fragment"
+    parts = urlsplit(url)
+    if "@" in parts.netloc:
+        return "publicPhotoUrl must have no user info"
+    if parts.netloc != media_host:
+        return "publicPhotoUrl must be on DROP's media host"
+    if parts.path in ("", "/"):
+        return "publicPhotoUrl must name a photo (a path) on DROP's media host"
+    return None
+
+
 class ClaimPatchIn(ApiInput):
     status: Literal["DELIVERY_AGREED", "OUT_FOR_DELIVERY", "DELIVERED", "FORFEITED"]
     agreed_slot: SlotIn | None = None
     proof: ProofIn | None = None
+    # B23c: only with DELIVERED (beside `proof`), never the proof's URL; the host is `public_photo_problem`'s
+    public_photo_url: str | None = Field(default=None, max_length=PHOTO_URL_MAX, pattern=r"^https://[^\s]+$")
     reason: str | None = Field(default=None, min_length=5, max_length=500)
 
     @field_validator("reason")
@@ -129,7 +173,7 @@ class ClaimPatchIn(ApiInput):
     @model_validator(mode="after")
     def _fields_for_the_status(self) -> Self:
         sent = self.model_fields_set
-        for name in ("agreed_slot", "proof", "reason"):
+        for name in ("agreed_slot", "proof", "reason", "public_photo_url"):
             if name in sent and getattr(self, name) is None:
                 raise ValueError(f"{name} can't be null")
         needed = {"DELIVERY_AGREED": "agreed_slot", "DELIVERED": "proof", "FORFEITED": "reason"}.get(
@@ -144,7 +188,22 @@ class ClaimPatchIn(ApiInput):
             raise ValueError(
                 "a prize is delivered only after the recipient's ID was checked (idChecked: true)"
             )
+        if self.public_photo_url is not None:
+            if self.status != "DELIVERED":
+                raise ValueError("publicPhotoUrl is only allowed with DELIVERED")
+            if self.proof is not None and same_photo(self.public_photo_url, self.proof.photo_url):
+                raise ValueError(
+                    "publicPhotoUrl must not be the proof's photo (the ID check is never published)"
+                )
         return self
+
+    def hashed(self) -> dict[str, object]:
+        """What the Idempotency-Key's request hash covers: every field as before B23c (nulls included), and
+        `publicPhotoUrl` only when sent, so a key stored before 0.13.30 hashes its request as it did."""
+        body = self.model_dump(mode="json", by_alias=True)
+        if self.public_photo_url is None:
+            body.pop("publicPhotoUrl")
+        return body
 
     def command(self) -> AdminUpdate:
         slot, proof = self.agreed_slot, self.proof
@@ -153,5 +212,6 @@ class ClaimPatchIn(ApiInput):
             slot_at=None if slot is None else slot.at,
             place=None if slot is None else slot.place,
             photo_url=None if proof is None else proof.photo_url,
+            public_photo_url=self.public_photo_url,
             reason=self.reason,
         )

@@ -1,6 +1,7 @@
 """B23d: a replayed `Claim` (`claims.service.stored_json` → `with_personal`). The stored copy holds no name,
 phone or place; a replay reads them now. A body stored before B23d lacks `Claim`'s three later fields: they
-are filled from the claim as it is now (contract-keeper MINOR 2), so a replay is always a whole `Claim`."""
+are filled from the claim as it is now (contract-keeper MINOR 2), so a replay is always a whole `Claim`. B23c
+(0.13.30): the same for `showDeliveryPhoto`."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ def _view(**changes: object) -> ClaimView:
         "name_editable": True,
         "details_editable": True,
         "confirmed_at": CONFIRMED,
+        "show_delivery_photo": False,
         "contact_phone": "+251911223344",
         "attempts": 1,
         "last_attempt_at": None,
@@ -61,3 +63,13 @@ def test_a_body_stored_before_b23d_gets_the_three_fields() -> None:
     assert again["confirmedAt"] == "2026-12-01T09:00:00.123Z"
     unclaimed = with_personal(dict(old), _view(status="UNCLAIMED", confirmed_at=None))
     assert unclaimed["confirmedAt"] is None
+
+
+def test_a_body_stored_before_b23c_gets_show_delivery_photo() -> None:
+    """B23c: a `Claim` stored before 0.13.30 has no `showDeliveryPhoto`: a replay reads it now; one stored
+    after keeps the stored answer's (rule 5: the consent isn't personal data)."""
+    old = stored_json(claim_json(_view(), "+251 11 000 0000"))
+    del old["showDeliveryPhoto"]
+    assert with_personal(old, _view(show_delivery_photo=True))["showDeliveryPhoto"] is True
+    stored = stored_json(claim_json(_view(show_delivery_photo=True), "+251 11 000 0000"))
+    assert with_personal(stored, _view(show_delivery_photo=False))["showDeliveryPhoto"] is True

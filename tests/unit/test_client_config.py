@@ -221,6 +221,7 @@ def test_if_none_match(header: str | None, expected: bool) -> None:
         ({"support_chat_url": "https://user@chat.drop.et"}, "SUPPORT_CHAT_URL must be an http"),
         ({"web_host": "https://app.drop.et"}, "WEB_HOST must be a lower-case host"),
         ({"share_host": "S.drop.et"}, "SHARE_HOST must be a lower-case host"),
+        ({"media_host": "https://media.drop.et"}, "MEDIA_HOST must be a lower-case host"),  # B23c
         ({"otp_resend_after_s": 300}, "OTP_RESEND_AFTER_S must be shorter"),
         ({"min_app_build": -1}, "min_app_build"),
     ],

@@ -102,6 +102,7 @@ def b18_deployment(monkeypatch: pytest.MonkeyPatch, *, web_host: str) -> None:
     monkeypatch.setenv("SUPPORT_CALLS_FROM", "+251911000001")
     monkeypatch.setenv("WEB_HOST", web_host)
     monkeypatch.setenv("SHARE_HOST", "s.drop.et")
+    monkeypatch.setenv("MEDIA_HOST", "media.drop.et")  # B23c: DROP's media host
 
 
 def _afromessage(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -224,9 +225,15 @@ def test_staging_guards(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings(_env_file=None)
     monkeypatch.setenv("WEB_HOST", "localhost:3000")
     monkeypatch.setenv("SHARE_HOST", "s.staging.drop.et")
+    with pytest.raises(ValidationError, match="MEDIA_HOST must be set explicitly in staging"):  # B23c
+        Settings(_env_file=None)
+    monkeypatch.setenv("MEDIA_HOST", "localhost:3000")
     with pytest.raises(ValidationError, match="WEB_HOST must not be a local host in staging"):
         Settings(_env_file=None)
     monkeypatch.setenv("WEB_HOST", "app.staging.drop.et")
+    with pytest.raises(ValidationError, match="MEDIA_HOST must not be a local host in staging"):  # B23c
+        Settings(_env_file=None)
+    monkeypatch.setenv("MEDIA_HOST", "media.staging.drop.et")
     # B23e: B19a's deep link (on WEB_HOST) is no longer the share link: the share page on SHARE_HOST is
     with pytest.raises(
         ValidationError, match=re.escape("SHARE_URL_TEMPLATE must be https://<SHARE_HOST>/d/{code}")

@@ -27,8 +27,12 @@ READ_METHODS = {"GET", "HEAD", "OPTIONS"}
 # Writes whose body decides whether the consent is needed (B22d plan D5: a preferences patch that only turns
 # notices or the mask off needs none, withdrawing is never gated). They take a session and call
 # `require_consent` themselves for every other body: tests/integration/test_preferences_api.py holds them
-# to it.
-CONSENT_BY_BODY = {("PATCH", "/v1/me/preferences")}
+# to it. B23c: the photo consent, where `show: false` (a withdrawal) needs none and `show: true` does
+# (tests/integration/test_b23c_photo_consent.py). Each route with the line that decides, in its handler.
+CONSENT_BY_BODY = {
+    ("PATCH", "/v1/me/preferences"): "if not body.only_turns_off():",
+    ("PUT", "/v1/awards/{dropId}/photo-consent"): "if body.show:",
+}
 
 
 def _calls(dependant: Dependant) -> set[object]:
@@ -57,10 +61,11 @@ def _write_routes() -> list[tuple[str, str, set[object]]]:
 def test_every_write_route_requires_consent() -> None:
     writes = _write_routes()
     assert writes, "no write routes found"
+    exempt = EXEMPT | set(CONSENT_BY_BODY)
     ungated = [
         f"{m} {p}"
         for m, p, calls in writes
-        if (m, p) not in EXEMPT | CONSENT_BY_BODY and current_user in calls and consented_user not in calls
+        if (m, p) not in exempt and current_user in calls and consented_user not in calls
     ]
     assert not ungated, f"write routes with a session but no consent gate: {ungated}"
 
@@ -86,7 +91,7 @@ def test_routes_whose_body_decides_call_the_consent_check() -> None:
             if (method, path) in CONSENT_BY_BODY:
                 source = inspect.getsource(route.endpoint)
                 assert "require_consent(request, user)" in source, (method, path)
-                assert "if not body.only_turns_off():" in source, (method, path)
+                assert CONSENT_BY_BODY[(method, path)] in source, (method, path)
 
 
 def test_b04_writes_are_gated_and_exemptions_exist() -> None:

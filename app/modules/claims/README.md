@@ -10,9 +10,10 @@ Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.p
 | `GET /awards/{dropId}` | session | The winner's `Claim`. While UNCLAIMED: the KYC name (null for a phone account) and the account's own number (E1's prefill) |
 | `POST /awards/{dropId}/claim` | consent, `claims` rate limit | `{contactPhone, recipientName?}` (+2519… / +2517…). UNCLAIMED → DETAILS_CONFIRMED (the name copied from KYC, or typed by a phone account: B23d); later: a new phone or typed name until DELIVERY_AGREED; a new phone while UNREACHABLE = "call me again" |
 | `POST /awards/{dropId}/callback` | consent, `claims` rate limit | UNREACHABLE / CALLING → CALLBACK_REQUESTED (a new round); no-op while a call is due |
+| `PUT /awards/{dropId}/photo-consent` | consent for `show: true` only, `claims` rate limit | B23c (O24): `{show}`, the winner shows or hides the delivery photo on `GET /winners`, any time (UNCLAIMED, past the deadline, forfeited); the same value is a no-op (no audit row); a change audits `claim.photo_consent {show}`; no status change, no CLAIM_UPDATE |
 | `GET /admin/claims` | OPS, SUPPORT | The call queue (`modules/admin/claims_router.py`) |
 | `POST /admin/claims/{dropId}/attempts` | OPS, SUPPORT | Log a call; the 2 h rule (below) |
-| `PATCH /admin/claims/{dropId}` | OPS | DELIVERY_AGREED (slot) · OUT_FOR_DELIVERY · DELIVERED (proof, `idChecked`) · FORFEITED (reason). OUT_FOR_DELIVERY needs `PRIZE_FULFILLMENT_ENABLED` (plan D16; 0011's trigger too); recording the delivery of a prize already out does not |
+| `PATCH /admin/claims/{dropId}` | OPS | DELIVERY_AGREED (slot) · OUT_FOR_DELIVERY · DELIVERED (proof, `idChecked`; B23c: optional `publicPhotoUrl`, a path on `MEDIA_HOST`, never the proof's, stored on the award, audited as `publicPhoto: true`) · FORFEITED (reason). OUT_FOR_DELIVERY needs `PRIZE_FULFILLMENT_ENABLED` (plan D16; 0011's trigger too); recording the delivery of a prize already out does not |
 
 - **Who** (plan D5): anyone but the winner gets 403, also for a drop without an award, from an unlocked read of
   the award (its winner never changes): a non-winner never takes a lock or an idempotency key. The call desk
@@ -62,6 +63,16 @@ Import `app.modules.claims.interface` only. Rules are pure in `app/core/claims.p
 - Every status change is audited (`claim.details_confirmed`, `claim.contact_changed`, `claim.callback_requested`,
   `claim.attempt_logged`, `claim.updated`, `claim.forfeited`, `claim.contact_purged`; entity `claim`, the drop
   id). The jobs audit as `WORKER`.
+
+**B23c (the delivery photo, O24):** the winner's consent and the call desk's publishable photo live on the award
+(0022, `modules/awards`). The consent route takes a session, not the blanket gate: `show: true` calls
+`require_consent`, `show: false` (a withdrawal) never does (`tests/meta/test_write_routes_gated.py`'s
+`CONSENT_BY_BODY`); then the claim's order (rate limit, the unlocked 403, `lock_key_nowait`, replay, drop →
+award → claim). `publicPhotoUrl`: only with DELIVERED and never the proof's URL however spelled (`same_photo`)
+in the schema; a path on DROP's media host (`MEDIA_HOST`, exactly; printable ASCII, no user info, query or
+fragment) in `public_photo_problem`, which the admin router runs before any transaction (422). Its request hash
+leaves it out when not sent (`ClaimPatchIn.hashed`). `Claim.showDeliveryPhoto` is stored with a key (not
+personal); a replay of a body stored before 0.13.30 gets it read now. Nothing is published (B23f).
 
 **B22b:** `claim_status(stored, fulfilment_status)` is `Claim.status`'s one rule (the claim row's, else FORFEITED
 or UNCLAIMED from the award), used by the claim's own view and locks; `claim_statuses(conn, winner, drop_ids)`

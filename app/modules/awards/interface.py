@@ -10,6 +10,8 @@ from app.modules.awards.service import (
     get_award,
     lock_award,
     set_fulfilment,
+    set_photo_consent,
+    set_public_photo,
     unclaimed_past_deadline,
 )
 
@@ -21,5 +23,7 @@ __all__ = [
     "get_award",
     "lock_award",
     "set_fulfilment",
+    "set_photo_consent",
+    "set_public_photo",
     "unclaimed_past_deadline",
 ]
