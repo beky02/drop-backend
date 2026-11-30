@@ -107,9 +107,9 @@ DEMO_CREDIT (B22f) in the transaction of the change or credit that causes them, 
   moved forward after the client fetched it is marked too (the contract allows it; `{all, upTo}` keeps rows
   dated after `upTo`). The result and cancel rows are written last in their event's transaction, so their
   `createdAt` is milliseconds before they commit and `{all, upTo}` can't mark one the client couldn't see.
-  CLAIM_UPDATE and DEMO_CREDIT come before their transaction's key store and audit row (the audit lock is the
-  last lock a transaction takes; a claim's G7 notice and reload come between too), so the window is those steps
-  and the audit lock's wait (plan §3.1: accepted, and said in the contract's read description).
+  CLAIM_UPDATE and DEMO_CREDIT come before their transaction's audit row (the audit lock is the last lock a
+  transaction takes); a claim's row also comes before its G7 notice, reload and key store. So the window is those
+  steps and the audit lock's wait (plan §3.1: accepted, and said in the contract's read description).
 - **The clock:** times are the database's. If it steps back, an OUTBID of a row dated after it fails its pass
   (the guard: `createdAt` never goes back) until the clock passes that time, and marks skip such a row; both
   heal themselves. Since B22f the insert guard (`createdAt` between the transaction's start and the clock) also

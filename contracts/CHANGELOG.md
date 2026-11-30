@@ -36,7 +36,7 @@ come, with the `params` they always declared.
     (both types are already rendered from `type` and `params`).
 - **Frontend (admin):** nothing.
 - **Server (no client change):** both are written in the transaction that commits the change or the credit, before
-  its key store and audit row (so a row is never seen before its change commits). A replayed request (its Idempotency-Key) or a
+  its audit row (a claim's also before its key store), so a row is never seen before its change commits. A replayed request (its Idempotency-Key) or a
   second run of the 14-day job writes no second row. Neither is a nudge: a break, an exclusion or a switch doesn't
   stop them (as PRIZE_WAITING and DROP_CANCELLED).
 - **Deploy order:** any (no migration): a 0.13.26 API simply doesn't write the two types.
