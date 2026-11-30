@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.30
+  version: 0.13.31
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -3775,7 +3775,7 @@ components:
 
     MyDropState:
       type: object
-      required: [isRegistered, entryPaidSantim, bidsUsed, spentSantim, nextBidNumber, nextFeeSantim, isLeader, maxBids]
+      required: [isRegistered, entryPaidSantim, bidsUsed, spentSantim, nextBidNumber, nextFeeSantim, isLeader, maxBids, bids]
       properties:
         isRegistered: { type: boolean }
         entryPaidSantim: { type: integer }
@@ -3786,11 +3786,13 @@ components:
           maximum: 10
           description: The ladder's length (NO_BIDS_LEFT once bidsUsed reaches it)
         bids:
-          x-implemented: false
-          x-task: B23b
           type: array
           maxItems: 10
-          description: Your bid receipts in this drop, oldest first (quote a `bidId` in support cases)
+          description: >-
+            Your own accepted bids in this drop, oldest first (by `seq`): their receipts (quote a `bidId` in
+            `POST /support/cases` `bidIds`). Read with the rest of this state, so it holds `bidsUsed` items. Empty
+            when you aren't registered (also after a cancel refunded your registration, as every other field here)
+            and before your first bid. Never anyone else's bids.
           items: { $ref: "#/components/schemas/MyBidReceipt" }
         spentSantim: { type: integer, description: entry fee + bid fees paid from the balance }
         nextBidNumber: { type: [integer, "null"] }
@@ -4542,18 +4544,17 @@ components:
             signupExpiresAt: { type: string, format: date-time }
 
     MyBidReceipt:
-      x-implemented: false
-      x-task: B23b
       type: object
+      description: One of your accepted bids, as its `BidAccepted` said (the same values; built since 0.13.31, B23b)
       required: [bidId, seq, bidNumber, feeSantim, paidWith, acceptedAt]
       additionalProperties: false
       properties:
-        bidId: { type: string, format: uuid }
+        bidId: { type: string, format: uuid, description: "As `BidAccepted.bidId`: the receipt id" }
         seq: { type: integer, minimum: 1 }
         bidNumber: { type: integer, minimum: 1, maximum: 10 }
-        feeSantim: { type: integer }
+        feeSantim: { type: integer, description: "The ladder fee of this bid number, as `BidAccepted.feeSantim`" }
         paidWith: { type: string, enum: [BALANCE, FREE_TOKEN], description: "FREE_TOKEN only for bids made before 0.13.2 (test data)" }
-        acceptedAt: { type: string, format: date-time }
+        acceptedAt: { type: string, format: date-time, description: "As `BidAccepted.acceptedAt`" }
 
     MyDropRow:
       type: object

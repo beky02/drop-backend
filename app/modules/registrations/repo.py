@@ -46,6 +46,16 @@ _GET_FOR_UPDATE: Final = text(
     "SELECT drop_id, user_id, registered_at, bids_used, spent_santim, entry_fee_santim, "
     "entry_ledger_entry_id, status FROM registrations WHERE drop_id = :d AND user_id = :u FOR UPDATE"
 )
+# B23b: the caller's own bid receipts in a drop (`MyDropState.bids`), oldest first. Read only, unlocked, in
+# `GET /drops/{id}/me`'s snapshot. `bids` is the bids module's (only it writes the table); the read lives
+# here as `support`'s `own_bids` and `public_log`'s reads do (plan D3: `bids.interface` from this module's
+# service is an import cycle). `bids_drop_user_idx (drop_id, user_id)` or `UNIQUE (drop_id, user_id,
+# bid_number)`: at most 10 rows (CHECK `bid_number BETWEEN 1 AND 10` and that UNIQUE); `:n` is the same 10,
+# a belt. Only the receipt's columns: never the handle, the hashes or the ledger/token ids.
+_MY_BIDS: Final = text(
+    "SELECT id, seq, bid_number, fee_santim, paid_with, accepted_at FROM bids "
+    "WHERE drop_id = :d AND user_id = :u ORDER BY seq LIMIT :n"
+)
 _SET_ENTRY: Final = text(
     "UPDATE registrations SET entry_fee_santim = :fee, entry_ledger_entry_id = :entry "
     "WHERE drop_id = :d AND user_id = :u AND entry_ledger_entry_id IS NULL"
@@ -123,6 +133,13 @@ async def get(
 ) -> Row[Any] | None:
     stmt = _GET_FOR_UPDATE if for_update else _GET
     return (await conn.execute(stmt, {"d": drop_id, "u": user_id})).first()
+
+
+async def my_bids(
+    conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID, limit: int
+) -> list[Row[Any]]:
+    """B23b: `user_id`'s accepted bids in `drop_id`, oldest first (ascending `seq`), at most `limit`."""
+    return list((await conn.execute(_MY_BIDS, {"d": drop_id, "u": user_id, "n": limit})).all())
 
 
 async def set_entry(

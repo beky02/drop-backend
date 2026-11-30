@@ -80,6 +80,6 @@ async def leave(
 
 @router.get("/drops/{dropId}/me", response_model=MyDropStateOut)
 async def my_drop_state(request: Request, drop_id: DropIdPath, user: CurrentUserDep) -> MyDropStateOut:
-    async with snapshot(engine_of(request)) as conn:
-        state = await service.my_state(conn, user.user_id, drop_id)
-    return MyDropStateOut.of(state)
+    async with snapshot(engine_of(request)) as conn:  # B23b: the state and the receipts in one snapshot
+        mine = await service.my_drop(conn, user.user_id, drop_id)
+    return MyDropStateOut.of(mine)
