@@ -317,6 +317,16 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - Merged `1cfb168`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
   - **Left:** security NIT-4 (pre-existing: a suspended account's opted-in mask, §4 No task yet);
     `pendingClaim`'s scan of `awards` by winner (§4 B22e)
+- [ ] **B27c** — review on `ce9bb23`: security-privacy 0 BLOCKER, 1 MAJOR, 2 MINOR, 6 NIT; ledger-money,
+  concurrency-clock and contract-keeper not on the panel (no money, lock, clock or contract: `tools/`, unit tests,
+  docs).
+  - **Fix:** `1f6c738`: MAJOR 1 (the CA's EKU `serverAuth`, `is_our_ca` requires it), MINOR 2 (`urlsplit` inside
+    the `try`), MINOR 3 (the no-leak test reaches the read bytes), NITs 5–8. No reviewer re-read the fixes.
+  - **Runs:** see B27c's report §3 (`make check` 4,148 passed on `1f6c738`, green on `ce9bb23`, 1 skipped, 2 xfailed;
+    the task's five test files 137 passed; bandit clean; `timing_scan`: no new clock read; `make gate DRY=1`: 2 of
+    171 slow files, "perf: no perf path changed"). MAJOR 1's test fails with the EKU removed (mutation).
+  - Merged `d121b8d`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
+  - **Left:** NIT 4 (`*.localhost`) and NIT 9 (pre-existing `UVICORN_HOST`), both §4 No task yet
 
 ## 2. Waiting on someone outside this repo
 
@@ -596,8 +606,16 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
-  `docs/tasks/B27c/spec.md`) — drop-frontend's PM, relayed by /pm, 30 Nov 2026 — waits on B27c's merge, then on
-  drop-frontend: its Playwright trusts the cert B27c's `make dev` prints, and F12e opens the room over wss
+  `docs/tasks/B27c/spec.md`) — drop-frontend's PM, relayed by /pm, 30 Nov 2026. B27c merged `d121b8d`:
+  `DEV_TLS=1 make dev` serves the gateway at `wss://localhost:8001/v1/live`, and `POST /v1/live/ticket` hands out
+  `wss://localhost:8001/v1/live?ticket=…`; the API stays `http://localhost:8000`. Trust the dev CA cert `make dev`
+  prints (`tools/keys/dev_tls_ca.pem` on the owner's checkout): Node, and Playwright's Node-side requests, by
+  `NODE_EXTRA_CA_CERTS`; a page's WebSocket runs in Playwright's browser, which doesn't read it (assumed, not run),
+  so `ignoreHTTPSErrors: true` on that context. The leaf (`tools/keys/dev_tls_localhost.pem`, 30 days) is renewed
+  at `make dev` 7 days before its end by the same CA (365 days), so nothing is re-trusted; a new CA says "made a new
+  CA and leaf (trust the new CA cert)". Nothing goes in a trust store; the CA covers only TLS servers named
+  localhost, 127.0.0.1 and ::1 — waits on the owner's stack restarted with `DEV_TLS=1 make dev` (/pm; until then
+  it serves `ws://`), then on drop-frontend: F12e opens the room over wss against it
 
 ## 3. Owed runs and the owner's reviews
 
@@ -900,6 +918,19 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   - **Ran instead:** see B22d's §1 row.
   - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B22d report §3, §5 — before
     the demo (assumed, as B21h's)
+- [ ] **B27c** (merged `d121b8d`): `make gate` owed at the owner's word (27 Nov 2026), and its room proof by hand.
+  - **Selection:** `make gate DRY=1` on `1f6c738`'s tree (9 changed paths): 2 of 171 slow files, 8 slow tests
+    (`tests/meta/test_b13_gate.py` [3], `tests/meta/test_gates_catch_violations.py` [5], reached through `tools/`).
+    "perf: no perf path changed"; no migration.
+  - **Gate command:** `make gate DIFF=d121b8d^1..d121b8d`, or the combined `make gate DIFF=c6e974d..d121b8d` (which also
+    covers the rows from B21d's to B22d's). AC power, `make dev` stopped, alone, never beside a perf run.
+  - **No perf row:** no perf path (`tools/`, unit tests, README, CLAUDE.md; nothing under `app/`).
+  - **Ran instead:** see B27c's §1 row.
+  - **By hand (D3 = A, criterion 4):** at the restart F12e needs (`DEV_TLS=1 make dev` on the owner's stack, /pm's),
+    then `make seed-drop`: `POST /v1/live/ticket`'s `url` starts `wss://localhost:8001/`, a client trusting
+    `tools/keys/dev_tls_ca.pem` gets the room's first frame (drop-frontend's F12e smoke counts), plain `make dev`
+    unchanged. Proven in the task on free ports against the real gateway app with fake resources (report §3) —
+    B27c report §3, criterion 4 — before the demo (assumed, as B22d's)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -1413,9 +1444,17 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `tests/contract/test_b16e_responses_match_contract.py` checks no ms on the rename's two date fields (the
   integration test asserts exact `iso_ms` values), and C7 doesn't pin the rename's 503 — B16e contract-keeper NITs
   (left) — the next task that changes those tests
-- [ ] `tools/dev_preflight.py` warns when a database URL's port differs from `POSTGRES_HOST_PORT` (B27 D2 = A: the
-  four URLs are edited by hand) — B27 security-privacy NIT (left), report "Board changes" — optional, if it bites;
-  the next task that changes the preflight
+- [ ] `tools/dev.sh` passes an explicit `--host 127.0.0.1` to the API's and the gateway's uvicorn, so
+  `UVICORN_HOST` in the environment can't move them off loopback (X9), pinned by a test in
+  `tests/unit/test_dev_stack.py` — B27c security-privacy NIT 9 (pre-existing, left), report §4 — the next
+  task that changes `tools/dev.sh`
+- [ ] `tools/dev_keys._write_private` unlinks first and creates with `O_EXCL` (as `tools/dev_tls._write_key`),
+  so a private key rewritten when its public half is missing can't keep a wider mode — B27c report §6
+  (optional) — the next task that changes `tools/dev_keys.py`
+- [ ] The dev CA's DNS constraint also permits `*.localhost` (OpenSSL accepts an `evil.localhost` leaf);
+  `excluded_subtrees=[".localhost"]` would close it once Apple's stack (simulator) is checked with it —
+  B27c security-privacy NIT 4 (left; the names resolve to loopback; the docs say "and names under it") —
+  if a client outside dev is ever told to trust the CA
 - [ ] The spend test's entry fee is set by `tests/_bidders.register` on both sides (the invariant `entry_fee_link`
   covers the real join); optionally add a case through the join route — B19b ledger-money NIT 2 (left), report
   Follow-ups 4 — the next task that changes `test_b19b_results_api.py`
