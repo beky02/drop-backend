@@ -1149,7 +1149,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] **B16b** (merged `1d7fe15`): `make perf AB=main` owed at the owner's word: `app/shared/ratelimit.py` gained
   `RateLimiter.release` (the review's m2), which no hot path calls; the 6 perf tests the HTTP stack reaches
   (`test_b09d_flood.py` ×2, `test_bid_perf.py`, …) — B16b report §3, §6 — with the gate above, AB=1d7fe15^1
-- [ ] **B16b** (merged `1d7fe15`): the owner's real test send, never run by Claude: `make sms-test STATUS_AFTER=20`
+- [ ] **B16b** (merged `1d7fe15`): the owner's real test send, never run by Claude. **English done, 30 Nov 2026:**
+  the owner ran `make sms-test STATUS_AFTER=20` and the SMS arrived ("it works it sends the message"; the status
+  line's value not recorded). Left: `LOCALE=am` and `om`, a Safaricom `07…` number. The row as written:
+  `make sms-test STATUS_AFTER=20`
   in the main checkout (the `.env` already holds the token, `AFROMESSAGE_SENDER=AfroMessage` and the identifier;
   `SMS_MODE` stays `sink`; the tool needs no budget). Per locale (`LOCALE=en`, `am`, `om`): the From name, the text
   and the last line `@<WEB_HOST> #<code>` (WebOTP); the `to` format AfroMessage accepts; one Safaricom `07…` number
