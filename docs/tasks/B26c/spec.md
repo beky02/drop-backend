@@ -9,7 +9,7 @@ land in patches together with V14 (BACKLOG §4 B25's lockstep row: B26c first, t
 **Read first:** `docs/tasks/B26b/spec.md`, `docs/tasks/B26b/plan.md` (D1–D4) and `report.md`, `docs/tasks/B26/spec.md`,
 `docs/tasks/B26a/report.md`, ADR-020 §2 and its "As built" notes, `contracts/openapi.yaml` (every `x-task: B26c`
 mark and every B26c `x-pending`: `AdminPhase.kind`, `AdminDropCreate`, `AdminDropCreate.maxDurationS`,
-`DropDetail.maxDurationS`), BACKLOG §4 "### B26b" (its admin-create row, retagged B26c), `app/modules/drops`
+`DropDetail.maxDurationS`), BACKLOG §4 "### B26c" (B26b's admin-create row, moved there at B26b's close), `app/modules/drops`
 (`create_draft`, `_check_phases`, `publish`), `app/modules/admin` (`AdminDropCreateIn`, `PhaseIn`, the admin views).
 
 ## Goal
