@@ -24,29 +24,30 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 30 Nov 2026, main `a9e0d75` (contract 0.13.27, migration head 0020; next 0021). M1 left: B16b (the sender
-ID). M2: B26b (V14). M3: B22e, B25 (V14); B23b, B23c. Before paid production: B20e (top-ups), P5, KYC.
+Updated 30 Nov 2026, main `b85a3b8` (contract 0.13.28, migration head 0020; next 0021). M1 left: B16b (the sender
+ID). M2: B26c (V14). M3: B22e, B25 (V14); B23b, B23c. Before paid production: B20e (top-ups), P5, KYC.
 
 - **In flight:** none
-- **Next:** [B26b](B26b/spec.md) part 1 — phase kinds stored and served (`Phase.kind`: `DropDetail`, the snapshot,
-  the lobby) (M, ~2 h + gates, assumed; the whole is L). The owner's order (30 Nov 2026); admin create waits on V14.
-  Perf owed, not waited for (the lobby is `app/modules/live`).
+- **Next:** [B22e](B22e/spec.md) — 0021's `registrations` index (launch blocker), Me's stats and onboarding (M, ~2 h
+  + gates, assumed; its spec's B22g split if the index work grows). The owner's order (30 Nov 2026). Perf owed, not
+  waited for.
 - **Then (the owner's order, 30 Nov 2026, relayed word for word by drop-frontend's PM: "i want to complete
-  functionalies and integration with our backend", perf and hardening later; "Yes, add B26b"):**
-  [B22e](B22e/spec.md) — 0021's `registrations` index (launch blocker), Me's stats and onboarding (perf owed, not
-  waited for); [B23b](B23b/spec.md); [B23c](B23c/spec.md) (022 asked at its plan); [B25](B25/spec.md). One at a
-  time: each bumps the contract. [B21j](B21j/spec.md) later, with the perf work.
+  functionalies and integration with our backend", perf and hardening later):** [B23b](B23b/spec.md);
+  [B23c](B23c/spec.md) (022 asked at its plan); [B25](B25/spec.md) (its admin-create change after B26c's). One at
+  a time: each bumps the contract. [B21j](B21j/spec.md) later, with the perf work.
+- **Not to pick yet:** [B26c](B26c/spec.md) — the board lists it ready, but it is timed with drop-frontend's V14
+  admin console (on hold): start it when V14 is scheduled.
 - **Alongside, own session:** none. Every ready feature bumps the contract; B16b waits on the sender ID; B12a–c are
   hardening (later, the owner's order).
-- **Your asks:** one quiet slot, deferred (30 Nov 2026): `make gate DIFF=c6e974d..a9e0d75`, then `make perf
-  AB=788b43c`; B26b's split at its scope; B22e's D1; B21j's D1 or its top-up held; verify's wrong-try recount;
-  rule 2, PRD; `endedAt`; join burst; KYC; `.env` (add `ADMIN_JWT_PUBLIC_KEY_PATH` from `.env.example`).
-- **Owed before launch:** §3 — demo: gates B21d…B22f and B27c, perf B20b…B20d, full verify, rule 2/11, PRD, B27b's
-  `make dev`, B27c's wss room; staging: deploys, 0017, 0020, break count; paid production: B20e, KYC; pilot: B18
-  A/B, B21a knee; launch: B12, the `registrations` index (B22e).
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.27 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
-  0.13.22–0.13.26 told 29 Nov 2026; 0.13.27 told 30 Nov 2026); F12e's wss room run on the `DEV_TLS=1` stack (restarted
-  30 Nov 2026) → drop-frontend; V5 → B21's deploy; V14 → B26b's admin create, B25; sender ID → B16b; 022 → B23c.
+- **Your asks:** one quiet slot, deferred (30 Nov 2026): `make gate DIFF=c6e974d..b85a3b8`, then `make perf
+  AB=788b43c` (now also B26b's); B22e's D1; B21j's D1 or its top-up held; verify's wrong-try recount; rule 2,
+  PRD; `endedAt`; join burst; KYC; `.env` (add `ADMIN_JWT_PUBLIC_KEY_PATH` from `.env.example`).
+- **Owed before launch:** §3 — demo: gates B21d…B26b and B27c, perf B20b…B20d and B26b, full verify, rule 2/11,
+  PRD, B27b's `make dev`, B27c's wss room; staging: deploys, 0017, 0020, break count; paid production: B20e, KYC;
+  pilot: B18 A/B, B21a knee; launch: B12, the `registrations` index (B22e).
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.28 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
+  0.13.22–0.13.28 told, the last two 30 Nov 2026); F12e's wss room run on the `DEV_TLS=1` stack → drop-frontend;
+  V5 → B21's deploy; V14 → B26c, B25's admin create; sender ID → B16b; 022 → B23c.
 
 ## Parked
 
@@ -65,6 +66,6 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
 - [B22](B22/spec.md) — superseded: split into B22a (merged 6cd6c49), B22b (merged 6f05447), B22c (merged 7aca598),
   B22d (merged 1cfb168), B22f (merged a9e0d75) and B22e, the owner, 29 Nov 2026.
 - [B23](B23/spec.md) — superseded: split into B23a (merged b35ab73) and B23b–B23e, the owner, 28 Nov 2026.
-- [B26](B26/spec.md) — superseded: split into B26a (merged f6b45b0) and B26b, the owner, 28 Nov 2026.
+- [B26](B26/spec.md) — superseded: split into B26a (merged f6b45b0), B26b (merged b85a3b8) and B26c, the owner, 28 Nov 2026.
 - The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3).
   No drop `kind`, eligibility, `starterDrop` config, Home card or airtime prize in phase 1.

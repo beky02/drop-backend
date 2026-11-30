@@ -78,7 +78,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   the fixes. On `486945e`: `make check` 3,394 passed; `make golden` clean; contract drift OK; `tests/contract -m
   "not slow"` and `tests/property` (500) green; `test_b26_migration` + `test_migrations` 18 passed. The other nine
   slow files ran on `c8695f6` (290 passed). Merged `f6b45b0`; `make gate` and perf owed (§3). No BLOCKER or MAJOR
-  open in B26a's diff. Left: contract-keeper NIT "422s naming the safety stop" (B26b's Scope); concurrency-clock
+  open in B26a's diff. Left: contract-keeper NIT "422s naming the safety stop" (§4 B26c); concurrency-clock
   MINOR 6 (§4 B09f), NIT 2 (done in B21b, `d9f4161`), NIT 3 (§4 B12c)
 - [ ] **B24** — reviews on `56c8a5d`: ledger-money 0 BLOCKER, 0 MAJOR, 3 MINOR, 4 NIT; contract-keeper 0, 1 MAJOR, 3
   MINOR, 5 NIT; concurrency-clock and security-privacy not run (no lock, no clock; a read of the caller's own rows).
@@ -345,6 +345,22 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     changed"). On battery; no timing judged.
   - Merged `a9e0d75`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open.
   - **Left:** security NIT-2's optional structural test (§4 B23c)
+- [ ] **B26b** — reviews on `be23bd0`: concurrency-clock 0 BLOCKER, 0 MAJOR, 0 MINOR, 3 NIT; contract-keeper 0, 0,
+  5 MINOR, 3 NIT; ledger-money and security-privacy not on the panel (no money, auth or personal data path).
+  - **Fix:** `3b533a9` (concurrency NIT 1: `row.phases` parsed once in `_view` / `live_view`; NIT 2: `kind_at`
+    refuses a negative index) and `1530203` (contract MINOR 1: deploy the API and the gateways first or together,
+    and treat a missing `kind` as null; MINOR 2: admin create's 201 carries `kind`, an old replay doesn't; MINOR 3:
+    a null `kind` is a neutral phase, never an index-based name; MINOR 4: `tests/unit/test_admin_create_phases.py`,
+    `AdminPhase`'s 422 for `kind`; MINOR 5: B26c's plan question on publishing a DRAFT stored without kinds; NITs
+    1–3: B26c's spec and B26b's wording). No reviewer re-read the fixes.
+  - **Runs:** see B26b's report §3 (`make check` 4,191 passed on `284d6f1`, 4,193 on `1530203`, 1 skipped, 2
+    xfailed; the five new and changed slow files 138 passed on `284d6f1`, not re-run after the fixes; schedule
+    unit + property 129 passed at 500 examples, `app/core/schedule.py` 100 %; `tests/unit/core/test_schedule.py`
+    and `tests/unit/live` passed after the fixes, the fast contract tests, drift and marks too; contract-keeper's
+    slow contract files b05, b07, b08, b09, b19a 27 passed on `be23bd0`; bandit clean; `timing_scan` exit 0;
+    `make gate DRY=1` on `9425aa0`: 114 of 172 slow files, 19 perf tests). On battery; no timing judged.
+  - Merged `b85a3b8`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
+  - **Left:** concurrency NIT 3, the duplicate `PhaseKind` in `app/shared/config.py` (§4 B26c)
 
 ## 2. Waiting on someone outside this repo
 
@@ -416,7 +432,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   headers without `max_duration_s=`; `core-ts` drops `hardStop()` and the `min(…)`; the hash-chain and daily-root
   cases keep the four phases they were hashed with (`contracts/README.md`); the marks table loses three B26
   `x-pending`s, every other B26 mark becomes B26b; resets down to 10 s, five default phases (don't infer Last call
-  from index 4 or a short reset: `kind` is B26b's); admin create's 9 s → 422 `guardrail.reset_below_30s`; a sync that
+  from index 4 or a short reset: `kind` is B26b's (served since 0.13.28, the B26b row below)); admin create's 9 s → 422 `guardrail.reset_below_30s`; a sync that
   must stop at 0.13.10 (F23b's) takes `b35ab73`, else it ships with F37; no `minAppBuild` bump. Told by B26a,
   27 Nov 2026 — B26a report §7, CHANGELOG 0.13.11 (contract-keeper MAJOR 1) — before F37 ships
 - [ ] drop-frontend syncs contract 0.13.12 (B24, merged `172945e`; B20a's join while live takes 0.13.13). The
@@ -434,7 +450,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `DropSummary`, `maxBids` on `MyDropState`, `snapshot` and `you`; the join mock open while LIVE before
   `deadlineAt`, FLAG_OFF first, ALREADY_JOINED before any 409, the live 503 with `Retry-After`, WS `registered`
   while LIVE; admin: `registeredCount` can grow while LIVE. Told by /pm, 28 Nov 2026 — B20a report §7, CHANGELOG
-  0.13.13 — with F14, before it ships (019, V4)
+  0.13.13 — with F14, before it ships (019, V4; 019's rest in 0.13.28)
 - [ ] drop-frontend syncs contract 0.13.14 (B23e, merged `2a0e1bf`; B21a's room takes 0.13.15): the generated marks
   table loses B23e's two entries (`GET /drops/{dropId}/share 200`, `Config.links.shareHost`);
   `packages/api/src/mocks/contract.test.ts`' user-facing filter leaves out the `share` tag (or `/share/`), so its
@@ -448,7 +464,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `lobby.tick` and lifecycle messages while LIVE or PAUSED, lifecycle messages only while SCHEDULED, an ended
   drop's snapshot (`isRegistered` false); `sub` again after joining for the room; `lobbyFields.phase.kind` marked
   B26b and no longer required (`ws-types.ts` `kind?:` breaks `live-clock.tsx` at compile time: the phase by `index`
-  until B26b); marks table: the lobby rows and the ticket's and snapshot's pendings go, the other B21 rows become
+  until B26b) (served, required and nullable, in 0.13.28); marks table: the lobby rows and the ticket's and snapshot's pendings go, the other B21 rows become
   B21b or B21c, `ws:lobbyFields.phase.kind` is new. Today's spectator "Watch live" fails against backend `main`
   until V5 (the owner chose merge now). Told by /pm, 28 Nov 2026 — B21a report §6, CHANGELOG 0.13.15 — with V5,
   before B21's deploy
@@ -636,6 +652,27 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   DROP_POSTPONED (B25) stays. No renderer change. **Retires:** nothing live; the mock's rows stay. Admin: none.
   Requests answered: none. Deploy: any order. Told by /pm, 30 Nov 2026 — B22f report §1, CHANGELOG 0.13.27 —
   before the bell reads claims and demo credits from the server (assumed)
+- [ ] drop-frontend syncs contract 0.13.28 (B26b part 1, merged `b85a3b8`, after B22f's 0.13.27). Not breaking:
+  `kind` was marked and never sent, and only output is added; no operation, `ErrorCode`, golden or migration
+  change. **Mini-app:** `kind` is **required and nullable** in three places: `DropDetail.phases[].kind` (openapi
+  `Phase`), the WS snapshot's `phases[].kind`, and the lobby's `phase.kind` (`lobby`, `lobby.tick`: the kind at
+  `phase.index`). WARMUP, HEATING, HOT, FINAL, LAST, in order, each at most once, the last FINAL or LAST. The phase
+  word and the FINAL / LAST red come from `kind`, never from the index or the reset, even for an old drop (the
+  server names a drop stored without kinds by its count). **null only for a 6–8-phase drop** (every phase of it;
+  admin create allows 8 until B26c): show a neutral phase (its number), never an index-based name, and keep null
+  away from `assertPhase` (it throws past five). **During the deploy** a phase can arrive without `kind` (an
+  older API or gateway, a read cached a moment before): treat a missing `kind` like null. **Types:** `kind?:` →
+  `kind: "WARMUP" | "HEATING" | "HOT" | "FINAL" | "LAST" | null` on openapi `Phase`, WS `phase` and
+  `lobbyFields.phase` (`ws-types.ts`). **Mocks, fixtures, samples:** a `kind` on every phase (the five
+  `GET /config` `defaultDrop` gives). **Marks table:** `Phase.kind`, `ws:phase.kind`, `ws:lobbyFields.phase.kind`
+  go; `AdminPhase.kind` (B26c) is new; every other B26b row becomes B26c. **Admin (V14):** admin create's phases
+  are `AdminPhase` (`{fromS, resetS}`; the request is unchanged, only the generated type's name changes); a `kind`
+  there is still 422 `VALIDATION` (`loc ["body","phases",i,"kind"]`) until B26c; its 201 now carries `kind` on
+  every phase (by the rule); a replay of a create first sent before 0.13.28 returns its stored 201 without it
+  (read the drop again). **Retires:** the index-based phase names in live mode (`phases.ts`' "the fifth reads as
+  Final"). Requests answered: 019, the rest (the phase kinds a live join relies on; 019 is `synced` on their side
+  since 0.13.13). Deploy: the API and the gateways first, or together (no migration). Told by /pm, 30 Nov 2026 —
+  B26b report §1, CHANGELOG 0.13.28 — before live mode names phases from the server (assumed)
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -976,6 +1013,23 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   - **Ran instead:** see B22f's §1 row (the reached suites stopped at ~30 %, all passing).
   - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B22f report §3, §5 — before
     the demo (assumed, as B22d's)
+- [ ] **B26b** (merged `b85a3b8`): `make gate` owed at the owner's word (27 and 30 Nov 2026).
+  - **Selection:** `make gate DRY=1` on `9425aa0`'s tree: 114 of 172 slow files, 1,959 of 2,810 slow tests (wide:
+    `tests/_drops.py`'s `insert_drop` and `app/modules/drops/service.py` reach most rigs); no migration; perf
+    paths `app/modules/live/{lobby,messages,snapshot}.py`, 19 perf tests (the row below).
+  - **Gate command:** `make gate DIFF=b85a3b8^1..b85a3b8`, or the combined `make gate DIFF=c6e974d..b85a3b8`
+    (which also covers the rows from B21d's to B22f's and B27c's).
+  - **Ran instead:** see B26b's §1 row (the five slow files 138 passed on `284d6f1`, not re-run after `3b533a9` /
+    `1530203`; `test_admin_drops_api.py` and `test_b26_migration.py` got only comment edits and were not run).
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B26b report §3, §5 — before
+    the demo (assumed, as B22f's)
+- [ ] **B26b** (merged `b85a3b8`): `make perf AB=main` **required, owed** (the owner, 30 Nov 2026: features and
+  integration first, perf and hardening later): the gateway's snapshot and lobby (`app/modules/live`), 19 perf
+  tests. Expected neutral (the kinds are read once per snapshot read from the row's jsonb, one tuple index per
+  lobby build, five short strings more per snapshot); not measured (on battery). **Reusing the A/B:** the quiet
+  slot's `make perf AB=788b43c` on main after `b85a3b8` measures B26b too, and a neutral result closes this row.
+  Otherwise run `make perf AB=f2e9fb6` (`b85a3b8^1`, B26b alone). AC power, `make dev` stopped, alone, after the
+  gate — B26b report §5 — before the demo (assumed)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -1237,8 +1291,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `AdminDropRow.pendingApprovals`' description widened to postpone requests (it names pause, resume and cancel;
   `AdminApproval` already says pending postpones are listed), in B25's 0.13.x patch — B17a contract-keeper, plan §5
   conflict 11
-- [ ] Admin create's request changes (B26b refuses `maxDurationS`, B25 refuses `minRegistrations`) land in patches
-  together with drop-frontend's V14 admin console — B17 contract-keeper (lockstep) — B26b first, then B25
+- [ ] Admin create's request changes (B26c refuses `maxDurationS`, B25 refuses `minRegistrations`) land in patches
+  together with drop-frontend's V14 admin console — B17 contract-keeper (lockstep) — B26c first, then B25
 - [ ] The owner's call: postpone has no cap on how often or how far ahead, and entries are never refunded; a cap, or
   a refund window after N days? Does cancel's creator rule (D29) apply to postpone? With neither, two admins can
   postpone a drop again and again while its entry fees stay held — B18 security-privacy (on `63ecf55`), ADR-013's
@@ -1262,14 +1316,17 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   as the other admin actions have since B21e; its `KeyBusy` 503 is in the contract since 0.13.22; add it to
   `test_key_in_progress.py`'s cases — B21e contract-keeper MINOR 3, plan §4 — B25's route
 
-### B26b
+### B26c
 
 - [ ] Admin create: `validate_phase_kinds`, `validate_phases(…, None)` everywhere, an upper cap on `fromS` /
-  `resetS`, the `RESET_BELOW_30S` rename and the 422s naming the safety stop; all in patches together with V14
-  (moved from B25's lockstep row) — B18 report Follow-ups, B17 contract-keeper, B26a contract-keeper NIT — B26b's
+  `resetS`, the `RESET_BELOW_30S` rename and the 422s naming the safety stop (`MAX_DURATION_OUT_OF_RANGE`,
+  `PHASE_AFTER_SAFETY_STOP`: §1's B26a row, its left NIT); all in patches together with V14 (moved from B25's
+  lockstep row) — B18 report Follow-ups, B17 contract-keeper, B26a contract-keeper NIT, B26b plan §6 — B26c's
   spec Scope
-- [ ] 019, rest: the phase kinds a live join relies on — CHANGELOG 0.13.13 "019, part", B20a report §7 — B26b's
-  Scope
+- [ ] One `PhaseKind`: `app/shared/config.py` keeps its own Literal, and its `_DEFAULT_KINDS` duplicates
+  `core.schedule.PHASE_KINDS` (only start-up validation keeps the values equal); one source, B26c's plan picks
+  which — B26b concurrency-clock NIT 3 (left: `config.py` is imported by every process, so it would have
+  widened the owed gate for a type-only cleanup), report §4 — B26c (it changes admin create's terms next to it)
 
 ### B12a
 
@@ -1387,7 +1444,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   the owner, 26 Nov 2026) — at B09f's scope, when the owner unparks it
 - [ ] `core.payments.in_final_phase` reads the last phase index: with Last call appended, top-ups during a joined
   drop now close only from LAST (60:00), not from FINAL (45:00). Dormant while `TOPUP_ENABLED` is off. The owner's
-  call (PRD §7.2): close by kind FINAL / LAST (kinds stored from B26b), or keep "the last phase" — B26a
+  call (PRD §7.2): close by kind FINAL / LAST (readable since B26b, 0.13.28: `core.schedule.phase_kinds` names every drop of 1–5
+  phases, stored or by count, and `kind_at(kinds, index)` gives the phase's kind; None for 6–8 phases until B26c
+  caps admin create at 5), or keep "the last phase" — B26a
   concurrency-clock MINOR 6 — at B09f's scope, before `TOPUP_ENABLED`
 - [ ] `topups._assert_not_final_phase` blocks only users already in a final-phase drop; since B20a a non-member can
   top up in a final phase, join live and bid. Inert while `TOPUP_ENABLED` is off. The owner's call, with the
@@ -1459,7 +1518,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
   skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
 - [ ] Three specs' Gates still say `make verify` (B16b, B22, B25; B16a's, B19's, B20's, B21's, B23's and B26's read
-  as `make gate`; B19b's, B20a–c's, B21a–c's, B23a–e's, B24's, B26a's and B26b's specs say it): read as `make gate`
+  as `make gate`; B19b's, B20a–c's, B21a–c's, B23a–e's, B24's, B26a's, B26b's and B26c's specs say it): read as `make gate`
   (B13b; the full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's
   scope
 - [ ] An admin product route, if the owner wants products made from the console: drop-frontend's answer (27 Nov
