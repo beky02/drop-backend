@@ -10,6 +10,10 @@
   naive times). These accept exactly the contract's `format: uuid` (hyphenated) and RFC 3339 `date-time` with
   a zone (`Z` or `±hh:mm`). Datetimes must fall in 2000–2099 UTC (a far-future offset time would otherwise
   overflow later, a 500: security review L2).
+- `AckTrue` (B20b, shared since B22g): a strict boolean that must be `true`, the contract's
+  `{type: boolean, const: true}` (the join's `acknowledgeNonRefundable`, the 18+ `isAdult` on `/me/consent`
+  and `/auth/signup`, the read body's `all`). `Literal[True]` would take `1` and `1.0`: they equal True in
+  Python, so pydantic's literal check matches them even in strict mode.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from pydantic import (
     ConfigDict,
     PlainSerializer,
     Strict,
+    StrictBool,
     WithJsonSchema,
 )
 from pydantic.alias_generators import to_camel
@@ -82,6 +87,15 @@ ApiDateTime = Annotated[
     AfterValidator(_bounded_utc),
     WithJsonSchema({"type": "string", "format": "date-time"}),
 ]
+
+
+def _true(value: bool) -> bool:
+    if value is not True:
+        raise ValueError("must be true")
+    return value
+
+
+AckTrue = Annotated[StrictBool, AfterValidator(_true), WithJsonSchema({"type": "boolean", "const": True})]
 
 
 # The contract's `{dropId}` path parameter (snake_case in Python). FastAPI answers 422 for a non-UUID.

@@ -280,6 +280,7 @@ async def test_a_replay_ignores_the_body(rig: ApiRig) -> None:
         (b'{"acknowledgeNonRefundable": false}', "application/json"),
         (b'{"acknowledgeNonRefundable": "true"}', "application/json"),
         (b'{"acknowledgeNonRefundable": 1}', "application/json"),
+        (b'{"acknowledgeNonRefundable": 1.0}', "application/json"),
         (b'{"acknowledgeNonRefundable": true, "x": 1}', "application/json"),
         (b'{"acknowledge_non_refundable": true}', "application/json"),
         (b"null", "application/json"),
@@ -287,7 +288,19 @@ async def test_a_replay_ignores_the_body(rig: ApiRig) -> None:
         (b"[]", "application/json"),
         (b'{"acknowledgeNonRefundable": true}', "text/plain"),
     ],
-    ids=["empty-object", "false", "string", "one", "extra", "snake", "null", "true", "array", "text-plain"],
+    ids=[
+        "empty-object",
+        "false",
+        "string",
+        "one",
+        "one-float",
+        "extra",
+        "snake",
+        "null",
+        "true",
+        "array",
+        "text-plain",
+    ],
 )
 async def test_the_body_is_exact(rig: ApiRig, content: bytes, content_type: str) -> None:
     drop = await _drop(rig, "scheduled")

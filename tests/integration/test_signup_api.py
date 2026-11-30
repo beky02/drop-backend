@@ -244,6 +244,9 @@ async def test_ethiopic_handle_signs_up(api: ApiRig) -> None:
     [
         {"consentVersion": "2020-01-01"},
         {"isAdult": False},
+        {"isAdult": 1},  # B22g: the 18+ tick is a JSON true; 1 and 1.0 equal True in Python only
+        {"isAdult": 1.0},
+        {"isAdult": "true"},
         {"locale": "fr"},
         {"smsReminders": "yes"},
         {"handle": "A" * 65},

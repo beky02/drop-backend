@@ -241,6 +241,18 @@ async def test_read_bodies_are_exact(rig: ApiRig, body: Any) -> None:
     assert resp.status_code == 422 and resp.json()["code"] == "VALIDATION"
 
 
+@pytest.mark.parametrize("value", [1, 1.0, "true"], ids=repr)
+async def test_a_true_must_be_a_json_true(rig: ApiRig, value: Any) -> None:
+    """B22g: `all` is `AckTrue`: 1 and 1.0 equal True in Python, not in JSON. Nothing is marked."""
+    [a] = await _people(rig, 1)
+    row = await _add(rig, a)
+    resp = await rig.client.post(READ, json={"all": value, "upTo": str(row)}, headers=a.headers())
+    assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
+    assert await _read_at(rig, row) is None
+    assert await _read(rig, a, {"all": True, "upTo": str(row)}) == 204  # the same body with a JSON true
+    assert await _read_at(rig, row) is not None
+
+
 async def test_read_needs_consent(rig: ApiRig) -> None:
     [a] = await _people(rig, 1)
     row = await _add(rig, a)

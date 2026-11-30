@@ -4,23 +4,9 @@ body (B20b: the entry-fee tick)."""
 from __future__ import annotations
 
 import uuid
-from typing import Annotated
-
-from pydantic import AfterValidator, StrictBool, WithJsonSchema
 
 from app.modules.registrations.service import MyState
-from app.shared.schemas import ApiInput, ApiModel, UtcMs
-
-
-def _true(value: bool) -> bool:
-    if value is not True:
-        raise ValueError("must be true")
-    return value
-
-
-# A strict boolean that must be true: `Literal[True]` would take `1` and `1.0` (they equal True in Python, so
-# pydantic's literal check matches them even in strict mode).
-AckTrue = Annotated[StrictBool, AfterValidator(_true), WithJsonSchema({"type": "boolean", "const": True})]
+from app.shared.schemas import AckTrue, ApiInput, ApiModel, UtcMs
 
 
 class JoinIn(ApiInput):

@@ -75,6 +75,8 @@ async def test_old_consent_version_is_required_again(api: ApiRig) -> None:
         {"version": CONSENT_VERSION, "isAdult": False},
         {"version": CONSENT_VERSION},
         {"version": CONSENT_VERSION, "isAdult": "true"},  # strict: no string booleans
+        {"version": CONSENT_VERSION, "isAdult": 1},  # B22g: 1 and 1.0 equal True in Python, not in JSON
+        {"version": CONSENT_VERSION, "isAdult": 1.0},
         {"version": "", "isAdult": True},
     ],
 )
