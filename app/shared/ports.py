@@ -163,13 +163,16 @@ class TelebirrPort(Protocol):
 
 
 class SmsUnavailable(Exception):  # noqa: N818 - reads better at call sites than ...Error
-    """The SMS could not be handed to the gateway (down, timed out, refused, or none configured). Fixed
-    message, never the number or the text. `maybe_sent` (B16, security review MINOR 2): the gateway may have
-    taken it anyway (a timeout after the request went out); False means it surely wasn't sent."""
+    """The SMS could not be handed to the provider (down, timed out, refused, or over the hourly budget).
+    Fixed message, never the number or the text. `maybe_sent` (B16, security review MINOR 2): the provider may
+    have taken it anyway (a timeout after the request went out, a 5xx, an answer it can't read); False means
+    it surely wasn't sent (never reached, refused, or the budget spent before any request). `retry_after_s`
+    (B16b): when sending can work again, if the adapter knows (the hourly budget's window)."""
 
-    def __init__(self, message: str, *, maybe_sent: bool = False) -> None:
+    def __init__(self, message: str, *, maybe_sent: bool = False, retry_after_s: int | None = None) -> None:
         super().__init__(message)
         self.maybe_sent = maybe_sent
+        self.retry_after_s = retry_after_s
 
 
 class PushUnavailable(Exception):  # noqa: N818
@@ -178,8 +181,9 @@ class PushUnavailable(Exception):  # noqa: N818
 
 @runtime_checkable
 class SmsPort(Protocol):
-    """Approved Ethio Telecom SMS gateway (B10). `purpose` is a code for the outbound log (the notice kind),
-    never the text; `locale` is the message's language. Returns the gateway's message id. Raises
+    """The SMS provider (B10; B16b: AfroMessage, ADR-018 D2, swappable here). `purpose` is a code for the
+    outbound log (the notice kind, or `core.otp.SMS_PURPOSE` for a login code, which the hourly budget counts
+    apart), never the text; `locale` is the message's language. Returns the provider's message id. Raises
     `SmsUnavailable`. The number and the text never reach a log or an exception."""
 
     async def send_sms(self, msisdn: str, text: str, *, purpose: str, locale: str) -> str: ...

@@ -31,13 +31,16 @@ class FakeSms:
     sent: list[SentSms] = field(default_factory=list)
     fail_next: int = 0  # the next N sends raise SmsUnavailable
     maybe_sent: bool = False  # …as a timeout after the request went out would (the code may still arrive)
+    retry_after_s: int | None = None  # B16b: …as a spent hourly budget does (its wait)
 
     async def send_sms(self, msisdn: str, text: str, *, purpose: str, locale: str) -> str:
         if self.fail_next > 0:
             self.fail_next -= 1
             if self.maybe_sent:  # it went out, the answer didn't come back
                 self.sent.append(SentSms(msisdn, text, purpose, locale))
-            raise SmsUnavailable("test: the SMS gateway is down", maybe_sent=self.maybe_sent)
+            raise SmsUnavailable(
+                "test: the SMS gateway is down", maybe_sent=self.maybe_sent, retry_after_s=self.retry_after_s
+            )
         self.sent.append(SentSms(msisdn, text, purpose, locale))
         return f"fake-{len(self.sent)}"
 

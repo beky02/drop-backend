@@ -25,6 +25,9 @@ from app.core.money import require_int
 
 CODE_LENGTH: Final = 6
 SMS_MAX_CHARS: Final = 70
+# The code SMS's `purpose` (`SmsPort.send_sms`): a code for the outbound log, never the text. B16b: the SMS
+# adapter counts it against the login codes' hourly budget, apart from the notices.
+SMS_PURPOSE: Final = "OTP_LOGIN"
 HOUR: Final = timedelta(hours=1)
 DAY: Final = timedelta(hours=24)
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import ClassVar, Final, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.requests import HTTPConnection
 
@@ -41,6 +41,10 @@ def paid_play_allowed(drop_env: str, *, safer_play_enabled: bool) -> bool:
 DEV_RATE_LIMIT_KEY: Final = "dev-only-rate-limit-key"
 DEV_AUTH_HASH_SECRET: Final = "dev-only-auth-hash-secret"  # noqa: S105 - dev only; refused when deployed
 
+# B16b: AfroMessage's default sender (what no `sender` sends as), "only if beta testing": never in production.
+AFROMESSAGE_DEFAULT_SENDER: Final = "AfroMessage"
+AFROMESSAGE_API_HOST: Final = "api.afromessage.com"  # the only host a deployment sends its token and codes to
+_LOOPBACK: Final = ("localhost", "127.0.0.1", "::1")
 # Dev-only keys live here (`make keys`); production refuses any key path inside it.
 DEV_KEYS_DIR: Final = Path(__file__).resolve().parents[2] / "tools" / "keys"
 
@@ -120,7 +124,10 @@ def _url_ok(url: str, *, https_only: bool) -> bool:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # B16b: a start-up error never prints its input (it holds the token, the secrets and the database URLs)
+    model_config = SettingsConfigDict(
+        env_file=".env", env_file_encoding="utf-8", extra="ignore", hide_input_in_errors=True
+    )
 
     drop_env: Env = "dev"
 
@@ -174,10 +181,24 @@ class Settings(BaseSettings):
     telebirr_timeout_s: float = Field(default=5.0, gt=0, le=20)
     telebirr_notify_url: str = "http://localhost:8000/v1/webhooks/telebirr/payment"
 
-    sms_mode: Literal["sink", "gateway"] = "sink"
-    # B10 notifications (plan D10). The sink is tools/sms_sink.py (dev/test). Push: telebirr Q6 is open, so
-    # `none` (nothing is queued for push) unless a test or dev asks for the in-memory mock.
+    # B10 notifications (plan D10), B16b (ADR-018 D2): `sink` is tools/sms_sink.py (dev/test); `afromessage`
+    # sends through AfroMessage (production requires it). Push: telebirr Q6 is open, so `none` (nothing is
+    # queued for push) unless a test or dev asks for the in-memory mock.
+    sms_mode: Literal["sink", "afromessage"] = "sink"
     sms_sink_url: str = "http://localhost:9091"
+    # B16b: AfroMessage. The token comes from the secret store (never logged: `SecretStr`); with
+    # SMS_MODE=afromessage it is required everywhere, and https in staging and production. The sender name
+    # (the approved sender ID shown as From) may stay empty or `AfroMessage` (its default sender, "only if
+    # beta testing": the owner's test setting, 30 Nov 2026) only outside production. The identifier
+    # (`from`, for several short codes) may stay empty: the account's default.
+    afromessage_base_url: str = "https://api.afromessage.com"
+    afromessage_token: SecretStr = SecretStr("")
+    afromessage_sender: str = ""
+    afromessage_identifier: str = ""
+    # B16b (plan D4): the global hourly SMS budget a paid provider sends within, apart for login codes and for
+    # notices. The owner's numbers: no default, required with SMS_MODE=afromessage.
+    sms_hourly_budget_login: int | None = Field(default=None, ge=1, le=1_000_000)
+    sms_hourly_budget_notices: int | None = Field(default=None, ge=1, le=1_000_000)
     push_mode: Literal["none", "mock"] = "none"
     notify_send_timeout_s: float = Field(default=5.0, gt=0, le=30)  # per SMS or push
     notify_send_concurrency: int = Field(default=16, ge=1, le=256)
@@ -399,6 +420,14 @@ class Settings(BaseSettings):
             raise ValueError(f"{name} is set but empty: unset it or name a key file (dev: `make keys`)")
         return value
 
+    @field_validator("sms_hourly_budget_login", "sms_hourly_budget_notices", mode="before")
+    @classmethod
+    def _empty_budget_is_unset(cls, value: object) -> object:
+        # B16b: `.env.example`'s `SMS_HOURLY_BUDGET_*=` lines (no value) mean "not set", not a bad number
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     def client_ping_budget(self) -> int:
         """The most client messages a socket that follows the contract sends in one budget window (B21b): a
         ping every `LIVE_MIN_PING_INTERVAL_MS` (what `GET /config` serves) and a `sub` for every subscription
@@ -457,8 +486,8 @@ class Settings(BaseSettings):
         if self.drop_env == "production":
             if self.telebirr_mode != "real":
                 raise ValueError("TELEBIRR_MODE must be 'real' in production")
-            if self.sms_mode != "gateway":
-                raise ValueError("SMS_MODE must be 'gateway' in production")
+            if self.sms_mode != "afromessage":
+                raise ValueError("SMS_MODE must be 'afromessage' in production")
             if self.push_mode != "none":  # B10: the mock would mark pushes sent that nobody got
                 raise ValueError("PUSH_MODE must be 'none' in production until telebirr offers push")
             for name in ("database_url", "database_migrator_url", "database_readonly_url"):
@@ -546,8 +575,55 @@ class Settings(BaseSettings):
             sink = urlsplit(self.sms_sink_url)
             if sink.scheme != "https" and sink.hostname not in ("localhost", "127.0.0.1", "::1"):
                 raise ValueError("SMS_SINK_URL must be https or on this host outside dev and test")
+        self._sms_provider_guards()  # B16b, after B10's
         self._client_config_guards()  # B18, after the older guards (so their errors come first)
         return self
+
+    def _sms_provider_guards(self) -> None:
+        """B16b (ADR-018 D2): AfroMessage's settings. Nothing is required with the sink; with
+        SMS_MODE=afromessage the token and both budgets everywhere (no send works without a token; the budgets
+        are the owner's), an https base URL in staging and production, and a sender name in production."""
+        for name in ("afromessage_sender", "afromessage_identifier"):
+            value = getattr(self, name)
+            if len(value) > 64 or not value.isprintable() or value != value.strip():
+                raise ValueError(f"{name.upper()} must be printable, unpadded and at most 64 characters")
+        token = self.afromessage_token.get_secret_value()
+        if len(token) > 4096 or not (token.isascii() and token.isprintable()) or " " in token:
+            raise ValueError("AFROMESSAGE_TOKEN must be one printable ASCII word")  # never echoed (a header)
+        base = urlsplit(self.afromessage_base_url)
+        if (
+            base.scheme not in ("http", "https")
+            or not base.hostname
+            or base.username is not None
+            or base.path not in ("", "/")
+            or base.query
+            or base.fragment
+            or any(c.isspace() for c in self.afromessage_base_url)
+        ):
+            raise ValueError("AFROMESSAGE_BASE_URL must be an http(s) origin (no path, no credentials)")
+        if base.scheme != "https" and base.hostname not in _LOOPBACK:  # the token never in the clear (m4)
+            raise ValueError("AFROMESSAGE_BASE_URL must be https (http only to a local mock on this host)")
+        if self.drop_env in ("staging", "production") and (
+            base.hostname != AFROMESSAGE_API_HOST or base.port not in (None, 443)
+        ):  # security-privacy m3: a hosted mock would collect the codes while the phone login is served
+            raise ValueError(
+                f"AFROMESSAGE_BASE_URL must be https://{AFROMESSAGE_API_HOST} in {self.drop_env}"
+            )
+        if self.sms_mode != "afromessage":
+            return
+        if not token:
+            raise ValueError("AFROMESSAGE_TOKEN must be set with SMS_MODE=afromessage (the secret store)")
+        for name in ("sms_hourly_budget_login", "sms_hourly_budget_notices"):
+            if getattr(self, name) is None:
+                raise ValueError(f"{name.upper()} must be set with SMS_MODE=afromessage (the owner's number)")
+        if self.drop_env == "production" and self.afromessage_sender.casefold() in (
+            "",
+            AFROMESSAGE_DEFAULT_SENDER.casefold(),
+        ):
+            raise ValueError(
+                "AFROMESSAGE_SENDER must be the approved sender name in production (AfroMessage's default "
+                "sender is for beta tests)"
+            )
 
     def _client_config_guards(self) -> None:
         """B18: what `GET /config` serves and the CORS allowlist, checked at start-up (G3, G4, G5)."""
@@ -623,8 +699,9 @@ class Settings(BaseSettings):
     @property
     def otp_login_served(self) -> bool:
         """`OTP_LOGIN_ENABLED`, and the codes go to a real SMS provider outside dev and test (security review
-        MAJOR 2: the dev sink lists every message it got, so a staging sink would hand out login codes)."""
-        return self.otp_login_enabled and (self.drop_env in ("dev", "test") or self.sms_mode == "gateway")
+        MAJOR 2: the dev sink lists every message it got, so a staging sink would hand out login codes). B16b:
+        the real provider is AfroMessage, whose settings refuse to start without a token."""
+        return self.otp_login_enabled and (self.drop_env in ("dev", "test") or self.sms_mode == "afromessage")
 
     @property
     def demo_money(self) -> bool:

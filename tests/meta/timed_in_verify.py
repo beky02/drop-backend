@@ -987,6 +987,15 @@ TIMED: dict[str, Timed] = {
     "tests/unit/adapters/test_b09_review_adapter.py::test_our_request_is_good_for_one_operation_once": Timed(
         "data", "a request stamped 301 s in the past"
     ),
+    "tests/unit/adapters/test_afromessage.py::_adapter": Timed(
+        "guard",
+        "B16b: AfroMessage's 1 s timeout over an in-process mock transport (timeouts are raised, not waited)",
+        1000,
+        5.0,
+    ),  # junit call time: every test of the file under 5 ms (30 Nov 2026, load 3.5)
+    "tests/unit/adapters/test_afromessage.py::test_an_empty_token_is_refused": Timed(
+        "data", "B16b: the constructor refuses before any client exists; nothing waits"
+    ),
     "tests/unit/adapters/test_sms_push_adapters.py::_sink_adapter": Timed(
         "guard",
         "the SMS sink's 1 s timeout over an in-process transport",

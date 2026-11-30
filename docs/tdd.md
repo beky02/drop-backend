@@ -69,7 +69,7 @@ The mini-app is built as a **Next.js static export** (`output: 'export'`) and se
   │         ▲                                                │
   │  Drop engine worker (scheduler, closer, sweeper)          │
   │  Payments worker (telebirr orders, notify, reconcile)     │
-  │  Notifier (telebirr push, SMS gateway)                    │
+  │  Notifier (telebirr push, SMS: AfroMessage)               │
   └──────────────────────────────────────────┘
   Admin console (Next.js, VPN/IP-allowlisted, 2FA)
 ```
@@ -149,9 +149,9 @@ DROP never sends money to telebirr (ADR-016): there is no return, refund call or
 
 ### 2.4 Push and SMS
 
-Use telebirr mini-app notifications if offered to merchants; otherwise SMS through an approved Ethio Telecom SMS gateway (short code). Every outbound message is logged, and opt-in is respected.
+Use telebirr mini-app notifications if offered to merchants; otherwise SMS through the SMS provider behind `SmsPort`: AfroMessage (ADR-018 Decision 2; B16b, `SMS_MODE=afromessage`). Every outbound message is logged, and opt-in is respected.
 
-*B10:* every notice is a `notifications` row (kind, channel, status; no text and no number), queued in the transaction that causes it or by the worker, and sent by the worker outside any transaction. Reminders at T−15 min (push + SMS by the user's switches; B22c: the only one, O21, the T−1 min push waits for phase 2); results, refund notices, new-drop alerts (marketing: not 23:00–07:00 Addis, at most 3 a week) and the claim's "couldn't reach you". The worker reads the `drops` topic from the outbox table. Until telebirr answers about push (§11.4 Q3) no push is queued, and until the SMS gateway's API is known (Q6) no SMS leaves production. See `modules/notifications/README.md`.
+*B10:* every notice is a `notifications` row (kind, channel, status; no text and no number), queued in the transaction that causes it or by the worker, and sent by the worker outside any transaction. Reminders at T−15 min (push + SMS by the user's switches; B22c: the only one, O21, the T−1 min push waits for phase 2); results, refund notices, new-drop alerts (marketing: not 23:00–07:00 Addis, at most 3 a week) and the claim's "couldn't reach you". The worker reads the `drops` topic from the outbox table. Until telebirr answers about push (§11.4 Q3) no push is queued. *B16b:* SMS go out through AfroMessage, within a global hourly budget per kind (login codes, notices) the owner sets; production requires it, with the token and an approved sender name (`app/adapters/sms/README.md`). See `modules/notifications/README.md`.
 
 *B22a:* the in-app inbox (`GET /me/notifications`, the bell's unread count) is its own table, `inbox_notifications` (migration 0019), written only by the worker from committed rows (until B22f, below): OUTBID (one row per drop, updated in place) from the drop's committed bids by seq, PRIZE_WAITING / WINNER_ANNOUNCED (the drop's players only) and DROP_CANCELLED (with the player's refund) with B10's result and cancel fan-outs. Kept 90 days; no phone number or mask in a row. See `modules/notifications/README.md`.
 
@@ -833,7 +833,7 @@ goes on in production (`docs/runbooks/paid-flags.md`).
 3. Merchant push notifications to mini-app users, and SMS short-code options.
 4. Hosting requirements (Ethio Telecom cloud?) and the domain whitelisting process.
 5. What HowLow's onboarding required (regulator letter, limits, reporting) so DROP can match it.
-6. *B10:* the approved SMS gateway's API (endpoint, auth, sender id, Amharic, delivery reports). A launch blocker: until then production sends no SMS (`docs/telebirr.md` Q10).
+6. *B10:* the SMS provider's API. *Answered by B16b* (ADR-018 D2): AfroMessage, from its public docs (`app/adapters/sms/README.md`); the token and the approved sender name are the owner's (BACKLOG §2), and the first real send checks the rest.
 
 ## 12. Repository structure
 

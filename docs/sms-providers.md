@@ -1,5 +1,9 @@
 # SMS providers for login codes and notices (research, 25 Nov 2026)
 
+> **Since then:** the owner chose AfroMessage (ADR-018 D2) and created the account on 30 Nov 2026; B16b built the
+> adapter (`app/adapters/sms/README.md`), from the docs below. The token, the approved sender name and the
+> answers to the questions at the end are still the owner's to get.
+
 For B16b (the real SMS adapter) and the owner's choice of provider (plan O11 / B16 D2). DROP generates and checks
 codes itself and only sends text, so the provider sits behind `SmsPort` and can be swapped later. This is
 desk research from public pages: every price and feature below links to its source; anything not confirmed is marked

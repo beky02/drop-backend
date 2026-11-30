@@ -34,7 +34,16 @@ from typing import Final
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.hashchain import iso_ms
-from app.core.otp import DAY, CapLimits, Send, cap_retry_at, format_code, sms_text, wrong_try
+from app.core.otp import (
+    DAY,
+    SMS_PURPOSE,
+    CapLimits,
+    Send,
+    cap_retry_at,
+    format_code,
+    sms_text,
+    wrong_try,
+)
 from app.modules.audit.interface import write as audit_write
 from app.modules.auth import otp_repo, repo
 from app.modules.auth.hashing import AuthHasher, equal
@@ -55,7 +64,6 @@ VERIFY_REPLAY_WINDOW: Final = timedelta(minutes=2)  # contract: a replay within 
 SIGNUP_TOKEN_TTL: Final = timedelta(minutes=15)  # contract `signupExpiresAt`
 REPLAYED: Final = "REPLAYED"
 ACTIVE: Final = "ACTIVE"
-SMS_PURPOSE: Final = "OTP_LOGIN"  # the outbound log's code for the message (never its text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,8 +177,11 @@ async def request_code(
                 await otp_repo.delete_send(conn, send_id)
         log.warning("auth.otp_request", outcome="SMS_UNAVAILABLE", maybe_sent=exc.maybe_sent)
         allow_busy_after_commit()  # the contract's request 503, after the compensation only
-        raise ProblemError(
-            ErrorCode.INTERNAL, 503, "the code could not be sent: ask again", retry_after=1
+        raise ProblemError(  # B16b: the hourly budget's wait when spent (security-privacy m2), else 1 s
+            ErrorCode.INTERNAL,
+            503,
+            "the code could not be sent: ask again",
+            retry_after=exc.retry_after_s or 1,
         ) from None
     log.info("auth.otp_request", outcome="SENT")
     return times

@@ -1,5 +1,5 @@
 """The dev/test SMS sink adapter (B10): posts each SMS to `tools/sms_sink.py` (`POST /messages`), which keeps
-the last 200 in memory. Never in production (`SMS_MODE=gateway` is required there).
+the last 200 in memory. Never in production (`SMS_MODE=afromessage` is required there).
 
 Errors become `SmsUnavailable` with a fixed message: never the number, the text or the sink's answer.
 """

@@ -3,7 +3,8 @@
 Nov 26, 2026 · B17a (V2 joint plan O8, O9, O10, O11, O34, O35, P4; the owner, 25 Nov 2026; B17 plan D4) · Status:
 accepted, built by B16 (the code: done, 0.13.3, see "As built"), B16c (sign-up and the handles: done, 0.13.4),
 B16a (demo money: done, 0.13.5), B16d (support's revoke: done, 0.13.6), B16e (the rename: done, 0.13.8; split
-from B16d by the owner, 27 Nov 2026) and B16b (the AfroMessage adapter); each updates it as it builds
+from B16d by the owner, 27 Nov 2026) and B16b (the AfroMessage adapter: built, no contract change, see "As built";
+the delivery callback is B16f's); each updates it as it builds
 
 ## Context
 Today the only way in is a telebirr auth code (TDD §2.1 "Login (no OTP, no password)"; PRD §1.1 replaced v1's
@@ -104,7 +105,7 @@ the admin session revoke and `/config` `flags.otpLogin` true. What B16 built, De
   (`SmsUnavailable.maybe_sent`, a timeout) → it stays live and counted. So a failed code SMS is retried by the
   user's resend, never by the worker; B16b's adapter may retry inside `send_sms`. The API process wires the
   adapter (`AppResources.sms`, `build_sms`). **Outside dev and test the phone login is served only with a real
-  provider** (`SMS_MODE=gateway`; `Settings.otp_login_served`): the dev sink lists every message it got, so a
+  provider** (`SMS_MODE=afromessage` since B16b; `Settings.otp_login_served`): the dev sink lists every message it got, so a
   staging sink would hand out login codes (security review MAJOR 2). A phone demo on staging waits for B16b.
 - **3, the code:** `otp_numbers` (migration 0014), one row per number, keyed by an HMAC of the E.164 number:
   no plain number is stored for someone who only asked for a code (a verified new number's sign-up token keeps
@@ -273,3 +274,38 @@ goes with the look-alike check before launch, and D2 (a case-only change counts 
 - **Left for launch** (BACKLOG §3): reserved names (`DROP_Support`, `Telebirr`, …) and the look-alike check (D1);
   a handle given up by a rename is free for anyone at once (D3, the owner's standing approval, 27 Nov 2026), so
   an old public-log row can show a handle someone else holds now: whether to hold freed handles goes with D1.
+
+## As built · 30 Nov 2026 (B16b, no contract change): the AfroMessage adapter
+Part 1 of the spec (the project-lead's split, 30 Nov 2026); the delivery callback route (a new route, so a contract
+change, and delivery state to keep) is **B16f**'s. The API is AfroMessage's public docs' word until the owner's
+first real send. Details: `app/adapters/sms/README.md`.
+- **2, the provider:** `SMS_MODE=afromessage` (`AfroMessageSms`); the `gateway` placeholder is gone, so a deployed
+  `flags.otpLogin` is no longer true while no code can be sent. One `POST /api/send` (POST only: no number or code
+  in a URL), `Authorization: Bearer` with `AFROMESSAGE_TOKEN` (a `SecretStr` from the secret store, required with
+  `afromessage`), `sender` (an approved name in production; empty or `AfroMessage`, the beta default, elsewhere) and `from` when
+  set, no `callback`. No retry inside `send_sms` (a second code, a second charge): a code's retry stays the user's
+  resend. `maybe_sent` is False when never reached, refused (3xx, 4xx, `acknowledge` "error" or "fail…") or over
+  the budget; True on no answer, a 5xx or an answer it can't read (another word included). The worker FAILs a
+  maybe-sent notice at once (`MAYBE_SENT`): never billed twice. Fixed messages, no httpx exception kept as the
+  context; one warning per failure with a reason code, the HTTP status and the purpose. The base URL is exactly
+  `https://api.afromessage.com` in staging and production (no hosted mock collects the codes), https elsewhere but
+  to this host.
+- **A callback has no effect without a status lookup** (2): none is sent yet. `delivery_status` (`GET
+  /api/status`, at most 25 a minute per process, none for 2 minutes after a 429) is the truth B16f's callback will
+  confirm by; `make sms-test` reads it. `cost` isn't read.
+- **3, the global hourly SMS budget** (the residual above): two windows, login codes and notices, the owner's
+  numbers (`SMS_HOURLY_BUDGET_LOGIN`, `_NOTICES`; no default, required with `afromessage`), on Redis through
+  `RateLimiter` and taken before each request; spent → `SmsUnavailable(maybe_sent=False)` with the window's rest,
+  so a code is voided and uncounted and the request answers its 503 with that `Retry-After`; a send that surely
+  never went out is given back. Redis down → each process counts alone (N×) for that spell; a window's edge can
+  let 2× out in a rolling hour. A spent window logs and alerts (Sentry) once per spell. **Residual
+  (security-privacy M1, the owner's call before launch):** one source sending to many fresh numbers can spend the
+  login window, and nobody gets a code until it opens; AfroMessage's daily plan cap does the same without it. The
+  fix is a share per source network, traded against carrier NAT (BACKLOG).
+- **Where it is served:** `otp_login_served` is dev and test, or `afromessage`; staging with the sink stays
+  unserved. Production requires `afromessage`, a token, an approved sender name (not empty, not `AfroMessage`),
+  both budgets and AfroMessage's own https URL; staging with `afromessage` the same but the sender. A settings error
+  never prints its input (`hide_input_in_errors`: the token, the secrets, the database URLs). A staging phone demo
+  waits only for the token in its secret store and the two budgets.
+- **The owner's check:** `make sms-test` sends one sample code SMS (a code that logs nobody in) after a typed `y`,
+  never printing the full number or the token.
