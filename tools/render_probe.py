@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any, Final
 
@@ -28,6 +29,11 @@ Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 PEER_KEY: Final = "drop.probe.peer"
 TRUSTED_KEY: Final = "drop.probe.trusted"
 LIFETIME_S: Final = 3600.0
+_HEADERS: Final = [
+    (b"content-type", b"application/json"),
+    (b"cache-control", b"no-store"),
+    (b"x-content-type-options", b"nosniff"),
+]
 HEADERS: Final = ("x-forwarded-for", "x-forwarded-proto", "true-client-ip", "cf-connecting-ip", "x-real-ip")
 
 
@@ -53,21 +59,32 @@ async def _answer(scope: Scope, receive: Receive, send: Send) -> None:
         {
             "type": "http.response.start",
             "status": status,
-            "headers": [
-                (b"content-type", b"application/json"),
-                (b"cache-control", b"no-store"),
-                (b"x-content-type-options", b"nosniff"),
-            ],
+            "headers": _HEADERS,
         }
     )
     await send({"type": "http.response.body", "body": body})
 
 
-def build(trusted: str) -> Callable[[Scope, Receive, Send], Awaitable[None]]:
-    """The probe app: the caller's peer is kept before the middleware rewrites `client`."""
+async def _gone(send: Send) -> None:
+    await send({"type": "http.response.start", "status": 410, "headers": _HEADERS})
+    await send(
+        {"type": "http.response.body", "body": b'{"detail":"this probe has expired: delete the service"}'}
+    )
+
+
+def build(
+    trusted: str, *, lifetime_s: float = LIFETIME_S
+) -> Callable[[Scope, Receive, Send], Awaitable[None]]:
+    """The probe app: the caller's peer is kept before the middleware rewrites `client`. After `lifetime_s` it
+    answers 410 with no address (security-privacy NIT 1: a process that exits is restarted by Render, so a
+    probe nobody deleted stays up but tells nothing)."""
     inner = ProxyHeadersMiddleware(_answer, trusted_hosts=trusted)  # type: ignore[arg-type]
+    until = time.monotonic() + lifetime_s
 
     async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and time.monotonic() >= until:
+            await _gone(send)
+            return
         if scope["type"] == "http":
             scope = {**scope, PEER_KEY: scope.get("client"), TRUSTED_KEY: trusted}
         elif scope["type"] == "lifespan":
@@ -86,14 +103,10 @@ def trusted_from_env() -> str:
     return os.environ.get("TRUSTED_PROXY_IPS") or ",".join(TRUSTED_PROXIES)
 
 
-async def serve(lifetime_s: float = LIFETIME_S) -> None:
-    """Serve until SIGTERM, or for `lifetime_s` at most: a probe nobody deleted stops answering by itself
-    (security-privacy NIT 4; Render then restarts it, so delete it)."""
-    import asyncio
-
+def main() -> None:
     import uvicorn
 
-    config = uvicorn.Config(
+    uvicorn.run(
         build(trusted_from_env()),
         host="0.0.0.0",  # noqa: S104  # nosec B104 - Render's rule for web services
         port=int(render_port(os.environ)),
@@ -101,23 +114,6 @@ async def serve(lifetime_s: float = LIFETIME_S) -> None:
         access_log=False,
         log_level="warning",
     )
-    server = uvicorn.Server(config)
-
-    async def stop_later() -> None:
-        await asyncio.sleep(lifetime_s)
-        server.should_exit = True
-
-    stopper = asyncio.create_task(stop_later())
-    try:
-        await server.serve()
-    finally:
-        stopper.cancel()
-
-
-def main() -> None:
-    import asyncio
-
-    asyncio.run(serve())
 
 
 if __name__ == "__main__":

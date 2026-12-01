@@ -43,6 +43,7 @@ SCHEMA_POLL_S: Final = 5.0
 STOP_GRACE_S: Final = 25.0  # Render kills 30 s after SIGTERM
 RESTART_BACKOFF_S: Final = (1.0, 30.0)  # a non-essential child's wait before it starts again, doubling
 RESTART_HEALTHY_S: Final = 60.0  # ran this long: its next wait is the first again
+RESTART_GIVE_UP: Final = 5  # short runs in a row (about 31 s of waits): the instance stops, so a deploy fails
 # the names of the settings that hold them, not passwords
 APP_PASSWORD: Final = "DROP_APP_DB_PASSWORD"  # noqa: S105
 READONLY_PASSWORD: Final = "DROP_READONLY_DB_PASSWORD"  # noqa: S105
@@ -207,13 +208,16 @@ def check_key_files(environ: Mapping[str, str]) -> None:
         )
 
 
-def check_live_ws_url(environ: Mapping[str, str]) -> None:
+def check_live_ws_url(environ: Mapping[str, str], *, say: Log = log) -> None:
     """The gateway's own check that LIVE_WS_URL names it: Render adds a suffix to a taken `onrender.com` name,
     and a wrong host would hand players' tickets to someone else's service (security-privacy NIT 1). A custom
     domain (not `onrender.com`) isn't checked."""
     own = urlsplit(environ.get("RENDER_EXTERNAL_URL", "")).hostname
     named = urlsplit(environ.get("LIVE_WS_URL", "")).hostname
-    if own and named and named.endswith(".onrender.com") and named != own:
+    if not own:
+        say("LIVE_WS_URL not checked: no RENDER_EXTERNAL_URL (not on Render?)")
+        return
+    if named and named.endswith(".onrender.com") and named != own:
         raise LaunchError(
             f"LIVE_WS_URL names {named}, but this gateway is {own}: set LIVE_WS_URL=wss://{own}/v1/live in "
             "render.yaml (docs/runbooks/render-staging.md, first deploy step 4)"
@@ -294,6 +298,7 @@ def supervise(
     poll_s: float = 0.2,
     backoff_s: tuple[float, float] = RESTART_BACKOFF_S,
     healthy_s: float = RESTART_HEALTHY_S,
+    give_up: int = RESTART_GIVE_UP,
     say: Log = log,
 ) -> int:
     """Run `children` until a signal (SIGTERM, SIGINT) or until an essential child exits; then stop the rest
@@ -302,7 +307,9 @@ def supervise(
     Any other child that exits (or doesn't start) is started again after a wait that doubles from
     `backoff_s[0]` to `backoff_s[1]`, and is back at the first once it ran `healthy_s`: a Key Value restart
     ends arq, and must not end the engine (a Redis outage delays events, never a close; concurrency-clock
-    MAJOR 1). An unexpected error stops the children before it is raised."""
+    MAJOR 1). After `give_up` short runs in a row it stops everything (exit 1): new code whose arq can't start
+    fails its deploy, and Render keeps the old instance (the re-review's MINOR). An unexpected error stops the
+    children before it is raised."""
     reason: list[str] = []
 
     def on_signal(signum: int, _frame: FrameType | None) -> None:
@@ -314,9 +321,14 @@ def supervise(
     procs: dict[str, subprocess.Popen[bytes]] = {}
     started: dict[str, float] = {}
     wait = dict.fromkeys(by_name, backoff_s[0])
+    short_runs = dict.fromkeys(by_name, 0)
     restart_at: dict[str, float] = {}
 
     def again(name: str, why: str) -> None:
+        short_runs[name] += 1
+        if short_runs[name] >= give_up:
+            reason.append(f"{why}, {short_runs[name]} times in a row")
+            return
         restart_at[name] = time.monotonic() + wait[name]
         say(f"{why}: starting it again in {wait[name]:g} s")
         wait[name] = min(wait[name] * 2, backoff_s[1])
@@ -349,8 +361,10 @@ def supervise(
                     reason.append(f"{name} exited with {code}")
                     break
                 if time.monotonic() - started[name] >= healthy_s:
-                    wait[name] = backoff_s[0]
+                    wait[name], short_runs[name] = backoff_s[0], 0
                 again(name, f"{name} exited with {code}")
+                if reason:
+                    break
             for name, when in list(restart_at.items()):
                 if not reason and time.monotonic() >= when:
                     del restart_at[name]
@@ -385,7 +399,7 @@ async def _schema_state(dsn: str, known: set[str], head: str) -> str:
     # the role doesn't exist yet, the database is waking, or a connection dropped mid-read (concurrency m5)
     unreachable = (OSError, asyncpg.PostgresError, asyncpg.InterfaceError, TimeoutError)
     try:
-        conn = await asyncpg.connect(dsn, timeout=10)
+        conn = await asyncpg.connect(dsn, timeout=10, command_timeout=10)
         try:
             return schema_state(await read_schema_mark(conn), known=known, head=head)
         finally:

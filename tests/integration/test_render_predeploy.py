@@ -287,3 +287,34 @@ def test_an_app_role_inside_another_role_is_refused(
     finally:
         _val(superuser, "REVOKE pg_write_all_data FROM drop_readonly")
     predeploy(render_like, say=lambda _: None)
+
+
+def test_a_migrations_own_refusal_says_deploy_between_drops(
+    render_like: dict[str, str], migrated: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrency-clock MINOR 4 end to end: a drop comes into 0023's 20-minute window after the pre-deploy's
+    own check (here: the check sees nothing), 0023 refuses with 55006 through SQLAlchemy, and the owner reads
+    "deploy between drops", the database still at 0022."""
+    migrator = migrator_dsn(render_like)
+
+    async def scheduled_drop() -> None:
+        engine = create_async_engine(sqlalchemy_url(migrator))
+        try:
+            async with engine.begin() as conn:
+                await insert_drop(conn, await insert_product(conn), start_in=timedelta(minutes=15))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scheduled_drop())
+
+    async def nothing_in_the_way(conn: Any) -> int:
+        return 0
+
+    monkeypatch.setattr("tools.render_db.drops_in_the_way", nothing_in_the_way)
+    _val(migrator, "UPDATE alembic_version SET version_num = '0022_delivery_photo'")
+    try:
+        with pytest.raises(RenderDbError, match=r"refused \(55006.*deploy between drops"):
+            predeploy(render_like, say=lambda _: None)
+        assert _val(migrator, "SELECT version_num FROM alembic_version") == "0022_delivery_photo"
+    finally:
+        _val(migrator, "UPDATE alembic_version SET version_num = $1", HEAD)

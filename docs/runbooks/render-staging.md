@@ -196,13 +196,17 @@ sits behind Cloudflare. Render's docs don't describe the chain, so check it once
    curl -s -H 'X-Forwarded-For: 203.0.113.9' https://<probe>.onrender.com/
    ```
    `derived` must be your own address, not `203.0.113.9`.
-4. **Both match:** the list is right. Delete the probe service (it also stops answering by itself after an
-   hour).
+4. **Both match:** the list is right. Delete the probe service. (After an hour it answers 410 and shows
+   nothing, but it keeps running until you delete it.)
 5. **`derived` is an address starting with `104.`, `172.6`, `162.15` or `2a06:` (a Cloudflare edge), a `10.`
    address, or `203.0.113.9`:** the chain differs from what users report. Send the page's JSON to the project (it
    holds only your own addresses), and delete the service.
 
-What the list leaves open: someone who sends requests through a Cloudflare Worker reaches Render from a
+The team-number list leaves one small thing open too: a number on the list answers a little more slowly (it
+waits for AfroMessage), so someone timing the answers could tell a team number from another, and each such try
+sends that teammate a real code. The per-number caps bound it.
+
+What the proxy list leaves open: someone who sends requests through a Cloudflare Worker reaches Render from a
 Cloudflare address, so they can choose the address the API sees. That lets them dodge the per-address limits, or
 spend someone else's: for example, forge a carrier's shared address and use up its code requests, so the team
 can't get codes for a while. The per-number caps, the team-number list and the hourly SMS budgets still hold.
@@ -252,7 +256,9 @@ Replace the hosts with your services' URLs.
   tr '\0' '\n' </proc/1/environ | grep -c MIGRATOR
   ```
 
-  It must print `0`. The processes run without them; your Shell session has them, as the service does.
+  It must print `0`. The processes run without them; your Shell session has them, as the service does. If it
+  prints more, Render runs something of its own as PID 1 with the full environment: tell the project, and keep
+  the worker's Shell to yourself until it's fixed.
 - [ ] **A real code SMS.** In drop-frontend's hosted app, sign in with a team phone number. The code arrives by
       SMS from AfroMessage. Sign-up credits demo money (`SIGNUP_TEST_CREDIT_SANTIM`).
 - [ ] **Only team numbers.** Ask for a code for a number not on the list (a teammate's spare SIM, or any number
@@ -290,14 +296,16 @@ Replace the hosts with your services' URLs.
      read -rs PGPASSWORD && export PGPASSWORD
      ```
      ```bash
-     (umask 077; pg_dump -h <external host> -U drop_migrator -d drop -n public --no-owner -Fc -f ~/.drop-staging/backups/drop-staging-$(date +%F).dump)
+     (umask 077; PGSSLMODE=require pg_dump -h <external host> -U drop_migrator -d drop -n public --no-owner -Fc -f ~/.drop-staging/backups/drop-staging-$(date +%F).dump)
      ```
      Then `unset PGPASSWORD` and remove your address again (the Blueprint keeps the list empty). The dump holds
      team phone numbers: keep it out of this checkout (`.gitignore` refuses `*.dump` anyway).
 3. **Push**, then deploy **the worker, then the gateway, then the API**: Manual Deploy on each, waiting for
    **Live**. A release's own deploy note wins over this order (step 4). The API and the gateway wait up to
    5 minutes for the worker's migration. If they're deployed first, they fail without replacing the running
-   version.
+   version. Once the worker is **Live**, watch its log for a minute: no `arq exited` or `admin exited`. If arq
+   or the admin API can't start, the worker gives up after five tries (about half a minute) and the deploy
+   fails, so Render keeps the old one.
 4. **The migrations' own rules** (BACKLOG §3), once there is data:
    - **0016** (B26a), **0020** (B21f), **0021** (B22e): between drops, then the server. To undo: the code first,
      then the migration, between drops. After a failed 0021 downgrade, see its docstring for the index.
@@ -357,6 +365,7 @@ Rotate **between drops**: the processes still running hold the old values until 
 | The pre-deploy: `the database is at …, which this code doesn't know` | Deploy the code that has that migration; never downgrade |
 | The worker restarts again and again: `stopping: engine exited with …` | The engine's own log lines just above say why. Drops don't close while the engine is down. |
 | The worker logs `arq exited with …: starting it again in … s` (or `admin`) | Usually Key Value restarting: arq comes back by itself, with waits up to 30 s, and the engine keeps closing drops meanwhile. If it never comes back, check Key Value's page. |
+| The worker stops: `arq exited with …, 5 times in a row` (or `admin`) | Right after a deploy: that code's arq (or admin API) can't start; the deploy failed and the old worker runs on. Read the lines above it, and roll back or fix the code. Otherwise: Key Value has been down over half a minute; Render restarts the worker. |
 | The gateway refuses to start: `LIVE_WS_URL names …, but this gateway is …` | Render gave the gateway another address: set `LIVE_WS_URL` in `render.yaml` to the one it names, push, deploy the gateway, then the API |
 | Someone not on the team says they asked for a code and none came | As designed: only `OTP_ALLOWED_NUMBERS` get codes. Add them (Before you start). |
 | Login codes don't arrive: 503 with a long `Retry-After` | An hourly SMS budget is spent. Wait for the hour, or raise the budget on both the API and the worker. |

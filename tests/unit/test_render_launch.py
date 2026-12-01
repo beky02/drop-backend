@@ -284,11 +284,13 @@ def test_the_gateway_gets_read_only_urls(monkeypatch: pytest.MonkeyPatch) -> Non
 )
 def test_the_gateway_checks_live_ws_url_names_it(live: str, own: str, refused: bool) -> None:
     environ = {"LIVE_WS_URL": live, "RENDER_EXTERNAL_URL": own}
+    lines: list[str] = []
     if refused:
         with pytest.raises(LaunchError, match=r"drop-staging-gateway-x1y2\.onrender\.com/v1/live"):
-            render_launch.check_live_ws_url(environ)
+            render_launch.check_live_ws_url(environ, say=lines.append)
     else:
-        render_launch.check_live_ws_url(environ)
+        render_launch.check_live_ws_url(environ, say=lines.append)
+    assert lines == ([] if own else ["LIVE_WS_URL not checked: no RENDER_EXTERNAL_URL (not on Render?)"])
 
 
 class _FakeConn:
@@ -343,6 +345,15 @@ async def test_sync_roles_refuses_a_role_with_powers() -> None:
     conn = _FakeConn(me, {"drop_app": {**_NO_POWERS, "rolcreatedb": True}})
     with pytest.raises(RenderDbError, match="rolcreatedb"):
         await sync_roles(conn, passwords=_PASSWORDS, database="drop")
+
+
+async def test_sync_roles_checks_every_role_before_changing_one() -> None:
+    """A refused deploy leaves the roles as they were (security-privacy re-review NIT 2)."""
+    me = {"rolname": "drop_migrator", "rolsuper": False, "rolcreaterole": True, "owner": "drop_migrator"}
+    conn = _FakeConn(me, {"drop_app": _NO_POWERS, "drop_readonly": {**_NO_POWERS, "rolbypassrls": True}})
+    with pytest.raises(RenderDbError, match="drop_readonly has powers"):
+        await sync_roles(conn, passwords=_PASSWORDS, database="drop")
+    assert conn.executed == []
 
 
 async def test_sync_roles_refuses_an_app_role_inside_another_role() -> None:
@@ -440,7 +451,7 @@ def test_arq_exiting_is_started_again_and_the_engine_runs_on(tmp_path: Path) -> 
         f"run = [sys.executable, '-c', {CHILD!r}, {str(tmp_path)!r}]\n"
         "children = [Child('engine', [*run, 'engine', 'sleep'], {}, True), "
         "Child('arq', [*run, 'arq', 'exit3:engine'], {})]\n"
-        "sys.exit(supervise(children, grace_s=10, poll_s=0.02, backoff_s=(0.05, 0.2)))\n"
+        "sys.exit(supervise(children, grace_s=10, poll_s=0.02, backoff_s=(0.05, 0.2), give_up=1000))\n"
     )
     proc = subprocess.Popen(  # nosec B603
         [sys.executable, "-c", script], cwd=ROOT, stderr=subprocess.PIPE, text=True
@@ -457,6 +468,40 @@ def test_arq_exiting_is_started_again_and_the_engine_runs_on(tmp_path: Path) -> 
     assert (tmp_path / "engine.term").exists()
     assert "arq exited with 3: starting it again in 0.05 s" in err
     assert "arq exited with 3: starting it again in 0.2 s" in err  # the wait doubles, capped
+
+
+def test_a_child_that_keeps_failing_stops_the_instance(tmp_path: Path) -> None:
+    """The re-review's MINOR: new code whose arq can't start fails its deploy (Render keeps the old one)."""
+    lines: list[str] = []
+    children = [_child(tmp_path, "engine", essential=True), _child(tmp_path, "arq", "exit3:engine")]
+    result = supervise(children, grace_s=10, poll_s=0.02, backoff_s=(0.01, 0.02), give_up=3, say=lines.append)
+    assert result == 1
+    assert "stopping: arq exited with 3, 3 times in a row" in lines
+    assert _starts(tmp_path, "arq") == 3 and (tmp_path / "engine.term").exists()
+
+
+def test_a_child_that_ran_long_enough_starts_over(tmp_path: Path) -> None:
+    """A run of `healthy_s` resets the wait and the count: an arq that fails now and then never stops it."""
+    script = (
+        "import sys; from tools.render_launch import supervise, Child\n"
+        f"run = [sys.executable, '-c', {CHILD!r}, {str(tmp_path)!r}]\n"
+        "children = [Child('engine', [*run, 'engine', 'sleep'], {}, True), "
+        "Child('arq', [*run, 'arq', 'exit3:engine'], {})]\n"
+        "sys.exit(supervise(children, grace_s=10, poll_s=0.02, backoff_s=(0.05, 0.2), healthy_s=0, "
+        "give_up=2))\n"
+    )
+    proc = subprocess.Popen(  # nosec B603
+        [sys.executable, "-c", script], cwd=ROOT, stderr=subprocess.PIPE, text=True
+    )
+    try:
+        assert _until(lambda: _starts(tmp_path, "arq") >= 4)
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 0
+    assert "times in a row" not in err and "starting it again in 0.1 s" not in err
 
 
 def test_a_child_that_ignores_sigterm_is_killed(tmp_path: Path) -> None:

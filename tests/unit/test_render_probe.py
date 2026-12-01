@@ -75,3 +75,8 @@ def test_probe_logs_nothing(capsys: pytest.CaptureFixture[str], caplog: pytest.L
     out = capsys.readouterr()
     assert out.out == "" and out.err == ""
     assert caplog.records == []
+
+
+def test_an_expired_probe_tells_nothing() -> None:
+    status, body = _call(build(ALL, lifetime_s=0), headers={"x-forwarded-for": "99.61.165.29, 104.22.17.40"})
+    assert (status, body) == (410, {"detail": "this probe has expired: delete the service"})

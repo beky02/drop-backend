@@ -110,30 +110,6 @@ async def sync_roles(conn: Any, *, passwords: Mapping[str, str], database: str) 
             "the pre-deploy must run as the database's owner (render.yaml's `user: drop_migrator`); "
             "it runs as another role"
         )
-    done: list[str] = []
-    for role in APP_ROLES:
-        check_password(f"the {role} password", passwords[role])
-        row = await conn.fetchrow(_POWERS_OF, role)
-        verifier = literal(scram_verifier(passwords[role]))
-        if row is None:
-            if not (me["rolcreaterole"] or me["rolsuper"]):
-                raise RenderDbError(
-                    f"{me['rolname']} can't create roles (no CREATEROLE): {role} is missing. Stop here and "
-                    "see docs/runbooks/render-staging.md, 'The database user can't create roles'"
-                )
-            await conn.execute(
-                f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS "
-                f"PASSWORD {verifier}"
-            )
-            done.append(f"created {role}")
-        else:
-            extra = [power for power in EXTRA_POWERS if row[power]]
-            if extra:
-                raise RenderDbError(
-                    f"{role} has powers it must not have ({', '.join(extra)}): fix it by hand first"
-                )
-            await conn.execute(f"ALTER ROLE {role} WITH LOGIN PASSWORD {verifier}")
-            done.append(f"set {role}'s password")
     # A role's attributes aren't all its powers: a member of the owner's role would own the tables too, and
     # could rewrite the append-only ones (security-privacy MINOR 2). The owner holding the app roles (PG16's
     # grant to whoever creates a role) is the other way round, and fine.
@@ -141,6 +117,33 @@ async def sync_roles(conn: Any, *, passwords: Mapping[str, str], database: str) 
     if member_of:
         held = ", ".join(sorted(f"{row['member']} in {row['role']}" for row in member_of))
         raise RenderDbError(f"an app role is a member of another role ({held}): revoke it by hand first")
+    # Every check before the first change: a refused deploy leaves the roles as they were
+    rows = {}
+    for role in APP_ROLES:
+        check_password(f"the {role} password", passwords[role])
+        row = rows[role] = await conn.fetchrow(_POWERS_OF, role)
+        if row is None and not (me["rolcreaterole"] or me["rolsuper"]):
+            raise RenderDbError(
+                f"{me['rolname']} can't create roles (no CREATEROLE): {role} is missing. Stop here and "
+                "see docs/runbooks/render-staging.md, 'The database user can't create roles'"
+            )
+        extra = [power for power in EXTRA_POWERS if row is not None and row[power]]
+        if extra:
+            raise RenderDbError(
+                f"{role} has powers it must not have ({', '.join(extra)}): fix it by hand first"
+            )
+    done: list[str] = []
+    for role in APP_ROLES:
+        verifier = literal(scram_verifier(passwords[role]))
+        if rows[role] is None:
+            await conn.execute(
+                f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS "
+                f"PASSWORD {verifier}"
+            )
+            done.append(f"created {role}")
+        else:
+            await conn.execute(f"ALTER ROLE {role} WITH LOGIN PASSWORD {verifier}")
+            done.append(f"set {role}'s password")
     roles = ", ".join(APP_ROLES)
     await conn.execute(f"GRANT CONNECT ON DATABASE {ident(database)} TO {roles}")
     await conn.execute(f"GRANT USAGE ON SCHEMA public TO {roles}")
