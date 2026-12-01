@@ -193,25 +193,26 @@ envVarGroups:
       # OWNER: the gateway's public URL (Render shows it on the gateway's page)
       - key: LIVE_WS_URL
         value: wss://drop-staging-gateway.onrender.com/v1/live
-      # OWNER: drop-frontend's hosted origin (assumed a Render static site named drop-staging-web)
+      # OWNER: drop-frontend's hosted origin, on Vercel (not Render). A PLACEHOLDER until the frontend is
+      # deployed: set the real `<project>.vercel.app` (or its own domain) here, push, redeploy the API and worker.
       - key: WEB_HOST
-        value: drop-staging-web.onrender.com
+        value: drop-staging.vercel.app
       - key: SHARE_HOST
-        value: drop-staging-web.onrender.com
+        value: drop-staging.vercel.app
       - key: SHARE_URL_TEMPLATE
-        value: https://drop-staging-web.onrender.com/d/{code}
+        value: https://drop-staging.vercel.app/d/{code}
       - key: MEDIA_HOST # no publishable photo on staging yet (B23f decides where media lives)
-        value: drop-staging-web.onrender.com
+        value: drop-staging.vercel.app
       - key: CORS_ORIGINS
-        value: https://drop-staging-web.onrender.com
+        value: https://drop-staging.vercel.app
       - key: TERMS_URL_AM
-        value: https://drop-staging-web.onrender.com/legal/terms?lang=am
+        value: https://drop-staging.vercel.app/legal/terms?lang=am
       - key: TERMS_URL_EN
-        value: https://drop-staging-web.onrender.com/legal/terms?lang=en
+        value: https://drop-staging.vercel.app/legal/terms?lang=en
       - key: PRIVACY_URL_AM
-        value: https://drop-staging-web.onrender.com/legal/privacy?lang=am
+        value: https://drop-staging.vercel.app/legal/privacy?lang=am
       - key: PRIVACY_URL_EN
-        value: https://drop-staging-web.onrender.com/legal/privacy?lang=en
+        value: https://drop-staging.vercel.app/legal/privacy?lang=en
       # OWNER: the support line players see, and the number the claims desk calls from (+ and digits)
       - key: SUPPORT_PHONE
         value: "+251900000000"
