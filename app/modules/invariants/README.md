@@ -26,6 +26,7 @@ nightly"). **Task:** B03.
 | `close_time_wrong` | error | B07: a finished drop has `closed_at = deadline_at` (and its award agrees) |
 | `cancel_refund_missing` | error | B07: a CANCELLED drop refunded every BID_DEBIT and REFUNDED every registration (B18a: a token bid, history only, is owed no token back) |
 | `postpone_refund_missing` | error | B07: a POSTPONED drop REFUNDED every registration and has no bids |
+| `moved_drop_gated` | error | B25: a drop an admin postponed (`postponed_from_start_at` set) has its funding gate settled and is never POSTPONED (the owner, 1 Dec 2026: a drop moved by hand is never gated) |
 | `refund_without_cancel` | error | B07: a DROP_CANCEL_REFUND only for a CANCELLED drop, an ENTRY_FEE_REFUND only for a CANCELLED or POSTPONED one (the drop found through the refunded debit) |
 | `restored_token_link` | error | B07: a restored token replaces its owner's FREE_TOKEN bid in a CANCELLED drop (history: B18a restores none) |
 | `admin_adjustment_unapproved` | error | B07: every ADMIN_ADJUSTMENT has its APPROVED two-admin approval for the same user and signed amount (rows from before 0005 or written with its trigger off) |

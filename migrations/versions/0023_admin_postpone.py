@@ -20,8 +20,9 @@ Create Date: 2026-12-01
   moved): millisecond-aligned and always before `start_at` (`drops_postponed_before_start`: a start only moves
   later). **Set once:** `guard_postponed_from()` (trigger `drops_postponed_from_guard`, `BEFORE UPDATE OF
   postponed_from_start_at`, only when it changes) lets it go from NULL to the drop's start of that moment, on a
-  SCHEDULED drop that stays SCHEDULED and moves to a later start, and never changes it again. A trigger of its
-  own, as 0015's `drops_code_frozen`: 0003's `guard_drop_terms` (it runs on every bid's UPDATE) is untouched, and
+  SCHEDULED drop that stays SCHEDULED and moves to a later start, and never changes it again; an INSERT never
+  sets it (`drops_postponed_from_insert_guard`, only when it is given). Triggers of their own, as 0015's
+  `drops_code_frozen`: 0003's `guard_drop_terms` (it runs on every bid's UPDATE) is untouched, and
   no bid statement names the column, so the bid path pays nothing but the CHECKs. `start_at` itself gets no
   trigger (plan D10: tests and the load scenario move a SCHEDULED drop's start back in SQL to make it due).
 - **`notice_fanouts`** is keyed per start for the reminders (plan D4): **`start_at timestamptz`**, the start a
@@ -32,8 +33,11 @@ Create Date: 2026-12-01
   reminder again for its new start. The app's `ON CONFLICT DO NOTHING` names no target, so it uses the new key.
 - **Between drops** (as 0021): `lock_timeout` 2 s, then `drops` in ACCESS EXCLUSIVE mode (the ADD COLUMN needs
   it, and every bid's `FOR UPDATE` would queue behind a waiting lock), then 55006 `object_in_use` while a drop is
-  LIVE or PAUSED or SCHEDULED to start within 5 minutes. **Deploy order:** migrate, then the code (the new code
-  reads `postponed_from_start_at` and `notice_fanouts.start_at`); roll the code back first to undo it.
+  LIVE or PAUSED or SCHEDULED to start within 20 minutes (no 15-minute reminder window falls in the deploy: an old
+  worker's mark has no start and 0023's CHECK refuses it). **Deploy order** (contract-keeper MAJOR 1): migrate,
+  then the worker and the gateways, then the API (the new code reads `postponed_from_start_at` and
+  `notice_fanouts.start_at`; an old gateway would strip `postponed`'s start); no postpone until every process runs
+  the new code. Roll the code back first to undo it.
 - **Downgrade** refuses (55006) while a `DROP_POSTPONE` approval exists (0005's no-delete trigger keeps them) or a
   drop has two reminder fan-outs of one kind (a moved start), and otherwise drops everything above (the first
   starts of moved drops are lost) and puts 0005's kind CHECK, guard and 0011's primary key back.
@@ -63,7 +67,7 @@ _BETWEEN_DROPS = """
     DO $$
     BEGIN
       IF EXISTS (SELECT 1 FROM public.drops WHERE status IN ('LIVE', 'PAUSED')
-                 OR (status = 'SCHEDULED' AND start_at <= clock_timestamp() + interval '5 minutes')) THEN
+                 OR (status = 'SCHEDULED' AND start_at <= clock_timestamp() + interval '20 minutes')) THEN
         RAISE EXCEPTION 'a drop is live, paused or about to start: apply 0023 between drops'
           USING ERRCODE = 'object_in_use';
       END IF;
@@ -129,6 +133,10 @@ POSTPONED_FROM_GUARD = """
     CREATE FUNCTION guard_postponed_from() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
     BEGIN
+      IF TG_OP = 'INSERT' THEN  -- a new drop has no first start to keep (security review NIT 2)
+        RAISE EXCEPTION 'a drop''s first start is set once, by moving a scheduled drop to a later start'
+          USING ERRCODE = 'check_violation';
+      END IF;
       IF OLD.postponed_from_start_at IS NOT NULL OR NEW.postponed_from_start_at IS DISTINCT FROM OLD.start_at
          OR OLD.status <> 'SCHEDULED' OR NEW.status <> 'SCHEDULED' OR NEW.start_at <= OLD.start_at THEN
         RAISE EXCEPTION 'a drop''s first start is set once, by moving a scheduled drop to a later start'
@@ -162,6 +170,8 @@ UPGRADE: tuple[str, ...] = (
     "CREATE TRIGGER drops_postponed_from_guard BEFORE UPDATE OF postponed_from_start_at ON drops "
     "FOR EACH ROW WHEN (NEW.postponed_from_start_at IS DISTINCT FROM OLD.postponed_from_start_at) "
     "EXECUTE FUNCTION guard_postponed_from()",
+    "CREATE TRIGGER drops_postponed_from_insert_guard BEFORE INSERT ON drops "
+    "FOR EACH ROW WHEN (NEW.postponed_from_start_at IS NOT NULL) EXECUTE FUNCTION guard_postponed_from()",
     # ---------------------------------------------------------------- notice_fanouts
     "ALTER TABLE notice_fanouts ADD COLUMN start_at timestamptz "
     "CONSTRAINT notice_fanouts_start_at_ms CHECK (start_at = date_trunc('milliseconds', start_at))",
@@ -195,6 +205,7 @@ DOWNGRADE: tuple[str, ...] = (
     "ALTER TABLE notice_fanouts DROP CONSTRAINT notice_fanouts_once, "
     "DROP CONSTRAINT notice_fanouts_start_only_reminders, DROP COLUMN start_at, "
     "ADD CONSTRAINT notice_fanouts_pkey PRIMARY KEY (drop_id, kind)",
+    "DROP TRIGGER IF EXISTS drops_postponed_from_insert_guard ON drops",
     "DROP TRIGGER IF EXISTS drops_postponed_from_guard ON drops",
     "DROP FUNCTION IF EXISTS guard_postponed_from()",
     "ALTER TABLE drops DROP COLUMN postponed_from_start_at",  # its CHECKs and comment go with it

@@ -151,6 +151,61 @@ async def test_the_first_start_is_set_once_by_a_later_start(app_engine: AsyncEng
     await _refused(app_engine, first, "set once", d=live, f=live_start, s=live_start + timedelta(days=1))
 
 
+async def test_0023_functions_are_hardened(migrator_engine: AsyncEngine) -> None:
+    """As every guard since 0001: owned by `drop_migrator`, a fixed `search_path`, not SECURITY DEFINER, no
+    EXECUTE for the app roles (security review MINOR 3); the first start's triggers fire only when it is given
+    or changed, so no bid statement runs them."""
+    async with migrator_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "SELECT p.proname, p.proconfig, p.prosecdef, pg_get_userbyid(p.proowner), "
+                    "has_function_privilege('drop_app', p.oid, 'EXECUTE'), "
+                    "has_function_privilege('drop_readonly', p.oid, 'EXECUTE') "
+                    "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
+                    "WHERE n.nspname = 'public' "
+                    "AND p.proname IN ('guard_admin_approval_write', 'guard_postponed_from') "
+                    "ORDER BY p.proname"
+                )
+            )
+        ).all()
+        triggers = (
+            await conn.execute(
+                text(
+                    "SELECT tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid = 'drops'::regclass "
+                    "AND tgname LIKE 'drops_postponed_from%' ORDER BY tgname"
+                )
+            )
+        ).all()
+    hardened = (["search_path=pg_catalog, pg_temp"], False, "drop_migrator", False, False)
+    assert [tuple(r) for r in rows] == [
+        ("guard_admin_approval_write", *hardened),
+        ("guard_postponed_from", *hardened),
+    ]
+    (guard, insert) = [
+        str(d) for _, d in sorted(triggers, key=lambda t: t[0] != "drops_postponed_from_guard")
+    ]
+    assert "BEFORE UPDATE OF postponed_from_start_at ON public.drops" in guard
+    assert "(new.postponed_from_start_at IS DISTINCT FROM old.postponed_from_start_at)" in guard
+    assert "BEFORE INSERT ON public.drops" in insert and "(new.postponed_from_start_at IS NOT NULL)" in insert
+
+
+async def test_a_new_drop_has_no_first_start(app_engine: AsyncEngine) -> None:
+    drop, start = await _drop(app_engine)
+    await _refused(
+        app_engine,
+        "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, "
+        "phases, max_duration_s, min_registrations, entry_fee_santim, code, postponed_from_start_at) "
+        "SELECT :id, product_id, 'DRAFT', registration_opens_at, start_at, fee_ladder_santim, phases, "
+        "max_duration_s, min_registrations, entry_fee_santim, drop_code(), start_at - interval '1 hour' "
+        "FROM drops WHERE id = :d",
+        "set once",
+        id=uuid7(),
+        d=drop,
+    )
+    assert start is not None
+
+
 async def test_a_reminder_fan_out_is_once_per_start(app_engine: AsyncEngine) -> None:
     drop, start = await _drop(app_engine)
     mark = "INSERT INTO notice_fanouts (drop_id, kind, start_at) VALUES (:d, :k, :s) ON CONFLICT DO NOTHING"

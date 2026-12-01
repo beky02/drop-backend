@@ -19,16 +19,24 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core.clock import to_ms
 from app.core.hashchain import iso_ms
 from app.modules.auth.interface import load_jwt_keys
 from app.modules.drops.interface import lock_for_lifecycle, move_start
-from app.modules.notifications.interface import fan_out_reminders, reminder_ref, send_due, tick
+from app.modules.notifications.interface import (
+    fan_out_reminders,
+    postpone_notices,
+    reminder_ref,
+    send_due,
+    tick,
+)
 from app.shared.db import create_engine, db_now_ms, tx
+from app.shared.ids import uuid7
 from tests._api import api_settings
 from tests._bidders import make_bidders
 from tests._claims import superuser_sql
 from tests._db import DbUrls
-from tests._drops import insert_drop, insert_product
+from tests._drops import insert_drop, insert_product, move_status
 from tests._keys import KeySet
 from tests._notify import (
     assert_snapshot,
@@ -270,6 +278,80 @@ async def test_postponed_drop_gets_a_reminder_for_its_new_start(
     by_ref = {ref: [params_of(r)["startAt"] for r in starting if r.ref_id == ref] for ref in (drop, new_ref)}
     assert set(by_ref[drop]) == {iso_ms(first)} and set(by_ref[new_ref]) == {iso_ms(later)}
     assert len(by_ref[drop]) == len(by_ref[new_ref]) == 3  # ACTIVE accounts with an ACTIVE registration
+
+
+async def _move(engine: AsyncEngine, drop: uuid.UUID, start: datetime, *, tell: bool = False) -> None:
+    """The admin's postpone as its approval writes it (the drop moved under its lock; `tell`: the notices)."""
+    async with tx(engine) as conn:
+        locked = await lock_for_lifecycle(conn, drop)
+        assert locked is not None
+        now = await db_now_ms(conn)
+        await move_start(conn, drop, start, now)
+        if tell:
+            await postpone_notices(
+                conn,
+                drop,
+                ref_id=uuid7(),
+                start_at=start,
+                previous_start_at=locked.start_at,
+                now=now,
+                push_available=False,
+            )
+
+
+async def test_the_old_starts_reminder_is_not_sent_after_a_postpone(
+    engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet
+) -> None:
+    """B25 (security review MINOR 1): a reminder still PENDING for the start the drop had (an SMS outage, say)
+    is skipped once an admin moved the start: never "starts in 15 min" for a drop that moved."""
+    async with engine.connect() as conn:
+        first = await db_now_ms(conn) + 16 * MIN
+    drop = await _drop(engine, "Galaxy A17", first)
+    await _people(engine, clean_db, telebirr_keys, drop, 50, "en")
+    await fan_out_reminders(engine, config(), now=first - 15 * MIN)
+    assert {r.status for r in await notification_rows(engine, drop_id=drop)} == {"PENDING"}
+    await _move(engine, drop, first + 2 * 60 * MIN)
+    sms, push = sink_sms(), mock_push()
+    await send_due(engine, sms, push, config(), now=first - 14 * MIN)
+    rows = await notification_rows(engine, drop_id=drop)
+    assert {(r.status, r.skip_reason) for r in rows} == {("SKIPPED", "DROP_NOT_SCHEDULED")}
+    assert sink_messages() == [] and not push.sent
+
+
+async def test_a_postpone_sms_for_a_start_moved_again_or_a_cancelled_drop_is_not_sent(
+    engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet
+) -> None:
+    """B25 (security review MINOR 2): an admin's postpone SMS goes only while the drop is still SCHEDULED at
+    the start it names: after a second postpone only the second one goes; after a cancel none (its notice says
+    what came back), never a stale "it isn't refunded"."""
+    async with engine.connect() as conn:
+        first = await db_now_ms(conn) + 3 * 60 * MIN
+    drop = await _drop(engine, "Galaxy A17", first)
+    await _people(engine, clean_db, telebirr_keys, drop, 60, "en")
+    await _move(engine, drop, first + 60 * MIN, tell=True)
+    await _move(engine, drop, first + 2 * 60 * MIN, tell=True)
+    sms, push = sink_sms(), mock_push()
+    async with engine.connect() as conn:
+        now = await db_now_ms(conn)
+    await send_due(engine, sms, push, config(push=False), now=now)
+    rows = await notification_rows(engine, drop_id=drop, kind="POSTPONED")
+    by_start = {(params_of(r)["startAt"], r.status, r.skip_reason) for r in rows}
+    assert by_start == {
+        (to_ms(first + 60 * MIN), "SKIPPED", "DROP_NOT_SCHEDULED"),
+        (to_ms(first + 2 * 60 * MIN), "SENT", None),
+    }
+    assert len(sink_messages()) == 2  # registrants 0 and 1 (2 turned SMS off, 3 suspended, 4 refunded)
+
+    cancelled = await _drop(engine, "LG TV 43", first)
+    await _people(engine, clean_db, telebirr_keys, cancelled, 61, "en")
+    await _move(engine, cancelled, first + 60 * MIN, tell=True)
+    async with tx(engine) as conn:
+        await move_status(conn, cancelled, "CANCELLED")
+    async with engine.connect() as conn:
+        now = await db_now_ms(conn)  # after the rows were queued: they are due
+    await send_due(engine, sms, push, config(push=False), now=now)
+    rows = await notification_rows(engine, drop_id=cancelled, kind="POSTPONED")
+    assert rows and {(r.status, r.skip_reason) for r in rows} == {("SKIPPED", "DROP_NOT_SCHEDULED")}
 
 
 async def test_opt_out_after_fan_out_is_respected(

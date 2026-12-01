@@ -475,7 +475,7 @@ async def _jobs(
     contacts = await notification_contacts(
         conn, {r.user_id for r in rows}, consent_version=config.consent_version
     )
-    drops = await notice_info(conn, {r.drop_id for r in rows if r.kind in REMINDER_KINDS or r.marketing})
+    drops = await notice_info(conn, {r.drop_id for r in rows if _reads_the_drop(r)})
     nudged = sorted({r.user_id for r in rows if is_nudge(str(r.kind))})
     restricted = await restricted_user_ids(conn, nudged, now) if nudged else set()
     jobs: list[_Job] = []
@@ -491,7 +491,9 @@ async def _jobs(
             result.skipped += 1
             continue
         try:
-            text = render(str(r.kind), contact.locale, _params(r), support_phone=config.support_phone)
+            text = render(
+                str(r.kind), contact.locale, _send_params(r, drops), support_phone=config.support_phone
+            )
         except (TypeError, ValueError) as exc:  # one bad row never stalls the rest (concurrency review L2)
             await repo.finish(conn, r.id, token, "FAILED", error=type(exc).__name__)
             result.failed += 1
@@ -561,6 +563,39 @@ async def _record(
                 result.retried += 1
 
 
+def _moves(row: Any) -> bool:
+    """B25: an admin's postpone SMS (`POSTPONED` with the new start), not the funding gate's."""
+    return str(row.kind) == "POSTPONED" and "startAt" in _params(row)
+
+
+def _reads_the_drop(row: Any) -> bool:
+    """The rows whose send checks the drop as it is now: reminders, marketing, an admin's postpone (B25)."""
+    return row.kind in REMINDER_KINDS or bool(row.marketing) or _moves(row)
+
+
+def _send_params(row: Any, drops: Mapping[uuid.UUID, NoticeDrop]) -> dict[str, Any]:
+    """What the text is rendered from: the row's params, except a new-drop alert says the drop's start as it
+    is now (B25: an admin may have moved it while the alert waited out the quiet hours)."""
+    params = _params(row)
+    info = drops.get(row.drop_id)
+    if row.marketing and info is not None:
+        params = {**params, "startAt": to_ms(info.start_at)}
+    return params
+
+
+def _stale(row: Any, info: NoticeDrop) -> bool:
+    """B25: a row written for a start the drop no longer has. A reminder whose reference isn't the current
+    start's (`reminder_ref`: a postpone after the fan-out); an admin's postpone SMS whose new start was moved
+    again (the later postpone sends its own) or whose drop isn't SCHEDULED any more (a cancel's notice says
+    what came back): never a stale "starts in 15 min" or "it isn't refunded"."""
+    if row.kind in REMINDER_KINDS:
+        moved = info.postponed_from_start_at is not None
+        return bool(row.ref_id != reminder_ref(row.drop_id, info.start_at, moved=moved))
+    if _moves(row):
+        return info.status != "SCHEDULED" or _params(row).get("startAt") != to_ms(info.start_at)
+    return False
+
+
 def _skip_reason(
     row: Any,
     contact: NotifyContact | None,
@@ -573,7 +608,11 @@ def _skip_reason(
         return "USER_INACTIVE"
     if row.kind in REMINDER_KINDS or row.marketing:
         info = drops.get(row.drop_id)
-        if info is None or info.status != "SCHEDULED" or info.start_at <= now:
+        if info is None or info.status != "SCHEDULED" or info.start_at <= now or _stale(row, info):
+            return "DROP_NOT_SCHEDULED"
+    elif _moves(row):
+        info = drops.get(row.drop_id)
+        if info is None or _stale(row, info):
             return "DROP_NOT_SCHEDULED"
     if is_nudge(str(row.kind)) and row.user_id in restricted:
         return "OPTED_OUT"  # B22c: a break or an exclusion, also one taken after the row was queued

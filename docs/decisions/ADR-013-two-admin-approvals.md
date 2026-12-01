@@ -95,7 +95,10 @@ as pause, resume and cancel do. Contract 0.13.0 holds it (`POST /admin/drops/{dr
   the drop's creator included. D29 stays cancel's.
 - **0023:** `admin_approvals.kind` takes `DROP_POSTPONE`; `start_at` (millisecond-aligned) is set exactly for it
   (`admin_approvals_start_only_postpone`) and joins the guard's unchanged columns (`guard_admin_approval_write()`
-  replaced, otherwise 0005's word for word), so the approver's start is bound in the database.
+  replaced, otherwise 0005's word for word), so the approval row's start is bound in the database. The drop's
+  move itself is tied to that approval in code (under the drop and approval locks, the route passes the stored
+  start): no trigger links `drops.start_at` to an APPROVED `DROP_POSTPONE` (plan D10: tests move starts in SQL),
+  the same limit as a compromised app role's above.
 - **The route** (`admin/router.py`, registered before `/{action}`): `lock_key_nowait` first on the request and
   the approval; the request is checked unlocked on the DB clock (SCHEDULED, start not come, the new start later
   and meeting admin create's schedule rules) and stored PENDING with its start; the approval locks the drop,

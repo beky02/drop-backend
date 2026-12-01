@@ -248,7 +248,8 @@ async def _approve_postpone(
         approval = check_approval(
             locked, command="postpone", drop_id=drop_id, approver=admin.admin_id, now=now
         )
-        if approval.start_at is None or to_ms(approval.start_at) != to_ms(start_at):
+        requested = approval.start_at  # 0023 keeps it unchanged: the start this approval applies
+        if requested is None or to_ms(requested) != to_ms(start_at):
             detail = "approve the start that was requested: send the request's startAt"
             raise ProblemError(
                 ErrorCode.VALIDATION,
@@ -258,12 +259,12 @@ async def _approve_postpone(
             )
         await mark_approved(conn, approval, approver=admin.admin_id, note=body.reason, now=now)
         ctx = CommandContext(approval.id, approval.requested_by, admin.admin_id, approval.reason, body.reason)
-        result = await postpone(conn, drop, now, start_at)
+        result = await postpone(conn, drop, now, requested)
         told = await postpone_notices(
             conn,
             drop_id,
             ref_id=approval.id,
-            start_at=start_at,
+            start_at=requested,
             previous_start_at=drop.start_at,
             now=now,
             push_available=push,

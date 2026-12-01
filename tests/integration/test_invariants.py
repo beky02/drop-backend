@@ -376,6 +376,7 @@ def test_every_sql_check_has_a_detection_test() -> None:
         "close_time_wrong",
         "cancel_refund_missing",
         "postpone_refund_missing",
+        "moved_drop_gated",  # B25
         "refund_without_cancel",
         "restored_token_link",
         "admin_adjustment_unapproved",
@@ -634,6 +635,23 @@ async def test_detects_postpone_without_refunds(
         {"d": seeded.drops["scheduled"]},
     )
     assert set(await _kinds(readonly_engine)) == {"postpone_refund_missing"}
+
+
+async def test_detects_a_moved_drop_that_was_gated(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """B25: an admin's postpone settles the funding gate; a moved drop with no settled gate (or POSTPONED by it)
+    is reported."""
+    await _tamper(
+        migrator_engine,
+        "drops",
+        "UPDATE drops SET start_at = start_at + interval '1 day', postponed_from_start_at = start_at, "
+        "funding_checked_at = NULL WHERE id = :d",
+        {"d": seeded.drops["scheduled"]},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"moved_drop_gated"}
+    assert found["moved_drop_gated"].sample_ids == (str(seeded.drops["scheduled"]),)
 
 
 async def test_detects_cancel_refund_of_a_running_drop(

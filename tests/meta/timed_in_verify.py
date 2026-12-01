@@ -357,6 +357,9 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_admin_auth.py::test_no_or_bad_admin_token_401": Timed(
         "data", "bad tokens built around `now` (the expired one 1,000 s in the past): each is refused"
     ),
+    "tests/integration/test_admin_postpone_api.py::test_a_moved_drop_starts_without_the_funding_gate": Timed(
+        "data", "B25: puts a moved drop's first start 2 s and its start 1 s in the past, so the start is due"
+    ),
     "tests/integration/test_admin_postpone_api.py::test_approval_rules": Timed(
         "data", "B25: puts a postpone request's expiry 1 s in the past (as `_expire`)"
     ),

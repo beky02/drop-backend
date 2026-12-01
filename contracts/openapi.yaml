@@ -1001,7 +1001,7 @@ paths:
         PAUSED drops, LIVE and PAUSED first, then the soonest start (a postponed drop by its new start), then
         `dropId`, all ascending; a LIVE drop past its `deadlineAt` stays here until its result. `finished`: the
         rest, newest end first, then `dropId`, both descending: a drop the clock ended by its close time, a
-        cancelled one by the time it was cancelled, an old POSTPONED one by the funding check. Pages of 20; pass `nextCursor` back as `cursor` with
+        cancelled one by the time it was cancelled, one the funding gate made POSTPONED (until B25a) by the funding check. Pages of 20; pass `nextCursor` back as `cursor` with
         the same `tab`. A drop that starts or ends between two pages may be missed or shown twice: reload the tab
         from the first page when you need it exact. Needs a session, not the current consent (a read).
       parameters:
@@ -2446,8 +2446,8 @@ paths:
         has no admin route yet: its `category` and image sizes are set there. `GET /config` `defaultDrop` holds
         the default terms to start from. Resets go down to 10 s (B26a). **V2:** phases carry a `kind` and there is
         no maximum length (B26c: `maxDurationS` is refused; the clock ignores it since B26a); there is no funding
-        gate (B25c, with V14 after B25a: `minRegistrations` is refused). Until then both stay required, as
-        `AdminDropCreate` says.
+        gate (B25a) and admin create refuses `minRegistrations` (B25c, with V14). Until then both stay required,
+        as `AdminDropCreate` says.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -2619,17 +2619,21 @@ paths:
         SCHEDULED drop only, before its `startAt` (else 409 INVALID_STATE, also when the start time has passed and
         the engine hasn't started it yet), to any later `startAt`: **no cap** on how far ahead or how often (the owner,
         1 Dec 2026). Admin create's schedule rules apply to the new start (→ 422 VALIDATION, `errors[].type`
-        `guardrail.start_not_later` when it isn't later than the current start, `guardrail.start_not_in_future`,
+        `guardrail.start_not_later` when it isn't later than the current start, also one in the past;
         `guardrail.start_too_soon` when it is less than 30 minutes away); the approval checks them again on the
         database clock (the request's start can have come too close by then: 422, and the request stays PENDING).
+        Approving with another `startAt` than the request's → 422 VALIDATION, `errors[].type` `approval.start_at`
+        at `body.startAt`. A request alone holds nothing back: until B25a the funding gate still runs 30 minutes
+        before the start of a drop nobody postponed yet, so approve before then for a drop that may not fund.
         Times are kept to the millisecond. The drop stays SCHEDULED with the new `startAt`; `postponedFromStartAt`
         keeps the first start (set by the first postpone, never changed). Every registration and entry fee carries
         over: **nothing is refunded**, no money moves, and joining stays open (also once it is live, until 0:00). A
         drop an admin postponed is never stopped by the funding gate (B25a removes the gate for every drop). Every
         ACTIVE registrant gets DROP_POSTPONED in the inbox (`params.startAt` the new start, `previousStartAt` the one
         it replaced) and an SMS by their settings (`smsReminders`; push by `remindersEnabled` once there is push),
-        written in the approval's transaction; the 15-minute reminder goes again for the new start (DROP_STARTING
-        included). The live socket sends `postponed` with the new start. The hash chain's genesis uses the start the
+        written in the approval's transaction; the SMS isn't sent if, before it goes, the drop is postponed again
+        (the later one's goes) or cancelled; the 15-minute reminder goes again for the new start (DROP_STARTING
+        included), and a reminder still unsent for the old start is dropped. The live socket sends `postponed` with the new start. The hash chain's genesis uses the start the
         drop actually starts at. `reason` goes into the hash-chained audit log (the same rules as the lifecycle
         commands' reason: no personal data, 422); neither admin's reason is shown to users (the postpone message
         says the new date). A retry with the same Idempotency-Key returns the stored response.
@@ -2644,12 +2648,19 @@ paths:
               required: [startAt, reason]
               additionalProperties: false
               properties:
-                startAt: { type: string, format: date-time, description: "The new start, later than the current one" }
+                startAt:
+                  type: string
+                  format: date-time
+                  description: >-
+                    The new start: later than the current one and at least 30 minutes away, kept to the millisecond
+                    (2000–2099 UTC, as every date-time). The approver sends the request's start
                 reason: { type: string, minLength: 5, maxLength: 500 }
                 approvalId:
                   type: string
                   format: uuid
-                  description: Another admin's pending postpone request for this drop, to approve and apply it
+                  description: >-
+                    Another admin's pending postpone request for this drop, to approve and apply it. A UUID (else
+                    422)
       responses:
         "202":
           description: Requested, waiting for a second admin. A retry with the same Idempotency-Key returns this stored response.
@@ -2683,7 +2694,7 @@ paths:
         "422":
           description: >-
             VALIDATION (a `startAt` that isn't later than the current one or breaks a schedule rule, also at the
-            approval; another `startAt` than the request's; a reason that is too short or holds personal data; an
+            approval; another `startAt` than the request's, `approval.start_at`; a reason that is too short or holds personal data; an
             `approvalId` that is malformed, unknown, or for another drop or command; or the Idempotency-Key rules)
           content:
             application/problem+json:
@@ -3449,7 +3460,8 @@ components:
         smsReminders:
           type: boolean
           description: >-
-            SMS notices: the drop-start reminder (one, 15 minutes before a drop you joined), and the result and
+            SMS notices: the drop-start reminder (one per start, 15 minutes before a drop you joined; a postponed drop
+            gets another for its new start), and the result and
             cancel notices that aren't about money or a win (a drop you lost; a drop that ended without a winner; a
             drop postponed or cancelled with nothing to refund), and an admin's postpone of a drop you joined (its new
             date; the entry carries over, B25). Money and win notices go by SMS whatever it says;
@@ -4715,7 +4727,7 @@ components:
               type: string
               format: date-time
               description: "DROP_STARTING: the drop's start; DROP_POSTPONED: the new start"
-            previousStartAt: { type: string, format: date-time }
+            previousStartAt: { type: string, format: date-time, description: "DROP_POSTPONED: the start it replaced" }
             nextFeeSantim: { type: [integer, "null"], description: "OUTBID: your next bid's fee when it was written; null with no bids left" }
             status: { type: string, description: "CLAIM_UPDATE: the claim's `Claim.status`" }
 

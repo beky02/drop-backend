@@ -535,7 +535,9 @@ async def apply_command(
         return await _pause(conn, drop, at, ctx)
     if command == "resume":
         return await _resume(conn, drop, now, ctx)
-    return await _cancel(conn, drop, at, ctx)
+    if command == "cancel":
+        return await _cancel(conn, drop, at, ctx)
+    raise ValueError(f"not a pause, resume or cancel: {command!r}")  # pragma: no cover - command_check raised
 
 
 def _ctx_data(ctx: CommandContext) -> dict[str, Any]:

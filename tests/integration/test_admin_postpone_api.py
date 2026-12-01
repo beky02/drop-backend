@@ -24,9 +24,10 @@ from app.core.clock import to_ms
 from app.core.hashchain import h0, iso_ms
 from app.core.notices import render
 from app.modules.drops.interface import lock_for_lifecycle
-from app.modules.lifecycle.interface import check_funding, start_drop
+from app.modules.invariants.interface import check_all
+from app.modules.lifecycle.interface import check_funding, run_action, start_drop
 from app.modules.lifecycle.service import _genesis
-from app.shared.db import create_engine, tx
+from app.shared.db import create_engine, snapshot, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, snapshot_counts
 from tests._db import ADMIN_A, ADMIN_B, DbUrls, set_test_flags
@@ -205,10 +206,8 @@ async def test_approval_rules(rig: ApiRig, clean_db: DbUrls) -> None:
     other = await rig.postpone(
         drop, new_start + timedelta(seconds=1), approval_id=mine["approvalId"], sub=ADMIN_B
     )
-    assert _problem(other, 422, "VALIDATION")["errors"][0]["loc"] == [
-        "body",
-        "startAt",
-    ]  # never another start
+    (error,) = _problem(other, 422, "VALIDATION")["errors"]  # never another start
+    assert (error["loc"], error["type"]) == (["body", "startAt"], "approval.start_at")
     assert (await _approval(rig.engine, mine["approvalId"])).status == "PENDING"  # rolled back, still open
 
     theirs = (
@@ -478,6 +477,37 @@ async def test_engine_after_postpone(rig: ApiRig) -> None:
     expected = h0(str(drop), iso_ms(start + DAY), locked.ladder, locked.phases)
     assert genesis.hex() == expected
     assert expected != h0(str(drop), iso_ms(start), locked.ladder, locked.phases)
+
+
+async def test_a_moved_drop_starts_without_the_funding_gate(rig: ApiRig, clean_db: DbUrls) -> None:
+    """Ledger-money review MINOR 2: a moved drop under `minRegistrations` (2; one player here) reaches its new
+    start and the engine starts it: no gate, no `ENTRY_FEE_REFUND`, the registration still ACTIVE, the
+    invariants clean (`moved_drop_gated` among them). Its starts are set back in SQL as the migrator (0023's
+    first-start guard off for that statement) so the start is due now; the CHECK holds (first < start)."""
+    drop, start, (player,) = await _scheduled(rig, 1)
+    await rig.two_admin_postpone(drop, start + DAY)
+    migrator = create_engine(clean_db.migrator, pool_size=1, max_overflow=0)
+    async with migrator.begin() as conn:
+        await conn.execute(text("ALTER TABLE drops DISABLE TRIGGER drops_postponed_from_guard"))
+        await conn.execute(
+            text(
+                "UPDATE drops SET postponed_from_start_at = date_trunc('milliseconds', clock_timestamp()) "
+                "- interval '2 seconds', start_at = date_trunc('milliseconds', clock_timestamp()) "
+                "- interval '1 second' WHERE id = :d"
+            ),
+            {"d": drop},
+        )
+        await conn.execute(text("ALTER TABLE drops ENABLE TRIGGER drops_postponed_from_guard"))
+    await migrator.dispose()
+    started = await run_action(rig.engine, "start", drop)
+    assert (started.result, started.detail) == ("DONE", "STARTED")
+    assert (await _row(rig.engine, drop)).status == "LIVE"
+    regs = await _rows(rig.engine, "SELECT user_id, status FROM registrations WHERE drop_id = :d", d=drop)
+    assert [tuple(r) for r in regs] == [(player.user_id, "ACTIVE")]
+    refunds = await _rows(rig.engine, "SELECT count(*) FROM ledger_entries WHERE type = 'ENTRY_FEE_REFUND'")
+    assert refunds[0][0] == 0
+    async with snapshot(rig.engine) as conn:
+        assert await check_all(conn) == []
 
 
 async def test_views_carry_the_first_start(rig: ApiRig, contract: dict[str, Any]) -> None:
