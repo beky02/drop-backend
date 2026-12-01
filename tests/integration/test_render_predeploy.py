@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import uuid
 from collections.abc import Iterator
 from datetime import timedelta
 from typing import Any
@@ -318,3 +319,39 @@ def test_a_migrations_own_refusal_says_deploy_between_drops(
         assert _val(migrator, "SELECT version_num FROM alembic_version") == "0022_delivery_photo"
     finally:
         _val(migrator, "UPDATE alembic_version SET version_num = $1", HEAD)
+
+
+def test_a_staging_product_makes_a_valid_drop(render_like: dict[str, str], migrated: dict[str, Any]) -> None:
+    """`tools/staging_drops.py`: its product passes the database's CHECKs, and a drop made from it with its
+    body passes the drops service's own draft checks (the product exists and has an image)."""
+    from app.modules.admin.schemas import AdminDropCreateIn
+    from app.modules.drops import service as drops
+    from app.shared.db import db_now_ms
+    from tools.staging_drops import add_product, drop_body, product_row
+
+    row = product_row(
+        name="Galaxy A17", cost_etb=33_000, image="https://cdn.example/a17.webp", category="PHONE",
+        condition="NEW", product_id=uuid.uuid4(),
+    )  # fmt: skip
+    migrator = migrator_dsn(render_like)
+
+    async def run() -> Any:
+        conn = await asyncpg.connect(migrator)
+        try:
+            await add_product(conn, row)
+        finally:
+            await conn.close()
+        engine = create_async_engine(sqlalchemy_url(migrator))
+        try:
+            async with engine.begin() as sa:
+                now = await db_now_ms(sa)  # the database's clock, as the API's create uses
+                spec = AdminDropCreateIn.model_validate(
+                    drop_body(row["id"], start_in_min=40, min_registrations=2, now=now)
+                ).spec()
+                return await drops.create_draft(sa, spec, now)
+        finally:
+            await engine.dispose()
+
+    view = asyncio.run(run())
+    assert view.status == "DRAFT" and tuple(view.product.images) == ("https://cdn.example/a17.webp",)
+    assert _val(migrator, "SELECT cost_santim FROM products WHERE id = $1", row["id"]) == 3_300_000

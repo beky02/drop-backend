@@ -269,9 +269,25 @@ Replace the hosts with your services' URLs.
 - [ ] **The live room.** In the app, open a drop. It gets a ticket from `POST /v1/live/ticket` and connects to
       `wss://<gateway>/v1/live`. Wake the gateway first if it slept: open its `/healthz`.
 - [ ] **A demo drop from start to close.**
-  1. Create a drop that starts in about 10 minutes, through the admin API: `POST /v1/admin/drops` on
-     `127.0.0.1:8002`, with an `ADMIN` token and an `Idempotency-Key` header. The body is in
-     `contracts/openapi.yaml` under `/admin/drops`.
+  1. Add a product and a drop, in the worker's **Shell** (`tools/staging_drops.py`). The catalogue has no admin
+     route yet, so the product goes in as the database's owner. The drop goes through the admin API, with the
+     default terms, and is published. The start must be at least 35 minutes away (the server wants 30).
+     ```bash
+     python -m tools.staging_drops product --name "Galaxy A17" --cost-etb 33000 --image https://<an image URL>
+     ```
+     It prints the product's id. On the laptop, make a token (`make -s staging-admin-token ROLE=OPS`), then in the
+     Shell read it without echoing it (paste, then Enter):
+     ```bash
+     read -rs TOKEN && export TOKEN
+     ```
+     ```bash
+     python -m tools.staging_drops drop --product <the id> --start-in 40
+     ```
+     ```bash
+     python -m tools.staging_drops list
+     ```
+     Until B25a, a drop needs `--min-registrations` players (2 by default) 30 minutes before its start, or it is
+     postponed.
   2. Switch paid bidding on for demo money, in the worker's **Shell**:
      ```bash
      python -m tools.render_launch flag on PAID_BIDDING_ENABLED --note "team test 1"
