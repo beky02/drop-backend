@@ -58,10 +58,10 @@ You need:
 - **The team's phone numbers** (`OTP_ALLOWED_NUMBERS`): only these get login codes. Write them comma-separated,
   in any usual form (`0911…`, `+251911…`). Adding someone later means editing it on both the API and the worker
   (**Environment**), then redeploying both.
-- **drop-frontend's hosted address.** The mini-app is deployed on Vercel, not Render. `render.yaml` holds a
-  placeholder, `drop-staging.vercel.app`, until the frontend is deployed. Then put its real address
-  (`<project>.vercel.app`) in place of every `drop-staging.vercel.app`, push, and redeploy the API and the worker.
-  Until then the mini-app's browser calls are refused (CORS), and links in SMS point to the placeholder.
+- **drop-frontend's hosted address.** The mini-app is deployed on Vercel, not Render, at its production address
+  `drop-frontend-gamma.vercel.app` (`render.yaml`). Use the production address, never a per-deploy preview URL
+  (it changes every deploy), and keep it at most 30 characters (the code SMS). To change it, replace it everywhere
+  in `render.yaml`, push, and redeploy the API, the gateway and the worker.
 - **An SSH key on your laptop** (`~/.ssh/id_ed25519.pub`; `ssh-keygen -t ed25519` makes one).
 
 ## First deploy
@@ -73,7 +73,7 @@ starts: staging refuses `localhost`, private addresses and `http`.
 
 | Setting | What to put | Where it comes from |
 |---|---|---|
-| `WEB_HOST` | drop-frontend's host, no scheme (`drop-staging.vercel.app`) | drop-frontend's PM. At most the length the code SMS allows (the API says so at start). |
+| `WEB_HOST` | drop-frontend's host, no scheme (`drop-frontend-gamma.vercel.app`) | drop-frontend's PM. At most the length the code SMS allows (the API says so at start). |
 | `SHARE_HOST`, `SHARE_URL_TEMPLATE` | the same host, and `https://<SHARE_HOST>/d/{code}` | Staging has no share server; see "What is different from production" |
 | `MEDIA_HOST` | the same host (a placeholder) | No delivery photo is published on staging. B23f decides where media lives. |
 | `CORS_ORIGINS` | `https://<WEB_HOST>` | Only that origin's browser pages may call the API |
