@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import text
 
 from app.core.drop_codes import PATTERN
+from app.core.schedule import default_kinds
 from app.shared.db import snapshot, tx
 from tests._api import ApiRig
 from tools.admin_token import DEV_ADMIN_ID
@@ -184,7 +185,11 @@ async def test_create_reset_minimum_is_10_s(api: ApiRig) -> None:
     phases = [{"fromS": 0, "resetS": 300}, {"fromS": 2700, "resetS": 30}, {"fromS": 3600, "resetS": 10}]
     ten = await _create(api, await api.drop_body(phases=phases))
     assert ten.status_code == 201, ten.text
-    assert ten.json()["phases"] == phases
+    # B26b (0.13.28): served with each phase's kind, by the rule for phases stored without one (admin create
+    # takes none until B26c): three → WARMUP, HEATING, FINAL. B25 fixed this test (it compared without kinds)
+    kinds = default_kinds(len(phases))
+    assert kinds is not None
+    assert ten.json()["phases"] == [{**p, "kind": k} for p, k in zip(phases, kinds, strict=True)]
 
 
 async def test_create_schedule_rules_422(api: ApiRig) -> None:
