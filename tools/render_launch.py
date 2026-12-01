@@ -171,6 +171,37 @@ def compose_env(environ: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
+# The key files the API and the worker's processes open at start (Render secret files, `drop-staging-keys`)
+KEY_PATHS: Final = (
+    "JWT_PRIVATE_KEY_PATH",
+    "JWT_PUBLIC_KEY_PATH",
+    "ADMIN_JWT_PUBLIC_KEY_PATH",
+    "TELEBIRR_PRIVATE_KEY_PATH",
+    "TELEBIRR_PUBLIC_KEY_PATH",
+)
+
+
+def check_key_files(environ: Mapping[str, str]) -> None:
+    """Each key file is there and readable, or one clear message (the first deploy runs before the owner has
+    uploaded them). Names only, never contents."""
+    missing, unreadable = [], []
+    for name in KEY_PATHS:
+        path = environ.get(name, "")
+        if not path or not os.path.isfile(path):
+            missing.append(os.path.basename(path) or name)
+        elif not os.access(path, os.R_OK):
+            unreadable.append(os.path.basename(path))
+    if missing:
+        raise LaunchError(
+            f"secret files missing: {', '.join(missing)}. Upload them to the drop-staging-keys group, then "
+            "deploy again (docs/runbooks/render-staging.md, first deploy)"
+        )
+    if unreadable:
+        raise LaunchError(
+            f"secret files this user can't read: {', '.join(unreadable)} (the image's group 1000, plan D7)"
+        )
+
+
 def render_port(environ: Mapping[str, str]) -> str:
     port = environ.get("PORT") or DEFAULT_PORT
     if not port.isdigit() or not 0 < int(port) < 65536:
@@ -429,12 +460,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             env = compose_env(environ)
             port = render_port(environ)
             if args.what == "api":
+                check_key_files(environ)
                 wait_for_schema(app_dsn(environ))
                 _exec(api_command(port), env)
             else:
                 wait_for_schema(readonly_dsn(environ))
                 _exec(gateway_command(port), env)
         elif args.what == "worker":
+            check_key_files(environ)
             return supervise(worker_children(environ))
         elif args.what == "predeploy":
             predeploy(environ)

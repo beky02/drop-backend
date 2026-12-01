@@ -14,6 +14,7 @@ the steps here are the ones the system was seen to recover with.
 | [restore-backup.md](restore-backup.md) | Data must come back from a backup; the quarterly restore drill |
 | [db-clock-step.md](db-clock-step.md) | The database host's clock jumped |
 | [paid-flags.md](paid-flags.md) | A paid flag goes on (or off) in production; the safer-play guard refuses paid play (B20d) |
+| [render-staging.md](render-staging.md) | The Render staging (B28): first deploy, smoke checklist, later deploys, free → paid, secrets |
 
 Not here yet:
 - **Payment mismatch** (one entry per `finance_cases` kind): with the telebirr phase (B12 plan D1), once B09f

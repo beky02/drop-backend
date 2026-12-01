@@ -28,9 +28,11 @@ from tools.render_db import (
     sync_roles,
 )
 from tools.render_launch import (
+    KEY_PATHS,
     Child,
     LaunchError,
     api_command,
+    check_key_files,
     compose_env,
     db_parts,
     gateway_command,
@@ -141,6 +143,20 @@ def test_refuses_outside_staging(monkeypatch: pytest.MonkeyPatch, capsys: pytest
     assert "staging only" in capsys.readouterr().err
     with pytest.raises(LaunchError):
         render_launch.require_staging({"DROP_ENV": "production"})
+
+
+def test_key_files_are_checked_by_name(tmp_path: Path) -> None:
+    files = {name: tmp_path / f"{name.lower()}.pem" for name in KEY_PATHS}
+    environ = {name: str(path) for name, path in files.items()}
+    with pytest.raises(LaunchError, match="secret files missing") as caught:
+        check_key_files(environ)
+    assert all(path.name in str(caught.value) for path in files.values())
+    assert "drop-staging-keys" in str(caught.value)
+    for path in files.values():
+        path.write_text("-----BEGIN PUBLIC KEY-----")
+    check_key_files(environ)
+    with pytest.raises(LaunchError, match="TELEBIRR_PUBLIC_KEY_PATH"):
+        check_key_files({k: v for k, v in environ.items() if k != "TELEBIRR_PUBLIC_KEY_PATH"})
 
 
 def test_db_parts_default_port() -> None:
