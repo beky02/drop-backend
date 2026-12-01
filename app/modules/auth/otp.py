@@ -119,6 +119,16 @@ async def request_code(
     engine: AsyncEngine, settings: Settings, sms: SmsPort, *, msisdn: str, locale: str, network: str
 ) -> CodeTimes:
     """`msisdn` normalised (E.164); `network` the client's IPv4 address or IPv6 /64 (`client_ip`)."""
+    allowed = settings.otp_allowed_msisdns
+    if allowed is not None and msisdn not in allowed:
+        # B28 (a hosted staging: team numbers only): the contract's same answer, nothing sent or stored
+        async with engine.connect() as conn:
+            now = await db_now_ms(conn)
+        log.info("auth.otp_request", outcome="NOT_LISTED")
+        return CodeTimes(
+            now + timedelta(seconds=settings.otp_code_ttl_s),
+            now + timedelta(seconds=settings.otp_resend_after_s),
+        )
     h = hasher(settings)
     phone_hash, net_hash = h.phone(msisdn), h.network(network)
     async with tx(engine) as conn:

@@ -1,0 +1,414 @@
+# DROP staging on Render (B28)
+
+This runbook takes the backend from this repo to a running Render staging. It covers:
+- the first deploy, step by step, with the steps only the owner takes marked **Owner**;
+- the smoke checklist;
+- every later deploy, backups and rolling back;
+- the move from the free plan to paid plans, with the day-30 database deadline;
+- what differs from production.
+
+The Blueprint is [`render.yaml`](../../render.yaml); the plan behind it is [`docs/tasks/B28/plan.md`](../tasks/B28/plan.md).
+
+> **Data law: team testing and the demo only.** Render's Frankfurt region is outside Ethiopia (Proc.
+> 1321/2024). Use team phone numbers and demo money only. Staging enforces the first: it sends login codes only
+> to the numbers in `OTP_ALLOWED_NUMBERS` (any other number gets the usual answer, and no SMS and no record), and
+> refuses to start without that list. Never invite real users, never load production data, and never switch
+> `TOPUP_ENABLED` on here. Production moves to an in-country host (TDD §1.4). When the testing
+> or the demo is over, delete the staging database (Render keeps no copy of a deleted database).
+
+## What runs where
+
+| Render resource | What it runs | Plan today | Paid plan, and when |
+|---|---|---|---|
+| `drop-staging-api` (web) | the mini-app's API (`API_SURFACE=public`: every `/v1/admin/*` path is 404) | free | `0.5c-512mb`, $7/month, before a demo (free sleeps after 15 min idle, then takes about a minute to wake) |
+| `drop-staging-gateway` (web) | the live room, `wss://<gateway>/v1/live` | free | `0.5c-512mb`, $7/month, before a demo (sleeping closes every live socket) |
+| `drop-staging-worker` (background worker) | the drop engine, the arq worker (notices, crons), and the admin API on `127.0.0.1:8002` | `0.5c-512mb`, **$7/month** | already paid: workers have no free plan |
+| `drop-staging-db` (Postgres 16) | the database | free (1 GB, **expires 30 days after creation**) | `0.1c-256mb`, $6/month + $0.30/GB, **before day 30** |
+| `drop-staging-kv` (Key Value) | Redis: rate limits, live tickets, the outbox's pub/sub, the arq queue | free (25 MB, no persistence) | `256mb`, $10/month, before a demo |
+
+What it costs: $7 a month from the first deploy, $13 a month once the database is paid, and $37 a month with
+everything on paid plans for a demo. All of it is in Frankfurt (Render's nearest region to Addis Ababa).
+
+How the pieces fit:
+- **Migrations run in the worker's pre-deploy** (`python -m tools.render_launch predeploy`). It runs as the
+  database's own user, `drop_migrator`. It checks the database is staging's, refuses to migrate while a drop
+  runs or starts within 20 minutes, then creates the app roles `drop_app` and `drop_readonly` (or sets their
+  passwords again) and runs `alembic upgrade head`.
+- **The worker's processes:** if the engine stops, the worker stops and Render restarts it. If arq or the admin
+  API stops (a Key Value restart ends arq), only that process starts again, after a wait of up to 30 s; the
+  engine keeps closing drops on time.
+- **The API and the gateway wait for it.** They start only once the database is at their code's migration, and
+  wait up to 5 minutes. So deploy the worker first.
+- **The admin API is on no public URL.** It listens on the worker's loopback only. You reach it through your
+  Render account: SSH or the dashboard Shell.
+- **Admin tokens are signed on your laptop**, with a staging key that never goes to Render.
+
+## Before you start (Owner)
+
+You need:
+- **A Render account with two-factor authentication on** (Account settings → Security). The admin API is reached
+  through this account, so its 2FA protects it.
+- **A card on the account**, for the worker ($7/month).
+- **A private Git repository** holding this code (GitHub, GitLab or Bitbucket; step 2). The code has never left
+  the laptop: pushing it is your decision. Claude never pushes.
+- **Your AfroMessage token**, and the two hourly SMS budgets you choose:
+  - `SMS_HOURLY_BUDGET_LOGIN`: the most login codes sent in an hour, all numbers together;
+  - `SMS_HOURLY_BUDGET_NOTICES`: the most notices (win, reminder) an hour.
+  Pick numbers your AfroMessage balance can carry. A budget that is used up answers 503 until the hour turns.
+- **The team's phone numbers** (`OTP_ALLOWED_NUMBERS`): only these get login codes. Write them comma-separated,
+  in any usual form (`0911…`, `+251911…`). Adding someone later means editing it on both the API and the worker
+  (**Environment**), then redeploying both.
+- **drop-frontend's hosted address.** The Blueprint assumes it is a Render static site named
+  `drop-staging-web` (`https://drop-staging-web.onrender.com`). Ask drop-frontend's PM where it will be.
+- **An SSH key on your laptop** (`~/.ssh/id_ed25519.pub`; `ssh-keygen -t ed25519` makes one).
+
+## First deploy
+
+### 1. Check the deployment's own values in `render.yaml`
+
+The `drop-staging` group's lines marked `OWNER` are this deployment's values. Each is checked when a process
+starts: staging refuses `localhost`, private addresses and `http`.
+
+| Setting | What to put | Where it comes from |
+|---|---|---|
+| `WEB_HOST` | drop-frontend's host, no scheme (`drop-staging-web.onrender.com`) | drop-frontend's PM. At most the length the code SMS allows (the API says so at start). |
+| `SHARE_HOST`, `SHARE_URL_TEMPLATE` | the same host, and `https://<SHARE_HOST>/d/{code}` | Staging has no share server; see "What is different from production" |
+| `MEDIA_HOST` | the same host (a placeholder) | No delivery photo is published on staging. B23f decides where media lives. |
+| `CORS_ORIGINS` | `https://<WEB_HOST>` | Only that origin's browser pages may call the API |
+| `TERMS_URL_*`, `PRIVACY_URL_*` | drop-frontend's legal pages, https | drop-frontend |
+| `SUPPORT_PHONE`, `SUPPORT_CALLS_FROM` | the support line players see, and the number the claims desk calls from (`+` and digits) | **You.** The file holds a placeholder (`+251900000000`); replace it. |
+| `LIVE_WS_URL` | `wss://<the gateway's host>/v1/live` | Render's URL for `drop-staging-gateway`. Check it after step 4. |
+
+Everything else in the group is set for staging and needs no change. The rest of `render.yaml`:
+- `TELEBIRR_MODE=mock`: no telebirr sign-in is served on staging, and top-ups stay off.
+- `TRUSTED_PROXY_IPS`: see step 7.
+- Smaller database pools: the free database allows 100 connections.
+- Webhook budgets clamped to one unverified body an hour.
+- `generateValue` secrets: `AUTH_HASH_SECRET`, `RATE_LIMIT_KEY_SECRET` and the two app-role passwords. Render
+  generates them and nobody needs to see them. The `drop_app` password and the API's two secrets are in the
+  `drop-staging-private` group, which the gateway doesn't link: the gateway gets read-only database access and
+  its own, unused secrets.
+
+Commit the edit.
+
+### 2. Put the code in a private repository (Owner)
+
+On github.com: **New repository**, name it (e.g. `drop-backend`), set it to **Private**, and add no README. Then,
+in this checkout:
+
+```bash
+git remote add origin git@github.com:<your-account>/drop-backend.git
+```
+
+```bash
+git push -u origin main
+```
+
+`.gitignore` keeps `.env`, `tools/keys/` and every `*.pem` out of git. Check with `git status` that no key or
+`.env` is staged before you push.
+
+### 3. Make the staging keys (Owner)
+
+```bash
+make staging-secrets
+```
+
+It writes a fresh key set into `~/.drop-staging/keys`. That folder is outside the repo and only you can read it.
+The tool prints file names only, never key material.
+- `upload/`: five files for Render (step 5).
+- `laptop-only/admin_es256.pem`: signs your staging admin tokens. **Never upload it.** Keep a copy in your
+  password manager. If it is lost, run the tool again into a new folder and upload the new `admin_es256.pub`.
+
+These are not the dev keys in `tools/keys/`: staging refuses those.
+
+### 4. Create the services from the Blueprint (Owner)
+
+1. In Render: **Account settings → SSH public keys → Add**, and paste `~/.ssh/id_ed25519.pub`.
+2. **New → Blueprint**, connect your Git provider, and pick the private repository. Render reads `render.yaml`.
+   It lists 5 resources and 2 environment groups.
+3. Render asks for the values marked `sync: false`, which are never in the file. Enter each one twice, once for
+   `drop-staging-api` and once for `drop-staging-worker`:
+   - `AFROMESSAGE_TOKEN`: your token;
+   - `SMS_HOURLY_BUDGET_LOGIN` and `SMS_HOURLY_BUDGET_NOTICES`: your numbers;
+   - `OTP_ALLOWED_NUMBERS`: the team's phone numbers, comma-separated.
+4. **Apply.** Render creates the database, the Key Value instance and the services, and starts a first deploy of
+   each.
+
+That first deploy is expected to fail: the secret files aren't uploaded yet. The logs say
+`render_launch: secret files missing: … Upload them to the drop-staging-private group`.
+
+**If Render rejects a plan name** (its plan names have changed before): pick the same size in the dashboard, and
+change the `plan:` line in `render.yaml` to the name the dashboard shows.
+
+Note each service's URL on its page. If Render added a suffix (for example
+`drop-staging-gateway-x1y2.onrender.com`), change `LIVE_WS_URL` in `render.yaml`, commit and push. Render applies
+the change to the group.
+
+### 5. Upload the secret files (Owner)
+
+Go to **Environment Groups → drop-staging-private → Secret Files → Add Secret File**. Add each file from
+`~/.drop-staging/keys/upload/`. The name is exactly the file name, and the contents are the whole file:
+
+| Secret file name | What it is |
+|---|---|
+| `jwt_es256.pem` | signs players' access tokens (the API) |
+| `jwt_es256.pub` | checks them |
+| `admin_es256.pub` | checks your staging admin tokens (only the public half) |
+| `telebirr_merchant_private.pem` | our telebirr merchant key (telebirr is a later phase) |
+| `telebirr_public.pem` | a stand-in for telebirr's key, so that no notify can verify on staging |
+
+Render serves them at `/etc/secrets/<name>`. The group is linked to the API and the worker only, not to the
+gateway.
+
+### 6. Deploy in order (Owner)
+
+1. **`drop-staging-worker` → Manual Deploy → Deploy latest commit.** Its pre-deploy log should read:
+   - `created drop_app`
+   - `created drop_readonly`
+   - `migrating to <head>`
+   - `database at <head>`
+
+   Then the worker's log shows `started engine`, `started arq` and `started admin`, `engine_leader_acquired`, and
+   uvicorn on `http://127.0.0.1:8002`.
+2. **`drop-staging-gateway` → Manual Deploy.** Its log shows `database ready for <head>`, then uvicorn.
+3. **`drop-staging-api` → Manual Deploy.** Same.
+
+A fresh database has no drops, so the between-drops rules of the later-deploy section don't apply here. B20c's
+break count is 0 on a fresh database, so there is nothing to check.
+
+**If the pre-deploy says the database user can't create roles**, stop. Don't work around it by running the app
+as `drop_migrator`: the app would then own the tables and could rewrite the append-only ones. Ask in the project
+(the follow-up is to create the two roles from Render's dashboard and grant them by hand).
+
+### 7. Check the client address (Owner, once)
+
+The API takes each phone's address from `X-Forwarded-For`, but only through the proxies listed in
+`TRUSTED_PROXY_IPS`. This feeds the per-address rate limits and the login code caps. The list holds Render's
+private network (`10.0.0.0/8`) and Cloudflare's published ranges. That matches what Render users report: Render
+sits behind Cloudflare. Render's docs don't describe the chain, so check it once:
+
+1. **New → Web Service**, from the same repository. Choose Docker, **Free**, region **Frankfurt**, and Docker
+   command `python -m tools.render_probe`. Create it.
+2. Open its URL on the laptop, then on a phone **on mobile data**. Each page shows `derived`. Compare it with that
+   device's own public address (search "what is my IP" on the same device).
+3. Check that a forged header doesn't win:
+   ```bash
+   curl -s -H 'X-Forwarded-For: 203.0.113.9' https://<probe>.onrender.com/
+   ```
+   `derived` must be your own address, not `203.0.113.9`.
+4. **Both match:** the list is right. Delete the probe service. (After an hour it answers 410 and shows
+   nothing, but it keeps running until you delete it.)
+5. **`derived` is an address starting with `104.`, `172.6`, `162.15` or `2a06:` (a Cloudflare edge), a `10.`
+   address, or `203.0.113.9`:** the chain differs from what users report. Send the page's JSON to the project (it
+   holds only your own addresses), and delete the service.
+
+The team-number list leaves one small thing open too: a number on the list answers a little more slowly (it
+waits for AfroMessage), so someone timing the answers could tell a team number from another, and each such try
+sends that teammate a real code. The per-number caps bound it.
+
+What the proxy list leaves open: someone who sends requests through a Cloudflare Worker reaches Render from a
+Cloudflare address, so they can choose the address the API sees. That lets them dodge the per-address limits, or
+spend someone else's: for example, forge a carrier's shared address and use up its code requests, so the team
+can't get codes for a while. The per-number caps, the team-number list and the hourly SMS budgets still hold.
+If that happens during a demo, ask the project: the follow-up is to read Cloudflare's `CF-Connecting-IP`
+instead.
+
+## Smoke checklist
+
+Replace the hosts with your services' URLs.
+
+- [ ] `curl -s https://drop-staging-api.onrender.com/healthz` → `200`.
+- [ ] `curl -s https://drop-staging-api.onrender.com/v1/config`: JSON with `money.demo: true`, and the links and
+      support numbers you set.
+- [ ] `curl -s -o /dev/null -w '%{http_code}\n' https://drop-staging-api.onrender.com/v1/admin/drops` → `404`.
+      The public surface serves no admin route.
+- [ ] `curl -s https://drop-staging-gateway.onrender.com/healthz` → `200`.
+- [ ] **The admin API through SSH.** The worker's page has **Connect → SSH**, with its address
+      `<srv-…>@ssh.frankfurt.render.com`. Then:
+
+  ```bash
+  ssh -N -L 8002:127.0.0.1:8002 <srv-…>@ssh.frankfurt.render.com
+  ```
+
+  In another terminal:
+
+  ```bash
+  TOKEN=$(make -s staging-admin-token ROLE=OPS)
+  ```
+
+  ```bash
+  curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8002/v1/admin/drops
+  ```
+
+  The answer is `200` with a list. If Render's SSH doesn't forward the port, use the worker's **Shell** tab
+  instead. Read the token without echoing it (paste, then Enter), then call:
+
+  ```bash
+  read -rs TOKEN && export TOKEN
+  ```
+
+  ```bash
+  python -c "import httpx,os; print(httpx.get('http://127.0.0.1:8002/v1/admin/drops', headers={'Authorization': 'Bearer ' + os.environ['TOKEN']}).text)"
+  ```
+- [ ] **The migrator's credentials are only in the pre-deploy.** In the worker's **Shell**:
+
+  ```bash
+  tr '\0' '\n' </proc/1/environ | grep -c MIGRATOR
+  ```
+
+  It must print `0`. The processes run without them; your Shell session has them, as the service does. If it
+  prints more, Render runs something of its own as PID 1 with the full environment: tell the project, and keep
+  the worker's Shell to yourself until it's fixed.
+- [ ] **A real code SMS.** In drop-frontend's hosted app, sign in with a team phone number. The code arrives by
+      SMS from AfroMessage. Sign-up credits demo money (`SIGNUP_TEST_CREDIT_SANTIM`).
+- [ ] **Only team numbers.** Ask for a code for a number not on the list (a teammate's spare SIM, or any number
+      that isn't on it). The app shows "code sent", but no SMS arrives, and the API's log says
+      `auth.otp_request` `NOT_LISTED`.
+- [ ] **The live room.** In the app, open a drop. It gets a ticket from `POST /v1/live/ticket` and connects to
+      `wss://<gateway>/v1/live`. Wake the gateway first if it slept: open its `/healthz`.
+- [ ] **A demo drop from start to close.**
+  1. Create a drop that starts in about 10 minutes, through the admin API: `POST /v1/admin/drops` on
+     `127.0.0.1:8002`, with an `ADMIN` token and an `Idempotency-Key` header. The body is in
+     `contracts/openapi.yaml` under `/admin/drops`.
+  2. Switch paid bidding on for demo money, in the worker's **Shell**:
+     ```bash
+     python -m tools.render_launch flag on PAID_BIDDING_ENABLED --note "team test 1"
+     ```
+     It works on staging only, as the database's owner. It refuses `TOPUP_ENABLED` (telebirr is a later phase)
+     and `FREE_TOKENS_ENABLED` (locked off). Switch it off the same way with `flag off`.
+  3. Two team phones join, bid, and watch the clock. The engine closes the drop at its deadline, and the results
+     show the winner.
+
+## Every later deploy
+
+1. **Between drops.** No drop LIVE or PAUSED, and none SCHEDULED to start within 20 minutes. Migrations 0016,
+   0020 and 0021 (5 minutes) and 0023 (20 minutes) refuse otherwise (55006). The pre-deploy also stops first
+   with `deploy between drops (docs/runbooks/render-staging.md)` when a migration is pending.
+2. **Back up first:**
+   - on a paid database: Render's point-in-time recovery (3 days on a Hobby workspace), or **Export** on the
+     database's page (kept 7 days);
+   - on the free database: no backups. Add your current address to the database's **Access Control**. Then,
+     with the host from the database's **Connect** menu (external), and its password read without echoing it:
+     ```bash
+     mkdir -p ~/.drop-staging/backups && chmod 700 ~/.drop-staging/backups
+     ```
+     ```bash
+     read -rs PGPASSWORD && export PGPASSWORD
+     ```
+     ```bash
+     (umask 077; PGSSLMODE=require pg_dump -h <external host> -U drop_migrator -d drop -n public --no-owner -Fc -f ~/.drop-staging/backups/drop-staging-$(date +%F).dump)
+     ```
+     Then `unset PGPASSWORD` and remove your address again (the Blueprint keeps the list empty). The dump holds
+     team phone numbers: keep it out of this checkout (`.gitignore` refuses `*.dump` anyway).
+3. **Push**, then deploy **the worker, then the gateway, then the API**: Manual Deploy on each, waiting for
+   **Live**. A release's own deploy note wins over this order (step 4). The API and the gateway wait up to
+   5 minutes for the worker's migration. If they're deployed first, they fail without replacing the running
+   version. Once the worker is **Live**, watch its log for a minute: no `arq exited` or `admin exited`. If arq
+   or the admin API can't start, the worker gives up after five tries (about half a minute) and the deploy
+   fails, so Render keeps the old one.
+4. **The migrations' own rules** (BACKLOG §3), once there is data:
+   - **0016** (B26a), **0020** (B21f), **0021** (B22e): between drops, then the server. To undo: the code first,
+     then the migration, between drops. After a failed 0021 downgrade, see its docstring for the index.
+   - **0017** (B23d): migrate, then the server.
+   - **0022** (B23c): `MEDIA_HOST` is set (staging refuses to start without it). Migrate outside a drop's closing
+     window: 0022 waits at most 2 s for `awards`, and on 55P03 you retry. Then the API.
+   - **0023** (B25, admin postpone): no drop LIVE or PAUSED, and none starting within 20 minutes. Migrate, then
+     the worker and the gateway together, then the API. After the first postpone, a rollback is a forward fix
+     only: 0023's downgrade refuses.
+   - Every later migration: read its task's report for the deploy note before you deploy.
+5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
+   never the database. Older code runs on a newer schema: the API and the gateway start when the database is
+   ahead of them, and the worker's pre-deploy migrates nothing then (`newer than this code: a code rollback`). A
+   downgrade by hand is a decision for the project, not a step of this runbook. If one is ever made, clear the
+   database's schema mark after it as the migrator (`COMMENT ON DATABASE drop IS NULL`) and deploy the worker
+   again, or newer code would start on the older schema.
+
+## From free to paid
+
+| When | What | How |
+|---|---|---|
+| **Before day 30 after the database was created** (the date is on its page). After day 30 it is unreachable; 14 days later Render deletes it with its data. | `drop-staging-db` → `0.1c-256mb` ($6/month) | Back up (step 2 above). On the database's page: **Change instance type**. Then set `plan: 0.1c-256mb` in `render.yaml`, commit and push, so the Blueprint matches. |
+| Before a demo | `drop-staging-api` and `drop-staging-gateway` → `0.5c-512mb` ($7/month each) | Change `plan:` in `render.yaml`, push; or change it on each service's **Settings**, then update the file. |
+| Before a demo | `drop-staging-kv` → `256mb` ($10/month) | Same. Upgrading a free Key Value instance empties it. That loses only rate-limit windows, live tickets and queued jobs, which the crons queue again. Do it between drops. |
+| Paid worker | already `0.5c-512mb` | Watch its memory on the **Metrics** tab: three processes share 512 MB. If it restarts with out-of-memory, move it to `1c-2g`. |
+
+## Rotating secrets
+
+Rotate **between drops**: the processes still running hold the old values until each is deployed again.
+
+- **The app-role passwords:** `DROP_APP_DB_PASSWORD` is in the `drop-staging-private` group,
+  `DROP_READONLY_DB_PASSWORD` in `drop-staging`. **Generate** a new value. Then deploy the worker: its pre-deploy
+  sets the new passwords. Then the gateway, then the API.
+- **`AUTH_HASH_SECRET`** (in `drop-staging-private`): rotating it voids every live login code and sign-up token.
+  **`RATE_LIMIT_KEY_SECRET`** (same group): rotating it only resets the rate-limit windows. Redeploy the API and
+  the worker after either. The gateway's own copies are never used.
+- **The keys:** run `make staging-secrets` again with `--dir` set to a new empty folder. Replace the five secret
+  files and redeploy the API and the worker. Players' access tokens stop working (they last 15 minutes); the app
+  refreshes them.
+- **An admin token** lives at most an hour (`ADMIN_TOKEN_MAX_TTL_S=3600`), 15 minutes by default. Keep it in a
+  shell variable, never in a file, a chat or a ticket. A second admin, for two-admin approvals, signs with
+  `--sub <their uuid>`:
+
+  ```bash
+  uv run python -m tools.staging_admin_token --role ADMIN --sub <uuid>
+  ```
+
+## Troubleshooting
+
+| You see | Do |
+|---|---|
+| `render_launch: secret files missing: …` | Step 5, then deploy that service again |
+| `secret files this user can't read` | The image's user must be in group 1000 (the `Dockerfile` says so). Rebuild from a commit that has it. |
+| The API or the gateway: `waiting for the worker's pre-deploy: database behind` (or `unmarked`, `unreachable`), then a failed deploy | Deploy the worker first and wait for **Live**, then deploy that service again |
+| The pre-deploy: `deploy between drops` | Wait until no drop is LIVE, PAUSED or about to start, then deploy again |
+| The pre-deploy: `can't create roles (no CREATEROLE)` | Stop (step 6) |
+| The pre-deploy: `the database is at …, which this code doesn't know` | Deploy the code that has that migration; never downgrade |
+| The worker restarts again and again: `stopping: engine exited with …` | The engine's own log lines just above say why. Drops don't close while the engine is down. |
+| The worker logs `arq exited with …: starting it again in … s` (or `admin`) | Usually Key Value restarting: arq comes back by itself, with waits up to 30 s, and the engine keeps closing drops meanwhile. If it never comes back, check Key Value's page. |
+| The worker stops: `arq exited with …, 5 times in a row` (or `admin`) | Right after a deploy: that code's arq (or admin API) can't start; the deploy failed and the old worker runs on. Read the lines above it, and roll back or fix the code. Otherwise: Key Value has been down over half a minute; Render restarts the worker. |
+| The gateway refuses to start: `LIVE_WS_URL names …, but this gateway is …` | Render gave the gateway another address: set `LIVE_WS_URL` in `render.yaml` to the one it names, push, deploy the gateway, then the API |
+| Someone not on the team says they asked for a code and none came | As designed: only `OTP_ALLOWED_NUMBERS` get codes. Add them (Before you start). |
+| Login codes don't arrive: 503 with a long `Retry-After` | An hourly SMS budget is spent. Wait for the hour, or raise the budget on both the API and the worker. |
+| The live room drops after a quiet spell | The free gateway slept: open its `/healthz`, or move it to a paid plan (above) |
+| `paid_play.*` or `FLAG_OFF` on joins and bids | `PAID_BIDDING_ENABLED` is off (smoke checklist, the demo drop) |
+
+## Keep off on staging
+
+- **Sentry and traces** (`SENTRY_DSN`, `OTEL_EXPORTER_OTLP_ENDPOINT`): leave them unset until BACKLOG's scrubbing
+  row is fixed. Request query strings could carry a phone number to a third party.
+- **`TOPUP_ENABLED`**: telebirr is a later phase. The flag tool refuses it.
+- **Real users and real money.** See the data-law note at the top.
+- **The API's `/docs` and `/openapi.json`** are public on staging, as in dev, and list every route (admin ones
+  included; they answer 404 here). Nothing secret is in them, but a BACKLOG row asks to turn them off outside
+  dev.
+
+## What is different from production
+
+| Production design | Staging on Render | Why it is acceptable here |
+|---|---|---|
+| An admin ingress behind a VPN or an IP allowlist, then a TOTP identity proxy that issues the tokens (ADR-010, `infra/README.md`) | The admin API on the worker's loopback, reached through your Render account (2FA, SSH key). Tokens signed on your laptop with a staging-only key. | No public URL serves the admin API. The TOTP proxy remains a production requirement. |
+| An nginx public ingress: the path allowlist, encoded-path refusal, body limits, the share host's server, the read timeout, per-address socket caps (`infra/deploy/nginx/`) | Render's proxy behind Cloudflare. The API's own `API_SURFACE=public` (404 to every admin path, any spelling), `AdminPathGuard`, body caps and rate limits. | Team traffic only. **Share links (`https://<SHARE_HOST>/d/<code>`) don't open on staging**: nothing serves `/d/` there until drop-frontend's host forwards it to `/v1/share/<code>`. |
+| Redis with per-client credentials, and `arq:*` denied to every client but the worker | One private Key Value instance on Render's private network, shared credentials | Not reachable from outside Render (`ipAllowList: []`) |
+| A synchronous Postgres replica and failover (TDD §1.4); `log_error_verbosity = terse`; chrony slewing the database host's clock | One managed instance. Render runs its clock and its logs. | No failover drills on staging |
+| One active engine and a standby | One engine in the worker; Render restarts it | A restart takes the leader lock again within seconds |
+| Two admins approve a pause, cancel or postpone (ADR-013), each through the identity proxy | One laptop key signs any admin id (`--sub`), so one person can be both approvers | The owner runs staging alone; the second approval is a rehearsal of the flow, not a control |
+| Login codes to any Ethiopian number | Codes only to `OTP_ALLOWED_NUMBERS` (staging refuses to start without the list) | Team numbers only, outside Ethiopia |
+| In-country hosting | Frankfurt | Team numbers and demo money only |
+
+## For an in-country production
+
+The kit is Render-specific: `render.yaml`, `tools/render_launch.py` and its database URL composition, the
+loopback admin surface, the Cloudflare entries in `TRUSTED_PROXY_IPS`, and the stand-in telebirr key. Production
+follows `infra/README.md` instead:
+- an admin ingress with the TOTP identity proxy;
+- the nginx ingress, with the share host;
+- `TELEBIRR_MODE=real`, with telebirr's own key;
+- an approved AfroMessage sender name;
+- separate Redis credentials;
+- a replica and backups.
+
+What carries over:
+- the role setup (`drop_migrator` owns the database; `drop_app` and `drop_readonly` log in with no other power);
+- migrations before the servers;
+- the deploy order;
+- the between-drops rules.

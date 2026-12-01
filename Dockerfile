@@ -21,7 +21,9 @@ COPY migrations ./migrations
 COPY alembic.ini ./
 RUN uv sync --frozen --no-dev
 
-RUN useradd --system --uid 10001 drop
+# B28 (plan D7): Render mounts secret files at /etc/secrets for group 1000 ("make sure your application user is
+# in group 1000", Render's Docker docs); elsewhere the group grants nothing.
+RUN groupadd --gid 1000 secrets && useradd --system --uid 10001 --groups secrets drop
 USER drop
 
 EXPOSE 8000

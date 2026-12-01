@@ -22,6 +22,7 @@ from app.core.clock import DEFAULT_PHASES, Phase
 from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM, validate_ladder_santim
 from app.core.money import BALANCE_CAP_SANTIM, Santim
 from app.core.otp import max_web_host_length
+from app.core.phone import normalize_msisdn
 from app.core.schedule import validate_phase_kinds, validate_phases
 
 Env = Literal["dev", "test", "staging", "production"]
@@ -62,6 +63,7 @@ def _is_dev_key(path: Path) -> bool:
     return resolved.is_relative_to(DEV_KEYS_DIR) or "/tools/keys/" in resolved.as_posix()
 
 
+MAX_ALLOWED_NUMBERS: Final = 200  # B28: OTP_ALLOWED_NUMBERS is a team's list, not a user base
 NOTIFY_LEASE_MARGIN_S: Final = 10  # B10: a send pass ends this long before its leases run out
 
 # B18 (G5): an exact browser origin as a browser sends it: lower-case http(s), a host, an optional port
@@ -249,6 +251,12 @@ class Settings(BaseSettings):
     otp_lockout_s: int = Field(default=600, ge=60, le=86_400)
     # B16 (plan §3): the phone login. ON by default (it moves no money); OFF → /auth/otp/* answer 404.
     otp_login_enabled: bool = True
+    # B28 (security-privacy MAJOR 2): the team's numbers on a hosted staging, comma-separated (any form
+    # `normalize_msisdn` takes). Set: a code request for any other number gets the same answer (contract: "a
+    # code is on its way, or one already is") with nothing sent and nothing stored, so staging, outside
+    # Ethiopia, holds team numbers only. Required in staging while the phone login is served; refused in
+    # production (it would keep players out). Empty elsewhere: every number.
+    otp_allowed_numbers: str = Field(default="", repr=False)
     # B16a (ADR-018 D7): the demo money sign-up credits a new account where demo money is allowed (see
     # `signup_credit_santim`); 0 turns it off. At most the cap: above it, every sign-up would be BALANCE_CAP.
     signup_test_credit_santim: int = Field(default=BALANCE_CAP_SANTIM, ge=0, le=BALANCE_CAP_SANTIM)
@@ -688,7 +696,16 @@ class Settings(BaseSettings):
         self._phone_login_guards(deployed)  # B16, after B18's (so their errors come first)
 
     def _phone_login_guards(self, deployed: bool) -> None:
-        """B16: the code SMS fits 70 characters with WEB_HOST; the caps widen; a real hash key deployed."""
+        """B16: the code SMS fits 70 characters with WEB_HOST; the caps widen; a real hash key deployed. B28:
+        staging's team numbers (`otp_allowed_msisdns`)."""
+        allowed = self.otp_allowed_msisdns  # raises on an entry that isn't a number (never echoed: PII)
+        if self.drop_env == "staging" and self.otp_login_served and allowed is None:
+            raise ValueError(
+                "OTP_ALLOWED_NUMBERS must list the team's numbers in staging (it is outside Ethiopia: team "
+                "numbers only)"
+            )
+        if self.drop_env == "production" and allowed is not None:
+            raise ValueError("OTP_ALLOWED_NUMBERS must be empty in production (it would keep players out)")
         if len(self.web_host) > max_web_host_length():
             raise ValueError(f"WEB_HOST must be at most {max_web_host_length()} characters (the code SMS)")
         if not self.otp_cap_per_network_hour <= self.otp_cap_per_network_day <= self.otp_cap_per_number_day:
@@ -699,6 +716,21 @@ class Settings(BaseSettings):
             or len(self.auth_hash_secret) < 32
         ):
             raise ValueError(f"AUTH_HASH_SECRET must be set (32+ characters) in {self.drop_env}")
+
+    @property
+    def otp_allowed_msisdns(self) -> frozenset[str] | None:
+        """B28: `OTP_ALLOWED_NUMBERS` in E.164, or None (every number). At most `MAX_ALLOWED_NUMBERS`."""
+        entries = [e for e in (part.strip() for part in self.otp_allowed_numbers.split(",")) if e]
+        if not entries:
+            return None
+        if len(entries) > MAX_ALLOWED_NUMBERS:
+            raise ValueError(f"OTP_ALLOWED_NUMBERS lists more than {MAX_ALLOWED_NUMBERS} numbers")
+        try:
+            return frozenset(normalize_msisdn(entry) for entry in entries)
+        except ValueError:
+            raise ValueError(
+                "OTP_ALLOWED_NUMBERS has an entry that isn't an Ethiopian mobile number"
+            ) from None
 
     @property
     def otp_login_served(self) -> bool:

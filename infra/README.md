@@ -5,6 +5,10 @@ Deployment notes for in-country hosting (Proc. 1321/2024). **B12:** the referenc
 `docs/runbooks/`, and the load and chaos runs are `make load` / `make chaos` (`docs/tasks/B12/report.md`).
 Dashboards and alert rules are B12a.
 
+**B28:** the Render staging (team testing and the demo, outside Ethiopia: team numbers and demo money only) is
+`render.yaml` with `docs/runbooks/render-staging.md`; its last section lists what it does differently from this
+file's production design.
+
 ## Admin ingress (B05, ADR-010)
 
 The admin console and the mini-app share the API image, not a process (ADR-017: `API_SURFACE` = `public` or

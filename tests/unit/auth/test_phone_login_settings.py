@@ -110,10 +110,10 @@ AFRO: dict[str, Any] = {
 
 def _deployed(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
     """A full staging or production environment (production's AfroMessage lines included)."""
-    from tests.unit.test_shared_basics import _production_env
+    from tests.unit.test_shared_basics import _deploy_as, _production_env
 
     _production_env(monkeypatch)
-    monkeypatch.setenv("DROP_ENV", env)
+    _deploy_as(monkeypatch, env)
 
 
 def test_the_sink_needs_no_afromessage_setting() -> None:

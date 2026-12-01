@@ -1,0 +1,265 @@
+# B28: DROP's backend on Render, for STAGING ONLY: team testing and the demo. Read
+# docs/runbooks/render-staging.md before you change anything here.
+#
+# Render is outside Ethiopia (Proc. 1321/2024): team phone numbers and demo money only, never production data.
+# Production moves to an in-country host (TDD §1.4).
+#
+# No secret is written in this file. Secrets come from `generateValue: true` (Render makes them), `sync: false`
+# (the owner types them in Render's dashboard) or secret files (uploaded to the drop-staging-private group).
+# Each `plan:` is the cheapest that works today; the comment beside it names the paid plan it moves to.
+# Deploys are by hand (`autoDeployTrigger: off`), between drops: the worker first (its pre-deploy migrates), then
+# the gateway, then the API, unless a release's own deploy note says otherwise (the runbook).
+
+services:
+  # The mini-app's API (API_SURFACE=public: every /v1/admin/* path is 404 here).
+  - type: web
+    name: drop-staging-api
+    runtime: docker
+    region: frankfurt
+    plan: free # → 0.5c-512mb ($7/month) before a demo: a free service sleeps after 15 min idle
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m tools.render_launch api
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+    envVars:
+      - fromGroup: drop-staging
+      - fromGroup: drop-staging-private
+      - key: DROP_DB_HOST
+        fromDatabase:
+          name: drop-staging-db
+          property: host
+      - key: DROP_DB_PORT
+        fromDatabase:
+          name: drop-staging-db
+          property: port
+      - key: DROP_DB_NAME
+        fromDatabase:
+          name: drop-staging-db
+          property: database
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: drop-staging-kv
+          property: connectionString
+      # Login codes go out by SMS through AfroMessage (B16b)
+      - key: SMS_MODE
+        value: afromessage
+      - key: AFROMESSAGE_TOKEN # the owner's AfroMessage token
+        sync: false
+      - key: SMS_HOURLY_BUDGET_LOGIN # the owner's number: login codes an hour, all numbers together
+        sync: false
+      - key: SMS_HOURLY_BUDGET_NOTICES # the owner's number: notices an hour
+        sync: false
+      # The team's phone numbers, comma-separated: only they get login codes (staging is team numbers only)
+      - key: OTP_ALLOWED_NUMBERS
+        sync: false
+
+  # The live room (wss://<this host>/v1/live). Reads as drop_readonly: it gets no drop_app password, no key,
+  # no SMS token and none of the API's secrets.
+  - type: web
+    name: drop-staging-gateway
+    runtime: docker
+    region: frankfurt
+    plan: free # → 0.5c-512mb ($7/month) before a demo: sleeping closes every live socket
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m tools.render_launch gateway
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+    envVars:
+      - fromGroup: drop-staging
+      - key: DROP_DB_HOST
+        fromDatabase:
+          name: drop-staging-db
+          property: host
+      - key: DROP_DB_PORT
+        fromDatabase:
+          name: drop-staging-db
+          property: port
+      - key: DROP_DB_NAME
+        fromDatabase:
+          name: drop-staging-db
+          property: database
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: drop-staging-kv
+          property: connectionString
+      - key: SMS_MODE # set explicitly: the gateway sends nothing
+        value: sink
+      # Its own values, which it never uses: staging requires both set, and the API's stay with the API and
+      # the worker (the drop-staging-private group)
+      - key: AUTH_HASH_SECRET
+        generateValue: true
+      - key: RATE_LIMIT_KEY_SECRET
+        generateValue: true
+
+  # The drop engine, the arq worker and the admin surface (127.0.0.1:8002 only: reach it with the owner's
+  # Render SSH or the dashboard Shell). The pre-deploy creates the app roles and migrates.
+  - type: worker
+    name: drop-staging-worker
+    runtime: docker
+    region: frankfurt
+    plan: 0.5c-512mb # the one paid service ($7/month): background workers have no free plan
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m tools.render_launch worker
+    preDeployCommand: python -m tools.render_launch predeploy
+    autoDeployTrigger: "off"
+    envVars:
+      - fromGroup: drop-staging
+      - fromGroup: drop-staging-private
+      - key: DROP_DB_HOST
+        fromDatabase:
+          name: drop-staging-db
+          property: host
+      - key: DROP_DB_PORT
+        fromDatabase:
+          name: drop-staging-db
+          property: port
+      - key: DROP_DB_NAME
+        fromDatabase:
+          name: drop-staging-db
+          property: database
+      # The database's own user (drop_migrator): the pre-deploy and `flag` only; no process gets it
+      - key: DROP_MIGRATOR_DB_USER
+        fromDatabase:
+          name: drop-staging-db
+          property: user
+      - key: DROP_MIGRATOR_DB_PASSWORD
+        fromDatabase:
+          name: drop-staging-db
+          property: password
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: drop-staging-kv
+          property: connectionString
+      # Notices (wins, reminders) go out by SMS through AfroMessage (B16b)
+      - key: SMS_MODE
+        value: afromessage
+      - key: AFROMESSAGE_TOKEN # the same token as the API's
+        sync: false
+      - key: SMS_HOURLY_BUDGET_LOGIN # the same numbers as the API's
+        sync: false
+      - key: SMS_HOURLY_BUDGET_NOTICES
+        sync: false
+      - key: OTP_ALLOWED_NUMBERS # the same list as the API's
+        sync: false
+
+  # Redis: rate limits, live tickets, the outbox's pub/sub and the arq queue. Private network only.
+  - type: keyvalue
+    name: drop-staging-kv
+    region: frankfurt
+    plan: free # → 256mb ($10/month) before a demo; a free instance doesn't persist, and upgrading empties it
+    ipAllowList: [] # no access from outside Render's private network
+    maxmemoryPolicy: noeviction # a full instance refuses writes rather than drop queued jobs or tickets
+
+databases:
+  - name: drop-staging-db
+    databaseName: drop
+    user: drop_migrator # owns the database: runs the migrations; the pre-deploy creates drop_app, drop_readonly
+    plan: free # EXPIRES 30 days after creation: → 0.1c-256mb ($6/month) before day 30 (runbook)
+    postgresMajorVersion: "16"
+    region: frankfurt
+    ipAllowList: [] # private network only; open it to one address for a backup, then close it (runbook)
+
+envVarGroups:
+  # Every process's settings (app/shared/config.py's staging guards). The OWNER lines are this deployment's
+  # own values: check them before the first deploy (runbook step 1).
+  - name: drop-staging
+    envVars:
+      - key: DROP_ENV
+        value: staging
+      - key: TELEBIRR_MODE # plan D5: explicit; staging serves no mock sign-in, TOPUP_ENABLED stays off
+        value: mock
+      - key: API_SURFACE
+        value: public
+      # Plan D4: Render's private network (the proxy's address) + Cloudflare's published ranges, so the app
+      # takes each phone's own address from X-Forwarded-For. Checked at the first deploy (tools/render_probe.py).
+      - key: TRUSTED_PROXY_IPS
+        value: 10.0.0.0/8,173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/32,2a06:98c1::/32,2a06:98c2::/32,2a06:98c3::/32,2a06:98c4::/32,2a06:98c5::/32,2a06:98c6::/32,2a06:98c7::/32,2c0f:f248::/32
+      # Generated by Render once; nobody needs to see it. The pre-deploy gives drop_readonly this password.
+      - key: DROP_READONLY_DB_PASSWORD
+        generateValue: true
+      # Admin tokens: signed on the owner's laptop (make staging-admin-token); only the public half is here
+      - key: ADMIN_JWT_PUBLIC_KEY_PATH
+        value: /etc/secrets/admin_es256.pub
+      - key: ADMIN_JWT_ISSUER
+        value: drop-staging-admin
+      - key: ADMIN_TOKEN_MAX_TTL_S
+        value: "3600"
+      # OWNER: the gateway's public URL (Render shows it on the gateway's page)
+      - key: LIVE_WS_URL
+        value: wss://drop-staging-gateway.onrender.com/v1/live
+      # OWNER: drop-frontend's hosted origin (assumed a Render static site named drop-staging-web)
+      - key: WEB_HOST
+        value: drop-staging-web.onrender.com
+      - key: SHARE_HOST
+        value: drop-staging-web.onrender.com
+      - key: SHARE_URL_TEMPLATE
+        value: https://drop-staging-web.onrender.com/d/{code}
+      - key: MEDIA_HOST # no publishable photo on staging yet (B23f decides where media lives)
+        value: drop-staging-web.onrender.com
+      - key: CORS_ORIGINS
+        value: https://drop-staging-web.onrender.com
+      - key: TERMS_URL_AM
+        value: https://drop-staging-web.onrender.com/legal/terms?lang=am
+      - key: TERMS_URL_EN
+        value: https://drop-staging-web.onrender.com/legal/terms?lang=en
+      - key: PRIVACY_URL_AM
+        value: https://drop-staging-web.onrender.com/legal/privacy?lang=am
+      - key: PRIVACY_URL_EN
+        value: https://drop-staging-web.onrender.com/legal/privacy?lang=en
+      # OWNER: the support line players see, and the number the claims desk calls from (+ and digits)
+      - key: SUPPORT_PHONE
+        value: "+251900000000"
+      - key: SUPPORT_CALLS_FROM
+        value: "+251900000000"
+      - key: CONSENT_VERSION
+        value: "2026-11-19"
+      # AfroMessage's default sender: allowed outside production ("only if beta testing", the owner, 30 Nov 2026)
+      - key: AFROMESSAGE_SENDER
+        value: AfroMessage
+      # Free Postgres allows 100 connections: smaller pools than the defaults
+      - key: ENGINE_MAX_CONCURRENCY
+        value: "4"
+      - key: GATEWAY_READ_CONCURRENCY
+        value: "4"
+      - key: RECONCILE_CONCURRENCY
+        value: "4"
+      # Plan D5: telebirr's webhook stores the first KiB of each body it can't verify; on staging none can
+      # verify, so at most one an hour per address, per network and in all (the free database has 1 GB)
+      - key: RATE_LIMIT_WEBHOOK_INVALID_IP_COUNT
+        value: "1"
+      - key: RATE_LIMIT_WEBHOOK_INVALID_IP_WINDOW_S
+        value: "3600"
+      - key: RATE_LIMIT_WEBHOOK_INVALID_NET_COUNT
+        value: "1"
+      - key: RATE_LIMIT_WEBHOOK_INVALID_NET_WINDOW_S
+        value: "3600"
+      - key: RATE_LIMIT_WEBHOOK_INVALID_ALL_COUNT
+        value: "1"
+      - key: RATE_LIMIT_WEBHOOK_INVALID_ALL_WINDOW_S
+        value: "3600"
+
+  # What only the API and the worker hold (not the gateway). The key files' paths: the files themselves are
+  # secret files the owner uploads to this group from `make staging-secrets`' upload/ folder (runbook step 5).
+  - name: drop-staging-private
+    envVars:
+      # Generated by Render once; nobody needs to see them
+      - key: DROP_APP_DB_PASSWORD # the pre-deploy gives drop_app this password
+        generateValue: true
+      - key: AUTH_HASH_SECRET
+        generateValue: true
+      - key: RATE_LIMIT_KEY_SECRET
+        generateValue: true
+      - key: JWT_PRIVATE_KEY_PATH
+        value: /etc/secrets/jwt_es256.pem
+      - key: JWT_PUBLIC_KEY_PATH
+        value: /etc/secrets/jwt_es256.pub
+      - key: TELEBIRR_PRIVATE_KEY_PATH
+        value: /etc/secrets/telebirr_merchant_private.pem
+      - key: TELEBIRR_PUBLIC_KEY_PATH
+        value: /etc/secrets/telebirr_public.pem
