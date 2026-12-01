@@ -87,3 +87,21 @@ as pause, resume and cancel do. Contract 0.13.0 holds it (`POST /admin/drops/{dr
 - **Open for B25's gate** (the owner, 26 Nov 2026, B17a plan D3): whether the creator rule (D29, cancel's) applies
   to postpone, and whether postpone gets a cap (how often, how far ahead) or a refund window. With neither, two
   admins can postpone a drop again and again while its entry fees stay held (ADR-020).
+
+## As built (B25, 1 Dec 2026, contract 0.13.32, migration 0023)
+- **The owner's answers at B25's gate** (1 Dec 2026): **"No cap"** (no cap on how often or how far ahead, no refund
+  window: two admins can postpone a drop again and again while its entry fees stay held, as accepted); the
+  creator rule **doesn't apply** ("No, any 2nd admin"): any admin other than the requester approves a postpone,
+  the drop's creator included. D29 stays cancel's.
+- **0023:** `admin_approvals.kind` takes `DROP_POSTPONE`; `start_at` (millisecond-aligned) is set exactly for it
+  (`admin_approvals_start_only_postpone`) and joins the guard's unchanged columns (`guard_admin_approval_write()`
+  replaced, otherwise 0005's word for word), so the approver's start is bound in the database.
+- **The route** (`admin/router.py`, registered before `/{action}`): `lock_key_nowait` first on the request and
+  the approval; the request is checked unlocked on the DB clock (SCHEDULED, start not come, the new start later
+  and meeting admin create's schedule rules) and stored PENDING with its start; the approval locks the drop,
+  then the approval, reads the raw DB clock (not `bid_now`: a SCHEDULED drop has no floor), checks the approval,
+  then that the body's `startAt` is the request's (422 `approval.start_at` else), then the drop and the start
+  again (409 / 422, the request stays PENDING), marks it APPROVED (the others SUPERSEDED), moves the start, writes
+  every registrant's notices and the outbox `postponed`, and audits `drop.rescheduled` last (both admins, both
+  reasons, the starts and the counts). Neither reason is shown to users.
+

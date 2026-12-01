@@ -3,7 +3,8 @@
 epoch milliseconds, like `core.clock`.
 
 - **Transitions** (`ALLOWED_TRANSITIONS`, mirrored by migration 0005's `drops_status_guard`): TDD §3.2
-  minus POSTPONED → SCHEDULED, because a reschedule is a new drop (B05 plan D14). A final status never goes
+  minus POSTPONED → SCHEDULED (B05 plan D14): the funding gate's POSTPONED is final. An admin's postpone (B25)
+  is no transition: the drop stays SCHEDULED with a later `start_at` (ADR-020 §5). A final status never goes
   back to LIVE (the bid path caches final statuses: B06 plan D9).
 - **Funding gate** at T−30 min (PRD §9): due once `now >= start_at − 30 min`, and it runs even when missed
   (the start runs it first). Too few ACTIVE registrations → POSTPONE.

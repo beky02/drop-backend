@@ -1,9 +1,10 @@
 # modules/approvals
 
-Two-admin approval records (ADR-013, PRD §8). Owns `admin_approvals`. **Task:** B07 · **Status:** done. Import
+Two-admin approval records (ADR-013, PRD §8). Owns `admin_approvals`. **Task:** B07, B25 (postpone) · **Status:** done. Import
 `app.modules.approvals.interface` only.
 
-- **Drop commands** (pause, resume, cancel): `request_command` (PENDING, expires after `ADMIN_APPROVAL_TTL_S`;
+- **Drop commands** (pause, resume, cancel; B25: postpone, `DROP_POSTPONE` with its requested `start_at`, which
+  0023's guard keeps unchanged: the approver applies that start; the caller compares the body's): `request_command` (PENDING, expires after `ADMIN_APPROVAL_TTL_S`;
   an expired PENDING row for the same drop and command is marked EXPIRED first; a live one → 409
   `INVALID_STATE`), then in the approving transaction `lock_for_approval` → `check_approval` (422 for another
   drop / command / none; 409 `INVALID_STATE` when expired or used; 409 `NEEDS_APPROVAL` for the requester) →

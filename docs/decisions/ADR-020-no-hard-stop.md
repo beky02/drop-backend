@@ -104,6 +104,26 @@ B26b was split at its plan gate (the owner's standing approval): **part 1** stor
   6–8 phases (admin create accepts them until B26c) has no valid naming and is sent `null`. No backfill (no
   migration): the rule is read time.
 
+## As built (B25 part 1, 1 Dec 2026, contract 0.13.32, migration 0023)
+B25 was split at its plan gate (the owner's standing approval): **B25** built the postpone (5), **B25a** removes the
+funding gate and its refunds (4), **B25c** makes admin create refuse `minRegistrations` (with V14, after B25a).
+- **The owner's answers** (1 Dec 2026): no cap on how often or how far ahead and no refund window; no creator rule
+  for postpone (ADR-013's "As built (B25)"); a drop an admin postponed **skips the funding gate** (its
+  `funding_checked_at` is set by the postpone), so "nothing is refunded" holds for it before B25a; the postpone
+  SMS line is approved (en "{product} drop moved to {when} (Addis time). Your entry carries over to the new time;
+  it isn't refunded."; the Amharic draft goes to the M6 copy review).
+- **The drop** stays SCHEDULED with the later `start_at`; `drops.postponed_from_start_at` keeps the first start
+  (0023: set once, by moving a SCHEDULED drop to a later start; always before `start_at`). Joins stay open
+  (`core.schedule.join_open` unchanged). The engine needs no change: a timer for the old start finds it not due
+  under the row lock and re-arms at the new one; the genesis is computed at the start from the stored start.
+- **Notices:** DROP_POSTPONED `{startAt, previousStartAt}` in the inbox and the postpone SMS (by the user's
+  switches, not a nudge) to every ACTIVE registrant, written in the approval's transaction, one set per postpone
+  (their reference is the approval). The 15-minute reminder is keyed per start (`notice_fanouts.start_at`), so a
+  drop postponed after its reminder gets one again before its new start.
+- **WS `postponed`** carries `startAt` and `postponedFromStartAt`; until B25a the funding gate's `postponed`
+  carries neither (status POSTPONED, refunded, joining closed).
+- **No money moves** in a postpone. The gate's refunds stay until B25a (a money-path change, perf owed).
+
 ## Rejected
 - **A safety stop of any length:** the owner wants none (O4); pause and cancel remain.
 - **A 3 s last phase** (the owner's first suggestion): a bid on slow 3G would often arrive too late.
