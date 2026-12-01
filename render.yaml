@@ -8,7 +8,7 @@
 # (the owner types them in Render's dashboard) or secret files (uploaded to the drop-staging-keys group).
 # Each `plan:` is the cheapest that works today; the comment beside it names the paid plan it moves to.
 # Deploys are by hand (`autoDeployTrigger: off`), between drops: the worker first (its pre-deploy migrates), then
-# the API, then the gateway.
+# the gateway, then the API, unless a release's own deploy note says otherwise (the runbook).
 
 services:
   # The mini-app's API (API_SURFACE=public: every /v1/admin/* path is 404 here).

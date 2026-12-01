@@ -5,8 +5,8 @@
   superuser: its database user owns the database, and creates roles if it has `CREATEROLE` (plan D3). The
   passwords go to the server as SCRAM verifiers (`scram_verifier`), never in the clear, so no server log can
   hold them.
-- `pending_revisions` / `drops_in_the_way`: a pending migration while a drop runs (or starts within 5 minutes)
-  stops the pre-deploy with "deploy between drops" before 0016, 0020 or 0021 refuse with 55006.
+- `pending_revisions` / `drops_in_the_way`: a pending migration while a drop runs (or starts within 20
+  minutes) stops the pre-deploy with "deploy between drops" before 0016, 0020, 0021 or 0023 refuse (55006).
 - `mark_schema` / `schema_state`: after `alembic upgrade head` the pre-deploy writes the revision into the
   database's comment, which every role can read; the API and the gateway wait while it is behind their code.
 - `set_staging_flag`: the staging paid flag (plan D8), as the migrator, refused anywhere but staging.
@@ -33,12 +33,16 @@ SCHEMA_MARK: Final = "drop-schema "  # the database comment's prefix; the revisi
 STAGING_FLAGS: Final = ("PAID_BIDDING_ENABLED", "PRIZE_FULFILLMENT_ENABLED")
 MAX_NOTE: Final = 200
 
-_POWERS_OF: Final = f"SELECT {', '.join(EXTRA_POWERS)} FROM pg_roles WHERE rolname = $1"  # noqa: S608 - constants
+_POWERS_OF: Final = (
+    "SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls "
+    "FROM pg_roles WHERE rolname = $1"
+)
 
-# A drop that runs, or starts within 5 minutes: 0016, 0020 and 0021 refuse (55006) while one does
+# A drop that runs, or starts within 20 minutes: 0016, 0020, 0021 (5 minutes) and 0023 (20 minutes, B25)
+# refuse (55006) while one does; the widest window covers them all
 _DROPS_IN_THE_WAY: Final = (
     "SELECT count(*) FROM drops WHERE status IN ('LIVE', 'PAUSED') "
-    "OR (status = 'SCHEDULED' AND start_at <= clock_timestamp() + interval '5 minutes')"
+    "OR (status = 'SCHEDULED' AND start_at <= clock_timestamp() + interval '20 minutes')"
 )
 
 
@@ -151,7 +155,7 @@ def pending_revisions(current: Iterable[str], known: Iterable[str], heads: Itera
 
 
 async def drops_in_the_way(conn: Any) -> int:
-    """Drops LIVE or PAUSED, or SCHEDULED to start within 5 minutes (0 before the drops table exists)."""
+    """Drops LIVE or PAUSED, or SCHEDULED to start within 20 minutes (0 before the drops table exists)."""
     if await conn.fetchval("SELECT to_regclass('public.drops')") is None:
         return 0
     return int(await conn.fetchval(_DROPS_IN_THE_WAY))

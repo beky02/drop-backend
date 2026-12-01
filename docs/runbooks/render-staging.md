@@ -158,8 +158,8 @@ gateway.
 
    Then the worker's log shows `started engine`, `started arq` and `started admin`, `engine_leader_acquired`, and
    uvicorn on `http://127.0.0.1:8002`.
-2. **`drop-staging-api` → Manual Deploy.** Its log shows `database ready for <head>`, then uvicorn.
-3. **`drop-staging-gateway` → Manual Deploy.** Same.
+2. **`drop-staging-gateway` → Manual Deploy.** Its log shows `database ready for <head>`, then uvicorn.
+3. **`drop-staging-api` → Manual Deploy.** Same.
 
 A fresh database has no drops, so the between-drops rules of the later-deploy section don't apply here. B20c's
 break count is 0 on a fresh database, so there is nothing to check.
@@ -242,9 +242,9 @@ Replace the hosts with your services' URLs.
 
 ## Every later deploy
 
-1. **Between drops.** No drop LIVE or PAUSED, and none SCHEDULED to start within 5 minutes. Migrations 0016,
-   0020 and 0021 refuse otherwise (55006). The pre-deploy also stops first with
-   `deploy between drops (docs/runbooks/render-staging.md)` when a migration is pending.
+1. **Between drops.** No drop LIVE or PAUSED, and none SCHEDULED to start within 20 minutes. Migrations 0016,
+   0020 and 0021 (5 minutes) and 0023 (20 minutes) refuse otherwise (55006). The pre-deploy also stops first
+   with `deploy between drops (docs/runbooks/render-staging.md)` when a migration is pending.
 2. **Back up first:**
    - on a paid database: Render's point-in-time recovery (3 days on a Hobby workspace), or **Export** on the
      database's page (kept 7 days);
@@ -253,17 +253,20 @@ Replace the hosts with your services' URLs.
      pg_dump --dbname="<external URL from the database's Connect menu>" -n public --no-owner -Fc -f drop-staging.dump
      ```
      Then remove your address again. The Blueprint keeps the list empty (`ipAllowList: []`).
-3. **Push**, then deploy **the worker, then the API, then the gateway**: Manual Deploy on each, waiting for
-   **Live**. The API and the gateway wait up to 5 minutes for the worker's migration. If they're deployed first,
-   they fail without replacing the running version.
+3. **Push**, then deploy **the worker, then the gateway, then the API**: Manual Deploy on each, waiting for
+   **Live**. A release's own deploy note wins over this order (step 4). The API and the gateway wait up to
+   5 minutes for the worker's migration. If they're deployed first, they fail without replacing the running
+   version.
 4. **The migrations' own rules** (BACKLOG §3), once there is data:
    - **0016** (B26a), **0020** (B21f), **0021** (B22e): between drops, then the server. To undo: the code first,
      then the migration, between drops. After a failed 0021 downgrade, see its docstring for the index.
    - **0017** (B23d): migrate, then the server.
    - **0022** (B23c): `MEDIA_HOST` is set (staging refuses to start without it). Migrate outside a drop's closing
      window: 0022 waits at most 2 s for `awards`, and on 55P03 you retry. Then the API.
-   - **0023** (B25, admin postpone) and every later one: read the task's report for its deploy note before you
-     deploy.
+   - **0023** (B25, admin postpone): no drop LIVE or PAUSED, and none starting within 20 minutes. Migrate, then
+     the worker and the gateway together, then the API. After the first postpone, a rollback is a forward fix
+     only: 0023's downgrade refuses.
+   - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database: code runs on a newer schema (the API and the gateway start when the database is ahead of
    them). A downgrade by hand is a decision for the project, not a step of this runbook.

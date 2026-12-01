@@ -390,7 +390,7 @@ def predeploy(environ: Mapping[str, str], *, say: Log = log) -> None:
             pending = pending_revisions(await current_revisions(conn), known, heads)
             if pending and (busy := await drops_in_the_way(conn)):
                 raise RenderDbError(
-                    f"{busy} drop(s) LIVE, PAUSED or starting within 5 minutes and a migration is pending: "
+                    f"{busy} drop(s) LIVE, PAUSED or starting within 20 minutes and a migration is pending: "
                     "deploy between drops (docs/runbooks/render-staging.md)"
                 )
             return done, pending

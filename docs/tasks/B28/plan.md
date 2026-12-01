@@ -53,10 +53,10 @@ check rejects one).
   `alembic upgrade head` as the database's own user (`drop_migrator`). The migrator's credentials reach the
   worker's environment only, and the supervisor removes them from its children's. `autoDeployTrigger: off` on
   all three services: a deploy is the owner's act, between drops, worker first (it migrates), then the API, then
-  the gateway (B21a). For the first deploy (Render deploys a new Blueprint's services in parallel), the API's and
+  the gateway (B21a). *(After B25 merged: the gateway, then the API, 0023's order; a release's own note wins.)* For the first deploy (Render deploys a new Blueprint's services in parallel), the API's and
   the gateway's launchers wait up to 5 minutes until they can sign in as their role and the `deployment` table
   exists, so they never start on an empty database. A pending migration while a drop is LIVE or PAUSED, or
-  SCHEDULED to start within 5 minutes, stops the pre-deploy with a "deploy between drops" message (0016, 0020,
+  SCHEDULED to start within 5 minutes (*20 after B25's 0023*), stops the pre-deploy with a "deploy between drops" message (0016, 0020,
   0021 refuse then anyway; this says why before they do).
 - **D4 = `TRUSTED_PROXY_IPS` = Render's private network `10.0.0.0/8` + Cloudflare's published ranges** (the IPv6
   `/29` split into eight `/32`s: the guard refuses IPv6 networks wider than `/32`). With the community-reported
