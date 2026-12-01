@@ -49,7 +49,9 @@ the funding gate** at its new start; the postpone SMS line below is approved.
   is live, paused or starting within 20 minutes, so no reminder window falls in the gap), then **the worker and the
   gateways together**, then **the API**; no postpone until every process runs 0.13.32. A 0.13.31 gateway would
   strip `postponed`'s `startAt` (the app would read the funding gate's stop and a refund), and a 0.13.31 worker
-  would send the old "join again" text and can't mark a reminder under 0023's key. **Until every API runs
+  would send the old "join again" text (its reminder marks are filled by a trigger). **After the first postpone,
+  0023 can't be undone**: rolling back past B25 is forward-fix only (let pending postpone requests expire first: the
+  old `GET /admin/drops` can't list one). **Until every API runs
   0.13.32**, `DropSummary`/`AdminDropRow` can come without `postponedFromStartAt` and the postpone path answers 401,
   403 or 422 from the old `/{action}` route.
 - **Sync 0.13.32.** Generated types: `postponedFromStartAt: string | null` required on `DropSummary` and
