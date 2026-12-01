@@ -485,6 +485,13 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     `smsReminders` row), NIT 3 (§4 No task yet), NIT 4 (§4 B25c); security NIT 4 (a DB link from
     `drops.start_at` to the approval: plan D10, as the reviewer said; no row); contract NIT 13 (§4 B25a);
     concurrency MINOR 2 and 4 (§4 B12c), NIT 4 (§3)
+- [ ] **B28** — reviews on `5651442` (security-privacy) and `1ab6d58` (concurrency-clock, the supervisor and
+  start-up only): security-privacy 0 BLOCKER, 2 MAJOR, 5 MINOR, 4 NIT; concurrency-clock 0, 1 MAJOR, 4 MINOR,
+  3 NIT. Fix `92b1673`, re-read by both: security 0/0/0, 5 NIT; concurrency 1 new MINOR (a broken arq restarts
+  forever), 2 NIT; all fixed in `933cb94`, not re-read. Declined: tini, Shell-orphan reaping, pinning
+  maxShutdownDelaySeconds, `sync: false` for LIVE_WS_URL and the support numbers. Runs: `make check` 4,583
+  passed on `933cb94`; the task's files 437 passed on `92b1673` and 62 again on `933cb94`; the Docker rehearsal
+  (report §3). Merged `40fe5cd`; `make gate` owed (§3). No BLOCKER or MAJOR open.
 ## 2. Waiting on someone outside this repo
 
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
@@ -495,8 +502,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   with `AFROMESSAGE_SENDER=AfroMessage` (the beta default sender, for testing) and `AFROMESSAGE_IDENTIFIER`;
   `SMS_MODE` stays `sink`, the budgets unset (/pm, 30 Nov 2026). Left: the approved sender name (AfroMessage's
   approval, time unverified), before production, which refuses an empty sender or `AfroMessage`; the owner's two
-  hourly budgets `SMS_HOURLY_BUDGET_LOGIN` / `_NOTICES` (no default, required with `SMS_MODE=afromessage`) and the
-  token in the staging secret store; the questions at the end of `docs/sms-providers.md` (+2517 delivery: the test
+  hourly budgets `SMS_HOURLY_BUDGET_LOGIN` / `_NOTICES` (no default, required with `SMS_MODE=afromessage`) and the token and the budgets as `sync: false` values on the API and the worker (render-staging.md step 4, B28); the questions at the end of `docs/sms-providers.md` (+2517 delivery: the test
   send, §3). B16b built the adapter (merged `1d7fe15`) and waits only on these — plan O11, 25 Nov 2026; B16b plan
   §9, report §5 — the budgets and the staging token unblock a hosted phone demo, the sender name production SMS
 - [ ] Ethio Telecom's word on safer play: limits, breaks, self-exclusion and the reality check are off in phase 1
@@ -918,9 +924,11 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
 - [ ] Where DROP's media lives: the call desk's source store (`MEDIA_HOST`; not publicly readable, the raw upload
   keeps its EXIF and GPS; not the product images' CDN, `WEB_HOST` or `SHARE_HOST`) and where the re-encoded public
   copy is served from (a store port with adapters, or the API behind the ingress, cached ≤ 60 s) — the owner or ops
-  (a hosting call), B23f spec Scope 1, B23c security-privacy M6a, CHANGELOG 0.13.30 — blocks B23f's plan and any
-  staging deploy from `fce2cd9` on (staging and production refuse to start without `MEDIA_HOST` set explicitly);
+  (a hosting call), B23f spec Scope 1, B23c security-privacy M6a, CHANGELOG 0.13.30 — blocks B23f's plan; staging runs on render.yaml's placeholder (B28) (staging and production refuse to start without `MEDIA_HOST` set explicitly);
   until then V14 leaves `publicPhotoUrl` out outside dev
+- [ ] drop-frontend's hosted origin (render.yaml predicts drop-staging-web.onrender.com for WEB_HOST,
+  SHARE_HOST, MEDIA_HOST, CORS_ORIGINS), and that host forwarding /d/<code> to /v1/share/<code> — B28 plan doc
+  conflict 2 — blocks share links on staging
 
 ## 3. Owed runs and the owner's reviews
 
@@ -1018,6 +1026,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   server first, then the API's template (the staging row below); B23d's 0017: migrate, then the server
   (`confirmed_at`'s DB-clock default covers the window); its downgrade refuses once a typed name was purged, and
   after a downgrade typed names are no longer purged (0017's docstring says what to do))
+  On Render: in docs/runbooks/render-staging.md (B28). Stays open until the owner's first staging deploy. And render-staging.md itself (0017's rule is in its step 4).
 - [ ] B12: load runs at size, dropped 25 Nov 2026 to save time: S3 (criteria 4b, 4c and D9's audit-lock
   decision), S4 (B12c's batched cancel), S2, K; S1 and S2 need a Linux host for 20,000 viewers — before launch
 - [ ] B12: the owner's call on the 200 bids/s target (one drop tops out near 185 bids/s on the laptop, report
@@ -1415,12 +1424,6 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   verify: `DROP_MEASURE_DEADLINES=1 make verify`, then `python -m tools.timing_scan --measured`; widen any bound
   less than 4× the loaded worst — B25 concurrency-clock NIT 4 (left), report §4 — with the owed full `make verify`
   (B18's row), before the demo
-- [x] **Done 1 Dec 2026 at the merge (0023 on `drop` at ~12:41 UTC, drop-frontend's lanes held, nothing live):** **B25 on the dev stack** (/pm, at the merge; drop-frontend uses the stack): first check that no drop is LIVE
-  or PAUSED or SCHEDULED within 20 minutes, because 0023 refuses then (`make seed-drop` leaves a LIVE drop: let it
-  end). A running `make dev` reloads the worker, the gateways and the API together, and migrates only when it
-  starts (B27b). So: merge, then `make migrate` at once (the reloaded code fails on `postponed_from_start_at`
-  until 0023 is in, for seconds); or stop `make dev`, merge, and run `DEV_TLS=1 make dev`, which migrates first —
-  CHANGELOG 0.13.32's deploy order — at the merge
 - [ ] **B25, at its first staging deploy:** migrate 0023 between drops (`lock_timeout` 2 s, ACCESS EXCLUSIVE on
   `drops` and `notice_fanouts`; refused while a drop is LIVE or PAUSED or starts within 20 minutes; on 55P03,
   retry), then the worker and the gateways together, then the API; no postpone until every process runs 0.13.32.
@@ -1428,6 +1431,19 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   downgrade refuses, so the only way out is a forward fix; let pending requests expire first. Into
   `docs/runbooks/` with the owner's runbook review (B12 criterion 3) — CHANGELOG 0.13.32's deploy order,
   contract-keeper MAJOR 1, concurrency-clock MINOR 1 — before B25 reaches staging (B28's first deploy)
+  On Render: in docs/runbooks/render-staging.md (B28). Stays open until the owner's first staging deploy.
+- [ ] **B28** (merged `40fe5cd`): `make gate` owed at the owner's word. DRY=1 on `5651442` picked 3 of 181 slow files
+  (14 tests), no perf path; since then `test_otp_api.py` and the auth importers joined the selection. Command:
+  `make gate DIFF=40fe5cd^1..40fe5cd`, or extend the quiet slot to `make gate DIFF=c6e974d..40fe5cd`. AC power, alone —
+  before the demo
+- [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
+  checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
+  Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
+  is the fallback); the plan names; PID 1's environment — B28 report §6 — before drop-frontend's hosted smoke and
+  the hosted phone demo
+- [ ] **B28, free → paid** (render-staging.md "From free to paid"): `drop-staging-db` → `0.1c-256mb` before day
+  30 after creation (after that it is unreachable, and 14 days later deleted); api and gateway → `0.5c-512mb` and
+  kv → `256mb` before a demo
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -1501,12 +1517,14 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   in one deploy with B26a, 0015 and 0016 both between drops, then the server (the row below) — into
   `docs/runbooks/` with the owner's runbook review (B12 criterion 3) — B19a report Follow-ups 3, B23e report §7.2,
   CHANGELOG 0.13.14's deploy order — before B19a reaches staging
+  Render has no ingress or share server: links open once drop-frontend's host forwards /d/<code> to /v1/share/<code> (§2); the nginx part stays for production (B28).
 - [ ] B26a, at its first staging deploy: 0016 refuses while a drop is LIVE or PAUSED, both ways (up and down), so
   apply it between drops, then deploy the server; no mixed server versions while a drop runs; never roll the server
   back below 0.13.11 while a drop past its own old stop (`startedAt + pausedTotalMs + maxDurationS`) is LIVE or
   PAUSED (cancel it first; the downgrade refuses over such a drop); into `docs/runbooks/` with the owner's runbook
   review (B12 criterion 3) — CHANGELOG 0.13.11's deploy order, concurrency-clock MINORs 1–3 — before B26a reaches
   staging
+  On Render: in docs/runbooks/render-staging.md (B28). Stays open until the owner's first staging deploy.
 - [ ] **B21f, at its first staging deploy:** 0020 refuses (55006) while a drop is LIVE or PAUSED, both ways.
   - Apply it between drops, then deploy the server, with no drop starting in between.
   - To undo: roll the code back first, then 0020, only between drops (concurrency-clock MINOR 1).
@@ -1516,6 +1534,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
     rows from before B21f — B21i plan §1.4, report §6.
   - It goes into `docs/runbooks/` with the owner's runbook review (B12 criterion 3) — 0020's docstring, ADR-002's
     B21f amendment — before B21f reaches staging.
+  On Render: in docs/runbooks/render-staging.md (B28). Stays open until the owner's first staging deploy.
 - [ ] **B22e, at its first staging deploy:** 0021 refuses (55006) while a drop is LIVE or PAUSED or a SCHEDULED
   one starts within 5 minutes, both ways. Apply it between drops, then the API (it reads the new column). To
   undo: roll the code back first, then 0021, between drops; a downgrade that failed after dropping the index is
@@ -1523,16 +1542,19 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   an INVALID index from a cancelled build is rebuilt by re-running the upgrade. Into `docs/runbooks/` with the
   owner's runbook review (B12 criterion 3) — CHANGELOG 0.13.29's deploy order, concurrency-clock MINOR-1, NIT 4
   — before B22e reaches staging
+  On Render: in docs/runbooks/render-staging.md (B28). Stays open until the owner's first staging deploy.
 - [ ] **B23c, at its first staging deploy:** set `MEDIA_HOST` first (staging refuses to start without it; §2's
   media row), then migrate 0022 outside a drop's closing window (no LIVE drop near its deadline: 0022 waits at most
   2 s for `awards`, a close meanwhile waits behind it and late bids may get 503 for those seconds; on 55P03 retry),
   then the API (a 0.13.29 API runs on the new schema). To undo: roll the code back first, then downgrade. Into
   `docs/runbooks/` with the owner's runbook review (B12 criterion 3) — CHANGELOG 0.13.30's deploy order,
   concurrency-clock MINOR 1 — before B23c reaches staging
+  On Render: in docs/runbooks/render-staging.md (B28). Stays open until the owner's first staging deploy. MEDIA_HOST is render.yaml's placeholder until §2's media row is answered.
 - [ ] **B20c, before it reaches staging** (dev counted at B20c's close, 29 Nov 2026: 0 breaks, 0 exclusions
   running): `SELECT count(*) FROM user_limits WHERE break_until > now()` on staging before its deploy. If it isn't
   zero, tell the owner: with safer play off those breaks stop holding joins and bids (ADR-021 §6; nudges stay
   silent, plan D2) — B20c security-privacy NIT 1, report §4 — before B20c's first staging deploy
+  Trivially 0 at the first deploy (a fresh database): remove the row then (B28).
 - [ ] B23e: the share previews checked by hand on staging, with the page's copy (plan D5's draft: by state,
   English, O8): WhatsApp, Telegram and Facebook Messenger each show the tags, the 720 px WebP image and the copy,
   and a tap opens the app. The preview-agent list (`app/modules/public_log/share_page.py`) is an assumption until
@@ -1765,6 +1787,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] A per-user rate limit on `GET /drops/{dropId}/me` (it has none; pre-existing; B23b adds at most one indexed
   read of ≤ 10 rows, only for a registration with bids) — B23b security-privacy NIT 4 (left), report §4 — B12b's
   rate-limit work, or the next task that changes `registrations/router.py`'s `/me` route
+- [ ] Read CF-Connecting-IP when the peer is in 10.0.0.0/8 (D4's residual: through a Cloudflare Worker a caller
+  picks their own per-IP key; the per-number caps, the SMS budget and OTP_ALLOWED_NUMBERS still hold).
+  `app/entrypoints/api.py` is a perf path — B28 plan D4, report §6 — before the pilot, or at once if the probe shows
+  a different chain
+- [ ] /docs and /openapi.json off outside dev (api.py hides them only in production; on staging they list the admin
+  routes; pre-existing) — B28 report §6 — with the row above (same file)
 
 ### B12c
 
@@ -2048,3 +2076,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] A free entry's postpone SMS says "it isn't refunded" (the owner-approved en line in `core.notices`), which
   reads oddly when nothing was paid. Add a variant without the refund clause, or keep it — B25 ledger-money NIT 3
   (left: the owner's approved copy), report §4 — the owner, at M6's copy review (with the am draft)
+- [ ] The next task that changes render.yaml or tools/render_launch.py: pin maxShutdownDelaySeconds (Render's
+  default 30 s is above the supervisor's 25 s grace; concurrency-clock NIT 8). Shell-orphan reaping as PID 1 was
+  declined because waitpid(-1) races Popen.poll (NIT 6). Recorded only — B28 report §6

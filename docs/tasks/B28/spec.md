@@ -3,6 +3,7 @@
 **Status:** proposed 1 Dec 2026 by /pm from the owner's choice: "lets use render and we will add later a payment"
 (after /pm compared Oracle Always Free, AWS credits, a Mac with Cloudflare Tunnel, and Render). The owner said
 "Start B28". Approved at its plan gate (the owner's standing approval, 27 Nov 2026).
+Done: merged into main `40fe5cd` (1 Dec 2026): the Render staging kit, no contract or migration; one app/ change (D11). make gate owed; the first deploy is the owner's (BACKLOG §3).
 **Depends on:** none. B25 may merge before or after; this task touches no `app/` module B25 touches (assumed).
 **Blocks:** the first hosted deployment (BACKLOG §3's staging rows: deploys, 0017, 0020–0022, `MEDIA_HOST`, the
 break count); the hosted phone demo (B16b's real SMS on staging); drop-frontend's hosted smoke.
