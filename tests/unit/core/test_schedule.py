@@ -340,7 +340,7 @@ def test_validate_postpone(new_start: int, expected: str) -> None:
 @pytest.mark.parametrize(
     ("current", "new_start", "expected"),
     [
-        # the current start is close (or past: the caller refuses that first); the new one must meet admin create
+        # the current start is close (or past: the caller refuses that); the new one must meet admin create
         (NOW + 10 * 60_000, NOW + GATE, "OK"),  # exactly 30 min ahead
         (NOW + 10 * 60_000, NOW + GATE - 1, "START_TOO_SOON"),  # later than the current start, too soon
         (NOW - 1, NOW, "START_NOT_IN_FUTURE"),  # later than a start that passed, not in the future
@@ -365,8 +365,7 @@ def test_validate_postpone_times_must_be_ints(bad: object) -> None:
         (bad, CURRENT + 1, OPENS, NOW),
         (CURRENT, bad, OPENS, NOW),
         (CURRENT, CURRENT + 1, bad, NOW),
+        (CURRENT, CURRENT + 1, OPENS, bad),
     ):
         with pytest.raises(TypeError):
             validate_postpone(*args)
-    with pytest.raises(TypeError):
-        validate_postpone(CURRENT, CURRENT + 1, OPENS, bad)
