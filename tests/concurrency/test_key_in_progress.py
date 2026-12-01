@@ -1,7 +1,8 @@
 """B21e (request 020): a repeat while its key's first request still runs answers 503 at once, on the account's
 and the admin's keyed routes (`idempotency.lock_key_nowait`).
 
-- **Criterion 1–2, per route** (18 paths in five families; B23c's photo consent the 18th): the first request
+- **Criterion 1–2, per route** (19 paths in five families; B23c's photo consent the 18th, B25's postpone the
+  19th, its request and its approval): the first request
   is held inside its transaction, after its key, by a holder connection (the global audit lock, or the row the
   route locks after the key), and seen waiting in `pg_locks`. The repeat with the same key answers 503 +
   `Retry-After: 1` with the key's own detail while the first still waits: nothing of it is stored. The holder
@@ -36,6 +37,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
 import httpx
@@ -301,6 +303,43 @@ async def _admin_approve(api: ApiRig) -> Prepared:
     return Prepared(send, _drop_row(drop), op, 200, ADMIN_B, "admin")
 
 
+async def _later_start(api: ApiRig, drop: uuid.UUID) -> datetime:
+    async with api.engine.connect() as conn:
+        sql = text("SELECT start_at FROM drops WHERE id = :d")
+        start: datetime = (await conn.execute(sql, {"d": drop})).scalar_one()
+    return start + timedelta(days=1)
+
+
+POSTPONE_OP = ("POST", "/admin/drops/{dropId}/postpone")
+
+
+async def _admin_postpone_request(api: ApiRig) -> Prepared:
+    """B25 (B21e contract-keeper MINOR 3): the postpone's request holds its key first, then the audit lock."""
+    drop = await api.scheduled_drop()
+    start = await _later_start(api, drop)
+
+    async def send(key: uuid.UUID) -> httpx.Response:
+        return await api.postpone(drop, start, sub=ADMIN_A, key=key)
+
+    return Prepared(send, AUDIT_HOLD, POSTPONE_OP, 202, ADMIN_A, "admin")
+
+
+async def _admin_postpone_approve(api: ApiRig) -> Prepared:
+    """B25: the approval holds its key first, then the drop row (`FOR UPDATE`), then the approval's."""
+    drop = await api.scheduled_drop()
+    start = await _later_start(api, drop)
+    asked = await api.postpone(drop, start, sub=ADMIN_A)
+    assert asked.status_code == 202, asked.text
+    approval = asked.json()["approvalId"]
+
+    async def send(key: uuid.UUID) -> httpx.Response:
+        return await api.postpone(
+            drop, start, reason="approved by the second admin", approval_id=approval, sub=ADMIN_B, key=key
+        )
+
+    return Prepared(send, _drop_row(drop), POSTPONE_OP, 200, ADMIN_B, "admin")
+
+
 def _admin_user(kind: str) -> Prepare:
     async def prepare(api: ApiRig) -> Prepared:
         who = await _one(api, balance_santim=0)
@@ -341,6 +380,8 @@ CASES: dict[str, Prepare] = {  # the users, limits, support, claims and admin fa
     "admin-publish": _admin_publish,
     "admin-pause-request": _admin_request,
     "admin-pause-approve": _admin_approve,
+    "admin-postpone-request": _admin_postpone_request,  # B25
+    "admin-postpone-approve": _admin_postpone_approve,
     "admin-claim-attempt": _claims("attempt"),
     "admin-claim-patch": _claims("patch"),
     "admin-test-credit": _admin_user("test-credit"),

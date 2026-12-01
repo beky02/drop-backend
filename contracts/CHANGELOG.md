@@ -59,7 +59,9 @@ the funding gate** at its new start; the postpone SMS line below is approved.
 **Re-tagged:** to **B25a** (the funding gate goes): `GET /drops`, publish's T−30 rule, `DropStatus`,
 `AdminDropCreate`'s T−30 registration rule, WS `postponed`; to **B25c** (admin create refuses `minRegistrations`,
 with V14 after B25a; B26c may fold it): `AdminDropCreate.minRegistrations`, `AdminDropRow.minRegistrations`. No B25
-mark is left.
+mark is left. The marks, by task:
+- **B25a** (changes later): `GET /drops` (POSTPONED is no longer produced (no funding gate)); `POST /admin/drops/{dropId}/{action}` (publish no longer waits for a funding gate (start at least 30 minutes away stays B25a's call)); `DropStatus` (POSTPONED is no longer produced: the funding gate goes); `AdminDropCreate` (no T−30 rule for registration (no funding gate)); `WS postponed` (the funding gate goes: every postponed message has startAt and postponedFromStartAt)
+- **B25c** (changes later): `AdminDropCreate.minRegistrations` (removed: admin create refuses minRegistrations); `AdminDropRow.minRegistrations` (no longer sent)
 
 ## 0.13.31 — 2026-11-30
 Patch bump (after B23c's 0.13.30). B23b (30 Nov 2026, the owner's standing approval): **your bid receipts on
