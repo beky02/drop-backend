@@ -17,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 _COLS: Final = (
     "d.id, d.code, d.product_id, d.status, d.registration_opens_at, d.start_at, d.fee_ladder_santim, "
     "d.phases, d.max_duration_s, d.min_registrations, d.entry_fee_santim, d.started_at, d.deadline_at, "
-    "d.last_seq, d.leader_user_id, d.closed_at, p.name AS p_name, p.images AS p_images, p.specs AS p_specs, "
+    "d.last_seq, d.leader_user_id, d.closed_at, d.postponed_from_start_at, p.name AS p_name, "
+    "p.images AS p_images, p.specs AS p_specs, "
     "p.condition AS p_condition, p.warranty AS p_warranty, p.reference_price_santim AS p_reference_price, "
     "p.reference_source AS p_reference_source, p.retailer_reference AS p_retailer_reference, "
     "p.delivery_terms AS p_delivery_terms, p.cost_santim AS p_cost, p.category AS p_category, "
@@ -239,12 +240,13 @@ _LOCK_LIFECYCLE: Final = text(
     "SELECT id, status, registration_opens_at, start_at, fee_ladder_santim, phases, max_duration_s, "
     "min_registrations, entry_fee_santim, started_at, deadline_at, paused_at, paused_total_ms, last_seq, "
     "leader_user_id, last_bid_hash, genesis_hash, closed_at, funding_checked_at, phase_soon_index, "
-    "greatest(time_floor_at, started_at) AS floor_at FROM drops WHERE id = :id FOR UPDATE"
+    "greatest(time_floor_at, started_at) AS floor_at, postponed_from_start_at FROM drops WHERE id = :id "
+    "FOR UPDATE"
 )
 # Unlocked, with the DB clock: for an admin's request (the approval re-checks everything under the lock).
 _PEEK_COMMAND: Final = text(
-    "SELECT status, deadline_at, date_trunc('milliseconds', clock_timestamp()) AS now "
-    "FROM drops WHERE id = :id"
+    "SELECT status, deadline_at, start_at, registration_opens_at, "
+    "date_trunc('milliseconds', clock_timestamp()) AS now FROM drops WHERE id = :id"
 )
 # The sweep (ADR-012): every LIVE drop (deadlines, phase.soon) and the SCHEDULED ones whose gate or start
 # falls before `:limit`. Both halves use a partial index.
@@ -289,6 +291,16 @@ _MARK_RESUMED: Final = text(
     "phase_soon_index = :i, time_floor_at = :at, version = version + 1 "
     "WHERE id = :id AND status = 'PAUSED' AND deadline_at <= :deadline "
     "AND (time_floor_at IS NULL OR time_floor_at <= :at)"
+)
+# B25: an admin's postpone moves a SCHEDULED drop whose start hasn't come to a later start. The first start is
+# kept (0023's guard lets it be set once, to the start of that moment) and the funding gate is settled (the
+# owner, 1 Dec 2026: a drop moved by hand is never gated; B25a removes the gate).
+_MOVE_START: Final = text(
+    "UPDATE drops SET start_at = :start, "
+    "postponed_from_start_at = coalesce(postponed_from_start_at, start_at), "
+    "funding_checked_at = coalesce(funding_checked_at, :now), version = version + 1 "
+    "WHERE id = :id AND status = 'SCHEDULED' AND start_at > :now AND start_at < :start "
+    "RETURNING postponed_from_start_at"
 )
 # A LIVE drop past its deadline is being closed (plan D10): its last bidder wins, and a late cancel can't take
 # that away.
@@ -367,6 +379,14 @@ async def mark_resumed(
     return (await conn.execute(_MARK_RESUMED, params)).rowcount == 1
 
 
+async def move_start(
+    conn: AsyncConnection, drop_id: uuid.UUID, start_at: datetime, now: datetime
+) -> datetime | None:
+    params = {"id": drop_id, "start": start_at, "now": now}
+    row = (await conn.execute(_MOVE_START, params)).first()
+    return None if row is None else row.postponed_from_start_at
+
+
 async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str, now: datetime) -> bool:
     return (await conn.execute(_MARK_CANCELLED, {"id": drop_id, "reason": reason, "now": now})).rowcount == 1
 
@@ -395,7 +415,8 @@ _MARK_CLAIM_ENDED: Final = text(
     "UPDATE drops SET status = :s, version = version + 1 WHERE id = :id AND status = 'AWARDED'"
 )
 _NOTICE_INFO: Final = text(
-    "SELECT d.id, d.status, d.start_at, d.entry_fee_santim, p.name AS product_name, d.code "
+    "SELECT d.id, d.status, d.start_at, d.entry_fee_santim, p.name AS product_name, d.code, "
+    "d.postponed_from_start_at "
     "FROM drops d JOIN products p ON p.id = d.product_id WHERE d.id = ANY(:ids)"
 )
 # SCHEDULED drops starting within `lead` (the reminders' scan; drops_scheduled_start_idx from 0005)

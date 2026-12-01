@@ -121,7 +121,8 @@ def decode_cursor(tab: Tab, cursor: str) -> After:
 # the plain constants, so the f-strings below only join them.
 _ROWS: Final = (
     "SELECT * FROM (SELECT r.drop_id, r.bids_used, r.spent_santim, r.entry_fee_santim AS entry_paid_santim, "
-    "r.status AS reg_status, d.code, d.status, d.start_at, d.deadline_at, d.fee_ladder_santim, "
+    "r.status AS reg_status, d.code, d.status, d.start_at, d.postponed_from_start_at, d.deadline_at, "
+    "d.fee_ladder_santim, "
     "d.entry_fee_santim AS drop_entry_fee_santim, d.leader_user_id, p.name AS p_name, "
     "p.images[1] AS p_image, p.image_small AS p_image_small, p.category AS p_category, "
     "p.reference_price_santim AS p_reference_price_santim, "
@@ -184,7 +185,7 @@ def _row(
         drop_id=row.drop_id,
         code=row.code,
         status=row.status,
-        postponed_from_start_at=None,  # plan D6: B25's column
+        postponed_from_start_at=row.postponed_from_start_at,  # B25 (0023): null unless an admin moved it
         start_at=row.start_at,
         deadline_at=row.deadline_at,
         product=MyDropProductOut(

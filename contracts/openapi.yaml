@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.31
+  version: 0.13.32
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -16,8 +16,7 @@ info:
     - `x-implemented: false` with `x-task: <task>` on an operation, a response, a parameter, a request body, a
       property or a schema: not built yet. A marked response property is optional (absent until built). **Don't
       send a marked request field or parameter to the real server**: bodies are exact (422), and an unknown query
-      parameter is ignored, not refused. A marked operation answers 404 until its task (except
-      `POST /admin/drops/{dropId}/postpone`, which today's `/{action}` route answers with 422 or 401).
+      parameter is ignored, not refused. A marked operation answers 404 until its task.
     - `x-unimplemented-values: {VALUE: <task>}` on an enum: values not produced or accepted yet.
     - `x-pending: [{task, change}]` on something served today that changes later (a rule, a tightening, a
       removal). The schema keeps today's shape; the description gives the V2 rule and what holds "until" the task.
@@ -169,7 +168,7 @@ info:
       at most 1 h between `iat` and `exp`. Missing, invalid or expired → 401 `UNAUTHENTICATED`; a role the route
       doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`). Roles: create and
       publish = ADMIN, OPS; pause, resume and cancel = ADMIN, OPS, always two different admins (one requests, another
-      approves); postpone = ADMIN, OPS, also two different admins (B25); list = ADMIN, OPS, FINANCE,
+      approves); postpone = ADMIN, OPS, also two different admins (B25, 0.13.32); list = ADMIN, OPS, FINANCE,
       COMPLIANCE; SUPPORT has no drop routes. Users: revoking a user's sessions = SUPPORT, OPS; user
       search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per drop and
       the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
@@ -228,7 +227,7 @@ paths:
         checked at the server's start with the admin guardrails (without `maxDurationS`: drops have no hard stop
         since B26a); admin create still takes every term, and a real drop's own terms always win (read them from
         the drop). Until B26c admin create takes phases without `kind` (drop it) and needs `maxDurationS` (at most
-        10800, above the last `fromS`; stored, not enforced); until B25 it needs `minRegistrations`. `minAppBuild`: a
+        10800, above the last `fromS`; stored, not enforced); until B25c it needs `minRegistrations`. `minAppBuild`: a
         cached app build below it reloads (the safety valve for breaking changes). Top-up rules come with phase 2
         (not here while `flags.topup` is false), and the safer-play keys come back with safer play
         (`flags.saferPlay`, off in phase 1). Every value is set per deployment: a flag switched shows within about 65 s
@@ -1002,7 +1001,7 @@ paths:
         PAUSED drops, LIVE and PAUSED first, then the soonest start (a postponed drop by its new start), then
         `dropId`, all ascending; a LIVE drop past its `deadlineAt` stays here until its result. `finished`: the
         rest, newest end first, then `dropId`, both descending: a drop the clock ended by its close time, a
-        cancelled one by the time it was cancelled, an old POSTPONED one by the funding check. Pages of 20; pass `nextCursor` back as `cursor` with
+        cancelled one by the time it was cancelled, one the funding gate made POSTPONED (until B25a) by the funding check. Pages of 20; pass `nextCursor` back as `cursor` with
         the same `tab`. A drop that starts or ends between two pages may be missed or shown twice: reload the tab
         from the first page when you need it exact. Needs a session, not the current consent (a read).
       parameters:
@@ -1130,10 +1129,11 @@ paths:
       description: >-
         live = LIVE, PAUSED (oldest start first); upcoming = SCHEDULED (soonest start first); results = CLOSED,
         AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED (newest start first: every final status). A
-        postponed drop stays SCHEDULED with its new start and `postponedFromStartAt` (B25), so it stays among the
-        upcoming ones; until B25 the funding gate can still make one POSTPONED, listed in results. DRAFT drops are never listed. Pages of 20; pass `nextCursor` back as `cursor` with the same `status`. The bearer token is
+        postponed drop stays SCHEDULED with its new start and `postponedFromStartAt` (B25, 0.13.32), so it stays among
+        the upcoming ones; until B25a the funding gate can still make one POSTPONED (a drop an admin moved is never
+        gated), listed in results. DRAFT drops are never listed. Pages of 20; pass `nextCursor` back as `cursor` with the same `status`. The bearer token is
         optional: with a valid one, every item carries `isRegistered`.
-      x-pending: [{ task: B25, change: "a postponed drop stays SCHEDULED (upcoming); POSTPONED is no longer produced" }]
+      x-pending: [{ task: B25a, change: "POSTPONED is no longer produced (no funding gate)" }]
       security: [{}, { bearer: [] }]
       parameters:
         - name: status
@@ -1258,7 +1258,7 @@ paths:
         `registrationOpensAt` (also past `startAt`, until the engine starts it) and while it is LIVE before
         `deadlineAt`, decided under the drop's lock on the database clock: a join that arrives as the clock hits 0:00
         is JOIN_CLOSED and nothing is charged. Closed while PAUSED, CANCELLED or over. A postponed drop keeps taking
-        joins (B25), also once it is live, until 0:00; its entries carry over. `joinOpen` on the drop says whether joining is
+        joins (B25, 0.13.32: it stays SCHEDULED), also once it is live, until 0:00; its entries carry over. `joinOpen` on the drop says whether joining is
         open now. A live join can answer 503 when the wallet is busy: retry with the same key. A late joiner bids
         like everyone else: bid number 1 at the ladder's first fee, at most `maxBids` bids, the same clock; after the
         join, send `sub` again on the live socket to get the room (its snapshot and `you`) instead of the lobby.
@@ -1574,7 +1574,7 @@ paths:
       summary: Result (D1-D4)
       description: >-
         For a drop that is over: AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED or POSTPONED (POSTPONED only
-        until B25: a postponed drop then stays SCHEDULED). Any other status is 409 `INVALID_STATE` (no result yet;
+        from the funding gate, until B25a: a drop an admin postponed stays SCHEDULED). Any other status is 409 `INVALID_STATE` (no result yet;
         a LIVE drop past its `deadlineAt` reads "result coming" until `closed`). NO_WINNER: nobody bid, and the
         entries aren't refunded. Public without a session; with one, the response adds the caller's
         `mine` and `refundedSantim`. An Authorization header that doesn't verify → 401 (call without one).
@@ -2446,7 +2446,8 @@ paths:
         has no admin route yet: its `category` and image sizes are set there. `GET /config` `defaultDrop` holds
         the default terms to start from. Resets go down to 10 s (B26a). **V2:** phases carry a `kind` and there is
         no maximum length (B26c: `maxDurationS` is refused; the clock ignores it since B26a); there is no funding
-        gate (B25: `minRegistrations` is refused). Until then both stay required, as `AdminDropCreate` says.
+        gate (B25a) and admin create refuses `minRegistrations` (B25c, with V14). Until then both stay required,
+        as `AdminDropCreate` says.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -2507,11 +2508,11 @@ paths:
       summary: Lifecycle command. pause/resume/cancel need a second approver.
       description: >-
         publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is at least 30 minutes away (the funding
-        gate runs at T−30 min; B25 removes the gate) and the product has an image (else 409 INVALID_STATE); the
+        gate runs at T−30 min; B25a removes the gate) and the product has an image (else 409 INVALID_STATE); the
         guardrails are checked again. Once published, a drop's product, entry fee, ladder, phases and
         `maxDurationS` never change (no hard stop since B26a: the clock ignores `maxDurationS`; B26c: null).
         publish ignores `approvalId`. To move a
-        SCHEDULED drop's start, use `POST /admin/drops/{dropId}/postpone` (B25).
+        SCHEDULED drop's start, use `POST /admin/drops/{dropId}/postpone` (B25, 0.13.32).
         **pause, resume and cancel** (roles ADMIN, OPS) need two different admins. The first sends the command
         without `approvalId` → 202 with a PENDING `AdminApproval`; nothing changes yet, and the request expires at
         its `expiresAt`. Another admin sends the same command for the same drop with that `approvalId` → the command
@@ -2533,7 +2534,7 @@ paths:
         digits (whatever separates them, after Unicode NFKC), emails (also spelled "(at)"), links, control or
         format characters, or other personal data (422).
       x-pending:
-        - { task: B25, change: "publish no longer waits for a funding gate (start at least 30 minutes away stays B25's call)" }
+        - { task: B25a, change: "publish no longer waits for a funding gate (start at least 30 minutes away stays B25a's call)" }
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -2606,24 +2607,38 @@ paths:
   /admin/drops/{dropId}/postpone:
     parameters: [{ $ref: "#/components/parameters/DropId" }]
     post:
-      x-implemented: false
-      x-task: B25
       tags: [admin]
       summary: Move a scheduled drop's start to a later date; entries carry over (O6). Needs a second admin.
       description: >-
         Roles ADMIN, OPS, **two different admins** (the owner, 25 Nov 2026), as pause, resume and cancel: the first
         sends `{startAt, reason}` → 202 with a PENDING `AdminApproval` (nothing changes yet); another sends the same
         `startAt` with that `approvalId` → applied (200 `AdminDropRow`). Approving your own request → 409
-        NEEDS_APPROVAL; another `startAt` than the request's → 422. The request rules of `/{action}` apply (one
-        pending per admin, expiry, SUPERSEDED). A SCHEDULED drop only (else 409 INVALID_STATE),
-        any time before it starts, to any later `startAt` (the schedule rules of admin create apply to it). The drop
-        stays SCHEDULED with the new `startAt`; `postponedFromStartAt` keeps the first start. Every registration and
-        entry fee carries over: **nothing is refunded**, and joining stays open (also once it is live, until 0:00). Every registrant
-        gets DROP_POSTPONED (an SMS by their settings, and the inbox); the live socket sends `postponed` with the new
-        start. The hash chain's genesis uses the start the drop actually starts at. `reason` goes into the
-        hash-chained audit log (the same rules as the lifecycle commands' reason: no personal data, 422); it isn't
-        shown to users (the postpone message says the new date). A retry with the same Idempotency-Key returns the
-        stored response.
+        NEEDS_APPROVAL; another `startAt` than the request's → 422. Any other admin may approve, the drop's creator
+        included (the owner, 1 Dec 2026: cancel's creator rule doesn't apply). The request rules of `/{action}` apply
+        (one pending postpone per admin and drop, expiry at `expiresAt`, SUPERSEDED once another one is applied). A
+        SCHEDULED drop only, before its `startAt` (else 409 INVALID_STATE, also when the start time has passed and
+        the engine hasn't started it yet), to any later `startAt`: **no cap** on how far ahead or how often (the owner,
+        1 Dec 2026). Admin create's schedule rules apply to the new start (→ 422 VALIDATION, `errors[].type`
+        `guardrail.start_not_later` when it isn't later than the current start, also one in the past;
+        `guardrail.start_too_soon` when it is less than 30 minutes away); the approval checks them again on the
+        database clock (the request's start can have come too close by then: 422, and the request stays PENDING).
+        Approving with another `startAt` than the request's → 422 VALIDATION, `errors[].type` `approval.start_at`
+        at `body.startAt`. A request whose start comes within 30 minutes before anyone approves it can't be
+        approved and holds your one pending postpone of the drop until its `expiresAt`: ask for a start well
+        beyond 30 minutes plus the approval's time. A request alone holds nothing back: until B25a the funding gate still runs 30 minutes
+        before the start of a drop nobody postponed yet, so approve before then for a drop that may not fund.
+        Times are kept to the millisecond. The drop stays SCHEDULED with the new `startAt`; `postponedFromStartAt`
+        keeps the first start (set by the first postpone, never changed). Every registration and entry fee carries
+        over: **nothing is refunded**, no money moves, and joining stays open (also once it is live, until 0:00). A
+        drop an admin postponed is never stopped by the funding gate (B25a removes the gate for every drop). Every
+        ACTIVE registrant gets DROP_POSTPONED in the inbox (`params.startAt` the new start, `previousStartAt` the one
+        it replaced) and an SMS by their settings (`smsReminders`; push by `remindersEnabled` once there is push),
+        written in the approval's transaction; the SMS isn't sent if, before it goes, the drop is postponed again
+        (the later one's goes) or cancelled; the 15-minute reminder goes again for the new start (DROP_STARTING
+        included), and a reminder still unsent for the old start is dropped. The live socket sends `postponed` with the new start. The hash chain's genesis uses the start the
+        drop actually starts at. `reason` goes into the hash-chained audit log (the same rules as the lifecycle
+        commands' reason: no personal data, 422); neither admin's reason is shown to users (the postpone message
+        says the new date). A retry with the same Idempotency-Key returns the stored response.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -2635,12 +2650,19 @@ paths:
               required: [startAt, reason]
               additionalProperties: false
               properties:
-                startAt: { type: string, format: date-time, description: "The new start, later than the current one" }
+                startAt:
+                  type: string
+                  format: date-time
+                  description: >-
+                    The new start: later than the current one and at least 30 minutes away, kept to the millisecond
+                    (2000–2099 UTC, as every date-time). The approver sends the request's start
                 reason: { type: string, minLength: 5, maxLength: 500 }
                 approvalId:
                   type: string
                   format: uuid
-                  description: Another admin's pending postpone request for this drop, to approve and apply it
+                  description: >-
+                    Another admin's pending postpone request for this drop, to approve and apply it. A UUID (else
+                    422)
       responses:
         "202":
           description: Requested, waiting for a second admin. A retry with the same Idempotency-Key returns this stored response.
@@ -2665,15 +2687,17 @@ paths:
               schema: { $ref: "#/components/schemas/Problem" }
         "409":
           description: >-
-            INVALID_STATE (not SCHEDULED, it has started, you already have a pending postpone for it, or the approval
-            expired, was used or was set aside) | NEEDS_APPROVAL (another admin must approve it)
+            INVALID_STATE (not SCHEDULED, its start time has passed or it has started, you already have a pending
+            postpone for it, or the approval expired, was used or was set aside) | NEEDS_APPROVAL (another admin must
+            approve it: you made this request)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
           description: >-
-            VALIDATION (a `startAt` that isn't later than the current one or breaks a schedule rule, a reason that is
-            too short or holds personal data, or the Idempotency-Key rules)
+            VALIDATION (a `startAt` that isn't later than the current one or breaks a schedule rule, also at the
+            approval; another `startAt` than the request's, `approval.start_at`; a reason that is too short or holds personal data; an
+            `approvalId` that is malformed, unknown, or for another drop or command; or the Idempotency-Key rules)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -3438,9 +3462,11 @@ components:
         smsReminders:
           type: boolean
           description: >-
-            SMS notices: the drop-start reminder (one, 15 minutes before a drop you joined), and the result and
+            SMS notices: the drop-start reminder (one per start, 15 minutes before a drop you joined; a postponed drop
+            gets another for its new start), and the result and
             cancel notices that aren't about money or a win (a drop you lost; a drop that ended without a winner; a
-            drop postponed or cancelled with nothing to refund). Money and win notices go by SMS whatever it says;
+            drop postponed or cancelled with nothing to refund), and an admin's postpone of a drop you joined (its new
+            date; the entry carries over, B25). Money and win notices go by SMS whatever it says;
             new-drop alerts follow `newDropAlerts`. Set by sign-up's switch; since 0.13.29 on by default for an
             account made any other way (the telebirr login). An account made before 0.13.29 keeps its value.
         newDropAlerts: { type: boolean }
@@ -3687,14 +3713,16 @@ components:
         **The V2 words:** SCHEDULED → upcoming (a postponed one is SCHEDULED with `postponedFromStartAt`: "Moved to
         …"); LIVE → live (LIVE past `deadlineAt` = "result coming" until `closed`); PAUSED → paused; AWARDED,
         FULFILLED, FORFEITED → settled; NO_WINNER → nobody bid (entries aren't refunded); CANCELLED → cancelled
-        (everything refunded). **POSTPONED is no longer produced (B25)** and stays in the enum for old drops; until
-        B25 it is final: the funding gate found too few registrations and refunded every entry fee.
-      x-pending: [{ task: B25, change: "POSTPONED is no longer produced: a postponed drop stays SCHEDULED" }]
+        (everything refunded). **An admin's postpone (B25, 0.13.32) keeps the drop SCHEDULED.** POSTPONED stays in
+        the enum for old drops; until B25a it is still final for a drop the funding gate stopped: it found too few
+        registrations and refunded every entry fee (a drop an admin moved is never gated).
+      x-pending: [{ task: B25a, change: "POSTPONED is no longer produced: the funding gate goes" }]
       enum: [DRAFT, SCHEDULED, POSTPONED, LIVE, PAUSED, CLOSED, AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED]
 
     DropSummary:
       type: object
-      required: [id, code, status, startAt, registrationOpensAt, joinOpen, product, entryFeeSantim, registeredCount]
+      required: [id, code, status, startAt, postponedFromStartAt, registrationOpensAt, joinOpen, product, entryFeeSantim,
+                 registeredCount]
       properties:
         id: { type: string, format: uuid }
         code:
@@ -3707,11 +3735,11 @@ components:
         status: { $ref: "#/components/schemas/DropStatus" }
         startAt: { type: string, format: date-time, description: "The start (after a postpone, the new one)" }
         postponedFromStartAt:
-          x-implemented: false
-          x-task: B25
           type: [string, "null"]
           format: date-time
-          description: The first start of a drop an admin postponed (null unless moved)
+          description: >-
+            The first start of a drop an admin postponed (`POST /admin/drops/{dropId}/postpone`), kept through later
+            postpones; null unless moved (always sent since 0.13.32). Show "Moved to …" with `startAt`.
         registrationOpensAt:
           type: string
           format: date-time
@@ -3865,7 +3893,7 @@ components:
         status:
           type: string
           enum: [AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED]
-          description: POSTPONED only until B25 (then a postponed drop stays SCHEDULED and has no result yet)
+          description: POSTPONED only from the funding gate, until B25a (a drop an admin postponed stays SCHEDULED and has no result yet)
         winnerHandle: { type: [string, "null"], description: The handle hashed with the winning bid; null without a winner }
         endedAt:
           type: [string, "null"]
@@ -4170,7 +4198,8 @@ components:
         increasing. maxDurationS is between the first resetS and 10800: stored, but no longer a stop (B26a).
         **V2 (B26c):** each phase has a `kind` (in order, each at most once, the last FINAL or LAST: 1–5 phases),
         and no `maxDurationS` (refused).
-        **V2 (B25):** no funding gate, so no `minRegistrations` (refused) and no T−30 rule for registration. Schedule (→ 422 VALIDATION): startAt at least
+        **V2 (B25a, B25c):** no funding gate, so no `minRegistrations` (refused, B25c with V14) and no T−30 rule for
+        registration (B25a). Schedule (→ 422 VALIDATION): startAt at least
         30 minutes in the future and registrationOpensAt at least 30 minutes before startAt (the funding gate counts
         registrations at T−30 min); both between 2000 and 2099 UTC. Their `errors[].type`:
         `guardrail.start_not_in_future`, `guardrail.start_too_soon`, `guardrail.registration_not_before_start`,
@@ -4179,7 +4208,7 @@ components:
       required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases, maxDurationS, minRegistrations]
       x-pending:
         - { task: B26c, change: "phases take a kind (1–5 phases, the last FINAL or LAST); fromS and resetS get upper caps" }
-        - { task: B25, change: "no T−30 rule for registration (no funding gate)" }
+        - { task: B25a, change: "no T−30 rule for registration (no funding gate)" }
       additionalProperties: false
       properties:
         productId: { type: string, format: uuid }
@@ -4199,13 +4228,13 @@ components:
           minimum: 1
           maximum: 1000000
           deprecated: true
-          description: Deprecated (0.13.0); B25 refuses it (no funding gate)
-          x-pending: [{ task: B25, change: "removed: admin create refuses minRegistrations" }]
+          description: Deprecated (0.13.0); B25c refuses it (no funding gate, after B25a; with V14)
+          x-pending: [{ task: B25c, change: "removed: admin create refuses minRegistrations" }]
 
     AdminDropRow:
       type: object
-      required: [id, status, productName, startAt, registeredCount, bidCount, feesCollectedSantim, productCostSantim,
-                 pendingApprovals]
+      required: [id, status, productName, startAt, postponedFromStartAt, registeredCount, bidCount, feesCollectedSantim,
+                 productCostSantim, pendingApprovals]
       properties:
         id: { type: string, format: uuid }
         status: { $ref: "#/components/schemas/DropStatus" }
@@ -4215,14 +4244,12 @@ components:
         minRegistrations:
           type: integer
           deprecated: true
-          description: "Deprecated (0.13.0): no funding gate from B25, which leaves it out"
-          x-pending: [{ task: B25, change: "no longer sent" }]
+          description: "Deprecated (0.13.0): no funding gate from B25a; B25c leaves it out"
+          x-pending: [{ task: B25c, change: "no longer sent" }]
         postponedFromStartAt:
-          x-implemented: false
-          x-task: B25
           type: [string, "null"]
           format: date-time
-          description: The first start of a drop an admin postponed (null unless moved)
+          description: The first start of a drop an admin postponed, kept through later postpones (null unless moved)
         bidCount: { type: integer }
         feesCollectedSantim:
           type: integer
@@ -4237,8 +4264,8 @@ components:
         pendingApprovals:
           type: array
           description: >-
-            pause, resume and cancel requests for this drop that wait for a second admin (expired ones are left out),
-            oldest first
+            pause, resume, cancel and postpone requests for this drop that wait for a second admin (expired ones are
+            left out), oldest first; a postpone request carries its `startAt`
           items: { $ref: "#/components/schemas/AdminApproval" }
 
     AdminDropReport:
@@ -4322,7 +4349,7 @@ components:
     AdminApproval:
       type: object
       description: >-
-        A pause, resume, cancel or (B25) postpone request and its approval. Another admin approves it by sending the same command
+        A pause, resume, cancel or postpone request and its approval. Another admin approves it by sending the same command
         with `approvalId`. `requestedBy` and `approvedBy` are admin ids (the admin token's `sub`). 202 responses
         and `AdminDropRow.pendingApprovals` carry PENDING requests.
       required: [approvalId, dropId, action, status, requestedBy, requestedAt, expiresAt, reason, approvedBy,
@@ -4333,13 +4360,11 @@ components:
         action:
           type: string
           enum: [pause, resume, cancel, postpone]
-          x-unimplemented-values: { postpone: B25 }
         startAt:
-          x-implemented: false
-          x-task: B25
           type: string
           format: date-time
-          description: postpone only, the requested new start
+          description: >-
+            postpone only (absent for the other commands): the requested new start, the one the approval applies
         status:
           type: string
           enum: [PENDING, APPROVED, EXPIRED, SUPERSEDED]
@@ -4582,8 +4607,7 @@ components:
         postponedFromStartAt:
           type: [string, "null"]
           format: date-time
-          description: The first start of a drop an admin postponed; null until B25 builds the postpone
-          x-pending: [{ task: B25, change: "set for a drop an admin postponed" }]
+          description: The first start of a drop an admin postponed, as `DropSummary.postponedFromStartAt` (null unless moved)
         startAt: { type: string, format: date-time, description: "The start (after a postpone, the new one)" }
         deadlineAt: { type: [string, "null"], format: date-time, description: "As `DropSummary.deadlineAt`" }
         product:
@@ -4641,8 +4665,8 @@ components:
               type: integer
               minimum: 0
               description: >-
-                What came back to your balance when the drop was cancelled, or postponed by the funding gate (drops
-                before B25): the entry fee and the bid fees paid from the balance, the same figure as
+                What came back to your balance when the drop was cancelled, or postponed by the funding gate (until
+                B25a; an admin's postpone refunds nothing): the entry fee and the bid fees paid from the balance, the same figure as
                 `DropResult.refundedSantim` and the DROP_CANCELLED notice's `params.amountSantim`; 0 otherwise
             claimStatus:
               type: [string, "null"]
@@ -4660,18 +4684,19 @@ components:
           type: string
           enum: [OUTBID, PRIZE_WAITING, DROP_STARTING, WINNER_ANNOUNCED, DROP_CANCELLED, DROP_POSTPONED, CLAIM_UPDATE,
                  DEMO_CREDIT]
-          x-unimplemented-values: { DROP_POSTPONED: B25 }
           description: >-
             OUTBID: someone bid after you led a running drop; one per drop, updated in place (unread again), not
             written for a drop the worker finds no longer running, nor while you are on a break or excluded.
             PRIZE_WAITING: you won (to the winner, when the drop is awarded). DROP_STARTING: the drop starts soon, at
-            `params.startAt` (write the time from it): once, to each player registered when the drop's reminder goes
-            out, between 15 and 10 minutes before the start and never later, whatever `smsReminders` and
+            `params.startAt` (write the time from it): once per start, to each player registered when the drop's
+            reminder goes out, between 15 and 10 minutes before the start and never later (a postponed drop gets
+            another one for its new start), whatever `smsReminders` and
             `remindersEnabled` say; none to a player who joins after that, nor to one on a break or excluded.
             WINNER_ANNOUNCED: the drop was won by someone else (to the drop's other players only); none for a drop
             that ended without a winner. DROP_CANCELLED: to each player
-            of a cancelled drop, with what came back to the balance. DROP_POSTPONED: `params.startAt` is the new
-            start and `params.previousStartAt` the old one; the entry carries over and isn't refunded. CLAIM_UPDATE:
+            of a cancelled drop, with what came back to the balance. DROP_POSTPONED: an admin moved the drop's start;
+            `params.startAt` is the new start and `params.previousStartAt` the one it replaced; to each player
+            registered then, one per postpone; the entry carries over and isn't refunded. CLAIM_UPDATE:
             your prize claim's status changed, to `params.status` (the claim's `Claim.status`, never UNCLAIMED: the
             award itself is PRIZE_WAITING); one per change, whoever made it (you, the call desk, an admin, the 14-day
             forfeit); none when the status stays the same (a new name; a new number before we stopped reaching you; a
@@ -4704,7 +4729,7 @@ components:
               type: string
               format: date-time
               description: "DROP_STARTING: the drop's start; DROP_POSTPONED: the new start"
-            previousStartAt: { type: string, format: date-time }
+            previousStartAt: { type: string, format: date-time, description: "DROP_POSTPONED: the start it replaced" }
             nextFeeSantim: { type: [integer, "null"], description: "OUTBID: your next bid's fee when it was written; null with no bids left" }
             status: { type: string, description: "CLAIM_UPDATE: the claim's `Claim.status`" }
 

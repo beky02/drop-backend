@@ -266,6 +266,49 @@ class ApiRig:
         out: dict[str, Any] = done.json()
         return out
 
+    # ------------------------------------------------------------------ B25: the two-admin postpone
+    async def postpone(
+        self,
+        drop_id: str | uuid.UUID,
+        start_at: datetime | str,
+        *,
+        reason: str = "the supplier moved the delivery",
+        approval_id: str | uuid.UUID | None = None,
+        sub: uuid.UUID = ADMIN_A,
+        role: str = "OPS",
+        key: uuid.UUID | None = None,
+    ) -> httpx.Response:
+        body: dict[str, Any] = {
+            "startAt": start_at if isinstance(start_at, str) else iso_ms(start_at),
+            "reason": reason,
+        }
+        if approval_id is not None:
+            body["approvalId"] = str(approval_id)
+        return await self.client.post(
+            f"/v1/admin/drops/{drop_id}/postpone",
+            json=body,
+            headers=self.admin_headers(role, key=key, sub=sub),
+        )
+
+    async def two_admin_postpone(
+        self,
+        drop_id: str | uuid.UUID,
+        start_at: datetime,
+        *,
+        requester: uuid.UUID = ADMIN_A,
+        approver: uuid.UUID = ADMIN_B,
+    ) -> dict[str, Any]:
+        """Request (202) then approve (200) a postpone to `start_at`; returns the 200's `AdminDropRow`."""
+        asked = await self.postpone(drop_id, start_at, sub=requester)
+        assert asked.status_code == 202, asked.text
+        done = await self.postpone(
+            drop_id, start_at, reason="approved by the second admin", approval_id=asked.json()["approvalId"],
+            sub=approver,
+        )  # fmt: skip
+        assert done.status_code == 200, done.text
+        out: dict[str, Any] = done.json()
+        return out
+
 
 async def acknowledge_user(engine: AsyncEngine, user_id: uuid.UUID) -> None:
     """B20b: tick the account once (0018's guard keeps a tick that is already there)."""

@@ -50,6 +50,7 @@ class DropSummaryOut(ApiModel):
     code: str
     status: str
     start_at: UtcMs
+    postponed_from_start_at: UtcMs | None  # B25: the first start once an admin moved it; always sent
     registration_opens_at: UtcMs
     join_open: bool
     deadline_at: UtcMs | None
@@ -101,6 +102,7 @@ def _summary_fields(
         "code": view.code,
         "status": view.status,
         "start_at": view.start_at,
+        "postponed_from_start_at": view.postponed_from_start_at,
         "registration_opens_at": view.registration_opens_at,
         "join_open": view.join_open(now),
         "deadline_at": view.deadline_at,

@@ -1,5 +1,6 @@
 """Drop lifecycle transitions (TDD §3.2, §5.3; B07). The engine process runs the funding gate, the start, the
-close and `phase.soon`; the admin commands run pause, resume and cancel (two admins: `modules/approvals`).
+close and `phase.soon`; the admin commands run pause, resume and cancel (two admins: `modules/approvals`), and
+B25's postpone (two admins too: a SCHEDULED drop moved to a later start, nothing refunded; `postpone`).
 
 Every transition is one transaction, in this order (CLAUDE.md rules 2, 3, 6):
 1. `drops … FOR UPDATE` (the same row lock every bid takes: a bid and a transition never both decide);
@@ -49,6 +50,7 @@ from app.modules.awards.interface import create_award
 from app.modules.bids.interface import BidForRefund, bids_for_refund, winning_bid
 from app.modules.drops.interface import (
     DropForLifecycle,
+    check_postpone_start,
     lock_for_lifecycle,
     mark_cancelled,
     mark_closed,
@@ -58,6 +60,7 @@ from app.modules.drops.interface import (
     mark_phase_announced,
     mark_postponed,
     mark_resumed,
+    move_start,
 )
 from app.modules.drops.interface import due_work as drops_due_work
 from app.modules.registrations.interface import (
@@ -532,7 +535,9 @@ async def apply_command(
         return await _pause(conn, drop, at, ctx)
     if command == "resume":
         return await _resume(conn, drop, now, ctx)
-    return await _cancel(conn, drop, at, ctx)
+    if command == "cancel":
+        return await _cancel(conn, drop, at, ctx)
+    raise ValueError(f"not a pause, resume or cancel: {command!r}")  # pragma: no cover - command_check raised
 
 
 def _ctx_data(ctx: CommandContext) -> dict[str, Any]:
@@ -687,3 +692,54 @@ async def _cancel(
         "cancelledAt": iso_ms(at),  # B21f: the drop's time
     }
     return CommandResult("CANCELLED", "drop.cancelled", data, refunds)
+
+
+# ------------------------------------------------------------------ B25: the admin's postpone (two admins)
+def postpone_problem(status: str, start_at: datetime, now: datetime) -> ProblemError | None:
+    """409 `INVALID_STATE` when a postpone doesn't apply now (ADR-013's amendment): only a SCHEDULED drop
+    whose start hasn't come (`now` the raw DB clock, plan D11: a drop past its start is the engine's to start,
+    even late). Else None; the new start's own rules are `drops.check_postpone_start` (422)."""
+    if status != "SCHEDULED":
+        return ProblemError(ErrorCode.INVALID_STATE, 409, "only a SCHEDULED drop can be postponed")
+    if to_ms(now) >= to_ms(start_at):
+        return ProblemError(
+            ErrorCode.INVALID_STATE,
+            409,
+            "the start time has passed: the drop is starting, it can't be postponed",
+        )
+    return None
+
+
+async def postpone(
+    conn: AsyncConnection, drop: DropForLifecycle, now: datetime, start_at: datetime
+) -> CommandResult:
+    """Apply an approved postpone (B25, ADR-020 §5) to `drop` (locked by `lock`; `now` read after the drop and
+    approval locks, the raw DB clock). Checked again here: SCHEDULED, its start not come (409), and the new
+    start (422: later than the current one, admin create's schedule rules); a refusal rolls the caller's
+    transaction back and leaves the request PENDING. Then the drop stays SCHEDULED at `start_at`, its first
+    start kept, the funding gate settled (the owner, 1 Dec 2026), and outbox `postponed` with the new start.
+    **No money moves**: no ledger row, no registration or wallet touched (entries carry over, O6). No event
+    on the `drops` topic: the worker reads `drop.postponed` as the funding gate's refund notice; the caller
+    writes the registrants' notices in this transaction (`notifications.postpone_notices`). The engine needs
+    nothing: a timer armed for the old start finds it not due under this row's lock and re-arms at the new
+    one, and the genesis is computed at the start from the stored start (`_genesis`)."""
+    problem = postpone_problem(drop.status, drop.start_at, now)
+    if problem is not None:
+        raise problem
+    check_postpone_start(drop.start_at, drop.registration_opens_at, start_at, now)
+    first = await move_start(conn, drop.id, start_at, now)
+    payload: dict[str, JsonValue] = {
+        "type": "postponed",
+        "dropId": str(drop.id),
+        "seq": drop.last_seq,
+        "startAt": iso_ms(start_at),
+        "postponedFromStartAt": iso_ms(first),
+    }
+    await enqueue(conn, drop_topic(drop.id), payload)
+    data = {
+        "previousStartAt": iso_ms(drop.start_at),
+        "startAt": iso_ms(start_at),
+        "postponedFromStartAt": iso_ms(first),
+        "fundingGateSettled": drop.funding_checked_at is None,  # B25: this postpone settled it
+    }
+    return CommandResult("SCHEDULED", "drop.rescheduled", data)

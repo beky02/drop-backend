@@ -1,6 +1,10 @@
 # B25 — Admin postpone, no funding gate
 
 **Status:** proposed 25 Nov 2026 by the V2 joint plan (`docs/v2-joint-plan.md`), whose owner decisions (§3) it follows. Approved at its plan gate.
+Done: merged into main `c9de52b` (1 Dec 2026): part 1, the two-admin postpone (contract 0.13.32, migration 0023).
+Its goal's "the automatic funding gate goes" is [B25a](../B25a/spec.md)'s; admin create's `minRegistrations` is
+[B25c](../B25c/spec.md)'s. Its Gates' `make verify` reads `make gate` (plan header), owed with `make perf AB=main`
+(BACKLOG §3).
 **Depends on:** B19a, B22a (the inbox writer, for DROP_POSTPONED; B22 was split, 28 Nov 2026)
 **Read first:** `docs/v2-joint-plan.md` §3.1 O6, §5 (B25), Appendix A3, A5, A8; `app/modules/lifecycle`, the engine's funding
 gate, `app/modules/notifications`, ADR-003, ADR-012, ADR-013 (B17a adds postpone), ADR-020 (B17a)

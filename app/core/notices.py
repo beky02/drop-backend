@@ -160,6 +160,11 @@ _COPY: Final[Mapping[str, Mapping[str, str]]] = {
         "NO_WINNER": "{product} drop ended with no bids. The product moves to a later drop.",
         "POSTPONED_REFUND": "{product} drop is postponed. {amount} is back in your DROP balance.",
         "POSTPONED": "{product} drop is postponed. Join again for the new time.",
+        # B25: an admin moved the start; the entry carries over (O6, O28: approved by the owner, 1 Dec 2026)
+        "POSTPONED_MOVED": (
+            "{product} drop moved to {when} (Addis time). "
+            "Your entry carries over to the new time; it isn't refunded."
+        ),
         "CANCELLED_REFUND": "{product} drop was cancelled. {amount} is back in your DROP balance.",
         "CANCELLED": "{product} drop was cancelled.",
         "NEW_DROP": "New on DROP: {product}, {when} (Addis time). Entry {fee}.",
@@ -180,6 +185,9 @@ _COPY: Final[Mapping[str, Mapping[str, str]]] = {
         "NO_WINNER": "{product} DROP ምንም ጨረታ ሳይቀርብ ተጠናቋል። ምርቱ ወደሚቀጥለው DROP ይዛወራል።",
         "POSTPONED_REFUND": "{product} DROP ተራዝሟል። {amount} ወደ DROP ሂሳብዎ ተመልሷል።",
         "POSTPONED": "{product} DROP ተራዝሟል። ለአዲሱ ሰዓት እንደገና ይቀላቀሉ።",
+        "POSTPONED_MOVED": (  # a draft for the M6 copy review, as every line here
+            "{product} DROP ወደ {when} (በአዲስ አበባ ሰዓት) ተዛውሯል። የመግቢያ ክፍያዎ ለአዲሱ ሰዓት ይቆያል፤ ተመላሽ አይደረግም።"
+        ),
         "CANCELLED_REFUND": "{product} DROP ተሰርዟል። {amount} ወደ DROP ሂሳብዎ ተመልሷል።",
         "CANCELLED": "{product} DROP ተሰርዟል።",
         "NEW_DROP": "አዲስ DROP፦ {product}፣ {when} (በአዲስ አበባ ሰዓት)። መግቢያ {fee}።",
@@ -212,10 +220,17 @@ def _int(params: Mapping[str, object], key: str) -> int:
     return require_int(params[key], key)
 
 
+def _addis(at_ms: int) -> str:
+    """dd/mm HH:MM in Addis time (the SMS's `{when}`)."""
+    return from_ms(at_ms).astimezone(ADDIS_ABABA).strftime("%d/%m %H:%M")
+
+
 def render(kind: str, locale: str, params: Mapping[str, object], *, support_phone: str = "") -> str:
     """The text of a notice (the SMS, and the push body under `PUSH_TITLE`). `params` are what the
     notification row stores (no personal data): `product` always; `winnerHandle` (RESULT_LOST); `refundSantim`
-    (POSTPONED, CANCELLED); `startAt` (epoch ms) and `entryFeeSantim` (NEW_DROP)."""
+    (POSTPONED, CANCELLED); `startAt` (epoch ms) and `entryFeeSantim` (NEW_DROP); `startAt` (epoch ms, the new
+    start) on an admin's postpone (B25: POSTPONED with no refund, the entry carried over), which the funding
+    gate's POSTPONED never has."""
     kind = _kind(kind)
     copy = _COPY[copy_locale(locale)]
     fields: dict[str, str] = {"product": _text(params, "product")}
@@ -226,8 +241,10 @@ def render(kind: str, locale: str, params: Mapping[str, object], *, support_phon
         refund = _int(params, "refundSantim")
         if refund > 0:
             key, fields["amount"] = f"{kind}_REFUND", format_etb(Santim(refund))
+        elif kind == "POSTPONED" and "startAt" in params:  # B25: an admin moved the start, nothing refunded
+            key, fields["when"] = "POSTPONED_MOVED", _addis(_int(params, "startAt"))
     elif kind == "NEW_DROP":
-        fields["when"] = from_ms(_int(params, "startAt")).astimezone(ADDIS_ABABA).strftime("%d/%m %H:%M")
+        fields["when"] = _addis(_int(params, "startAt"))
         fee = _int(params, "entryFeeSantim")
         fields["fee"] = copy["FREE"] if fee == 0 else format_etb(Santim(fee))
     elif kind == "CLAIM_UNREACHABLE" and support_phone:

@@ -95,7 +95,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C13": [
         _here(_prop("DropSummary", "code")),  # built by B19a (0.13.7)
         _here(_prop("DropSummary", "joinOpen")),  # built by B20a (0.13.13)
-        _new(_prop("DropSummary", "postponedFromStartAt"), "B25"),
+        _here(_prop("DropSummary", "postponedFromStartAt")),  # built by B25 (0.13.32)
         *[
             _here(_prop("DropSummary", "product", f))  # B19a (0.13.7)
             for f in ("imageSmall", "imageMedium", "category", "referencePriceSantim")
@@ -110,24 +110,19 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26c"),
         _here((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt")),  # B20a (0.13.13)
     ],
-    "C15": [
-        _new(_op("/admin/drops/{dropId}/postpone", "post"), "B25"),
-        (
-            "openapi",
-            (*_prop("AdminApproval", "action"), "postpone"),
-            "value",
-            "B25",
-        ),  # two admins (the owner)
-        _new(_prop("AdminApproval", "startAt"), "B25"),
-        _new(_prop("AdminDropRow", "postponedFromStartAt"), "B25"),
+    "C15": [  # built by B25 (0.13.32): two admins (the owner)
+        _here(_op("/admin/drops/{dropId}/postpone", "post")),
+        ("openapi", (*_prop("AdminApproval", "action"), "postpone"), "value", None),
+        _here(_prop("AdminApproval", "startAt")),
+        _here(_prop("AdminDropRow", "postponedFromStartAt")),
     ],
     "C16": [
         _pending((*S, "AdminDropCreate"), "B26c"),  # B26a (0.13.11) built the 10 s minimum; B26b's split
         _pending(_prop("AdminDropCreate", "maxDurationS"), "B26c"),
-        _pending(_prop("AdminDropCreate", "minRegistrations"), "B25"),
+        _pending(_prop("AdminDropCreate", "minRegistrations"), "B25c"),  # B25's split (0.13.32), with V14
     ],
     "C17": [_here(_op("/drops/by-code/{code}", "get"))],  # built by B19a (0.13.7)
-    "C18": [_pending((*S, "DropStatus"), "B25"), _pending(_op("/drops", "get"), "B25")],
+    "C18": [_pending((*S, "DropStatus"), "B25a"), _pending(_op("/drops", "get"), "B25a")],  # the gate goes
     "C19": [_here(_op(REG, "post"))],  # B20a (0.13.13): joins while live, the check order
     "C20": [  # the tick: built by B20b (0.13.18)
         _here(_op(REG, "post", "requestBody")),
@@ -150,9 +145,9 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C26": [
         _here(_ws("paused", "pausedAt"), "ws"),  # B21b (0.13.17)
         _here(_ws("paused", "remainingMs"), "ws"),
-        _new(_ws("postponed", "startAt"), "B25", "ws"),
-        _new(_ws("postponed", "postponedFromStartAt"), "B25", "ws"),
-        _pending(("$defs", "postponed"), "B25", "ws"),
+        _here(_ws("postponed", "startAt"), "ws"),  # B25 (0.13.32)
+        _here(_ws("postponed", "postponedFromStartAt"), "ws"),
+        _pending(("$defs", "postponed"), "B25a", "ws"),  # the funding gate's postponed, until B25a
     ],
     "C27": [_here(_ws("you", "freeTokens"), "ws"), _here(_ws("you", "maxBids"), "ws")],  # B18a 0.13.2, B20a
     "C28": [  # B21c (0.13.20): the bid decision ceiling; B21e (0.13.22): 020's rule on most keyed routes
@@ -247,13 +242,13 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C38": [  # built by B22b (0.13.24), with request 021's `product.image`; B25 sets postponedFromStartAt
         _here(_op("/me/drops", "get")),
         _here((*S, "MyDropRow")),
-        _pending(_prop("MyDropRow", "postponedFromStartAt"), "B25"),
+        _here(_prop("MyDropRow", "postponedFromStartAt")),  # B25 (0.13.32)
     ],
     "C39": [  # built by B22a (0.13.19), DROP_STARTING by B22c (0.13.21), CLAIM_UPDATE and DEMO_CREDIT by B22f
-        # (0.13.27); DROP_POSTPONED, not written yet, is marked with its task
+        # (0.13.27), DROP_POSTPONED by B25 (0.13.32)
         _here(_op("/me/notifications", "get")),
         _here((*S, "Notification")),
-        ("openapi", (*_prop("Notification", "type"), "DROP_POSTPONED"), "value", "B25"),
+        ("openapi", (*_prop("Notification", "type"), "DROP_POSTPONED"), "value", None),
         *[
             ("openapi", (*_prop("Notification", "type"), v), "value", None)
             for v in (
@@ -724,12 +719,13 @@ def test_no_b22d_mark_left(contract_full: Doc) -> None:
 
 
 def test_no_b22f_mark_left(contract_full: Doc) -> None:
-    """B22f (0.13.27) writes CLAIM_UPDATE and DEMO_CREDIT: no mark names B22f; only DROP_POSTPONED (B25) is
-    still unwritten; the type's description says what each carries; `dropId`, `dropCode` and `productName` are
-    null only for DEMO_CREDIT; the inbox says the two are written with their change, not by the worker."""
+    """B22f (0.13.27) writes CLAIM_UPDATE and DEMO_CREDIT: no mark names B22f (DROP_POSTPONED, the last
+    unwritten type, is B25's since 0.13.32); the type's description says what each carries; `dropId`,
+    `dropCode` and `productName` are null only for DEMO_CREDIT; the inbox says the two are written with their
+    change, not by the worker."""
     assert "B22f" not in {mark.task for mark in all_marks()}
     kind = _find(contract_full, _prop("Notification", "type"))
-    assert kind["x-unimplemented-values"] == {"DROP_POSTPONED": "B25"}
+    assert "x-unimplemented-values" not in kind
     assert "CLAIM_UPDATE: your prize claim's status changed, to `params.status`" in kind["description"]
     assert "DEMO_CREDIT: demo money was added, `params.amountSantim`" in kind["description"]
     for field in ("dropId", "dropCode", "productName"):
@@ -762,6 +758,24 @@ def test_no_b22e_mark_left(contract_full: Doc) -> None:
     assert "homeChecklistHidden" in _find(contract_full, (*S, "PreferencesPatch"))["properties"]
     patch = _find(contract_full, _op("/me/preferences", "patch"))["description"]
     assert "`homeChecklistHidden` either way" in patch
+
+
+def test_no_b25_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
+    """B25 (0.13.32) builds the two-admin postpone: no mark names B25; the funding gate's leftovers read B25a
+    and admin create's `minRegistrations` B25c; `postponedFromStartAt` is required (always sent, null unless
+    moved) on `DropSummary` and `AdminDropRow`; WS `postponed`'s two fields stay optional until B25a (the
+    gate's `postponed` has neither); `AdminApproval.startAt` is a postpone's only (not required)."""
+    tasks = {mark.task for mark in all_marks()}
+    assert "B25" not in tasks and {"B25a", "B25c"} <= tasks
+    for name in ("DropSummary", "AdminDropRow", "MyDropRow"):
+        assert "postponedFromStartAt" in _find(contract_full, (*S, name))["required"]
+    postponed = _find(ws_schema_full, ("$defs", "postponed"))
+    assert postponed["required"] == ["type"]
+    assert set(postponed["properties"]) == {"type", "startAt", "postponedFromStartAt"}
+    approval = _find(contract_full, (*S, "AdminApproval"))
+    assert "startAt" not in approval["required"] and "postpone" in approval["properties"]["action"]["enum"]
+    op = _find(contract_full, _op("/admin/drops/{dropId}/postpone", "post"))
+    assert "no cap" in op["description"] and "creator" in op["description"]  # the owner, 1 Dec 2026
 
 
 def _changelog() -> str:

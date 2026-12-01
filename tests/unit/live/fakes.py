@@ -97,7 +97,10 @@ def lifecycle(kind: str, seq: int, *, drop: uuid.UUID = DROP) -> dict[str, Any]:
             "resetS": 300,
         },
         "phase.soon": {"nextPhaseIndex": 1, "at": "2026-11-22T17:20:00.000Z", "newResetS": 180},
-        "postponed": {},
+        "postponed": {  # B25 (0.13.32): an admin's postpone (the funding gate's has neither, until B25a)
+            "startAt": "2026-11-23T17:00:00.000Z",
+            "postponedFromStartAt": "2026-11-22T17:00:00.000Z",
+        },
     }
     return {"type": kind, "dropId": str(drop), "seq": seq, **fields[kind]}
 

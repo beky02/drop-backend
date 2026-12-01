@@ -24,33 +24,32 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 30 Nov 2026, main `daffd9f` (contract 0.13.31, migration head 0022; next 0023, B25's). M1 built: the
-owner's AfroMessage test send left (B16b: am, om, a Safaricom number). M2: B26c (V14). M3: B25 (V14), B23f (the
-photo). Before paid production: B20e (top-ups), P5, KYC.
+Updated 1 Dec 2026, main `c9de52b` (contract 0.13.32, migration head 0023; next 0024). M1 built: the owner's
+AfroMessage test send left (B16b: am, om, a Safaricom number). M2: B26c (V14). M3: B25a (the gate), B25c (V14),
+B23f (the photo). Before paid production: B20e (top-ups), P5, KYC.
 
-- **In flight:** none
-- **Next:** [B25](B25/spec.md) — admin postpone, the funding gate removed (L, assumed: 0023, a two-admin command, the
-  engine, WS, inbox; split at its scope, part 1 the postpone, ~2 h + gates). The owner's order; 0.13.31 is in.
-- **Then:** B25 part 2 (the T−30 gate and its refunds removed: the engine, perf); [B21j](B21j/spec.md) later, with
-  perf. One contract bump at a time.
-- **Not to pick yet:** [B23f](B23f/spec.md) — the photo's publish (L, assumed: split at its scope), after the media
-  answer; [B26c](B26c/spec.md) — with V14 (on hold); [B16f](B16f/spec.md) — when something reads delivery state.
-- **Alongside, own session:** none beside B25: it adds 0023 and bumps the contract, as every other ready feature
-  bumps it; B12a–c are hardening (later, the owner's order).
-- **Your asks:** B25's gate: a cap on postpones or a refund window, and whether cancel's creator rule (D29) applies
-  (§4 B25); where DROP's media lives (`MEDIA_HOST`, the public copy) → B23f and any staging deploy; `make sms-test
-  STATUS_AFTER=20 LOCALE=am|om` (a Safaricom `07…` if any); the two SMS budgets and the staging token; one quiet
-  slot: `make gate DIFF=c6e974d..daffd9f`, then `make perf AB=788b43c` (B22g's, B23c's and B23b's too); B16b's M1;
-  B21j's D1; wrong-try recount; rule 2, PRD; `endedAt`; join burst; KYC; `.env`; B23's Parked line (B23b's merge).
-  FYI: `smsReminders` (§4).
-- **Owed before launch:** §3 — demo: gates B21d…B23b and B27c, perf B20b…B20d, B26b, B22e, B16b, B22g, B23c and
-  B23b, full verify, rule 2/11, PRD, B27b's `make dev`; hosted phone demo: B16b's am/om sends; staging: deploys,
-  0017, 0020–0022 (`MEDIA_HOST`), break count; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12,
-  B16b's M1 share.
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.31 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
-  0.13.22–0.13.31 told, the last five 30 Nov 2026; 022 answered in 0.13.30, 017 in full in 0.13.31); V5 → B21's
-  deploy; V14 → B26c, B25's admin create; AfroMessage's sender-name approval → production SMS; the media host
-  (owner, ops) → B23f.
+- **In flight:** [B28](B28/spec.md) — the Render deploy kit, implementing (own session, worktree `b28-3013ca`)
+- **Next:** [B25a](B25a/spec.md) part 1 — the engine's T−30 gate and its refunds removed, POSTPONED no longer
+  produced (M, ~2 h + gates; split at its scope). The owner's order (B25's part 2); a money-path change, perf.
+- **Then:** [B21j](B21j/spec.md) — the in-progress rule on the leave and the top-up (020 in full), with perf;
+  B25a part 2 (publish's and admin create's T−30 rules, the refund trigger, 0024), if split. One contract bump at
+  a time.
+- **Not to pick yet:** [B26c](B26c/spec.md), then [B25c](B25c/spec.md) — with V14 (on hold; B25c after B25a);
+  [B23f](B23f/spec.md) — after the media answer; [B16f](B16f/spec.md) — when something reads delivery state.
+- **Alongside, own session:** B28 (in flight) beside B25a: deploy files and the runbook vs the engine, `lifecycle`
+  and the contract; no migration or contract bump in B28 (assumed); risk: `app/shared/config.py` if both touch it.
+- **Your asks:** B25's merge; B25a's gate (the gate's refunds go; the minimum lead for publish and the postpone);
+  0.13.32 to drop-frontend (two of its tests need synthetic marks); where DROP's media lives → B23f, staging;
+  `make sms-test STATUS_AFTER=20 LOCALE=am|om`; the SMS budgets, staging token; one quiet slot: `make gate
+  DIFF=c6e974d..c9de52b`, then `make perf AB=788b43c` (B22g…B25); B16b's M1; B21j's D1; wrong-try recount; rule 2,
+  PRD; `endedAt`; join burst; KYC; `.env`. FYI: `smsReminders`, the free-entry SMS line (M6).
+- **Owed before launch:** §3 — demo: gates B21d…B25 and B27c, perf B20b…B20d, B26b, B22e, B16b, B22g, B23c, B23b,
+  B25, B25's timed entries, full verify, rule 2/11, PRD, B27b's `make dev`; hosted phone demo: B16b's am/om sends;
+  staging: deploys, 0017, 0020–0023 (`MEDIA_HOST`), break count; paid production: B20e, KYC; pilot: B18 A/B, B21a
+  knee; launch: B12, B16b's M1 share.
+- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.32 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
+  0.13.22–0.13.31 told, 0.13.32 at the merge); V5 → B21's deploy; V14 → B26c, B25c; AfroMessage's sender-name
+  approval → production SMS; the media host (owner, ops) → B23f and staging.
 
 ## Parked
 

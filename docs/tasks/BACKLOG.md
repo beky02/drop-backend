@@ -462,6 +462,29 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   - **Left:** security NIT 4 (no per-user rate limit on `GET /drops/{id}/me`, pre-existing: §4 B12b); money NIT 4's
     later half (how a receipt shows a dispute refund once one is booked: §4 No task yet); D1's B (a cancelled
     drop's receipts: §4 No task yet, if drop-frontend asks)
+- [ ] **B25** — reviews on `d65ef26` (ledger-money, security-privacy, contract-keeper) and `97820ad`
+  (concurrency-clock): ledger-money 0 BLOCKER, 0 MAJOR, 3 MINOR, 5 NIT; security-privacy 0, 0, 3 MINOR, 4 NIT;
+  contract-keeper 0, 1 MAJOR, 5 MINOR, 7 NIT; concurrency-clock 0, 0, 4 MINOR, 5 NIT (three of its findings already
+  fixed by `97820ad`).
+  - **Fix:** `97820ad` (ledger MINOR 1: invariant `moved_drop_gated`; MINOR 2: a moved drop's start under
+    `minRegistrations` (no gate, no refund); NITs 1, 5. security MINOR 1–3: a stale reminder or postpone SMS
+    skipped at send, a new-drop alert shows the current start, 0023's functions hardened; NITs 1–3. contract MAJOR 1:
+    the deploy order; MINOR 2–6; NITs 7–12), `72d6a18` (concurrency MINOR 1: `fill_reminder_start()`; MINOR 3: the
+    30-minute rule at the approval; NITs 1–3, 5), `51ab523` (CHANGELOG: the rollback after the first postpone,
+    MINOR 1's note). No reviewer re-read the fixes.
+  - **Runs:** `make check` on `72d6a18` 4,488 passed, 1 skipped (ruff, mypy, import-linter clean); the new and
+    changed slow files after every fix: 45 in one run on `72d6a18`, `test_invariants.py` 51,
+    `test_key_in_progress.py -k postpone` 2; after the first fixes (`97820ad`) 274 passed; the existing slow files
+    B25 reaches 445 passed, 1 failed (pre-existing, B26b's); `make openapi` drift OK. The two pre-existing reds
+    (B23c's 0022 in `test_db_roles.py`, B26b's `kind` in `test_create_reset_minimum_is_10_s`) are fixed on the
+    branch, test only (`2fce433`): the two files 171 passed. `make gate DRY=1`:
+    47 changed paths, 174 of 182 slow files, 2,865 of 2,903 slow tests, 19 perf tests. AC power, load 9–11 (other
+    work running): no timing judged.
+  - Merged `c9de52b`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
+  - **Left:** ledger MINOR 3 (race test, approval vs the gate: §4 B25a), NIT 2 (§4 No task yet, the
+    `smsReminders` row), NIT 3 (§4 No task yet), NIT 4 (§4 B25c); security NIT 4 (a DB link from
+    `drops.start_at` to the approval: plan D10, as the reviewer said; no row); contract NIT 13 (§4 B25a);
+    concurrency MINOR 2 and 4 (§4 B12c), NIT 4 (§3)
 ## 2. Waiting on someone outside this repo
 
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
@@ -847,6 +870,36 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   answers 0.13.31): F10d's fallback for a `MyDropState` without `bids`. **Deploy:** none (no migration); until
   every API runs 0.13.31 a `MyDropState` can come without `bids`: keep the fallback until then. Told by /pm, 30 Nov
   2026 — B23b report §6, CHANGELOG 0.13.31 — before F10d's report flow or the result screen reads the receipts
+- [ ] drop-frontend syncs contract 0.13.32 (B25 part 1, merged `c9de52b`, after B23b's 0.13.31). Not breaking: one
+  operation, one enum value and the fields that carry the first start are built as declared (the drop staying
+  SCHEDULED was 0.13.0's breaking part); no `ErrorCode`, golden or flag change; migration 0023. **The owner's
+  answers** (1 Dec 2026, at B25's gate, word for word): the cap → "No cap"; cancel's creator rule → "No, any 2nd
+  admin (Recommended)"; the funding gate → "Postponed drops skip it (Recommended)"; the SMS → "Approve the draft
+  (Recommended)". **Admin (V14):** `POST /admin/drops/{dropId}/postpone {startAt, reason, approvalId?}` +
+  Idempotency-Key, ADMIN and OPS, two different admins: 202 `AdminApproval` (`action: postpone`, `startAt`); then
+  another admin sends the same `startAt`, a reason of their own and the `approvalId` → 200 `AdminDropRow`. 409
+  `NEEDS_APPROVAL` / `INVALID_STATE`; 422 `approval.start_at`, `guardrail.start_not_later`,
+  `guardrail.start_too_soon` (checked again at the approval; the request stays PENDING); 503 `KeyBusy`. Until
+  B25a, approve before T−30 for a drop that may not fund. `AdminDropRow.postponedFromStartAt` is required (null
+  unless moved), and `pendingApprovals` lists postpones with their `startAt`. **Mini-app:**
+  `DropSummary`/`DropDetail.postponedFromStartAt` required; `MyDropRow.postponedFromStartAt` set (V3/V8 "Moved to
+  …"; the drop stays SCHEDULED, in upcoming, open to joins). WS `postponed` with `startAt` and
+  `postponedFromStartAt` means an admin moved the drop and it doesn't end (V5: show the new countdown); without
+  them it is the funding gate's stop and refund (until B25a). `Notification.type DROP_POSTPONED`
+  `{startAt, previousStartAt}`, one per postpone (V9). DROP_STARTING goes once per start. **SMS:** the approved en
+  line; the am draft goes to M6. **Sync:** `postponedFromStartAt: string | null` required on `DropSummary` and
+  `AdminDropRow`. The B25 rows leave the marks table; the re-tagged rows read B25a (5) and B25c (2). **No marked
+  operation and no marked WS property is left** (only `AdminPhase.kind`, B26c, is `x-implemented: false`), so
+  `packages/api/src/implemented.test.ts` and `scripts/sync-contracts.test.mjs`, which pin B25 marks or need a
+  marked operation, need synthetic marks (as 0.13.9, 0.13.10 and 0.13.12 asked). Every `DropSummary`/`AdminDropRow`
+  mock and fixture needs `postponedFromStartAt` (`null` is fine); the admin mock can serve the 202/200.
+  **Requests:** none asked for this; F11c, F25b, F27, F29 and F43b are unblocked on drop-frontend's side
+  (contract-keeper). **Retires** (once the server answers 0.13.32): the "postpone path isn't served" note; V14's
+  postpone stub. **Deploy:** migrate 0023 between drops (refused while a drop is LIVE or PAUSED or starts within
+  20 min), then the worker and the gateways together, then the API; no postpone until every process runs 0.13.32.
+  Until every API does, `DropSummary`/`AdminDropRow` can come without `postponedFromStartAt`, and the postpone path
+  answers 401/403/422 from the old `/{action}` route: keep the fallback until then. Told by /pm, 1 Dec 2026 — B25 report
+  §1, §4, CHANGELOG 0.13.32 — before V14's postpone or V3/V5/V8/V9 read a moved drop
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -1336,6 +1389,45 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   A/B:** the quiet slot's `make perf AB=788b43c` on main after `daffd9f` measures B23b too, and a neutral result
   closes this row; otherwise `make perf AB=daffd9f^1` (B23b alone; that is `4005a55` if main doesn't move before
   the merge). AC power, `make dev` stopped, alone, after the gate — B23b report §3 — before the demo
+- [ ] **B25** (merged `c9de52b`): `make gate` owed at the owner's word (30 Nov 2026).
+  - **Selection:** `make gate DRY=1` on the branch (47 changed paths): 174 of 182 slow files, 2,865 of 2,903 slow
+    tests. 0023 is a new migration on `drops` (and `admin_approvals`, `notice_fanouts`), which reaches nearly every
+    slow test. Perf paths: `app/modules/lifecycle/{interface,service}.py`, `app/modules/live/messages.py`,
+    `migrations/versions/0023_admin_postpone.py`: the row below.
+  - **Known reds:** none left. B23c's (`test_db_roles.py`) and B26b's (`test_create_reset_minimum_is_10_s`)
+    pre-existing reds are fixed by B25 (`2fce433`, test only).
+  - **Gate command:** `make gate DIFF=c9de52b^1..c9de52b`, or the combined `make gate DIFF=c6e974d..c9de52b`
+    (which also covers the rows from B21d's to B23b's and B27c's).
+  - **Ran instead:** see B25's §1 row.
+  - **Conditions:** AC power, `make dev` stopped, alone, never beside a perf run — B25 report §3 — before the demo
+- [ ] **B25** (merged `c9de52b`): `make perf AB=main` **required, owed** (the owner, 30 Nov 2026): 0023 alters
+  `drops`, a bid-transaction table (B13d: every perf test, 19), and `app/modules/lifecycle` and
+  `app/modules/live/messages.py` are perf paths (B13). Expected neutral: no bid statement names the new column
+  (`_LOCK_BID` unchanged; `_COLS` and `_LOCK_LIFECYCLE` read one more); the new trigger is `BEFORE UPDATE OF
+  postponed_from_start_at`, which no bid sets; the bid's UPDATE pays two more NULL-passing row CHECKs on `drops`;
+  the gateway's allowlist gained two keys. It must show `test_bid_tx_p95_under_5ms_at_200_per_s`,
+  `test_bid_http_p95_reported` and the join's drop hold in line with main. **Reusing the A/B:** the quiet slot's
+  `make perf AB=788b43c` on main after `c9de52b` measures B25 too, and a neutral result closes this row; otherwise
+  `make perf AB=c9de52b^1` (B25 alone). AC power, `make dev` stopped, alone, after the gate — B25 report §3 —
+  before the demo
+- [ ] **B25's timed entries:** the four `tests/meta/timed_in_verify.py` entries B25 added carry worst-seen times
+  from unloaded runs ("1 Dec 2026, unloaded: B25 ran no loaded make verify"). Re-measure with the owed full
+  verify: `DROP_MEASURE_DEADLINES=1 make verify`, then `python -m tools.timing_scan --measured`; widen any bound
+  less than 4× the loaded worst — B25 concurrency-clock NIT 4 (left), report §4 — with the owed full `make verify`
+  (B18's row), before the demo
+- [x] **Done 1 Dec 2026 at the merge (0023 on `drop` at ~12:41 UTC, drop-frontend's lanes held, nothing live):** **B25 on the dev stack** (/pm, at the merge; drop-frontend uses the stack): first check that no drop is LIVE
+  or PAUSED or SCHEDULED within 20 minutes, because 0023 refuses then (`make seed-drop` leaves a LIVE drop: let it
+  end). A running `make dev` reloads the worker, the gateways and the API together, and migrates only when it
+  starts (B27b). So: merge, then `make migrate` at once (the reloaded code fails on `postponed_from_start_at`
+  until 0023 is in, for seconds); or stop `make dev`, merge, and run `DEV_TLS=1 make dev`, which migrates first —
+  CHANGELOG 0.13.32's deploy order — at the merge
+- [ ] **B25, at its first staging deploy:** migrate 0023 between drops (`lock_timeout` 2 s, ACCESS EXCLUSIVE on
+  `drops` and `notice_fanouts`; refused while a drop is LIVE or PAUSED or starts within 20 minutes; on 55P03,
+  retry), then the worker and the gateways together, then the API; no postpone until every process runs 0.13.32.
+  To undo: roll the code back first, then downgrade. This works only before the first postpone: after it the
+  downgrade refuses, so the only way out is a forward fix; let pending requests expire first. Into
+  `docs/runbooks/` with the owner's runbook review (B12 criterion 3) — CHANGELOG 0.13.32's deploy order,
+  contract-keeper MAJOR 1, concurrency-clock MINOR 1 — before B25 reaches staging (B28's first deploy)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -1538,43 +1630,38 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] Optional: a race test of the photo consent against the forfeit job and DELIVERED (all serialize on the drop
   row: correct by construction) — B23c concurrency-clock NIT 4 (left), report §4 — B23f, with its publish path
 
-### B25
+### B25a
 
-- [ ] The two-admin postpone (the owner, 25 Nov 2026): 202 + `approvalId`, `AdminApproval.action` `postpone` with
-  `startAt` — B17 report, 0.13.0, ADR-013's amendment (B17a) — in B25's spec
-- [ ] The migration: `admin_approvals`' closed `kind` CHECK takes `postpone`, the requested start is stored and joins
-  the columns 0005's write guard keeps unchanged, so the approver's start is bound in the database, not only in
-  code — ADR-013's amendment, B17a contract-keeper — B25's plan (a new migration)
-- [ ] The approver sends a reason of their own (5–500, audited, the personal-data check, not shown to users), and the
-  start is checked again at approval on the database clock (still later than the current start, admin create's
-  schedule rules); the approver applies the requested start, never another — ADR-013's amendment, B17a reviews
-- [ ] `AdminDropRow.pendingApprovals`' description widened to postpone requests (it names pause, resume and cancel;
-  `AdminApproval` already says pending postpones are listed), in B25's 0.13.x patch — B17a contract-keeper, plan §5
-  conflict 11
-- [ ] Admin create's request changes (B26c refuses `maxDurationS`, B25 refuses `minRegistrations`) land in patches
-  together with drop-frontend's V14 admin console — B17 contract-keeper (lockstep) — B26c first, then B25
-- [ ] The owner's call: postpone has no cap on how often or how far ahead, and entries are never refunded; a cap, or
-  a refund window after N days? Does cancel's creator rule (D29) apply to postpone? With neither, two admins can
-  postpone a drop again and again while its entry fees stay held — B18 security-privacy (on `63ecf55`), ADR-013's
-  amendment (open for B25's gate, B17a D3) — at B25's gate
-- [ ] A postponed drop stays SCHEDULED and open to joins; the old POSTPONED status still answers JOIN_CLOSED — B20a
-  plan §5 conflict 6 — B25's plan
-- [ ] The DROP_POSTPONED inbox row, written on `drop.postponed` by B25's postpone (the entry is kept). It goes
-  to each ACTIVE registrant with `params {startAt, previousStartAt}`, through B22a's writer
-  (`app/modules/notifications/inbox.py`): in the event's transaction and in `INSERT_CHUNK` chunks, as
-  `result_rows` / `cancel_rows` do. 0019's CHECKs already take the type and both keys, so the row needs no
-  migration. `Notification.type DROP_POSTPONED`'s `x-unimplemented-values` mark goes (the last one since 0.13.27). Until then a funding-gate
-  POSTPONED drop (refunded and ended) gets no inbox row; its SMS still goes (CHANGELOG 0.13.19). B22f wrote its two types in the change's own transaction before the audit
-  row; B25's plan may do the same in the admin postpone's transaction (it holds the drop row: weigh the fan-out's
-  size) instead of on the event (B22f report §6) — B22a plan §2,
-  D3; B22a contract-keeper MINOR 2, report §7.3 — B25's contract patch
-- [ ] A drop postponed after its T−15 fan-out (it stays SCHEDULED with a new `startAt`) gets no second reminder and
-  no second DROP_STARTING: the fan-out is keyed `notice_fanouts (drop, kind)`, the inbox row `(user, type, ref =
-  drop)`. B25's plan decides how the new start gets its reminder (or says why not), with a test — B22c plan §7 —
-  B25's plan
-- [ ] `POST /admin/drops/{dropId}/postpone` (the request and its approval) takes `lock_key_nowait` as its first lock,
-  as the other admin actions have since B21e; its `KeyBusy` 503 is in the contract since 0.13.22; add it to
-  `test_key_in_progress.py`'s cases — B21e contract-keeper MINOR 3, plan §4 — B25's route
+- [ ] The refund trigger: with the gate gone a postponed drop refunds nothing (O6), so an `ENTRY_FEE_REFUND`
+  belongs to a cancelled drop only. A trigger on `ledger_entries` needs a new migration on a bid-transaction table
+  (B13d: every perf test) — plan O6, B25 spec; moved from ### B12c at B25's close (B25a spec Scope) — B25a (its
+  part 2 if split), or back to B12c
+- [ ] `tests/integration/test_gateway_live.py::test_snapshot_by_status[POSTPONED]` races the engine's funding gate.
+  The drop is created 29 min before its start, inside T−30, and `tests/_bidders.make_bidders` inserts the
+  registration in SQL, so it can land after the gate postponed and refunded nobody: `registeredCount` 1, wanted 0.
+  Seen once under load on `a1544d2`, 28 Nov 2026. With the gate gone POSTPONED is no longer produced: keep the case
+  for an old row or drop it — B21g report §3, §7; B25 plan D14 (left for B25a); moved from ### No task yet at B25's
+  close — B25a (it edits that test), or before the owed `make gate` (§3) if it fails there
+- [ ] A race test for the postpone's approval against the funding gate. Both take the drop `FOR UPDATE` and each
+  re-checks under it, so it is correct by construction, and the test is moot once the gate goes; write it only if
+  B25a's plan keeps the gate for some drops — B25 ledger-money MINOR 3 (left), report §4 — B25a's plan
+- [ ] B25 plan §4's doc conflicts for B25a's plan.md: TDD §0 row 1, §3.2 and `:510` vs `:184` (v1.4 rows); PRD §9;
+  the 30-minute rules for publish, admin create's `registrationOpensAt` and the postpone's new start; and the
+  gate's SMS copy "Join again for the new time" (`app/core/notices.py`, the gate's lines, kept by B25 beside the
+  new "moved" line), which goes with the gate's notice — B25 plan §4 conflicts 1, 2, 4, 6 — B25a (its Scope names
+  the TDD, PRD, ADR-003 and the minimum-lead question)
+- [ ] More wording pins in `test_no_b25_mark_left` (`tests/contract/test_b17_v2_contract.py`), added when B25a
+  removes its own marks from the same file — B25 contract-keeper NIT 13 (left), report §4 — B25a
+
+### B25c
+
+- [ ] Admin create's request changes (B26c refuses `maxDurationS`, B25c refuses `minRegistrations`) land in
+  patches together with drop-frontend's V14 admin console — B17 contract-keeper (lockstep); moved from ### B25 at
+  B25's close — B26c first, then B25c. B26c's plan may fold B25c only once B25a is merged: while the gate exists,
+  admin create needs `minRegistrations`
+- [ ] `postponedFromStartAt` in the finance report: `app/modules/reports` doesn't carry a moved drop's first start
+  — B25 ledger-money NIT 4 (left), report §4 — B25c (it changes `reports` as a reader of `min_registrations`), or
+  the next task that changes the finance report
 
 ### B26c
 
@@ -1681,8 +1768,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### B12c
 
-- [ ] The refund trigger: after B25 a postponed drop refunds nothing (O6) and the T−30 gate is gone, so an
-  `ENTRY_FEE_REFUND` belongs to a cancelled drop only — plan O6, B25 spec — take after B25, or write it to B25's rule
 - [ ] `/config` under a saturated pool: each request still waits up to `DB_POOL_TIMEOUT_S` before it serves the last
   flags; a single-flight refill would spare the pool — B18 security-privacy (M4's nit)
 - [ ] `/result` has no in-flight cap and runs more statements since 0.13.9: put it under
@@ -1721,6 +1806,14 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   windows also let a burst at a window's edge reach 2× in an hour (AfroMessage's plan caps the day). If too loose
   for paid SMS: refuse notices (or every send) while Redis is down, or split the number by process — B16b plan
   D4, §8, report §6 — B12c, before the pilot (assumed)
+- [ ] How long the postpone's approval holds the drop row while it writes its notices (DROP_POSTPONED and SMS rows
+  in 500-row chunks in the approval's transaction, plan D2) is unmeasured. Add a `perf` test at 5,000 and 20,000
+  ACTIVE registrants (the hold, and a join's wait behind it). If the hold is long, move the notices to the worker
+  with a fan-out mark, as the reminder does — B25 concurrency-clock MINOR 2 (left: hardening after the features,
+  the owner, 30 Nov 2026), report §4, plan §8 — B12c, before launch
+- [ ] Race tests for the postpone's approval against the engine's start (the old start falls due while the
+  approval holds the drop row) and against a join (`FOR SHARE` before the start): correct by construction,
+  untested — B25 concurrency-clock MINOR 4 (left), report §4 — B12c (`tests/concurrency/`), before the pilot
 
 ### B09f (parked)
 
@@ -1802,10 +1895,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
 - [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
   skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
-- [ ] Two specs' Gates still say `make verify` (B22, B25; B16a's, B16b's, B19's, B20's, B21's, B23's and B26's read
-  as `make gate`; B19b's, B20a–c's, B21a–c's, B23a–e's, B24's, B26a's, B26b's and B26c's specs say it): read as `make gate`
-  (B13b; the full verify at the owner's word), each reworded at its plan — B17a plan §5 conflict 7 — each task's
-  scope
 - [ ] An admin product route, if the owner wants products made from the console: drop-frontend's answer (27 Nov
   2026) is not before its F11 scope (V14, after F36), as a contract request then; with it a CDN host allowlist for
   the image URLs (B19a security NIT 2), and ask whether the console wants `code` on `AdminDropRow` (contract-keeper
@@ -1882,15 +1971,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   connects decide by `(session, user)` pair, and `auth_sessions.user_id` is insert-only (`auth/repo.py`). The
   hardening is a pair-returning `live_sessions` — B21g security-privacy N1, report §7 — the next task that changes
   `app/modules/auth/sessions.py` (no spec names it today)
-- [ ] `tests/integration/test_gateway_live.py::test_snapshot_by_status[POSTPONED]` races the engine (an engine race
-  under load, not B21g's): the drop is created 29 min before its start, inside its funding-gate window (T−30), and
-  `tests/_bidders.make_bidders` inserts the registration in SQL (`_bidders.py:176`, no join, no status check), so
-  it can land after the gate postponed and refunded nobody: `registeredCount` 1, wanted 0. Seen once under load
-  on `a1544d2` (28 Nov 2026); alone, three times, it passes. To reproduce: a repeat run under load with
-  `-o faulthandler_timeout=600`. Fix (test only): create the drop outside the window, add the bidder, then move
-  `start_at` inside it; or wait for the gate's `drop.postponed` audit row and assert the refund there — B21g report
-  §3, §7 — the next task that changes `test_gateway_live.py` or `tests/_bidders.py`, or before the owed `make gate`
-  (§3) if it fails there
 - [ ] Hunt B23d's slow-run hang (B23d report §2.1: over an hour at ~5 % CPU, the dump lost through a `grep`; the
   fix half, the stack dump by default, is B13g's, merged `54deaa8`): run its 10 slow files a few times (the flag is
   now the default), then read `build/gate-slow.log` and `.1` after a hang (the test is the last `--verbosity=1` line
@@ -1928,7 +2008,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   launch (assumed)
 - [ ] `smsReminders` governs more than the reminder: a lost drop, a drop without a winner and a refund-free
   postpone or cancel also go by SMS only with it on (`core.notices.channels`, B10/B22c; written into the contract
-  in 0.13.29). 0021's default `true` turns them on for every telebirr-made account (phase 2; none in production;
+  in 0.13.29; since 0.13.32 the admin postpone's moved SMS too (plan D13; B25 ledger-money NIT 2)). 0021's default `true` turns them on for every telebirr-made account (phase 2; none in production;
   sign-up sets the switch itself). The owner decides one switch or two (reminders vs result and cancel notices),
   and the consent copy for it — B22e security-privacy MINOR-3 (an FYI to the owner, report §6), doc conflict 2 —
   a precondition of the phase-2 telebirr login task (no ID yet), the owner's call at its plan gate
@@ -1965,3 +2045,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   charged" and refunds are in `GET /wallet/ledger`), with the same question B12c's spec asks for My Drops and the
   spend counters — B23b ledger-money NIT 4 (its description half fixed in `06cd26a`), report §6 — the task that
   books dispute refunds
+- [ ] A free entry's postpone SMS says "it isn't refunded" (the owner-approved en line in `core.notices`), which
+  reads oddly when nothing was paid. Add a variant without the refund clause, or keep it — B25 ledger-money NIT 3
+  (left: the owner's approved copy), report §4 — the owner, at M6's copy review (with the am draft)

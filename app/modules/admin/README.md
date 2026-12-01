@@ -1,6 +1,6 @@
 # modules/admin
 
-Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B10 (the claims call desk), B11 (support cases), B16a (users: search, demo money) ·
+Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B10 (the claims call desk), B11 (support cases), B16a (users: search, demo money), B25 (postpone) ·
 **Status:** done. Reached only through the admin ingress (`infra/README.md`, ADR-010).
 
 | Route | Roles | What |
@@ -28,5 +28,13 @@ B11 reports (`/admin/reports/*`) live in `modules/reports`.
 - Order in a write: key lock → replay → the drop's row lock (publish) → the DB clock → change → store → **audit
   last** (global audit lock).
 - Products have no API yet (A1): they come from the seed or SQL, with at least one image.
-- `GET /admin/drops` rows carry `pendingApprovals` (live pause / resume / cancel requests, oldest first).
+- `GET /admin/drops` rows carry `pendingApprovals` (live pause / resume / cancel / postpone requests, oldest
+  first; a postpone's with its `startAt`) and `postponedFromStartAt` (B25).
+- **`POST /admin/drops/{dropId}/postpone`** (B25, ADR-013's amendment; registered before `/{action}`): roles
+  ADMIN, OPS; two admins. Request: `lock_key_nowait` → replay → the unlocked peek (SCHEDULED, start not come, the
+  new start's rules) → PENDING `DROP_POSTPONE` with `start_at` → 202 → audit `approval.requested`. Approval:
+  `lock_key_nowait` → replay → drop `FOR UPDATE` → approval `FOR UPDATE` → the DB clock → `check_approval` → the
+  same `startAt` (else 422) → no creator rule (the owner, 1 Dec 2026) → `mark_approved` → `lifecycle.postpone` →
+  `notifications.postpone_notices` (every ACTIVE registrant: SMS by settings + DROP_POSTPONED) → 200 → audit
+  `drop.rescheduled` last (both admins, both reasons, the starts, the counts). No money moves.
 - Publish needs `startAt` at least 30 min away (B07 plan D3).
