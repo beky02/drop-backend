@@ -246,14 +246,14 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         SELECT d.id::text FROM drops d WHERE d.status = 'POSTPONED' AND d.last_seq <> 0
         """,
     ),
-    # B25 (the owner, 1 Dec 2026; ledger-money review MINOR 1): a drop an admin postponed is never stopped by the
-    # funding gate: its postpone settled the gate (`funding_checked_at`), it stays SCHEDULED or goes on, and is
-    # never POSTPONED (whose refunds `refund_without_cancel` and `postpone_refund_missing` would otherwise back)
+    # B25 (the owner, 1 Dec 2026; ledger-money review MINOR 1): a drop an admin postponed is never stopped by
+    # the funding gate: its postpone settled the gate (`funding_checked_at`), it stays SCHEDULED or goes on,
+    # and is never POSTPONED (whose refunds `refund_without_cancel` and `postpone_refund_missing` would back)
     "moved_drop_gated": (
         "error",
         """
-        SELECT d.id::text FROM drops d
-        WHERE d.postponed_from_start_at IS NOT NULL AND (d.funding_checked_at IS NULL OR d.status = 'POSTPONED')
+        SELECT d.id::text FROM drops d WHERE d.postponed_from_start_at IS NOT NULL
+          AND (d.funding_checked_at IS NULL OR d.status = 'POSTPONED')
         """,
     ),
     # B07: refunds of a spend only for a drop that was cancelled (bid and entry fees) or postponed (entry

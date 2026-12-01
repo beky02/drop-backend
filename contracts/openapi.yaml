@@ -2623,7 +2623,9 @@ paths:
         `guardrail.start_too_soon` when it is less than 30 minutes away); the approval checks them again on the
         database clock (the request's start can have come too close by then: 422, and the request stays PENDING).
         Approving with another `startAt` than the request's → 422 VALIDATION, `errors[].type` `approval.start_at`
-        at `body.startAt`. A request alone holds nothing back: until B25a the funding gate still runs 30 minutes
+        at `body.startAt`. A request whose start comes within 30 minutes before anyone approves it can't be
+        approved and holds your one pending postpone of the drop until its `expiresAt`: ask for a start well
+        beyond 30 minutes plus the approval's time. A request alone holds nothing back: until B25a the funding gate still runs 30 minutes
         before the start of a drop nobody postponed yet, so approve before then for a drop that may not fund.
         Times are kept to the millisecond. The drop stays SCHEDULED with the new `startAt`; `postponedFromStartAt`
         keeps the first start (set by the first postpone, never changed). Every registration and entry fee carries

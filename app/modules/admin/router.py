@@ -257,9 +257,9 @@ async def _approve_postpone(
                 detail,
                 errors=[{"loc": ["body", "startAt"], "msg": detail, "type": "approval.start_at"}],
             )
+        result = await postpone(conn, drop, now, requested)  # re-checked first (409 / 422), then applied
         await mark_approved(conn, approval, approver=admin.admin_id, note=body.reason, now=now)
         ctx = CommandContext(approval.id, approval.requested_by, admin.admin_id, approval.reason, body.reason)
-        result = await postpone(conn, drop, now, requested)
         told = await postpone_notices(
             conn,
             drop_id,

@@ -331,6 +331,38 @@ async def test_checked_again_at_the_approval(rig: ApiRig) -> None:
     assert (await _approval(rig.engine, asked["approvalId"])).status == "PENDING"
 
 
+async def test_a_start_that_came_too_close_is_refused_at_the_approval(rig: ApiRig, clean_db: DbUrls) -> None:
+    """Concurrency review MINOR 3: the approval re-checks the 30-minute rule on the DB clock. As the migrator
+    (0023's guard off for that statement) the request's start is put 10 minutes ahead and the drop's 5: the
+    approval answers 422 `guardrail.start_too_soon` and the request stays PENDING."""
+    drop, start, _ = await _scheduled(rig)
+    asked = (await rig.postpone(drop, start + DAY, sub=ADMIN_A)).json()
+    migrator = create_engine(clean_db.migrator, pool_size=1, max_overflow=0)
+    async with migrator.begin() as conn:
+        await conn.execute(text("ALTER TABLE admin_approvals DISABLE TRIGGER admin_approvals_write_guard"))
+        await conn.execute(
+            text(
+                "UPDATE admin_approvals SET start_at = date_trunc('milliseconds', clock_timestamp()) "
+                "+ interval '10 minutes' WHERE id = :id"
+            ),
+            {"id": asked["approvalId"]},
+        )
+        await conn.execute(text("ALTER TABLE admin_approvals ENABLE TRIGGER admin_approvals_write_guard"))
+        await conn.execute(
+            text(
+                "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) "
+                "+ interval '5 minutes' WHERE id = :d"
+            ),
+            {"d": drop},
+        )
+    await migrator.dispose()
+    requested = (await _approval(rig.engine, asked["approvalId"])).start_at
+    late = await rig.postpone(drop, requested, approval_id=asked["approvalId"], sub=ADMIN_B)
+    (error,) = _problem(late, 422, "VALIDATION")["errors"]
+    assert (error["loc"], error["type"]) == (["body", "startAt"], "guardrail.start_too_soon")
+    assert (await _approval(rig.engine, asked["approvalId"])).status == "PENDING"
+
+
 async def test_replay_returns_the_stored_answer(rig: ApiRig) -> None:
     drop, start, _ = await _scheduled(rig, 1)
     key_a, key_b = uuid.uuid4(), uuid.uuid4()

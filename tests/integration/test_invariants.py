@@ -640,8 +640,8 @@ async def test_detects_postpone_without_refunds(
 async def test_detects_a_moved_drop_that_was_gated(
     seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
 ) -> None:
-    """B25: an admin's postpone settles the funding gate; a moved drop with no settled gate (or POSTPONED by it)
-    is reported."""
+    """B25: an admin's postpone settles the funding gate; a moved drop with no settled gate (or POSTPONED by
+    it) is reported."""
     await _tamper(
         migrator_engine,
         "drops",

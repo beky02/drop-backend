@@ -31,13 +31,18 @@ Create Date: 2026-12-01
   primary key `(drop_id, kind)` becomes `UNIQUE NULLS NOT DISTINCT (drop_id, kind, start_at)`
   (`notice_fanouts_once`; PostgreSQL 15+), so every other kind stays once per drop and a postponed drop gets its
   reminder again for its new start. The app's `ON CONFLICT DO NOTHING` names no target, so it uses the new key.
+  A reminder mark inserted without its start (a worker older than 0023) takes the drop's start of that moment
+  (`fill_reminder_start()`, trigger `notice_fanouts_reminder_start`), as the backfill does.
 - **Between drops** (as 0021): `lock_timeout` 2 s, then `drops` in ACCESS EXCLUSIVE mode (the ADD COLUMN needs
   it, and every bid's `FOR UPDATE` would queue behind a waiting lock), then 55006 `object_in_use` while a drop is
   LIVE or PAUSED or SCHEDULED to start within 20 minutes (no 15-minute reminder window falls in the deploy: an old
   worker's mark has no start and 0023's CHECK refuses it). **Deploy order** (contract-keeper MAJOR 1): migrate,
   then the worker and the gateways, then the API (the new code reads `postponed_from_start_at` and
   `notice_fanouts.start_at`; an old gateway would strip `postponed`'s start); no postpone until every process runs
-  the new code. Roll the code back first to undo it.
+  the new code. Roll the code back first to undo it. **After the first postpone the migration can't be undone**
+  (approvals are never deleted): rolling the code back past B25 is forward-fix only. Old code then runs on 0023's
+  schema: its reminder marks are filled by the trigger above, but its `GET /admin/drops` can't list a PENDING
+  postpone (500), so let pending postpone requests expire first (15 min) and approve none meanwhile.
 - **Downgrade** refuses (55006) while a `DROP_POSTPONE` approval exists (0005's no-delete trigger keeps them) or a
   drop has two reminder fan-outs of one kind (a moved start), and otherwise drops everything above (the first
   starts of moved drops are lost) and puts 0005's kind CHECK, guard and 0011's primary key back.
@@ -146,8 +151,23 @@ POSTPONED_FROM_GUARD = """
     END $$
     """
 
+# B25 concurrency review MINOR 1: a reminder mark written without its start (a worker older than 0023: a
+# rollback after the first postpone, or the minutes between the migration and the new worker) takes the drop's
+# start of that moment, as the backfill does, so 0023's CHECK never refuses it.
+FILL_REMINDER_START = f"""
+    CREATE FUNCTION fill_reminder_start() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+    BEGIN
+      IF NEW.start_at IS NULL AND NEW.kind IN ({REMINDER_KINDS}) THEN
+        SELECT d.start_at INTO NEW.start_at FROM public.drops d WHERE d.id = NEW.drop_id;
+      END IF;
+      RETURN NEW;
+    END $$
+    """
+
 UPGRADE: tuple[str, ...] = (
     "SET LOCAL lock_timeout = '2s'",
+    _BETWEEN_DROPS,  # unlocked first: by mistake during a drop, refuse before queueing a lock its bids wait on
     "LOCK TABLE drops IN ACCESS EXCLUSIVE MODE",
     _BETWEEN_DROPS,
     # ---------------------------------------------------------------- admin_approvals
@@ -181,6 +201,10 @@ UPGRADE: tuple[str, ...] = (
     "ADD CONSTRAINT notice_fanouts_start_only_reminders "
     f"CHECK ((kind IN ({REMINDER_KINDS})) = (start_at IS NOT NULL)), "
     "ADD CONSTRAINT notice_fanouts_once UNIQUE NULLS NOT DISTINCT (drop_id, kind, start_at)",
+    FILL_REMINDER_START,
+    "REVOKE EXECUTE ON FUNCTION fill_reminder_start() FROM PUBLIC",
+    "CREATE TRIGGER notice_fanouts_reminder_start BEFORE INSERT ON notice_fanouts FOR EACH ROW "
+    f"WHEN (NEW.start_at IS NULL AND NEW.kind IN ({REMINDER_KINDS})) EXECUTE FUNCTION fill_reminder_start()",
 )
 
 _DOWNGRADE_GUARD = """
@@ -199,9 +223,12 @@ _DOWNGRADE_GUARD = """
 
 DOWNGRADE: tuple[str, ...] = (
     "SET LOCAL lock_timeout = '2s'",
+    _BETWEEN_DROPS,
     "LOCK TABLE drops IN ACCESS EXCLUSIVE MODE",
     _BETWEEN_DROPS,
     _DOWNGRADE_GUARD,
+    "DROP TRIGGER IF EXISTS notice_fanouts_reminder_start ON notice_fanouts",
+    "DROP FUNCTION IF EXISTS fill_reminder_start()",
     "ALTER TABLE notice_fanouts DROP CONSTRAINT notice_fanouts_once, "
     "DROP CONSTRAINT notice_fanouts_start_only_reminders, DROP COLUMN start_at, "
     "ADD CONSTRAINT notice_fanouts_pkey PRIMARY KEY (drop_id, kind)",

@@ -164,7 +164,8 @@ async def test_0023_functions_are_hardened(migrator_engine: AsyncEngine) -> None
                     "has_function_privilege('drop_readonly', p.oid, 'EXECUTE') "
                     "FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace "
                     "WHERE n.nspname = 'public' "
-                    "AND p.proname IN ('guard_admin_approval_write', 'guard_postponed_from') "
+                    "AND p.proname IN ('fill_reminder_start', 'guard_admin_approval_write', "
+                    "'guard_postponed_from') "
                     "ORDER BY p.proname"
                 )
             )
@@ -179,6 +180,7 @@ async def test_0023_functions_are_hardened(migrator_engine: AsyncEngine) -> None
         ).all()
     hardened = (["search_path=pg_catalog, pg_temp"], False, "drop_migrator", False, False)
     assert [tuple(r) for r in rows] == [
+        ("fill_reminder_start", *hardened),
         ("guard_admin_approval_write", *hardened),
         ("guard_postponed_from", *hardened),
     ]
@@ -214,14 +216,6 @@ async def test_a_reminder_fan_out_is_once_per_start(app_engine: AsyncEngine) -> 
         mark.replace(" ON CONFLICT DO NOTHING", ""),
         "notice_fanouts_start_only_reminders",
         d=drop,
-        k="REMINDER_15M",
-        s=None,
-    )
-    await _refused(
-        app_engine,
-        mark.replace(" ON CONFLICT DO NOTHING", ""),
-        "notice_fanouts_start_only_reminders",
-        d=drop,
         k="RESULT",
         s=start,
     )
@@ -233,6 +227,13 @@ async def test_a_reminder_fan_out_is_once_per_start(app_engine: AsyncEngine) -> 
         ("RESULT", None),
     ):
         await _sql(app_engine, mark, d=drop, k=kind, s=at)
+    old_worker = "INSERT INTO notice_fanouts (drop_id, kind) VALUES (:d, :k) ON CONFLICT DO NOTHING"
+    other, other_start = await _drop(app_engine)
+    await _sql(app_engine, old_worker, d=other, k="REMINDER_15M")  # a worker from before 0023: no start
+    (filled,) = await _sql(app_engine, "SELECT start_at FROM notice_fanouts WHERE drop_id = :d", d=other)
+    assert filled[0] == other_start  # the drop's start then, as the backfill (concurrency review MINOR 1)
+    await _sql(app_engine, old_worker, d=other, k="REMINDER_15M")  # and once per start, as the new worker's
+    assert len(await _sql(app_engine, "SELECT 1 FROM notice_fanouts WHERE drop_id = :d", d=other)) == 1
     rows = await _sql(
         app_engine, "SELECT kind, start_at FROM notice_fanouts WHERE drop_id = :d ORDER BY 1, 2", d=drop
     )

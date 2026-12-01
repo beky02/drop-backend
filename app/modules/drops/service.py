@@ -749,6 +749,11 @@ def check_postpone_start(
             "the new start must be later than the drop's current start",
             (("body", "startAt"), "not later than the current start", code),
         )
+    if code == "START_TOO_SOON":  # the postpone settles the funding gate: players get 30 minutes' notice
+        raise _validation(
+            "the new start must be at least 30 minutes away",
+            (("body", "startAt"), "at least 30 minutes ahead", code),
+        )
     if code != "OK":
         _check_schedule(registration_opens_at, new_start_at, now, "body")
         raise RuntimeError(f"unhandled postpone check {code}")  # pragma: no cover - _check_schedule raised
