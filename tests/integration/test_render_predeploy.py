@@ -56,7 +56,7 @@ def _environ(host: str, port: int, **override: str) -> dict[str, str]:
 
 
 async def _fetchval(dsn: str, query: str, *args: Any) -> Any:
-    conn = await asyncpg.connect(dsn, timeout=10)
+    conn = await asyncpg.connect(dsn)
     try:
         return await conn.fetchval(query, *args)
     finally:
@@ -85,7 +85,7 @@ def render_like() -> Iterator[dict[str, str]]:
         superuser = f"postgresql://postgres:super@{host}:{port}/postgres"
 
         async def setup() -> None:
-            conn = await asyncpg.connect(superuser, timeout=10)
+            conn = await asyncpg.connect(superuser)
             try:
                 await conn.execute(f"CREATE ROLE drop_migrator LOGIN CREATEROLE PASSWORD '{MIGRATOR_PW}'")
                 await conn.execute("CREATE DATABASE drop OWNER drop_migrator")
@@ -216,7 +216,7 @@ def test_the_wait_returns_once_the_schema_is_there(
 
 
 async def _mark(dsn: str) -> str | None:
-    conn = await asyncpg.connect(dsn, timeout=10)
+    conn = await asyncpg.connect(dsn)
     try:
         return await read_schema_mark(conn)
     finally:
@@ -238,7 +238,7 @@ def test_the_staging_flag_switch(render_like: dict[str, str], migrated: dict[str
 
 
 async def _row(dsn: str, query: str) -> Any:
-    conn = await asyncpg.connect(dsn, timeout=10)
+    conn = await asyncpg.connect(dsn)
     try:
         return await conn.fetchrow(query)
     finally:

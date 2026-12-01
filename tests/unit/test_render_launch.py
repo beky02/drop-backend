@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import os
 import signal
 import subprocess  # nosec B404 - our own interpreter and scripts
 import sys
@@ -76,7 +77,7 @@ def test_database_urls_are_encoded() -> None:
 
 def test_children_never_get_the_migrator() -> None:
     environ = _environ(DATABASE_MIGRATOR_URL="postgresql+asyncpg://x:y@h/d")
-    envs = [compose_env(environ), *(child.env for child in worker_children(environ))]
+    envs = [compose_env(environ), *(child.env for child in worker_children(compose_env(environ)))]
     for env in envs:
         assert not {"DROP_MIGRATOR_DB_USER", "DROP_MIGRATOR_DB_PASSWORD", "DATABASE_MIGRATOR_URL"} & set(env)
         assert not {"DROP_APP_DB_PASSWORD", "DROP_READONLY_DB_PASSWORD"} & set(env)  # only inside the URLs
@@ -84,7 +85,7 @@ def test_children_never_get_the_migrator() -> None:
 
 
 def test_the_worker_runs_engine_arq_and_the_loopback_admin() -> None:
-    children = {child.name: child for child in worker_children(_environ(API_SURFACE="public"))}
+    children = {child.name: child for child in worker_children(compose_env(_environ(API_SURFACE="public")))}
     assert set(children) == {"engine", "arq", "admin"}
     assert children["engine"].argv[1:] == ["-m", "app.entrypoints.engine"]
     assert children["arq"].argv[1:] == ["-m", "arq", "app.entrypoints.worker.WorkerSettings"]
@@ -157,6 +158,28 @@ def test_key_files_are_checked_by_name(tmp_path: Path) -> None:
     check_key_files(environ)
     with pytest.raises(LaunchError, match="TELEBIRR_PUBLIC_KEY_PATH"):
         check_key_files({k: v for k, v in environ.items() if k != "TELEBIRR_PUBLIC_KEY_PATH"})
+
+
+def test_the_worker_becomes_a_supervisor_without_the_migrator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    keys = {name: tmp_path / f"{name.lower()}.pem" for name in KEY_PATHS}
+    for path in keys.values():
+        path.write_text("key")
+    environ = {**_environ(), **{name: str(path) for name, path in keys.items()}}
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    execs: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setattr(render_launch, "_exec", lambda argv, env: execs.append((argv, env)))
+    assert render_launch.main(["worker"]) == 0
+    ((argv, env),) = execs
+    assert argv[1:] == ["-m", "tools.render_launch", "supervise"]
+    assert not {"DROP_MIGRATOR_DB_USER", "DROP_MIGRATOR_DB_PASSWORD", "DROP_APP_DB_PASSWORD"} & set(env)
+    assert all(MIGRATOR_PW not in value for value in env.values())
+    assert render_launch.main(["supervise"]) == 1  # with the raw parts still there: refused
+    assert "runs from `worker` only" in capsys.readouterr().err
 
 
 def test_db_parts_default_port() -> None:

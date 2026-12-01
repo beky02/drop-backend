@@ -87,7 +87,7 @@ def render_env(bp: dict[str, Any], service: str) -> dict[str, str]:
 
 def process_envs(bp: dict[str, Any]) -> dict[str, dict[str, str]]:
     envs = {"api": compose_env(render_env(bp, API)), "gateway": compose_env(render_env(bp, GATEWAY))}
-    envs.update({child.name: child.env for child in worker_children(render_env(bp, WORKER))})
+    envs.update({child.name: child.env for child in worker_children(compose_env(render_env(bp, WORKER)))})
     return envs
 
 
@@ -156,7 +156,8 @@ def test_no_public_admin_surface(blueprint: dict[str, Any]) -> None:
         "arq": "public",
         "admin": "admin",  # the worker's loopback child only
     }
-    (admin,) = [child for child in worker_children(render_env(blueprint, WORKER)) if child.name == "admin"]
+    children = worker_children(compose_env(render_env(blueprint, WORKER)))
+    (admin,) = [child for child in children if child.name == "admin"]
     assert admin.argv[admin.argv.index("--host") + 1] == "127.0.0.1"
     for svc in _services(blueprint).values():  # no service sets a surface of its own
         assert all(item.get("key") != "API_SURFACE" for item in svc.get("envVars", []))

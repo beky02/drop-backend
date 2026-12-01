@@ -3,10 +3,11 @@
 - `api`, `gateway`: build the database URLs (plan D6), wait while the database is behind this code (D3), then
   become uvicorn on Render's `PORT`, with the flags `infra/README.md` gives (no proxy headers: the app reads
   `X-Forwarded-For` itself through `TRUSTED_PROXY_IPS`; no access log: it would print `?ticket=`).
-- `worker`: one small supervisor (D1, D2) for the engine, the arq worker and the admin surface on
-  `127.0.0.1:8002` (`API_SURFACE=admin`, reached only through the owner's Render SSH or Shell). SIGTERM and
-  SIGINT go to every child; when one child exits, the rest are stopped and the supervisor exits 1, so Render
-  restarts the instance (an engine gone while arq runs would leave drops unclosed).
+- `worker`: re-execs itself as `supervise` with the composed environment only (so the migrator's credentials
+  aren't in PID 1's environment), one small supervisor (D1, D2) for the engine, the arq worker and the admin
+  surface on `127.0.0.1:8002` (`API_SURFACE=admin`, reached only through the owner's Render SSH or Shell).
+  SIGTERM and SIGINT go to every child; when one child exits, the rest are stopped and the supervisor exits 1,
+  so Render restarts the instance (an engine gone while arq runs would leave drops unclosed).
 - `predeploy`: the worker's pre-deploy (D3): `drop_app` and `drop_readonly` as the database's owner, the
   between-drops stop, `alembic upgrade head`, then the schema mark the web services wait for.
 - `flag on|off <KEY> --note <why>`: the staging paid flag (D8), as the migrator, from the worker's Shell.
@@ -237,9 +238,9 @@ class Child:
     env: dict[str, str] = field(repr=False)
 
 
-def worker_children(environ: Mapping[str, str]) -> list[Child]:
-    """The worker's three processes (plan D1, D2), each with the composed environment."""
-    env = compose_env(environ)
+def worker_children(env: Mapping[str, str]) -> list[Child]:
+    """The worker's three processes (plan D1, D2), from an environment `compose_env` built."""
+    env = dict(env)
     admin_env = {**env, "API_SURFACE": "admin", "CORS_ORIGINS": ""}  # the console's origin isn't known yet
     return [
         Child("engine", [sys.executable, "-m", "app.entrypoints.engine"], env),
@@ -446,6 +447,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="what", required=True)
     for name in ("api", "gateway", "worker", "predeploy"):
         sub.add_parser(name)
+    sub.add_parser("supervise", help="internal: what `worker` becomes")
     flag = sub.add_parser("flag", help="switch a staging flag as the migrator (plan D8)")
     flag.add_argument("state", choices=("on", "off"))
     flag.add_argument("key")
@@ -467,7 +469,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 wait_for_schema(readonly_dsn(environ))
                 _exec(gateway_command(port), env)
         elif args.what == "worker":
+            # The supervisor becomes PID 1 with the composed environment only: a child runs as the same user
+            # and could read the migrator's credentials from /proc/1/environ if they stayed there.
             check_key_files(environ)
+            _exec([sys.executable, "-m", "tools.render_launch", "supervise"], compose_env(environ))
+        elif args.what == "supervise":
+            if set(_PARTS) & set(environ) or "DATABASE_URL" not in environ:
+                raise LaunchError("`supervise` runs from `worker` only (with the composed environment)")
             return supervise(worker_children(environ))
         elif args.what == "predeploy":
             predeploy(environ)
