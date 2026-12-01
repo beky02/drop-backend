@@ -31,15 +31,17 @@ OWNER_ENTRIES = {
     "AFROMESSAGE_TOKEN": "owner-afromessage-token",
     "SMS_HOURLY_BUDGET_LOGIN": "60",
     "SMS_HOURLY_BUDGET_NOTICES": "120",
+    "OTP_ALLOWED_NUMBERS": "0911000001, 0911000002",
 }
 DATABASE = {"host": "dpg-staging-a", "port": "5432", "database": "drop", "user": "drop_migrator"}
 REDIS = "redis://red-staging:6379"
 SECRET_NAME = re.compile(r"SECRET|_TOKEN$|PASSWORD|DSN|PRIVATE")
 
 
-def _generated(key: str) -> str:
-    """Render's `generateValue`: 256 random bits in base64 (here per key, with + / = in it)."""
-    return base64.b64encode(hashlib.sha256(f"render:{key}".encode()).digest()).decode()
+def _generated(scope: str, key: str) -> str:
+    """Render's `generateValue`: 256 random bits in base64, one per group or service (here derived from both,
+    with + / = in it)."""
+    return base64.b64encode(hashlib.sha256(f"render:{scope}:{key}".encode()).digest()).decode()
 
 
 @pytest.fixture(scope="module")
@@ -56,17 +58,17 @@ def _groups(bp: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     return {group["name"]: group["envVars"] for group in bp["envVarGroups"]}
 
 
-def _value(item: dict[str, Any]) -> str:
+def _value(item: dict[str, Any], scope: str) -> str:
     key = item["key"]
     if "value" in item:
         return str(item["value"])
     if item.get("generateValue"):
-        return _generated(key)
+        return _generated(scope, key)
     if item.get("sync") is False:
         return OWNER_ENTRIES[key]
     if "fromDatabase" in item:
         prop = item["fromDatabase"]["property"]
-        return _generated("db-password") if prop == "password" else DATABASE[prop]
+        return _generated(DB, "password") if prop == "password" else DATABASE[prop]
     if "fromService" in item:
         assert item["fromService"]["property"] == "connectionString"
         return REDIS
@@ -80,13 +82,17 @@ def render_env(bp: dict[str, Any], service: str) -> dict[str, str]:
     items = _services(bp)[service]["envVars"]
     for item in items:
         if "fromGroup" in item:
-            env.update({entry["key"]: _value(entry) for entry in groups[item["fromGroup"]]})
-    env.update({item["key"]: _value(item) for item in items if "fromGroup" not in item})
+            group = item["fromGroup"]
+            env.update({entry["key"]: _value(entry, group) for entry in groups[group]})
+    env.update({item["key"]: _value(item, service) for item in items if "fromGroup" not in item})
     return env
 
 
 def process_envs(bp: dict[str, Any]) -> dict[str, dict[str, str]]:
-    envs = {"api": compose_env(render_env(bp, API)), "gateway": compose_env(render_env(bp, GATEWAY))}
+    envs = {
+        "api": compose_env(render_env(bp, API)),
+        "gateway": compose_env(render_env(bp, GATEWAY), app_role=False),
+    }
     envs.update({child.name: child.env for child in worker_children(compose_env(render_env(bp, WORKER)))})
     return envs
 
@@ -207,10 +213,16 @@ def test_key_paths_name_the_generated_files(blueprint: dict[str, Any]) -> None:
 
 
 def test_the_gateway_gets_no_keys_or_sms_token(blueprint: dict[str, Any]) -> None:
-    gateway = render_env(blueprint, GATEWAY)
+    """Security-privacy MAJOR 1: the public WebSocket process holds nothing it doesn't use."""
+    gateway, api = render_env(blueprint, GATEWAY), render_env(blueprint, API)
     assert not {k for k in gateway if k.endswith("_KEY_PATH")} - {"ADMIN_JWT_PUBLIC_KEY_PATH"}
-    assert "AFROMESSAGE_TOKEN" not in gateway
+    assert not {"AFROMESSAGE_TOKEN", "OTP_ALLOWED_NUMBERS", "DROP_APP_DB_PASSWORD"} & set(gateway)
     assert gateway["SMS_MODE"] == "sink"
+    for secret in ("AUTH_HASH_SECRET", "RATE_LIMIT_KEY_SECRET"):  # its own, never the API's
+        assert gateway[secret] != api[secret]
+        assert api[secret] == render_env(blueprint, WORKER)[secret]  # the admin API hashes as the API does
+    composed = process_envs(blueprint)["gateway"]
+    assert "DATABASE_URL" not in composed and api["DROP_APP_DB_PASSWORD"] not in str(composed)
     for name in (API, GATEWAY):  # the migrator's credentials: the worker only
         assert not {"DROP_MIGRATOR_DB_USER", "DROP_MIGRATOR_DB_PASSWORD"} & set(render_env(blueprint, name))
 
@@ -239,7 +251,8 @@ def test_each_process_starts_with_staging_settings(
     settings = settings_from(env, monkeypatch)
     assert settings.drop_env == "staging"
     assert settings.telebirr_mode == "mock" and not settings.mock_login_served  # plan D5
-    assert settings.database_url.startswith("postgresql+asyncpg://drop_app:")
+    if process != "gateway":  # the gateway gets no drop_app URL at all
+        assert settings.database_url.startswith("postgresql+asyncpg://drop_app:")
     assert settings.gateway_database_url.startswith("postgresql+asyncpg://drop_readonly:")
     assert settings.redis_url == REDIS
     assert not settings.validate_outgoing
@@ -250,7 +263,8 @@ def test_staging_serves_no_mock_login_and_real_sms(
     blueprint: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     api = settings_from(process_envs(blueprint)["api"], monkeypatch)
-    assert api.sms_mode == "afromessage" and api.otp_login_served
+    assert api.sms_mode == "afromessage" and api.otp_login_served and not api.mock_login_served
+    assert api.otp_allowed_msisdns == frozenset({"+251911000001", "+251911000002"})  # team numbers only
     assert api.afromessage_token.get_secret_value() == OWNER_ENTRIES["AFROMESSAGE_TOKEN"]
     assert (api.sms_hourly_budget_login, api.sms_hourly_budget_notices) == (60, 120)
     assert api.jwt_private_key_path == Path("/etc/secrets/jwt_es256.pem")

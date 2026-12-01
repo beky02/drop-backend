@@ -31,7 +31,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import FrameType
 from typing import Final
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 ADMIN_HOST: Final = (
     "127.0.0.1"  # loopback: workers get no network traffic, and this isn't even the private net
@@ -41,6 +41,8 @@ DEFAULT_PORT: Final = "10000"  # Render's default `PORT` for web services
 SCHEMA_WAIT_S: Final = 300.0  # the API and the gateway wait this long for the worker's pre-deploy, then fail
 SCHEMA_POLL_S: Final = 5.0
 STOP_GRACE_S: Final = 25.0  # Render kills 30 s after SIGTERM
+RESTART_BACKOFF_S: Final = (1.0, 30.0)  # a non-essential child's wait before it starts again, doubling
+RESTART_HEALTHY_S: Final = 60.0  # ran this long: its next wait is the first again
 # the names of the settings that hold them, not passwords
 APP_PASSWORD: Final = "DROP_APP_DB_PASSWORD"  # noqa: S105
 READONLY_PASSWORD: Final = "DROP_READONLY_DB_PASSWORD"  # noqa: S105
@@ -161,18 +163,20 @@ def migrator_dsn(environ: Mapping[str, str]) -> str:
     return db_parts(environ).dsn(_required(environ, MIGRATOR_USER), _required(environ, MIGRATOR_PASSWORD))
 
 
-def compose_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """A process's environment: Render's, with the three database URLs the settings read built from the parts,
-    and without the parts (the migrator's credentials least of all)."""
+def compose_env(environ: Mapping[str, str], *, app_role: bool = True) -> dict[str, str]:
+    """A process's environment: Render's, with the database URLs the settings read built from the parts, and
+    without the parts (the migrator's credentials least of all). `app_role=False` (the gateway): the read-only
+    URLs only; its environment has no `drop_app` password to build one from (security-privacy MAJOR 1)."""
     env = {key: value for key, value in environ.items() if key not in _PARTS}
-    env["DATABASE_URL"] = sqlalchemy_url(app_dsn(environ))
+    if app_role:
+        env["DATABASE_URL"] = sqlalchemy_url(app_dsn(environ))
     readonly = sqlalchemy_url(readonly_dsn(environ))
     env["DATABASE_READONLY_URL"] = readonly
     env["GATEWAY_DATABASE_URL"] = readonly  # the gateway reads as drop_readonly, on the primary (ADR-014)
     return env
 
 
-# The key files the API and the worker's processes open at start (Render secret files, `drop-staging-keys`)
+# The key files the API and the worker's processes open at start (Render secret files, `drop-staging-private`)
 KEY_PATHS: Final = (
     "JWT_PRIVATE_KEY_PATH",
     "JWT_PUBLIC_KEY_PATH",
@@ -194,12 +198,25 @@ def check_key_files(environ: Mapping[str, str]) -> None:
             unreadable.append(os.path.basename(path))
     if missing:
         raise LaunchError(
-            f"secret files missing: {', '.join(missing)}. Upload them to the drop-staging-keys group, then "
-            "deploy again (docs/runbooks/render-staging.md, first deploy)"
+            f"secret files missing: {', '.join(missing)}. Upload them to the drop-staging-private group, "
+            "then deploy again (docs/runbooks/render-staging.md, first deploy)"
         )
     if unreadable:
         raise LaunchError(
             f"secret files this user can't read: {', '.join(unreadable)} (the image's group 1000, plan D7)"
+        )
+
+
+def check_live_ws_url(environ: Mapping[str, str]) -> None:
+    """The gateway's own check that LIVE_WS_URL names it: Render adds a suffix to a taken `onrender.com` name,
+    and a wrong host would hand players' tickets to someone else's service (security-privacy NIT 1). A custom
+    domain (not `onrender.com`) isn't checked."""
+    own = urlsplit(environ.get("RENDER_EXTERNAL_URL", "")).hostname
+    named = urlsplit(environ.get("LIVE_WS_URL", "")).hostname
+    if own and named and named.endswith(".onrender.com") and named != own:
+        raise LaunchError(
+            f"LIVE_WS_URL names {named}, but this gateway is {own}: set LIVE_WS_URL=wss://{own}/v1/live in "
+            "render.yaml (docs/runbooks/render-staging.md, first deploy step 4)"
         )
 
 
@@ -236,14 +253,16 @@ class Child:
     name: str
     argv: list[str]
     env: dict[str, str] = field(repr=False)
+    essential: bool = False  # its exit stops the instance; any other child is started again (`supervise`)
 
 
 def worker_children(env: Mapping[str, str]) -> list[Child]:
-    """The worker's three processes (plan D1, D2), from an environment `compose_env` built."""
+    """The worker's three processes (plan D1, D2), from an environment `compose_env` built. The engine is the
+    essential one: drops close only while it runs."""
     env = dict(env)
     admin_env = {**env, "API_SURFACE": "admin", "CORS_ORIGINS": ""}  # the console's origin isn't known yet
     return [
-        Child("engine", [sys.executable, "-m", "app.entrypoints.engine"], env),
+        Child("engine", [sys.executable, "-m", "app.entrypoints.engine"], env, essential=True),
         Child("arq", [sys.executable, "-m", "arq", "app.entrypoints.worker.WorkerSettings"], env),
         Child(
             "admin",
@@ -253,11 +272,37 @@ def worker_children(env: Mapping[str, str]) -> list[Child]:
     ]
 
 
+def _stop(procs: Mapping[str, subprocess.Popen[bytes]], *, grace_s: float, poll_s: float, say: Log) -> None:
+    """SIGTERM every live child, wait up to `grace_s`, SIGKILL what is left."""
+    for proc in procs.values():
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+    deadline = time.monotonic() + grace_s
+    while any(proc.poll() is None for proc in procs.values()) and time.monotonic() < deadline:
+        time.sleep(poll_s)
+    for name, proc in procs.items():
+        if proc.poll() is None:
+            say(f"{name} still running after {grace_s:g} s: killed")
+            proc.kill()
+            proc.wait()
+
+
 def supervise(
-    children: Sequence[Child], *, grace_s: float = STOP_GRACE_S, poll_s: float = 0.2, say: Log = log
+    children: Sequence[Child],
+    *,
+    grace_s: float = STOP_GRACE_S,
+    poll_s: float = 0.2,
+    backoff_s: tuple[float, float] = RESTART_BACKOFF_S,
+    healthy_s: float = RESTART_HEALTHY_S,
+    say: Log = log,
 ) -> int:
-    """Run `children` until a signal (SIGTERM, SIGINT) or until one exits; then SIGTERM the rest, wait up to
-    `grace_s`, SIGKILL what is left. Exit 0 after a signal, 1 when a child stopped on its own."""
+    """Run `children` until a signal (SIGTERM, SIGINT) or until an essential child exits; then stop the rest
+    (`_stop`). Exit 0 after a signal, 1 when an essential child stopped or didn't start.
+
+    Any other child that exits (or doesn't start) is started again after a wait that doubles from
+    `backoff_s[0]` to `backoff_s[1]`, and is back at the first once it ran `healthy_s`: a Key Value restart
+    ends arq, and must not end the engine (a Redis outage delays events, never a close; concurrency-clock
+    MAJOR 1). An unexpected error stops the children before it is raised."""
     reason: list[str] = []
 
     def on_signal(signum: int, _frame: FrameType | None) -> None:
@@ -265,38 +310,59 @@ def supervise(
             reason.append(signal.Signals(signum).name)
 
     previous = {sig: signal.signal(sig, on_signal) for sig in (signal.SIGTERM, signal.SIGINT)}
+    by_name = {child.name: child for child in children}
     procs: dict[str, subprocess.Popen[bytes]] = {}
+    started: dict[str, float] = {}
+    wait = dict.fromkeys(by_name, backoff_s[0])
+    restart_at: dict[str, float] = {}
+
+    def again(name: str, why: str) -> None:
+        restart_at[name] = time.monotonic() + wait[name]
+        say(f"{why}: starting it again in {wait[name]:g} s")
+        wait[name] = min(wait[name] * 2, backoff_s[1])
+
+    def start(child: Child) -> None:
+        try:
+            procs[child.name] = subprocess.Popen(child.argv, env=child.env)  # noqa: S603  # nosec B603
+        except OSError as exc:
+            why = f"{child.name} didn't start ({type(exc).__name__})"
+            if child.essential:
+                reason.append(why)
+            else:
+                again(child.name, why)
+            return
+        started[child.name] = time.monotonic()
+        say(f"started {child.name} (pid {procs[child.name].pid})")
+
     try:
         for child in children:
             if reason:
                 break
-            try:
-                procs[child.name] = subprocess.Popen(child.argv, env=child.env)  # noqa: S603  # nosec B603
-            except OSError as exc:
-                reason.append(f"{child.name} didn't start ({type(exc).__name__})")
-                break
-            say(f"started {child.name} (pid {procs[child.name].pid})")
+            start(child)
         while not reason:
-            for name, proc in procs.items():
+            for name, proc in list(procs.items()):
                 code = proc.poll()
-                if code is not None:
+                if code is None:
+                    continue
+                del procs[name]
+                if by_name[name].essential:
                     reason.append(f"{name} exited with {code}")
                     break
-            else:
+                if time.monotonic() - started[name] >= healthy_s:
+                    wait[name] = backoff_s[0]
+                again(name, f"{name} exited with {code}")
+            for name, when in list(restart_at.items()):
+                if not reason and time.monotonic() >= when:
+                    del restart_at[name]
+                    start(by_name[name])
+            if not reason:
                 time.sleep(poll_s)
         say(f"stopping: {reason[0]}")
-        for proc in procs.values():
-            if proc.poll() is None:
-                proc.send_signal(signal.SIGTERM)
-        deadline = time.monotonic() + grace_s
-        while any(proc.poll() is None for proc in procs.values()) and time.monotonic() < deadline:
-            time.sleep(poll_s)
-        for name, proc in procs.items():
-            if proc.poll() is None:
-                say(f"{name} still running after {grace_s:g} s: killed")
-                proc.kill()
-                proc.wait()
+        _stop(procs, grace_s=grace_s, poll_s=poll_s, say=say)
         return 0 if reason[0] in ("SIGTERM", "SIGINT") else 1
+    except BaseException:
+        _stop(procs, grace_s=grace_s, poll_s=poll_s, say=say)
+        raise
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
@@ -316,18 +382,16 @@ async def _schema_state(dsn: str, known: set[str], head: str) -> str:
 
     from tools.render_db import read_schema_mark, schema_state
 
+    # the role doesn't exist yet, the database is waking, or a connection dropped mid-read (concurrency m5)
+    unreachable = (OSError, asyncpg.PostgresError, asyncpg.InterfaceError, TimeoutError)
     try:
         conn = await asyncpg.connect(dsn, timeout=10)
-    except (
-        OSError,
-        asyncpg.PostgresError,
-        TimeoutError,
-    ) as exc:  # the role doesn't exist yet, the db is waking
+        try:
+            return schema_state(await read_schema_mark(conn), known=known, head=head)
+        finally:
+            await conn.close()
+    except unreachable as exc:
         return f"unreachable ({type(exc).__name__})"
-    try:
-        return schema_state(await read_schema_mark(conn), known=known, head=head)
-    finally:
-        await conn.close()
 
 
 def wait_for_schema(
@@ -354,9 +418,24 @@ def wait_for_schema(
         time.sleep(poll_s)
 
 
+def _sqlstate(exc: BaseException) -> str | None:
+    """The Postgres SQLSTATE behind an error (SQLAlchemy wraps asyncpg's), or None."""
+    seen: BaseException | None = exc
+    for _ in range(6):
+        if seen is None:
+            return None
+        code = getattr(seen, "sqlstate", None) or getattr(seen, "pgcode", None)
+        if isinstance(code, str):
+            return code
+        seen = getattr(seen, "orig", None) or seen.__cause__ or seen.__context__
+    return None
+
+
 def predeploy(environ: Mapping[str, str], *, say: Log = log) -> None:
     """The worker's pre-deploy (plan D3). `environ` must also be the process's environment: 0001 reads
-    DROP_ENV from it."""
+    DROP_ENV from it. Order (concurrency-clock MINOR 3): the database's env, then the between-drops stop, and
+    only then the roles, so a refused deploy changes nothing; a database newer than this code is a code
+    rollback (MINOR 2): nothing migrates and the mark stays."""
     import asyncpg
     from alembic import command
 
@@ -366,8 +445,8 @@ def predeploy(environ: Mapping[str, str], *, say: Log = log) -> None:
         current_revisions,
         drops_in_the_way,
         mark_schema,
-        pending_revisions,
         sync_roles,
+        upgrade_state,
     )
 
     require_staging(environ)
@@ -383,38 +462,61 @@ def predeploy(environ: Mapping[str, str], *, say: Log = log) -> None:
         raise LaunchError(f"this code has {len(heads)} migration heads; expected one")
     head = next(iter(heads))
 
-    async def before() -> tuple[list[str], bool]:
+    async def recorded_env(conn: asyncpg.Connection) -> None:
+        if await conn.fetchval("SELECT to_regclass('public.deployment')") is None:
+            return  # a fresh database: 0001 records DROP_ENV, checked after the upgrade
+        env = await conn.fetchval("SELECT env FROM deployment")
+        if env != "staging":
+            raise RenderDbError(f"the database is recorded as {env!r}, not staging")
+
+    async def before() -> tuple[list[str], str, set[str]]:
         conn = await asyncpg.connect(dsn, timeout=10)
         try:
-            done = await sync_roles(conn, passwords=passwords, database=parts.name)
-            pending = pending_revisions(await current_revisions(conn), known, heads)
-            if pending and (busy := await drops_in_the_way(conn)):
+            await recorded_env(conn)
+            current = await current_revisions(conn)
+            state = upgrade_state(current, known, heads)
+            if state == "pending" and (busy := await drops_in_the_way(conn)):
                 raise RenderDbError(
                     f"{busy} drop(s) LIVE, PAUSED or starting within 20 minutes and a migration is pending: "
                     "deploy between drops (docs/runbooks/render-staging.md)"
                 )
-            return done, pending
+            done = await sync_roles(conn, passwords=passwords, database=parts.name)
+            return done, state, current
         finally:
             await conn.close()
 
     async def after() -> None:
         conn = await asyncpg.connect(dsn, timeout=10)
         try:
-            env = await conn.fetchval("SELECT env FROM deployment")
-            if env != "staging":
-                raise RenderDbError(f"the database is recorded as {env!r}, not staging")
+            await recorded_env(conn)
             if await current_revisions(conn) != heads:
                 raise RenderDbError("the database isn't at this code's head after the upgrade")
             await mark_schema(conn, database=parts.name, revision=head)
         finally:
             await conn.close()
 
-    done, pending = asyncio.run(before())
+    done, state, current = asyncio.run(before())
     for line in done:
         say(line)
-    if pending:
+    if state == "ahead":
+        say(
+            f"the database is at {', '.join(sorted(current))}, newer than this code: a code rollback, "
+            "nothing to do"
+        )
+        return
+    if state == "pending":
         say(f"migrating to {head}")
-        command.upgrade(cfg, "head")
+        try:
+            command.upgrade(cfg, "head")
+        except Exception as exc:
+            code = _sqlstate(exc)
+            if code not in ("55006", "55P03"):
+                raise
+            raise RenderDbError(  # concurrency-clock MINOR 4: a drop came into a migration's window
+                f"a migration refused ({code}: a drop running or starting, or a busy lock); the database "
+                "stays at the last migration that finished: deploy between drops "
+                "(docs/runbooks/render-staging.md)"
+            ) from None
     asyncio.run(after())
     say(f"database at {head}")
 
@@ -458,16 +560,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         require_staging(environ)
-        if args.what in ("api", "gateway"):
-            env = compose_env(environ)
+        if args.what == "api":
             port = render_port(environ)
-            if args.what == "api":
-                check_key_files(environ)
-                wait_for_schema(app_dsn(environ))
-                _exec(api_command(port), env)
-            else:
-                wait_for_schema(readonly_dsn(environ))
-                _exec(gateway_command(port), env)
+            check_key_files(environ)
+            env = compose_env(environ)
+            wait_for_schema(app_dsn(environ))
+            _exec(api_command(port), env)
+        elif args.what == "gateway":
+            port = render_port(environ)
+            check_live_ws_url(environ)
+            env = compose_env(environ, app_role=False)
+            wait_for_schema(readonly_dsn(environ))
+            _exec(gateway_command(port), env)
         elif args.what == "worker":
             # The supervisor becomes PID 1 with the composed environment only: a child runs as the same user
             # and could read the migrator's credentials from /proc/1/environ if they stayed there.

@@ -27,3 +27,6 @@ build/
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# B28: database dumps hold personal data (team phone numbers); never in git
+*.dump

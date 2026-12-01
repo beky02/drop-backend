@@ -615,3 +615,24 @@ async def test_telebirr_login_never_takes_a_phone_accounts_number(api: ApiRig) -
             r.id: r.msisdn for r in await conn.execute(text("SELECT id, msisdn FROM users"))
         }
     assert rows == {made.id: E164, phone_user: OTHER}  # neither number moved
+
+
+# ---------------------------------------------------------------- B28: a staging's team numbers
+async def test_a_number_off_the_team_list_gets_the_same_answer_and_nothing_else(make_rig: Rig) -> None:
+    """B28 (security-privacy MAJOR 2): with `OTP_ALLOWED_NUMBERS` set, a code request for any other number
+    answers as the contract says ("the same answer either way"), sends no SMS and stores nothing, so a hosted
+    staging outside Ethiopia holds team numbers only and spends no SMS on strangers."""
+    async with make_rig(otp_allowed_numbers=f"0911000001, {MSISDN}") as rig:
+        listed, other = await _request(rig), await _request(rig, OTHER)
+        assert listed.status_code == other.status_code == 202, other.text
+        assert set(other.json()) == set(listed.json()) == {"expiresAt", "resendAvailableAt", "channel"}
+        assert [sms.msisdn for sms in rig.sms.sent] == [E164]
+        assert await _row(rig) is not None
+        assert await _row(rig, OTHER) is None
+        phone_hash = AuthHasher(rig.settings.auth_hash_secret).phone(OTHER)
+        async with rig.engine.connect() as conn:
+            sends = await conn.execute(
+                text("SELECT count(*) FROM otp_sends WHERE phone_hash = :p"), {"p": phone_hash}
+            )
+            assert sends.scalar_one() == 0
+        assert (await _verify(rig, "123456", OTHER)).status_code == 400  # no code was ever made for it

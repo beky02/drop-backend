@@ -4,7 +4,8 @@
     uv run python -m tools.staging_secrets --dir /some/folder  # an empty folder outside the repo
 
 Writes, into a folder only you can read (0700; private keys 0600):
-- `upload/`: the five secret files for Render's `drop-staging-keys` environment group (the runbook says how):
+- `upload/`: the five secret files for Render's `drop-staging-private` environment group (the runbook says
+  how):
   `jwt_es256.pem` / `jwt_es256.pub` (the user-token pair: the API signs access tokens), `admin_es256.pub` (the
   admin key's public half: the API checks staging admin tokens with it), `telebirr_merchant_private.pem` (our
   merchant key) and `telebirr_public.pem` (a stand-in for telebirr's key: its private half is never written,
@@ -127,9 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     folder = args.dir.expanduser()
     print(f"staging keys in {folder} (only you can read it):")
-    print(
-        f"  {UPLOAD}/       upload these {len(UPLOAD_FILES)} as secret files to the drop-staging-keys group:"
-    )
+    print(f"  {UPLOAD}/       upload these {len(UPLOAD_FILES)} as secret files to drop-staging-private:")
     for path in written:
         if path.parent.name == UPLOAD:
             print(f"                 {path.name}")

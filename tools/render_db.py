@@ -5,7 +5,7 @@
   superuser: its database user owns the database, and creates roles if it has `CREATEROLE` (plan D3). The
   passwords go to the server as SCRAM verifiers (`scram_verifier`), never in the clear, so no server log can
   hold them.
-- `pending_revisions` / `drops_in_the_way`: a pending migration while a drop runs (or starts within 20
+- `upgrade_state` / `drops_in_the_way`: a pending migration while a drop runs (or starts within 20
   minutes) stops the pre-deploy with "deploy between drops" before 0016, 0020, 0021 or 0023 refuse (55006).
 - `mark_schema` / `schema_state`: after `alembic upgrade head` the pre-deploy writes the revision into the
   database's comment, which every role can read; the API and the gateway wait while it is behind their code.
@@ -36,6 +36,12 @@ MAX_NOTE: Final = 200
 _POWERS_OF: Final = (
     "SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls "
     "FROM pg_roles WHERE rolname = $1"
+)
+
+_MEMBERSHIPS: Final = (
+    "SELECT m.rolname AS member, r.rolname AS role FROM pg_auth_members a "
+    "JOIN pg_roles m ON m.oid = a.member JOIN pg_roles r ON r.oid = a.roleid "
+    "WHERE m.rolname = ANY($1::text[])"
 )
 
 # A drop that runs, or starts within 20 minutes: 0016, 0020, 0021 (5 minutes) and 0023 (20 minutes, B25)
@@ -128,6 +134,13 @@ async def sync_roles(conn: Any, *, passwords: Mapping[str, str], database: str) 
                 )
             await conn.execute(f"ALTER ROLE {role} WITH LOGIN PASSWORD {verifier}")
             done.append(f"set {role}'s password")
+    # A role's attributes aren't all its powers: a member of the owner's role would own the tables too, and
+    # could rewrite the append-only ones (security-privacy MINOR 2). The owner holding the app roles (PG16's
+    # grant to whoever creates a role) is the other way round, and fine.
+    member_of = await conn.fetch(_MEMBERSHIPS, list(APP_ROLES))
+    if member_of:
+        held = ", ".join(sorted(f"{row['member']} in {row['role']}" for row in member_of))
+        raise RenderDbError(f"an app role is a member of another role ({held}): revoke it by hand first")
     roles = ", ".join(APP_ROLES)
     await conn.execute(f"GRANT CONNECT ON DATABASE {ident(database)} TO {roles}")
     await conn.execute(f"GRANT USAGE ON SCHEMA public TO {roles}")
@@ -141,17 +154,17 @@ async def current_revisions(conn: Any) -> set[str]:
     return {row["version_num"] for row in await conn.fetch("SELECT version_num FROM alembic_version")}
 
 
-def pending_revisions(current: Iterable[str], known: Iterable[str], heads: Iterable[str]) -> bool:
-    """Whether `upgrade head` has work to do (pure). A revision this image doesn't know is refused: never
-    downgrade, deploy the newer code instead."""
+UpgradeState = Literal["pending", "at_head", "ahead"]
+
+
+def upgrade_state(current: Iterable[str], known: Iterable[str], heads: Iterable[str]) -> UpgradeState:
+    """What `upgrade head` would do (pure). `ahead`: the database is at a revision this code doesn't know, a
+    newer one: this is a code rollback, so nothing migrates (never a downgrade) and the newer mark stays
+    (concurrency-clock MINOR 2)."""
     current, known = set(current), set(known)
-    unknown = sorted(current - known)
-    if unknown:
-        raise RenderDbError(
-            f"the database is at {', '.join(unknown)}, which this code doesn't know: deploy the code that "
-            "has it (never downgrade)"
-        )
-    return current != set(heads)
+    if current - known:
+        return "ahead"
+    return "at_head" if current == set(heads) else "pending"
 
 
 async def drops_in_the_way(conn: Any) -> int:

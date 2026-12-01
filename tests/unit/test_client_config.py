@@ -290,10 +290,10 @@ def test_cors_origins_parsed() -> None:
 
 
 def _deployed(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
-    from tests.unit.test_shared_basics import _production_env
+    from tests.unit.test_shared_basics import _deploy_as, _production_env
 
     _production_env(monkeypatch)
-    monkeypatch.setenv("DROP_ENV", env)
+    _deploy_as(monkeypatch, env)
 
 
 @pytest.mark.parametrize("env", ["staging", "production"])

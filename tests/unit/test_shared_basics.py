@@ -114,6 +114,16 @@ def _afromessage(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SMS_HOURLY_BUDGET_NOTICES", "2000")
 
 
+TEAM_NUMBER = "+251911000001"  # B28: a staging deployment lists its team's numbers (a made-up one here)
+
+
+def _deploy_as(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
+    """DROP_ENV, and in staging the team's numbers it now requires with the phone login served (B28)."""
+    monkeypatch.setenv("DROP_ENV", env)
+    if env == "staging":
+        monkeypatch.setenv("OTP_ALLOWED_NUMBERS", TEAM_NUMBER)
+
+
 def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DROP_ENV", "production")
     monkeypatch.setenv("TELEBIRR_MODE", "real")
@@ -295,7 +305,7 @@ def test_admin_and_share_settings_guards(
 @pytest.mark.parametrize("env", ["production", "staging"])
 def test_admin_key_must_not_be_the_user_key(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
     _production_env(monkeypatch)
-    monkeypatch.setenv("DROP_ENV", env)
+    _deploy_as(monkeypatch, env)
     monkeypatch.setenv("ADMIN_JWT_PUBLIC_KEY_PATH", "/run/secrets/jwt_public_key_path.pem")
     with pytest.raises(ValidationError, match="must not be the user-token key"):
         Settings(_env_file=None)
@@ -305,7 +315,7 @@ def test_admin_key_must_not_be_the_user_key(monkeypatch: pytest.MonkeyPatch, env
 def test_admin_token_lifetime_capped_at_1h_outside_dev(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
     """Security review L7 / ADR-010: dev may test longer admin tokens; staging and production may not."""
     _production_env(monkeypatch)
-    monkeypatch.setenv("DROP_ENV", env)
+    _deploy_as(monkeypatch, env)
     monkeypatch.setenv("ADMIN_TOKEN_MAX_TTL_S", "7200")
     with pytest.raises(ValidationError, match="ADMIN_TOKEN_MAX_TTL_S must be at most 3600"):
         Settings(_env_file=None)
@@ -340,7 +350,7 @@ def test_deployed_share_links_are_the_share_page(
     """B23e (plan D3, criterion 7): outside dev and test the share link is exactly the share page,
     `https://<SHARE_HOST>/d/{code}`, which the contract's `^https://` and the share host's ingress expect."""
     _production_env(monkeypatch)
-    monkeypatch.setenv("DROP_ENV", env)
+    _deploy_as(monkeypatch, env)
     assert Settings(_env_file=None).share_url_template == "https://s.drop.et/d/{code}"
     monkeypatch.setenv("SHARE_URL_TEMPLATE", template)
     with pytest.raises(
@@ -582,7 +592,7 @@ def test_production_requires_an_explicit_redis_url_with_credentials(monkeypatch:
 @pytest.mark.parametrize("url", [None, "ws://api.drop.et/v1/live", "https://api.drop.et/v1/live"])
 def test_b08_live_ws_url_must_be_wss(monkeypatch: pytest.MonkeyPatch, env: str, url: str | None) -> None:
     _production_env(monkeypatch)
-    monkeypatch.setenv("DROP_ENV", env)
+    _deploy_as(monkeypatch, env)
     if url is None:
         monkeypatch.delenv("LIVE_WS_URL")
     else:
@@ -616,7 +626,7 @@ def test_b08_runtime_validation_refused_outside_dev_and_test(
     monkeypatch: pytest.MonkeyPatch, env: str
 ) -> None:
     _production_env(monkeypatch)
-    monkeypatch.setenv("DROP_ENV", env)
+    _deploy_as(monkeypatch, env)
     assert Settings(_env_file=None).validate_outgoing is False
     monkeypatch.setenv("GATEWAY_VALIDATE_OUTGOING", "true")
     with pytest.raises(ValidationError, match=f"GATEWAY_VALIDATE_OUTGOING must be off in {env}"):
@@ -630,7 +640,7 @@ def test_b08_runtime_validation_refused_outside_dev_and_test(
 def test_b08_runtime_validation_default(
     monkeypatch: pytest.MonkeyPatch, env: str, flag: str | None, expected: bool
 ) -> None:
-    monkeypatch.setenv("DROP_ENV", env)
+    _deploy_as(monkeypatch, env)
     if flag is not None:
         monkeypatch.setenv("GATEWAY_VALIDATE_OUTGOING", flag)
     assert Settings(_env_file=None).validate_outgoing is expected

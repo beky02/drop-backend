@@ -92,7 +92,7 @@ Further choices of the plan (not in the spec's list):
   later phase) and `FREE_TOKENS_ENABLED` (locked OFF). Demo money comes from sign-up
   (`SIGNUP_TEST_CREDIT_SANTIM`, its default; ADR-018 D7 allows it in staging). Whether and when the paid flag goes
   on is the owner's call, in the runbook.
-- **D9: secret files in a separate group.** `drop-staging-keys` holds the key paths and the five secret files the
+- **D9: secret files in a separate group.** `drop-staging-private` holds the key paths and the five secret files the
   owner uploads; it is linked to the API and the worker only. The gateway reads no key and links only the shared
   group (it still gets `ADMIN_JWT_PUBLIC_KEY_PATH`, which every staging process must have set, without the file).
 - **D10: the AfroMessage token goes to the two processes that send SMS** (API: codes; worker: notices), as
@@ -183,3 +183,32 @@ law) and **concurrency-clock** limited to the supervisor (SIGTERM, a deploy's ov
   first deploy.
 - When to switch `PAID_BIDDING_ENABLED` on for the demo (D8).
 - Confirm: team phones and demo money only on Render.
+
+## Addendum after the reviews (1 Dec 2026), under the same standing approval
+
+- **D11 (security-privacy MAJOR 2): `OTP_ALLOWED_NUMBERS`**, the plan's one `app/` change, kept minimal.
+  `app/shared/config.py` gets the setting (E.164 after `normalize_msisdn`, at most 200, never in a repr or an
+  error). It is required in staging while the phone login is served and refused in production.
+  `app/modules/auth/otp.py` `request_code`: a number not on the list gets the contract's same 202 ("a code is on
+  its way, or one already is") with nothing sent and nothing stored. So staging, outside Ethiopia, holds team
+  numbers only, and spends no SMS on strangers.
+  - No contract, migration, money or perf path: `auth/otp.py` and `config.py` aren't perf paths.
+  - Existing staging-settings tests take a team number through one helper (`_deploy_as`).
+  - Why here and not a follow-up: without it, "team numbers only" was a rule on paper on a public URL.
+- **D9 amended (security-privacy MAJOR 1):** `drop-staging-keys` becomes `drop-staging-private`. It also holds
+  `DROP_APP_DB_PASSWORD`, `AUTH_HASH_SECRET` and `RATE_LIMIT_KEY_SECRET`, and is linked to the API and the worker
+  only. The gateway gets read-only URLs only (`compose_env(app_role=False)`) and its own, unused HMAC secrets.
+  It checks that `LIVE_WS_URL` names it (`RENDER_EXTERNAL_URL`), so tickets can't go to a stranger's host.
+- **D1 amended (concurrency-clock MAJOR 1):** only the engine is essential. When arq or the admin API exits,
+  that child starts again after a 1 → 30 s backoff. A Key Value restart must not stop closes.
+- **D3 amended (concurrency-clock MINOR 2–5):**
+  - The pre-deploy checks the database's env first, then the 20-minute between-drops stop, and only then the
+    roles: a refused deploy changes nothing.
+  - A database newer than the code is a code rollback: nothing migrates and the mark stays.
+  - A migration's own 55006/55P03 becomes "deploy between drops".
+  - The schema wait survives a connection dropped mid-read.
+- **Smaller fixes:**
+  - the app roles must be members of no role (`pg_auth_members`);
+  - the probe sends `nosniff` and stops after an hour;
+  - the runbook gains the forge check, the PID 1 environment check, safe backups (`*.dump` in `.gitignore`),
+    `read -rs` for tokens, rotation between drops, and the one-person two-admin note.

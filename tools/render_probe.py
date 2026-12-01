@@ -27,6 +27,7 @@ Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 
 PEER_KEY: Final = "drop.probe.peer"
 TRUSTED_KEY: Final = "drop.probe.trusted"
+LIFETIME_S: Final = 3600.0
 HEADERS: Final = ("x-forwarded-for", "x-forwarded-proto", "true-client-ip", "cf-connecting-ip", "x-real-ip")
 
 
@@ -52,7 +53,11 @@ async def _answer(scope: Scope, receive: Receive, send: Send) -> None:
         {
             "type": "http.response.start",
             "status": status,
-            "headers": [(b"content-type", b"application/json"), (b"cache-control", b"no-store")],
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"cache-control", b"no-store"),
+                (b"x-content-type-options", b"nosniff"),
+            ],
         }
     )
     await send({"type": "http.response.body", "body": body})
@@ -81,10 +86,14 @@ def trusted_from_env() -> str:
     return os.environ.get("TRUSTED_PROXY_IPS") or ",".join(TRUSTED_PROXIES)
 
 
-def main() -> None:
+async def serve(lifetime_s: float = LIFETIME_S) -> None:
+    """Serve until SIGTERM, or for `lifetime_s` at most: a probe nobody deleted stops answering by itself
+    (security-privacy NIT 4; Render then restarts it, so delete it)."""
+    import asyncio
+
     import uvicorn
 
-    uvicorn.run(
+    config = uvicorn.Config(
         build(trusted_from_env()),
         host="0.0.0.0",  # noqa: S104  # nosec B104 - Render's rule for web services
         port=int(render_port(os.environ)),
@@ -92,6 +101,23 @@ def main() -> None:
         access_log=False,
         log_level="warning",
     )
+    server = uvicorn.Server(config)
+
+    async def stop_later() -> None:
+        await asyncio.sleep(lifetime_s)
+        server.should_exit = True
+
+    stopper = asyncio.create_task(stop_later())
+    try:
+        await server.serve()
+    finally:
+        stopper.cancel()
+
+
+def main() -> None:
+    import asyncio
+
+    asyncio.run(serve())
 
 
 if __name__ == "__main__":

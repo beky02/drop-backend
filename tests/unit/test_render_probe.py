@@ -14,6 +14,7 @@ from tools.render_launch import TRUSTED_PROXIES
 from tools.render_probe import build
 
 ALL = ",".join(TRUSTED_PROXIES)
+SENT: list[list[dict[str, Any]]] = []  # each call's ASGI messages, for the header check
 PEER = ("10.21.157.68", 41000)
 
 
@@ -33,6 +34,7 @@ def _call(app: Any, *, path: str = "/", headers: dict[str, str] | None = None) -
         "server": ("10.0.0.5", 10000),
     }
     sent: list[dict[str, Any]] = []
+    SENT.append(sent)
 
     async def receive() -> dict[str, Any]:
         return {"type": "http.request", "body": b"", "more_body": False}
@@ -67,6 +69,7 @@ def test_probe_reports_what_the_app_would_take(xff: str, trusted: str, derived: 
 
 def test_probe_logs_nothing(capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture) -> None:
     status, _ = _call(build(ALL), headers={"x-forwarded-for": "99.61.165.29, 104.22.17.40"})
+    assert SENT[-1][0]["headers"][-1] == (b"x-content-type-options", b"nosniff")
     missing, body = _call(build(ALL), path="/v1/admin/drops")
     assert (status, missing, body) == (200, 404, {"detail": "not found"})
     out = capsys.readouterr()

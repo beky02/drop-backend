@@ -39,6 +39,7 @@ READONLY_PW = base64.b64encode(bytes(range(192, 224))).decode()
 MIGRATOR_PW = base64.b64encode(bytes(range(160, 192))).decode()
 _KNOWN, _HEADS = known_revisions(alembic_config())
 HEAD = next(iter(_HEADS))
+SUPERUSER: list[str] = []  # the container's superuser URL, for what only a superuser does by hand
 
 
 def _environ(host: str, port: int, **override: str) -> dict[str, str]:
@@ -93,7 +94,11 @@ def render_like() -> Iterator[dict[str, str]]:
                 await conn.close()
 
         asyncio.run(setup())
-        yield _environ(host, port)
+        SUPERUSER.append(superuser)
+        try:
+            yield _environ(host, port)
+        finally:
+            SUPERUSER.clear()
 
 
 @pytest.fixture(scope="module")
@@ -187,10 +192,13 @@ def test_predeploy_stops_while_a_drop_starts_soon(
             await engine.dispose()
 
     asyncio.run(scheduled_drop())
-    _val(migrator, "UPDATE alembic_version SET version_num = $1", "0021_me_stats")  # 0022 pending
+    _val(migrator, "UPDATE alembic_version SET version_num = $1", "0022_delivery_photo")  # 0023 pending
+    rotated = base64.b64encode(bytes(range(96, 128))).decode()
     try:
         with pytest.raises(RenderDbError, match="deploy between drops"):
-            predeploy(render_like, say=lambda _: None)
+            predeploy({**render_like, "DROP_APP_DB_PASSWORD": rotated}, say=lambda _: None)
+        # refused before the roles: the running API's password still works (concurrency-clock MINOR 3)
+        assert asyncio.run(_can_log_in(app_dsn(render_like)))
     finally:
         _val(migrator, "UPDATE alembic_version SET version_num = $1", HEAD)
     predeploy(
@@ -243,3 +251,39 @@ async def _row(dsn: str, query: str) -> Any:
         return await conn.fetchrow(query)
     finally:
         await conn.close()
+
+
+def test_a_database_newer_than_the_code_is_a_code_rollback(
+    render_like: dict[str, str], migrated: dict[str, Any]
+) -> None:
+    """Concurrency-clock MINOR 2: an older worker's pre-deploy migrates nothing and leaves the newer mark."""
+    migrator = migrator_dsn(render_like)
+    _val(migrator, "UPDATE alembic_version SET version_num = '9999_from_the_future'")
+    _val(migrator, "COMMENT ON DATABASE drop IS 'drop-schema 9999_from_the_future'")
+    lines: list[str] = []
+    try:
+        predeploy(render_like, say=lines.append)
+        assert lines[-1] == (
+            "the database is at 9999_from_the_future, newer than this code: a code rollback, nothing to do"
+        )
+        assert asyncio.run(_mark(migrator)) == "9999_from_the_future"
+        assert _state(app_dsn(render_like)) == "ready"  # older code starts on a newer schema
+    finally:
+        _val(migrator, "UPDATE alembic_version SET version_num = $1", HEAD)
+        _val(migrator, f"COMMENT ON DATABASE drop IS 'drop-schema {HEAD}'")
+
+
+def test_an_app_role_inside_another_role_is_refused(
+    render_like: dict[str, str], migrated: dict[str, Any]
+) -> None:
+    """Security-privacy MINOR 2: a role's attributes aren't all its powers. `pg_write_all_data`, granted by
+    hand (a superuser: here the container's), would let the gateway's read-only role write every table. (The
+    owner's own role can't be granted to an app role on PG16: the owner is already a member of it.)"""
+    (superuser,) = SUPERUSER
+    _val(superuser, "GRANT pg_write_all_data TO drop_readonly")
+    try:
+        with pytest.raises(RenderDbError, match="drop_readonly in pg_write_all_data"):
+            predeploy(render_like, say=lambda _: None)
+    finally:
+        _val(superuser, "REVOKE pg_write_all_data FROM drop_readonly")
+    predeploy(render_like, say=lambda _: None)

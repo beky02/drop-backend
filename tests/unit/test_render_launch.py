@@ -23,10 +23,10 @@ from sqlalchemy.engine import make_url
 from tools import render_launch
 from tools.render_db import (
     RenderDbError,
-    pending_revisions,
     schema_state,
     scram_verifier,
     sync_roles,
+    upgrade_state,
 )
 from tools.render_launch import (
     KEY_PATHS,
@@ -152,7 +152,7 @@ def test_key_files_are_checked_by_name(tmp_path: Path) -> None:
     with pytest.raises(LaunchError, match="secret files missing") as caught:
         check_key_files(environ)
     assert all(path.name in str(caught.value) for path in files.values())
-    assert "drop-staging-keys" in str(caught.value)
+    assert "drop-staging-private" in str(caught.value)
     for path in files.values():
         path.write_text("-----BEGIN PUBLIC KEY-----")
     check_key_files(environ)
@@ -223,23 +223,92 @@ def test_schema_state(mark: str | None, state: str) -> None:
     assert schema_state(mark, known={"0001", "0021", "0022"}, head="0022") == state
 
 
-def test_pending_revisions() -> None:
+def test_upgrade_state() -> None:
     known, heads = {"a", "b"}, {"b"}
-    assert pending_revisions(set(), known, heads)
-    assert pending_revisions({"a"}, known, heads)
-    assert not pending_revisions({"b"}, known, heads)
-    with pytest.raises(RenderDbError, match="never downgrade"):
-        pending_revisions({"z"}, known, heads)
+    assert upgrade_state(set(), known, heads) == "pending"  # a fresh database
+    assert upgrade_state({"a"}, known, heads) == "pending"
+    assert upgrade_state({"b"}, known, heads) == "at_head"
+    assert upgrade_state({"z"}, known, heads) == "ahead"  # newer than this code: a code rollback
+
+
+class _WrappedError(Exception):
+    """As SQLAlchemy wraps a driver error: the driver's error is `orig`."""
+
+    def __init__(self, orig: BaseException) -> None:
+        super().__init__("wrapped")
+        self.orig = orig
+
+
+class _DriverError(Exception):
+    sqlstate = "55006"
+
+
+def test_sqlstate_is_found_under_the_wrappers() -> None:
+    assert render_launch._sqlstate(_WrappedError(_DriverError())) == "55006"
+    try:
+        try:
+            raise _DriverError
+        except _DriverError as inner:
+            raise RuntimeError("alembic") from inner
+    except RuntimeError as outer:
+        assert render_launch._sqlstate(outer) == "55006"
+    assert render_launch._sqlstate(ValueError("plain")) is None
+
+
+def test_the_gateway_gets_read_only_urls(monkeypatch: pytest.MonkeyPatch) -> None:
+    environ = _environ()
+    del environ["DROP_APP_DB_PASSWORD"]  # render.yaml gives the gateway no drop_app password
+    env = compose_env(environ, app_role=False)
+    assert "DATABASE_URL" not in env
+    assert make_url(env["GATEWAY_DATABASE_URL"]).username == "drop_readonly"
+    with pytest.raises(LaunchError, match="DROP_APP_DB_PASSWORD"):
+        compose_env(environ)
+
+
+@pytest.mark.parametrize(
+    ("live", "own", "refused"),
+    [
+        (
+            "wss://drop-staging-gateway.onrender.com/v1/live",
+            "https://drop-staging-gateway.onrender.com",
+            False,
+        ),
+        (
+            "wss://drop-staging-gateway.onrender.com/v1/live",
+            "https://drop-staging-gateway-x1y2.onrender.com",
+            True,
+        ),
+        ("wss://live.drop.example/v1/live", "https://drop-staging-gateway.onrender.com", False),  # own domain
+        ("wss://drop-staging-gateway.onrender.com/v1/live", "", False),  # not on Render
+    ],
+)
+def test_the_gateway_checks_live_ws_url_names_it(live: str, own: str, refused: bool) -> None:
+    environ = {"LIVE_WS_URL": live, "RENDER_EXTERNAL_URL": own}
+    if refused:
+        with pytest.raises(LaunchError, match=r"drop-staging-gateway-x1y2\.onrender\.com/v1/live"):
+            render_launch.check_live_ws_url(environ)
+    else:
+        render_launch.check_live_ws_url(environ)
 
 
 class _FakeConn:
     """Enough of an asyncpg connection for `sync_roles`' refusals."""
 
-    def __init__(self, me: dict[str, Any], roles: dict[str, dict[str, bool]]) -> None:
+    def __init__(
+        self,
+        me: dict[str, Any],
+        roles: dict[str, dict[str, bool]],
+        memberships: list[dict[str, str]] | None = None,
+    ) -> None:
         self.me, self.roles, self.executed = me, roles, list[str]()
+        self.memberships = memberships or []
 
     async def fetchrow(self, query: str, *args: Any) -> dict[str, Any] | None:
         return self.me if "current_user" in query else self.roles.get(args[0])
+
+    async def fetch(self, query: str, *args: Any) -> list[dict[str, str]]:
+        assert "pg_auth_members" in query
+        return self.memberships
 
     async def execute(self, query: str, *args: Any) -> None:
         self.executed.append(query)
@@ -276,6 +345,16 @@ async def test_sync_roles_refuses_a_role_with_powers() -> None:
         await sync_roles(conn, passwords=_PASSWORDS, database="drop")
 
 
+async def test_sync_roles_refuses_an_app_role_inside_another_role() -> None:
+    """Security-privacy MINOR 2: `GRANT drop_migrator TO drop_app` would make the app the tables' owner."""
+    me = {"rolname": "drop_migrator", "rolsuper": False, "rolcreaterole": True, "owner": "drop_migrator"}
+    held = [{"member": "drop_app", "role": "drop_migrator"}]
+    conn = _FakeConn(me, {"drop_app": _NO_POWERS, "drop_readonly": _NO_POWERS}, held)
+    with pytest.raises(RenderDbError, match="drop_app in drop_migrator"):
+        await sync_roles(conn, passwords=_PASSWORDS, database="drop")
+    assert not any("GRANT" in query for query in conn.executed)
+
+
 async def test_sync_roles_sends_verifiers_never_passwords() -> None:
     me = {"rolname": "drop_migrator", "rolsuper": False, "rolcreaterole": True, "owner": "drop_migrator"}
     conn = _FakeConn(me, {"drop_readonly": _NO_POWERS})
@@ -298,6 +377,8 @@ def on_term(*_):
     sys.exit(0)
 signal.signal(signal.SIGTERM, signal.SIG_IGN if mode == "ignore" else on_term)
 (folder / f"{name}.up").write_text("x")
+with open(folder / f"{name}.starts", "a") as starts:
+    starts.write("x\n")
 if mode.startswith("exit3:"):
     while not (folder / f"{mode[6:]}.up").exists():
         time.sleep(0.02)
@@ -307,8 +388,14 @@ while True:
 """
 
 
-def _child(folder: Path, name: str, mode: str = "sleep") -> Child:
-    return Child(name, [sys.executable, "-c", CHILD, str(folder), name, mode], env={"PATH": "/usr/bin:/bin"})
+def _child(folder: Path, name: str, mode: str = "sleep", *, essential: bool = False) -> Child:
+    argv = [sys.executable, "-c", CHILD, str(folder), name, mode]
+    return Child(name, argv, env={"PATH": "/usr/bin:/bin"}, essential=essential)
+
+
+def _starts(folder: Path, name: str) -> int:
+    path = folder / f"{name}.starts"
+    return len(path.read_text().splitlines()) if path.exists() else 0
 
 
 def _until(done: Any, tries: int = 500) -> bool:
@@ -322,8 +409,8 @@ def _until(done: Any, tries: int = 500) -> bool:
 def test_sigterm_reaches_every_child(tmp_path: Path) -> None:
     script = (
         "import sys; from tools.render_launch import supervise, Child\n"
-        f"children = [Child(n, [sys.executable, '-c', {CHILD!r}, {str(tmp_path)!r}, n, 'sleep'], {{}}) "
-        "for n in ('engine', 'arq', 'admin')]\n"
+        f"children = [Child(n, [sys.executable, '-c', {CHILD!r}, {str(tmp_path)!r}, n, 'sleep'], {{}}, "
+        "n == 'engine') for n in ('engine', 'arq', 'admin')]\n"
         "sys.exit(supervise(children, grace_s=10, poll_s=0.02))\n"
     )
     proc = subprocess.Popen([sys.executable, "-c", script], cwd=ROOT)  # nosec B603
@@ -338,30 +425,73 @@ def test_sigterm_reaches_every_child(tmp_path: Path) -> None:
     assert all((tmp_path / f"{n}.term").exists() for n in ("engine", "arq", "admin"))
 
 
-def test_a_dead_child_stops_the_rest(tmp_path: Path) -> None:
+def test_the_engine_exiting_stops_the_rest(tmp_path: Path) -> None:
     lines: list[str] = []
-    children = [_child(tmp_path, "engine", "exit3:arq"), _child(tmp_path, "arq")]
+    children = [_child(tmp_path, "engine", "exit3:arq", essential=True), _child(tmp_path, "arq")]
     assert supervise(children, grace_s=10, poll_s=0.02, say=lines.append) == 1
     assert (tmp_path / "arq.term").exists()
     assert "stopping: engine exited with 3" in lines
 
 
+def test_arq_exiting_is_started_again_and_the_engine_runs_on(tmp_path: Path) -> None:
+    """Concurrency-clock MAJOR 1: a Key Value restart ends arq; it mustn't end the engine (closes on time)."""
+    script = (
+        "import sys; from tools.render_launch import supervise, Child\n"
+        f"run = [sys.executable, '-c', {CHILD!r}, {str(tmp_path)!r}]\n"
+        "children = [Child('engine', [*run, 'engine', 'sleep'], {}, True), "
+        "Child('arq', [*run, 'arq', 'exit3:engine'], {})]\n"
+        "sys.exit(supervise(children, grace_s=10, poll_s=0.02, backoff_s=(0.05, 0.2)))\n"
+    )
+    proc = subprocess.Popen(  # nosec B603
+        [sys.executable, "-c", script], cwd=ROOT, stderr=subprocess.PIPE, text=True
+    )
+    try:
+        assert _until(lambda: _starts(tmp_path, "arq") >= 4)
+        assert _starts(tmp_path, "engine") == 1 and not (tmp_path / "engine.term").exists()
+        proc.send_signal(signal.SIGTERM)
+        _, err = proc.communicate()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    assert proc.returncode == 0
+    assert (tmp_path / "engine.term").exists()
+    assert "arq exited with 3: starting it again in 0.05 s" in err
+    assert "arq exited with 3: starting it again in 0.2 s" in err  # the wait doubles, capped
+
+
 def test_a_child_that_ignores_sigterm_is_killed(tmp_path: Path) -> None:
     lines: list[str] = []
-    children = [_child(tmp_path, "admin", "exit3:arq"), _child(tmp_path, "arq", "ignore")]
+    children = [_child(tmp_path, "engine", "exit3:arq", essential=True), _child(tmp_path, "arq", "ignore")]
     assert supervise(children, grace_s=0.3, poll_s=0.02, say=lines.append) == 1
     assert any("arq still running" in line and "killed" in line for line in lines)
 
 
-def test_a_child_that_cannot_start_stops_the_others(tmp_path: Path) -> None:
+def test_an_engine_that_cannot_start_stops_the_others(tmp_path: Path) -> None:
     lines: list[str] = []
-    children = [_child(tmp_path, "engine"), Child("arq", [str(tmp_path / "missing")], env={})]
+    children = [_child(tmp_path, "arq"), Child("engine", [str(tmp_path / "missing")], env={}, essential=True)]
     assert supervise(children, grace_s=10, poll_s=0.02, say=lines.append) == 1
-    assert any(line.startswith("stopping: arq didn't start") for line in lines)
-    assert any(line.startswith("started engine") for line in lines)
+    assert any(line.startswith("stopping: engine didn't start") for line in lines)
+    assert any(line.startswith("started arq") for line in lines)
+
+
+def test_an_unexpected_error_stops_the_children(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrency-clock NIT 6: an error in the supervisor itself stops its children before it is raised."""
+    real_sleep, raised = time.sleep, list[bool]()
+
+    def sleep_once_broken(seconds: float) -> None:
+        if not raised and (tmp_path / "engine.up").exists():
+            raised.append(True)
+            raise RuntimeError("supervisor bug")
+        real_sleep(seconds)
+
+    monkeypatch.setattr(time, "sleep", sleep_once_broken)
+    with pytest.raises(RuntimeError, match="supervisor bug"):
+        supervise([_child(tmp_path, "engine", essential=True)], grace_s=10, poll_s=0.02, say=lambda _: None)
+    assert (tmp_path / "engine.term").exists()
 
 
 def test_supervise_restores_the_signal_handlers(tmp_path: Path) -> None:
     before = signal.getsignal(signal.SIGTERM)
-    supervise([_child(tmp_path, "engine", "exit3:engine")], grace_s=1, poll_s=0.02, say=lambda _: None)
+    child = _child(tmp_path, "engine", "exit3:engine", essential=True)
+    supervise([child], grace_s=1, poll_s=0.02, say=lambda _: None)
     assert signal.getsignal(signal.SIGTERM) is before
