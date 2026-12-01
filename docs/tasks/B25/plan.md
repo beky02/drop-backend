@@ -25,7 +25,7 @@ ledger-money, security-privacy, contract-keeper.
   postpone`, `startAt`) → stored → audit `approval.requested` (`command postpone`, `startAt`) last.
 - **Approve** (with `approvalId`, under `LIFECYCLE_LOCK_TIMEOUT_MS`): `lock_key_nowait` → replay → `drops FOR
   UPDATE` → the approval `FOR UPDATE` → `now` (raw DB clock, after both locks) → `check_approval` → the body's
-  `startAt` equals the request's (else 422) → (D29, if the owner says so) → the state and start rules again at
+  `startAt` equals the request's (else 422) → (no creator rule, §3.1 Q2) → the state and start rules again at
   `now` → PENDING → APPROVED, the other postpone requests SUPERSEDED → `drops.start_at` = the new start,
   `postponed_from_start_at = coalesce(postponed_from_start_at, start_at)`, `funding_checked_at = coalesce(…, now)`
   (§3 Q3) → outbox `postponed` on the drop's topic → the registrants' DROP_POSTPONED inbox rows and SMS rows → 200
