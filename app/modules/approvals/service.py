@@ -1,18 +1,19 @@
 """Two-admin approvals (B07, ADR-013; PRD §8 "two people"; ADR-009 amendment).
 
-- **Drop commands** (pause, resume, cancel): admin A's request is a PENDING row (`request_command`);
-  admin B approves it with `lock_for_approval` + `check_approval` + `mark_approved`, in the transaction that
-  applies the command, so the approval and the change commit together (a failed apply leaves the request
-  PENDING). One PENDING request per drop, command and requester, so nobody can hold the slot for everyone;
-  applying one sets the others for that command aside (SUPERSEDED). A request expires after
-  `ADMIN_APPROVAL_TTL_S` (at most 24 h, also a DB CHECK).
+- **Drop commands** (pause, resume, cancel; B25: postpone, with its requested start): admin A's request is a
+  PENDING row (`request_command`); admin B approves it with `lock_for_approval` + `check_approval` +
+  `mark_approved`, in the transaction that applies the command, so the approval and the change commit
+  together (a failed apply leaves the request PENDING). One PENDING request per drop, command and requester,
+  so nobody can hold the slot for everyone; applying one sets the others for that command aside
+  (SUPERSEDED). A request expires after `ADMIN_APPROVAL_TTL_S` (at most 24 h, also a DB CHECK).
 - **Ledger adjustments** (`ADMIN_ADJUSTMENT`): `request_adjustment` + `approve_adjustment` make the APPROVED
   row that migration 0005's ledger trigger requires (same user and signed amount, another admin, one entry
   per approval). No route uses them yet (no adjustment API in the contract; plan D18).
 
 Every function runs in the caller's transaction and never commits. Lock order: the drop row first (the
 caller), then the approval row. Rules for who may approve: never the requester (`NEEDS_APPROVAL`); for a
-cancel, never the admin who created the drop (the caller checks that with the audit log, D9 and D29).
+cancel, never the admin who created the drop (the caller checks that with the audit log, D9 and D29); for a
+postpone, any other admin (the owner, 1 Dec 2026: the creator rule doesn't apply).
 """
 
 from __future__ import annotations
@@ -34,12 +35,13 @@ from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
 from app.shared.redaction import public_text_problem
 
-Kind = Literal["DROP_PAUSE", "DROP_RESUME", "DROP_CANCEL", "ADMIN_ADJUSTMENT"]
-Command = Literal["pause", "resume", "cancel"]
+Kind = Literal["DROP_PAUSE", "DROP_RESUME", "DROP_CANCEL", "DROP_POSTPONE", "ADMIN_ADJUSTMENT"]
+Command = Literal["pause", "resume", "cancel", "postpone"]
 KIND_OF_COMMAND: Final[dict[str, Kind]] = {
     "pause": "DROP_PAUSE",
     "resume": "DROP_RESUME",
     "cancel": "DROP_CANCEL",
+    "postpone": "DROP_POSTPONE",  # B25 (0023): carries the requested start
 }
 COMMAND_OF_KIND: Final[dict[str, str]] = {k: c for c, k in KIND_OF_COMMAND.items()}
 ADJUSTMENT_CAP_SANTIM: Final = 100_000  # PRD §8: manual adjustments never above ETB 1,000 (DB CHECK too)
@@ -63,10 +65,11 @@ class Approval:
     approved_by: uuid.UUID | None
     approved_at: datetime | None
     approval_note: str | None
+    start_at: datetime | None = None  # B25: a postpone's requested start (0023: set exactly for postpones)
 
     @property
     def command(self) -> str | None:
-        """pause / resume / cancel for a drop command, None for an adjustment."""
+        """pause / resume / cancel / postpone for a drop command, None for an adjustment."""
         return COMMAND_OF_KIND.get(self.kind)
 
 
@@ -85,6 +88,7 @@ def _approval(row: Any) -> Approval:
         approved_by=row.approved_by,
         approved_at=row.approved_at,
         approval_note=row.approval_note,
+        start_at=row.start_at,
     )
 
 
@@ -111,14 +115,20 @@ async def request_command(
     requested_by: uuid.UUID,
     now: datetime,
     ttl: timedelta,
+    start_at: datetime | None = None,
 ) -> Approval:
-    """A PENDING pause / resume / cancel request (the caller checked the drop's state, unlocked). A request
-    whose time ran out is marked EXPIRED first; the same admin's live one → 409 `INVALID_STATE`. Other admins
-    may have their own."""
+    """A PENDING pause / resume / cancel / postpone request (the caller checked the drop's state, unlocked). A
+    request whose time ran out is marked EXPIRED first; the same admin's live one → 409 `INVALID_STATE`. Other
+    admins may have their own. A postpone carries its requested `start_at` (millisecond-aligned, as 0023
+    CHECKs), and only a postpone does."""
     kind = KIND_OF_COMMAND[command]
     _check_reason(reason, "reason")
     _check_ttl(ttl)
     require_aware(now)
+    if (command == "postpone") != (start_at is not None):
+        raise ValueError("a postpone request carries its start, and only a postpone does")
+    if start_at is not None:
+        require_aware(start_at)
     await repo.expire_stale(conn, drop_id, kind, now)
     row = await repo.insert_command(
         conn,
@@ -129,6 +139,7 @@ async def request_command(
         requested_by=requested_by,
         now=now,
         expires_at=now + ttl,
+        start_at=start_at,
     )
     if row is None:
         raise ProblemError(

@@ -28,6 +28,10 @@ The kinds a drop is served with (`phase_kinds`, B26b): its stored kinds when the
 for a drop stored without them (made before B26b, or by admin create until B26c), by its number of phases
 (`default_kinds`, anchored at the end: five → all five, 1–4 → the first n−1 of WARMUP, HEATING, HOT, then
 FINAL); else none (6–8 phases, which admin create accepts until B26c: no valid naming exists). Never hashed.
+
+A postpone's new start (`validate_postpone`, B25, ADR-020 §5): later than the drop's current start
+(`START_NOT_LATER`), then admin create's schedule rules (`validate_schedule`) with the drop's own
+`registration_opens_at`. No cap on how far ahead or how often (the owner, 1 Dec 2026).
 """
 
 from __future__ import annotations
@@ -65,6 +69,7 @@ ScheduleCheck = Literal[
     "REGISTRATION_NOT_BEFORE_START",
     "REGISTRATION_AFTER_FUNDING_GATE",
 ]
+PostponeCheck = ScheduleCheck | Literal["START_NOT_LATER"]
 
 
 def validate_phases(phases: Sequence[Phase], max_duration_s: int | None) -> tuple[PhaseCheck, int | None]:
@@ -158,6 +163,18 @@ def validate_schedule(registration_opens_at: int, start_at: int, now: int) -> Sc
     if registration_opens_at > start_at - FUNDING_GATE_LEAD_MS:
         return "REGISTRATION_AFTER_FUNDING_GATE"
     return "OK"
+
+
+def validate_postpone(
+    current_start_at: int, new_start_at: int, registration_opens_at: int, now: int
+) -> PostponeCheck:
+    """A postpone's new start (B25): later than the current start (`START_NOT_LATER`), then admin create's
+    schedule rules (`validate_schedule`: in the future, at least 30 min away, registration opening at or
+    before T−30 min, which always holds for a start that only moves later). No upper bound (the owner,
+    1 Dec 2026: no cap). The caller checks the drop's status and that its current start hasn't come."""
+    if require_int(new_start_at, "new_start_at") <= require_int(current_start_at, "current_start_at"):
+        return "START_NOT_LATER"
+    return validate_schedule(registration_opens_at, new_start_at, now)
 
 
 def join_open(status: str, registration_opens_at: int, deadline_at: int | None, now: int) -> bool:

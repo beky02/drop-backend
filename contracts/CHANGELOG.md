@@ -1,5 +1,66 @@
 # Contract changelog
 
+## 0.13.32 — 2026-12-01
+Patch bump (after B23b's 0.13.31). B25, part 1 (1 Dec 2026; the owner's standing approval for the plan, and the
+owner's own answers at its gate): **an admin postpones a scheduled drop, with two admins** (joint plan O6, A5,
+ADR-020, ADR-013's amendment; declared in 0.13.0). Not breaking: one operation, one enum value and the fields that
+carry the first start are built as declared (the drop staying SCHEDULED after a postpone was the breaking part, in
+0.13.0). No `ErrorCode` or golden change. Migration **0023** (`admin_approvals`, `drops`, `notice_fanouts`).
+**The owner's answers** (1 Dec 2026): **no cap** on how far ahead or how often a drop is postponed and no refund
+window; **any other admin may approve** (cancel's creator rule doesn't apply); a drop an admin postponed **skips
+the funding gate** at its new start; the postpone SMS line below is approved.
+- **Frontend (admin, V14):**
+  - **`POST /admin/drops/{dropId}/postpone {startAt, reason, approvalId?}`** + Idempotency-Key, roles ADMIN and
+    OPS, two different admins as pause, resume and cancel: without `approvalId` → **202** `AdminApproval`
+    (`action: postpone`, `startAt` = the requested start; nothing changes yet); another admin sends the same
+    `startAt`, a `reason` of their own and that `approvalId` → **200** `AdminDropRow`. 409 `NEEDS_APPROVAL` for your
+    own request; 409 `INVALID_STATE` for a drop that isn't SCHEDULED, whose start time has passed, a postpone of
+    yours already pending, or an approval expired, used or set aside; **422** for another `startAt` than the
+    request's, a start not later than the current one (`guardrail.start_not_later`), less than 30 minutes away
+    (`guardrail.start_too_soon`) or in the past, checked again at the approval on the database clock (the request
+    stays PENDING), a reason with personal data, a bad `approvalId`; **503 `KeyBusy`** at once while the same key's
+    first request runs (retry with the same key). Neither admin's reason is shown to users. Times to the ms.
+  - **`AdminDropRow.postponedFromStartAt`** (required now, null unless moved) and **`pendingApprovals`** lists
+    pending postpones too, each with its `startAt` (`AdminApproval.startAt`: postpone only, absent otherwise).
+- **Frontend (mini-app):**
+  - **`DropSummary.postponedFromStartAt`** (so `DropDetail` too; required now, null unless moved): the drop's first
+    start, kept through later postpones; `startAt` is the new one. **`MyDropRow.postponedFromStartAt`** is set (it
+    was always null). V3/V8: "Moved to …". A postponed drop stays SCHEDULED, in `upcoming`, open to joins.
+  - **WS `postponed`** (V5's waiting room) now carries **`startAt`** (the new start) and **`postponedFromStartAt`**;
+    the drop doesn't end: show the new countdown. **Until B25a** the funding gate can still send `postponed`
+    **without** them for a drop it stopped and refunded (status POSTPONED, joining closed): tell the two apart by
+    `startAt`'s presence. A drop an admin moved is never gated.
+  - **`Notification.type DROP_POSTPONED`** (V9) is written: `params {startAt, previousStartAt}` (the new start and
+    the one it replaced), to each player registered when the postpone was applied, **one per postpone** (a second
+    postpone writes another). The entry carries over and isn't refunded (O28's line in the app).
+  - **DROP_STARTING** goes **once per start**: a drop postponed after its 15-minute reminder gets another reminder
+    (SMS and DROP_STARTING) 15 minutes before its new start.
+- **The SMS** (by the user's `smsReminders`, as the reminder; a break doesn't stop it: it isn't a nudge), approved by
+  the owner: en "{product} drop moved to {when} (Addis time). Your entry carries over to the new time; it isn't
+  refunded."; am (a draft for the M6 copy review) "{product} DROP ወደ {when} (በአዲስ አበባ ሰዓት) ተዛውሯል። የመግቢያ
+  ክፍያዎ ለአዲሱ ሰዓት ይቆያል፤ ተመላሽ አይደረግም።". `{when}` is dd/mm HH:MM, Addis time.
+- **Server (no client change):** no money moves in a postpone (no ledger row; registrations, `bidsUsed` and
+  `spentSantim` unchanged); the notices are written in the approval's transaction; the hash chain's genesis uses
+  the start the drop starts at (`h0` unchanged). The engine re-arms at the new start.
+- **Deploy order:** migrate (0023, between drops: it locks `drops` and refuses while a drop is live, paused or
+  starting within 5 minutes), then the code. **Until every API runs 0.13.32**, `DropSummary`/`AdminDropRow` can
+  come without `postponedFromStartAt` and the postpone path answers 422 from the old `/{action}` route.
+- **Sync 0.13.32.** Generated types: `postponedFromStartAt: string | null` required on `DropSummary` and
+  `AdminDropRow`; `AdminApproval.action` gains `postpone` and `startAt?`; WS `postponed` `startAt?`,
+  `postponedFromStartAt?`. In the generated marks table the B25 rows go and the re-tagged ones read B25a / B25c.
+  **Mocks and fixtures** that build a `DropSummary` or an `AdminDropRow` need `postponedFromStartAt` (`null` is
+  fine); the admin mock can serve the postpone's 202/200.
+
+**Retires** (once the server answers 0.13.32): the "the postpone path isn't served" note; V14's postpone stub.
+
+**Marks removed** (B25): the postpone operation, `AdminApproval.action` `postpone`, `AdminApproval.startAt`,
+`DropSummary.postponedFromStartAt`, `AdminDropRow.postponedFromStartAt`, `MyDropRow.postponedFromStartAt`'s
+`x-pending`, `Notification.type` `DROP_POSTPONED`, WS `postponed.startAt` and `postponed.postponedFromStartAt`.
+**Re-tagged:** to **B25a** (the funding gate goes): `GET /drops`, publish's T−30 rule, `DropStatus`,
+`AdminDropCreate`'s T−30 registration rule, WS `postponed`; to **B25c** (admin create refuses `minRegistrations`,
+with V14 after B25a; B26c may fold it): `AdminDropCreate.minRegistrations`, `AdminDropRow.minRegistrations`. No B25
+mark is left.
+
 ## 0.13.31 — 2026-11-30
 Patch bump (after B23c's 0.13.30). B23b (30 Nov 2026, the owner's standing approval): **your bid receipts on
 `GET /drops/{dropId}/me`** (request 017's receipts; its other half, `endedAt`, since 0.13.9; joint plan A6; declared

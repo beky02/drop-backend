@@ -198,7 +198,7 @@ ALLOWED_FIELDS: Final[dict[str, frozenset[str]]] = {
     "resumed": _BASE | {"deadlineAt", "pausedTotalMs"},
     "closed": _BASE | {"closedAt", "winnerHandle", "totalBids", "finalHash"},
     "cancelled": _BASE | {"reason"},
-    "postponed": _BASE,
+    "postponed": _BASE | {"startAt", "postponedFromStartAt"},  # B25: the new start, the first one
     "you": _BASE
     | {
         "isRegistered",

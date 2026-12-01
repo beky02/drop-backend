@@ -79,12 +79,33 @@ class AdminActionIn(ApiInput):
         return self
 
 
+class AdminPostponeIn(ApiInput):
+    """`POST /admin/drops/{dropId}/postpone` (B25, ADR-013's amendment): the new start, a reason (audited,
+    never shown to users) and, from the second admin, the request's `approvalId`."""
+
+    start_at: ApiDateTime
+    reason: str = Field(min_length=5, max_length=500)
+    approval_id: ApiUuid | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def _no_personal_data(cls, reason: str) -> str:
+        return audited_reason(reason)
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> Self:
+        if "approval_id" in self.model_fields_set and self.approval_id is None:
+            raise ValueError("approvalId can't be null")
+        return self
+
+
 class AdminApprovalOut(ApiModel):
-    """`AdminApproval` (B07): a pause / resume / cancel request and its approval."""
+    """`AdminApproval` (B07): a pause / resume / cancel / postpone request and its approval."""
 
     approval_id: uuid.UUID
     drop_id: uuid.UUID
     action: str
+    start_at: UtcMs | None = None  # B25: postpone only (left out of the JSON for the other commands)
     status: str
     requested_by: uuid.UUID
     requested_at: UtcMs
@@ -109,13 +130,20 @@ def approval_model(approval: Approval) -> AdminApprovalOut:
         reason=approval.reason,
         approved_by=approval.approved_by,
         approved_at=approval.approved_at,
+        start_at=approval.start_at,
     )
 
 
-def approval_out(approval: Approval) -> dict[str, Any]:
-    """`AdminApproval` JSON (the 202 of a pause / resume / cancel request)."""
-    body: dict[str, Any] = approval_model(approval).model_dump(mode="json", by_alias=True)
+def _approval_json(body: dict[str, Any]) -> dict[str, Any]:
+    """`startAt` is a postpone's only (a string, never null): left out for the other commands."""
+    if body.get("startAt") is None:
+        body.pop("startAt", None)
     return body
+
+
+def approval_out(approval: Approval) -> dict[str, Any]:
+    """`AdminApproval` JSON (the 202 of a pause / resume / cancel / postpone request)."""
+    return _approval_json(approval_model(approval).model_dump(mode="json", by_alias=True))
 
 
 class AdminDropRowOut(ApiModel):
@@ -123,6 +151,7 @@ class AdminDropRowOut(ApiModel):
     status: str
     product_name: str
     start_at: UtcMs
+    postponed_from_start_at: UtcMs | None  # B25: the first start once an admin moved it; always sent
     registered_count: int
     min_registrations: int
     bid_count: int
@@ -137,13 +166,15 @@ def admin_row(
 ) -> dict[str, Any]:
     """`AdminDropRow` JSON. `fundingRatio` = fees / product cost rounded half-up to 4 places, from integers (a
     display ratio that never feeds money); omitted when the cost is 0. Fees are gross of dispute refunds.
-    `pendingApprovals` (B07): the drop's live pause / resume / cancel requests."""
+    `pendingApprovals` (B07): the drop's live pause / resume / cancel / postpone requests (B25: a postpone's
+    with its `startAt`)."""
     cost = int(view.product.cost_santim)
     row = AdminDropRowOut(
         id=view.id,
         status=view.status,
         product_name=view.product.name,
         start_at=view.start_at,
+        postponed_from_start_at=view.postponed_from_start_at,
         registered_count=registered_count,
         min_registrations=view.min_registrations,
         bid_count=view.last_seq,
@@ -155,6 +186,7 @@ def admin_row(
     body: dict[str, Any] = row.model_dump(mode="json", by_alias=True)
     if body["fundingRatio"] is None:  # omitted when the cost is 0; nested nulls (approvedBy …) stay
         del body["fundingRatio"]
+    body["pendingApprovals"] = [_approval_json(a) for a in body["pendingApprovals"]]
     return body
 
 
