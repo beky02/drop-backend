@@ -188,6 +188,31 @@ def test_trim_keeps_only_schema_fields(ws_schema: dict[str, Any]) -> None:
     }  # B26b
 
 
+def test_trim_keeps_the_postpones_start(ws_schema: dict[str, Any]) -> None:
+    """B25 (0.13.32): `postponed` carries the new start and the first one through the gateway (the funding
+    gate's has neither, until B25a: both stay optional)."""
+    moved = {
+        **stamped(
+            {
+                "type": "postponed",
+                "dropId": str(DROP),
+                "seq": 0,
+                "startAt": "2026-12-02T17:00:00.000Z",
+                "postponedFromStartAt": "2026-12-01T17:00:00.000Z",
+            },
+            NOW,
+        ),
+        "reason": "an admin's note",  # never sent: a postpone's reasons aren't shown to users
+    }
+    out = trim(moved)
+    assert out is not None and "reason" not in out
+    assert (out["startAt"], out["postponedFromStartAt"]) == (moved["startAt"], moved["postponedFromStartAt"])
+    _validator(ws_schema, "ServerMessage").validate(out)
+    gate = trim(stamped({"type": "postponed", "dropId": str(DROP), "seq": 0}, NOW))
+    assert gate is not None
+    _validator(ws_schema, "ServerMessage").validate(gate)
+
+
 def test_trim_refuses_unknown_types() -> None:
     assert trim({"type": "drop.published", "dropId": str(DROP)}) is None
     assert trim({"no": "type"}) is None

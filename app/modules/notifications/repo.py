@@ -39,10 +39,13 @@ _INSERT: Final = text(
     "CAST(:not_before AS timestamptz[]), CAST(:expires AS timestamptz[])) "
     "ON CONFLICT (user_id, kind, channel, ref_id) DO NOTHING"
 )
+# B25 (0023): a reminder's mark names the start it was for (`notice_fanouts_once`: drop, kind, start), so a
+# postponed drop's new start gets its own; every other kind has none and stays once per drop.
 _MARK_FANOUT: Final = text(
-    "INSERT INTO notice_fanouts (drop_id, kind) VALUES (:d, :k) ON CONFLICT DO NOTHING RETURNING drop_id"
+    "INSERT INTO notice_fanouts (drop_id, kind, start_at) VALUES (:d, :k, :s) ON CONFLICT DO NOTHING "
+    "RETURNING drop_id"
 )
-_FANOUT_DONE: Final = text("SELECT drop_id, kind FROM notice_fanouts WHERE drop_id = ANY(:ids)")
+_FANOUT_DONE: Final = text("SELECT drop_id, kind, start_at FROM notice_fanouts WHERE drop_id = ANY(:ids)")
 _MARKETING_COUNTS: Final = text(
     "SELECT user_id, count(*) AS n FROM notifications WHERE marketing AND user_id = ANY(:users) "
     "AND created_at > :since AND status IN ('PENDING','SENT') GROUP BY user_id"
@@ -105,15 +108,23 @@ async def insert_rows(conn: AsyncConnection, rows: Sequence[NewRow]) -> int:
     return int((await conn.execute(_INSERT, params)).rowcount)
 
 
-async def mark_fanout(conn: AsyncConnection, drop_id: uuid.UUID, kind: str) -> bool:
-    """True when this transaction is the first to mark the fan-out (the caller then queues the rows)."""
-    return (await conn.execute(_MARK_FANOUT, {"d": drop_id, "k": kind})).first() is not None
+async def mark_fanout(
+    conn: AsyncConnection, drop_id: uuid.UUID, kind: str, start_at: datetime | None = None
+) -> bool:
+    """True when this transaction is the first to mark the fan-out (the caller then queues the rows). A
+    reminder passes the start it is for (0023's CHECK: reminders only)."""
+    params = {"d": drop_id, "k": kind, "s": start_at}
+    return (await conn.execute(_MARK_FANOUT, params)).first() is not None
 
 
-async def fanouts_done(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> set[tuple[uuid.UUID, str]]:
+async def fanouts_done(
+    conn: AsyncConnection, drop_ids: list[uuid.UUID]
+) -> set[tuple[uuid.UUID, str, datetime | None]]:
+    """(drop, kind, start): the start a reminder was for, None for the other kinds."""
     if not drop_ids:
         return set()
-    return {(r.drop_id, str(r.kind)) for r in await conn.execute(_FANOUT_DONE, {"ids": drop_ids})}
+    rows = await conn.execute(_FANOUT_DONE, {"ids": drop_ids})
+    return {(r.drop_id, str(r.kind), r.start_at) for r in rows}
 
 
 async def marketing_counts(

@@ -19,6 +19,7 @@ from app.core.schedule import (
     phase_kinds,
     validate_phase_kinds,
     validate_phases,
+    validate_postpone,
     validate_schedule,
 )
 
@@ -313,3 +314,58 @@ def test_kind_at() -> None:
             kind_at(kinds, -1)
     with pytest.raises(TypeError):
         kind_at(FIVE, 1.0)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------- B25: a postpone's new start
+CURRENT = NOW + 2 * HOUR  # the drop's start now
+OPENS = NOW - HOUR  # registration already open
+YEAR_MS = 366 * 24 * HOUR
+
+
+@pytest.mark.parametrize(
+    ("new_start", "expected"),
+    [
+        (CURRENT + 1, "OK"),  # 1 ms later is later
+        (CURRENT + 24 * HOUR, "OK"),
+        (CURRENT + YEAR_MS, "OK"),  # no cap on how far ahead (the owner, 1 Dec 2026)
+        (CURRENT, "START_NOT_LATER"),  # the same start moves nothing
+        (CURRENT - 1, "START_NOT_LATER"),  # never earlier
+        (NOW + GATE, "START_NOT_LATER"),  # earlier than the current start, though far enough ahead
+    ],
+)
+def test_validate_postpone(new_start: int, expected: str) -> None:
+    assert validate_postpone(CURRENT, new_start, OPENS, NOW) == expected
+
+
+@pytest.mark.parametrize(
+    ("current", "new_start", "expected"),
+    [
+        # the current start is close (or past: the caller refuses that); the new one must meet admin create
+        (NOW + 10 * 60_000, NOW + GATE, "OK"),  # exactly 30 min ahead
+        (NOW + 10 * 60_000, NOW + GATE - 1, "START_TOO_SOON"),  # later than the current start, too soon
+        (NOW - 1, NOW, "START_NOT_IN_FUTURE"),  # later than a start that passed, not in the future
+        (NOW - HOUR, NOW + 1, "START_TOO_SOON"),
+    ],
+)
+def test_validate_postpone_keeps_admin_creates_schedule_rules(
+    current: int, new_start: int, expected: str
+) -> None:
+    assert validate_postpone(current, new_start, current - 2 * HOUR, NOW) == expected
+
+
+def test_validate_postpone_registration_rule_holds_for_a_later_start() -> None:
+    """Registration opened at or before T−30 min of the current start, so it does for any later start too."""
+    opens = CURRENT - GATE
+    assert validate_postpone(CURRENT, CURRENT + 1, opens, NOW) == "OK"
+
+
+@pytest.mark.parametrize("bad", [1.0, "1", True, None])
+def test_validate_postpone_times_must_be_ints(bad: object) -> None:
+    for args in (
+        (bad, CURRENT + 1, OPENS, NOW),
+        (CURRENT, bad, OPENS, NOW),
+        (CURRENT, CURRENT + 1, bad, NOW),
+        (CURRENT, CURRENT + 1, OPENS, bad),
+    ):
+        with pytest.raises(TypeError):
+            validate_postpone(*args)

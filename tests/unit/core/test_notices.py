@@ -206,6 +206,37 @@ def test_render_en_copy() -> None:
     assert render("NEW_DROP", "am", {**_PARAMS["NEW_DROP"], "entryFeeSantim": 0}).endswith("መግቢያ ነጻ።")
 
 
+MOVED = {"product": "Galaxy A17", "refundSantim": 0, "startAt": START}  # B25: an admin moved the start
+
+
+def test_postpone_copy_says_the_new_date_and_that_the_entry_carries_over() -> None:
+    """B25 (O6, O28; the owner approved the English line, 1 Dec 2026): the new start in Addis time, the entry
+    carried over and not refunded. The funding gate's POSTPONED (no `startAt`) keeps its copy until B25a."""
+    assert render("POSTPONED", "en", MOVED) == (
+        "Galaxy A17 drop moved to 01/12 20:00 (Addis time). "
+        "Your entry carries over to the new time; it isn't refunded."
+    )
+    assert render("POSTPONED", "am", MOVED) == (
+        "Galaxy A17 DROP ወደ 01/12 20:00 (በአዲስ አበባ ሰዓት) ተዛውሯል። የመግቢያ ክፍያዎ ለአዲሱ ሰዓት ይቆያል፤ ተመላሽ አይደረግም።"
+    )
+    assert render("POSTPONED", "om", MOVED) == render("POSTPONED", "en", MOVED)
+    for locale in LOCALES:
+        assert len(render("POSTPONED", locale, MOVED)) <= 300  # two SMS segments at most
+    # a refund wins (the funding gate never sends a start): its money line, never "carries over"
+    assert "back in your DROP balance" in render("POSTPONED", "en", {**MOVED, "refundSantim": 1000})
+
+
+def test_postpone_copy_needs_an_integer_start() -> None:
+    with pytest.raises(TypeError):
+        render("POSTPONED", "en", {**MOVED, "startAt": "2026-12-01T17:00:00.000Z"})
+
+
+def test_postpone_channels_follow_the_switches() -> None:
+    """Nothing refunded: the SMS by `smsReminders`, push by `remindersEnabled` (D13); not a nudge."""
+    assert channels("POSTPONED", ALL_OFF, push_available=True, refund_santim=0) == ()
+    assert not is_nudge("POSTPONED")
+
+
 def test_unreachable_copy_with_and_without_a_support_line() -> None:
     with_line = render(
         "CLAIM_UNREACHABLE", "en", _PARAMS["CLAIM_UNREACHABLE"], support_phone="+251 11 000 0000"

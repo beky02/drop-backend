@@ -50,8 +50,17 @@ summary too. Products still come from the seed or SQL (no admin route; the owner
 - `not_ended` (B16e): `{id: status}` of every SCHEDULED, POSTPONED, LIVE and PAUSED drop, **unlocked** (the
   rename reads it, then the user's registrations among them, before its locks and again after its user lock).
 
-Statuses and the `drops` CHECKs come from migrations 0001/0003. `start_at` never changes after publish: a
-postponed drop is rescheduled as a **new** drop (plan D14, B07).
+Statuses and the `drops` CHECKs come from migrations 0001/0003. `start_at` changes after publish only by an
+admin's postpone (B25, `move_start`): a SCHEDULED drop whose start hasn't come moves to a later start, stays
+SCHEDULED and keeps its first start in `postponed_from_start_at` (0023: set once, always before `start_at`); the
+funding gate is settled at the same time (a drop moved by hand is never gated; B25a removes the gate). The
+funding gate's own POSTPONED is final, as before.
+
+**B25 (postpone):** `check_postpone_start` (the new start's 422s: `guardrail.start_not_later` and admin create's
+schedule rules, `core.schedule.validate_postpone`), `move_start` (the UPDATE, under the caller's lock),
+`peek_for_command` returns the start and the registration opening for the unlocked request check, and
+`DropView` / `DropForLifecycle` / `NoticeDrop` carry `postponed_from_start_at` (`DropSummary` and
+`AdminDropRow`'s `postponedFromStartAt`; the reminder's per-start ref).
 
 **Bid locks** (B06, called by `modules/bids`):
 - `lock_for_bid`: `FOR UPDATE` (TDD §5.2: every bid and the close serialise on this row); 404 for missing/DRAFT.

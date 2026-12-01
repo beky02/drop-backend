@@ -20,4 +20,5 @@ Hash-chained `audit_log` writer (TDD §8.2). **Task:** B03 · **Status:** done.
   published a drop (that admin can't approve its cancellation: ADR-013).
 - B07 transitions audit as `ENGINE` (no actor id; `data.engineId` names the process) or `ADMIN` (the approving
   admin; `data.requestedBy` and `data.approvalId`). Actions: `drop.funding_gate`, `drop.postponed`, `drop.started`,
-  `drop.closed`, `approval.requested`, `drop.paused`, `drop.resumed`, `drop.cancelled`.
+  `drop.closed`, `approval.requested`, `drop.paused`, `drop.resumed`, `drop.cancelled`; B25: `drop.rescheduled`
+  (an admin's postpone: the drop stays SCHEDULED, nothing refunded; the gate's `drop.postponed` is a refunding end).

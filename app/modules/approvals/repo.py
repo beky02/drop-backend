@@ -3,7 +3,8 @@
 Migration 0005's `guard_admin_approval_write` is the backstop: inserts are PENDING with no approver, stamped
 with the DB clock; an update only goes PENDING → APPROVED (by another admin, before `expires_at` on the DB
 clock), PENDING → EXPIRED (after it) or PENDING → SUPERSEDED (another request for the command was approved);
-nothing else changes, and there is no DELETE.
+nothing else changes, and there is no DELETE. B25 (0023): a postpone's `start_at` (the requested start) is one
+of the columns that never change, so the approver applies the start that was asked for.
 """
 
 from __future__ import annotations
@@ -24,27 +25,27 @@ _EXPIRE_STALE: Final = text(
 # One PENDING request per (drop, kind, requester): one admin (or a stolen token) can't hold the slot for
 # everyone, and the same admin's concurrent second request loses on the partial unique index.
 _INSERT_COMMAND: Final = text(
-    "INSERT INTO admin_approvals (id, kind, drop_id, reason, requested_by, requested_at, expires_at) "
-    "VALUES (:id, :k, :d, :reason, :by, :now, :expires) "
+    "INSERT INTO admin_approvals (id, kind, drop_id, reason, requested_by, requested_at, expires_at, "
+    "start_at) VALUES (:id, :k, :d, :reason, :by, :now, :expires, :start) "
     "ON CONFLICT (drop_id, kind, requested_by) WHERE status = 'PENDING' AND drop_id IS NOT NULL DO NOTHING "
     "RETURNING id, kind, drop_id, user_id, amount_santim, reason, requested_by, requested_at, expires_at, "
-    "status, approved_by, approved_at, approval_note"
+    "status, approved_by, approved_at, approval_note, start_at"
 )
 _INSERT_ADJUSTMENT: Final = text(
     "INSERT INTO admin_approvals (id, kind, user_id, amount_santim, reason, requested_by, requested_at, "
     "expires_at) VALUES (:id, 'ADMIN_ADJUSTMENT', :u, :amount, :reason, :by, :now, :expires) "
     "RETURNING id, kind, drop_id, user_id, amount_santim, reason, requested_by, requested_at, expires_at, "
-    "status, approved_by, approved_at, approval_note"
+    "status, approved_by, approved_at, approval_note, start_at"
 )
 _LOCK: Final = text(
     "SELECT id, kind, drop_id, user_id, amount_santim, reason, requested_by, requested_at, expires_at, "
-    "status, approved_by, approved_at, approval_note FROM admin_approvals WHERE id = :id FOR UPDATE"
+    "status, approved_by, approved_at, approval_note, start_at FROM admin_approvals WHERE id = :id FOR UPDATE"
 )
 _APPROVE: Final = text(
     "UPDATE admin_approvals SET status = 'APPROVED', approved_by = :by, approved_at = :now, "
     "approval_note = :note WHERE id = :id AND status = 'PENDING' "
     "RETURNING id, kind, drop_id, user_id, amount_santim, reason, requested_by, requested_at, expires_at, "
-    "status, approved_by, approved_at, approval_note"
+    "status, approved_by, approved_at, approval_note, start_at"
 )
 # Once one request is applied, the other admins' requests for the same command on the drop are set aside: none
 # can be approved later and apply a stale intent (a pause approved after a pause and resume).
@@ -54,7 +55,7 @@ _SUPERSEDE: Final = text(
 )
 _PENDING_FOR_DROPS: Final = text(
     "SELECT id, kind, drop_id, user_id, amount_santim, reason, requested_by, requested_at, expires_at, "
-    "status, approved_by, approved_at, approval_note FROM admin_approvals "
+    "status, approved_by, approved_at, approval_note, start_at FROM admin_approvals "
     "WHERE drop_id = ANY(:ids) AND status = 'PENDING' AND expires_at > :now ORDER BY requested_at, id"
 )
 
@@ -73,6 +74,7 @@ async def insert_command(
     requested_by: uuid.UUID,
     now: datetime,
     expires_at: datetime,
+    start_at: datetime | None,
 ) -> Row[Any] | None:
     params = {
         "id": approval_id,
@@ -82,6 +84,7 @@ async def insert_command(
         "by": requested_by,
         "now": now,
         "expires": expires_at,
+        "start": start_at,
     }
     return (await conn.execute(_INSERT_COMMAND, params)).first()
 

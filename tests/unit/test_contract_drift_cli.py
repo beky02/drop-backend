@@ -36,15 +36,11 @@ def test_cli_exit_codes(
     assert "DRIFT: GET /v1/config is served but still marked x-implemented: false" in capsys.readouterr().out
 
     unmarked = copy.deepcopy(REAL)
-    # an operation still marked (B22b serves /me/drops, once the example), unmarked: the first one there is
-    path, method = next(
-        (path, method)
-        for path, ops in unmarked["paths"].items()
-        for method, op in ops.items()
-        if isinstance(op, dict) and op.get("x-implemented") is False
-    )
-    pending = unmarked["paths"][path][method]
-    assert pending.pop("x-implemented") is False and pending.pop("x-task")
+    # an operation declared and not served, unmarked. Since B25 (0.13.32) the contract marks none, so the test
+    # declares one (it used to unmark the first marked one: B22b's /me/drops, then B25's postpone)
+    path, method = "/drops/{dropId}/not-served-yet", "post"
+    assert path not in unmarked["paths"]
+    unmarked["paths"][path] = {method: {"responses": {"204": {"description": "No content"}}}}
     assert _run(monkeypatch, tmp_path, unmarked) == 1
     drift = f"DRIFT: {method.upper()} /v1{path} is declared, not served and not marked"
     assert drift in capsys.readouterr().out

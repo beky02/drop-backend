@@ -201,13 +201,20 @@ async def result_rows(
 
 
 async def starting_rows(
-    conn: AsyncConnection, drop_id: uuid.UUID, *, start_at: datetime, players: Collection[uuid.UUID]
+    conn: AsyncConnection,
+    drop_id: uuid.UUID,
+    *,
+    start_at: datetime,
+    players: Collection[uuid.UUID],
+    ref_id: uuid.UUID | None = None,
 ) -> int:
     """The drop starts in 15 minutes (B22c): DROP_STARTING `{startAt}` (the contract's date-time string; 0019
     CHECKs a string) for each player in `players` (the drop's ACTIVE registrants not on a break or excluded).
-    Its reference is the drop: one per player and drop."""
+    Its reference is the reminder's (`service.reminder_ref`): the drop, or for a postponed drop one per start
+    (B25), so a player gets one per start."""
     params = {"startAt": iso_ms(start_at)}
-    rows = [repo.NewNotice(uuid7(), u, drop_id, "DROP_STARTING", drop_id, params) for u in players]
+    ref = drop_id if ref_id is None else ref_id
+    rows = [repo.NewNotice(uuid7(), u, drop_id, "DROP_STARTING", ref, params) for u in players]
     return await repo.insert(conn, rows)
 
 
@@ -218,6 +225,25 @@ async def cancel_rows(conn: AsyncConnection, drop_id: uuid.UUID, refunds: Mappin
         repo.NewNotice(uuid7(), u, drop_id, "DROP_CANCELLED", drop_id, {"amountSantim": int(amount)})
         for u, amount in refunds.items()
     ]
+    return await repo.insert(conn, rows)
+
+
+async def postponed_rows(
+    conn: AsyncConnection,
+    drop_id: uuid.UUID,
+    *,
+    ref_id: uuid.UUID,
+    start_at: datetime,
+    previous_start_at: datetime,
+    players: Collection[uuid.UUID],
+) -> int:
+    """An admin moved the drop's start (B25): DROP_POSTPONED `{startAt, previousStartAt}` (the contract's
+    date-time strings: the new start and the one it replaced) for each player in `players` (the drop's ACTIVE
+    registrants), in the postpone's transaction. Its reference is the approval that applied it (`ref_id`): one
+    per postpone, so a second postpone writes its own rows. Not a nudge: a break or an exclusion doesn't stop
+    it (it is about the player's entry)."""
+    params = {"startAt": iso_ms(start_at), "previousStartAt": iso_ms(previous_start_at)}
+    rows = [repo.NewNotice(uuid7(), u, drop_id, "DROP_POSTPONED", ref_id, params) for u in players]
     return await repo.insert(conn, rows)
 
 

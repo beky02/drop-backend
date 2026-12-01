@@ -38,6 +38,13 @@ BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, ref
     # B10 (0011): a claim's status only, an attempt without its note, an admin key without response or hash
     "prize_claims", "claim_contact_attempts", "admin_idempotency_keys",
     "support_cases",  # B11 (0012): a case without its message
+    "awards",  # B23c (0022): without the publishable photo URL and the unused delivery / proof (plan D6)
+)  # fmt: skip
+# B23c (0022, plan D6): the `awards` columns drop_readonly reads (never `public_photo_url`, `delivery` or
+# `proof`); B25 fixed this test, which still expected 0011's table grant
+READONLY_AWARDS = frozenset(
+    {"drop_id", "winner_user_id", "winning_bid_id", "closed_at", "claim_deadline", "fulfilment_status",
+     "show_delivery_photo"}
 )  # fmt: skip
 NOT_READ = (
     "idempotency_claims",  # B09d (0010): drop_readonly reads none of it
@@ -154,7 +161,16 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
             )
         )
         ro = {str(t): str(p) for t, p in ro_rows}
+        awards = await conn.execute(
+            text(
+                "SELECT column_name FROM information_schema.column_privileges "
+                "WHERE grantee = 'drop_readonly' AND table_schema = 'public' AND table_name = 'awards' "
+                "AND privilege_type = 'SELECT'"
+            )
+        )
+        readonly_awards = {str(c) for (c,) in awards}
     assert ro == dict.fromkeys([t for t in ALL_TABLES if t not in BY_COLUMN + NOT_READ], "SELECT")
+    assert readonly_awards == READONLY_AWARDS
     for t in APPEND_ONLY:
         assert app[t] == ("SELECT" if t == "wallet_returns" else "INSERT,SELECT"), t
     assert app["registrations"] == "DELETE,INSERT,SELECT,UPDATE"

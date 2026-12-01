@@ -357,6 +357,21 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_admin_auth.py::test_no_or_bad_admin_token_401": Timed(
         "data", "bad tokens built around `now` (the expired one 1,000 s in the past): each is refused"
     ),
+    "tests/integration/test_admin_postpone_api.py::test_a_moved_drop_starts_without_the_funding_gate": Timed(
+        "data", "B25: puts a moved drop's first start 2 s and its start 1 s in the past, so the start is due"
+    ),
+    "tests/integration/test_admin_postpone_api.py::test_approval_rules": Timed(
+        "data", "B25: puts a postpone request's expiry 1 s in the past (as `_expire`)"
+    ),
+    "tests/integration/test_admin_postpone_api.py::test_checked_again_at_the_approval": Timed(
+        "data", "B25: puts the drop's start 2 days later, then 1 s in the past"
+    ),
+    "tests/integration/test_admin_postpone_api.py::test_refusals": Timed(
+        "guard",
+        "B25: a start 5 min ahead (the 30-min rule decides against 10 min), one request later; 1 s in the past",
+        300000,
+        410.0,
+    ),  # junit call time (1 Dec 2026, unloaded: B25 ran no loaded make verify)
     "tests/integration/test_admin_drops_api.py::test_publish_after_start_409": Timed(
         "data", "puts start_at in the past"
     ),
@@ -489,6 +504,9 @@ TIMED: dict[str, Timed] = {
         50,
         1.0,
     ),  # one statement: below 1 ms of truncation plus microseconds
+    "tests/integration/test_b25_migration.py::test_upgrade_backfills_the_reminder_marks_and_downgrade_restores_0022": (
+        Timed("data", "B25: a drop 30 days ahead (between drops) and a request's expiry 15 min on, as values")
+    ),
     "tests/integration/test_b21f_migration.py::test_no_writer_lowers_the_deadline_or_the_floor": Timed(
         "data", "B21f: fixed 2026 times written straight to a test drop and compared: no clock is read"
     ),

@@ -84,6 +84,8 @@ from app.shared.ports import PushPort, SmsPort, SmsUnavailable
 log = get_logger("notifications")
 
 REMINDER_LEAD: Final = timedelta(minutes=15)
+_REMINDER_NS: Final = uuid.UUID("0193a2b5-25b0-7c00-8000-00000000b025")  # B25: a moved drop's reminder refs
+POSTPONE_TTL: Final = timedelta(days=2)  # B25: the postpone SMS, at most until the new start
 RESULT_TTL: Final = timedelta(days=1)
 REFUND_TTL: Final = timedelta(days=2)
 EVENT_BATCH: Final = 200
@@ -211,7 +213,7 @@ async def fan_out_reminders(engine: AsyncEngine, config: NotifyConfig, *, now: d
     queued = 0
     for drop_id, start_at in soon:
         for kind in due_reminders(to_ms(start_at), to_ms(now)):
-            if (drop_id, kind) in done:
+            if (drop_id, kind, start_at) in done:  # B25: per start (a postponed drop's new start is new)
                 continue
             try:
                 async with tx(engine) as conn:
@@ -230,16 +232,27 @@ async def _reminder(
         return 0
     if kind not in due_reminders(to_ms(info.start_at), to_ms(now)):
         return 0
-    if not await repo.mark_fanout(conn, drop_id, kind):
+    if not await repo.mark_fanout(conn, drop_id, kind, info.start_at):
         return 0  # another tick did it
     expires = from_ms(reminder_expires_ms(kind, to_ms(info.start_at)))
     users = await registrant_ids(conn, drop_id, status="ACTIVE")
     players = await inbox.nudge_recipients(conn, users, now)  # B22c: an ACTIVE account, no break or exclusion
-    notices = [Notice(u, drop_id, kind, drop_id, {"product": info.product_name}, expires) for u in players]
+    ref = reminder_ref(drop_id, info.start_at, moved=info.postponed_from_start_at is not None)
+    notices = [Notice(u, drop_id, kind, ref, {"product": info.product_name}, expires) for u in players]
     queued = await _queue(conn, config, notices, now)
     if kind == "REMINDER_15M":  # B22c: the inbox row last, so its `createdAt` is just before the commit
-        await inbox.starting_rows(conn, drop_id, start_at=info.start_at, players=players)
+        await inbox.starting_rows(conn, drop_id, start_at=info.start_at, players=players, ref_id=ref)
     return queued
+
+
+def reminder_ref(drop_id: uuid.UUID, start_at: datetime, *, moved: bool) -> uuid.UUID:
+    """A reminder's reference (its SMS rows and its DROP_STARTING row): the drop, for a drop whose start never
+    moved (as before B25); for a postponed drop, one per start (`uuid5` of the drop and the start's ms, as the
+    claims' rounds): deterministic, so a retried fan-out writes nothing twice, and new for each new start,
+    which the unique keys would otherwise drop."""
+    if not moved:
+        return drop_id
+    return uuid.uuid5(_REMINDER_NS, f"{drop_id}:{to_ms(start_at)}")
 
 
 # ---------------------------------------------------------------- 2. drop events from the outbox
@@ -314,7 +327,7 @@ async def _new_drop(engine: AsyncEngine, config: NotifyConfig, drop_id: uuid.UUI
     """The new-drop audience in transactions of `AUDIENCE_BATCH` users, the fan-out marked in the last one. A
     run that stops halfway is resumed by the next read of the event (rows are unique, so none twice)."""
     async with tx(engine) as conn:
-        if (drop_id, "NEW_DROP") in await repo.fanouts_done(conn, [drop_id]):
+        if (drop_id, "NEW_DROP", None) in await repo.fanouts_done(conn, [drop_id]):
             return 0
         info = (await notice_info(conn, [drop_id])).get(drop_id)
     if info is None or info.status != "SCHEDULED" or info.start_at <= now:
@@ -462,7 +475,7 @@ async def _jobs(
     contacts = await notification_contacts(
         conn, {r.user_id for r in rows}, consent_version=config.consent_version
     )
-    drops = await notice_info(conn, {r.drop_id for r in rows if r.kind in REMINDER_KINDS or r.marketing})
+    drops = await notice_info(conn, {r.drop_id for r in rows if _reads_the_drop(r)})
     nudged = sorted({r.user_id for r in rows if is_nudge(str(r.kind))})
     restricted = await restricted_user_ids(conn, nudged, now) if nudged else set()
     jobs: list[_Job] = []
@@ -478,7 +491,9 @@ async def _jobs(
             result.skipped += 1
             continue
         try:
-            text = render(str(r.kind), contact.locale, _params(r), support_phone=config.support_phone)
+            text = render(
+                str(r.kind), contact.locale, _send_params(r, drops), support_phone=config.support_phone
+            )
         except (TypeError, ValueError) as exc:  # one bad row never stalls the rest (concurrency review L2)
             await repo.finish(conn, r.id, token, "FAILED", error=type(exc).__name__)
             result.failed += 1
@@ -548,6 +563,39 @@ async def _record(
                 result.retried += 1
 
 
+def _moves(row: Any) -> bool:
+    """B25: an admin's postpone SMS (`POSTPONED` with the new start), not the funding gate's."""
+    return str(row.kind) == "POSTPONED" and "startAt" in _params(row)
+
+
+def _reads_the_drop(row: Any) -> bool:
+    """The rows whose send checks the drop as it is now: reminders, marketing, an admin's postpone (B25)."""
+    return row.kind in REMINDER_KINDS or bool(row.marketing) or _moves(row)
+
+
+def _send_params(row: Any, drops: Mapping[uuid.UUID, NoticeDrop]) -> dict[str, Any]:
+    """What the text is rendered from: the row's params, except a new-drop alert says the drop's start as it
+    is now (B25: an admin may have moved it while the alert waited out the quiet hours)."""
+    params = _params(row)
+    info = drops.get(row.drop_id)
+    if row.marketing and info is not None:
+        params = {**params, "startAt": to_ms(info.start_at)}
+    return params
+
+
+def _stale(row: Any, info: NoticeDrop) -> bool:
+    """B25: a row written for a start the drop no longer has. A reminder whose reference isn't the current
+    start's (`reminder_ref`: a postpone after the fan-out); an admin's postpone SMS whose new start was moved
+    again (the later postpone sends its own) or whose drop isn't SCHEDULED any more (a cancel's notice says
+    what came back): never a stale "starts in 15 min" or "it isn't refunded"."""
+    if row.kind in REMINDER_KINDS:
+        moved = info.postponed_from_start_at is not None
+        return bool(row.ref_id != reminder_ref(row.drop_id, info.start_at, moved=moved))
+    if _moves(row):
+        return info.status != "SCHEDULED" or _params(row).get("startAt") != to_ms(info.start_at)
+    return False
+
+
 def _skip_reason(
     row: Any,
     contact: NotifyContact | None,
@@ -560,7 +608,11 @@ def _skip_reason(
         return "USER_INACTIVE"
     if row.kind in REMINDER_KINDS or row.marketing:
         info = drops.get(row.drop_id)
-        if info is None or info.status != "SCHEDULED" or info.start_at <= now:
+        if info is None or info.status != "SCHEDULED" or info.start_at <= now or _stale(row, info):
+            return "DROP_NOT_SCHEDULED"
+    elif _moves(row):
+        info = drops.get(row.drop_id)
+        if info is None or _stale(row, info):
             return "DROP_NOT_SCHEDULED"
     if is_nudge(str(row.kind)) and row.user_id in restricted:
         return "OPTED_OUT"  # B22c: a break or an exclusion, also one taken after the row was queued
@@ -613,6 +665,58 @@ async def tick(engine: AsyncEngine, sms: SmsPort, push: PushPort, config: Notify
     """All three steps in order (tests and tools; the worker runs `fan_out` and `send` as two jobs)."""
     reminders, events = await fan_out(engine, config)
     return TickResult(reminders, events, await send(engine, sms, push, config))
+
+
+@dataclass(frozen=True, slots=True)
+class PostponeTold:
+    """Who a postpone told (B25): the drop's ACTIVE registrants, the SMS/push rows queued, the inbox rows."""
+
+    players: int
+    queued: int
+    inbox: int
+
+
+async def postpone_notices(
+    conn: AsyncConnection,
+    drop_id: uuid.UUID,
+    *,
+    ref_id: uuid.UUID,
+    start_at: datetime,
+    previous_start_at: datetime,
+    now: datetime,
+    push_available: bool,
+) -> PostponeTold:
+    """An admin moved the drop's start (B25, ADR-020 §5): every ACTIVE registrant is told, in the approval's
+    transaction (the drop row held: the registrants can't change meanwhile; B22f's precedent). The SMS (and
+    push) `POSTPONED` with `{product, refundSantim: 0, startAt}` (the new start in epoch ms selects the
+    "moved, the entry carries over" copy), by the user's switches (nothing refunded), not a nudge, expiring
+    at the new start or after `POSTPONE_TTL`; then the inbox's DROP_POSTPONED rows, last. Both are keyed by
+    `ref_id`, the approval: one set per postpone. No personal data in either (rule 11)."""
+    info = (await notice_info(conn, [drop_id])).get(drop_id)
+    if info is None:  # pragma: no cover - the caller holds the drop's row lock
+        raise RuntimeError("postponed drop vanished")
+    players = await registrant_ids(conn, drop_id, status="ACTIVE")
+    params = {"product": info.product_name, "refundSantim": 0, "startAt": to_ms(start_at)}
+    expires = min(start_at, now + POSTPONE_TTL)
+    notices = [Notice(u, drop_id, "POSTPONED", ref_id, params, expires) for u in players]
+    queued = 0
+    for start in range(0, len(notices), FANOUT_CHUNK):
+        queued += await queue(
+            conn,
+            notices[start : start + FANOUT_CHUNK],
+            now=now,
+            push_available=push_available,
+            consent_version=None,
+        )
+    written = await inbox.postponed_rows(
+        conn,
+        drop_id,
+        ref_id=ref_id,
+        start_at=start_at,
+        previous_start_at=previous_start_at,
+        players=players,
+    )
+    return PostponeTold(len(players), queued, written)
 
 
 async def queue_claim_notice(

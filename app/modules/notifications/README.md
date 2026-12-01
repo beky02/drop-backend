@@ -1,7 +1,7 @@
 # modules/notifications
 
 SMS and push notices (PRD §5.4, TDD §2.4). Owns `notifications`, `notice_fanouts`, `notification_cursor`
-(0011), and the inbox's `inbox_notifications` and `inbox_outbid_progress` (0019). **Task:** B10, B22a, B22c, B22f · **Status:** done. Import `app.modules.notifications.interface` only. Rules are pure in
+(0011), and the inbox's `inbox_notifications` and `inbox_outbid_progress` (0019). **Task:** B10, B22a, B22c, B22f, B25 · **Status:** done. Import `app.modules.notifications.interface` only. Rules are pure in
 `app/core/notices.py` (windows, channels, quiet hours, copy).
 
 Two worker jobs, every 5 s: `notifications_tick` (steps 1 and 2, `fan_out`) and `send_notifications` (step 3,
@@ -13,7 +13,11 @@ step copes (below). `tick` runs all three in order, for tests and tools.
    window is skipped). **One reminder** (B22c D1, O21: one SMS 15 minutes before): the 1-minute push has no
    window any more (its kind and copy stay for phase 2's push). The fan-out is marked in `notice_fanouts`, then
    one row per ACTIVE registrant and allowed channel, in inserts of 500 users, then the inbox's DROP_STARTING
-   rows (below). Nobody on a break or excluded gets either.
+   rows (below). Nobody on a break or excluded gets either. **Per start** (B25, 0023): the mark names the start
+   (`notice_fanouts (drop, kind, start_at)`, NULLS NOT DISTINCT for the other kinds), so a drop an admin
+   postponed after its fan-out gets one again 15 minutes before its new start; its SMS and DROP_STARTING rows
+   take a per-start reference (`reminder_ref`: the drop while it never moved, as before; else
+   `uuid5(drop, start ms)`), which the unique keys would otherwise drop.
 2. **Drop events:** the `drops` topic read **from the outbox table** after `notification_cursor`, not from the
    Redis channel: `drop.closed` → RESULT_WON / RESULT_LOST / NO_WINNER; `drop.postponed` / `drop.cancelled` →
    refund notices ("ETB X is back in your balance": the user's Σ `ENTRY_FEE_REFUND` + `DROP_CANCEL_REFUND`
@@ -82,6 +86,13 @@ DEMO_CREDIT (B22f) in the transaction of the change or credit that causes them, 
   registrant), in the `drop.closed` event's transaction after its `RESULT` mark; nothing for NO_WINNER.
   **DROP_CANCELLED** `{amountSantim}` (each REFUNDED registrant's refund, `DropResult.refundedSantim`'s sum, 0
   included; request 023) in the `drop.cancelled` event's. Once per drop, retried with the event.
+- **DROP_POSTPONED** `{startAt, previousStartAt}` (B25, `postponed_rows`; the contract's date-time strings: the
+  new start and the one it replaced) to each ACTIVE registrant, with the postpone SMS (`POSTPONED` with
+  `{product, refundSantim: 0, startAt}`: the new start selects the "moved, the entry carries over" copy; by the
+  user's switches, not a nudge, expiring at the new start or after 2 days), both from `postpone_notices` in the
+  admin's approval transaction (B22f's precedent; the drop row is held, so the registrants can't change; inserts
+  of 500). Reference: the approval, so one set per postpone. Not from an outbox event: the `drops` topic's
+  `drop.postponed` stays the funding gate's refund notice (until B25a).
 - **CLAIM_UPDATE** `{status}` (B22f, `claim_update_row`): the new `Claim.status` (never UNCLAIMED), to the
   winner, one per change of the status, from `claims.service._follow` in the change's transaction, under the
   claim's locks (an awarded drop: no bid waits). The status is checked against the claim row's statuses, and

@@ -96,6 +96,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "cancel_reason",
         "code",  # B19a (migration 0015)
         "time_floor_at",  # B21f (migration 0020): the drop's time floor
+        "postponed_from_start_at",  # B25 (0023): the first start of a drop an admin moved
     },
     "registrations": {
         "drop_id",
@@ -316,6 +317,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "approved_by",
         "approved_at",
         "approval_note",
+        "start_at",  # B25 (0023): a postpone's requested start
     },
     # B10 (migration 0011)
     "notifications": {
@@ -339,7 +341,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "created_at",
         "sent_at",
     },
-    "notice_fanouts": {"drop_id", "kind", "done_at"},
+    "notice_fanouts": {"drop_id", "kind", "done_at", "start_at"},  # B25 (0023): a reminder's start
     "notification_cursor": {"singleton", "outbox_id"},
     # B11 (migration 0012)
     "daily_roots": {"day", "root_hash", "drop_count", "published_at"},

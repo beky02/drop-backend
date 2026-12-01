@@ -34,7 +34,14 @@ from app.core.hashchain import iso_ms
 from app.core.lifecycle import FUNDING_GATE_LEAD_MS
 from app.core.limits import ADDIS_ABABA
 from app.core.money import Santim, format_etb
-from app.core.schedule import PhaseKind, join_open, phase_kinds, validate_phases, validate_schedule
+from app.core.schedule import (
+    PhaseKind,
+    join_open,
+    phase_kinds,
+    validate_phases,
+    validate_postpone,
+    validate_schedule,
+)
 from app.modules.drops import repo
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
@@ -93,6 +100,7 @@ class DropView:
     leader_user_id: uuid.UUID | None
     closed_at: datetime | None
     product: ProductView
+    postponed_from_start_at: datetime | None = None  # B25 (0023): the first start, once an admin moved it
 
     @property
     def max_spend_santim(self) -> Santim:
@@ -200,6 +208,7 @@ def _view(row: Any) -> DropView:
         leader_user_id=row.leader_user_id,
         closed_at=row.closed_at,
         product=product,
+        postponed_from_start_at=row.postponed_from_start_at,
     )
 
 
@@ -560,6 +569,7 @@ class DropForLifecycle:
     funding_checked_at: datetime | None
     phase_soon_index: int
     floor_at: datetime | None  # B21f: the drop's time floor, read with the lock; None before the start
+    postponed_from_start_at: datetime | None = None  # B25 (0023): the first start, once an admin moved it
 
 
 def _phases(raw: object) -> tuple[Phase, ...]:
@@ -600,16 +610,20 @@ async def lock_for_lifecycle(conn: AsyncConnection, drop_id: uuid.UUID) -> DropF
         funding_checked_at=row.funding_checked_at,
         phase_soon_index=int(row.phase_soon_index),
         floor_at=row.floor_at,
+        postponed_from_start_at=row.postponed_from_start_at,
     )
 
 
 @dataclass(frozen=True, slots=True)
 class CommandPeek:
-    """An unlocked look at a drop for an admin's pause / resume / cancel request, with the DB clock."""
+    """An unlocked look at a drop for an admin's pause / resume / cancel / postpone request, with the DB
+    clock (B25: the start and registration opening, for a postpone's checks)."""
 
     status: str
     deadline_at: datetime | None
     now: datetime
+    start_at: datetime
+    registration_opens_at: datetime
 
 
 async def peek_for_command(conn: AsyncConnection, drop_id: uuid.UUID) -> CommandPeek:
@@ -617,7 +631,7 @@ async def peek_for_command(conn: AsyncConnection, drop_id: uuid.UUID) -> Command
     row = await repo.peek_command(conn, drop_id)
     if row is None:
         raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
-    return CommandPeek(row.status, row.deadline_at, row.now)
+    return CommandPeek(row.status, row.deadline_at, row.now, row.start_at, row.registration_opens_at)
 
 
 @dataclass(frozen=True, slots=True)
@@ -718,6 +732,43 @@ async def mark_resumed(
         at=at,
     )
     _changed(ok, "LIVE (resume)")
+
+
+def check_postpone_start(
+    current_start_at: datetime, registration_opens_at: datetime, new_start_at: datetime, now: datetime
+) -> None:
+    """B25: a postpone's new start (`core.schedule.validate_postpone`; `now` the DB clock) or 422 VALIDATION
+    at `body.startAt`: later than the current start (`guardrail.start_not_later`), then admin create's
+    schedule rules (`guardrail.start_not_in_future`, `guardrail.start_too_soon`; the registration rules hold
+    for a later start). No cap (the owner, 1 Dec 2026). Checked at the request and again at the approval."""
+    code = validate_postpone(
+        to_ms(current_start_at), to_ms(new_start_at), to_ms(registration_opens_at), to_ms(now)
+    )
+    if code == "START_NOT_LATER":
+        raise _validation(
+            "the new start must be later than the drop's current start",
+            (("body", "startAt"), "not later than the current start", code),
+        )
+    if code == "START_TOO_SOON":  # the postpone settles the funding gate: players get 30 minutes' notice
+        raise _validation(
+            "the new start must be at least 30 minutes away",
+            (("body", "startAt"), "at least 30 minutes ahead", code),
+        )
+    if code != "OK":
+        _check_schedule(registration_opens_at, new_start_at, now, "body")
+        raise RuntimeError(f"unhandled postpone check {code}")  # pragma: no cover - _check_schedule raised
+
+
+async def move_start(
+    conn: AsyncConnection, drop_id: uuid.UUID, start_at: datetime, now: datetime
+) -> datetime:
+    """B25: SCHEDULED, start not come, → the later `start_at` (the caller holds the row lock and checked all
+    that); the first start kept (`postponed_from_start_at`, set by the first postpone), the funding gate
+    settled (a drop moved by hand is never gated, the owner, 1 Dec 2026). Returns the first start."""
+    first = await repo.move_start(conn, drop_id, start_at, now)
+    if first is None:  # the caller holds the row lock and checked the state: a miss is a caller bug
+        raise RuntimeError("drop row did not take the new start under its own lock (caller bug)")
+    return first
 
 
 async def mark_cancelled(conn: AsyncConnection, drop_id: uuid.UUID, reason: str, now: datetime) -> None:
@@ -868,6 +919,7 @@ class NoticeDrop:
     entry_fee_santim: Santim
     product_name: str
     code: str
+    postponed_from_start_at: datetime | None = None  # B25: an admin moved its start (the reminder's ref)
 
 
 async def notice_info(conn: AsyncConnection, drop_ids: Collection[uuid.UUID]) -> dict[uuid.UUID, NoticeDrop]:
@@ -876,7 +928,13 @@ async def notice_info(conn: AsyncConnection, drop_ids: Collection[uuid.UUID]) ->
     rows = await repo.notice_info(conn, sorted(set(drop_ids)))
     return {
         r.id: NoticeDrop(
-            r.id, str(r.status), r.start_at, Santim(int(r.entry_fee_santim)), str(r.product_name), str(r.code)
+            r.id,
+            str(r.status),
+            r.start_at,
+            Santim(int(r.entry_fee_santim)),
+            str(r.product_name),
+            str(r.code),
+            r.postponed_from_start_at,
         )
         for r in rows
     }

@@ -1,12 +1,12 @@
-"""`/v1/admin/drops` (create, list) and `/v1/admin/drops/{dropId}/{action}` (publish, and B07's two-admin
-pause / resume / cancel).
+"""`/v1/admin/drops` (create, list), `/v1/admin/drops/{dropId}/{action}` (publish, and B07's two-admin
+pause / resume / cancel) and `/v1/admin/drops/{dropId}/postpone` (B25: two admins, a new start).
 
 Reached only through the admin ingress (VPN/IP allowlist, admin identity proxy with TOTP 2FA; ADR-010). Every
 route checks the admin token and the role (PRD §8):
 
 | Route | Roles |
 |---|---|
-| create, publish, pause, resume, cancel | ADMIN, OPS |
+| create, publish, pause, resume, cancel, postpone | ADMIN, OPS |
 | list | ADMIN, OPS, FINANCE, COMPLIANCE |
 
 Writes: Idempotency-Key in the admin scope, one request per key at a time (`lock_key_nowait`, B21e: a
@@ -16,11 +16,17 @@ same-key request while one runs answers 503 at once), stored with the response, 
 Pause / resume / cancel (ADR-013): without `approvalId` the command is a request → 202 `AdminApproval`;
 another admin sends the same command with that `approvalId` → it is approved and applied in one transaction
 (drop `FOR UPDATE` → approval `FOR UPDATE` → the change, its refunds and events → the audit row) → 200.
+
+Postpone (B25, ADR-013's amendment): the same two steps on its own path, with `startAt` in the request; the
+approver sends the same `startAt` (else 422) and any other admin may approve (no creator rule: the owner,
+1 Dec 2026). The approval re-checks the drop and the new start on the database clock after both locks, moves
+the start, writes every registrant's notices and the outbox `postponed`, then the audit row. No money moves.
 """
 
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -28,11 +34,13 @@ from fastapi import APIRouter, Depends, Path, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core.clock import from_ms, to_ms
 from app.core.hashchain import iso_ms
 from app.modules.admin.schemas import (
     AdminActionIn,
     AdminDropCreateIn,
     AdminDropRowOut,
+    AdminPostponeIn,
     admin_row,
     approval_out,
 )
@@ -50,6 +58,7 @@ from app.modules.drops.interface import (
     DropDetailOut,
     DropView,
     admin_view,
+    check_postpone_start,
     create_draft,
     detail_out,
     list_all,
@@ -62,9 +71,12 @@ from app.modules.lifecycle.interface import (
     CommandContext,
     apply_command,
     command_problem,
+    postpone,
+    postpone_problem,
     write_command_audit,
 )
 from app.modules.lifecycle.interface import lock as lock_drop
+from app.modules.notifications.interface import postpone_notices
 from app.modules.registrations.interface import admin_stats
 from app.shared.config import settings_of
 from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, db_now_ms, engine_of, snapshot, tx
@@ -142,6 +154,133 @@ async def list_drops(request: Request, admin: ViewerAdmin) -> JSONResponse:
         stats = await admin_stats(conn, ids)
         pending = await pending_for_drops(conn, ids, await db_now_ms(conn))
     return JSONResponse([admin_row(v, *stats[v.id], pending[v.id]) for v in views])
+
+
+# B25: registered before `/{action}`, which would answer this path 422 (its `action` is a closed Literal)
+@router.post("/drops/{dropId}/postpone", response_model=AdminDropRowOut)
+async def postpone_drop(
+    request: Request, drop_id: DropIdPath, body: AdminPostponeIn, key: IdempotencyKey, admin: SchedulerAdmin
+) -> JSONResponse:
+    req_hash = request_hash(
+        "POST", f"/admin/drops/{drop_id}/postpone", body.model_dump(mode="json", by_alias=True)
+    )
+    start_at = from_ms(to_ms(body.start_at))  # to the millisecond, as admin create (plan D9)
+    if body.approval_id is None:
+        return await _request_postpone(request, drop_id, body, start_at, key, admin, req_hash)
+    return await _approve_postpone(request, drop_id, body, start_at, key, admin, req_hash, body.approval_id)
+
+
+async def _request_postpone(
+    request: Request,
+    drop_id: uuid.UUID,
+    body: AdminPostponeIn,
+    start_at: datetime,
+    key: str,
+    admin: AdminPrincipal,
+    req_hash: bytes,
+) -> JSONResponse:
+    """The first admin: a PENDING postpone with its start; nothing about the drop changes yet. Checked
+    unlocked on the DB clock (the approval checks everything again under the drop's lock)."""
+    ttl = timedelta(seconds=settings_of(request).admin_approval_ttl_s)
+    async with tx(engine_of(request)) as conn:
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
+        stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
+        if stored is not None:
+            return JSONResponse(stored.body, status_code=stored.status_code)
+        peek = await peek_for_command(conn, drop_id)
+        problem = postpone_problem(peek.status, peek.start_at, peek.now)
+        if problem is not None:
+            raise problem
+        check_postpone_start(peek.start_at, peek.registration_opens_at, start_at, peek.now)
+        approval = await request_command(
+            conn,
+            "postpone",
+            drop_id,
+            reason=body.reason,
+            requested_by=admin.admin_id,
+            now=peek.now,
+            ttl=ttl,
+            start_at=start_at,
+        )
+        out = approval_out(approval)
+        await store(conn, admin.admin_id, key, req_hash, 202, out, scope="admin")
+        await audit_write(
+            conn,
+            actor_type="ADMIN",
+            actor_id=admin.admin_id,
+            action="approval.requested",
+            entity="drop",
+            entity_id=drop_id,
+            data={
+                "command": "postpone",
+                "approvalId": str(approval.id),
+                "reason": body.reason,
+                "expiresAt": iso_ms(approval.expires_at),
+                "startAt": iso_ms(start_at),
+                "previousStartAt": iso_ms(peek.start_at),
+            },
+        )
+    return JSONResponse(out, status_code=202)
+
+
+async def _approve_postpone(
+    request: Request,
+    drop_id: uuid.UUID,
+    body: AdminPostponeIn,
+    start_at: datetime,
+    key: str,
+    admin: AdminPrincipal,
+    req_hash: bytes,
+    approval_id: uuid.UUID,
+) -> JSONResponse:
+    """The second admin: approve and apply in one transaction (ADR-013's amendment). Lock order: the key,
+    then drops `FOR UPDATE`, then the approval `FOR UPDATE`, then the DB clock. The approver applies the
+    requested start, never another (422). Any refusal rolls it all back and leaves the request PENDING."""
+    push = settings_of(request).push_mode != "none"
+    async with tx(engine_of(request), lock_timeout_ms=LIFECYCLE_LOCK_TIMEOUT_MS) as conn:
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
+        stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
+        if stored is not None:
+            return JSONResponse(stored.body, status_code=stored.status_code)
+        drop = await lock_drop(conn, drop_id)  # drops FOR UPDATE first (rule 3), then the approval
+        locked = await lock_for_approval(conn, approval_id)
+        now = await db_now_ms(conn)  # after both locks (rule 2): the raw clock (plan D11)
+        approval = check_approval(
+            locked, command="postpone", drop_id=drop_id, approver=admin.admin_id, now=now
+        )
+        requested = approval.start_at  # 0023 keeps it unchanged: the start this approval applies
+        if requested is None or to_ms(requested) != to_ms(start_at):
+            detail = "approve the start that was requested: send the request's startAt"
+            raise ProblemError(
+                ErrorCode.VALIDATION,
+                422,
+                detail,
+                errors=[{"loc": ["body", "startAt"], "msg": detail, "type": "approval.start_at"}],
+            )
+        result = await postpone(conn, drop, now, requested)  # re-checked first (409 / 422), then applied
+        await mark_approved(conn, approval, approver=admin.admin_id, note=body.reason, now=now)
+        ctx = CommandContext(approval.id, approval.requested_by, admin.admin_id, approval.reason, body.reason)
+        told = await postpone_notices(
+            conn,
+            drop_id,
+            ref_id=approval.id,
+            start_at=requested,
+            previous_start_at=drop.start_at,
+            now=now,
+            push_available=push,
+        )
+        out = await _row(conn, await admin_view(conn, drop_id), now)
+        await store(conn, admin.admin_id, key, req_hash, 200, out, scope="admin")
+        audit = {
+            **result.audit_data,
+            "registrations": told.players,
+            "notices": told.queued,
+            "inbox": told.inbox,
+        }
+        await write_command_audit(
+            conn, drop_id, ctx, replace(result, audit_data=audit)
+        )  # last: the audit lock
+    return JSONResponse(out)
 
 
 @router.post("/drops/{dropId}/{action}", response_model=AdminDropRowOut)
