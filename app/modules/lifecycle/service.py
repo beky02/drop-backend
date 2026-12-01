@@ -709,7 +709,7 @@ def postpone_problem(status: str, start_at: datetime, now: datetime) -> ProblemE
 
 
 async def postpone(
-    conn: AsyncConnection, drop: DropForLifecycle, now: datetime, start_at: datetime, ctx: CommandContext
+    conn: AsyncConnection, drop: DropForLifecycle, now: datetime, start_at: datetime
 ) -> CommandResult:
     """Apply an approved postpone (B25, ADR-020 §5) to `drop` (locked by `lock`; `now` read after the drop and
     approval locks, the raw DB clock). Checked again here: SCHEDULED, its start not come (409), and the new

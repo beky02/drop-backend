@@ -258,7 +258,7 @@ async def _approve_postpone(
             )
         await mark_approved(conn, approval, approver=admin.admin_id, note=body.reason, now=now)
         ctx = CommandContext(approval.id, approval.requested_by, admin.admin_id, approval.reason, body.reason)
-        result = await postpone(conn, drop, now, start_at, ctx)
+        result = await postpone(conn, drop, now, start_at)
         told = await postpone_notices(
             conn,
             drop_id,
