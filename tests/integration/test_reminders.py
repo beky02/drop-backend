@@ -19,8 +19,10 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core.hashchain import iso_ms
 from app.modules.auth.interface import load_jwt_keys
-from app.modules.notifications.interface import fan_out_reminders, send_due, tick
+from app.modules.drops.interface import lock_for_lifecycle, move_start
+from app.modules.notifications.interface import fan_out_reminders, reminder_ref, send_due, tick
 from app.shared.db import create_engine, db_now_ms, tx
 from tests._api import api_settings
 from tests._bidders import make_bidders
@@ -33,6 +35,7 @@ from tests._notify import (
     config,
     mock_push,
     notification_rows,
+    params_of,
     restrict,
     set_user,
     sink_messages,
@@ -213,6 +216,60 @@ async def test_postponed_drop_no_reminders(
     await fan_out_reminders(engine, config(), now=start - 15 * MIN)
     await fan_out_reminders(engine, config(), now=start - MIN)
     assert await notification_rows(engine) == []
+
+
+async def test_postponed_drop_gets_a_reminder_for_its_new_start(
+    engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet
+) -> None:
+    """B25 (plan D3, D4): a drop postponed after its 15-minute fan-out gets one again before its new start,
+    with its own SMS rows and DROP_STARTING rows (a per-start mark and reference); a re-run writes nothing
+    twice. The old start's rows and mark stay. The postpone is the drops writer the admin route uses, under
+    the lock."""
+    async with engine.connect() as conn:
+        first = await db_now_ms(conn) + 16 * MIN
+    drop = await _drop(engine, "Galaxy A17", first)
+    ids = await _people(engine, clean_db, telebirr_keys, drop, 40, "en")
+    await fan_out_reminders(engine, config(), now=first - 15 * MIN)  # the reminder for the first start
+    later = first + 2 * 60 * MIN
+    async with tx(engine) as conn:
+        assert await lock_for_lifecycle(conn, drop) is not None
+        assert await move_start(conn, drop, later, await db_now_ms(conn)) == first  # the admin's postpone
+    for now in (later - 15 * MIN, later - 14 * MIN, later - 12 * MIN):  # the new window, twice more
+        await fan_out_reminders(engine, config(), now=now)
+
+    rows = await notification_rows(engine, drop_id=drop, kind="REMINDER_15M")
+    new_ref = reminder_ref(drop, later, moved=True)
+    assert new_ref not in (drop, reminder_ref(drop, first, moved=True))
+    assert {r.ref_id for r in rows} == {drop, new_ref}  # the first start's rows keep the drop as their ref
+    per_start = {
+        ref: sorted((r.user_id, r.channel) for r in rows if r.ref_id == ref) for ref in (drop, new_ref)
+    }
+    assert per_start[drop] == per_start[new_ref]  # the same people, by the same switches, once each
+    assert {r.user_id for r in rows if r.ref_id == drop} == set(ids[:3])  # 3 suspended, 4 refunded
+    async with engine.connect() as conn:
+        marks = (
+            (
+                await conn.execute(
+                    text("SELECT start_at FROM notice_fanouts WHERE drop_id = :d ORDER BY start_at"),
+                    {"d": drop},
+                )
+            )
+            .scalars()
+            .all()
+        )
+        starting = (
+            await conn.execute(
+                text(
+                    "SELECT user_id, ref_id, params FROM inbox_notifications "
+                    "WHERE drop_id = :d AND type = 'DROP_STARTING' ORDER BY created_at, user_id"
+                ),
+                {"d": drop},
+            )
+        ).all()
+    assert list(marks) == [first, later]  # one fan-out per start
+    by_ref = {ref: [params_of(r)["startAt"] for r in starting if r.ref_id == ref] for ref in (drop, new_ref)}
+    assert set(by_ref[drop]) == {iso_ms(first)} and set(by_ref[new_ref]) == {iso_ms(later)}
+    assert len(by_ref[drop]) == len(by_ref[new_ref]) == 3  # ACTIVE accounts with an ACTIVE registration
 
 
 async def test_opt_out_after_fan_out_is_respected(
