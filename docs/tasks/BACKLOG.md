@@ -928,7 +928,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   until then V14 leaves `publicPhotoUrl` out outside dev
 - [ ] drop-frontend's hosted origin (render.yaml predicts drop-staging-web.onrender.com for WEB_HOST,
   SHARE_HOST, MEDIA_HOST, CORS_ORIGINS), and that host forwarding /d/<code> to /v1/share/<code> — B28 plan doc
-  conflict 2 — blocks share links on staging
+  conflict 2 — blocks share links on staging. **Answered in part, 1 Dec 2026 (drop-frontend's PM, the owner's
+  words: "the web deployement will be handled on vercel"):** the mini-app on Vercel, `https://<project>.vercel.app`
+  (project name still the owner's), its production alias in WEB_HOST, SHARE_HOST and CORS_ORIGINS (no previews);
+  MEDIA_HOST stays a placeholder; drop-frontend's F56 adds the `/d/:code` → `/v1/share/:code` rewrite. Left: the
+  project name; the legal-page URLs (TERMS_URL_*, PRIVACY_URL_*); /pm sends drop-frontend the real Render hosts
+  for their CSP after the owner's Blueprint step
 
 ## 3. Owed runs and the owner's reviews
 
