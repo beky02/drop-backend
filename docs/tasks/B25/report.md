@@ -49,6 +49,11 @@ word for word). Not pushed, not merged.
 - **Docs:** ADR-013 and ADR-020 "As built (B25)"; the approvals, admin, audit, drops, lifecycle and notifications
   READMEs; `core/lifecycle.py`'s docstring; specs **B25a** (the gate and its refunds removed) and **B25c** (admin
   create refuses `minRegistrations`, with V14).
+- **Two stale tests on main fixed (test only, `2fce433`, at /pm's ask):** `test_db_roles.py` (B23c's 0022 made
+  `drop_readonly`'s read of `awards` column-level, plan D6: `awards` joins `BY_COLUMN`, its exact columns asserted)
+  and `test_admin_drops_api.py::test_create_reset_minimum_is_10_s` (B26b `284d6f1`, 0.13.28, serves each phase
+  with its `kind`, by `core.schedule.default_kinds` for phases stored without one: compared with them). Both
+  failed on main `f460fdc` too (/pm confirmed); neither was a product bug.
 - **After the reviews** (§4): stale reminder and postpone SMS skipped at send (`_stale`), a new-drop alert renders
   the drop's current start, the `moved_drop_gated` invariant, `fill_reminder_start()` on `notice_fanouts` (an old
   worker's mark takes the drop's start), no first start on INSERT, 0023 refuses a drop starting within 20 min and
@@ -104,9 +109,11 @@ On AC power (load 9–11 while other work ran on the machine). `python -m tools.
 - **The existing slow files B25 reaches** (admin lifecycle/drops, drops, notifications, inbox ×3, engine lifecycle,
   my drops, join, cancel refunds, results, winners, contract checks B05/B07/B08 WS/B10/B19a/B23a, routes): **445
   passed, 1 failed**: `test_admin_drops_api.py::test_create_reset_minimum_is_10_s`, **pre-existing** (B26b
-  `284d6f1` serves `kind` on phases; the B26a test still expects phases without it; B25 doesn't touch phases).
-- **`test_db_roles.py::test_every_table_has_explicit_grants` fails, pre-existing:** B23c's 0022 made
-  `drop_readonly`'s SELECT on `awards` column-level, and the test (unchanged since B22a) expects the table grant.
+  `284d6f1` serves `kind` on phases; the B26a test still expected phases without it). **Fixed in `2fce433`.**
+- **`test_db_roles.py::test_every_table_has_explicit_grants` failed, pre-existing:** B23c's 0022 made
+  `drop_readonly`'s SELECT on `awards` column-level, and the test (unchanged since B22a) expected the table grant.
+  **Fixed in `2fce433`.** After the fix: `test_db_roles.py` + `test_admin_drops_api.py` **171 passed**, 0 failed;
+  `ruff check .` and `ruff format --check .` clean.
 - **Contract:** `make openapi` drift OK ("marks per task: B21h 1, B23f 1, B25a 5, B25c 2, B26c 4");
   `test_b17_v2_contract.py` passes.
 - **`make gate DRY=1`** (the selection only): 47 changed paths; slow tests **174 of 182 files, 2,865 of 2,903
@@ -182,7 +189,7 @@ is the merge commit's sha. Main moved to `f460fdc` (B28's spec only) after B25 b
 ### 7.1 The merge commit
 
 ```
-git merge --no-ff task/B25 -m "Merge task/B25: the two-admin postpone (B25 part 1; O6, ADR-013's amendment, ADR-020): POST /admin/drops/{dropId}/postpone {startAt, reason, approvalId?} + Idempotency-Key, ADMIN and OPS, lock_key_nowait first; the request → 202 AdminApproval (action postpone, startAt; nothing changes), another admin's same startAt and own reason → 200 AdminDropRow under the drop row FOR UPDATE then the approval, on the raw DB clock, re-checked before APPROVED (SCHEDULED, start not come, later than the current start, admin create's schedule rules with the 30 minutes; a refusal leaves the request PENDING; 422 approval.start_at for another start); the drop stays SCHEDULED at the stored start, postponed_from_start_at keeps the first start, funding_checked_at settles the T−30 gate (a moved drop is never gated; invariant moved_drop_gated); no money moves, joins stay open, the engine re-arms at the new start; DROP_POSTPONED inbox rows {startAt, previousStartAt} and the approved POSTPONED SMS (by smsReminders, not a nudge, skipped at send if moved again or cancelled) written in the approval's transaction, one set per postpone; WS postponed {startAt, postponedFromStartAt}; postponedFromStartAt on DropSummary/DropDetail, AdminDropRow and MyDropRow; the T−15 reminder once per start (notice_fanouts.start_at, fill_reminder_start()); migration 0023 (admin_approvals DROP_POSTPONE with start_at bound by 0005's guard, drops.postponed_from_start_at set once, notice_fanouts per start; between drops: refused while a drop is live, paused or starts within 20 min; no downgrade after the first postpone); contract 0.13.32 (patch, not breaking; no ErrorCode, flag or golden change; the B25 marks gone, re-tagged to B25a (5) and B25c (2); deploy order: migrate, the worker and the gateways, then the API); the owner's answers (1 Dec 2026): no cap, any second admin approves, postponed drops skip the gate, the SMS draft approved; specs B25a (the gate and its refunds removed) and B25c (admin create refuses minRegistrations, with V14); review fixes (contract-keeper MAJOR 1, MINOR 2-6, NITs 7-12; security-privacy MINOR 1-3, NITs 1-3; ledger-money MINOR 1-2, NITs 1 and 5; concurrency-clock MINOR 1 and 3, NITs 1-3 and 5), none re-read (make gate: 174 of 182 slow files, 2,865 of 2,903 tests, and make perf AB=main, 19 perf tests, owed at the owner's word, 30 Nov 2026)"
+git merge --no-ff task/B25 -m "Merge task/B25: the two-admin postpone (B25 part 1; O6, ADR-013's amendment, ADR-020): POST /admin/drops/{dropId}/postpone {startAt, reason, approvalId?} + Idempotency-Key, ADMIN and OPS, lock_key_nowait first; the request → 202 AdminApproval (action postpone, startAt; nothing changes), another admin's same startAt and own reason → 200 AdminDropRow under the drop row FOR UPDATE then the approval, on the raw DB clock, re-checked before APPROVED (SCHEDULED, start not come, later than the current start, admin create's schedule rules with the 30 minutes; a refusal leaves the request PENDING; 422 approval.start_at for another start); the drop stays SCHEDULED at the stored start, postponed_from_start_at keeps the first start, funding_checked_at settles the T−30 gate (a moved drop is never gated; invariant moved_drop_gated); no money moves, joins stay open, the engine re-arms at the new start; DROP_POSTPONED inbox rows {startAt, previousStartAt} and the approved POSTPONED SMS (by smsReminders, not a nudge, skipped at send if moved again or cancelled) written in the approval's transaction, one set per postpone; WS postponed {startAt, postponedFromStartAt}; postponedFromStartAt on DropSummary/DropDetail, AdminDropRow and MyDropRow; the T−15 reminder once per start (notice_fanouts.start_at, fill_reminder_start()); migration 0023 (admin_approvals DROP_POSTPONE with start_at bound by 0005's guard, drops.postponed_from_start_at set once, notice_fanouts per start; between drops: refused while a drop is live, paused or starts within 20 min; no downgrade after the first postpone); contract 0.13.32 (patch, not breaking; no ErrorCode, flag or golden change; the B25 marks gone, re-tagged to B25a (5) and B25c (2); deploy order: migrate, the worker and the gateways, then the API); the owner's answers (1 Dec 2026): no cap, any second admin approves, postponed drops skip the gate, the SMS draft approved; specs B25a (the gate and its refunds removed) and B25c (admin create refuses minRegistrations, with V14); two stale tests that failed on main fixed, test only (test_db_roles: B23c's 0022 awards column grant; test_create_reset_minimum_is_10_s: B26b's phase kinds); review fixes (contract-keeper MAJOR 1, MINOR 2-6, NITs 7-12; security-privacy MINOR 1-3, NITs 1-3; ledger-money MINOR 1-2, NITs 1 and 5; concurrency-clock MINOR 1 and 3, NITs 1-3 and 5), none re-read (make gate: 174 of 182 slow files, 2,865 of 2,903 tests, and make perf AB=main, 19 perf tests, owed at the owner's word, 30 Nov 2026)"
 ```
 
 ### 7.2 BACKLOG
@@ -203,7 +210,9 @@ git merge --no-ff task/B25 -m "Merge task/B25: the two-admin postpone (B25 part 
   - **Runs:** `make check` on `72d6a18` 4,488 passed, 1 skipped (ruff, mypy, import-linter clean); the new and
     changed slow files after every fix: 45 in one run on `72d6a18`, `test_invariants.py` 51,
     `test_key_in_progress.py -k postpone` 2; after the first fixes (`97820ad`) 274 passed; the existing slow files
-    B25 reaches 445 passed, 1 failed (pre-existing, B26b's: §4 B26c); `make openapi` drift OK. `make gate DRY=1`:
+    B25 reaches 445 passed, 1 failed (pre-existing, B26b's); `make openapi` drift OK. The two pre-existing reds
+    (B23c's 0022 in `test_db_roles.py`, B26b's `kind` in `test_create_reset_minimum_is_10_s`) are fixed on the
+    branch, test only (`2fce433`): the two files 171 passed. `make gate DRY=1`:
     47 changed paths, 174 of 182 slow files, 2,865 of 2,903 slow tests, 19 perf tests. AC power, load 9–11 (other
     work running): no timing judged.
   - Merged `<merge>`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
@@ -256,8 +265,8 @@ git merge --no-ff task/B25 -m "Merge task/B25: the two-admin postpone (B25 part 
     tests. 0023 is a new migration on `drops` (and `admin_approvals`, `notice_fanouts`), which reaches nearly every
     slow test. Perf paths: `app/modules/lifecycle/{interface,service}.py`, `app/modules/live/messages.py`,
     `migrations/versions/0023_admin_postpone.py`: the row below.
-  - **Known reds, pre-existing (not B25's):** `test_db_roles.py::test_every_table_has_explicit_grants` (B23c's
-    0022) and `test_admin_drops_api.py::test_create_reset_minimum_is_10_s` (B26b `284d6f1`): §4 rows.
+  - **Known reds:** none left. B23c's (`test_db_roles.py`) and B26b's (`test_create_reset_minimum_is_10_s`)
+    pre-existing reds are fixed by B25 (`2fce433`, test only).
   - **Gate command:** `make gate DIFF=<merge>^1..<merge>`, or the combined `make gate DIFF=c6e974d..<merge>`
     (which also covers the rows from B21d's to B23b's and B27c's).
   - **Ran instead:** see B25's §1 row.
@@ -338,14 +347,7 @@ git merge --no-ff task/B25 -m "Merge task/B25: the two-admin postpone (B25 part 
   the next task that changes the finance report
 ```
 
-- **`### B26c`:** add one row:
-
-```
-- [ ] `test_admin_drops_api.py::test_create_reset_minimum_is_10_s` fails on main since B26b `284d6f1`: phases are
-  served with `kind`, and this B26a test still expects phases without it. Test only: expect `kind` — B25 report §3
-  (pre-existing, found in B25's slow runs) — B26c (admin create, same file), or earlier if the quiet slot's
-  `make gate` comes first (§3 B26b's and later rows show it red)
-```
+- **`### B26c`:** no row (B26b's stale `kind` test is fixed by B25, `2fce433`).
 
 - **`### B12c`:** remove the `ENTRY_FEE_REFUND` trigger row (moved to B25a) and add two rows:
 
@@ -367,10 +369,6 @@ git merge --no-ff task/B25 -m "Merge task/B25: the two-admin postpone (B25 part 
   NIT 2)". Add:
 
 ```
-- [ ] `test_db_roles.py::test_every_table_has_explicit_grants` fails on main since B23c's 0022 (`fce2cd9`): 0022
-  made `drop_readonly`'s SELECT on `awards` column-level, and the test (unchanged since B22a) expects a table
-  grant. Test only: accept the column grant on `awards` — B25 report §3 (pre-existing, found in B25's slow runs) —
-  the next task whose gate selects it, before the quiet slot's `make gate` (§3: B23c's and later rows show it red)
 - [ ] A free entry's postpone SMS says "it isn't refunded" (the owner-approved en line in `core.notices`), which
   reads oddly when nothing was paid. Add a variant without the refund clause, or keep it — B25 ledger-money NIT 3
   (left: the owner's approved copy), report §4 — the owner, at M6's copy review (with the am draft)
@@ -430,8 +428,9 @@ Its goal's "the automatic funding gate goes" is [B25a](../B25a/spec.md)'s; admin
 - **Tell B28's session:** 0023 joins §3's staging rows: migrate between drops (refused while a drop is live, paused
   or starts within 20 minutes), then the worker and the gateways, then the API; after the first postpone a rollback
   is a forward fix only.
-- **Two known reds**, test-only: `test_db_roles.py` and `test_admin_drops_api.py::test_create_reset_minimum_is_10_s`.
-  Fix them before the quiet slot's `make gate`; B25a's plan gate can take both.
+- **The two known reds are fixed here** (test only, `2fce433`): `test_db_roles.py` (B23c's 0022) and
+  `test_admin_drops_api.py::test_create_reset_minimum_is_10_s` (B26b `284d6f1`); the quiet slot's `make gate` won't
+  show them.
 - **The B25a split** (the lead's proposal): part 1 (B25a, M, ~2 h + gates, perf, no migration): the engine's gate
   and its refunds, POSTPONED no longer produced (`GET /drops`, `DropStatus`, WS `postponed` marks), the worker's
   `drop.postponed` notice only for old events, the `test_gateway_live` row, the docs. Part 2 (proposed B25d, S–M):
@@ -445,8 +444,8 @@ Its goal's "the automatic funding gate goes" is [B25a](../B25a/spec.md)'s; admin
 ### 7.5 Close summary
 
 ```
-BACKLOG: +16 rows (§1 B25; §2 the 0.13.32 sync; §3 B25 gate, B25 perf, B25's timed entries, B25 on the dev stack,
-  B25 at its first staging deploy; §4 B25a +3 new, B25c +1, B26c +1, B12c +2, No task yet +2), 3 moved (B25 lockstep
+BACKLOG: +14 rows (§1 B25; §2 the 0.13.32 sync; §3 B25 gate, B25 perf, B25's timed entries, B25 on the dev stack,
+  B25 at its first staging deploy; §4 B25a +3 new, B25c +1, B12c +2, No task yet +1), 3 moved (B25 lockstep
   → B25c; B12c ENTRY_FEE_REFUND → B25a; No task yet test_gateway_live → B25a), 1 edited (No task yet smsReminders),
   10 removed (### B25's 9 done rows, the No task yet Gates row)
 NEW TASKS: none from the close (B25a and B25c specs written by B25); proposed split B25d (B25a's part 2), no spec
