@@ -1,5 +1,26 @@
 # Contract changelog
 
+## 0.13.33 — 2026-12-02
+Patch bump (after B25's 0.13.32). B29 (2 Dec 2026; the owner's standing approval for the plan): **admins add
+catalogue products** over the admin API, so a drop can be made for a new product without SQL. Not breaking: two new
+operations and three new schemas; nothing existing changes shape. No `ErrorCode`, migration or golden change.
+- **Frontend (admin, V14; the owner from Postman on staging until then):**
+  - **`POST /admin/products`** (`AdminProductCreate`) + Idempotency-Key, roles ADMIN and OPS, one admin → **201**
+    `AdminProduct`; a retry with the same key returns the stored 201, the same key with another body is 422.
+    Required: `name` (1–120), `condition`, `category`, `costSantim` (integer santim, 0..1,000,000,000), `images`
+    (1–10, `ProductImageUrl`: https, plain ASCII, a host and a path, ≤ 2,048 characters; the first is the main
+    image). Optional: `specs` (≤ 30 entries, keys 1–60, values 1–300), `referencePriceSantim`, `referenceSource`,
+    `retailerReference`, `imageSmall`, `imageMedium`, `warranty`, `deliveryTerms`, `stock` (default 1). The texts
+    users see take no phone numbers, long digit runs, emails, links or control characters, and no leading or
+    trailing blanks (422 `VALIDATION`, `errors[].loc` names the field). Where the deployment lists image hosts
+    (`PRODUCT_IMAGE_HOSTS`; required in production, empty on staging for now) an image on another host is 422
+    (`errors[].type` `product.image_host`). Audited `product.created` (ids, enums, santim and counts; no text).
+    Products are never changed or removed through the API: a wrong one is replaced by a new one.
+  - **`GET /admin/products`**, roles ADMIN, OPS, FINANCE, COMPLIANCE: the 500 newest `AdminProduct`s, newest first,
+    each with `dropCount` (drops that use it, DRAFTs included) and `createdAt`.
+  - `POST /admin/drops`' description no longer says the catalogue has no admin route.
+- **Frontend (mini-app):** nothing changes (`Product` is as before).
+
 ## 0.13.32 — 2026-12-01
 Patch bump (after B23b's 0.13.31). B25, part 1 (1 Dec 2026; the owner's standing approval for the plan, and the
 owner's own answers at its gate): **an admin postpones a scheduled drop, with two admins** (joint plan O6, A5,

@@ -94,6 +94,25 @@ _PRODUCT_NAMES: Final = text(
     "SELECT d.id, p.name FROM drops d JOIN products p ON p.id = d.product_id WHERE d.id = ANY(:ids)"
 )
 _PRODUCT: Final = text("SELECT id, images FROM products WHERE id = :id FOR SHARE")  # held until commit
+# B29: the catalogue for admins. `reference_evidence` (not in the contract) is written `{}`.
+_PRODUCT_COLS: Final = (
+    "p.id, p.name, p.specs, p.condition, p.category, p.cost_santim, p.reference_price_santim, "
+    "p.reference_source, p.retailer_reference, p.images, p.image_small, p.image_medium, p.warranty, "
+    "p.delivery_terms, p.stock, p.created_at, "
+    "(SELECT count(*) FROM drops d WHERE d.product_id = p.id) AS drop_count"
+)
+_INSERT_PRODUCT: Final = text(
+    "INSERT INTO products (id, name, specs, condition, category, cost_santim, reference_price_santim, "
+    "reference_evidence, reference_source, retailer_reference, images, image_small, image_medium, warranty, "
+    "delivery_terms, stock) VALUES (:id, :name, CAST(:specs AS jsonb), :condition, :category, :cost, "
+    "CAST(:reference_price AS bigint), '{}'::jsonb, :reference_source, :retailer_reference, "
+    "CAST(:images AS text[]), :image_small, :image_medium, :warranty, :delivery_terms, :stock)"
+)
+_PRODUCTS_FROM: Final = " FROM products p "
+_GET_PRODUCT: Final = text(f"SELECT {_PRODUCT_COLS}{_PRODUCTS_FROM}WHERE p.id = :id")
+_LIST_PRODUCTS: Final = text(
+    f"SELECT {_PRODUCT_COLS}{_PRODUCTS_FROM}ORDER BY p.created_at DESC, p.id DESC LIMIT :limit"
+)
 # The bid lock (TDD §5.2, B06): FOR UPDATE serialises every bid and the close on this row.
 _LOCK_BID: Final = text(
     "SELECT id, status, start_at, fee_ladder_santim, phases, max_duration_s, started_at, deadline_at, "
@@ -168,6 +187,19 @@ async def product_images(conn: AsyncConnection, product_id: uuid.UUID) -> list[s
     """The product's images, or None when there is no such product."""
     row = (await conn.execute(_PRODUCT, {"id": product_id})).first()
     return None if row is None else list(row.images)
+
+
+async def insert_product(conn: AsyncConnection, values: dict[str, Any]) -> None:
+    """B29: `values` holds `_INSERT_PRODUCT`'s parameters (`specs` already JSON text)."""
+    await conn.execute(_INSERT_PRODUCT, values)
+
+
+async def get_product(conn: AsyncConnection, product_id: uuid.UUID) -> Row[Any] | None:
+    return (await conn.execute(_GET_PRODUCT, {"id": product_id})).first()
+
+
+async def list_products(conn: AsyncConnection, limit: int) -> list[Row[Any]]:
+    return list((await conn.execute(_LIST_PRODUCTS, {"limit": limit})).all())
 
 
 async def insert_draft(

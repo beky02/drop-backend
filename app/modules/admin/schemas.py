@@ -1,5 +1,5 @@
 """Admin bodies: `AdminDropCreate`, the lifecycle command body, `AdminDropRow`, `AdminApproval`
-(openapi 0.5.0); B16a's user search and test credit (0.13.5).
+(openapi 0.5.0); B16a's user search and test credit (0.13.5); B29's catalogue product (0.13.33).
 
 Request bodies are exact (`ApiInput`). The ladder and entry fee are only typed here: their ranges are
 guardrails (→ 422 `LADDER_INVALID` + `reason`), checked by `modules/drops` with `core.fees` (plan D2). The
@@ -9,14 +9,21 @@ list lengths are capped only so a request stays small.
 from __future__ import annotations
 
 import uuid
-from typing import Any, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AfterValidator, Field, StringConstraints, field_validator, model_validator
 
 from app.core.clock import Phase
 from app.core.reports import funding_ratio_x10000
 from app.modules.approvals.interface import Approval
-from app.modules.drops.interface import DraftSpec, DropView
+from app.modules.drops.interface import (
+    IMAGE_URL_PATTERN,
+    MAX_URL,
+    CatalogueProduct,
+    DraftSpec,
+    DropView,
+    ProductSpec,
+)
 from app.shared.redaction import public_text_problem
 from app.shared.schemas import ApiDateTime, ApiInput, ApiModel, ApiUuid, UtcMs
 
@@ -241,3 +248,116 @@ class UserSearchOut(ApiModel):
 class DemoCreditOut(ApiModel):
     entry_id: uuid.UUID
     balance_after_santim: int
+
+
+# ---------------------------------------------------------------- B29: catalogue products
+MAX_SPECS = 30
+MAX_SANTIM = 1_000_000_000  # ETB 10 M: a product price, not a ledger amount
+
+
+def public_text(value: str) -> str:
+    """B29 (plan D3): a product text every user sees: no blanks at either end, no personal data, links or
+    control characters (`public_text_problem`)."""
+    if value != value.strip():
+        raise ValueError("no leading or trailing blanks")
+    problem = public_text_problem(value)
+    if problem is not None:
+        raise ValueError(
+            f"the text must not contain {problem}: no phone numbers, long digit runs, emails, links or other "
+            "personal data"
+        )
+    return value
+
+
+PublicText = AfterValidator(public_text)
+Name = Annotated[str, StringConstraints(min_length=1, max_length=120), PublicText]
+SpecKey = Annotated[str, StringConstraints(min_length=1, max_length=60), PublicText]
+SpecValue = Annotated[str, StringConstraints(min_length=1, max_length=300), PublicText]
+Text500 = Annotated[str, StringConstraints(min_length=1, max_length=500), PublicText]
+Text2000 = Annotated[str, StringConstraints(min_length=1, max_length=2000), PublicText]
+ImageUrl = Annotated[str, StringConstraints(max_length=MAX_URL, pattern=IMAGE_URL_PATTERN)]
+Santim0 = Annotated[int, Field(ge=0, le=MAX_SANTIM)]
+
+
+class AdminProductCreateIn(ApiInput):
+    """`AdminProductCreate` (B29). The image hosts are checked by `modules/drops` (`PRODUCT_IMAGE_HOSTS`)."""
+
+    name: Name
+    specs: dict[SpecKey, SpecValue] = Field(default_factory=dict, max_length=MAX_SPECS)
+    condition: Literal["NEW", "USED", "REFURBISHED"]
+    category: Literal["PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER"]
+    cost_santim: Santim0
+    reference_price_santim: Santim0 | None = None
+    reference_source: Text500 | None = None
+    retailer_reference: Text500 | None = None
+    images: list[ImageUrl] = Field(min_length=1, max_length=10)
+    image_small: ImageUrl | None = None
+    image_medium: ImageUrl | None = None
+    warranty: Text500 | None = None
+    delivery_terms: Text2000 | None = None
+    stock: int = Field(default=1, ge=0, le=1_000_000)
+
+    def spec(self) -> ProductSpec:
+        return ProductSpec(
+            name=self.name,
+            specs=dict(self.specs),
+            condition=self.condition,
+            category=self.category,
+            cost_santim=self.cost_santim,
+            reference_price_santim=self.reference_price_santim,
+            reference_source=self.reference_source,
+            retailer_reference=self.retailer_reference,
+            images=tuple(self.images),
+            image_small=self.image_small,
+            image_medium=self.image_medium,
+            warranty=self.warranty,
+            delivery_terms=self.delivery_terms,
+            stock=self.stock,
+        )
+
+
+class AdminProductOut(ApiModel):
+    """`AdminProduct` (B29): every member sent, null where the catalogue has none."""
+
+    id: uuid.UUID
+    name: str
+    specs: dict[str, str]
+    condition: str
+    category: str
+    cost_santim: int
+    reference_price_santim: int | None
+    reference_source: str | None
+    retailer_reference: str | None
+    images: list[str]
+    image_small: str | None
+    image_medium: str | None
+    warranty: str | None
+    delivery_terms: str | None
+    stock: int
+    created_at: UtcMs
+    drop_count: int
+
+
+def product_out(product: CatalogueProduct) -> dict[str, Any]:
+    """`AdminProduct` JSON."""
+    return AdminProductOut(
+        id=product.id,
+        name=product.name,
+        specs=dict(product.specs),
+        condition=product.condition,
+        category=product.category,
+        cost_santim=int(product.cost_santim),
+        reference_price_santim=None
+        if product.reference_price_santim is None
+        else int(product.reference_price_santim),
+        reference_source=product.reference_source,
+        retailer_reference=product.retailer_reference,
+        images=list(product.images),
+        image_small=product.image_small,
+        image_medium=product.image_medium,
+        warranty=product.warranty,
+        delivery_terms=product.delivery_terms,
+        stock=product.stock,
+        created_at=product.created_at,
+        drop_count=product.drop_count,
+    ).model_dump(mode="json", by_alias=True)

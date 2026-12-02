@@ -2,6 +2,14 @@
 
 from __future__ import annotations
 
+from app.modules.drops.products import (
+    IMAGE_URL_PATTERN,
+    MAX_URL,
+    CatalogueProduct,
+    ProductSpec,
+    create_product,
+    list_products,
+)
 from app.modules.drops.schemas import DropDetailOut, detail_out, to_json
 from app.modules.drops.service import (
     WINNER_STATUSES,
@@ -52,8 +60,11 @@ from app.modules.drops.service import (
 )
 
 __all__ = [
+    "IMAGE_URL_PATTERN",
+    "MAX_URL",
     "WINNER_STATUSES",
     "AwardedDrop",
+    "CatalogueProduct",
     "CommandPeek",
     "DraftSpec",
     "DropDetailOut",
@@ -65,15 +76,18 @@ __all__ = [
     "JoinWindow",
     "LiveDrop",
     "NoticeDrop",
+    "ProductSpec",
     "RunningDrop",
     "admin_view",
     "check_postpone_start",
     "create_draft",
+    "create_product",
     "detail_out",
     "due_work",
     "get_public",
     "get_public_by_code",
     "list_all",
+    "list_products",
     "live_view",
     "lock_awarded",
     "lock_for_bid",
