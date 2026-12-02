@@ -269,9 +269,10 @@ Replace the hosts with your services' URLs.
 - [ ] **The live room.** In the app, open a drop. It gets a ticket from `POST /v1/live/ticket` and connects to
       `wss://<gateway>/v1/live`. Wake the gateway first if it slept: open its `/healthz`.
 - [ ] **A demo drop from start to close.**
-  1. Add a product and a drop, in the worker's **Shell** (`tools/staging_drops.py`). The catalogue has no admin
-     route yet, so the product goes in as the database's owner. The drop goes through the admin API, with the
-     default terms, and is published. The start must be at least 35 minutes away (the server wants 30).
+  1. Add a product and a drop: from Postman (B29, see [From Postman](#from-postman)), or in the worker's
+     **Shell** (`tools/staging_drops.py`), below. In the Shell the product goes in as the database's owner; the
+     drop goes through the admin API, with the default terms, and is published. The start must be at least 35
+     minutes away (the server wants 30).
      ```bash
      python -m tools.staging_drops product --name "Galaxy A17" --cost-etb 33000 --image https://<an image URL>
      ```
@@ -296,6 +297,49 @@ Replace the hosts with your services' URLs.
      and `FREE_TOKENS_ENABLED` (locked off). Switch it off the same way with `flag off`.
   3. Two team phones join, bid, and watch the clock. The engine closes the drop at its deadline, and the results
      show the winner.
+
+## From Postman
+
+B29: the admin API adds catalogue products, so a product and its drop can be made from Postman on the laptop,
+without the worker's Shell. The admin API stays off the public URLs: Postman reaches it through an SSH tunnel to
+the worker's loopback (`127.0.0.1:8002`). The public API answers `404` to every `/v1/admin/*` path.
+
+1. **Open the tunnel** (one terminal, left open). The address is on the worker's page, **Connect → SSH**:
+   ```bash
+   ssh -N -L 8002:127.0.0.1:8002 <srv-…>@ssh.frankfurt.render.com
+   ```
+2. **Sign a token on the laptop** (at most 1 hour; the key never leaves `~/.drop-staging/keys/laptop-only`):
+   ```bash
+   make -s staging-admin-token ROLE=OPS
+   ```
+   Copy it into Postman's collection variable `adminToken` (Current value only, so it isn't synced or exported).
+   Make a new one when calls answer `401`.
+3. **Import the collection** `docs/postman/drop-staging-admin.postman_collection.json` (File → Import). It holds no
+   token or key. Its variables: `baseUrl` (`http://localhost:8002`), `adminToken`, `productId`, `dropId`. Every
+   request sends `Authorization: Bearer {{adminToken}}`; every write sends `Idempotency-Key: {{$guid}}`, a fresh
+   UUID per send. To retry a request that timed out without making a second product or drop, send it again with
+   the same key: set the header to the UUID of the first try instead of `{{$guid}}`.
+4. **Add a product:** `POST {{baseUrl}}/v1/admin/products` (replace the example's image URL first). Required: `name` (1–120 characters), `condition`
+   (NEW, USED, REFURBISHED), `category` (PHONE, TV, APPLIANCE, AIRTIME, OTHER), `costSantim` (integer santim:
+   ETB 33,000 = `3300000`), `images` (1–10 https URLs; the first is the main image). Optional: `specs` (a flat map
+   of strings), `referencePriceSantim`, `referenceSource`, `retailerReference`, `imageSmall` / `imageMedium`
+   (160 px and 720 px WebP, https), `warranty`, `deliveryTerms`, `stock` (default 1). The texts users see take no
+   phone numbers, emails, links or long digit runs (`422`). `201` carries the product's `id`: the collection's
+   test script saves it as `productId`. Products are never changed or removed through the API: for a mistake,
+   add a new one. `GET {{baseUrl}}/v1/admin/products` lists them, newest first.
+5. **Create the drop:** `POST {{baseUrl}}/v1/admin/drops` with the default terms in the collection's body
+   (`GET /config` `defaultDrop`). Set `startAt` at least 35 minutes ahead and `registrationOpensAt` at least 30
+   minutes before it (now is fine), both UTC with milliseconds, e.g. `2026-12-02T15:00:00.000Z`. The collection's
+   pre-request script fills `{{startAt}}` (40 minutes from now) and `{{registrationOpensAt}}` (now) at each send;
+   for another start, type the time in the body instead of `{{startAt}}`. `201` is a
+   DRAFT; the test script saves `dropId`. Until B25a it needs `minRegistrations` players 30 minutes before its
+   start, or it is postponed.
+6. **Publish it:** `POST {{baseUrl}}/v1/admin/drops/{{dropId}}/publish` with `{"reason": "team test"}` (5–500
+   characters, no personal data: it goes into the audit log). `200` and users see it.
+
+`403` means the token's role can't do that (ADMIN or OPS create; FINANCE and COMPLIANCE only list). `503` with
+`Retry-After`: the same key's first request is still running; send it again with the same key.
+`PRODUCT_IMAGE_HOSTS` is empty on staging (any https host); production requires the CDN's hosts.
 
 ## Every later deploy
 
@@ -333,6 +377,8 @@ Replace the hosts with your services' URLs.
    - **0023** (B25, admin postpone): no drop LIVE or PAUSED, and none starting within 20 minutes. Migrate, then
      the worker and the gateway together, then the API. After the first postpone, a rollback is a forward fix
      only: 0023's downgrade refuses.
+   - **B29** (admin products, contract 0.13.33): no migration. Deploy the worker (its admin API serves the
+     route); the API and the gateway don't change. `PRODUCT_IMAGE_HOSTS` stays unset on staging.
    - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database. Older code runs on a newer schema: the API and the gateway start when the database is

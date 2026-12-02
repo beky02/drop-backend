@@ -5,8 +5,9 @@
     python -m tools.staging_drops drop --product <id from above> --start-in 40
     python -m tools.staging_drops list
 
-- `product` adds one product to DROP's catalogue, which has no admin route yet, as the database's owner (the
-  migrator: the worker's Shell has its credentials). Staging only: it refuses unless `DROP_ENV` and the
+- `product` adds one product to DROP's catalogue as the database's owner (the migrator: the worker's Shell has
+  its credentials). B29's `POST /v1/admin/products` does the same through the admin API (from Postman: the
+  runbook's "From Postman"). Staging only: it refuses unless `DROP_ENV` and the
   database's `deployment.env` are both `staging`. Prints the product's id.
 - `drop` creates a drop through the admin API on the worker's loopback (`127.0.0.1:8002`), so the
   guardrails, the audit log and the idempotency keys apply as for any admin, then publishes it. Default terms

@@ -20,7 +20,12 @@ the database on insert (`drop_code()`, so the admin create's DRAFT has it at onc
 `BEFORE UPDATE OF code` trigger). Products carry `category` (NOT NULL, OTHER by default) and `image_small` /
 `image_medium` (https, nullable; request 012's 160 px / 720 px), served as `category`, `imageSmall`,
 `imageMedium` (left out when null) on `Product` and `DropSummary.product`, with `referencePriceSantim` on the
-summary too. Products still come from the seed or SQL (no admin route; the owner, 27 Nov 2026).
+summary too.
+
+**Catalogue (B29, `products.py`):** `create_product` (the image hosts against `PRODUCT_IMAGE_HOSTS` → 422
+`product.image_host`, then the insert, `reference_evidence` `{}`) and `list_products` (the 500 newest, newest first,
+with each one's drop count), called by `modules/admin`'s `POST` / `GET /admin/products`. Create only: no update or
+delete (plan D1), so `products.name`, read live by the ledger's labels, never changes through the API.
 
 **Admin** (called by `modules/admin`):
 - `create_draft(conn, DraftSpec, now)` checks, in this order:

@@ -1,0 +1,228 @@
+{
+  "info": {
+    "name": "DROP staging admin (B29)",
+    "description": "The admin API on the Render staging worker's loopback, through an SSH tunnel (docs/runbooks/render-staging.md, From Postman). Holds no token or key: put a token from `make -s staging-admin-token ROLE=OPS` in adminToken's Current value.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{adminToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8002"
+    },
+    {
+      "key": "adminToken",
+      "value": ""
+    },
+    {
+      "key": "productId",
+      "value": ""
+    },
+    {
+      "key": "dropId",
+      "value": ""
+    },
+    {
+      "key": "startAt",
+      "value": ""
+    },
+    {
+      "key": "registrationOpensAt",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Add a product",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 201) { pm.collectionVariables.set('productId', pm.response.json().id); }"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}",
+            "description": "A fresh UUID per send; to retry the same request, put the first try's UUID here"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Galaxy A17 128 GB\",\n  \"condition\": \"NEW\",\n  \"category\": \"PHONE\",\n  \"costSantim\": 3300000,\n  \"referencePriceSantim\": 3500000,\n  \"referenceSource\": \"Avg of 3 Addis retailers\",\n  \"specs\": {\n    \"Storage\": \"128 GB\",\n    \"Colour\": \"Black\"\n  },\n  \"images\": [\n    \"https://<an image host>/a17.webp\"\n  ],\n  \"warranty\": \"1 year\",\n  \"deliveryTerms\": \"Delivered in Addis Ababa within 3 days\",\n  \"stock\": 1\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/admin/products",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "products"
+          ]
+        }
+      }
+    },
+    {
+      "name": "List products",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/v1/admin/products",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "products"
+          ]
+        }
+      }
+    },
+    {
+      "name": "2. Create a drop (DRAFT)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// startAt 40 minutes from now, registration open now (UTC, ms); the server wants startAt 30+ min ahead",
+              "const now = Date.now();",
+              "pm.collectionVariables.set('startAt', new Date(now + 40 * 60 * 1000).toISOString());",
+              "pm.collectionVariables.set('registrationOpensAt', new Date(now).toISOString());"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 201) { pm.collectionVariables.set('dropId', pm.response.json().id); }"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}",
+            "description": "A fresh UUID per send; to retry the same request, put the first try's UUID here"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"productId\": \"{{productId}}\",\n  \"startAt\": \"{{startAt}}\",\n  \"registrationOpensAt\": \"{{registrationOpensAt}}\",\n  \"ladderSantim\": [\n    200,\n    300,\n    500,\n    800,\n    1000,\n    1500,\n    2000,\n    2500,\n    3000,\n    4000\n  ],\n  \"entryFeeSantim\": 1000,\n  \"phases\": [\n    {\n      \"fromS\": 0,\n      \"resetS\": 300\n    },\n    {\n      \"fromS\": 1200,\n      \"resetS\": 180\n    },\n    {\n      \"fromS\": 2100,\n      \"resetS\": 60\n    },\n    {\n      \"fromS\": 2700,\n      \"resetS\": 30\n    },\n    {\n      \"fromS\": 3600,\n      \"resetS\": 10\n    }\n  ],\n  \"maxDurationS\": 10800,\n  \"minRegistrations\": 2\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/admin/drops",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "drops"
+          ]
+        }
+      }
+    },
+    {
+      "name": "3. Publish the drop",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}",
+            "description": "A fresh UUID per send; to retry the same request, put the first try's UUID here"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reason\": \"team test\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/admin/drops/{{dropId}}/publish",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "drops",
+            "{{dropId}}",
+            "publish"
+          ]
+        }
+      }
+    },
+    {
+      "name": "List drops",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/v1/admin/drops",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "drops"
+          ]
+        }
+      }
+    }
+  ]
+}

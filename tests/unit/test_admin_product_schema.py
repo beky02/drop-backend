@@ -213,3 +213,19 @@ def test_production_requires_image_hosts(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("PRODUCT_IMAGE_HOSTS", "")
     with pytest.raises(ValidationError, match="PRODUCT_IMAGE_HOSTS must list"):
         Settings(_env_file=None)
+
+
+# ------------------------------------------------------------------ the runbook's Postman collection
+def test_the_postman_collection_matches_the_contract_and_holds_no_secret() -> None:
+    import json
+
+    root = Path(__file__).resolve().parents[2]
+    raw = (root / "docs" / "postman" / "drop-staging-admin.postman_collection.json").read_text()
+    assert "eyJ" not in raw and "BEGIN" not in raw  # no token, no key
+    items = {i["name"]: i["request"] for i in json.loads(raw)["item"]}
+    product = json.loads(items["1. Add a product"]["body"]["raw"])
+    product["images"] = [IMG]  # the example's placeholder host
+    AdminProductCreateIn.model_validate(product)
+    drop = json.loads(items["2. Create a drop (DRAFT)"]["body"]["raw"])
+    assert set(drop) == set(SCHEMAS["AdminDropCreate"]["properties"])
+    assert {h["key"] for h in items["2. Create a drop (DRAFT)"]["header"]} >= {"Idempotency-Key"}
