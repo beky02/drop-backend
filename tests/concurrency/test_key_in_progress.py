@@ -264,6 +264,24 @@ async def _admin_create(api: ApiRig) -> Prepared:
     return Prepared(send, AUDIT_HOLD, ("POST", "/admin/drops"), 201, DEV_ADMIN_ID, "admin")
 
 
+async def _admin_product(api: ApiRig) -> Prepared:
+    """B29: the product create holds its key, then waits on the audit lock, as the drop create."""
+    body = {
+        "name": "Key test phone",
+        "condition": "NEW",
+        "category": "PHONE",
+        "costSantim": 100_000,
+        "images": ["https://cdn.example.et/k.webp"],
+    }
+
+    async def send(key: uuid.UUID) -> httpx.Response:
+        return await api.client.post(
+            "/v1/admin/products", json=body, headers=api.admin_headers("OPS", key=key)
+        )
+
+    return Prepared(send, AUDIT_HOLD, ("POST", "/admin/products"), 201, DEV_ADMIN_ID, "admin")
+
+
 async def _admin_publish(api: ApiRig) -> Prepared:
     draft = uuid.UUID((await api.create_drop())["id"])
 
@@ -377,6 +395,7 @@ CASES: dict[str, Prepare] = {  # the users, limits, support, claims and admin fa
     "callback": _claims("callback"),
     "photo-consent": _claims("photo-consent"),  # B23c (B21e contract-keeper MINOR 3)
     "admin-create": _admin_create,
+    "admin-product": _admin_product,  # B29
     "admin-publish": _admin_publish,
     "admin-pause-request": _admin_request,
     "admin-pause-approve": _admin_approve,
