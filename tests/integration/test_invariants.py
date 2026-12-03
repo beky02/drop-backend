@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -378,7 +378,7 @@ def test_every_sql_check_has_a_detection_test() -> None:
         "close_time_wrong",
         "cancel_refund_missing",
         "postpone_refund_missing",
-        "moved_drop_gated",  # B25
+        "moved_drop_postponed",  # B25 (B12c: was `moved_drop_gated`)
         "postponed_without_gate",  # B25a
         "refund_without_cancel",
         "restored_token_link",
@@ -396,6 +396,8 @@ def test_every_sql_check_has_a_detection_test() -> None:
         # B11 (tested in test_invariants_b11.py)
         "cancel_unaudited",
         "ledger_time_backwards",
+        # B12c
+        "spend_counter_mismatch",
     }
     assert set(SQL_CHECKS) == tested
 
@@ -438,7 +440,9 @@ async def test_detects_paid_registration_deleted(
             {"d": seeded.drops["scheduled"], "u": seeded.users[0]},
         )
         await conn.execute(text("ALTER TABLE registrations ENABLE TRIGGER registrations_paid_delete_guard"))
-    assert set(await _kinds(readonly_engine)) == {"entry_fee_orphan"}
+    # B12c: its entry fee has no `registered_at` left to be charged at, so the user's counters hold a spend
+    # the ledger can't place (`spend_counter_mismatch`)
+    assert set(await _kinds(readonly_engine)) == {"entry_fee_orphan", "spend_counter_mismatch"}
 
 
 async def test_detects_refunded_status_without_refund(
@@ -650,11 +654,12 @@ async def test_an_old_gate_postpone_is_clean(
     assert await _kinds(readonly_engine) == {}
 
 
-async def test_detects_a_moved_drop_that_was_gated(
+async def test_detects_a_moved_drop_that_was_postponed(
     seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
 ) -> None:
     """B25: a drop an admin moved is never POSTPONED (O6: its entries carry over). B25a: with the funding gate
-    gone a moved drop's gate is never settled (`funding_checked_at` NULL), and that alone is clean."""
+    gone a moved drop's gate is never settled (`funding_checked_at` NULL), and that alone is clean. B12c: the
+    kind is `moved_drop_postponed` (it was `moved_drop_gated`)."""
     await _tamper(
         migrator_engine,
         "drops",
@@ -670,8 +675,8 @@ async def test_detects_a_moved_drop_that_was_gated(
         {"d": seeded.drops["scheduled"]},
     )
     found = await _kinds(readonly_engine)
-    assert set(found) == {"moved_drop_gated", "postpone_refund_missing", "postponed_without_gate"}
-    assert found["moved_drop_gated"].sample_ids == (str(seeded.drops["scheduled"]),)
+    assert set(found) == {"moved_drop_postponed", "postpone_refund_missing", "postponed_without_gate"}
+    assert found["moved_drop_postponed"].sample_ids == (str(seeded.drops["scheduled"]),)
 
 
 async def _refused_then_forged(
@@ -713,7 +718,9 @@ async def test_detects_cancel_refund_of_a_running_drop(
         )
 
     await _refused_then_forged(app_engine, book)
-    assert set(await _kinds(readonly_engine)) == {"refund_without_cancel"}
+    # B12c: booked with `credit`, not `refund_spend`, so the bid's limit room wasn't given back: its counters
+    # still hold a spend the ledger says was refunded (`spend_counter_mismatch`)
+    assert set(await _kinds(readonly_engine)) == {"refund_without_cancel", "spend_counter_mismatch"}
 
 
 async def test_detects_restored_token_for_a_paid_bid(
@@ -797,6 +804,7 @@ async def test_detects_entry_fee_refund_for_a_running_drop_naming_a_cancelled_on
         "refund_without_cancel",
         "reversal_mismatch",
         "entry_fee_orphan",
+        "spend_counter_mismatch",  # B12c: a refund booked with `credit` gave no limit room back
     }
 
 
@@ -933,3 +941,332 @@ async def test_detects_money_out(
                 f"ALTER TABLE topup_orders ADD CONSTRAINT {check} "
                 "CHECK (refunded_santim = 0 AND refunds_blocked_at IS NULL)",
             )
+
+
+# ------------------------------------------------------------------ B12c part A
+# `spend_counter_mismatch` (B12 money review F6) and `deadline_not_last_bid` (B12 concurrency review L6)
+async def _day_and_month(engine: AsyncEngine, user: object) -> tuple[str, str]:
+    """A user's day and month counter rows that hold a spend (the seed's charges, all in one Addis day)."""
+    async with engine.connect() as conn:
+        rows = await conn.execute(
+            text("SELECT period FROM spend_counters WHERE user_id = :u AND spent_santim > 0 ORDER BY period"),
+            {"u": user},
+        )
+        periods = [str(p) for (p,) in rows]
+    days, months = [p for p in periods if p.startswith("D:")], [p for p in periods if p.startswith("M:")]
+    return days[-1], months[-1]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "UPDATE spend_counters SET spent_santim = spent_santim + 1 WHERE user_id = :u AND period = :p",
+        "UPDATE spend_counters SET spent_santim = spent_santim - 1 WHERE user_id = :u AND period = :p",
+        "DELETE FROM spend_counters WHERE user_id = :u AND period = :p",
+    ],
+    ids=["raised", "lowered", "deleted"],
+)
+async def test_detects_a_spend_counter_off_the_ledger(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine, change: str
+) -> None:
+    """A counter that holds more or less than the spends charged to its day: a limit that lets too much
+    through, or refuses too early."""
+    user = seeded.users[0]
+    day, _ = await _day_and_month(readonly_engine, user)
+    await _tamper(migrator_engine, "spend_counters", change, {"u": user, "p": day})
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"spend_counter_mismatch"}
+    assert found["spend_counter_mismatch"].sample_ids == (f"{user}:{day}",)
+
+
+async def test_detects_a_spend_charged_to_another_addis_day(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """The day's charges counted on the day before: that day's limit is short, today's has room it shouldn't.
+    Both rows are named."""
+    from datetime import date
+
+    user = seeded.users[0]
+    day, _ = await _day_and_month(readonly_engine, user)
+    before = f"D:{(date.fromisoformat(day[2:]) - timedelta(days=1)).isoformat()}"
+    await _tamper(
+        migrator_engine,
+        "spend_counters",
+        "UPDATE spend_counters SET period = :b WHERE user_id = :u AND period = :p",
+        {"u": user, "p": day, "b": before},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"spend_counter_mismatch"}
+    assert found["spend_counter_mismatch"].sample_ids == tuple(sorted([f"{user}:{day}", f"{user}:{before}"]))
+
+
+async def test_detects_a_cancel_refund_that_kept_its_limit_room(
+    seeded: SeedSummary, app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """A cancel gives each refunded spend's room back (`refund_spend`, B07 plan D4): clean. A refund whose
+    room stayed taken leaves the day and the month holding a spend that was given back."""
+    user = seeded.users[0]
+    day, month = await _day_and_month(readonly_engine, user)
+    await _cancel(app_engine, seeded.drops["live"])
+    assert await _kinds(readonly_engine) == {}
+    async with readonly_engine.connect() as conn:
+        fee = (
+            await conn.execute(
+                text("SELECT fee_santim FROM bids WHERE drop_id = :d AND user_id = :u ORDER BY seq LIMIT 1"),
+                {"d": seeded.drops["live"], "u": user},
+            )
+        ).scalar_one()
+    await _tamper(
+        migrator_engine,
+        "spend_counters",
+        "UPDATE spend_counters SET spent_santim = spent_santim + :f "
+        "WHERE user_id = :u AND period IN (:d, :m)",
+        {"f": fee, "u": user, "d": day, "m": month},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"spend_counter_mismatch"}
+    assert found["spend_counter_mismatch"].sample_ids == tuple(sorted([f"{user}:{day}", f"{user}:{month}"]))
+
+
+async def test_a_dispute_refund_leaves_its_spend_counted(
+    seeded: SeedSummary, app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """Plan D1: only `refund_spend`'s refunds (ENTRY_FEE_REFUND, DROP_CANCEL_REFUND) give limit room back.
+    A DISPUTE_REFUND (booked through `wallet.credit`; no code books one yet) leaves its spend counted: clean.
+    Its room given back anyway shows."""
+    user = seeded.users[0]
+    day, month = await _day_and_month(readonly_engine, user)
+    async with tx(app_engine) as conn:
+        bid = (
+            await conn.execute(
+                text("SELECT ledger_entry_id, fee_santim FROM bids WHERE user_id = :u ORDER BY seq LIMIT 1"),
+                {"u": user},
+            )
+        ).one()
+        await credit(
+            conn,
+            user,
+            Santim(int(bid.fee_santim)),
+            LedgerType.DISPUTE_REFUND,
+            RefType.DISPUTE,
+            uuid7(),
+            f"refund:{bid.ledger_entry_id}",
+            reverses=bid.ledger_entry_id,
+        )
+    assert await _kinds(readonly_engine) == {}
+    await _tamper(
+        migrator_engine,
+        "spend_counters",
+        "UPDATE spend_counters SET spent_santim = spent_santim - :f "
+        "WHERE user_id = :u AND period IN (:d, :m)",
+        {"f": int(bid.fee_santim), "u": user, "d": day, "m": month},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"spend_counter_mismatch"}
+    assert found["spend_counter_mismatch"].sample_ids == tuple(sorted([f"{user}:{day}", f"{user}:{month}"]))
+
+
+async def test_spend_counters_agree_with_the_limits_at_addis_midnight(
+    app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """The invariant's day and month (`AT TIME ZONE 'Africa/Addis_Ababa'`) are the keys `wallet.spend` charges
+    (`core.limits.addis_day_key` / `addis_month_key`): entry fees charged on both sides of an Addis midnight
+    that is also a month's end (UTC+3: 21:00Z), and of an ordinary one, are clean. A registration moved 1 ms
+    back over that midnight is charged to the other day and month: four rows disagree."""
+    from datetime import UTC
+
+    from app.core.limits import addis_day_key, addis_month_key
+    from tests._bidders import register
+    from tests._drops import insert_drop, insert_product
+
+    ms = timedelta(milliseconds=1)
+    month_end = datetime(2026, 11, 30, 21, 0, tzinfo=UTC)  # 1 Dec 2026 00:00 in Addis Ababa
+    ordinary = datetime(2026, 11, 15, 21, 0, tzinfo=UTC)
+    times = [month_end - ms, month_end, ordinary - ms, ordinary]
+    assert [addis_day_key(t) for t in times] == [
+        "D:2026-11-30",
+        "D:2026-12-01",
+        "D:2026-11-15",
+        "D:2026-11-16",
+    ]
+    assert addis_month_key(month_end - ms) == "M:2026-11" and addis_month_key(month_end) == "M:2026-12"
+    async with tx(app_engine) as conn:
+        drop, _ = await insert_drop(conn, await insert_product(conn), entry_fee_santim=1000)
+        users = [await insert_user(conn) for _ in times]
+        for user in users:
+            await credit(
+                conn,
+                uuid.UUID(user),
+                Santim(5000),
+                LedgerType.TEST_CREDIT,
+                RefType.TEST,
+                uuid7(),
+                f"t:{user}",
+            )
+        for user, at in zip(users, times, strict=True):
+            await register(conn, drop, uuid.UUID(user), 1000, at)
+    assert await _kinds(readonly_engine) == {}
+    await _tamper(
+        migrator_engine,
+        "registrations",
+        "UPDATE registrations SET registered_at = registered_at - interval '1 millisecond' "
+        "WHERE drop_id = :d AND user_id = :u",
+        {"d": drop, "u": users[1]},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"spend_counter_mismatch"}
+    periods = ["D:2026-11-30", "D:2026-12-01", "M:2026-11", "M:2026-12"]
+    assert found["spend_counter_mismatch"].sample_ids == tuple(sorted(f"{users[1]}:{p}" for p in periods))
+
+
+async def _command(app_engine: AsyncEngine, drop_id: uuid.UUID, command: str) -> None:
+    """A two-admin pause or resume as the second admin's approval applies it (B21f's audit data), no API."""
+    async with tx(app_engine, lock_timeout_ms=LIFECYCLE_LOCK_TIMEOUT_MS) as conn:
+        drop = await lock(conn, drop_id)
+        now = await db_now_ms(conn)
+        ctx = CommandContext(uuid.uuid4(), ADMIN_A, ADMIN_B, f"a {command} for the test", "approved")
+        result = await apply_command(conn, command, drop, now, ctx)
+        await write_command_audit(conn, drop_id, ctx, result)
+
+
+async def _deadlines(engine: AsyncEngine, drop_id: uuid.UUID) -> tuple[datetime, datetime]:
+    """(`drops.deadline_at`, the last bid's `deadline_after`)."""
+    async with engine.connect() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "SELECT d.deadline_at, b.deadline_after FROM drops d "
+                    "JOIN bids b ON b.drop_id = d.id AND b.seq = d.last_seq WHERE d.id = :d"
+                ),
+                {"d": drop_id},
+            )
+        ).one()
+    return row.deadline_at, row.deadline_after
+
+
+async def test_detects_an_early_close_at_a_stale_deadline(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """B12 concurrency review L6: a drop closed (and awarded) a second before its last bid's deadline, its
+    `deadline_at` moved with it, passes `close_time_wrong` (`closed_at = deadline_at`, the award agrees)."""
+    drop = seeded.drops["awarded"]
+    await _tamper(
+        migrator_engine,
+        "drops",
+        "UPDATE drops SET deadline_at = deadline_at - interval '1 second', "
+        "closed_at = closed_at - interval '1 second' WHERE id = :d",
+        {"d": drop},
+    )
+    await _tamper(
+        migrator_engine,
+        "awards",
+        "UPDATE awards SET closed_at = closed_at - interval '1 second' WHERE drop_id = :d",
+        {"d": drop},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"deadline_not_last_bid"}
+    assert found["deadline_not_last_bid"].sample_ids == (str(drop),)
+
+
+@pytest.mark.parametrize("shift", ["- interval '1 millisecond'", "+ interval '1 millisecond'"])
+async def test_detects_a_live_deadline_off_the_last_bid(
+    seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine, shift: str
+) -> None:
+    """A LIVE drop that would close before its last bid's deadline, or run past it."""
+    drop = seeded.drops["live"]
+    await _tamper(
+        migrator_engine,
+        "drops",
+        f"UPDATE drops SET deadline_at = deadline_at {shift} WHERE id = :d",
+        {"d": drop},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"deadline_not_last_bid"}
+    assert found["deadline_not_last_bid"].sample_ids == (str(drop),)
+
+
+async def test_a_resume_after_the_last_bid_sets_the_deadline(
+    seeded: SeedSummary, app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """Plan D2 (§7 conflict 1): a pause and resume after the last bid move `deadline_at` past that bid's
+    `deadline_after` (`_MARK_RESUMED`), and that is clean (B21f's `lastSeq` places the resume after the bid).
+    The deadline left at the bid's, as if the resume hadn't moved it, is flagged."""
+    import asyncio
+
+    drop = seeded.drops["live"]
+    await _command(app_engine, drop, "pause")
+    await asyncio.sleep(0.02)  # a pause of at least a millisecond, so the resume moves the deadline
+    await _command(app_engine, drop, "resume")
+    deadline_at, last_bid_deadline = await _deadlines(readonly_engine, drop)
+    assert deadline_at > last_bid_deadline
+    assert await _kinds(readonly_engine) == {}
+    await _tamper(
+        migrator_engine,
+        "drops",
+        "UPDATE drops SET deadline_at = :dl WHERE id = :d",
+        {"dl": last_bid_deadline, "d": drop},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"deadline_not_last_bid"}
+    assert found["deadline_not_last_bid"].sample_ids == (str(drop),)
+
+
+async def test_a_paused_drop_and_a_drop_without_bids_are_clean(
+    seeded: SeedSummary, app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """A pause leaves `deadline_at`. A LIVE drop without bids is skipped, whatever its deadline (the chaos and
+    load harnesses move a quiet drop's)."""
+    await _command(app_engine, seeded.drops["live"], "pause")
+    assert await _kinds(readonly_engine) == {}
+    from tests._drops import insert_drop, insert_product
+
+    async with tx(app_engine) as conn:
+        quiet, _ = await insert_drop(conn, await insert_product(conn), start_in=timedelta(minutes=-1))
+    await _tamper(
+        migrator_engine,
+        "drops",
+        "UPDATE drops SET status = 'LIVE', started_at = start_at, "
+        "deadline_at = start_at + interval '17 hours' WHERE id = :d",
+        {"d": quiet},
+    )
+    assert await _kinds(readonly_engine) == {}
+
+
+@pytest.mark.parametrize(
+    "gate_time",
+    ["funding_checked_at - interval '2 minutes'", "funding_checked_at + interval '1 second'", "NULL"],
+    ids=["refunds-a-minute-after", "refunds-before", "no-gate-time"],
+)
+async def test_detects_an_entry_refund_outside_the_old_gates_transaction(
+    seeded: SeedSummary,
+    app_engine: AsyncEngine,
+    migrator_engine: AsyncEngine,
+    readonly_engine: AsyncEngine,
+    gate_time: str,
+) -> None:
+    """B25d ledger-money NIT 6: a POSTPONED drop's entry refund counts only if the old gate's own transaction
+    booked it: at or after its decision time (`funding_checked_at`) and within the minute after it.
+    `test_an_old_gate_postpone_is_clean` is the gate's own rows."""
+    drop = seeded.drops["scheduled"]
+    await legacy_gate_postpone(app_engine, drop)
+    assert await _kinds(readonly_engine) == {}
+    await _tamper(
+        migrator_engine,
+        "drops",
+        f"UPDATE drops SET funding_checked_at = {gate_time} WHERE id = :d",
+        {"d": drop},
+    )
+    async with readonly_engine.connect() as conn:
+        refunds = [
+            str(r)
+            for (r,) in await conn.execute(
+                text(
+                    "SELECT r.id FROM ledger_entries r JOIN ledger_entries o ON o.id = r.reverses_entry_id "
+                    "WHERE r.type = 'ENTRY_FEE_REFUND' AND o.ref_id = :d"
+                ),
+                {"d": drop},
+            )
+        ]
+    found = await _kinds(readonly_engine)
+    assert len(refunds) == 2 and set(found) == {"refund_without_cancel"}
+    assert found["refund_without_cancel"].sample_ids == tuple(sorted(refunds))

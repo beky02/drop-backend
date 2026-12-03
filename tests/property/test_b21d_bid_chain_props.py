@@ -21,6 +21,9 @@ For every bid after the first, `_deadline_in_force` is:
 
 On B21f's rows a bid forged to a later time keeps that bound, so a following resume never excuses it
 (`test_a_forged_later_time_gains_nothing`, B21i review MINOR 3).
+
+B12c: after the whole history, `_deadline_now` (the `deadline_not_last_bid` invariant) is exactly the drop's
+`deadline_at` (`test_the_deadline_now_is_the_true_one`).
 """
 
 from __future__ import annotations
@@ -42,7 +45,7 @@ from app.core.clock import (
     to_ms,
 )
 from app.core.hashchain import iso_ms
-from app.modules.invariants.service import _deadline_in_force, _pair_resumes
+from app.modules.invariants.service import _deadline_in_force, _deadline_now, _pair_resumes
 from tests.property._settings import PROPERTY
 from tests.property._strategies import step_down_phases
 
@@ -62,6 +65,9 @@ class History:
     rows: list[tuple[Any, ...]]  # the drop's `drop.paused` / `drop.resumed` rows, in the chain's order
     resumed_after: list[tuple[int, int]]  # (a resume's time, how many bids came before it)
     placed: bool  # B21i: the rows carry B21f's `lastSeq` and `resumedAt`
+    deadline: (
+        int  # B12c: `drops.deadline_at` at the end (the start's, a bid's or a resume's, the last of them)
+    )
 
 
 @st.composite
@@ -101,7 +107,7 @@ def histories(draw: st.DrawFn, placed: bool | None = None) -> History:
             rows.append((DROP, "drop.resumed", None, paused_ms, deadline_at, *resumed))
             resumed_after.append((at, len(bids)))
             paused_at = None
-    return History(bids, rows, resumed_after, placed)
+    return History(bids, rows, resumed_after, placed, deadline)
 
 
 def _label(h: History) -> None:
@@ -162,3 +168,20 @@ def test_a_forged_later_time_gains_nothing(h: History, data: st.DataObject) -> N
         earlier = data.draw(st.integers(prev.at, bid.at))
         assert bound(later) == bid.deadline_before
         assert bound(earlier) <= bid.deadline_before
+
+
+@PROPERTY
+@given(histories())
+def test_the_deadline_now_is_the_true_one(h: History) -> None:
+    """B12c (`deadline_not_last_bid`): after any honest history with a bid, paused or not, `_deadline_now`
+    is exactly the drop's `deadline_at`, on B21f's rows and on rows from before it (a resume in the last bid's
+    own millisecond included)."""
+    if not h.bids:
+        return  # the invariant skips drops without bids
+    _label(h)
+    resumes = _pair_resumes(h.rows).get(DROP, [])
+    last = h.bids[-1]
+    found = _deadline_now(from_ms(last.deadline_after), from_ms(last.at), resumes, last_seq=len(h.bids))
+    assert to_ms(found) == h.deadline
+    if any(n == len(h.bids) for _, n in h.resumed_after):
+        event("a resume after the last bid")
