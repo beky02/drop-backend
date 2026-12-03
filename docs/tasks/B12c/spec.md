@@ -13,9 +13,9 @@ for it, and make a cancel scale to launch size.
   `BID_DEBIT` of the same user with `ref_id = NEW.id` and amount `-fee`; FREE_TOKEN → the bidder's token with
   `used_bid_id = NEW.id`; the fee = `ladder[bid_number]`. On the hot path: `make perf AB=main` decides whether
   the budget allows it (the invariants `bid_debit_link`, `bid_fee_wrong`, `free_token_link` detect it nightly).
-- **A `BEFORE INSERT` trigger refusing a `DROP_CANCEL_REFUND` / `ENTRY_FEE_REFUND`** outside a cancelled or
-  postponed drop (B07; the invariant `refund_without_cancel` detects it). The older wallet tests' synthetic refs
-  need replacing first.
+- ~~A `BEFORE INSERT` trigger refusing a `DROP_CANCEL_REFUND` / `ENTRY_FEE_REFUND` outside a cancelled or
+  postponed drop~~ — moved to B25d (BACKLOG §4, B25a's close, 3 Dec 2026), narrowed to CANCELLED: since B25a only a
+  cancel refunds.
 - **Optional: `deadline_at` never decreases** as a 0005-style trigger (B07 review; the code and `core.clock` keep
   it so today; test helpers that backdate times would need the migrator role).
 - **A batched cancel, if S4 says so** (B07 plan D14): B12's `make load SCENARIO=s4` measured one cancel of a drop
@@ -24,8 +24,8 @@ for it, and make a cancel scale to launch size.
   idempotent per debit, with the invariants unchanged. Keep each registration's refunds and its REFUNDED mark in one transaction: My drops
   (B22b, `users/my_drops.py`) reports a REFUNDED row's entry + `spent_santim` as its refund; a dispute refund
   booked before a cancel would break it too (and the cancel's `UNIQUE (reverses_entry_id)`) — B22b ledger-money MINOR 3.
-- **The ETB 2,000 refund ceiling** (B07, ADR-015): a cancel answers 409 `BALANCE_CAP` and a postpone fails every
-  tick when one refund would pass the hard ceiling. Decide: leave it (very rare: new money is capped at ETB 1,000,
+- **The ETB 2,000 refund ceiling** (B07, ADR-015): a cancel answers 409 `BALANCE_CAP` when one refund would pass
+  the hard ceiling (the postpone half is moot since B25a: no postpone refunds). Decide: leave it (very rare: new money is capped at ETB 1,000,
   so only refunds of spends can get there), or book the excess somewhere a human settles.
 - **The join `FOR SHARE` capacity line** (B09l review I6): many accounts' joins, each with a busy wallet,
   overlapping their `FOR SHARE` on one SCHEDULED drop can starve a postpone or cancel (a new `FOR SHARE` doesn't

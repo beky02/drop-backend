@@ -1,7 +1,11 @@
 # B25a — No funding gate: the engine's T−30 gate and its refunds removed
 
 **Status:** split from B25 at its plan gate (1 Dec 2026, the project-lead's split, the owner's standing approval):
-B25's part 2. Proposed; its plan gate is to come.
+B25's part 2. Plan approved under the owner's standing approval (3 Dec 2026).
+Done: merged into main `444bb93` (3 Dec 2026): the engine's T−30 funding gate and its refunds removed (a drop starts
+at its time whatever its registrations; only a cancel refunds, the owner's O6), POSTPONED no longer produced, a
+15-minute lead for create, publish and the postpone; contract 0.13.34, no migration. make gate and make perf
+AB=main owed (BACKLOG §3); part 2 proposed as B25d (0024, the refund trigger).
 **Depends on:** B25 (merged: the two-admin postpone, contract 0.13.32, migration 0023; a drop an admin postponed
 already skips the gate).
 **Read first:** `docs/tasks/B25/spec.md`, `docs/tasks/B25/plan.md` (§3.1 the owner's answers, §4 doc conflicts) and

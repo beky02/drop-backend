@@ -53,5 +53,5 @@ that's a contract change). Upgrading Render plans is the owner's action; this ta
 timeouts and tasks); security-privacy if logging changes.
 
 ## Coordination
-B25a (in flight on 3 Dec 2026) may touch `app/modules/live` or the WS `postponed` event. Check `git log main` and
-the B25a session before editing those files; one contract bump at a time.
+B25a merged on 3 Dec 2026 (`444bb93`, contract 0.13.34): `app/modules/live` and WS `postponed` are as main has them.
+One contract bump at a time: the next is 0.13.35 (B21j may take it; check `git log main` first).
