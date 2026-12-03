@@ -153,7 +153,7 @@ def test_the_worker_pins_its_shutdown_delay(blueprint: dict[str, Any]) -> None:
     from tools.render_launch import STOP_GRACE_S
 
     delay = _services(blueprint)[WORKER]["maxShutdownDelaySeconds"]
-    assert delay == 30 and STOP_GRACE_S < delay
+    assert delay == 30 and delay > STOP_GRACE_S
 
 
 def test_pre_deploy_only_on_the_paid_worker(blueprint: dict[str, Any]) -> None:
