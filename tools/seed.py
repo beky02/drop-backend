@@ -189,13 +189,15 @@ async def _register(
             now,
         )
         ledger_id = paid.entry.id
+    # B12c: registered at `now`, the time its entry fee was charged at, as a join records it
+    # (`spend_counter_mismatch` puts the fee on the Addis day of `registered_at`; the default is a later read)
     registered_at = (
         await conn.execute(
             text(
-                "INSERT INTO registrations (drop_id, user_id, entry_fee_santim, entry_ledger_entry_id) "
-                "VALUES (:d, :u, :fee, :l) RETURNING registered_at"
+                "INSERT INTO registrations (drop_id, user_id, registered_at, entry_fee_santim, "
+                "entry_ledger_entry_id) VALUES (:d, :u, :at, :fee, :l) RETURNING registered_at"
             ),
-            {"d": drop_id, "u": user_id, "fee": fee, "l": ledger_id},
+            {"d": drop_id, "u": user_id, "at": now, "fee": fee, "l": ledger_id},
         )
     ).scalar_one()
     # B20b (plan D5): the server registers an account only once it has ticked "entry fees aren't refunded", so

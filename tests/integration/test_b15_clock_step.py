@@ -565,7 +565,9 @@ async def test_a_bid_forged_past_a_following_resume_is_flagged(pay: PayRig, cloc
     assert await pay.violations() == []
     pay.expect_violations = True
     await _forge_accepted_at(pay, run.drop, 2, second + timedelta(seconds=1))  # late for R1's, not R2's
-    assert await pay.violations() == ["bid_hash_chain"]
+    # B12c (concurrency-clock review MAJOR 1): the forged bid now postdates the resume that set `deadline_at`,
+    # so the drop's deadline isn't its last write either: the forgery breaks both rules
+    assert await pay.violations() == ["bid_hash_chain", "deadline_not_last_bid"]
 
 
 async def _pause_and_resume(clock: FakeClock, drop: uuid.UUID, at: datetime, until: datetime) -> list[Any]:

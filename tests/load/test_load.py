@@ -20,6 +20,7 @@ import pytest
 from sqlalchemy import text
 
 from app.core.fees import DEFAULT_LADDER_SANTIM
+from app.modules.invariants.interface import SQL_CHECKS
 from app.shared.config import Settings
 from app.shared.db import db_now_ms, snapshot, tx
 from tests._api import CONSENT_VERSION
@@ -162,29 +163,8 @@ async def _admin(
 
 
 # B12 money review F6: each user's spend counters hold exactly the spends that weren't refunded, on the Addis
-# day and month they were charged to (a bid's accepted_at, a registration's registered_at)
-SPEND_COUNTER_MISMATCHES = """
-WITH charges AS (
-  SELECT e.user_id, b.accepted_at AS charged_at, -e.amount_santim AS santim
-  FROM ledger_entries e JOIN bids b ON b.id = e.ref_id
-  WHERE e.type = 'BID_DEBIT'
-    AND NOT EXISTS (SELECT 1 FROM ledger_entries r WHERE r.reverses_entry_id = e.id)
-  UNION ALL
-  SELECT e.user_id, g.registered_at, -e.amount_santim
-  FROM ledger_entries e JOIN registrations g ON g.drop_id = e.ref_id AND g.user_id = e.user_id
-  WHERE e.type = 'ENTRY_FEE_DEBIT'
-    AND NOT EXISTS (SELECT 1 FROM ledger_entries r WHERE r.reverses_entry_id = e.id)
-), expected AS (
-  SELECT user_id, 'D:' || to_char(charged_at AT TIME ZONE 'Africa/Addis_Ababa', 'YYYY-MM-DD') AS period,
-         sum(santim) AS santim
-  FROM charges GROUP BY 1, 2
-  UNION ALL
-  SELECT user_id, 'M:' || to_char(charged_at AT TIME ZONE 'Africa/Addis_Ababa', 'YYYY-MM'), sum(santim)
-  FROM charges GROUP BY 1, 2
-)
-SELECT count(*) FROM spend_counters c FULL JOIN expected x ON x.user_id = c.user_id AND x.period = c.period
-WHERE coalesce(c.spent_santim, 0) <> coalesce(x.santim, 0)
-"""
+# day and month they were charged to. B12c (plan D5): counted with the invariant's SQL, so the two can't drift
+SPEND_COUNTER_MISMATCHES = f"SELECT count(*) FROM ({SQL_CHECKS['spend_counter_mismatch'][1]}) AS mismatches"
 
 
 async def test_s4_cancel_at_launch_size(rig: Rig) -> None:

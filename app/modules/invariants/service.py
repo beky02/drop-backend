@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, NamedTuple
 
 from sqlalchemy import text
@@ -250,8 +250,9 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
     # B25 (the owner, 1 Dec 2026; ledger-money review MINOR 1): a drop an admin postponed keeps its entries
     # (O6): it stays SCHEDULED or goes on, and is never POSTPONED (whose refunds `refund_without_cancel` and
     # `postpone_refund_missing` would back). B25 settled its funding gate (`funding_checked_at`); B25a removed
-    # the gate, so only the status is checked (a moved drop has no `funding_checked_at` from now on)
-    "moved_drop_gated": (
+    # the gate, so only the status is checked (a moved drop has no `funding_checked_at` from now on). B12c
+    # (B25a ledger-money NIT 4): named for what it checks since B25a (it was `moved_drop_gated`)
+    "moved_drop_postponed": (
         "error",
         """
         SELECT d.id::text FROM drops d WHERE d.postponed_from_start_at IS NOT NULL AND d.status = 'POSTPONED'
@@ -270,7 +271,12 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         """,
     ),
     # B07: refunds of a spend only for a drop that was cancelled (bid and entry fees) or postponed by the old
-    # funding gate (entry fees; none since B25a, the old rows stay valid); a dispute is a DISPUTE_REFUND (B11)
+    # funding gate (entry fees; none since B25a, the old rows stay valid); a dispute is a DISPUTE_REFUND
+    # (B11). B12c (B25d ledger-money NIT 6): a POSTPONED drop's entry refund only from the gate's own
+    # transaction. The gate ran only while `funding_checked_at` was NULL, set it to its `now` (ms), booked its
+    # refunds (`created_at` = `clock_timestamp()`), then wrote its ENGINE `drop.postponed` audit row (`at` =
+    # the clock then, cut to the ms): each refund lies between the two (B12c ledger-money review MINOR 1: the
+    # transaction had no time limit, so no fixed window would do)
     "refund_without_cancel": (
         "error",
         """
@@ -284,7 +290,10 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         JOIN ledger_entries o ON o.id = r.reverses_entry_id
         LEFT JOIN drops d ON d.id = o.ref_id
         WHERE r.type = 'ENTRY_FEE_REFUND' AND d.status IS DISTINCT FROM 'CANCELLED'
-          AND d.status IS DISTINCT FROM 'POSTPONED'
+          AND NOT coalesce(d.status = 'POSTPONED' AND r.created_at >= d.funding_checked_at
+                           AND r.created_at < (SELECT min(a.at) FROM audit_log a WHERE a.entity = 'drop'
+                                               AND a.entity_id = d.id AND a.action = 'drop.postponed'
+                                               AND a.actor_type = 'ENGINE') + interval '1 millisecond', false)
         """,
     ),
     # B07 (ADR-009 amendment): every ADMIN_ADJUSTMENT has its two-admin approval for the same user and signed
@@ -400,6 +409,39 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         SELECT a.drop_id::text FROM awards a LEFT JOIN prize_claims c ON c.drop_id = a.drop_id
         WHERE a.claim_deadline < clock_timestamp() - interval '1 hour'
           AND (a.fulfilment_status = 'UNCLAIMED' OR c.status = 'UNREACHABLE')
+        """,
+    ),
+    # B12c (B12 money review F6): each user's `spend_counters` hold exactly the spends nothing gave back, on
+    # the Addis day and month they were charged to (`spend` charges at the bid's `accepted_at`, the join's
+    # `registered_at`; `refund_spend` gives back on the same keys). Only the refunds `refund_spend` books give
+    # limit room back (`wallet.SPEND_REFUNDS`, tested): a DISPUTE_REFUND (none booked yet) leaves its spend
+    # counted, as `refund_spend` does (plan D1; the task that books disputes decides their room and changes
+    # both). One id per (user, period) that disagrees. A counter row at 0 with nothing charged (a refused
+    # charge's row, a full refund) is clean
+    "spend_counter_mismatch": (
+        "error",
+        """
+        WITH charges AS (
+          SELECT e.id, e.user_id, b.accepted_at AS charged_at, -e.amount_santim AS santim
+          FROM ledger_entries e JOIN bids b ON b.ledger_entry_id = e.id
+          WHERE e.type = 'BID_DEBIT'
+          UNION ALL
+          SELECT e.id, e.user_id, g.registered_at, -e.amount_santim
+          FROM ledger_entries e JOIN registrations g ON g.entry_ledger_entry_id = e.id
+          WHERE e.type = 'ENTRY_FEE_DEBIT'
+        ), kept AS (
+          SELECT c.user_id, c.charged_at AT TIME ZONE 'Africa/Addis_Ababa' AS local, c.santim FROM charges c
+          WHERE NOT EXISTS (SELECT 1 FROM ledger_entries r WHERE r.reverses_entry_id = c.id
+                            AND r.type IN ('ENTRY_FEE_REFUND', 'DROP_CANCEL_REFUND'))
+        ), expected AS (
+          SELECT user_id, 'D:' || to_char(local, 'YYYY-MM-DD') AS period, sum(santim) AS santim
+          FROM kept GROUP BY 1, 2
+          UNION ALL
+          SELECT user_id, 'M:' || to_char(local, 'YYYY-MM'), sum(santim) FROM kept GROUP BY 1, 2
+        )
+        SELECT coalesce(c.user_id, x.user_id)::text || ':' || coalesce(c.period, x.period)
+        FROM spend_counters c FULL JOIN expected x ON x.user_id = c.user_id AND x.period = c.period
+        WHERE coalesce(c.spent_santim, 0) <> coalesce(x.santim, 0)
         """,
     ),
     # refunds may legitimately pass the ETB 1,000 cap (plan K1); worth a look, not an alert
@@ -593,6 +635,48 @@ async def _bid_chain(conn: AsyncConnection) -> list[str]:
     return sorted(bad)
 
 
+_END_OF_TIME: Final = datetime.max.replace(tzinfo=UTC)
+
+
+def _deadline_now(
+    last_deadline: datetime, last_accepted: datetime, resumes: Sequence[Resume], *, last_seq: int
+) -> datetime:
+    """B12c (B12 concurrency review L6): the deadline a drop with bids holds now (`drops.deadline_at`): the
+    one its next bid would have to beat, `_deadline_in_force` for bid `last_seq + 1` at the end of time.
+    Three writers set `deadline_at`: the start, a bid (its `deadline_after`) and a resume (its `deadlineAt`);
+    a pause, a close and a cancel leave it. After the first bid, so, it is the last bid's `deadline_after`,
+    or the deadline of a resume after that bid (by its `lastSeq` = `last_seq` and its time, or, on rows from
+    before B21f, by time alone). Neither shortens the clock, so the larger is the last one's. On rows from
+    before B21f a resume in the last bid's own millisecond may have preceded it, and adds nothing: that bid's
+    `deadline_after` is at least its deadline."""
+    return _deadline_in_force(last_deadline, last_accepted, _END_OF_TIME, resumes, seq=last_seq + 1)
+
+
+async def _deadlines(conn: AsyncConnection) -> list[str]:
+    """B12c: drops with bids whose `deadline_at` isn't the deadline their last write set (`_deadline_now`).
+    An early close at a stale deadline passes `close_time_wrong` (`closed_at = deadline_at`, true by
+    construction); this catches the stale deadline. Drops without bids are skipped: their deadline follows
+    from the start, and test harnesses (chaos, load) move a quiet drop's. A drop whose bid `last_seq` is
+    missing is flagged (`drop_head_mismatch` too). Run it in `snapshot()`, as `check_all`: the drops and
+    their resumes are two reads."""
+    rows = await conn.execute(
+        text(
+            "SELECT d.id, d.last_seq, d.deadline_at, b.accepted_at, b.deadline_after FROM drops d "
+            "LEFT JOIN bids b ON b.drop_id = d.id AND b.seq = d.last_seq WHERE d.last_seq > 0"
+        )
+    )
+    resumes = _pair_resumes(await conn.execute(_PAUSES_SQL))
+    bad: list[str] = []
+    for drop_id, last_seq, deadline_at, accepted_at, deadline_after in rows:
+        did = str(drop_id)
+        unreadable = deadline_at is None or accepted_at is None or deadline_after is None
+        if unreadable or deadline_at != _deadline_now(
+            deadline_after, accepted_at, resumes.get(did, ()), last_seq=int(last_seq)
+        ):
+            bad.append(did)
+    return sorted(bad)
+
+
 async def _genesis(conn: AsyncConnection) -> list[str]:
     """B11: drops whose `genesis_hash` isn't `h0` of their frozen terms (start, ladder, phases): the public
     verifier, which recomputes it from `GET /drops/{dropId}`, would fail on every row."""
@@ -660,6 +744,7 @@ async def check_all(conn: AsyncConnection) -> list[Violation]:
             out.append(v)
     for kind, ids in (
         ("bid_hash_chain", await _bid_chain(conn)),
+        ("deadline_not_last_bid", await _deadlines(conn)),
         ("audit_hash_chain", [str(i) for i in await verify_chain(conn)]),
         ("genesis_mismatch", await _genesis(conn)),
         ("daily_root_mismatch", await _daily_roots(conn)),

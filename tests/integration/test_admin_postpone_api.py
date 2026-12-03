@@ -520,9 +520,9 @@ async def test_engine_after_postpone(rig: ApiRig) -> None:
 async def test_a_moved_drop_starts_without_the_funding_gate(rig: ApiRig, clean_db: DbUrls) -> None:
     """Ledger-money review MINOR 2: a moved drop under `minRegistrations` (2; one player here) reaches its new
     start and the engine starts it: no gate, no `ENTRY_FEE_REFUND`, the registration still ACTIVE, the
-    invariants clean (`moved_drop_gated` among them; B25a: no drop is gated now). Its starts are set back in
-    SQL as the migrator (0023's
-    first-start guard off for that statement) so the start is due now; the CHECK holds (first < start). B26c:
+    invariants clean (`moved_drop_postponed` among them, B12c's name; B25a: no drop is gated now). Its starts
+    are set back in SQL as the migrator (0023's first-start guard off for that statement) so the start is due
+    now; the CHECK holds (first < start). B26c:
     admin create stores no minimum (0), so the same statement gives it the old 2."""
     drop, start, (player,) = await _scheduled(rig, 1)
     await rig.two_admin_postpone(drop, start + DAY)
