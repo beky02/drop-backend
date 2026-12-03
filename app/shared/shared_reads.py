@@ -21,11 +21,14 @@ key). Fresh for N seconds from the first request's start; a replay carries `Age`
 isn't kept. A body that still shows a mask, a photo URL or a phone number is never kept (`personal`: fail
 closed should a route forget plan D4). No clock is read but the one passed in (monotonic seconds by default).
 
-Single-flight (B31 reviews): concurrent misses of one key wait for the first request, at most `lead_bound_s`;
-a storable answer is kept and they are released before it goes on to the first request's own client. A read
-older than `lead_bound_s` no longer holds new requests (the next one leads, and its answer releases the stuck
-one's waiters). When the first ends without a storable answer, raises or is cancelled, they each run on their
-own. A key whose last 200 couldn't be kept goes straight to the route for N seconds, as without the cache.
+Single-flight (B31 reviews and the re-read): concurrent misses of one key wait for the first request, at most
+`min(lead_bound_s, N)` from its start; a storable answer is kept, the read taken off the flights and its
+waiters released before the answer goes on to the first request's own client. A read older than that bound no
+longer holds anyone: the next request leads. Waiters whose wait ran out re-gather once (the first takes over,
+the others wait on it); after that, or when a read ends with nothing to share, each reads for itself. A waiter
+never replays an answer past its N, and a late read never replaces a newer entry. A key whose last 200
+couldn't be kept goes straight to the route for N seconds, as without the cache; these marks have a budget of
+their own (an eighth of `max_bytes`). The key's query is the one the route reads (`normal_query`).
 """
 
 from __future__ import annotations
@@ -38,7 +41,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from typing import Final
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlencode
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -76,7 +79,7 @@ _OVERHEAD: Final = 768
 # A storable body that still shows personal data is never kept (fail closed if a route forgets plan D4's
 # `no-store`): a non-null mask or photo URL as Starlette's compact JSON writes it.
 _PERSONAL: Final = (b'Mask":"', b'PhotoUrl":"', b'msisdn":"', b'phone":"')
-_UNSHARED_MAX: Final = 1024  # keys remembered as "answers here aren't shared" (see `_unshared`)
+QUERY_MAX: Final = 512  # bytes of a normalised query: the routes' own parameters are far shorter (200 + 60)
 DEFAULT_LEAD_BOUND_S: Final = 5.0  # a pool wait (2 s), a connect (2 s) and a second for the reads
 
 
@@ -120,15 +123,29 @@ class _Flight:
     started: float
 
 
-Key = tuple[str, bytes]  # the route path and the raw query string
+Key = tuple[str, bytes]  # the route path and the normalised query (`normal_query`)
 Wait = Callable[[Awaitable[_Entry | None], float], Awaitable[_Entry | None]]
+
+
+def normal_query(query: bytes, params: frozenset[str]) -> bytes | None:
+    """The query as the route reads it, or None when it isn't a key here: the names and values decoded as
+    Starlette decodes them, the last value of each name (what FastAPI takes), sorted. `?q=a`, `?%71=a`,
+    `?q=x&q=a` and `?&&q=a` are one key. A name the route doesn't read, or a result over `QUERY_MAX` bytes,
+    isn't a key (security review NIT 3, the re-read's NIT)."""
+    if not query:
+        return b""
+    pairs = dict(parse_qsl(query.decode("latin-1"), keep_blank_values=True))
+    if not pairs.keys() <= params:
+        return None
+    normal = urlencode(sorted(pairs.items())).encode("ascii")
+    return normal if len(normal) <= QUERY_MAX else None
 
 
 class SharedReadCache:
     """This process's cache of the shared reads' anonymous 200s (module docstring). `route_path` is the path
     the router matches (`api._route_path`: `root_path` taken off). `lead_bound_s`: the longest a request
-    waits for another's read of its key (`wait`, `asyncio.wait_for` by default), and the age past which a read
-    still running no longer holds new requests (the next one reads for itself and leads)."""
+    waits for another's read of its key (`wait`, `asyncio.wait_for` by default), never more than the read's N,
+    and the age past which a read still running no longer holds new requests."""
 
     def __init__(
         self,
@@ -145,6 +162,7 @@ class SharedReadCache:
         self.app = app
         self.max_bytes = max_bytes
         self.entry_max = max_bytes // 8
+        self.marks_max = max_bytes // 8  # the unshared marks' own budget, beside the entries'
         self.lead_bound_s = lead_bound_s
         self._route_path = route_path
         self._now = now
@@ -153,10 +171,15 @@ class SharedReadCache:
         self._bytes = 0
         self._in_flight: dict[Key, _Flight] = {}
         self._unshared: OrderedDict[Key, float] = OrderedDict()  # key → until (monotonic s)
+        self._marks_bytes = 0
 
     @property
     def bytes_held(self) -> int:
         return self._bytes
+
+    @property
+    def marks_bytes(self) -> int:
+        return self._marks_bytes
 
     @property
     def in_flight(self) -> int:
@@ -172,20 +195,39 @@ class SharedReadCache:
             return
         key, read = found
         entry = self._fresh(key)
-        if entry is None:
-            if self._is_unshared(key):  # its answers aren't shared lately: no one waits on anyone
-                await self.app(scope, receive, send)
+        if entry is not None:
+            await self._replay(entry, send)
+        elif self._is_unshared(key):  # its answers aren't shared lately: no one waits on anyone
+            await self.app(scope, receive, send)
+        else:
+            await self._join(key, read.max_age_s, scope, receive, send)
+
+    async def _join(self, key: Key, max_age_s: int, scope: Scope, receive: Receive, send: Send) -> None:
+        """Waits for the read of this key already running, or leads one. A wait lasts at most `bound` from
+        that read's start (never more than N, so no replay is older than N: the re-read's MINOR 3). A read
+        older than `bound` no longer holds anyone: the next request leads. Waiters whose wait ran out
+        re-gather once: the first takes over and leads, the others wait on it, so a stuck read costs one read
+        more, not one per waiter (the re-read's MINOR 1). After that, or when a read ends with nothing to
+        share, each reads for itself."""
+        bound = min(self.lead_bound_s, max_age_s)
+        flight = self._in_flight.get(key)
+        if flight is None or self._now() - flight.started >= bound:
+            await self._lead(key, max_age_s, scope, receive, send)
+            return
+        for second in (False, True):
+            finished, entry = await self._wait_for(flight, flight.started + bound - self._now())
+            entry = self._usable(entry) or self._fresh(key)
+            if entry is not None:
+                await self._replay(entry, send)
                 return
-            flight = self._in_flight.get(key)
-            waited = 0.0 if flight is None else self._now() - flight.started
-            if flight is None or waited >= self.lead_bound_s:  # none, or one stuck: this request leads
-                await self._lead(key, read.max_age_s, scope, receive, send, stuck=flight)
+            if finished or second:
+                break
+            current = self._in_flight.get(key)
+            if current is None or current is flight:  # the first whose wait ran out: it takes over
+                await self._lead(key, max_age_s, scope, receive, send)
                 return
-            entry = await self._wait_for(flight, self.lead_bound_s - waited) or self._fresh(key)
-            if entry is None:  # nothing storable came of it in time: this request reads for itself
-                await self._fetch(key, read.max_age_s, scope, receive, send)
-                return
-        await self._replay(entry, send)
+            flight = current  # another took over: wait on that one, once
+        await self._fetch(key, max_age_s, scope, receive, send)
 
     def _shared(self, scope: Scope) -> tuple[Key, SharedRead] | None:
         if scope["type"] != "http" or scope.get("method") != "GET":
@@ -194,10 +236,12 @@ class SharedReadCache:
         read = shared_read(route)
         if read is None or has_authorization(scope):
             return None
-        query = bytes(scope.get("query_string", b""))
-        if query and not {name for name, _ in parse_qsl(query.decode("latin-1"), True)} <= read.params:
-            return None  # a parameter the route doesn't read: not a key here (security review NIT 3)
-        return (route, query), read
+        query = normal_query(bytes(scope.get("query_string", b"")), read.params)
+        return None if query is None else ((route, query), read)
+
+    def _usable(self, entry: _Entry | None) -> _Entry | None:
+        """An entry a waiter was handed, if it is still within its N."""
+        return entry if entry is not None and self._now() < entry.expires_at else None
 
     def _fresh(self, key: Key) -> _Entry | None:
         entry = self._entries.get(key)
@@ -214,7 +258,7 @@ class SharedReadCache:
         if until is None:
             return False
         if self._now() >= until:
-            del self._unshared[key]
+            self._unmark(key)
             return False
         return True
 
@@ -222,33 +266,40 @@ class SharedReadCache:
         """A 200 that couldn't be kept (its own `Cache-Control`, too large, personal): for N seconds this
         key's requests go straight to the route, as without the cache, instead of each waiting for another's
         read first (concurrency review MINOR 1). Errors don't mark: a 409 before a drop ends turns into the
-        200s of the close's burst."""
-        self._unshared.pop(key, None)
+        200s of the close's burst. The marks have a budget of their own (`marks_max`), oldest out first."""
+        self._unmark(key)
         self._unshared[key] = self._now() + max_age_s
-        while len(self._unshared) > _UNSHARED_MAX:
-            self._unshared.popitem(last=False)
+        self._marks_bytes += _mark_size(key)
+        while self._marks_bytes > self.marks_max:
+            self._unmark(next(iter(self._unshared)))
 
-    async def _wait_for(self, flight: _Flight, within_s: float) -> _Entry | None:
-        try:  # shielded: a waiter's own cancel or timeout never cancels the leader's future
-            return await self._wait(asyncio.shield(flight.done), within_s)
-        except TimeoutError:
-            return None
+    def _unmark(self, key: Key) -> None:
+        if self._unshared.pop(key, None) is not None:
+            self._marks_bytes -= _mark_size(key)
 
-    async def _lead(
-        self, key: Key, max_age_s: int, scope: Scope, receive: Receive, send: Send, *, stuck: _Flight | None
-    ) -> None:
-        done: asyncio.Future[_Entry | None] = asyncio.get_running_loop().create_future()
-        flight = _Flight(done, self._now())
-        self._in_flight[key] = flight
-        entry: _Entry | None = None
+    async def _wait_for(self, flight: _Flight, within_s: float) -> tuple[bool, _Entry | None]:
+        """(whether the read ended, what it kept). Shielded: a waiter's own cancel or timeout never cancels
+        the leader's future."""
         try:
-            entry = await self._fetch(key, max_age_s, scope, receive, send, done=done)
+            return True, await self._wait(asyncio.shield(flight.done), max(within_s, 0.0))
+        except TimeoutError:
+            return False, None
+
+    async def _lead(self, key: Key, max_age_s: int, scope: Scope, receive: Receive, send: Send) -> None:
+        flight = _Flight(asyncio.get_running_loop().create_future(), self._now())
+        self._in_flight[key] = flight  # a stuck one it replaces finishes on its own; its waiters moved on
+        try:
+            await self._fetch(key, max_age_s, scope, receive, send, flight=flight)
         finally:  # also when the route raises or this request is cancelled: the waiters go on
-            if self._in_flight.get(key) is flight:
-                del self._in_flight[key]
-            for future in (done, None if stuck is None else stuck.done):
-                if future is not None and not future.done():
-                    future.set_result(entry)
+            self._land(key, flight, None)
+
+    def _land(self, key: Key, flight: _Flight, entry: _Entry | None) -> None:
+        """The read is over for its waiters: off the flights at once (a later request reads the entry, or
+        leads), and its waiters released."""
+        if self._in_flight.get(key) is flight:
+            del self._in_flight[key]
+        if not flight.done.done():
+            flight.done.set_result(entry)
 
     async def _fetch(
         self,
@@ -258,18 +309,17 @@ class SharedReadCache:
         receive: Receive,
         send: Send,
         *,
-        done: asyncio.Future[_Entry | None] | None = None,
-    ) -> _Entry | None:
+        flight: _Flight | None = None,
+    ) -> None:
         """Runs the route. A 200 without a `Cache-Control` of its own is held back until it is whole, stored
-        if it is small enough and shows nothing personal, and the waiters released (`done`) before it goes on
-        to this request's own client: they never wait on that client's connection (security review MINOR 1,
+        if it is small enough and shows nothing personal, and the waiters released (`flight`) before it goes
+        on to this request's own client: they never wait on that client's connection (security review MINOR 1,
         concurrency MINOR 2). Anything else passes straight on."""
         started = self._now()
         held: list[Message] = []
         chunks: list[bytes] = []
         size = _OVERHEAD + len(key[0]) + len(key[1])
         holding = False
-        stored: _Entry | None = None
 
         async def flush() -> None:
             nonlocal holding
@@ -279,7 +329,7 @@ class SharedReadCache:
             held.clear()
 
         async def capture(message: Message) -> None:
-            nonlocal size, holding, stored
+            nonlocal size, holding
             if message["type"] == "http.response.start" and message["status"] == 200:
                 headers = list(message.get("headers", ()))  # copied first: CORS adds to this list on its way
                 if sets_cache_control(headers):  # its own Cache-Control (plan D4): not shared, passed on
@@ -304,10 +354,10 @@ class SharedReadCache:
                 if personal(whole):
                     self._mark_unshared(key, max_age_s)
                 else:
-                    stored = _Entry(tuple(held[0]["headers"]), whole, started, started + max_age_s, size)
-                    self._store(key, stored)
-                    if done is not None and not done.done():
-                        done.set_result(stored)
+                    entry = _Entry(tuple(held[0]["headers"]), whole, started, started + max_age_s, size)
+                    self._store(key, entry)
+                    if flight is not None:
+                        self._land(key, flight, entry)
                 await flush()
                 return
             await send(message)
@@ -315,9 +365,13 @@ class SharedReadCache:
         await self.app(scope, receive, capture)
         if holding:  # the route stopped before its body was whole: what it sent goes on, nothing is kept
             await flush()
-        return stored
 
     def _store(self, key: Key, entry: _Entry) -> None:
+        """Keeps `entry` unless it is already past its N (a read that ran long) or the entry held is as new or
+        newer (a stuck read finishing after the one that took over: the re-read's MINOR 2)."""
+        held = self._entries.get(key)
+        if self._now() >= entry.expires_at or (held is not None and held.stored_at >= entry.stored_at):
+            return
         self._drop(key)
         self._entries[key] = entry
         self._bytes += entry.size
@@ -340,3 +394,7 @@ class SharedReadCache:
             }
         )
         await send({"type": "http.response.body", "body": entry.body})
+
+
+def _mark_size(key: Key) -> int:
+    return _OVERHEAD // 4 + len(key[0]) + len(key[1])
