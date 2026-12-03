@@ -52,8 +52,12 @@ the free database "might restart" at any time). The fix doesn't depend on which.
 - **The cancelled read's cleanup is bounded too** (review MAJOR 1). The gateway's engine sets asyncpg's
   `command_timeout` to 5 s, the server's `statement_timeout`. Without it, any of these could wait forever on a
   dead connection and keep the read's permit: the ROLLBACK on close, the pre-ping's rollback, the wait for a
-  cancel to be acknowledged, and `close()` itself (asyncpg's `_get_timeout_impl` falls back to
-  `command_timeout`). SQLAlchemy then throws the connection out of the pool, so the next read gets a fresh one.
+  cancel to be acknowledged, and `close()` itself. In asyncpg 0.32 a statement's timeout falls back to
+  `command_timeout` (`_get_timeout_impl`), the cancel wait takes the statement's timeout
+  (`_wait_for_cancellation(timeout)`), `close()` runs under one `compat.timeout`, and the CancelRequest is
+  bounded by `command_timeout`. asyncpg 0.31 waits on the cancel and in `close()` with no bound, so
+  `pyproject.toml` now requires `asyncpg>=0.32` (the lock already had 0.32.0; only its specifier line moved).
+  SQLAlchemy then throws the connection out of the pool, so the next read gets a fresh one.
   The task stays in `_abandoned` until its cleanup ends; shutdown waits up to 3 s for those before disposing the
   pool (`DbLiveSource.aclose`).
 - **The gateway's engine** takes `DB_POOL_TIMEOUT_S` and `DB_CONNECT_TIMEOUT_S` (2 s, as the API) instead of
@@ -61,7 +65,10 @@ the free database "might restart" at any time). The fix doesn't depend on which.
 - **The self-probe** (`app/modules/live/health.py`, new): `SocketPathProbe.check` runs the steps a socket takes:
   - the feed is up;
   - a `PING` on the ticket store's pool (`TicketStore.ping`, never a ticket key);
-  - a read on a session permit (the connects' checks and the recheck; review MAJOR 1, security MINOR 1);
+  - the session path (the connects' checks and the recheck; review MAJOR 1, security MINOR 1), by evidence: it
+    fails when both session permits are taken and none came back for twice the read bound
+    (`DbLiveSource.sessions_wedged`). It takes no permit itself, so the recheck keeps its own (the re-read's
+    MINOR);
   - a read through the snapshot path (a snapshot permit, the pool, a REPEATABLE READ READ ONLY transaction,
     `SELECT 1`).
 
@@ -110,7 +117,10 @@ the free database "might restart" at any time). The fix doesn't depend on which.
 | 13 | Docs | ADR-014, module README, `infra/README.md`, nginx README, runbook, `.env.example` (§2) |
 
 ### Runs (the owner's rule: no `make gate`, `make perf` or `make verify` for now)
-- **Final, on `e320910`** (after the review fixes):
+- **After the re-read's fixes, on `05bf43f`:** `make check` **4,706 passed, 1 skipped**; the same 13
+  slow files by file **128 passed**, exit 0; mypy strict on every changed file clean; `test_gateway_stuck.py` 3
+  more runs (the second `sub` 0.1 ms after the first; closes at 1.0 s).
+- **On `e320910`** (after the first review's fixes):
   - `make check`: **4,705 passed, 1 skipped** (126 s); ruff, format and import-linter green.
   - mypy strict on every file the branch changed: clean (`make check` checks only uncommitted files).
   - The slow tests by file, covering every file that uses the gateway rig, the TCP proxy or `db.connect_args`:
@@ -129,7 +139,7 @@ the free database "might restart" at any time). The fix doesn't depend on which.
   1013, once.
 - **Owed** (BACKLOG §3): `make gate` on the final commit; `make perf AB=main` (the gateway and `app/modules/live`
   are perf paths: `test_gateway_fanout_load.py`'s connect and snapshot, where each read now runs as its own task and
-  the probe takes a session permit and, outside a storm, a snapshot permit every 5 s); `make load SCENARIO=k`
+  the probe takes a snapshot permit every 5 s outside a storm); `make load SCENARIO=k`
   (concurrency MINOR 3: the connect storm with the new bounds); the new timing entries' `seen_ms` under a loaded
   `make verify` (measured here on this Mac at load 5–11).
 
@@ -182,7 +192,33 @@ replaced socket's close code and time, and the pong gaps). Then it recommends.
 
 ## 6. Reviews
 Both read-only on `25d512e` (the machine was running slow tests; neither ran tests). The fixes are in `ecc97a1`
-and `e320910`; neither reviewer has re-read them. **No BLOCKER or MAJOR open.**
+and `e320910`. /pm had concurrency-clock re-read those two (below); the re-read's own fixes are in `05bf43f`.
+**No BLOCKER or MAJOR open.**
+
+- **concurrency-clock's re-read** of `ecc97a1` and `e320910` (3 Dec 2026, read-only `git show`, no tests):
+  **MAJOR 1 closed on the locked asyncpg 0.32.0; no BLOCKER or MAJOR.** Fixed in `05bf43f`:
+  - **MINOR (MAJOR 1's floor):** `pyproject.toml` allowed `asyncpg>=0.30`. In 0.31, `query()` waits on
+    `cancel_waiter` with no timeout, and so does `close()`, so a re-lock would bring the hang back. Now
+    `asyncpg>=0.32` (uv.lock's specifier line only; it still resolves 0.32.0). §2's claim that
+    `_get_timeout_impl` covers the cancel wait is corrected.
+  - **MINOR (new):** the probe's session-permit read took one of the 2 shared permits, which broke "the recheck
+    always has the other". With dead idle connections it held one for about 7 s per attempt, retrying every
+    second. Now the probe takes no session permit: it checks the session path by evidence
+    (`DbLiveSource.sessions_wedged`: both permits taken and none back for twice the read bound), and
+    `test_the_probe_checks_the_session_path_without_a_permit` shows it never queues for one.
+  - **NIT a** (the probe's bound allowed one read, but it made two): resolved, since the probe now makes one
+    read.
+  - **NIT c** (dead connections fail with asyncpg's own `TimeoutError` and logged only `live_snapshot_failed`):
+    `live_read_timeout` now counts those too (`kind="statement"`;
+    `test_a_statement_timeout_inside_a_read_is_logged_as_a_read_timeout`).
+  - **NIT d** (`seen_ms=50` came from no source): test 1 now prints the gap between its two subs, 0.1 ms over
+    3 runs, and its entry says so.
+  - **NIT b declined:** setting the client's `command_timeout` 1 s above `statement_timeout`. The two timeouts
+    racing is harmless: either ends the statement, and the client's costs one reconnect. One more second per
+    dead connection, though, would make a whole staging pool (10 × 9 s) keep the probe failing past Render's
+    60 s restart threshold.
+  - **Checked fine:** permit and lock order, task leaks, a pooled connection's state after a timeout, `/livez`
+    flapping, `e320910`'s entries.
 
 - **concurrency-clock: 1 MAJOR, 5 MINOR, 3 NIT.**
   - **MAJOR 1:** a cancelled read's cleanup could still hang forever (the ROLLBACK on close, or the pre-ping's
@@ -300,12 +336,13 @@ BACKLOG: +10 rows (§1 1, §2 1, §3 5, §4 3), 3 removed (one of them moved), 2
   ```
 - **BACKLOG §3, after line 1460** (the end of B25a's perf row), four rows:
   - "- [ ] **B30** (merged `<sha>`): `make gate` owed at the owner's word (27 Nov 2026). Ran instead: B30's §1 row
-    (`make check`, the gateway's slow files by file). DRY=1 not run. Command: `make gate DIFF=<sha>^1..<sha>`, or
+    (`make check`, the gateway's slow files by file). B30 changes `pyproject.toml` (the asyncpg floor), so the gate
+    selects every slow test. DRY=1 not run. Command: `make gate DIFF=<sha>^1..<sha>`, or
     extend the quiet slot to `make gate DIFF=c6e974d..<sha>`. AC power, `make dev` stopped, alone — B30 report §3 —
     before the demo"
   - "- [ ] **B30** (merged `<sha>`): `make perf AB=main` **required, owed**. Perf paths: `app/entrypoints/gateway.py`
     and `app/modules/live` (`source.py`'s `bounded()` runs each read as its own task; `health.py`'s probe takes a
-    session permit and, outside a storm, a snapshot permit every 5 s). Perf tests: `test_gateway_fanout_load.py`'s
+    snapshot permit every 5 s outside a storm). Perf tests: `test_gateway_fanout_load.py`'s
     connect and snapshot. Expected: a small cost per read, none on fan-out. **Reusing the A/B:** the quiet slot's
     `make perf AB=788b43c` on main after `<sha>` reaches these tests too; a neutral result closes this row, otherwise
     `make perf AB=<sha>^1`. AC power, `make dev` stopped, alone, after the gate — B30 report §3 — before the demo"
@@ -348,7 +385,11 @@ BACKLOG: +10 rows (§1 1, §2 1, §3 5, §4 3), 3 removed (one of them moved), 2
     runbook's Blueprint sync between drops). `e320910`: the new guards' timing entries, B13a. Runs: `make check`
     4,701 passed, 1 skipped on `5666ecc`; the gateway's slow files by file, 120 passed on `5666ecc`; final on
     `e320910`: `make check` 4,705 passed, 1 skipped, the slow files by file (13) 128 passed, mypy strict on every
-    changed file clean; `test_gateway_stuck.py` 16 runs in a row. Merged `<sha>`; `make gate` and `make perf AB=main`
+    changed file clean; `test_gateway_stuck.py` 16 runs in a row. Re-read by concurrency-clock on 3 Dec 2026
+    (`ecc97a1`, `e320910`, read-only): MAJOR 1 closed on asyncpg 0.32; its MINORs fixed in `05bf43f` (the
+    `asyncpg>=0.32` floor; the probe checks the session path by evidence, not with a permit), NITs a, c, d fixed,
+    NIT b declined (a client timeout 1 s above the server's would push a full staging pool's drain past Render's
+    restart); on `05bf43f`: `make check` 4,706 passed, 1 skipped, the slow files by file (13) 128 passed. Merged `<sha>`; `make gate` and `make perf AB=main`
     owed (§3). No BLOCKER or MAJOR open. Left: concurrency MINOR 2, partly fixed (about 8 s per dead idle
     connection; draining the pool at the first dead one: §4 B30a); MINOR 4's residual (dead idle connections close
     one by one, 5 s each, at shutdown, so a stuck gateway's restart may meet Render's 30 s SIGKILL; harmless,
