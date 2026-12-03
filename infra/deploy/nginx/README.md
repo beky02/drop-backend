@@ -97,5 +97,6 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
     limit counts people's 302s too (they read no database): keep it generous for carrier NAT.
 
 Health checks: nginx OSS checks upstreams passively only. A production LB should check `/healthz` on the API
-processes and `/readyz` on the gateways (503 while a gateway's Redis feed is down or it is nearly full) on its
-private side; neither path is served to the internet.
+processes and `/readyz` on the gateways (503 while a gateway's Redis feed is down, it is nearly full, or its
+self-probe fails: B30) on its private side, and whatever restarts gateways should check `/livez` (503 only when
+one has been stuck for `GATEWAY_STUCK_AFTER_S`); none of these paths is served to the internet.

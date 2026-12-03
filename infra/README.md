@@ -110,9 +110,11 @@ serve `/v1/admin/*` and `/healthz` only and sit behind the admin ingress. Stagin
   deflate: it would compress every message once per socket (more CPU than the fan-out). 4096 bytes: the
   protocol's limit.
 - **Routing.** The load balancer sends `/v1/live` (WebSocket upgrade) to the gateways and everything else to the
-  API. Its idle timeout must be longer than uvicorn's 20 s WebSocket ping. Health: `/healthz` (liveness) and
-  `/readyz` (503 while the gateway's Redis feed is down or it holds 95 % of `GATEWAY_MAX_SOCKETS`: send new
-  sockets to another gateway). Cap sockets per client IP at the edge (generously: carrier NAT puts many users
+  API. Its idle timeout must be longer than uvicorn's 20 s WebSocket ping. Health (B30): `/healthz` (the process
+  answers), `/readyz` for routing (503 while the gateway's Redis feed is down, it holds 95 % of
+  `GATEWAY_MAX_SOCKETS`, or its self-probe of a socket's steps fails: send new sockets to another gateway), and
+  `/livez` for restarts (503 only once no probe has passed for `GATEWAY_STUCK_AFTER_S`, 30 s: a supervisor
+  replaces a stuck gateway, never one riding out a short Redis or Postgres blip). Cap sockets per client IP at the edge (generously: carrier NAT puts many users
   behind one IP); every socket needs a signed-in ticket (B21a), and the gateway caps per user and per process.
   Deploy the API before the gateways (B21a: an old API still mints spectator tickets, which a new gateway refuses). `LIVE_WS_URL` (in
   the API's environment) is the public `wss://` URL of `/v1/live`; staging and production refuse anything else.
@@ -121,12 +123,15 @@ serve `/v1/admin/*` and `/healthz` only and sit behind the admin ingress. Stagin
   to run on a replica (`pg_is_in_recovery()`) or as a role with any write privilege on the app tables. Every
   connection is `default_transaction_read_only`, `statement_timeout` 5 s, `idle_in_transaction_session_timeout`
   10 s. The pool is `GATEWAY_READ_CONCURRENCY` + 3 (+ 3 overflow) connections per process (2 of them for
-  session checks). Production refuses the dev default. The role still reads every column (MSISDNs included):
+  session checks), waits `DB_POOL_TIMEOUT_S` for a connection and `DB_CONNECT_TIMEOUT_S` for a new one, and
+  every read gives up after `GATEWAY_READ_TIMEOUT_S` (B30: the server's `statement_timeout` can't end a wait on
+  a connection the server never answers). Production refuses the dev default. The role still reads every column (MSISDNs included):
   a column-restricted gateway role is B12b.
 - **Redis.** One pub/sub connection per gateway process (plus at most 64 for tickets). Check
   `client-output-buffer-limit pubsub` (default 32 MB hard, 8 MB over 60 s): a gateway that falls that far behind
   is cut by Redis; it then resyncs every socket, or closes them with 1013 if Redis stays away longer than
-  `GATEWAY_FEED_GRACE_MS`. Watch `live_feed_down` / `live_feed_lost` / `live_slow_client_closed` in the logs, and
+  `GATEWAY_FEED_GRACE_MS`. Watch `live_feed_down` / `live_feed_lost` / `live_slow_client_closed` /
+  `live_read_timeout` / `live_probe_failed` / `live_stuck` / `live_loop_stalled` in the logs, and
   alert on `live_session_check_failed` (a failed recheck closes nobody, so ended sessions stay connected until
   one succeeds).
 - **Sizing.** Measured on the development laptop: one process holds 5,000 sockets at 50 bids/s with commit →
