@@ -28,35 +28,35 @@ def test_no_resume_after_the_last_bid_keeps_its_deadline() -> None:
 
 def test_a_resume_placed_after_the_last_bid_sets_the_deadline() -> None:
     """B21f's rows: `lastSeq` = the drop's `last_seq`, at or after the bid (its own millisecond included)."""
-    assert _deadline_now(LAST, T, [Resume(T + 60 * S, T + 900 * S, 6)], last_seq=6) == T + 900 * S
-    assert _deadline_now(LAST, T, [Resume(T, T + 900 * S, 6)], last_seq=6) == T + 900 * S
+    assert _deadline_now(LAST, T, [Resume(T + 60 * S, T + 900 * S, 6, 0)], last_seq=6) == T + 900 * S
+    assert _deadline_now(LAST, T, [Resume(T, T + 900 * S, 6, 0)], last_seq=6) == T + 900 * S
 
 
 def test_a_resume_before_the_last_bid_adds_nothing() -> None:
     """Placed before it (`lastSeq` 5), even at a later time than the bid: it was the last bid's to beat."""
-    assert _deadline_now(LAST, T, [Resume(T - 60 * S, T + 200 * S, 5)], last_seq=6) == LAST
-    assert _deadline_now(LAST, T, [Resume(T + 60 * S, T + 900 * S, 5)], last_seq=6) == LAST
+    assert _deadline_now(LAST, T, [Resume(T - 60 * S, T + 200 * S, 5, 0)], last_seq=6) == LAST
+    assert _deadline_now(LAST, T, [Resume(T + 60 * S, T + 900 * S, 5, 0)], last_seq=6) == LAST
 
 
 def test_a_resume_whose_time_disagrees_with_its_place_adds_nothing() -> None:
     """B21i: `lastSeq` = 6 but before bid 6's time: it extends nothing: a real one is flagged."""
-    assert _deadline_now(LAST, T, [Resume(T - S, T + 900 * S, 6)], last_seq=6) == LAST
+    assert _deadline_now(LAST, T, [Resume(T - S, T + 900 * S, 6, 0)], last_seq=6) == LAST
 
 
 def test_rows_from_before_b21f_are_placed_by_time() -> None:
-    assert _deadline_now(LAST, T, [Resume(T + 60 * S, T + 900 * S, None)], last_seq=6) == T + 900 * S
-    assert _deadline_now(LAST, T, [Resume(T - S, T + 900 * S, None)], last_seq=6) == LAST
+    assert _deadline_now(LAST, T, [Resume(T + 60 * S, T + 900 * S, None, 0)], last_seq=6) == T + 900 * S
+    assert _deadline_now(LAST, T, [Resume(T - S, T + 900 * S, None, 0)], last_seq=6) == LAST
 
 
 def test_a_resume_in_the_last_bids_millisecond_before_it_adds_nothing() -> None:
     """Before B21f, by time alone: a resume in the bid's own millisecond may have preceded it. Then its
     deadline is at most the bid's `deadline_after` (a bid never shortens the clock), so the larger is the
     bid's."""
-    assert _deadline_now(LAST, T, [Resume(T, T + 200 * S, None)], last_seq=6) == LAST
+    assert _deadline_now(LAST, T, [Resume(T, T + 200 * S, None, 0)], last_seq=6) == LAST
 
 
 def test_several_resumes_after_the_last_bid_the_last_one_counts() -> None:
-    resumes = [Resume(T + 60 * S, T + 600 * S, 6), Resume(T + 400 * S, T + 1200 * S, 6)]
+    resumes = [Resume(T + 60 * S, T + 600 * S, 6, 0), Resume(T + 400 * S, T + 1200 * S, 6, 0)]
     assert _deadline_now(LAST, T, resumes, last_seq=6) == T + 1200 * S
 
 
