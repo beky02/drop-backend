@@ -13,9 +13,10 @@
   guardrails, the audit log and the idempotency keys apply as for any admin, then publishes it. Default terms
   (`GET /config` `defaultDrop`: ETB 10 entry, the ETB 2–40 ladder, the five phases); `--start-in` minutes
   from now (at least 20: the server wants 15, B25a). Registration opens at once. The drop starts at its time
-  however many joined (no funding gate since B25a; `--min-registrations` is stored, as admin create still
-  asks for it until B25c, and decides nothing). The admin token comes from `TOKEN` (an OPS or ADMIN token):
-  never on the command line, never printed.
+  however many joined (no funding gate since B25a). B26c (contract 0.13.36): each phase is sent with its
+  kind, and neither `maxDurationS` nor `minRegistrations` (admin create refuses both; `--min-registrations`
+  went with them). The admin token comes from `TOKEN` (an OPS or ADMIN token): never on the command line,
+  never printed.
 - `list` shows the drops the admin API knows.
 
 Prints ids, codes, times and statuses only: no token, URL credential or personal data.
@@ -107,26 +108,24 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def drop_body(
-    product_id: uuid.UUID, *, start_in_min: int, min_registrations: int, now: datetime
-) -> dict[str, Any]:
-    """`AdminDropCreate` with the default terms (pure). Phases go without `kind` until B26c."""
+def drop_body(product_id: uuid.UUID, *, start_in_min: int, now: datetime) -> dict[str, Any]:
+    """`AdminDropCreate` with the default terms (pure): the five phases with their kinds (B26c)."""
     from app.core.clock import DEFAULT_PHASES
     from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM
+    from app.core.schedule import PHASE_KINDS
 
     if start_in_min < MIN_START_IN:
         raise StagingError(f"--start-in must be at least {MIN_START_IN} minutes (the server wants 15)")
-    if not 1 <= min_registrations <= 1000:
-        raise StagingError("--min-registrations must be 1..1000")
     return {
         "productId": str(product_id),
         "startAt": _iso(now + timedelta(minutes=start_in_min)),
         "registrationOpensAt": _iso(now),
         "ladderSantim": list(DEFAULT_LADDER_SANTIM),
         "entryFeeSantim": DEFAULT_ENTRY_FEE_SANTIM,
-        "phases": [{"fromS": p.from_s, "resetS": p.reset_s} for p in DEFAULT_PHASES],
-        "maxDurationS": 10_800,
-        "minRegistrations": min_registrations,
+        "phases": [
+            {"fromS": p.from_s, "resetS": p.reset_s, "kind": kind}
+            for p, kind in zip(DEFAULT_PHASES, PHASE_KINDS, strict=True)
+        ],
     }
 
 
@@ -197,12 +196,7 @@ def _product(args: argparse.Namespace, environ: Mapping[str, str]) -> None:
 def _drop(args: argparse.Namespace, environ: Mapping[str, str]) -> None:
     import httpx
 
-    body = drop_body(
-        uuid.UUID(args.product),
-        start_in_min=args.start_in,
-        min_registrations=args.min_registrations,
-        now=datetime.now(UTC),
-    )
+    body = drop_body(uuid.UUID(args.product), start_in_min=args.start_in, now=datetime.now(UTC))
     with httpx.Client(base_url=ADMIN_API, timeout=15) as client:
         drop = create_and_publish(client, _token(environ), body)
     _say(f"drop {drop['id']} (code {drop.get('code')}) published: starts {body['startAt']} UTC")
@@ -232,12 +226,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     drop = sub.add_parser("drop", help="create and publish a drop (admin API, TOKEN)")
     drop.add_argument("--product", required=True, help="the product id `product` printed")
     drop.add_argument("--start-in", type=int, default=20, help=f"minutes from now (at least {MIN_START_IN})")
-    drop.add_argument(
-        "--min-registrations",
-        type=int,
-        default=2,
-        help="stored only: no funding gate since B25a (until B25c)",
-    )
     sub.add_parser("list", help="the drops the admin API knows (TOKEN)")
     args = parser.parse_args(argv)
     environ = dict(os.environ)

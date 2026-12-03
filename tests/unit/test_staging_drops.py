@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from app.core.schedule import MIN_START_LEAD_MS
+from app.core.schedule import MIN_START_LEAD_MS, PHASE_KINDS, validate_phase_kinds
 from app.modules.admin.schemas import AdminDropCreateIn
 from app.modules.drops import service as drops
 from tools import staging_drops
@@ -21,30 +21,40 @@ TOKEN = "header.payload.signature"
 
 
 def test_the_drop_body_passes_the_apis_model_and_guardrails() -> None:
-    body = drop_body(PRODUCT, start_in_min=40, min_registrations=2, now=NOW)
+    body = drop_body(PRODUCT, start_in_min=40, now=NOW)
     model = AdminDropCreateIn.model_validate(body)
     spec = model.spec()
     drops._check_ladder(spec.ladder_santim, spec.entry_fee_santim)
-    drops._check_phases(spec.phases, spec.max_duration_s, "phases")
+    drops._check_phases(spec.phases, "phases")
+    assert validate_phase_kinds(spec.kinds) == ("OK", None)
     drops._check_schedule(spec.registration_opens_at, spec.start_at, NOW, "startAt")
     assert (
         body["startAt"] == "2026-12-02T09:40:00.000Z"
         and body["registrationOpensAt"] == "2026-12-02T09:00:00.000Z"
     )
-    assert all(set(phase) == {"fromS", "resetS"} for phase in body["phases"])  # no `kind` until B26c
+    # B26c (0.13.36): every phase with its kind; admin create refuses maxDurationS and minRegistrations
+    assert [phase["kind"] for phase in body["phases"]] == list(PHASE_KINDS)
+    assert "maxDurationS" not in body and "minRegistrations" not in body
+
+
+def test_no_min_registrations_flag() -> None:
+    """B26c (B25c folded): `--min-registrations` went with the field admin create refuses."""
+    with pytest.raises(SystemExit) as caught:
+        staging_drops.main(["drop", "--product", str(PRODUCT), "--min-registrations", "2"])
+    assert caught.value.code == 2  # argparse: an unknown argument
 
 
 @pytest.mark.parametrize("start_in", [0, 14, 19])
 def test_a_start_too_soon_is_refused_here(start_in: int) -> None:
     with pytest.raises(StagingError, match="at least 20"):
-        drop_body(PRODUCT, start_in_min=start_in, min_registrations=2, now=NOW)
+        drop_body(PRODUCT, start_in_min=start_in, now=NOW)
 
 
 def test_the_shortest_start_passes_the_servers_lead() -> None:
     """B25a: the server wants 15 minutes (`core.schedule.MIN_START_LEAD_MS`); the tool asks 5 more for the
     request and the publish, and its shortest start passes the guardrails."""
     assert staging_drops.MIN_START_IN * 60_000 >= MIN_START_LEAD_MS + 5 * 60_000
-    body = drop_body(PRODUCT, start_in_min=staging_drops.MIN_START_IN, min_registrations=2, now=NOW)
+    body = drop_body(PRODUCT, start_in_min=staging_drops.MIN_START_IN, now=NOW)
     spec = AdminDropCreateIn.model_validate(body).spec()
     drops._check_schedule(spec.registration_opens_at, spec.start_at, NOW, "startAt")
 

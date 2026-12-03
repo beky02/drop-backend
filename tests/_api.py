@@ -36,6 +36,7 @@ from app.core.clock import DEFAULT_PHASES
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.hashchain import iso_ms
 from app.core.money import Santim
+from app.core.schedule import PHASE_KINDS
 from app.entrypoints.api import AppResources, create_app
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
 from app.modules.flags.interface import clear_cache as clear_flag_cache
@@ -199,9 +200,10 @@ class ApiRig:
             "registrationOpensAt": iso_ms(start - opens_before_start),
             "ladderSantim": list(ladder),
             "entryFeeSantim": entry_fee_santim,
-            "phases": [{"fromS": p.from_s, "resetS": p.reset_s} for p in DEFAULT_PHASES],
-            "maxDurationS": 10_800,
-            "minRegistrations": 2,
+            "phases": [  # B26c (0.13.36): every phase with its kind, no maxDurationS / minRegistrations
+                {"fromS": p.from_s, "resetS": p.reset_s, "kind": kind}
+                for p, kind in zip(DEFAULT_PHASES, PHASE_KINDS, strict=True)
+            ],
         }
         return {**body, **overrides}
 

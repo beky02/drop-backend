@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import pytest
 from pydantic import ValidationError
@@ -196,7 +196,11 @@ def test_if_none_match(header: str | None, expected: bool) -> None:
         ({"default_drop_phases": ()}, "PHASES_LENGTH"),
         (
             {"default_drop_phases": [{"from_s": 0, "reset_s": 9, "kind": "LAST"}]},
-            "RESET_BELOW_30S",  # below B26a's 10 s minimum (the code keeps its old name until B26c)
+            "RESET_TOO_SHORT",  # below B26a's 10 s minimum (RESET_BELOW_30S before B26c)
+        ),
+        (
+            {"default_drop_phases": [{"from_s": 0, "reset_s": 3601, "kind": "FINAL"}]},
+            "RESET_TOO_LONG",  # B26c: an hour at most
         ),
         (
             {"default_drop_phases": [{"from_s": 60, "reset_s": 300, "kind": "FINAL"}]},
@@ -231,11 +235,25 @@ def test_settings_refuse_bad_values(overrides: dict[str, Any], match: str) -> No
         _settings(**overrides)
 
 
-def test_a_safety_stop_is_not_checked() -> None:
-    """G3: no hard stop in the checks: Last call from 4 h on passes (the old 3 h stop would refuse it)."""
-    late = {"from_s": 14_400, "reset_s": 10, "kind": "LAST"}
-    phases = [*(p.model_dump() for p in DEFAULT_DROP_PHASES[:4]), late]
-    assert _settings(default_drop_phases=phases).default_drop_phases[-1].from_s == 14_400
+def test_the_default_terms_take_admin_creates_caps() -> None:
+    """G3 with B26c: no hard stop, so no safety-stop rule, and admin create's caps instead: Last call from 3 h
+    passes, from 4 h is refused (`PHASE_TOO_LATE`, a phase starts within three hours)."""
+    first_four = [p.model_dump() for p in DEFAULT_DROP_PHASES[:4]]
+    at_3h = [*first_four, {"from_s": 10_800, "reset_s": 10, "kind": "LAST"}]
+    assert _settings(default_drop_phases=at_3h).default_drop_phases[-1].from_s == 10_800
+    with pytest.raises(ValidationError, match="PHASE_TOO_LATE"):
+        _settings(default_drop_phases=[*first_four, {"from_s": 14_400, "reset_s": 10, "kind": "LAST"}])
+
+
+def test_one_phase_kind() -> None:
+    """B26c (B26b concurrency-clock NIT 3): the settings' phase kinds are `core.schedule`'s, one source."""
+    from app.core import schedule
+    from app.shared import config
+
+    kind: object = config.DefaultPhase.model_fields["kind"].annotation
+    assert kind == schedule.PhaseKind and get_args(kind) == schedule.PHASE_KINDS
+    assert not hasattr(config, "_DEFAULT_KINDS")
+    assert tuple(p.kind for p in DEFAULT_DROP_PHASES) == schedule.PHASE_KINDS
 
 
 def test_default_drop_terms_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:

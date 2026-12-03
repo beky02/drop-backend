@@ -16,6 +16,7 @@ from pydantic import AfterValidator, Field, StringConstraints, field_validator, 
 
 from app.core.clock import Phase
 from app.core.reports import funding_ratio_x10000
+from app.core.schedule import PhaseKind
 from app.modules.approvals.interface import Approval
 from app.modules.drops.interface import (
     IMAGE_URL_PATTERN,
@@ -32,19 +33,24 @@ MAX_LIST_ITEMS = 50
 
 
 class PhaseIn(ApiInput):
+    """`AdminPhase` (B26c, 0.13.36): every phase names its kind; the order and the last kind are guardrails
+    (`core.schedule.validate_phase_kinds`), an unknown value is this schema's 422."""
+
     from_s: int
     reset_s: int
+    kind: PhaseKind
 
 
 class AdminDropCreateIn(ApiInput):
+    """B26c (with B25c, 0.13.36): no `maxDurationS` (no hard stop since B26a) and no `minRegistrations` (no
+    funding gate since B25a): the body is exact, so either is a 422."""
+
     product_id: ApiUuid
     start_at: ApiDateTime
     registration_opens_at: ApiDateTime
     ladder_santim: list[int] = Field(max_length=MAX_LIST_ITEMS)
     entry_fee_santim: int
     phases: list[PhaseIn] = Field(max_length=MAX_LIST_ITEMS)
-    max_duration_s: int
-    min_registrations: int = Field(ge=1, le=1_000_000)
 
     def spec(self) -> DraftSpec:
         return DraftSpec(
@@ -54,8 +60,7 @@ class AdminDropCreateIn(ApiInput):
             ladder_santim=tuple(self.ladder_santim),
             entry_fee_santim=self.entry_fee_santim,
             phases=tuple(Phase(p.from_s, p.reset_s) for p in self.phases),
-            max_duration_s=self.max_duration_s,
-            min_registrations=self.min_registrations,
+            kinds=tuple(p.kind for p in self.phases),
         )
 
 
@@ -161,7 +166,6 @@ class AdminDropRowOut(ApiModel):
     start_at: UtcMs
     postponed_from_start_at: UtcMs | None  # B25: the first start once an admin moved it; always sent
     registered_count: int
-    min_registrations: int
     bid_count: int
     fees_collected_santim: int
     product_cost_santim: int
@@ -184,7 +188,6 @@ def admin_row(
         start_at=view.start_at,
         postponed_from_start_at=view.postponed_from_start_at,
         registered_count=registered_count,
-        min_registrations=view.min_registrations,
         bid_count=view.last_seq,
         fees_collected_santim=fees_santim,
         product_cost_santim=cost,

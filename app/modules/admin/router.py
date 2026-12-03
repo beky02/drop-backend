@@ -103,7 +103,9 @@ SCHEDULING_ACTIONS = ("drop.created",)
 
 
 def _created_audit(view: DropView) -> dict[str, Any]:
-    """Ids, times and santim only (no PII; `audit.write` refuses anything the redaction would change)."""
+    """Ids, times, santim and the phase kinds only (no PII; `audit.write` refuses anything the redaction would
+    change). B26c: the kinds as stored (`phases` keeps its `[[fromS,resetS],…]`), and no `maxDurationS` or
+    `minRegistrations` (admin create takes neither)."""
     return {
         "productId": str(view.product.id),
         "startAt": iso_ms(view.start_at),
@@ -111,8 +113,7 @@ def _created_audit(view: DropView) -> dict[str, Any]:
         "entryFeeSantim": int(view.entry_fee_santim),
         "ladderSantim": [int(f) for f in view.ladder],
         "phases": [[p.from_s, p.reset_s] for p in view.phases],
-        "maxDurationS": view.max_duration_s,
-        "minRegistrations": view.min_registrations,
+        "phaseKinds": list(view.phase_kinds or ()),
     }
 
 
