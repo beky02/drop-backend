@@ -549,6 +549,13 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   token) told to drop-frontend (§2)
 ## 2. Waiting on someone outside this repo
 
+- [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
+  provide you the UI design and you will plan after it"). Then drop-frontend sends V14's screen list and any gap
+  requests. Known gaps to weigh then: no admin read of one drop's live state (no `GET /admin/drops/{id}`, and the
+  gateway takes only a player's session, so a console can't watch a live drop it may pause; drop-frontend's PM);
+  draft edit or delete, product edit, a user detail page or suspend, a player exclusion route, an audit-log view;
+  for a hosted console, an admin sign-in (no identity proxy, ADR-010) and a reachable admin address (on Render the
+  admin surface is the worker's loopback) — /pm's admin status check, 3 Dec 2026 — before V14's plan
 - [ ] The owner: the real call-desk number for staging's `SUPPORT_PHONE` and `SUPPORT_CALLS_FROM` (render.yaml's
   OWNER line; `/config` shows the placeholder `+251900000000`, and the claim screen tells winners "Calls come
   from +251900000000"), and `SUPPORT_CHAT_URL` if there is a chat — drop-frontend's staging findings, 3 Dec
