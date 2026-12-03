@@ -20,6 +20,7 @@ from starlette.websockets import WebSocketDisconnect
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.entrypoints import gateway
+from app.modules.live.health import SocketPathProbe
 from app.modules.live.tickets import TicketClaims
 from tests.unit.live.fakes import DROP, FakeFeed, FakeSource, new_user, settings
 
@@ -207,6 +208,12 @@ class Clock:
         return self.now
 
 
+def _check(client: TestClient, probe: SocketPathProbe) -> bool:
+    """One probe on the app's own event loop (the TestClient's portal)."""
+    assert client.portal is not None
+    return client.portal.call(probe.check)
+
+
 def test_the_first_probe_runs_before_serving() -> None:
     """The lifespan probes once before the first request, so `/readyz` is right from the start."""
     r = Rig()
@@ -223,14 +230,14 @@ def test_readyz_follows_the_probe() -> None:
     with TestClient(r.app) as client:
         probe = r.app.state.probe
         r.source.fail_probe = True
-        assert client.portal.call(probe.check) is False
+        assert _check(client, probe) is False
         assert client.get("/readyz").status_code == 503
         assert client.get("/livez").json() == {"status": "ok"}
         r.source.fail_probe, r.tickets.fail_ping = False, True  # Redis now
-        assert client.portal.call(probe.check) is False
+        assert _check(client, probe) is False
         assert client.get("/readyz").status_code == 503
         r.tickets.fail_ping = False
-        assert client.portal.call(probe.check) is True
+        assert _check(client, probe) is True
         assert client.get("/readyz").status_code == 200
 
 
@@ -240,14 +247,14 @@ def test_livez_body_is_status_only() -> None:
     r = Rig()
     with TestClient(r.app) as client:
         clock = Clock()
-        probe = gateway.SocketPathProbe(
+        probe = SocketPathProbe(
             lambda: True, r.tickets, r.source, every_s=5, timeout_s=12, stuck_after_s=30, monotonic=clock
         )
         r.app.state.probe = probe
-        assert client.portal.call(probe.check) is True
+        assert _check(client, probe) is True
         r.source.fail_probe = True
         clock.now += 30
-        assert client.portal.call(probe.check) is False
+        assert _check(client, probe) is False
         assert client.get("/livez").status_code == 200  # 30 s exactly: not past the window
         clock.now += 0.5
         stuck = client.get("/livez")

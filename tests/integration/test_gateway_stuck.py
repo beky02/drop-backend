@@ -62,7 +62,7 @@ async def _served(gw: GatewayRig, drop: uuid.UUID) -> bool:
         message = await client.wait_for(lambda m: m["type"] in ("snapshot", "error"), within=10)
     except AssertionError:  # closed (1013) before an answer
         return False
-    return message["type"] == "snapshot"
+    return bool(message["type"] == "snapshot")
 
 
 async def test_a_hung_snapshot_read_closes_1013_and_the_pool_heals(clean_db: DbUrls, redis_url: str) -> None:

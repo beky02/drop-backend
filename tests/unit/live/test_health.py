@@ -56,16 +56,24 @@ def _probe(rig: Rig) -> SocketPathProbe:
     )
 
 
+def _stuck(rig: Rig) -> bool:  # a call, so mypy doesn't narrow the property between asserts
+    return rig.probe.stuck
+
+
+def _passing(rig: Rig) -> bool:
+    return rig.probe.passing
+
+
 @pytest.fixture
 def rig() -> Rig:
     return Rig()
 
 
 async def test_each_step_runs_and_a_pass_is_passing(rig: Rig) -> None:
-    assert not rig.probe.passing and not rig.probe.stuck  # nothing checked yet; the window just began
+    assert not _passing(rig) and not _stuck(rig)  # nothing checked yet; the window just began
     assert await rig.probe.check() is True
     assert (rig.tickets.pings, rig.source.probe_reads) == (1, 1)
-    assert rig.probe.passing
+    assert _passing(rig)
 
 
 @pytest.mark.parametrize("step", ["feed", "tickets", "database"])
@@ -75,7 +83,7 @@ async def test_any_failed_step_fails_the_check(rig: Rig, step: str) -> None:
     rig.tickets.fail = step == "tickets"
     rig.source.fail_probe = step == "database"
     assert await rig.probe.check() is False
-    assert not rig.probe.passing and not rig.probe.stuck
+    assert not _passing(rig) and not _stuck(rig)
 
 
 async def test_stuck_only_after_the_window(rig: Rig) -> None:
@@ -84,12 +92,12 @@ async def test_stuck_only_after_the_window(rig: Rig) -> None:
     for _ in range(6):  # 30 s of failed checks, every 5 s
         rig.clock.now += 5
         assert await rig.probe.check() is False
-    assert not rig.probe.stuck  # exactly 30 s since the last pass
+    assert not _stuck(rig)  # exactly 30 s since the last pass
     rig.clock.now += 0.1
-    assert rig.probe.stuck
+    assert _stuck(rig)
     rig.source.fail_probe = False
     assert await rig.probe.check() is True
-    assert rig.probe.passing and not rig.probe.stuck
+    assert _passing(rig) and not _stuck(rig)
 
 
 async def test_a_blip_never_reads_as_stuck(rig: Rig) -> None:
@@ -99,20 +107,20 @@ async def test_a_blip_never_reads_as_stuck(rig: Rig) -> None:
     for _ in range(5):
         rig.clock.now += 5
         assert await rig.probe.check() is False
-        assert not rig.probe.passing and not rig.probe.stuck
+        assert not _passing(rig) and not _stuck(rig)
     rig.tickets.fail = False
     rig.clock.now += 1
     assert await rig.probe.check() is True
     rig.clock.now += 29
-    assert rig.probe.passing is False  # no check for 29 s: overdue (the loop would have run)
-    assert not rig.probe.stuck
+    assert _passing(rig) is False  # no check for 29 s: overdue (the loop would have run)
+    assert not _stuck(rig)
 
 
 async def test_the_window_counts_from_the_start_until_the_first_pass(rig: Rig) -> None:
     rig.feed_up = False
     rig.clock.now += 30.5
     assert await rig.probe.check() is False
-    assert rig.probe.stuck
+    assert _stuck(rig)
 
 
 async def test_stuck_is_logged_once_when_livez_sees_it_first(rig: Rig) -> None:
@@ -135,11 +143,11 @@ async def test_a_hung_check_reads_as_overdue_then_stuck(rig: Rig) -> None:
     hung = asyncio.create_task(rig.probe.check())
     await asyncio.sleep(0)
     rig.clock.now += 5 + 12
-    assert rig.probe.passing  # within one interval and one bound of the last pass
+    assert _passing(rig)  # within one interval and one bound of the last pass
     rig.clock.now += 0.1
-    assert not rig.probe.passing and not rig.probe.stuck
+    assert not _passing(rig) and not _stuck(rig)
     rig.clock.now += 13
-    assert rig.probe.stuck
+    assert _stuck(rig)
     rig.source.release_probe()
     assert await hung is True
 
