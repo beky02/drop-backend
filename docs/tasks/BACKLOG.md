@@ -508,8 +508,11 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   refuses other hosts) to the same hosts as drop-frontend's CSP `DROP_IMAGE_ORIGINS`. drop-frontend's list (read
   3 Dec 2026 on the deployed site): `https://cms.smcyberzone.com`, plus `https://cdn.drop.example` (F56's placeholder,
   goes with B23f's media host). A staging Galaxy A17 photo on `www.samsungplaza.com.np` is blocked in the app today:
-  the owner adds that host to both lists (a Vercel redeploy: the CSP is fixed at build) or replaces the photo. With
-  the lists apart, the API accepts a photo the app blocks: an empty box since drop-frontend's 816d15c. Staging leaves `PRODUCT_IMAGE_HOSTS` unset (any host),
+  the owner chose to allow it (3 Dec 2026, "Allow that host"). Ours is done: render.yaml's `drop-staging` group sets
+  `PRODUCT_IMAGE_HOSTS=cms.smcyberzone.com,www.samsungplaza.com.np`, live on staging after the owner's push and
+  Blueprint sync. Left: drop-frontend adds `https://www.samsungplaza.com.np` to `DROP_IMAGE_ORIGINS` and redeploys
+  Vercel (the CSP is fixed at build). With the lists apart, the API accepts a photo the app blocks: an empty box
+  since drop-frontend's 816d15c. Staging leaves `PRODUCT_IMAGE_HOSTS` unset (any host),
   production requires it — drop-frontend's staging findings, 3 Dec 2026; B29 — before the next staging products
 - [ ] The owner: save `drop-staging-gateway`'s log from Render's dashboard for 2 Dec 2026, 22:45–23:45 EAT (the
   gateway accepted sockets and sent nothing until a manual restart near 23:20), into a file outside the repo, for

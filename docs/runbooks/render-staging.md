@@ -343,8 +343,10 @@ the worker's loopback (`127.0.0.1:8002`). The public API answers `404` to every 
 
 `403` means the token's role can't do that (ADMIN or OPS create; FINANCE and COMPLIANCE only list). `503` with
 `Retry-After`: the same key's first request is still running; send it again with the same key.
-`PRODUCT_IMAGE_HOSTS` is empty on staging (any https host); production requires the CDN's hosts, DROP-owned
-only (never a host shared between a provider's customers). The tunnel binds the laptop's loopback only
+`PRODUCT_IMAGE_HOSTS` on staging (render.yaml's `drop-staging` group) lists the same hosts as drop-frontend's
+CSP `DROP_IMAGE_ORIGINS`: change both together (drop-frontend's side needs a Vercel redeploy). A product photo on
+any other host is refused with `422 product.image_host`. Production requires the CDN's hosts, DROP-owned only
+(never a host shared between a provider's customers). The tunnel binds the laptop's loopback only
 (`127.0.0.1:8002:…`), whatever `GatewayPorts` says.
 
 ## Every later deploy
@@ -384,7 +386,8 @@ only (never a host shared between a provider's customers). The tunnel binds the 
      the worker and the gateway together, then the API. After the first postpone, a rollback is a forward fix
      only: 0023's downgrade refuses.
    - **B29** (admin products, contract 0.13.33): no migration. Deploy the worker (its admin API serves the
-     route); the API and the gateway don't change. `PRODUCT_IMAGE_HOSTS` stays unset on staging.
+     route); the API and the gateway don't change. Since 3 Dec 2026 render.yaml sets `PRODUCT_IMAGE_HOSTS`
+     (`cms.smcyberzone.com,www.samsungplaza.com.np`, the same hosts as drop-frontend's CSP).
    - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database. Older code runs on a newer schema: the API and the gateway start when the database is
