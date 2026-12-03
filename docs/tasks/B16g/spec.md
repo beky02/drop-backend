@@ -5,6 +5,13 @@ per launch). The owner's answer reached /pm through drop-frontend's PM ("Yes, al
 a protection (reuse detection), so the task starts only after the owner confirms it directly in /pm's session.
 The owner confirmed it directly in /pm's session (3 Dec 2026: "Start both", answering "Shall I start both B16g
 (the 30-second refresh retry) and B12d part A, or only B12d?"). Started alongside B12d part A (no shared file).
+Done: merged into main `7f66344` (3 Dec 2026). A used refresh token sent again within `REFRESH_RETRY_WINDOW_S` (30 s,
+0..60, 0 = the strict rule) of its rotation, while the token that rotation issued is unused, the session live and
+under its maximum age and the user ACTIVE, replaces that token and answers a fresh pair from the same session, once
+per rotation (plan Q1); a logout with it inside the window is a plain `LOGOUT` (Q2); a replaced token sent later is
+reuse (Q3); `auth.refresh_retried` (the spec's `refresh.retried`, plan §8 item 2) is audited after the commit, ids
+only. Contract 0.13.37 (patch, descriptions only); no migration, golden, `ErrorCode`, flag, WS event or perf path.
+`make gate` owed (BACKLOG §3).
 **Depends on:** none (B16, the phone login and its sessions; the rotation in `app/modules/auth/service.py`).
 **Blocks:** drop-frontend's F63 follow-up (retry once on a lost answer instead of signing out).
 **Read first:** CLAUDE.md (rules 2, 3, 5, 11), TDD §2.1 and §8.2 (rotation with reuse detection),

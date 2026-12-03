@@ -605,6 +605,23 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   the 12 slow files the fixes reach green (266 passed), `make check` 4,962 passed, 1 skipped (report §3).
   Merged `9a8326f`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open. Left: nothing from the review;
   the start-row invariant (report §6 item 1) goes to §4 B12i
+- [ ] **B16g** — reviews: contract-keeper on `db8c390` (the head when launched; the contract text from `2532e12`)
+  0 BLOCKER, 1 MAJOR, 4 MINOR, 7 NIT; security-privacy (required: a loosened protection) on `81e8842..6a774d4`
+  0, 0, 2 MINOR, 6 NIT (its model of the rule: 240,000 random sequences, 0 violations); concurrency-clock on
+  `6a774d4` with security's fixes uncommitted (its NIT 4) 0, 0, 2 MINOR, 6 NIT; ledger-money not on the panel (no
+  money path). Fixes: `6a774d4` (contract MAJOR 1: refresh's 500 note is a lost answer; MINORs 2–5: doc comments in
+  the sync line, "usually replaced" and the late-retry case, the window promised at 30 s, the single-flight lock
+  held across the retry and a 429/503 on it not a second loss; NITs 6–11), inside security-privacy's range (it
+  upheld the contract after it), not re-read by contract-keeper; `e7420e1` (security MINOR 1: the whole cost in
+  ADR-018 "As built · B16g" and plan §9; MINOR 2: the SQL pin test; NITs 1, 2, 5), in concurrency-clock's tree, not
+  re-read by security-privacy; `4862e8a` (concurrency MINOR 1: the race test forced in both orders and a forced
+  two-retries test; MINOR 2: `_window_open` asserted, plan §7 amended; NIT 1 with security NIT 4: a clock stepped
+  back behind the rotation is reuse; NITs 2, 3, 6), not re-read. Runs (on battery, load 3.7–9; Testcontainers
+  only): `make check` on `292c2be` 4,946 passed, 1 skipped, 1 failed (the B13 meta, fixed by listing the three unit
+  tests), on `4862e8a` 4,949 passed, 1 skipped; static steps on `3f2e6af` clean (pip-audit not run: network); slow
+  by file: 10 auth files on `292c2be` (150 passed), the 5 the fixes reach on `4862e8a` (72 passed) (report §3).
+  Merged `7f66344`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open. Left (§4 No task yet): security
+  NITs 3 and 6, concurrency NIT 5's logout and revoke legs and NIT 6's old probe, contract NIT 12
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -1039,6 +1056,20 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   B25c 2 and B26c 4 rows go; B21h 1, B23f 1 stay). With F59 if it hasn't started, else V14's first admin-create
   task. Told by /pm at the merge, 3 Dec 2026 — B26c report §6 item 4, CHANGELOG 0.13.36 — before V14 / F11 creates
   a drop
+- [ ] drop-frontend syncs contract 0.13.37 (B16g, merged `7f66344`, after B26c's 0.13.36; a patch, descriptions only)
+  and builds F63's follow-up: on a lost refresh answer (a timeout, a dropped connection, a gateway error without a
+  problem body, or the API's 500 `INTERNAL`), retry `POST /auth/refresh` once, at once (once back online), with the
+  same token, still holding the single-flight Web Lock, and keep the retry's answer; a 10–15 s timeout on the
+  refresh (the 30 s window counts from the server's rotation); abort the abandoned request and ignore a late
+  answer (its token was usually replaced; if it reached the server after the retry, the next refresh answers 401:
+  log in again); a 429 or 503 with `Retry-After` on the retry is not a second loss (retry after the delay); a second
+  loss in a row, or any 401, means log in again. `POST /auth/logout` with an old copy inside the window is a plain
+  logout. **Mocks and fixtures** that treat every second use of a refresh token as reuse need the one retry inside
+  the window (contract-keeper NIT 8). **Admin:** nothing (ADR-010 tokens). **Types and marks:** CHANGELOG's "Sync
+  0.13.37" (doc comments only on `POST /auth/refresh` and `POST /auth/logout`; no mark added or removed: B21h 1,
+  B23f 1 stay). **Deploy:** none on their side; until every API runs 0.13.37 (staging: after the next redeploy) a
+  retry answers 401, as today. Told 3 Dec 2026 (their PM noted it word for word; built with their 0.13.36 sync
+  after the merge) — B16g report §6 item 2, CHANGELOG 0.13.37 — before F63's follow-up ships
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -1701,6 +1732,14 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   perf path). Expected clean: their drops start through stand-ins, so bid 1 seeds the chain (D1). The quiet slot's
   `make perf AB=788b43c` on main after `9a8326f` runs every perf test; all green closes this row — B12d report §6
   item 2 — before the demo
+- [ ] **B16g** (merged `7f66344`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1 (report §3): 25 changed
+  paths, 150 of 189 slow files (2,413 of 3,062 slow tests: `app/modules/auth/*` reaches every test that signs in
+  through `tests._api.ApiRig` or `tests._payments.PayRig`); no perf path (auth isn't one, plan §7; `tests/_api.py`'s
+  new `age_refresh_tokens` is used by auth tests only), no migration. Ran instead: B16g's §1 row (on battery);
+  pip-audit not run (network). Command: `make gate DIFF=7f66344^1..7f66344` (the report's `81e8842..7f66344` is the
+  same range only if nothing, e.g. B12d, merged in between), or extend the quiet slot to `make gate
+  DIFF=c6e974d..7f66344` with B12c's `EXTRA`. AC power, `make dev` stopped, alone, never beside B12d's gate — B16g
+  report §3, §6 item 1 — before the demo (assumed, as the other gate rows)
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
@@ -2232,6 +2271,27 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `verify_code` reads the database clock before its `FOR UPDATE NOWAIT` row lock, while the code request and
   sign-up read it after their lock: harmless (the NOWAIT never waits), but move the read after the lock — B21h
   concurrency-clock NIT 5 (no change), report §6 — the next task that changes the verify (`app/modules/auth/otp.py`)
+- [ ] Optional: the lost-answer retry's audit row (`auth.refresh_retried`) could carry the client IP: a retry from
+  another network than the rotation's is the main sign of theft. Personal data (rule 11), so a privacy check first
+  (`audit.write(ip=)`: what it keeps, for how long) — B16g security-privacy NIT 6, report §6 item 3 — the owner's
+  call; the next task that changes `app/modules/auth/service.py`'s refresh
+- [ ] Optional: a logout with the previous token inside the retry window (B16g Q2: `LOGOUT`) writes no audit row,
+  only the info line (`LOGOUT_IN_RETRY_WINDOW`), so a stolen copy used inside the window to log the victim out
+  leaves no row: an audit row or a warning — B16g security-privacy NIT 3, report §6 item 4 — the next task that
+  changes `app/modules/auth/service.py`'s logout
+- [ ] Optional: forced race tests for a retry against a logout and against support's revoke (the latter asserting
+  `revoked_at >= max(issued_at)`, as B16d's tests do), ordered with `_in_order_on_the_session`
+  (`tests/concurrency/test_auth_concurrency.py`); both traced correct by concurrency-clock, not tested. The same
+  file's strict forced test (from before B16g) still probes `pg_locks` without the database filter — B16g
+  concurrency-clock NIT 5 (partly done: the two-retries test) and NIT 6's rest, report §4, §6 item 5 — the next
+  task that changes the refresh, the logout or the revoke
+- [ ] Optional: `docs/v2-joint-plan.md`'s risk row "Refresh tokens in localStorage" (line 315) could add "(one
+  lost-answer retry within 30 s, B16g)" after "reuse detection" — B16g contract-keeper NIT 12, report §6 item 6 —
+  /pm, with drop-frontend's PM (a joint doc)
+- [ ] `REFRESH_RETRY_WINDOW_S` (default 30, bounded 0..60) is in neither `render.yaml` nor render-staging.md, so the
+  default applies. An operator note: a value other than 30 or 0 is a contract patch first (the contract promises
+  30 s; 0, the strict rule, is "the operators' off switch", CHANGELOG 0.13.37) — B16g report §6 item 7, §8 — the
+  next task that touches render-staging.md's environment notes
 - [ ] `SupportDesk` (`app/modules/admin/support_router.py`) is shared by the support cases and the revoke, so
   widening one widens the other (`test_roles` would catch it); a 404 on the revoke logs nothing — B16d
   security-privacy NIT 10 — with V14's admin console and its audit review
@@ -2424,7 +2484,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   its entries by drop id (by-code included). S–M, `api.py` and `shared_reads.py` (a perf path). Until then the
   contract's ≤ N s holds; the bigger staleness is the client's own 10-minute cache of a drop's "static" part,
   which must not hold `startAt`, `postponedFromStartAt` or `status` past the socket's `postponed` and lifecycle
-  events — B31 follow-up, drop-frontend's F64 smoke — when their request arrives
+  events — B31 follow-up, drop-frontend's F64 smoke — their request 025 arrived 3 Dec 2026 (`../drop-frontend/docs/contract-requests/025-shared-copy-dropped-on-admin-change.md`:
+  `requested_by: F64`, proposed, against 0.13.35; one sentence in the Cache-Control rule's shared-reads paragraph,
+  no schema change; their smoke reads past the shared age meanwhile) — B31a (spec to write; the pick after B16g)
 - [ ] `tests/concurrency/test_join_live_races.py::_join_paused_after_its_lock`'s stand-in `paused(conn, user_id,
   now)` (line 187) lacks the `safer_play` keyword the join passes to `assert_can_play` since B20c (`60f6058`,
   `registrations/service.py:299`), so `test_live_join_holds_the_drop_exclusively` and
