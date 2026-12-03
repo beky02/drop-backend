@@ -7,7 +7,8 @@ again after its rotation is a lost-answer retry only when:
 - the session's other tokens that are unused or were used at `rotated_at` (the caller's **candidates**) are
   exactly one;
 - that one is unused and was issued at `rotated_at` (it is this token's own successor);
-- `now < rotated_at + window_s` (strict).
+- `rotated_at <= now < rotated_at + window_s` (strict at the end; a database clock stepped back behind the
+  rotation is reuse, so a step never lengthens the window: concurrency and security review NITs).
 
 The caller replaces that successor by setting its `used_at` to its own `issued_at`. When the same old token
 comes again, the replaced token is a second candidate (its `used_at` equals `rotated_at`): one retry per
@@ -60,4 +61,4 @@ def retry_successor[T: TokenTimes](
     (successor,) = others
     if successor.used_at is not None or successor.issued_at != rotated_at:
         return None
-    return successor if now < rotated_at + timedelta(seconds=window) else None
+    return successor if rotated_at <= now < rotated_at + timedelta(seconds=window) else None

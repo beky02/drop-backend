@@ -450,9 +450,13 @@ TIMED: dict[str, Timed] = {
     "tests/unit/core/test_refresh_retry.py::test_the_window_is_strict": Timed(
         "data", "B16g: the window's edge (30 s, 1 ms before it) on fixed datetimes: no clock is read"
     ),
-    "tests/unit/core/test_refresh_retry.py::test_a_successor_issued_after_now_is_still_linked": Timed(
-        "data",
-        "B16g: a successor 5 s after `now` (a clock stepped back) on fixed datetimes: no clock is read",
+    "tests/unit/core/test_refresh_retry.py::test_a_clock_stepped_back_behind_the_rotation_is_reuse": Timed(
+        "data", "B16g: `now` 1 ms and 5 s behind the rotation, on fixed datetimes: no clock is read"
+    ),
+    "tests/integration/test_refresh_retry.py::_window_open": Timed(
+        "server",
+        "B16g: checks the database clock is still inside the app's 30 s REFRESH_RETRY_WINDOW_S of a rotation "
+        "made milliseconds before, so a test that means 'inside the window' proves it (a VM clock jump fails it)",
     ),
     "tests/integration/test_handle_rename_api.py::_age_rename": Timed(
         "data", "the last rename moved 1 min short of 30 days, then 1 min past, into the past"

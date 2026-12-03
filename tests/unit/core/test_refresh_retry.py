@@ -87,10 +87,12 @@ def test_a_second_candidate_is_reuse() -> None:
     assert _decide([_successor(), _successor()], ROTATED + MS) is None  # two unused (broken invariant)
 
 
-def test_a_successor_issued_after_now_is_still_linked() -> None:
-    """A DB clock stepped back inside the window lengthens the window by the step, no more."""
+def test_a_clock_stepped_back_behind_the_rotation_is_reuse() -> None:
+    """A DB clock stepped back behind the rotation falls back to the strict rule: a step never lengthens the
+    window (concurrency-clock NIT 1, security-privacy NIT 4)."""
     successor = _successor()
-    assert _decide([successor], ROTATED - timedelta(seconds=5)) is successor
+    assert _decide([successor], ROTATED - MS) is None
+    assert _decide([successor], ROTATED - timedelta(seconds=5)) is None
 
 
 @pytest.mark.parametrize("window_s", [30.0, True, "30", None])
@@ -116,5 +118,5 @@ def test_one_linked_unused_successor_is_replaced_exactly_inside_the_window(
 ) -> None:
     successor = _successor()
     now = ROTATED + timedelta(milliseconds=elapsed_ms)
-    expected = successor if elapsed_ms < window_s * 1000 and window_s > 0 else None
+    expected = successor if 0 <= elapsed_ms < window_s * 1000 else None
     assert _decide([successor], now, window_s) is expected

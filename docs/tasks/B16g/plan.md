@@ -100,7 +100,7 @@ so the link is an exact equality.
 | A used successor → reuse | `::test_used_successor_is_reuse` |
 | Q1: one retry per rotation; a second retry is reuse | `::test_second_retry_is_reuse` |
 | The retry's token rotates normally, with its own window and its own single retry | `::test_retried_token_has_its_own_window` |
-| The audit rows (ids only) | `::test_lost_answer_retry_issues_a_fresh_pair` (one `auth.refresh_retried`: `entity_id` = session, `data` = the two token ids, no token or hash); `tests/integration/test_no_pii_in_logs.py::test_auth_logs_contain_no_secrets` (the retry added) |
+| The audit rows (ids only) | `::test_lost_answer_retry_issues_a_fresh_pair` (one `auth.refresh_retried`: `entity_id` = session, `data` = the two token ids, no token or hash); `tests/integration/test_no_pii_in_logs.py::test_auth_flow_logs_contain_no_pii` (the retry added) |
 | The setting at 0 keeps today's behaviour | `::test_window_zero_keeps_the_strict_rule`; `tests/concurrency/test_auth_concurrency.py`'s two existing races, pinned at 0 |
 | Retry path checks (max age, user status) | `::test_retry_of_an_inactive_account_is_refused_without_revoking`, `::test_retry_past_the_session_max_age_is_refused` |
 | The same-millisecond guard | `::test_two_rotations_in_one_millisecond_fall_back_to_reuse` (built with UPDATEs) |
@@ -186,8 +186,10 @@ and rejected it: it would allow chains, but chains are capped at one here, and i
 
   Before each slow batch, tell the `b12d-bid-chain` session, and wait if it is running one.
 - **`python -m tools.timing_scan`:** run it on the new tests and list each find in `tests/meta/timed_in_verify.py`.
-  The inside-window tests are a 30 s bound against a sub-second retry. The data shifts are listed with kind
-  "data".
+  *Amended after the concurrency-clock review (MINOR 2):* the inside-window tests' 30 s bound is server-side
+  (B13a D2 = A, left to B13b), so the scanner can't see it and an entry for it would be "stale". Instead, the tests
+  whose proof needs the window open (the replaced successor inside it, the same-millisecond guard) check it with
+  `_window_open` (listed, kind `server`). `age_refresh_tokens`' f-string interval isn't seen either: nothing to list.
 - **Owed** (BACKLOG §3): `make gate` on the merge, quoting `make gate DRY=1`'s selection. `app/shared/config.py`
   reaches most slow tests.
 - **No perf path.** None of `service.py`, `repo.py`, `router.py`, `config.py` or `app/core/refresh.py` is in
@@ -238,7 +240,8 @@ and rejected it: it would allow chains, but chains are capped at one here, and i
 - **Clock:**
   - the link is an equality of two values stamped from one `now`;
   - two rotations in one millisecond fall back to reuse;
-  - a DB clock stepped back inside the window only lengthens that window by the step (`now < issued_at + W`).
+  - a DB clock stepped back behind the rotation is reuse (`rotated_at <= now`, added after the concurrency and
+    security reviews' NITs), so a step never lengthens the window; a forward step makes a late retry reuse.
 - **The frontend's timeout:** a refresh timeout of 30 s or more makes every retry late, and a late retry is
   reuse. The contract says so.
 - **The wide owed gate:** `config.py` reaches most slow tests.

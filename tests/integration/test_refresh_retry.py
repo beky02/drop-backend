@@ -53,6 +53,24 @@ async def _audits(api: ApiRig, action: str) -> list[Any]:
         return list(rows)
 
 
+async def _window_open(api: ApiRig, token: str) -> bool:
+    """The database clock is still inside the 30 s window of `token`'s rotation (concurrency-clock MINOR 2:
+    the bound is server-side, so a test that means "inside the window" checks it, e.g. after a VM clock
+    jump)."""
+    async with api.engine.connect() as conn:
+        return bool(
+            (
+                await conn.execute(
+                    text(
+                        "SELECT clock_timestamp() < used_at + interval '30 seconds' FROM refresh_tokens "
+                        "WHERE token_hash = :h"
+                    ),
+                    {"h": refresh_token_hash(token)},
+                )
+            ).scalar_one()
+        )
+
+
 async def _token_row(api: ApiRig, token: str) -> Any:
     async with api.engine.connect() as conn:
         return (
@@ -104,6 +122,7 @@ async def test_replaced_successor_counts_as_reuse(api: ApiRig) -> None:
     a = await api.login()
     b = await _rotated(api, a["refreshToken"])
     c = await _rotated(api, a["refreshToken"])  # the retry replaces B
+    assert await _window_open(api, a["refreshToken"])  # B is sent inside A's window: still reuse
     status, problem = await _refresh(api, b["refreshToken"])
     assert (status, problem["code"]) == (401, "UNAUTHENTICATED")
     assert [reason for _, reason in await _sessions(api)] == ["REUSE_DETECTED"]
@@ -210,6 +229,7 @@ async def test_two_rotations_in_one_millisecond_fall_back_to_reuse(api: ApiRig) 
             text("UPDATE refresh_tokens SET issued_at = :t WHERE token_hash = :h"),
             {"t": a_row.used_at, "h": refresh_token_hash(c["refreshToken"])},
         )
+    assert await _window_open(api, a["refreshToken"])  # inside the window: only the guard makes it reuse
     assert (await _refresh(api, a["refreshToken"]))[0] == 401
     assert [reason for _, reason in await _sessions(api)] == ["REUSE_DETECTED"]
     assert (await _refresh(api, c["refreshToken"]))[0] == 401

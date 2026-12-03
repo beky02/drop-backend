@@ -342,7 +342,13 @@ player out and cost a new SMS code. The owner said yes (through drop-frontend's 
     access token keeps working for up to 15 minutes, and no alarm fires unless they refresh again (then reuse,
     and everyone is signed out). Before B16g the holder's refresh revoked the session and that access token at
     once.
-  - The window to exploit is 30 s and one retry per rotation. The used-token path has no rate limit (B06 security M1); the cap bounds
+  - The window to exploit is 30 s and one retry per rotation; a database clock stepped back behind a rotation
+    is reuse, so a clock step never lengthens it.
+- **A false alarm that isn't theft** (concurrency review NIT 2): if the client's abandoned request reaches the
+  server after its retry, the abandoned request is taken as the retry, the token the client kept is the replaced
+  one, and its next refresh is reuse: an `auth.refresh_retried` row followed by `auth.refresh_reuse_detected` on
+  the same session, which looks like theft. The contract tells the client to abort the abandoned request; support
+  reading such a pair should check the times (seconds apart, one device) before treating it as a stolen token. The used-token path has no rate limit (B06 security M1); the cap bounds
   it to one pair per rotation, and rotations are limited per session.
 - **Visible:** every retry writes `auth.refresh_retried` (ids only: the session, the replaced and the issued token
   ids) after the commit, in its own transaction like the reuse row; a failed write is logged

@@ -38,28 +38,60 @@ async def _status(api: ApiRig, token: str) -> int:
     return (await api.client.post("/v1/auth/refresh", json={"refreshToken": token})).status_code
 
 
-async def _both_wait_on_the_session(api: ApiRig, calls: list[Awaitable[Any]]) -> list[Any]:
-    """Hold every session row, start `calls`, wait until both are blocked on a row lock, then let go."""
+async def _waiters(engine: AsyncEngine) -> int:
+    async with engine.connect() as probe:
+        return int(
+            (
+                await probe.execute(
+                    text(
+                        "SELECT count(*) FROM pg_locks WHERE NOT granted "
+                        "AND locktype IN ('tuple', 'transactionid') "
+                        "AND (database IS NULL "
+                        "OR database = (SELECT oid FROM pg_database WHERE datname = current_database()))"
+                    )
+                )
+            ).scalar_one()
+        )
+
+
+async def _until_waiting(engine: AsyncEngine, n: int) -> None:
+    for _ in range(100):  # each wait is bounded on the server side (2 s lock_timeout)
+        if await _waiters(engine) >= n:
+            return
+        await asyncio.sleep(0.01)
+    pytest.fail(f"never saw {n} request(s) waiting on the session lock")
+
+
+async def _in_order_on_the_session(api: ApiRig, calls: list[Awaitable[Any]]) -> list[Any]:
+    """Hold every session row; start `calls` one by one, each only once the ones before it wait on the row
+    lock (Postgres grants a row's waiters in arrival order: concurrency-clock MINOR 1), then let go."""
     async with api.engine.connect() as holder:
         await holder.execute(text("SELECT 1 FROM auth_sessions FOR UPDATE"))
-        tasks = [asyncio.ensure_future(c) for c in calls]
-        waiting = 0
-        for _ in range(100):  # wait until both are blocked on the row lock
-            async with api.engine.connect() as probe:
-                waiting = (
-                    await probe.execute(
-                        text(
-                            "SELECT count(*) FROM pg_locks "
-                            "WHERE NOT granted AND locktype IN ('tuple', 'transactionid')"
-                        )
-                    )
-                ).scalar_one()
-            if waiting >= len(calls):
-                break
-            await asyncio.sleep(0.02)
-        assert waiting >= len(calls)
+        tasks = []
+        for i, call in enumerate(calls, start=1):
+            tasks.append(asyncio.ensure_future(call))
+            await _until_waiting(api.engine, i)
         await holder.rollback()
         return list(await asyncio.gather(*tasks))
+
+
+async def _post(api: ApiRig, token: str) -> tuple[int, Any]:
+    resp = await api.client.post("/v1/auth/refresh", json={"refreshToken": token})
+    return resp.status_code, resp.json()
+
+
+async def _revoke_reason(api: ApiRig, token: str) -> str | None:
+    async with api.engine.connect() as conn:
+        value = (
+            await conn.execute(
+                text(
+                    "SELECT s.revoke_reason FROM auth_sessions s JOIN refresh_tokens t "
+                    "ON t.session_id = s.id WHERE t.token_hash = :h"
+                ),
+                {"h": refresh_token_hash(token)},
+            )
+        ).scalar_one()
+    return None if value is None else str(value)
 
 
 async def test_two_concurrent_refreshes_same_token(strict_api: ApiRig) -> None:
@@ -156,32 +188,39 @@ async def test_two_concurrent_refreshes_at_the_default_window(api: ApiRig) -> No
     assert reasons == [None]
 
 
-async def test_retry_races_the_successors_use(api: ApiRig) -> None:
+@pytest.mark.parametrize("first", ["retry", "successor"])
+async def test_retry_races_the_successors_use(api: ApiRig, first: str) -> None:
     """B16g spec 3: the client's retry with A and someone's use of A's successor B, both waiting on the
-    session lock. The lock order decides: B first → B rotates, then A is reuse (its successor was used);
-    A first → B is replaced, then B is reuse. Either way one 200, one 401, and the session ends
-    REUSE_DETECTED, the winner's new token with it."""
-    for _ in range(3):  # a few rounds, a fresh session each
-        a = await api.login()
-        resp = await api.client.post("/v1/auth/refresh", json={"refreshToken": a["refreshToken"]})
-        b = resp.json()
+    session lock, in a forced order. The lock order decides: the retry first → B is replaced, then B is reuse;
+    B first → B rotates, then A is reuse (its successor was used). Either way one 200, one 401, and the
+    session ends REUSE_DETECTED, the winner's new token with it."""
+    a = await api.login()
+    status, b = await _post(api, a["refreshToken"])
+    assert status == 200
+    tokens = [a["refreshToken"], b["refreshToken"]]
+    if first == "successor":
+        tokens.reverse()
+    (s1, winner), (s2, _) = await _in_order_on_the_session(api, [_post(api, t) for t in tokens])
+    assert (s1, s2) == (200, 401), (first, s1, s2)
+    assert await _status(api, winner["refreshToken"]) == 401  # died with the session
+    assert await _revoke_reason(api, a["refreshToken"]) == "REUSE_DETECTED"
+    async with api.engine.connect() as conn:
+        retried = (
+            await conn.execute(text("SELECT count(*) FROM audit_log WHERE action = 'auth.refresh_retried'"))
+        ).scalar_one()
+    assert retried == (1 if first == "retry" else 0)
 
-        async def go(token: str) -> tuple[int, Any]:
-            r = await api.client.post("/v1/auth/refresh", json={"refreshToken": token})
-            return r.status_code, r.json()
 
-        results = await _both_wait_on_the_session(api, [go(a["refreshToken"]), go(b["refreshToken"])])
-        assert sorted(status for status, _ in results) == [200, 401], results
-        [winner] = [body for status, body in results if status == 200]
-        assert await _status(api, winner["refreshToken"]) == 401  # died with the session
-        async with api.engine.connect() as conn:
-            reason = (
-                await conn.execute(
-                    text(
-                        "SELECT s.revoke_reason FROM auth_sessions s JOIN refresh_tokens t "
-                        "ON t.session_id = s.id WHERE t.token_hash = :h"
-                    ),
-                    {"h": refresh_token_hash(a["refreshToken"])},
-                )
-            ).scalar_one()
-        assert reason == "REUSE_DETECTED"
+async def test_two_concurrent_retries_one_wins(api: ApiRig) -> None:
+    """B16g Q1 under concurrency: the client's retry and a second copy of the same old token, both waiting on
+    the session lock. The first replaces B; the second sees B (replaced) and the first's token as two
+    candidates: reuse, and the session ends."""
+    a = await api.login()
+    status, _ = await _post(api, a["refreshToken"])  # the lost answer
+    assert status == 200
+    (s1, winner), (s2, _) = await _in_order_on_the_session(
+        api, [_post(api, a["refreshToken"]), _post(api, a["refreshToken"])]
+    )
+    assert (s1, s2) == (200, 401)
+    assert await _status(api, winner["refreshToken"]) == 401
+    assert await _revoke_reason(api, a["refreshToken"]) == "REUSE_DETECTED"
