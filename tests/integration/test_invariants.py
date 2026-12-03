@@ -31,6 +31,7 @@ from tests._db import (
     insert_user,
     seed_paid_order,
 )
+from tests._drops import legacy_gate_postpone
 from tools.seed import SeedSummary, seed
 
 pytestmark = pytest.mark.slow
@@ -377,6 +378,7 @@ def test_every_sql_check_has_a_detection_test() -> None:
         "cancel_refund_missing",
         "postpone_refund_missing",
         "moved_drop_gated",  # B25
+        "postponed_without_gate",  # B25a
         "refund_without_cancel",
         "restored_token_link",
         "admin_adjustment_unapproved",
@@ -634,14 +636,25 @@ async def test_detects_postpone_without_refunds(
         "UPDATE drops SET status = 'POSTPONED' WHERE id = :d",
         {"d": seeded.drops["scheduled"]},
     )
-    assert set(await _kinds(readonly_engine)) == {"postpone_refund_missing"}
+    # B25a: set by SQL, with no funding gate's audit row, it is also `postponed_without_gate`
+    assert set(await _kinds(readonly_engine)) == {"postpone_refund_missing", "postponed_without_gate"}
+
+
+async def test_an_old_gate_postpone_is_clean(
+    seeded: SeedSummary, app_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """B25a: a drop the old funding gate postponed (POSTPONED, entries refunded, its ENGINE `drop.postponed`
+    audit row: what staging's old rows hold) passes every invariant, `postponed_without_gate` included."""
+    async with tx(app_engine) as conn:
+        await legacy_gate_postpone(conn, seeded.drops["scheduled"])
+    assert await _kinds(readonly_engine) == {}
 
 
 async def test_detects_a_moved_drop_that_was_gated(
     seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
 ) -> None:
-    """B25: an admin's postpone settles the funding gate; a moved drop with no settled gate (or POSTPONED by
-    it) is reported."""
+    """B25: a drop an admin moved is never POSTPONED (O6: its entries carry over). B25a: with the funding gate
+    gone a moved drop's gate is never settled (`funding_checked_at` NULL), and that alone is clean."""
     await _tamper(
         migrator_engine,
         "drops",
@@ -649,8 +662,15 @@ async def test_detects_a_moved_drop_that_was_gated(
         "funding_checked_at = NULL WHERE id = :d",
         {"d": seeded.drops["scheduled"]},
     )
+    assert await _kinds(readonly_engine) == {}
+    await _tamper(
+        migrator_engine,
+        "drops",
+        "UPDATE drops SET status = 'POSTPONED' WHERE id = :d",
+        {"d": seeded.drops["scheduled"]},
+    )
     found = await _kinds(readonly_engine)
-    assert set(found) == {"moved_drop_gated"}
+    assert set(found) == {"moved_drop_gated", "postpone_refund_missing", "postponed_without_gate"}
     assert found["moved_drop_gated"].sample_ids == (str(seeded.drops["scheduled"]),)
 
 

@@ -1,4 +1,5 @@
-"""Properties of the B07 lifecycle maths: resume, `phase.soon`, the transition graph and the gate."""
+"""Properties of the B07 lifecycle maths: resume, `phase.soon` and the transition graph (no funding gate since
+B25a)."""
 
 from __future__ import annotations
 
@@ -16,12 +17,10 @@ from app.core.clock import (
 from app.core.lifecycle import (
     ALLOWED_TRANSITIONS,
     FINAL_STATUSES,
-    FUNDING_GATE_LEAD_MS,
     PHASE_SOON_LEAD_MS,
     STATUSES,
     can_transition,
     current_phase_index,
-    gate_due,
     phase_soon,
     phase_soon_due_at,
 )
@@ -114,12 +113,3 @@ def test_status_walks_follow_the_graph(steps: list[str]) -> None:
             assert status in ("SCHEDULED", "PAUSED")
         status = target
     assert set(ALLOWED_TRANSITIONS) == set(STATUSES)
-
-
-@PROPERTY
-@given(st.integers(0, 4_000_000_000_000), st.integers(-10_000_000, 10_000_000))
-def test_gate_due_is_monotonic(start: int, offset: int) -> None:
-    now = start - FUNDING_GATE_LEAD_MS + offset
-    assert gate_due(start, now) is (offset >= 0)
-    if gate_due(start, now):
-        assert gate_due(start, now + 1)

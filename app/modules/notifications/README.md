@@ -19,9 +19,9 @@ step copes (below). `tick` runs all three in order, for tests and tools.
    take a per-start reference (`reminder_ref`: the drop while it never moved, as before; else
    `uuid5(drop, start ms)`), which the unique keys would otherwise drop.
 2. **Drop events:** the `drops` topic read **from the outbox table** after `notification_cursor`, not from the
-   Redis channel: `drop.closed` → RESULT_WON / RESULT_LOST / NO_WINNER; `drop.postponed` / `drop.cancelled` →
-   refund notices ("ETB X is back in your balance": the user's Σ `ENTRY_FEE_REFUND` + `DROP_CANCEL_REFUND`
-   rows); `drop.published` → NEW_DROP alerts.
+   Redis channel: `drop.closed` → RESULT_WON / RESULT_LOST / NO_WINNER; `drop.cancelled` (and `drop.postponed`,
+   the old funding gate's, for events written before B25a) → refund notices ("ETB X is back in your balance":
+   the user's Σ `ENTRY_FEE_REFUND` + `DROP_CANCEL_REFUND` rows); `drop.published` → NEW_DROP alerts.
    - One reader at a time: the cursor row `FOR UPDATE SKIP LOCKED`, held on its own connection for the step; a
      second tick skips the step instead of waiting.
    - One transaction per event; a NEW_DROP audience in one per 500 users, the marker in the last (a run that
@@ -92,7 +92,8 @@ DEMO_CREDIT (B22f) in the transaction of the change or credit that causes them, 
   user's switches, not a nudge, expiring at the new start or after 2 days), both from `postpone_notices` in the
   admin's approval transaction (B22f's precedent; the drop row is held, so the registrants can't change; inserts
   of 500). Reference: the approval, so one set per postpone. Not from an outbox event: the `drops` topic's
-  `drop.postponed` stays the funding gate's refund notice (until B25a).
+  `drop.postponed` was the old funding gate's refund notice: nothing writes it since B25a, and the worker still
+  handles one written before the deploy.
 - **CLAIM_UPDATE** `{status}` (B22f, `claim_update_row`): the new `Claim.status` (never UNCLAIMED), to the
   winner, one per change of the status, from `claims.service._follow` in the change's transaction, under the
   claim's locks (an awarded drop: no bid waits). The status is checked against the claim row's statuses, and

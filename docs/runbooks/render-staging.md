@@ -271,8 +271,8 @@ Replace the hosts with your services' URLs.
 - [ ] **A demo drop from start to close.**
   1. Add a product and a drop: from Postman (B29, see [From Postman](#from-postman)), or in the worker's
      **Shell** (`tools/staging_drops.py`), below. In the Shell the product goes in as the database's owner; the
-     drop goes through the admin API, with the default terms, and is published. The start must be at least 35
-     minutes away (the server wants 30).
+     drop goes through the admin API, with the default terms, and is published. The start must be at least 20
+     minutes away (the server wants 15 since B25a).
      ```bash
      python -m tools.staging_drops product --name "Galaxy A17" --cost-etb 33000 --image https://<an image URL>
      ```
@@ -282,13 +282,14 @@ Replace the hosts with your services' URLs.
      read -rs TOKEN && export TOKEN
      ```
      ```bash
-     python -m tools.staging_drops drop --product <the id> --start-in 40
+     python -m tools.staging_drops drop --product <the id> --start-in 20
      ```
      ```bash
      python -m tools.staging_drops list
      ```
-     Until B25a, a drop needs `--min-registrations` players (2 by default) 30 minutes before its start, or it is
-     postponed.
+     Since B25a (contract 0.13.34) a drop starts at its time however many joined: no funding gate postpones it
+     (`--min-registrations` is stored and decides nothing). Before B25a was deployed, drops with too few players
+     30 minutes before their start were postponed; those stay POSTPONED.
   2. Switch paid bidding on for demo money, in the worker's **Shell**:
      ```bash
      python -m tools.render_launch flag on PAID_BIDDING_ENABLED --note "team test 1"
@@ -332,12 +333,12 @@ the worker's loopback (`127.0.0.1:8002`). The public API answers `404` to every 
    test script saves it as `productId`. Products are never changed or removed through the API: for a mistake,
    add a new one. `GET {{baseUrl}}/v1/admin/products` lists them, newest first.
 5. **Create the drop:** `POST {{baseUrl}}/v1/admin/drops` with the default terms in the collection's body
-   (`GET /config` `defaultDrop`). Set `startAt` at least 35 minutes ahead and `registrationOpensAt` at least 30
-   minutes before it (now is fine), both UTC with milliseconds, e.g. `2026-12-02T15:00:00.000Z`. The collection's
+   (`GET /config` `defaultDrop`). Set `startAt` at least 15 minutes ahead (B25a; 30 before) and
+   `registrationOpensAt` before it (now is fine), both UTC with milliseconds, e.g. `2026-12-02T15:00:00.000Z`. The collection's
    pre-request script fills `{{startAt}}` (40 minutes from now) and `{{registrationOpensAt}}` (now) at each send;
    for another start, type the time in the body instead of `{{startAt}}`. `201` is a
-   DRAFT; the test script saves `dropId`. Until B25a it needs `minRegistrations` players 30 minutes before its
-   start, or it is postponed.
+   DRAFT; the test script saves `dropId`. It starts at its time however many joined (no funding gate since B25a;
+   `minRegistrations` is still required and decides nothing).
 6. **Publish it:** `POST {{baseUrl}}/v1/admin/drops/{{dropId}}/publish` with `{"reason": "team test"}` (5–500
    characters, no personal data: it goes into the audit log). `200` and users see it.
 
@@ -388,6 +389,20 @@ any other host is refused with `422 product.image_host`. Production requires the
    - **B29** (admin products, contract 0.13.33): no migration. Deploy the worker (its admin API serves the
      route); the API and the gateway don't change. Since 3 Dec 2026 render.yaml sets `PRODUCT_IMAGE_HOSTS`
      (`cms.smcyberzone.com,www.samsungplaza.com.np`, the same hosts as drop-frontend's CSP).
+   - **B25a** (no funding gate, contract 0.13.34): no migration. The engine runs in the worker (with arq and the
+     admin API), so the worker goes first: deploy it between drops, with no drop starting within 30 minutes (an
+     old engine still gates a drop at T−30 until the new worker leads). **Create, publish or postpone nothing**
+     until the new worker's log shows `engine_leader_acquired`: while the old instance still leads, a drop
+     published 15–30 minutes ahead, or just postponed, would be gated at once and its entries refunded. Then
+     the gateway and the API, in any order (neither changes behaviour). Drops already POSTPONED stay POSTPONED.
+     **Rolling the worker back past B25a turns the gate back on** for every SCHEDULED drop made or postponed
+     since (nothing writes `funding_checked_at` any more). Prefer a fix forward; if you must roll back, first
+     mark them as passed, as the database's owner (psql as in "Back up first" above), then roll back:
+     ```sql
+     UPDATE drops SET funding_checked_at = date_trunc('milliseconds', clock_timestamp())
+     WHERE status = 'SCHEDULED' AND funding_checked_at IS NULL;
+     ```
+     B25a's code reads that column only for POSTPONED drops (My drops, the reports), so it changes nothing else.
    - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database. Older code runs on a newer schema: the API and the gateway start when the database is

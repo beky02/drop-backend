@@ -8,6 +8,7 @@ rows here from `new`/`pending` to `here` in the same patch.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from typing import Any, Final
@@ -122,7 +123,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _pending(_prop("AdminDropCreate", "minRegistrations"), "B25c"),  # B25's split (0.13.32), with V14
     ],
     "C17": [_here(_op("/drops/by-code/{code}", "get"))],  # built by B19a (0.13.7)
-    "C18": [_pending((*S, "DropStatus"), "B25a"), _pending(_op("/drops", "get"), "B25a")],  # the gate goes
+    "C18": [_here((*S, "DropStatus")), _here(_op("/drops", "get"))],  # B25a (0.13.34): the gate went
     "C19": [_here(_op(REG, "post"))],  # B20a (0.13.13): joins while live, the check order
     "C20": [  # the tick: built by B20b (0.13.18)
         _here(_op(REG, "post", "requestBody")),
@@ -147,7 +148,7 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_ws("paused", "remainingMs"), "ws"),
         _here(_ws("postponed", "startAt"), "ws"),  # B25 (0.13.32)
         _here(_ws("postponed", "postponedFromStartAt"), "ws"),
-        _pending(("$defs", "postponed"), "B25a", "ws"),  # the funding gate's postponed, until B25a
+        _here(("$defs", "postponed"), "ws"),  # B25a (0.13.34): no funding gate's postponed any more
     ],
     "C27": [_here(_ws("you", "freeTokens"), "ws"), _here(_ws("you", "maxBids"), "ws")],  # B18a 0.13.2, B20a
     "C28": [  # B21c (0.13.20): the bid decision ceiling; B21e (0.13.22): 020's rule on most keyed routes
@@ -761,21 +762,50 @@ def test_no_b22e_mark_left(contract_full: Doc) -> None:
 
 
 def test_no_b25_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
-    """B25 (0.13.32) builds the two-admin postpone: no mark names B25; the funding gate's leftovers read B25a
-    and admin create's `minRegistrations` B25c; `postponedFromStartAt` is required (always sent, null unless
-    moved) on `DropSummary` and `AdminDropRow`; WS `postponed`'s two fields stay optional until B25a (the
-    gate's `postponed` has neither); `AdminApproval.startAt` is a postpone's only (not required)."""
+    """B25 (0.13.32) builds the two-admin postpone: no mark names B25; admin create's `minRegistrations` reads
+    B25c; `postponedFromStartAt` is required (always sent, null unless moved) on `DropSummary` and
+    `AdminDropRow`; `AdminApproval.startAt` is a postpone's only (not required). WS `postponed`: B25a's
+    test."""
     tasks = {mark.task for mark in all_marks()}
-    assert "B25" not in tasks and {"B25a", "B25c"} <= tasks
+    assert "B25" not in tasks and "B25c" in tasks
     for name in ("DropSummary", "AdminDropRow", "MyDropRow"):
         assert "postponedFromStartAt" in _find(contract_full, (*S, name))["required"]
     postponed = _find(ws_schema_full, ("$defs", "postponed"))
-    assert postponed["required"] == ["type"]
     assert set(postponed["properties"]) == {"type", "startAt", "postponedFromStartAt"}
     approval = _find(contract_full, (*S, "AdminApproval"))
     assert "startAt" not in approval["required"] and "postpone" in approval["properties"]["action"]["enum"]
     op = _find(contract_full, _op("/admin/drops/{dropId}/postpone", "post"))
     assert "no cap" in op["description"] and "creator" in op["description"]  # the owner, 1 Dec 2026
+
+
+def test_no_b25a_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
+    """B25a (0.13.34) removes the funding gate: no mark names B25a; WS `postponed` always carries both times;
+    POSTPONED stays an enum value for old drops, described as no longer produced; the schedule's lead is 15
+    minutes (publish, admin create, the postpone's new start) and registration has no T−30 rule. Wording pins
+    (B25 contract-keeper NIT 13): what the frontend reads off these texts."""
+    tasks = {mark.task for mark in all_marks()}
+    assert "B25a" not in tasks and "B25c" in tasks
+    postponed = _find(ws_schema_full, ("$defs", "postponed"))
+    assert postponed["required"] == ["type", "startAt", "postponedFromStartAt"]
+    assert "until B25a" not in json.dumps(postponed)
+    status = _find(contract_full, (*S, "DropStatus"))
+    assert "POSTPONED" in status["enum"] and "no longer produced" in " ".join(status["description"].split())
+    result_status = _find(contract_full, (*S, "DropResult", "properties", "status"))
+    assert "POSTPONED" in result_status["enum"] and "old drop" in result_status["description"]
+    publish = " ".join(
+        _find(contract_full, _op("/admin/drops/{dropId}/{action}", "post"))["description"].split()
+    )
+    assert "at least 15 minutes away" in publish and "30 minutes away" not in publish
+    create = " ".join(_find(contract_full, (*S, "AdminDropCreate"))["description"].split())
+    assert "at least 15 minutes" in create and "registrationOpensAt before startAt" in create
+    assert "`guardrail.registration_after_funding_gate` is no longer produced" in create
+    postpone = " ".join(
+        _find(contract_full, _op("/admin/drops/{dropId}/postpone", "post"))["description"].split()
+    )
+    assert "less than 15 minutes away" in postpone and "until B25a" not in postpone
+    assert "until B25a" not in json.dumps(contract_full)
+    entry = _entry("0.13.34")
+    assert "Only a cancel refunds" in entry and "Marks removed** (B25a)" in entry
 
 
 def _changelog() -> str:

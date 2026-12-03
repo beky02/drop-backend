@@ -158,6 +158,7 @@ _COPY: Final[Mapping[str, Mapping[str, str]]] = {
         "RESULT_WON": "You won the {product}! Open DROP to claim your prize within 14 days.",
         "RESULT_LOST": "{product} was won by {winner}.",
         "NO_WINNER": "{product} drop ended with no bids. The product moves to a later drop.",
+        # the old funding gate's two lines (B25a: no gate; kept to render a row queued before the deploy)
         "POSTPONED_REFUND": "{product} drop is postponed. {amount} is back in your DROP balance.",
         "POSTPONED": "{product} drop is postponed. Join again for the new time.",
         # B25: an admin moved the start; the entry carries over (O6, O28: approved by the owner, 1 Dec 2026)
@@ -229,8 +230,9 @@ def render(kind: str, locale: str, params: Mapping[str, object], *, support_phon
     """The text of a notice (the SMS, and the push body under `PUSH_TITLE`). `params` are what the
     notification row stores (no personal data): `product` always; `winnerHandle` (RESULT_LOST); `refundSantim`
     (POSTPONED, CANCELLED); `startAt` (epoch ms) and `entryFeeSantim` (NEW_DROP); `startAt` (epoch ms, the new
-    start) on an admin's postpone (B25: POSTPONED with no refund, the entry carried over), which the funding
-    gate's POSTPONED never has."""
+    start) on an admin's postpone (B25: POSTPONED with no refund, the entry carried over), which the old
+    funding gate's POSTPONED never has (no gate since B25a: its lines render rows queued before the
+    deploy)."""
     kind = _kind(kind)
     copy = _COPY[copy_locale(locale)]
     fields: dict[str, str] = {"product": _text(params, "product")}

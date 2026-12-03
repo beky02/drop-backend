@@ -27,7 +27,7 @@ from app.modules.wallet.interface import get_balance
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid
 from tests._db import DbUrls, set_test_flags
-from tests._drops import insert_drop, insert_product
+from tests._drops import insert_drop, insert_product, legacy_gate_postpone
 from tests._engine import EngineRig, running_engine, wait_until
 from tests._gateway import GatewayRig, LiveClient, running_gateway, user_claims, viewers
 from tests._keys import KeySet
@@ -309,9 +309,11 @@ async def test_snapshot_by_status(stack: Stack, status: str) -> None:
     if status == "SCHEDULED":
         drop = await _scheduled(stack, start_in=timedelta(hours=2), fee=1000)
         await stack.bidders(drop, 3, entry_fee_santim=1000)
-    elif status == "POSTPONED":
-        drop = await _scheduled(stack, start_in=timedelta(minutes=29), min_registrations=2, fee=1000)
+    elif status == "POSTPONED":  # B25a: an old row the funding gate left (D6); nothing produces it now
+        drop = await _scheduled(stack, start_in=timedelta(hours=2), min_registrations=2, fee=1000)
         await stack.bidders(drop, 1, entry_fee_santim=1000)
+        async with stack.db.begin() as conn:
+            assert await legacy_gate_postpone(conn, drop, events=False) == 1000
     elif status in ("AWARDED", "NO_WINNER"):
         drop = await live_drop(stack.db, phases=((0, 2),), deadline_in=timedelta(seconds=2))
         if status == "AWARDED":
@@ -447,8 +449,8 @@ async def test_lifecycle_messages_forwarded(stack: Stack, kind: str) -> None:
     """Each from the real engine or two-admin command: the outbox payload plus `serverTime`, never deduped."""
     if kind == "started":
         drop = await _scheduled(stack, start_in=timedelta(seconds=3))
-    elif kind == "postponed":
-        drop = await _scheduled(stack, start_in=timedelta(minutes=30, seconds=3), min_registrations=2)
+    elif kind == "postponed":  # B25a: an admin's postpone (no funding gate)
+        drop = await _scheduled(stack, start_in=timedelta(hours=2))
     elif kind == "phase.soon":  # live 18:57: heating at 20:00, announced 60 s ahead, 3 s from now
         drop = await live_drop(stack.db, started_ago=timedelta(seconds=1137))
     elif kind == "closed":
@@ -465,6 +467,10 @@ async def test_lifecycle_messages_forwarded(stack: Stack, kind: str) -> None:
     elif kind == "cancelled":
         await stack.api.two_admins(drop, "cancel", reason="Supplier problem")
         expected = ["cancelled"]
+    elif kind == "postponed":
+        start = (await stack.one("SELECT start_at FROM drops WHERE id = :d", d=drop)).start_at
+        await stack.api.two_admin_postpone(drop, start + timedelta(days=1))
+        expected = ["postponed"]
     else:
         expected = [kind]
 

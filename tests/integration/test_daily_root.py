@@ -64,12 +64,13 @@ def _due(day: date) -> datetime:
 async def _ended_at(clean_db: DbUrls, drop: uuid.UUID, at: datetime) -> None:
     """A closed drop that ended at `at` instead (its start, deadline and award moved with it). `closed_at`
     isn't hashed, so the chain still verifies; this pins a test to a day of its own (a run across Addis
-    midnight can't split its drops: review C6)."""
+    midnight can't split its drops: review C6). The time floor moves up with the start when the new start is
+    later (0020's `drops_time_floor_after_start`: before noon Addis time, noon is still ahead)."""
     params = {"d": drop, "at": at, "s": at - timedelta(seconds=1)}
     await superuser_sql(
         clean_db.admin,
-        "UPDATE drops SET started_at = :s, deadline_at = :at, closed_at = :at "
-        "WHERE id = :d AND closed_at IS NOT NULL",
+        "UPDATE drops SET started_at = :s, deadline_at = :at, closed_at = :at, "
+        "time_floor_at = greatest(time_floor_at, :s) WHERE id = :d AND closed_at IS NOT NULL",
         params,
     )
     await superuser_sql(clean_db.admin, "UPDATE awards SET closed_at = :at WHERE drop_id = :d", params)

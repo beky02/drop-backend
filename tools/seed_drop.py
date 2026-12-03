@@ -3,7 +3,8 @@
 `make seed` is idempotent and times its drops from when it first ran, so an old seed leaves nothing upcoming
 or live. Each call here adds, on the seed phone, in one transaction:
 - a SCHEDULED drop starting `MINUTES` (≥ 1) after the database clock, ETB 10 entry, two seed users registered
-  and paid (B27b D2: the engine's funding gate, due at once for a start under 30 min, passes);
+  and paid (B27b D2 had them pass the engine's funding gate; B25a removed the gate, so the drop starts at its
+  time whatever its registrations);
 - a LIVE drop started 60 s before the database clock, free entry, two seed bids at +20 s and +40 s (D3: the
   deadline is 4:40 ahead). The bids are written once, here; nothing bids later (rule 10: no bots).
 

@@ -92,12 +92,12 @@ debit.
 - `member_state(conn, drop_id, user_id, ladder)`: `my_state` without re-reading the drop (the `you` events).
 - Join and leave share one per-user rate limit (ADR-011), checked before the transaction.
 
-**Postpone / cancel** (B07, called by `modules/lifecycle`): `lock_for_refund(conn, drop_id)` (ACTIVE rows `FOR
+**Cancel** (B07, called by `modules/lifecycle`; the old funding gate's postpone too, until B25a): `lock_for_refund(conn, drop_id)` (ACTIVE rows `FOR
 UPDATE` in user-id order, with `registered_at` = when the entry fee was charged to the limits) and
 `mark_refunded` (after the entry refund: 0003 guard; `bids_used` / `spent_santim` stay). My drops (B22b, `users/my_drops.py`)
 reads a REFUNDED row's `entry_fee_santim + spent_santim` as its refund: mark a row REFUNDED only after all of its
-refunds (the lifecycle README, B22b). `count_active` for the
-funding gate. A REFUNDED registration is final, and the drop never reopens: a new date is a new drop.
+refunds (the lifecycle README, B22b). `count_active` (the old funding gate's count; unused since B25a). A
+REFUNDED registration is final.
 
 **B09:** an Idempotency-Key a top-up has claimed is 422 here. **B09c:** a join before the start time waits a true
 50 ms in all for its wallet (`JOIN_WALLET_WAIT_MS`, `spend(wallet_wait_ms=50)`): it holds the drop `FOR SHARE`,

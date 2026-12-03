@@ -5,11 +5,11 @@ from __future__ import annotations
 import pytest
 
 from app.core.clock import DEFAULT_PHASES, Phase
-from app.core.lifecycle import FUNDING_GATE_LEAD_MS as GATE
 from app.core.schedule import (
     MAX_DURATION_S,
     MAX_PHASES,
     MIN_RESET_S,
+    MIN_START_LEAD_MS,
     PHASE_KINDS,
     PhaseKind,
     default_kinds,
@@ -32,6 +32,7 @@ def test_constants_follow_the_prd() -> None:
     assert MIN_RESET_S == 10  # B26a (ADR-020, PRD §4.3): Last call's 0:10 is the minimum reset
     assert MAX_DURATION_S == 10_800  # admin create's `maxDurationS` bound until B26c (no longer a stop)
     assert MAX_PHASES == 8
+    assert MIN_START_LEAD_MS == 15 * 60_000  # B25a D2: players' notice (REMINDER_15M), no funding gate
 
 
 def test_default_phases_are_valid() -> None:
@@ -98,6 +99,7 @@ def test_phase_fields_must_be_ints(bad: object) -> None:
 # ------------------------------------------------------------------ schedule (epoch ms)
 NOW = 1_800_000_000_000
 HOUR = 3_600_000
+LEAD = MIN_START_LEAD_MS
 
 
 @pytest.mark.parametrize(
@@ -105,16 +107,16 @@ HOUR = 3_600_000
     [
         (NOW - HOUR, NOW + HOUR, "OK"),  # already open
         (NOW + HOUR, NOW + 2 * HOUR, "OK"),  # opens later
-        (NOW + 2 * HOUR - GATE, NOW + 2 * HOUR, "OK"),  # B07: opens exactly at the funding gate
-        (NOW - HOUR, NOW + GATE, "OK"),  # B07: exactly 30 min ahead
+        (NOW + 2 * HOUR - 30 * 60_000, NOW + 2 * HOUR, "OK"),  # B07's T−30 opening still passes
+        (NOW + 2 * HOUR - 1, NOW + 2 * HOUR, "OK"),  # B25a: no funding gate, so 1 ms before the start passes
+        (NOW - HOUR, NOW + LEAD, "OK"),  # B25a D2: exactly 15 min ahead
+        (NOW - HOUR, NOW + 20 * 60_000, "OK"),  # 20 min ahead: B07's 30 minutes are gone
         (NOW - 2 * HOUR, NOW, "START_NOT_IN_FUTURE"),  # starting right now is too late
         (NOW - 2 * HOUR, NOW - 1, "START_NOT_IN_FUTURE"),
-        (NOW - HOUR, NOW + GATE - 1, "START_TOO_SOON"),  # B07: the funding gate would run at once
+        (NOW - HOUR, NOW + LEAD - 1, "START_TOO_SOON"),  # B25a D2: players get 15 minutes' notice
         (NOW - HOUR, NOW + 1, "START_TOO_SOON"),
         (NOW + HOUR, NOW + HOUR, "REGISTRATION_NOT_BEFORE_START"),
         (NOW + 2 * HOUR, NOW + HOUR, "REGISTRATION_NOT_BEFORE_START"),
-        (NOW + 2 * HOUR - GATE + 1, NOW + 2 * HOUR, "REGISTRATION_AFTER_FUNDING_GATE"),  # B07
-        (NOW + 2 * HOUR - 1, NOW + 2 * HOUR, "REGISTRATION_AFTER_FUNDING_GATE"),  # a 1 ms window: too late
         (NOW + 2 * HOUR, NOW, "START_NOT_IN_FUTURE"),  # both broken: the start wins
         (NOW + 2 * HOUR, NOW + 1, "START_TOO_SOON"),  # the start rules come before the registration rules
     ],
@@ -330,7 +332,7 @@ YEAR_MS = 366 * 24 * HOUR
         (CURRENT + YEAR_MS, "OK"),  # no cap on how far ahead (the owner, 1 Dec 2026)
         (CURRENT, "START_NOT_LATER"),  # the same start moves nothing
         (CURRENT - 1, "START_NOT_LATER"),  # never earlier
-        (NOW + GATE, "START_NOT_LATER"),  # earlier than the current start, though far enough ahead
+        (NOW + LEAD, "START_NOT_LATER"),  # earlier than the current start, though far enough ahead
     ],
 )
 def test_validate_postpone(new_start: int, expected: str) -> None:
@@ -341,8 +343,8 @@ def test_validate_postpone(new_start: int, expected: str) -> None:
     ("current", "new_start", "expected"),
     [
         # the current start is close (or past: the caller refuses that); the new one must meet admin create
-        (NOW + 10 * 60_000, NOW + GATE, "OK"),  # exactly 30 min ahead
-        (NOW + 10 * 60_000, NOW + GATE - 1, "START_TOO_SOON"),  # later than the current start, too soon
+        (NOW + 10 * 60_000, NOW + LEAD, "OK"),  # exactly 15 min ahead (B25a D2)
+        (NOW + 10 * 60_000, NOW + LEAD - 1, "START_TOO_SOON"),  # later than the current start, too soon
         (NOW - 1, NOW, "START_NOT_IN_FUTURE"),  # later than a start that passed, not in the future
         (NOW - HOUR, NOW + 1, "START_TOO_SOON"),
     ],
@@ -354,8 +356,9 @@ def test_validate_postpone_keeps_admin_creates_schedule_rules(
 
 
 def test_validate_postpone_registration_rule_holds_for_a_later_start() -> None:
-    """Registration opened at or before T−30 min of the current start, so it does for any later start too."""
-    opens = CURRENT - GATE
+    """Registration opened before the current start, so it does before any later start too (B25a: no T−30
+    rule for registration)."""
+    opens = CURRENT - 1
     assert validate_postpone(CURRENT, CURRENT + 1, opens, NOW) == "OK"
 
 

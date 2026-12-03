@@ -236,7 +236,8 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         WHERE d.status = 'CANCELLED' AND g.status <> 'REFUNDED'
         """,
     ),
-    # B07: a POSTPONED drop gave every entry fee back (and never started: no bids)
+    # B07: a POSTPONED drop gave every entry fee back (and never started: no bids). Only the old funding gate
+    # made one; none since B25a (O6), the old rows stay checked
     "postpone_refund_missing": (
         "error",
         """
@@ -246,18 +247,30 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         SELECT d.id::text FROM drops d WHERE d.status = 'POSTPONED' AND d.last_seq <> 0
         """,
     ),
-    # B25 (the owner, 1 Dec 2026; ledger-money review MINOR 1): a drop an admin postponed is never stopped by
-    # the funding gate: its postpone settled the gate (`funding_checked_at`), it stays SCHEDULED or goes on,
-    # and is never POSTPONED (whose refunds `refund_without_cancel` and `postpone_refund_missing` would back)
+    # B25 (the owner, 1 Dec 2026; ledger-money review MINOR 1): a drop an admin postponed keeps its entries
+    # (O6): it stays SCHEDULED or goes on, and is never POSTPONED (whose refunds `refund_without_cancel` and
+    # `postpone_refund_missing` would back). B25 settled its funding gate (`funding_checked_at`); B25a removed
+    # the gate, so only the status is checked (a moved drop has no `funding_checked_at` from now on)
     "moved_drop_gated": (
         "error",
         """
-        SELECT d.id::text FROM drops d WHERE d.postponed_from_start_at IS NOT NULL
-          AND (d.funding_checked_at IS NULL OR d.status = 'POSTPONED')
+        SELECT d.id::text FROM drops d WHERE d.postponed_from_start_at IS NOT NULL AND d.status = 'POSTPONED'
         """,
     ),
-    # B07: refunds of a spend only for a drop that was cancelled (bid and entry fees) or postponed (entry
-    # fees); a dispute is a DISPUTE_REFUND (B11)
+    # B25a (ledger-money review MINOR 1): only the old funding gate made a drop POSTPONED, and it always wrote
+    # its ENGINE `drop.postponed` audit row (append-only, hash-chained). A POSTPONED drop without one was set
+    # by something else, and its entry refunds (which `refund_without_cancel` and `postpone_refund_missing`
+    # accept for a POSTPONED drop) would break O6 unseen: only a cancel refunds
+    "postponed_without_gate": (
+        "error",
+        """
+        SELECT d.id::text FROM drops d WHERE d.status = 'POSTPONED'
+          AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'drop' AND a.entity_id = d.id
+                          AND a.action = 'drop.postponed' AND a.actor_type = 'ENGINE')
+        """,
+    ),
+    # B07: refunds of a spend only for a drop that was cancelled (bid and entry fees) or postponed by the old
+    # funding gate (entry fees; none since B25a, the old rows stay valid); a dispute is a DISPUTE_REFUND (B11)
     "refund_without_cancel": (
         "error",
         """

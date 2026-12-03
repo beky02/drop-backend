@@ -248,6 +248,9 @@ TIMED: dict[str, Timed] = {
         "the cancel route's own lock timeout (LIFECYCLE_LOCK_TIMEOUT_MS), given as the route gives it",
     ),
     "tests/concurrency/test_cancel_concurrency.py::_drop_with": Timed("data", "puts start_at in the past"),
+    "tests/concurrency/test_cancel_concurrency.py::test_two_engines_starting_one_drop_start_once": Timed(
+        "data", "B25a: each drop's start 1 s in the past, so both engines' starts are due"
+    ),
     "tests/concurrency/test_claim_concurrency.py::test_forfeit_vs_claim_race": Timed(
         "data", "a claim deadline 0-40 ms ahead raced on purpose: either outcome passes, each checked whole"
     ),
@@ -368,7 +371,8 @@ TIMED: dict[str, Timed] = {
     ),
     "tests/integration/test_admin_postpone_api.py::test_refusals": Timed(
         "guard",
-        "B25: a start 5 min ahead (the 30-min rule decides against 10 min), one request later; 1 s in the past",
+        "B25: a start 5 min ahead (B25a's 15-min rule decides against 10 min, 20 min passes), one request "
+        "later; 1 s in the past",
         300000,
         410.0,
     ),  # junit call time (1 Dec 2026, unloaded: B25 ran no loaded make verify)
@@ -424,6 +428,9 @@ TIMED: dict[str, Timed] = {
     # not yet under a loaded make verify, owed with B16d's gate)
     "tests/integration/test_b07_db_guards.py::test_adjustment_booked_after_its_approval_expired_refused": Timed(
         "data", "an approval meant to expire: the test polls the DB clock until it has"
+    ),
+    "tests/integration/test_b09_review_money.py::test_waiting_payment_never_jams_a_drop": Timed(
+        "data", "B25a: puts the drop's start 1 s in the past, so the start is due"
     ),
     "tests/integration/test_b09_review_reconcile.py::test_failed_query_is_asked_again_next_tick": Timed(
         "bound",
@@ -657,13 +664,7 @@ TIMED: dict[str, Timed] = {
         20000,
         3100.9,
     ),  # measured: the wait for start and close, about 3 s of it planned
-    "tests/integration/test_engine_lifecycle.py::test_funding_gate_once_with_two_engines": Timed(
-        "guard",
-        "the gate within 10 s",
-        10000,
-        1021.9,
-    ),  # measured: the wait with the least room
-    "tests/integration/test_engine_lifecycle.py::test_gate_start_bids_close_award": Timed(
+    "tests/integration/test_engine_lifecycle.py::test_start_bids_close_award": Timed(
         "guard",
         "the start within 10 s, the close within 15 s",
         10000,
@@ -696,8 +697,11 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_engine_lifecycle.py::test_start_at_start_at": Timed(
         "data", "start_at 1 s in the past"
     ),
-    "tests/integration/test_engine_lifecycle.py::test_start_runs_a_missed_gate_first": Timed(
-        "data", "start_at 5 s in the past"
+    "tests/integration/test_engine_lifecycle.py::test_start_ignores_min_registrations": Timed(
+        "data", "B25a: start_at 5 s in the past (was test_start_runs_a_missed_gate_first)"
+    ),
+    "tests/integration/test_engine_lifecycle.py::test_start_with_no_registrations": Timed(
+        "data", "B25a: start_at 1 s in the past"
     ),
     "tests/integration/test_engine_lifecycle.py::test_sweeper_closes_overdue_drops": Timed(
         "guard",

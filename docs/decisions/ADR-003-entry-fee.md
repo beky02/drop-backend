@@ -24,3 +24,15 @@ V2 joint plan §7 and A4 (O3; ADR-019 §2), built under the owner's standing app
 - Not changed here: "refunds on postpone/cancel" above. Cancel still refunds every fee; a postpone carries entries
   over without a refund since ADR-020 (B25 rewrites that part of this record).
 
+## Amendment — only a cancel refunds (B25a, 3 Dec 2026)
+The owner's O6 (25 Nov 2026; approved for the money path 1 Dec 2026, B25 plan §3.1), built by B25a (contract
+0.13.34) on ADR-020 §4. **"Refunds on postpone/cancel" above is replaced:** an entry fee is refunded only when the
+drop is **cancelled** (with every bid fee paid from the balance, as before). The engine's T−30 funding gate, which
+postponed a drop with too few registrations and refunded every entry fee, is gone: a drop starts at its time
+whatever its registrations and keeps its entry fees. A **NO_WINNER** drop (it ended with no bid) refunds nothing,
+and an admin's **postpone** (B25) refunds nothing: the entry carries over to the new start. A start the engine
+missed (an outage) still happens, late (B07 plan D17), with no cap on how late: where the gate used to stop and
+refund an under-joined drop, it now starts, and with no bid it ends NO_WINNER with the entries kept (an admin can
+cancel it, which refunds everything). Drops the old gate
+postponed keep their refunds (history; the ledger is append-only). A database trigger that books an
+`ENTRY_FEE_REFUND` only for a CANCELLED drop is proposed as B25d.

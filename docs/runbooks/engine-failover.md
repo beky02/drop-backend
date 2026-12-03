@@ -1,7 +1,7 @@
 # Engine failover
 
-The drop engine starts drops, closes them at their deadline, runs the funding gate and sends the outbox to
-Redis (ADR-012). One engine leads; a standby waits. They elect the leader with the session-level Postgres
+The drop engine starts drops, closes them at their deadline, announces `phase.soon` and sends the outbox to
+Redis (ADR-012; no funding gate since B25a). One engine leads; a standby waits. They elect the leader with the session-level Postgres
 advisory lock 42 (`pg_try_advisory_lock(42)`). Every action re-checks the drop under `FOR UPDATE`, so two
 engines acting at once are still safe; the lock only keeps the work in one place.
 
@@ -13,8 +13,9 @@ and `tests/integration/test_engine_leader.py` cover the parts).
 ## How you notice
 - `engine_work_overdue` in a standby's log (work overdue by more than 10 s; it names the pid and the role of
   the session that holds lock 42): the leader is hung, or one of its actions fails every tick.
-- `engine_action_failed` again and again for one drop. A known case: a cancel or postpone whose refund would
-  take a balance past the ETB 2,000 ceiling fails every tick (see [cancel-a-drop.md](cancel-a-drop.md)).
+- `engine_action_failed` again and again for one drop. (Until B25a a known case was the funding gate's postpone
+  whose refund would take a balance past the ETB 2,000 ceiling; the gate is gone. A cancel with such a refund
+  answers the admin 409 `BALANCE_CAP`: see [cancel-a-drop.md](cancel-a-drop.md).)
 - Close drift above 1 s (the `drop.closed` audit row's `driftMs`), or viewers saying a drop "never ends".
 - No engine process running (your process supervisor), or `engine_leader_lock_lost` without a following
   `engine_leader_acquired` on any engine.

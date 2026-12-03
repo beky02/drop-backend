@@ -13,13 +13,15 @@ Nov 18, 2026 · @Bereket · Companion to *DROP — PRD v2.0*
 
 **Note · 26 Nov 2026 (B18a).** **Paid bids only** (O36, request 018, ADR-009's amendment): no free bid token is granted, spent or given back; `FREE_TOKENS_ENABLED` is locked OFF in the database (migration 0013). The `free_tokens` table (§4) stays for its history. Where §5.2 (the token pre-check and branch) or §5.3 (tokens restored on cancel) say otherwise, this wins.
 
+**Version 1.4 · 3 Dec 2026 (B25a).** **No funding gate** (the owner's O6, ADR-020 §4, ADR-003's amendment): a drop starts at its `start_at` whatever its registrations, and an entry fee is refunded **only when the drop is cancelled**. A postponed drop (an admin's postpone, B25: it stays SCHEDULED at a later start) and a NO_WINNER drop refund nothing. POSTPONED is no longer produced; old drops the T−30 gate stopped keep it. Admin create, publish and a postpone's new start need the start 15 minutes away (30 before); registration only has to open before the start. §0 row 1, §3.2 and §5.3 are updated; where §4 (`min_registrations`), §11's tree or §13's B7 row still name the gate, this wins.
+
 The mini-app is built as a **Next.js static export** (`output: 'export'`) and served as flat files to the telebirr WebView. That rules out dynamic route segments without `generateStaticParams`, cookies, rewrites, Server Actions and default image optimisation. So routes use query parameters (`/drop?code=…` since B19a; `/drop?id=…` before), and all data is fetched on the client. Sections 1.3 and 12 below are updated; each repo's kickoff pack (`KICKOFF.md`) has its own repository structure.
 
 ## 0. Changes in v1.1 (design review)
 
 | # | Design decision | Tech impact | Sections |
 | --- | --- | --- | --- |
-| 1 | **Entry fee to join a drop** (ETB 10, paid from DROP balance, non-refundable unless the drop is cancelled or postponed). Max cost per drop = entry + 10 bids = **ETB 168**. | `drops.entry_fee_santim` (configurable, can be 0); the join is now a money transaction; new ledger types; postpone and cancel refund entry fees; entry fees count toward daily and monthly limits. | 3, 4, 5.5, 7 |
+| 1 | **Entry fee to join a drop** (ETB 10, paid from DROP balance, non-refundable unless the drop is cancelled; *v1.4:* a postpone refunds nothing, B25a). Max cost per drop = entry + 10 bids = **ETB 168**. | `drops.entry_fee_santim` (configurable, can be 0); the join is now a money transaction; new ledger types; cancel refunds entry fees (*v1.4:* postpone doesn't); entry fees count toward daily and monthly limits. | 3, 4, 5.5, 7 |
 | 2 | **Tap-to-bid, locked until the server answers** (replaces press-and-hold). | One idempotency key per tap; button states drive the UI; `expectedBidNumber` kept. | 9 |
 | 3 | **Practice drop** (A5): bots, no money, no prize, same rules. | Runs **only on the client** (`packages/practice`), reuses the clock maths from `packages/core`; a lint rule stops server code from importing it. | 9, 12 |
 | 4 | **Prize claim by phone call** (E1 confirm details → E2 "we'll call you" → E3 status; G7 "couldn't reach you" after 2 attempts). | `prize_claims` + `claim_contact_attempts`; admin call queue; a "call me again" request. | 4, 7 |
@@ -169,7 +171,7 @@ Use telebirr mini-app notifications if offered to merchants; otherwise SMS throu
 
 ```
 DRAFT ──publish──► SCHEDULED (registration open)
-   SCHEDULED ──T-30m funding gate fails──► POSTPONED ──reschedule──► SCHEDULED
+   SCHEDULED ──admin postpone (2 approvals)──► SCHEDULED (later start_at; v1.4: no funding gate, B25a)
    SCHEDULED ──start_at──► LIVE
    LIVE ──pause (2 approvals)──► PAUSED ──resume──► LIVE
    LIVE ──deadline reached──► CLOSED        (no safety stop since B26a: ADR-020)
@@ -181,7 +183,7 @@ DRAFT ──publish──► SCHEDULED (registration open)
 
 Transitions happen only in the drop engine or through admin commands, each in one transaction that writes an `audit_log` row and an outbox event.
 
-*v1.1:* moving to `POSTPONED` or `CANCELLED` refunds every entry fee (`ENTRY_FEE_REFUND`) and marks registrations `REFUNDED`. After a postponement, users join again for the new time. `CANCELLED` also refunds every bid fee. *V2 (B21a, ADR-019 §3):* only players watch a `LIVE` drop's room; anyone else sees its lobby (the card's clock and counts).
+*v1.1:* moving to `POSTPONED` or `CANCELLED` refunds every entry fee (`ENTRY_FEE_REFUND`) and marks registrations `REFUNDED`. After a postponement, users join again for the new time. `CANCELLED` also refunds every bid fee. *v1.4 (B25a, O6; ADR-020 §5):* only `CANCELLED` refunds (every entry fee and bid fee). An admin's postpone keeps the drop `SCHEDULED` at a later start: registrations and entry fees carry over and nothing is refunded; joining stays open. `POSTPONED` is no longer produced (old drops the T−30 gate stopped keep it, final). *V2 (B21a, ADR-019 §3):* only players watch a `LIVE` drop's room; anyone else sees its lobby (the card's clock and counts).
 
 ### 3.3 Bid outcome
 
@@ -507,7 +509,7 @@ Rejections write a `bid_attempts` row (in its own small transaction) and return 
 
 One active engine process; a standby takes over through a Postgres **advisory lock** (`pg_try_advisory_lock(42)`). Every action is **idempotent and re-checks state under `FOR UPDATE`**, so two engines running at once is still safe.
 
-- **Funding gate (T−30 min):** count registrations. If below `min_registrations`, move to `POSTPONED` and notify. No money has moved, so nothing needs refunding.
+- ~~**Funding gate (T−30 min)**~~ *v1.4 (B25a, O6):* no funding gate. A drop starts at `start_at` whatever its registrations (`min_registrations` decides nothing); an admin postpones it by hand (two approvals) and only a cancel refunds.
 - **Start (`start_at`):** `SCHEDULED → LIVE`, `started_at = clock_timestamp()`, `deadline_at = started_at + phases[0].reset_s`, outbox `drop.started`.
 - **Closer:** keeps an in-memory timer per LIVE drop, set to `deadline_at + 50 ms`, updated from outbox events. When it fires:
 

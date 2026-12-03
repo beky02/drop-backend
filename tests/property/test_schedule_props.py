@@ -17,12 +17,15 @@ from app.core.schedule import (
     MAX_DURATION_S,
     MAX_PHASES,
     MIN_RESET_S,
+    MIN_START_LEAD_MS,
     PHASE_KINDS,
     join_exclusive,
     join_open,
     phase_kinds,
     validate_phase_kinds,
     validate_phases,
+    validate_postpone,
+    validate_schedule,
 )
 from tests.property._settings import PROPERTY
 from tests.property._strategies import any_phases, step_down_phases, valid_phases
@@ -146,6 +149,25 @@ def test_exclusive_once_never_shared_again(status: str, start: int, now: int, la
     always locked exclusively."""
     assert join_exclusive(status, start, now) <= join_exclusive(status, start, now + later)
     assert join_exclusive("LIVE", start, now)
+
+
+@PROPERTY
+@given(_MS, _MS, _MS)
+def test_schedule_rules_are_the_start_lead_and_the_order(opens: int, start: int, now: int) -> None:
+    """B25a (no funding gate): a schedule passes exactly when the start is at least `MIN_START_LEAD_MS` away
+    and registration opens before it; no rule ties registration to a point before the start any more."""
+    ok = start - now >= MIN_START_LEAD_MS and opens < start
+    assert (validate_schedule(opens, start, now) == "OK") is ok
+
+
+@PROPERTY
+@given(_MS, st.integers(1, 10**12), _MS)
+def test_a_later_start_keeps_a_valid_schedule(start: int, later: int, now: int) -> None:
+    """A postpone only moves the start later: a schedule valid at `now` stays valid for any later start, so
+    the approval re-checks only the lead (which the database clock can have used up)."""
+    opens = start - 1
+    if validate_schedule(opens, start, now) == "OK":
+        assert validate_postpone(start, start + later, opens, now) == "OK"
 
 
 _STORED_KIND = st.one_of(st.none(), st.sampled_from(PHASE_KINDS), st.text(max_size=8), st.integers())

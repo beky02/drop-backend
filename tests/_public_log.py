@@ -18,12 +18,12 @@ from typing import Any
 from sqlalchemy import text
 
 from app.core.hashchain import hn
-from app.modules.lifecycle.interface import close_due, run_action
+from app.modules.lifecycle.interface import close_due
 from app.shared.db import create_engine, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid
 from tests._db import DbUrls, set_test_flags
-from tests._drops import insert_drop, insert_product
+from tests._drops import insert_drop, insert_product, legacy_gate_postpone
 from tests._keys import KeySet
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -125,7 +125,8 @@ async def cancelled_live_drop(rig: ApiRig, *, bids: int = 5, entry_fee_santim: i
 
 
 async def postponed_drop(rig: ApiRig, *, entry_fee_santim: int = 1000) -> tuple[uuid.UUID, Bidder]:
-    """A drop the funding gate postpones (one registrant, two needed): its entry fee is refunded."""
+    """An old drop the funding gate postponed (one registrant, two needed): its entry fee was refunded. The
+    gate is gone (B25a); `legacy_gate_postpone` writes what it wrote, as staging's old rows have it."""
     async with tx(rig.engine) as conn:
         drop, _ = await insert_drop(
             conn,
@@ -137,8 +138,8 @@ async def postponed_drop(rig: ApiRig, *, entry_fee_santim: int = 1000) -> tuple[
     (who,) = await make_bidders(
         rig.engine, rig.jwt_keys, rig.settings, drop, 1, entry_fee_santim=entry_fee_santim
     )
-    outcome = await run_action(rig.engine, "gate", drop)
-    assert outcome.detail == "POSTPONED", outcome
+    async with tx(rig.engine) as conn:
+        assert await legacy_gate_postpone(conn, drop) == entry_fee_santim
     return drop, who
 
 

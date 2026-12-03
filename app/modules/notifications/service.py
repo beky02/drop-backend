@@ -7,7 +7,8 @@ Two worker jobs (`tick` runs all three steps, each isolated, for tests and tools
    (`notice_fanouts`) and queue one row per ACTIVE registrant and channel, in inserts of `FANOUT_CHUNK` users,
    then (B22c) the inbox's DROP_STARTING rows, last. Nobody on a break or excluded gets either.
 2. **Drop events** (same job). The `drops` topic **read from the outbox table** (never only the Redis
-   channel): results on `drop.closed`, refund notices on `drop.postponed` / `drop.cancelled`, new-drop alerts
+   channel): results on `drop.closed`, refund notices on `drop.cancelled` (and on `drop.postponed`, the old
+   funding gate's: none since B25a, an event written before the deploy is still handled), new-drop alerts
    on `drop.published`. One reader at a time (the cursor row, `SKIP LOCKED`: a second tick skips the step),
    one transaction per event (a new-drop audience in several), and the cursor moves only past events that
    were handled and are older than `NOTIFY_CURSOR_LAG_S`, in id order: a bigserial id can commit after a
@@ -564,7 +565,7 @@ async def _record(
 
 
 def _moves(row: Any) -> bool:
-    """B25: an admin's postpone SMS (`POSTPONED` with the new start), not the funding gate's."""
+    """B25: an admin's postpone SMS (`POSTPONED` with the new start), not the old funding gate's (B25a)."""
     return str(row.kind) == "POSTPONED" and "startAt" in _params(row)
 
 

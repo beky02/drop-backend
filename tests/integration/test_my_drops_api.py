@@ -26,7 +26,6 @@ from app.modules.lifecycle.interface import (
     apply_command,
     close_due,
     lock,
-    run_action,
     write_command_audit,
 )
 from app.modules.users.my_drops import After, encode_cursor
@@ -43,7 +42,7 @@ from tests._claims import (
     superuser_sql,
 )
 from tests._db import DbUrls
-from tests._drops import IMAGE, insert_drop, insert_product
+from tests._drops import IMAGE, insert_drop, insert_product, legacy_gate_postpone
 from tests._keys import KeySet
 from tests.contract.test_b05_responses_match_contract import check
 
@@ -114,9 +113,11 @@ async def _no_winner(rig: ApiRig, *who: Bidder, ended_ago: timedelta) -> uuid.UU
 
 
 async def _postponed(rig: ApiRig, *who: Bidder, fee: int = FEE) -> uuid.UUID:
-    """The old funding gate: too few players 10 minutes before the start → POSTPONED, entries refunded."""
+    """An old drop the funding gate postponed (too few players 10 minutes before the start: POSTPONED, entries
+    refunded). The gate is gone (B25a); `legacy_gate_postpone` writes what it wrote."""
     drop = await _scheduled(rig, *who, start_in=timedelta(minutes=10), fee=fee, min_registrations=5)
-    await run_action(rig.engine, "gate", drop)
+    async with tx(rig.engine) as conn:
+        await legacy_gate_postpone(conn, drop)
     return drop
 
 

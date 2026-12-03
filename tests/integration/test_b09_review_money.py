@@ -21,9 +21,11 @@ pytestmark = pytest.mark.slow
 
 
 # ---------------------------------------------------------------- R2: the cap
-@pytest.mark.parametrize("how", ["gate", "start", "cancel"])
+@pytest.mark.parametrize("how", ["start", "cancel"])
 async def test_waiting_payment_never_jams_a_drop(pay: PayRig, how: str) -> None:
-    """M-B1, C-H2 under ADR-016: credit above the cap and every refund of the drop would fail with it."""
+    """M-B1, C-H2 under ADR-016: credit above the cap and every refund of the drop would fail with it. B25a:
+    the funding gate's refunds are gone (O6): a start below the minimum starts LIVE and refunds nothing, a
+    cancel refunds past the cap."""
     session, user = await pay.user()
     victim, victim_id = await pay.user(1)
     await pay.credited(victim, 5000)
@@ -48,20 +50,19 @@ async def test_waiting_payment_never_jams_a_drop(pay: PayRig, how: str) -> None:
             ctx = CommandContext(uuid7(), uuid7(), uuid7(), "supplier failed", "review")
             await apply_command(conn, "cancel", locked, await db_now_ms(conn), ctx)
     else:
-        shift = "10 minutes" if how == "gate" else "-1 second"
         async with tx(pay.engine) as conn:
             await conn.execute(
                 text(
                     "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) "
-                    "+ CAST(CAST(:s AS text) AS interval) WHERE id = :d"
+                    "- interval '1 second' WHERE id = :d"
                 ),
-                {"s": shift, "d": drop},
+                {"d": drop},
             )
-        await run_action(pay.engine, how, drop)  # type: ignore[arg-type]
+        assert (await run_action(pay.engine, "start", drop)).detail == "STARTED"  # 2 of 5 asked: no gate
     status = (await pay.one("SELECT status FROM drops WHERE id = :d", d=drop)).status
-    assert status == ("CANCELLED" if how == "cancel" else "POSTPONED")
-    assert await pay.balance(victim_id) == 5000
-    assert await pay.balance(user) == 101_000  # the refund may pass the cap
+    assert status == ("CANCELLED" if how == "cancel" else "LIVE")
+    assert await pay.balance(victim_id) == (5000 if how == "cancel" else 4000)  # a start keeps the entry
+    assert await pay.balance(user) == (101_000 if how == "cancel" else 100_000)  # the refund may pass the cap
     assert await pay.credit_waiting() == 0  # the waiting payment may not
 
 

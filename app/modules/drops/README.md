@@ -39,8 +39,8 @@ publishes (publish checks only that it has an image; B29 security NIT 8).
 
   Everything after the ladder answers 422 `VALIDATION` with `errors[].loc` (`["body", "phases", 1, "resetS"]`) and
   `type` `guardrail.<rule>`. Times are floored to the millisecond (0003 CHECKs). The drop is inserted as DRAFT.
-- `lock_for_publish` (`FOR UPDATE`), then `publish(conn, drop, now)`: DRAFT → SCHEDULED, only while `start_at > now`
-  and the product has an image (else 409 `INVALID_STATE`). The guardrails run again, and the outbox gets
+- `lock_for_publish` (`FOR UPDATE`), then `publish(conn, drop, now)`: DRAFT → SCHEDULED, only while `start_at` is
+  at least 15 minutes away (B25a) and the product has an image (else 409 `INVALID_STATE`). The guardrails run again, and the outbox gets
   `drop.published` on the `drops` topic (workers only: B10 new-drop alerts, never a socket).
 - `list_all` for the admin table.
 
@@ -54,14 +54,14 @@ publishes (publish checks only that it has an image; B29 security NIT 8).
   the share lock, on each SCHEDULED or POSTPONED drop the renaming user joined, in id order, so none of them goes
   LIVE under a rename.
 - `DropView.join_open(now)`: `DropSummary.joinOpen` (B20a), the join's rule on the DB clock.
-- `not_ended` (B16e): `{id: status}` of every SCHEDULED, POSTPONED, LIVE and PAUSED drop, **unlocked** (the
+- `not_ended` (B16e): `{id: status}` of every SCHEDULED, (old) POSTPONED, LIVE and PAUSED drop, **unlocked** (the
   rename reads it, then the user's registrations among them, before its locks and again after its user lock).
 
 Statuses and the `drops` CHECKs come from migrations 0001/0003. `start_at` changes after publish only by an
 admin's postpone (B25, `move_start`): a SCHEDULED drop whose start hasn't come moves to a later start, stays
-SCHEDULED and keeps its first start in `postponed_from_start_at` (0023: set once, always before `start_at`); the
-funding gate is settled at the same time (a drop moved by hand is never gated; B25a removes the gate). The
-funding gate's own POSTPONED is final, as before.
+SCHEDULED and keeps its first start in `postponed_from_start_at` (0023: set once, always before `start_at`).
+**No funding gate since B25a** (O6): nothing writes POSTPONED or `funding_checked_at` any more; the drops the old
+T−30 gate stopped stay POSTPONED (final) and keep their `funding_checked_at`, and every reader keeps them.
 
 **B25 (postpone):** `check_postpone_start` (the new start's 422s: `guardrail.start_not_later` and admin create's
 schedule rules, `core.schedule.validate_postpone`), `move_start` (the UPDATE, under the caller's lock),
@@ -89,17 +89,19 @@ caller bug). A join and a cancel write none.
 
 **Lifecycle** (B07, called by `modules/lifecycle`):
 - `lock_for_lifecycle` (`FOR UPDATE`, the whole row; read the DB clock after it) and the guarded writers
-  `mark_gate_checked`, `mark_postponed`, `mark_live`, `mark_closed` (`closed_at = deadline_at`, only if due),
+  `mark_live`, `mark_closed` (`closed_at = deadline_at`, only if due),
   `mark_phase_announced`, `mark_paused`, `mark_resumed`, `mark_cancelled`. Each names the status it leaves; the
   caller holds the lock, so a miss is a bug (RuntimeError).
 - `due_work(conn, scheduled_until)`: every LIVE drop and the SCHEDULED ones starting by then (the engine's sweep),
   unlocked.
 - `peek_for_command`: status and deadline with the DB clock, unlocked (an admin's request; the approval re-checks
   under the lock). `admin_view`: any drop for admin responses.
-- Publish (B07 plan D3) needs `start_at` at least 30 minutes away (409 `INVALID_STATE`); create needs the same
-  (422 `guardrail.start_too_soon`) and `registrationOpensAt ≤ startAt − 30 min` (422
-  `guardrail.registration_after_funding_gate`): the funding gate counts registrations at T−30 min.
-- Migration 0005: `funding_checked_at`, `phase_soon_index`, `cancel_reason` (only on a CANCELLED drop), and
+- Publish needs `start_at` at least 15 minutes away (409 `INVALID_STATE`); create and a postpone's new start need
+  the same (422 `guardrail.start_too_soon`), and create `registrationOpensAt < startAt` (B25a plan D2:
+  `core.schedule.MIN_START_LEAD_MS`, players' notice; B07's 30 minutes and the T−30 registration rule,
+  `guardrail.registration_after_funding_gate`, were the funding gate's, which B25a removed).
+- Migration 0005: `funding_checked_at` (the old gate's mark; written by nothing since B25a), `phase_soon_index`,
+  `cancel_reason` (only on a CANCELLED drop), and
   `drops_status_guard`: only the TDD §3.2 transitions (no POSTPONED → SCHEDULED; finals never go back to LIVE).
 
 - B07 review: `mark_cancelled(conn, drop_id, reason, now)` refuses a LIVE drop whose deadline has passed (the

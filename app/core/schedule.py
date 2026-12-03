@@ -29,6 +29,12 @@ for a drop stored without them (made before B26b, or by admin create until B26c)
 (`default_kinds`, anchored at the end: five → all five, 1–4 → the first n−1 of WARMUP, HEATING, HOT, then
 FINAL); else none (6–8 phases, which admin create accepts until B26c: no valid naming exists). Never hashed.
 
+The schedule (`validate_schedule`, admin create and publish): the start in the future and at least
+`MIN_START_LEAD_MS` (15 min) away, registration opening before it. B25a (no funding gate, O6): the 30 minutes
+were the T−30 gate's window (B07 plan D3), and registration had to open by T−30 min; what is left is players'
+notice (B25a plan D2): `REMINDER_15M` is sent between T−15 and T−10 min, so a start less than 10 minutes away
+would never get it. A join stays open while the drop is LIVE (ADR-019), so a late opening loses nobody.
+
 A postpone's new start (`validate_postpone`, B25, ADR-020 §5): later than the drop's current start
 (`START_NOT_LATER`), then admin create's schedule rules (`validate_schedule`) with the drop's own
 `registration_opens_at`. No cap on how far ahead or how often (the owner, 1 Dec 2026).
@@ -41,10 +47,10 @@ from itertools import pairwise
 from typing import Final, Literal, TypeGuard
 
 from app.core.clock import Phase
-from app.core.lifecycle import FUNDING_GATE_LEAD_MS
 from app.core.money import require_int
 
 MIN_RESET_S: Final = 10  # B26 (ADR-020): Last call's 0:10; 30 s before
+MIN_START_LEAD_MS: Final = 15 * 60 * 1000  # B25a plan D2: players' notice; the funding gate's 30 min before
 MAX_PHASES: Final = 8
 MAX_DURATION_S: Final = 10_800
 PhaseKind = Literal["WARMUP", "HEATING", "HOT", "FINAL", "LAST"]
@@ -67,7 +73,6 @@ ScheduleCheck = Literal[
     "START_NOT_IN_FUTURE",
     "START_TOO_SOON",
     "REGISTRATION_NOT_BEFORE_START",
-    "REGISTRATION_AFTER_FUNDING_GATE",
 ]
 PostponeCheck = ScheduleCheck | Literal["START_NOT_LATER"]
 
@@ -150,18 +155,16 @@ def kind_at(kinds: Sequence[PhaseKind] | None, index: int) -> PhaseKind | None:
 
 
 def validate_schedule(registration_opens_at: int, start_at: int, now: int) -> ScheduleCheck:
-    """A new or published drop starts in the future, registration opens before it starts, and the funding gate
-    (T−30 min, B07 plan D3) has a full window: the start is at least 30 min away and registration opens at or
-    before T−30 min. Start rules first, then registration rules; the first failure wins."""
+    """A new or published drop starts in the future, at least `MIN_START_LEAD_MS` (15 min) away, and
+    registration opens before it starts (B25a: no T−30 rule, the funding gate is gone). Start rules first,
+    then the registration rule; the first failure wins."""
     require_int(registration_opens_at, "registration_opens_at")
     if require_int(start_at, "start_at") <= require_int(now, "now"):
         return "START_NOT_IN_FUTURE"
-    if start_at - now < FUNDING_GATE_LEAD_MS:
+    if start_at - now < MIN_START_LEAD_MS:
         return "START_TOO_SOON"
     if registration_opens_at >= start_at:
         return "REGISTRATION_NOT_BEFORE_START"
-    if registration_opens_at > start_at - FUNDING_GATE_LEAD_MS:
-        return "REGISTRATION_AFTER_FUNDING_GATE"
     return "OK"
 
 
@@ -169,8 +172,8 @@ def validate_postpone(
     current_start_at: int, new_start_at: int, registration_opens_at: int, now: int
 ) -> PostponeCheck:
     """A postpone's new start (B25): later than the current start (`START_NOT_LATER`), then admin create's
-    schedule rules (`validate_schedule`: in the future, at least 30 min away, registration opening at or
-    before T−30 min, which always holds for a start that only moves later). No upper bound (the owner,
+    schedule rules (`validate_schedule`: in the future, at least 15 min away, registration opening before
+    it, which always holds for a start that only moves later). No upper bound (the owner,
     1 Dec 2026: no cap). The caller checks the drop's status and that its current start hasn't come."""
     if require_int(new_start_at, "new_start_at") <= require_int(current_start_at, "current_start_at"):
         return "START_NOT_LATER"

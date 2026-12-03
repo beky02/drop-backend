@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import text
 
 from app.core.drop_codes import PATTERN
+from app.core.hashchain import iso_ms
 from app.core.schedule import default_kinds
 from app.shared.db import snapshot, tx
 from tests._api import ApiRig
@@ -200,6 +201,27 @@ async def test_create_schedule_rules_422(api: ApiRig) -> None:
     assert same.status_code == 422 and same.json()["errors"][0]["loc"] == ["body", "registrationOpensAt"]
 
 
+async def test_create_start_lead_is_15_minutes(api: ApiRig) -> None:
+    """B25a plan D2: no funding gate, so the start needs 15 minutes' notice, not 30 (a start 20 minutes away
+    was refused before); 14 minutes is still too soon."""
+    twenty = await _create(api, await api.drop_body(start_in=timedelta(minutes=20)))
+    assert twenty.status_code == 201, twenty.text
+    soon = await _create(api, await api.drop_body(start_in=timedelta(minutes=14)))
+    assert soon.status_code == 422, soon.text
+    (error,) = soon.json()["errors"]
+    assert (error["loc"], error["type"]) == (["body", "startAt"], "guardrail.start_too_soon")
+    assert "15 minutes" in soon.json()["detail"]
+
+
+async def test_create_registration_opens_just_before_start(api: ApiRig) -> None:
+    """B25a: no T−30 rule for registration (`guardrail.registration_after_funding_gate` is gone): opening
+    1 ms before the start passes; a join stays open while the drop is LIVE anyway (ADR-019)."""
+    body = await api.drop_body()
+    start = datetime.fromisoformat(body["startAt"])
+    late = await _create(api, {**body, "registrationOpensAt": iso_ms(start - timedelta(milliseconds=1))})
+    assert late.status_code == 201, late.text
+
+
 async def test_create_unknown_product_or_no_image_422(api: ApiRig) -> None:
     unknown = await _create(api, await api.drop_body(uuid.uuid4()))
     assert unknown.status_code == 422 and unknown.json()["errors"][0]["type"] == "guardrail.product_unknown"
@@ -304,6 +326,25 @@ async def test_publish_after_start_409(api: ApiRig) -> None:
     resp = await _command(api, drop["id"])
     assert (resp.status_code, resp.json()["code"]) == (409, "INVALID_STATE")
     assert "start time" in resp.json()["detail"]
+
+
+async def test_publish_lead_is_15_minutes(api: ApiRig) -> None:
+    """B25a plan D2: publish needs the start 15 minutes away (409 `INVALID_STATE` else), not the funding
+    gate's 30: a draft whose start came to 20 minutes away publishes, one at 10 minutes doesn't."""
+    for minutes, expected in ((20, 200), (10, 409)):
+        drop = await api.create_drop()
+        async with tx(api.engine) as conn:
+            await conn.execute(
+                text(
+                    "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) "
+                    "+ CAST(:m AS integer) * interval '1 minute' WHERE id = :id"
+                ),
+                {"id": drop["id"], "m": minutes},
+            )
+        resp = await _command(api, drop["id"])
+        assert resp.status_code == expected, resp.text
+        if expected == 409:
+            assert resp.json()["code"] == "INVALID_STATE" and "15 minutes" in resp.json()["detail"]
 
 
 async def test_publish_product_lost_its_image_409(api: ApiRig) -> None:

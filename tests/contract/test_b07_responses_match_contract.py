@@ -180,9 +180,9 @@ async def test_b07_ws_payloads_match_schema(rig: ApiRig, ws_schema: dict[str, An
     assert (await run_action(rig.engine, "phase_soon", soon)).result == "DONE"
     cancelled = await live_drop(rig.engine)
     await rig.two_admins(cancelled, "cancel")
-    async with tx(rig.engine) as conn:
-        postponed, _ = await insert_drop(conn, await insert_product(conn), start_in=timedelta(minutes=5))
-    assert (await run_action(rig.engine, "gate", postponed)).detail == "POSTPONED"
+    async with tx(rig.engine) as conn:  # B25a: `postponed` comes from an admin's postpone only (no gate)
+        postponed, start = await insert_drop(conn, await insert_product(conn), start_in=timedelta(hours=2))
+    await rig.two_admin_postpone(postponed, start + timedelta(days=1))
     async with rig.engine.connect() as conn:
         rows = await conn.execute(
             text("SELECT payload FROM outbox WHERE topic LIKE 'drop.%' ORDER BY id"),

@@ -11,7 +11,6 @@ from app.core.lifecycle import (
     ALLOWED_TRANSITIONS,
     CLAIM_WINDOW_MS,
     FINAL_STATUSES,
-    FUNDING_GATE_LEAD_MS,
     PHASE_SOON_LEAD_MS,
     STATUSES,
     PhaseSoon,
@@ -20,8 +19,6 @@ from app.core.lifecycle import (
     close_check,
     command_check,
     current_phase_index,
-    gate_due,
-    gate_outcome,
     phase_soon,
     phase_soon_due_at,
     start_due,
@@ -33,7 +30,6 @@ MIN = 60_000
 
 
 def test_constants_follow_the_docs() -> None:
-    assert FUNDING_GATE_LEAD_MS == 30 * MIN  # PRD §9, TDD §5.3: the gate runs at T−30 min
     assert PHASE_SOON_LEAD_MS == MIN  # PRD §4.3: the next phase is announced 60 s ahead
     assert CLAIM_WINDOW_MS == 14 * 24 * 60 * MIN  # PRD §4.5, TDD §5.3: 14 days to claim
 
@@ -78,27 +74,14 @@ def test_unknown_status_rejected() -> None:
         can_transition("DONE", "LIVE")
 
 
-# ------------------------------------------------------------------ gate and start
-def test_gate_due_at_t_minus_30_min() -> None:
-    start = T0 + 60 * MIN
-    assert not gate_due(start, start - FUNDING_GATE_LEAD_MS - 1)
-    assert gate_due(start, start - FUNDING_GATE_LEAD_MS)  # exactly T−30 min
-    assert gate_due(start, start + 5 * MIN)  # missed (engine down): still due, before the start runs
+# ------------------------------------------------------------------ no funding gate (B25a), start
+def test_no_funding_gate() -> None:
+    """B25a (O6, the owner, 1 Dec 2026): the T−30 funding gate is gone, its rules with it. POSTPONED stays a
+    status and SCHEDULED → POSTPONED a transition only as the mirror of 0005's guard (old drops)."""
+    import app.core.lifecycle as lifecycle
 
-
-@pytest.mark.parametrize(
-    ("registered", "minimum", "expected"),
-    [(0, 1, "POSTPONE"), (1, 2, "POSTPONE"), (2, 2, "PASS"), (500, 2, "PASS"), (0, 0, "PASS")],
-)
-def test_gate_outcome(registered: int, minimum: int, expected: str) -> None:
-    assert gate_outcome(registered, minimum) == expected
-
-
-def test_gate_outcome_rejects_negative_counts() -> None:
-    with pytest.raises(ValueError):
-        gate_outcome(-1, 2)
-    with pytest.raises(ValueError):
-        gate_outcome(1, -2)
+    for name in ("FUNDING_GATE_LEAD_MS", "gate_due", "gate_outcome", "GateOutcome"):
+        assert not hasattr(lifecycle, name), name
 
 
 def test_start_due_at_start_at() -> None:

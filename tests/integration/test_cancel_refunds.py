@@ -73,7 +73,8 @@ async def _join(rig: ApiRig, bidder: Bidder, drop: uuid.UUID) -> None:
 
 
 async def _start_now(rig: ApiRig, drop: uuid.UUID) -> None:
-    """Joins are done: move the start to now and let the engine's start run (gate, LIVE, genesis)."""
+    """Joins are done: move the start to now and let the engine's start run (LIVE, genesis; no gate since
+    B25a)."""
     async with tx(rig.engine) as conn:
         await conn.execute(
             text(

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from app.core.clock import DEFAULT_PHASES, from_ms, new_deadline, start_deadline, to_ms
 from app.core.schedule import join_open
 from app.modules.invariants.interface import check_all
-from app.modules.lifecycle.interface import check_funding
+from app.modules.lifecycle.interface import start_drop
 from app.modules.wallet.interface import get_balance
 from app.shared.db import snapshot, tx
 from app.shared.errors import ProblemError
@@ -176,9 +176,9 @@ async def test_seed_drop_on_an_empty_database(
         ).scalar_one()
     assert (bids, regs) == (2, 2)
 
-    async with tx(api.engine) as conn:  # D2: the gate the engine runs at once for a start under 30 min
-        outcome = await check_funding(conn, sched.id)
-    assert (outcome.result, outcome.detail) == ("DONE", "PASSED")
+    async with tx(api.engine) as conn:  # B25a: no funding gate; the engine starts it at its start
+        outcome = await start_drop(conn, sched.id)
+    assert (outcome.result, outcome.next_due) == ("NOT_DUE", sched.start_at)
 
     async with snapshot(readonly_engine) as conn:
         assert await check_all(conn) == []
