@@ -522,7 +522,8 @@ async def test_a_moved_drop_starts_without_the_funding_gate(rig: ApiRig, clean_d
     start and the engine starts it: no gate, no `ENTRY_FEE_REFUND`, the registration still ACTIVE, the
     invariants clean (`moved_drop_gated` among them; B25a: no drop is gated now). Its starts are set back in
     SQL as the migrator (0023's
-    first-start guard off for that statement) so the start is due now; the CHECK holds (first < start)."""
+    first-start guard off for that statement) so the start is due now; the CHECK holds (first < start). B26c:
+    admin create stores no minimum (0), so the same statement gives it the old 2."""
     drop, start, (player,) = await _scheduled(rig, 1)
     await rig.two_admin_postpone(drop, start + DAY)
     migrator = create_engine(clean_db.migrator, pool_size=1, max_overflow=0)
@@ -532,7 +533,7 @@ async def test_a_moved_drop_starts_without_the_funding_gate(rig: ApiRig, clean_d
             text(
                 "UPDATE drops SET postponed_from_start_at = date_trunc('milliseconds', clock_timestamp()) "
                 "- interval '2 seconds', start_at = date_trunc('milliseconds', clock_timestamp()) "
-                "- interval '1 second' WHERE id = :d"
+                "- interval '1 second', min_registrations = 2 WHERE id = :d"
             ),
             {"d": drop},
         )
