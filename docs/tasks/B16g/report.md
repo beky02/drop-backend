@@ -152,7 +152,7 @@ unit tests and the fast `tests/contract` files green.
 - **NIT 11:** the plan's wording of the b04 test, fixed.
 - **NIT 12:** optional, a line in `docs/v2-joint-plan.md`'s risk row. Left for /pm (a joint doc).
 
-### security-privacy (required): no BLOCKER, no MAJOR; 2 MINOR fixed, NITs 1, 2 and 5 fixed, NITs 3, 4 and 6 left (`e7420e1`)
+### security-privacy (required): no BLOCKER, no MAJOR; 2 MINOR fixed, NITs 1, 2, 4 and 5 fixed, NITs 3 and 6 left (`e7420e1`, `4862e8a`)
 
 It reviewed `81e8842..6a774d4`. **Nothing loosens reuse detection beyond the approved rule, and nothing leaks a
 secret.** It also checked a model of the logic: a script replays the candidate SQL and `retry_successor` against
@@ -186,9 +186,10 @@ rotation child. About 9,000 cases were stricter than the rule; those are the sam
 - **NIT 2:** → `core/refresh.py`, `repo.py` and the README now name why a replaced token sent in the rotation's own
   millisecond doesn't link: P is a second candidate, so that arm must stay.
 - **NIT 5:** → `c_row.issued_at >= b_row.issued_at` (a same-millisecond retry is legal).
+- **NIT 4:** → done in `4862e8a`, with concurrency-clock NIT 1: a DB clock stepped back behind the rotation is reuse
+  (`rotated_at <= now`).
 - **Left:**
   - NIT 3: a logout inside the window writes no audit row, only an info line (Q2 is approved; §6);
-  - NIT 4: no lower bound on a DB clock stepped back (documented in plan §9);
   - NIT 6: the retry's audit row could carry the client IP, after a privacy check (§6).
 
 ### concurrency-clock: no BLOCKER, no MAJOR; 2 MINOR fixed, NITs 1, 2, 3 and 6 fixed, NIT 4 done, NIT 5 partly (`4862e8a`)
@@ -278,6 +279,220 @@ Findings and fixes:
 7. **Runbook:** for an operator, `REFRESH_RETRY_WINDOW_S` other than 30 or 0 is a contract patch first (the
    contract promises 30 s). It can go in the Render runbook's env list when B28's runbook is next touched.
 
+## 7. Board changes for the merge (for /pm's board commit)
+
+The project-lead's close (`close B16g`), as text for /pm's board commit; it edited no file. **Amended by the task
+session:** the two drift points it named in this report (§6 item 2's dangling "§9", and §6 item 7 vs §8 on a window of
+0) are fixed (0 needs no contract patch: the contract names it the operators' off switch), so E2's last row drops its
+"differ" note; E5's contract-keeper commit is `db8c390` (the head when it was launched; the contract text unchanged
+since `2532e12`). Write B16g's merge sha for `<merge>`. BACKLOG line numbers are for main `81e8842` (2,408 lines),
+bottom-up; the branch touches neither BACKLOG, README nor B16g's spec.
+
+```
+BACKLOG: +8 rows (§1 B16g; §2 drop-frontend's 0.13.37 sync and F63 follow-up; §3 B16g make gate; §4 No task yet ×5
+  [security NIT 6's IP on the retry row, security NIT 3's logout row, concurrency NITs 5/6's forced races, contract
+  NIT 12's joint-plan line, the window's env note]), 1 amended in place (§4 No task yet's eviction row: request 025
+  arrived → B31a), 0 ticked, 0 removed, §1 row: yes, §3: make gate (DIFF=<merge>^1..<merge>, or the quiet slot's
+  c6e974d..<merge>); no perf owed (no perf path)
+NEW TASKS: none at the close (no BLOCKER or MAJOR open; every follow-up is optional or folds). B31a, the next pick,
+  comes from drop-frontend's request 025, not from B16g; its spec is still to write.
+```
+
+### 7.1 B16g's spec: Status and Done lines
+
+`docs/tasks/B16g/spec.md` keeps its Status paragraph (lines 3–7). Insert after line 7 ("… Started alongside B12d part
+A (no shared file)."), before `**Depends on:** none …`:
+```
+Done: merged into main `<merge>` (3 Dec 2026). A used refresh token sent again within `REFRESH_RETRY_WINDOW_S` (30 s,
+0..60, 0 = the strict rule) of its rotation, while the token that rotation issued is unused, the session live and
+under its maximum age and the user ACTIVE, replaces that token and answers a fresh pair from the same session, once
+per rotation (plan Q1); a logout with it inside the window is a plain `LOGOUT` (Q2); a replaced token sent later is
+reuse (Q3); `auth.refresh_retried` (the spec's `refresh.retried`, plan §8 item 2) is audited after the commit, ids
+only. Contract 0.13.37 (patch, descriptions only); no migration, golden, `ErrorCode`, flag, WS event or perf path.
+`make gate` owed (BACKLOG §3).
+```
+The board counts B16g done once merged; after the merge B12h waits on B21j only. No Parked line.
+
+### 7.2 BACKLOG edits, bottom-up, main `81e8842`
+
+**E1. Line 2396** (the end of the §4 No task yet row "Evict a drop's shared copies when it changes"): replace
+`— when their request arrives` with:
+```
+— their request 025 arrived 3 Dec 2026 (`../drop-frontend/docs/contract-requests/025-shared-copy-dropped-on-admin-change.md`:
+  `requested_by: F64`, proposed, against 0.13.35; one sentence in the Cache-Control rule's shared-reads paragraph,
+  no schema change; their smoke reads past the shared age meanwhile) — B31a (spec to write; the pick after B16g)
+```
+(When B31a's spec exists, move this row under a new `### B31a` heading.)
+
+**E2. After line 2203** (the end of the `verify_code` row in ### No task yet, with the other auth rows), insert:
+```
+- [ ] Optional: the lost-answer retry's audit row (`auth.refresh_retried`) could carry the client IP: a retry from
+  another network than the rotation's is the main sign of theft. Personal data (rule 11), so a privacy check first
+  (`audit.write(ip=)`: what it keeps, for how long) — B16g security-privacy NIT 6, report §6 item 3 — the owner's
+  call; the next task that changes `app/modules/auth/service.py`'s refresh
+- [ ] Optional: a logout with the previous token inside the retry window (B16g Q2: `LOGOUT`) writes no audit row,
+  only the info line (`LOGOUT_IN_RETRY_WINDOW`), so a stolen copy used inside the window to log the victim out
+  leaves no row: an audit row or a warning — B16g security-privacy NIT 3, report §6 item 4 — the next task that
+  changes `app/modules/auth/service.py`'s logout
+- [ ] Optional: forced race tests for a retry against a logout and against support's revoke (the latter asserting
+  `revoked_at >= max(issued_at)`, as B16d's tests do), ordered with `_in_order_on_the_session`
+  (`tests/concurrency/test_auth_concurrency.py`); both traced correct by concurrency-clock, not tested. The same
+  file's strict forced test (from before B16g) still probes `pg_locks` without the database filter — B16g
+  concurrency-clock NIT 5 (partly done: the two-retries test) and NIT 6's rest, report §4, §6 item 5 — the next
+  task that changes the refresh, the logout or the revoke
+- [ ] Optional: `docs/v2-joint-plan.md`'s risk row "Refresh tokens in localStorage" (line 315) could add "(one
+  lost-answer retry within 30 s, B16g)" after "reuse detection" — B16g contract-keeper NIT 12, report §6 item 6 —
+  /pm, with drop-frontend's PM (a joint doc)
+- [ ] `REFRESH_RETRY_WINDOW_S` (default 30, bounded 0..60) is in neither `render.yaml` nor render-staging.md, so the
+  default applies. An operator note: a value other than 30 or 0 is a contract patch first (the contract promises
+  30 s; 0, the strict rule, is "the operators' off switch", CHANGELOG 0.13.37) — B16g report §6 item 7, §8 — the
+  next task that touches render-staging.md's environment notes
+```
+
+**E3. After line 1672** (the end of B12c's `_due_now` perf row, before B28's first-deploy row), insert:
+```
+- [ ] **B16g** (merged `<merge>`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1 (report §3): 25 changed
+  paths, 150 of 189 slow files (2,413 of 3,062 slow tests: `app/modules/auth/*` reaches every test that signs in
+  through `tests._api.ApiRig` or `tests._payments.PayRig`); no perf path (auth isn't one, plan §7; `tests/_api.py`'s
+  new `age_refresh_tokens` is used by auth tests only), no migration. Ran instead: B16g's §1 row (on battery);
+  pip-audit not run (network). Command: `make gate DIFF=<merge>^1..<merge>` (the report's `81e8842..<merge>` is the
+  same range only if nothing, e.g. B12d, merged in between), or extend the quiet slot to `make gate
+  DIFF=c6e974d..<merge>` with B12c's `EXTRA`. AC power, `make dev` stopped, alone, never beside B12d's gate — B16g
+  report §3, §6 item 1 — before the demo (assumed, as the other gate rows)
+```
+
+**E4. After line 1025** (the end of the §2 row "drop-frontend syncs contract 0.13.36 …"), insert:
+```
+- [ ] drop-frontend syncs contract 0.13.37 (B16g, merged `<merge>`, after B26c's 0.13.36; a patch, descriptions only)
+  and builds F63's follow-up: on a lost refresh answer (a timeout, a dropped connection, a gateway error without a
+  problem body, or the API's 500 `INTERNAL`), retry `POST /auth/refresh` once, at once (once back online), with the
+  same token, still holding the single-flight Web Lock, and keep the retry's answer; a 10–15 s timeout on the
+  refresh (the 30 s window counts from the server's rotation); abort the abandoned request and ignore a late
+  answer (its token was usually replaced; if it reached the server after the retry, the next refresh answers 401:
+  log in again); a 429 or 503 with `Retry-After` on the retry is not a second loss (retry after the delay); a second
+  loss in a row, or any 401, means log in again. `POST /auth/logout` with an old copy inside the window is a plain
+  logout. **Mocks and fixtures** that treat every second use of a refresh token as reuse need the one retry inside
+  the window (contract-keeper NIT 8). **Admin:** nothing (ADR-010 tokens). **Types and marks:** CHANGELOG's "Sync
+  0.13.37" (doc comments only on `POST /auth/refresh` and `POST /auth/logout`; no mark added or removed: B21h 1,
+  B23f 1 stay). **Deploy:** none on their side; until every API runs 0.13.37 (staging: after the next redeploy) a
+  retry answers 401, as today. Told 3 Dec 2026 (their PM noted it word for word; built with their 0.13.36 sync
+  after the merge) — B16g report §6 item 2, CHANGELOG 0.13.37 — before F63's follow-up ships
+```
+
+**E5. After line 591** (the end of B12c's §1 row, right before `## 2.`), insert:
+```
+- [ ] **B16g** — reviews: contract-keeper on `db8c390` (the head when launched; the contract text from `2532e12`)
+  0 BLOCKER, 1 MAJOR, 4 MINOR, 7 NIT; security-privacy (required: a loosened protection) on `81e8842..6a774d4`
+  0, 0, 2 MINOR, 6 NIT (its model of the rule: 240,000 random sequences, 0 violations); concurrency-clock on
+  `6a774d4` with security's fixes uncommitted (its NIT 4) 0, 0, 2 MINOR, 6 NIT; ledger-money not on the panel (no
+  money path). Fixes: `6a774d4` (contract MAJOR 1: refresh's 500 note is a lost answer; MINORs 2–5: doc comments in
+  the sync line, "usually replaced" and the late-retry case, the window promised at 30 s, the single-flight lock
+  held across the retry and a 429/503 on it not a second loss; NITs 6–11), inside security-privacy's range (it
+  upheld the contract after it), not re-read by contract-keeper; `e7420e1` (security MINOR 1: the whole cost in
+  ADR-018 "As built · B16g" and plan §9; MINOR 2: the SQL pin test; NITs 1, 2, 5), in concurrency-clock's tree, not
+  re-read by security-privacy; `4862e8a` (concurrency MINOR 1: the race test forced in both orders and a forced
+  two-retries test; MINOR 2: `_window_open` asserted, plan §7 amended; NIT 1 with security NIT 4: a clock stepped
+  back behind the rotation is reuse; NITs 2, 3, 6), not re-read. Runs (on battery, load 3.7–9; Testcontainers
+  only): `make check` on `292c2be` 4,946 passed, 1 skipped, 1 failed (the B13 meta, fixed by listing the three unit
+  tests), on `4862e8a` 4,949 passed, 1 skipped; static steps on `3f2e6af` clean (pip-audit not run: network); slow
+  by file: 10 auth files on `292c2be` (150 passed), the 5 the fixes reach on `4862e8a` (72 passed) (report §3).
+  Merged `<merge>`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open. Left (§4 No task yet): security
+  NITs 3 and 6, concurrency NIT 5's logout and revoke legs and NIT 6's old probe, contract NIT 12
+```
+
+### 7.3 README "## Next up" (replace the whole section)
+
+```
+## Next up
+
+Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
+order, add a line under "Owner's notes" and the agent follows it.
+
+Updated 3 Dec 2026, main `<merge>` (contract 0.13.37, migration head 0024; 0025 kept for B12e). M1 built: the owner's
+AfroMessage test send left (B16b: am, om, a Safaricom number). M2: B26c merged; V14 / F11 builds on it. M3: B23f (the
+photo). B16g merged: a lost refresh answer gets one retry within 30 s (drop-frontend's F63 follow-up builds on it).
+B12c's rest is B12d–B12h. Staging: live on Render since 1 Dec (B28); B25a, B30, B31, 0024, B26c, B12c and B16g wait
+for one redeploy. Before paid production: B20e (top-ups), P5, KYC.
+
+- **In flight:** [B12d](B12d/spec.md) part A — the first bid's deadline and `deadline_after` recomputed, in its own
+  session (plan written). Its gate adds B12c's 7 fixture files with `EXTRA=` (BACKLOG §3). Part B later.
+- **Next:** B31a (spec to write, from drop-frontend's request 025) — an admin's change to a drop evicts the API's shared
+  copies of it (M assumed, ~2 h + gates; patch 0.13.38; `api.py`, `shared_reads.py`: `make perf AB=main`). The
+  request arrived after the last pick; nothing else queued is free of an outside wait.
+- **Then:** [B30a](B30a/spec.md) — the socket drops on staging, after the redeploy and drop-frontend's socket log;
+  [B21j](B21j/spec.md) — the leave's in-progress rule, after D1 and the quiet slot's perf (0.13.39 if B31a goes
+  first); [B12h](B12h/spec.md) — 503s in the contract, after B21j's bump.
+- **Alongside, own session:** none beyond B12d part A (invariants only; B31a shares no file with it: `api.py`, the
+  shared-read cache and the contract). Never two slow runs at once.
+- **Not to pick yet:** [B23f](B23f/spec.md) — after the media answer. [B12e](B12e/spec.md) — needs your go for every
+  perf test (0025); [B12f](B12f/spec.md) after it; [B12g](B12g/spec.md) — the timeout value, perf if it lands in
+  `api.py`. [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
+- **Your asks:** push main and redeploy staging for B29, B25a, B30, B31, B25d, B26c, B12c and B16g, between drops (none
+  starting within 30 min), per BACKLOG §3's staging rows and render-staging.md's B25a, B30, 0024 and B26c notes:
+  0024's pre-check `0 | 0 | 0` first; the worker first, nothing created until `engine_leader_acquired`; the API, then
+  B31's curl check; the gateway, `/livez`; the Blueprint sync, the Postman re-import, old 6–8-phase or over-an-hour
+  DRAFTs created again, the 6–8-phase query; then the invariants once (B12c). Then one live drop with drop-frontend
+  logging its sockets (B30a). B21j's D1. One quiet slot: `make gate DIFF=c6e974d..<merge>` (EXTRA= B12c's 7 files;
+  covers B16g's gate), then `make perf AB=788b43c` (B22g…B25d, B12c's two `_due_now` tests; B21j's leave waits on
+  it). B31a's `make perf AB=main` (`api.py`): a run, or owed under your standing word. B18a's MINORs 3/4 (the revoke →
+  B12e, the invariants → B12d). Test drops: `--start-in 20`, after the redeploy. The call-desk number
+  (`SUPPORT_PHONE` / `SUPPORT_CALLS_FROM`, `SUPPORT_CHAT_URL`); where DROP's media lives → B23f; `make sms-test
+  STATUS_AFTER=20 LOCALE=am|om`; B16b's M1; wrong-try recount; rule 2, PRD; `endedAt`; join burst; KYC; `.env`.
+  FYI: B16g's full cost (ADR-018 "As built · B16g", report §8: a stolen old copy replayed inside 30 s holds the
+  session until the holder's next refresh; `REFRESH_RETRY_WINDOW_S=0` turns the retry off); B12c's D1 (a dispute
+  refund keeps its spend counted), `smsReminders`, the free-entry SMS line (M6). The gateway stays on the free plan
+  ("B31 only", 3 Dec 2026); Render's edge caching stays off (BACKLOG §4).
+- **Owed before launch:** §3 — demo: gates B21d…B31, B25d, B26c, B27c, B12c and B16g, perf B20b…B20d, B26b, B22e, B16b,
+  B22g, B23c, B23b, B25, B25a, B30, B31, B25d and B12c's two `_due_now` tests, the timed entries of B25 and B30, full
+  verify, rule 2/11, PRD, B27b's `make dev`; hosted phone demo: B16b's am/om sends; staging: the smoke checklist
+  (B28), the B25a…B16g redeploy (0024's pre-check, B31's curl check, the Postman re-import, the invariants once), the
+  day-30 Postgres, 0017, 0020–0024 (`MEDIA_HOST` placeholder), break count; paid production: B20e, KYC,
+  `PRODUCT_IMAGE_HOSTS` (B29); pilot: B18 A/B, B21a knee (with B30's K), B18a's MINORs 3/4; launch: B12 (S3, S4 →
+  B12f, S2, K), B16b's M1 share, the gate's old-row code (B25a, with `as_migrator_without`'s `STATUS_GUARD` users),
+  the 6–8-phase query (§4).
+- **Waiting on others:** drop-frontend: the live client's socket log for one staging drop after the redeploy (each
+  replaced socket's rule, close code and time; pong gaps) → B30a; their sync of 0.13.33–0.13.37 (F59, if it hasn't
+  started; 0.13.37 is F63's follow-up, the one refresh retry, BACKLOG §2; their 024 → `in-contract`; V14 / F11 builds
+  on 0.13.36). Older notes: 0.13.18 first, 0.13.19 the bell, 0.13.20 with V5; V5 → B21's deploy. Your admin UI design
+  (§2) → V14's plan. AfroMessage's sender-name approval → production SMS. The media host (owner, ops) → B23f.
+  drop-frontend's host and its /d/ forward → share links on staging.
+```
+
+### 7.4 The lead's picks and drift
+
+```
+NEXT: B31a — an admin's change to a drop (publish, postpone, cancel, pause, resume, start, close) evicts the API's
+  shared copies of it (drop-frontend's 025, F64) · M (~2 h + gates; assumed from BACKLOG §4's "S–M": `api.py`,
+  `shared_reads.py`, an API-side subscriber to the drops' outbox events, one contract sentence, patch 0.13.38; L if
+  some of the seven changes write no outbox event today, not checked) · why: rule 2 (B30a waits on the redeploy and
+  drop-frontend's log, B21j on the quiet slot's perf, B12h on B21j) and rule 3's exception (the request arrived after
+  the last Next up; §4's row waited for it); rule 4 in part (drop-frontend's open request; no frontend task is
+  blocked: their smoke reads past the 5 s) · start: the spec first (docs/tasks/B31a/spec.md, from 025 and §4's
+  eviction row), then /task B31a; make perf AB=main required (api.py, B13)
+THEN: 1. B30a — after the staging redeploy (now with B16g) and drop-frontend's socket log  2. B21j — after D1 (the
+  owner's, at its plan gate) and the quiet slot's make perf AB=788b43c; 0.13.39 if B31a takes 0.13.38. B12h follows
+  B21j's bump
+ALONGSIDE: none new. B12d part A stays in its own session: invariants only, no shared file with B31a, no migration,
+  no contract; B12d's gate and B31a's perf never at once
+ASKS FOR THE OWNER (each takes minutes and unblocks something):
+- the staging redeploy, now with B16g → B30a, drop-frontend's F63 follow-up on staging, B12c's invariants once
+- B21j's D1 → B21j
+- one quiet slot: make gate DIFF=c6e974d..<merge> (EXTRA= B12c's 7 files; covers B16g), then make perf AB=788b43c
+  → B21j's leave, §3's gate and perf rows
+- B31a's make perf AB=main: a run, or owed in §3 under your standing word → B31a's merge
+- FYI: B16g's cost, ADR-018 "As built · B16g" (report §8); REFRESH_RETRY_WINDOW_S=0 if it changes your yes
+DRIFT:
+- README Next up: "Next: B16g" names finished work, and "Your asks: B16g: your direct yes …" has been stale since
+  81e8842 ("Start both") → fixed by 7.3
+- README "Waiting on others" ("their formal request for evicting a drop's shared copies (F64) → §4 No task yet") and
+  §4's row ("when their request arrives"): it arrived as drop-frontend's 025 (proposed, requested_by F64) → fixed
+  by E1 and 7.3. `make board` run from the worktree can't see drop-frontend (known: §4's tools/board.py row)
+- B16g report §6 item 2's "§9" and §6 item 7 vs §8 on a window of 0 → fixed by the task session before the final
+  commit (0 is the off switch, no patch)
+- §3's ticked rows at main lines 1068, 1190, 1681, 1688, 1694 (the 28 Nov owed-run block and the B19a, B26a, B20a
+  perf rows it ran; those tasks are merged) → remove at /pm's call (earlier closes kept them as AB=abbbabd's record)
+```
+
 ## 8. For the owner
 
 The rule you approved is built as written, at its tightest: one retry per rotation, and a replaced token counts as
@@ -290,5 +505,5 @@ reuse. Its full cost is now in ADR-018 "As built · B16g", per the security revi
   The thief's access token then lives up to 15 minutes.
 
 Before B16g, each of these was caught at once. Nothing needs your answer for the merge. If any of this changes
-your yes, `REFRESH_RETRY_WINDOW_S=0` turns the retry off without a deploy of code. The contract then needs a patch
-saying so.
+your yes, `REFRESH_RETRY_WINDOW_S=0` turns the retry off with an environment change (no code deploy, no contract
+patch: the contract names 0 as the operators' off switch); a client that retries then gets today's 401.
