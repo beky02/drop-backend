@@ -2111,3 +2111,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   for history — B25a plan D5, report §6 item 2 — before launch
 - [ ] WS `postponed`'s `seq` is always 0 now: say so in the schema or give it a real seq — B25a contract-keeper NIT 7
   (left, optional) — the next contract patch that touches WS `postponed`
+- [ ] ETag + 304 on the signed-in reads drop-frontend re-reads most (`GET /me`, `/wallet`, `/me/drops`,
+  `/me/notifications`, `/drops/{id}/me`): worth it only if the version is known without the reads (`GET /me` runs
+  five), e.g. a per-user version every writer bumps. Not taken at B31's scope (3 Dec 2026) — drop-frontend's cost
+  proposal 2, B31 spec — when measurements show these reads matter after F57 and B31
+- [ ] `closed` carrying the winner's bids and spend, so live viewers skip the result read: not taken at B31's scope
+  (B31 shares an ended drop's `/result`; the viewer's own outcome is already on the client) — drop-frontend's cost
+  proposal 4, B31 spec — if the close's result reads still show in measurements

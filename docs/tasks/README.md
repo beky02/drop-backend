@@ -39,6 +39,9 @@ paid production: B20e (top-ups), P5, KYC.
 - **Alongside, own session:** [B21j](B21j/spec.md) — the leave's in-progress rule (020), contract 0.13.35, once D1
   is answered; no file shared with B30 (registrations, contract vs gateway, `live`, render.yaml). Never run two
   perf runs at once.
+- **Proposed, waits for the owner's start:** [B31](B31/spec.md) — lighter client load: the bell without a
+  poll, shared public reads (drop-frontend's cost proposals, the owner's "not overload our backend", 3 Dec 2026;
+  M; contract patch; `api.py`, a perf path). No file shared with B30.
 - **Not to pick yet:** [B26c](B26c/spec.md), then [B25c](B25c/spec.md) — with V14; [B23f](B23f/spec.md) — after the
   media answer.
 - **Your asks:** push main and redeploy staging for B29 and B25a (render-staging.md's notes): between drops (none
