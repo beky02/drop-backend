@@ -913,6 +913,22 @@ TIMED: dict[str, Timed] = {
     "tests/integration/test_invariants.py::test_detects_close_time_off_the_deadline": Timed(
         "data", "moves a close by 1 s to break the check"
     ),
+    "tests/integration/test_invariants.py::_command": Timed(
+        "server",
+        "B12c: the pause and resume routes' own lock timeout (LIFECYCLE_LOCK_TIMEOUT_MS), given as they give it",
+    ),
+    "tests/integration/test_invariants.py::test_detects_a_live_deadline_off_the_last_bid": Timed(
+        "data", "B12c: moves a LIVE drop's deadline by 1 ms to break the check"
+    ),
+    "tests/integration/test_invariants.py::test_detects_an_early_close_at_a_stale_deadline": Timed(
+        "data", "B12c: moves a close, its deadline and its award 1 s earlier to break the check"
+    ),
+    "tests/integration/test_invariants.py::test_detects_an_entry_refund_outside_the_old_gates_transaction": Timed(
+        "data", "B12c: moves the old gate's decision time 1 s later (or 2 min earlier) to break the check"
+    ),
+    "tests/integration/test_invariants.py::test_spend_counters_agree_with_the_limits_at_addis_midnight": Timed(
+        "data", "B12c: moves a registration's time 1 ms back over an Addis midnight to break the check"
+    ),
     "tests/integration/test_invariants_b11.py::test_ledger_time_backwards_is_a_warning": Timed(
         "data", "dates a ledger row in the past to break the check"
     ),
