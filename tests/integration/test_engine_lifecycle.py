@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.clock import Phase, from_ms, start_deadline, to_ms
@@ -28,7 +29,8 @@ from app.core.money import Santim
 from app.modules.audit.interface import verify_chain
 from app.modules.invariants.interface import check_all
 from app.modules.lifecycle.interface import close_due, due_work, run_action, start_drop
-from app.shared.db import create_engine, db_now_ms, snapshot, tx
+from app.modules.wallet.interface import LedgerType, RefType, get_balance, refund_spend
+from app.shared.db import create_engine, db_now_ms, snapshot, sqlstate_of, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import live_drop, make_bidders, post_bid
 from tests._db import DbUrls, set_test_flags
@@ -186,6 +188,60 @@ async def test_start_ignores_min_registrations(rig: ApiRig, ws_schema: Any) -> N
     assert not [e for e in await _events(rig.engine, "drops") if e["type"] == "drop.postponed"]
     assert [r.action for r in await _audit(rig.engine, drop)] == ["drop.started"]
     await _invariants_clean(rig.engine)
+
+
+async def test_under_minimum_paid_drop_ends_no_winner_and_keeps_its_entries(rig: ApiRig) -> None:
+    """B25a ledger-money NIT 5, built by B25d: a paid drop with one registration of the two asked starts,
+    nobody bids, and it ends NO_WINNER keeping its entry fee: no refund, the registration ACTIVE, the balance
+    and the limit room unchanged, every invariant clean. A refund of that fee is then refused by the database
+    (0024: only a cancel refunds, O6)."""
+    drop = await _drop(rig.engine, start_in=timedelta(seconds=-5), entry_fee_santim=FEE, min_registrations=2)
+    (alice,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1, entry_fee_santim=FEE)
+    counters, ledger = await _counters(rig.engine, alice.user_id), await _ledger_rows(rig.engine)
+    async with rig.engine.connect() as conn:
+        balance = await get_balance(conn, alice.user_id)
+    assert (await run_action(rig.engine, "start", drop)).detail == "STARTED"
+    async with tx(rig.engine) as conn:  # its first reset ran out with no bid (moved back in SQL: no wait)
+        await conn.execute(
+            text(
+                "UPDATE drops SET started_at = started_at - interval '10 minutes', "
+                "time_floor_at = time_floor_at - interval '10 minutes', "
+                "deadline_at = deadline_at - interval '10 minutes' WHERE id = :d"
+            ),
+            {"d": drop},
+        )
+    closed = await close_due(rig.engine, drop)
+    assert (closed.closed, closed.status) == (True, "NO_WINNER")
+    async with rig.engine.connect() as conn:
+        registration = (
+            await conn.execute(
+                text(
+                    "SELECT status, entry_ledger_entry_id, entry_fee_santim, registered_at "
+                    "FROM registrations WHERE drop_id = :d AND user_id = :u"
+                ),
+                {"d": drop, "u": alice.user_id},
+            )
+        ).one()
+        assert await get_balance(conn, alice.user_id) == balance
+    assert registration.status == "ACTIVE"
+    assert await _ledger_rows(rig.engine) == ledger  # no refund (nor anything else) booked
+    assert await _counters(rig.engine, alice.user_id) == counters  # the entry's limit room stays used
+    await _invariants_clean(rig.engine)
+    with pytest.raises(DBAPIError) as refused:  # B25d: the database backs it (0024)
+        async with tx(rig.engine) as conn:
+            await refund_spend(
+                conn,
+                alice.user_id,
+                Santim(int(registration.entry_fee_santim)),
+                LedgerType.ENTRY_FEE_REFUND,
+                RefType.REGISTRATION,
+                drop,
+                f"refund:{registration.entry_ledger_entry_id}",
+                reverses=registration.entry_ledger_entry_id,
+                charged_at=registration.registered_at,
+            )
+    assert sqlstate_of(refused.value) == "23514", refused.value
+    assert await _ledger_rows(rig.engine) == ledger
 
 
 async def _session_headers(rig: ApiRig) -> dict[str, str]:

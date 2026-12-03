@@ -491,7 +491,7 @@ def predeploy(environ: Mapping[str, str], *, say: Log = log) -> None:
             state = upgrade_state(current, known, heads)
             if state == "pending" and (busy := await drops_in_the_way(conn)):
                 raise RenderDbError(
-                    f"{busy} drop(s) LIVE, PAUSED or starting within 20 minutes and a migration is pending: "
+                    f"{busy} drop(s) LIVE, PAUSED or starting within 30 minutes and a migration is pending: "
                     "deploy between drops (docs/runbooks/render-staging.md)"
                 )
             done = await sync_roles(conn, passwords=passwords, database=parts.name)

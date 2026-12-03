@@ -5,8 +5,9 @@
   superuser: its database user owns the database, and creates roles if it has `CREATEROLE` (plan D3). The
   passwords go to the server as SCRAM verifiers (`scram_verifier`), never in the clear, so no server log can
   hold them.
-- `upgrade_state` / `drops_in_the_way`: a pending migration while a drop runs (or starts within 20
-  minutes) stops the pre-deploy with "deploy between drops" before 0016, 0020, 0021 or 0023 refuse (55006).
+- `upgrade_state` / `drops_in_the_way`: a pending migration while a drop runs (or starts within 30
+  minutes) stops the pre-deploy with "deploy between drops" before 0016, 0020, 0021, 0023 or 0024 refuse
+  (55006).
 - `mark_schema` / `schema_state`: after `alembic upgrade head` the pre-deploy writes the revision into the
   database's comment, which every role can read; the API and the gateway wait while it is behind their code.
 - `set_staging_flag`: the staging paid flag (plan D8), as the migrator, refused anywhere but staging.
@@ -44,11 +45,12 @@ _MEMBERSHIPS: Final = (
     "WHERE m.rolname = ANY($1::text[])"
 )
 
-# A drop that runs, or starts within 20 minutes: 0016, 0020, 0021 (5 minutes) and 0023 (20 minutes, B25)
-# refuse (55006) while one does; the widest window covers them all
+# A drop that runs, or starts within 30 minutes: 0016, 0020, 0021 (5 minutes), 0023 (20 minutes, B25) and
+# 0024 (30 minutes, B25d: the old funding gate's T−30) refuse (55006) while one does; the widest window covers
+# them all
 _DROPS_IN_THE_WAY: Final = (
     "SELECT count(*) FROM drops WHERE status IN ('LIVE', 'PAUSED') "
-    "OR (status = 'SCHEDULED' AND start_at <= clock_timestamp() + interval '20 minutes')"
+    "OR (status = 'SCHEDULED' AND start_at <= clock_timestamp() + interval '30 minutes')"
 )
 
 
@@ -171,7 +173,7 @@ def upgrade_state(current: Iterable[str], known: Iterable[str], heads: Iterable[
 
 
 async def drops_in_the_way(conn: Any) -> int:
-    """Drops LIVE or PAUSED, or SCHEDULED to start within 20 minutes (0 before the drops table exists)."""
+    """Drops LIVE or PAUSED, or SCHEDULED to start within 30 minutes (0 before the drops table exists)."""
     if await conn.fetchval("SELECT to_regclass('public.drops')") is None:
         return 0
     return int(await conn.fetchval(_DROPS_IN_THE_WAY))
