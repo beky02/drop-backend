@@ -46,13 +46,13 @@ All in `make check` (fast) or the by-file slow runs of §3; every row passes.
 | # | Criterion | Evidence |
 |---|---|---|
 | 1, 2 | `maxDurationS` and `minRegistrations` refused (422 VALIDATION) | `unit/test_admin_create_phases::test_max_duration_and_min_registrations_are_refused` (4 cases, `extra_forbidden` at the field); `integration/test_admin_drops_api::test_create_body_is_exact` (incl. `maxDurationS` 10800, `minRegistrations` 2); `contract/test_b05…::test_admin_create_body_matches_contract` |
-| 3 | Every phase needs a kind from the five | `test_admin_create_phases::test_a_phase_needs_a_kind`, `::test_an_unknown_kind_is_refused` (5 values); `test_create_body_is_exact`; the B05 contract test (missing, unknown, null kind) |
+| 3 | Every phase needs a kind from the five (and one per phase: `test_one_kind_per_phase_or_a_422`) | `test_admin_create_phases::test_a_phase_needs_a_kind`, `::test_an_unknown_kind_is_refused` (5 values); `test_create_body_is_exact`; the B05 contract test (missing, unknown, null kind) |
 | 4 | Kind order and last kind, at `phases[i].kind` | `unit/core/test_schedule::test_phase_kinds` (18 cases with index); `test_admin_drops_api::test_create_phase_rules_422[kinds_not_in_order, last_kind_not_final]` |
 | 5 | 1–5 phases | `test_schedule::test_validate_phases`, `::test_constants_follow_the_prd`; `test_create_phase_rules_422[six_phases, no_phases]` |
 | 6 | Caps (`reset_too_long`, `phase_too_late`) | `test_schedule::test_caps_are_inclusive`, `::test_validate_phases`; `property/test_schedule_props::test_the_verdict_is_the_rules`, `::test_accepted_lists_are_safe_for_the_clock`, `::test_bids_on_accepted_phases_never_shorten_the_clock`; `test_create_phase_rules_422[reset_too_long, phase_too_late]` |
 | 7 | `reset_too_short`; no rule or message names the safety stop | `test_schedule::test_no_safety_stop_rules`, `::test_checks_run_in_a_fixed_order`; `test_create_phase_rules_422[reset_too_short]`; `test_create_reset_minimum_is_10_s`; `unit/test_client_config` (`RESET_TOO_SHORT`, `RESET_TOO_LONG` at start-up) |
 | 8 | Kinds stored and served as given | `test_admin_drops_api::test_create_stores_and_serves_the_kinds` (row JSON, the 201, the public read after publish: WARMUP, HOT, LAST); `test_create_draft_201_and_audited` |
-| 9 | Publish: kind-less 1–5 published by count; 6 phases refused; stored kinds re-checked | `test_admin_drops_api::test_publish_a_draft_without_kinds`, `::test_publish_refuses_six_phases`, `::test_publish_checks_stored_kinds` (3 cases); `test_schedule::test_validate_stored_kinds`; `test_schedule_props::test_what_publish_takes_is_served_as_stored` |
+| 9 | Publish: kind-less 1–5 published by count; 6 phases (or a reset over an hour) refused; stored kinds re-checked | `test_admin_drops_api::test_publish_a_draft_without_kinds`, `::test_publish_refuses_an_old_draft_past_todays_rules` (6 phases; a 2 h reset), `::test_publish_checks_stored_kinds` (3 cases); `test_schedule::test_validate_stored_kinds`; `test_schedule_props::test_what_publish_takes_is_served_as_stored` |
 | 10 | `DropDetail.maxDurationS` always null | `test_create_draft_201_and_audited` (201); `integration/test_drops_api::test_detail_fields`, `::test_max_duration_is_null` (a row stored with 3600) |
 | 11 | `AdminDropRow` without `minRegistrations` | `test_admin_drops_api::test_admin_list_rows` |
 | 12 | Insert: `min_registrations` 0, `max_duration_s` the default | `test_create_draft_201_and_audited` (the row: 10800, 0) |
@@ -75,7 +75,13 @@ AC power, 13 GiB free, load 3–5 before the runs; no other session's pytest run
   `test_detail_fields`'s `maxDurationS == 10800`); `integration/test_admin_postpone_api.py` **19 passed**;
   `integration/test_my_drops_api.py` **20 passed**; `integration/test_bids_api.py` **56 passed** (the bid-path
   smoke); `contract/test_b05_responses_match_contract.py` **4 passed**; `integration/test_render_predeploy.py`
-  **10 passed**.
+  **10 passed**; and, for reach, `integration/test_admin_lifecycle_api.py` **37**, `test_admin_auth.py` **26**,
+  `test_join_api.py` **30**, `test_b31_shared_reads.py` **4**, `test_share_page.py` **23** (all on `18fc0b8`).
+- **After the review fixes (`00dd1bf`):** `make check` green — **4913 passed, 1 skipped**, 6 import contracts kept
+  (2 m 12 s, load ~10 from other work); `tools.contract_drift` OK; the B17, contract-valid and marks tests green;
+  slow by file: `integration/test_admin_drops_api.py` **81 passed** (the new long-reset publish case),
+  `integration/test_drops_api.py` **57 passed**, `contract/test_b05…` **4 passed**. The other slow files above
+  touch nothing the fixes changed (texts, a test, a 422 before the insert, a type).
 - **Not run (owed, BACKLOG §3):** `make gate` — the `tests/_api.py` `drop_body` change reaches nearly every slow
   test through `ApiRig` (24 files create drops through admin create; the rest of them unrun here). `make perf
   AB=main` is not required: no perf-path file and no migration (plan, the project-lead's scope). `make verify`:
@@ -95,7 +101,38 @@ AC power, 13 GiB free, load 3–5 before the runs; no other session's pytest run
   under its minimum.
 - `tests/_drops.py`: `kinds` may hold None (a stored null), for publish's partial-set test.
 
-REVIEWS_PLACEHOLDER
+## 5. Reviews (the lead's panel: contract-keeper, concurrency-clock light; ledger-money and security-privacy not needed)
+
+Both on `18fc0b8`, read-only; **no BLOCKER or MAJOR**. Every finding fixed in `00dd1bf`.
+- **concurrency-clock** (light; ran the core unit and property files, 150 passed): the caps bound everything the
+  clock and engine receive (Python ints and `timedelta`; no SQL arithmetic on `phases` since 0016; deadlines at
+  most start + 1 h, boundaries at most start + pauses + 3 h); lock, transaction scope and clock reads unchanged
+  (`lock_for_publish`, then `db_now_ms`, then pure checks on the locked row); old SCHEDULED / LIVE / PAUSED drops
+  never re-checked; `kind` never hashed (every reader builds `Phase(from_s, reset_s)`; `h0` serializes pairs).
+  - MINOR 1, the every-drop-ends property's old branch never drew resets past an hour → it draws up to the old
+    stop's 3 h, and "today" requires resets ≤ 3600.
+  - MINOR 2, an old DRAFT with a first reset of 3601–10800 s is refused at publish (`reset_too_long`) but untested
+    and unwritten → `test_publish_refuses_an_old_draft_past_todays_rules[reset_over_an_hour]`, plan D1, the drops
+    README, the comment in `publish`, the contract's publish text, CHANGELOG and runbook.
+  - NIT 1, a `DraftSpec` with more or fewer kinds than phases would be a 500 from `zip(strict=True)` → a 422
+    `guardrail.kinds_length` before the insert (`test_admin_create_phases::test_one_kind_per_phase_or_a_422`).
+  - NIT 2, `repo.insert_draft` typed the kind as `str` → `PhaseKind`.
+- **contract-keeper** (ran `make openapi`, the drift tool, the B17 and contract-valid tests): request and response
+  schemas match the code; all six B26c / B25c marks gone; the `errors[].type` list and its order match
+  `service.py` and `core.schedule`; WS descriptions accurate; the CHANGELOG says plainly it is breaking, shipped as
+  a patch on the owner's word, and the mini-app has nothing to do.
+  - MINOR 1, publish's text said "422 VALIDATION" though its first re-check is the ladder (`LADDER_INVALID`) →
+    "in create's order: the ladder (422 LADDER_INVALID with `reason`), then …"; `AdminDropCreate`'s last line
+    names the ladder too.
+  - MINOR 2, `guardrail.kind_unknown` (publish, a partial stored set) was named nowhere → named in publish's text
+    and the CHANGELOG.
+  - MINOR 3, no "Sync 0.13.36" line → added (the generated-type changes, the marks-table rows that go).
+  - NITs: publish's CHANGELOG bullet and the runbook name the long-reset refusal; the lifecycle command's 422 says
+    "a phase, kind or schedule rule"; `phases_length`'s `loc` is `phases` itself; `DropDetailOut.max_duration_s` has
+    no default (required in the generated schema, as in the contract); a CHANGELOG line on replays across the
+    deploy (an old command's stored `AdminDropRow` may carry `minRegistrations`; an old create retried answers
+    422: check `GET /admin/drops`); four stale "until B26c" test texts reworded; `contracts/README.md`'s rules line
+    gets the owner's patch exception (B25's 0.13.32, B26c's 0.13.36).
 
 ## 6. Follow-ups
 1. **Deploy** (with the staging redeploy, BACKLOG §3): the staging tool ships with the server (plan D9); re-import
