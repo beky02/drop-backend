@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.33
+  version: 0.13.34
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -1002,9 +1002,10 @@ paths:
         PAUSED drops, LIVE and PAUSED first, then the soonest start (a postponed drop by its new start), then
         `dropId`, all ascending; a LIVE drop past its `deadlineAt` stays here until its result. `finished`: the
         rest, newest end first, then `dropId`, both descending: a drop the clock ended by its close time, a
-        cancelled one by the time it was cancelled, one the funding gate made POSTPONED (until B25a) by the funding check. Pages of 20; pass `nextCursor` back as `cursor` with
-        the same `tab`. A drop that starts or ends between two pages may be missed or shown twice: reload the tab
-        from the first page when you need it exact. Needs a session, not the current consent (a read).
+        cancelled one by the time it was cancelled, an old one the funding gate made POSTPONED (none since 0.13.34,
+        B25a) by the funding check. Pages of 20; pass `nextCursor` back as `cursor` with the same `tab`. A drop
+        that starts or ends between two pages may be missed or shown twice: reload the tab from the first page
+        when you need it exact. Needs a session, not the current consent (a read).
       parameters:
         - name: tab
           in: query
@@ -1131,10 +1132,10 @@ paths:
         live = LIVE, PAUSED (oldest start first); upcoming = SCHEDULED (soonest start first); results = CLOSED,
         AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED (newest start first: every final status). A
         postponed drop stays SCHEDULED with its new start and `postponedFromStartAt` (B25, 0.13.32), so it stays among
-        the upcoming ones; until B25a the funding gate can still make one POSTPONED (a drop an admin moved is never
-        gated), listed in results. DRAFT drops are never listed. Pages of 20; pass `nextCursor` back as `cursor` with the same `status`. The bearer token is
-        optional: with a valid one, every item carries `isRegistered`.
-      x-pending: [{ task: B25a, change: "POSTPONED is no longer produced (no funding gate)" }]
+        the upcoming ones. POSTPONED is no longer produced (0.13.34, B25a: no funding gate); an old drop the gate
+        stopped keeps it and is listed in results. DRAFT drops are never listed. Pages of 20; pass `nextCursor`
+        back as `cursor` with the same `status`. The bearer token is optional: with a valid one, every item carries
+        `isRegistered`.
       security: [{}, { bearer: [] }]
       parameters:
         - name: status
@@ -1575,7 +1576,8 @@ paths:
       summary: Result (D1-D4)
       description: >-
         For a drop that is over: AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED or POSTPONED (POSTPONED only
-        from the funding gate, until B25a: a drop an admin postponed stays SCHEDULED). Any other status is 409 `INVALID_STATE` (no result yet;
+        for an old drop the funding gate stopped: none since 0.13.34, B25a; a drop an admin postponed stays
+        SCHEDULED). Any other status is 409 `INVALID_STATE` (no result yet;
         a LIVE drop past its `deadlineAt` reads "result coming" until `closed`). NO_WINNER: nobody bid, and the
         entries aren't refunded. Public without a session; with one, the response adds the caller's
         `mine` and `refundedSantim`. An Authorization header that doesn't verify → 401 (call without one).
@@ -2447,8 +2449,8 @@ paths:
         (`POST /admin/products`, B29), with its `category` and image sizes. `GET /config` `defaultDrop` holds
         the default terms to start from. Resets go down to 10 s (B26a). **V2:** phases carry a `kind` and there is
         no maximum length (B26c: `maxDurationS` is refused; the clock ignores it since B26a); there is no funding
-        gate (B25a) and admin create refuses `minRegistrations` (B25c, with V14). Until then both stay required,
-        as `AdminDropCreate` says.
+        gate since 0.13.34 (B25a: `minRegistrations` is stored and decides nothing) and admin create refuses
+        `minRegistrations` (B25c, with V14). Until then both stay required, as `AdminDropCreate` says.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -2508,9 +2510,10 @@ paths:
       tags: [admin]
       summary: Lifecycle command. pause/resume/cancel need a second approver.
       description: >-
-        publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is at least 30 minutes away (the funding
-        gate runs at T−30 min; B25a removes the gate) and the product has an image (else 409 INVALID_STATE); the
-        guardrails are checked again. Once published, a drop's product, entry fee, ladder, phases and
+        publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is at least 15 minutes away (players get
+        notice of it; 30 minutes before 0.13.34, the funding gate's window, which B25a removed) and the product has
+        an image (else 409 INVALID_STATE); the guardrails are checked again. A published drop starts at its
+        `startAt` whatever its registrations (no funding gate). Once published, a drop's product, entry fee, ladder, phases and
         `maxDurationS` never change (no hard stop since B26a: the clock ignores `maxDurationS`; B26c: null).
         publish ignores `approvalId`. To move a
         SCHEDULED drop's start, use `POST /admin/drops/{dropId}/postpone` (B25, 0.13.32).
@@ -2534,8 +2537,6 @@ paths:
         the hash-chained audit log, which can't be erased: it must not contain phone numbers, runs of 7 or more
         digits (whatever separates them, after Unicode NFKC), emails (also spelled "(at)"), links, control or
         format characters, or other personal data (422).
-      x-pending:
-        - { task: B25a, change: "publish no longer waits for a funding gate (start at least 30 minutes away stays B25a's call)" }
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -2581,7 +2582,7 @@ paths:
         "409":
           description: >-
             INVALID_STATE (the drop's status, its start time, its deadline or its product doesn't allow this command,
-            e.g. not a DRAFT, the start is less than 30 minutes away, the deadline has passed or the product has no
+            e.g. not a DRAFT, the start is less than 15 minutes away, the deadline has passed or the product has no
             image; or you already have a request for this command pending; or the approval has expired, was
             already used, or was set aside because another request for the command was applied; `detail` says why)
             | NEEDS_APPROVAL (another admin must approve it: you made this request, or you created the drop you are
@@ -2621,17 +2622,16 @@ paths:
         the engine hasn't started it yet), to any later `startAt`: **no cap** on how far ahead or how often (the owner,
         1 Dec 2026). Admin create's schedule rules apply to the new start (→ 422 VALIDATION, `errors[].type`
         `guardrail.start_not_later` when it isn't later than the current start, also one in the past;
-        `guardrail.start_too_soon` when it is less than 30 minutes away); the approval checks them again on the
+        `guardrail.start_too_soon` when it is less than 15 minutes away, 0.13.34); the approval checks them again on the
         database clock (the request's start can have come too close by then: 422, and the request stays PENDING).
         Approving with another `startAt` than the request's → 422 VALIDATION, `errors[].type` `approval.start_at`
-        at `body.startAt`. A request whose start comes within 30 minutes before anyone approves it can't be
+        at `body.startAt`. A request whose start comes within 15 minutes before anyone approves it can't be
         approved and holds your one pending postpone of the drop until its `expiresAt`: ask for a start well
-        beyond 30 minutes plus the approval's time. A request alone holds nothing back: until B25a the funding gate still runs 30 minutes
-        before the start of a drop nobody postponed yet, so approve before then for a drop that may not fund.
+        beyond 15 minutes plus the approval's time. A request alone holds nothing back, and nothing stops a drop
+        that isn't postponed: it starts at its time whatever its registrations (no funding gate since 0.13.34).
         Times are kept to the millisecond. The drop stays SCHEDULED with the new `startAt`; `postponedFromStartAt`
         keeps the first start (set by the first postpone, never changed). Every registration and entry fee carries
-        over: **nothing is refunded**, no money moves, and joining stays open (also once it is live, until 0:00). A
-        drop an admin postponed is never stopped by the funding gate (B25a removes the gate for every drop). Every
+        over: **nothing is refunded**, no money moves, and joining stays open (also once it is live, until 0:00). Every
         ACTIVE registrant gets DROP_POSTPONED in the inbox (`params.startAt` the new start, `previousStartAt` the one
         it replaced) and an SMS by their settings (`smsReminders`; push by `remindersEnabled` once there is push),
         written in the approval's transaction; the SMS isn't sent if, before it goes, the drop is postponed again
@@ -2655,7 +2655,7 @@ paths:
                   type: string
                   format: date-time
                   description: >-
-                    The new start: later than the current one and at least 30 minutes away, kept to the millisecond
+                    The new start: later than the current one and at least 15 minutes away, kept to the millisecond
                     (2000–2099 UTC, as every date-time). The approver sends the request's start
                 reason: { type: string, minLength: 5, maxLength: 500 }
                 approvalId:
@@ -3777,10 +3777,10 @@ components:
         **The V2 words:** SCHEDULED → upcoming (a postponed one is SCHEDULED with `postponedFromStartAt`: "Moved to
         …"); LIVE → live (LIVE past `deadlineAt` = "result coming" until `closed`); PAUSED → paused; AWARDED,
         FULFILLED, FORFEITED → settled; NO_WINNER → nobody bid (entries aren't refunded); CANCELLED → cancelled
-        (everything refunded). **An admin's postpone (B25, 0.13.32) keeps the drop SCHEDULED.** POSTPONED stays in
-        the enum for old drops; until B25a it is still final for a drop the funding gate stopped: it found too few
-        registrations and refunded every entry fee (a drop an admin moved is never gated).
-      x-pending: [{ task: B25a, change: "POSTPONED is no longer produced: the funding gate goes" }]
+        (everything refunded). **An admin's postpone (B25, 0.13.32) keeps the drop SCHEDULED.** POSTPONED is no
+        longer produced (0.13.34, B25a: the funding gate is gone, a drop starts at its time whatever its
+        registrations). It stays in the enum for old drops the gate stopped: final, it found too few registrations
+        and refunded every entry fee.
       enum: [DRAFT, SCHEDULED, POSTPONED, LIVE, PAUSED, CLOSED, AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED]
 
     DropSummary:
@@ -3957,7 +3957,7 @@ components:
         status:
           type: string
           enum: [AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED]
-          description: POSTPONED only from the funding gate, until B25a (a drop an admin postponed stays SCHEDULED and has no result yet)
+          description: POSTPONED only for an old drop the funding gate stopped (none since 0.13.34, B25a; a drop an admin postponed stays SCHEDULED and has no result yet)
         winnerHandle: { type: [string, "null"], description: The handle hashed with the winning bid; null without a winner }
         endedAt:
           type: [string, "null"]
@@ -4262,17 +4262,17 @@ components:
         increasing. maxDurationS is between the first resetS and 10800: stored, but no longer a stop (B26a).
         **V2 (B26c):** each phase has a `kind` (in order, each at most once, the last FINAL or LAST: 1–5 phases),
         and no `maxDurationS` (refused).
-        **V2 (B25a, B25c):** no funding gate, so no `minRegistrations` (refused, B25c with V14) and no T−30 rule for
-        registration (B25a). Schedule (→ 422 VALIDATION): startAt at least
-        30 minutes in the future and registrationOpensAt at least 30 minutes before startAt (the funding gate counts
-        registrations at T−30 min); both between 2000 and 2099 UTC. Their `errors[].type`:
-        `guardrail.start_not_in_future`, `guardrail.start_too_soon`, `guardrail.registration_not_before_start`,
-        `guardrail.registration_after_funding_gate`. publish checks them again. Times are stored to the millisecond.
+        **V2 (B25c):** no `minRegistrations` (refused, B25c with V14): there is no funding gate since 0.13.34
+        (B25a), so it is stored and decides nothing. Schedule (→ 422 VALIDATION): startAt at least 15 minutes in the
+        future (players get notice of it; 30 before 0.13.34, the gate's window) and registrationOpensAt before
+        startAt (the T−30 rule for registration went with the gate); both between 2000 and 2099 UTC. Their
+        `errors[].type`: `guardrail.start_not_in_future`, `guardrail.start_too_soon`,
+        `guardrail.registration_not_before_start` (`guardrail.registration_after_funding_gate` is no longer
+        produced). publish checks them again. Times are stored to the millisecond.
         The product must exist and have at least one image.
       required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases, maxDurationS, minRegistrations]
       x-pending:
         - { task: B26c, change: "phases take a kind (1–5 phases, the last FINAL or LAST); fromS and resetS get upper caps" }
-        - { task: B25a, change: "no T−30 rule for registration (no funding gate)" }
       additionalProperties: false
       properties:
         productId: { type: string, format: uuid }
@@ -4292,7 +4292,7 @@ components:
           minimum: 1
           maximum: 1000000
           deprecated: true
-          description: Deprecated (0.13.0); B25c refuses it (no funding gate, after B25a; with V14)
+          description: Deprecated (0.13.0); stored, decides nothing since B25a (no funding gate); B25c refuses it (with V14)
           x-pending: [{ task: B25c, change: "removed: admin create refuses minRegistrations" }]
 
     AdminProductCreate:
@@ -4394,7 +4394,7 @@ components:
         minRegistrations:
           type: integer
           deprecated: true
-          description: "Deprecated (0.13.0): no funding gate from B25a; B25c leaves it out"
+          description: "Deprecated (0.13.0): no funding gate since B25a (0.13.34); B25c leaves it out"
           x-pending: [{ task: B25c, change: "no longer sent" }]
         postponedFromStartAt:
           type: [string, "null"]
@@ -4746,7 +4746,7 @@ components:
       type: object
       description: >-
         One of your drops (`GET /me/drops`). Its figures are your registration's as they stand, also after a
-        cancel (or the old funding gate's postpone) refunded it (`outcome.refundedSantim` says what came back),
+        cancel (or the old funding gate's postpone, none since 0.13.34) refunded it (`outcome.refundedSantim` says what came back),
         where `GET /drops/{dropId}/me` answers as not registered.
       required: [dropId, code, status, postponedFromStartAt, startAt, deadlineAt, product, mine, leaderHandle, outcome]
       additionalProperties: false
@@ -4815,8 +4815,9 @@ components:
               type: integer
               minimum: 0
               description: >-
-                What came back to your balance when the drop was cancelled, or postponed by the funding gate (until
-                B25a; an admin's postpone refunds nothing): the entry fee and the bid fees paid from the balance, the same figure as
+                What came back to your balance when the drop was cancelled, or postponed by the old funding gate
+                (none since 0.13.34, B25a; an admin's postpone refunds nothing): the entry fee and the bid fees paid
+                from the balance, the same figure as
                 `DropResult.refundedSantim` and the DROP_CANCELLED notice's `params.amountSantim`; 0 otherwise
             claimStatus:
               type: [string, "null"]

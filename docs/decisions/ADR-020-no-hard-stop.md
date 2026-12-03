@@ -1,7 +1,8 @@
 # ADR-020 — No hard stop, the 0:10 "Last call", admin postpone instead of the funding gate
 
 Nov 26, 2026 · B17a (V2 joint plan O4, O6, O7, O18, O28: the owner, 25 Nov 2026; B17a plan D2, D3: the owner,
-26 Nov 2026) · Status: accepted, built by B26a (the clock, "Last call"), B26b (admin create, the views) and B25 (postpone, no funding gate)
+26 Nov 2026) · Status: accepted, built by B26a (the clock, "Last call"), B26b (admin create, the views), B25
+(postpone) and B25a (no funding gate)
 
 ## Context
 A drop has a safety stop today: it can't run longer than `max_duration_s` (3 hours by default), and the leader at
@@ -37,6 +38,7 @@ refund when nobody bids (O7); after B17's reviews, postpone needs two admins, as
    late joiner raises it. B26's property tests check that every drop ends and that a bid never shortens the clock.
 4. **No funding gate** (O6, B25): the engine's T−30 gate and its entry refunds go; `min_registrations` is unused,
    and admin create refuses `minRegistrations` from B25 (in a patch with drop-frontend's V14 admin console).
+   Built by B25a (0.13.34; "As built (B25a part 1)"); the refusal is B25c's.
 5. **Admin postpone** (O6, B25): `POST /admin/drops/{dropId}/postpone {startAt, reason}` moves a SCHEDULED drop,
    any time before it starts, to any later start (admin create's schedule rules apply to it). The drop stays
    SCHEDULED with the new `startAt`; `postponedFromStartAt` keeps the first start. Every registration and entry fee
@@ -123,6 +125,27 @@ funding gate and its refunds (4), **B25c** makes admin create refuse `minRegistr
 - **WS `postponed`** carries `startAt` and `postponedFromStartAt`; until B25a the funding gate's `postponed`
   carries neither (status POSTPONED, refunded, joining closed).
 - **No money moves** in a postpone. The gate's refunds stay until B25a (a money-path change, perf owed).
+
+## As built (B25a part 1, 3 Dec 2026, contract 0.13.34, no migration)
+B25a was split at its scope (the owner's standing approval): **part 1** removed the gate (4) and the rules tied
+to it; **part 2**, proposed as B25d, adds a database trigger so an `ENTRY_FEE_REFUND` can only be booked for a
+CANCELLED drop.
+- **No funding gate:** the engine's T−30 gate (`lifecycle.check_funding`, the "gate" action,
+  `core.lifecycle.gate_due` / `gate_outcome`) and its entry refunds are gone. A drop starts at its `start_at`
+  whatever its registrations (`min_registrations` is stored and decides nothing; admin create still asks for it
+  until B25c). Only a cancel refunds (ADR-003's amendment). The engine's sweep lists starts, closes and
+  `phase.soon` only.
+- **POSTPONED** is no longer produced; old drops the gate stopped keep it (final, every entry refunded), and every
+  reader keeps them (results, My drops, the public log, the live snapshot, the reports, the invariants). WS
+  `postponed` always carries `startAt` and `postponedFromStartAt` (both required in the schema).
+- **The postpone** no longer writes `funding_checked_at` (B25's bridge); the invariant `moved_drop_gated` checks
+  that a moved drop is never POSTPONED.
+- **The schedule's lead** (B25a plan D2): admin create's `startAt`, publish and a postpone's new start need **15
+  minutes** (`core.schedule.MIN_START_LEAD_MS`; 30 before, the gate's window): players' notice, since the 15-minute
+  reminder sends between T−15 and T−10. `registrationOpensAt` only has to be before the start (the T−30 rule
+  went with the gate; a join stays open while LIVE, ADR-019).
+- The worker still sends the refund notice for a `drop.postponed` event written before the deploy, and the gate's
+  SMS lines stay to render such a row (to remove before launch).
 
 ## Rejected
 - **A safety stop of any length:** the owner wants none (O4); pause and cancel remain.

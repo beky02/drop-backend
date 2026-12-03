@@ -9,7 +9,7 @@ import uuid
 from typing import Any
 
 import pytest
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 
 from app.modules.live.messages import (
     ALLOWED_FIELDS,
@@ -189,8 +189,8 @@ def test_trim_keeps_only_schema_fields(ws_schema: dict[str, Any]) -> None:
 
 
 def test_trim_keeps_the_postpones_start(ws_schema: dict[str, Any]) -> None:
-    """B25 (0.13.32): `postponed` carries the new start and the first one through the gateway (the funding
-    gate's has neither, until B25a: both stay optional)."""
+    """B25 (0.13.32): `postponed` carries the new start and the first one through the gateway (both required
+    since 0.13.34: B25a removed the funding gate's `postponed`, which had neither)."""
     moved = {
         **stamped(
             {
@@ -208,9 +208,12 @@ def test_trim_keeps_the_postpones_start(ws_schema: dict[str, Any]) -> None:
     assert out is not None and "reason" not in out
     assert (out["startAt"], out["postponedFromStartAt"]) == (moved["startAt"], moved["postponedFromStartAt"])
     _validator(ws_schema, "ServerMessage").validate(out)
+    # B25a plan D9: an old funding gate's `postponed` (no times) still in the outbox at the deploy is
+    # forwarded as stored, and the 0.13.34 schema refuses it (both times required): a staging-only window
     gate = trim(stamped({"type": "postponed", "dropId": str(DROP), "seq": 0}, NOW))
     assert gate is not None
-    _validator(ws_schema, "ServerMessage").validate(gate)
+    with pytest.raises(ValidationError):
+        _validator(ws_schema, "ServerMessage").validate(gate)
 
 
 def test_trim_refuses_unknown_types() -> None:

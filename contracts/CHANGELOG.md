@@ -1,5 +1,43 @@
 # Contract changelog
 
+## 0.13.34 — 2026-12-03
+Patch bump (after B29's 0.13.33). B25a, part 1 (3 Dec 2026; the owner's O6, approved 1 Dec 2026, and the owner's
+standing approval for the plan): **no funding gate** (joint plan O6, ADR-020 §4; declared in 0.13.0). Not breaking:
+server output narrows (POSTPONED is no longer produced; WS `postponed` always carries both its times) and the
+schedule rules loosen (15 minutes instead of 30; no T−30 rule for registration). No operation, `ErrorCode`,
+migration or golden change.
+- **Money (the owner's O6):** the engine's T−30 gate and its entry-fee refunds are gone. A drop starts at its
+  `startAt` whatever its registrations and keeps its entry fees; one that ends with no bid (NO_WINNER) refunds
+  nothing. **Only a cancel refunds** (every entry fee and every bid fee paid from the balance, as before). An admin's
+  postpone refunds nothing (0.13.32).
+- **Frontend (mini-app):**
+  - **WS `postponed`:** `startAt` and `postponedFromStartAt` are **required** (always sent): every `postponed` is an
+    admin's postpone (the drop stays SCHEDULED; show the new countdown). The funding gate's `postponed` without
+    them (the drop stopped, entries refunded) is no longer sent: drop that branch.
+  - **POSTPONED** stays in `DropStatus`, `DropResult.status` and the `GET /drops` results list for **old drops** the
+    gate stopped (staging has some): keep rendering them; no new drop gets it. No copy may promise that a drop
+    with too few players is postponed or refunded (PRD §9's "no one is charged" went with the gate).
+- **Frontend (admin, V14):**
+  - **publish** needs `startAt` at least **15 minutes** away (409 `INVALID_STATE`; 30 before); admin create's
+    `startAt` too (422 `guardrail.start_too_soon`), and a postpone's new start (422 `guardrail.start_too_soon`,
+    checked again at the approval). `registrationOpensAt` only has to be before `startAt`:
+    `guardrail.registration_after_funding_gate` is no longer produced.
+  - `minRegistrations` is stored and **decides nothing**; admin create still requires it until B25c (with V14).
+- **Server (no client change):** the engine has no gate action and writes no `drop.funding_gate` or
+  `drop.postponed` audit row; the worker still tells players of a `drop.postponed` event written before the deploy.
+  **Deploy:** no migration; between drops (none within 30 minutes of its start: an old engine still gates one
+  until the new worker runs), the worker first, then the gateways and the API in any order. Staging's drops already
+  POSTPONED stay POSTPONED.
+- **Sync 0.13.34.** Generated types: WS `postponed.startAt` and `postponed.postponedFromStartAt` become `string`
+  (not optional). In the generated marks table the five B25a rows go; B25c's two and B26c's stay. Fixtures and
+  mocks that build a WS `postponed` need both times.
+
+**Retires** (once the server answers 0.13.34): the app's "no `startAt` = the funding gate's stop and refund"
+branch.
+
+**Marks removed** (B25a): `GET /drops`, publish's T−30 rule (`POST /admin/drops/{dropId}/{action}`),
+`DropStatus`, `AdminDropCreate`'s T−30 registration rule, WS `postponed`. No B25a mark is left.
+
 ## 0.13.33 — 2026-12-02
 Patch bump (after B25's 0.13.32). B29 (2 Dec 2026; the owner's standing approval for the plan): **admins add
 catalogue products** over the admin API, so a drop can be made for a new product without SQL. Not breaking: two new

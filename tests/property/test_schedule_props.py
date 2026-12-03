@@ -154,8 +154,8 @@ def test_exclusive_once_never_shared_again(status: str, start: int, now: int, la
 @PROPERTY
 @given(_MS, _MS, _MS)
 def test_schedule_rules_are_the_start_lead_and_the_order(opens: int, start: int, now: int) -> None:
-    """B25a (no funding gate): a schedule passes exactly when the start is at least `MIN_START_LEAD_MS` away and
-    registration opens before it; no rule ties registration to a point before the start any more."""
+    """B25a (no funding gate): a schedule passes exactly when the start is at least `MIN_START_LEAD_MS` away
+    and registration opens before it; no rule ties registration to a point before the start any more."""
     ok = start - now >= MIN_START_LEAD_MS and opens < start
     assert (validate_schedule(opens, start, now) == "OK") is ok
 
@@ -163,8 +163,8 @@ def test_schedule_rules_are_the_start_lead_and_the_order(opens: int, start: int,
 @PROPERTY
 @given(_MS, st.integers(1, 10**12), _MS)
 def test_a_later_start_keeps_a_valid_schedule(start: int, later: int, now: int) -> None:
-    """A postpone only moves the start later: a schedule valid at `now` stays valid for any later start, so the
-    approval re-checks only the lead (which the database clock can have used up)."""
+    """A postpone only moves the start later: a schedule valid at `now` stays valid for any later start, so
+    the approval re-checks only the lead (which the database clock can have used up)."""
     opens = start - 1
     if validate_schedule(opens, start, now) == "OK":
         assert validate_postpone(start, start + later, opens, now) == "OK"

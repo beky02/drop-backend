@@ -156,8 +156,8 @@ def kind_at(kinds: Sequence[PhaseKind] | None, index: int) -> PhaseKind | None:
 
 def validate_schedule(registration_opens_at: int, start_at: int, now: int) -> ScheduleCheck:
     """A new or published drop starts in the future, at least `MIN_START_LEAD_MS` (15 min) away, and
-    registration opens before it starts (B25a: no T−30 rule, the funding gate is gone). Start rules first, then
-    the registration rule; the first failure wins."""
+    registration opens before it starts (B25a: no T−30 rule, the funding gate is gone). Start rules first,
+    then the registration rule; the first failure wins."""
     require_int(registration_opens_at, "registration_opens_at")
     if require_int(start_at, "start_at") <= require_int(now, "now"):
         return "START_NOT_IN_FUTURE"

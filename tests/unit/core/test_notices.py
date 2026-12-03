@@ -211,7 +211,8 @@ MOVED = {"product": "Galaxy A17", "refundSantim": 0, "startAt": START}  # B25: a
 
 def test_postpone_copy_says_the_new_date_and_that_the_entry_carries_over() -> None:
     """B25 (O6, O28; the owner approved the English line, 1 Dec 2026): the new start in Addis time, the entry
-    carried over and not refunded. The funding gate's POSTPONED (no `startAt`) keeps its copy until B25a."""
+    carried over and not refunded. The old funding gate's POSTPONED (no `startAt`) keeps its copy for rows
+    queued before B25a removed the gate."""
     assert render("POSTPONED", "en", MOVED) == (
         "Galaxy A17 drop moved to 01/12 20:00 (Addis time). "
         "Your entry carries over to the new time; it isn't refunded."

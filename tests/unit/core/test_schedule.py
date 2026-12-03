@@ -35,7 +35,6 @@ def test_constants_follow_the_prd() -> None:
     assert MIN_START_LEAD_MS == 15 * 60_000  # B25a D2: players' notice (REMINDER_15M), no funding gate
 
 
-
 def test_default_phases_are_valid() -> None:
     assert validate_phases(DEFAULT_PHASES, MAX_DURATION_S) == ("OK", None)  # five, Last call 0:10 last
     assert validate_phases(DEFAULT_PHASES, None) == ("OK", None)

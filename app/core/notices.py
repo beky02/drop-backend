@@ -231,7 +231,8 @@ def render(kind: str, locale: str, params: Mapping[str, object], *, support_phon
     notification row stores (no personal data): `product` always; `winnerHandle` (RESULT_LOST); `refundSantim`
     (POSTPONED, CANCELLED); `startAt` (epoch ms) and `entryFeeSantim` (NEW_DROP); `startAt` (epoch ms, the new
     start) on an admin's postpone (B25: POSTPONED with no refund, the entry carried over), which the old
-    funding gate's POSTPONED never has (no gate since B25a: its lines render rows queued before the deploy)."""
+    funding gate's POSTPONED never has (no gate since B25a: its lines render rows queued before the
+    deploy)."""
     kind = _kind(kind)
     copy = _COPY[copy_locale(locale)]
     fields: dict[str, str] = {"product": _text(params, "product")}

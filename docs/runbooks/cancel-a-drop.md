@@ -33,8 +33,8 @@ Measured by `make load` → `test_s4_cancel_at_launch_size` (B12): the cancel of
 - **409 `BALANCE_CAP`** to the approving admin: one refund would take a balance past the ETB 2,000 hard
   ceiling. Nothing was changed: the drop is as it was (a LIVE drop keeps running, a SCHEDULED one stays
   SCHEDULED with its fees held). Very rare (new money is capped at ETB 1,000). Finance decides with the user.
-  The same refund in a **postpone** (the engine's funding gate) fails every tick instead
-  (`engine_action_failed`, then `engine_work_overdue`) until someone acts. B12c records the decision.
+  (Until B25a the engine's funding gate refunded entry fees on its postpone, and the same refund failed every
+  tick there; the gate is gone, and an admin's postpone refunds nothing.)
 - **409 `INVALID_STATE`**: the request expired or was used, or the drop already ended. Look at the drop's state
   first.
 - **503**: busy (a lock timeout or the database unreachable): nothing changed, repeat the same call.

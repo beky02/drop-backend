@@ -317,8 +317,8 @@ _MARK_RESUMED: Final = text(
     "AND (time_floor_at IS NULL OR time_floor_at <= :at)"
 )
 # B25: an admin's postpone moves a SCHEDULED drop whose start hasn't come to a later start. The first start is
-# kept (0023's guard lets it be set once, to the start of that moment). B25a: no funding gate to settle any more
-# (`funding_checked_at` is written by nothing now; old POSTPONED rows keep theirs).
+# kept (0023's guard lets it be set once, to the start of that moment). B25a: no funding gate to settle any
+# more (`funding_checked_at` is written by nothing now; old POSTPONED rows keep theirs).
 _MOVE_START: Final = text(
     "UPDATE drops SET start_at = :start, "
     "postponed_from_start_at = coalesce(postponed_from_start_at, start_at), version = version + 1 "

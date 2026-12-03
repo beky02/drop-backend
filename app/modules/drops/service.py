@@ -3,14 +3,15 @@
 All functions run inside the caller's transaction and never commit.
 
 - **Public reads** hide DRAFT drops. Buckets (contract `GET /drops`): live = LIVE, PAUSED; upcoming =
-  SCHEDULED; results = the finished statuses (with the old POSTPONED: none is produced since B25a). Keyset pages of `PAGE_SIZE`, ordered by `start_at`
-  (ascending for live/upcoming, descending for results), ties by id. The cursor is opaque base64url JSON.
+  SCHEDULED; results = the finished statuses (with the old POSTPONED: none is produced since B25a). Keyset
+  pages of `PAGE_SIZE`, ordered by `start_at` (ascending for live/upcoming, descending for results), ties by
+  id. The cursor is opaque base64url JSON.
 - **Create** (`create_draft`): ladder guardrails (`core.fees.validate_ladder_santim` → 422 `LADDER_INVALID`
   with `reason`), then phases (`core.schedule.validate_phases`), the product (exists, has an image) and the
   schedule on the DB clock (→ 422 `VALIDATION` with `errors[].loc`). Times are floored to the millisecond.
-- **Publish**: `FOR UPDATE` on the drop, then DRAFT → SCHEDULED only while `start_at` is at least 15 minutes away
-  (B25a) and the product has an image (else 409 `INVALID_STATE`); the guardrails run again. Enqueues `drop.published` on the
-  `drops` topic (workers only, B10 new-drop alerts).
+- **Publish**: `FOR UPDATE` on the drop, then DRAFT → SCHEDULED only while `start_at` is at least 15 minutes
+  away (B25a) and the product has an image (else 409 `INVALID_STATE`); the guardrails run again. Enqueues
+  `drop.published` on the `drops` topic (workers only, B10 new-drop alerts).
 - **Join lock**: `lock_for_registration` = `FOR SHARE` (TDD §5.5).
 """
 
@@ -851,9 +852,9 @@ async def running(conn: AsyncConnection) -> list[RunningDrop]:
 
 
 async def not_ended(conn: AsyncConnection) -> dict[uuid.UUID, str]:
-    """B16e: the status of every drop that hasn't ended (SCHEDULED, the old POSTPONED, LIVE, PAUSED), without a lock
-    (the rename's read; it locks what it keeps with `lock_for_registration` and reads again after its user
-    lock)."""
+    """B16e: the status of every drop that hasn't ended (SCHEDULED, the old POSTPONED, LIVE, PAUSED), without
+    a lock (the rename's read; it locks what it keeps with `lock_for_registration` and reads again after its
+    user lock)."""
     return {r.id: str(r.status) for r in await repo.not_ended(conn)}
 
 

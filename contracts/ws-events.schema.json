@@ -203,13 +203,12 @@
     "postponed": {
       "allOf": [{ "$ref": "#/$defs/base" }],
       "type": "object",
-      "description": "An admin moved the drop's start (B25, 0.13.32; POST /admin/drops/{dropId}/postpone): it stays SCHEDULED, startAt is the new start and postponedFromStartAt the first one (set by the first postpone, kept through later ones); registrations and entry fees carry over (nothing is refunded) and joining stays open (also once it is live, until 0:00). Show the new countdown and 'Moved to …'. Sent with the seq of the drop's last bid (0: it hasn't started). Until B25a the funding gate (30 min before the start) can still send postponed without startAt and postponedFromStartAt: it found too few registrations, the drop won't start, every entry fee is back in its owner's balance and joining is closed (a drop an admin moved is never gated). Refetch GET /drops/{id}/me and the wallet.",
-      "x-pending": [{ "task": "B25a", "change": "the funding gate goes: every postponed message has startAt and postponedFromStartAt" }],
-      "required": ["type"],
+      "description": "An admin moved the drop's start (B25, 0.13.32; POST /admin/drops/{dropId}/postpone): it stays SCHEDULED, startAt is the new start and postponedFromStartAt the first one (set by the first postpone, kept through later ones); registrations and entry fees carry over (nothing is refunded) and joining stays open (also once it is live, until 0:00). Show the new countdown and 'Moved to …'. Sent with the seq of the drop's last bid (0: it hasn't started). Since 0.13.34 (B25a: no funding gate) every postponed message carries startAt and postponedFromStartAt; the funding gate's postponed without them (the drop stopped, entries refunded) is no longer sent. Refetch GET /drops/{id}/me.",
+      "required": ["type", "startAt", "postponedFromStartAt"],
       "properties": {
         "type": { "const": "postponed" },
-        "startAt": { "$ref": "#/$defs/isoTime", "description": "The new start; absent only on the funding gate's postponed (until B25a)" },
-        "postponedFromStartAt": { "$ref": "#/$defs/isoTime", "description": "The drop's first start; absent only on the funding gate's postponed (until B25a)" }
+        "startAt": { "$ref": "#/$defs/isoTime", "description": "The new start" },
+        "postponedFromStartAt": { "$ref": "#/$defs/isoTime", "description": "The drop's first start (set by the first postpone, kept through later ones)" }
       }
     },
     "you": {
