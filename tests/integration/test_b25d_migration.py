@@ -166,6 +166,23 @@ async def test_a_refund_names_its_debits_drop_or_bid(app_engine: AsyncEngine) ->
     await _refund(app_engine, user, paid)  # its own bid: booked
 
 
+async def test_a_bid_fee_refund_needs_the_bid_its_debit_names(app_engine: AsyncEngine) -> None:
+    """D2 for a bid fee: the bid row holding the debit must be the one the debit (and the refund) names. A
+    `BID_DEBIT` naming bid X whose `bids` row is Y (in a cancelled drop) is refused even though the refund
+    names X, as its debit does."""
+    async with tx(app_engine) as conn:
+        user = await _funded(conn)
+        named, other = uuid7(), uuid7()
+        now = await db_now_ms(conn)
+        paid = await spend(
+            conn, user, Santim(200), LedgerType.BID_DEBIT, RefType.BID, named, f"bid:{named}", now
+        )
+        await insert_bid_row(
+            conn, await _drop(conn, "CANCELLED"), user, paid.entry.id, bid_id=other, fee_santim=200
+        )
+    await _refused(app_engine, user, paid.entry)
+
+
 async def test_scheduled_never_becomes_postponed(app_engine: AsyncEngine) -> None:
     """D3: nothing produces POSTPONED since B25a; the guard refuses the move (a drop made POSTPONED would
     strand its entries: POSTPONED → CANCELLED is refused, and so is a refund for it). SCHEDULED → CANCELLED

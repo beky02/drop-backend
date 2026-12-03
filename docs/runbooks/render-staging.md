@@ -420,7 +420,15 @@ any other host is refused with `422 product.image_host`. Production requires the
      0024 holds `ledger_entries` for milliseconds (`CREATE TRIGGER`) and waits at most 2 s for it: on 55P03,
      retry. Nothing reads 0024, so the API and the gateway in any order after the worker. **Rolling the worker
      back past B25a** needs 0024 downgraded first (a project decision: step 5), or the old gate's refunds are
-     refused; to anything from B25a on, roll back freely (the downgrade loses nothing).
+     refused; to anything from B25a on, roll back freely (the downgrade loses nothing). **First, check the old
+     POSTPONED drops gave every entry back** (the old gate did so in its own transaction; after 0024 nothing in
+     the app could refund one), as the database's owner (psql as in "Back up first"); it must print `0`:
+     ```sql
+     SELECT count(*) FROM registrations g JOIN drops d ON d.id = g.drop_id
+     WHERE d.status = 'POSTPONED' AND g.status <> 'REFUNDED';
+     ```
+     Anything else: stop and ask in the project (the only repair after 0024 is the migrator with
+     `ledger_entries_refund_needs_cancel` off for one reviewed transaction).
    - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database. Older code runs on a newer schema: the API and the gateway start when the database is

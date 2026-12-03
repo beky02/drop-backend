@@ -683,6 +683,7 @@ async def _refused_then_forged(
         async with tx(app_engine) as conn:
             await book(conn)
     assert sqlstate_of(refused.value) == "23514", refused.value
+    assert "is booked only for a cancelled drop" in str(refused.value.orig)  # 0024's, not another guard's
     async with as_migrator_without(app_engine, REFUND_GUARD) as conn:
         await book(conn)
 

@@ -223,7 +223,9 @@ async def test_under_minimum_paid_drop_ends_no_winner_and_keeps_its_entries(rig:
             )
         ).one()
         assert await get_balance(conn, alice.user_id) == balance
-    assert registration.status == "ACTIVE"
+    # kept, not never paid: the entry fee was charged, and the registration is still ACTIVE
+    assert (registration.status, registration.entry_fee_santim) == ("ACTIVE", FEE)
+    assert registration.entry_ledger_entry_id is not None
     assert await _ledger_rows(rig.engine) == ledger  # no refund (nor anything else) booked
     assert await _counters(rig.engine, alice.user_id) == counters  # the entry's limit room stays used
     await _invariants_clean(rig.engine)
@@ -241,6 +243,7 @@ async def test_under_minimum_paid_drop_ends_no_winner_and_keeps_its_entries(rig:
                 charged_at=registration.registered_at,
             )
     assert sqlstate_of(refused.value) == "23514", refused.value
+    assert "is booked only for a cancelled drop" in str(refused.value.orig)  # 0024's, not another guard's
     assert await _ledger_rows(rig.engine) == ledger
 
 

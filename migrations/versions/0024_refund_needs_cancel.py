@@ -45,6 +45,11 @@ Create Date: 2026-12-03
   Nothing reads 0024: the rest of the code in any order after. **Rolling the worker back past B25a needs 0024
   downgraded first** (a project decision: render-staging.md, rolling back), or the old gate's refunds are
   refused.
+- **An old POSTPONED drop with an ACTIVE registration** (none should exist: the old gate refunded every entry
+  in its own transaction; `postpone_refund_missing` checks it) could no longer be refunded by any app path
+  once 0024 is in (POSTPONED → CANCELLED and the refund are both refused). Check it is clean before applying
+  0024 (render-staging.md's 0024 note); the only repair is the migrator, with this trigger off for one
+  reviewed transaction (a project decision), as the tests write old rows.
 - **Downgrade**: the same prologue, but `ledger_entries` in ACCESS EXCLUSIVE mode (what `DROP TRIGGER` takes:
   locked up front, never upgraded); drops the trigger and the function and puts 0005's `guard_drop_status()`
   back (same template, word for word). It refuses nothing and loses nothing: no data depends on 0024.
@@ -68,7 +73,7 @@ _BETWEEN_DROPS = """
     BEGIN
       IF EXISTS (SELECT 1 FROM public.drops WHERE status IN ('LIVE', 'PAUSED')
                  OR (status = 'SCHEDULED' AND start_at <= clock_timestamp() + interval '30 minutes')) THEN
-        RAISE EXCEPTION 'a drop is live, paused or starts within 30 minutes: apply 0024 between drops'
+        RAISE EXCEPTION 'a drop is live, paused or starts within 30 minutes: apply or undo 0024 between drops'
           USING ERRCODE = 'object_in_use';
       END IF;
     END $$

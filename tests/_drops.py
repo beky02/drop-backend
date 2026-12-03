@@ -179,6 +179,7 @@ async def as_migrator_without(
     migrator = create_engine(url, pool_size=1, max_overflow=0)
     try:
         async with migrator.begin() as conn:
+            await conn.execute(text("SET LOCAL lock_timeout = '5s'"))  # fail, never hang, behind a held lock
             for table, trigger in guards:
                 await conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trigger}"))
             yield conn

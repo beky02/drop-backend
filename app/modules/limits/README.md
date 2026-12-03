@@ -42,7 +42,7 @@ Import `app.modules.limits.interface` only.
   charged_at)` takes a refunded charge back off the Addis day and month it was charged to (`charged_at` = the
   `now` the charge used: a bid's `accepted_at`, a registration's `registered_at`), floored at 0, after the wallet
   lock. Only `wallet.refund_spend` calls it (the cancel; the old gate's postpone did until B25a, and since B25d the
-  database refuses a refund for any drop that isn't CANCELLED). `/me` today's spend goes down after a refund.
+  database refuses an `ENTRY_FEE_REFUND` or a `DROP_CANCEL_REFUND` for any drop that isn't CANCELLED). `/me` today's spend goes down after a refund.
 
 - `give_back_counters` logs `limits.give_back_clipped` (user id and periods) when a counter held less than the
   refund and was floored at 0 (money review).
