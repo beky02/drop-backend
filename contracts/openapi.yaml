@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.32
+  version: 0.13.33
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -172,7 +172,8 @@ info:
       COMPLIANCE; SUPPORT has no drop routes. Users: revoking a user's sessions = SUPPORT, OPS; user
       search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per drop and
       the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
-      COMPLIANCE. Support cases = SUPPORT, OPS. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
+      COMPLIANCE. Support cases = SUPPORT, OPS. Products (B29): add = ADMIN, OPS;
+      list = ADMIN, OPS, FINANCE, COMPLIANCE. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
       answers 404. In staging and production the admin endpoints are served only by the admin ingress, an
       address of its own (one per environment, from ops) reached through the VPN or an IP allowlist. It serves
       `/admin/*` and nothing else: any other path answers 404 `NOT_FOUND` there, so a console's other calls
@@ -2442,8 +2443,8 @@ paths:
       summary: Create a drop (validates ladder and phases against guardrails)
       description: >-
         Roles ADMIN, OPS. The drop starts as DRAFT; users see it only after publish. The server gives it its `code`
-        at once (the 201 carries it; never changed). The product (`productId`) comes from DROP's catalogue, which
-        has no admin route yet: its `category` and image sizes are set there. `GET /config` `defaultDrop` holds
+        at once (the 201 carries it; never changed). The product (`productId`) comes from DROP's catalogue
+        (`POST /admin/products`, B29), with its `category` and image sizes. `GET /config` `defaultDrop` holds
         the default terms to start from. Resets go down to 10 s (B26a). **V2:** phases carry a `kind` and there is
         no maximum length (B26c: `maxDurationS` is refused; the clock ignores it since B26a); there is no funding
         gate (B25a) and admin create refuses `minRegistrations` (B25c, with V14). Until then both stay required,
@@ -2702,6 +2703,69 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "503": { $ref: "#/components/responses/KeyBusy" }
+
+  /admin/products:
+    post:
+      tags: [admin]
+      summary: Add a product to DROP's catalogue (B29)
+      description: >-
+        Roles ADMIN, OPS; one admin; audited (`product.created`: the category, condition, cost, reference price,
+        stock and the number of images; no text, not even the name). The product can then be used by `POST /admin/drops`
+        (`productId`). Products are added, never changed or removed through the API (no rename: a drop's history
+        names its product as it was made). Image URLs are https, plain ASCII with a host; where the deployment lists
+        image hosts (`PRODUCT_IMAGE_HOSTS`, required in production) every image's host must be one of them, exactly
+        (a URL with a port matches none; → 422, `errors[].type` `product.image_host`). Names, spec keys and values
+        and the two references fill one line (no line breaks). The texts users see (name, specs, warranty, delivery terms, the
+        reference source and the retailer reference) take no phone numbers, long digit runs, emails, links or
+        control characters (→ 422). A retry with the same Idempotency-Key returns the stored response.
+      security: [{ adminBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminProductCreate" }
+      responses:
+        "201":
+          description: Created. A retry with the same Idempotency-Key returns this stored response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminProduct" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
+        "403":
+          description: FORBIDDEN (the admin role may not add products)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >-
+            VALIDATION (a body that isn't exact or breaks `AdminProductCreate`, a text with personal data, an image
+            host the deployment doesn't list, or the Idempotency-Key rules; `errors[].loc` names the field)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
+    get:
+      tags: [admin]
+      summary: The catalogue's products (B29)
+      description: >-
+        Roles ADMIN, OPS, FINANCE, COMPLIANCE. The 500 newest products, newest first, with how many drops use each.
+      security: [{ adminBearer: [] }]
+      responses:
+        "200":
+          description: Products
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 500
+                items: { $ref: "#/components/schemas/AdminProduct" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
+        "403":
+          description: FORBIDDEN (the admin role may not list products)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
 
   /admin/claims:
     get:
@@ -4230,6 +4294,92 @@ components:
           deprecated: true
           description: Deprecated (0.13.0); B25c refuses it (no funding gate, after B25a; with V14)
           x-pending: [{ task: B25c, change: "removed: admin create refuses minRegistrations" }]
+
+    AdminProductCreate:
+      type: object
+      description: >-
+        A catalogue product (B29). Texts have no leading or trailing blanks. `specs` is a flat map
+        of strings (at most 30 entries). Money is integer santim. The first image is the product's main image
+        (`Product.image`); `imageSmall` / `imageMedium` are its 160 px and 720 px WebP sizes, given as URLs (the
+        server doesn't resize or check them).
+      required: [name, condition, category, costSantim, images]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120, example: "Galaxy A17 128 GB" }
+        specs:
+          type: object
+          maxProperties: 30
+          propertyNames: { minLength: 1, maxLength: 60 }
+          additionalProperties: { type: string, minLength: 1, maxLength: 300 }
+          default: {}
+        condition: { type: string, enum: [NEW, USED, REFURBISHED] }
+        category: { $ref: "#/components/schemas/ProductCategory" }
+        costSantim:
+          type: integer
+          minimum: 0
+          maximum: 1000000000
+          description: What DROP pays for the product (admin only; `AdminDropRow.productCostSantim`)
+        referencePriceSantim:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 1000000000
+          default: null
+          description: The retail price users see (`Product.referencePriceSantim`)
+        referenceSource: { type: [string, "null"], minLength: 1, maxLength: 500, default: null }
+        retailerReference: { type: [string, "null"], minLength: 1, maxLength: 500, default: null }
+        images:
+          type: array
+          minItems: 1
+          maxItems: 10
+          items: { $ref: "#/components/schemas/ProductImageUrl" }
+        imageSmall:
+          oneOf: [{ $ref: "#/components/schemas/ProductImageUrl" }, { type: "null" }]
+          default: null
+        imageMedium:
+          oneOf: [{ $ref: "#/components/schemas/ProductImageUrl" }, { type: "null" }]
+          default: null
+        warranty: { type: [string, "null"], minLength: 1, maxLength: 500, default: null }
+        deliveryTerms: { type: [string, "null"], minLength: 1, maxLength: 2000, default: null }
+        stock: { type: integer, minimum: 0, maximum: 1000000, default: 1 }
+
+    ProductImageUrl:
+      type: string
+      format: uri
+      maxLength: 2048
+      pattern: "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~%/:@!$&*+,;=?-]*$"
+      description: >-
+        An https URL of plain ASCII with a host and a path (no quotes, brackets, spaces or other characters that
+        would need escaping). Where the deployment lists image hosts, the host must be one of them, exactly
+        (a URL with a port matches none).
+
+    AdminProduct:
+      type: object
+      description: A catalogue product as admins see it (B29). Every member is sent; null where the catalogue has none.
+      required: [id, name, specs, condition, category, costSantim, referencePriceSantim, referenceSource,
+                 retailerReference, images, imageSmall, imageMedium, warranty, deliveryTerms, stock, createdAt,
+                 dropCount]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        specs: { type: object, additionalProperties: { type: string } }
+        condition: { type: string, enum: [NEW, USED, REFURBISHED] }
+        category: { $ref: "#/components/schemas/ProductCategory" }
+        costSantim: { type: integer }
+        referencePriceSantim: { type: [integer, "null"] }
+        referenceSource: { type: [string, "null"] }
+        retailerReference: { type: [string, "null"] }
+        images:
+          type: array
+          items: { type: string, format: uri }
+          description: Empty only for a product made before B29 without one (a drop can't use it)
+        imageSmall: { type: [string, "null"], format: uri }
+        imageMedium: { type: [string, "null"], format: uri }
+        warranty: { type: [string, "null"] }
+        deliveryTerms: { type: [string, "null"] }
+        stock: { type: integer }
+        createdAt: { type: string, format: date-time }
+        dropCount: { type: integer, minimum: 0, description: "How many drops use it, DRAFTs included" }
 
     AdminDropRow:
       type: object

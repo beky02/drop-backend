@@ -1,0 +1,86 @@
+"""`/v1/admin/products` (B29): add a catalogue product, list the catalogue.
+
+Included by `router.py` (so `app/entrypoints/api.py`, a perf path, is unchanged): the admin surface only, as
+every `/v1/admin/*` route (ADR-017; a public process answers 404 before routing).
+
+| Route | Roles |
+|---|---|
+| create | ADMIN, OPS |
+| list | ADMIN, OPS, FINANCE, COMPLIANCE |
+
+Create: one transaction, key lock (`lock_key_nowait`: a same-key request while one runs answers 503 at once) →
+replay → the image hosts (`PRODUCT_IMAGE_HOSTS`) → insert → store → audit row **last** (`product.created`:
+ids, enums, santim and counts; no text, not even the name: the log is permanent). No drop row, no clock
+deadline, no money. Products are never changed or removed here (plan D1).
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+
+from app.modules.admin.schemas import AdminProductCreateIn, AdminProductOut, product_out
+from app.modules.audit.interface import write as audit_write
+from app.modules.auth.interface import AdminPrincipal, AdminRole, require_admin_roles
+from app.modules.drops.interface import CatalogueProduct, create_product, list_products
+from app.shared.config import settings_of
+from app.shared.db import engine_of, snapshot, tx
+from app.shared.idempotency import IdempotencyKey, lock_key_nowait, replay, request_hash, store
+from app.shared.json_body import JsonRoute
+
+router = APIRouter(tags=["admin"], route_class=JsonRoute)  # `router.py` adds the `/admin` prefix
+
+CatalogueAdmin = Annotated[AdminPrincipal, Depends(require_admin_roles(AdminRole.ADMIN, AdminRole.OPS))]
+CatalogueViewer = Annotated[
+    AdminPrincipal,
+    Depends(require_admin_roles(AdminRole.ADMIN, AdminRole.OPS, AdminRole.FINANCE, AdminRole.COMPLIANCE)),
+]
+
+
+def _created_audit(product: CatalogueProduct) -> dict[str, Any]:
+    """Enums, santim and counts only: no free text (`audit.write` refuses what its redaction would change)."""
+    return {
+        "category": product.category,
+        "condition": product.condition,
+        "costSantim": int(product.cost_santim),
+        "referencePriceSantim": None
+        if product.reference_price_santim is None
+        else int(product.reference_price_santim),
+        "stock": product.stock,
+        "imageCount": len(product.images),
+    }
+
+
+@router.post("/products", status_code=201, response_model=AdminProductOut)
+async def create(
+    request: Request, body: AdminProductCreateIn, key: IdempotencyKey, admin: CatalogueAdmin
+) -> JSONResponse:
+    req_hash = request_hash("POST", "/admin/products", body.model_dump(mode="json", by_alias=True))
+    hosts = settings_of(request).image_host_allowlist
+    async with tx(engine_of(request)) as conn:
+        await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
+        stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
+        if stored is not None:
+            return JSONResponse(stored.body, status_code=stored.status_code)
+        product = await create_product(conn, body.spec(), hosts)
+        out = product_out(product)
+        await store(conn, admin.admin_id, key, req_hash, 201, out, scope="admin")
+        await audit_write(
+            conn,
+            actor_type="ADMIN",
+            actor_id=admin.admin_id,
+            action="product.created",
+            entity="product",
+            entity_id=product.id,
+            data=_created_audit(product),
+        )
+    return JSONResponse(out, status_code=201)
+
+
+@router.get("/products", response_model=list[AdminProductOut])
+async def list_catalogue(request: Request, admin: CatalogueViewer) -> JSONResponse:
+    async with snapshot(engine_of(request)) as conn:
+        products = await list_products(conn)
+    return JSONResponse([product_out(p) for p in products])

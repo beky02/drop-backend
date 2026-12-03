@@ -24,26 +24,27 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 1 Dec 2026, main `40fe5cd` (contract 0.13.32, migration head 0023; next 0024). M1 built: the owner's
+Updated 2 Dec 2026, main `8e62fa2` (contract 0.13.32, migration head 0023; next 0024). M1 built: the owner's
 AfroMessage test send left (B16b: am, om, a Safaricom number). M2: B26c (V14). M3: B25a (the gate), B25c (V14),
 B23f (the photo). Staging: the Render kit is in (B28); the first deploy is the owner's. Before paid production:
 B20e (top-ups), P5, KYC.
 
-- **In flight:** none
+- **In flight:** [B29](B29/spec.md) — planning (admin product create and list, for Postman on staging; M, ~1.5 h
+  + gates; contract 0.13.33, no migration).
 - **Next:** [B25a](B25a/spec.md) part 1 — the engine's T−30 gate and its refunds removed, POSTPONED no longer
   produced (M, ~2 h + gates; split at its scope). The owner's order (B25's part 2); a money-path change, perf owed.
 - **Then:** [B21j](B21j/spec.md) — the in-progress rule on the leave and the top-up (020 in full), with perf;
   B25a part 2 (publish's and admin create's T−30 rules, the refund trigger, 0024), if split. One contract bump at
-  a time.
+  a time: each after B29's 0.13.33.
 - **Not to pick yet:** [B26c](B26c/spec.md), then [B25c](B25c/spec.md) — with V14 (on hold; B25c after B25a);
   [B23f](B23f/spec.md) — after the media answer; [B16f](B16f/spec.md) — when something reads delivery state.
-- **Alongside, own session:** none. B21j needs a contract bump; the B12b rows touch `api.py`, a perf path; B23f
-  waits on the media answer; B26c waits on V14.
-- **Your asks:** the first staging deploy (`docs/runbooks/render-staging.md`; render.yaml's OWNER lines first: the
-  support numbers, drop-frontend's host); B25a's gate (the gate's refunds go; the minimum lead); where DROP's media
-  lives → B23f; `make sms-test STATUS_AFTER=20 LOCALE=am|om`; one quiet slot: `make gate DIFF=c6e974d..40fe5cd`,
-  then `make perf AB=788b43c` (B22g…B25); B16b's M1; B21j's D1; wrong-try recount; rule 2, PRD; `endedAt`; join
-  burst; KYC; `.env`. FYI: `smsReminders`, the free-entry SMS line (M6).
+- **Alongside, own session:** none. B29 holds the contract version; B21j needs a contract bump; the B12b rows touch
+  `api.py`, a perf path; B23f waits on the media answer; B26c waits on V14.
+- **Your asks:** B29's gate (D1–D4, recommended answers under the standing approval); the first staging deploy
+  (`docs/runbooks/render-staging.md`; render.yaml's OWNER lines first); B25a's gate (the gate's refunds go; the
+  minimum lead); where DROP's media lives → B23f; `make sms-test STATUS_AFTER=20 LOCALE=am|om`; one quiet slot:
+  `make gate DIFF=c6e974d..40fe5cd`, then `make perf AB=788b43c` (B22g…B25); B16b's M1; B21j's D1; wrong-try
+  recount; rule 2, PRD; `endedAt`; join burst; KYC; `.env`. FYI: `smsReminders`, the free-entry SMS line (M6).
 - **Owed before launch:** §3 — demo: gates B21d…B28 and B27c, perf B20b…B20d, B26b, B22e, B16b, B22g, B23c, B23b,
   B25, B25's timed entries, full verify, rule 2/11, PRD, B27b's `make dev`; hosted phone demo: B16b's am/om sends;
   staging: the first deploy (B28), the day-30 Postgres, 0017, 0020–0023 (`MEDIA_HOST` placeholder), break count;

@@ -64,6 +64,8 @@ def _is_dev_key(path: Path) -> bool:
 
 
 MAX_ALLOWED_NUMBERS: Final = 200  # B28: OTP_ALLOWED_NUMBERS is a team's list, not a user base
+MAX_IMAGE_HOSTS: Final = 20  # B29: PRODUCT_IMAGE_HOSTS names a CDN or two, not a list of the web
+_HOST_NAME: Final = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
 NOTIFY_LEASE_MARGIN_S: Final = 10  # B10: a send pass ends this long before its leases run out
 
 # B18 (G5): an exact browser origin as a browser sends it: lower-case http(s), a host, an optional port
@@ -257,6 +259,12 @@ class Settings(BaseSettings):
     # Ethiopia, holds team numbers only. Required in staging while the phone login is served; refused in
     # production (it would keep players out). Empty elsewhere: every number.
     otp_allowed_numbers: str = Field(default="", repr=False)
+    # B29 (plan D2; B19a security NIT 2): the hosts an admin's product image URLs may name, comma-separated
+    # (exact host names, case-folded; a URL with a port matches none). Empty: any host the URL pattern allows
+    # (dev, test, staging until a CDN is chosen). Required in production, so every process refuses to start
+    # there without it. DROP-owned hosts only: a host shared between a provider's customers (a shared bucket
+    # or image host) lets anyone's upload pass (security MINOR 2).
+    product_image_hosts: str = ""
     # B16a (ADR-018 D7): the demo money sign-up credits a new account where demo money is allowed (see
     # `signup_credit_santim`); 0 turns it off. At most the cap: above it, every sign-up would be BALANCE_CAP.
     signup_test_credit_santim: int = Field(default=BALANCE_CAP_SANTIM, ge=0, le=BALANCE_CAP_SANTIM)
@@ -694,6 +702,9 @@ class Settings(BaseSettings):
             if self.share_url_template != share_url_template_for(self.share_host):  # B23e: the share page
                 raise ValueError("SHARE_URL_TEMPLATE must be https://<SHARE_HOST>/d/{code}")
         self._phone_login_guards(deployed)  # B16, after B18's (so their errors come first)
+        hosts = self.image_host_allowlist  # B29: raises on a malformed entry
+        if self.drop_env == "production" and hosts is None:
+            raise ValueError("PRODUCT_IMAGE_HOSTS must list the image CDN's hosts in production")
 
     def _phone_login_guards(self, deployed: bool) -> None:
         """B16: the code SMS fits 70 characters with WEB_HOST; the caps widen; a real hash key deployed. B28:
@@ -716,6 +727,19 @@ class Settings(BaseSettings):
             or len(self.auth_hash_secret) < 32
         ):
             raise ValueError(f"AUTH_HASH_SECRET must be set (32+ characters) in {self.drop_env}")
+
+    @property
+    def image_host_allowlist(self) -> frozenset[str] | None:
+        """B29: `PRODUCT_IMAGE_HOSTS` folded to lower case, or None (any host). At most `MAX_IMAGE_HOSTS`."""
+        entries = [e.lower() for e in (part.strip() for part in self.product_image_hosts.split(",")) if e]
+        if not entries:
+            return None
+        if len(entries) > MAX_IMAGE_HOSTS:
+            raise ValueError(f"PRODUCT_IMAGE_HOSTS lists more than {MAX_IMAGE_HOSTS} hosts")
+        for entry in entries:
+            if len(entry) > 253 or not _HOST_NAME.fullmatch(entry):
+                raise ValueError(f"PRODUCT_IMAGE_HOSTS has an entry that isn't a host name: {entry[:60]!r}")
+        return frozenset(entries)
 
     @property
     def otp_allowed_msisdns(self) -> frozenset[str] | None:

@@ -40,6 +40,8 @@ ADMIN_SPELLINGS = (
     "/v1//admin/drops",
     "/v1/%61dmin/drops",
     "/v1/admin%2Fdrops",
+    "/v1/admin/products",  # B29
+    "/v1/ADMIN/products",
 )
 PUBLIC_PATHS = (
     "/v1/drops",
@@ -181,6 +183,9 @@ def test_an_admin_process_serves_the_admin_routes(client_for: Any) -> None:
     r = client.get("/v1/admin/drops")  # routed: the admin token check answers first
     assert (r.status_code, r.json()["code"]) == (401, "UNAUTHENTICATED")
     assert _not_found(client.get("/v1/%61dmin/drops"))  # B05's guard still holds on the admin surface
+    for method in ("GET", "POST"):  # B29: the catalogue too
+        r = client.request(method, "/v1/admin/products")
+        assert (r.status_code, r.json()["code"]) == (401, "UNAUTHENTICATED")
 
 
 def test_dev_and_test_serve_both(client_for: Any) -> None:

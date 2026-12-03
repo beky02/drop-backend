@@ -1,6 +1,6 @@
 # modules/admin
 
-Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B10 (the claims call desk), B11 (support cases), B16a (users: search, demo money), B25 (postpone) ·
+Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B10 (the claims call desk), B11 (support cases), B16a (users: search, demo money), B25 (postpone), B29 (products) ·
 **Status:** done. Reached only through the admin ingress (`infra/README.md`, ADR-010).
 
 | Route | Roles | What |
@@ -9,6 +9,8 @@ Admin console endpoints. **Task:** B05 (drops), B07 (pause / resume / cancel), B
 | `GET /admin/drops` | ADMIN, OPS, FINANCE, COMPLIANCE | `AdminDropRow[]`, newest start first, DRAFTs included. `feesCollectedSantim` = entry + bid fees of ACTIVE registrations; `fundingRatio` = fees / product cost (4 places, from integers; omitted when the cost is 0). |
 | `POST /admin/drops/{dropId}/publish` | ADMIN, OPS | `{reason}` (5–500 characters, no phone numbers: it is audited) → 200 `AdminDropRow`. 409 `INVALID_STATE` if not DRAFT, the start has passed or the product has no image. Audited (`drop.published`). |
 | `POST /admin/drops/{dropId}/{pause\|resume\|cancel}` | ADMIN, OPS | Two admins (ADR-013): without `approvalId` → 202 `AdminApproval` (PENDING, 15 min); another admin with the `approvalId` → applied in one transaction (`modules/lifecycle`), 200 `AdminDropRow`. 409 `NEEDS_APPROVAL` (own request; the cancel of a drop you created: plan D29), 409 `INVALID_STATE` (wrong state, deadline passed, your request already pending, expired, used or set aside), 422 (bad `approvalId`), 503 + `Retry-After` (5 s lock wait). The requester's reason is public for pause and cancel. Audited (`approval.requested`, then `drop.paused` / `drop.resumed` / `drop.cancelled` naming both admins). |
+| `POST /admin/products` | ADMIN, OPS | B29 (`products_router.py`, included by `router.py`): `AdminProductCreate` + Idempotency-Key → 201 `AdminProduct`. Bounds and public-text rules in the schema (`AdminProductCreateIn`: no phone numbers, emails, links in what users see); https image URLs (0015's pattern), their hosts in `PRODUCT_IMAGE_HOSTS` where set (required in production; `modules/drops`). Key lock → replay → insert → store → audit `product.created` last (enums, santim, counts; no text). Never changed or removed (plan D1) |
+| `GET /admin/products` | ADMIN, OPS, FINANCE, COMPLIANCE | B29: the 500 newest `AdminProduct`s, newest first, with `dropCount` |
 
 | `GET /admin/claims` | OPS, SUPPORT | B10 (`claims_router.py`): the call queue (`AdminClaimRow[]`, at most 500). Contact phones: OPS and SUPPORT only (criterion 4) |
 | `POST /admin/claims/{dropId}/attempts` | OPS, SUPPORT | Log a call (`modules/claims`). Audited (`claim.attempt_logged`) |
@@ -27,7 +29,8 @@ B11 reports (`/admin/reports/*`) live in `modules/reports`.
   `INTERNAL` + `Retry-After` at once; after it, it replays the stored answer (never a 422).
 - Order in a write: key lock → replay → the drop's row lock (publish) → the DB clock → change → store → **audit
   last** (global audit lock).
-- Products have no API yet (A1): they come from the seed or SQL, with at least one image.
+- Products come from `POST /admin/products` (B29), the seed or `tools/staging_drops.py`; a drop needs one with at
+  least one image.
 - `GET /admin/drops` rows carry `pendingApprovals` (live pause / resume / cancel / postpone requests, oldest
   first; a postpone's with its `startAt`) and `postponedFromStartAt` (B25).
 - **`POST /admin/drops/{dropId}/postpone`** (B25, ADR-013's amendment; registered before `/{action}`): roles

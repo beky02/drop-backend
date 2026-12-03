@@ -83,6 +83,7 @@ def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEBIRR_NOTIFY_URL", "https://api.drop.et/v1/webhooks/telebirr/payment")
     monkeypatch.setenv("TELEBIRR_BASE_URL", "https://telebirr.example.et")
     monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2")  # B06: the load balancer
+    monkeypatch.setenv("PRODUCT_IMAGE_HOSTS", "cdn.drop.et")  # B29: the image CDN
     monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", "k" * 40)  # B06: keys the rate-limit hashes
     monkeypatch.setenv("AUTH_HASH_SECRET", "h" * 40)  # B16: keys the phone login's hashes
     monkeypatch.setenv("LIVE_WS_URL", "wss://api.drop.et/v1/live")  # B08: handed out with tickets

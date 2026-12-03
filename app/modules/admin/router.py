@@ -1,5 +1,6 @@
 """`/v1/admin/drops` (create, list), `/v1/admin/drops/{dropId}/{action}` (publish, and B07's two-admin
-pause / resume / cancel) and `/v1/admin/drops/{dropId}/postpone` (B25: two admins, a new start).
+pause / resume / cancel) and `/v1/admin/drops/{dropId}/postpone` (B25: two admins, a new start); B29's
+`/v1/admin/products` come from `products_router.py`, included at the end.
 
 Reached only through the admin ingress (VPN/IP allowlist, admin identity proxy with TOTP 2FA; ADR-010). Every
 route checks the admin token and the role (PRD §8):
@@ -36,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.clock import from_ms, to_ms
 from app.core.hashchain import iso_ms
+from app.modules.admin.products_router import router as products_router
 from app.modules.admin.schemas import (
     AdminActionIn,
     AdminDropCreateIn,
@@ -416,3 +418,8 @@ async def _approve(
         await store(conn, admin.admin_id, key, req_hash, 200, out, scope="admin")
         await write_command_audit(conn, drop_id, ctx, result)  # last: the global audit lock
     return JSONResponse(out)
+
+
+# B29: the catalogue's routes (`products_router.py`) under this router's `/admin` prefix, so `api.py` (a perf
+# path) needs no change. Their paths don't overlap the drop routes above.
+router.include_router(products_router)
