@@ -7,6 +7,10 @@ Random honest histories are in `tests/property/test_b21d_bid_chain_props.py`; th
 
 B21i (plan §0): the rows have `_PAUSES_SQL`'s two new columns (`lastSeq`, `resumedAt`; `None` = a row from
 before B21f) and a resume its position (`None` = placed by time). B21d's cases and verdicts are unchanged.
+
+B12d: the rows are `_CLOCK_SQL`'s (two more columns: the resume's `pausedTotalMs`, the start's `startedAt`)
+and a resume carries the paused total (`Resume.paused_total_ms`); a resume without a readable one extends
+nothing. The recompute and the first bid are `tests/unit/test_b12d_bid_chain.py`.
 """
 
 from __future__ import annotations
@@ -94,14 +98,24 @@ def test_a_placed_resume_in_a_bids_millisecond_is_the_next_bids() -> None:
 
 # -------------------------------------------------------------------------------------- reading the rows
 def _paused(drop: str, at: object, last_seq: object = None) -> tuple[Any, ...]:
-    return (drop, "drop.paused", iso_ms(at) if isinstance(at, datetime) else at, None, None, last_seq, None)
+    pause = iso_ms(at) if isinstance(at, datetime) else at
+    return (drop, "drop.paused", pause, None, None, last_seq, None, None, None)
+
+
+_SAME: Any = object()  # B12d: a `pausedTotalMs` equal to the `pausedMs` (the drop's first pause)
 
 
 def _resumed(
-    drop: str, paused_ms: object, deadline: object, last_seq: object = None, resumed_at: object = None
+    drop: str,
+    paused_ms: object,
+    deadline: object,
+    last_seq: object = None,
+    resumed_at: object = None,
+    total: object = _SAME,
 ) -> tuple[Any, ...]:
     resumed = iso_ms(resumed_at) if isinstance(resumed_at, datetime) else resumed_at
-    return (drop, "drop.resumed", None, paused_ms, deadline, last_seq, resumed)
+    total = paused_ms if total is _SAME else total
+    return (drop, "drop.resumed", None, paused_ms, deadline, last_seq, resumed, total, None)
 
 
 def test_a_resume_is_its_pause_plus_its_pause_length() -> None:
@@ -110,11 +124,12 @@ def test_a_resume_is_its_pause_plus_its_pause_length() -> None:
             _paused("d1", T),
             _resumed("d1", "599000", iso_ms(T + 900 * S)),
             _paused("d1", T + 1000 * S),
-            _resumed("d1", "2000", iso_ms(T + 1300 * S)),
+            _resumed("d1", "2000", iso_ms(T + 1300 * S), total="601000"),
             _paused("d2", T),  # still paused (or cancelled while paused): no resume
         ]
     )
-    assert found == {"d1": [(T + 599 * S, T + 900 * S, None), (T + 1002 * S, T + 1300 * S, None)]}
+    first, second = (T + 599 * S, T + 900 * S, None, 599_000), (T + 1002 * S, T + 1300 * S, None, 601_000)
+    assert found == {"d1": [first, second]}
 
 
 @pytest.mark.parametrize(
@@ -131,6 +146,10 @@ def test_a_resume_is_its_pause_plus_its_pause_length() -> None:
         ([_paused("d1", "2026-11-28T12:00:00"), _resumed("d1", "1000", iso_ms(T))], "a naive pause"),
         ([_paused("d1", T), _resumed("d1", "1" * 30, iso_ms(T))], "a pausedMs out of range"),
         ([_paused("d1", "9999-12-31T23:59:59.999Z"), _resumed("d1", "1000", iso_ms(T))], "past datetime.max"),
+        ([_paused("d1", T), _resumed("d1", "1000", iso_ms(T), total=None)], "B12d: no pausedTotalMs"),
+        ([_paused("d1", T), _resumed("d1", "1000", iso_ms(T), total="-1")], "B12d: a negative pausedTotalMs"),
+        ([_paused("d1", T), _resumed("d1", "1000", iso_ms(T), total="1.5")], "B12d: a fractional total"),
+        ([_paused("d1", T), _resumed("d1", "1000", iso_ms(T), total="1" * 5000)], "B12d: a total past int()"),
     ],
 )
 def test_an_unreadable_resume_extends_nothing(rows: list[tuple[Any, ...]], why: str) -> None:
@@ -154,10 +173,10 @@ def test_a_pair_with_b21f_data_is_placed() -> None:
         [
             *_pair("0", "0", T + S),
             _paused("d1", T + 10 * S, "3"),
-            _resumed("d1", "0", iso_ms(T + 400 * S), "3", T + 10 * S),  # in the pause's millisecond
+            _resumed("d1", "0", iso_ms(T + 400 * S), "3", T + 10 * S, "1000"),  # in the pause's millisecond
         ]
     )
-    assert found == {"d1": [(T + S, T + 300 * S, 0), (T + 10 * S, T + 400 * S, 3)]}
+    assert found == {"d1": [(T + S, T + 300 * S, 0, 1000), (T + 10 * S, T + 400 * S, 3, 1000)]}
 
 
 _UNREADABLE_POSITIONS: list[tuple[object, object, object, str]] = [
@@ -199,9 +218,9 @@ def test_an_unreadable_pair_doesnt_stop_the_next() -> None:
         [
             *_pair("1", "2", T + S),  # mismatched: skipped
             _paused("d1", T + 10 * S, "2"),
-            _resumed("d1", "1000", iso_ms(T + 400 * S), "2", T + 11 * S),
+            _resumed("d1", "1000", iso_ms(T + 400 * S), "2", T + 11 * S, "2000"),
             _paused("d2", T),
             _resumed("d2", "1000", iso_ms(T + 300 * S)),  # from before B21f: placed by time
         ]
     )
-    assert found == {"d1": [(T + 11 * S, T + 400 * S, 2)], "d2": [(T + S, T + 300 * S, None)]}
+    assert found == {"d1": [(T + 11 * S, T + 400 * S, 2, 2000)], "d2": [(T + S, T + 300 * S, None, 1000)]}
