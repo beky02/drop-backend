@@ -6,6 +6,12 @@ minutes of browsing, about 65 in 8 minutes of a live drop for one player), sent 
 talk to our backend project manager." Its plan gate takes the recommended answers under the owner's standing
 approval (27 Nov 2026), except item 3's privacy point, which goes to security-privacy and, if it weakens a
 protection, to the owner.
+Plan auto-approved under the owner's standing approval (3 Dec 2026): D4 keeps "an opt-out hides it at once", so
+nothing went to the owner. Done: merged into main `589980a` (3 Dec 2026): the bell never polls; the anonymous 200s of
+the drop lists, a drop, by-code, `/winners` and a result are shared (`public, max-age=0, s-maxage=` 5 / 10 / 30 s,
+`Vary: Authorization, Origin`) and kept per process by a bounded single-flight cache; a body that shows a mask or a
+photo is never shared. Contract 0.13.35 (answers drop-frontend's 024), no migration. make gate and make perf
+AB=main owed (BACKLOG §3).
 **Depends on:** none. Answers drop-frontend's contract request **024** (`docs/contract-requests/024-bell-on-return-and-
 shared-public-reads.md` in drop-frontend, their `c9df15ca`, proposed 3 Dec 2026): A the bell on return (they use 30 s
 away) and after the user's own actions, never on an interval; B `public, max-age=0, s-maxage=N` + `Vary: Origin` on

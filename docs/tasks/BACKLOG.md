@@ -527,6 +527,26 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   connections close one by one, 5 s each, at shutdown, so a stuck gateway's restart may meet Render's 30 s SIGKILL;
   harmless, recorded; the same drain shortens it); security NIT 2 (`/readyz` and `/livez` are public on Render
   staging, nginx denies them in production: no change); NIT 3 (the probe against a storm on 0.1 CPU: §4 B30a).
+- [ ] **B31** — reviews on `c636456` (`7f655fd` before the rebase), read-only (they ran alongside the slow files; no reviewer ran tests):
+  security-privacy 0 BLOCKER, 0 MAJOR, 2 MINOR, 5 NIT (no protection weakened: a body that shows a mask or a photo
+  is never shared, so nothing went to the owner); contract-keeper 0, 0, 4 MINOR, 7 NIT; concurrency-clock 0,
+  1 MAJOR, 4 MINOR, 7 NIT. Fixes in `425540d` (`9ae22b0` before the rebase); re-read by concurrency-clock on 3 Dec 2026: MAJOR 1 closed; its
+  three MINORs (a takeover stampede, a late store evicting a fresher entry, a bound not capped at N) and its NIT
+  (the key not normalised) fixed in `d47cabe`, not re-read again. Concurrency MAJOR 1: a stuck leader held every
+  anonymous read of its key. Now waiters wait at most `lead_bound_s` (5 s), and the next request takes over a read
+  older than that; plan §8 is corrected. Also fixed: concurrency MINORs 1–4, NITs 2, 3, 5, 6 and NIT 1 in part;
+  security MINOR 1 (the answer is held until whole, stored and the waiters released before it is sent), MINOR 2
+  (a contract test walks the five reads' 200 schemas for personal fields, and the cache never keeps a body that
+  shows one), NITs 1–5; contract MINORs 1–4, NITs 1–4, 6, 7. Runs: `make check` 4,824 passed, 1 skipped on
+  `c636456`. By hand: mypy (677 files), contract drift and bandit, all clean. Slow files by file on `c636456`:
+  `test_b31_shared_reads.py` 4 passed, 10 more files 119 passed. On `425540d` (the review fixes): `make check`
+  4,853 passed; 12 slow files 124 passed. Rebased onto main `d460120` (B30): `make check` 4,884 passed, contract
+  drift OK, `test_b31_shared_reads.py` + `test_drops_api::test_cache_headers` 5 passed. On `d47cabe` (the re-read
+  fixes): `make check` 4,896 passed; 4 slow files 81 passed. Merged `589980a`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open. Left:
+  concurrency NIT 1's rest (`_route_path`/`shared_read` computed twice, the `_HEALTH` regex: §4 No task yet, after
+  the perf); NIT 4 (HEAD isn't served from the cache, plan D8); contract NIT 5 (FastAPI's GET routes answer HEAD
+  with 405, so AC1's "or HEAD" is moot; harmless); concurrency NIT 7 (the cache helps only reads sent without a
+  token) told to drop-frontend (§2)
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner: the real call-desk number for staging's `SUPPORT_PHONE` and `SUPPORT_CALLS_FROM` (render.yaml's
@@ -920,17 +940,28 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   answers 0.13.31): F10d's fallback for a `MyDropState` without `bids`. **Deploy:** none (no migration); until
   every API runs 0.13.31 a `MyDropState` can come without `bids`: keep the fallback until then. Told by /pm, 30 Nov
   2026 — B23b report §6, CHANGELOG 0.13.31 — before F10d's report flow or the result screen reads the receipts
-- [ ] drop-frontend syncs contract 0.13.33 (B29, merged `cbdc5a9`: admin only) and 0.13.34 (B25a, merged `444bb93`,
-  after B29's 0.13.33) in one task. Not breaking. WS `postponed.startAt` and `postponedFromStartAt` become required
-  strings: every `postponed` is an admin's move (the drop stays SCHEDULED; show the new countdown). Drop the "no
-  `startAt` = the gate's stop and refund" branch, and give every fixture and mock that builds a `postponed` both
-  times. POSTPONED stays in `DropStatus`, `DropResult.status`, the results list and `/me/drops` for old drops only
-  (staging has some: keep rendering them); no copy may promise a postpone or refund for too few players. **Admin
-  (V14):** publish, admin create's `startAt` and a postpone's new start need 15 minutes (30 before);
-  `guardrail.registration_after_funding_gate` is gone; `minRegistrations` decides nothing (required until B25c). Marks
-  table: B25a's five rows go (B21h 1, B23f 1, B25c 2, B26c 4 stay). Their ADR-019 note "the funding gate is checked at
-  the start" is history. **Retires:** the gate branch. **Deploy:** none on their side — CHANGELOG 0.13.34, B25a report
-  §6 item 6 — before V5/V3/V8 read a postponed drop
+- [ ] drop-frontend syncs contract 0.13.33 (B29, merged `cbdc5a9`: admin only), 0.13.34 (B25a, merged `444bb93`,
+  after B29's 0.13.33) and 0.13.35 (B31, merged `589980a`) in one task (README's F59; if it has started, 0.13.35 in
+  the next). Not breaking. WS `postponed.startAt` and `postponedFromStartAt` become required strings: every
+  `postponed` is an admin's move (the drop stays SCHEDULED; show the new countdown). Drop the "no `startAt` = the
+  gate's stop and refund" branch, and give every fixture and mock that builds a `postponed` both times. POSTPONED
+  stays in `DropStatus`, `DropResult.status`, the results list and `/me/drops` for old drops only (staging has
+  some: keep rendering them); no copy may promise a postpone or refund for too few players. **Admin (V14):**
+  publish, admin create's `startAt` and a postpone's new start need 15 minutes (30 before);
+  `guardrail.registration_after_funding_gate` is gone; `minRegistrations` decides nothing (required until B25c).
+  Marks table: B25a's five rows go (B21h 1, B23f 1, B25c 2, B26c 4 stay). Their ADR-019 note "the funding gate is
+  checked at the start" is history. **0.13.35** (doc comments only and WS `registered`'s description; no type
+  change, no mark added or removed; answers their request 024 → front matter `in-contract`, then `synced`). The bell
+  reads `unreadCount` on return (they use 30 s away) and after the user's own actions, never on an interval. The
+  drop lists, Detail, by-code, `/winners` and a result go without the token: the saving comes only from reads sent
+  without one. `/result` keeps the token only where `mine` or `refundedSantim` is needed. Take "joined" from
+  `GET /me/drops` (or `GET /drops/{dropId}/me`). A shared answer may be up to N s old (5 / 10 / 30): in the live
+  room a LIVE drop's `deadlineAt` counts down from the socket. Never take the clock offset from a shared read's
+  anonymous answer. Write no "within N seconds" copy for the mask: an answer that shows it is never shared. They
+  get `Vary: Authorization, Origin`, not 024's `Vary: Origin` (nothing to do). WS `registered`: trust
+  `GET /drops/{id}` with a token. **Retires:** the gate branch, the bell's 60 s interval. **Deploy:** none on their
+  side — CHANGELOG 0.13.34 and 0.13.35, B25a report §6 item 6, B31 report §6 — before V5/V3/V8 read a postponed
+  drop
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -1469,6 +1500,12 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   its health check path back to `/healthz` first. Goes with the B25a redeploy (worker first). Then the smoke
   checklist's `/livez` and `/readyz` lines — render-staging.md's B30 note, security-privacy NIT 4 — before B30a and a
   demo on Render; closes at the owner's deploy
+- [ ] **B31, at its staging deploy** (no migration; the API's code only; `PUBLIC_READ_CACHE_BYTES` isn't in
+  render.yaml, so the 4 MiB default applies). After the API's redeploy, run
+  `curl -sD - -o /dev/null https://drop-staging-api-n5km.onrender.com/v1/drops?status=results`. It should show
+  `cache-control: public, max-age=0, s-maxage=5` and still `cf-cache-status: DYNAMIC`; a HIT would mean a shared
+  cache in front after all (stop and tell the lead). A second read within 5 s carries `age`. Goes with the B25a +
+  B30 redeploy — B31 report §6 — closes at the owner's check
 - [ ] **B28** (merged `40fe5cd`): `make gate` owed at the owner's word. DRY=1 on `5651442` picked 3 of 181 slow files
   (14 tests), no perf path; since then `test_otp_api.py` and the auth importers joined the selection. Command:
   `make gate DIFF=40fe5cd^1..40fe5cd`, or extend the quiet slot to `make gate DIFF=c6e974d..40fe5cd`. AC power, alone —
@@ -1488,7 +1525,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   after the gate — B25a report §3 — before the demo
 - [ ] **B30** (merged `de36489`): `make gate` owed at the owner's word (27 Nov 2026). Ran instead: B30's §1 row (`make
   check`, the gateway's slow files by file). B30 changes `pyproject.toml` (the asyncpg floor), so the gate selects
-  every slow test. DRY=1 not run. Command: `make gate DIFF={M}^1..{M}`, or extend the quiet slot to `make gate
+  every slow test. DRY=1 not run. Command: `make gate DIFF=de36489^1..de36489`, or extend the quiet slot to `make gate
   DIFF=c6e974d..de36489`. AC power, `make dev` stopped, alone — B30 report §3 — before the demo
 - [ ] **B30** (merged `de36489`): `make perf AB=main` **required, owed**. Perf paths: `app/entrypoints/gateway.py` and
   `app/modules/live` (`source.py`'s `bounded()` runs each read as its own task; `health.py`'s probe takes a session
@@ -1505,6 +1542,20 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   permits under a connect storm (concurrency MINOR 3's `storm_served`, security NIT 3). Needs the load viewers on
   session tickets first (§4 No task yet: K's spectator tickets answer 401 since B21a); run it as B21a's K re-measure.
   AC power, alone (`tools/heavy.py`) — B30 report §6, B30a — before the pilot
+- [ ] **B31** (merged `589980a`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1
+  (`DIFF=1f2196c..9ae22b0`, before the rebase, run by the lead at the close): 16 changed paths, 151 of 186 slow files (2,437 of 2,981
+  slow tests: the change to `tests/_api.py` reaches every suite built on the rig). Ran instead: B31's §1 row.
+  Command: `make gate DIFF=589980a^1..589980a`, or extend the quiet slot to `make gate DIFF=c6e974d..589980a`. AC power,
+  `make dev` stopped, alone — B31 report §3 — before the demo
+- [ ] **B31** (merged `589980a`): `make perf AB=main` **required, owed**. Perf path: `app/entrypoints/api.py`.
+  `_cache_headers` reads the shared-read table on every answer, a bid's included, and `SharedReadCache` sits in
+  front of every route while `PUBLIC_READ_CACHE_BYTES` > 0 (the default, 4 MiB). 6 perf tests:
+  `test_b09d_flood.py` ×2, `test_bid_perf.py::test_bid_http_p95_reported`, `test_bid_wallet_wait.py` ×3.
+  Expected: a method check and a path-prefix test per request outside the table, so the bid's p95 stays in line
+  with main. **Reusing the A/B:** the quiet slot's `make perf AB=788b43c` on main after `589980a` reaches these
+  tests too (assumed: it runs every perf test, as B30's row says). A neutral result closes this row; otherwise
+  `make perf AB=589980a^1`. If it shows a cost: §4 No task yet's `_route_path` row. AC power, `make dev` stopped,
+  alone, after the gate — B31 report §3, §6 — before the demo
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
@@ -1877,11 +1928,16 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 ### B12c
 
 - [ ] `/config` under a saturated pool: each request still waits up to `DB_POOL_TIMEOUT_S` before it serves the last
-  flags; a single-flight refill would spare the pool — B18 security-privacy (M4's nit)
+  flags; a single-flight refill would spare the pool — B18 security-privacy (M4's nit). B31's `SharedReadCache`
+  (`app/shared/shared_reads.py`) has a bounded single-flight to reuse (waiters wait at most `lead_bound_s`, then
+  take over) — B31 report §6
 - [ ] `/result` has no in-flight cap and runs more statements since 0.13.9: put it under
-  `PUBLIC_LOG_MAX_IN_FLIGHT` or its own cap (a 503 + `Retry-After` in the contract first), add a B12 load scenario
-  for the result rush at a drop's end, and optionally a per-process cache of (`bidderCount`, cancel time), never the
-  mask — B19b security-privacy MINOR 1's follow-up, report Follow-ups 1 — before the pilot (assumed)
+  `PUBLIC_LOG_MAX_IN_FLIGHT` or its own cap (a 503 + `Retry-After` in the contract first), and add a B12 load
+  scenario for the result rush at a drop's end. Include a winner who shows the mask, and readers with a token: those
+  results are never shared, so every such read reaches the database (B31 security-privacy NIT 4). The optional
+  per-process cache is done (B31, merged `589980a`): whole anonymous result bodies for 30 s, never one with a mask;
+  concurrent misses wait for the first — B19b security-privacy MINOR 1's follow-up, report Follow-ups 1; B31
+  report §6 — before the pilot (assumed)
 - [ ] An index for `GET /winners` (its sort and `q`'s ILIKE run unindexed): a migration, `drops (closed_at DESC,
   id DESC) WHERE status IN ('AWARDED','FULFILLED','FORFEITED')`, and a trigram index on `products.name` if search
   grows; a B12 load scenario for the Winners tab rush. `drops` is a bid-transaction table, so B13d's rule runs every
@@ -2003,7 +2059,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   Follow-ups 5 (/pm) — `tools/board.py`, with the next task that changes it; run from a worktree, `make board`
   prints 'drop-frontend not found (set DROP_FRONTEND_DIR)', so it misses the contract requests there (assumed: it
   looks beside the working tree, not beside the main checkout that `git rev-parse --git-common-dir` names) — B23e's
-  close
+  close. A task branch with no commit ahead of `main` also reads as done (it counts as merged): B31 did on 3 Dec
+  2026 until its plan commit. A task whose branch has no `report.md` isn't done — B31 report §6 (the lead's drift
+  note)
 - [ ] Seal the sign-up token's number: AES-GCM with a key derived from the token (HKDF, no new secret), a `bytea`
   column on `signup_tokens` (a new migration), so the table holds no plain number while a token lives (≤ 15 min,
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
@@ -2181,3 +2239,18 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] `closed` carrying the winner's bids and spend, so live viewers skip the result read: not taken at B31's scope
   (B31 shares an ended drop's `/result`; the viewer's own outcome is already on the client) — drop-frontend's cost
   proposal 4, B31 spec — if the close's result reads still show in measurements
+- [ ] Render's edge caching for the API stays off. Turning it on (paid plans only, opt-in per service) is its own
+  decision. First check how Render's edge treats `Vary: Authorization, Origin` and requests with a token (since
+  0.13.35 an anonymous shared read carries `public, max-age=0, s-maxage=N`, and a token's answer `no-store`). If
+  "all file types" were ever cached, a 200 with no `Cache-Control` would be kept 120 minutes by default — B31 plan
+  D2, report §6 — the owner, before Render's edge caching is turned on
+- [ ] Per-request cost in `app/entrypoints/api.py`: `_route_path` and `shared_read` run twice on each request (in
+  `SharedReadCache` and in `_cache_headers`). Compute them once (e.g. in the ASGI scope), and replace the
+  pre-existing `_HEALTH` regex with `endswith` — B31 concurrency-clock NIT 1 (left, partly fixed), report §6 — only
+  if B31's owed `make perf AB=main` (§3) shows a cost on the bid path; then the next task that changes `api.py`
+- [ ] `api_engine` (`app/entrypoints/api.py`) sets no asyncpg `command_timeout` (nor a role `statement_timeout`):
+  a read on a half-open connection (a failover, a network blip after `pool_pre_ping`) hangs until TCP gives up,
+  minutes. Only `/winners` has a statement limit. B31's cache bounds how long other requests wait on such a read
+  (`min(lead_bound_s, N)`), not the read itself. Set a `command_timeout` on the API's engine, above the slowest
+  honest read, with its 503 path — B31 concurrency-clock re-read (a note, pre-existing) — before the pilot
+  (assumed), with B12c

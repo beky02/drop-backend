@@ -5,7 +5,7 @@ approved yet.
 **The owner, 3 Dec 2026** (via /pm, relayed by drop-frontend's PM): **no gateway plan upgrade for now** ("B31
 only"). Measure and report the free plan's share of the drops (its CPU, the 15-minute sleep) as a recommendation
 for later; whatever this task recommends for now must work on the free plan.
-**Depends on:** B30 (merged `<sha>`).
+**Depends on:** B30 (merged `de36489`).
 **Waits on:** B30 deployed on Render staging (the owner's deploy: BACKLOG §3's B30 staging row; render-staging.md's
 B30 note) and one live drop there with a few players; drop-frontend's client log for that drop (BACKLOG §2). Not to
 pick before both.
