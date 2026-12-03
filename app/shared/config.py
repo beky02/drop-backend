@@ -415,6 +415,13 @@ class Settings(BaseSettings):
     gateway_client_msg_window_s: float = Field(default=10.0, ge=0.1, le=600)
     gateway_send_queue_max: int = Field(default=256, ge=8, le=100_000)  # per socket; full → 1013
     gateway_read_concurrency: int = Field(default=8, ge=1, le=64)  # snapshot, `you` and recount reads at once
+    # B30: every database read on a socket's path (snapshot, `you`, recount, session checks, clock sample, the
+    # probe), its permit wait included, is given up after this long; the socket gets 1013 (reconnect).
+    gateway_read_timeout_s: float = Field(default=10.0, gt=0, le=60)
+    # B30: the self-probe of a socket's steps (feed, ticket store, a snapshot-path read) runs this often;
+    # /livez (Render's check) says "stuck" only after no probe has passed for GATEWAY_STUCK_AFTER_S.
+    gateway_probe_s: float = Field(default=5.0, ge=0.1, le=60)
+    gateway_stuck_after_s: float = Field(default=30.0, ge=1, le=600)
     # A cached snapshot serves new sockets only this long after its read began: an opt-out of the phone mask
     # sends no event, so this bounds how long a hidden number can still show in new snapshots (plan D10).
     gateway_snapshot_cache_ms: int = Field(default=1000, ge=0, le=10_000)
@@ -455,6 +462,10 @@ class Settings(BaseSettings):
         pings = math.ceil(self.gateway_client_msg_window_s * 1000 / self.live_min_ping_interval_ms) + 1
         return pings + self.gateway_max_subscriptions
 
+    def gateway_probe_timeout_s(self) -> float:
+        """The bound on one self-probe (B30): its Redis round trip, its read, and a second of slack."""
+        return self.live_redis_timeout_ms / 1000 + self.gateway_read_timeout_s + 1.0
+
     def _default_dev_keys(self) -> None:
         """B27: dev and test with the mock telebirr only; an explicit value (even None) is kept."""
         if self.drop_env not in ("dev", "test") or self.telebirr_mode != "mock":
@@ -475,6 +486,12 @@ class Settings(BaseSettings):
             raise ValueError(
                 "GATEWAY_CLIENT_MSG_LIMIT must leave room for a ping every LIVE_MIN_PING_INTERVAL_MS through "
                 "GATEWAY_CLIENT_MSG_WINDOW_S plus GATEWAY_MAX_SUBSCRIPTIONS subs"
+            )
+        if self.gateway_stuck_after_s <= self.gateway_probe_s + self.gateway_probe_timeout_s():
+            # B30: else one slow probe would read as stuck, and Render would restart a gateway that is fine
+            raise ValueError(
+                "GATEWAY_STUCK_AFTER_S must exceed GATEWAY_PROBE_S plus one probe's bound "
+                "(LIVE_REDIS_TIMEOUT_MS + GATEWAY_READ_TIMEOUT_S + 1 s)"
             )
         if (
             self.share_url_template.count("{code}") != 1

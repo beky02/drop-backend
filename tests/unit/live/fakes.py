@@ -10,7 +10,8 @@
   starts (with one of the `SESSION_READS` permits, as `DbLiveSource`), `session_reads` keeps each read's
   pairs, `hold_sessions()` / `release_sessions()` gate them apart from the snapshots, `fail_sessions` fails
   them, and `session_users` gives a session its owner (another user's pair is not live, but its session id
-  still comes back for the owner's pair, as with `auth.live_sessions`).
+  still comes back for the owner's pair, as with `auth.live_sessions`). `fail_you` fails the member reads;
+  `probe()` is B30's snapshot-path read (`fail_probe`, `hold_probe()` / `release_probe()`).
 - `FakeTransport`: what a socket sent (parsed) and how it was closed; `stall()` makes it stop reading.
 - `FakeTime`: a monotonic clock, the DB clock riding on it, and timers that fire only when `advance` passes
   them: the lobby's ticks are tested without sleeping (B13a).
@@ -188,6 +189,10 @@ class FakeSource:
         self.session_reads: list[set[tuple[uuid.UUID, uuid.UUID]]] = []  # the pairs of each read
         self.fail_sessions = False
         self.fail_snapshots = False
+        self.fail_you = False
+        self.fail_probe = False
+        self.probe_reads = 0
+        self._probe_gate: asyncio.Event | None = None
         self.snapshot_reads = 0
         self.you_reads = 0
         self.count_reads = 0
@@ -252,6 +257,8 @@ class FakeSource:
         count = self.count
         if self._gate is not None:
             await self._gate.wait()
+            if self.fail_snapshots:  # failed while held (B30: the bound passing on a hung read)
+                raise ConnectionError("db down")
         bids = [
             RecentBid(s, ALICE, f"Bidder_{s}", START + timedelta(seconds=s))
             for s in range(max(1, seq - 19), seq + 1)
@@ -265,6 +272,8 @@ class FakeSource:
         self, drop_id: uuid.UUID, user_id: uuid.UUID, snap: PublicSnapshot
     ) -> dict[str, Any] | None:
         self.you_reads += 1
+        if self.fail_you:
+            raise ConnectionError("db down")
         player = user_id in self.registered_users or (drop_id, user_id) in self.registered_in
         return you(snap.seq, drop=drop_id) if player else None
 
@@ -287,6 +296,23 @@ class FakeSource:
 
     async def sample_clock(self, clock: DbClock) -> None:
         return None
+
+    async def probe(self) -> None:
+        """B30's snapshot-path read: fails with `fail_probe`, waits while `hold_probe()` is on."""
+        self.probe_reads += 1
+        if self._probe_gate is not None:
+            await self._probe_gate.wait()
+        if self.fail_probe:
+            raise ConnectionError("db down")
+
+    def hold_probe(self) -> None:
+        if self._probe_gate is None:
+            self._probe_gate = asyncio.Event()
+
+    def release_probe(self) -> None:
+        if self._probe_gate is not None:
+            self._probe_gate.set()
+            self._probe_gate = None
 
 
 class FakeTransport:

@@ -268,11 +268,19 @@ class Hub:
         self._sessions = SessionChecks(source.live_sessions, self._spawn)  # connects: one read per batch
         self._grace: asyncio.TimerHandle | None = None
         self._admitting = 0  # sockets between the cap check and admission
+        self._up = asyncio.Event()  # set by `on_up`, cleared by `on_down` (startup waits on it: B30)
         self._missing: OrderedDict[uuid.UUID, float] = OrderedDict()  # drop id → when a read found none
 
     # ------------------------------------------------------------------ introspection (readiness, tests)
     @property
     def ready(self) -> bool:
+        return self._feed.up
+
+    async def wait_ready(self, timeout_s: float) -> bool:
+        """Startup (B30): wait at most `timeout_s` for the feed to be up; whether it is."""
+        if not self._feed.up:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._up.wait(), timeout=timeout_s)
         return self._feed.up
 
     @property
@@ -926,6 +934,7 @@ class Hub:
     # ------------------------------------------------------------------ feed down / up
     def on_down(self) -> None:
         """Messages may be lost from now on: everyone buffers again until a fresh snapshot (D12)."""
+        self._up.clear()
         for state in self._drops.values():
             state.epoch += 1
             state.cache, state.inflight = None, None
@@ -938,6 +947,7 @@ class Hub:
             self._grace = asyncio.get_running_loop().call_later(grace_s, self._feed_lost)
 
     def on_up(self) -> None:
+        self._up.set()
         if self._grace is not None:
             self._grace.cancel()
             self._grace = None

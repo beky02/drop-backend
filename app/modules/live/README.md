@@ -1,7 +1,8 @@
 # modules/live
 
 WebSocket tickets, live snapshots, the lobby and the gateway's fan-out (TDD §6; ADR-014 and its B21a amendment,
-ADR-019 §3). **Task:** B08, B21a (players only), B21g (connect checks batched) · **Status:** done.
+ADR-019 §3). **Task:** B08, B21a (players only), B21g (connect checks batched), B30 (bounded reads, the
+self-probe) · **Status:** done.
 No tables: tickets live in Redis, and the gateway only reads, through the owners' interfaces (drops, bids,
 registrations, users, auth). Import `app.modules.live.interface` only; `app/entrypoints/gateway.py` wires it.
 
@@ -9,7 +10,7 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
 |---|---|---|
 | `POST /live/ticket` | API | One-time ticket, 60 s, bound to the session (B21a: a session is needed). No Authorization header or a bad one → 401; suspended → 403. No consent, no Idempotency-Key. Rate limited per user (30/min). Redis down → 503 + `Retry-After: 1`. `url` = `LIVE_WS_URL?ticket=…`. |
 | `/v1/live?ticket=…` | gateway | `sub` / `unsub` / `ping`. A player's `sub`: the room (`snapshot`, the drop's stream, the user's own `you`); anyone else's: a LIVE or PAUSED drop's `lobby` then `lobby.tick` and lifecycle messages, a SCHEDULED drop's `started` / `cancelled` / `postponed` (then a `lobby`), an ended drop's `snapshot`. Close codes below. |
-| `/healthz`, `/readyz` | gateway | Liveness; readiness = the event feed is up and the process is below 95 % of `GATEWAY_MAX_SOCKETS` (503 otherwise). |
+| `/healthz`, `/readyz`, `/livez` | gateway | `/healthz`: the process answers (constant). `/readyz` (routing): the event feed is up, the process is below 95 % of `GATEWAY_MAX_SOCKETS` and the self-probe of a socket's steps passed recently (B30; 503 otherwise). `/livez` (restart, Render's check; B30): 503 only once no probe has passed for `GATEWAY_STUCK_AFTER_S` (30 s). All three answer from memory. |
 
 **Files**
 - `tickets.py`: `issue` (`SET wst:<sha256> {u, s} PX NX`) and `RedisTickets.redeem` (format check, then `GETDEL`).
@@ -40,7 +41,16 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
 - `source.py`: `DbLiveSource`, everything the hub reads, at most `GATEWAY_READ_CONCURRENCY` at once (session
   checks on their own `SESSION_READS` = 2 permits: the connects' batch on one, the recheck on the other); the post-snapshot `you` is `bids.interface.you_payload`
   labelled with the snapshot's seq and leader, or None without an ACTIVE registration (`registered_among` first:
-  a non-player costs one indexed read).
+  a non-player costs one indexed read). B30: every read (snapshot, `you`, recount, session checks, clock
+  sample, probe) runs as its own task, its permit wait included, and its caller stops waiting after
+  `GATEWAY_READ_TIMEOUT_S` (10 s; `ReadTimeoutError`, logged `live_read_timeout`): the hub closes the socket(s)
+  waiting on a snapshot or `you` read with 1013. The cancelled read's cleanup (SQLAlchemy throws a dead
+  connection away) goes on without anyone waiting, so the pool heals without a restart.
+- `health.py` (B30): `SocketPathProbe`, every `GATEWAY_PROBE_S` (every second while failing, and once before
+  serving): the feed is up, a `PING` on the ticket store's pool, a read through the snapshot path, each bounded
+  (`live_probe_failed` by step, `live_probe_recovered`, `live_stuck` once). `passing` → `/readyz`, `stuck` →
+  `/livez`. `run_loop_watch`: `live_loop_stalled` (count, worst lag; at most one per 10 s) when the event loop
+  wakes a second or more late.
 - `sessions.py` (B21g): `SessionChecks`, the connects' session checks batched (group commit, no timer): one
   `live_sessions(pairs)` read at a time, with every check that arrived before it began (at most 500 pairs, one
   user id per session id); a check that arrives during a read waits for the next one, so it is never answered
@@ -63,7 +73,7 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
 that would close a client pinging every `LIVE_MIN_PING_INTERVAL_MS` (one ping late) with a `sub` in every slot
 refuse to load, `Settings.client_ping_budget`), 1009 (over
 4,096 bytes), 1012 (shutdown), 1013 (feed lost past the grace, process full, client too slow, Redis failed at
-connect). `error` messages: `NOT_FOUND`, `TOO_MANY_SUBSCRIPTIONS` (over `GATEWAY_MAX_SUBSCRIPTIONS`).
+connect, a database read past `GATEWAY_READ_TIMEOUT_S`). `error` messages: `NOT_FOUND`, `TOO_MANY_SUBSCRIPTIONS` (over `GATEWAY_MAX_SUBSCRIPTIONS`).
 
 **Rules this module keeps**: it never publishes and never writes (the relay is the only publisher; the gateway's
 role is `drop_readonly`, and the gateway refuses to start on a replica or as a role that can write:
