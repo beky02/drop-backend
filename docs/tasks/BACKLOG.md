@@ -85,7 +85,8 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   Fix `c8d5e98` (money MINORs 1–3, NITs 1–2; contract MAJOR 1, MINORs 1–3, NITs). No reviewer re-read it; `make
   check` 3,458 passed on `c8d5e98`, the changed slow files 57 passed on `c8d5e98`; merged `172945e`; `make gate`
   owed (§3). No BLOCKER or MAJOR open. Left: money NIT 3 (look-alikes read only in a whole code; documented), NIT 4
-  (`productName` read live: §4, the admin product route row); contract NITs `app/modules/bids/README.md:86` (done in B21c, `e1ad723`)
+  (`productName` read live: no API renames a product since B29's create-only route; the freeze
+  waits for an update route, §4); contract NITs `app/modules/bids/README.md:86` (done in B21c, `e1ad723`)
   and "any 5-character Crockford string reads as a drop code" (kept: `GET /drops/by-code` reads it so)
 - [ ] **B20a** — reviews on `8c9dd12`: concurrency-clock 0 BLOCKER, 0 MAJOR, 5 MINOR, 4 NIT; ledger-money 0, 0,
   3 MINOR, 1 NIT; contract-keeper 0, 0, 4 MINOR, 3 NIT; security-privacy not run (no auth or personal-data change;
@@ -492,6 +493,11 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   maxShutdownDelaySeconds, `sync: false` for LIVE_WS_URL and the support numbers. Runs: `make check` 4,583
   passed on `933cb94`; the task's files 437 passed on `92b1673` and 62 again on `933cb94`; the Docker rehearsal
   (report §3). Merged `40fe5cd`; `make gate` owed (§3). No BLOCKER or MAJOR open.
+- [ ] **B29** — reviews on `0184022` (security-privacy 0 BLOCKER, 0 MAJOR, 3 MINOR, 6 NIT) and `be0b967`
+  (contract-keeper 0, 0, 3 MINOR, 4 NIT). Fixes `be0b967`, `6b05d3f` (every MINOR and the NITs not listed as left
+  below), not re-read. Runs: `make check` 4,677 passed on `6b05d3f`; the task's files 141
+  passed (unit 78, integration 25, contract 31). Merged `cbdc5a9`; `make gate` owed (§3), no perf path. No
+  BLOCKER or MAJOR open. Left: security NITs 4, 7, 9; contract NIT 3 (§4 No task yet)
 ## 2. Waiting on someone outside this repo
 
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
@@ -1441,6 +1447,9 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   (14 tests), no perf path; since then `test_otp_api.py` and the auth importers joined the selection. Command:
   `make gate DIFF=40fe5cd^1..40fe5cd`, or extend the quiet slot to `make gate DIFF=c6e974d..40fe5cd`. AC power, alone —
   before the demo
+- [ ] **B29** (merged `cbdc5a9`): `make gate` owed at the owner's word. DRY=1 on `0184022`: no perf path
+  (`api.py` untouched). Command: `make gate DIFF=cbdc5a9^1..cbdc5a9`, or extend the quiet slot to
+  `make gate DIFF=c6e974d..cbdc5a9` — before the demo
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
@@ -1928,12 +1937,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   NULL at use or void) — B16c security-privacy MINOR 2, ADR-018 "As built" (B16c), plan §3.3 — before launch
 - [ ] Notices for an account with no telebirr open id (every phone sign-up): a PUSH notice (a NEW_DROP alert) is
   skipped `NO_CHANNEL`, not sent by SMS instead — B16c report Follow-ups, plan §3.7 — phase 2
-- [ ] An admin product route, if the owner wants products made from the console: drop-frontend's answer (27 Nov
-  2026) is not before its F11 scope (V14, after F36), as a contract request then; with it a CDN host allowlist for
-  the image URLs (B19a security NIT 2), and ask whether the console wants `code` on `AdminDropRow` (contract-keeper
-  NIT 6); with it, whether a product's name is frozen per drop: the ledger's `productName` (and its labels since
-  B09) is read live from `products.name`, so renaming a product rewrites past history lines — B24 ledger-money NIT
-  4 (left) — B17 report, B19a report Follow-ups 2 and 6 — at drop-frontend's F11 scope, the owner's call
+- [ ] Product updates, if wanted: freeze `name` once a drop uses it (the ledger's `productName` and its labels
+  are read live from `products.name`, so a rename rewrites past history lines: B24 ledger-money NIT 4); `code`
+  on `AdminDropRow` (B19a contract-keeper NIT 6). The create route and the image-host allowlist are in (B29,
+  `cbdc5a9`) — at drop-frontend's F11 scope (V14), the owner's call
 - [ ] Sign-up's credit on a new wallet runs two redundant statements (`credit()` left as it is; not a perf path);
   the cap race in `tests/concurrency/test_admin_credit_races.py` has its `FOR UPDATE` step woken by one commit rather
   than held — B16a concurrency-clock NITs (left) — the next task that changes `signup.py`'s credit or
@@ -2084,3 +2091,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] The next task that changes render.yaml or tools/render_launch.py: pin maxShutdownDelaySeconds (Render's
   default 30 s is above the supervisor's 25 s grace; concurrency-clock NIT 8). Shell-orphan reaping as PID 1 was
   declined because waitpid(-1) races Popen.poll (NIT 6). Recorded only — B28 report §6
+- [ ] A 422's `errors[].loc` echoes a refused dict key (an unknown or over-long `specs` key), and every route
+  shares it through `app/shared/errors.py`: cap or redact keys in `loc` — B29 security-privacy NIT 4 (left) —
+  B12b, or the next task that changes `errors.py`
+- [ ] `public_text_problem` lets a bare-domain link (`example.com`) through in names, specs and references; only
+  schemes and `www.` are refused — B29 security-privacy NIT 7 (left) — the next task that changes it
+- [ ] B29's spec lists keys in a different order from the contract; an index on `drops.product_id` if the
+  catalogue grows (`GET /admin/products` counts drops per product) — B29 security-privacy NIT 9 (left) — when
+  the catalogue passes a few thousand products
+- [ ] `AdminProductCreate`'s text fields carry no `pattern` in the contract (the one-line and no-link rules live
+  in the server only) — B29 contract-keeper NIT 3 (left) — with V14's console (F11)

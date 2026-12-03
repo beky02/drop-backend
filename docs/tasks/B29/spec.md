@@ -4,6 +4,9 @@
 create drops, from Postman against the Render staging through the SSH tunnel to the worker's admin surface
 (`API_SURFACE=admin`, `127.0.0.1:8002`). Scoped by the project-lead (2 Dec 2026). Not approved yet: its plan gate
 takes the recommended answers (the owner's standing approval, 27 Nov 2026) unless the owner says otherwise.
+Done: merged into main `cbdc5a9` (3 Dec 2026): `POST`/`GET /v1/admin/products` on the admin surface, the
+`PRODUCT_IMAGE_HOSTS` allowlist (required in production), the runbook's From Postman and a Postman collection;
+contract 0.13.33, no migration. make gate owed (BACKLOG §3).
 **Depends on:** none (B19a's catalogue columns, 0015; B28's admin surface on Render).
 **Blocks:** the owner adding staging products without the worker's Shell (`tools/staging_drops.py product`);
 drop-frontend's V14 console's product screen (F11), later.
