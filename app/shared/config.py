@@ -359,6 +359,9 @@ class Settings(BaseSettings):
     # B11 (security review S1): public log reads at once per process (log.csv, the paged log); over it → 503,
     # so they never hold the connections bids need
     public_log_max_in_flight: int = Field(default=4, ge=1, le=1000)
+    # B31 (plan D8): this process's cache of the shared public reads' anonymous bodies
+    # (`app/shared/shared_reads.py`), in bytes of keys, headers and bodies; 0 turns it off
+    public_read_cache_bytes: int = Field(default=4 * 1024 * 1024, ge=0, le=256 * 1024 * 1024)
     rate_limit_topups_count: int = Field(default=10, ge=1)
     rate_limit_topups_window_s: int = Field(default=60, ge=1, le=3600)
     # Review R4: new orders per user, counted in the DB (a retry of an order isn't a new one).

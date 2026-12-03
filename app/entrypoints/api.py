@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final
@@ -80,19 +80,27 @@ from app.shared.logging import (
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import SmsPort, TelebirrPort
 from app.shared.ratelimit import InFlightCap, QueuedCap, RateLimiter, limits_from_settings
+from app.shared.shared_reads import (
+    SHARED_VARY,
+    SharedReadCache,
+    has_authorization,
+    sets_cache_control,
+    shared_read,
+)
 
 API_PREFIX = "/v1"
 ADMIN_PREFIX = API_PREFIX + "/admin"
 WEBHOOKS_PREFIX = API_PREFIX + "/webhooks"
 GUARDED_PREFIXES = (ADMIN_PREFIX, WEBHOOKS_PREFIX)  # answer only to their plain spelling (RawPathGuard)
-# Cache-Control (B05 plan D12, security review L5): every response is `no-store` unless it is an anonymous
-# public drop read or the health check. Fails closed: a path we don't recognise (e.g. behind a root_path
-# prefix) is never cached. Drop reads also say `Vary: Authorization` (with a token they carry isRegistered).
-# B18: `GET /config` is `public, max-age=60` (its 200 and 304 only), and every public cacheable answer
-# varies on `Origin` too (a CORS answer names the origin it was for). B19a (contract 0.13.7): `GET
-# /drops/by-code/{code}` is one of the drop reads, and only their 200s go out without `no-store` (a 404 is
-# heuristically cacheable: a drop published later would stay "not found" in a cache).
-_PUBLIC_DROP_READ = re.compile(r"/v1/drops(/[^/]+|/by-code/[^/]+)?$")
+# Cache-Control (B05 plan D12, security review L5): every response is `no-store` unless it is a shared read's
+# anonymous 200, `/config`'s 200 or 304, or the health check. Fails closed: a path we don't recognise is never
+# cached. B18: `GET /config` is `public, max-age=60`, and every cacheable answer varies on `Origin` (a CORS
+# answer names the origin it was for). B19a: only a shared read's 200 is cacheable (a 404 is heuristically
+# cacheable: a drop published later would stay "not found" in a cache). B31 (contract 0.13.35): the shared
+# reads are `app/shared/shared_reads.py` `SHARED_READS` (the drop lists, a drop, by-code, `/winners`, a
+# result), sent `public, max-age=0, s-maxage=N` with `Vary: Authorization, Origin` (with a token they carry
+# per-user fields, and get `no-store`); a route's own `Cache-Control` (a body showing a winner's mask, plan
+# D4) is kept.
 CONFIG_PATH: Final = "/v1/config"
 _HEALTH = re.compile(r"/healthz$")
 _NO_STORE: Final = (b"cache-control", b"no-store")
@@ -105,20 +113,26 @@ CORS_MAX_AGE_S: Final = 600
 CLOCK_SYNC_TASK: Final = "api-clock-sync"
 
 
-def _cache_headers(scope: Scope, status: int) -> list[tuple[bytes, bytes]]:
+def _cache_headers(
+    scope: Scope, status: int, route_headers: Iterable[tuple[bytes, bytes]] = ()
+) -> list[tuple[bytes, bytes]]:
+    """The answer's `Cache-Control` and `Vary` (the comment above). A shared read whose route sent a
+    `Cache-Control` of its own (`route_headers`) stays `no-store` (B31 plan D4)."""
     path = str(scope.get("path", ""))
     if _HEALTH.search(path):
         return []
-    read = scope.get("method") in ("GET", "HEAD")
-    if read and _route_path(scope) == CONFIG_PATH:
+    if scope.get("method") not in ("GET", "HEAD"):
+        return [_NO_STORE]
+    route = _route_path(scope)
+    if route == CONFIG_PATH:
         cache = (b"cache-control", b"public, max-age=60") if status in (200, 304) else _NO_STORE
         return [cache, (b"vary", b"Origin")]
-    public_read = read and _PUBLIC_DROP_READ.search(path) is not None
-    has_token = any(k.lower() == b"authorization" for k, _ in scope.get("headers", []))
-    vary = [(b"vary", b"Authorization, Origin")] if public_read else []
-    if public_read and not has_token and status == 200:
-        return vary
-    return [_NO_STORE, *vary]
+    shared = shared_read(route)
+    if shared is None:
+        return [_NO_STORE]
+    if status == 200 and not has_authorization(scope) and not sets_cache_control(route_headers):
+        return [shared.cache_control, SHARED_VARY]
+    return [_NO_STORE, SHARED_VARY]
 
 
 def _plain(path: str, raw: bytes | None) -> bool:
@@ -248,8 +262,9 @@ class GuardedCORSMiddleware(CORSMiddleware):
 
 class ResponseHeadersMiddleware:
     """On every HTTP answer: `Cache-Control: no-store` unless it may be cached (security review L7 in B04; B05
-    D12, L5; B18 `/config`), and `X-Server-Time` (B18, G6): `now_ms()`, the database-clock estimate in epoch
-    ms, with no query. Display only: no deadline is ever read from it (rule 2)."""
+    D12, L5; B18 `/config`; B31 the shared reads, where a route's own `Cache-Control` means `no-store`), and
+    `X-Server-Time` (B18, G6): `now_ms()`, the database-clock estimate in epoch ms, with no query. Display
+    only: no deadline is ever read from it (rule 2)."""
 
     def __init__(self, app: ASGIApp, now_ms: Callable[[], int]) -> None:
         self.app = app
@@ -262,12 +277,13 @@ class ResponseHeadersMiddleware:
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
+                route_headers = message.get("headers", [])
                 extra = [
-                    *_cache_headers(scope, int(message["status"])),
+                    *_cache_headers(scope, int(message["status"]), route_headers),
                     (SERVER_TIME_HEADER, str(self.now_ms()).encode("ascii")),
                 ]
                 replaced = {k for k, _ in extra}
-                headers = [(k, v) for k, v in message.get("headers", []) if k.lower() not in replaced]
+                headers = [(k, v) for k, v in route_headers if k.lower() not in replaced]
                 message["headers"] = [*headers, *extra]
             await send(message)
 
@@ -495,6 +511,13 @@ def create_app(
     app.state.settings = settings
     app.state.limits = limits_from_settings(settings)
     install_problem_handlers(app)
+    if settings.public_read_cache_bytes:  # B31 (plan D8): inside the guards, CORS and the headers
+        app.add_middleware(
+            SharedReadCache,
+            max_bytes=settings.public_read_cache_bytes,
+            route_path=_route_path,
+            lead_bound_s=clock_sample_bound_s(settings),  # the longest one read should take
+        )
     app.add_middleware(RawPathGuard)
     app.add_middleware(SurfaceGuard, surface=settings.api_surface)  # B12 D6, before routing
     if settings.cors_origin_list:  # B18 (G5): outside the guards, so their problem answers are readable

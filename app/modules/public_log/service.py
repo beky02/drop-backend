@@ -291,6 +291,19 @@ async def result(conn: AsyncConnection, drop_id: uuid.UUID, user_id: uuid.UUID |
     }
 
 
+# ------------------------------------------------------------------ shared answers (B31)
+SHARE_BLOCKERS: Final = ("winnerPhoneMask", "deliveryPhotoUrl")
+
+
+def shareable(body: dict[str, Any]) -> bool:
+    """B31 (plan D4): a result or a winners page may be shared (the same answer for everyone for N seconds)
+    only while it shows no winner's phone mask and no delivery photo, in the body or any of its items: an
+    opt-out must hide them at once (contract), and a shared answer may be N seconds old. Masks are opt-in, so
+    most are."""
+    rows: list[dict[str, Any]] = body.get("items", [body])
+    return not any(row.get(name) is not None for row in rows for name in SHARE_BLOCKERS)
+
+
 # ------------------------------------------------------------------ winners (B23a)
 WINNERS_PAGE: Final = 20
 WINNERS_STATEMENT_TIMEOUT_MS: Final = 2000  # far above the read at demo scale (security review MINOR 2)

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.34
+  version: 0.13.35
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -126,8 +126,9 @@ info:
       epoch milliseconds, the same database-clock estimate as the live socket's `serverTime` (the offset for
       countdowns outside the live room: `serverTime − (sentAt + rtt/2)`, from the lowest-round-trip answers, as with
       `pong`). It is for display only: every deadline is decided by the server. **Never take the offset from
-      `GET /config`**: it may come from a cache (60 s), with a round trip near zero and the time it was first sent,
-      and a client can't tell. Browsers on an allowlisted origin (exact origins, a server setting for each process)
+      `GET /config`, nor from a shared read's anonymous answer** (see the `Cache-Control` rule): it may come from a
+      cache (60 s; a shared read's N s), with a round trip near zero and the time it was first sent, and a client
+      can't tell. Browsers on an allowlisted origin (exact origins, a server setting for each process)
       get CORS headers on every API answer, errors included: requests may carry `Authorization`, `Content-Type`,
       `Idempotency-Key` and `Signup-Token` with GET, POST, PUT, PATCH or DELETE (no cookies: credentials are not
       allowed), and `Access-Control-Expose-Headers: Retry-After, X-Server-Time` lets a mini-app on another origin
@@ -155,12 +156,26 @@ info:
       photo consent: one bucket per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
       `/public/*` and `GET /winners`, per client address) and the share page (`https://<shareHost>/d/<code>`, per
       client address). Values are server settings and may change without a contract bump.
-    - `Cache-Control: no-store` on every response except the 200s of anonymous `GET /drops`, `GET /drops/{dropId}`
-      and `GET /drops/by-code/{code}` (requests without an Authorization header), and the 200s and 304s of
-      `GET /config` (`public, max-age=60` with an ETag and `Vary: Origin`), and the share page's 200s and 302s
-      through the share host (`GET /share/{code}`: `public, max-age=60`, `Vary: User-Agent`). Their errors (a 404
-      included) are `no-store` too. The drop reads also send `Vary: Authorization, Origin`: with a token they carry the per-user
-      `isRegistered`, and a CORS answer names the origin it was for.
+    - `Cache-Control: no-store` on every response except these:
+      - **The shared reads (B31, 0.13.35):** the 200s of `GET /drops`, `GET /drops/{dropId}`,
+        `GET /drops/by-code/{code}`, `GET /winners` (with or without `q` and `cursor`) and
+        `GET /drops/{dropId}/result` to a request **without an Authorization header** send
+        `Cache-Control: public, max-age=0, s-maxage=N`: N is 5 for the drop lists, a drop and by-code, 10 for
+        `GET /winners` and 30 for a result (every result is a drop that is over; AWARDED still moves to FULFILLED or
+        FORFEITED). A change of N is a contract patch, never above 60. Such an answer is the same for everyone and
+        may be up to N seconds old (counts, statuses, `joinOpen`, `startAt` after a postpone, a LIVE drop's
+        `deadlineAt`, which each bid moves later, a handle): the server keeps it for N seconds itself, and a shared
+        cache may too. An answer from a cache (the server's own included) may carry `Age`, for caches: the app
+        needn't read it. Count down from the live socket in the live room, never from a shared `deadlineAt`. **An
+        answer that shows a `winnerPhoneMask` or a `deliveryPhotoUrl` is never shared** (`no-store`), so an opt-out
+        hides them at once; an opt-in may take up to N seconds to show in shared answers. A request **with** an Authorization header (any, also on `GET /winners`, which ignores it) gets
+        `no-store`, never a shared answer: with a token the drop reads carry the per-user `isRegistered` and the
+        result `mine` and `refundedSantim`. Errors (a 404 included) are `no-store`. All five send
+        `Vary: Authorization, Origin`, with or without a token: a CORS answer names the origin it was for. To share,
+        send these reads without the token and take "joined" from `GET /me/drops`.
+      - The 200s and 304s of `GET /config` (`public, max-age=60` with an ETag and `Vary: Origin`).
+      - The share page's 200s and 302s through the share host (`GET /share/{code}`: `public, max-age=60`,
+        `Vary: User-Agent`). Their errors (a 404 included) are `no-store` too.
     - A problem's `detail` never holds a phone number, a code or a token, and no response echoes one back.
     - Admin endpoints (`/admin/*`) use `adminBearer`: an ES256 JWT issued by the admin identity proxy (VPN or IP
       allowlist + TOTP 2FA, enforced there), never by this API, and never valid as a user token or vice versa.
@@ -1048,8 +1063,11 @@ paths:
         included). OUTBID is one row per drop, updated in place (it becomes unread again and
         moves to the top). PRIZE_WAITING goes to the winner and WINNER_ANNOUNCED to the drop's other players, never
         to anyone else. `unread=true` keeps the unread ones. `unreadCount` counts every unread notice of the caller
-        whatever the filter or page, for the bell (also `Me.unreadNotifications`); refetch on focus and every
-        60 s (no live updates in phase 1). Pages of 50; pass `nextCursor` back as `cursor` with the same `unread`.
+        whatever the filter or page, for the bell (also `Me.unreadNotifications`). Read it when the app comes back
+        into view after being away (the client decides how long counts as away; drop-frontend uses 30 s) and after
+        the user's own actions that can change it (marking notices read, a join, a bid's outcome, a claim); **never
+        on an interval** (B31, 0.13.35: wins and money also go by SMS, and the live room's `you` tells an outbid).
+        No live updates in phase 1. Pages of 50; pass `nextCursor` back as `cursor` with the same `unread`.
         An OUTBID updated between two pages moves to the top, so a later page may miss it or show it again.
       parameters:
         - name: cursor
@@ -1135,7 +1153,8 @@ paths:
         the upcoming ones. POSTPONED is no longer produced (0.13.34, B25a: no funding gate); an old drop the gate
         stopped keeps it and is listed in results. DRAFT drops are never listed. Pages of 20; pass `nextCursor`
         back as `cursor` with the same `status`. The bearer token is optional: with a valid one, every item carries
-        `isRegistered`.
+        `isRegistered` (a private answer); without one the answer is shared and may be up to 5 s old (see the
+        `Cache-Control` rule; take "joined" from `GET /me/drops`).
       security: [{}, { bearer: [] }]
       parameters:
         - name: status
@@ -1181,7 +1200,8 @@ paths:
       description: >-
         `code` is the drop's `code` (`DR-` and 5 Crockford base32 characters), case-insensitive, with or without
         `DR-` (`DR-7K2Q9`, `dr-7k2q9`, `7K2Q9` and `DR7K2Q9` name the same drop); Crockford's look-alikes are read
-        as such (O → 0, I and L → 1). Answers as `GET /drops/{dropId}` (the token is optional, the same caching).
+        as such (O → 0, I and L → 1). Answers as `GET /drops/{dropId}` (the token is optional, the same caching:
+        without one the answer is shared and may be up to 5 s old).
         Anything else in the path (another length, U, a space or other punctuation) isn't a code: 404, never 422,
         and answered without a database read. Paths are logged: send what was typed only once it reads as a code
         (normalise it first), never other typed text such as a phone number; the ingress logs a path that isn't
@@ -1221,7 +1241,12 @@ paths:
     get:
       tags: [drops]
       summary: Drop detail with product, ladder, phases and rules (A3)
-      description: The bearer token is optional; with a valid one the body carries `isRegistered`.
+      description: >-
+        The bearer token is optional; with a valid one the body carries `isRegistered` (a private answer). Without
+        one the answer is shared and may be up to 5 s old (see the `Cache-Control` rule): its counts, `status`,
+        `joinOpen`, `startAt` and a LIVE drop's `deadlineAt` included (a join and every bid are decided by the
+        server's clock; in the live room count down from the socket). Take "joined" from `GET /me/drops`, or
+        `GET /drops/{dropId}/me` on the drop's own screens.
       security: [{}, { bearer: [] }]
       responses:
         "200":
@@ -1582,6 +1607,10 @@ paths:
         a LIVE drop past its `deadlineAt` reads "result coming" until `closed`). NO_WINNER: nobody bid, and the
         entries aren't refunded. Public without a session; with one, the response adds the caller's
         `mine` and `refundedSantim`. An Authorization header that doesn't verify → 401 (call without one).
+        Without a session the answer is shared and may be up to 30 s old (see the `Cache-Control` rule: `status`
+        may still read AWARDED for that long after the prize is handed over or forfeited), except one that shows a
+        `winnerPhoneMask`, which is never shared: an opt-out hides it at once. Send the token only when the screen
+        needs `mine` or `refundedSantim`.
       security: [{ bearer: [] }, {}]
       responses:
         "200":
@@ -2061,7 +2090,10 @@ paths:
         an empty `q` (`?q=` is 422). `winnerPhoneMask` only if the winner opted in, `deliveryPhotoUrl` only while
         the winner consents (`PUT /awards/{dropId}/photo-consent`; null until B23f publishes photos),
         `deliveryStatus` DELIVERED once the prize was handed over. A per-process cap of
-        reads in flight and a time limit on the read: over either, 503 at once, nothing changed.
+        reads in flight and a time limit on the read: over either, 503 at once, nothing changed. A page without an
+        Authorization header is shared and may be up to 10 s old (see the `Cache-Control` rule: a new winner, a
+        delivery), except one that shows a `winnerPhoneMask` or a `deliveryPhotoUrl`, which is never shared: an
+        opt-out hides them at once. With an Authorization header the page is the same, never shared.
       security: []
       parameters:
         - name: cursor
@@ -3832,7 +3864,11 @@ components:
         registeredCount: { type: integer }
         bidCount: { type: integer }
         winnerHandle: { type: [string, "null"] }
-        isRegistered: { type: boolean, description: Only when the request carried a valid bearer token }
+        isRegistered:
+          type: boolean
+          description: >-
+            Only when the request carried a valid bearer token (a private, uncached answer). Clients that want the
+            shared answer send no token and take "joined" from `GET /me/drops` (B31, 0.13.35).
 
     DropDetail:
       allOf:
@@ -4005,8 +4041,8 @@ components:
           type: [string, "null"]
           pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$"
           description: >-
-            Only if the winner opted in (`showMaskedPhone`), their current choice (an opt-out hides it at once); null
-            otherwise and without a winner
+            Only if the winner opted in (`showMaskedPhone`), their current choice (an opt-out hides it at once: an
+            answer that shows it is never shared, B31); null otherwise and without a winner
         closedAt:
           type: [string, "null"]
           format: date-time
@@ -4911,7 +4947,12 @@ components:
           description: >-
             The handle hashed with the winning bid, as `DropResult.winnerHandle` (a later rename doesn't change it;
             `DropSummary.winnerHandle` shows the current handle)
-        winnerPhoneMask: { type: [string, "null"], pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$", description: "Only if the winner opted in, their current choice (an opt-out hides it at once)" }
+        winnerPhoneMask:
+          type: [string, "null"]
+          pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$"
+          description: >-
+            Only if the winner opted in, their current choice (an opt-out hides it at once: a page that shows it is
+            never shared, B31)
         winnerBidsUsed: { type: integer, minimum: 1, maximum: 10, description: "The winner's bids in this drop" }
         winnerSpentSantim:
           type: integer

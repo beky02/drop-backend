@@ -342,16 +342,19 @@ async def test_share_free_entry_says_free(api: ApiRig) -> None:
     assert "Entry free" in text_ or "ነጻ" in text_
 
 
+SHARED_5S = "public, max-age=0, s-maxage=5"  # B31 (contract 0.13.35): the drop reads' N
+
+
 async def test_cache_headers(api: ApiRig) -> None:
-    """Plan D12: per-user responses are never cached; the anonymous list may be."""
+    """Plan D12: per-user responses are never cached; B31: the anonymous drop reads are shared for 5 s."""
     drop = await api.scheduled_drop(entry_fee_santim=0)
     session = await api.consented_session()
     anonymous = await _list(api, "upcoming")
-    assert anonymous.headers.get("cache-control") is None
+    assert anonymous.headers["cache-control"] == SHARED_5S
     assert anonymous.headers["vary"] == "Authorization, Origin"
     anonymous_detail = await api.client.get(f"/v1/drops/{drop}")
     assert (
-        anonymous_detail.headers.get("cache-control") is None
+        anonymous_detail.headers["cache-control"] == SHARED_5S
         and anonymous_detail.headers["vary"] == "Authorization, Origin"
     )
     assert (await api.client.get("/healthz")).headers.get("cache-control") is None
@@ -367,7 +370,7 @@ async def test_cache_headers(api: ApiRig) -> None:
         assert resp.headers.get("cache-control") == "no-store", resp.url
     code = (await api.client.get(f"/v1/drops/{drop}")).json()["code"]
     by_code = await api.client.get(f"/v1/drops/by-code/{code}")
-    assert by_code.status_code == 200 and by_code.headers.get("cache-control") is None
+    assert by_code.status_code == 200 and by_code.headers["cache-control"] == SHARED_5S
     assert by_code.headers["vary"] == "Authorization, Origin"
     with_token = await api.client.get(f"/v1/drops/by-code/{code}", headers=api.bearer(session))
     assert with_token.status_code == 200 and with_token.headers["cache-control"] == "no-store"

@@ -7,16 +7,31 @@ monotonic clocks and a hand-made sample: no real clock is read (B13a).
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from starlette.middleware import Middleware
+from starlette.routing import Route
 
-from app.entrypoints.api import AppResources, _cache_headers, create_app
+from app.entrypoints.api import (
+    AppResources,
+    GuardedCORSMiddleware,
+    RawPathGuard,
+    ResponseHeadersMiddleware,
+    SurfaceGuard,
+    _cache_headers,
+    create_app,
+)
 from app.modules.auth.interface import load_jwt_keys
 from app.modules.live.interface import DbClock
 from app.shared.config import Settings
 from app.shared.db import create_engine
+from app.shared.errors import UnhandledErrorMiddleware
+from app.shared.logging import RequestIdMiddleware
+from app.shared.shared_reads import SharedReadCache
 from tests._keys import APP_ID, KeySet, mock_telebirr
 
 ORIGIN = "https://app.drop.et"
@@ -201,33 +216,177 @@ def _scope(path: str, *, method: str = "GET", token: bool = False) -> dict[str, 
 
 VARY = (b"vary", b"Authorization, Origin")
 NO_STORE = (b"cache-control", b"no-store")
+DROP = "0190d5c2-0000-7000-8000-000000000001"
+# B31 (contract 0.13.35, plan D3): every shared read and its N
+SHARED = [
+    ("/v1/drops", 5),
+    (f"/v1/drops/{DROP}", 5),
+    ("/v1/drops/by-code/DR-7K2Q9", 5),
+    ("/v1/drops/by-code/x", 5),  # a non-code is a 404: only its 200 could be shared, and it has none
+    (f"/v1/drops/{DROP}/result", 30),
+    ("/v1/winners", 10),
+]
 
 
-@pytest.mark.parametrize(
-    "path", ["/v1/drops", "/v1/drops/x", "/v1/drops/by-code/DR-7K2Q9", "/v1/drops/by-code/x"]
-)
-def test_by_code_is_a_public_read(path: str) -> None:
-    """B19a (contract 0.13.7): an anonymous 200 of a drop read (by-code among them) may be cached."""
-    assert _cache_headers(_scope(path), 200) == [VARY]
-    assert _cache_headers(_scope(path, method="HEAD"), 200) == [VARY]
+def _shared(max_age: int) -> list[tuple[bytes, bytes]]:
+    return [(b"cache-control", f"public, max-age=0, s-maxage={max_age}".encode()), VARY]
+
+
+@pytest.mark.parametrize(("path", "max_age"), SHARED)
+def test_shared_reads_anonymous_200(path: str, max_age: int) -> None:
+    """B31 (AC1): an anonymous 200 of a shared read is `public, max-age=0, s-maxage=N` (B19a: by-code is
+    one)."""
+    assert _cache_headers(_scope(path), 200) == _shared(max_age)
+    assert _cache_headers(_scope(path, method="HEAD"), 200) == _shared(max_age)
+
+
+@pytest.mark.parametrize(("path", "max_age"), SHARED)
+def test_shared_reads_with_a_token_are_private(path: str, max_age: int) -> None:
+    """B31 (AC2, D6): any Authorization header → `no-store`, `/winners` included (it ignores the token)."""
     assert _cache_headers(_scope(path, token=True), 200) == [NO_STORE, VARY]
+    empty = {**_scope(path), "headers": [(b"Authorization", b"")]}
+    assert _cache_headers(empty, 200) == [NO_STORE, VARY]
 
 
-@pytest.mark.parametrize("path", ["/v1/drops", "/v1/drops/x", "/v1/drops/by-code/DR-7K2Q9"])
-@pytest.mark.parametrize("status", [201, 304, 401, 403, 404, 422, 429, 500, 503])
-def test_public_read_errors_are_no_store(path: str, status: int) -> None:
-    """B19a (BACKLOG §4, the B18 follow-up): only a 200 goes out without `no-store`; a 404 would otherwise be
-    heuristically cacheable, and a drop published later would stay "not found" in a cache."""
+@pytest.mark.parametrize(("path", "max_age"), SHARED)
+@pytest.mark.parametrize("status", [201, 204, 206, 301, 302, 304, 401, 403, 404, 409, 422, 429, 500, 503])
+def test_shared_read_errors_are_no_store(path: str, max_age: int, status: int) -> None:
+    """B19a (BACKLOG §4, the B18 follow-up), B31: only a 200 is shared; a 404 would otherwise be heuristically
+    cacheable, and a drop published later would stay "not found" in a cache."""
     assert _cache_headers(_scope(path), status) == [NO_STORE, VARY]
 
 
-@pytest.mark.parametrize("path", ["/v1/drops/by-code/x/y", "/v1/drops/x/share", "/v1/drops/x/y", "/v1/drop"])
-def test_other_drop_paths_are_never_cached(path: str) -> None:
+@pytest.mark.parametrize(("path", "max_age"), SHARED)
+def test_a_routes_no_store_wins(path: str, max_age: int) -> None:
+    """B31 (AC3, D4): a route that answers with a `Cache-Control` of its own (a body showing a winner's mask)
+    stays `no-store`."""
+    assert _cache_headers(_scope(path), 200, [(b"cache-control", b"no-store")]) == [NO_STORE, VARY]
+    assert _cache_headers(_scope(path), 200, [(b"Cache-Control", b"private")]) == [NO_STORE, VARY]
+    assert _cache_headers(_scope(path), 200, [(b"content-type", b"application/json")]) == _shared(max_age)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/drops/by-code/x/y",
+        "/v1/drops/x/share",
+        "/v1/drops/x/y",
+        "/v1/drop",
+        f"/v1/drops/{DROP}/bids",
+        f"/v1/drops/{DROP}/me",
+        "/v1/me/drops",
+        "/v1/me",
+        "/v1/winners/x",
+        "/v1/public/drops/x/log.csv",
+    ],
+)
+def test_other_paths_are_never_shared(path: str) -> None:
     assert _cache_headers(_scope(path), 200) == [NO_STORE]
 
 
-def test_a_write_to_a_drop_path_is_never_cached() -> None:
-    assert _cache_headers(_scope("/v1/drops/by-code/DR-7K2Q9", method="POST"), 200) == [NO_STORE]
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+def test_a_write_is_never_shared(method: str) -> None:
+    for path in ("/v1/drops/by-code/DR-7K2Q9", f"/v1/drops/{DROP}/registrations", "/v1/winners"):
+        assert _cache_headers(_scope(path, method=method), 200) == [NO_STORE]
+
+
+def test_health_and_config_are_unchanged() -> None:
+    assert _cache_headers(_scope("/healthz"), 200) == []
+    for status in (200, 304):
+        assert _cache_headers(_scope("/v1/config"), status) == [
+            (b"cache-control", b"public, max-age=60"),
+            (b"vary", b"Origin"),
+        ]
+    assert _cache_headers(_scope("/v1/config"), 503) == [NO_STORE, (b"vary", b"Origin")]
+
+
+# ---------------------------------------------------------------- B31: the cache in the whole app (AC8, AC10)
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 50.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def _winners_stand_in(client: TestClient, clock: _Clock) -> list[int]:
+    """Puts a stand-in in front of the real `GET /v1/winners` (no database here) and the cache's clock under
+    the test's hand. Call it before the client starts: its lifespan builds the middleware. Returns the call
+    log."""
+    app = client.app
+    assert isinstance(app, FastAPI)
+    calls: list[int] = []
+
+    async def winners(request: Request) -> JSONResponse:
+        calls.append(len(calls) + 1)
+        return JSONResponse({"items": [], "nextCursor": None, "n": len(calls)})
+
+    app.router.routes.insert(0, Route("/v1/winners", winners, methods=["GET"]))
+    (cache,) = [m for m in app.user_middleware if _classes([m]) == [SharedReadCache]]
+    cache.kwargs["now"] = clock
+    return calls
+
+
+def _classes(middleware: list[Middleware]) -> list[object]:
+    """The middleware classes, outermost first (typed as plain objects: Starlette types them as factories)."""
+    return [cast(object, m.cls) for m in middleware]
+
+
+def test_the_cache_is_inside_the_guards_and_off_at_zero(telebirr_keys: KeySet) -> None:
+    """D8: inside the guards, CORS, the response headers and the request id; only the unhandled-error
+    middleware is inside it (a route that raises reaches it as a 500, never kept)."""
+    with _app(telebirr_keys, cors_origins=ORIGIN) as client:
+        assert isinstance(client.app, FastAPI)
+        classes = _classes(client.app.user_middleware)
+        assert classes[-2:] == [SharedReadCache, UnhandledErrorMiddleware]
+        outer: list[object] = [RawPathGuard, SurfaceGuard, GuardedCORSMiddleware, ResponseHeadersMiddleware]
+        outer.append(RequestIdMiddleware)
+        assert all(classes.index(c) < classes.index(SharedReadCache) for c in outer)
+        assert client.app.user_middleware[-2].kwargs["max_bytes"] == 4 * 1024 * 1024
+        assert client.app.user_middleware[-2].kwargs["lead_bound_s"] == 5  # pool 2 s + connect 2 s + 1
+    with _app(telebirr_keys, public_read_cache_bytes=0) as client:
+        assert isinstance(client.app, FastAPI)
+        assert SharedReadCache not in _classes(client.app.user_middleware)
+
+
+def test_a_replay_gets_fresh_outer_headers(telebirr_keys: KeySet) -> None:
+    """AC10: a replayed answer gets its own CORS origin, request id, server time and the shared Cache-Control;
+    a token request runs the route and is `no-store`."""
+    mono = [500.0]
+    server = DbClock(wall=lambda: 1_000.0, mono=lambda: mono[0])
+    server.add_sample(100.0, 10_000.0, 110.0)
+    clock = _Clock()
+    client = _app(telebirr_keys, clock=server, cors_origins=f"http://localhost:3000,{ORIGIN}")
+    calls = _winners_stand_in(client, clock)
+    with client:
+        first = client.get("/v1/winners", headers={"Origin": ORIGIN})
+        mono[0], clock.t = 1_500.0, 52.5
+        replay = client.get("/v1/winners", headers={"Origin": "http://localhost:3000"})
+        assert calls == [1] and replay.json() == first.json() == {"items": [], "nextCursor": None, "n": 1}
+        for resp in (first, replay):
+            assert resp.status_code == 200
+            assert resp.headers["cache-control"] == "public, max-age=0, s-maxage=10"
+            assert resp.headers["vary"] == "Authorization, Origin"
+        assert first.headers["access-control-allow-origin"] == ORIGIN
+        assert replay.headers["access-control-allow-origin"] == "http://localhost:3000"
+        assert first.headers["x-request-id"] != replay.headers["x-request-id"]
+        assert (first.headers["x-server-time"], replay.headers["x-server-time"]) == ("10395", "11395")
+        assert "age" not in first.headers and replay.headers["age"] == "3"  # 2.5 s, rounded up
+        with_token = client.get("/v1/winners", headers={"Origin": ORIGIN, "Authorization": "Bearer x"})
+        assert calls == [1, 2] and with_token.json()["n"] == 2
+        assert with_token.headers["cache-control"] == "no-store" and "age" not in with_token.headers
+        clock.t = 60.0  # N = 10 from the first request's start
+        assert client.get("/v1/winners").json()["n"] == 3
+
+
+def test_a_refused_path_never_reaches_the_cache(telebirr_keys: KeySet) -> None:
+    """The guards run first: a public process answers 404 to an admin path whatever the cache holds."""
+    client = _app(telebirr_keys, api_surface="public")
+    _winners_stand_in(client, _Clock())
+    with client:
+        assert client.get("/v1/winners").status_code == 200
+        assert client.get("/v1/%61dmin/drops").status_code == 404
+        assert client.get("/v1/admin/drops").status_code == 404
 
 
 @pytest.mark.parametrize(
