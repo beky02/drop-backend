@@ -128,8 +128,9 @@ funding gate and its refunds (4), **B25c** makes admin create refuse `minRegistr
 
 ## As built (B25a part 1, 3 Dec 2026, contract 0.13.34, no migration)
 B25a was split at its scope (the owner's standing approval): **part 1** removed the gate (4) and the rules tied
-to it; **part 2**, proposed as B25d, adds a database trigger so an `ENTRY_FEE_REFUND` can only be booked for a
-CANCELLED drop.
+to it; **part 2**, B25d (migration 0024, 3 Dec 2026), adds a database trigger so an `ENTRY_FEE_REFUND` (and a
+`DROP_CANCEL_REFUND`) can only be booked for a CANCELLED drop, and drops SCHEDULED → POSTPONED from the status
+guard.
 - **No funding gate:** the engine's T−30 gate (`lifecycle.check_funding`, the "gate" action,
   `core.lifecycle.gate_due` / `gate_outcome`) and its entry refunds are gone. A drop starts at its `start_at`
   whatever its registrations (`min_registrations` is stored and decides nothing; admin create still asks for it

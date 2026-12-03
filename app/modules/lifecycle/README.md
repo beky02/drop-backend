@@ -9,7 +9,9 @@ admin commands (`modules/admin`, ADR-013).
 **No funding gate** (B25a; O6, the owner, 1 Dec 2026; ADR-020 §4): the engine's T−30 gate (`check_funding`, the
 "gate" action) and its entry-fee refunds are gone. A drop starts at its time whatever its registrations, and only a
 cancel refunds (`_refund_drop`, entry and BALANCE bid fees). Nothing produces POSTPONED: the drops the old gate
-stopped keep it (final, every entry refunded), and every reader keeps them.
+stopped keep it (final, every entry refunded), and every reader keeps them. **B25d (0024):** the database holds
+both: it refuses a spend refund unless the drop is CANCELLED (the cancel marks it before `_refund_drop`, in the same
+transaction), and SCHEDULED → POSTPONED is no transition.
 
 Every transition is one transaction: `drops … FOR UPDATE` → the DB clock **after** the lock → re-check with
 `core.lifecycle` → writes in the lock order drop → registration → wallet → spend_counters (users in id order) →

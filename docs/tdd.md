@@ -183,7 +183,7 @@ DRAFT ──publish──► SCHEDULED (registration open)
 
 Transitions happen only in the drop engine or through admin commands, each in one transaction that writes an `audit_log` row and an outbox event.
 
-*v1.1:* moving to `POSTPONED` or `CANCELLED` refunds every entry fee (`ENTRY_FEE_REFUND`) and marks registrations `REFUNDED`. After a postponement, users join again for the new time. `CANCELLED` also refunds every bid fee. *v1.4 (B25a, O6; ADR-020 §5):* only `CANCELLED` refunds (every entry fee and bid fee). An admin's postpone keeps the drop `SCHEDULED` at a later start: registrations and entry fees carry over and nothing is refunded; joining stays open. `POSTPONED` is no longer produced (old drops the T−30 gate stopped keep it, final). *V2 (B21a, ADR-019 §3):* only players watch a `LIVE` drop's room; anyone else sees its lobby (the card's clock and counts).
+*v1.1:* moving to `POSTPONED` or `CANCELLED` refunds every entry fee (`ENTRY_FEE_REFUND`) and marks registrations `REFUNDED`. After a postponement, users join again for the new time. `CANCELLED` also refunds every bid fee. *v1.4 (B25a, O6; ADR-020 §5):* only `CANCELLED` refunds (every entry fee and bid fee). An admin's postpone keeps the drop `SCHEDULED` at a later start: registrations and entry fees carry over and nothing is refunded; joining stays open. `POSTPONED` is no longer produced (old drops the T−30 gate stopped keep it, final). *v1.4 (B25d, migration 0024):* the database holds it: an `ENTRY_FEE_REFUND` or `DROP_CANCEL_REFUND` is refused unless the drop of the debit it gives back is `CANCELLED`, and SCHEDULED → POSTPONED is no transition. *V2 (B21a, ADR-019 §3):* only players watch a `LIVE` drop's room; anyone else sees its lobby (the card's clock and counts).
 
 ### 3.3 Bid outcome
 

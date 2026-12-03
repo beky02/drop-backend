@@ -32,7 +32,7 @@ everything on paid plans for a demo. All of it is in Frankfurt (Render's nearest
 How the pieces fit:
 - **Migrations run in the worker's pre-deploy** (`python -m tools.render_launch predeploy`). It runs as the
   database's own user, `drop_migrator`. It checks the database is staging's, refuses to migrate while a drop
-  runs or starts within 20 minutes, then creates the app roles `drop_app` and `drop_readonly` (or sets their
+  runs or starts within 30 minutes (20 before B25d), then creates the app roles `drop_app` and `drop_readonly` (or sets their
   passwords again) and runs `alembic upgrade head`.
 - **The worker's processes:** if the engine stops, the worker stops and Render restarts it. If arq or the admin
   API stops (a Key Value restart ends arq), only that process starts again, after a wait of up to 30 s; the
@@ -353,8 +353,8 @@ any other host is refused with `422 product.image_host`. Production requires the
 
 ## Every later deploy
 
-1. **Between drops.** No drop LIVE or PAUSED, and none SCHEDULED to start within 20 minutes. Migrations 0016,
-   0020 and 0021 (5 minutes) and 0023 (20 minutes) refuse otherwise (55006). The pre-deploy also stops first
+1. **Between drops.** No drop LIVE or PAUSED, and none SCHEDULED to start within 30 minutes. Migrations 0016,
+   0020 and 0021 (5 minutes), 0023 (20 minutes) and 0024 (30 minutes) refuse otherwise (55006). The pre-deploy also stops first
    with `deploy between drops (docs/runbooks/render-staging.md)` when a migration is pending.
 2. **Back up first:**
    - on a paid database: Render's point-in-time recovery (3 days on a Hobby workspace), or **Export** on the
@@ -412,6 +412,15 @@ any other host is refused with `422 product.image_host`. Production requires the
      the old gateway answers `/livez` with 404 and Render restarts it every minute. **Rolling the gateway back
      past B30:** set its health check path back to `/healthz` first (the service's **Settings**, or the
      Blueprint), for the same reason.
+   - **0024** (B25d: only a cancel refunds, in the database; no contract change). **B25a's worker must lead
+     first:** the pre-deploy migrates while the old worker still runs, and a worker older than B25a would gate a
+     drop at T−30 and have its refunds refused (its tick fails and retries until the new worker leads: nothing
+     wrong is written, but it is noise). So either deploy B25a's worker first (its own note above), or deploy
+     with no drop LIVE or PAUSED and none starting within 30 minutes (0024 and the pre-deploy refuse otherwise).
+     0024 holds `ledger_entries` for milliseconds (`CREATE TRIGGER`) and waits at most 2 s for it: on 55P03,
+     retry. Nothing reads 0024, so the API and the gateway in any order after the worker. **Rolling the worker
+     back past B25a** needs 0024 downgraded first (a project decision: step 5), or the old gate's refunds are
+     refused; to anything from B25a on, roll back freely (the downgrade loses nothing).
    - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database. Older code runs on a newer schema: the API and the gateway start when the database is

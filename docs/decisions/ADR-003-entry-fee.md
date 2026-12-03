@@ -35,4 +35,7 @@ missed (an outage) still happens, late (B07 plan D17), with no cap on how late: 
 refund an under-joined drop, it now starts, and with no bid it ends NO_WINNER with the entries kept (an admin can
 cancel it, which refunds everything). Drops the old gate
 postponed keep their refunds (history; the ledger is append-only). A database trigger that books an
-`ENTRY_FEE_REFUND` only for a CANCELLED drop is proposed as B25d.
+`ENTRY_FEE_REFUND` only for a CANCELLED drop is proposed as B25d. **Built by B25d (migration 0024, 3 Dec 2026):**
+the database refuses an `ENTRY_FEE_REFUND` or a `DROP_CANCEL_REFUND` unless the drop of the debit it gives back is
+CANCELLED and the refund names that drop (or bid); SCHEDULED → POSTPONED is no transition any more. Old rows stay
+(the trigger sees new rows only).
