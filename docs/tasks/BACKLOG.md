@@ -1770,6 +1770,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   changes the gateway's settings) fired in B30, which didn't take it: not on the stuck path (B30 plan §2) — B21a
   report §8 — the code task B30a recommends if the stalls track the lobby tick; otherwise the next task that changes
   the gateway's settings
+- [ ] A loopback WebSocket self-check in the gateway's probe (open `ws://127.0.0.1:$PORT/v1/live` with no ticket,
+  expect 4401 within 2 s), so `/livez` covers uvicorn's WS path and, partly, a starved loop; it can't see Render's
+  proxy. S–M (~1.5–2 h: the port, a direct `websockets` client dependency, tests). Not built blind: the 2 Dec
+  observations (101 then nothing, even for a malformed ticket) put the stall before `serve()` or on the network
+  path, and the runbook now captures the next spell before a restart — B30 follow-up (3 Dec 2026), B30a spec — decide
+  at B30a with its measurements, or at the next occurrence
 
 ### B12a
 
