@@ -23,6 +23,43 @@ Know from numbers, not a ranking, why sockets on staging get replaced: the free 
 Render's proxy, or our code. Say what to do about each: the owner's plan upgrade, uvicorn's WebSocket ping settings,
 a note for drop-frontend's client timing, or a code change in its own task. B30a itself changes no code.
 
+## What drop-frontend saw on 2 Dec 2026 (observations, no logs; their PM via /pm, 3 Dec 2026)
+During the stuck spell (about 20:18–20:24 UTC, 23:18–23:24 EAT), until the owner's manual restart:
+- In the browser every socket failed to open (the client's `openTimeoutMs`, 6 s, ran out), while
+  `POST /live/ticket` answered 200 each time.
+- **No pong ever arrived.** The client pings as soon as a socket opens, and no page load in the spell synced its
+  clock.
+- A raw Node client (through Cloudflare) got `101 Switching Protocols` and then **nothing**: no close frame even for
+  `?ticket=bogus`, then 1006 after about 20 s. Seen twice.
+- `/healthz` answered 200 throughout. After the restart the browser connected at once.
+
+**What the code says about it** (B30's close, read from the code; uvicorn 0.54.0 / websockets 17.4, which staging
+ran too):
+- `?ticket=bogus` never reaches Redis or the database. `RedisTickets.redeem` checks the format first (43 base64url
+  characters), and `connection.serve` closes the socket with 4401.
+- uvicorn's sans-I/O protocol writes the 101 when `serve` calls `ws.accept()`. Its `send()` waits only on
+  `writable`, which a fresh connection has set, so the 101 and the 4401 close frame go out in the same event-loop
+  step with no await between them that could wait on anything.
+- So a 101 with no close after it means one of two things: our handler never ran (the 101 came from in front of it),
+  or our process wrote both and the close never reached the client.
+- Either way the stall was in front of `serve()` or on the network path. It was not in the ticket store, and not in
+  B30's reproduced snapshot-read hang. That hang leaves a socket open and silent *after* a `sub`, with pongs
+  flowing, which is not what was seen here. A valid ticket's redemption was already bounded before B30
+  (`LIVE_REDIS_TIMEOUT_MS` covers the pool's wait and the socket).
+- **Candidates**, ranked:
+  1. **The event loop starved or blocked while HTTP still answered.** The free plan has 0.1 CPU, and a write to a
+     full stdout pipe blocks. A 101 later than 6 s would fail the browser's open. B30's `live_loop_stalled` shows
+     this now, and the probe going overdue sends `/livez` to 503.
+  2. **Render's proxy or Cloudflare** relayed a 101 but nothing after it. A ~20 s idle or upstream timeout would fit
+     the 1006. The gateway's lines would then show nothing at all for those sockets.
+  3. **uvicorn's WebSocket protocol** stuck in some state while HTTP worked. No mechanism found in the code.
+
+  B30's probe covers the feed, the ticket store's pool, the session path and the snapshot path. It does not cover
+  the WebSocket accept path itself or Render's proxy.
+- **A possible follow-up, not built:** a loopback WebSocket self-check in the probe. It would open
+  `ws://127.0.0.1:$PORT/v1/live` with no ticket and expect 4401 within about 2 s, so `/livez` covers uvicorn's
+  WebSocket path in the process. Size S–M. It can't see Render's proxy. Decide it with this task's evidence.
+
 ## Inputs (collected, not built)
 1. **The gateway's lines on Render** for one live drop, from 15 minutes before its start to its close:
    `live_loop_stalled` (`stalls`, `max_ms`, `window_s`), `live_read_timeout` (`read`, `count`), `live_probe_failed`
@@ -35,11 +72,15 @@ a note for drop-frontend's client timing, or a code change in its own task. B30a
    - pong round trips over 1 s;
    - the tickets taken.
 
-   Also, if their log still has it: whether pongs kept arriving during the 2 Dec stuck spell (B30's reproduction
-   says they should have). Their client doesn't log these today (assumed from `console.error` in `client.ts`: refused
-   frames only). Adding the log is their part.
+   Also: per socket, when the 101 arrived after the open began, and whether a close frame came (code, reason) or
+   the connection dropped (1006). Their client doesn't log these today (`console.error` in `client.ts`: refused
+   frames only). The log is coming as drop-frontend's **F62**.
 3. **Render's metrics** for `drop-staging-gateway` over the same window: CPU (against the free plan's 0.1), memory,
    restarts and health-check events.
+3a. **At the next "offline" spell, before anyone restarts the gateway** (the runbook's "live room shows offline"
+   row, B30's capture step): the three checks with their response times, a raw upgrade with no ticket (does a 101
+   come back, and does a 4401 close follow it?), the gateway's Render log for the window and the Metrics tab. That
+   separates candidate 1 (the checks slow, `live_loop_stalled`), 2 (101 relayed, nothing in our log) and 3.
 4. **Optional, later:** the same kind of drop on `0.5c-512mb`, only if the owner upgrades one day (not for now:
    the owner, 3 Dec 2026). That A/B would settle candidate 1.
 
