@@ -1,7 +1,9 @@
 """B15 (D1 = A): bids keep their order when the database clock steps back. B21b: so do a pause and a resume
 (the drop's time: never before the last bid, or the pause). B21d: the nightly bid chain takes the deadline in
 force across a pause. B21f: the drop's stored time floor (`drops.time_floor_at`), which every start, bid,
-pause and resume sets, keeps bids, pauses, live joins and a cancel from going back across a resume.
+pause and resume sets, keeps bids, pauses, live joins and a cancel from going back across a resume. B12d: the
+nightly bid chain checks the first bid of a drop the engine started against its start, and recomputes every
+`deadline_after` instead of trusting it.
 
 The step is a fake `clock_timestamp()`: a schema placed before `pg_catalog` in the test engine's
 `search_path`. Postgres resolves the function when it prepares a statement, by the session's `search_path`, so
@@ -29,7 +31,7 @@ import structlog
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from app.core.clock import Phase, elapsed_since_start_ms, new_deadline, phase_index, to_ms
+from app.core.clock import Phase, elapsed_since_start_ms, from_ms, new_deadline, phase_index, to_ms
 from app.core.hashchain import hn, iso_ms
 from app.modules.bids.interface import BidTimings, add_observer, remove_observer
 from app.modules.bids.service import BidCommand, place_bid
@@ -496,9 +498,13 @@ async def test_a_bid_after_a_pause_longer_than_the_time_left_is_in_time(
     assert await pay.violations() == []
 
 
-async def _forge_accepted_at(pay: PayRig, drop: uuid.UUID, seq: int, at: datetime) -> None:
+async def _forge_accepted_at(
+    pay: PayRig, drop: uuid.UUID, seq: int, at: datetime, *, deadline: datetime | None = None
+) -> None:
     """Bid `seq` (the last) accepted at `at`, its hash and the drop's head recomputed: only the time is
-    wrong."""
+    wrong. B12d (plan D3): `deadline`, the bid's `deadline_after` and the drop's `deadline_at` set to it too,
+    as a forger who knows the rule would (`_deadline_for`): the stored value is then the recomputed one, and
+    only the bound can flag the bid."""
     row = await pay.one(
         "SELECT handle, bid_number, prev_hash FROM bids WHERE drop_id = :d AND seq = :s", d=drop, s=seq
     )
@@ -513,6 +519,21 @@ async def _forge_accepted_at(pay: PayRig, drop: uuid.UUID, seq: int, at: datetim
         s=seq,
     )
     await pay.as_superuser("UPDATE drops SET last_bid_hash = :h WHERE id = :d", h=digest, d=drop)
+    if deadline is not None:
+        await pay.as_superuser(
+            "UPDATE bids SET deadline_after = :dl WHERE drop_id = :d AND seq = :s", dl=deadline, d=drop, s=seq
+        )
+        await pay.as_superuser("UPDATE drops SET deadline_at = :dl WHERE id = :d", dl=deadline, d=drop)
+
+
+async def _deadline_for(pay: PayRig, drop: uuid.UUID, in_force: datetime, at: datetime) -> datetime:
+    """B12d: the `deadline_after` the bid path writes for a bid of `drop` at `at` with `in_force` the deadline
+    then (`new_deadline` on the drop's start, paused total and phases as they stand)."""
+    row = await pay.one("SELECT started_at, paused_total_ms, phases FROM drops WHERE id = :d", d=drop)
+    phases = tuple(Phase(int(p["from_s"]), int(p["reset_s"])) for p in row.phases)
+    total = int(row.paused_total_ms)
+    _, ms = new_deadline(to_ms(row.started_at), total, to_ms(in_force), to_ms(at), phases)
+    return from_ms(ms)
 
 
 @pytest.mark.parametrize(
@@ -522,10 +543,14 @@ async def test_the_resumes_deadline_is_the_one_in_force(
     pay: PayRig, clock: FakeClock, before_ms: int, found: list[str]
 ) -> None:
     """B21d criterion 2: bid 2 forged to the resume's deadline (hashes recomputed) is late; 1 ms before it, in
-    time. The bound is strict, as the bid's own TOO_LATE check."""
+    time. The bound is strict, as the bid's own TOO_LATE check. B12d (plan D3): in time, the forger sets the
+    bid's `deadline_after` and the drop's deadline to what the forged time gives (else the stored value, off
+    the recomputed one, is flagged on its own)."""
     run = await _paused_past_its_time(pay, clock)
     pay.expect_violations = True
-    await _forge_accepted_at(pay, run.drop, 2, run.deadline - timedelta(milliseconds=before_ms))
+    at = run.deadline - timedelta(milliseconds=before_ms)
+    deadline = await _deadline_for(pay, run.drop, run.deadline, at) if before_ms else None
+    await _forge_accepted_at(pay, run.drop, 2, at, deadline=deadline)
     assert await pay.violations() == found
 
 
@@ -533,7 +558,8 @@ async def test_a_resume_before_the_previous_bid_extends_nothing(pay: PayRig, clo
     """B21d criterion 2, the window's lower bound: after bid 2 the deadline in force is bid 2's
     `deadline_after`, whatever the resume before it left. Bid 2's is lowered to R + 2 s (still not below bid
     1's, and not in the hash), so bid 3 at R + 3 s is late; counting the resume before bid 2 would excuse
-    it."""
+    it. B12d (plan D3): the lowered value is flagged on its own (it isn't the recomputed one), and bid 3 is
+    checked against the recomputed bid 2 deadline, which it meets."""
     run = await _paused_past_its_time(pay, clock)
     await clock.freeze(run.resumed_at + timedelta(seconds=3))
     await _bid(clock.engine, run.bidders[0], run.drop, 2)
@@ -544,6 +570,101 @@ async def test_a_resume_before_the_previous_bid_extends_nothing(pay: PayRig, clo
         at=run.resumed_at + timedelta(seconds=2),
         d=run.drop,
     )
+    assert await pay.violations() == ["bid_hash_chain"]
+
+
+# ----------------------------------------- B12d: the first bid from the start, deadline_after recomputed
+async def _engine_started(
+    pay: PayRig, clock: FakeClock, n: int
+) -> tuple[uuid.UUID, list[uuid.UUID], datetime]:
+    """B12d: a drop the engine started (`run_action("start")`, which writes its ENGINE `drop.started` row, the
+    bid chain's seed) at S on the frozen fake clock, `n` funded bidders registered. Its first deadline is
+    S + 5:00 (the first reset)."""
+    users = [(await pay.user(i))[1] for i in range(n)]
+    async with tx(pay.engine) as conn:
+        product = await insert_product(conn)
+        drop, start_at = await insert_drop(
+            conn, product, entry_fee_santim=0, min_registrations=0, start_in=timedelta(minutes=1)
+        )
+        now = await db_now_ms(conn)
+        for user in users:
+            await register(conn, drop, user, 0, now)
+    for user in users:
+        await pay.fund(user, 50_000)
+    started = start_at + SECOND
+    await clock.freeze(started)
+    outcome = await run_action(clock.engine, "start", drop)
+    assert (outcome.result, outcome.detail) == ("DONE", "STARTED")
+    return drop, users, started
+
+
+@pytest.mark.parametrize(
+    ("before_ms", "found"), [(1, []), (0, ["bid_hash_chain"])], ids=["1 ms before it", "at it"]
+)
+async def test_an_engine_started_first_bid_is_checked(
+    pay: PayRig, clock: FakeClock, before_ms: int, found: list[str]
+) -> None:
+    """B12d criterion 1 (B21d concurrency NIT 4): the first bid of a drop the engine started is checked
+    against the start's deadline (the `drop.started` row's `startedAt` + the first reset). Bid 1 at S + 1 s is
+    clean; forged (re-hashed) to S + 5:00 it is late, which main never checked; 1 ms before it, in time (the
+    forger sets its `deadline_after` and the drop's deadline to what that time gives, plan D3)."""
+    drop, (user,), started = await _engine_started(pay, clock, 1)
+    await clock.freeze(started + SECOND)
+    await _bid(clock.engine, user, drop, 1)
+    assert await pay.violations() == []
+    pay.expect_violations = True
+    first_deadline = started + timedelta(minutes=5)
+    at = first_deadline - timedelta(milliseconds=before_ms)
+    deadline = await _deadline_for(pay, drop, first_deadline, at) if before_ms else None
+    await _forge_accepted_at(pay, drop, 1, at, deadline=deadline)
+    assert await pay.violations() == found
+
+
+@pytest.mark.parametrize(
+    ("before_ms", "found"), [(1, []), (0, ["bid_hash_chain"])], ids=["1 ms before it", "at it"]
+)
+async def test_a_first_bid_after_a_long_pause_before_it(
+    pay: PayRig, clock: FakeClock, before_ms: int, found: list[str]
+) -> None:
+    """B12d criterion 1: paused at S + 10 s (4:50 left), resumed at R = S + 20:00 (`lastSeq` 0; deadline
+    R + max(4:50, 5:00)), bid 1 at R + 1 s, long after the start's deadline: in time for the resume's, with
+    the 19:50 paused counted in its phase, and clean. Forged to the resume's deadline, late; 1 ms before it,
+    in time."""
+    drop, (user,), started = await _engine_started(pay, clock, 1)
+    resumed_at = started + timedelta(minutes=20)
+    assert await _pause_and_resume(clock, drop, started + 10 * SECOND, resumed_at) == [0, 0]
+    await clock.freeze(resumed_at + SECOND)
+    await _bid(clock.engine, user, drop, 1)
+    assert await pay.violations() == []
+    pay.expect_violations = True
+    resume_deadline = resumed_at + timedelta(minutes=5)
+    at = resume_deadline - timedelta(milliseconds=before_ms)
+    deadline = await _deadline_for(pay, drop, resume_deadline, at) if before_ms else None
+    await _forge_accepted_at(pay, drop, 1, at, deadline=deadline)
+    assert await pay.violations() == found
+
+
+async def test_a_raised_deadline_after_no_longer_excuses_a_forged_bid(pay: PayRig, clock: FakeClock) -> None:
+    """B12d criterion 3 (B21i concurrency MINOR 1): on a drop the engine started, bid 1 at S + 1 s (its
+    deadline S + 5:01) and bid 2 at S + 2 s. Bid 2 forged (re-hashed) to S + 6:00, a minute after bid 1's
+    deadline; bid 1's `deadline_after` (not in the hash) raised to S + 10:00, and bid 2's and the drop's
+    deadline set to what the forged time gives (S + 11:00: nothing goes down). Main trusted bid 1's stored
+    value, which excused bid 2; recomputed, bid 2 is late (bid 1's raised value is flagged on its own too,
+    plan D3)."""
+    drop, (a, b), started = await _engine_started(pay, clock, 2)
+    await clock.freeze(started + SECOND)
+    await _bid(clock.engine, a, drop, 1)
+    await clock.freeze(started + 2 * SECOND)
+    await _bid(clock.engine, b, drop, 1)
+    assert await pay.violations() == []
+    pay.expect_violations = True
+    forged = started + timedelta(minutes=6)
+    await pay.as_superuser(
+        "UPDATE bids SET deadline_after = :dl WHERE drop_id = :d AND seq = 1",
+        dl=started + timedelta(minutes=10),
+        d=drop,
+    )
+    await _forge_accepted_at(pay, drop, 2, forged, deadline=forged + timedelta(minutes=5))
     assert await pay.violations() == ["bid_hash_chain"]
 
 
