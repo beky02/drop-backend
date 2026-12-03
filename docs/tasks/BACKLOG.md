@@ -500,6 +500,18 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   BLOCKER or MAJOR open. Left: security NITs 4, 7, 9; contract NIT 3 (§4 No task yet)
 ## 2. Waiting on someone outside this repo
 
+- [ ] The owner: the real call-desk number for staging's `SUPPORT_PHONE` and `SUPPORT_CALLS_FROM` (render.yaml's
+  OWNER line; `/config` shows the placeholder `+251900000000`, and the claim screen tells winners "Calls come
+  from +251900000000"), and `SUPPORT_CHAT_URL` if there is a chat — drop-frontend's staging findings, 3 Dec
+  2026 — before anyone outside the team plays on staging
+- [ ] The owner and drop-frontend: one list of photo hosts. Set `PRODUCT_IMAGE_HOSTS` (B29; the admin create
+  refuses other hosts) to the same hosts as drop-frontend's CSP `DROP_IMAGE_ORIGINS`. The owner's staging
+  products use `cms.smcyberzone.com` and `www.samsungplaza.com.np`. With the lists apart, the API accepts a photo the
+  app blocks: an empty box since drop-frontend's 816d15c. Staging leaves `PRODUCT_IMAGE_HOSTS` unset (any host),
+  production requires it — drop-frontend's staging findings, 3 Dec 2026; B29 — before the next staging products
+- [ ] The owner: save `drop-staging-gateway`'s log from Render's dashboard for 2 Dec 2026, 22:45–23:45 EAT (the
+  gateway accepted sockets and sent nothing until a manual restart near 23:20), into a file outside the repo, for
+  B30's diagnosis — drop-frontend's staging findings, 3 Dec 2026 — soon: Render keeps logs for a limited time
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
   (B09f, B09i, B09k, B09m, login with telebirr)
 - [ ] telebirr's answers to Q1–Q4 (`docs/telebirr.md`) and the legal check — B09 — unblock the real adapter

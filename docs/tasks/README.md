@@ -37,9 +37,14 @@ production: B20e (top-ups), P5, KYC.
   a time: each after B25a's 0.13.34.
 - **Not to pick yet:** [B26c](B26c/spec.md), then [B25c](B25c/spec.md) — with V14 (on hold; B25c after B25a);
   [B23f](B23f/spec.md) — after the media answer; [B16f](B16f/spec.md) — when something reads delivery state.
-- **Alongside, own session:** none. B25a holds the contract version; B21j needs a contract bump; the B12b rows
-  touch `api.py`, a perf path; B23f waits on the media answer; B26c waits on V14.
-- **Your asks:** redeploy staging after B29 (the worker only; `PRODUCT_IMAGE_HOSTS` stays unset there) and after
+- **Alongside, own session:** [B30](B30/spec.md) — the gateway on Render: a stuck socket path and dropped
+  sockets (drop-frontend's staging findings, 3 Dec 2026; proposed, waits for the owner's start; a perf path, perf
+  owed). B25a holds the contract version; B21j needs a contract bump; the B12b rows touch `api.py`, a perf path;
+  B23f waits on the media answer; B26c waits on V14.
+- **Your asks:** save `drop-staging-gateway`'s Render log for 2 Dec, 22:45–23:45 EAT, before Render drops it
+  (B30); the real call-desk number for `SUPPORT_PHONE` / `SUPPORT_CALLS_FROM` (staging shows `+251900000000` on
+  the claim screen) and `SUPPORT_CHAT_URL` if there is one; the photo hosts, one list for `PRODUCT_IMAGE_HOSTS`
+  and drop-frontend's `DROP_IMAGE_ORIGINS`; redeploy staging after B29 (the worker only; `PRODUCT_IMAGE_HOSTS` stays unset there) and after
   B25a; until B25a is on staging, test drops with `--start-in 60 --min-registrations 1`; where DROP's media lives
   → B23f; `make sms-test STATUS_AFTER=20 LOCALE=am|om`; one quiet slot: `make gate DIFF=c6e974d..cbdc5a9`,
   then `make perf AB=788b43c` (B22g…B29); B16b's M1; B21j's D1; wrong-try recount; rule 2, PRD; `endedAt`; join
