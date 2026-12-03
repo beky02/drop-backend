@@ -6,8 +6,12 @@ minutes of browsing, about 65 in 8 minutes of a live drop for one player), sent 
 talk to our backend project manager." Its plan gate takes the recommended answers under the owner's standing
 approval (27 Nov 2026), except item 3's privacy point, which goes to security-privacy and, if it weakens a
 protection, to the owner.
-**Depends on:** none. drop-frontend writes one contract request for items 1 and 2 (their side: no bell interval;
-no token on reads that need no per-user field; `isRegistered` taken from `/me/drops`).
+**Depends on:** none. Answers drop-frontend's contract request **024** (`docs/contract-requests/024-bell-on-return-and-
+shared-public-reads.md` in drop-frontend, their `c9df15ca`, proposed 3 Dec 2026): A the bell on return (they use 30 s
+away) and after the user's own actions, never on an interval; B `public, max-age=0, s-maxage=N` + `Vary: Origin` on
+the anonymous 200s of the drop lists, `/drops/{id}`, by-code, `/winners` (with `q`/`cursor`) and a final drop's
+`/result`; C `isRegistered` points token-less clients to `/me/drops`; D the privacy note on the N-second lag. Until
+024 is in the contract, their bell keeps the 60 s poll.
 **Blocks:** drop-frontend's F57 in full (it does its own part either way).
 **Read first:** CLAUDE.md, `contracts/openapi.yaml` (the Cache-Control rule near the top; `GET /me/notifications`'
 "refetch on focus and every 60 s"; `GET /drops`, `/drops/{id}`, `/drops/by-code/{code}`, `/drops/{id}/result`,
