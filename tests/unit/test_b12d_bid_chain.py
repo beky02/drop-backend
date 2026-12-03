@@ -168,6 +168,7 @@ def test_the_paused_total_is_the_last_resume_before_the_bid() -> None:
     assert _paused_total(resumes, T + 50 * S, seq=2) == 5000  # placed before bid 2, but after it by time
     by_time = [r._replace(after_seq=None) for r in resumes]
     assert _paused_total(by_time, T + 60 * S, seq=1) == 9000  # both ends inclusive
+    assert _paused_total(resumes[::-1], T + 90 * S, seq=2) == 9000  # review NIT 1: whatever their order
 
 
 def test_the_paused_total_moves_the_phase() -> None:
@@ -231,14 +232,16 @@ def _start_row(drop: str, started_at: object) -> tuple[Any, ...]:
 )
 def test_the_start_row_is_read(started_at: object, found: datetime | None) -> None:
     """`_starts`: the ENGINE `drop.started` row's `startedAt`; None when it can't be read (its drop is then
-    flagged); no key for a drop without one. Pause and resume rows are skipped; a second start row is
-    ignored."""
-    rows = [
-        _start_row("d1", started_at),
-        _start_row("d1", iso_ms(T + S)),
-        ("d2", "drop.paused", iso_ms(T), None, None, "0", None, None, None),
-    ]
+    flagged); no key for a drop without one. Pause and resume rows are skipped."""
+    rows = [_start_row("d1", started_at), ("d2", "drop.paused", iso_ms(T), None, None, "0", None, None, None)]
     assert _starts(rows) == {"d1": found}
+
+
+def test_a_second_start_row_is_flagged() -> None:
+    """Review NIT 3: a drop starts once (`start_drop` acts only on a SCHEDULED drop, under its lock), so a
+    second start row, the same time or another, makes the start unreadable: flagged, never excused."""
+    assert _starts([_start_row("d1", iso_ms(T)), _start_row("d1", iso_ms(T))]) == {"d1": None}
+    assert _starts([_start_row("d1", iso_ms(T)), _start_row("d1", iso_ms(T + S))]) == {"d1": None}
 
 
 # ------------------------------------------------------------------ `_bid_chain` over its rows
@@ -262,15 +265,32 @@ def _rows(bids: list[ChainBid], *, started_at: datetime | None = T) -> list[tupl
 
 def test_bid_chain_flags_and_tails() -> None:
     """Clean from the start row, with the tail `deadline_not_last_bid` reads; flagged when the start row can't
-    be read; seeded from the first bid without one; a drop with a late bid is flagged and has no tail."""
+    be read; seeded from the first bid without one where stand-ins exist; a drop with a late bid is flagged
+    and has no tail."""
     bids = _two_bids()
     tail = Tail(2, bids[1].accepted_at, bids[1].deadline_after)
-    assert _bid_chain(_rows(bids), {}, {DROP: T}) == ([], {DROP: tail})
-    assert _bid_chain(_rows(bids), {}, {DROP: None}) == ([DROP], {})
-    assert _bid_chain(_rows(bids), {}, {}) == ([], {DROP: tail})  # a stand-in start: seeded from bid 1
-    assert _bid_chain(_rows(bids, started_at=None), {}, {}) == ([DROP], {})
+    for stand_ins in (True, False):
+        assert _bid_chain(_rows(bids), {}, {DROP: T}, stand_ins=stand_ins) == ([], {DROP: tail})
+        assert _bid_chain(_rows(bids), {}, {DROP: None}, stand_ins=stand_ins) == ([DROP], {})
+    assert _bid_chain(_rows(bids), {}, {}, stand_ins=True) == ([], {DROP: tail})  # seeded from bid 1
+    assert _bid_chain(_rows(bids, started_at=None), {}, {}, stand_ins=True) == ([DROP], {})
     late = [bids[0], ChainBid(2, bids[0].deadline_after, bids[0].deadline_after + 300 * S)]
-    assert _bid_chain(_rows(late), {}, {DROP: T}) == ([DROP], {})
+    assert _bid_chain(_rows(late), {}, {DROP: T}, stand_ins=False) == ([DROP], {})
+
+
+def test_without_stand_ins_a_drop_needs_its_start_row() -> None:
+    """Review MINOR 1: outside dev and test (`deployment.env`), every drop with bids went through
+    `start_drop`, so a drop without its start row is flagged, never seeded from bid 1's stored
+    `deadline_after` (which would reopen B21i MINOR 1's forgery for bid 2)."""
+    assert _bid_chain(_rows(_two_bids()), {}, {}, stand_ins=False) == ([DROP], {})
+
+
+@pytest.mark.parametrize("shift", [MS, -MS], ids=["1 ms later", "1 ms earlier"])
+def test_a_start_row_off_the_drops_start_is_flagged(shift: timedelta) -> None:
+    """Review NIT 3: the start row's `startedAt` is `drops.started_at` (`start_drop` writes both from one
+    `now`), the time phases count from on the bid path; a drop where they differ is flagged."""
+    rows = _rows(_two_bids(), started_at=T + shift)
+    assert _bid_chain(rows, {}, {DROP: T}, stand_ins=True) == ([DROP], {})
 
 
 def test_bid_chain_still_checks_the_links() -> None:
@@ -279,6 +299,6 @@ def test_bid_chain_still_checks_the_links() -> None:
     rows = _rows(bids)
     rows[1] = (*rows[1][:7], b"\x00" * 32, *rows[1][8:])
     tail = Tail(2, bids[1].accepted_at, bids[1].deadline_after)
-    assert _bid_chain(rows, {}, {DROP: T}) == ([DROP], {DROP: tail})
+    assert _bid_chain(rows, {}, {DROP: T}, stand_ins=False) == ([DROP], {DROP: tail})
     gap = _rows([bids[0], bids[1]._replace(seq=3)])
-    assert _bid_chain(gap, {}, {DROP: T})[0] == [DROP]
+    assert _bid_chain(gap, {}, {DROP: T}, stand_ins=False)[0] == [DROP]

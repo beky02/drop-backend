@@ -71,8 +71,8 @@ terms and history, never from a bid's stored `deadline_after`:
 
 - `app/modules/invariants/service.py`: `_CLOCK_SQL` (was `_PAUSES_SQL`: + `drop.started`, `pausedTotalMs`,
   `startedAt`), `Resume.paused_total_ms`, `_pair_resumes` (reads `pausedTotalMs`; skips start rows), `_starts`,
-  `_paused_total`, `_phases` (shared with `_genesis`), `_recompute` (the pure walk of one drop), `_bid_chain` (pure),
-  `_deadlines` (tails), `check_all` (one read).
+  `_paused_total`, `_phases` (not shared with `_genesis`, whose verdicts stay as they were: report §5), `_recompute`
+  (the pure walk of one drop), `_bid_chain` (pure), `_deadlines` (tails), `check_all` (one read).
 - `app/modules/invariants/README.md`: `bid_hash_chain`, `deadline_not_last_bid`.
 - Tests: new `tests/unit/test_b12d_bid_chain.py`; changed `tests/property/test_b21d_bid_chain_props.py` (rows with
   `pausedTotalMs`, a start row, the new properties), `tests/unit/test_b21d_bid_chain.py` (8-column rows, 4-field
@@ -142,5 +142,8 @@ spec's paused total names only `lastSeq` placement while criterion 4 wants rows 
   (expected kinds adjusted, with why) or a fixture made consistent.
 - `test_bid_wallet_wait.py`'s `_due_now` (B12c MAJOR 2's fix) moves the last bid's `deadline_after` with `deadline_at`:
   clean only while that bid is a stand-in drop's first (the seed, D1). Its two tests are perf-marked: owed.
-- Rows written before B26 (the hard stop capped a deadline) or during a pre-B21b clock step back may be flagged; staging
-  started 1 Dec 2026, after both.
+- Rows written before B26 (the hard stop capped a deadline) or during a clock step back before B21f may be flagged
+  (concurrency review NIT 2: between B15 and B21f the floor was the last bid only, so a step back after a resume could
+  stamp a bid before it, placed by time without that resume's total; and a pause/resume pair straddling B21f's deploy
+  is unreadable, so its total drops out for the bids after it until the next resume). Dev databases only: staging
+  started 1 Dec 2026, after B21f (29 Nov) and B26; the shared dev database is clean (report §3).
