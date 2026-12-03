@@ -1,13 +1,14 @@
 # B26c plan — admin create without a hard stop and with phase kinds; `maxDurationS` null (folds B25c)
 
-**auto-approved** (`/task B26c auto`, started by /pm, 3 Dec 2026), **except the one owner ask in §5 (D0)**:
-the admin-create request changes are breaking. The other D-answers (§5) are the recommended ones (the project-lead's
-scope brief and this plan), taken under **the owner's standing approval (27 Nov 2026)**. The owner, 3 Dec 2026:
+**auto-approved** (`/task B26c auto`, started by /pm, 3 Dec 2026); **D0 answered by the owner** (3 Dec 2026, via
+/pm, their words: "ship B26c as patch 0.13.36"): the breaking admin-create changes ship as patch 0.13.36, which
+settles §7 conflict 1 (the contracts README's minor-bump rule). The other D-answers (§5) are the recommended ones
+(the project-lead's scope brief and this plan), taken under **the owner's standing approval (27 Nov 2026)**. The owner, 3 Dec 2026:
 drop-frontend's V14 admin console is the next phase, "Start B26c" (the V14 hold is lifted).
 
-Branch `task/B26c` from `main` `0c4ebe3` (contract 0.13.35, migration head 0023). Contract **0.13.36** (patch:
-delivers 0.13.0's approved admin-create items, D0). **No migration** (head stays 0023; B25d takes 0024 on its own
-branch). No golden file (`gen_golden.py` has no phase-guardrail case), no `ErrorCode`, no flag, no WS event.
+Branch `task/B26c` from `main` `0c4ebe3`, rebased onto `5ba5e2f` (B25d merged `7d19822`: migration head 0024,
+contract still 0.13.35). Contract **0.13.36** (patch:
+delivers 0.13.0's approved admin-create items, D0). **No migration** (head stays 0024, B25d's). No golden file (`gen_golden.py` has no phase-guardrail case), no `ErrorCode`, no flag, no WS event.
 
 **Folds B25c** (admin create refuses `minRegistrations`): the same files (`admin/schemas.py`, `admin/router.py`,
 `drops/service.py`, `drops/repo.py`, `tools/staging_drops.py`, `tests/_api.py`, `AdminDropCreate`) and the same
@@ -128,8 +129,9 @@ caps that now bound the clock's inputs).
 - **D0 (owner ask, breaking):** deliver 0.13.0's approved admin-create items now as patch 0.13.36: refuse
   `maxDurationS` and `minRegistrations`; `kind` required on every phase, 1–5 phases; `fromS` ≤ 10800 and
   `resetS` ≤ 3600; `guardrail.reset_below_30s` → `guardrail.reset_too_short`; `DropDetail.maxDurationS` always
-  null; `AdminDropRow.minRegistrations` no longer sent. **Recommended: yes, as a patch** (0.13.0's entry: "Both are
-  request changes in a patch"; no drop-frontend client exists yet).
+  null; `AdminDropRow.minRegistrations` no longer sent. Recommended: yes, as a patch (0.13.0's entry: "Both are
+  request changes in a patch"; no drop-frontend client exists yet). **Answered: yes, patch 0.13.36** (the owner,
+  3 Dec 2026, via /pm: "ship B26c as patch 0.13.36").
 - **D1, publish of a DRAFT stored without kinds:** accept 1–5 phases, named by `phase_kinds` (as they are served
   already; nothing written, no backfill); 6–8 phases → 422 `PHASES_LENGTH`; stored kinds checked again; a partial
   set (SQL only) refused. Only staging and dev can hold such drafts.
@@ -168,7 +170,8 @@ caps that now bound the clock's inputs).
 
 1. `contracts/README.md` (rules line): "breaking change → minor bump while < 1.0", against the marks rule (a task
    removes its marks in a 0.13.x patch) and 0.13.0's owner-approved line "Both are request changes in a patch".
-   The owner's answer to D0 settles it; B25's 0.13.32 is the precedent.
+   **Settled by the owner's answer to D0** (3 Dec 2026: "ship B26c as patch 0.13.36"): a task delivering 0.13.0's
+   approved breaking items removes its marks in a patch; B25's 0.13.32 is the precedent.
 2. B26c's and B25c's spec Status lines still say "on hold, timed with V14": lifted by the owner on 3 Dec 2026
    (B26c's Status fixed here; B25c marked folded at the close).
 
