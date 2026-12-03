@@ -93,3 +93,11 @@ TOO_LATE (the B26a concurrency-clock review).
   waiting `FOR UPDATE` too, so the start and pause could still starve, and a join would decide against a
   deadline a concurrent bid may be moving: a false JOIN_CLOSED near 0:00); every join `FOR UPDATE`, also before
   the start (the pre-start burst serialised, and B09c's 50 ms wait would then hold the drop exclusively).
+
+## Amendment · 3 Dec 2026 (B25a; the owner's O6, ADR-020 §4): no funding gate
+- The engine no longer runs a funding gate: the "gate" action, the gate at `start_at − 30 min` and the missed gate
+  run inside the start are gone. The sweep lists starts, closes and `phase.soon` only, and its horizon has no
+  30 minutes added. A start moves the drop to LIVE whatever its registrations and writes no registration, wallet
+  or ledger row (it no longer refunds anything); only an admin's cancel refunds.
+- `drops.funding_checked_at` is read and written by nothing any more (old POSTPONED rows keep theirs, which My
+  drops and the reports read). The joins-vs-gate wait above (BUSY at T−30) is gone with the gate.

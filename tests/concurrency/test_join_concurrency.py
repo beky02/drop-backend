@@ -353,13 +353,11 @@ async def test_many_users_join_paid_drop(rig: ApiRig, readonly_engine: AsyncEngi
 async def _engine_start(conn: AsyncConnection, drop: uuid.UUID) -> datetime:
     """B07's real start (`lifecycle.start_drop`: under the drop's FOR UPDATE, LIVE + started_at + the first
     deadline + the genesis hash), in the caller's transaction, which may already hold the row. These tests are
-    about the lock, not the schedule: the funding gate is marked as passed and a `start_at` still ahead is
-    brought to now, so the start is due."""
+    about the lock, not the schedule: a `start_at` still ahead is brought to now, so the start is due (no
+    funding gate since B25a)."""
     await conn.execute(
         text(
-            "UPDATE drops SET start_at = least(start_at, date_trunc('milliseconds', clock_timestamp())), "
-            "funding_checked_at = coalesce(funding_checked_at, date_trunc('milliseconds', "
-            "clock_timestamp())) "
+            "UPDATE drops SET start_at = least(start_at, date_trunc('milliseconds', clock_timestamp())) "
             "WHERE id = :d"
         ),
         {"d": drop},
@@ -431,10 +429,10 @@ async def test_join_between_check_and_insert_holds_off_the_start(
     drop = await rig.scheduled_drop(entry_fee_santim=FEE)
     reached, gate = asyncio.Event(), asyncio.Event()
 
-    async def paused(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> None:
-        reached.set()
+    async def paused(conn: AsyncConnection, user_id: uuid.UUID, now: datetime, **kwargs: bool) -> None:
+        reached.set()  # B20c added `safer_play=`: without **kwargs the join raised before it got here
         await gate.wait()
-        await real(conn, user_id, now)
+        await real(conn, user_id, now, **kwargs)
 
     monkeypatch.setattr(reg_service, "assert_can_play", paused)
     join_task = asyncio.create_task(_join(rig, session, drop))

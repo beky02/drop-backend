@@ -177,8 +177,8 @@ async def legacy_gate_postpone(conn: AsyncConnection, drop_id: uuid.UUID, *, eve
     now = await db_now_ms(conn)
     await conn.execute(
         text(
-            "UPDATE drops SET status = 'POSTPONED', funding_checked_at = :now, version = version + 1 "
-            "WHERE id = :d"
+            "UPDATE drops SET status = 'POSTPONED', funding_checked_at = coalesce(funding_checked_at, :now), "
+            "version = version + 1 WHERE id = :d"
         ),
         {"d": drop_id, "now": now},
     )

@@ -189,8 +189,9 @@ async def test_overlapping_cancels_no_deadlock(rig: ApiRig) -> None:
 
 
 async def test_two_engines_starting_one_drop_start_once(rig: ApiRig, clean_db: DbUrls) -> None:
-    """B25a: two acting engines start a due drop that 3 of the 10 asked joined: one starts it, the other finds
-    it LIVE; nothing is refunded and every entry fee stays paid (O6)."""
+    """B25a: two engines' start actions, sent at once on their own pools, for a due drop that 3 of the 10
+    asked joined: one starts it, the other finds it LIVE (whether or not they overlapped: `mark_live` is
+    guarded by the status under the row lock); nothing is refunded and every entry fee stays paid (O6)."""
     bidders = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 3, balance_santim=FUNDS)
     users = [b.user_id for b in bidders]
     other = create_engine(clean_db.app, pool_size=4, max_overflow=0)  # the second engine's own pool

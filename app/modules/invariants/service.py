@@ -257,6 +257,18 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         SELECT d.id::text FROM drops d WHERE d.postponed_from_start_at IS NOT NULL AND d.status = 'POSTPONED'
         """,
     ),
+    # B25a (ledger-money review MINOR 1): only the old funding gate made a drop POSTPONED, and it always wrote
+    # its ENGINE `drop.postponed` audit row (append-only, hash-chained). A POSTPONED drop without one was set
+    # by something else, and its entry refunds (which `refund_without_cancel` and `postpone_refund_missing`
+    # accept for a POSTPONED drop) would break O6 unseen: only a cancel refunds
+    "postponed_without_gate": (
+        "error",
+        """
+        SELECT d.id::text FROM drops d WHERE d.status = 'POSTPONED'
+          AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.entity = 'drop' AND a.entity_id = d.id
+                          AND a.action = 'drop.postponed' AND a.actor_type = 'ENGINE')
+        """,
+    ),
     # B07: refunds of a spend only for a drop that was cancelled (bid and entry fees) or postponed by the old
     # funding gate (entry fees; none since B25a, the old rows stay valid); a dispute is a DISPUTE_REFUND (B11)
     "refund_without_cancel": (

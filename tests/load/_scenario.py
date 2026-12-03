@@ -339,8 +339,8 @@ class Run:
         self.offsets.append(db_offset_ms(samples))
 
     async def start_drops(self) -> None:
-        """The engine starts them, as in production: their start moves to now, and within a tick it runs the
-        funding gate, sets LIVE, the first deadline and the genesis hash, and publishes `drop.started`."""
+        """The engine starts them, as in production: their start moves to now, and within a tick it sets LIVE,
+        the first deadline and the genesis hash, and publishes `drop.started` (no funding gate since B25a)."""
         async with tx(self.rig.app) as conn:
             await conn.execute(
                 text(

@@ -30,6 +30,9 @@ The owner's O6 (25 Nov 2026; approved for the money path 1 Dec 2026, B25 plan §
 drop is **cancelled** (with every bid fee paid from the balance, as before). The engine's T−30 funding gate, which
 postponed a drop with too few registrations and refunded every entry fee, is gone: a drop starts at its time
 whatever its registrations and keeps its entry fees. A **NO_WINNER** drop (it ended with no bid) refunds nothing,
-and an admin's **postpone** (B25) refunds nothing: the entry carries over to the new start. Drops the old gate
+and an admin's **postpone** (B25) refunds nothing: the entry carries over to the new start. A start the engine
+missed (an outage) still happens, late (B07 plan D17), with no cap on how late: where the gate used to stop and
+refund an under-joined drop, it now starts, and with no bid it ends NO_WINNER with the entries kept (an admin can
+cancel it, which refunds everything). Drops the old gate
 postponed keep their refunds (history; the ledger is append-only). A database trigger that books an
 `ENTRY_FEE_REFUND` only for a CANCELLED drop is proposed as B25d.

@@ -83,9 +83,9 @@ drop of the user can go LIVE under a rename and no join slips past it:
    unlocked (`rename_state`, the DB clock, `handle_holder`), your own handle, the 30 days and another account's
    handle refuse (409): a rename sure to fail never takes a drop lock, so a loop of them can't starve a go-LIVE
    (security review M1);
-2. the others (SCHEDULED, POSTPONED) `FOR SHARE` in id order (`drops.interface.lock_for_registration`, the join's
-   lock; drop first, rule 3), each status re-checked (409 if it went LIVE): a pause, cancel or funding gate of
-   them waits for the rename;
+2. the others (SCHEDULED, the old POSTPONED) `FOR SHARE` in id order (`drops.interface.lock_for_registration`,
+   the join's lock; drop first, rule 3), each status re-checked (409 if it went LIVE): a start, cancel or postpone
+   of them waits for the rename;
 3. `lock_for_rename`: the user's row **`FOR UPDATE`** (the key update's lock, taken before the clock read);
 4. `now` (the DB clock); a held drop starting within a minute (`START_MARGIN_MS`, or due and not started) →
    409 `HANDLE_LOCKED_LIVE` (concurrency review MINOR 1: a bid reads its identity before its drop lock, so a

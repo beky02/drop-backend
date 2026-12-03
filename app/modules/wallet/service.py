@@ -554,14 +554,15 @@ async def refund_spend(
     reverses: uuid.UUID,
     charged_at: datetime,
 ) -> LedgerEntry:
-    """Give back a bid or entry fee (B07: cancel, postpone): the refund credit naming its debit
+    """Give back a bid or entry fee (B07: a cancel; the funding gate's postpone did too until B25a removed
+    it): the refund credit naming its debit
     (`reverses=`, same user, exact amount: checked here and by the 0002 trigger) **and** the spend-limit room
     that debit used (plan D4: `limits.give_back_counters` on the day and month of `charged_at`, the `now` the
     charge used). A replay (this debit was already refunded under this key) books nothing and gives nothing
     back twice. Refunds may pass the ETB 1,000 cap (plan K1) and are never flag-gated (ADR-009).
 
-    No savepoint: call it in a transaction that rolls back on any error raised here (the lifecycle's cancel
-    and postpone are all or nothing)."""
+    No savepoint: call it in a transaction that rolls back on any error raised here (the lifecycle's cancel is
+    all or nothing)."""
     if LedgerType(type_) not in SPEND_REFUNDS:
         raise ValueError(f"{type_} is not the refund of a spend")
     entry = await credit(conn, user_id, amount, type_, ref_type, ref_id, idem_key, reverses=reverses)

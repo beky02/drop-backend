@@ -1473,8 +1473,9 @@ paths:
             Nothing was changed or stored: retry after `Retry-After` with the same Idempotency-Key. The
             causes include a busy drop (other bids, the engine,
             an admin command) and the bidder's own wallet held by something else: one of their top-ups being
-            settled or credited, their bid or join in another drop, the refunds of a cancelled or postponed drop
-            (which hold each refunded participant's wallet until all of them commit), or telebirr's report of a
+            settled or credited, their bid or join in another drop, the refunds of a cancelled drop (which hold each
+            refunded participant's wallet until all of them commit; the old funding gate's postpone did too, none
+            since 0.13.34), or telebirr's report of a
             refund being recorded. A bid never waits for that wallet while it holds the drop: it lets the drop go
             and tries twice more within about 70 ms, so the drop's other bids never wait for it. Each try is
             decided when it runs, so one that runs after the deadline is 409 TOO_LATE. Each try counts against the
@@ -2448,9 +2449,9 @@ paths:
         at once (the 201 carries it; never changed). The product (`productId`) comes from DROP's catalogue
         (`POST /admin/products`, B29), with its `category` and image sizes. `GET /config` `defaultDrop` holds
         the default terms to start from. Resets go down to 10 s (B26a). **V2:** phases carry a `kind` and there is
-        no maximum length (B26c: `maxDurationS` is refused; the clock ignores it since B26a); there is no funding
-        gate since 0.13.34 (B25a: `minRegistrations` is stored and decides nothing) and admin create refuses
-        `minRegistrations` (B25c, with V14). Until then both stay required, as `AdminDropCreate` says.
+        no maximum length (B26c: `maxDurationS` is refused; the clock ignores it since B26a). There is no funding
+        gate since 0.13.34 (B25a): `minRegistrations` is stored and decides nothing; B25c (with V14) refuses it.
+        Until B26c and B25c, `maxDurationS` and `minRegistrations` stay required, as `AdminDropCreate` says.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -2995,7 +2996,8 @@ paths:
       summary: The month's drops, one CSV row each
       description: >-
         Roles ADMIN, OPS, FINANCE, COMPLIANCE. `text/csv; charset=utf-8`, RFC 4180, CRLF. One row per drop that
-        ended in that Africa/Addis_Ababa month (closed, cancelled or postponed), ordered by `endedAt` then `dropId`.
+        ended in that Africa/Addis_Ababa month (closed, cancelled, or postponed by the old funding gate: none since
+        0.13.34), ordered by `endedAt` then `dropId`.
         The columns are the fields of `AdminDropReport`, in its `required` order, named as there; null is an empty
         cell and `fundingRatio` a decimal with 4 places. Each row's money covers the drop's own ledger entries
         whatever their dates, so the month's ledger totals (`/admin/reports/compliance`) differ from the sum of these
@@ -3035,7 +3037,8 @@ paths:
           (`true` once the month is over by the server's clock plus 5 minutes, no drop is still due to end in it
           and no transaction from before its end is open; until then the numbers may still change).
         - `drops`: `started`; `ended.<STATUS>` for AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED (by
-          when they ended: closed, cancelled or postponed, counted under their status now).
+          when they ended: closed, cancelled or, for old drops only, postponed by the funding gate, counted under
+          their status now).
         - `people`: `new_users`, `joined_users` (distinct users who joined a drop), `bidders` (distinct users with an
           accepted bid), `spenders` (distinct users whose net fees in the period are above 0) and
           `spenders_net_santim` (Σ of those spenders' net fees).
@@ -3529,8 +3532,8 @@ components:
             SMS notices: the drop-start reminder (one per start, 15 minutes before a drop you joined; a postponed drop
             gets another for its new start), and the result and
             cancel notices that aren't about money or a win (a drop you lost; a drop that ended without a winner; a
-            drop postponed or cancelled with nothing to refund), and an admin's postpone of a drop you joined (its new
-            date; the entry carries over, B25). Money and win notices go by SMS whatever it says;
+            drop cancelled with nothing to refund, or an old one the funding gate postponed, none since 0.13.34), and an
+            admin's postpone of a drop you joined (its new date; the entry carries over, B25). Money and win notices go by SMS whatever it says;
             new-drop alerts follow `newDropAlerts`. Set by sign-up's switch; since 0.13.29 on by default for an
             account made any other way (the telebirr login). An account made before 0.13.29 keeps its value.
         newDropAlerts: { type: boolean }
@@ -3631,7 +3634,8 @@ components:
               type: integer
               minimum: 0
               description: >-
-                Drops you joined: each registration, a refunded one included (the drop was cancelled or postponed).
+                Drops you joined: each registration, a refunded one included (the drop was cancelled, or postponed by
+                the old funding gate: none since 0.13.34).
                 Leaving a drop before it starts removes it.
             wins:
               type: integer
@@ -4406,7 +4410,7 @@ components:
           description: >-
             Entry fees + bid fees paid from the balance, of ACTIVE registrations (free-token bids move no money and
             aren't counted). Gross of dispute refunds (no route books one yet; `AdminDropReport` is net);
-            refunded (postponed/cancelled) registrations are not counted.
+            refunded registrations (cancelled, or an old drop the funding gate postponed) are not counted.
         productCostSantim: { type: integer }
         fundingRatio:
           type: number
@@ -4440,7 +4444,7 @@ components:
         endedAt:
           type: [string, "null"]
           format: date-time
-          description: When it closed (`closedAt`), was cancelled or was postponed; null while it runs
+          description: When it closed (`closedAt`), was cancelled or (an old drop) was postponed by the funding gate; null while it runs
         registrations: { type: integer, minimum: 0, description: "Every registration, refunded ones included" }
         activeRegistrations: { type: integer, minimum: 0 }
         refundedRegistrations: { type: integer, minimum: 0 }

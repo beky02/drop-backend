@@ -389,9 +389,20 @@ any other host is refused with `422 product.image_host`. Production requires the
    - **B29** (admin products, contract 0.13.33): no migration. Deploy the worker (its admin API serves the
      route); the API and the gateway don't change. Since 3 Dec 2026 render.yaml sets `PRODUCT_IMAGE_HOSTS`
      (`cms.smcyberzone.com,www.samsungplaza.com.np`, the same hosts as drop-frontend's CSP).
-   - **B25a** (no funding gate, contract 0.13.34): no migration. Deploy between drops, with no drop starting
-     within 30 minutes (an old engine still gates a drop until the new worker runs), the worker first, then the
-     gateway and the API. Drops already POSTPONED stay POSTPONED.
+   - **B25a** (no funding gate, contract 0.13.34): no migration. The engine runs in the worker (with arq and the
+     admin API), so the worker goes first: deploy it between drops, with no drop starting within 30 minutes (an
+     old engine still gates a drop at T−30 until the new worker leads). **Create, publish or postpone nothing**
+     until the new worker's log shows `engine_leader_acquired`: while the old instance still leads, a drop
+     published 15–30 minutes ahead, or just postponed, would be gated at once and its entries refunded. Then
+     the gateway and the API, in any order (neither changes behaviour). Drops already POSTPONED stay POSTPONED.
+     **Rolling the worker back past B25a turns the gate back on** for every SCHEDULED drop made or postponed
+     since (nothing writes `funding_checked_at` any more). Prefer a fix forward; if you must roll back, first
+     mark them as passed, as the database's owner (psql as in "Back up first" above), then roll back:
+     ```sql
+     UPDATE drops SET funding_checked_at = date_trunc('milliseconds', clock_timestamp())
+     WHERE status = 'SCHEDULED' AND funding_checked_at IS NULL;
+     ```
+     B25a's code reads that column only for POSTPONED drops (My drops, the reports), so it changes nothing else.
    - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database. Older code runs on a newer schema: the API and the gateway start when the database is
