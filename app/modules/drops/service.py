@@ -7,10 +7,13 @@ All functions run inside the caller's transaction and never commit.
   pages of `PAGE_SIZE`, ordered by `start_at` (ascending for live/upcoming, descending for results), ties by
   id. The cursor is opaque base64url JSON.
 - **Create** (`create_draft`): ladder guardrails (`core.fees.validate_ladder_santim` → 422 `LADDER_INVALID`
-  with `reason`), then phases (`core.schedule.validate_phases`), the product (exists, has an image) and the
-  schedule on the DB clock (→ 422 `VALIDATION` with `errors[].loc`). Times are floored to the millisecond.
+  with `reason`), then phases (`core.schedule.validate_phases`), their kinds (`validate_phase_kinds`; B26c),
+  the product (exists, has an image) and the schedule on the DB clock (→ 422 `VALIDATION` with
+  `errors[].loc`). Times are floored to the millisecond. The kinds are stored with the phases; B26c: no
+  `max_duration_s` (the column's unused default) and `min_registrations` 0 (decides nothing since B25a).
 - **Publish**: `FOR UPDATE` on the drop, then DRAFT → SCHEDULED only while `start_at` is at least 15 minutes
-  away (B25a) and the product has an image (else 409 `INVALID_STATE`); the guardrails run again. Enqueues
+  away (B25a) and the product has an image (else 409 `INVALID_STATE`); the guardrails run again, the stored
+  kinds included (`validate_stored_kinds`: a DRAFT made before B26c has none and is named by count). Enqueues
   `drop.published` on the `drops` topic (workers only, B10 new-drop alerts).
 - **Join lock**: `lock_for_registration` = `FOR SHARE` (TDD §5.5).
 """
@@ -39,9 +42,11 @@ from app.core.schedule import (
     PhaseKind,
     join_open,
     phase_kinds,
+    validate_phase_kinds,
     validate_phases,
     validate_postpone,
     validate_schedule,
+    validate_stored_kinds,
 )
 from app.modules.drops import repo
 from app.shared.errors import ErrorCode, ProblemError
@@ -92,8 +97,8 @@ class DropView:
     phases: tuple[Phase, ...]
     # B26b: one kind per phase (`core.schedule.phase_kinds`), None past five phases; never hashed
     phase_kinds: tuple[PhaseKind, ...] | None
-    max_duration_s: int
-    min_registrations: int
+    # B26c: each phase's `kind` as stored (None where it has none: a drop made before B26c), for publish
+    stored_kinds: tuple[object, ...]
     entry_fee_santim: Santim
     started_at: datetime | None
     deadline_at: datetime | None
@@ -164,8 +169,7 @@ class DraftSpec:
     ladder_santim: tuple[int, ...]
     entry_fee_santim: int
     phases: tuple[Phase, ...]
-    max_duration_s: int
-    min_registrations: int
+    kinds: tuple[PhaseKind, ...]  # B26c: one per phase, checked by `core.schedule.validate_phase_kinds`
 
 
 def _json(value: object) -> Any:
@@ -200,8 +204,7 @@ def _view(row: Any) -> DropView:
         ladder=tuple(Santim(int(f)) for f in row.fee_ladder_santim),
         phases=_phases(phases),
         phase_kinds=_kinds(phases),
-        max_duration_s=int(row.max_duration_s),
-        min_registrations=int(row.min_registrations),
+        stored_kinds=tuple(p.get("kind") for p in phases),
         entry_fee_santim=Santim(int(row.entry_fee_santim)),
         started_at=row.started_at,
         deadline_at=row.deadline_at,
@@ -393,34 +396,47 @@ def _check_ladder(ladder: Sequence[int], entry: int) -> None:
 
 
 _PHASE_FIELD: Final = {
-    "RESET_BELOW_30S": "resetS",
+    "RESET_TOO_SHORT": "resetS",
+    "RESET_TOO_LONG": "resetS",
     "RESET_INCREASES": "resetS",
     "PHASES_NOT_INCREASING": "fromS",
     "FIRST_PHASE_NOT_AT_0": "fromS",
-    "PHASE_AFTER_SAFETY_STOP": "fromS",
+    "PHASE_TOO_LATE": "fromS",
 }
-_PHASE_MSG: Final = {
-    "MAX_DURATION_OUT_OF_RANGE": "the safety stop must be between the first reset and 10800 s",
-    "PHASES_LENGTH": "give 1 to 8 phases",
+_PHASE_MSG: Final = {  # the numbers are `core.schedule`'s MAX_PHASES, MIN_RESET_S, MAX_RESET_S, MAX_FROM_S
+    "PHASES_LENGTH": "give 1 to 5 phases",
     "FIRST_PHASE_NOT_AT_0": "the first phase must start at 0 s",
-    "RESET_BELOW_30S": "a reset must be at least 10 s",  # MIN_RESET_S (B26a); the code renamed in B26c
+    "RESET_TOO_SHORT": "a reset must be at least 10 s",
+    "RESET_TOO_LONG": "a reset can be at most 3600 s (an hour)",
     "PHASES_NOT_INCREASING": "phase start times must increase",
     "RESET_INCREASES": "a later phase can't have a longer reset",
-    "PHASE_AFTER_SAFETY_STOP": "a phase must start before the safety stop",
+    "PHASE_TOO_LATE": "a phase must start within 10800 s (three hours)",
+}
+_KIND_MSG: Final = {
+    "KINDS_LENGTH": "give one kind per phase, 1 to 5",  # PHASES_LENGTH answers first
+    "KIND_UNKNOWN": "each phase needs a kind: WARMUP, HEATING, HOT, FINAL or LAST",
+    "KINDS_NOT_IN_ORDER": "kinds go WARMUP, HEATING, HOT, FINAL, LAST, each at most once",
+    "LAST_KIND_NOT_FINAL": "the last phase must be FINAL or LAST",
 }
 
 
-def _check_phases(phases: Sequence[Phase], max_duration_s: int, where: str) -> None:
-    code, index = validate_phases(phases, max_duration_s)
+def _check_phases(phases: Sequence[Phase], where: str) -> None:
+    code, index = validate_phases(phases)
     if code == "OK":
         return
-    if code == "MAX_DURATION_OUT_OF_RANGE":
-        loc: list[str | int] = [where, "maxDurationS"]
-    elif index is None:
-        loc = [where, "phases"]
-    else:
-        loc = [where, "phases", index, _PHASE_FIELD[code]]
+    loc: list[str | int] = [where, "phases"]
+    if index is not None:
+        loc += [index, _PHASE_FIELD[code]]
     raise _validation("the phases break a guardrail", (loc, _PHASE_MSG[code], code))
+
+
+def _raise_kinds(code: str, index: int | None, where: str) -> None:
+    if code == "OK":
+        return
+    loc: list[str | int] = [where, "phases"]
+    if index is not None:
+        loc += [index, "kind"]
+    raise _validation("the phase kinds break a guardrail", (loc, _KIND_MSG[code], code))
 
 
 def _check_schedule(opens: datetime, start: datetime, now: datetime, where: str) -> None:
@@ -454,7 +470,10 @@ async def _check_product(conn: AsyncConnection, product_id: uuid.UUID) -> None:
 async def create_draft(conn: AsyncConnection, spec: DraftSpec, now: datetime) -> DropView:
     """Validate and insert a DRAFT drop. `now` is the DB clock (`db_now_ms`)."""
     _check_ladder(spec.ladder_santim, spec.entry_fee_santim)
-    _check_phases(spec.phases, spec.max_duration_s, "body")
+    _check_phases(spec.phases, "body")
+    _raise_kinds(*validate_phase_kinds(spec.kinds), "body")
+    if len(spec.kinds) != len(spec.phases):  # one kind per phase (B26c concurrency-clock NIT 1)
+        _raise_kinds("KINDS_LENGTH", None, "body")
     await _check_product(conn, spec.product_id)
     opens, start = from_ms(to_ms(spec.registration_opens_at)), from_ms(to_ms(spec.start_at))
     _check_schedule(opens, start, now, "body")
@@ -466,9 +485,7 @@ async def create_draft(conn: AsyncConnection, spec: DraftSpec, now: datetime) ->
         registration_opens_at=opens,
         start_at=start,
         ladder=list(spec.ladder_santim),
-        phases=[(p.from_s, p.reset_s) for p in spec.phases],
-        max_duration_s=spec.max_duration_s,
-        min_registrations=spec.min_registrations,
+        phases=[(p.from_s, p.reset_s, k) for p, k in zip(spec.phases, spec.kinds, strict=True)],
         entry_fee_santim=spec.entry_fee_santim,
     )
     row = await repo.get_any(conn, drop_id)
@@ -499,7 +516,8 @@ async def publish(conn: AsyncConnection, drop: DropView, now: datetime) -> DropV
     if not drop.product.images:
         raise _invalid_state("the product has no image")
     _check_ladder(drop.ladder, drop.entry_fee_santim)
-    _check_phases(drop.phases, drop.max_duration_s, "drop")
+    _check_phases(drop.phases, "drop")  # B26c: an old DRAFT of 6–8 phases or a reset over 1 h: 422
+    _raise_kinds(*validate_stored_kinds(drop.stored_kinds), "drop")  # none stored: named by count (D1)
     _check_schedule(drop.registration_opens_at, drop.start_at, now, "drop")
     await repo.mark_scheduled(conn, drop.id)
     await enqueue(
@@ -570,7 +588,7 @@ def _phases(raw: object) -> tuple[Phase, ...]:
 
 
 def _kinds(raw: object) -> tuple[PhaseKind, ...] | None:
-    """B26b: the kinds the phases are served with: each item's stored `kind` (seed now, admin create from
+    """B26b: the kinds the phases are served with: each item's stored `kind` (seed, and admin create since
     B26c), else `core.schedule`'s rule. Only the views read it: `hash_0` and the clock take `_phases`."""
     return phase_kinds([p.get("kind") for p in _json(raw)])
 

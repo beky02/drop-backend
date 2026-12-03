@@ -315,8 +315,13 @@ async def test_admin_create_body_matches_contract(api: ApiRig, contract: dict[st
             "ladderSantim": [100] * 11,
         },  # allowed by the schema, refused by a guardrail (not VALIDATION)
         {**base, "entryFeeSantim": 6000},  # same
-        {k: v for k, v in base.items() if k != "minRegistrations"},
+        {**base, "minRegistrations": 2},  # B26c (B25c folded, 0.13.36): refused
         {**base, "minRegistrations": 0},
+        {**base, "maxDurationS": 10_800},  # B26c: refused
+        {**base, "phases": [{"fromS": 0, "resetS": 300}]},  # B26c: a phase needs its kind
+        {**base, "phases": [{"fromS": 0, "resetS": 300, "kind": "BOOST"}]},
+        {**base, "phases": [{"fromS": 0, "resetS": 300, "kind": None}]},
+        {**base, "phases": [{"fromS": 0, "resetS": 300, "kind": "FINAL"}]},  # allowed (one FINAL phase)
         {**base, "entryFeeSantim": 10.5},
         {**base, "entryFeeSantim": "1000"},
         {**base, "ladderSantim": [200, "300"]},

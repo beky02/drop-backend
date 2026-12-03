@@ -346,9 +346,7 @@ def test_a_staging_product_makes_a_valid_drop(render_like: dict[str, str], migra
         try:
             async with engine.begin() as sa:
                 now = await db_now_ms(sa)  # the database's clock, as the API's create uses
-                spec = AdminDropCreateIn.model_validate(
-                    drop_body(row["id"], start_in_min=40, min_registrations=2, now=now)
-                ).spec()
+                spec = AdminDropCreateIn.model_validate(drop_body(row["id"], start_in_min=40, now=now)).spec()
                 return await drops.create_draft(sa, spec, now)
         finally:
             await engine.dispose()

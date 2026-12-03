@@ -1,16 +1,21 @@
-"""`app.core.schedule`: phase, `maxDurationS` and schedule guardrails for admin drop creation (B05 D4, D6)."""
+"""`app.core.schedule`: phase, kind and schedule guardrails for admin drop creation (B05 D4, D6; B26c)."""
 
 from __future__ import annotations
 
+from typing import get_args
+
 import pytest
 
+import app.core.schedule as schedule_module
 from app.core.clock import DEFAULT_PHASES, Phase
 from app.core.schedule import (
-    MAX_DURATION_S,
+    MAX_FROM_S,
     MAX_PHASES,
+    MAX_RESET_S,
     MIN_RESET_S,
     MIN_START_LEAD_MS,
     PHASE_KINDS,
+    PhaseCheck,
     PhaseKind,
     default_kinds,
     join_exclusive,
@@ -21,6 +26,7 @@ from app.core.schedule import (
     validate_phases,
     validate_postpone,
     validate_schedule,
+    validate_stored_kinds,
 )
 
 
@@ -30,70 +36,89 @@ def P(*pairs: tuple[int, int]) -> tuple[Phase, ...]:  # noqa: N802 - reads like 
 
 def test_constants_follow_the_prd() -> None:
     assert MIN_RESET_S == 10  # B26a (ADR-020, PRD §4.3): Last call's 0:10 is the minimum reset
-    assert MAX_DURATION_S == 10_800  # admin create's `maxDurationS` bound until B26c (no longer a stop)
-    assert MAX_PHASES == 8
+    assert MAX_RESET_S == 3_600  # B26c plan D2: an hour, 12× the default Warm-up 5:00
+    assert MAX_FROM_S == 10_800  # B26c plan D2: three hours, the old safety stop's bound on a phase start
+    assert MAX_PHASES == len(PHASE_KINDS) == 5  # B26c: one kind per phase (8 before)
     assert MIN_START_LEAD_MS == 15 * 60_000  # B25a D2: players' notice (REMINDER_15M), no funding gate
 
 
+def test_no_safety_stop_rules() -> None:
+    """B26c (ADR-020): the safety stop's bound and rules went with admin create's `maxDurationS`; the caps
+    replace the bound it gave, and the minimum's code names no number."""
+    assert not hasattr(schedule_module, "MAX_DURATION_S")
+    assert set(get_args(PhaseCheck)) == {
+        "OK",
+        "PHASES_LENGTH",
+        "FIRST_PHASE_NOT_AT_0",
+        "RESET_TOO_SHORT",
+        "RESET_TOO_LONG",
+        "PHASES_NOT_INCREASING",
+        "RESET_INCREASES",
+        "PHASE_TOO_LATE",
+    }
+
+
 def test_default_phases_are_valid() -> None:
-    assert validate_phases(DEFAULT_PHASES, MAX_DURATION_S) == ("OK", None)  # five, Last call 0:10 last
-    assert validate_phases(DEFAULT_PHASES, None) == ("OK", None)
+    assert validate_phases(DEFAULT_PHASES) == ("OK", None)  # five, Last call 0:10 last
+    assert validate_phase_kinds(PHASE_KINDS) == ("OK", None)
 
 
 @pytest.mark.parametrize(
-    ("phases", "max_duration_s", "expected"),
+    ("phases", "expected"),
     [
-        (P((0, 300)), 10_800, ("OK", None)),
-        (P((0, 30)), 30, ("OK", None)),
-        (P((0, 10)), 10, ("OK", None)),  # the smallest drop: one 10 s phase (B26a), a 10 s maxDurationS
-        (P((0, 300), (3600, 10)), 10_800, ("OK", None)),  # a 10 s Last call
-        (P((0, 300), (1200, 300)), 10_800, ("OK", None)),  # equal resets are not "increasing"
-        (P(*((i * 60, 300 - i * 10) for i in range(8))), 10_800, ("OK", None)),  # 8 phases
-        ((), 10_800, ("PHASES_LENGTH", None)),
-        (P(*((i * 60, 300) for i in range(9))), 10_800, ("PHASES_LENGTH", None)),
-        (P((10, 300)), 10_800, ("FIRST_PHASE_NOT_AT_0", 0)),
-        (P((0, 9)), 10_800, ("RESET_BELOW_30S", 0)),  # below MIN_RESET_S (10 s since B26a; old name)
-        (P((0, 300), (1200, 9)), 10_800, ("RESET_BELOW_30S", 1)),
-        (P((0, 300), (0, 180)), 10_800, ("PHASES_NOT_INCREASING", 1)),
-        (P((0, 300), (1200, 180), (600, 60)), 10_800, ("PHASES_NOT_INCREASING", 2)),
-        (P((0, 180), (1200, 300)), 10_800, ("RESET_INCREASES", 1)),
-        (P((0, 300), (10_800, 30)), 10_800, ("PHASE_AFTER_SAFETY_STOP", 1)),
-        (P((0, 300), (3600, 30)), 3600, ("PHASE_AFTER_SAFETY_STOP", 1)),
-        (P((0, 300)), 0, ("MAX_DURATION_OUT_OF_RANGE", None)),
-        (P((0, 300)), 10_801, ("MAX_DURATION_OUT_OF_RANGE", None)),
-        # the first reset must fit in the safety stop
-        (P((0, 300)), 299, ("MAX_DURATION_OUT_OF_RANGE", None)),
+        (P((0, 300)), ("OK", None)),
+        (P((0, 10)), ("OK", None)),  # the smallest drop: one 10 s phase (B26a)
+        (P((0, 300), (3600, 10)), ("OK", None)),  # a 10 s Last call
+        (P((0, 300), (1200, 300)), ("OK", None)),  # equal resets are not "increasing"
+        (P(*((i * 60, 300 - i * 10) for i in range(5))), ("OK", None)),  # five phases
+        (P((0, 3600)), ("OK", None)),  # the longest reset (B26c)
+        (P((0, 300), (10_800, 30)), ("OK", None)),  # the latest start (B26c; the safety stop refused it)
+        ((), ("PHASES_LENGTH", None)),
+        (P(*((i * 60, 300 - i * 10) for i in range(6))), ("PHASES_LENGTH", None)),  # six (B26c: 8 before)
+        (P((10, 300)), ("FIRST_PHASE_NOT_AT_0", 0)),
+        (P((0, 9)), ("RESET_TOO_SHORT", 0)),  # below MIN_RESET_S (RESET_BELOW_30S before B26c)
+        (P((0, 300), (1200, 9)), ("RESET_TOO_SHORT", 1)),
+        (P((0, 3601)), ("RESET_TOO_LONG", 0)),
+        (P((0, 20_000)), ("RESET_TOO_LONG", 0)),  # B18 took it without a safety stop; B26c caps it
+        (P((0, 300), (0, 180)), ("PHASES_NOT_INCREASING", 1)),
+        (P((0, 300), (1200, 180), (600, 60)), ("PHASES_NOT_INCREASING", 2)),
+        (P((0, 180), (1200, 300)), ("RESET_INCREASES", 1)),
+        (P((0, 300), (10_801, 30)), ("PHASE_TOO_LATE", 1)),
+        (P((0, 300), (3600, 60), (20_000, 30)), ("PHASE_TOO_LATE", 2)),
     ],
 )
-def test_validate_phases(
-    phases: tuple[Phase, ...], max_duration_s: int, expected: tuple[str, int | None]
-) -> None:
-    assert validate_phases(phases, max_duration_s) == expected
+def test_validate_phases(phases: tuple[Phase, ...], expected: tuple[str, int | None]) -> None:
+    assert validate_phases(phases) == expected
+
+
+def test_caps_are_inclusive() -> None:
+    assert validate_phases(P((0, MAX_RESET_S), (MAX_FROM_S, MIN_RESET_S))) == ("OK", None)
+    assert validate_phases(P((0, MAX_RESET_S + 1), (MAX_FROM_S, MIN_RESET_S))) == ("RESET_TOO_LONG", 0)
+    assert validate_phases(P((0, MAX_RESET_S), (MAX_FROM_S + 1, MIN_RESET_S))) == ("PHASE_TOO_LATE", 1)
+    assert validate_phases(P((0, MAX_RESET_S), (MAX_FROM_S, MIN_RESET_S - 1))) == ("RESET_TOO_SHORT", 1)
 
 
 def test_checks_run_in_a_fixed_order() -> None:
     """The first broken rule wins, so the admin console always sees the same error for the same form."""
-    # duration first, then length, then the first phase, then phase by phase
-    assert validate_phases((), 0) == ("MAX_DURATION_OUT_OF_RANGE", None)
-    assert validate_phases(P((5, 10)), 10_800) == ("FIRST_PHASE_NOT_AT_0", 0)
-    # inside one phase: reset minimum, then ordering, then step-down, then the safety stop
-    assert validate_phases(P((0, 300), (0, 9)), 10_800) == ("RESET_BELOW_30S", 1)
-    assert validate_phases(P((0, 300), (0, 400)), 10_800) == ("PHASES_NOT_INCREASING", 1)
-    assert validate_phases(P((0, 300), (20_000, 400)), 10_800) == ("RESET_INCREASES", 1)
+    # length first, then the first phase, then phase by phase
+    assert validate_phases(P(*((i, 9) for i in range(1, 7)))) == ("PHASES_LENGTH", None)
+    assert validate_phases(P((5, 9))) == ("FIRST_PHASE_NOT_AT_0", 0)
+    # inside one phase: the reset minimum, the reset cap, ordering, step-down, then the start cap
+    assert validate_phases(P((0, 300), (0, 9))) == ("RESET_TOO_SHORT", 1)
+    assert validate_phases(P((0, 300), (0, 4000))) == ("RESET_TOO_LONG", 1)
+    assert validate_phases(P((0, 300), (0, 400))) == ("PHASES_NOT_INCREASING", 1)
+    assert validate_phases(P((0, 300), (20_000, 400))) == ("RESET_INCREASES", 1)
     # an earlier phase's problem wins over a later one's
-    assert validate_phases(P((0, 300), (60, 9), (30, 9)), 10_800) == ("RESET_BELOW_30S", 1)
+    assert validate_phases(P((0, 4000), (60, 9))) == ("RESET_TOO_LONG", 0)
+    assert validate_phases(P((0, 300), (60, 9), (30, 9))) == ("RESET_TOO_SHORT", 1)
 
 
 @pytest.mark.parametrize("bad", [1.5, "60", True, None])
 def test_phase_fields_must_be_ints(bad: object) -> None:
     with pytest.raises(TypeError):
-        validate_phases((Phase(0, bad),), 10_800)  # type: ignore[arg-type]
+        validate_phases((Phase(0, bad),))  # type: ignore[arg-type]
     with pytest.raises(TypeError):
-        validate_phases((Phase(bad, 300),), 10_800)  # type: ignore[arg-type]
-    if bad is None:  # B18: None is no safety stop (test_phases_without_a_safety_stop)
-        return
-    with pytest.raises(TypeError):
-        validate_phases(DEFAULT_PHASES, bad)  # type: ignore[arg-type]
+        validate_phases((Phase(bad, 300),))  # type: ignore[arg-type]
 
 
 # ------------------------------------------------------------------ schedule (epoch ms)
@@ -185,33 +210,7 @@ def test_join_open_deadline_must_be_an_int_or_none(bad: object) -> None:
         join_open("LIVE", NOW, bad, NOW)  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------- B18: no safety stop, phase kinds
-@pytest.mark.parametrize(
-    ("phases", "expected"),
-    [
-        (DEFAULT_PHASES, ("OK", None)),
-        (P((0, 300), (20_000, 30)), ("OK", None)),  # a phase past 3 h: no safety stop to pass
-        (P((0, 20_000)), ("OK", None)),  # a first reset longer than any safety stop
-        ((), ("PHASES_LENGTH", None)),
-        (P(*((i * 60, 300) for i in range(9))), ("PHASES_LENGTH", None)),
-        (P((10, 300)), ("FIRST_PHASE_NOT_AT_0", 0)),
-        (P((0, 9)), ("RESET_BELOW_30S", 0)),
-        (P((0, 300), (1200, 9)), ("RESET_BELOW_30S", 1)),
-        (P((0, 300), (3600, 10)), ("OK", None)),  # Last call's 0:10 (B26a)
-        (P((0, 300), (0, 180)), ("PHASES_NOT_INCREASING", 1)),
-        (P((0, 180), (1200, 300)), ("RESET_INCREASES", 1)),
-    ],
-)
-def test_phases_without_a_safety_stop(phases: tuple[Phase, ...], expected: tuple[str, int | None]) -> None:
-    """G3 (B18): the default drop terms are checked with today's guardrails minus the safety-stop rules
-    (`max_duration_s=None`); every other rule and its order is the same."""
-    assert validate_phases(phases, None) == expected
-
-
-def test_a_safety_stop_still_applies_when_given() -> None:
-    assert validate_phases(P((0, 300), (20_000, 30)), MAX_DURATION_S) == ("PHASE_AFTER_SAFETY_STOP", 1)
-
-
+# ---------------------------------------------------------------- phase kinds (B18, B26c)
 def test_phase_kinds_follow_the_v2_order() -> None:
     assert PHASE_KINDS == ("WARMUP", "HEATING", "HOT", "FINAL", "LAST")
 
@@ -219,26 +218,48 @@ def test_phase_kinds_follow_the_v2_order() -> None:
 @pytest.mark.parametrize(
     ("kinds", "expected"),
     [
-        (("WARMUP", "HEATING", "HOT", "FINAL"), "OK"),  # today's four default phases
-        (("WARMUP", "HEATING", "HOT", "FINAL", "LAST"), "OK"),  # B26's five
-        (("FINAL",), "OK"),
-        (("LAST",), "OK"),
-        (("WARMUP", "FINAL"), "OK"),  # kinds may be skipped
-        (("HOT", "LAST"), "OK"),
-        ((), "KINDS_LENGTH"),
-        (("WARMUP", "HEATING", "HOT", "FINAL", "LAST", "LAST"), "KINDS_LENGTH"),
-        (("WARMUP", "BOOST", "FINAL"), "KIND_UNKNOWN"),
-        (("warmup", "FINAL"), "KIND_UNKNOWN"),
-        (("HEATING", "WARMUP", "FINAL"), "KINDS_NOT_IN_ORDER"),
-        (("WARMUP", "WARMUP", "FINAL"), "KINDS_NOT_IN_ORDER"),  # at most once
-        (("WARMUP", "HEATING", "HOT"), "LAST_KIND_NOT_FINAL"),
-        (("WARMUP",), "LAST_KIND_NOT_FINAL"),
+        (("WARMUP", "HEATING", "HOT", "FINAL"), ("OK", None)),  # the four default phases before B26a
+        (("WARMUP", "HEATING", "HOT", "FINAL", "LAST"), ("OK", None)),  # B26's five
+        (("FINAL",), ("OK", None)),
+        (("LAST",), ("OK", None)),
+        (("WARMUP", "FINAL"), ("OK", None)),  # kinds may be skipped
+        (("HOT", "LAST"), ("OK", None)),
+        (("FINAL", "LAST"), ("OK", None)),
+        ((), ("KINDS_LENGTH", None)),
+        (("WARMUP", "HEATING", "HOT", "FINAL", "LAST", "LAST"), ("KINDS_LENGTH", None)),
+        (("WARMUP", "BOOST", "FINAL"), ("KIND_UNKNOWN", 1)),
+        (("warmup", "FINAL"), ("KIND_UNKNOWN", 0)),
+        (("WARMUP", None, "FINAL"), ("KIND_UNKNOWN", 1)),  # a missing kind (B26c: a partial stored set)
+        (("HEATING", "WARMUP", "FINAL"), ("KINDS_NOT_IN_ORDER", 1)),
+        (("WARMUP", "WARMUP", "FINAL"), ("KINDS_NOT_IN_ORDER", 1)),  # at most once
+        (("WARMUP", "HOT", "HEATING", "FINAL"), ("KINDS_NOT_IN_ORDER", 2)),
+        (("LAST", "FINAL"), ("KINDS_NOT_IN_ORDER", 1)),
+        (("WARMUP", "HEATING", "HOT"), ("LAST_KIND_NOT_FINAL", 2)),
+        (("WARMUP",), ("LAST_KIND_NOT_FINAL", 0)),
     ],
 )
-def test_phase_kinds(kinds: tuple[str, ...], expected: str) -> None:
-    """Joint plan A3: in order, each at most once, the last FINAL or LAST (so 1–5 phases). B26 wires it into
-    admin create; B18 checks the default drop terms with it."""
+def test_phase_kinds(kinds: tuple[object, ...], expected: tuple[str, int | None]) -> None:
+    """Joint plan A3: in order, each at most once, the last FINAL or LAST (so 1–5 phases), with the index of
+    the first bad kind (B26c: admin create points at `phases[i].kind`); B18 checks the default terms."""
     assert validate_phase_kinds(kinds) == expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ((None, None, None), ("OK", None)),  # a DRAFT made before B26c: named by count (D1)
+        ((None,) * 6, ("OK", None)),  # the phase rules refuse its count, not this check
+        (("WARMUP", "HOT", "LAST"), ("OK", None)),
+        (("WARMUP", None, "LAST"), ("KIND_UNKNOWN", 1)),  # a partial set (only through SQL)
+        ((None, "FINAL"), ("KIND_UNKNOWN", 0)),
+        (("HOT", "WARMUP"), ("KINDS_NOT_IN_ORDER", 1)),
+        (("WARMUP", "HEATING"), ("LAST_KIND_NOT_FINAL", 1)),
+        ((300, "FINAL"), ("KIND_UNKNOWN", 0)),  # not a string
+    ],
+)
+def test_validate_stored_kinds(stored: tuple[object, ...], expected: tuple[str, int | None]) -> None:
+    """B26c plan D1: publish takes a DRAFT stored without kinds and checks a stored set again."""
+    assert validate_stored_kinds(stored) == expected
 
 
 # ------------------------------------------------------------------ B26b: the kinds a drop is served with
@@ -263,12 +284,12 @@ def test_default_kinds_by_count(count: int, expected: tuple[str, ...]) -> None:
 @pytest.mark.parametrize("count", range(1, len(PHASE_KINDS) + 1))
 def test_default_kinds_pass_the_kind_rule(count: int) -> None:
     kinds = default_kinds(count)
-    assert kinds is not None and len(kinds) == count and validate_phase_kinds(kinds) == "OK"
+    assert kinds is not None and len(kinds) == count and validate_phase_kinds(kinds) == ("OK", None)
 
 
-@pytest.mark.parametrize("count", [0, 6, 7, MAX_PHASES])
+@pytest.mark.parametrize("count", [0, 6, 7, 8])
 def test_no_kinds_past_five_phases(count: int) -> None:
-    """Plan D2: no valid naming of 6-8 phases (admin create accepts them until B26c), and none of none."""
+    """Plan D2: no valid naming of 6-8 phases (admin create accepted them before B26c), and none of none."""
     assert default_kinds(count) is None
     assert phase_kinds([None] * count) is None
 

@@ -148,6 +148,23 @@ guard.
 - The worker still sends the refund notice for a `drop.postponed` event written before the deploy, and the gate's
   SMS lines stay to render such a row (to remove before launch).
 
+## As built (B26c, 3 Dec 2026, contract 0.13.36, no migration; B25c folded)
+The owner made drop-frontend's V14 admin console the next phase (3 Dec 2026, "Start B26c") and chose a patch
+for the breaking request changes ("ship B26c as patch 0.13.36"), as 0.13.0 had declared them.
+- **Admin create follows (1), (2) and (4):** every phase takes its `kind` (`AdminPhase.kind`, required; 1–5
+  phases, in order, each at most once, the last FINAL or LAST: `core.schedule.validate_phase_kinds`), stored
+  with the phase (never hashed). `maxDurationS` and `minRegistrations` are refused (exact body); the insert takes
+  `max_duration_s`'s column default (unused) and `min_registrations = 0`. `DropDetail.maxDurationS` is always
+  null; `AdminDropRow` has no `minRegistrations`.
+- **The safety stop's rules are gone from the guardrails** (`MAX_DURATION_OUT_OF_RANGE`,
+  `PHASE_AFTER_SAFETY_STOP`), and two caps take the bound it gave the clock's inputs: a reset of at most an hour
+  (`RESET_TOO_LONG`), a phase starting within three hours (`PHASE_TOO_LATE`). The 10 s minimum's code is
+  `RESET_TOO_SHORT` (`guardrail.reset_too_short`). One rule set at create, at publish and for the default drop
+  terms at start-up.
+- **Old drops:** a DRAFT made before B26c without kinds publishes when it has 1–5 phases (named by count, B26b's
+  read rule, which stays for every drop stored without kinds); one of 6–8 phases is refused at publish
+  (`guardrail.phases_length`). A published drop of 6–8 phases made before B26c is still served with `kind` null.
+
 ## Rejected
 - **A safety stop of any length:** the owner wants none (O4); pause and cancel remain.
 - **A 3 s last phase** (the owner's first suggestion): a bid on slow 3G would often arrive too late.

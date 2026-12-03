@@ -2,32 +2,31 @@
 
 Times are integer epoch milliseconds (like `core.clock`); the caller floors the DB clock with `to_ms`.
 
-Phases (`validate_phases`), checked in this order, first failure wins:
-1. `MAX_DURATION_OUT_OF_RANGE`: admin create's `maxDurationS` is 1..10800 s (the old safety stop: stored, but
-   the clock ignores it since B26a, ADR-020; B26c refuses the field).
-2. `PHASES_LENGTH`: 1..8 phases.
-3. `FIRST_PHASE_NOT_AT_0`: the clock starts in a phase.
-4. Phase by phase, in list order: `RESET_BELOW_30S` (below `MIN_RESET_S`, 10 s since B26: "Last call"
-   resets to 0:10, ADR-020; the code keeps its old name, the API's `guardrail.reset_below_30s`, until B26c
-   renames it with admin create's changes), `PHASES_NOT_INCREASING` (`from_s` strictly increasing),
-   `RESET_INCREASES` (the clock steps down, never up), `PHASE_AFTER_SAFETY_STOP` (a phase that would never
-   start).
-5. `MAX_DURATION_OUT_OF_RANGE` again if the first reset doesn't fit in the safety stop (the first deadline
-   would be cut short).
+Phases (`validate_phases`; admin create, publish and the default drop terms at start-up), checked in this
+order, first failure wins:
+1. `PHASES_LENGTH`: 1..`MAX_PHASES` phases, one per kind (5; 8 before B26c).
+2. `FIRST_PHASE_NOT_AT_0`: the clock starts in a phase.
+3. Phase by phase, in list order: `RESET_TOO_SHORT` (below `MIN_RESET_S`, 10 s since B26a: "Last call" resets
+   to 0:10, ADR-020; `RESET_BELOW_30S` before B26c), `RESET_TOO_LONG` (above `MAX_RESET_S`, an hour); from the
+   second phase on, `PHASES_NOT_INCREASING` (`from_s` strictly increasing), `RESET_INCREASES` (the clock steps
+   down, never up), `PHASE_TOO_LATE` (`from_s` above `MAX_FROM_S`, three hours).
 
-The result names the phase index for the per-phase rules, so the API can point at the field.
-
-`max_duration_s=None` (B18, G3) skips the three safety-stop rules (1, the per-phase `PHASE_AFTER_SAFETY_STOP`,
-5) and keeps the others in the same order: the default drop terms are checked so at start-up. The clock has no
-hard stop since B26a (ADR-020); admin create still checks `maxDurationS` until B26c passes None everywhere.
+The result names the phase index for the per-phase rules, so the API can point at the field. B26c (ADR-020):
+no safety stop, so its rules (`MAX_DURATION_OUT_OF_RANGE`, `PHASE_AFTER_SAFETY_STOP`) went with admin create's
+`maxDurationS`, and the two caps bound what the clock's arithmetic receives instead (the safety stop's 10800 s
+bounded every `from_s` and the first reset until then): a reset of an hour at most (12× the default Warm-up
+5:00; a countdown within 60:00), a phase starting within three hours (refuses nothing the safety stop took).
 
 Phase kinds (`validate_phase_kinds`, joint plan A3): `PHASE_KINDS` in that order, each at most once, the last
-one FINAL or LAST, so 1–5 phases. B26c wires it into admin create; B18 checks the default drop terms with it.
+one FINAL or LAST, so 1–5 phases; with the index of the first bad kind. Admin create takes one per phase
+(B26c), and B18 checks the default drop terms with it. A DRAFT's stored kinds at publish
+(`validate_stored_kinds`): none stored (a DRAFT made before B26c) passes, as `phase_kinds` names it by count;
+otherwise the kind rule, so a partial set (only through SQL) is refused.
 
 The kinds a drop is served with (`phase_kinds`, B26b): its stored kinds when they are whole and valid; else,
-for a drop stored without them (made before B26b, or by admin create until B26c), by its number of phases
-(`default_kinds`, anchored at the end: five → all five, 1–4 → the first n−1 of WARMUP, HEATING, HOT, then
-FINAL); else none (6–8 phases, which admin create accepts until B26c: no valid naming exists). Never hashed.
+for a drop stored without them (made before B26c), by its number of phases (`default_kinds`, anchored at the
+end: five → all five, 1–4 → the first n−1 of WARMUP, HEATING, HOT, then FINAL); else none (6–8 phases, which
+admin create accepted before B26c: no valid naming exists). Never hashed.
 
 The schedule (`validate_schedule`, admin create and publish): the start in the future and at least
 `MIN_START_LEAD_MS` (15 min) away, registration opening before it. B25a (no funding gate, O6): the 30 minutes
@@ -50,22 +49,23 @@ from app.core.clock import Phase
 from app.core.money import require_int
 
 MIN_RESET_S: Final = 10  # B26 (ADR-020): Last call's 0:10; 30 s before
+MAX_RESET_S: Final = 3_600  # B26c plan D2: an hour (12× the default Warm-up 5:00)
+MAX_FROM_S: Final = 10_800  # B26c plan D2: three hours (the old safety stop's bound on every phase start)
 MIN_START_LEAD_MS: Final = 15 * 60 * 1000  # B25a plan D2: players' notice; the funding gate's 30 min before
-MAX_PHASES: Final = 8
-MAX_DURATION_S: Final = 10_800
 PhaseKind = Literal["WARMUP", "HEATING", "HOT", "FINAL", "LAST"]
 PHASE_KINDS: Final[tuple[PhaseKind, ...]] = ("WARMUP", "HEATING", "HOT", "FINAL", "LAST")
+MAX_PHASES: Final = len(PHASE_KINDS)  # B26c: one kind per phase (8 before)
 _ENDING_KINDS: Final = frozenset({"FINAL", "LAST"})
 
 PhaseCheck = Literal[
     "OK",
-    "MAX_DURATION_OUT_OF_RANGE",
     "PHASES_LENGTH",
     "FIRST_PHASE_NOT_AT_0",
-    "RESET_BELOW_30S",
+    "RESET_TOO_SHORT",
+    "RESET_TOO_LONG",
     "PHASES_NOT_INCREASING",
     "RESET_INCREASES",
-    "PHASE_AFTER_SAFETY_STOP",
+    "PHASE_TOO_LATE",
 ]
 KindCheck = Literal["OK", "KINDS_LENGTH", "KIND_UNKNOWN", "KINDS_NOT_IN_ORDER", "LAST_KIND_NOT_FINAL"]
 ScheduleCheck = Literal[
@@ -77,58 +77,75 @@ ScheduleCheck = Literal[
 PostponeCheck = ScheduleCheck | Literal["START_NOT_LATER"]
 
 
-def validate_phases(phases: Sequence[Phase], max_duration_s: int | None) -> tuple[PhaseCheck, int | None]:
-    """`("OK", None)` or the first broken rule and the index of the phase that breaks it (None if global).
-    `max_duration_s=None`: no safety stop, so its three rules are skipped."""
+def _reset_check(reset_s: int) -> PhaseCheck:
+    if reset_s < MIN_RESET_S:
+        return "RESET_TOO_SHORT"
+    if reset_s > MAX_RESET_S:
+        return "RESET_TOO_LONG"
+    return "OK"
+
+
+def validate_phases(phases: Sequence[Phase]) -> tuple[PhaseCheck, int | None]:
+    """`("OK", None)` or the first broken rule and the index of the phase that breaks it (None if global)."""
     for p in phases:
         require_int(p.from_s, "phase.from_s")
         require_int(p.reset_s, "phase.reset_s")
-    stop = None if max_duration_s is None else require_int(max_duration_s, "max_duration_s")
-    if stop is not None and not 1 <= stop <= MAX_DURATION_S:
-        return "MAX_DURATION_OUT_OF_RANGE", None
     if not 1 <= len(phases) <= MAX_PHASES:
         return "PHASES_LENGTH", None
     if phases[0].from_s != 0:
         return "FIRST_PHASE_NOT_AT_0", 0
-    if phases[0].reset_s < MIN_RESET_S:
-        return "RESET_BELOW_30S", 0
+    if (check := _reset_check(phases[0].reset_s)) != "OK":
+        return check, 0
     for i, (prev, cur) in enumerate(pairwise(phases), start=1):
-        if cur.reset_s < MIN_RESET_S:
-            return "RESET_BELOW_30S", i
+        if (check := _reset_check(cur.reset_s)) != "OK":
+            return check, i
         if cur.from_s <= prev.from_s:
             return "PHASES_NOT_INCREASING", i
         if cur.reset_s > prev.reset_s:
             return "RESET_INCREASES", i
-        if stop is not None and cur.from_s >= stop:
-            return "PHASE_AFTER_SAFETY_STOP", i
-    if stop is not None and phases[0].reset_s > stop:
-        return "MAX_DURATION_OUT_OF_RANGE", None
+        if cur.from_s > MAX_FROM_S:
+            return "PHASE_TOO_LATE", i
     return "OK", None
-
-
-def validate_phase_kinds(kinds: Sequence[str]) -> KindCheck:
-    """'OK' or the first broken rule: 1–5 kinds, each one of `PHASE_KINDS`, strictly in that order (so each at
-    most once), the last FINAL or LAST."""
-    if not 1 <= len(kinds) <= len(PHASE_KINDS):
-        return "KINDS_LENGTH"
-    if any(kind not in PHASE_KINDS for kind in kinds):
-        return "KIND_UNKNOWN"
-    ranks = [PHASE_KINDS.index(kind) for kind in kinds]
-    if any(b <= a for a, b in pairwise(ranks)):
-        return "KINDS_NOT_IN_ORDER"
-    if kinds[-1] not in _ENDING_KINDS:
-        return "LAST_KIND_NOT_FINAL"
-    return "OK"
 
 
 def _is_kind(value: object) -> TypeGuard[PhaseKind]:
     return isinstance(value, str) and value in PHASE_KINDS
 
 
+def validate_phase_kinds(kinds: Sequence[object]) -> tuple[KindCheck, int | None]:
+    """`("OK", None)` or the first broken rule and the index of the first kind that breaks it (None for the
+    length): 1–5 kinds, each one of `PHASE_KINDS` (anything else, None included, is `KIND_UNKNOWN`), strictly
+    in that order (so each at most once), the last FINAL or LAST."""
+    if not 1 <= len(kinds) <= len(PHASE_KINDS):
+        return "KINDS_LENGTH", None
+    known: list[PhaseKind] = []
+    for i, kind in enumerate(kinds):
+        if not _is_kind(kind):
+            return "KIND_UNKNOWN", i
+        known.append(kind)
+    ranks = [PHASE_KINDS.index(kind) for kind in known]
+    for i, (a, b) in enumerate(pairwise(ranks), start=1):
+        if b <= a:
+            return "KINDS_NOT_IN_ORDER", i
+    if known[-1] not in _ENDING_KINDS:
+        return "LAST_KIND_NOT_FINAL", len(known) - 1
+    return "OK", None
+
+
+def validate_stored_kinds(stored: Sequence[object]) -> tuple[KindCheck, int | None]:
+    """A DRAFT's stored kinds at publish (B26c plan D1), one entry per phase (None where it has none): none
+    stored (made before B26c) is `("OK", None)`, as `phase_kinds` names such a drop by its number of phases
+    (the phase rules check that number); otherwise `validate_phase_kinds`, so a partial set is refused."""
+    if all(kind is None for kind in stored):
+        return "OK", None
+    return validate_phase_kinds(stored)
+
+
 def default_kinds(count: int) -> tuple[PhaseKind, ...] | None:
     """The kinds of a drop of `count` phases stored without them (B26b plan D1): five → the five; 1–4 → the
     first `count − 1` of WARMUP, HEATING, HOT, then FINAL (four → the defaults before B26a); else None (D2: no
-    valid naming of 0 or of 6–8 phases). Every result passes `validate_phase_kinds`."""
+    valid naming of 0 or of 6–8 phases, which only drops made before B26c can have). Every result passes
+    `validate_phase_kinds`."""
     if require_int(count, "count") == len(PHASE_KINDS):
         return PHASE_KINDS
     if 1 <= count < len(PHASE_KINDS):
@@ -141,7 +158,7 @@ def phase_kinds(stored: Sequence[object]) -> tuple[PhaseKind, ...] | None:
     it has none). The stored kinds when every phase has one and they pass `validate_phase_kinds`; else
     `default_kinds` of the number of phases."""
     kinds = tuple(k for k in stored if _is_kind(k))
-    if len(kinds) == len(stored) and validate_phase_kinds(kinds) == "OK":
+    if len(kinds) == len(stored) and validate_phase_kinds(kinds)[0] == "OK":
         return kinds
     return default_kinds(len(stored))
 

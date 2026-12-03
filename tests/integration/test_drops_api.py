@@ -155,7 +155,7 @@ async def test_detail_fields(api: ApiRig) -> None:
     d = resp.json()
     assert d["status"] == "SCHEDULED"
     assert d["ladderSantim"] == list(DEFAULT_LADDER_SANTIM)
-    assert d["phases"] == [  # B26b: admin create stores no kinds until B26c, so five phases → the five
+    assert d["phases"] == [  # B26c: admin create stores the kinds given (the five here)
         {"fromS": p.from_s, "resetS": p.reset_s, "kind": k}
         for p, k in zip(DEFAULT_PHASES, PHASE_KINDS, strict=True)
     ]
@@ -163,7 +163,7 @@ async def test_detail_fields(api: ApiRig) -> None:
     assert d["registrationClosesAt"] == d["startAt"] == body["startAt"]
     assert d["registrationOpensAt"] == body["registrationOpensAt"]
     assert d["entryFeeSantim"] == 1000 and d["registeredCount"] == 1 and d["bidCount"] == 0
-    assert d["maxDurationS"] == 10_800 and d["deadlineAt"] is None and d["winnerHandle"] is None
+    assert d["maxDurationS"] is None and d["deadlineAt"] is None and d["winnerHandle"] is None  # B26c: null
     assert PATTERN.fullmatch(d["code"]) and d["code"] == drop["code"]  # B19a: the DRAFT had it already
     product = d["product"]
     assert product["image"] == product["images"][0] == IMAGE
@@ -174,6 +174,15 @@ async def test_detail_fields(api: ApiRig) -> None:
     assert product["referencePriceSantim"] == 3_960_000
     assert "isRegistered" not in d  # anonymous
     assert "costSantim" not in product and "cost" not in str(product)  # the acquisition cost is ops-only
+
+
+async def test_max_duration_is_null(api: ApiRig) -> None:
+    """B26c (0.13.36): `DropDetail.maxDurationS` is always null, also for a drop stored with another value
+    before it (the column stays, unused since B26a)."""
+    async with tx(api.engine) as conn:
+        drop_id, _ = await insert_drop(conn, await insert_product(conn), max_duration_s=3600)
+    resp = await api.client.get(f"/v1/drops/{drop_id}")
+    assert resp.status_code == 200 and resp.json()["maxDurationS"] is None
 
 
 async def _phases_of(api: ApiRig, **drop: Any) -> list[dict[str, Any]]:
@@ -209,15 +218,15 @@ async def test_detail_phase_kinds_stored_win(api: ApiRig) -> None:
 async def test_detail_phase_kinds_by_the_rule(
     api: ApiRig, phases: tuple[tuple[int, int], ...], kinds: list[str]
 ) -> None:
-    """Plan D1: a drop stored without kinds (before B26b, or admin create until B26c) is named by its number
-    of phases, anchored at the end."""
+    """Plan D1: a drop stored without kinds (made before B26c) is named by its number of phases, anchored at
+    the end."""
     got = await _phases_of(api, phases=phases)
     assert [(p["fromS"], p["resetS"]) for p in got] == list(phases)
     assert [p["kind"] for p in got] == kinds
 
 
 async def test_detail_phase_kinds_null_past_five(api: ApiRig) -> None:
-    """Plan D2: no valid naming of 6 phases (admin create accepts up to 8 until B26c): `kind` sent, null."""
+    """Plan D2: no valid naming of 6 phases (admin create took up to 8 before B26c): `kind` sent, null."""
     six = tuple((60 * i, 300 - 30 * i) for i in range(6))
     got = await _phases_of(api, phases=six)
     assert [p["kind"] for p in got] == [None] * 6 and all("kind" in p for p in got)

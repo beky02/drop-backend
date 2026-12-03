@@ -27,9 +27,10 @@ IMAGE = "https://cdn.drop.example/p/galaxy-a17.webp"
 
 
 def phases_json(
-    phases: tuple[tuple[int, int], ...] = DEFAULT_PHASES, kinds: tuple[str, ...] | None = None
+    phases: tuple[tuple[int, int], ...] = DEFAULT_PHASES, kinds: tuple[str | None, ...] | None = None
 ) -> str:
-    """B26b: `kinds` stores a kind with each phase (as `make seed`); without, it is stored as before B26b."""
+    """B26b: `kinds` stores a kind with each phase (as `make seed` and, since B26c, admin create; a None is a
+    stored null, a partial set only SQL can make); without, it is stored as before B26c."""
     if kinds is None:
         return json.dumps([{"from_s": f, "reset_s": r} for f, r in phases])
     return json.dumps(
@@ -85,7 +86,7 @@ async def insert_drop(
     entry_fee_santim: int = 1000,
     ladder: tuple[int, ...] = DEFAULT_LADDER_SANTIM,
     phases: tuple[tuple[int, int], ...] = DEFAULT_PHASES,
-    kinds: tuple[str, ...] | None = None,
+    kinds: tuple[str | None, ...] | None = None,
     start_at: datetime | None = None,
     min_registrations: int = 2,
     max_duration_s: int = 10800,

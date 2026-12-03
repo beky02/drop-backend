@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from itertools import pairwise
+
 from hypothesis import event, given
 from hypothesis import strategies as st
 
@@ -14,8 +16,9 @@ from app.core.clock import (
     start_deadline,
 )
 from app.core.schedule import (
-    MAX_DURATION_S,
+    MAX_FROM_S,
     MAX_PHASES,
+    MAX_RESET_S,
     MIN_RESET_S,
     MIN_START_LEAD_MS,
     PHASE_KINDS,
@@ -26,48 +29,70 @@ from app.core.schedule import (
     validate_phases,
     validate_postpone,
     validate_schedule,
+    validate_stored_kinds,
 )
 from tests.property._settings import PROPERTY
 from tests.property._strategies import any_phases, step_down_phases, valid_phases
 
 
 @st.composite
-def accepted_phases(draw: st.DrawFn) -> tuple[tuple[Phase, ...], int]:
-    """Phase lists built to pass, with a safety stop between the first reset and the maximum."""
+def accepted_phases(draw: st.DrawFn) -> tuple[Phase, ...]:
+    """Built to pass (B26c): 1–5 phases, resets from 10 s to an hour stepping down, starts within 3 h."""
     n = draw(st.integers(1, MAX_PHASES))
-    resets = sorted(draw(st.lists(st.integers(MIN_RESET_S, 900), min_size=n, max_size=n)), reverse=True)
-    max_duration_s = draw(st.integers(max(resets[0], n), MAX_DURATION_S))
-    starts = draw(st.lists(st.integers(1, max_duration_s - 1), unique=True, min_size=n - 1, max_size=n - 1))
-    return tuple(Phase(f, r) for f, r in zip([0, *sorted(starts)], resets, strict=True)), max_duration_s
+    resets = draw(st.lists(st.integers(MIN_RESET_S, MAX_RESET_S), min_size=n, max_size=n))
+    resets.sort(reverse=True)
+    starts = draw(st.lists(st.integers(1, MAX_FROM_S), unique=True, min_size=n - 1, max_size=n - 1))
+    return tuple(Phase(f, r) for f, r in zip([0, *sorted(starts)], resets, strict=True))
+
+
+def wide_phases() -> st.SearchStrategy[list[Phase]]:
+    """Around every bound: up to 7 phases, starts past three hours, resets from 0 to past an hour."""
+    pair = st.builds(Phase, st.integers(-10, MAX_FROM_S + 10), st.integers(0, MAX_RESET_S + 10))
+    return st.lists(pair, max_size=MAX_PHASES + 2)
+
+
+ANY_PHASES = st.one_of(any_phases(), valid_phases(), step_down_phases(), accepted_phases(), wide_phases())
 
 
 @PROPERTY
 @given(accepted_phases())
-def test_built_to_pass_lists_pass(case: tuple[tuple[Phase, ...], int]) -> None:
-    phases, max_duration_s = case
-    assert validate_phases(phases, max_duration_s) == ("OK", None)
+def test_built_to_pass_lists_pass(phases: tuple[Phase, ...]) -> None:
+    assert validate_phases(phases) == ("OK", None)
 
 
 @PROPERTY
-@given(
-    st.one_of(any_phases(), valid_phases(), step_down_phases(), accepted_phases().map(lambda c: c[0])),
-    st.integers(-10, MAX_DURATION_S + 10),
-)
-def test_accepted_lists_are_safe_for_the_clock(phases: tuple[Phase, ...], max_duration_s: int) -> None:
-    """Anything the guardrail accepts: core accepts it, the reset never grows as the drop goes on (also past
-    `maxDurationS`, which the clock no longer enforces: B26a), every phase starts before admin create's
-    `maxDurationS`, and the first deadline is a full first reset."""
-    code, index = validate_phases(tuple(phases), max_duration_s)
+@given(ANY_PHASES)
+def test_the_verdict_is_the_rules(phases: list[Phase]) -> None:
+    """B26c: a list passes exactly when it has 1–5 phases, the first at 0 s, starts strictly increasing and
+    within three hours, and resets from 10 s to an hour that never grow; a refusal names a phase in it."""
+    code, index = validate_phases(tuple(phases))
     event(code)
-    if code != "OK":
-        assert index is None or 0 <= index < len(phases)
+    ok = (
+        1 <= len(phases) <= MAX_PHASES
+        and phases[0].from_s == 0
+        and all(MIN_RESET_S <= p.reset_s <= MAX_RESET_S for p in phases)
+        and all(b.from_s > a.from_s and b.reset_s <= a.reset_s for a, b in pairwise(phases))
+        and all(p.from_s <= MAX_FROM_S for p in phases)
+    )
+    assert (code == "OK") is ok
+    if code in ("OK", "PHASES_LENGTH"):
+        assert index is None
+    else:
+        assert index is not None and 0 <= index < len(phases)
+
+
+@PROPERTY
+@given(ANY_PHASES)
+def test_accepted_lists_are_safe_for_the_clock(phases: list[Phase]) -> None:
+    """Anything the guardrail accepts: core accepts it, the first deadline is a full first reset of at most an
+    hour, and the reset never grows as the drop goes on (also long past the last phase's start: no hard stop
+    since B26a), never below 10 s."""
+    if validate_phases(tuple(phases)) != ("OK", None):
         return
     require_phases(phases)
-    stop = max_duration_s * MS_PER_S
-    assert all(p.from_s * MS_PER_S < stop for p in phases)
-    assert start_deadline(0, phases) == phases[0].reset_s * MS_PER_S
-    span = 2 * stop  # past the stored maxDurationS too
-    resets = [phases[phase_index(t, phases)].reset_s for t in range(0, span, max(1, span // 200))]
+    assert start_deadline(0, phases) == phases[0].reset_s * MS_PER_S <= MAX_RESET_S * MS_PER_S
+    span = 2 * MAX_FROM_S * MS_PER_S
+    resets = [phases[phase_index(t, phases)].reset_s for t in range(0, span, span // 200)]
     assert resets == sorted(resets, reverse=True)
     assert min(resets) >= MIN_RESET_S
 
@@ -75,9 +100,8 @@ def test_accepted_lists_are_safe_for_the_clock(phases: tuple[Phase, ...], max_du
 @PROPERTY
 @given(accepted_phases(), st.lists(st.floats(0.0, 0.999), min_size=1, max_size=40))
 def test_bids_on_accepted_phases_never_shorten_the_clock(
-    case: tuple[tuple[Phase, ...], int], fractions: list[float]
+    phases: tuple[Phase, ...], fractions: list[float]
 ) -> None:
-    phases, _ = case
     deadline = start_deadline(0, phases)
     now = 0
     for f in fractions:
@@ -86,29 +110,8 @@ def test_bids_on_accepted_phases_never_shorten_the_clock(
             break
         _, after = new_deadline(0, 0, deadline, now, phases)
         assert after >= deadline
-        assert after - now <= phases[0].reset_s * MS_PER_S  # never more than the longest reset ahead
+        assert after - now <= MAX_RESET_S * MS_PER_S  # never more than an hour ahead (B26c's cap)
         deadline = after
-
-
-SAFETY_STOP_RULES = frozenset({"MAX_DURATION_OUT_OF_RANGE", "PHASE_AFTER_SAFETY_STOP"})
-
-
-@PROPERTY
-@given(
-    st.one_of(any_phases(), valid_phases(), step_down_phases(), accepted_phases().map(lambda c: c[0])),
-    st.integers(1, MAX_DURATION_S),
-)
-def test_no_safety_stop_is_the_same_rules_without_it(phases: tuple[Phase, ...], max_duration_s: int) -> None:
-    """B18 (concurrency review 9): `max_duration_s=None` drops the safety-stop rules and nothing else. Any
-    other verdict with a stop is the verdict without one, and what passes without a stop fails with one only
-    on a safety-stop rule."""
-    with_stop = validate_phases(tuple(phases), max_duration_s)
-    without = validate_phases(tuple(phases), None)
-    event(with_stop[0])
-    if with_stop[0] not in SAFETY_STOP_RULES:
-        assert without == with_stop
-    if without == ("OK", None):
-        assert with_stop == ("OK", None) or with_stop[0] in SAFETY_STOP_RULES
 
 
 # ---------------------------------------------------------------- B20a: the join window
@@ -171,10 +174,11 @@ def test_a_later_start_keeps_a_valid_schedule(start: int, later: int, now: int) 
 
 
 _STORED_KIND = st.one_of(st.none(), st.sampled_from(PHASE_KINDS), st.text(max_size=8), st.integers())
+_OLD_MAX_PHASES = 8  # drops made before B26c can have up to 8 phases
 
 
 @PROPERTY
-@given(st.lists(_STORED_KIND, max_size=MAX_PHASES))
+@given(st.lists(_STORED_KIND, max_size=_OLD_MAX_PHASES))
 def test_served_kinds_are_valid_or_none(stored: list[object]) -> None:
     """B26b: whatever a drop's phases hold, it is served a valid naming of exactly its phases (the stored one
     when that is whole and valid), or none at all: only for no phase or more than five."""
@@ -184,6 +188,25 @@ def test_served_kinds_are_valid_or_none(stored: list[object]) -> None:
         assert not 1 <= len(stored) <= len(PHASE_KINDS)
         return
     event("stored" if list(kinds) == stored else "the rule")
-    assert len(kinds) == len(stored) and validate_phase_kinds(kinds) == "OK"
-    if all(isinstance(k, str) for k in stored) and validate_phase_kinds([str(k) for k in stored]) == "OK":
+    assert len(kinds) == len(stored) and validate_phase_kinds(kinds) == ("OK", None)
+    if validate_phase_kinds(stored) == ("OK", None):
+        assert list(kinds) == stored
+
+
+@PROPERTY
+@given(st.lists(_STORED_KIND, max_size=_OLD_MAX_PHASES))
+def test_what_publish_takes_is_served_as_stored(stored: list[object]) -> None:
+    """B26c plan D1: a DRAFT whose stored kinds publish takes, with a count the phase rules take, is served
+    with a naming (its stored kinds when it has any); one it refuses is pointed at a phase."""
+    code, index = validate_stored_kinds(stored)
+    event(code)
+    if code != "OK":
+        assert index is None or 0 <= index < len(stored)
+        assert any(k is not None for k in stored)
+        return
+    if not 1 <= len(stored) <= MAX_PHASES:
+        return  # PHASES_LENGTH refuses it first
+    kinds = phase_kinds(stored)
+    assert kinds is not None
+    if any(k is not None for k in stored):
         assert list(kinds) == stored

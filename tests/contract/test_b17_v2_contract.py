@@ -107,8 +107,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
     "C14": [
         _here(_prop("Phase", "kind")),  # B26b (0.13.28) serves the kinds; B26a (0.13.11) built the clock
         _here(_ws("phase", "kind"), "ws"),
-        _new(_prop("AdminPhase", "kind"), "B26c"),  # admin create takes kinds with V14 (B26b's split)
-        _pending((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"), "B26c"),
+        _here(_prop("AdminPhase", "kind")),  # B26c (0.13.36): admin create takes kinds (B26b's split)
+        _here((*S, "DropDetail", "allOf", "1", "properties", "maxDurationS")),  # B26c: always null
         _here((*S, "DropDetail", "allOf", "1", "properties", "registrationClosesAt")),  # B20a (0.13.13)
     ],
     "C15": [  # built by B25 (0.13.32): two admins (the owner)
@@ -117,10 +117,8 @@ ITEMS: Final[dict[str, list[Check]]] = {
         _here(_prop("AdminApproval", "startAt")),
         _here(_prop("AdminDropRow", "postponedFromStartAt")),
     ],
-    "C16": [
-        _pending((*S, "AdminDropCreate"), "B26c"),  # B26a (0.13.11) built the 10 s minimum; B26b's split
-        _pending(_prop("AdminDropCreate", "maxDurationS"), "B26c"),
-        _pending(_prop("AdminDropCreate", "minRegistrations"), "B25c"),  # B25's split (0.13.32), with V14
+    "C16": [  # B26c (0.13.36, B25c folded): no maxDurationS, no minRegistrations (test_no_b26c_mark_left)
+        _here((*S, "AdminDropCreate")),
     ],
     "C17": [_here(_op("/drops/by-code/{code}", "get"))],  # built by B19a (0.13.7)
     "C18": [_here((*S, "DropStatus")), _here(_op("/drops", "get"))],  # B25a (0.13.34): the gate went
@@ -303,10 +301,7 @@ DEPRECATED: Final = [
     _prop("Wallet", "freeTokens"),
     _prop("AdminDropReport", "tokenBids"),
     _prop("AdminDropReport", "tokenFaceValueSantim"),
-    (*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"),
-    _prop("AdminDropCreate", "maxDurationS"),
-    _prop("AdminDropCreate", "minRegistrations"),
-    _prop("AdminDropRow", "minRegistrations"),
+    (*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"),  # always null (B26c)
 ]
 
 
@@ -478,11 +473,10 @@ def test_no_b26b_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
         assert shape["properties"]["kind"]["enum"] == kinds
     create = _find(contract_full, _prop("AdminDropCreate", "phases"))
     assert create["items"] == {"$ref": "#/components/schemas/AdminPhase"}
-    admin_phase = _find(contract_full, (*S, "AdminPhase"))
-    assert admin_phase["required"] == ["fromS", "resetS"]
-    assert {k: v for k, v in admin_phase["properties"].items() if k != "kind"} == {
-        k: v for k, v in phase["properties"].items() if k != "kind"
-    }
+    admin_phase = _find(contract_full, (*S, "AdminPhase"))  # B26c: `kind` required (test_no_b26c_mark_left)
+    assert set(admin_phase["properties"]) == set(phase["properties"]) == {"fromS", "resetS", "kind"}
+    for name in ("fromS", "resetS"):  # the same fields; the request's description gives its caps (B26c)
+        assert admin_phase["properties"][name]["type"] == phase["properties"][name]["type"] == "integer"
 
 
 def test_b19b_result_fields_required(contract_full: Doc) -> None:
@@ -761,13 +755,53 @@ def test_no_b22e_mark_left(contract_full: Doc) -> None:
     assert "`homeChecklistHidden` either way" in patch
 
 
+PHASE_TYPES: Final = (
+    "phases_length",
+    "first_phase_not_at_0",
+    "reset_too_short",
+    "reset_too_long",
+    "phases_not_increasing",
+    "reset_increases",
+    "phase_too_late",
+    "kinds_not_in_order",
+    "last_kind_not_final",
+)
+
+
+def test_no_b26c_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
+    """B26c (0.13.36, B25c folded): no mark names B26c or B25c. Admin create's phases need a `kind` (one of
+    the five, never null), the body has neither `maxDurationS` nor `minRegistrations` (exact: refused),
+    `AdminDropRow` no `minRegistrations`, `DropDetail.maxDurationS` stays deprecated (always null); the
+    description names every phase type (the console maps them) and no text says "until B26c" or "B25c"."""
+    tasks = {mark.task for mark in all_marks()}
+    assert "B26c" not in tasks and "B25c" not in tasks
+    phase = _find(contract_full, (*S, "AdminPhase"))
+    assert phase["required"] == ["fromS", "resetS", "kind"] and phase["additionalProperties"] is False
+    assert phase["properties"]["kind"]["enum"] == ["WARMUP", "HEATING", "HOT", "FINAL", "LAST"]
+    assert phase["properties"]["kind"]["type"] == "string"
+    create = _find(contract_full, (*S, "AdminDropCreate"))
+    assert create["additionalProperties"] is False and PENDING not in create
+    for gone in ("maxDurationS", "minRegistrations"):
+        assert gone not in create["properties"] and gone not in create["required"]
+    assert "minRegistrations" not in _find(contract_full, (*S, "AdminDropRow"))["properties"]
+    max_duration = _find(contract_full, (*S, "DropDetail", "allOf", "1", "properties", "maxDurationS"))
+    assert PENDING not in max_duration and "Always null" in max_duration["description"]
+    text = " ".join(create["description"].split())
+    for kind in PHASE_TYPES:
+        assert f"`guardrail.{kind}`" in text, kind
+    assert "1–5 phases" in text and "maxDurationS" in text and "refused" in text
+    for doc in (contract_full, ws_schema_full):
+        flat = json.dumps(doc, ensure_ascii=False)
+        assert "until B26c" not in flat and "until B25c" not in flat and "B26c" not in flat
+
+
 def test_no_b25_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
     """B25 (0.13.32) builds the two-admin postpone: no mark names B25; admin create's `minRegistrations` reads
     B25c; `postponedFromStartAt` is required (always sent, null unless moved) on `DropSummary` and
     `AdminDropRow`; `AdminApproval.startAt` is a postpone's only (not required). WS `postponed`: B25a's
     test."""
     tasks = {mark.task for mark in all_marks()}
-    assert "B25" not in tasks and "B25c" in tasks
+    assert "B25" not in tasks  # B25c (folded into B26c, 0.13.36): test_no_b26c_mark_left
     for name in ("DropSummary", "AdminDropRow", "MyDropRow"):
         assert "postponedFromStartAt" in _find(contract_full, (*S, name))["required"]
     postponed = _find(ws_schema_full, ("$defs", "postponed"))
@@ -784,7 +818,7 @@ def test_no_b25a_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
     minutes (publish, admin create, the postpone's new start) and registration has no T−30 rule. Wording pins
     (B25 contract-keeper NIT 13): what the frontend reads off these texts."""
     tasks = {mark.task for mark in all_marks()}
-    assert "B25a" not in tasks and "B25c" in tasks
+    assert "B25a" not in tasks
     postponed = _find(ws_schema_full, ("$defs", "postponed"))
     assert postponed["required"] == ["type", "startAt", "postponedFromStartAt"]
     assert "until B25a" not in json.dumps(postponed)

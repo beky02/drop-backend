@@ -23,7 +23,7 @@ from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM, valid
 from app.core.money import BALANCE_CAP_SANTIM, Santim
 from app.core.otp import max_web_host_length
 from app.core.phone import normalize_msisdn
-from app.core.schedule import validate_phase_kinds, validate_phases
+from app.core.schedule import PHASE_KINDS, PhaseKind, validate_phase_kinds, validate_phases
 
 Env = Literal["dev", "test", "staging", "production"]
 # The deployments known not to be production (0001's `TEST_CREDIT` guard lists the same three). Anything else
@@ -75,10 +75,6 @@ _DEFAULT_PORTS: Final = (("https", 443), ("http", 80))  # a browser never sends 
 _SUPPORT_NUMBER: Final = re.compile(r"\+?[0-9]{3,15}")  # B18: E.164 or a short code, digits only
 
 
-PhaseKind = Literal["WARMUP", "HEATING", "HOT", "FINAL", "LAST"]  # `core.schedule.PHASE_KINDS`
-_DEFAULT_KINDS: Final[tuple[PhaseKind, ...]] = ("WARMUP", "HEATING", "HOT", "FINAL", "LAST")
-
-
 class DefaultPhase(BaseModel):
     """One phase of the default drop terms (B18, G3): `GET /config` `defaultDrop.phases[]`."""
 
@@ -93,7 +89,7 @@ class DefaultPhase(BaseModel):
 # the last (ADR-020, O4/O18; B26a, with the 10 s minimum reset).
 DEFAULT_DROP_PHASES: Final[tuple[DefaultPhase, ...]] = tuple(
     DefaultPhase(from_s=p.from_s, reset_s=p.reset_s, kind=kind)
-    for p, kind in zip(DEFAULT_PHASES, _DEFAULT_KINDS, strict=True)
+    for p, kind in zip(DEFAULT_PHASES, PHASE_KINDS, strict=True)
 )
 
 
@@ -812,7 +808,8 @@ class Settings(BaseSettings):
         return self.telebirr_mode == "real" or self.drop_env in ("dev", "test")
 
     def _default_drop_guards(self) -> None:
-        """G3: the admin guardrails (`core.fees`, `core.schedule`) minus the safety stop, and the kinds."""
+        """G3: the admin guardrails (`core.fees`, `core.schedule`: the phases and their kinds, as admin create
+        checks them since B26c)."""
         try:
             ladder = validate_ladder_santim(
                 [Santim(fee) for fee in self.default_drop_ladder_santim],
@@ -823,12 +820,12 @@ class Settings(BaseSettings):
         if ladder != "OK":
             raise ValueError(f"the default drop terms break a fee guardrail: {ladder}")
         phases = tuple(Phase(p.from_s, p.reset_s) for p in self.default_drop_phases)
-        check, index = validate_phases(phases, None)
+        check, index = validate_phases(phases)
         if check != "OK":
             raise ValueError(f"DEFAULT_DROP_PHASES break a phase guardrail: {check} (phase {index})")
-        kinds = validate_phase_kinds([p.kind for p in self.default_drop_phases])
+        kinds, at = validate_phase_kinds([p.kind for p in self.default_drop_phases])
         if kinds != "OK":
-            raise ValueError(f"DEFAULT_DROP_PHASES break the phase-kind rule: {kinds}")
+            raise ValueError(f"DEFAULT_DROP_PHASES break the phase-kind rule: {kinds} (phase {at})")
 
     @property
     def cors_origin_list(self) -> tuple[str, ...]:

@@ -63,4 +63,6 @@ Owned by **drop-backend**. Copied into **drop-frontend** by `pnpm contract:sync`
 - `test_marks_are_well_formed` refuses a mark without a task, on a node that can't carry one, on a required property,
   or one that would leave the view with a dangling reference.
 
-Rules: breaking change → minor bump while < 1.0 and a note for the frontend; additive → patch. The frontend CI fails if its generated types are older than its synced copy.
+Rules: breaking change → minor bump while < 1.0 and a note for the frontend; additive → patch. Exception: a task
+that delivers a breaking change 0.13.0 declared (its marks) removes them in a patch (the owner, 3 Dec 2026; B25's
+0.13.32, B26c's 0.13.36). The frontend CI fails if its generated types are older than its synced copy.

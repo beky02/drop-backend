@@ -14,9 +14,11 @@ from typing import Any, Final
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core.schedule import PhaseKind
+
 _COLS: Final = (
     "d.id, d.code, d.product_id, d.status, d.registration_opens_at, d.start_at, d.fee_ladder_santim, "
-    "d.phases, d.max_duration_s, d.min_registrations, d.entry_fee_santim, d.started_at, d.deadline_at, "
+    "d.phases, d.entry_fee_santim, d.started_at, d.deadline_at, "
     "d.last_seq, d.leader_user_id, d.closed_at, d.postponed_from_start_at, p.name AS p_name, "
     "p.images AS p_images, p.specs AS p_specs, "
     "p.condition AS p_condition, p.warranty AS p_warranty, p.reference_price_santim AS p_reference_price, "
@@ -129,10 +131,13 @@ _RECORD_BID: Final = text(
     "WHERE id = :id AND last_seq = :prev AND status = 'LIVE' AND deadline_at <= :dl "
     "AND (time_floor_at IS NULL OR time_floor_at <= :at)"
 )
+# B26c: `max_duration_s` takes its column default (10800, unused since B26a: no hard stop) and
+# `min_registrations` is 0, no minimum (decides nothing since B25a; 0001 gives it no default). Admin create
+# takes neither since contract 0.13.36.
 _INSERT: Final = text(
     "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, phases, "
-    "max_duration_s, min_registrations, entry_fee_santim) VALUES (:id, :product_id, 'DRAFT', :opens, :start, "
-    ":ladder, CAST(:phases AS jsonb), :max_duration_s, :min_registrations, :entry_fee)"
+    "min_registrations, entry_fee_santim) VALUES (:id, :product_id, 'DRAFT', :opens, :start, "
+    ":ladder, CAST(:phases AS jsonb), 0, :entry_fee)"
 )
 _PUBLISH: Final = text(
     "UPDATE drops SET status = 'SCHEDULED', version = version + 1 WHERE id = :id AND status = 'DRAFT'"
@@ -210,11 +215,11 @@ async def insert_draft(
     registration_opens_at: datetime,
     start_at: datetime,
     ladder: list[int],
-    phases: list[tuple[int, int]],
-    max_duration_s: int,
-    min_registrations: int,
+    phases: list[tuple[int, int, PhaseKind]],
     entry_fee_santim: int,
 ) -> None:
+    """A DRAFT drop. `phases` are `(from_s, reset_s, kind)`: the kind is stored beside the clock's two numbers
+    (B26b's shape, as `make seed`), never hashed."""
     await conn.execute(
         _INSERT,
         {
@@ -223,9 +228,7 @@ async def insert_draft(
             "opens": registration_opens_at,
             "start": start_at,
             "ladder": ladder,
-            "phases": json.dumps([{"from_s": f, "reset_s": r} for f, r in phases]),
-            "max_duration_s": max_duration_s,
-            "min_registrations": min_registrations,
+            "phases": json.dumps([{"from_s": f, "reset_s": r, "kind": k} for f, r, k in phases]),
             "entry_fee": entry_fee_santim,
         },
     )

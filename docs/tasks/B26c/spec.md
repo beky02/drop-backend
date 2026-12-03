@@ -1,9 +1,9 @@
 # B26c — Admin create without a hard stop and with phase kinds; `maxDurationS` null
 
 **Status:** split from B26b at its plan gate (30 Nov 2026, the project-lead's split, the owner's standing approval):
-B26b's admin-create half, after B26b part 1 (contract 0.13.28: every phase served with its `kind`). Proposed; its
-plan gate is to come. **Timed with drop-frontend's V14 admin console** (on hold): admin create's request changes
-land in patches together with V14 (BACKLOG §4 ### B25c's lockstep row: B26c first, then B25c).
+B26b's admin-create half, after B26b part 1 (contract 0.13.28: every phase served with its `kind`). **In progress**
+(`task/B26c`, plan 3 Dec 2026; folds B25c). It was timed with drop-frontend's V14 admin console; the owner lifted
+the hold on 3 Dec 2026 (V14 is the next phase, "Start B26c"), so B26c ships first and V14 builds on its patch.
 **Depends on:** B26b part 1 (merged: the kinds stored in `drops.phases`, served on `Phase.kind`, the read rule
 `core.schedule.phase_kinds`).
 **Read first:** `docs/tasks/B26b/spec.md`, `docs/tasks/B26b/plan.md` (D1–D4) and `report.md`, `docs/tasks/B26/spec.md`,

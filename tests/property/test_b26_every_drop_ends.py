@@ -33,23 +33,34 @@ from app.core.clock import (
 from app.core.fees import MAX_BIDS
 from app.core.lifecycle import close_check, command_check
 from app.core.money import Santim
-from app.core.schedule import MIN_RESET_S, validate_phases
+from app.core.schedule import MAX_FROM_S, MAX_PHASES, MAX_RESET_S, MIN_RESET_S, validate_phases
 from tests.property._settings import PROPERTY
 
 OLD_STOP_MS = 10_800_000  # the 3 h safety stop B26a removed
+OLD_MAX_PHASES = 8  # B26c: drops stored before it may have up to 8 phases, and they still run
 
 
 @st.composite
 def phase_lists(draw: st.DrawFn) -> tuple[Phase, ...]:
-    """What admin create accepts without a stop (`validate_phases(…, None)`): 1–8 phases from 0 s, starts
-    increasing, resets stepping down to at least 10 s; or the defaults (Last call 0:10 from 60 min)."""
+    """Every phase list a drop can run with: what admin create accepts since B26c (`validate_phases`: 1–5
+    phases, starts within 3 h, resets from 10 s to an hour stepping down), and the wider lists stored before
+    it (up to 8 phases, later starts, resets up to the old stop's 3 h); or the defaults (Last call 0:10 from
+    60 min). B26c concurrency-clock MINOR 1: the old branch draws the long resets too."""
     if draw(st.booleans()):
         return DEFAULT_PHASES
-    n = draw(st.integers(1, 8))
-    resets = sorted(draw(st.lists(st.integers(MIN_RESET_S, 900), min_size=n, max_size=n)), reverse=True)
+    n = draw(st.integers(1, OLD_MAX_PHASES))
+    old_reset_max = OLD_STOP_MS // MS_PER_S
+    reset = st.one_of(st.integers(MIN_RESET_S, MAX_RESET_S), st.integers(MIN_RESET_S, old_reset_max))
+    resets = sorted(draw(st.lists(reset, min_size=n, max_size=n)), reverse=True)
     starts = draw(st.lists(st.integers(1, 14_400), unique=True, min_size=n - 1, max_size=n - 1))
     phases = tuple(Phase(f, r) for f, r in zip([0, *sorted(starts)], resets, strict=True))
-    assert validate_phases(phases, None) == ("OK", None)
+    today = (
+        n <= MAX_PHASES
+        and all(p.from_s <= MAX_FROM_S for p in phases)
+        and all(p.reset_s <= MAX_RESET_S for p in phases)
+    )
+    assert (validate_phases(phases) == ("OK", None)) is today
+    event("admin create today" if today else "stored before B26c")
     return phases
 
 

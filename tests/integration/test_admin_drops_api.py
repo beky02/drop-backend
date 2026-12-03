@@ -14,9 +14,10 @@ from sqlalchemy import text
 
 from app.core.drop_codes import PATTERN
 from app.core.hashchain import iso_ms
-from app.core.schedule import default_kinds
+from app.core.schedule import PHASE_KINDS, default_kinds
 from app.shared.db import snapshot, tx
 from tests._api import ApiRig
+from tests._drops import insert_drop
 from tools.admin_token import DEV_ADMIN_ID
 
 pytestmark = pytest.mark.slow
@@ -95,6 +96,7 @@ async def test_create_draft_201_and_audited(api: ApiRig) -> None:
     drop = resp.json()
     assert (drop["status"], drop["registeredCount"], drop["bidCount"]) == ("DRAFT", 0, 0)
     assert drop["startAt"] == body["startAt"] and "isRegistered" not in drop
+    assert drop["maxDurationS"] is None  # B26c (0.13.36): always null
     async with snapshot(api.engine) as conn:
         audit = (
             await conn.execute(
@@ -103,12 +105,32 @@ async def test_create_draft_201_and_audited(api: ApiRig) -> None:
                 )
             )
         ).all()
+        stored = (
+            await conn.execute(
+                text("SELECT max_duration_s, min_registrations, phases FROM drops WHERE id = :d"),
+                {"d": drop["id"]},
+            )
+        ).one()
     assert len(audit) == 1
     actor_type, actor_id, action, entity, entity_id, data = audit[0]
     assert (actor_type, actor_id, action) == ("ADMIN", DEV_ADMIN_ID, "drop.created")
     assert (entity, str(entity_id)) == ("drop", drop["id"])
     data = json.loads(data) if isinstance(data, str) else data
     assert data["entryFeeSantim"] == 1000 and data["productId"] == body["productId"]
+    # B26c: the kinds as given, no maxDurationS or minRegistrations (admin create takes neither)
+    assert data["phaseKinds"] == list(PHASE_KINDS) and data["phases"] == [
+        [0, 300],
+        [1200, 180],
+        [2100, 60],
+        [2700, 30],
+        [3600, 10],
+    ]
+    assert "maxDurationS" not in data and "minRegistrations" not in data
+    # B26c: the column default (unused since B26a), no minimum (B25a), the kinds stored with the phases
+    max_s, min_reg, phases = stored
+    assert (max_s, min_reg) == (10_800, 0)
+    phases = json.loads(phases) if isinstance(phases, str) else phases
+    assert [p["kind"] for p in phases] == list(PHASE_KINDS)
     assert (await api.client.get(f"/v1/drops/{drop['id']}")).status_code == 404  # not public until published
 
 
@@ -134,8 +156,9 @@ async def test_create_same_key_replays(api: ApiRig) -> None:
     first, second = await _create(api, body, key), await _create(api, body, key)
     assert first.status_code == second.status_code == 201 and first.json() == second.json()
     assert (await _counts(api))[0] == 1
-    other = await _create(api, {**body, "minRegistrations": 3}, key)
+    other = await _create(api, {**body, "entryFeeSantim": 1100}, key)  # another body, the same key
     assert (other.status_code, other.json()["code"]) == (422, "VALIDATION")
+    assert "already used" in other.json()["detail"]  # the key's reuse, not a field (B26c: a valid body)
 
 
 async def test_create_keys_are_per_admin(api: ApiRig) -> None:
@@ -147,21 +170,30 @@ async def test_create_keys_are_per_admin(api: ApiRig) -> None:
     assert a.status_code == b.status_code == 201 and a.json()["id"] != b.json()["id"]
 
 
+def _ph(*phases: tuple[int, int, str]) -> list[dict[str, Any]]:
+    return [{"fromS": f, "resetS": r, "kind": k} for f, r, k in phases]
+
+
+SIX = _ph(*((i * 60, 300 - i * 10, "FINAL") for i in range(6)))
 PHASE_RULES: list[tuple[str, dict[str, Any], list[str | int], str]] = [
-    ("reset_below_10s", {"phases": [{"fromS": 0, "resetS": 9}]}, ["body", "phases", 0, "resetS"],
-     "reset_below_30s"),  # B26a: the minimum is 10 s; the type keeps its old name until B26c
-    ("first_not_at_0", {"phases": [{"fromS": 10, "resetS": 300}]}, ["body", "phases", 0, "fromS"],
+    ("reset_too_short", {"phases": _ph((0, 9, "FINAL"))}, ["body", "phases", 0, "resetS"],
+     "reset_too_short"),  # B26c: renamed (reset_below_30s before)
+    ("reset_too_long", {"phases": _ph((0, 3601, "FINAL"))}, ["body", "phases", 0, "resetS"],
+     "reset_too_long"),  # B26c: an hour at most
+    ("first_not_at_0", {"phases": _ph((10, 300, "FINAL"))}, ["body", "phases", 0, "fromS"],
      "first_phase_not_at_0"),
-    ("reset_increases", {"phases": [{"fromS": 0, "resetS": 60}, {"fromS": 600, "resetS": 300}]},
+    ("reset_increases", {"phases": _ph((0, 60, "WARMUP"), (600, 300, "FINAL"))},
      ["body", "phases", 1, "resetS"], "reset_increases"),
-    ("not_increasing", {"phases": [{"fromS": 0, "resetS": 300}, {"fromS": 0, "resetS": 60}]},
+    ("not_increasing", {"phases": _ph((0, 300, "WARMUP"), (0, 60, "FINAL"))},
      ["body", "phases", 1, "fromS"], "phases_not_increasing"),
-    ("after_safety_stop",
-     {"maxDurationS": 3600, "phases": [{"fromS": 0, "resetS": 300}, {"fromS": 3600, "resetS": 60}]},
-     ["body", "phases", 1, "fromS"], "phase_after_safety_stop"),
-    ("max_duration_above_3h", {"maxDurationS": 10_801}, ["body", "maxDurationS"],
-     "max_duration_out_of_range"),
+    ("phase_too_late", {"phases": _ph((0, 300, "WARMUP"), (10_801, 60, "FINAL"))},
+     ["body", "phases", 1, "fromS"], "phase_too_late"),  # B26c: within three hours
     ("no_phases", {"phases": []}, ["body", "phases"], "phases_length"),
+    ("six_phases", {"phases": SIX}, ["body", "phases"], "phases_length"),  # B26c: 1–5
+    ("kinds_not_in_order", {"phases": _ph((0, 300, "HOT"), (600, 180, "HEATING"), (1200, 60, "FINAL"))},
+     ["body", "phases", 1, "kind"], "kinds_not_in_order"),
+    ("last_kind_not_final", {"phases": _ph((0, 300, "WARMUP"), (600, 60, "HOT"))},
+     ["body", "phases", 1, "kind"], "last_kind_not_final"),
 ]  # fmt: skip
 
 
@@ -181,16 +213,30 @@ async def test_create_phase_rules_422(
 async def test_create_reset_minimum_is_10_s(api: ApiRig) -> None:
     """B26a (ADR-020): Last call's 0:10 is the shortest reset admin create takes; 9 s is refused with the
     message saying so."""
-    nine = await _create(api, await api.drop_body(phases=[{"fromS": 0, "resetS": 9}]))
+    nine = await _create(api, await api.drop_body(phases=_ph((0, 9, "LAST"))))
     assert nine.status_code == 422 and nine.json()["errors"][0]["msg"] == "a reset must be at least 10 s"
-    phases = [{"fromS": 0, "resetS": 300}, {"fromS": 2700, "resetS": 30}, {"fromS": 3600, "resetS": 10}]
+    phases = _ph((0, 300, "WARMUP"), (2700, 30, "FINAL"), (3600, 10, "LAST"))
     ten = await _create(api, await api.drop_body(phases=phases))
     assert ten.status_code == 201, ten.text
-    # B26b (0.13.28): served with each phase's kind, by the rule for phases stored without one (admin create
-    # takes none until B26c): three → WARMUP, HEATING, FINAL. B25 fixed this test (it compared without kinds)
-    kinds = default_kinds(len(phases))
-    assert kinds is not None
-    assert ten.json()["phases"] == [{**p, "kind": k} for p, k in zip(phases, kinds, strict=True)]
+    assert ten.json()["phases"] == phases  # B26c: served with the kinds given
+
+
+async def test_create_stores_and_serves_the_kinds(api: ApiRig) -> None:
+    """B26c: the kinds an admin gives are stored with the phases and served as given, at create and once
+    published: three phases WARMUP, HOT, LAST (B26b's count rule would say WARMUP, HEATING, FINAL)."""
+    phases = _ph((0, 300, "WARMUP"), (1200, 60, "HOT"), (3600, 10, "LAST"))
+    assert default_kinds(3) != ("WARMUP", "HOT", "LAST")
+    created = await api.create_drop(await api.drop_body(phases=phases))
+    assert created["phases"] == phases
+    async with snapshot(api.engine) as conn:
+        stored = (
+            await conn.execute(text("SELECT phases FROM drops WHERE id = :d"), {"d": created["id"]})
+        ).scalar_one()
+    stored = json.loads(stored) if isinstance(stored, str) else stored
+    assert stored == [{"from_s": p["fromS"], "reset_s": p["resetS"], "kind": p["kind"]} for p in phases]
+    await api.publish(created["id"])
+    public = await api.client.get(f"/v1/drops/{created['id']}")
+    assert public.json()["phases"] == phases and public.json()["maxDurationS"] is None
 
 
 async def test_create_schedule_rules_422(api: ApiRig) -> None:
@@ -238,6 +284,10 @@ async def test_create_unknown_product_or_no_image_422(api: ApiRig) -> None:
         {"entryFeeSantim": 1000.0},
         {"ladderSantim": [200, None]},
         {"minRegistrations": 0},
+        {"minRegistrations": 2},  # B25c (folded into B26c): refused
+        {"maxDurationS": 10_800},  # B26c: refused
+        {"phases": [{"fromS": 0, "resetS": 300}]},  # B26c: a phase without its kind
+        {"phases": [{"fromS": 0, "resetS": 300, "kind": "BOOST"}]},
         {"startAt": "2030-01-01T10:00:00"},  # no time zone
         {"startAt": 1_900_000_000},
         {"productId": "not-a-uuid"},
@@ -347,6 +397,92 @@ async def test_publish_lead_is_15_minutes(api: ApiRig) -> None:
             assert resp.json()["code"] == "INVALID_STATE" and "15 minutes" in resp.json()["detail"]
 
 
+async def _draft(
+    api: ApiRig, phases: tuple[tuple[int, int], ...], kinds: tuple[str | None, ...] | None
+) -> uuid.UUID:
+    """A DRAFT as admin create made it before B26c (no kinds, up to 8 phases), or with a stored set only SQL
+    can make: the database takes it, publish decides."""
+    product = await api.product()
+    async with tx(api.engine) as conn:
+        drop_id, _ = await insert_drop(conn, product, status="DRAFT", phases=phases, kinds=kinds)
+    return drop_id
+
+
+THREE = ((0, 300), (1200, 60), (3600, 10))
+
+
+async def test_publish_a_draft_without_kinds(api: ApiRig) -> None:
+    """B26c plan D1: a DRAFT of 1–5 phases made before B26c publishes, named by its number of phases (as it
+    is served already); nothing is written to its phases."""
+    drop_id = await _draft(api, THREE, None)
+    resp = await _command(api, str(drop_id))
+    assert resp.status_code == 200, resp.text
+    public = (await api.client.get(f"/v1/drops/{drop_id}")).json()
+    assert [p["kind"] for p in public["phases"]] == ["WARMUP", "HEATING", "FINAL"]  # default_kinds(3)
+    async with snapshot(api.engine) as conn:
+        stored = (
+            await conn.execute(text("SELECT phases FROM drops WHERE id = :d"), {"d": drop_id})
+        ).scalar_one()
+    stored = json.loads(stored) if isinstance(stored, str) else stored
+    assert all("kind" not in p for p in stored)
+
+
+@pytest.mark.parametrize(
+    ("phases", "loc", "kind", "msg"),
+    [
+        (
+            tuple((i * 60, 300 - i * 10) for i in range(6)),
+            ["drop", "phases"],
+            "phases_length",
+            "give 1 to 5 phases",
+        ),
+        # concurrency-clock MINOR 2: a first reset of 2 h, taken before B26c (the safety stop allowed 3 h)
+        (
+            ((0, 7200), (1200, 60)),
+            ["drop", "phases", 0, "resetS"],
+            "reset_too_long",
+            "a reset can be at most 3600 s (an hour)",
+        ),
+    ],
+    ids=["six_phases", "reset_over_an_hour"],
+)
+async def test_publish_refuses_an_old_draft_past_todays_rules(
+    api: ApiRig, phases: tuple[tuple[int, int], ...], loc: list[str | int], kind: str, msg: str
+) -> None:
+    """B26c plan D1: a DRAFT made before B26c that today's phase rules refuse (6–8 phases: no valid naming; a
+    reset over an hour) answers the rule at publish (create it again), and it stays a DRAFT."""
+    drop_id = await _draft(api, phases, None)
+    resp = await _command(api, str(drop_id))
+    assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION"), resp.text
+    error = resp.json()["errors"][0]
+    assert (error["loc"], error["type"], error["msg"]) == (loc, f"guardrail.{kind}", msg)
+    async with snapshot(api.engine) as conn:
+        status = (
+            await conn.execute(text("SELECT status FROM drops WHERE id = :d"), {"d": drop_id})
+        ).scalar_one()
+    assert status == "DRAFT"
+
+
+@pytest.mark.parametrize(
+    ("kinds", "index", "kind"),
+    [
+        (("WARMUP", None, "LAST"), 1, "kind_unknown"),  # a partial set
+        (("HOT", "WARMUP", "LAST"), 1, "kinds_not_in_order"),
+        (("WARMUP", "HEATING", "HOT"), 2, "last_kind_not_final"),
+    ],
+)
+async def test_publish_checks_stored_kinds(
+    api: ApiRig, kinds: tuple[str | None, ...], index: int, kind: str
+) -> None:
+    """B26c plan D1: publish checks a stored set of kinds again (only SQL can store a bad one), pointing at
+    the phase's kind."""
+    drop_id = await _draft(api, THREE, kinds)
+    resp = await _command(api, str(drop_id))
+    assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION"), resp.text
+    error = resp.json()["errors"][0]
+    assert (error["loc"], error["type"]) == (["drop", "phases", index, "kind"], f"guardrail.{kind}")
+
+
 async def test_publish_product_lost_its_image_409(api: ApiRig) -> None:
     drop = await api.create_drop()
     async with tx(api.engine) as conn:
@@ -425,7 +561,8 @@ async def test_admin_list_rows(api: ApiRig) -> None:
     rows = resp.json()
     assert [r["id"] for r in rows] == [draft["id"], str(paid)]  # newest start first; DRAFT included
     r = rows[1]
-    assert (r["status"], r["registeredCount"], r["minRegistrations"], r["bidCount"]) == ("SCHEDULED", 3, 2, 0)
+    assert (r["status"], r["registeredCount"], r["bidCount"]) == ("SCHEDULED", 3, 0)
+    assert all("minRegistrations" not in row for row in rows)  # B25c (folded into B26c): no longer sent
     assert r["feesCollectedSantim"] == 3000 and r["productCostSantim"] == 3_300_000
     assert r["fundingRatio"] == 0.0009  # 3000 / 3,300,000, 4 places, floored
     assert r["productName"] == "Galaxy A17" and rows[0]["status"] == "DRAFT"

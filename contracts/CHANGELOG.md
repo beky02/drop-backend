@@ -1,5 +1,47 @@
 # Contract changelog
 
+## 0.13.36 — 2026-12-03
+Patch bump (after B31's 0.13.35). B26c, with B25c folded in (3 Dec 2026; the owner made drop-frontend's V14 admin
+console the next phase, "Start B26c"): **admin create with phase kinds, no hard stop and no funding gate.** This
+delivers 0.13.0's approved admin-create items ("Both are request changes in a patch"); **breaking for admin-create
+clients**, shipped as a patch on the owner's word (3 Dec 2026: "ship B26c as patch 0.13.36"). No operation,
+`ErrorCode`, WS event, migration or golden change; the WS schema changes descriptions only.
+- **Admin (V14, F11) — `POST /admin/drops`:** every phase sends a `kind` (`AdminPhase.kind`, required: WARMUP,
+  HEATING, HOT, FINAL, LAST in this order, each at most once, the last FINAL or LAST), so **1–5 phases** (was 1–8).
+  **Never send `maxDurationS` or `minRegistrations`**: both are refused (422 VALIDATION, bodies are exact). The
+  kinds are stored with the phases and served as given.
+- **Admin — new phase limits:** `resetS` at most 3600 (an hour; `guardrail.reset_too_long`), `fromS` at most 10800
+  (three hours; `guardrail.phase_too_late`). The 10 s minimum's `errors[].type` is now
+  **`guardrail.reset_too_short`** (was `guardrail.reset_below_30s`). Kinds: `guardrail.kinds_not_in_order`,
+  `guardrail.last_kind_not_final` at `phases[i].kind`; a missing or unknown kind is a schema error. No 422 names
+  "the safety stop" any more (`guardrail.max_duration_out_of_range` and `guardrail.phase_after_safety_stop` are no
+  longer produced). `AdminDropCreate`'s description lists every phase type in its check order.
+- **Admin — publish:** checks the phase rules again, so a DRAFT made before 0.13.36 with 6–8 phases answers 422
+  `guardrail.phases_length`, and one with a reset above 3600 s `guardrail.reset_too_long` (create it again); a
+  DRAFT made before 0.13.36 without kinds (1–5 phases) publishes and is named by its number of phases, as
+  `Phase.kind` says. A stored set of kinds is checked again (`guardrail.kind_unknown` for a partial one, only
+  SQL can make it).
+- **Admin — replays across the deploy:** a replay of an admin command first sent before 0.13.36 may still carry
+  `minRegistrations` in its stored `AdminDropRow`; an old create body retried after the deploy answers 422 (the
+  schema) instead of its stored 201, though the DRAFT exists: check `GET /admin/drops` before creating again.
+- **Admin — `GET /admin/drops`:** `AdminDropRow.minRegistrations` is no longer sent (it wasn't required).
+- **Admin create's 201 and every `DropDetail`:** `maxDurationS` is **always null** (deprecated, `[integer, null]`
+  as before).
+- **Mini-app:** nothing to do. `maxDurationS` was already nullable; `Phase.kind` (REST and WS) stays required and
+  nullable: null only for a drop of 6–8 phases made before 0.13.36 (description only).
+- **The marks:** every B26c and B25c mark goes (`AdminPhase.kind`'s `x-implemented`, the `x-pending`s on
+  `AdminDropCreate`, its `maxDurationS` and `minRegistrations`, `DropDetail.maxDurationS` and
+  `AdminDropRow.minRegistrations`). The fallbacks retired: phases without `kind`, the 1–8-phase range,
+  `maxDurationS` / `minRegistrations` in the request.
+- **In this repo:** `tools/staging_drops.py` sends the kinds and neither field (its `--min-registrations` flag
+  goes); `docs/postman/drop-staging-admin.postman_collection.json` follows (re-import it after the deploy: a saved
+  old request answers 422).
+- **Sync 0.13.36.** Generated types: `AdminPhase.kind` goes from `kind?:` to `kind: "WARMUP" | "HEATING" | "HOT" |
+  "FINAL" | "LAST"` (required); `AdminDropCreate.maxDurationS`, `AdminDropCreate.minRegistrations` and
+  `AdminDropRow.minRegistrations` are removed; `DropDetail.maxDurationS` keeps its type (`number | null`). In the
+  generated marks table the B25c (2) and B26c (4) rows go; B21h 1 and B23f 1 stay. Mocks or fixtures that build
+  those admin types need the same change.
+
 ## 0.13.35 — 2026-12-03
 Patch bump (after B25a's 0.13.34). B31 (3 Dec 2026; the owner's cost stance, "we should not overload our backend
 server and increase cost", and the owner's standing approval for the plan): **the bell without a poll, and shared
