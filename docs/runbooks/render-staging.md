@@ -412,23 +412,39 @@ any other host is refused with `422 product.image_host`. Production requires the
      the old gateway answers `/livez` with 404 and Render restarts it every minute. **Rolling the gateway back
      past B30:** set its health check path back to `/healthz` first (the service's **Settings**, or the
      Blueprint), for the same reason.
-   - **0024** (B25d: only a cancel refunds, in the database; no contract change). **B25a's worker must lead
-     first:** the pre-deploy migrates while the old worker still runs, and a worker older than B25a would gate a
-     drop at T−30 and have its refunds refused (its tick fails and retries until the new worker leads: nothing
-     wrong is written, but it is noise). So either deploy B25a's worker first (its own note above), or deploy
-     with no drop LIVE or PAUSED and none starting within 30 minutes (0024 and the pre-deploy refuse otherwise).
-     0024 holds `ledger_entries` for milliseconds (`CREATE TRIGGER`) and waits at most 2 s for it: on 55P03,
-     retry. Nothing reads 0024, so the API and the gateway in any order after the worker. **Rolling the worker
-     back past B25a** needs 0024 downgraded first (a project decision: step 5), or the old gate's refunds are
-     refused; to anything from B25a on, roll back freely (the downgrade loses nothing). **First, check the old
-     POSTPONED drops gave every entry back** (the old gate did so in its own transaction; after 0024 nothing in
-     the app could refund one), as the database's owner (psql as in "Back up first"); it must print `0`:
-     ```sql
-     SELECT count(*) FROM registrations g JOIN drops d ON d.id = g.drop_id
-     WHERE d.status = 'POSTPONED' AND g.status <> 'REFUNDED';
-     ```
-     Anything else: stop and ask in the project (the only repair after 0024 is the migrator with
-     `ledger_entries_refund_needs_cancel` off for one reviewed transaction).
+   - **0024** (B25d: only a cancel refunds, in the database; no contract change). A worker older than B25a, on
+     0024, can neither gate an under-minimum drop nor **start** it (its start runs the gate first): both are
+     refused, its tick fails and retries, nothing is written, and the drop stays SCHEDULED past its start until
+     a B25a worker leads. So:
+     1. **Before the deploy**, as the database's owner (psql as in "Back up first"), this must print `0 | 0 | 0`
+        (old POSTPONED drops gave every entry back, which nothing in the app could do after 0024; every entry
+        fee and bid fee names its drop and bid, which a cancel's refund needs after 0024). Anything else: stop
+        and ask in the project (the only repair after 0024 is the migrator with
+        `ledger_entries_refund_needs_cancel` off for one reviewed transaction).
+        ```sql
+        SELECT
+          (SELECT count(*) FROM registrations g JOIN drops d ON d.id = g.drop_id
+            WHERE d.status = 'POSTPONED' AND g.status <> 'REFUNDED') AS stranded_entries,
+          (SELECT count(*) FROM registrations g JOIN ledger_entries l ON l.id = g.entry_ledger_entry_id
+            WHERE l.ref_id <> g.drop_id) AS entry_fee_ref,
+          (SELECT count(*) FROM bids b JOIN ledger_entries l ON l.id = b.ledger_entry_id
+            WHERE l.ref_id <> b.id) AS bid_fee_ref;
+        ```
+     2. **Deploy between drops**, none starting within 30 minutes (0024 and the pre-deploy refuse otherwise).
+        The pre-deploy migrates while the old worker still runs. In one push with B25a (the pending B29 + B25a
+        + B30 + B31 redeploy) that is enough: the new worker leads within minutes, before any drop that reached
+        T−30 meanwhile starts (the old gate's refusals are only log noise). To have B25a lead first anyway,
+        deploy B25a's merge commit (`444bb93`) first (Manual Deploy, a specific commit), then the head.
+     3. **If the worker's deploy fails** after its pre-deploy applied 0024 (Render keeps the old worker), run
+        B25a's SQL above (`UPDATE drops SET funding_checked_at …`) at once, and again for any drop created
+        while the old worker leads: the old gate then skips them and the old start starts them. Then fix
+        forward.
+     4. 0024 holds `ledger_entries` for milliseconds (`CREATE TRIGGER`) and waits at most 2 s for it: every
+        ledger writer waits meanwhile (bids, joins, refunds, the webhook's top-up credits, sign-up demo
+        credits, admin adjustments). On 55P03, retry. Nothing reads 0024: the API and the gateway in any order.
+     5. **Rolling the worker back past B25a** needs 0024 undone first (a project decision: step 5; its
+        downgrade refuses only while a drop is LIVE or PAUSED and loses nothing), or B25a's SQL meanwhile. To
+        anything from B25a on, roll back freely.
    - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database. Older code runs on a newer schema: the API and the gateway start when the database is

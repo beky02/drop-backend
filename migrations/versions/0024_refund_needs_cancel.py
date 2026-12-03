@@ -33,26 +33,34 @@ Create Date: 2026-12-03
   refund could be booked for it). Otherwise 0005's function word for word. Old POSTPONED drops keep their
   status and stay final. `app/core/lifecycle.ALLOWED_TRANSITIONS` mirrors it.
 - **Between drops** (as 0021–0023; D5): `lock_timeout` 2 s; 55006 `object_in_use` while a drop is LIVE or
-  PAUSED or SCHEDULED to start within **30 minutes**, checked unlocked first, then again with `ledger_entries`
-  in SHARE ROW EXCLUSIVE mode (what `CREATE TRIGGER` takes anyway: every bid's, join's and refund's insert
-  waits on it for the milliseconds the DDL holds it; behind a long transaction it fails fast on 55P03: retry).
-  `CREATE OR REPLACE FUNCTION` takes no table lock. The 30 minutes cover the old gate's T−30: a worker older
-  than B25a that still leads while the pre-deploy runs would gate a drop and have its refunds (and its
-  POSTPONED) refused, its tick failing and retrying until the new worker leads.
-- **Deploy order:** B25a's code leads the engine **before** 0024 is applied. On Render the pre-deploy migrates
-  while the old worker still runs: deploy B25a's worker first (between drops, as its own note says), or
-  migrate with no drop starting within 30 minutes (0024 refuses otherwise, and the pre-deploy stops first).
-  Nothing reads 0024: the rest of the code in any order after. **Rolling the worker back past B25a needs 0024
-  downgraded first** (a project decision: render-staging.md, rolling back), or the old gate's refunds are
-  refused.
-- **An old POSTPONED drop with an ACTIVE registration** (none should exist: the old gate refunded every entry
-  in its own transaction; `postpone_refund_missing` checks it) could no longer be refunded by any app path
-  once 0024 is in (POSTPONED → CANCELLED and the refund are both refused). Check it is clean before applying
-  0024 (render-staging.md's 0024 note); the only repair is the migrator, with this trigger off for one
-  reviewed transaction (a project decision), as the tests write old rows.
-- **Downgrade**: the same prologue, but `ledger_entries` in ACCESS EXCLUSIVE mode (what `DROP TRIGGER` takes:
-  locked up front, never upgraded); drops the trigger and the function and puts 0005's `guard_drop_status()`
-  back (same template, word for word). It refuses nothing and loses nothing: no data depends on 0024.
+  PAUSED or SCHEDULED to start within **30 minutes**, checked unlocked first, then again after the wait for
+  `ledger_entries` in SHARE ROW EXCLUSIVE mode (what `CREATE TRIGGER` takes anyway). Every writer of the
+  ledger waits on it for the milliseconds the DDL holds it: bids, joins, refunds, the webhook's top-up
+  credits, sign-up demo credits, admin adjustments. Behind a long transaction the lock fails fast on 55P03:
+  retry. `drops` itself is not locked (the DDL doesn't depend on it; the window keeps the old gate's
+  transactions out). `CREATE OR REPLACE FUNCTION` takes no table lock (a session already holding `drops` may
+  finish its transaction on the old guard). The 30 minutes cover the old gate's T−30 at the moment of the
+  migration.
+- **Deploy order:** B25a's code leads the engine **before** 0024 is applied, or soon after. A worker older
+  than B25a on 0024 can neither gate an under-minimum drop nor **start** it (its start runs the gate first):
+  both are refused, its tick fails and retries, nothing is written, and the drop stays SCHEDULED past its
+  start until a B25a worker leads. On Render the pre-deploy migrates while the old worker still runs; in one
+  push with B25a the new worker leads within minutes, before a drop that reached T−30 meanwhile starts. **If
+  the worker's deploy fails** after its pre-deploy applied 0024 (Render keeps the old worker), mark the
+  SCHEDULED drops' gate as passed at once (B25a's SQL in render-staging.md: the old gate then skips them and
+  the old start starts them), again for drops made while the old worker leads, or undo 0024. Nothing reads
+  0024: the API and the gateway in any order. **Rolling the worker back past B25a** needs 0024 undone first (a
+  project decision: render-staging.md, rolling back), or B25a's SQL meanwhile.
+- **Before applying it** (render-staging.md's 0024 note; `PRE_DEPLOY_CHECK` below, all three counts 0): no old
+  POSTPONED drop with an ACTIVE registration (none should exist: the old gate refunded every entry in its own
+  transaction; after 0024 no app path could refund one, since POSTPONED → CANCELLED and the refund are both
+  refused), and every entry fee and bid fee naming its drop and bid (else a cancel's refund of it would be
+  refused). The only repair after 0024 is the migrator, with this trigger off for one reviewed transaction (a
+  project decision), as the tests write old rows.
+- **Downgrade**: 55006 only while a drop is LIVE or PAUSED (dropping a guard near a start harms nothing, and a
+  rollback may need it then), checked before and after the wait for `ledger_entries` in ACCESS EXCLUSIVE mode
+  (what `DROP TRIGGER` takes: locked up front, never upgraded); drops the trigger and the function and puts
+  0005's `guard_drop_status()` back (same template, word for word). It loses nothing: no data depends on 0024.
 
 Runs as `drop_migrator`; statements one by one (asyncpg prepares each).
 """
@@ -73,11 +81,30 @@ _BETWEEN_DROPS = """
     BEGIN
       IF EXISTS (SELECT 1 FROM public.drops WHERE status IN ('LIVE', 'PAUSED')
                  OR (status = 'SCHEDULED' AND start_at <= clock_timestamp() + interval '30 minutes')) THEN
-        RAISE EXCEPTION 'a drop is live, paused or starts within 30 minutes: apply or undo 0024 between drops'
+        RAISE EXCEPTION 'a drop is live, paused or starts within 30 minutes: apply 0024 between drops'
           USING ERRCODE = 'object_in_use';
       END IF;
     END $$
     """
+_NO_DROP_RUNNING = """
+    DO $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM public.drops WHERE status IN ('LIVE', 'PAUSED')) THEN
+        RAISE EXCEPTION 'a drop is live or paused: undo 0024 between drops' USING ERRCODE = 'object_in_use';
+      END IF;
+    END $$
+    """
+
+# render-staging.md's check before 0024 (all three 0), as the database's owner; tested at head
+PRE_DEPLOY_CHECK = """
+SELECT
+  (SELECT count(*) FROM registrations g JOIN drops d ON d.id = g.drop_id
+    WHERE d.status = 'POSTPONED' AND g.status <> 'REFUNDED') AS stranded_entries,
+  (SELECT count(*) FROM registrations g JOIN ledger_entries l ON l.id = g.entry_ledger_entry_id
+    WHERE l.ref_id <> g.drop_id) AS entry_fee_ref,
+  (SELECT count(*) FROM bids b JOIN ledger_entries l ON l.id = b.ledger_entry_id
+    WHERE l.ref_id <> b.id) AS bid_fee_ref;
+"""
 
 REFUND_GUARD = """
     CREATE FUNCTION require_cancelled_drop_refund() RETURNS trigger
@@ -127,19 +154,19 @@ STATUS_GUARD_0005 = _STATUS_GUARD + _STATUS_GUARD_BODY.replace(
 )
 
 
-def _prologue(mode: str) -> tuple[str, ...]:
+def _prologue(mode: str, check: str) -> tuple[str, ...]:
     """`mode`: the lock the DDL takes anyway (`CREATE TRIGGER` SHARE ROW EXCLUSIVE, `DROP TRIGGER` ACCESS
     EXCLUSIVE), taken up front so the transaction never upgrades a lock it holds."""
     return (
         "SET LOCAL lock_timeout = '2s'",
-        _BETWEEN_DROPS,  # unlocked first: by mistake mid-drop, refuse before queueing a lock bids wait on
+        check,  # unlocked first: by mistake mid-drop, refuse before queueing a lock bids wait on
         f"LOCK TABLE ledger_entries IN {mode} MODE",
-        _BETWEEN_DROPS,
+        check,
     )
 
 
 UPGRADE: tuple[str, ...] = (
-    *_prologue("SHARE ROW EXCLUSIVE"),
+    *_prologue("SHARE ROW EXCLUSIVE", _BETWEEN_DROPS),
     REFUND_GUARD,
     "REVOKE EXECUTE ON FUNCTION require_cancelled_drop_refund() FROM PUBLIC",
     "CREATE TRIGGER ledger_entries_refund_needs_cancel BEFORE INSERT ON ledger_entries FOR EACH ROW "
@@ -150,7 +177,7 @@ UPGRADE: tuple[str, ...] = (
 )
 
 DOWNGRADE: tuple[str, ...] = (
-    *_prologue("ACCESS EXCLUSIVE"),
+    *_prologue("ACCESS EXCLUSIVE", _NO_DROP_RUNNING),
     "DROP TRIGGER IF EXISTS ledger_entries_refund_needs_cancel ON ledger_entries",
     "DROP FUNCTION IF EXISTS require_cancelled_drop_refund()",
     STATUS_GUARD_0005,

@@ -8,7 +8,9 @@ and up again.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,7 +26,16 @@ from app.modules.wallet.interface import LedgerEntry, LedgerType, RefType, credi
 from app.shared.db import db_now_ms, sqlstate_of, tx
 from app.shared.ids import uuid7
 from tests._db import DbUrls, alembic_config, insert_user
-from tests._drops import insert_bid_row, insert_drop, insert_product, phases_json
+from tests._drops import (
+    STATUS_GUARD,
+    as_migrator_without,
+    insert_bid_row,
+    insert_drop,
+    insert_product,
+    legacy_gate_postpone,
+    phases_json,
+)
+from tools.seed import seed
 
 pytestmark = pytest.mark.slow
 
@@ -33,6 +44,12 @@ REFUND = "0024_refund_needs_cancel"
 FEE = 1000
 REFUSED = "is booked only for a cancelled drop"
 _STATUS_GUARD = "SELECT pg_get_functiondef('public.guard_drop_status()'::regprocedure)"
+_SPEC = importlib.util.spec_from_file_location(
+    "migration_0024", Path(__file__).parents[2] / "migrations/versions/0024_refund_needs_cancel.py"
+)
+assert _SPEC is not None and _SPEC.loader is not None
+MIGRATION = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(MIGRATION)
 
 
 @pytest.fixture(autouse=True)
@@ -255,6 +272,30 @@ async def test_the_trigger_fires_after_the_older_guards(migrator_engine: AsyncEn
     assert names.index("ledger_entries_paid_flag") < ours
 
 
+async def test_the_pre_deploy_check(app_engine: AsyncEngine) -> None:
+    """render-staging.md's check before 0024 (`PRE_DEPLOY_CHECK`, concurrency review NIT 6, money review MINOR
+    2): all three counts 0 on data the app made (the seed's drops, bids and paid entries) and an old gate
+    postpone; a POSTPONED drop that kept an ACTIVE registration is counted."""
+    summary = await seed(app_engine, env="test")
+    await legacy_gate_postpone(app_engine, summary.drops["scheduled"])
+
+    async def counts() -> tuple[int, ...]:
+        async with app_engine.connect() as conn:
+            return tuple((await conn.execute(text(MIGRATION.PRE_DEPLOY_CHECK))).one())
+
+    assert await counts() == (0, 0, 0)
+    async with tx(app_engine) as conn:
+        product = await insert_product(conn)
+        stranded, _ = await insert_drop(conn, product, entry_fee_santim=0)
+        await conn.execute(
+            text("INSERT INTO registrations (drop_id, user_id) VALUES (:d, :u)"),
+            {"d": stranded, "u": uuid.UUID(await insert_user(conn))},
+        )
+    async with as_migrator_without(app_engine, STATUS_GUARD) as conn:  # a gate that forgot its refunds
+        await conn.execute(text("UPDATE drops SET status = 'POSTPONED' WHERE id = :d"), {"d": stranded})
+    assert await counts() == (1, 0, 0)
+
+
 # ---------------------------------------------------------------- on the migration database
 async def _as_admin(url: str, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
     engine = create_async_engine(url)
@@ -327,11 +368,20 @@ def test_upgrade_refused_mid_drop_and_downgrade_restores_0023(db_urls: DbUrls) -
         guard = _admin(db_urls, _STATUS_GUARD)[0][0]
         assert "(OLD.status = 'SCHEDULED' AND NEW.status IN ('LIVE','CANCELLED'))" in guard
 
-        command.downgrade(cfg, BEFORE)
+        live = _seed_drop(db_urls, "LIVE", -1)
+        with pytest.raises(DBAPIError) as caught:  # never undone while a drop runs (concurrency NIT 3)
+            command.downgrade(cfg, BEFORE)
+        assert getattr(caught.value.orig, "sqlstate", None) == "55006", caught.value
+        assert _ours(db_urls) == [(1, 1)]
+        _admin(db_urls, "UPDATE drops SET status = 'CANCELLED' WHERE id = :d", {"d": live})
+        _admin(db_urls, "UPDATE drops SET start_at = start_at - interval '1 hour' WHERE id = :d", {"d": soon})
+
+        command.downgrade(cfg, BEFORE)  # a drop about to start doesn't hold a rollback back
         assert _admin(db_urls, _STATUS_GUARD) == guard_0005  # 0005's guard back, word for word
         assert _ours(db_urls) == [(0, 0)]
 
-        command.upgrade(cfg, REFUND)  # and up again
+        _admin(db_urls, "UPDATE drops SET start_at = start_at + interval '1 hour' WHERE id = :d", {"d": soon})
+        command.upgrade(cfg, REFUND)  # and up again, the drop away again
         assert _ours(db_urls) == [(1, 1)]
     finally:
         _admin(db_urls, "DELETE FROM drops")

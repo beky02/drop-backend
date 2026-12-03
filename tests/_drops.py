@@ -170,7 +170,9 @@ async def as_migrator_without(
     the code may no longer write (old data, forged rows for the invariants). `ALTER TABLE … DISABLE TRIGGER`
     is transactional and the trigger is enabled again before the commit, so no other session sees it off (it
     holds the table in SHARE ROW EXCLUSIVE mode meanwhile). `engine` may be any role's: only its database is
-    used."""
+    used. For setup with no concurrent writer on those tables: its locks come in the bid path's opposite order
+    (the tables, then the drop row), so a bid running alongside could deadlock with it (`lock_timeout` 5 s
+    turns a wait into a failure, never a hang)."""
     from tests._db import role_url  # here: tests/_db pulls in alembic and pytest fixtures
 
     url = role_url(
