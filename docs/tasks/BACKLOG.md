@@ -78,8 +78,8 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   the fixes. On `486945e`: `make check` 3,394 passed; `make golden` clean; contract drift OK; `tests/contract -m
   "not slow"` and `tests/property` (500) green; `test_b26_migration` + `test_migrations` 18 passed. The other nine
   slow files ran on `c8695f6` (290 passed). Merged `f6b45b0`; `make gate` and perf owed (§3). No BLOCKER or MAJOR
-  open in B26a's diff. Left: contract-keeper NIT "422s naming the safety stop" (§4 B26c); concurrency-clock
-  MINOR 6 (§4 B09f), NIT 2 (done in B21b, `d9f4161`), NIT 3 (§4 B12c)
+  open in B26a's diff. Left: contract-keeper NIT "422s naming the safety stop" (done in B26c, `26c1eed`);
+  concurrency-clock MINOR 6 (§4 B09f), NIT 2 (done in B21b, `d9f4161`), NIT 3 (§4 B12c)
 - [ ] **B24** — reviews on `56c8a5d`: ledger-money 0 BLOCKER, 0 MAJOR, 3 MINOR, 4 NIT; contract-keeper 0, 1 MAJOR, 3
   MINOR, 5 NIT; concurrency-clock and security-privacy not run (no lock, no clock; a read of the caller's own rows).
   Fix `c8d5e98` (money MINORs 1–3, NITs 1–2; contract MAJOR 1, MINORs 1–3, NITs). No reviewer re-read it; `make
@@ -361,7 +361,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
     slow contract files b05, b07, b08, b09, b19a 27 passed on `be23bd0`; bandit clean; `timing_scan` exit 0;
     `make gate DRY=1` on `9425aa0`: 114 of 172 slow files, 19 perf tests). On battery; no timing judged.
   - Merged `b85a3b8`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open.
-  - **Left:** concurrency NIT 3, the duplicate `PhaseKind` in `app/shared/config.py` (§4 B26c)
+  - **Left:** concurrency NIT 3, the duplicate `PhaseKind` in `app/shared/config.py` (done in B26c, `26c1eed`)
 - [ ] **B22e** — reviews on `9ed18eb`: security-privacy 0 BLOCKER, 0 MAJOR, 3 MINOR, 5 NIT; contract-keeper 0,
   0, 4, 4; concurrency-clock 0, 0, 2, 5; ledger-money not on the panel (plan P1: no money read or moved;
   `AckTrue` and `gross_spend` split off as B22g, merged `0e04f1b`).
@@ -561,6 +561,20 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `test_flags_in_db` 274, all passed. Merged `7d19822`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or
   MAJOR open. Left: ledger NIT 6 (§4 B12c) and MINOR 1's sibling `DISPUTE_REFUND` (§4 No task yet); concurrency
   NIT 5 (information only) and the optional stall test (§4 B12c)
+- [ ] **B26c** — reviews on `ad69327`, read-only: contract-keeper 0 BLOCKER, 0 MAJOR, 3 MINOR and NITs;
+  concurrency-clock (light; it ran the core unit and property files, 150 passed) 0, 0, 2 MINOR, 2 NIT; ledger-money
+  and security-privacy not on the panel (no money, auth or personal-data path). Fix `e44cb02`, every finding, not
+  re-read: concurrency MINOR 1 (the every-drop-ends property draws old resets up to 3 h), MINOR 2 (an old DRAFT with
+  a reset over an hour refused at publish, `guardrail.reset_too_long`, tested and documented), NIT 1 (a kinds/phases
+  count mismatch is a 422 `guardrail.kinds_length`, not a 500), NIT 2 (`PhaseKind` at the repo); contract MINOR 1
+  (publish's order starts with the ladder), MINOR 2 (`guardrail.kind_unknown` named), MINOR 3 (CHANGELOG's "Sync
+  0.13.36"), NITs (the command's 422, `phases_length`'s `loc`, `maxDurationS` required in the generated schema,
+  replays across the deploy, `contracts/README.md`'s patch exception, stale test texts). Runs: `make check` 4,912
+  passed, 1 skipped on `ad69327`, 4,913 on `e44cb02`; `make golden` clean; contract drift OK on both; slow by file on
+  `ad69327`: admin drops 80, drops 57, admin postpone 19, my drops 20, bids 56, B05 contract 4, render predeploy 10,
+  admin lifecycle 37, admin auth 26, join 30, B31 shared reads 4, share page 23; on `e44cb02`: admin drops 81 (the
+  long-reset publish case), drops 57, B05 contract 4; all passed. Merged `26c1eed`; `make gate` owed (§3), no perf
+  path. No BLOCKER or MAJOR open; nothing left
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -983,6 +997,18 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `GET /drops/{id}` with a token. **Retires:** the gate branch, the bell's 60 s interval. **Deploy:** none on their
   side — CHANGELOG 0.13.34 and 0.13.35, B25a report §6 item 6, B31 report §6 — before V5/V3/V8 read a postponed
   drop
+- [ ] drop-frontend syncs contract 0.13.36 (B26c with B25c folded in, merged `26c1eed`, after B31's 0.13.35; a patch
+  on the owner's word, breaking for admin-create clients only). **Mini-app:** nothing (`Phase.kind` stays required
+  and nullable, null only for a 6–8-phase drop made before 0.13.36; `DropDetail.maxDurationS` always null).
+  **Admin (V14, F11):** every phase of `POST /admin/drops` sends a `kind` (the five in order, each at most once, the
+  last FINAL or LAST), 1–5 phases; never `maxDurationS` or `minRegistrations` (422); `resetS` ≤ 3600
+  (`guardrail.reset_too_long`), `fromS` ≤ 10800 (`guardrail.phase_too_late`); the 10 s minimum is
+  `guardrail.reset_too_short`; publish checks again (an old DRAFT of 6–8 phases or with a reset over an hour answers
+  422: create it again); `AdminDropRow.minRegistrations` gone; an old create retried after the deploy answers 422
+  though the DRAFT exists: check `GET /admin/drops` first. **Types and marks:** CHANGELOG's "Sync 0.13.36" (the
+  B25c 2 and B26c 4 rows go; B21h 1, B23f 1 stay). With F59 if it hasn't started, else V14's first admin-create
+  task. Told by /pm at the merge, 3 Dec 2026 — B26c report §6 item 4, CHANGELOG 0.13.36 — before V14 / F11 creates
+  a drop
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -1535,6 +1561,13 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   which can't start an under-minimum drop: run B25a's `funding_checked_at` SQL; (4) rolling the worker back past
   B25a needs 0024 downgraded first — B25d report §6 item 2, concurrency-clock MINOR 1, ledger-money MINOR 2 —
   closes at the owner's redeploy
+- [ ] **B26c, at its staging deploy** (contract 0.13.36, no migration), in the one push with the pending B29 + B25a +
+  B30 + B31 + B25d redeploy: (1) `tools/staging_drops.py` ships with the server (plan D9). Main's tool sends phase
+  kinds, which staging before 0.13.36 refuses (422), so create test drops only after the redeploy (its
+  `--min-registrations` flag is gone); (2) re-import `docs/postman/drop-staging-admin.postman_collection.json` (a
+  saved old create answers 422); (3) a staging DRAFT of 6–8 phases or with a reset over an hour can't be published
+  (422 `guardrail.phases_length` / `guardrail.reset_too_long`): create it again; (4) then §4 No task yet's
+  6–8-phase query — B26c report §6 items 1–2, render-staging.md's B26c notes — closes at the owner's redeploy
 - [ ] **B28** (merged `40fe5cd`): `make gate` owed at the owner's word. DRY=1 on `5651442` picked 3 of 181 slow files
   (14 tests), no perf path; since then `test_otp_api.py` and the auth importers joined the selection. Command:
   `make gate DIFF=40fe5cd^1..40fe5cd`, or extend the quiet slot to `make gate DIFF=c6e974d..40fe5cd`. AC power, alone —
@@ -1597,6 +1630,12 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   slot's `make perf AB=788b43c` on main after `7d19822` runs every perf test. A neutral result closes this row;
   otherwise `make perf AB=7d19822^1`. AC power, `make dev` stopped, alone, after the gate — B25d report §3, §6
   item 1 — before the demo
+- [ ] **B26c** (merged `26c1eed`): `make gate` owed at the owner's word (27 Nov 2026). No DRY=1 on record:
+  `tests/_api.py`'s `drop_body` (kinds, neither field) reaches nearly every slow test through `ApiRig` (24 files
+  create drops through admin create). Ran instead: B26c's §1 row (twelve slow files by file on `ad69327`; on
+  `e44cb02` the three the fixes reach). `make perf AB=main` not required: no perf-path file, no migration. Command:
+  `make gate DIFF=26c1eed^1..26c1eed`, or extend the quiet slot to `make gate DIFF=c6e974d..26c1eed`. AC power,
+  `make dev` stopped, alone — B26c report §3 — before the demo
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
@@ -1815,28 +1854,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   content check
 - [ ] Optional: a race test of the photo consent against the forfeit job and DELIVERED (all serialize on the drop
   row: correct by construction) — B23c concurrency-clock NIT 4 (left), report §4 — B23f, with its publish path
-
-### B25c
-
-- [ ] Admin create's request changes (B26c refuses `maxDurationS`, B25c refuses `minRegistrations`) land in
-  patches together with drop-frontend's V14 admin console — B17 contract-keeper (lockstep); moved from ### B25 at
-  B25's close — B26c first, then B25c. B25a is merged (`444bb93`): B26c's plan may fold B25c;
-  `minRegistrations` decides nothing since 0.13.34
-- [ ] `postponedFromStartAt` in the finance report: `app/modules/reports` doesn't carry a moved drop's first start
-  — B25 ledger-money NIT 4 (left), report §4 — B25c (it changes `reports` as a reader of `min_registrations`), or
-  the next task that changes the finance report
-
-### B26c
-
-- [ ] Admin create: `validate_phase_kinds`, `validate_phases(…, None)` everywhere, an upper cap on `fromS` /
-  `resetS`, the `RESET_BELOW_30S` rename and the 422s naming the safety stop (`MAX_DURATION_OUT_OF_RANGE`,
-  `PHASE_AFTER_SAFETY_STOP`: §1's B26a row, its left NIT); all in patches together with V14 (moved from B25's
-  lockstep row) — B18 report Follow-ups, B17 contract-keeper, B26a contract-keeper NIT, B26b plan §6 — B26c's
-  spec Scope
-- [ ] One `PhaseKind`: `app/shared/config.py` keeps its own Literal, and its `_DEFAULT_KINDS` duplicates
-  `core.schedule.PHASE_KINDS` (only start-up validation keeps the values equal); one source, B26c's plan picks
-  which — B26b concurrency-clock NIT 3 (left: `config.py` is imported by every process, so it would have
-  widened the owed gate for a type-only cleanup), report §4 — B26c (it changes admin create's terms next to it)
 
 ### B30a (B30's part B: measure on staging, then recommend)
 
@@ -2305,3 +2322,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   (`min(lead_bound_s, N)`), not the read itself. Set a `command_timeout` on the API's engine, above the slowest
   honest read, with its 503 path — B31 concurrency-clock re-read (a note, pre-existing) — before the pilot
   (assumed), with B12c
+- [ ] `postponedFromStartAt` in the finance report: `app/modules/reports` doesn't carry a moved drop's first start
+  — B25 ledger-money NIT 4 (left), report §4; moved from ### B25c at B26c's close (B25c folded into B26c, which
+  didn't touch `reports`: it doesn't read `min_registrations`) — the next task that changes the finance report
+- [ ] `Phase.kind` (REST `Phase`, WS `phase` and `lobbyFields.phase`) stays nullable only for drops of 6–8 phases
+  made before 0.13.36 (B26c plan D4). Query staging after B26c's deploy: `SELECT count(*) FROM drops WHERE
+  jsonb_array_length(phases) > 5`, by status. The count can't grow after that deploy: create caps at 5, and publish
+  refuses an old DRAFT of 6–8. If none was published, a later patch may narrow `kind` to non-null, with
+  drop-frontend told — B26c plan D4, report §6 item 2 — the query: the owner, any staging session after the
+  redeploy, before launch; the patch: with the next contract change to `Phase`

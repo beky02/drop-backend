@@ -4,6 +4,10 @@
 Proposed. **Timed with drop-frontend's V14 admin console** (on hold), in the same lockstep as B26c (BACKLOG §4
 B25's lockstep row: B26c first, then this). B26c's plan may fold it in (the same `admin/schemas.py`, the same
 patch); then this spec closes as folded.
+Done: folded into B26c, merged into main `26c1eed` (3 Dec 2026; B26c's plan, approved at its gate): admin create
+refuses `minRegistrations` (422) and `AdminDropRow.minRegistrations` is gone, in contract 0.13.36. Its BACKLOG row 2
+(`postponedFromStartAt` in the finance report) moved to §4 No task yet. No `task/B25c` branch: the board shows it
+closed once README's Parked lists it (the owner's line).
 **Depends on:** B25a (while the funding gate exists, admin create needs `min_registrations`), B26c (lockstep order).
 **Read first:** `docs/tasks/B25/plan.md` (D1), `docs/tasks/B26c/spec.md`, ADR-020 §4, `contracts/openapi.yaml`
 (`AdminDropCreate.minRegistrations`, `AdminDropRow.minRegistrations`: their B25c `x-pending`s), `app/modules/admin`

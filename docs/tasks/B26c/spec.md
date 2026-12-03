@@ -4,6 +4,13 @@
 B26b's admin-create half, after B26b part 1 (contract 0.13.28: every phase served with its `kind`). **In progress**
 (`task/B26c`, plan 3 Dec 2026; folds B25c). It was timed with drop-frontend's V14 admin console; the owner lifted
 the hold on 3 Dec 2026 (V14 is the next phase, "Start B26c"), so B26c ships first and V14 builds on its patch.
+Done: merged into main `26c1eed` (3 Dec 2026): contract 0.13.36, a patch on the owner's word (breaking for
+admin-create clients only). Admin create takes a `kind` on every phase (1–5 phases, the five in order, the last
+FINAL or LAST), refuses `maxDurationS` and `minRegistrations` (B25c folded in), caps `resetS` at 3600 and `fromS` at
+10800, and names the 10 s minimum `guardrail.reset_too_short`; publish checks the phase rules and stored kinds again
+(an old DRAFT of 6–8 phases or with a reset over an hour is refused); `DropDetail.maxDurationS` always null;
+`AdminDropRow.minRegistrations` gone; one `PhaseKind` (core's). No migration (head 0024), no golden change.
+`make gate` owed (BACKLOG §3); no perf path.
 **Depends on:** B26b part 1 (merged: the kinds stored in `drops.phases`, served on `Phase.kind`, the read rule
 `core.schedule.phase_kinds`).
 **Read first:** `docs/tasks/B26b/spec.md`, `docs/tasks/B26b/plan.md` (D1–D4) and `report.md`, `docs/tasks/B26/spec.md`,
