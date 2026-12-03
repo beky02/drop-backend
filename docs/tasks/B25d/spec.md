@@ -3,6 +3,10 @@
 **Status:** proposed at B25a's close (BACKLOG §4 "### B25d", 3 Dec 2026); spec written 3 Dec 2026 from that row
 and the project-lead's scope, at the owner's "Start B25d" (3 Dec 2026). Plan answers under the owner's standing
 approval (27 Nov 2026): it adds a protection and changes no money rule.
+Done: merged into main `7d19822` (3 Dec 2026): migration 0024. A `BEFORE INSERT` trigger on `ledger_entries` books
+an `ENTRY_FEE_REFUND` or `DROP_CANCEL_REFUND` only for a CANCELLED drop and only against its own debit's drop or bid
+(D1, D2); `guard_drop_status` refuses SCHEDULED → POSTPONED, mirrored in `core.lifecycle` (D3); the pre-deploy's
+window is 30 min (D5). No contract change. `make gate` and `make perf AB=main` (all 19 perf tests) owed (BACKLOG §3).
 **Depends on:** B25a (merged `444bb93`: the engine's T−30 funding gate and its `ENTRY_FEE_REFUND`s removed; only a
 cancel refunds, the owner's O6).
 **Read first:** `docs/tasks/B25a/plan.md` D1 and D3, `docs/tasks/B25a/report.md` §4 (ledger-money NIT 5) and §6

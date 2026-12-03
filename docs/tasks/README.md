@@ -24,48 +24,50 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 3 Dec 2026, main `589980a` (contract 0.13.35, migration head 0023; next 0024). M1 built: the owner's
-AfroMessage test send left (B16b: am, om, a Safaricom number). M2: B26c (V14). M3: B25c (V14), B23f (the photo);
-no funding gate since B25a. Staging: live on Render since 1 Dec (B28); products from Postman since B29; Render
-restarts a stuck gateway (`/livez`) once B30 is deployed; anonymous public reads are shared (5–30 s) once B31 is.
-Before paid production: B20e (top-ups), P5, KYC.
+Updated 3 Dec 2026, main `7d19822` (contract 0.13.35, migration head 0024; next 0025). M1 built: the owner's
+AfroMessage test send left (B16b: am, om, a Safaricom number). M2: B26c (V14). M3: B25c (V14), B23f (the photo).
+No funding gate since B25a; since B25d only a cancel refunds, in the database too. Staging: live on Render since
+1 Dec (B28); products from Postman since B29; B25a, B30, B31 and 0024 wait for one redeploy. Before paid
+production: B20e (top-ups), P5, KYC.
 
-- **In flight:** [B25d](B25d/spec.md) — planning (0024: only a cancel refunds, in the database; M, ~1.5 h + gates;
-  every perf test owed). B31 merged `589980a`; B30 merged `de36489`, its part B is [B30a](B30a/spec.md).
-- **Then:** [B30a](B30a/spec.md) — the socket drops measured on staging, then recommended (S–M), after the B30 deploy
-  and drop-frontend's client log; [B12c](B12c/spec.md) — money and capacity hardening (L: split at its scope; its
-  `/result` row starts from B31's cache); [B16f](B16f/spec.md) when something reads delivery state.
-- **Alongside, own session:** [B21j](B21j/spec.md) — the leave's in-progress rule (020), once D1 is answered; its
-  contract bump is 0.13.36 now (B31 took 0.13.35); no file shared with B25d (registrations and the contract vs
-  0024 on `ledger_entries`). Never run two perf runs at once.
-- **Not to pick yet:** [B26c](B26c/spec.md), then [B25c](B25c/spec.md) — with V14; [B23f](B23f/spec.md) — after the
-  media answer.
-- **Your asks:** push main and redeploy staging for B29, B25a, B30 and B31, between drops (none starting within 30
-  min). The worker first, and create, publish or postpone nothing until its log shows `engine_leader_acquired`. The
-  API, then B31's check: `curl -sD - -o /dev/null https://drop-staging-api-n5km.onrender.com/v1/drops?status=results`
-  → `cache-control: public, max-age=0, s-maxage=5` and still `cf-cache-status: DYNAMIC`; a second read within 5 s
-  carries `age`. The gateway's new code, then `curl -s https://<gateway>/livez` → `{"status":"ok"}`. Then the
-  Blueprint sync (photo hosts, `/livez`, the worker's shutdown delay). Sources: render-staging.md's B25a and B30
-  notes, B31 report §6. Then one live drop with drop-frontend logging its sockets (B30a). B21j's D1. Test drops:
-  `--start-in 20` after that deploy, `--start-in 60 --min-registrations 1` before it. The call-desk number
-  (`SUPPORT_PHONE` / `SUPPORT_CALLS_FROM`, `SUPPORT_CHAT_URL`); where DROP's media lives → B23f; `make sms-test
-  STATUS_AFTER=20 LOCALE=am|om`; one quiet slot: `make gate DIFF=c6e974d..589980a`, then `make perf AB=788b43c`
-  (B22g…B31); B16b's M1; wrong-try recount; rule 2, PRD; `endedAt`; join burst; KYC; `.env`. FYI:
-  `smsReminders`, the free-entry SMS line (M6). The gateway stays on the free plan for now (the owner, 3 Dec 2026:
-  "B31 only"); Render's edge caching stays off (its own decision: BACKLOG §4 No task yet).
-- **Owed before launch:** §3 — demo: gates B21d…B31 and B27c, perf B20b…B20d, B26b, B22e, B16b, B22g, B23c, B23b,
-  B25, B25a, B30, B31, the timed entries of B25 and B30, full verify, rule 2/11, PRD, B27b's `make dev`; hosted
-  phone demo: B16b's am/om sends; staging: the smoke checklist (B28), the B25a + B30 + B31 redeploy (B31's curl
-  check), the day-30 Postgres, 0017, 0020–0023 (`MEDIA_HOST` placeholder), break count; paid production: B20e, KYC,
-  `PRODUCT_IMAGE_HOSTS` (B29); pilot: B18 A/B, B21a knee (with B30's K); launch: B12, B16b's M1 share, the gate's
-  old-row code (B25a).
+- **In flight:** [B26c](B26c/spec.md) — at its plan gate on `task/B26c` (the owner's "Start B26c", 3 Dec 2026):
+  admin create with phase kinds, no hard stop, B25c folded in; waits for the owner's answer on its breaking
+  admin-create change (0.13.36 as a patch, or 0.14.0). B25d merged `7d19822`, 3 Dec 2026: 0024, only a cancel books an entry or bid fee refund, and
+  only against its own debit; no SCHEDULED → POSTPONED; no contract change).
+- **Next:** [B12c](B12c/spec.md) part A — the two invariants (`spend_counter_mismatch`, the deadline at the last bid)
+  and §4's `moved_drop_gated` rename (M, ~2 h + `make gate`; no perf path). Next in the order, no outside wait.
+- **Then:** [B30a](B30a/spec.md) — the socket drops measured on staging (S–M), after the redeploy and drop-frontend's
+  client log; the rest of B12c, split at its scope (B12d…B12g); [B16f](B16f/spec.md) when something reads delivery state.
+- **Alongside, own session:** [B21j](B21j/spec.md) — the leave's in-progress rule (020), once D1 is answered and the
+  quiet slot's perf has run (its Depends on). It touches registrations and the contract, B12c the invariants: no
+  shared file. It takes 0.13.36 if it merges before B26c (whose plan names 0.13.36 too). Never two gate or perf runs at once.
+- **Not to pick yet:** [B23f](B23f/spec.md) — after the media answer. (B25c folds into B26c.)
+- **Your asks:** push main and redeploy staging for B29, B25a, B30, B31 and B25d, between drops (none starting within
+  30 min). First 0024's pre-check (render-staging.md step 4's 0024 note) → `0 | 0 | 0`, then one push. The worker
+  first; create, publish or postpone nothing until its log shows `engine_leader_acquired`. If the worker's deploy
+  fails, run B25a's `funding_checked_at` SQL. The API, then B31's check: `curl -sD - -o /dev/null
+  https://drop-staging-api-n5km.onrender.com/v1/drops?status=results` → `s-maxage=5`, still `cf-cache-status:
+  DYNAMIC`, `age` on a second read within 5 s. The gateway, then `/livez` → `{"status":"ok"}`. Then the Blueprint
+  sync. Sources: render-staging.md's B25a, B30 and 0024 notes, B31 report §6. Then one live drop with drop-frontend
+  logging its sockets (B30a). B21j's D1. One quiet slot: `make gate DIFF=c6e974d..7d19822`, then `make perf
+  AB=788b43c` (B22g…B25d; B21j's leave waits on it). Test drops: `--start-in 20` after that deploy, `--start-in 60
+  --min-registrations 1` before it. The call-desk number (`SUPPORT_PHONE` / `SUPPORT_CALLS_FROM`,
+  `SUPPORT_CHAT_URL`); where DROP's media lives → B23f; `make sms-test STATUS_AFTER=20 LOCALE=am|om`; B16b's M1;
+  wrong-try recount; rule 2, PRD; `endedAt`; join burst; KYC; `.env`. FYI: `smsReminders`, the free-entry SMS line
+  (M6). The gateway stays on the free plan ("B31 only", 3 Dec 2026); Render's edge caching stays off (BACKLOG §4).
+- **Owed before launch:** §3 — demo: gates B21d…B31, B25d and B27c, perf B20b…B20d, B26b, B22e, B16b, B22g, B23c,
+  B23b, B25, B25a, B30, B31, B25d, the timed entries of B25 and B30, full verify, rule 2/11, PRD, B27b's `make dev`;
+  hosted phone demo: B16b's am/om sends; staging: the smoke checklist (B28), the B25a + B30 + B31 + B25d redeploy
+  (0024's pre-check, B31's curl check), the day-30 Postgres, 0017, 0020–0024 (`MEDIA_HOST` placeholder), break
+  count; paid production: B20e, KYC, `PRODUCT_IMAGE_HOSTS` (B29); pilot: B18 A/B, B21a knee (with B30's K); launch:
+  B12, B16b's M1 share, the gate's old-row code (B25a, with `as_migrator_without`'s `STATUS_GUARD` users).
 - **Waiting on others:** drop-frontend: the live client's socket log for one staging drop after B30's deploy (each
-  replaced socket's rule, close code and time; pong gaps) → B30a; their sync of 0.13.33 (admin only), 0.13.34 (WS
-  `postponed`'s two times required) and 0.13.35 (doc comments: the bell stops polling, shared reads go without the
-  token; their 024 → `in-contract`) in one task (F59, if it hasn't started); older notes: 0.13.18 first, 0.13.19
-  the bell, 0.13.20 with V5; V5 → B21's deploy; V14 → B26c, B25c; AfroMessage's sender-name approval → production
-  SMS; the media host (owner, ops) → B23f (staging on a placeholder); drop-frontend's host and its /d/ forward →
-  share links on staging.
+  replaced socket's rule, close code and time; pong gaps) → B30a. Their sync of 0.13.33 (admin only), 0.13.34 (WS
+  `postponed`'s two times required) and 0.13.35 (the bell stops polling, shared reads go without the token; their
+  024 → `in-contract`) in one task (F59, if it hasn't started). Older notes: 0.13.18 first, 0.13.19 the bell, 0.13.20
+  with V5. V5 → B21's deploy. Your admin UI design (§2), then V14 → B26c, B25c. AfroMessage's sender-name approval →
+  production SMS. The media host (owner, ops) → B23f (staging on a placeholder). drop-frontend's host and its /d/
+  forward → share links on staging.
 
 ## Parked
 

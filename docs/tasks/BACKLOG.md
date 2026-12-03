@@ -547,6 +547,20 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   the perf); NIT 4 (HEAD isn't served from the cache, plan D8); contract NIT 5 (FastAPI's GET routes answer HEAD
   with 405, so AC1's "or HEAD" is moot; harmless); concurrency NIT 7 (the cache helps only reads sent without a
   token) told to drop-frontend (§2)
+- [ ] **B25d** — reviews on `af0e56c`, read-only (slow tests were running; neither reviewer ran tests): ledger-money
+  0 BLOCKER, 1 MAJOR, 2 MINOR, 6 NIT; concurrency-clock 0, 0, 2 MINOR, 6 NIT. Fixes not re-read: `e47c4e7` (ledger
+  MAJOR 1: `test_join_api`'s POSTPONED case, red since D3, now through `legacy_gate_postpone`; MINOR 1: the READMEs
+  name the two guarded refund types; MINOR 2: the runbook's pre-check of old POSTPONED drops; NITs 1–5) and `0bb1dea`
+  (concurrency MINOR 1: the runbook's five 0024 steps, since an old worker can't start an under-minimum drop and a
+  failed worker deploy needs B25a's SQL; MINOR 2 is ledger MAJOR 1; NITs 1–4 and 6: the downgrade refuses only while
+  a drop runs, tested; `PRE_DEPLOY_CHECK`, tested). Runs: `make check` 4,896 passed, 1 skipped on `c6f21c4` and
+  again on `0bb1dea`; by hand on `af0e56c`: mypy (682 files), bandit, contract drift, `make golden`, all clean; slow
+  files by file: 253 + 188 + 339 passed on `c6f21c4`, 37 on `af0e56c`, 112 on `e47c4e7` (`test_join_api.py`
+  included); on `0bb1dea`: `test_b25d_migration.py` + `test_migrations.py` 39, `test_join_api.py` +
+  `test_render_predeploy.py` 40, and the old-gate helper's users with `test_engine_lifecycle`, `test_wallet`,
+  `test_flags_in_db` 274, all passed. Merged `7d19822`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or
+  MAJOR open. Left: ledger NIT 6 (§4 B12c) and MINOR 1's sibling `DISPUTE_REFUND` (§4 No task yet); concurrency
+  NIT 5 (information only) and the optional stall test (§4 B12c)
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -1513,6 +1527,16 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `cache-control: public, max-age=0, s-maxage=5` and still `cf-cache-status: DYNAMIC`; a HIT would mean a shared
   cache in front after all (stop and tell the lead). A second read within 5 s carries `age`. Goes with the B25a +
   B30 redeploy — B31 report §6 — closes at the owner's check
+- [ ] **B25d, at its staging deploy** (migration 0024, no contract change), per render-staging.md step 4's 0024
+  note: (1) the pre-check first (0024's `PRE_DEPLOY_CHECK`, the same SQL as in the runbook) must print `0 | 0 | 0`;
+  anything else, stop and ask; (2) one push with the pending B29 + B25a + B30 + B31 redeploy (or B25a's commit
+  first), between drops, none starting within 30 min (0024 and the pre-deploy refuse otherwise; on 55006 / 55P03,
+  retry later); (3) if the worker's deploy fails after its pre-deploy applied 0024, Render keeps the old worker,
+  which can't start an under-minimum drop: run B25a's `funding_checked_at` SQL; (4) rolling the worker back past
+  B25a needs 0024 downgraded first — B25d report §6 item 2, concurrency-clock MINOR 1, ledger-money MINOR 2 —
+  closes at the owner's redeploy
+- [ ] **B25d, on the dev database:** `make migrate` between drops (the dev worker already runs B25a's code) — B25d
+  report §6 item 2 — /pm, right after the merge; closes when the dev database is at 0024
 - [ ] **B28** (merged `40fe5cd`): `make gate` owed at the owner's word. DRY=1 on `5651442` picked 3 of 181 slow files
   (14 tests), no perf path; since then `test_otp_api.py` and the auth importers joined the selection. Command:
   `make gate DIFF=40fe5cd^1..40fe5cd`, or extend the quiet slot to `make gate DIFF=c6e974d..40fe5cd`. AC power, alone —
@@ -1563,6 +1587,18 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   tests too (assumed: it runs every perf test, as B30's row says). A neutral result closes this row; otherwise
   `make perf AB=589980a^1`. If it shows a cost: §4 No task yet's `_route_path` row. AC power, `make dev` stopped,
   alone, after the gate — B31 report §3, §6 — before the demo
+- [ ] **B25d** (merged `7d19822`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1 on `af0e56c`: 35 changed
+  paths, 180 of 188 slow files (2,975 of 3,013 slow tests: 0024 is a new migration on bid-transaction tables, B13d).
+  Ran instead: B25d's §1 row. Command: `make gate DIFF=7d19822^1..7d19822`, or extend the quiet slot to `make gate
+  DIFF=c6e974d..7d19822`. AC power, `make dev` stopped, alone — B25d report §3 — before the demo
+- [ ] **B25d** (merged `7d19822`): `make perf AB=main` **required, owed** (B13d). 0024 adds a `BEFORE INSERT` trigger
+  on `ledger_entries` and replaces the `guard_drop_status` trigger function on `drops`, so all 19 perf tests run.
+  Expected neutral: the bid's `BID_DEBIT` and the join's `ENTRY_FEE_DEBIT` pay only the trigger's `WHEN` test. The
+  numbers that matter: `test_bid_perf.py`, `test_bid_wallet_wait.py`, `test_join_wallet_wait.py`, `test_b09d_flood.py`
+  (the webhook's `TOPUP_CREDIT`), `test_engine_close_latency.py` (the replaced guard). **Reusing the A/B:** the quiet
+  slot's `make perf AB=788b43c` on main after `7d19822` runs every perf test. A neutral result closes this row;
+  otherwise `make perf AB=7d19822^1`. AC power, `make dev` stopped, alone, after the gate — B25d report §3, §6
+  item 1 — before the demo
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
@@ -1782,16 +1818,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] Optional: a race test of the photo consent against the forfeit job and DELIVERED (all serialize on the drop
   row: correct by construction) — B23c concurrency-clock NIT 4 (left), report §4 — B23f, with its publish path
 
-### B25d (proposed at B25a's close, no spec yet)
-
-- [ ] Only a cancel refunds, in the database: 0024, a `BEFORE INSERT` trigger on `ledger_entries` `WHEN (NEW.type =
-  'ENTRY_FEE_REFUND')` that refuses it unless the drop is CANCELLED (old gate rows stay: the trigger sees new rows
-  only). Optionally `guard_drop_status` loses SCHEDULED → POSTPONED (tests then make old rows as the migrator). With
-  it, ledger NIT 5's test: a paid drop under its minimum starts, ends NO_WINNER and keeps its entries. S (~45 min) +
-  gates: `ledger_entries` is a bid-transaction table (B13d: every perf test). Takes B12c spec's refund-trigger bullet,
-  narrowed to CANCELLED — B25a plan D1, report §6 items 1 and 4, ledger-money NIT 5 — hardening, before the pilot
-  (assumed)
-
 ### B25c
 
 - [ ] Admin create's request changes (B26c refuses `maxDurationS`, B25c refuses `minRegistrations`) land in
@@ -1991,6 +2017,16 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] A SCHEDULED leg in `tests/concurrency/test_engine_failover.py::test_two_engines_one_award_per_drop`: two real
   engines start one drop once — B25a concurrency-clock NIT 4 (left), report §6 item 4 — B12c (`tests/concurrency/`),
   optional
+- [ ] Optional: `refund_without_cancel` accepts a POSTPONED drop's `ENTRY_FEE_REFUND` only when the gate's own
+  transaction booked it (e.g. its `created_at` within a minute of `d.funding_checked_at`). Today any such row written
+  with 0024's trigger off passes; `postponed_without_gate` covers part of that — B25d ledger-money NIT 6 (left),
+  report §6 item 5 — B12c (it adds invariants in the same module)
+- [ ] S4's re-measure of the cancel counts 0024's trigger: each `ENTRY_FEE_REFUND` / `DROP_CANCEL_REFUND` row now
+  pays up to three index lookups (its debit, a bid fee's bid row, the drop) — B25d concurrency-clock review, report
+  §6 item 3 — B12c's batched-cancel item (S4)
+- [ ] Optional: a concurrency test that applies 0024's upgrade while a join loop runs, and checks that the worst join
+  wait stays under `lock_timeout` (2 s) plus a margin — B25d concurrency-clock review (optional test), report §6
+  item 3 — B12c (`tests/concurrency/`), optional
 
 ### B09f (parked)
 
@@ -2220,6 +2256,14 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   charged" and refunds are in `GET /wallet/ledger`), with the same question B12c's spec asks for My Drops and the
   spend counters — B23b ledger-money NIT 4 (its description half fixed in `06cd26a`), report §6 — the task that
   books dispute refunds
+- [ ] `DISPUTE_REFUND` in the database: it can reverse any debit of the same user, for a drop in any status, behind
+  only 0002's mirror check (0024 guards only `ENTRY_FEE_REFUND` and `DROP_CANCEL_REFUND`). Before its first writer
+  lands, require an APPROVED two-admin dispute approval for it in the database, as 0005 does for `ADMIN_ADJUSTMENT`
+  (a new migration on `ledger_entries`, a bid-transaction table: every perf test under B13d). No writer today. B11
+  report item 8 left dispute refunds against running drops for later (its "trigger tying a spend refund's ref to its
+  debit's" is done by 0024, B25d D2). B12c's spec asks how a dispute refund counts and whether a running drop's
+  debit may be disputed — B25d ledger-money MINOR 1, report §6 item 4 — the task that books dispute refunds, before
+  its first writer
 - [ ] A free entry's postpone SMS says "it isn't refunded" (the owner-approved en line in `core.notices`), which
   reads oddly when nothing was paid. Add a variant without the refund clause, or keep it — B25 ledger-money NIT 3
   (left: the owner's approved copy), report §4 — the owner, at M6's copy review (with the am draft)
@@ -2235,8 +2279,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   in the server only) — B29 contract-keeper NIT 3 (left) — with V14's console (F11)
 - [ ] The funding gate's old-row code: the worker's `drop.postponed` handler, the gate's SMS lines (`POSTPONED`,
   `POSTPONED_REFUND` without `startAt`, `app/core/notices.py`), and the tests that use
-  `tests/_drops.legacy_gate_postpone`. Remove them once staging's old POSTPONED rows and events are gone, or keep them
-  for history — B25a plan D5, report §6 item 2 — before launch
+  `tests/_drops.legacy_gate_postpone`. The tests that use `tests/_drops.as_migrator_without` with `STATUS_GUARD` go
+  with them: since 0024 only the migrator with the guard off can make an old POSTPONED row. Remove them once
+  staging's old POSTPONED rows and events are gone, or keep them for history — B25a plan D5, report §6 item 2; B25d
+  report §6 item 6 — before launch
 - [ ] WS `postponed`'s `seq` is always 0 now: say so in the schema or give it a real seq — B25a contract-keeper NIT 7
   (left, optional) — the next contract patch that touches WS `postponed`
 - [ ] ETag + 304 on the signed-in reads drop-frontend re-reads most (`GET /me`, `/wallet`, `/me/drops`,
