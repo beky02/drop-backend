@@ -16,9 +16,14 @@ clients**, shipped as a patch on the owner's word (3 Dec 2026: "ship B26c as pat
   `guardrail.last_kind_not_final` at `phases[i].kind`; a missing or unknown kind is a schema error. No 422 names
   "the safety stop" any more (`guardrail.max_duration_out_of_range` and `guardrail.phase_after_safety_stop` are no
   longer produced). `AdminDropCreate`'s description lists every phase type in its check order.
-- **Admin — publish:** checks the phase rules again, so a DRAFT of 6–8 phases made before 0.13.36 answers 422
-  `guardrail.phases_length` (create it again); a DRAFT made before 0.13.36 without kinds (1–5 phases) publishes and
-  is named by its number of phases, as `Phase.kind` says.
+- **Admin — publish:** checks the phase rules again, so a DRAFT made before 0.13.36 with 6–8 phases answers 422
+  `guardrail.phases_length`, and one with a reset above 3600 s `guardrail.reset_too_long` (create it again); a
+  DRAFT made before 0.13.36 without kinds (1–5 phases) publishes and is named by its number of phases, as
+  `Phase.kind` says. A stored set of kinds is checked again (`guardrail.kind_unknown` for a partial one, only
+  SQL can make it).
+- **Admin — replays across the deploy:** a replay of an admin command first sent before 0.13.36 may still carry
+  `minRegistrations` in its stored `AdminDropRow`; an old create body retried after the deploy answers 422 (the
+  schema) instead of its stored 201, though the DRAFT exists: check `GET /admin/drops` before creating again.
 - **Admin — `GET /admin/drops`:** `AdminDropRow.minRegistrations` is no longer sent (it wasn't required).
 - **Admin create's 201 and every `DropDetail`:** `maxDurationS` is **always null** (deprecated, `[integer, null]`
   as before).
@@ -31,6 +36,11 @@ clients**, shipped as a patch on the owner's word (3 Dec 2026: "ship B26c as pat
 - **In this repo:** `tools/staging_drops.py` sends the kinds and neither field (its `--min-registrations` flag
   goes); `docs/postman/drop-staging-admin.postman_collection.json` follows (re-import it after the deploy: a saved
   old request answers 422).
+- **Sync 0.13.36.** Generated types: `AdminPhase.kind` goes from `kind?:` to `kind: "WARMUP" | "HEATING" | "HOT" |
+  "FINAL" | "LAST"` (required); `AdminDropCreate.maxDurationS`, `AdminDropCreate.minRegistrations` and
+  `AdminDropRow.minRegistrations` are removed; `DropDetail.maxDurationS` keeps its type (`number | null`). In the
+  generated marks table the B25c (2) and B26c (4) rows go; B21h 1 and B23f 1 stay. Mocks or fixtures that build
+  those admin types need the same change.
 
 ## 0.13.35 — 2026-12-03
 Patch bump (after B25a's 0.13.34). B31 (3 Dec 2026; the owner's cost stance, "we should not overload our backend

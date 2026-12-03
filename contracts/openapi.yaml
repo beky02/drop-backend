@@ -2544,10 +2544,14 @@ paths:
       description: >-
         publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is at least 15 minutes away (players get
         notice of it; 30 minutes before 0.13.34, the funding gate's window, which B25a removed) and the product has
-        an image (else 409 INVALID_STATE); the guardrails are checked again (422 VALIDATION, `errors[].loc` from
-        `drop`): the phase rules of `AdminDropCreate` (so a DRAFT of 6–8 phases made before 0.13.36 answers
-        `guardrail.phases_length`: create it again), and the stored kinds when the DRAFT has them (a DRAFT made
-        before 0.13.36 has none and is named by its number of phases, as `Phase.kind` says). A published drop starts
+        an image (else 409 INVALID_STATE); the guardrails are checked again in create's order: the ladder (422
+        LADDER_INVALID with `reason`), then the phase rules of `AdminDropCreate`, the stored kinds and the schedule
+        (422 VALIDATION, `errors[].loc` from `drop`). So a DRAFT made before 0.13.36 with 6–8 phases answers
+        `guardrail.phases_length`, and one with a reset above 3600 s `guardrail.reset_too_long` (create it again).
+        The stored kinds are checked when the DRAFT has them (`guardrail.kinds_not_in_order`,
+        `guardrail.last_kind_not_final`; `guardrail.kind_unknown` for a partial or unknown stored set, which only
+        SQL can make); a DRAFT made before 0.13.36 has none and is named by its number of phases, as `Phase.kind`
+        says. A published drop starts
         at its `startAt` whatever its registrations (no funding gate). Once published, a drop's product, entry fee,
         ladder and phases never change.
         publish ignores `approvalId`. To move a
@@ -2634,7 +2638,7 @@ paths:
         "422":
           description: >-
             LADDER_INVALID (with `reason`) | VALIDATION (unknown action, a reason that is too short or holds personal
-            data, a phase or schedule rule, an `approvalId` that is malformed, unknown, or for another drop or command,
+            data, a phase, kind or schedule rule, an `approvalId` that is malformed, unknown, or for another drop or command,
             or Idempotency-Key reuse)
           content:
             application/problem+json:
@@ -4303,7 +4307,8 @@ components:
         schedule. Ladder and entry fee: checked by the guardrails, not by this schema (→ 422 LADDER_INVALID with
         `reason`): 1–10 fees, each a whole ETB amount of ETB 1–50, never decreasing, each step at most 1.7× the
         previous, entry fee ETB 0–50, entry + ladder at most ETB 200. Phases (→ 422 VALIDATION, `errors[].loc`
-        names the phase's field, the first rule broken in this order): 1–5 phases (`guardrail.phases_length`); the
+        names the phase's field, `phases` itself for `guardrail.phases_length`; the first rule broken in this
+        order): 1–5 phases (`guardrail.phases_length`); the
         first at fromS 0 (`guardrail.first_phase_not_at_0`); then phase by phase, in list order: resetS at least
         10 (`guardrail.reset_too_short`, `guardrail.reset_below_30s` before 0.13.36) and at most 3600, an hour
         (`guardrail.reset_too_long`); from the second phase on, fromS strictly increasing
@@ -4318,7 +4323,7 @@ components:
         startAt (the T−30 rule for registration went with the gate); both between 2000 and 2099 UTC. Their
         `errors[].type`: `guardrail.start_not_in_future`, `guardrail.start_too_soon`,
         `guardrail.registration_not_before_start` (`guardrail.registration_after_funding_gate` is no longer
-        produced). publish checks the phases, the stored kinds and the schedule again. Times are stored to the
+        produced). publish checks the ladder, the phases, the stored kinds and the schedule again. Times are stored to the
         millisecond. The product must exist and have at least one image (`guardrail.product_unknown`,
         `guardrail.product_no_image`).
       required: [productId, startAt, registrationOpensAt, ladderSantim, entryFeeSantim, phases]

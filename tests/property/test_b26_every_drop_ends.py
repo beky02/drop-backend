@@ -44,16 +44,21 @@ OLD_MAX_PHASES = 8  # B26c: drops stored before it may have up to 8 phases, and 
 def phase_lists(draw: st.DrawFn) -> tuple[Phase, ...]:
     """Every phase list a drop can run with: what admin create accepts since B26c (`validate_phases`: 1–5
     phases, starts within 3 h, resets from 10 s to an hour stepping down), and the wider lists stored before
-    it (up to 8 phases, later starts); or the defaults (Last call 0:10 from 60 min)."""
+    it (up to 8 phases, later starts, resets up to the old stop's 3 h); or the defaults (Last call 0:10 from
+    60 min). B26c concurrency-clock MINOR 1: the old branch draws the long resets too."""
     if draw(st.booleans()):
         return DEFAULT_PHASES
     n = draw(st.integers(1, OLD_MAX_PHASES))
-    resets = sorted(
-        draw(st.lists(st.integers(MIN_RESET_S, MAX_RESET_S), min_size=n, max_size=n)), reverse=True
-    )
+    old_reset_max = OLD_STOP_MS // MS_PER_S
+    reset = st.one_of(st.integers(MIN_RESET_S, MAX_RESET_S), st.integers(MIN_RESET_S, old_reset_max))
+    resets = sorted(draw(st.lists(reset, min_size=n, max_size=n)), reverse=True)
     starts = draw(st.lists(st.integers(1, 14_400), unique=True, min_size=n - 1, max_size=n - 1))
     phases = tuple(Phase(f, r) for f, r in zip([0, *sorted(starts)], resets, strict=True))
-    today = n <= MAX_PHASES and all(p.from_s <= MAX_FROM_S for p in phases)
+    today = (
+        n <= MAX_PHASES
+        and all(p.from_s <= MAX_FROM_S for p in phases)
+        and all(p.reset_s <= MAX_RESET_S for p in phases)
+    )
     assert (validate_phases(phases) == ("OK", None)) is today
     event("admin create today" if today else "stored before B26c")
     return phases

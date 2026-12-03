@@ -109,8 +109,8 @@ def test_phases_carry_their_kinds(ws_schema: dict[str, Any]) -> None:
 
 
 def test_kinds_null_past_five_phases(ws_schema: dict[str, Any]) -> None:
-    """Plan D2: a drop of 6-8 phases (admin create accepts them until B26c) has no kinds: every phase's is
-    null, still sent, and valid."""
+    """Plan D2: a drop of 6-8 phases (admin create took them before B26c) has no kinds: every phase's is null,
+    still sent, and valid."""
     six = tuple(Phase(60 * i, 300 - 30 * i) for i in range(6))
     p = build_snapshot(view("LIVE", phases=six, phase_kinds=None), registered=2, bids=BIDS, identities=IDS)
     assert [ph["kind"] for ph in p["phases"]] == [None] * 6

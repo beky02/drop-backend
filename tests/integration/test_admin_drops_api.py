@@ -427,18 +427,35 @@ async def test_publish_a_draft_without_kinds(api: ApiRig) -> None:
     assert all("kind" not in p for p in stored)
 
 
-async def test_publish_refuses_six_phases(api: ApiRig) -> None:
-    """B26c plan D1: a DRAFT of 6–8 phases made before B26c has no valid naming: publish answers the phase
-    rule (create it again), and it stays a DRAFT."""
-    drop_id = await _draft(api, tuple((i * 60, 300 - i * 10) for i in range(6)), None)
+@pytest.mark.parametrize(
+    ("phases", "loc", "kind", "msg"),
+    [
+        (
+            tuple((i * 60, 300 - i * 10) for i in range(6)),
+            ["drop", "phases"],
+            "phases_length",
+            "give 1 to 5 phases",
+        ),
+        # concurrency-clock MINOR 2: a first reset of 2 h, taken before B26c (the safety stop allowed 3 h)
+        (
+            ((0, 7200), (1200, 60)),
+            ["drop", "phases", 0, "resetS"],
+            "reset_too_long",
+            "a reset can be at most 3600 s (an hour)",
+        ),
+    ],
+    ids=["six_phases", "reset_over_an_hour"],
+)
+async def test_publish_refuses_an_old_draft_past_todays_rules(
+    api: ApiRig, phases: tuple[tuple[int, int], ...], loc: list[str | int], kind: str, msg: str
+) -> None:
+    """B26c plan D1: a DRAFT made before B26c that today's phase rules refuse (6–8 phases: no valid naming; a
+    reset over an hour) answers the rule at publish (create it again), and it stays a DRAFT."""
+    drop_id = await _draft(api, phases, None)
     resp = await _command(api, str(drop_id))
     assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION"), resp.text
     error = resp.json()["errors"][0]
-    assert (error["loc"], error["type"], error["msg"]) == (
-        ["drop", "phases"],
-        "guardrail.phases_length",
-        "give 1 to 5 phases",
-    )
+    assert (error["loc"], error["type"], error["msg"]) == (loc, f"guardrail.{kind}", msg)
     async with snapshot(api.engine) as conn:
         status = (
             await conn.execute(text("SELECT status FROM drops WHERE id = :d"), {"d": drop_id})

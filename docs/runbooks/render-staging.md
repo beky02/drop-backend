@@ -342,7 +342,8 @@ the worker's loopback (`127.0.0.1:8002`). The public API answers `404` to every 
    DRAFT; the test script saves `dropId`. It starts at its time however many joined (no funding gate since B25a).
    Since B26c (contract 0.13.36) every phase in the body has its `kind` and the body has no `maxDurationS` or
    `minRegistrations` (both refused, 422): **re-import the collection after that deploy**, a saved old request
-   answers 422. A DRAFT of 6–8 phases made before it can't be published (422 `guardrail.phases_length`).
+   answers 422. A DRAFT made before it with 6–8 phases or a reset above an hour can't be published (422
+   `guardrail.phases_length` / `guardrail.reset_too_long`): create it again.
 6. **Publish it:** `POST {{baseUrl}}/v1/admin/drops/{{dropId}}/publish` with `{"reason": "team test"}` (5–500
    characters, no personal data: it goes into the audit log). `200` and users see it.
 

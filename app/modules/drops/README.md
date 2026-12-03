@@ -46,7 +46,7 @@ publishes (publish checks only that it has an image; B29 security NIT 8).
   since B26a) and `min_registrations` is 0 (decides nothing since B25a): admin create takes neither.
 - `lock_for_publish` (`FOR UPDATE`), then `publish(conn, drop, now)`: DRAFT → SCHEDULED, only while `start_at` is
   at least 15 minutes away (B25a) and the product has an image (else 409 `INVALID_STATE`). The guardrails run
-  again (B26c: so a DRAFT of 6–8 phases made before B26c is refused), and the stored kinds
+  again (B26c: so a DRAFT made before B26c with 6–8 phases or a reset over an hour is refused), and the stored kinds
   (`core.schedule.validate_stored_kinds`: a DRAFT made before B26c has none and is named by count, as served;
   a partial set is refused). The outbox gets
   `drop.published` on the `drops` topic (workers only: B10 new-drop alerts, never a socket).

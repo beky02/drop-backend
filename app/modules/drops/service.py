@@ -472,6 +472,8 @@ async def create_draft(conn: AsyncConnection, spec: DraftSpec, now: datetime) ->
     _check_ladder(spec.ladder_santim, spec.entry_fee_santim)
     _check_phases(spec.phases, "body")
     _raise_kinds(*validate_phase_kinds(spec.kinds), "body")
+    if len(spec.kinds) != len(spec.phases):  # one kind per phase (B26c concurrency-clock NIT 1)
+        _raise_kinds("KINDS_LENGTH", None, "body")
     await _check_product(conn, spec.product_id)
     opens, start = from_ms(to_ms(spec.registration_opens_at)), from_ms(to_ms(spec.start_at))
     _check_schedule(opens, start, now, "body")
@@ -514,7 +516,7 @@ async def publish(conn: AsyncConnection, drop: DropView, now: datetime) -> DropV
     if not drop.product.images:
         raise _invalid_state("the product has no image")
     _check_ladder(drop.ladder, drop.entry_fee_santim)
-    _check_phases(drop.phases, "drop")  # B26c: a DRAFT of 6–8 phases made before it is refused here
+    _check_phases(drop.phases, "drop")  # B26c: an old DRAFT of 6–8 phases or a reset over 1 h: 422
     _raise_kinds(*validate_stored_kinds(drop.stored_kinds), "drop")  # none stored: named by count (D1)
     _check_schedule(drop.registration_opens_at, drop.start_at, now, "drop")
     await repo.mark_scheduled(conn, drop.id)

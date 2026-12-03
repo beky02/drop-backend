@@ -85,7 +85,7 @@ async def test_no_check_on_drops_names_the_stop(app_engine: AsyncEngine) -> None
 
 
 async def test_max_duration_s_is_kept_and_commented(app_engine: AsyncEngine) -> None:
-    """Plan D1: NOT NULL DEFAULT 10800, stored and unused until B26c serves null (B26b's split)."""
+    """Plan D1: NOT NULL DEFAULT 10800, stored and unused (B26c serves null and inserts take the default)."""
     async with app_engine.connect() as conn:
         row = (
             await conn.execute(

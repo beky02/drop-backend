@@ -218,15 +218,15 @@ async def test_detail_phase_kinds_stored_win(api: ApiRig) -> None:
 async def test_detail_phase_kinds_by_the_rule(
     api: ApiRig, phases: tuple[tuple[int, int], ...], kinds: list[str]
 ) -> None:
-    """Plan D1: a drop stored without kinds (before B26b, or admin create until B26c) is named by its number
-    of phases, anchored at the end."""
+    """Plan D1: a drop stored without kinds (made before B26c) is named by its number of phases, anchored at
+    the end."""
     got = await _phases_of(api, phases=phases)
     assert [(p["fromS"], p["resetS"]) for p in got] == list(phases)
     assert [p["kind"] for p in got] == kinds
 
 
 async def test_detail_phase_kinds_null_past_five(api: ApiRig) -> None:
-    """Plan D2: no valid naming of 6 phases (admin create accepts up to 8 until B26c): `kind` sent, null."""
+    """Plan D2: no valid naming of 6 phases (admin create took up to 8 before B26c): `kind` sent, null."""
     six = tuple((60 * i, 300 - 30 * i) for i in range(6))
     got = await _phases_of(api, phases=six)
     assert [p["kind"] for p in got] == [None] * 6 and all("kind" in p for p in got)

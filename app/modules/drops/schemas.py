@@ -66,7 +66,7 @@ class DropDetailOut(DropSummaryOut):
     product: ProductOut
     ladder_santim: list[int]
     phases: list[PhaseOut]
-    max_duration_s: None = None  # deprecated, always null (B26c, contract 0.13.36: no hard stop since B26a)
+    max_duration_s: None  # deprecated, always null (B26c, contract 0.13.36: no hard stop since B26a)
     max_spend_santim: int
     registration_closes_at: UtcMs
 
@@ -170,6 +170,7 @@ def detail_out(
             PhaseOut(from_s=ph.from_s, reset_s=ph.reset_s, kind=kind_at(view.phase_kinds, i))
             for i, ph in enumerate(view.phases)
         ],
+        max_duration_s=None,
         max_spend_santim=view.max_spend_santim,
         registration_closes_at=view.start_at,
     )

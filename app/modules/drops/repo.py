@@ -14,6 +14,8 @@ from typing import Any, Final
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core.schedule import PhaseKind
+
 _COLS: Final = (
     "d.id, d.code, d.product_id, d.status, d.registration_opens_at, d.start_at, d.fee_ladder_santim, "
     "d.phases, d.entry_fee_santim, d.started_at, d.deadline_at, "
@@ -213,7 +215,7 @@ async def insert_draft(
     registration_opens_at: datetime,
     start_at: datetime,
     ladder: list[int],
-    phases: list[tuple[int, int, str]],
+    phases: list[tuple[int, int, PhaseKind]],
     entry_fee_santim: int,
 ) -> None:
     """A DRAFT drop. `phases` are `(from_s, reset_s, kind)`: the kind is stored beside the clock's two numbers

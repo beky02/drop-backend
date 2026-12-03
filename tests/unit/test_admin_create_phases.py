@@ -5,13 +5,18 @@ B25a) are refused (422 VALIDATION, `extra_forbidden`)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
-from typing import Any
+from dataclasses import replace
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.modules.admin.schemas import AdminDropCreateIn
+from app.modules.drops.interface import create_draft
+from app.shared.errors import ProblemError
 
 PHASE: dict[str, Any] = {"fromS": 0, "resetS": 300, "kind": "FINAL"}
 
@@ -57,3 +62,21 @@ def test_an_unknown_kind_is_refused(kind: object) -> None:
 )
 def test_max_duration_and_min_registrations_are_refused(extra: dict[str, Any]) -> None:
     assert _errors(_body(**extra)) == [((next(iter(extra)),), "extra_forbidden")]
+
+
+def test_one_kind_per_phase_or_a_422() -> None:
+    """B26c concurrency-clock NIT 1: a `DraftSpec` whose kinds don't match its phases one for one is a 422
+    `guardrail.kinds_length`, never a 500 from the insert's `zip` (checked before any database work)."""
+    spec = AdminDropCreateIn.model_validate_json(_body()).spec()
+    bad = replace(spec, kinds=("WARMUP", "FINAL"))
+    no_db = cast(AsyncConnection, None)
+    with pytest.raises(ProblemError) as caught:
+        asyncio.run(create_draft(no_db, bad, spec.start_at))
+    assert caught.value.status == 422
+    assert caught.value.extra["errors"] == [
+        {
+            "loc": ["body", "phases"],
+            "msg": "give one kind per phase, 1 to 5",
+            "type": "guardrail.kinds_length",
+        }
+    ]

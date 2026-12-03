@@ -133,8 +133,9 @@ caps that now bound the clock's inputs).
   request changes in a patch"; no drop-frontend client exists yet). **Answered: yes, patch 0.13.36** (the owner,
   3 Dec 2026, via /pm: "ship B26c as patch 0.13.36").
 - **D1, publish of a DRAFT stored without kinds:** accept 1–5 phases, named by `phase_kinds` (as they are served
-  already; nothing written, no backfill); 6–8 phases → 422 `PHASES_LENGTH`; stored kinds checked again; a partial
-  set (SQL only) refused. Only staging and dev can hold such drafts.
+  already; nothing written, no backfill); 6–8 phases → 422 `PHASES_LENGTH`, and a first reset over an hour (taken
+  before B26c) → 422 `RESET_TOO_LONG` (D2; concurrency-clock MINOR 2); stored kinds checked again; a partial set
+  (SQL only) refused. Only staging and dev can hold such drafts.
 - **D2, the caps:** `fromS` ≤ 10800 (today `fromS < maxDurationS ≤ 10800`: refuses nothing admin create accepts
   now); `resetS` ≤ 3600 (12× the default Warm-up 5:00; the countdown stays within 60:00). Today's 3601–10800 s
   first resets are refused (the tightening 0.13.0 declared).
