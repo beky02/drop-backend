@@ -172,12 +172,17 @@ async def _connect_or_unreachable(*args: Any, **kwargs: Any) -> Any:
         raise
 
 
-def connect_args(server_settings: Mapping[str, str] | None, timeout_s: float) -> dict[str, Any]:
+def connect_args(
+    server_settings: Mapping[str, str] | None, timeout_s: float, command_timeout_s: float | None = None
+) -> dict[str, Any]:
     """What `create_engine` adds to the URL's own arguments: the marking connect, its timeout (asyncpg's
-    `timeout`) and the session's settings."""
+    `timeout`), the session's settings, and asyncpg's `command_timeout` when given (B30: the client's bound on
+    every statement and protocol wait: a ROLLBACK, a cancel's acknowledgement, a close)."""
     args: dict[str, Any] = {"async_creator_fn": _connect_or_unreachable, "timeout": timeout_s}
     if server_settings:
         args["server_settings"] = dict(server_settings)
+    if command_timeout_s is not None:
+        args["command_timeout"] = command_timeout_s
     return args
 
 
@@ -192,11 +197,14 @@ def create_engine(
     pool_timeout: float = 30.0,
     connect_timeout: float = 10.0,
     server_settings: Mapping[str, str] | None = None,
+    command_timeout: float | None = None,
 ) -> AsyncEngine:
     """`server_settings`: GUCs sent when each connection starts (asyncpg), e.g. the engine's lock session.
     `pool_timeout`: how long a checkout waits for a free connection; `connect_timeout`: how long opening one
     may take (B12: the API uses `DB_POOL_TIMEOUT_S` and `DB_CONNECT_TIMEOUT_S`, so a dead database is a
-    prompt 503). Connect failures come out as `DatabaseUnreachableError`."""
+    prompt 503). `command_timeout`: asyncpg's client-side bound on each statement, ping, ROLLBACK and close
+    (None: none; the gateway sets it, B30: a connection the server never answers otherwise hangs them).
+    Connect failures come out as `DatabaseUnreachableError`."""
     return create_async_engine(
         url,
         pool_size=pool_size,
@@ -205,7 +213,7 @@ def create_engine(
         pool_pre_ping=True,
         isolation_level="READ COMMITTED",
         hide_parameters=True,  # rule 11: bound values (MSISDNs, names) never appear in error messages or logs
-        connect_args=connect_args(server_settings, connect_timeout),
+        connect_args=connect_args(server_settings, connect_timeout, command_timeout),
     )
 
 

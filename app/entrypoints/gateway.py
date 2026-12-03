@@ -78,11 +78,18 @@ POOL_SPARE: Final = SESSION_READS + 1
 # Redis connections for ticket redemptions; a storm waits for one, never opens more
 TICKET_POOL_MAX: Final = 64
 # Every gateway connection: read-only transactions, and no statement or idle transaction can hang a reader.
+STATEMENT_TIMEOUT_MS: Final = 5000
 SERVER_SETTINGS: Final = {
     "default_transaction_read_only": "on",
-    "statement_timeout": "5000",
+    "statement_timeout": str(STATEMENT_TIMEOUT_MS),
     "idle_in_transaction_session_timeout": "10000",
 }
+# B30: the same bound on the client's side (asyncpg's `command_timeout`), on every statement and on every
+# protocol wait the server's can't reach: the pre-ping, a ROLLBACK, a cancel's acknowledgement, a close.
+# Without it a cancelled read's cleanup could wait forever on a connection the server never answers, holding
+# its permit (B30 concurrency review, MAJOR 1).
+COMMAND_TIMEOUT_S: Final = STATEMENT_TIMEOUT_MS / 1000
+ABANDONED_WAIT_S: Final = 3.0  # shutdown waits this long for timed-out reads' cleanups before the pool goes
 _ROLE_CHECK: Final = text(
     "SELECT pg_is_in_recovery() AS replica, "
     "bool_or(has_table_privilege(current_user, t, 'INSERT,UPDATE,DELETE,TRUNCATE')) AS writes "
@@ -128,6 +135,7 @@ async def build_resources(settings: Settings) -> GatewayResources:
         pool_timeout=settings.db_pool_timeout_s,  # B30: as the API, not SQLAlchemy's 30 s and 10 s
         connect_timeout=settings.db_connect_timeout_s,
         server_settings=SERVER_SETTINGS,
+        command_timeout=COMMAND_TIMEOUT_S,
     )
     try:
         async with engine.connect() as conn:
@@ -213,6 +221,7 @@ def create_app(settings: Settings | None = None, *, resources: GatewayResources 
             stuck_after_s=settings.gateway_stuck_after_s,
         )
         app.state.hub, app.state.tickets, app.state.probe = hub, res.tickets, probe
+        app.state.source = res.source  # tests read its pending cleanups (B30)
         stop = asyncio.Event()
         res.feed.start(hub)
         tasks = [
@@ -240,6 +249,8 @@ def create_app(settings: Settings | None = None, *, resources: GatewayResources 
             if res.owned:
                 if res.redis is not None:
                     await res.redis.aclose()
+                if isinstance(res.source, DbLiveSource):  # their connections go back before the pool does
+                    await res.source.aclose(ABANDONED_WAIT_S)
                 if res.engine is not None:
                     await res.engine.dispose()
 

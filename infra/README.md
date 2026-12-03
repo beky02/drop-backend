@@ -125,7 +125,7 @@ serve `/v1/admin/*` and `/healthz` only and sit behind the admin ingress. Stagin
   10 s. The pool is `GATEWAY_READ_CONCURRENCY` + 3 (+ 3 overflow) connections per process (2 of them for
   session checks), waits `DB_POOL_TIMEOUT_S` for a connection and `DB_CONNECT_TIMEOUT_S` for a new one, and
   every read gives up after `GATEWAY_READ_TIMEOUT_S` (B30: the server's `statement_timeout` can't end a wait on
-  a connection the server never answers). Production refuses the dev default. The role still reads every column (MSISDNs included):
+  a connection the server never answers; asyncpg's `command_timeout`, 5 s, bounds the client's side). Production refuses the dev default. The role still reads every column (MSISDNs included):
   a column-restricted gateway role is B12b.
 - **Redis.** One pub/sub connection per gateway process (plus at most 64 for tickets). Check
   `client-output-buffer-limit pubsub` (default 32 MB hard, 8 MB over 60 s): a gateway that falls that far behind

@@ -40,16 +40,18 @@ TIMED: dict[str, Timed] = {
         1100.0,
     ),  # printed: the 1013s came 1.0 s after the sub (4 runs, 3 Dec 2026, load 5-11)
     "tests/integration/test_gateway_stuck.py::test_a_hung_snapshot_read_closes_1013_and_the_pool_heals": Timed(
-        "bound",
-        "B30: closed within 10 s (the gateway's own bound is 1 s; on main never), then healed within 30 s",
-        10000,
-        1100.0,
-    ),  # printed: closed 1.0 s after the sub (6 runs, 3 Dec 2026, load 5-11); the clock read only prints it
+        "race",
+        "B30: the second sub must join the first one's read within the gateway's 1 s read bound (the two "
+        "sends are back to back); closed within a 10 s guard (on main never), healed and cleaned up within 30 s",
+        1000,
+        50.0,
+    ),  # the gap between two consecutive sends (3 Dec 2026, load 5-11); closes printed at 1.0 s, 6 runs
     "tests/integration/test_gateway_stuck.py::test_checks_follow_a_hung_database": Timed(
         "race",
-        "B30: /livez must still be 200 when /readyz first says 503: the 8 s stuck window against the ~0.7 s "
-        "the next probe takes to time out (0.2 s interval, 0.5 s bound); the other waits are guards",
-        8000,
+        "B30: /livez must still be 200 when /readyz first says 503: the 4 s stuck window against the ~0.7 s "
+        "the next probe takes to time out (0.2 s interval, 0.5 s bound); the other waits are guards, each at "
+        "least 5x the time it guards",
+        4000,
         740.0,
     ),  # printed: 0.70-0.74 s (5 runs, 3 Dec 2026, load 5-11)
     "tests/integration/test_gateway_stuck.py::test_checks_follow_redis_down": Timed(

@@ -22,7 +22,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 import pytest
+from websockets.exceptions import ConnectionClosed
 
+from app.modules.live.source import DbLiveSource
 from tests._bidders import live_drop
 from tests._db import DbUrls
 from tests._engine import wait_until
@@ -57,10 +59,10 @@ async def _status(http: httpx.AsyncClient, gw: GatewayRig, path: str) -> int:
 async def _served(gw: GatewayRig, drop: uuid.UUID) -> bool:
     """A new player's `sub` gets its snapshot (False: refused or closed, as a dead pooled connection does)."""
     client = await gw.player(drop)
-    await client.send_sub(drop)
     try:
+        await client.send_sub(drop)
         message = await client.wait_for(lambda m: m["type"] in ("snapshot", "error"), within=10)
-    except AssertionError:  # closed (1013) before an answer
+    except (AssertionError, ConnectionClosed):  # closed (1013) before an answer
         return False
     return bool(message["type"] == "snapshot")
 
@@ -97,6 +99,15 @@ async def test_a_hung_snapshot_read_closes_1013_and_the_pool_heals(clean_db: DbU
             return await _served(gw, other)
 
         await wait_until(healed, within=30, what="the drop to be served again without a restart")
+        source = gw.app.state.source
+        assert isinstance(source, DbLiveSource)
+
+        async def cleaned_up() -> (
+            bool
+        ):  # each abandoned read's cleanup ends (command_timeout): no permit kept
+            return source.cleanups_pending == 0
+
+        await wait_until(cleaned_up, within=30, what="the timed-out reads' cleanups to end")
 
 
 async def test_checks_follow_a_hung_database(clean_db: DbUrls, redis_url: str) -> None:
@@ -111,7 +122,7 @@ async def test_checks_follow_a_hung_database(clean_db: DbUrls, redis_url: str) -
             gateway_read_timeout_s=0.5,
             gateway_clock_sync_s=600,
             gateway_probe_s=0.2,
-            gateway_stuck_after_s=8.0,
+            gateway_stuck_after_s=4.0,
         ) as gw,
         httpx.AsyncClient() as http,
     ):
@@ -123,7 +134,7 @@ async def test_checks_follow_a_hung_database(clean_db: DbUrls, redis_url: str) -
             return await _status(http, gw, "/readyz") == 503
 
         await wait_until(not_ready, within=5, what="/readyz to see the hung database")
-        assert await _status(http, gw, "/livez") == 200  # failing for about 0.7 s of the 8 s window
+        assert await _status(http, gw, "/livez") == 200  # failing for about 0.7 s of the 4 s window
         print(f"\n[B30] /readyz 503 and /livez 200 {time.monotonic() - began:.2f} s after the hang")  # noqa: T201
 
         async def stuck() -> bool:

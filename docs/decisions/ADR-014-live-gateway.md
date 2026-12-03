@@ -161,12 +161,19 @@ shared read per drop silences every socket subscribing it, pongs still flowing.
   the clock sample and the probe run as their own task, permit wait included; the caller stops waiting after
   `GATEWAY_READ_TIMEOUT_S` (10 s) and the hub closes the waiting sockets with 1013 (the contract's "couldn't
   reach its database": reconnect). The caller doesn't wait for the cancelled read's cleanup: SQLAlchemy 2.1
-  finishes an `AsyncConnection`'s close even when cancelled (2 s on a dead connection before the asyncpg
-  dialect terminates it). The terminated connection leaves the pool, so the next read gets a fresh one: no
-  restart. The engine waits `DB_POOL_TIMEOUT_S` / `DB_CONNECT_TIMEOUT_S` (2 s) as the API does. B21g's 20 s on
-  the connect batch stays as an outer layer.
+  finishes an `AsyncConnection`'s close even when cancelled. That cleanup (a ROLLBACK, the pre-ping's
+  rollback, the wait for a cancel's acknowledgement, a close) is bounded by asyncpg's `command_timeout`, which
+  the gateway sets to the server's `statement_timeout` (5 s); without it any of those could wait forever on a
+  dead connection and keep its permit (B30 concurrency review, MAJOR 1). SQLAlchemy then throws the connection
+  out of the pool, so the next read gets a fresh one: no restart. Dead idle connections are cleared one per
+  read (about 8 s each for the probe: the 5 s ping, a 2 s close, a 1 s retry), so a whole pool of them can
+  keep the probe failing for a minute; the sockets' own reads clear them in parallel. The engine waits
+  `DB_POOL_TIMEOUT_S` / `DB_CONNECT_TIMEOUT_S` (2 s) as the API does. B21g's 20 s on the connect batch stays
+  as an outer layer.
 - **A self-probe** (`live/health.py`) every `GATEWAY_PROBE_S` (5 s; every second while failing; once before
-  serving): the feed, a `PING` on the ticket store's pool, a read through the snapshot path. **Three checks:**
+  serving): the feed, a `PING` on the ticket store's pool, a read on a session permit (the connects' checks and
+  the recheck) and one through the snapshot path (skipped while every snapshot permit is taken and a snapshot
+  or `you` read succeeded within the bound: a storm being served, not a stuck gateway). **Three checks:**
   `/healthz` the process answers; `/readyz` (routing) also needs the last probe passed recently; `/livez`
   (restart) is 503 only once no probe has passed for `GATEWAY_STUCK_AFTER_S` (30 s). Render has one health
   check that stops routing after 15 s and restarts after 60 s, so it checks `/livez`: a blip shorter than about

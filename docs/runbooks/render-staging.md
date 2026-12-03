@@ -407,7 +407,8 @@ any other host is refused with `422 product.image_host`. Production requires the
    - **B30** (the gateway's stuck socket path): no migration, no contract change. render.yaml now points the
      gateway's health check at `/livez` (and pins the worker's `maxShutdownDelaySeconds: 30`). Order matters:
      **deploy the gateway's new code first** (between drops: a deploy closes every live socket), check
-     `curl -s https://<gateway>/livez` → `{"status":"ok"}`, **then sync the Blueprint**. The other way round,
+     `curl -s https://<gateway>/livez` → `{"status":"ok"}`, **then sync the Blueprint, between drops too** (the
+     worker's new `maxShutdownDelaySeconds` may redeploy it, and the engine with it). The other way round,
      the old gateway answers `/livez` with 404 and Render restarts it every minute. **Rolling the gateway back
      past B30:** set its health check path back to `/healthz` first (the service's **Settings**, or the
      Blueprint), for the same reason.

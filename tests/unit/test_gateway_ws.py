@@ -284,6 +284,10 @@ async def test_the_gateway_engine_takes_the_pool_timeouts(monkeypatch: pytest.Mo
     with pytest.raises(StopError):
         await gateway.build_resources(settings(db_pool_timeout_s=1.5, db_connect_timeout_s=2.5))
     assert (seen["pool_timeout"], seen["connect_timeout"]) == (1.5, 2.5)
+    # concurrency MAJOR 1: asyncpg's client-side bound on every statement and protocol wait, equal to the
+    # server's statement_timeout
+    assert seen["command_timeout"] == gateway.COMMAND_TIMEOUT_S == 5.0
+    assert gateway.SERVER_SETTINGS["statement_timeout"] == "5000"
 
 
 def test_gateway_has_the_proxy_headers_middleware() -> None:

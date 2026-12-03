@@ -11,14 +11,16 @@ waiting after `GATEWAY_READ_TIMEOUT_S` (`ReadTimeoutError`; the hub answers 1013
 `statement_timeout` can't end a wait on a connection the server never answers (a pooled connection dropped
 without a reset: asyncpg sets no TCP keepalive and `pool_pre_ping` has no timeout), and one such read used to
 silence every socket subscribing its drop (the hub shares one read per drop). The caller doesn't wait for
-the cancelled read's cleanup either: SQLAlchemy finishes an `AsyncConnection`'s close even when cancelled, and
-on a dead connection that is the asyncpg dialect's own 2 s before it terminates the connection, which then
-leaves the pool, so the next read gets a fresh one.
+the cancelled read's cleanup: SQLAlchemy finishes an `AsyncConnection`'s close even when cancelled. That
+cleanup is bounded by the engine's asyncpg `command_timeout` (the gateway sets it: a ROLLBACK, a cancel's
+acknowledgement and a close each wait at most that long), after which SQLAlchemy throws the connection out of
+the pool, so its permit comes back and the next read gets a fresh connection.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import Callable, Coroutine, Iterable
 from typing import Any, Final, Protocol
@@ -71,6 +73,7 @@ async def bounded[T](
     `ReadTimeoutError` raised at once, without waiting for the task's cleanup (kept in `keep` until it ends,
     so it isn't collected mid-way). A caller that is cancelled cancels the task too."""
     task = asyncio.ensure_future(work())
+    task.add_done_callback(_retrieve)  # whoever stops waiting, its exception is read
     try:
         await asyncio.wait({task}, timeout=timeout_s)
     finally:
@@ -78,11 +81,28 @@ async def bounded[T](
             task.cancel()
             keep.add(task)
             task.add_done_callback(keep.discard)
-            task.add_done_callback(_retrieve)
     if not task.done():
-        log.warning("live_read_timeout", read=name, timeout_s=timeout_s)
         raise ReadTimeoutError(name)
     return task.result()
+
+
+class TimeoutLog:
+    """`live_read_timeout` at most once per `every_s` per read (a storm can time out thousands): the first at
+    once, then the count since the last line (pure: the caller passes the monotonic time)."""
+
+    def __init__(self, every_s: float = 10.0) -> None:
+        self._every_s = every_s
+        self._last: dict[str, float] = {}
+        self._count: dict[str, int] = {}
+
+    def record(self, name: str, now: float) -> int | None:
+        """The count to log now, or None while within the interval."""
+        self._count[name] = self._count.get(name, 0) + 1
+        last = self._last.get(name)
+        if last is not None and now - last < self._every_s:
+            return None
+        self._last[name] = now
+        return self._count.pop(name)
 
 
 _CLOCK = text("SELECT floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint AS ms")
@@ -94,7 +114,13 @@ SESSION_READS: Final = 2  # session checks have their own permits: the connects'
 
 class DbLiveSource:
     def __init__(
-        self, engine: AsyncEngine, *, concurrency: int, session_max_age_s: int, read_timeout_s: float
+        self,
+        engine: AsyncEngine,
+        *,
+        concurrency: int,
+        session_max_age_s: int,
+        read_timeout_s: float,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self._engine = engine
         self._sem = asyncio.Semaphore(concurrency)
@@ -103,17 +129,48 @@ class DbLiveSource:
         self._session_sem = asyncio.Semaphore(SESSION_READS)
         self._max_age_s = session_max_age_s
         self._timeout_s = read_timeout_s
+        self._mono = monotonic
         self._abandoned: set[asyncio.Task[Any]] = set()  # timed-out reads still cleaning up
+        self._timeouts = TimeoutLog()
+        self._snapshot_path_ok_at: float | None = None  # when a snapshot or `you` read last succeeded
 
-    async def _bounded[T](self, name: str, work: Callable[[], Coroutine[Any, Any, T]]) -> T:
-        return await bounded(name, work, self._timeout_s, self._abandoned)
+    async def _bounded[T](
+        self, name: str, work: Callable[[], Coroutine[Any, Any, T]], *, snapshot_path: bool = False
+    ) -> T:
+        try:
+            result = await bounded(name, work, self._timeout_s, self._abandoned)
+        except ReadTimeoutError:
+            count = self._timeouts.record(name, self._mono())
+            if count is not None:
+                log.warning("live_read_timeout", read=name, timeout_s=self._timeout_s, count=count)
+            raise
+        if snapshot_path:
+            self._snapshot_path_ok_at = self._mono()
+        return result
+
+    @property
+    def cleanups_pending(self) -> int:
+        """Timed-out reads whose cleanup hasn't ended yet (each bounded by the engine's `command_timeout`)."""
+        return len(self._abandoned)
+
+    def storm_served(self) -> bool:
+        """Every snapshot permit is taken and a snapshot or `you` read succeeded within the bound: the
+        probe takes that as the snapshot path's evidence instead of queueing (`probe`)."""
+        ok_at = self._snapshot_path_ok_at
+        return self._sem.locked() and ok_at is not None and self._mono() - ok_at <= self._timeout_s
+
+    async def aclose(self, wait_s: float) -> None:
+        """Shutdown: wait at most `wait_s` for timed-out reads' cleanups (each bounded by the engine's
+        `command_timeout`), so their connections go back before the pool is disposed."""
+        if self._abandoned:
+            await asyncio.wait(set(self._abandoned), timeout=wait_s)
 
     async def snapshot(self, drop_id: uuid.UUID) -> PublicSnapshot | None:
         async def work() -> PublicSnapshot | None:
             async with self._sem, snapshot(self._engine) as conn:
                 return await read_public_snapshot(conn, drop_id)
 
-        return await self._bounded("snapshot", work)
+        return await self._bounded("snapshot", work, snapshot_path=True)
 
     async def you(
         self, drop_id: uuid.UUID, user_id: uuid.UUID, snap: PublicSnapshot
@@ -138,7 +195,7 @@ class DbLiveSource:
                     now=now,
                 )
 
-        return await self._bounded("you", work)
+        return await self._bounded("you", work, snapshot_path=True)
 
     async def registered_count(self, drop_id: uuid.UUID) -> tuple[int, int]:
         """(the ACTIVE count, the DB clock in ms read just before it): the count is at least that recent."""
@@ -176,11 +233,22 @@ class DbLiveSource:
         await self._bounded("clock", work)
 
     async def probe(self) -> None:
-        """B30's self-probe of what a `sub` needs from the database: a snapshot permit, the pool, a REPEATABLE
-        READ, READ ONLY transaction and one statement, bounded like the reads it stands for."""
+        """B30's self-probe of what a socket needs from the database, each part bounded like the reads it
+        stands for: a session permit, the pool and one statement (the connects' checks and the recheck); then
+        a snapshot permit, the pool, a REPEATABLE READ, READ ONLY transaction and one statement (a `sub`).
+        When every snapshot permit is taken and a snapshot or `you` read succeeded within the bound, that read
+        is the evidence and the probe doesn't queue behind a connect storm (it would measure the queue, not a
+        stuck gateway); permits held by reads that never finish show as no success, so the probe queues and
+        fails."""
 
-        async def work() -> None:
+        async def sessions_path() -> None:
+            async with self._session_sem, self._engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+
+        async def snapshot_path() -> None:
             async with self._sem, snapshot(self._engine) as conn:
                 await conn.execute(text("SELECT 1"))
 
-        await self._bounded("probe", work)
+        await self._bounded("probe_sessions", sessions_path)
+        if not self.storm_served():
+            await self._bounded("probe", snapshot_path)

@@ -12,7 +12,8 @@ person.
   the pool, a read-only transaction). Each is bounded, and so is the whole check
   (`Settings.gateway_probe_timeout_s`). It runs every `GATEWAY_PROBE_S`, every second while failing (so
   readiness comes back soon), and once before the gateway serves. A check never raises; it records the outcome
-  and logs a failure by step only (`safe_error_fields`: never a DSN, a ticket or a message).
+  and logs a failure by step only (`safe_error_fields`: never a DSN, a ticket or a message), the first of a
+  spell at once and then at most once per 10 s with the count.
 - **`/readyz`** (`passing`, for a load balancer's routing): the last check passed and ended recently; a check
   that hangs past its bound is overdue, so not passing.
 - **`/livez`** (`stuck`, Render's health check, which restarts after 60 s of failures): no check has passed
@@ -40,6 +41,7 @@ from app.shared.logging import get_logger
 log = get_logger(__name__)
 
 RETRY_S: Final = 1.0  # while failing, check this often (at most `every_s`)
+FAILED_LOG_S: Final = 10.0  # `live_probe_failed` at most this often during a spell (the first at once)
 WATCH_EVERY_S: Final = 0.5
 STALL_MS: Final = 1000.0
 REPORT_S: Final = 10.0
@@ -73,6 +75,8 @@ class SocketPathProbe:
         self._last_done: float | None = None  # when the last check ended, passed or not
         self._ok = False
         self._failing_since: float | None = None
+        self._failed_logged_at: float | None = None
+        self._failures = 0  # failed checks since the last `live_probe_failed` line
         self._stuck_logged = False
 
     @property
@@ -110,14 +114,23 @@ class SocketPathProbe:
             log.info("live_probe_recovered", failed_for_s=round(now - self._failing_since, 1))
         self._ok, self._last_ok, self._last_done = True, now, now
         self._failing_since, self._stuck_logged = None, False
+        self._failed_logged_at, self._failures = None, 0
 
     def _failed(self, step: str, exc: Exception) -> None:
         now = self._mono()
         self._ok, self._last_done = False, now
         if self._failing_since is None:
             self._failing_since = now
-        failing_for = round(now - self._failing_since, 1)
-        log.warning("live_probe_failed", step=step, failing_for_s=failing_for, **safe_error_fields(exc))
+        self._failures += 1
+        if self._failed_logged_at is None or now - self._failed_logged_at >= FAILED_LOG_S:
+            log.warning(
+                "live_probe_failed",
+                step=step,
+                failing_for_s=round(now - self._failing_since, 1),
+                failures=self._failures,
+                **safe_error_fields(exc),
+            )
+            self._failed_logged_at, self._failures = now, 0
         self.report_stuck()
 
     def report_stuck(self) -> bool:

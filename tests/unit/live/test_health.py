@@ -164,11 +164,24 @@ async def test_probe_failure_log_names_the_step_only(rig: Rig) -> None:
     failed = [e for e in logs if e["event"] == "live_probe_failed"]
     assert [e["step"] for e in failed] == ["database", "database"]
     assert failed[1]["failing_for_s"] == 31.0 and failed[0]["exc_type"] == "ConnectionError"
+    assert [e["failures"] for e in failed] == [1, 1]
     assert all("db down" not in repr(e) for e in logs)
     assert [e["event"] for e in logs if e["event"] in ("live_stuck", "live_probe_recovered")] == [
         "live_stuck",
         "live_probe_recovered",
     ]
+
+
+async def test_probe_failures_are_logged_once_per_interval(rig: Rig) -> None:
+    """A failing check every second during an outage: one line at once, then one per 10 s with the count
+    (concurrency MINOR 5)."""
+    rig.tickets.fail = True
+    with capture_logs() as logs:
+        for _ in range(21):
+            assert await rig.probe.check() is False
+            rig.clock.now += 1
+    failed = [e for e in logs if e["event"] == "live_probe_failed"]
+    assert [(e["failing_for_s"], e["failures"]) for e in failed] == [(0.0, 1), (10.0, 10), (20.0, 10)]
 
 
 def test_loop_stalls_are_logged_once_per_interval() -> None:

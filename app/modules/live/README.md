@@ -43,12 +43,15 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
   labelled with the snapshot's seq and leader, or None without an ACTIVE registration (`registered_among` first:
   a non-player costs one indexed read). B30: every read (snapshot, `you`, recount, session checks, clock
   sample, probe) runs as its own task, its permit wait included, and its caller stops waiting after
-  `GATEWAY_READ_TIMEOUT_S` (10 s; `ReadTimeoutError`, logged `live_read_timeout`): the hub closes the socket(s)
-  waiting on a snapshot or `you` read with 1013. The cancelled read's cleanup (SQLAlchemy throws a dead
-  connection away) goes on without anyone waiting, so the pool heals without a restart.
+  `GATEWAY_READ_TIMEOUT_S` (10 s; `ReadTimeoutError`; `live_read_timeout` at most once per 10 s per read, with
+  the count): the hub closes the socket(s) waiting on a snapshot or `you` read with 1013. The cancelled read's
+  cleanup goes on without anyone waiting; the engine's asyncpg `command_timeout` (5 s, the server's
+  `statement_timeout`) bounds it, then SQLAlchemy throws the dead connection away, so the pool heals without a
+  restart.
 - `health.py` (B30): `SocketPathProbe`, every `GATEWAY_PROBE_S` (every second while failing, and once before
-  serving): the feed is up, a `PING` on the ticket store's pool, a read through the snapshot path, each bounded
-  (`live_probe_failed` by step, `live_probe_recovered`, `live_stuck` once). `passing` → `/readyz`, `stuck` →
+  serving): the feed is up, a `PING` on the ticket store's pool, a read on a session permit, a read through the
+  snapshot path (not while a storm is being served: `DbLiveSource.storm_served`), each bounded
+  (`live_probe_failed` by step, at most once per 10 s with the count; `live_probe_recovered`; `live_stuck` once). `passing` → `/readyz`, `stuck` →
   `/livez`. `run_loop_watch`: `live_loop_stalled` (count, worst lag; at most one per 10 s) when the event loop
   wakes a second or more late.
 - `sessions.py` (B21g): `SessionChecks`, the connects' session checks batched (group commit, no timer): one
