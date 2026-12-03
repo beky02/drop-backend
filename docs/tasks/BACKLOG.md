@@ -1535,8 +1535,6 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   which can't start an under-minimum drop: run B25a's `funding_checked_at` SQL; (4) rolling the worker back past
   B25a needs 0024 downgraded first — B25d report §6 item 2, concurrency-clock MINOR 1, ledger-money MINOR 2 —
   closes at the owner's redeploy
-- [ ] **B25d, on the dev database:** `make migrate` between drops (the dev worker already runs B25a's code) — B25d
-  report §6 item 2 — /pm, right after the merge; closes when the dev database is at 0024
 - [ ] **B28** (merged `40fe5cd`): `make gate` owed at the owner's word. DRY=1 on `5651442` picked 3 of 181 slow files
   (14 tests), no perf path; since then `test_otp_api.py` and the auth importers joined the selection. Command:
   `make gate DIFF=40fe5cd^1..40fe5cd`, or extend the quiet slot to `make gate DIFF=c6e974d..40fe5cd`. AC power, alone —
