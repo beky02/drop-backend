@@ -499,12 +499,12 @@ async def test_a_bid_after_a_pause_longer_than_the_time_left_is_in_time(
 
 
 async def _forge_accepted_at(
-    pay: PayRig, drop: uuid.UUID, seq: int, at: datetime, *, deadline: datetime | None = None
+    pay: PayRig, drop: uuid.UUID, seq: int, at: datetime, *, deadline_after: datetime | None = None
 ) -> None:
     """Bid `seq` (the last) accepted at `at`, its hash and the drop's head recomputed: only the time is
-    wrong. B12d (plan D3): `deadline`, the bid's `deadline_after` and the drop's `deadline_at` set to it too,
-    as a forger who knows the rule would (`_deadline_for`): the stored value is then the recomputed one, and
-    only the bound can flag the bid."""
+    wrong. B12d (plan D3): with `deadline_after`, the bid's `deadline_after` and the drop's `deadline_at` set
+    to it too, as a forger who knows the rule would (`_deadline_for`): the stored value is then the recomputed
+    one, and only the bound can flag the bid."""
     row = await pay.one(
         "SELECT handle, bid_number, prev_hash FROM bids WHERE drop_id = :d AND seq = :s", d=drop, s=seq
     )
@@ -519,11 +519,14 @@ async def _forge_accepted_at(
         s=seq,
     )
     await pay.as_superuser("UPDATE drops SET last_bid_hash = :h WHERE id = :d", h=digest, d=drop)
-    if deadline is not None:
+    if deadline_after is not None:
         await pay.as_superuser(
-            "UPDATE bids SET deadline_after = :dl WHERE drop_id = :d AND seq = :s", dl=deadline, d=drop, s=seq
+            "UPDATE bids SET deadline_after = :dl WHERE drop_id = :d AND seq = :s",
+            dl=deadline_after,
+            d=drop,
+            s=seq,
         )
-        await pay.as_superuser("UPDATE drops SET deadline_at = :dl WHERE id = :d", dl=deadline, d=drop)
+        await pay.as_superuser("UPDATE drops SET deadline_at = :dl WHERE id = :d", dl=deadline_after, d=drop)
 
 
 async def _deadline_for(pay: PayRig, drop: uuid.UUID, in_force: datetime, at: datetime) -> datetime:
@@ -549,8 +552,8 @@ async def test_the_resumes_deadline_is_the_one_in_force(
     run = await _paused_past_its_time(pay, clock)
     pay.expect_violations = True
     at = run.deadline - timedelta(milliseconds=before_ms)
-    deadline = await _deadline_for(pay, run.drop, run.deadline, at) if before_ms else None
-    await _forge_accepted_at(pay, run.drop, 2, at, deadline=deadline)
+    after = await _deadline_for(pay, run.drop, run.deadline, at) if before_ms else None
+    await _forge_accepted_at(pay, run.drop, 2, at, deadline_after=after)
     assert await pay.violations() == found
 
 
@@ -615,8 +618,8 @@ async def test_an_engine_started_first_bid_is_checked(
     pay.expect_violations = True
     first_deadline = started + timedelta(minutes=5)
     at = first_deadline - timedelta(milliseconds=before_ms)
-    deadline = await _deadline_for(pay, drop, first_deadline, at) if before_ms else None
-    await _forge_accepted_at(pay, drop, 1, at, deadline=deadline)
+    after = await _deadline_for(pay, drop, first_deadline, at) if before_ms else None
+    await _forge_accepted_at(pay, drop, 1, at, deadline_after=after)
     assert await pay.violations() == found
 
 
@@ -639,8 +642,8 @@ async def test_a_first_bid_after_a_long_pause_before_it(
     pay.expect_violations = True
     resume_deadline = resumed_at + timedelta(minutes=5)
     at = resume_deadline - timedelta(milliseconds=before_ms)
-    deadline = await _deadline_for(pay, drop, resume_deadline, at) if before_ms else None
-    await _forge_accepted_at(pay, drop, 1, at, deadline=deadline)
+    after = await _deadline_for(pay, drop, resume_deadline, at) if before_ms else None
+    await _forge_accepted_at(pay, drop, 1, at, deadline_after=after)
     assert await pay.violations() == found
 
 
@@ -664,7 +667,7 @@ async def test_a_raised_deadline_after_no_longer_excuses_a_forged_bid(pay: PayRi
         dl=started + timedelta(minutes=10),
         d=drop,
     )
-    await _forge_accepted_at(pay, drop, 2, forged, deadline=forged + timedelta(minutes=5))
+    await _forge_accepted_at(pay, drop, 2, forged, deadline_after=forged + timedelta(minutes=5))
     assert await pay.violations() == ["bid_hash_chain"]
 
 
