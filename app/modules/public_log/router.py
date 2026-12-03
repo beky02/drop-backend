@@ -10,7 +10,11 @@ status in the snapshot decides whether it counts. The bid log reads oldest first
 (`order=desc`, `beforeSeq`: B19b); mixing them is 422 before any connection is taken. `Cache-Control:
 no-store` comes from the app's middleware (the contract's rule). Only an ended drop's page could ever be made
 cacheable, decided from the snapshot's status, never a LIVE or PAUSED one: a player's page keyed on its URL
-would reach outsiders (B21b security review NIT 2). The two
+would reach outsiders (B21b security review NIT 2). B31 (contract 0.13.35): the result and `/winners` are
+shared reads (`app/shared/shared_reads.py`: an anonymous 200 is `s-maxage` and this process keeps it N
+seconds), except a body that shows a winner's mask or photo, which these routes answer `no-store` themselves
+(plan D4: an opt-out hides it at once; the middleware keeps a route's own `Cache-Control`, the cache never
+stores it). The two
 log reads share a per-process cap (`PUBLIC_LOG_MAX_IN_FLIGHT`, over it 503): they never hold the pool
 connections bids need, and a CSV is built after its connection is released, in a thread (security review S1).
 `GET /winners` (public, the Winners tab) has a cap of its own, of the same size, so a rush on the tab never
@@ -24,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import date
-from typing import Annotated, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.responses import JSONResponse, Response
@@ -44,6 +48,7 @@ from app.shared.schemas import DropIdPath
 router = APIRouter(route_class=JsonRoute)
 
 SEQ_MAX: Final = service.SEQ_MAX  # bigint
+PRIVATE: Final = {"Cache-Control": "no-store"}  # B31 D4: kept by the API's response headers, never cached
 _DATE: Final = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 
@@ -113,11 +118,16 @@ async def list_bids(
     return JSONResponse({"items": items})
 
 
+def _public_json(body: dict[str, Any]) -> JSONResponse:
+    """A shared read's body (B31): `no-store` when it shows a winner's mask or photo (plan D4)."""
+    return JSONResponse(body, headers=None if service.shareable(body) else PRIVATE)
+
+
 @router.get("/drops/{dropId}/result", tags=["drops"])
 async def get_result(request: Request, drop_id: DropIdPath, user: OptionalUserDep) -> JSONResponse:
     async with snapshot(engine_of(request)) as conn:
         body = await service.result(conn, drop_id, None if user is None else user.user_id)
-    return JSONResponse(body)
+    return _public_json(body)
 
 
 @router.get("/public/drops/{dropId}/log.csv", tags=["public"])
@@ -160,7 +170,7 @@ async def list_winners(
         if sqlstate_of(exc) != service.QUERY_CANCELED:
             raise
         raise ProblemError(ErrorCode.INTERNAL, 503, "busy, retry shortly", retry_after=1) from None
-    return JSONResponse(body)
+    return _public_json(body)
 
 
 # B23e security review MINOR 2: a crawler read is one lookup on the unique `drops.code`, so 2 slots are

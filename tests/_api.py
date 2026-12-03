@@ -19,7 +19,7 @@ phone login, `phone_session` signs an existing account in by code, `rig.sms.last
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -27,6 +27,7 @@ from typing import Any
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
+from fastapi import FastAPI
 from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -70,6 +71,9 @@ def api_settings(keys: KeySet, urls: DbUrls, **overrides: Any) -> Settings:
         # suites check; a test of phase 1's off state passes `safer_play_enabled=False`. The processes started
         # from the environment (`tests/_stack.py`) keep the deployment's default, off.
         "safer_play_enabled": True,
+        # B31 (plan D9): no in-process cache of the shared reads, so the suites that read after a write see
+        # it at once; `tests/integration/test_b31_shared_reads.py` turns it on.
+        "public_read_cache_bytes": 0,
     }
     return Settings(_env_file=None, **{**values, **overrides})
 
@@ -330,8 +334,11 @@ async def start_api(
     *,
     client: tuple[str, int] = ("127.0.0.1", 123),
     flush_redis: bool = True,
+    app_hook: Callable[[FastAPI], None] | None = None,
     **overrides: Any,
 ) -> tuple[ApiRig, Any]:
+    """`app_hook` sees the app before its first request builds the middleware (B31: the shared-read cache's
+    clock, `tests/integration/test_b31_shared_reads.py`)."""
     settings = api_settings(keys, urls, **overrides)
     rig = mock_telebirr(keys)
     jwt_keys = load_jwt_keys(keys.jwt_private, keys.jwt_public)
@@ -345,6 +352,8 @@ async def start_api(
     sms = FakeSms()
     resources = AppResources(engine, rig.adapter, jwt_keys, admin_keys=admin_keys, redis=redis, sms=sms)
     app = create_app(settings, resources=resources)
+    if app_hook is not None:
+        app_hook(app)
     lifespan = app.router.lifespan_context(app)
     await lifespan.__aenter__()
     transport = httpx.ASGITransport(app=app, client=client)
