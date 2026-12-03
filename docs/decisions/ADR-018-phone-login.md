@@ -326,9 +326,10 @@ player out and cost a new SMS code. The owner said yes (through drop-frontend's 
 - **No migration:** a rotation stamps the old token's `used_at` and its successor's `issued_at` from one `now`, so
   the link is an equality (`app/core/refresh.py`); two rotations in one millisecond, or a second retry, leave two
   candidates and fall back to reuse.
-- **What it costs:** someone holding a stolen copy of a token within 30 s of its rotation, while its successor is
-  unused, can take the next pair; the real holder's next refresh then sends the replaced token, which is reuse, and
-  everyone is signed out (detection holds). The used-token path has no rate limit (B06 security M1); the cap bounds
+- **What it costs:** someone who sends a stolen copy of a token within 30 s of its rotation, while its successor is
+  unused, takes the next pair and holds the session **until the real holder's next refresh**, which sends the
+  replaced token: reuse, and everyone is signed out (detection holds, later). Before B16g that copy was reuse at
+  once. The window to exploit is 30 s and one retry per rotation; the takeover lasts until that next refresh. The used-token path has no rate limit (B06 security M1); the cap bounds
   it to one pair per rotation, and rotations are limited per session.
 - **Visible:** every retry writes `auth.refresh_retried` (ids only: the session, the replaced and the issued token
   ids) after the commit, in its own transaction like the reuse row; a failed write is logged

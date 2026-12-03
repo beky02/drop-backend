@@ -228,7 +228,8 @@ and rejected it: it would allow chains, but chains are capped at one here, and i
 
 - **A stolen old token** used within 30 s of its rotation, while its successor is unused, takes the next pair.
   Detection still works: the real holder's next refresh presents the replaced token, which counts as reuse, and
-  everyone is signed out. Exposure is 30 s and one retry per rotation. The owner accepted this.
+  everyone is signed out. The window to exploit is 30 s and one retry per rotation; the takeover lasts until the
+  real holder's next refresh (before B16g the stolen copy was reuse at once). The owner accepted this rule.
 - **The unlimited used-token path:** with the cap of one, it mints at most one pair per rotation (above).
 - **Clock:**
   - the link is an equality of two values stamped from one `now`;
