@@ -154,6 +154,9 @@ class Settings(BaseSettings):
     # B16 (O34): each refresh token lives 30 days (sliding); a session ends 90 days after its login at most
     refresh_token_ttl_s: int = Field(default=30 * 24 * 3600, ge=3600, le=30 * 24 * 3600)  # 30 d, sliding
     session_max_age_s: int = Field(default=90 * 24 * 3600, ge=3600, le=90 * 24 * 3600)  # absolute, per login
+    # B16g (contract 0.13.37): a token sent again this long after its rotation, while the token that rotation
+    # issued is unused, is a lost-answer retry (once per rotation) instead of reuse. 0 = the strict rule.
+    refresh_retry_window_s: int = Field(default=30, ge=0, le=60)  # = app.core.refresh.MAX_RETRY_WINDOW_S
 
     # Admin tokens (B05, ADR-010): issued by the admin identity proxy (VPN/IP allowlist + TOTP 2FA), only
     # verified here, with a key that is never the user-token key. None → every /admin route answers 401.

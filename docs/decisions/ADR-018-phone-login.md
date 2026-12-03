@@ -4,7 +4,8 @@ Nov 26, 2026 · B17a (V2 joint plan O8, O9, O10, O11, O34, O35, P4; the owner, 2
 accepted, built by B16 (the code: done, 0.13.3, see "As built"), B16c (sign-up and the handles: done, 0.13.4),
 B16a (demo money: done, 0.13.5), B16d (support's revoke: done, 0.13.6), B16e (the rename: done, 0.13.8; split
 from B16d by the owner, 27 Nov 2026) and B16b (the AfroMessage adapter: built, no contract change, see "As built";
-the delivery callback is B16f's); each updates it as it builds
+the delivery callback is B16f's); each updates it as it builds. B16g (0.13.37) loosens reuse detection by one
+lost-answer retry: see "As built · B16g"
 
 ## Context
 Today the only way in is a telebirr auth code (TDD §2.1 "Login (no OTP, no password)"; PRD §1.1 replaced v1's
@@ -72,7 +73,9 @@ Contract 0.13.0 (B17) holds the shapes: `POST /auth/otp/request`, `/auth/otp/ver
   (B17a report, Follow-ups). Meanwhile support's session revoke and the account status answer a report of a lost
   or changed number.
 - Refresh tokens may live in a web view's storage: the 90-day cap, reuse detection and support's session revoke
-  (`POST /admin/users/{userId}/sessions/revoke`, served since B16d, 0.13.6) bound the damage.
+  (`POST /admin/users/{userId}/sessions/revoke`, served since B16d, 0.13.6) bound the damage. Since B16g (0.13.37,
+  the owner, 3 Dec 2026) reuse detection lets one lost-answer retry through within 30 s of a rotation: see "As
+  built · B16g".
 - No number, code, token or sign-up token in any log line (CLAUDE.md rule 11; B16's PII log test covers the new
   routes). CLAUDE.md rule 5's wording of the replay exception is the owner's to approve (BACKLOG §3).
 - telebirr login (`POST /auth/telebirr`) is phase 2. From B16 on, the mock's sign-in is served by dev and test
@@ -309,3 +312,24 @@ first real send. Details: `app/adapters/sms/README.md`.
   waits only for the token in its secret store and the two budgets.
 - **The owner's check:** `make sms-test` sends one sample code SMS (a code that logs nobody in) after a typed `y`,
   never printing the full number or the token.
+
+## As built · 3 Dec 2026 (B16g, contract 0.13.37): a lost refresh answer gets one retry
+drop-frontend's F63 ("stay signed in", one refresh per launch) found that on weak 3G a lost refresh answer signed the
+player out and cost a new SMS code. The owner said yes (through drop-frontend's PM, then directly in /pm's session,
+"Start both", 3 Dec 2026).
+- **The rule:** a rotated token sent again within `REFRESH_RETRY_WINDOW_S` (30 s by default, 0..60, 0 = the strict
+  rule) of its rotation, while the token that rotation issued is unused, replaces that token (marked used at its own
+  issue time) and gets a fresh pair from the same session: never the first token back (only hashes are stored).
+  **Once per rotation.** A second retry, a retry after the window, after the issued token was used, or the replaced
+  token sent later, is reuse: the whole session is revoked, as before. A logout with the old token where a retry
+  would be accepted ends the session as `LOGOUT` (no reuse alarm).
+- **No migration:** a rotation stamps the old token's `used_at` and its successor's `issued_at` from one `now`, so
+  the link is an equality (`app/core/refresh.py`); two rotations in one millisecond, or a second retry, leave two
+  candidates and fall back to reuse.
+- **What it costs:** someone holding a stolen copy of a token within 30 s of its rotation, while its successor is
+  unused, can take the next pair; the real holder's next refresh then sends the replaced token, which is reuse, and
+  everyone is signed out (detection holds). The used-token path has no rate limit (B06 security M1); the cap bounds
+  it to one pair per rotation, and rotations are limited per session.
+- **Visible:** every retry writes `auth.refresh_retried` (ids only: the session, the replaced and the issued token
+  ids) after the commit, in its own transaction like the reuse row; a failed write is logged
+  (`auth.retry_audit_failed`) and the info line `auth.refresh_retried` carries the same ids.

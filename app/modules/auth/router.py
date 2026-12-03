@@ -3,8 +3,10 @@
 Rate limits (B06, ADR-011), before anything is used up: login per client IP, then a per-process cap on
 telebirr exchanges in flight (503 + `Retry-After`; the code was not sent). Refresh: the token is looked up
 without a lock first, so a 429 never uses it. An unknown token is limited per client IP, an unused token of
-a live session per session, and a used token (reuse) is never limited, so reuse detection always fires and one
-client behind a shared carrier-NAT address can't lock the others out of refreshing.
+a live session per session, and a used token is never limited, so reuse detection always fires and one
+client behind a shared carrier-NAT address can't lock the others out of refreshing. B16g: a used token may
+also be the one lost-answer retry (`service.refresh`); `core.refresh` caps it at one per rotation, and
+rotations are limited per session, so the unlimited path mints at most one pair per rotation.
 
 B16, the phone login (plan §3.3–3.7): `POST /auth/otp/request`, `POST /auth/otp/verify` (404 while
 `OTP_LOGIN_ENABLED` is off) and `POST /auth/logout`, each limited per client IP before anything is used. The
@@ -92,8 +94,8 @@ async def refresh_session(request: Request, body: RefreshIn) -> SessionOut:
         await enforce(request, limits.refresh_ip, client_ip(request))
     elif state[1]:  # an unused token of a live session: per session
         await enforce(request, limits.refresh_session, str(state[0]))
-    # a used token (reuse: the session gets revoked) or a revoked session goes straight to `refresh`: a limit
-    # must never hold off reuse detection (security review M1)
+    # a used token (reuse: the session gets revoked; or B16g's one lost-answer retry per rotation) or a
+    # revoked session goes straight to `refresh`: a limit must never hold off reuse detection (security M1)
     issued = await service.refresh(
         engine_of(request), jwt_keys_of(request), settings_of(request), body.refresh_token
     )
@@ -203,5 +205,5 @@ async def sign_up(request: Request, body: SignupIn, key: IdempotencyKeyV4) -> Se
 @router.post("/logout", status_code=204, response_class=Response)
 async def logout(request: Request, body: LogoutIn) -> Response:
     await enforce(request, _policy(settings_of(request), "logout_ip"), client_ip(request))
-    await service.logout(engine_of(request), body.refresh_token)
+    await service.logout(engine_of(request), body.refresh_token, settings_of(request))
     return Response(status_code=204)

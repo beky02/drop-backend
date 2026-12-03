@@ -9,6 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.otp import max_web_host_length
+from app.core.refresh import MAX_RETRY_WINDOW_S
 from app.shared.config import Settings
 
 
@@ -20,6 +21,20 @@ def test_sessions_slide_30_days_with_a_90_day_cap() -> None:
     s = _settings()
     assert s.refresh_token_ttl_s == 30 * 24 * 3600
     assert s.session_max_age_s == 90 * 24 * 3600
+
+
+@pytest.mark.parametrize("window", [0, 1, 30, 60])
+def test_refresh_retry_window_bounds(window: int) -> None:
+    """B16g: `REFRESH_RETRY_WINDOW_S` defaults to 30 s, 0..60 (0 = the strict rule), the core rule's bound."""
+    assert _settings().refresh_retry_window_s == 30
+    assert _settings(refresh_retry_window_s=window).refresh_retry_window_s == window
+    assert MAX_RETRY_WINDOW_S == 60
+
+
+@pytest.mark.parametrize("window", [-1, 61, 3600])
+def test_refresh_retry_window_out_of_bounds_is_refused(window: int) -> None:
+    with pytest.raises(ValidationError):
+        _settings(refresh_retry_window_s=window)
 
 
 def test_phone_login_is_on_by_default() -> None:

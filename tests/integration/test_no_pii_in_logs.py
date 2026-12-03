@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.modules.auth.hashing import AuthHasher
 from app.shared.logging import configure_logging, get_logger
-from tests._api import MSISDN, ApiRig, start_api, stop_api
+from tests._api import MSISDN, ApiRig, age_refresh_tokens, start_api, stop_api
 from tests._bidders import grant_tokens, live_drop, make_bidders, post_bid
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
@@ -56,9 +56,11 @@ async def test_auth_flow_logs_contain_no_pii(api: ApiRig, capsys: pytest.Capture
         assert resp.status_code == 200, resp.text
     first = session["refreshToken"]
     rotated = (await api.client.post("/v1/auth/refresh", json={"refreshToken": first})).json()
+    retried = (await api.client.post("/v1/auth/refresh", json={"refreshToken": first})).json()  # B16g
+    assert "refreshToken" in retried  # the one lost-answer retry: a fresh pair, audited with ids only
     assert (
         await api.client.post("/v1/auth/refresh", json={"refreshToken": first})
-    ).status_code == 401  # reuse
+    ).status_code == 401  # a second retry is reuse
     assert (await api.client.post("/v1/auth/telebirr", json={"authCode": "test-nope"})).status_code == 401
     assert (
         await api.client.post("/v1/auth/telebirr", json={"authCode": f"{auth_code}-minor"})
@@ -77,6 +79,7 @@ async def test_auth_flow_logs_contain_no_pii(api: ApiRig, capsys: pytest.Capture
     out = capsys.readouterr().out
     assert '"event": "flow_end"' in out and '"event": "auth.login"' in out  # logging really was captured
     assert '"event": "auth.refresh_rejected"' in out and "REUSE_DETECTED" in out
+    assert '"event": "auth.refresh_retried"' in out  # B16g
     secrets = [
         *_msisdn_spellings(MSISDN),
         name,
@@ -86,6 +89,8 @@ async def test_auth_flow_logs_contain_no_pii(api: ApiRig, capsys: pytest.Capture
         session["refreshToken"],
         rotated["accessToken"],
         rotated["refreshToken"],
+        retried["accessToken"],
+        retried["refreshToken"],
         me["displayName"],
         me["phoneMaskedOwn"],  # B22d: the owner's own mask (last 3 digits) is never logged
         me["phoneMaskedOwn"][-10:],
@@ -359,6 +364,7 @@ async def test_b08_flows_log_no_pii(
             await spectator.wait_for(lambda m: m["type"] == "lobby", since=1, within=10)
             old = session["refreshToken"]
             await rig.client.post("/v1/auth/refresh", json={"refreshToken": old})
+            await age_refresh_tokens(rig.engine)  # outside B16g's lost-answer window
             await rig.client.post("/v1/auth/refresh", json={"refreshToken": old})  # reuse: revoked
             assert await signed_in.wait_closed(within=5) == 4401
             log.debug("flow_end")

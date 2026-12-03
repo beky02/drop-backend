@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from websockets.asyncio.client import connect
 
 from app.modules.live.tickets import TicketClaims, ticket_key
-from tests._api import ApiRig, start_api, stop_api
+from tests._api import ApiRig, age_refresh_tokens, start_api, stop_api
 from tests._bidders import live_drop, make_bidders
 from tests._db import DbUrls
 from tests._gateway import GatewayRig, LiveClient, running_gateway, user_claims, viewers
@@ -127,6 +127,7 @@ async def test_revoked_session_closed_4401(rigs: Rigs) -> None:
         await live.wait_for(lambda m: m["type"] == "pong")
         old = session["refreshToken"]
         assert (await rigs.api.client.post("/v1/auth/refresh", json={"refreshToken": old})).status_code == 200
+        await age_refresh_tokens(rigs.api.engine)  # outside B16g's lost-answer window
         reused = await rigs.api.client.post("/v1/auth/refresh", json={"refreshToken": old})
         assert reused.status_code == 401  # reuse: the whole session is revoked
         assert await live.wait_closed(within=5) == 4401

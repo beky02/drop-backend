@@ -122,7 +122,11 @@ async def test_b04_bodies_match_contract(api: ApiRig, contract: dict[str, Any]) 
 
     refreshed = await c.post("/v1/auth/refresh", json={"refreshToken": session["refreshToken"]})
     check(contract, "POST", "/auth/refresh", refreshed)
+    retried = await c.post("/v1/auth/refresh", json={"refreshToken": session["refreshToken"]})
+    assert retried.status_code == 200  # B16g: the one lost-answer retry, a fresh pair
+    check(contract, "POST", "/auth/refresh", retried)
     reused = await c.post("/v1/auth/refresh", json={"refreshToken": session["refreshToken"]})
+    assert reused.status_code == 401  # a second retry is reuse
     check(contract, "POST", "/auth/refresh", reused)
     check(contract, "POST", "/auth/refresh", await c.post("/v1/auth/refresh", json={}))
     for code in ("test-nope", f"test-{MSISDN}-minor", ""):
