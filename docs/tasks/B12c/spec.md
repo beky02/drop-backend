@@ -1,5 +1,14 @@
 # B12c — Money and capacity hardening after B12
 
+**Status:** done in part: part A here; the rest split at its plan gate (3 Dec 2026, the project-lead's split, the
+owner's standing approval of 27 Nov 2026) into B12d–B12h (plan §0).
+Done: merged into main `dc489ad` (3 Dec 2026), part A: invariants `spend_counter_mismatch` (D1: a `DISPUTE_REFUND`
+leaves its spend counted, pinned to `wallet.SPEND_REFUNDS`) and `deadline_not_last_bid` (D2's wording);
+`moved_drop_gated` renamed `moved_drop_postponed`; `refund_without_cancel` accepts a POSTPONED drop's
+`ENTRY_FEE_REFUND` only inside the old gate's own transaction (to its `drop.postponed` audit row + 1 ms). No
+contract, migration, golden or perf-path change. Moved: the first bid's deadline and the placement (B12d); the
+`bids` trigger and the optional `deadline_at` trigger (B12e); the batched cancel, S4 at size and the ETB 2,000
+ceiling (B12f); criterion 6's database-stops-answering items (B12g) and its 503s (B12h).
 **Depends on:** B12 (written there, plan D1 = A, 25 Nov 2026)
 **Read first:** CLAUDE.md, docs/tdd.md §5.2–§5.5, the B06 and B07 reports, ADR-015, `docs/tasks/B12/report.md`
 (S4's numbers), `app/modules/invariants/README.md`

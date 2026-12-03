@@ -575,6 +575,20 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   admin lifecycle 37, admin auth 26, join 30, B31 shared reads 4, share page 23; on `e44cb02`: admin drops 81 (the
   long-reset publish case), drops 57, B05 contract 4; all passed. Merged `26c1eed`; `make gate` owed (§3), no perf
   path. No BLOCKER or MAJOR open; nothing left
+- [ ] **B12c** — reviews on `4773fd6`, read-only (no test runs): ledger-money 0 BLOCKER, 0 MAJOR, 1 MINOR, 5 NIT;
+  concurrency-clock (light) 0, 2 MAJOR, 0 MINOR, 6 NIT; contract-keeper and security-privacy not on the panel (no
+  contract, no personal data). Fix `5994f5a`, not re-read: ledger MINOR 1 (the old gate's refunds bounded by its own
+  transaction, `funding_checked_at` to its ENGINE `drop.postponed` audit row + 1 ms, not one minute), NITs 1–5;
+  concurrency MAJOR 1 (`test_b15_clock_step.py`'s forged-bid test expects `deadline_not_last_bid` too), MAJOR 2
+  (`test_bid_wallet_wait.py`'s `_due_now` moves the last bid's `deadline_after` with the drop's deadline; two perf
+  tests, not run: §3), NITs 2–5. Runs: `make check` 4,922 passed, 1 skipped on `4773fd6`; slow by file: invariants 67
+  and B11 12 (first pass), 20 integration/meta files on `4773fd6` (616 passed, B15 clock step with MAJOR 1's fix);
+  on `5994f5a` 14 files green (invariants 69, B11 12, join 30, admin postpone 19, admin lifecycle 37, B25d 30, and
+  8 concurrency files), `test_join_live_races` 2 failed (pre-existing since B20c: §4 No task yet) and `test_bid_soak`
+  1 failed (503s under load 12–19, before its `check_all`; §3) (report §3). Merged `dc489ad`; `make gate` owed (§3),
+  no perf path. No BLOCKER or MAJOR open. Left: concurrency NIT 1 (§4 B12d), NIT 6 (pre-B21b rows written during a
+  clock step back could be flagged; staging has none: no row); ledger FYI, the dispute's key namespace and limit room
+  (§4 No task yet)
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -1089,7 +1103,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B18a, the owner's calls on ledger-money MINORs 3 and 4 (report "Reviews", Follow-ups): revoke `drop_app`'s
   INSERT/UPDATE on `free_tokens` in a new migration ("no grant" is code-enforced only; token test helpers then
   write as the migrator); a `usable_free_token` invariant (an unused, unvoided row after 0013); `cancel_refund_missing`'s
-  token clause back, scoped to cancels before 0013's `changed_at` — with B12c if yes — before the pilot (assumed:
+  token clause back, scoped to cancels before 0013's `changed_at` — if yes, the revoke with B12e's migration 0025, the two invariants with B12d (same module) — before the pilot (assumed:
   the report names no point)
 - [ ] B18a, before its first production deploy: `SELECT count(*) FROM free_tokens` = 0 (the report's and CSV's
   zeros then hide no past); deploy the code with or before 0013, the old worker and engine stopped first (0013's
@@ -1136,7 +1150,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   after a downgrade typed names are no longer purged (0017's docstring says what to do))
   On Render: in docs/runbooks/render-staging.md (B28). Stays open until the owner's first staging deploy. And render-staging.md itself (0017's rule is in its step 4).
 - [ ] B12: load runs at size, dropped 25 Nov 2026 to save time: S3 (criteria 4b, 4c and D9's audit-lock
-  decision), S4 (B12c's batched cancel), S2, K; S1 and S2 need a Linux host for 20,000 viewers — before launch
+  decision), S4 (B12f: at size, then a batched cancel only if it misses the bound), S2, K; S1 and S2 need a Linux host for 20,000 viewers — before launch
 - [ ] B12: the owner's call on the 200 bids/s target (one drop tops out near 185 bids/s on the laptop, report
   "Gap plan") — before launch
 - [ ] B21a: the capacity knee (B12 scenario K) re-measured with lobby connections (outsiders) and room players, the
@@ -1568,6 +1582,12 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   saved old create answers 422); (3) a staging DRAFT of 6–8 phases or with a reset over an hour can't be published
   (422 `guardrail.phases_length` / `guardrail.reset_too_long`): create it again; (4) then §4 No task yet's
   6–8-phase query — B26c report §6 items 1–2, render-staging.md's B26c notes — closes at the owner's redeploy
+- [ ] **B12c, after its staging deploy** (no migration, no contract change; in the one push with the pending B29 +
+  B25a + B30 + B31 + B25d + B26c redeploy): run the invariants once on staging before the first nightly run. Old
+  rows may raise the new kinds (`spend_counter_mismatch`, `deadline_not_last_bid`) or the tightened
+  `refund_without_cancel`, which would page through Sentry; a finding is a data question for the owner, not a code
+  bug by itself. render-staging.md has no invariants step (assumed: `make invariants` from the worker's Shell) —
+  B12c report §6 item 1 — closes at the owner's redeploy
 - [ ] **B28** (merged `40fe5cd`): `make gate` owed at the owner's word. DRY=1 on `5651442` picked 3 of 181 slow files
   (14 tests), no perf path; since then `test_otp_api.py` and the auth importers joined the selection. Command:
   `make gate DIFF=40fe5cd^1..40fe5cd`, or extend the quiet slot to `make gate DIFF=c6e974d..40fe5cd`. AC power, alone —
@@ -1636,6 +1656,20 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `e44cb02` the three the fixes reach). `make perf AB=main` not required: no perf-path file, no migration. Command:
   `make gate DIFF=26c1eed^1..26c1eed`, or extend the quiet slot to `make gate DIFF=c6e974d..26c1eed`. AC power,
   `make dev` stopped, alone — B26c report §3 — before the demo
+- [ ] **B12c** (merged `dc489ad`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1 (report §3): 25 slow
+  files, 565 tests; no perf path, no migration. The selection misses 7 files that reach `check_all` through fixtures
+  (§4 `tools/selection.py`), so add them: `make gate DIFF=dc489ad^1..dc489ad EXTRA="tests/integration/test_b15_clock_step.py
+  tests/concurrency/test_bid_wallet_wait.py tests/concurrency/test_bid_ceiling.py tests/integration/test_payment_webhook.py
+  tests/integration/test_b09g_no_returns.py tests/integration/test_admin_claims_api.py tests/integration/test_claim_jobs.py"`,
+  or extend the quiet slot to `make gate DIFF=c6e974d..dc489ad` with the same `EXTRA`. Ran instead: B12c's §1 row;
+  `test_bid_soak.py` failed there on 503s under load 12–19, before its `check_all` (rerun it on the quiet machine),
+  and `test_join_live_races.py`'s two pre-existing failures (§4 No task yet) stay red until that row's fix. AC power,
+  `make dev` stopped, alone — B12c report §3, §6 items 2–3 — before the demo
+- [ ] **B12c** (merged `dc489ad`): the two perf tests its concurrency MAJOR 2 fix changed (`_due_now` in
+  `tests/concurrency/test_bid_wallet_wait.py`: `::test_colluding_busy_wallets_never_make_an_honest_bid_too_late`,
+  `::test_final_second_bid_is_not_decided_by_anothers_wallet`) haven't run since. `make perf AB=main` isn't required
+  for B12c (no perf path); the quiet slot's `make perf AB=788b43c` on main after `dc489ad` runs every perf test, and
+  both green closes this row — B12c report §4, §6 item 2 — before the demo
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
@@ -1812,6 +1846,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   rule can't read (older than B13f) — B13f report Follow-ups — with the walk's named gaps
 - [ ] `table_owners` reads "on <table>" in a string that isn't SQL (the old :128 kind) as SQL, so prose makes
   its file an owner; over-reach only — B13f report Follow-ups — the table rule's SQL reading
+- [ ] `check_all` reached through fixtures isn't followed: a change to `app/modules/invariants` doesn't select the
+  files that use the `pay` fixture (`tests/_payments.py`, loaded as a conftest plugin) or `_notify.invariants_clean`
+  (a lazy import) — at B12c `test_b15_clock_step.py`, `test_bid_wallet_wait.py`, `test_bid_ceiling.py`,
+  `test_payment_webhook.py`, `test_b09g_no_returns.py`, `test_admin_claims_api.py`, `test_claim_jobs.py`; one of them
+  failed until a review caught it (B12c concurrency-clock MAJOR 1). A path rule (invariants → every file using those
+  fixtures) or fixtures followed in the graph; until then a task that changes the invariants (B12d) adds them with
+  `EXTRA=` — B12c report §6 item 3 — the next task that changes `tools/selection.py`
 
 ### B20e (held with phase 2's top-ups)
 
@@ -1973,75 +2014,88 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] /docs and /openapi.json off outside dev (api.py hides them only in production; on staging they list the admin
   routes; pre-existing) — B28 report §6 — with the row above (same file)
 
-### B12c
+### B12d (from ### B12c: `bid_hash_chain`'s deadlines in full; ready once B12c is merged)
 
-- [ ] `/config` under a saturated pool: each request still waits up to `DB_POOL_TIMEOUT_S` before it serves the last
-  flags; a single-flight refill would spare the pool — B18 security-privacy (M4's nit). B31's `SharedReadCache`
-  (`app/shared/shared_reads.py`) has a bounded single-flight to reuse (waiters wait at most `lead_bound_s`, then
-  take over) — B31 report §6
-- [ ] `/result` has no in-flight cap and runs more statements since 0.13.9: put it under
-  `PUBLIC_LOG_MAX_IN_FLIGHT` or its own cap (a 503 + `Retry-After` in the contract first), and add a B12 load
-  scenario for the result rush at a drop's end. Include a winner who shows the mask, and readers with a token: those
-  results are never shared, so every such read reaches the database (B31 security-privacy NIT 4). The optional
-  per-process cache is done (B31, merged `589980a`): whole anonymous result bodies for 30 s, never one with a mask;
-  concurrent misses wait for the first — B19b security-privacy MINOR 1's follow-up, report Follow-ups 1; B31
-  report §6 — before the pilot (assumed)
-- [ ] An index for `GET /winners` (its sort and `q`'s ILIKE run unindexed): a migration, `drops (closed_at DESC,
-  id DESC) WHERE status IN ('AWARDED','FULFILLED','FORFEITED')`, and a trigram index on `products.name` if search
-  grows; a B12 load scenario for the Winners tab rush. `drops` is a bid-transaction table, so B13d's rule runs every
-  perf test — B23a security-privacy MINOR 2's rest, plan §5, report Follow-ups 1 — before the pilot, after B26a's
-  0016
 - [ ] `bid_hash_chain` checks no deadline for a drop's first bid (`_bid_chain`, `app/modules/invariants/service.py`):
   not against `started_at` + the first reset, nor against a resume's deadline before it (B21d's `_deadline_in_force`
-  with the start as bid 0 would do it). Pre-existing, detection only — B21d concurrency-clock NIT 4 — with B12c's
-  deadline-at-the-last-bid invariant (same file, B12 concurrency L6)
+  with the start as bid 0 would do it). Pre-existing, detection only — B21d concurrency-clock NIT 4 — B12d (part A
+  if split), next to B12c's `deadline_not_last_bid` (same file)
 - [ ] `bid_hash_chain`'s placement, the rest (`app/modules/invariants/service.py`). Flag each disagreement
   between a resume's `lastSeq` and its time on its own: bid k's `accepted_at` ≤ its following pause's `pausedAt`,
   and the resume's time ≤ bid k + 1's `accepted_at`. That also catches a bid forged to another time that still
   meets its bound (harmless to the outcome). It needs order checks before the first bid and after the last, so it
   goes with the row above. Optionally, a warning kind for a pair whose `resumedAt` differs from `pausedAt +
   pausedMs` (D2: today it extends nothing and goes unseen unless a bid needed that resume) — B21i plan §1.3, §1.4,
-  report §6 — with B12c's deadline invariants.
+  report §6 — B12d (part B if split)
 - [ ] `bid_hash_chain` trusts each bid's `deadline_after`, which isn't in the hash. A forger who re-hashes a
   bid's time can also raise the `deadline_after` of the bids before it (it never goes down, no hash changes) and
   get the forgery excused. Recompute it as `new_deadline(started, paused_total_at_bid, in_force, accepted_at,
   phases)`: the paused total at bid k + 1 is the `pausedTotalMs` of the last resume with `lastSeq ≤ k`, which
-  B21i's placement makes readable — B21i concurrency-clock MINOR 1 (older than B21i), report §6.4 — with B12c's
-  deadline invariants.
+  B21i's placement makes readable; `deadline_not_last_bid` then compares with the recomputed value too — B21i
+  concurrency-clock MINOR 1 (older than B21i), report §6.4 — B12d (part A if split)
 - [ ] Optional: an invariant (or start-up check) that `registrations_user_drop_idx` exists and is valid and ready
   at head (`pg_index.indisvalid`, `indisready`). 0021 only moves the version once the index is valid, but a later
   failed `REINDEX CONCURRENTLY` or a hand repair can leave an INVALID index that Postgres never reads, so
   `GET /me` and `GET /me/drops` silently fall back to the scans 0021 removed — B22e concurrency-clock review
-  (left, report §4) — B12c, with its invariants
-- [ ] The hourly SMS budget (`app/adapters/sms/budget.py`) counts in each process's memory while Redis is down
-  (`RateLimiter`, ADR-011), so N processes may send up to N× the owner's numbers for that spell; its fixed
-  windows also let a burst at a window's edge reach 2× in an hour (AfroMessage's plan caps the day). If too loose
-  for paid SMS: refuse notices (or every send) while Redis is down, or split the number by process — B16b plan
-  D4, §8, report §6 — B12c, before the pilot (assumed)
+  (left, report §4) — B12d, optional (part B if split)
+- [ ] `_deadlines` is safe only inside a `snapshot()` (documented; every caller of `check_all` uses one), and
+  `_PAUSES_SQL` is read twice per run (`_bid_chain`, `_deadlines`): read the pauses once and keep the snapshot rule
+  in the rewrite — B12c concurrency-clock NIT 1 (left), report §4, §6 item 5 — B12d
+- [ ] Optional: the old gate's refunds checked against its ENGINE `drop.postponed` audit row's `refunds` and
+  `refundedSantim` (count and sum), on top of B12c's transaction window in `refund_without_cancel` — B12c
+  ledger-money FYI (left), report §4 — B12d, optional (same module)
+
+### B12e (from ### B12c: the money triggers, migration 0025)
+
+- [ ] An index for `GET /winners` (its sort and `q`'s ILIKE run unindexed): a migration, `drops (closed_at DESC,
+  id DESC) WHERE status IN ('AWARDED','FULFILLED','FORFEITED')`, and a trigram index on `products.name` if search
+  grows; a B12 load scenario for the Winners tab rush. `drops` is a bid-transaction table, so B13d's rule runs every
+  perf test — B23a security-privacy MINOR 2's rest, plan §5, report Follow-ups 1 — B12e (in 0025, paid once with
+  the triggers' perf run), before the pilot
+- [ ] Optional: a concurrency test that applies a migration's upgrade under load and checks that the worst wait
+  stays under `lock_timeout` (2 s) plus a margin: asked for 0024 under a join loop; B12e's spec does it for 0025
+  under a bid loop — B25d concurrency-clock review (optional test), report §6 item 3 — B12e (`tests/concurrency/`),
+  optional
+
+### B12f (from ### B12c: cancel and admin lifecycle at launch size; after B12e)
+
 - [ ] How long the postpone's approval holds the drop row while it writes its notices (DROP_POSTPONED and SMS rows
   in 500-row chunks in the approval's transaction, plan D2) is unmeasured. Add a `perf` test at 5,000 and 20,000
   ACTIVE registrants (the hold, and a join's wait behind it). If the hold is long, move the notices to the worker
   with a fan-out mark, as the reminder does — B25 concurrency-clock MINOR 2 (left: hardening after the features,
-  the owner, 30 Nov 2026), report §4, plan §8 — B12c, before launch
+  the owner, 30 Nov 2026), report §4, plan §8 — B12f, before launch
 - [ ] Race tests for the postpone's approval against the engine's start (the old start falls due while the
   approval holds the drop row) and against a join (`FOR SHARE` before the start): correct by construction,
-  untested — B25 concurrency-clock MINOR 4 (left), report §4 — B12c (`tests/concurrency/`), before the pilot
-- [ ] Invariant `moved_drop_gated` has checked only that a moved drop is never POSTPONED since B25a: rename it with
-  the kinds list and its tests — B25a ledger-money NIT 4 (left), plan D4 — B12c (it adds invariants in the same
-  module)
+  untested — B25 concurrency-clock MINOR 4 (left), report §4 — B12f (`tests/concurrency/`), before the pilot
 - [ ] A SCHEDULED leg in `tests/concurrency/test_engine_failover.py::test_two_engines_one_award_per_drop`: two real
-  engines start one drop once — B25a concurrency-clock NIT 4 (left), report §6 item 4 — B12c (`tests/concurrency/`),
+  engines start one drop once — B25a concurrency-clock NIT 4 (left), report §6 item 4 — B12f (`tests/concurrency/`),
   optional
-- [ ] Optional: `refund_without_cancel` accepts a POSTPONED drop's `ENTRY_FEE_REFUND` only when the gate's own
-  transaction booked it (e.g. its `created_at` within a minute of `d.funding_checked_at`). Today any such row written
-  with 0024's trigger off passes; `postponed_without_gate` covers part of that — B25d ledger-money NIT 6 (left),
-  report §6 item 5 — B12c (it adds invariants in the same module)
 - [ ] S4's re-measure of the cancel counts 0024's trigger: each `ENTRY_FEE_REFUND` / `DROP_CANCEL_REFUND` row now
   pays up to three index lookups (its debit, a bid fee's bid row, the drop) — B25d concurrency-clock review, report
-  §6 item 3 — B12c's batched-cancel item (S4)
-- [ ] Optional: a concurrency test that applies 0024's upgrade while a join loop runs, and checks that the worst join
-  wait stays under `lock_timeout` (2 s) plus a margin — B25d concurrency-clock review (optional test), report §6
-  item 3 — B12c (`tests/concurrency/`), optional
+  §6 item 3 — B12f (S4 at size)
+
+### B12g (from ### B12c: when the database stops answering)
+
+- [ ] `/config` under a saturated pool: each request still waits up to `DB_POOL_TIMEOUT_S` before it serves the last
+  flags; a single-flight refill would spare the pool — B18 security-privacy (M4's nit). B31's `SharedReadCache`
+  (`app/shared/shared_reads.py`) has a bounded single-flight to reuse (waiters wait at most `lead_bound_s`, then
+  take over) — B31 report §6 — B12g, optional
+- [ ] `api_engine` (`app/entrypoints/api.py`) sets no asyncpg `command_timeout` (nor a role `statement_timeout`):
+  a read on a half-open connection (a failover, a network blip after `pool_pre_ping`) hangs until TCP gives up,
+  minutes. Only `/winners` has a statement limit. B31's cache bounds how long other requests wait on such a read
+  (`min(lead_bound_s, N)`), not the read itself. Set a `command_timeout` on the API's engine, above the slowest
+  honest read, with its 503 path — B31 concurrency-clock re-read (a note, pre-existing); moved from No task yet at
+  B12c's close — B12g (its statement-timeout item), before the pilot (assumed)
+
+### B12h (from ### B12c: 503s in the contract; after B21j's contract bump)
+
+- [ ] `/result` has no in-flight cap and runs more statements since 0.13.9: put it under
+  `PUBLIC_LOG_MAX_IN_FLIGHT` or its own cap (a 503 + `Retry-After` in the contract first), and add a B12 load
+  scenario for the result rush at a drop's end. Include a winner who shows the mask, and readers with a token: those
+  results are never shared, so every such read reaches the database (B31 security-privacy NIT 4). The optional
+  per-process cache is done (B31, merged `589980a`): whole anonymous result bodies for 30 s, never one with a mask;
+  concurrent misses wait for the first — B19b security-privacy MINOR 1's follow-up, report Follow-ups 1; B31
+  report §6 — B12h, before the pilot (assumed)
 
 ### B09f (parked)
 
@@ -2132,7 +2186,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] Sign-up's credit on a new wallet runs two redundant statements (`credit()` left as it is; not a perf path);
   the cap race in `tests/concurrency/test_admin_credit_races.py` has its `FOR UPDATE` step woken by one commit rather
   than held — B16a concurrency-clock NITs (left) — the next task that changes `signup.py`'s credit or
-  `wallet.credit` (B12c, if it does)
+  `wallet.credit`
 - [ ] A sign-in that commits after support's revoke's UPDATE keeps its new session (documented in 0.13.6): a plain
   verify taking the user's row (`otp._right`: `otp_numbers` → `users`, no cycle with the revoke) would close it
   for that path, not for the replays (they hold a session first); it changes B16's login path — B16d
@@ -2230,7 +2284,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   is `test_bid_p99_under_a_join_burst`'s `join_ms` (300 paid joins in 1 s; outcomes asserted, no time bound; its
   bid guard fails, the row above). Add a paid-join burst timing with its own bound (join p95, the drop-row hold),
   on a `registrations` table near launch size if it seeds cheaply, and A/B it — B22e concurrency-clock MINOR-2,
-  report §5 — with the join-burst row above (same file, `tests/concurrency/test_bid_perf.py`) or B12c, before
+  report §5 — with the join-burst row above (same file, `tests/concurrency/test_bid_perf.py`) or B12f (optional there), before
   launch (assumed)
 - [ ] `smsReminders` governs more than the reminder: a lost drop, a drop without a winner and a refund-free
   postpone or cancel also go by SMS only with it on (`core.notices.channels`, B10/B22c; written into the contract
@@ -2279,6 +2333,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   debit's" is done by 0024, B25d D2). B12c's spec asks how a dispute refund counts and whether a running drop's
   debit may be disputed — B25d ledger-money MINOR 1, report §6 item 4 — the task that books dispute refunds, before
   its first writer
+- [ ] Whether a dispute refund gives limit room back: B12c's D1 keeps its spend counted, as `refund_spend` does
+  today (a safer-play rule: the owner's call; FYI given at B12c). The task that books disputes changes
+  `wallet.SPEND_REFUNDS` / the give-back and `spend_counter_mismatch` together
+  (`tests/unit/test_b12c_invariants.py::test_the_refunds_that_free_a_spend_are_refund_spends` pins them), and books
+  under its own idempotency-key namespace (B12c's tests use `dispute:`) — B12c plan D1, ledger-money FYI, report
+  §5, §6 item 4 — the task that books dispute refunds
 - [ ] A free entry's postpone SMS says "it isn't refunded" (the owner-approved en line in `core.notices`), which
   reads oddly when nothing was paid. Add a variant without the refund clause, or keep it — B25 ledger-money NIT 3
   (left: the owner's approved copy), report §4 — the owner, at M6's copy review (with the am draft)
@@ -2316,12 +2376,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `SharedReadCache` and in `_cache_headers`). Compute them once (e.g. in the ASGI scope), and replace the
   pre-existing `_HEALTH` regex with `endswith` — B31 concurrency-clock NIT 1 (left, partly fixed), report §6 — only
   if B31's owed `make perf AB=main` (§3) shows a cost on the bid path; then the next task that changes `api.py`
-- [ ] `api_engine` (`app/entrypoints/api.py`) sets no asyncpg `command_timeout` (nor a role `statement_timeout`):
-  a read on a half-open connection (a failover, a network blip after `pool_pre_ping`) hangs until TCP gives up,
-  minutes. Only `/winners` has a statement limit. B31's cache bounds how long other requests wait on such a read
-  (`min(lead_bound_s, N)`), not the read itself. Set a `command_timeout` on the API's engine, above the slowest
-  honest read, with its 503 path — B31 concurrency-clock re-read (a note, pre-existing) — before the pilot
-  (assumed), with B12c
 - [ ] `postponedFromStartAt` in the finance report: `app/modules/reports` doesn't carry a moved drop's first start
   — B25 ledger-money NIT 4 (left), report §4; moved from ### B25c at B26c's close (B25c folded into B26c, which
   didn't touch `reports`: it doesn't read `min_registrations`) — the next task that changes the finance report
@@ -2340,3 +2394,15 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   contract's ≤ N s holds; the bigger staleness is the client's own 10-minute cache of a drop's "static" part,
   which must not hold `startAt`, `postponedFromStartAt` or `status` past the socket's `postponed` and lifecycle
   events — B31 follow-up, drop-frontend's F64 smoke — when their request arrives
+- [ ] `tests/concurrency/test_join_live_races.py::_join_paused_after_its_lock`'s stand-in `paused(conn, user_id,
+  now)` (line 187) lacks the `safer_play` keyword the join passes to `assert_can_play` since B20c (`60f6058`,
+  `registrations/service.py:299`), so `test_live_join_holds_the_drop_exclusively` and
+  `test_pre_start_join_shares_the_drop` fail with a `TypeError` (the join never reaches its play check). Test-only:
+  take `safer_play: bool = True` and pass it on — found by B12c's run (report §3, §6 item 7), pre-existing — the
+  quiet slot's gate first, or the next task that touches the join or that file
+- [ ] The hourly SMS budget (`app/adapters/sms/budget.py`) counts in each process's memory while Redis is down
+  (`RateLimiter`, ADR-011), so N processes may send up to N× the owner's numbers for that spell; its fixed
+  windows also let a burst at a window's edge reach 2× in an hour (AfroMessage's plan caps the day). If too loose
+  for paid SMS: refuse notices (or every send) while Redis is down, or split the number by process — B16b plan
+  D4, §8, report §6; moved from ### B12c at its close (an SMS adapter item, not one of B12d–B12h) — the owner's
+  call once SMS is paid, before the pilot (assumed)
