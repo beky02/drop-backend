@@ -451,7 +451,8 @@ TIMED: dict[str, Timed] = {
         "data", "B16g: the window's edge (30 s, 1 ms before it) on fixed datetimes: no clock is read"
     ),
     "tests/unit/core/test_refresh_retry.py::test_a_successor_issued_after_now_is_still_linked": Timed(
-        "data", "B16g: a successor 5 s after `now` (a clock stepped back) on fixed datetimes: no clock is read"
+        "data",
+        "B16g: a successor 5 s after `now` (a clock stepped back) on fixed datetimes: no clock is read",
     ),
     "tests/integration/test_handle_rename_api.py::_age_rename": Timed(
         "data", "the last rename moved 1 min short of 30 days, then 1 min past, into the past"
