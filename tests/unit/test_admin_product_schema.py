@@ -89,6 +89,8 @@ def test_a_full_body() -> None:
         {"name": "A17‮"},  # a bidi override
         {"name": "A17\nFree prize"},  # security MINOR 1: one line
         {"name": "A17\rx"},
+        {"name": "A17\u2028Free prize"},  # LINE SEPARATOR
+        {"specs": {"k": "a\u2029b"}},  # PARAGRAPH SEPARATOR
         {"specs": {"Storage": "128\nGB"}},
         {"specs": {"Sto\nrage": "128 GB"}},
         {"referenceSource": "a\nb"},
@@ -170,6 +172,13 @@ def test_the_schema_bounds_are_the_contracts() -> None:
     assert props["specs"]["maxProperties"] == 30
     assert props["specs"]["additionalProperties"]["maxLength"] == 300
     assert props["costSantim"]["maximum"] == 1_000_000_000 and props["stock"]["default"] == 1
+    assert props["specs"]["propertyNames"] == {"minLength": 1, "maxLength": 60}
+    for name in ("referenceSource", "retailerReference", "warranty"):
+        assert (props[name]["minLength"], props[name]["maxLength"]) == (1, 500), name
+    assert (props["deliveryTerms"]["minLength"], props["deliveryTerms"]["maxLength"]) == (1, 2000)
+    assert (props["stock"]["minimum"], props["stock"]["maximum"]) == (0, 1_000_000)
+    ref = props["referencePriceSantim"]
+    assert (ref["minimum"], ref["maximum"]) == (0, 1_000_000_000)
     assert props["condition"]["enum"] == ["NEW", "USED", "REFURBISHED"]
     assert SCHEMAS["ProductCategory"]["enum"] == ["PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER"]
 

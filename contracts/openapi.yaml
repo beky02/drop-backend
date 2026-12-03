@@ -172,7 +172,8 @@ info:
       COMPLIANCE; SUPPORT has no drop routes. Users: revoking a user's sessions = SUPPORT, OPS; user
       search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per drop and
       the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
-      COMPLIANCE. Support cases = SUPPORT, OPS. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
+      COMPLIANCE. Support cases = SUPPORT, OPS. Products (B29): add = ADMIN, OPS;
+      list = ADMIN, OPS, FINANCE, COMPLIANCE. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
       answers 404. In staging and production the admin endpoints are served only by the admin ingress, an
       address of its own (one per environment, from ops) reached through the VPN or an IP allowlist. It serves
       `/admin/*` and nothing else: any other path answers 404 `NOT_FOUND` there, so a console's other calls
@@ -2708,8 +2709,8 @@ paths:
       tags: [admin]
       summary: Add a product to DROP's catalogue (B29)
       description: >-
-        Roles ADMIN, OPS; one admin; audited (`product.created`: the id, name, category, condition, cost, reference
-        price, stock and the number of images; no other text). The product can then be used by `POST /admin/drops`
+        Roles ADMIN, OPS; one admin; audited (`product.created`: the category, condition, cost, reference price,
+        stock and the number of images; no text, not even the name). The product can then be used by `POST /admin/drops`
         (`productId`). Products are added, never changed or removed through the API (no rename: a drop's history
         names its product as it was made). Image URLs are https, plain ASCII with a host; where the deployment lists
         image hosts (`PRODUCT_IMAGE_HOSTS`, required in production) every image's host must be one of them, exactly
@@ -4348,7 +4349,8 @@ components:
       pattern: "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~%/:@!$&*+,;=?-]*$"
       description: >-
         An https URL of plain ASCII with a host and a path (no quotes, brackets, spaces or other characters that
-        would need escaping). Where the deployment lists image hosts, the host must be one of them.
+        would need escaping). Where the deployment lists image hosts, the host must be one of them, exactly
+        (a URL with a port matches none).
 
     AdminProduct:
       type: object

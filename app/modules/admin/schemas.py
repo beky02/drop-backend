@@ -8,6 +8,7 @@ list lengths are capped only so a request stays small.
 
 from __future__ import annotations
 
+import unicodedata
 import uuid
 from typing import Annotated, Any, Literal, Self
 
@@ -271,8 +272,9 @@ def public_text(value: str) -> str:
 
 def single_line(value: str) -> str:
     """B29 security MINOR 1: a name, a spec or a reference fills one line (a product name goes into notices,
-    inbox rows, ledger labels and the share title, where a line break would fake a second line)."""
-    if "\n" in value or "\r" in value:
+    inbox rows, ledger labels and the share title, where a line break would fake a second line). U+2028 and
+    U+2029 too (Zl, Zp: contract-keeper MINOR 2); the other breaks are control characters (`public_text`)."""
+    if "\n" in value or "\r" in value or any(unicodedata.category(c) in ("Zl", "Zp") for c in value):
         raise ValueError("one line only: no line breaks")
     return value
 

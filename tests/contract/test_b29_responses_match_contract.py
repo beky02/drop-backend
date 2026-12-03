@@ -47,6 +47,22 @@ REQUEST_CASES: list[tuple[dict[str, Any], bool]] = [
     ({"specs": {f"k{i}": "v" for i in range(31)}}, False),
     ({"stock": -1}, False),
     ({"referenceEvidence": {}}, False),
+    (
+        {"specs": {"k" * 60: "v"}, "warranty": "x" * 500, "deliveryTerms": "x" * 2000, "stock": 1_000_000},
+        True,
+    ),
+    (
+        {"referencePriceSantim": 1_000_000_000, "referenceSource": "r" * 500, "retailerReference": "s" * 500},
+        True,
+    ),
+    ({"specs": {"k" * 61: "v"}}, False),
+    ({"warranty": "x" * 501}, False),
+    ({"deliveryTerms": "x" * 2001}, False),
+    ({"referenceSource": "x" * 501}, False),
+    ({"retailerReference": "x" * 501}, False),
+    ({"stock": 1_000_001}, False),
+    ({"referencePriceSantim": 1_000_000_001}, False),
+    ({"referencePriceSantim": -1}, False),
 ]
 
 
