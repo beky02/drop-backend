@@ -102,6 +102,10 @@ On AC power; load 2–9 (B30's session alongside); disk 11 GiB free.
 - **Rebased onto main `d460120`** (B30 merged, `de36489`; no conflict: B30's `config.py` and `.env.example` lines
   don't touch B31's): `make check` **4,884 passed**, 1 skipped, import-linter 6 kept; contract drift OK;
   `test_b31_shared_reads.py` and `test_drops_api::test_cache_headers`: **5 passed**.
+- **The re-read fixes (`d47cabe`):** `make check` **4,896 passed**, 1 skipped, import-linter 6 kept;
+  `tests/unit/test_shared_reads.py` 87 passed with warnings as errors; `tools.timing_scan`: none of the new tests
+  listed; slow, by file: `test_b31_shared_reads.py`, `test_drops_api`, `test_b23a_winners_api`, contract
+  `test_b23a_…`: **81 passed**.
 - **Owed (BACKLOG §3):** `make gate` (the 151 files) and `make perf AB=main` (the 6), at the owner's word.
 
 ## 4. Reviews
@@ -149,7 +153,27 @@ them). Every finding below was fixed in `9ae22b0` unless marked left.
     waiter looks for a fresh entry first): fixed. NIT 3: fixed (768). NIT 4 (HEAD not served from the cache):
     **left** (plan D8). NIT 5 (`_all_waiting`'s docstring): fixed. NIT 6 (float sums in two tests): fixed (absolute
     times). NIT 7 (the cache helps only token-less reads): told to drop-frontend (§7).
-- No reviewer re-read the fixes.
+- **Re-read by concurrency-clock** (asked by /pm before the merge, 3 Dec 2026, read-only, on `425540d`): MAJOR 1
+  closed; rule 2 holds; cancellation, exceptions never stored, the Authorization gate and the event-loop cost
+  checked fine. Three MINORs against the cache's own purpose, **fixed in `d47cabe`**:
+  - MINOR 1, a takeover stampede (every waiter of a flight ran out at the same `started + bound` and then all read
+    at once, uncoalesced; the `stuck.done` release was dead code): waiters whose wait runs out now re-gather once:
+    the first takes over and leads, the others wait on it; after that each reads for itself. The dead release is
+    gone. `test_a_takeover_is_one_read` (5 waiters → one more read), `test_a_second_stall_ends_the_waiting`, on a
+    fake clock that also drives the waiters' timeouts (`Clock.wait`, no real timer).
+  - MINOR 2, a late store evicted a fresher entry: `_store` skips an entry already past its N, or older than (or as
+    old as) the one held. `test_a_late_read_never_replaces_a_fresher_one`, and the takeover tests.
+  - MINOR 3 (latent), staler than N: the bound is `min(lead_bound_s, N)`; a read leaves the flights the moment it
+    lands (before its own client's send); a waiter rechecks the entry's `expires_at` before replaying.
+    `test_the_bound_is_never_more_than_n`, `test_a_waiter_never_replays_past_n`,
+    `test_waiters_never_wait_on_the_leaders_own_client` (off the flights while that client stalls).
+  - NIT, the key wasn't normalised: the key is now the query as the route reads it (decoded as Starlette decodes
+    it, the last value of each name, sorted; at most 512 bytes), so `&&&`, repeated names and percent-encoded
+    names share one key; the unshared marks have a budget of their own (an eighth of `max_bytes`).
+    `test_one_key_for_one_reading_of_the_query` (6), `test_a_long_query_is_not_a_key`, `test_the_marks_have_a_budget`.
+  - Noted, not B31's: `api_engine` sets no asyncpg `command_timeout` (`app/entrypoints/api.py`, pre-existing): a
+    §4 No task yet row (§7).
+- The re-read's fixes weren't re-read again.
 
 ## 5. Deviations from the plan
 - **The cache's place (D8):** "added first, innermost" in the plan; in the code it is added right after
@@ -165,6 +189,9 @@ them). Every finding below was fixed in `9ae22b0` unless marked left.
   suite on the rig) and `make perf AB=main` on the 6 perf tests `app/entrypoints/api.py` reaches
   (`test_b09d_flood` ×2, `test_bid_perf::test_bid_http_p95_reported`, `test_bid_wallet_wait` ×3), at the owner's
   word. The review fixes were re-checked by `make check` and the reached slow files, not by a reviewer.
+- **`api_engine` has no asyncpg `command_timeout`** (pre-existing, the re-read's note): a read on a half-open
+  connection can hang for minutes; B31's cache now bounds how long others wait on it, not the read itself. §4 No
+  task yet (§7).
 - **Staging check after the deploy:** `curl -sD - -o /dev/null https://drop-staging-api-n5km.onrender.com/v1/drops?status=results`
   should show `cache-control: public, max-age=0, s-maxage=5` and still `cf-cache-status: DYNAMIC` (a HIT would mean
   a shared cache after all); a second read within 5 s carries `age`.
@@ -189,7 +216,7 @@ The project-lead's close (`close B31`), written as text for /pm's board commit. 
 `d460120`) have changed README and BACKLOG since B31 branched. B31's branch touches neither file, so the numbers
 still hold after the merge. `git merge-tree main 9ae22b0` merges cleanly; B30 also changed `.env.example` and
 `app/shared/config.py`, and git merged those on its own. Apply the BACKLOG edits from the bottom up. `<sha>` is
-B31's merge commit. BACKLOG: 6 rows added (§1 1, §3 3, §4 2), 4 amended (§2 1, §4 3), none ticked or removed. No
+B31's merge commit. BACKLOG: 7 rows added (§1 1, §3 3, §4 3), 4 amended (§2 1, §4 3), none ticked or removed. No
 new spec.
 
 - **README "Next up"** (main lines 27–63: the header paragraph and every bullet down to the blank line before
@@ -262,6 +289,12 @@ new spec.
     `SharedReadCache` and in `_cache_headers`). Compute them once (e.g. in the ASGI scope), and replace the
     pre-existing `_HEALTH` regex with `endswith` — B31 concurrency-clock NIT 1 (left, partly fixed), report §6 — only
     if B31's owed `make perf AB=main` (§3) shows a cost on the bid path; then the next task that changes `api.py`
+  - [ ] `api_engine` (`app/entrypoints/api.py`) sets no asyncpg `command_timeout` (nor a role `statement_timeout`):
+    a read on a half-open connection (a failover, a network blip after `pool_pre_ping`) hangs until TCP gives up,
+    minutes. Only `/winners` has a statement limit. B31's cache bounds how long other requests wait on such a read
+    (`min(lead_bound_s, N)`), not the read itself. Set a `command_timeout` on the API's engine, above the slowest
+    honest read, with its 503 path — B31 concurrency-clock re-read (a note, pre-existing) — before the pilot
+    (assumed), with B12c
   ```
 - **BACKLOG §4 "### No task yet", the `make board` row (lines 1999–2006):** line 2006 is `  close`. Replace it with:
   ```
@@ -344,7 +377,9 @@ new spec.
   - [ ] **B31** — reviews on `7f655fd`, read-only (they ran alongside the slow files; no reviewer ran tests):
     security-privacy 0 BLOCKER, 0 MAJOR, 2 MINOR, 5 NIT (no protection weakened: a body that shows a mask or a photo
     is never shared, so nothing went to the owner); contract-keeper 0, 0, 4 MINOR, 7 NIT; concurrency-clock 0,
-    1 MAJOR, 4 MINOR, 7 NIT. Fixes in `9ae22b0`, not re-read. Concurrency MAJOR 1: a stuck leader held every
+    1 MAJOR, 4 MINOR, 7 NIT. Fixes in `9ae22b0`; re-read by concurrency-clock on 3 Dec 2026: MAJOR 1 closed; its
+    three MINORs (a takeover stampede, a late store evicting a fresher entry, a bound not capped at N) and its NIT
+    (the key not normalised) fixed in `d47cabe`, not re-read again. Concurrency MAJOR 1: a stuck leader held every
     anonymous read of its key. Now waiters wait at most `lead_bound_s` (5 s), and the next request takes over a read
     older than that; plan §8 is corrected. Also fixed: concurrency MINORs 1–4, NITs 2, 3, 5, 6 and NIT 1 in part;
     security MINOR 1 (the answer is held until whole, stored and the waiters released before it is sent), MINOR 2
@@ -353,7 +388,8 @@ new spec.
     `7f655fd`. By hand: mypy (677 files), contract drift and bandit, all clean. Slow files by file on `7f655fd`:
     `test_b31_shared_reads.py` 4 passed, 10 more files 119 passed. On `9ae22b0` (the review fixes): `make check`
     4,853 passed; 12 slow files 124 passed. Rebased onto main `d460120` (B30): `make check` 4,884 passed, contract
-    drift OK, `test_b31_shared_reads.py` + `test_drops_api::test_cache_headers` 5 passed. Merged `<sha>`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open. Left:
+    drift OK, `test_b31_shared_reads.py` + `test_drops_api::test_cache_headers` 5 passed. On `d47cabe` (the re-read
+    fixes): `make check` 4,896 passed; 4 slow files 81 passed. Merged `<sha>`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open. Left:
     concurrency NIT 1's rest (`_route_path`/`shared_read` computed twice, the `_HEALTH` regex: §4 No task yet, after
     the perf); NIT 4 (HEAD isn't served from the cache, plan D8); contract NIT 5 (FastAPI's GET routes answer HEAD
     with 405, so AC1's "or HEAD" is moot; harmless); concurrency NIT 7 (the cache helps only reads sent without a
