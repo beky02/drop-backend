@@ -45,7 +45,8 @@ Create Date: 2026-12-03
   Nothing reads 0024: the rest of the code in any order after. **Rolling the worker back past B25a needs 0024
   downgraded first** (a project decision: render-staging.md, rolling back), or the old gate's refunds are
   refused.
-- **Downgrade**: the same prologue; drops the trigger and the function and puts 0005's `guard_drop_status()`
+- **Downgrade**: the same prologue, but `ledger_entries` in ACCESS EXCLUSIVE mode (what `DROP TRIGGER` takes:
+  locked up front, never upgraded); drops the trigger and the function and puts 0005's `guard_drop_status()`
   back (same template, word for word). It refuses nothing and loses nothing: no data depends on 0024.
 
 Runs as `drop_migrator`; statements one by one (asyncpg prepares each).
@@ -120,15 +121,20 @@ STATUS_GUARD_0005 = _STATUS_GUARD + _STATUS_GUARD_BODY.replace(
     "{scheduled}", "'LIVE','POSTPONED','CANCELLED'"
 )
 
-_PROLOGUE: tuple[str, ...] = (
-    "SET LOCAL lock_timeout = '2s'",
-    _BETWEEN_DROPS,  # unlocked first: during a drop by mistake, refuse before queueing a lock bids wait on
-    "LOCK TABLE ledger_entries IN SHARE ROW EXCLUSIVE MODE",
-    _BETWEEN_DROPS,
-)
+
+def _prologue(mode: str) -> tuple[str, ...]:
+    """`mode`: the lock the DDL takes anyway (`CREATE TRIGGER` SHARE ROW EXCLUSIVE, `DROP TRIGGER` ACCESS
+    EXCLUSIVE), taken up front so the transaction never upgrades a lock it holds."""
+    return (
+        "SET LOCAL lock_timeout = '2s'",
+        _BETWEEN_DROPS,  # unlocked first: by mistake mid-drop, refuse before queueing a lock bids wait on
+        f"LOCK TABLE ledger_entries IN {mode} MODE",
+        _BETWEEN_DROPS,
+    )
+
 
 UPGRADE: tuple[str, ...] = (
-    *_PROLOGUE,
+    *_prologue("SHARE ROW EXCLUSIVE"),
     REFUND_GUARD,
     "REVOKE EXECUTE ON FUNCTION require_cancelled_drop_refund() FROM PUBLIC",
     "CREATE TRIGGER ledger_entries_refund_needs_cancel BEFORE INSERT ON ledger_entries FOR EACH ROW "
@@ -139,7 +145,7 @@ UPGRADE: tuple[str, ...] = (
 )
 
 DOWNGRADE: tuple[str, ...] = (
-    *_PROLOGUE,
+    *_prologue("ACCESS EXCLUSIVE"),
     "DROP TRIGGER IF EXISTS ledger_entries_refund_needs_cancel ON ledger_entries",
     "DROP FUNCTION IF EXISTS require_cancelled_drop_refund()",
     STATUS_GUARD_0005,
