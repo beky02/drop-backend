@@ -2,8 +2,8 @@
 
 Branch `task/B29` from main `8e62fa2` (contract 0.13.32, migration head 0023), in worktree `zealous-mayer-807edc`,
 started by the Render staging session for the owner; finished 3 Dec 2026 for /pm ("Start both": B25a alongside).
-Ready to merge at `6b05d3f` plus this report's commit; /pm merges, commits the board and tells drop-frontend. Contract **0.13.33** (patch, not breaking); **no migration**,
-golden file, `ErrorCode` or flag. Plan auto-approved under **the owner's standing approval (27 Nov 2026)**.
+Ready to merge at the report's commit; /pm merges, commits the board and tells drop-frontend. Contract **0.13.33**
+(patch, not breaking); **no migration**, golden file, `ErrorCode` or flag. Plan auto-approved under **the owner's standing approval (27 Nov 2026)**.
 
 ## 1. What changed
 
@@ -68,8 +68,8 @@ golden file, `ErrorCode` or flag. Plan auto-approved under **the owner's standin
 - **security-privacy** on `0184022`: 0 BLOCKER, 0 MAJOR, 3 MINOR, 6 NIT. Fixed in `be0b967`: MINOR 1 (one line),
   MINOR 2 (exact authority, DROP-owned hosts only in the docs), MINOR 3 (Vault / secret variable, `TTL=900`,
   history, the collection test asserts an empty secret `adminToken`), NIT 5 (`.env.example`, every process in
-  production), NIT 6 (the tunnel binds `127.0.0.1`), NIT 8 (README: products made before an allowlist aren't
-  re-checked). Left: NIT 4 (a refused spec key echoed in the 422's `loc` — `app/shared/errors.py`, every route's
+  production), NIT 6 (the tunnel binds `127.0.0.1`), NIT 8 (drops README: products made before an allowlist aren't
+  re-checked; in the report commit). Left: NIT 4 (a refused spec key echoed in the 422's `loc` — `app/shared/errors.py`, every route's
   422: §4), NIT 7 (bare-domain links get past `public_text_problem`: §4), NIT 9 (jsonb reorders spec keys; the
   list's count subquery has no `drops.product_id` index: bounded at 500, admin-only: §4).
 - **contract-keeper** on `be0b967`: 0 BLOCKER, 0 MAJOR, 3 MINOR, 4 NIT. Fixed in `6b05d3f`: MINOR 1 (the audit

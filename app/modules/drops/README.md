@@ -26,6 +26,8 @@ summary too.
 `product.image_host`, then the insert, `reference_evidence` `{}`) and `list_products` (the 500 newest, newest first,
 with each one's drop count), called by `modules/admin`'s `POST` / `GET /admin/products`. Create only: no update or
 delete (plan D1), so `products.name`, read live by the ledger's labels, never changes through the API.
+The image hosts are checked at create only: a product made before `PRODUCT_IMAGE_HOSTS` was set or changed still
+publishes (publish checks only that it has an image; B29 security NIT 8).
 
 **Admin** (called by `modules/admin`):
 - `create_draft(conn, DraftSpec, now)` checks, in this order:
