@@ -1,7 +1,13 @@
 # B12d — `bid_hash_chain`'s deadlines in full
 
 **Status:** split from B12c at its plan gate (3 Dec 2026, the project-lead's split, the owner's standing approval
-of 27 Nov 2026; B12c's plan §0). Not started.
+of 27 Nov 2026; B12c's plan §0). Done in part: merged into main `9a8326f` (3 Dec 2026), part A: criteria 1, 3, 4
+and 5 (part A's reach). The first bid is checked against its ENGINE `drop.started` row (D1; outside dev and test a
+drop with bids must have one); each `deadline_after` is recomputed and must equal the stored value (D2, D3);
+`deadline_not_last_bid` compares with the recomputed tail; the clock audit rows are read once (B12c concurrency
+NIT 1). No contract, migration, golden or perf-path change. Moved to B12i: criterion 2 (the placement's order
+checks, the optional warning kind), the optional index check, the optional count and sum of the old gate's
+refunds, and the start-row invariant.
 **Depends on:** B12c part A (same file and functions: `app/modules/invariants/service.py`, its
 `deadline_not_last_bid` and `_deadline_now`).
 **Read first:** CLAUDE.md, `app/modules/invariants/README.md` (`bid_hash_chain`, `deadline_not_last_bid`), the

@@ -2,7 +2,7 @@
 
 **Status:** listed from B12d's close (3 Dec 2026): B12d's part B (its spec's placement scope, the optional items,
 criterion 2), left at its plan, plus its report §6 item 1. Not approved yet.
-**Depends on:** B12d (part A, merged `<merge>`: the start row as bid 0, `_recompute`, `_CLOCK_SQL`)
+**Depends on:** B12d (part A, merged `9a8326f`: the start row as bid 0, `_recompute`, `_CLOCK_SQL`)
 **Read first:** CLAUDE.md, `app/modules/invariants/README.md` (`bid_hash_chain`, `deadline_not_last_bid`),
 `docs/tasks/B12d/` (spec, plan D1–D6, report §4–§6), the B21i plan §1.3–§1.4 and report §6,
 `tests/property/test_b21d_bid_chain_props.py`, `tests/unit/test_b12d_bid_chain.py`, BACKLOG §4 "### B12i"

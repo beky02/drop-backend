@@ -586,9 +586,25 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   on `5994f5a` 14 files green (invariants 69, B11 12, join 30, admin postpone 19, admin lifecycle 37, B25d 30, and
   8 concurrency files), `test_join_live_races` 2 failed (pre-existing since B20c: §4 No task yet) and `test_bid_soak`
   1 failed (503s under load 12–19, before its `check_all`; §3) (report §3). Merged `dc489ad`; `make gate` owed (§3),
-  no perf path. No BLOCKER or MAJOR open. Left: concurrency NIT 1 (§4 B12d), NIT 6 (pre-B21b rows written during a
+  no perf path. No BLOCKER or MAJOR open. Left: concurrency NIT 1 (done in B12d, `9a8326f`), NIT 6 (pre-B21b rows written during a
   clock step back could be flagged; staging has none: no row); ledger FYI, the dispute's key namespace and limit room
   (§4 No task yet)
+- [ ] **B12d** — review on `c4cf77e`, read-only (no test runs: B16g's batch, battery): concurrency-clock 0 BLOCKER,
+  0 MAJOR, 1 MINOR, 6 NIT. ledger-money, contract-keeper and security-privacy were not on the panel (no money check
+  taken, D6; no contract; violations carry ids only). Fix `fc56ba8`, not re-read:
+  MINOR 1 (D1's fallback failed open; now, outside dev and test (`deployment.env` / `_STAND_IN_ENVS`), a drop with
+  bids and no ENGINE `drop.started` row is flagged instead of seeded from bid 1);
+  NIT 1 (the paused total is the largest placed one, whatever the order); NIT 2 (plan §6's old rows);
+  NIT 3 (a second start row, or one whose `startedAt` isn't `drops.started_at`, flags the drop);
+  NIT 4 (`TypeError` / `OverflowError` caught); NIT 5 (`Resume.paused_total_ms` required);
+  NIT 6 (`_deadlines` uses the tail's `accepted_at`).
+  Runs: `make check` 4,957 passed, 1 failed on `20f17a9` (B13a's scan read a `deadline=` keyword; renamed in
+  `c4cf77e`). Slow by file on `c4cf77e`: 27 files, 25 green (556 passed); `test_join_live_races` 11 passed,
+  2 failed (pre-existing since B20c: §4 No task yet); `test_bid_soak` 1 failed (503s under load 8.6 on battery,
+  before its `check_all`; §3). On `fc56ba8`: fast 90 passed, `make invariants` on the dev database OK,
+  the 12 slow files the fixes reach green (266 passed), `make check` 4,962 passed, 1 skipped (report §3).
+  Merged `9a8326f`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open. Left: nothing from the review;
+  the start-row invariant (report §6 item 1) goes to §4 B12i
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -1103,7 +1119,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B18a, the owner's calls on ledger-money MINORs 3 and 4 (report "Reviews", Follow-ups): revoke `drop_app`'s
   INSERT/UPDATE on `free_tokens` in a new migration ("no grant" is code-enforced only; token test helpers then
   write as the migrator); a `usable_free_token` invariant (an unused, unvoided row after 0013); `cancel_refund_missing`'s
-  token clause back, scoped to cancels before 0013's `changed_at` — if yes, the revoke with B12e's migration 0025, the two invariants with B12d (same module) — before the pilot (assumed:
+  token clause back, scoped to cancels before 0013's `changed_at` — if yes, the revoke with B12e's migration 0025, the two invariants with B12i (same module) — before the pilot (assumed:
   the report names no point)
 - [ ] B18a, before its first production deploy: `SELECT count(*) FROM free_tokens` = 0 (the report's and CSV's
   zeros then hide no past); deploy the code with or before 0013, the old worker and engine stopped first (0013's
@@ -1670,6 +1686,21 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `::test_final_second_bid_is_not_decided_by_anothers_wallet`) haven't run since. `make perf AB=main` isn't required
   for B12c (no perf path); the quiet slot's `make perf AB=788b43c` on main after `dc489ad` runs every perf test, and
   both green closes this row — B12c report §4, §6 item 2 — before the demo
+- [ ] **B12d** (merged `9a8326f`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1 with `EXTRA=` (report
+  §3): 27 slow files, 570 tests; no perf path, no migration. The selection still misses the 7 fixture files (§4
+  `tools/selection.py`): `make gate DIFF=9a8326f^1..9a8326f EXTRA="tests/integration/test_b15_clock_step.py
+  tests/concurrency/test_bid_wallet_wait.py tests/concurrency/test_bid_ceiling.py tests/integration/test_payment_webhook.py
+  tests/integration/test_b09g_no_returns.py tests/integration/test_admin_claims_api.py tests/integration/test_claim_jobs.py"`,
+  or extend the quiet slot to `make gate DIFF=c6e974d..<main's head>` with the same `EXTRA` (one run closes B12c's
+  row too). Ran instead: B12d's §1 row. `test_bid_soak.py` (503s under load, before its `check_all`) and
+  `test_join_live_races.py`'s two pre-existing failures are as in B12c's row. AC power, `make dev` stopped, alone —
+  B12d report §3, §6 item 2 — before the demo
+- [ ] **B12d** (merged `9a8326f`): the perf-marked tests that run `check_all` have not run against B12d's checks:
+  `tests/concurrency/test_bid_perf.py`, `tests/concurrency/test_engine_close_latency.py` and the two `_due_now`
+  tests in `tests/concurrency/test_bid_wallet_wait.py` (B12c's row above). `make perf AB=main` is not required (no
+  perf path). Expected clean: their drops start through stand-ins, so bid 1 seeds the chain (D1). The quiet slot's
+  `make perf AB=788b43c` on main after `9a8326f` runs every perf test; all green closes this row — B12d report §6
+  item 2 — before the demo
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
@@ -1851,7 +1882,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   (a lazy import) — at B12c `test_b15_clock_step.py`, `test_bid_wallet_wait.py`, `test_bid_ceiling.py`,
   `test_payment_webhook.py`, `test_b09g_no_returns.py`, `test_admin_claims_api.py`, `test_claim_jobs.py`; one of them
   failed until a review caught it (B12c concurrency-clock MAJOR 1). A path rule (invariants → every file using those
-  fixtures) or fixtures followed in the graph; until then a task that changes the invariants (B12d) adds them with
+  fixtures) or fixtures followed in the graph; until then a task that changes the invariants (B12d did, B12i next) adds them with
   `EXTRA=` — B12c report §6 item 3 — the next task that changes `tools/selection.py`
 
 ### B20e (held with phase 2's top-ups)
@@ -2014,36 +2045,36 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] /docs and /openapi.json off outside dev (api.py hides them only in production; on staging they list the admin
   routes; pre-existing) — B28 report §6 — with the row above (same file)
 
-### B12d (from ### B12c: `bid_hash_chain`'s deadlines in full; ready once B12c is merged)
+### B12i (B12d's part B, and its report §6 item 1)
 
-- [ ] `bid_hash_chain` checks no deadline for a drop's first bid (`_bid_chain`, `app/modules/invariants/service.py`):
-  not against `started_at` + the first reset, nor against a resume's deadline before it (B21d's `_deadline_in_force`
-  with the start as bid 0 would do it). Pre-existing, detection only — B21d concurrency-clock NIT 4 — B12d (part A
-  if split), next to B12c's `deadline_not_last_bid` (same file)
 - [ ] `bid_hash_chain`'s placement, the rest (`app/modules/invariants/service.py`). Flag each disagreement
   between a resume's `lastSeq` and its time on its own: bid k's `accepted_at` ≤ its following pause's `pausedAt`,
-  and the resume's time ≤ bid k + 1's `accepted_at`. That also catches a bid forged to another time that still
-  meets its bound (harmless to the outcome). It needs order checks before the first bid and after the last, so it
-  goes with the row above. Optionally, a warning kind for a pair whose `resumedAt` differs from `pausedAt +
+  and the resume's time ≤ bid k + 1's `accepted_at`, with order checks before the first bid (the start row as bid
+  0, B12d) and after the last. That also catches a bid forged to another time that still meets its bound
+  (harmless to the outcome). Optionally, a warning kind for a pair whose `resumedAt` differs from `pausedAt +
   pausedMs` (D2: today it extends nothing and goes unseen unless a bid needed that resume) — B21i plan §1.3, §1.4,
-  report §6 — B12d (part B if split)
-- [ ] `bid_hash_chain` trusts each bid's `deadline_after`, which isn't in the hash. A forger who re-hashes a
-  bid's time can also raise the `deadline_after` of the bids before it (it never goes down, no hash changes) and
-  get the forgery excused. Recompute it as `new_deadline(started, paused_total_at_bid, in_force, accepted_at,
-  phases)`: the paused total at bid k + 1 is the `pausedTotalMs` of the last resume with `lastSeq ≤ k`, which
-  B21i's placement makes readable; `deadline_not_last_bid` then compares with the recomputed value too — B21i
-  concurrency-clock MINOR 1 (older than B21i), report §6.4 — B12d (part A if split)
+  report §6; B12d criterion 2, left at its plan — B12i (criterion 1)
+- [ ] A started drop has its ENGINE `drop.started` row: an invariant like `cancel_unaudited` (a drop with
+  `started_at` has exactly one, and its `startedAt` = `drops.started_at`). B12d's review fix (`fc56ba8`, MINOR 1,
+  NIT 3) already flags three cases outside dev and test (`_STAND_IN_ENVS`): a drop with bids and no start row, a
+  second start row, and a start row off `drops.started_at`. The invariant would also cover drops without bids,
+  and would remove D1's dev/test fallback (bid 1's stored `deadline_after` trusted). It needs the stand-in start
+  (`tests/_bidders.start_drop`; `git grep`: 87 test files import it or call a `start_drop(`), `tools/seed.py`,
+  `tools/seed_drop.py` and the tests that move drops to LIVE with `move_status` to write the row. So its gate is
+  wide (nearly every slow test), and the shared dev database's ~143 drops with bids but no start row (B12d report
+  §2: 176 with bids, 33 started by the engine) need a decision: re-seed, or keep the fallback for older drops.
+  Detection only — B12d plan D1, concurrency-clock MINOR 1, report §6 item 1 — B12i (criterion 2; its own part
+  if B12i runs L)
 - [ ] Optional: an invariant (or start-up check) that `registrations_user_drop_idx` exists and is valid and ready
   at head (`pg_index.indisvalid`, `indisready`). 0021 only moves the version once the index is valid, but a later
   failed `REINDEX CONCURRENTLY` or a hand repair can leave an INVALID index that Postgres never reads, so
   `GET /me` and `GET /me/drops` silently fall back to the scans 0021 removed — B22e concurrency-clock review
-  (left, report §4) — B12d, optional (part B if split)
-- [ ] `_deadlines` is safe only inside a `snapshot()` (documented; every caller of `check_all` uses one), and
-  `_PAUSES_SQL` is read twice per run (`_bid_chain`, `_deadlines`): read the pauses once and keep the snapshot rule
-  in the rewrite — B12c concurrency-clock NIT 1 (left), report §4, §6 item 5 — B12d
+  (left, report §4) — B12i, optional
 - [ ] Optional: the old gate's refunds checked against its ENGINE `drop.postponed` audit row's `refunds` and
-  `refundedSantim` (count and sum), on top of B12c's transaction window in `refund_without_cancel` — B12c
-  ledger-money FYI (left), report §4 — B12d, optional (same module)
+  `refundedSantim` (count and sum), on top of B12c's transaction window in `refund_without_cancel`. Left again by
+  B12d (its D6): nothing has written these rows since B25a, B12c's window already bounds them, and the data shape
+  is `tests/_drops.legacy_gate_postpone`'s audit row — B12c ledger-money FYI, report §4 — B12i, optional (same
+  module; puts ledger-money on the panel if taken)
 
 ### B12e (from ### B12c: the money triggers, migration 0025)
 
