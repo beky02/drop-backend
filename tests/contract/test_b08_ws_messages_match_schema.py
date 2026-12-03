@@ -18,6 +18,7 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.shared.db import db_now_ms, tx
@@ -58,15 +59,9 @@ async def rigs(
         await stop_api(api, lifespan)
 
 
-async def _scheduled(api: ApiRig, start_in: timedelta, min_registrations: int = 0) -> uuid.UUID:
+async def _scheduled(api: ApiRig, start_in: timedelta) -> uuid.UUID:
     async with api.engine.begin() as conn:
-        drop, _ = await insert_drop(
-            conn,
-            await insert_product(conn),
-            start_in=start_in,
-            min_registrations=min_registrations,
-            entry_fee_santim=0,
-        )
+        drop, _ = await insert_drop(conn, await insert_product(conn), start_in=start_in, entry_fee_santim=0)
     return drop
 
 
@@ -81,7 +76,7 @@ async def test_every_server_message_type_is_produced_and_valid(
     watcher = await gw.client(await user_claims(api.engine, bidders[0].user_id))  # a player in every drop
     outsider = await gw.outsider()  # in none: the lobby (B21a)
     starting = await _scheduled(api, timedelta(seconds=4))  # registered, then started
-    postponing = await _scheduled(api, timedelta(minutes=30, seconds=4), min_registrations=2)  # postponed
+    postponing = await _scheduled(api, timedelta(hours=2))  # postponed by two admins (B25a: no funding gate)
     hot = await live_drop(api.engine, started_ago=timedelta(seconds=1136))  # phase.soon in ~4 s; bids; pause
     closing = await live_drop(api.engine, phases=((0, 4),), deadline_in=timedelta(seconds=4))  # closed
     cancelling = await live_drop(api.engine)  # cancelled
@@ -106,6 +101,11 @@ async def test_every_server_message_type_is_produced_and_valid(
     await watcher.wait_for(lambda m: m["type"] == "bid" and m["seq"] == len(bidders))
     await outsider.wait_for(lambda m: m["type"] == "lobby.tick")
     await api.two_admins(cancelling, "cancel", reason="Supplier problem")
+    async with api.engine.connect() as conn:
+        start = (
+            await conn.execute(text("SELECT start_at FROM drops WHERE id = :d"), {"d": postponing})
+        ).scalar_one()
+    await api.two_admin_postpone(postponing, start + timedelta(days=1))
     await watcher.wait_for(lambda m: m["type"] == "phase.soon", within=15)
     await api.two_admins(hot, "pause", reason="Network trouble")
     await api.two_admins(hot, "resume")

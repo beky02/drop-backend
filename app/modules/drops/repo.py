@@ -271,7 +271,7 @@ async def record_bid(
 _LOCK_LIFECYCLE: Final = text(
     "SELECT id, status, registration_opens_at, start_at, fee_ladder_santim, phases, max_duration_s, "
     "min_registrations, entry_fee_santim, started_at, deadline_at, paused_at, paused_total_ms, last_seq, "
-    "leader_user_id, last_bid_hash, genesis_hash, closed_at, funding_checked_at, phase_soon_index, "
+    "leader_user_id, last_bid_hash, genesis_hash, closed_at, phase_soon_index, "
     "greatest(time_floor_at, started_at) AS floor_at, postponed_from_start_at FROM drops WHERE id = :id "
     "FOR UPDATE"
 )
@@ -280,24 +280,16 @@ _PEEK_COMMAND: Final = text(
     "SELECT status, deadline_at, start_at, registration_opens_at, "
     "date_trunc('milliseconds', clock_timestamp()) AS now FROM drops WHERE id = :id"
 )
-# The sweep (ADR-012): every LIVE drop (deadlines, phase.soon) and the SCHEDULED ones whose gate or start
-# falls before `:limit`. Both halves use a partial index.
+# The sweep (ADR-012): every LIVE drop (deadlines, phase.soon) and the SCHEDULED ones whose start falls before
+# `:limit` (B25a: no funding gate). Both halves use a partial index.
 _DUE_WORK: Final = text(
-    "SELECT id, status, start_at, funding_checked_at, started_at, deadline_at, paused_total_ms, phases, "
+    "SELECT id, status, start_at, started_at, deadline_at, paused_total_ms, phases, "
     "max_duration_s, phase_soon_index FROM drops WHERE status = 'LIVE' "
     "UNION ALL "
-    "SELECT id, status, start_at, funding_checked_at, started_at, deadline_at, paused_total_ms, phases, "
+    "SELECT id, status, start_at, started_at, deadline_at, paused_total_ms, phases, "
     "max_duration_s, phase_soon_index FROM drops WHERE status = 'SCHEDULED' AND start_at <= :limit"
 )
 # Each writer names the status it leaves: the caller holds the row lock, so a miss is a caller bug.
-_MARK_GATE_CHECKED: Final = text(
-    "UPDATE drops SET funding_checked_at = :now, version = version + 1 "
-    "WHERE id = :id AND status = 'SCHEDULED' AND funding_checked_at IS NULL"
-)
-_MARK_POSTPONED: Final = text(
-    "UPDATE drops SET status = 'POSTPONED', funding_checked_at = coalesce(funding_checked_at, :now), "
-    "version = version + 1 WHERE id = :id AND status = 'SCHEDULED'"
-)
 _MARK_LIVE: Final = text(
     "UPDATE drops SET status = 'LIVE', started_at = :started, deadline_at = :deadline, "
     "genesis_hash = coalesce(genesis_hash, :g), phase_soon_index = 0, time_floor_at = :started, "
@@ -325,12 +317,11 @@ _MARK_RESUMED: Final = text(
     "AND (time_floor_at IS NULL OR time_floor_at <= :at)"
 )
 # B25: an admin's postpone moves a SCHEDULED drop whose start hasn't come to a later start. The first start is
-# kept (0023's guard lets it be set once, to the start of that moment) and the funding gate is settled (the
-# owner, 1 Dec 2026: a drop moved by hand is never gated; B25a removes the gate).
+# kept (0023's guard lets it be set once, to the start of that moment). B25a: no funding gate to settle any more
+# (`funding_checked_at` is written by nothing now; old POSTPONED rows keep theirs).
 _MOVE_START: Final = text(
     "UPDATE drops SET start_at = :start, "
-    "postponed_from_start_at = coalesce(postponed_from_start_at, start_at), "
-    "funding_checked_at = coalesce(funding_checked_at, :now), version = version + 1 "
+    "postponed_from_start_at = coalesce(postponed_from_start_at, start_at), version = version + 1 "
     "WHERE id = :id AND status = 'SCHEDULED' AND start_at > :now AND start_at < :start "
     "RETURNING postponed_from_start_at"
 )
@@ -366,14 +357,6 @@ async def peek_command(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | 
 
 async def due_work(conn: AsyncConnection, limit: datetime) -> list[Row[Any]]:
     return list((await conn.execute(_DUE_WORK, {"limit": limit})).all())
-
-
-async def mark_gate_checked(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> bool:
-    return (await conn.execute(_MARK_GATE_CHECKED, {"id": drop_id, "now": now})).rowcount == 1
-
-
-async def mark_postponed(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> bool:
-    return (await conn.execute(_MARK_POSTPONED, {"id": drop_id, "now": now})).rowcount == 1
 
 
 async def mark_live(

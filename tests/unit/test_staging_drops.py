@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from app.core.schedule import MIN_START_LEAD_MS
 from app.modules.admin.schemas import AdminDropCreateIn
 from app.modules.drops import service as drops
 from tools import staging_drops
@@ -33,10 +34,19 @@ def test_the_drop_body_passes_the_apis_model_and_guardrails() -> None:
     assert all(set(phase) == {"fromS", "resetS"} for phase in body["phases"])  # no `kind` until B26c
 
 
-@pytest.mark.parametrize("start_in", [0, 29, 34])
+@pytest.mark.parametrize("start_in", [0, 14, 19])
 def test_a_start_too_soon_is_refused_here(start_in: int) -> None:
-    with pytest.raises(StagingError, match="at least 35"):
+    with pytest.raises(StagingError, match="at least 20"):
         drop_body(PRODUCT, start_in_min=start_in, min_registrations=2, now=NOW)
+
+
+def test_the_shortest_start_passes_the_servers_lead() -> None:
+    """B25a: the server wants 15 minutes (`core.schedule.MIN_START_LEAD_MS`); the tool asks 5 more for the
+    request and the publish, and its shortest start passes the guardrails."""
+    assert staging_drops.MIN_START_IN * 60_000 >= MIN_START_LEAD_MS + 5 * 60_000
+    body = drop_body(PRODUCT, start_in_min=staging_drops.MIN_START_IN, min_registrations=2, now=NOW)
+    spec = AdminDropCreateIn.model_validate(body).spec()
+    drops._check_schedule(spec.registration_opens_at, spec.start_at, NOW, "startAt")
 
 
 def test_the_product_row_is_integer_santim_and_https() -> None:

@@ -1,6 +1,6 @@
-"""B07: the engine's transitions end to end on the real DB: funding gate, postpone with refunds, start, close
-(award / no winner; no safety stop since B26a, ADR-020), `phase.soon`, the sweeper, and the audit rows (TDD
-§3.2, §5.3).
+"""B07: the engine's transitions end to end on the real DB: start, close (award / no winner; no safety stop
+since B26a, ADR-020), `phase.soon`, the sweeper, and the audit rows (TDD §3.2, §5.3). No funding gate since
+B25a (O6): a drop starts at its time whatever its registrations, and nothing is refunded.
 
 Drops are inserted on the DB clock with short resets (the admin guardrails would refuse < 10 s; the engine
 treats them the same way) and the engine runs in-process (`tests/_engine.running_engine`: real ticks and
@@ -27,7 +27,7 @@ from app.core.hashchain import h0, iso_ms
 from app.core.money import Santim
 from app.modules.audit.interface import verify_chain
 from app.modules.invariants.interface import check_all
-from app.modules.lifecycle.interface import check_funding, close_due, run_action, start_drop
+from app.modules.lifecycle.interface import close_due, due_work, run_action, start_drop
 from app.shared.db import create_engine, db_now_ms, snapshot, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import live_drop, make_bidders, post_bid
@@ -108,9 +108,7 @@ async def _invariants_clean(engine: AsyncEngine) -> None:
 
 
 # ------------------------------------------------------------------ the whole life of a drop
-async def test_gate_start_bids_close_award(
-    rig: ApiRig, clean_db: DbUrls, redis_url: str, ws_schema: Any
-) -> None:
+async def test_start_bids_close_award(rig: ApiRig, clean_db: DbUrls, redis_url: str, ws_schema: Any) -> None:
     drop = await _drop(
         rig.engine, start_in=timedelta(seconds=2), phases=SHORT, entry_fee_santim=FEE, min_registrations=2
     )
@@ -122,7 +120,7 @@ async def test_gate_start_bids_close_award(
         await wait_until(lambda: _is(rig.engine, drop, "AWARDED"), within=15, what="the close")
     row = await _row(rig.engine, drop)
     assert row.closed_at == row.deadline_at  # TDD §5.3: closed_at = deadline_at
-    assert row.funding_checked_at is not None and row.funding_checked_at < row.started_at
+    assert row.funding_checked_at is None  # B25a: no funding gate, nothing writes it
     async with rig.engine.connect() as conn:
         award = (await conn.execute(text("SELECT * FROM awards WHERE drop_id = :d"), {"d": drop})).one()
         last = (
@@ -149,7 +147,7 @@ async def test_gate_start_bids_close_award(
         "closedAt": closed["closedAt"],
     } in workers
     actions = [r.action for r in await _audit(rig.engine, drop)]
-    assert actions == ["drop.funding_gate", "drop.started", "drop.closed"]
+    assert actions == ["drop.started", "drop.closed"]
     await _invariants_clean(rig.engine)
 
 
@@ -157,46 +155,36 @@ async def _is(engine: AsyncEngine, drop: uuid.UUID, status: str) -> bool:
     return await _status(engine, drop) == status
 
 
-# ------------------------------------------------------------------ funding gate
-async def test_funding_gate_postpones_and_refunds(rig: ApiRig, clean_db: DbUrls, ws_schema: Any) -> None:
-    drop = await _drop(rig.engine, start_in=timedelta(minutes=29), entry_fee_santim=FEE, min_registrations=2)
+# ------------------------------------------------------------------ no funding gate (B25a)
+async def test_start_ignores_min_registrations(rig: ApiRig, ws_schema: Any) -> None:
+    """B25a (O6, the owner, 1 Dec 2026): one registration of the two asked, its start passed while the engine
+    was down. The drop starts LIVE: no POSTPONED, no refund, the entry fee kept, the limit room still used."""
+    drop = await _drop(rig.engine, start_in=timedelta(seconds=-5), entry_fee_santim=FEE, min_registrations=2)
     (alice,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1, entry_fee_santim=FEE)
     before = await _counters(rig.engine, alice.user_id)
-    outcome = await run_action(rig.engine, "gate", drop)
-    assert (outcome.result, outcome.detail) == ("DONE", "POSTPONED")
+    ledger_before = await _ledger_rows(rig.engine)
+    outcome = await run_action(rig.engine, "start", drop)
+    assert (outcome.result, outcome.detail) == ("DONE", "STARTED")
     row = await _row(rig.engine, drop)
-    assert row.status == "POSTPONED" and row.funding_checked_at is not None
+    assert (row.status, row.funding_checked_at) == ("LIVE", None)
     async with rig.engine.connect() as conn:
-        refund = (
-            await conn.execute(
-                text(
-                    "SELECT r.amount_santim, r.reverses_entry_id = g.entry_ledger_entry_id AS mirrors "
-                    "FROM ledger_entries r JOIN registrations g ON g.drop_id = :d AND g.user_id = r.user_id "
-                    "WHERE r.type = 'ENTRY_FEE_REFUND' AND r.user_id = :u"
-                ),
-                {"d": drop, "u": alice.user_id},
-            )
-        ).one()
-        status = (
+        registration = (
             await conn.execute(
                 text("SELECT status FROM registrations WHERE drop_id = :d AND user_id = :u"),
                 {"d": drop, "u": alice.user_id},
             )
         ).scalar_one()
-    assert (refund.amount_santim, refund.mirrors, status) == (FEE, True, "REFUNDED")
-    assert await _counters(rig.engine, alice.user_id) == {k: v - FEE for k, v in before.items()}  # plan D4
+        refunds = (
+            await conn.execute(text("SELECT count(*) FROM ledger_entries WHERE type = 'ENTRY_FEE_REFUND'"))
+        ).scalar_one()
+    assert (registration, refunds) == ("ACTIVE", 0)
+    assert await _ledger_rows(rig.engine) == ledger_before
+    assert await _counters(rig.engine, alice.user_id) == before  # the entry's limit room stays used
     (event,) = await _events(rig.engine, f"drop.{drop}")
-    assert event == {"type": "postponed", "dropId": str(drop), "seq": 0}
-    _ws_valid(ws_schema, event, "postponed")
-    assert {"type": "drop.postponed", "dropId": str(drop)} in await _events(rig.engine, "drops")
-    resp = await rig.client.post(
-        f"/v1/drops/{drop}/registrations", headers=(await _session_headers(rig))
-    )  # a new date is a new drop: this one stays closed
-    assert (resp.status_code, resp.json()["code"]) == (409, "JOIN_CLOSED")
-    upcoming = await rig.client.get("/v1/drops", params={"status": "upcoming"})
-    assert str(drop) not in {d["id"] for d in upcoming.json()["items"]}  # final: listed under results (0.5.0)
-    results = await rig.client.get("/v1/drops", params={"status": "results"})
-    assert {d["id"]: d["status"] for d in results.json()["items"]}[str(drop)] == "POSTPONED"
+    assert event["type"] == "started"
+    _ws_valid(ws_schema, event, "started")
+    assert not [e for e in await _events(rig.engine, "drops") if e["type"] == "drop.postponed"]
+    assert [r.action for r in await _audit(rig.engine, drop)] == ["drop.started"]
     await _invariants_clean(rig.engine)
 
 
@@ -213,77 +201,40 @@ async def _counters(engine: AsyncEngine, user: uuid.UUID) -> dict[str, int]:
         return {str(p): int(s) for p, s in rows}
 
 
-async def test_funding_gate_passes_once(rig: ApiRig) -> None:
-    drop = await _drop(rig.engine, start_in=timedelta(minutes=29), entry_fee_santim=0, min_registrations=2)
-    a, _ = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2)
-    outcome = await run_action(rig.engine, "gate", drop)
-    assert (outcome.result, outcome.detail) == ("DONE", "PASSED")
-    checked = (await _row(rig.engine, drop)).funding_checked_at
-    assert checked is not None
-    left = await rig.client.request("DELETE", f"/v1/drops/{drop}/registrations", headers=a.headers())
-    assert left.status_code == 204  # a free registration can leave before the start
-    again = await run_action(rig.engine, "gate", drop)
-    assert again.result == "NOTHING"  # the gate ran once, at T−30 min: no postpone now
-    row = await _row(rig.engine, drop)
-    assert (row.status, row.funding_checked_at) == ("SCHEDULED", checked)
-    assert [r.action for r in await _audit(rig.engine, drop)] == ["drop.funding_gate"]
+async def _ledger_rows(engine: AsyncEngine) -> int:
+    async with engine.connect() as conn:
+        return int((await conn.execute(text("SELECT count(*) FROM ledger_entries"))).scalar_one())
 
 
-async def test_funding_gate_once_with_two_engines(rig: ApiRig, clean_db: DbUrls) -> None:
-    """Concurrency review: two acting engines run the gate once (`funding_checked_at` under the drop lock)."""
-    drop = await _drop(
-        rig.engine,
-        start_in=timedelta(minutes=30, seconds=1),
-        entry_fee_santim=0,
-        min_registrations=2,
-    )
-    await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2)
-
-    async def checked() -> bool:
-        return (await _row(rig.engine, drop)).funding_checked_at is not None
-
-    async with running_engine(clean_db), running_engine(clean_db):  # two engines, both acting
-        await wait_until(checked, within=10, what="the funding gate")
-        await asyncio.sleep(1.0)  # both kept ticking
-    assert (await _row(rig.engine, drop)).status == "SCHEDULED"
-    assert [r.action for r in await _audit(rig.engine, drop)] == ["drop.funding_gate"]
-
-
-async def test_gate_not_before_t_minus_30(rig: ApiRig) -> None:
-    drop = await _drop(rig.engine, start_in=timedelta(minutes=31), min_registrations=5)
-    outcome = await run_action(rig.engine, "gate", drop)
-    assert outcome.result == "NOT_DUE"
-    row = await _row(rig.engine, drop)
-    assert outcome.next_due == row.start_at - timedelta(minutes=30)
-    assert (row.status, row.funding_checked_at) == ("SCHEDULED", None)
-
-
-async def test_free_drop_postponed_without_ledger_rows(rig: ApiRig) -> None:
-    drop = await _drop(rig.engine, start_in=timedelta(minutes=10), entry_fee_santim=0, min_registrations=3)
-    await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2)
-    async with rig.engine.connect() as conn:
-        ledger_before = (await conn.execute(text("SELECT count(*) FROM ledger_entries"))).scalar_one()
-    assert (await run_action(rig.engine, "gate", drop)).detail == "POSTPONED"
-    async with rig.engine.connect() as conn:
-        statuses = {
-            r.status
-            for r in await conn.execute(
-                text("SELECT status FROM registrations WHERE drop_id = :d"), {"d": drop}
-            )
-        }
-        ledger_after = (await conn.execute(text("SELECT count(*) FROM ledger_entries"))).scalar_one()
-    assert statuses == {"REFUNDED"} and ledger_after == ledger_before
+async def test_start_with_no_registrations(rig: ApiRig) -> None:
+    """B25a: nobody joined a free drop that asked for three; it starts anyway, and joining stays open while
+    it is live (ADR-019)."""
+    drop = await _drop(rig.engine, start_in=timedelta(seconds=-1), entry_fee_santim=0, min_registrations=3)
+    ledger_before = await _ledger_rows(rig.engine)
+    assert (await run_action(rig.engine, "start", drop)).detail == "STARTED"
+    assert await _status(rig.engine, drop) == "LIVE"
+    assert await _ledger_rows(rig.engine) == ledger_before
+    resp = await rig.client.post(f"/v1/drops/{drop}/registrations", headers=await _session_headers(rig))
+    assert resp.status_code == 201, resp.text
     await _invariants_clean(rig.engine)
 
 
-async def test_start_runs_a_missed_gate_first(rig: ApiRig) -> None:
-    """The engine was down from before T−30 until after the start: the gate still runs, inside the start."""
-    drop = await _drop(rig.engine, start_in=timedelta(seconds=-5), entry_fee_santim=FEE, min_registrations=2)
-    await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1, entry_fee_santim=FEE)
+async def test_due_work_has_no_gate(rig: ApiRig) -> None:
+    """B25a: the sweep lists a SCHEDULED drop only at its start: a drop 10 minutes away (inside the old T−30
+    window) with too few registrations has no item before then, and its start is its only one."""
+    drop = await _drop(rig.engine, start_in=timedelta(minutes=10), entry_fee_santim=0, min_registrations=5)
+    await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1)
+    async with rig.engine.connect() as conn:
+        soon = await due_work(conn, timedelta(minutes=5))
+        later = await due_work(conn, timedelta(minutes=11))
+    assert [d for d in soon.items if d.drop_id == drop] == []
+    start_at = (await _row(rig.engine, drop)).start_at
+    assert [(d.action, d.at) for d in later.items if d.drop_id == drop] == [("start", start_at)]
     outcome = await run_action(rig.engine, "start", drop)
-    assert (outcome.result, outcome.detail) == ("DONE", "POSTPONED")
-    assert await _status(rig.engine, drop) == "POSTPONED"
-    await _invariants_clean(rig.engine)
+    assert (outcome.result, outcome.next_due) == ("NOT_DUE", start_at)
+    row = await _row(rig.engine, drop)
+    assert (row.status, row.funding_checked_at) == ("SCHEDULED", None)
+    assert await _audit(rig.engine, drop) == []
 
 
 # ------------------------------------------------------------------ start
@@ -309,28 +260,22 @@ async def test_start_at_start_at(rig: ApiRig, ws_schema: Any) -> None:
         "resetS": phases[0].reset_s,
     }
     _ws_valid(ws_schema, event, "started")
-    gate, audit = await _audit(rig.engine, drop)  # the gate never ran (start_at was already past): first
-    assert gate.action == "drop.funding_gate" and gate.data["outcome"] == "PASS"
+    (audit,) = await _audit(rig.engine, drop)  # B25a: no funding gate's row before it
     assert (audit.actor_type, audit.actor_id, audit.action) == ("ENGINE", None, "drop.started")
     assert audit.data["lateByMs"] == to_ms(row.started_at) - to_ms(row.start_at) >= 1000
 
 
 async def test_no_start_before_start_at(rig: ApiRig) -> None:
     drop = await _drop(rig.engine, start_in=timedelta(minutes=20), min_registrations=0)
-    assert (await run_action(rig.engine, "gate", drop)).detail == "PASSED"
     outcome = await run_action(rig.engine, "start", drop)
     assert outcome.result == "NOT_DUE" and outcome.next_due == (await _row(rig.engine, drop)).start_at
     assert await _status(rig.engine, drop) == "SCHEDULED"
 
 
 async def test_late_start_after_downtime(rig: ApiRig) -> None:
-    """Plan D17: a start the engine missed happens late, and says how late."""
-    drop = await _drop(rig.engine, start_in=timedelta(minutes=-7), entry_fee_santim=0, min_registrations=0)
-    async with tx(rig.engine) as conn:
-        await conn.execute(
-            text("UPDATE drops SET funding_checked_at = start_at - interval '30 minutes' WHERE id = :d"),
-            {"d": drop},
-        )
+    """Plan D17: a start the engine missed happens late, and says how late (B25a: with no gate first, however
+    few joined)."""
+    drop = await _drop(rig.engine, start_in=timedelta(minutes=-7), entry_fee_santim=0, min_registrations=5)
     outcome = await run_action(rig.engine, "start", drop)
     assert outcome.detail == "STARTED" and outcome.drift_ms is not None and outcome.drift_ms >= 7 * 60_000
 
@@ -435,20 +380,12 @@ async def test_every_transition_audited(rig: ApiRig, clean_db: DbUrls) -> None:
         )  # ~3 s planned
     audit = await _audit(rig.engine, drop)
     assert [(r.actor_type, r.action) for r in audit] == [
-        ("ENGINE", "drop.funding_gate"),
         ("ENGINE", "drop.started"),
         ("ENGINE", "drop.closed"),
     ]
     assert all(r.data["engineId"] == str(eng.engine_id) for r in audit)
     async with snapshot(rig.engine) as conn:
         assert await verify_chain(conn) == []
-
-
-async def test_check_funding_on_a_live_drop_does_nothing(rig: ApiRig) -> None:
-    drop = await live_drop(rig.engine)
-    async with tx(rig.engine) as conn:
-        outcome = await check_funding(conn, drop)
-    assert outcome.result == "NOTHING"
 
 
 # ------------------------------------------------------------------ phase.soon (PRD §4.3)

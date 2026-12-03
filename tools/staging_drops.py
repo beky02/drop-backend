@@ -2,7 +2,7 @@
 
     python -m tools.staging_drops product --name "Galaxy A17" --cost-etb 33000 --image https://…/a17.webp
     read -rs TOKEN && export TOKEN      # paste a token from `make staging-admin-token ROLE=OPS` on the laptop
-    python -m tools.staging_drops drop --product <id from above> --start-in 40
+    python -m tools.staging_drops drop --product <id from above> --start-in 20
     python -m tools.staging_drops list
 
 - `product` adds one product to DROP's catalogue as the database's owner (the migrator: the worker's Shell has
@@ -12,8 +12,10 @@
 - `drop` creates a drop through the admin API on the worker's loopback (`127.0.0.1:8002`), so the
   guardrails, the audit log and the idempotency keys apply as for any admin, then publishes it. Default terms
   (`GET /config` `defaultDrop`: ETB 10 entry, the ETB 2–40 ladder, the five phases); `--start-in` minutes
-  from now (at least 35: the server wants 30). Registration opens at once. The admin token comes from `TOKEN`
-  (an OPS or ADMIN token): never on the command line, never printed.
+  from now (at least 20: the server wants 15, B25a). Registration opens at once. The drop starts at its time
+  however many joined (no funding gate since B25a; `--min-registrations` is stored, as admin create still
+  asks for it until B25c, and decides nothing). The admin token comes from `TOKEN` (an OPS or ADMIN token):
+  never on the command line, never printed.
 - `list` shows the drops the admin API knows.
 
 Prints ids, codes, times and statuses only: no token, URL credential or personal data.
@@ -32,7 +34,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 ADMIN_API: Final = "http://127.0.0.1:8002"  # the worker's loopback admin surface (render_launch.ADMIN_PORT)
-MIN_START_IN: Final = 35  # minutes; the server refuses a start less than 30 minutes away
+MIN_START_IN: Final = 20  # minutes; the server refuses a start less than 15 minutes away (B25a)
 CONDITIONS: Final = ("NEW", "USED", "REFURBISHED")
 CATEGORIES: Final = ("PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER")
 MAX_COST_ETB: Final = 10_000_000
@@ -113,7 +115,7 @@ def drop_body(
     from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM
 
     if start_in_min < MIN_START_IN:
-        raise StagingError(f"--start-in must be at least {MIN_START_IN} minutes (the server wants 30)")
+        raise StagingError(f"--start-in must be at least {MIN_START_IN} minutes (the server wants 15)")
     if not 1 <= min_registrations <= 1000:
         raise StagingError("--min-registrations must be 1..1000")
     return {
@@ -229,8 +231,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     product.add_argument("--condition", default="NEW", choices=CONDITIONS)
     drop = sub.add_parser("drop", help="create and publish a drop (admin API, TOKEN)")
     drop.add_argument("--product", required=True, help="the product id `product` printed")
-    drop.add_argument("--start-in", type=int, default=40, help=f"minutes from now (at least {MIN_START_IN})")
-    drop.add_argument("--min-registrations", type=int, default=2)
+    drop.add_argument("--start-in", type=int, default=20, help=f"minutes from now (at least {MIN_START_IN})")
+    drop.add_argument(
+        "--min-registrations",
+        type=int,
+        default=2,
+        help="stored only: no funding gate since B25a (until B25c)",
+    )
     sub.add_parser("list", help="the drops the admin API knows (TOKEN)")
     args = parser.parse_args(argv)
     environ = dict(os.environ)

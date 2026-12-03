@@ -2,10 +2,11 @@
 
 - Bids that commit before the cancel takes the drop's row are refunded by it; bids after it are NOT_LIVE and
   charge nothing. Whatever the interleaving, the money comes back exactly.
-- A cancel, a postpone and another cancel over the same users, at once: each locks the users' wallets in
-  user-id order, so they queue instead of deadlocking.
-- Two engines run the funding gate on one drop at once (money review): one postpones it and refunds each entry
-  fee once; the other finds it no longer waiting for its gate.
+- Three cancels over the same users, at once (a LIVE, a SCHEDULED and a LIVE drop): each locks the users'
+  wallets in user-id order, so they queue instead of deadlocking. (Until B25a the middle one was the funding
+  gate's postpone, which refunded entry fees too; the gate is gone, O6.)
+- Two engines start one drop at once: one starts it, the other finds it no longer SCHEDULED; no entry fee is
+  refunded (B25a: no funding gate, however few joined).
 """
 
 from __future__ import annotations
@@ -72,8 +73,7 @@ async def _drop_with(rig: ApiRig, bidders: list[Bidder], *, live: bool, **kwargs
             await conn.execute(
                 text(
                     "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) - interval "
-                    "'1 ms', "
-                    "funding_checked_at = date_trunc('milliseconds', clock_timestamp()) WHERE id = :d"
+                    "'1 ms' WHERE id = :d"
                 ),
                 {"d": drop},
             )
@@ -141,7 +141,7 @@ async def test_cancel_vs_bids(rig: ApiRig) -> None:
         assert await check_all(conn) == []
 
 
-async def test_overlapping_cancels_and_postpones_no_deadlock(rig: ApiRig) -> None:
+async def test_overlapping_cancels_no_deadlock(rig: ApiRig) -> None:
     """Also racing them (concurrency review): the same users bid in a fourth drop and join a fifth, each
     holding one wallet at a time, so the refunds' user-id order can't form a cycle with them."""
     bidders = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 20, balance_santim=FUNDS)
@@ -154,25 +154,13 @@ async def test_overlapping_cancels_and_postpones_no_deadlock(rig: ApiRig) -> Non
     for i, b in enumerate(bidders):  # bids in both live drops
         assert (await post_bid(rig.client, b, one, 1)).status_code == 201
         assert (await post_bid(rig.client, bidders[-1 - i], three, 1)).status_code == 201
-    async with tx(rig.engine) as conn:  # drop two is 10 minutes from its start and far below its minimum
-        await conn.execute(
-            text(
-                "UPDATE drops SET start_at = date_trunc('milliseconds', clock_timestamp()) + interval '10 "
-                "minutes', "
-                "min_registrations = 1000 WHERE id = :d"
-            ),
-            {"d": two},
-        )
     racing = [post_bid(rig.client, b, four, 1) for b in bidders] + [
         rig.client.post(f"/v1/drops/{five}/registrations", headers=b.headers()) for b in bidders
     ]
-    lifecycle, raced = await asyncio.gather(
-        asyncio.gather(
-            _cancel(rig.engine, one), run_action(rig.engine, "gate", two), _cancel(rig.engine, three)
-        ),
+    _, raced = await asyncio.gather(
+        asyncio.gather(_cancel(rig.engine, one), _cancel(rig.engine, two), _cancel(rig.engine, three)),
         asyncio.gather(*racing),
     )
-    assert lifecycle[1].detail == "POSTPONED"
     codes = [r.status_code for r in raced]
     assert set(codes) <= {201, 503}, codes  # 503: a lock wait ran out (no deadlock, nothing written)
     assert codes.count(201) >= len(bidders)  # most got through while the refunds ran
@@ -183,7 +171,7 @@ async def test_overlapping_cancels_and_postpones_no_deadlock(rig: ApiRig) -> Non
                 text("SELECT status FROM drops WHERE id = ANY(:d) ORDER BY id"), {"d": [one, two, three]}
             )
         ]
-    assert sorted(statuses) == ["CANCELLED", "CANCELLED", "POSTPONED"]
+    assert statuses == ["CANCELLED"] * 3
     async with rig.engine.connect() as conn:  # what the users still spend: drop four's and five's fees only
         spent = {
             r.user_id: int(r.spent)
@@ -200,35 +188,42 @@ async def test_overlapping_cancels_and_postpones_no_deadlock(rig: ApiRig) -> Non
         assert await check_all(conn) == []
 
 
-async def test_two_engines_gating_one_drop_refund_once(rig: ApiRig, clean_db: DbUrls) -> None:
+async def test_two_engines_starting_one_drop_start_once(rig: ApiRig, clean_db: DbUrls) -> None:
+    """B25a: two acting engines start a due drop that 3 of the 10 asked joined: one starts it, the other finds
+    it LIVE; nothing is refunded and every entry fee stays paid (O6)."""
     bidders = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, None, 3, balance_santim=FUNDS)
     users = [b.user_id for b in bidders]
     other = create_engine(clean_db.app, pool_size=4, max_overflow=0)  # the second engine's own pool
+    drops = []
     try:
         for _ in range(5):
             drop = await _drop_with(
-                rig, bidders, live=False, min_registrations=10, start_in=timedelta(minutes=5)
-            )  # T-30 has passed: the gate is due, and 3 of 10 is too few
+                rig, bidders, live=False, min_registrations=10, start_in=timedelta(seconds=-1)
+            )
+            drops.append(drop)
             outcomes = await asyncio.gather(
-                run_action(rig.engine, "gate", drop), run_action(other, "gate", drop)
+                run_action(rig.engine, "start", drop), run_action(other, "start", drop)
             )
             assert sorted((o.result, o.detail) for o in outcomes) == [
-                ("DONE", "POSTPONED"),
-                ("NOTHING", "not waiting for its funding gate"),
+                ("DONE", "STARTED"),
+                ("NOTHING", "not SCHEDULED"),
             ]
-            async with rig.engine.connect() as conn:
-                refunds = (
-                    await conn.execute(
-                        text(
-                            "SELECT count(*) FROM ledger_entries r "
-                            "JOIN ledger_entries o ON o.id = r.reverses_entry_id "
-                            "WHERE r.type = 'ENTRY_FEE_REFUND' AND o.ref_id = :d"
-                        ),
-                        {"d": drop},
-                    )
-                ).scalar_one()
-            assert refunds == len(bidders)  # one per entry fee
-        assert await _balances(rig.engine, users) == dict.fromkeys(users, FUNDS)
+        async with rig.engine.connect() as conn:
+            refunds = (
+                await conn.execute(
+                    text("SELECT count(*) FROM ledger_entries WHERE type = 'ENTRY_FEE_REFUND'")
+                )
+            ).scalar_one()
+            started = (
+                await conn.execute(
+                    text(
+                        "SELECT count(*) FROM audit_log WHERE action = 'drop.started' AND entity_id = ANY(:d)"
+                    ),
+                    {"d": drops},
+                )
+            ).scalar_one()
+        assert (refunds, started) == (0, len(drops))  # one start per drop, no refund
+        assert await _balances(rig.engine, users) == dict.fromkeys(users, FUNDS - len(drops) * ENTRY)
         async with snapshot(rig.engine) as conn:
             assert await check_all(conn) == []
     finally:

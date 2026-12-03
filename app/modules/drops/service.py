@@ -3,13 +3,13 @@
 All functions run inside the caller's transaction and never commit.
 
 - **Public reads** hide DRAFT drops. Buckets (contract `GET /drops`): live = LIVE, PAUSED; upcoming =
-  SCHEDULED, POSTPONED; results = the finished statuses. Keyset pages of `PAGE_SIZE`, ordered by `start_at`
+  SCHEDULED; results = the finished statuses (with the old POSTPONED: none is produced since B25a). Keyset pages of `PAGE_SIZE`, ordered by `start_at`
   (ascending for live/upcoming, descending for results), ties by id. The cursor is opaque base64url JSON.
 - **Create** (`create_draft`): ladder guardrails (`core.fees.validate_ladder_santim` → 422 `LADDER_INVALID`
   with `reason`), then phases (`core.schedule.validate_phases`), the product (exists, has an image) and the
   schedule on the DB clock (→ 422 `VALIDATION` with `errors[].loc`). Times are floored to the millisecond.
-- **Publish**: `FOR UPDATE` on the drop, then DRAFT → SCHEDULED only while `start_at` is in the future and the
-  product has an image (else 409 `INVALID_STATE`); the guardrails run again. Enqueues `drop.published` on the
+- **Publish**: `FOR UPDATE` on the drop, then DRAFT → SCHEDULED only while `start_at` is at least 15 minutes away
+  (B25a) and the product has an image (else 409 `INVALID_STATE`); the guardrails run again. Enqueues `drop.published` on the
   `drops` topic (workers only, B10 new-drop alerts).
 - **Join lock**: `lock_for_registration` = `FOR SHARE` (TDD §5.5).
 """
@@ -31,10 +31,10 @@ from app.core.clock import Phase, from_ms, to_ms
 from app.core.drop_codes import parse as parse_code
 from app.core.fees import max_spend, validate_ladder_santim
 from app.core.hashchain import iso_ms
-from app.core.lifecycle import FUNDING_GATE_LEAD_MS
 from app.core.limits import ADDIS_ABABA
 from app.core.money import Santim, format_etb
 from app.core.schedule import (
+    MIN_START_LEAD_MS,
     PhaseKind,
     join_open,
     phase_kinds,
@@ -53,7 +53,7 @@ BUCKETS: Final[dict[str, tuple[tuple[str, ...], bool]]] = {  # statuses, descend
     "live": (("LIVE", "PAUSED"), False),
     "upcoming": (("SCHEDULED",), False),
     # B07: POSTPONED is final, so it is listed with the other final statuses (in `upcoming` it would sort
-    # first, its start passed, and stay there for good)
+    # first, its start passed, and stay there for good). B25a: no longer produced; old drops keep it
     "results": (("CLOSED", "AWARDED", "NO_WINNER", "FULFILLED", "FORFEITED", "CANCELLED", "POSTPONED"), True),
 }
 WINNER_STATUSES: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})
@@ -428,20 +428,15 @@ def _check_schedule(opens: datetime, start: datetime, now: datetime, where: str)
         raise _validation(
             "the start time must be in the future", ((where, "startAt"), "not in the future", code)
         )
-    if code == "START_TOO_SOON":  # B07 plan D3: the funding gate runs at T−30 min
+    if code == "START_TOO_SOON":  # B25a plan D2: players' notice (no funding gate)
         raise _validation(
-            "the start must be at least 30 minutes away (the funding gate runs 30 minutes before it)",
-            ((where, "startAt"), "at least 30 minutes ahead", code),
+            "the start must be at least 15 minutes away (players get notice of it)",
+            ((where, "startAt"), "at least 15 minutes ahead", code),
         )
     if code == "REGISTRATION_NOT_BEFORE_START":
         raise _validation(
             "registration must open before the start",
             ((where, "registrationOpensAt"), "must be before startAt", code),
-        )
-    if code == "REGISTRATION_AFTER_FUNDING_GATE":
-        raise _validation(
-            "registration must open at least 30 minutes before the start (the funding gate counts it then)",
-            ((where, "registrationOpensAt"), "at least 30 minutes before startAt", code),
         )
 
 
@@ -498,10 +493,8 @@ async def publish(conn: AsyncConnection, drop: DropView, now: datetime) -> DropV
         raise _invalid_state(f"the drop is {drop.status}; only a DRAFT can be published")
     if to_ms(drop.start_at) <= to_ms(now):
         raise _invalid_state("the start time has passed")
-    if to_ms(drop.start_at) - to_ms(now) < FUNDING_GATE_LEAD_MS:  # B07 plan D3
-        raise _invalid_state(
-            "publish at least 30 minutes before the start: the funding gate runs at T-30 min"
-        )
+    if to_ms(drop.start_at) - to_ms(now) < MIN_START_LEAD_MS:  # B25a plan D2 (the gate's 30 min before)
+        raise _invalid_state("publish at least 15 minutes before the start: players get notice of it")
     if not drop.product.images:
         raise _invalid_state("the product has no image")
     _check_ladder(drop.ladder, drop.entry_fee_santim)
@@ -566,7 +559,6 @@ class DropForLifecycle:
     last_bid_hash: bytes | None
     genesis_hash: bytes | None
     closed_at: datetime | None
-    funding_checked_at: datetime | None
     phase_soon_index: int
     floor_at: datetime | None  # B21f: the drop's time floor, read with the lock; None before the start
     postponed_from_start_at: datetime | None = None  # B25 (0023): the first start, once an admin moved it
@@ -607,7 +599,6 @@ async def lock_for_lifecycle(conn: AsyncConnection, drop_id: uuid.UUID) -> DropF
         last_bid_hash=None if row.last_bid_hash is None else bytes(row.last_bid_hash),
         genesis_hash=None if row.genesis_hash is None else bytes(row.genesis_hash),
         closed_at=row.closed_at,
-        funding_checked_at=row.funding_checked_at,
         phase_soon_index=int(row.phase_soon_index),
         floor_at=row.floor_at,
         postponed_from_start_at=row.postponed_from_start_at,
@@ -641,7 +632,6 @@ class DueDrop:
     id: uuid.UUID
     status: str
     start_at: datetime
-    funding_checked_at: datetime | None
     started_at: datetime | None
     deadline_at: datetime | None
     paused_total_ms: int
@@ -651,14 +641,13 @@ class DueDrop:
 
 
 async def due_work(conn: AsyncConnection, scheduled_until: datetime) -> list[DueDrop]:
-    """Every LIVE drop, and every SCHEDULED drop with `start_at <= scheduled_until` (the caller adds the
-    funding gate's lead to its horizon). Unlocked."""
+    """Every LIVE drop, and every SCHEDULED drop with `start_at <= scheduled_until` (B25a: no funding gate,
+    so the horizon is the engine's own). Unlocked."""
     return [
         DueDrop(
             id=r.id,
             status=r.status,
             start_at=r.start_at,
-            funding_checked_at=r.funding_checked_at,
             started_at=r.started_at,
             deadline_at=r.deadline_at,
             paused_total_ms=int(r.paused_total_ms),
@@ -673,14 +662,6 @@ async def due_work(conn: AsyncConnection, scheduled_until: datetime) -> list[Due
 def _changed(ok: bool, what: str) -> None:
     if not ok:  # the caller holds the row lock and checked the status: a miss is a caller bug
         raise RuntimeError(f"drop row did not take {what} under its own lock (caller bug)")
-
-
-async def mark_gate_checked(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> None:
-    _changed(await repo.mark_gate_checked(conn, drop_id, now), "the funding check")
-
-
-async def mark_postponed(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> None:
-    _changed(await repo.mark_postponed(conn, drop_id, now), "POSTPONED")
 
 
 async def mark_live(
@@ -739,8 +720,9 @@ def check_postpone_start(
 ) -> None:
     """B25: a postpone's new start (`core.schedule.validate_postpone`; `now` the DB clock) or 422 VALIDATION
     at `body.startAt`: later than the current start (`guardrail.start_not_later`), then admin create's
-    schedule rules (`guardrail.start_not_in_future`, `guardrail.start_too_soon`; the registration rules hold
-    for a later start). No cap (the owner, 1 Dec 2026). Checked at the request and again at the approval."""
+    schedule rules (`guardrail.start_not_in_future`, `guardrail.start_too_soon` at 15 minutes, B25a; the
+    registration rule holds for a later start). No cap (the owner, 1 Dec 2026). Checked at the request and
+    again at the approval."""
     code = validate_postpone(
         to_ms(current_start_at), to_ms(new_start_at), to_ms(registration_opens_at), to_ms(now)
     )
@@ -749,10 +731,10 @@ def check_postpone_start(
             "the new start must be later than the drop's current start",
             (("body", "startAt"), "not later than the current start", code),
         )
-    if code == "START_TOO_SOON":  # the postpone settles the funding gate: players get 30 minutes' notice
+    if code == "START_TOO_SOON":  # B25a plan D2: players get 15 minutes' notice of the new start
         raise _validation(
-            "the new start must be at least 30 minutes away",
-            (("body", "startAt"), "at least 30 minutes ahead", code),
+            "the new start must be at least 15 minutes away",
+            (("body", "startAt"), "at least 15 minutes ahead", code),
         )
     if code != "OK":
         _check_schedule(registration_opens_at, new_start_at, now, "body")
@@ -763,8 +745,8 @@ async def move_start(
     conn: AsyncConnection, drop_id: uuid.UUID, start_at: datetime, now: datetime
 ) -> datetime:
     """B25: SCHEDULED, start not come, → the later `start_at` (the caller holds the row lock and checked all
-    that); the first start kept (`postponed_from_start_at`, set by the first postpone), the funding gate
-    settled (a drop moved by hand is never gated, the owner, 1 Dec 2026). Returns the first start."""
+    that); the first start kept (`postponed_from_start_at`, set by the first postpone). Returns the first
+    start. (B25 also settled the funding gate here, `funding_checked_at`; B25a removed the gate.)"""
     first = await repo.move_start(conn, drop_id, start_at, now)
     if first is None:  # the caller holds the row lock and checked the state: a miss is a caller bug
         raise RuntimeError("drop row did not take the new start under its own lock (caller bug)")
@@ -869,7 +851,7 @@ async def running(conn: AsyncConnection) -> list[RunningDrop]:
 
 
 async def not_ended(conn: AsyncConnection) -> dict[uuid.UUID, str]:
-    """B16e: the status of every drop that hasn't ended (SCHEDULED, POSTPONED, LIVE, PAUSED), without a lock
+    """B16e: the status of every drop that hasn't ended (SCHEDULED, the old POSTPONED, LIVE, PAUSED), without a lock
     (the rename's read; it locks what it keeps with `lock_for_registration` and reads again after its user
     lock)."""
     return {r.id: str(r.status) for r in await repo.not_ended(conn)}

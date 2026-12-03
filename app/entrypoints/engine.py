@@ -10,9 +10,9 @@
   work overdue logs `engine_work_overdue` with the lock holder's pid.
 - **Tick = the sweeper** (every `ENGINE_TICK_S`, first thing after taking the lead: "on boot, sweep
   first"). One read (`lifecycle.due_work`, on the DB clock) lists what is due before the next tick:
-  funding gates, starts, closes and `phase.soon`. Due now → run at once; later → a one-shot timer (a
-  close at the deadline + `ENGINE_CLOSE_DELAY_MS`, TDD §5.3). DB times become local times through the
-  offset measured by that read.
+  starts, closes and `phase.soon` (no funding gate since B25a). Due now → run at once; later → a one-shot
+  timer (a close at the deadline + `ENGINE_CLOSE_DELAY_MS`, TDD §5.3). DB times become local times through
+  the offset measured by that read.
 - **Timers come from the DB, not the outbox** (plan D13): deadlines only move later (a bid never
   shortens the clock, a resume adds the pause), so a timer armed from an old deadline can only fire
   early; the close then finds "not due" under the lock and re-arms at the deadline it read. The next

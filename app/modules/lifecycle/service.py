@@ -1,6 +1,10 @@
-"""Drop lifecycle transitions (TDD §3.2, §5.3; B07). The engine process runs the funding gate, the start, the
-close and `phase.soon`; the admin commands run pause, resume and cancel (two admins: `modules/approvals`), and
-B25's postpone (two admins too: a SCHEDULED drop moved to a later start, nothing refunded; `postpone`).
+"""Drop lifecycle transitions (TDD §3.2, §5.3; B07). The engine process runs the start, the close and
+`phase.soon`; the admin commands run pause, resume and cancel (two admins: `modules/approvals`), and B25's
+postpone (two admins too: a SCHEDULED drop moved to a later start, nothing refunded; `postpone`).
+
+**No funding gate** (B25a; O6, the owner, 1 Dec 2026; ADR-020 §4): the T−30 gate and its entry-fee refunds are
+gone. A drop starts at its time whatever its registrations (`min_registrations` decides nothing), and only a
+cancel refunds (`_refund_drop`). Nothing produces POSTPONED; the drops the old gate stopped keep it.
 
 Every transition is one transaction, in this order (CLAUDE.md rules 2, 3, 6):
 1. `drops … FOR UPDATE` (the same row lock every bid takes: a bid and a transition never both decide);
@@ -34,13 +38,10 @@ from app.core.audit_hash import JsonValue
 from app.core.clock import bid_now, from_ms, reset_seconds, resume_deadline, start_deadline, to_ms
 from app.core.hashchain import h0, iso_ms
 from app.core.lifecycle import (
-    FUNDING_GATE_LEAD_MS,
     CommandCheck,
     close_check,
     command_check,
     current_phase_index,
-    gate_due,
-    gate_outcome,
     phase_soon,
     phase_soon_due_at,
     start_due,
@@ -54,21 +55,14 @@ from app.modules.drops.interface import (
     lock_for_lifecycle,
     mark_cancelled,
     mark_closed,
-    mark_gate_checked,
     mark_live,
     mark_paused,
     mark_phase_announced,
-    mark_postponed,
     mark_resumed,
     move_start,
 )
 from app.modules.drops.interface import due_work as drops_due_work
-from app.modules.registrations.interface import (
-    RegistrationForRefund,
-    count_active,
-    lock_for_refund,
-    mark_refunded,
-)
+from app.modules.registrations.interface import RegistrationForRefund, lock_for_refund, mark_refunded
 from app.modules.wallet.interface import LedgerType, RefType, refund_spend
 from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, LOCK_TIMEOUT_SQLSTATE, db_now_ms, sqlstate_of, tx
 from app.shared.errors import ErrorCode, ProblemError
@@ -80,7 +74,7 @@ log = get_logger(__name__)
 ENGINE_ACTOR: Final = "ENGINE"  # audit actor_type of the engine's transitions (no actor id)
 ADMIN_ACTOR: Final = "ADMIN"
 
-Action = Literal["gate", "start", "close", "phase_soon"]
+Action = Literal["start", "close", "phase_soon"]  # B25a: no "gate" (the funding gate is gone)
 Result = Literal["DONE", "NOT_DUE", "NOTHING", "BUSY"]
 
 
@@ -133,7 +127,7 @@ async def _engine_audit(
     )
 
 
-# ------------------------------------------------------------------ refunds (postpone, cancel)
+# ------------------------------------------------------------------ refunds (cancel only, B25a)
 @dataclass(frozen=True, slots=True)
 class Refunds:
     registrations: int
@@ -142,16 +136,16 @@ class Refunds:
     token_bids_skipped: int  # B18a: FREE_TOKEN bids of data from before 0.13.2, owed nothing
 
 
-async def _refund_drop(conn: AsyncConnection, drop_id: uuid.UUID, *, with_bids: bool) -> Refunds:
-    """Refund every ACTIVE registration of the drop (the caller moved it to POSTPONED / CANCELLED under its
-    lock): the entry fee (`ENTRY_FEE_REFUND`) and, `with_bids`, every BALANCE bid fee (`DROP_CANCEL_REFUND`,
-    each naming its `BID_DEBIT`); then REFUNDED. Users in id order. A FREE_TOKEN bid (only in data from
-    before B18a) moved no money and gets nothing back: no token is granted any more (O36)."""
+async def _refund_drop(conn: AsyncConnection, drop_id: uuid.UUID) -> Refunds:
+    """Refund every ACTIVE registration of the drop (the caller moved it to CANCELLED under its lock): the
+    entry fee (`ENTRY_FEE_REFUND`) and every BALANCE bid fee (`DROP_CANCEL_REFUND`, each naming its
+    `BID_DEBIT`); then REFUNDED. Users in id order. A FREE_TOKEN bid (only in data from before B18a) moved no
+    money and gets nothing back: no token is granted any more (O36). The cancel is the only caller (B25a: the
+    funding gate, which refunded entry fees alone on a POSTPONED drop, is gone; O6)."""
     registrations = await lock_for_refund(conn, drop_id)
     bids: dict[uuid.UUID, list[BidForRefund]] = defaultdict(list)
-    if with_bids:
-        for bid in await bids_for_refund(conn, drop_id):
-            bids[bid.user_id].append(bid)
+    for bid in await bids_for_refund(conn, drop_id):
+        bids[bid.user_id].append(bid)
     members = {r.user_id for r in registrations}
     if any(user not in members for user in bids):  # bid_without_registration: never refund around it
         raise RuntimeError("a bid of this drop has no ACTIVE registration")
@@ -200,65 +194,19 @@ async def _refund_entry(
     return 1, int(reg.entry_fee_santim)
 
 
-# ------------------------------------------------------------------ funding gate, postpone, start
-async def _gate(
-    conn: AsyncConnection, drop: DropForLifecycle, now: datetime, engine_id: uuid.UUID | None
-) -> Literal["PASS", "POSTPONE"]:
-    registered = await count_active(conn, drop.id)
-    outcome = gate_outcome(registered, drop.min_registrations)
-    counts = {"registered": registered, "minRegistrations": drop.min_registrations}
-    if outcome == "PASS":
-        await mark_gate_checked(conn, drop.id, now)
-        await _engine_audit(conn, "drop.funding_gate", drop.id, engine_id, {**counts, "outcome": "PASS"})
-        return "PASS"
-    await mark_postponed(conn, drop.id, now)
-    refunds = await _refund_drop(conn, drop.id, with_bids=False)
-    await enqueue(
-        conn, drop_topic(drop.id), {"type": "postponed", "dropId": str(drop.id), "seq": drop.last_seq}
-    )
-    await enqueue(conn, DROPS_TOPIC, {"type": "drop.postponed", "dropId": str(drop.id)})
-    await _engine_audit(
-        conn,
-        "drop.postponed",
-        drop.id,
-        engine_id,
-        {**counts, "refunds": refunds.refunds, "refundedSantim": refunds.refunded_santim},
-    )
-    return "POSTPONE"
-
-
-async def check_funding(
-    conn: AsyncConnection, drop_id: uuid.UUID, *, engine_id: uuid.UUID | None = None
-) -> Outcome:
-    """The funding gate at T−30 min (PRD §9): enough ACTIVE registrations → PASS (once: `funding_checked_at`);
-    too few → POSTPONED with every entry fee refunded."""
-    drop = await lock_for_lifecycle(conn, drop_id)
-    if drop is None or drop.status != "SCHEDULED" or drop.funding_checked_at is not None:
-        return Outcome("gate", drop_id, "NOTHING", "not waiting for its funding gate")
-    now = await db_now_ms(conn)
-    if not gate_due(to_ms(drop.start_at), to_ms(now)):
-        return Outcome("gate", drop_id, "NOT_DUE", "before T-30 min", next_due=_gate_at(drop.start_at))
-    outcome = await _gate(conn, drop, now, engine_id)
-    return Outcome("gate", drop_id, "DONE", "PASSED" if outcome == "PASS" else "POSTPONED")
-
-
-def _gate_at(start_at: datetime) -> datetime:
-    return start_at - timedelta(milliseconds=FUNDING_GATE_LEAD_MS)
-
-
+# ------------------------------------------------------------------ start
 async def start_drop(
     conn: AsyncConnection, drop_id: uuid.UUID, *, engine_id: uuid.UUID | None = None
 ) -> Outcome:
     """SCHEDULED → LIVE at `start_at` (TDD §5.3): `started_at = now`, the first deadline, the genesis hash,
-    outbox `started`. A gate that never ran runs first and may postpone instead (plan D17: late is late)."""
+    outbox `started`. Whatever its registrations (B25a: no funding gate, O6); a start missed while no engine
+    ran happens late (plan D17: late is late). It touches no registration, wallet or ledger row."""
     drop = await lock_for_lifecycle(conn, drop_id)
     if drop is None or drop.status != "SCHEDULED":
         return Outcome("start", drop_id, "NOTHING", "not SCHEDULED")
     now = await db_now_ms(conn)
     if not start_due(to_ms(drop.start_at), to_ms(now)):
         return Outcome("start", drop_id, "NOT_DUE", "before start_at", next_due=drop.start_at)
-    if drop.funding_checked_at is None and await _gate(conn, drop, now, engine_id) == "POSTPONE":
-        return Outcome("start", drop_id, "DONE", "POSTPONED")
     started = to_ms(now)
     deadline = from_ms(start_deadline(started, drop.phases))
     await mark_live(conn, drop.id, now, deadline, _genesis(drop))
@@ -412,18 +360,15 @@ class DueWork:
 
 
 async def due_work(conn: AsyncConnection, horizon: timedelta) -> DueWork:
-    """What is due before `now + horizon` (the sweep, ADR-012): starts (they run a missed gate first), funding
-    gates, closes and `phase.soon` announcements, with their due times on the DB clock. No locks: every
-    action re-checks under the drop's `FOR UPDATE`."""
+    """What is due before `now + horizon` (the sweep, ADR-012): starts, closes and `phase.soon`
+    announcements, with their due times on the DB clock (B25a: no funding gate, so no gate items and no 30
+    minutes added to the horizon). No locks: every action re-checks under the drop's `FOR UPDATE`."""
     now = await db_now_ms(conn)
     until = now + horizon
     items: list[Due] = []
-    for d in await drops_due_work(conn, until + timedelta(milliseconds=FUNDING_GATE_LEAD_MS)):
-        if d.status == "SCHEDULED":
-            if d.start_at <= until:
-                items.append(Due("start", d.id, d.start_at))
-            elif d.funding_checked_at is None and _gate_at(d.start_at) <= until:
-                items.append(Due("gate", d.id, _gate_at(d.start_at)))
+    for d in await drops_due_work(conn, until):
+        if d.status == "SCHEDULED":  # the query returns only those starting by `until`
+            items.append(Due("start", d.id, d.start_at))
             continue
         if d.deadline_at is not None and d.deadline_at <= until:
             items.append(Due("close", d.id, d.deadline_at))
@@ -441,7 +386,6 @@ async def due_work(conn: AsyncConnection, horizon: timedelta) -> DueWork:
 
 
 _ACTIONS: Final[Mapping[str, Callable[..., Awaitable[Outcome]]]] = {
-    "gate": check_funding,
     "start": start_drop,
     "close": _close_action,
     "phase_soon": announce_phase,
@@ -674,7 +618,7 @@ async def _cancel(
     before the last bid. It moves no floor (the drop has ended). `endedAt` keeps the audit row's own time
     (plan §0)."""
     await mark_cancelled(conn, drop.id, ctx.reason, at)
-    refunds = await _refund_drop(conn, drop.id, with_bids=True)
+    refunds = await _refund_drop(conn, drop.id)
     payload: dict[str, JsonValue] = {
         "type": "cancelled",
         "dropId": str(drop.id),
@@ -717,9 +661,9 @@ async def postpone(
     approval locks, the raw DB clock). Checked again here: SCHEDULED, its start not come (409), and the new
     start (422: later than the current one, admin create's schedule rules); a refusal rolls the caller's
     transaction back and leaves the request PENDING. Then the drop stays SCHEDULED at `start_at`, its first
-    start kept, the funding gate settled (the owner, 1 Dec 2026), and outbox `postponed` with the new start.
-    **No money moves**: no ledger row, no registration or wallet touched (entries carry over, O6). No event
-    on the `drops` topic: the worker reads `drop.postponed` as the funding gate's refund notice; the caller
+    start kept, and outbox `postponed` with the new start. **No money moves**: no ledger row, no registration
+    or wallet touched (entries carry over, O6). No event on the `drops` topic: the worker reads
+    `drop.postponed` as the old funding gate's refund notice (events from before B25a); the caller
     writes the registrants' notices in this transaction (`notifications.postpone_notices`). The engine needs
     nothing: a timer armed for the old start finds it not due under this row's lock and re-arms at the new
     one, and the genesis is computed at the start from the stored start (`_genesis`)."""
@@ -740,6 +684,5 @@ async def postpone(
         "previousStartAt": iso_ms(drop.start_at),
         "startAt": iso_ms(start_at),
         "postponedFromStartAt": iso_ms(first),
-        "fundingGateSettled": drop.funding_checked_at is None,  # B25: this postpone settled it
     }
     return CommandResult("SCHEDULED", "drop.rescheduled", data)

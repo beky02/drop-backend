@@ -35,7 +35,7 @@ texts; the lead left it to this plan).
   `guard_drop_status` (D3); every reader of the old status (results, My drops, the public log, the live
   snapshot, the reports, the invariants) keeps it for old rows (staging has gate-POSTPONED drops).
 - **An admin's postpone** stops writing `funding_checked_at` (`drops/repo.py` `_MOVE_START`; B25's bridge, Q3)
-  and its audit row loses `fundingGateSettled`. The invariant `moved_drop_gated` goes (D4). The column stays for
+  and its audit row loses `fundingGateSettled`. The invariant `moved_drop_gated` keeps only its status half (D4). The column stays for
   the old-row readers (`reports`, `users/my_drops.py`).
 - **The worker** keeps its `drop.postponed` handler and the gate's SMS copy (`POSTPONED`, `POSTPONED_REFUND` in
   `core.notices`) for events and rows written before this deploys (D5); the docs say "old events only".
@@ -54,7 +54,7 @@ texts; the lead left it to this plan).
 | D1 | The split | **B25a (this, part 1):** the gate and its refunds removed, POSTPONED no longer produced, the 15-minute lead, contract 0.13.34, the docs. **Part 2, proposed `B25d`** (no spec yet; or back to B12c): migration 0024, a `BEFORE INSERT` trigger on `ledger_entries` `WHEN (NEW.type = 'ENTRY_FEE_REFUND')` that needs the drop CANCELLED (S, ~45 min; `ledger_entries` is a bid-transaction table, so B13d runs every perf test: hardening, it can wait). The lead rules stay here: part 1 removes `FUNDING_GATE_LEAD_MS`, which `core.schedule` imports, and splitting them out would cost a second contract bump. |
 | D2 | A minimum lead (the spec's plan question) | **15 minutes** for admin create's `startAt`, publish and the postpone's new start (`MIN_START_LEAD_MS`). The 30 minutes were the gate's window (B07 plan D3); what is left is players' notice: `REMINDER_15M` sends between T−15 and T−10 (`core.notices._REMINDER_WINDOWS`), so a drop published or moved less than 10 minutes ahead would never get it, and with no lead at all a postpone's notice could arrive after the new start. Registration only has to open before the start: a join stays open while LIVE (ADR-019), so a late opening loses nobody. |
 | D3 | POSTPONED in the enums and the transitions | **Stays** as a legacy value: `DropStatus`, `DropResult.status`, `GET /drops`' results filter, `core.lifecycle.STATUSES` and `ALLOWED_TRANSITIONS` (the mirror of 0005's guard; tests make old rows with an UPDATE). Described as "not produced since 0.13.34, old drops only". Removing it would break drop-frontend (a request enum) and need a data migration. Tightening `guard_drop_status` is not proposed (the refund trigger, D1's part 2, backs O6's money half). |
-| D4 | `funding_checked_at` and `moved_drop_gated` | The postpone stops writing the column; nothing else does. `moved_drop_gated` goes: with no gate, a moved drop can't be gated, and its query would flag every drop postponed from now on. `postpone_refund_missing` and `refund_without_cancel` keep their POSTPONED clauses for old rows. |
+| D4 | `funding_checked_at` and `moved_drop_gated` | The postpone stops writing the column; nothing else does. `moved_drop_gated` keeps its status half (a moved drop is never POSTPONED: O6's promise for moved drops) and drops its `funding_checked_at IS NULL` half, which would flag every drop postponed from now on. Not a removed protection: the half that goes guarded B25's bridge to the gate. `postpone_refund_missing` and `refund_without_cancel` keep their POSTPONED clauses for old rows. |
 | D5 | The worker's `drop.postponed` and the gate's copy | **Kept for old events** (an event or SMS row written before the deploy may still be read after it). A new BACKLOG row removes them before launch, once staging's old rows are gone (the lead's close). |
 | D6 | `test_snapshot_by_status[POSTPONED]` (BACKLOG §4 B25a) | **Kept** with the POSTPONED row made in SQL, as an old row: the race was with the gate, which goes. |
 | D7 | Old gate-POSTPONED drops in tests | The tests of the old-row readers (result, My drops, the public log, the daily root, the worker's refund notice, the results contract) get them from a test helper, `tests/_drops.py::legacy_gate_postpone`, that writes what the gate wrote, in one transaction: POSTPONED with `funding_checked_at`, each paid entry refunded through `wallet.refund_spend` (`ENTRY_FEE_REFUND` naming its debit), the registrations REFUNDED, outbox `postponed` (no start) and `drop.postponed`, audit `drop.postponed` (ENGINE). A frozen copy of the removed code, for old rows only. |
@@ -65,7 +65,8 @@ texts; the lead left it to this plan).
 ## 3. Owner's decisions
 None open: O6 (1 Dec 2026) is the money rule; the minimum lead (D2) is the spec's plan question, answered under
 the standing approval. Nothing here is a breaking contract change, a golden change or a removed protection (the
-gate is removed by the owner's O6; `moved_drop_gated` guarded the B25 bridge that goes with it).
+gate is removed by the owner's O6; `moved_drop_gated` keeps its status check, and its gate half guarded the B25
+bridge that goes with the gate).
 
 ## 4. Doc conflicts (listed, not picked silently)
 1. `docs/tdd.md` §0 row 1 ("non-refundable unless the drop is cancelled or postponed") vs O6, ADR-020 and
@@ -99,7 +100,7 @@ gate is removed by the owner's O6; `moved_drop_gated` guarded the B25 bridge tha
 | The worker still sends the refund notice for an old `drop.postponed` event | `tests/integration/test_notifications.py` (its gate tests, via `legacy_gate_postpone`) |
 | WS `postponed` always carries `startAt` and `postponedFromStartAt`; every server message type is produced (postponed by an admin) | `tests/contract/test_b08_ws_messages_match_schema.py`, `tests/integration/test_gateway_live.py::test_lifecycle_messages_forwarded[postponed]`, `tests/contract/test_b17_v2_contract.py::test_no_b25a_mark_left` |
 | An admin's postpone writes no `funding_checked_at`, its audit has no `fundingGateSettled`; the engine starts it at the new start | `tests/integration/test_admin_postpone_api.py::test_outbox_and_audit`, `…::test_engine_after_postpone` |
-| `moved_drop_gated` gone; the old-row invariants kept | `tests/integration/test_invariants.py` (its kinds list, the B25 seed case) |
+| `moved_drop_gated` checks the status only; the old-row invariants kept | `tests/integration/test_invariants.py` (its kinds list, the B25 seed case) |
 | The 15-minute lead: admin create, publish (409), the postpone's request and approval (422 `guardrail.start_too_soon`); registration only before the start | `tests/unit/core/test_schedule.py` (`validate_schedule`, `validate_postpone` boundaries), `tests/property/test_schedule_props.py`, `tests/integration/test_admin_drops_api.py::test_publish_lead_is_15_minutes`, `…::test_create_registration_opens_just_before_start`, `test_admin_postpone_api.py::test_refusals` (15 min) |
 | The staging tool's minimum follows the server | `tests/unit/test_staging_drops.py` |
 | Contract 0.13.34: no mark names B25a; the texts; drift | `tests/contract/test_b17_v2_contract.py` (C18, C26, `test_no_b25_mark_left`, `test_no_b25a_mark_left` with wording pins: B25 contract-keeper NIT 13), `make openapi` |

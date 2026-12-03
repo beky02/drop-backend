@@ -3,11 +3,13 @@
 epoch milliseconds, like `core.clock`.
 
 - **Transitions** (`ALLOWED_TRANSITIONS`, mirrored by migration 0005's `drops_status_guard`): TDD §3.2
-  minus POSTPONED → SCHEDULED (B05 plan D14): the funding gate's POSTPONED is final. An admin's postpone (B25)
-  is no transition: the drop stays SCHEDULED with a later `start_at` (ADR-020 §5). A final status never goes
-  back to LIVE (the bid path caches final statuses: B06 plan D9).
-- **Funding gate** at T−30 min (PRD §9): due once `now >= start_at − 30 min`, and it runs even when missed
-  (the start runs it first). Too few ACTIVE registrations → POSTPONE.
+  minus POSTPONED → SCHEDULED (B05 plan D14): POSTPONED is final. An admin's postpone (B25) is no transition:
+  the drop stays SCHEDULED with a later `start_at` (ADR-020 §5). A final status never goes back to LIVE (the
+  bid path caches final statuses: B06 plan D9).
+- **No funding gate** (B25a; O6, the owner, 1 Dec 2026; ADR-020 §4): a SCHEDULED drop starts at `start_at`
+  whatever its registrations, and no entry fee is refunded unless the drop is cancelled. Nothing produces
+  POSTPONED any more: it stays a status, and SCHEDULED → POSTPONED a transition, as the mirror of 0005's guard
+  and for the drops the old T−30 gate stopped (every reader keeps them).
 - **Close** (TDD §5.3): only a LIVE drop at or past its deadline closes; a deadline a bid moved is "not due".
 - **Admin commands** (plan D10): pause needs LIVE before the deadline; resume needs PAUSED; cancel needs
   SCHEDULED, PAUSED, or LIVE before the deadline. Once the deadline has passed the drop is ending and its
@@ -25,7 +27,6 @@ from typing import Final, Literal
 from app.core.clock import Phase, elapsed_since_start_ms, next_phase_at, phase_index, require_phases
 from app.core.money import require_int
 
-FUNDING_GATE_LEAD_MS: Final = 30 * 60 * 1000  # PRD §9, TDD §5.3: the gate counts registrations at T−30 min
 PHASE_SOON_LEAD_MS: Final = 60 * 1000  # PRD §4.3: "announces the next phase 60 seconds ahead"
 CLAIM_WINDOW_MS: Final = 14 * 24 * 3600 * 1000  # PRD §4.5, TDD §5.3: 14 days to claim
 
@@ -57,7 +58,6 @@ ALLOWED_TRANSITIONS: Final[Mapping[str, frozenset[str]]] = {
     "CANCELLED": frozenset(),
 }
 
-GateOutcome = Literal["PASS", "POSTPONE"]
 CloseCheck = Literal["CLOSE", "NOT_DUE", "NOT_LIVE"]
 Command = Literal["pause", "resume", "cancel"]
 CommandCheck = Literal["OK", "NOT_LIVE", "DEADLINE_PASSED", "NOT_PAUSED", "NOT_CANCELLABLE"]
@@ -75,23 +75,10 @@ def can_transition(old: str, new: str) -> bool:
     return _require_status(new) in ALLOWED_TRANSITIONS[_require_status(old)]
 
 
-# ------------------------------------------------------------------ funding gate and start
-def gate_due(start_at: int, now: int) -> bool:
-    """The funding gate is due from T−30 min (and stays due until it has run)."""
-    return require_int(now, "now") >= require_int(start_at, "start_at") - FUNDING_GATE_LEAD_MS
-
-
-def gate_outcome(active_registrations: int, min_registrations: int) -> GateOutcome:
-    """PASS with at least `min_registrations` ACTIVE registrations, else POSTPONE (refund every entry fee)."""
-    if require_int(active_registrations, "active_registrations") < 0:
-        raise ValueError("active_registrations must be >= 0")
-    if require_int(min_registrations, "min_registrations") < 0:
-        raise ValueError("min_registrations must be >= 0")
-    return "PASS" if active_registrations >= min_registrations else "POSTPONE"
-
-
+# ------------------------------------------------------------------ start
 def start_due(start_at: int, now: int) -> bool:
-    """A SCHEDULED drop starts at `start_at`; a start missed while no engine ran happens late (plan D17)."""
+    """A SCHEDULED drop starts at `start_at`, whatever its registrations (B25a: no funding gate); a start
+    missed while no engine ran happens late (plan D17)."""
     return require_int(now, "now") >= require_int(start_at, "start_at")
 
 

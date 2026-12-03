@@ -25,7 +25,7 @@ from app.core.hashchain import h0, iso_ms
 from app.core.notices import render
 from app.modules.drops.interface import lock_for_lifecycle
 from app.modules.invariants.interface import check_all
-from app.modules.lifecycle.interface import check_funding, run_action, start_drop
+from app.modules.lifecycle.interface import run_action, start_drop
 from app.modules.lifecycle.service import _genesis
 from app.shared.db import create_engine, snapshot, tx
 from tests._api import ApiRig, start_api, stop_api
@@ -154,7 +154,7 @@ async def test_request_then_approve_moves_the_start(rig: ApiRig, contract: dict[
     moved = await _row(rig.engine, drop)
     assert moved.status == "SCHEDULED" and moved.start_at == new_start
     assert moved.postponed_from_start_at == start
-    assert moved.funding_checked_at is not None  # the owner, 1 Dec 2026: a moved drop is never gated
+    assert moved.funding_checked_at is None  # B25a: no funding gate to settle (B25 set it, the owner's Q3)
     stored = await _approval(rig.engine, approval["approvalId"])
     assert (stored.kind, stored.status, stored.start_at) == ("DROP_POSTPONE", "APPROVED", new_start)
     assert stored.approved_by == ADMIN_B and stored.approval_note == "approved by the second admin"
@@ -295,8 +295,13 @@ async def test_refusals(rig: ApiRig) -> None:
         d=soon,
     )
     near = (await _row(rig.engine, soon)).start_at
-    body = _problem(await rig.postpone(soon, near + timedelta(minutes=5)), 422, "VALIDATION")
+    body = _problem(await rig.postpone(soon, near + timedelta(minutes=5)), 422, "VALIDATION")  # 10 min ahead
     assert body["errors"][0]["type"] == "guardrail.start_too_soon"
+    assert "15 minutes" in body["detail"]  # B25a plan D2: players' notice, not the gate's 30 minutes
+    twenty = await rig.postpone(
+        soon, near + timedelta(minutes=15), sub=ADMIN_B
+    )  # 20 min ahead: B07 refused it
+    assert twenty.status_code == 202, twenty.text
 
     passed = await rig.scheduled_drop()  # SCHEDULED, its start passed, the engine not there yet
     await _set(
@@ -332,9 +337,9 @@ async def test_checked_again_at_the_approval(rig: ApiRig) -> None:
 
 
 async def test_a_start_that_came_too_close_is_refused_at_the_approval(rig: ApiRig, clean_db: DbUrls) -> None:
-    """Concurrency review MINOR 3: the approval re-checks the 30-minute rule on the DB clock. As the migrator
-    (0023's guard off for that statement) the request's start is put 10 minutes ahead and the drop's 5: the
-    approval answers 422 `guardrail.start_too_soon` and the request stays PENDING."""
+    """Concurrency review MINOR 3: the approval re-checks the 15-minute rule (B25a; 30 before) on the DB
+    clock. As the migrator (0023's guard off for that statement) the request's start is put 10 minutes ahead
+    and the drop's 5: the approval answers 422 `guardrail.start_too_soon` and the request stays PENDING."""
     drop, start, _ = await _scheduled(rig)
     asked = (await rig.postpone(drop, start + DAY, sub=ADMIN_A)).json()
     migrator = create_engine(clean_db.migrator, pool_size=1, max_overflow=0)
@@ -451,7 +456,7 @@ async def test_outbox_and_audit(rig: ApiRig, ws_schema: dict[str, Any]) -> None:
     }
     _ws_valid(ws_schema, moved)
     drops_topic = [p["type"] for p in await _payloads(rig.engine, "drops") if p.get("dropId") == str(drop)]
-    assert "drop.postponed" not in drops_topic  # the worker's refund notice is the funding gate's only
+    assert "drop.postponed" not in drops_topic  # the old funding gate's refund notice (none since B25a)
 
     audit = await _rows(
         rig.engine,
@@ -474,7 +479,7 @@ async def test_outbox_and_audit(rig: ApiRig, ws_schema: dict[str, Any]) -> None:
         iso_ms(start),
     )
     assert (data["registrations"], data["notices"], data["inbox"]) == (2, 2, 2)
-    assert data["fundingGateSettled"] is True
+    assert "fundingGateSettled" not in data  # B25a: no funding gate to settle
 
 
 async def test_joins_stay_open(rig: ApiRig) -> None:
@@ -484,7 +489,9 @@ async def test_joins_stay_open(rig: ApiRig) -> None:
     joined = await rig.client.post(f"/v1/drops/{drop}/registrations", headers=late.headers())
     assert joined.status_code == 201, joined.text
 
-    old = await rig.scheduled_drop()  # the funding gate's POSTPONED (until B25a) is final: joining is closed
+    old = (
+        await rig.scheduled_drop()
+    )  # the old funding gate's POSTPONED (before B25a) is final: joining closed
     async with tx(rig.engine) as conn:
         await move_status(conn, old, "POSTPONED")
     closed = await rig.client.post(f"/v1/drops/{old}/registrations", headers=late.headers())
@@ -492,16 +499,13 @@ async def test_joins_stay_open(rig: ApiRig) -> None:
 
 
 async def test_engine_after_postpone(rig: ApiRig) -> None:
-    """The engine needs no change: a start not due re-arms at the new start, the funding gate is settled, and
-    the genesis is computed from the stored (new) start."""
+    """The engine needs no change: a start not due re-arms at the new start (B25a: no funding gate), and the
+    genesis is computed from the stored (new) start."""
     drop, start, _ = await _scheduled(rig, 1)
     await rig.two_admin_postpone(drop, start + DAY)
     async with tx(rig.engine) as conn:
         started = await start_drop(conn, drop)
     assert (started.result, started.next_due) == ("NOT_DUE", start + DAY)
-    async with tx(rig.engine) as conn:
-        gate = await check_funding(conn, drop)
-    assert gate.result == "NOTHING"  # the owner, 1 Dec 2026: a drop moved by hand is never gated
     async with tx(rig.engine) as conn:
         locked = await lock_for_lifecycle(conn, drop)
         assert locked is not None and locked.genesis_hash is None
@@ -514,7 +518,8 @@ async def test_engine_after_postpone(rig: ApiRig) -> None:
 async def test_a_moved_drop_starts_without_the_funding_gate(rig: ApiRig, clean_db: DbUrls) -> None:
     """Ledger-money review MINOR 2: a moved drop under `minRegistrations` (2; one player here) reaches its new
     start and the engine starts it: no gate, no `ENTRY_FEE_REFUND`, the registration still ACTIVE, the
-    invariants clean (`moved_drop_gated` among them). Its starts are set back in SQL as the migrator (0023's
+    invariants clean (`moved_drop_gated` among them; B25a: no drop is gated now). Its starts are set back in
+    SQL as the migrator (0023's
     first-start guard off for that statement) so the start is due now; the CHECK holds (first < start)."""
     drop, start, (player,) = await _scheduled(rig, 1)
     await rig.two_admin_postpone(drop, start + DAY)

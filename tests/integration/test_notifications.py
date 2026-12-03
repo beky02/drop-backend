@@ -17,7 +17,7 @@ import pytest
 from sqlalchemy import text
 
 from app.core.limits import ADDIS_ABABA
-from app.modules.lifecycle.interface import check_funding, close_due
+from app.modules.lifecycle.interface import close_due
 from app.modules.notifications import repo as notify_repo
 from app.modules.notifications.interface import handle_drop_events, send_due
 from app.shared.db import db_now_ms, tx
@@ -27,7 +27,7 @@ from tests._api import ApiRig
 from tests._bidders import live_drop, make_bidders
 from tests._claims import awarded_drop, claims_rig, superuser_sql
 from tests._db import DbUrls
-from tests._drops import insert_drop, insert_product
+from tests._drops import insert_drop, insert_product, legacy_gate_postpone
 from tests._keys import KeySet
 from tests._notify import config, mock_push, notification_rows, params_of, set_user, sink_messages, sink_sms
 
@@ -124,6 +124,8 @@ async def _ledger_refunds(rig: ApiRig, user_id: uuid.UUID) -> int:
 
 
 async def test_postponed_refund_notice_amount_equals_ledger(rig: ApiRig) -> None:
+    """B25a: the funding gate is gone; a `drop.postponed` it wrote before the deploy is still told (an old
+    event, `legacy_gate_postpone`)."""
     async with tx(rig.engine) as conn:
         drop, _ = await insert_drop(
             conn,
@@ -134,7 +136,7 @@ async def test_postponed_refund_notice_amount_equals_ledger(rig: ApiRig) -> None
         )
     [paid] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1, entry_fee_santim=1000)
     async with tx(rig.engine) as conn:
-        assert (await check_funding(conn, drop)).detail == "POSTPONED"
+        assert await legacy_gate_postpone(conn, drop) == 1000
     await _events(rig)
     rows = await notification_rows(rig.engine, drop_id=drop)
     assert _kinds(rows) == {(paid.user_id, "POSTPONED", "PUSH"), (paid.user_id, "POSTPONED", "SMS")}
@@ -160,6 +162,7 @@ async def test_cancelled_refund_notice_amount_equals_ledger(rig: ApiRig) -> None
 
 
 async def test_free_drop_postponed_notice_by_prefs(rig: ApiRig) -> None:
+    """An old free drop the gate postponed (before B25a): the notice follows the switches."""
     async with tx(rig.engine) as conn:
         drop, _ = await insert_drop(
             conn,
@@ -171,7 +174,7 @@ async def test_free_drop_postponed_notice_by_prefs(rig: ApiRig) -> None:
     a, b = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2)
     await set_user(rig.engine, b.user_id, reminders_enabled=False, sms_reminders=False)
     async with tx(rig.engine) as conn:
-        await check_funding(conn, drop)
+        assert await legacy_gate_postpone(conn, drop) == 0
     await _events(rig)
     # nothing refunded: the switches decide; `a` has the defaults (SMS on since 0021, B22e), `b` turned both
     # off
