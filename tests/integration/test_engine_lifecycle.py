@@ -195,7 +195,7 @@ async def test_under_minimum_paid_drop_ends_no_winner_and_keeps_its_entries(rig:
     nobody bids, and it ends NO_WINNER keeping its entry fee: no refund, the registration ACTIVE, the balance
     and the limit room unchanged, every invariant clean. A refund of that fee is then refused by the database
     (0024: only a cancel refunds, O6)."""
-    drop = await _drop(rig.engine, start_in=timedelta(seconds=-5), entry_fee_santim=FEE, min_registrations=2)
+    drop = await _drop(rig.engine, start_in=timedelta(minutes=-1), entry_fee_santim=FEE, min_registrations=2)
     (alice,) = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1, entry_fee_santim=FEE)
     counters, ledger = await _counters(rig.engine, alice.user_id), await _ledger_rows(rig.engine)
     async with rig.engine.connect() as conn:

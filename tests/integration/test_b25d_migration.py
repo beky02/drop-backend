@@ -264,7 +264,7 @@ def _seed_drop(urls: DbUrls, status: str, minutes: int) -> uuid.UUID:
         "phases, max_duration_s, min_registrations, entry_fee_santim, code) "
         "SELECT :id, :p, :s, s - interval '1 day', s, :ladder, CAST(:phases AS jsonb), 10800, 2, 1000, "
         "drop_code() "
-        "FROM (SELECT date_trunc('milliseconds', clock_timestamp()) + make_interval(mins => :mins) AS s) t",
+        "FROM (SELECT date_trunc('milliseconds', clock_timestamp()) + :mins * interval '1 minute' AS s) t",
         {
             "id": drop,
             "p": uuid.uuid4(),
