@@ -8,7 +8,7 @@ and the drop locks join/leave take. **Task:** B05, B19a (codes and the catalogue
 |---|---|
 | `GET /drops?status=live\|upcoming\|results&cursor=` | Pages of 20 (keyset on `start_at, id`; opaque cursor tied to the status). live = LIVE, PAUSED; upcoming = SCHEDULED (soonest first); results = every final status, POSTPONED included since B07 (newest first). Optional bearer → `isRegistered`; a bad token → 401. |
 | `GET /drops/by-code/{code}` | B19a: as `GET /drops/{dropId}`, found by the drop's code (`core.drop_codes.parse`: any case, with or without `DR-`, O → 0, I/L → 1). A DRAFT's code, an unknown one and anything that isn't a code → 404 (never 422). Declared before every `/drops/{dropId}/…` route: `share` is a code (DR-SHARE). |
-| `GET /drops/{dropId}` | `DropDetail`: product, ladder, phases (B26b: each with its `kind`, `DropView.phase_kinds`; null for a drop of 6–8 phases), `maxSpendSantim` (`core.fees.max_spend`), `registrationOpensAt`, `registrationClosesAt` (= start). DRAFT and unknown → 404. |
+| `GET /drops/{dropId}` | `DropDetail`: product, ladder, phases (B26b: each with its `kind`, `DropView.phase_kinds`; null only for a drop of 6–8 phases made before B26c), `maxDurationS` always null (B26c), `maxSpendSantim` (`core.fees.max_spend`), `registrationOpensAt`, `registrationClosesAt` (= start). DRAFT and unknown → 404. |
 | `GET /drops/{dropId}/share` | `{url, text}`: `SHARE_URL_TEMPLATE` with the drop's code (`{code}`; a template with `{drop_id}` refuses to start). B23e: the share page, `https://<SHARE_HOST>/d/<code>` (exactly that in staging and production; served by `modules/public_log`, which sends people on to `/drop?code=`); text in the user's locale (am, en; `om` → en for now). The copy is a draft for the M6 review. |
 
 Reads run in a REPEATABLE READ, READ ONLY snapshot, so a page's drops and their counts agree. They never return
@@ -33,14 +33,22 @@ publishes (publish checks only that it has an image; B29 security NIT 8).
 - `create_draft(conn, DraftSpec, now)` checks, in this order:
   - the ladder and entry fee (`core.fees.validate_ladder_santim`): 422 `LADDER_INVALID` + `reason`, with
     `NOT_WHOLE_ETB` for non-multiples of 100 santim (plan D3);
-  - the phases (`core.schedule.validate_phases`);
+  - the phases (`core.schedule.validate_phases`: 1–5 phases, resets 10 s to an hour, starts within three
+    hours; B26c);
+  - their kinds (`core.schedule.validate_phase_kinds`, B26c: in order, each at most once, the last FINAL or
+    LAST; at `["body", "phases", i, "kind"]`);
   - the product (exists, has an image);
   - the schedule on the DB clock (`core.schedule.validate_schedule`).
 
   Everything after the ladder answers 422 `VALIDATION` with `errors[].loc` (`["body", "phases", 1, "resetS"]`) and
-  `type` `guardrail.<rule>`. Times are floored to the millisecond (0003 CHECKs). The drop is inserted as DRAFT.
+  `type` `guardrail.<rule>`. Times are floored to the millisecond (0003 CHECKs). The drop is inserted as DRAFT,
+  each phase stored with its `kind`; B26c (B25c folded): `max_duration_s` takes the column's default (unused
+  since B26a) and `min_registrations` is 0 (decides nothing since B25a): admin create takes neither.
 - `lock_for_publish` (`FOR UPDATE`), then `publish(conn, drop, now)`: DRAFT → SCHEDULED, only while `start_at` is
-  at least 15 minutes away (B25a) and the product has an image (else 409 `INVALID_STATE`). The guardrails run again, and the outbox gets
+  at least 15 minutes away (B25a) and the product has an image (else 409 `INVALID_STATE`). The guardrails run
+  again (B26c: so a DRAFT of 6–8 phases made before B26c is refused), and the stored kinds
+  (`core.schedule.validate_stored_kinds`: a DRAFT made before B26c has none and is named by count, as served;
+  a partial set is refused). The outbox gets
   `drop.published` on the `drops` topic (workers only: B10 new-drop alerts, never a socket).
 - `list_all` for the admin table.
 

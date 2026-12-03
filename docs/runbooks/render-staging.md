@@ -288,9 +288,10 @@ Replace the hosts with your services' URLs.
      ```bash
      python -m tools.staging_drops list
      ```
-     Since B25a (contract 0.13.34) a drop starts at its time however many joined: no funding gate postpones it
-     (`--min-registrations` is stored and decides nothing). Before B25a was deployed, drops with too few players
-     30 minutes before their start were postponed; those stay POSTPONED.
+     Since B25a (contract 0.13.34) a drop starts at its time however many joined: no funding gate postpones it.
+     Since B26c (contract 0.13.36) the tool sends each phase's `kind` and has no `--min-registrations` (admin
+     create refuses `minRegistrations` and `maxDurationS`): deploy the tool and the server together. Before B25a
+     was deployed, drops with too few players 30 minutes before their start were postponed; those stay POSTPONED.
   2. Switch paid bidding on for demo money, in the worker's **Shell**:
      ```bash
      python -m tools.render_launch flag on PAID_BIDDING_ENABLED --note "team test 1"
@@ -338,8 +339,10 @@ the worker's loopback (`127.0.0.1:8002`). The public API answers `404` to every 
    `registrationOpensAt` before it (now is fine), both UTC with milliseconds, e.g. `2026-12-02T15:00:00.000Z`. The collection's
    pre-request script fills `{{startAt}}` (40 minutes from now) and `{{registrationOpensAt}}` (now) at each send;
    for another start, type the time in the body instead of `{{startAt}}`. `201` is a
-   DRAFT; the test script saves `dropId`. It starts at its time however many joined (no funding gate since B25a;
-   `minRegistrations` is still required and decides nothing).
+   DRAFT; the test script saves `dropId`. It starts at its time however many joined (no funding gate since B25a).
+   Since B26c (contract 0.13.36) every phase in the body has its `kind` and the body has no `maxDurationS` or
+   `minRegistrations` (both refused, 422): **re-import the collection after that deploy**, a saved old request
+   answers 422. A DRAFT of 6–8 phases made before it can't be published (422 `guardrail.phases_length`).
 6. **Publish it:** `POST {{baseUrl}}/v1/admin/drops/{{dropId}}/publish` with `{"reason": "team test"}` (5–500
    characters, no personal data: it goes into the audit log). `200` and users see it.
 

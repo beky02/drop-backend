@@ -158,7 +158,7 @@ async def test_create_same_key_replays(api: ApiRig) -> None:
     assert (await _counts(api))[0] == 1
     other = await _create(api, {**body, "entryFeeSantim": 1100}, key)  # another body, the same key
     assert (other.status_code, other.json()["code"]) == (422, "VALIDATION")
-    assert other.json()["errors"][0]["type"] != "extra_forbidden"
+    assert "already used" in other.json()["detail"]  # the key's reuse, not a field (B26c: a valid body)
 
 
 async def test_create_keys_are_per_admin(api: ApiRig) -> None:

@@ -148,7 +148,7 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"productId\": \"{{productId}}\",\n  \"startAt\": \"{{startAt}}\",\n  \"registrationOpensAt\": \"{{registrationOpensAt}}\",\n  \"ladderSantim\": [\n    200,\n    300,\n    500,\n    800,\n    1000,\n    1500,\n    2000,\n    2500,\n    3000,\n    4000\n  ],\n  \"entryFeeSantim\": 1000,\n  \"phases\": [\n    {\n      \"fromS\": 0,\n      \"resetS\": 300\n    },\n    {\n      \"fromS\": 1200,\n      \"resetS\": 180\n    },\n    {\n      \"fromS\": 2100,\n      \"resetS\": 60\n    },\n    {\n      \"fromS\": 2700,\n      \"resetS\": 30\n    },\n    {\n      \"fromS\": 3600,\n      \"resetS\": 10\n    }\n  ],\n  \"maxDurationS\": 10800,\n  \"minRegistrations\": 2\n}",
+          "raw": "{\n  \"productId\": \"{{productId}}\",\n  \"startAt\": \"{{startAt}}\",\n  \"registrationOpensAt\": \"{{registrationOpensAt}}\",\n  \"ladderSantim\": [\n    200,\n    300,\n    500,\n    800,\n    1000,\n    1500,\n    2000,\n    2500,\n    3000,\n    4000\n  ],\n  \"entryFeeSantim\": 1000,\n  \"phases\": [\n    {\n      \"fromS\": 0,\n      \"resetS\": 300,\n      \"kind\": \"WARMUP\"\n    },\n    {\n      \"fromS\": 1200,\n      \"resetS\": 180,\n      \"kind\": \"HEATING\"\n    },\n    {\n      \"fromS\": 2100,\n      \"resetS\": 60,\n      \"kind\": \"HOT\"\n    },\n    {\n      \"fromS\": 2700,\n      \"resetS\": 30,\n      \"kind\": \"FINAL\"\n    },\n    {\n      \"fromS\": 3600,\n      \"resetS\": 10,\n      \"kind\": \"LAST\"\n    }\n  ]\n}",
           "options": {
             "raw": {
               "language": "json"
