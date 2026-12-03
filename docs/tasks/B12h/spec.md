@@ -2,7 +2,7 @@
 
 **Status:** split from B12c at its plan gate (3 Dec 2026, the project-lead's split, the owner's standing approval
 of 27 Nov 2026; B12c's plan §0). Not started.
-**Depends on:** B21j's contract 0.13.37 (run after it, so the two bumps don't collide).
+**Depends on:** after B21j's contract bump (the next free patch; B16g may take 0.13.37 first), so the bumps don't collide.
 **Read first:** CLAUDE.md (rule 7, contract first), `contracts/README.md`, `contracts/openapi.yaml`,
 `contracts/CHANGELOG.md`, `docs/tasks/B12/report.md` (the contract review L8), the B19b and B31 reports
 (`/result`, `PUBLIC_LOG_MAX_IN_FLIGHT`, the shared reads)
