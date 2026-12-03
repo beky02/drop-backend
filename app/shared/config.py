@@ -155,7 +155,8 @@ class Settings(BaseSettings):
     refresh_token_ttl_s: int = Field(default=30 * 24 * 3600, ge=3600, le=30 * 24 * 3600)  # 30 d, sliding
     session_max_age_s: int = Field(default=90 * 24 * 3600, ge=3600, le=90 * 24 * 3600)  # absolute, per login
     # B16g (contract 0.13.37): a token sent again this long after its rotation, while the token that rotation
-    # issued is unused, is a lost-answer retry (once per rotation) instead of reuse. 0 = the strict rule.
+    # issued is unused, is a lost-answer retry (once per rotation) instead of reuse. 0 = the strict rule (an
+    # off switch); the contract promises 30 s, so any other value is a contract patch first.
     refresh_retry_window_s: int = Field(default=30, ge=0, le=60)  # = app.core.refresh.MAX_RETRY_WINDOW_S
 
     # Admin tokens (B05, ADR-010): issued by the admin identity proxy (VPN/IP allowlist + TOTP 2FA), only

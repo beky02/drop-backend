@@ -111,7 +111,7 @@ so the link is an exact equality.
 | The pure decision | `tests/unit/core/test_refresh_retry.py`: window 0, the exact edge (`now == rotated_at + W` → None, 1 ms before → the successor), no candidate, two candidates, a used candidate, an unlinked candidate, a successor issued after `now`, bad input (`ValueError` / `TypeError`). app/core stays at 100 % |
 | The setting's bounds | `tests/unit/auth/test_phone_login_settings.py::test_refresh_retry_window_bounds` (default 30; 0 and 60 accepted; -1 and 61 refused) |
 | The SQL pinned | `tests/unit/auth/test_refresh_retry_sql.py` (the candidates' statement: the session, not P, unused or `used_at = P.used_at`, `FOR NO KEY UPDATE`; the replaced mark `used_at = issued_at`) |
-| Contract 0.13.37 | `make openapi` / contract drift (no shape change); `tests/unit/test_contract_version.py`; `tests/contract/test_b04_responses_match_contract.py` (its reuse example now uses the successor first, so it still checks a 401) |
+| Contract 0.13.37 | `make openapi` / contract drift (no shape change); `tests/unit/test_contract_version.py`; `tests/contract/test_b04_responses_match_contract.py` (now checks the retry's 200 and a second retry's 401 against the contract) |
 
 **Existing tests whose expectations change.** The rule changed; these are not regressions. Each presents P inside
 the window while N is unused, and keeps its intent by using the successor first, by shifting the rotation out of

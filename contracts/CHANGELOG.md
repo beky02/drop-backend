@@ -6,24 +6,32 @@ yes through drop-frontend's PM, then directly in /pm's session, "Start both"): *
 retry.** Not breaking: a refresh that answered 401 answers 200 only inside the new window. No operation, field,
 `ErrorCode`, WS event, migration or golden change; descriptions only.
 - **`POST /auth/refresh` (new description, 200 and 401 text):** the same refresh token sent again within
-  `REFRESH_RETRY_WINDOW_S` of its rotation (a server setting: **30 s** by default, at most 60; 0 turns it off), while
-  the token that rotation issued is still unused, answers **200 with a fresh pair from the same session**. The
-  server replaces the unused token (it can't hand it back: only hashes are stored); sending the replaced token
-  later is reuse and revokes the session. **Once per rotation:** a second retry, a retry after the window or after
-  the issued token was used, is reuse (401, the session revoked), as before. The session's sliding expiry and its
-  90-day maximum don't change.
+  `REFRESH_RETRY_WINDOW_S` of its rotation (**30 s**; a change of it is a contract patch; 0, the strict rule, is
+  the operators' off switch), while the token that rotation issued is still unused, answers **200 with a fresh pair
+  from the same session**. The server replaces the unused token (it can't hand it back: it keeps only hashes);
+  sending the replaced token later is reuse and revokes the session. **Once per rotation:** a second retry, a retry
+  after the window or after the issued token was used, is reuse (401, the session revoked), as before. The new
+  token slides as on any refresh; the 90-day maximum from the login stays.
 - **The conventions' Sessions rule:** still single-flight. A lost answer (a timeout, a dropped connection, a
-  gateway error without a problem body) is no longer "log in again": **retry once, at once, with the same token,
-  and keep the retry's answer.** Give the refresh request a timeout well under the window (10–15 s: the window
-  counts from the server's rotation), and ignore the abandoned request's answer if it arrives late (its token was
-  replaced). A second lost answer in a row, or any 401, means log in again. The 429 / 503 "not used" rule is
-  unchanged.
-- **`POST /auth/logout`:** an old copy sent inside the window (where a refresh would accept the retry) ends the
-  session as a plain logout; outside it, as before, it ends the family as reuse detection does.
+  gateway error without a problem body, or this API's 500 `INTERNAL`) is no longer "log in again": **retry once,
+  at once (once back online), with the same token, still holding the single-flight lock, and keep the retry's
+  answer.** Give the refresh request a timeout well under the window (10–15 s: the window counts from the server's
+  rotation). Abort the abandoned request and ignore its answer if it arrives late (its token was usually replaced;
+  if it reached the server after the retry, the next refresh answers 401: log in again). A 429 or 503 with
+  `Retry-After` on the retry is not a second lost answer: retry after the delay. A second lost answer in a row, or
+  any 401, means log in again. The 429 / 503 "not used" rule is unchanged. The 500 convention's refresh note
+  follows ("a lost answer", was "log in again").
+- **`POST /auth/logout`:** an old copy sent inside the window (within it of its rotation, while the token that
+  rotation issued is unused and no retry was taken) ends the session as a plain logout; otherwise, as before, it
+  ends the family as reuse detection does. 204 either way.
 - **Rate limits:** "a used token is never limited" (was "a reused token"): reuse detection, or the one retry,
   always answers.
-- **Mini-app (F63 follow-up):** on a lost refresh answer, retry once instead of signing out; nothing else changes.
-- **Sync 0.13.37.** Generated types: no change.
+- **Frontend (mini-app, F63 follow-up):** on a lost refresh answer, retry once instead of signing out (the rule
+  above); nothing else changes. **Mocks or fixtures** that treat every second use of a refresh token as reuse need
+  the one retry inside the window to test the follow-up. **Admin:** nothing (admin uses its own tokens, ADR-010).
+- **Sync 0.13.37.** Generated types: doc comments only (`POST /auth/refresh`: its new description, the 200 and 401
+  descriptions; `POST /auth/logout`'s description). No type change; no mark added or removed (B21h 1, B23f 1
+  stay).
 
 ## 0.13.36 — 2026-12-03
 Patch bump (after B31's 0.13.35). B26c, with B25c folded in (3 Dec 2026; the owner made drop-frontend's V14 admin
