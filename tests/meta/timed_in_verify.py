@@ -1076,6 +1076,24 @@ TIMED: dict[str, Timed] = {
         5000,
         50.0,
     ),  # the timeout itself
+    "tests/unit/live/test_bounded_reads.py::test_a_read_that_never_ends_raises_at_the_bound": Timed(
+        "guard",
+        "B30: a 60 s guard around a 0 s bound (already past when the read starts) and its cancelled task",
+        60000,
+        10.0,
+    ),  # junit call time (3 Dec 2026, this Mac at load 5-11; a loaded `make verify` owed)
+    "tests/unit/live/test_bounded_reads.py::test_the_caller_does_not_wait_for_a_slow_cleanup": Timed(
+        "guard",
+        "B30: a 60 s guard around a 0 s bound and a cleanup the test releases itself",
+        60000,
+        10.0,
+    ),  # junit call time (3 Dec 2026, this Mac at load 5-11; a loaded `make verify` owed)
+    "tests/unit/live/test_bounded_reads.py::test_the_probe_does_not_queue_behind_a_storm_being_served": Timed(
+        "data", "B30: a 10 s read bound on a fake clock, compared with it; nothing waits"
+    ),
+    "tests/unit/live/test_bounded_reads.py::test_the_probe_takes_a_session_permit_too": Timed(
+        "data", "B30: a 0 s read timeout, already past while both session permits are held: nothing races"
+    ),
     "tests/unit/live/test_bounded_reads.py::test_a_permit_wait_counts_toward_the_bound": Timed(
         "data", "B30: a 0 s read timeout, already past while the only permit is held: nothing races"
     ),
