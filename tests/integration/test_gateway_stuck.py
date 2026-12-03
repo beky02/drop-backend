@@ -88,10 +88,14 @@ async def test_a_hung_snapshot_read_closes_1013_and_the_pool_heals(clean_db: DbU
         proxy.stall()
         began = time.monotonic()
         await first.send_sub(other)  # its snapshot read takes the dead connection
-        await second.send_sub(other)  # shares that read (one per drop)
+        gap = time.monotonic() - began
+        await second.send_sub(other)  # shares that read (one per drop): the race against the 1 s bound
         codes = [await c.wait_closed(within=10) for c in (first, second)]
         took = time.monotonic() - began
-        print(f"\n[B30] both sockets closed {codes} {took:.1f} s after the sub (bound 1 s)")  # noqa: T201
+        print(  # noqa: T201
+            f"\n[B30] both sockets closed {codes} {took:.1f} s after the sub (bound 1 s); "
+            f"the second sub {gap * 1000:.1f} ms after the first"
+        )
         assert codes == [1013, 1013]
         assert not [m for c in (first, second) for m in c.messages if m.get("dropId") == str(other)]
 

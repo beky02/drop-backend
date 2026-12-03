@@ -49,8 +49,9 @@ registrations, users, auth). Import `app.modules.live.interface` only; `app/entr
   `statement_timeout`) bounds it, then SQLAlchemy throws the dead connection away, so the pool heals without a
   restart.
 - `health.py` (B30): `SocketPathProbe`, every `GATEWAY_PROBE_S` (every second while failing, and once before
-  serving): the feed is up, a `PING` on the ticket store's pool, a read on a session permit, a read through the
-  snapshot path (not while a storm is being served: `DbLiveSource.storm_served`), each bounded
+  serving): the feed is up, a `PING` on the ticket store's pool, the session path by evidence
+  (`DbLiveSource.sessions_wedged`: both permits taken, none back for twice the bound; no permit taken), a read
+  through the snapshot path (not while a storm is being served: `DbLiveSource.storm_served`), each bounded
   (`live_probe_failed` by step, at most once per 10 s with the count; `live_probe_recovered`; `live_stuck` once). `passing` → `/readyz`, `stuck` →
   `/livez`. `run_loop_watch`: `live_loop_stalled` (count, worst lag; at most one per 10 s) when the event loop
   wakes a second or more late.

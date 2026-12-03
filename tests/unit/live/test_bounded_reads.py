@@ -14,8 +14,15 @@ from typing import Any, cast
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine
+from structlog.testing import capture_logs
 
-from app.modules.live.source import DbLiveSource, ReadTimeoutError, TimeoutLog, bounded
+from app.modules.live.source import (
+    DbLiveSource,
+    ReadTimeoutError,
+    SessionChecksWedgedError,
+    TimeoutLog,
+    bounded,
+)
 
 GUARD_S = 60.0
 
@@ -136,31 +143,62 @@ async def test_a_permit_wait_counts_toward_the_bound() -> None:
     await asyncio.gather(*source._abandoned, return_exceptions=True)
 
 
-async def test_the_probe_takes_a_session_permit_too() -> None:
-    """Both session permits held (the connects' batch and the recheck wedged): the probe fails at the bound,
-    so a gateway that can't check sessions reads as failing, then stuck (security MINOR 1, concurrency
-    MAJOR 1)."""
-    source = DbLiveSource(
-        cast(AsyncEngine, _NoEngine()), concurrency=4, session_max_age_s=3600, read_timeout_s=0.0
-    )
-    held = [source._session_sem for _ in range(2)]
-    for sem in held:
-        await sem.acquire()
-    try:
-        with pytest.raises(ReadTimeoutError, match="probe_sessions"):
-            await source.probe()
-    finally:
-        for sem in held:
-            sem.release()
-    await asyncio.gather(*source._abandoned, return_exceptions=True)
-
-
 class _Clock:
     def __init__(self) -> None:
         self.now = 100.0
 
     def __call__(self) -> float:
         return self.now
+
+
+async def test_the_probe_checks_the_session_path_without_a_permit() -> None:
+    """Both session permits taken (the connects' batch and the recheck): not wedged while one may still come
+    back (within twice the bound), wedged after, and the probe fails then without touching the database. It
+    never takes a session permit itself: one is the recheck's (B30 re-read MINOR; security MINOR 1)."""
+    clock = _Clock()
+    source = DbLiveSource(
+        cast(AsyncEngine, _NoEngine()), concurrency=1, session_max_age_s=3600, read_timeout_s=0.0,
+        monotonic=clock,
+    )  # fmt: skip
+    for _ in range(2):
+        await source._session_sem.acquire()
+    try:
+        assert not source.sessions_wedged()  # the start counts as movement: twice 0 s not yet passed
+        clock.now += 0.1
+        assert source.sessions_wedged()
+        with pytest.raises(SessionChecksWedgedError):
+            await source.probe()
+    finally:
+        for _ in range(2):
+            source._session_sem.release()
+    assert not source.sessions_wedged()  # a free permit: a session read could start now
+    await source._sem.acquire()  # the snapshot path's only permit, held
+    try:
+        with pytest.raises(ReadTimeoutError, match="probe"):
+            await source.probe()  # it queued for a snapshot permit, never for a session one
+        assert not source._session_sem.locked()
+    finally:
+        source._sem.release()
+    await asyncio.gather(*source._abandoned, return_exceptions=True)
+
+
+class _TimeoutEngine:
+    """A connection whose statement times out inside asyncpg (`command_timeout`)."""
+
+    def connect(self) -> Any:
+        raise TimeoutError
+
+
+async def test_a_statement_timeout_inside_a_read_is_logged_as_a_read_timeout() -> None:
+    """A dead connection's ping or statement ends with asyncpg's own `TimeoutError` before the bound: it logs
+    `live_read_timeout` too (`kind="statement"`), the line B30a counts (re-read NIT c)."""
+    source = DbLiveSource(
+        cast(AsyncEngine, _TimeoutEngine()), concurrency=1, session_max_age_s=3600, read_timeout_s=GUARD_S
+    )
+    with capture_logs() as logs, pytest.raises(TimeoutError):
+        await source.snapshot(uuid.uuid4())
+    (line,) = [e for e in logs if e["event"] == "live_read_timeout"]
+    assert (line["read"], line["kind"], line["count"]) == ("snapshot", "statement", 1)
 
 
 async def test_the_probe_does_not_queue_behind_a_storm_being_served() -> None:

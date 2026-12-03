@@ -44,8 +44,8 @@ TIMED: dict[str, Timed] = {
         "B30: the second sub must join the first one's read within the gateway's 1 s read bound (the two "
         "sends are back to back); closed within a 10 s guard (on main never), healed and cleaned up within 30 s",
         1000,
-        50.0,
-    ),  # the gap between two consecutive sends (3 Dec 2026, load 5-11); closes printed at 1.0 s, 6 runs
+        1.0,
+    ),  # printed: the second sub 0.1 ms after the first (3 runs, 3 Dec 2026; 1 ms recorded), closes at 1.0 s
     "tests/integration/test_gateway_stuck.py::test_checks_follow_a_hung_database": Timed(
         "race",
         "B30: /livez must still be 200 when /readyz first says 503: the 4 s stuck window against the ~0.7 s "
@@ -1091,9 +1091,13 @@ TIMED: dict[str, Timed] = {
     "tests/unit/live/test_bounded_reads.py::test_the_probe_does_not_queue_behind_a_storm_being_served": Timed(
         "data", "B30: a 10 s read bound on a fake clock, compared with it; nothing waits"
     ),
-    "tests/unit/live/test_bounded_reads.py::test_the_probe_takes_a_session_permit_too": Timed(
-        "data", "B30: a 0 s read timeout, already past while both session permits are held: nothing races"
+    "tests/unit/live/test_bounded_reads.py::test_the_probe_checks_the_session_path_without_a_permit": Timed(
+        "data",
+        "B30: a 0 s read timeout on a fake clock, already past while the permits are held: nothing races",
     ),
+    "tests/unit/live/test_bounded_reads.py::test_a_statement_timeout_inside_a_read_is_logged_as_a_read_timeout": Timed(
+        "guard", "B30: a 60 s guard on a read whose connection raises at once", 60000, 10.0
+    ),  # junit call time (3 Dec 2026, this Mac; a loaded `make verify` owed)
     "tests/unit/live/test_bounded_reads.py::test_a_permit_wait_counts_toward_the_bound": Timed(
         "data", "B30: a 0 s read timeout, already past while the only permit is held: nothing races"
     ),

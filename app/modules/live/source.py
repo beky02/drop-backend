@@ -14,7 +14,8 @@ silence every socket subscribing its drop (the hub shares one read per drop). Th
 the cancelled read's cleanup: SQLAlchemy finishes an `AsyncConnection`'s close even when cancelled. That
 cleanup is bounded by the engine's asyncpg `command_timeout` (the gateway sets it: a ROLLBACK, a cancel's
 acknowledgement and a close each wait at most that long), after which SQLAlchemy throws the connection out of
-the pool, so its permit comes back and the next read gets a fresh connection.
+the pool, so its permit comes back and the next read gets a fresh connection. That needs asyncpg 0.32 or later
+(`pyproject.toml`): 0.31 waits for a cancel's acknowledgement and in `close()` without a bound.
 """
 
 from __future__ import annotations
@@ -58,6 +59,10 @@ class LiveSource(Protocol):
 
 class ReadTimeoutError(TimeoutError):
     """A read on a socket's path outlived `GATEWAY_READ_TIMEOUT_S` (B30): the caller answers 1013."""
+
+
+class SessionChecksWedgedError(Exception):
+    """The probe's finding (B30): both session permits taken and none given back for twice the read bound."""
 
 
 def _retrieve(task: asyncio.Future[Any]) -> None:
@@ -133,16 +138,19 @@ class DbLiveSource:
         self._abandoned: set[asyncio.Task[Any]] = set()  # timed-out reads still cleaning up
         self._timeouts = TimeoutLog()
         self._snapshot_path_ok_at: float | None = None  # when a snapshot or `you` read last succeeded
+        self._sessions_moved_at = monotonic()  # when a session read last gave its permit back (or the start)
 
     async def _bounded[T](
         self, name: str, work: Callable[[], Coroutine[Any, Any, T]], *, snapshot_path: bool = False
     ) -> T:
         try:
             result = await bounded(name, work, self._timeout_s, self._abandoned)
-        except ReadTimeoutError:
+        except TimeoutError as exc:  # our bound, or asyncpg's `command_timeout` inside the read (a dead
+            # connection's ping or a statement): the same line, so a count of them sees both
             count = self._timeouts.record(name, self._mono())
             if count is not None:
-                log.warning("live_read_timeout", read=name, timeout_s=self._timeout_s, count=count)
+                kind = "bound" if isinstance(exc, ReadTimeoutError) else "statement"
+                log.warning("live_read_timeout", read=name, kind=kind, timeout_s=self._timeout_s, count=count)
             raise
         if snapshot_path:
             self._snapshot_path_ok_at = self._mono()
@@ -158,6 +166,13 @@ class DbLiveSource:
         probe takes that as the snapshot path's evidence instead of queueing (`probe`)."""
         ok_at = self._snapshot_path_ok_at
         return self._sem.locked() and ok_at is not None and self._mono() - ok_at <= self._timeout_s
+
+    def sessions_wedged(self) -> bool:
+        """Both session permits are taken and none was given back for twice the read bound (a read gives up
+        at the bound; its cleanup, bounded by `command_timeout`, then frees the permit). The probe checks the
+        session path this way, without taking a permit itself: the recheck always has one
+        (`SESSION_READS`)."""
+        return self._session_sem.locked() and self._mono() - self._sessions_moved_at > 2 * self._timeout_s
 
     async def aclose(self, wait_s: float) -> None:
         """Shutdown: wait at most `wait_s` for timed-out reads' cleanups (each bounded by the engine's
@@ -212,8 +227,11 @@ class DbLiveSource:
         wanted = list(pairs)
 
         async def work() -> set[uuid.UUID]:
-            async with self._session_sem, self._engine.connect() as conn:
-                return await live_sessions(conn, wanted, max_age_s=self._max_age_s)
+            try:
+                async with self._session_sem, self._engine.connect() as conn:
+                    return await live_sessions(conn, wanted, max_age_s=self._max_age_s)
+            finally:  # the permit is back (or was never taken): the session path moved
+                self._sessions_moved_at = self._mono()
 
         return await self._bounded("sessions", work)
 
@@ -233,22 +251,24 @@ class DbLiveSource:
         await self._bounded("clock", work)
 
     async def probe(self) -> None:
-        """B30's self-probe of what a socket needs from the database, each part bounded like the reads it
-        stands for: a session permit, the pool and one statement (the connects' checks and the recheck); then
-        a snapshot permit, the pool, a REPEATABLE READ, READ ONLY transaction and one statement (a `sub`).
-        When every snapshot permit is taken and a snapshot or `you` read succeeded within the bound, that read
-        is the evidence and the probe doesn't queue behind a connect storm (it would measure the queue, not a
-        stuck gateway); permits held by reads that never finish show as no success, so the probe queues and
-        fails."""
+        """B30's self-probe of what a socket needs from the database.
 
-        async def sessions_path() -> None:
-            async with self._session_sem, self._engine.connect() as conn:
-                await conn.execute(text("SELECT 1"))
+        - **The session path** (the connects' checks and the recheck) by evidence: it fails when both
+          session permits are taken and none was given back for twice the bound (`sessions_wedged`). It takes
+          no permit of its own: one of the two is the recheck's (re-read MINOR), and with dead idle
+          connections a probe read would hold it for seconds.
+        - **The snapshot path** by a read: a snapshot permit, the pool, a REPEATABLE READ, READ ONLY
+          transaction and one statement, bounded like the reads it stands for. When every snapshot permit is
+          taken and a snapshot or `you` read succeeded within the bound (`storm_served`), that read is the
+          evidence and the probe doesn't queue behind a connect storm (it would measure the queue, not a stuck
+          gateway); permits held by reads that never finish show as no success, so the probe queues and fails.
+        """
 
         async def snapshot_path() -> None:
             async with self._sem, snapshot(self._engine) as conn:
                 await conn.execute(text("SELECT 1"))
 
-        await self._bounded("probe_sessions", sessions_path)
+        if self.sessions_wedged():
+            raise SessionChecksWedgedError
         if not self.storm_served():
             await self._bounded("probe", snapshot_path)
