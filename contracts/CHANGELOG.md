@@ -1,5 +1,38 @@
 # Contract changelog
 
+## 0.13.35 — 2026-12-03
+Patch bump (after B25a's 0.13.34). B31 (3 Dec 2026; the owner's cost stance, "we should not overload our backend
+server and increase cost", and the owner's standing approval for the plan): **the bell without a poll, and shared
+public reads.** Answers drop-frontend's contract request **024**. Not breaking: descriptions and response headers
+only. No operation, field, enum value, `ErrorCode`, WS event, migration or golden change.
+- **The bell (024 A):** `GET /me/notifications` no longer asks for a 60-second poll. Read `unreadCount` when the app
+  comes back into view after being away (drop-frontend uses 30 s) and after the user's own actions that can change
+  it; **never on an interval**. (Supersedes the joint plan's V9 "refetch on focus and every 60 s".)
+- **Shared reads (024 B):** the 200s of `GET /drops`, `GET /drops/{dropId}`, `GET /drops/by-code/{code}`,
+  `GET /winners` (any `q`, `cursor`) and `GET /drops/{dropId}/result` to a request **without an Authorization
+  header** send `Cache-Control: public, max-age=0, s-maxage=N` (N = 5 s for the drop lists, a drop and by-code,
+  10 s for `/winners`, 30 s for a result; may change without a bump, never above 60), where the drop reads sent no
+  `Cache-Control` and `/winners` and `/result` sent `no-store`. The server keeps such an answer for N seconds itself
+  (one database read per N seconds for everyone), so it may be up to N seconds old; one from a cache may carry
+  `Age`. With any Authorization header: `no-store` as before (also on `/winners`). Errors stay `no-store`.
+- **`Vary` (departs from 024 B):** all five send `Vary: Authorization, Origin` (024 asked for `Vary: Origin`), with
+  or without a token, so a shared cache never answers a token request from the shared body or the reverse. Nothing
+  for the app to do.
+- **`isRegistered` (024 C):** only with a token (a private answer); for the shared answer, send no token and take
+  "joined" from `GET /me/drops` (or `GET /drops/{dropId}/me` on a drop's own screens).
+- **Privacy (024 D):** an answer that shows a `winnerPhoneMask` (or, from B23f, a `deliveryPhotoUrl`) is **never
+  shared** (`no-store`): an opt-out still hides them at once, as the contract promised. Counts, statuses,
+  `joinOpen`, handles and a result's AWARDED → FULFILLED/FORFEITED may show up to N seconds late in a shared answer.
+- **Server time:** never take the clock offset from a shared read's anonymous answer either (as `/config`): a cache
+  may hand it out with an old `X-Server-Time`.
+- **Frontend (mini-app, F57):** the bell stops polling; the drop lists, Detail, by-code, `/winners` and a result go
+  without the token (`/result` keeps it only when the screen needs `mine` or `refundedSantim`); "joined" from
+  `GET /me/drops`. **Admin:** nothing.
+- **Server (no client change):** a bounded in-process cache of those anonymous bodies (`PUBLIC_READ_CACHE_BYTES`,
+  default 4 MiB, `0` turns it off), concurrent misses of one read wait for the first. No shared cache is in front of
+  the API today (Render's edge caching isn't on the free plan; staging answers `cf-cache-status: DYNAMIC`).
+- **Sync 0.13.35.** Generated types: `DropSummary.isRegistered`'s doc comment only. No mark added or removed.
+
 ## 0.13.34 — 2026-12-03
 Patch bump (after B29's 0.13.33). B25a, part 1 (3 Dec 2026; the owner's O6, approved 1 Dec 2026, and the owner's
 standing approval for the plan): **no funding gate** (joint plan O6, ADR-020 §4; declared in 0.13.0). Not breaking:
