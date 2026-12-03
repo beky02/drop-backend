@@ -43,9 +43,8 @@ production: B20e (top-ups), P5, KYC.
   B23f waits on the media answer; B26c waits on V14.
 - **Your asks:** save `drop-staging-gateway`'s Render log for 2 Dec, 22:45–23:45 EAT, before Render drops it
   (B30); the real call-desk number for `SUPPORT_PHONE` / `SUPPORT_CALLS_FROM` (staging shows `+251900000000` on
-  the claim screen) and `SUPPORT_CHAT_URL` if there is one; the photo hosts, one list for `PRODUCT_IMAGE_HOSTS`
-  and drop-frontend's `DROP_IMAGE_ORIGINS`; redeploy staging after B29 (the worker only; `PRODUCT_IMAGE_HOSTS` stays unset there) and after
-  B25a; until B25a is on staging, test drops with `--start-in 60 --min-registrations 1`; where DROP's media lives
+  the claim screen) and `SUPPORT_CHAT_URL` if there is one; push main and redeploy staging (B29's
+  worker; the photo hosts in the `drop-staging` group, a Blueprint sync), and again after B25a; until B25a is on staging, test drops with `--start-in 60 --min-registrations 1`; where DROP's media lives
   → B23f; `make sms-test STATUS_AFTER=20 LOCALE=am|om`; one quiet slot: `make gate DIFF=c6e974d..cbdc5a9`,
   then `make perf AB=788b43c` (B22g…B29); B16b's M1; B21j's D1; wrong-try recount; rule 2, PRD; `endedAt`; join
   burst; KYC; `.env`. FYI: `smsReminders`, the free-entry SMS line (M6).
@@ -53,8 +52,9 @@ production: B20e (top-ups), P5, KYC.
   B25, B25's timed entries, full verify, rule 2/11, PRD, B27b's `make dev`; hosted phone demo: B16b's am/om sends;
   staging: the smoke checklist (B28), the day-30 Postgres, 0017, 0020–0023 (`MEDIA_HOST` placeholder), break count;
   paid production: B20e, KYC, `PRODUCT_IMAGE_HOSTS` (B29); pilot: B18 A/B, B21a knee; launch: B12, B16b's M1 share.
-- **Waiting on others:** drop-frontend's syncs 0.13.9–0.13.33 (0.13.18 first; 0.13.19 the bell; 0.13.20 with V5;
-  0.13.22–0.13.33 told; 0.13.33 is admin only, the mini-app unchanged); V5 → B21's deploy; V14 → B26c, B25c;
+- **Waiting on others:** drop-frontend's syncs: 0.13.32 done (F54, their `22bd61c0`, smoke 40/40 with the
+  two-admin postpone, 3 Dec 2026); 0.13.33 (admin only) and 0.13.34 in one task after B25a; older notes: 0.13.18
+  first, 0.13.19 the bell, 0.13.20 with V5; V5 → B21's deploy; V14 → B26c, B25c;
   AfroMessage's sender-name approval → production SMS; the media host (owner, ops) → B23f (staging on a
   placeholder); drop-frontend's host and its /d/ forward → share links on staging.
 
