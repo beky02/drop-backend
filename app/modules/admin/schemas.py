@@ -269,10 +269,20 @@ def public_text(value: str) -> str:
     return value
 
 
+def single_line(value: str) -> str:
+    """B29 security MINOR 1: a name, a spec or a reference fills one line (a product name goes into notices,
+    inbox rows, ledger labels and the share title, where a line break would fake a second line)."""
+    if "\n" in value or "\r" in value:
+        raise ValueError("one line only: no line breaks")
+    return value
+
+
 PublicText = AfterValidator(public_text)
-Name = Annotated[str, StringConstraints(min_length=1, max_length=120), PublicText]
-SpecKey = Annotated[str, StringConstraints(min_length=1, max_length=60), PublicText]
-SpecValue = Annotated[str, StringConstraints(min_length=1, max_length=300), PublicText]
+SingleLine = AfterValidator(single_line)
+Name = Annotated[str, StringConstraints(min_length=1, max_length=120), PublicText, SingleLine]
+SpecKey = Annotated[str, StringConstraints(min_length=1, max_length=60), PublicText, SingleLine]
+SpecValue = Annotated[str, StringConstraints(min_length=1, max_length=300), PublicText, SingleLine]
+Line500 = Annotated[str, StringConstraints(min_length=1, max_length=500), PublicText, SingleLine]
 Text500 = Annotated[str, StringConstraints(min_length=1, max_length=500), PublicText]
 Text2000 = Annotated[str, StringConstraints(min_length=1, max_length=2000), PublicText]
 ImageUrl = Annotated[str, StringConstraints(max_length=MAX_URL, pattern=IMAGE_URL_PATTERN)]
@@ -288,8 +298,8 @@ class AdminProductCreateIn(ApiInput):
     category: Literal["PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER"]
     cost_santim: Santim0
     reference_price_santim: Santim0 | None = None
-    reference_source: Text500 | None = None
-    retailer_reference: Text500 | None = None
+    reference_source: Line500 | None = None
+    retailer_reference: Line500 | None = None
     images: list[ImageUrl] = Field(min_length=1, max_length=10)
     image_small: ImageUrl | None = None
     image_medium: ImageUrl | None = None

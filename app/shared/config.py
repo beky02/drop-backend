@@ -260,8 +260,10 @@ class Settings(BaseSettings):
     # production (it would keep players out). Empty elsewhere: every number.
     otp_allowed_numbers: str = Field(default="", repr=False)
     # B29 (plan D2; B19a security NIT 2): the hosts an admin's product image URLs may name, comma-separated
-    # (exact host names, case-folded). Empty: any host the URL pattern allows (dev, test, staging until a CDN
-    # is chosen). Required in production.
+    # (exact host names, case-folded; a URL with a port matches none). Empty: any host the URL pattern allows
+    # (dev, test, staging until a CDN is chosen). Required in production, so every process refuses to start
+    # there without it. DROP-owned hosts only: a host shared between a provider's customers (a shared bucket
+    # or image host) lets anyone's upload pass (security MINOR 2).
     product_image_hosts: str = ""
     # B16a (ADR-018 D7): the demo money sign-up credits a new account where demo money is allowed (see
     # `signup_credit_santim`); 0 turns it off. At most the cap: above it, every sign-up would be BALANCE_CAP.

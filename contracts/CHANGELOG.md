@@ -13,8 +13,9 @@ operations and three new schemas; nothing existing changes shape. No `ErrorCode`
     `retailerReference`, `imageSmall`, `imageMedium`, `warranty`, `deliveryTerms`, `stock` (default 1). The texts
     users see take no phone numbers, long digit runs, emails, links or control characters, and no leading or
     trailing blanks (422 `VALIDATION`, `errors[].loc` names the field). Where the deployment lists image hosts
-    (`PRODUCT_IMAGE_HOSTS`; required in production, empty on staging for now) an image on another host is 422
-    (`errors[].type` `product.image_host`). Audited `product.created` (ids, enums, santim and counts; no text).
+    (`PRODUCT_IMAGE_HOSTS`; required in production, empty on staging for now) an image on another host (or with a port)
+    is 422 (`errors[].type` `product.image_host`). `name`, `specs` and the two references fill one line (no line
+    breaks); `warranty` and `deliveryTerms` may have several. Audited `product.created` (ids, enums, santim and counts; no text).
     Products are never changed or removed through the API: a wrong one is replaced by a new one.
   - **`GET /admin/products`**, roles ADMIN, OPS, FINANCE, COMPLIANCE: the 500 newest `AdminProduct`s, newest first,
     each with `dropCount` (drops that use it, DRAFTs included) and `createdAt`.

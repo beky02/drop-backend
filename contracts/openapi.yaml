@@ -2712,8 +2712,9 @@ paths:
         price, stock and the number of images; no other text). The product can then be used by `POST /admin/drops`
         (`productId`). Products are added, never changed or removed through the API (no rename: a drop's history
         names its product as it was made). Image URLs are https, plain ASCII with a host; where the deployment lists
-        image hosts (`PRODUCT_IMAGE_HOSTS`, required in production) every image's host must be one of them (→ 422,
-        `errors[].type` `product.image_host`). The texts users see (name, specs, warranty, delivery terms, the
+        image hosts (`PRODUCT_IMAGE_HOSTS`, required in production) every image's host must be one of them, exactly
+        (a URL with a port matches none; → 422, `errors[].type` `product.image_host`). Names, spec keys and values
+        and the two references fill one line (no line breaks). The texts users see (name, specs, warranty, delivery terms, the
         reference source and the retailer reference) take no phone numbers, long digit runs, emails, links or
         control characters (→ 422). A retry with the same Idempotency-Key returns the stored response.
       security: [{ adminBearer: [] }]

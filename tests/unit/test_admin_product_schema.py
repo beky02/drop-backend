@@ -49,6 +49,13 @@ def test_the_minimal_body_and_its_defaults() -> None:
     assert spec.reference_price_santim is None and spec.delivery_terms is None and spec.image_small is None
 
 
+def test_multi_line_texts_keep_their_lines() -> None:
+    spec = _parse(
+        warranty="1 year\nScreen excluded", deliveryTerms="Addis Ababa: 3 days\nElsewhere: 7 days"
+    ).spec()
+    assert spec.warranty is not None and "\n" in spec.warranty
+
+
 def test_a_full_body() -> None:
     spec = _parse(
         specs={"Storage": "128 GB", "Display": "6.7 inch 1080 x 2340"},
@@ -80,6 +87,12 @@ def test_a_full_body() -> None:
         {"name": "see https://shop.example"},  # a link
         {"name": "mail a@b.et"},
         {"name": "A17‮"},  # a bidi override
+        {"name": "A17\nFree prize"},  # security MINOR 1: one line
+        {"name": "A17\rx"},
+        {"specs": {"Storage": "128\nGB"}},
+        {"specs": {"Sto\nrage": "128 GB"}},
+        {"referenceSource": "a\nb"},
+        {"retailerReference": "a\nb"},
         {"name": 17},
         {"condition": "BROKEN"},
         {"category": "CAR"},
@@ -183,7 +196,11 @@ def test_the_allowlist_refuses_every_other_host_and_names_each_field() -> None:
     errors = problem.extra["errors"]
     assert [e["loc"] for e in errors] == [["body", "images", 1], ["body", "imageMedium"]]
     assert {e["type"] for e in errors} == {"product.image_host"}
-    check_image_hosts(_spec(imageSmall="https://cdn.example.et:8443/s.webp"), frozenset({"cdn.example.et"}))
+    check_image_hosts(_spec(imageSmall="https://CDN.example.et/s.webp"), frozenset({"cdn.example.et"}))
+    with pytest.raises(ProblemError):  # security MINOR 2: the authority must match exactly, port included
+        check_image_hosts(
+            _spec(imageSmall="https://cdn.example.et:8443/s.webp"), frozenset({"cdn.example.et"})
+        )
 
 
 def test_image_hosts_setting_parses() -> None:
@@ -222,6 +239,8 @@ def test_the_postman_collection_matches_the_contract_and_holds_no_secret() -> No
     root = Path(__file__).resolve().parents[2]
     raw = (root / "docs" / "postman" / "drop-staging-admin.postman_collection.json").read_text()
     assert "eyJ" not in raw and "BEGIN" not in raw  # no token, no key
+    variables = {v["key"]: v for v in json.loads(raw)["variable"]}
+    assert variables["adminToken"]["value"] == "" and variables["adminToken"]["type"] == "secret"
     items = {i["name"]: i["request"] for i in json.loads(raw)["item"]}
     product = json.loads(items["1. Add a product"]["body"]["raw"])
     product["images"] = [IMG]  # the example's placeholder host

@@ -75,7 +75,8 @@ class CatalogueProduct:
 
 
 def check_image_hosts(spec: ProductSpec, allowed: frozenset[str] | None) -> None:
-    """422 `VALIDATION` (`product.image_host`) for each image URL whose host isn't listed; None allows any."""
+    """422 `VALIDATION` (`product.image_host`) for each image URL whose host isn't listed; None allows any.
+    The URL's whole authority must equal an entry (security MINOR 2): a URL with a port matches no entry."""
     if allowed is None:
         return
     fields: list[tuple[list[str | int], str]] = [
@@ -87,7 +88,7 @@ def check_image_hosts(spec: ProductSpec, allowed: frozenset[str] | None) -> None
     errors = [
         {"loc": loc, "msg": "this image host isn't allowed here", "type": "product.image_host"}
         for loc, url in fields
-        if (urlsplit(url).hostname or "") not in allowed
+        if urlsplit(url).netloc.lower() not in allowed  # exact: a port or userinfo never matches
     ]
     if errors:
         raise ProblemError(

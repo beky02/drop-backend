@@ -229,7 +229,7 @@ Replace the hosts with your services' URLs.
       `<srv-…>@ssh.frankfurt.render.com`. Then:
 
   ```bash
-  ssh -N -L 8002:127.0.0.1:8002 <srv-…>@ssh.frankfurt.render.com
+  ssh -N -L 127.0.0.1:8002:127.0.0.1:8002 <srv-…>@ssh.frankfurt.render.com
   ```
 
   In another terminal:
@@ -306,14 +306,18 @@ the worker's loopback (`127.0.0.1:8002`). The public API answers `404` to every 
 
 1. **Open the tunnel** (one terminal, left open). The address is on the worker's page, **Connect → SSH**:
    ```bash
-   ssh -N -L 8002:127.0.0.1:8002 <srv-…>@ssh.frankfurt.render.com
+   ssh -N -L 127.0.0.1:8002:127.0.0.1:8002 <srv-…>@ssh.frankfurt.render.com
    ```
-2. **Sign a token on the laptop** (at most 1 hour; the key never leaves `~/.drop-staging/keys/laptop-only`):
+2. **Sign a token on the laptop** (15 minutes here; at most 1 hour; the key never leaves
+   `~/.drop-staging/keys/laptop-only`):
    ```bash
-   make -s staging-admin-token ROLE=OPS
+   make -s staging-admin-token ROLE=OPS TTL=900
    ```
-   Copy it into Postman's collection variable `adminToken` (Current value only, so it isn't synced or exported).
-   Make a new one when calls answer `401`.
+   Keep it in Postman's **Vault** (local and encrypted, never synced) and set the collection's `adminToken` to
+   `{{vault:drop-staging-admin-token}}`; or paste it into `adminToken`'s current value only (a secret-typed
+   variable). Never put it in a shared workspace or an exported file. Signed in to a Postman cloud workspace?
+   Clear the history and the console after a session: they keep what was sent. Make a new token when calls
+   answer `401`.
 3. **Import the collection** `docs/postman/drop-staging-admin.postman_collection.json` (File → Import). It holds no
    token or key. Its variables: `baseUrl` (`http://localhost:8002`), `adminToken`, `productId`, `dropId`. Every
    request sends `Authorization: Bearer {{adminToken}}`; every write sends `Idempotency-Key: {{$guid}}`, a fresh
@@ -339,7 +343,9 @@ the worker's loopback (`127.0.0.1:8002`). The public API answers `404` to every 
 
 `403` means the token's role can't do that (ADMIN or OPS create; FINANCE and COMPLIANCE only list). `503` with
 `Retry-After`: the same key's first request is still running; send it again with the same key.
-`PRODUCT_IMAGE_HOSTS` is empty on staging (any https host); production requires the CDN's hosts.
+`PRODUCT_IMAGE_HOSTS` is empty on staging (any https host); production requires the CDN's hosts, DROP-owned
+only (never a host shared between a provider's customers). The tunnel binds the laptop's loopback only
+(`127.0.0.1:8002:…`), whatever `GatewayPorts` says.
 
 ## Every later deploy
 
