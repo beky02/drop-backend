@@ -3,6 +3,8 @@
 **Status:** proposed 3 Dec 2026 by /pm, from drop-frontend's ask after F63 ("stay signed in": one `POST /auth/refresh`
 per launch). The owner's answer reached /pm through drop-frontend's PM ("Yes, allow it", 3 Dec 2026). It loosens
 a protection (reuse detection), so the task starts only after the owner confirms it directly in /pm's session.
+The owner confirmed it directly in /pm's session (3 Dec 2026: "Start both", answering "Shall I start both B16g
+(the 30-second refresh retry) and B12d part A, or only B12d?"). Started alongside B12d part A (no shared file).
 **Depends on:** none (B16, the phone login and its sessions; the rotation in `app/modules/auth/service.py`).
 **Blocks:** drop-frontend's F63 follow-up (retry once on a lost answer instead of signing out).
 **Read first:** CLAUDE.md (rules 2, 3, 5, 11), TDD §2.1 and §8.2 (rotation with reuse detection),
