@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -35,6 +35,7 @@ from tests._db import (
     insert_user,
     seed_paid_order,
 )
+from tests._drops import cancelled_drop, insert_bid_row
 
 pytestmark = pytest.mark.slow
 
@@ -50,6 +51,20 @@ S = Santim
 async def _user(engine: AsyncEngine) -> uuid.UUID:
     async with tx(engine) as conn:
         return uuid.UUID(await insert_user(conn))
+
+
+async def _spend_of_a_cancelled_drop(
+    conn: AsyncConnection, user: uuid.UUID, debit_type: LedgerType, amount: int, key: str, at: datetime
+) -> LedgerEntry:
+    """B25d (0024): a spend refund is booked only for a cancelled drop, naming the drop (an entry fee) or the
+    bid (a bid fee) its debit paid for: the debit is a cancelled drop's (with its bid row, for a bid)."""
+    drop = await cancelled_drop(conn)
+    if debit_type == LedgerType.ENTRY_FEE_DEBIT:
+        return (await spend(conn, user, S(amount), debit_type, RefType.REGISTRATION, drop, key, at)).entry
+    bid = uuid7()
+    entry = (await spend(conn, user, S(amount), debit_type, RefType.BID, bid, key, at)).entry
+    await insert_bid_row(conn, drop, user, entry.id, bid_id=bid, fee_santim=amount)
+    return entry
 
 
 async def _counts(conn: AsyncConnection, user_id: uuid.UUID) -> tuple[int, int | None, int | None]:
@@ -167,14 +182,11 @@ async def test_refunds_may_exceed_cap_up_to_hard_ceiling(app_engine: AsyncEngine
     refund_ref = uuid7()
     async with tx(app_engine) as conn:
         now = await db_now(conn)
-        paid = (
-            await spend(conn, u, S(16_800), debit_type, REF_FOR_TYPE[debit_type], uuid7(), "pay", now)
-        ).entry
+        paid = await _spend_of_a_cancelled_drop(conn, u, debit_type, 16_800, "pay", now)
         order = await insert_paid_topup_order(conn, u, 16_800)
         await credit(conn, u, S(16_800), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, order, "top")
-        e = await credit(
-            conn, u, S(16_800), type_, REF_FOR_TYPE[type_], refund_ref, "refund", reverses=paid.id
-        )
+        ref = refund_ref if type_ == LedgerType.DISPUTE_REFUND else paid.ref_id  # B25d: its debit's
+        e = await credit(conn, u, S(16_800), type_, REF_FOR_TYPE[type_], ref, "refund", reverses=paid.id)
     assert e.balance_after_santim == 116_800 and e.reverses_entry_id == paid.id
 
 
@@ -200,20 +212,20 @@ async def test_refund_stops_at_hard_ceiling(app_engine: AsyncEngine) -> None:
         for day in range(4):  # inside each day's limit
             at = now - timedelta(days=day)
             spent.append(
-                await spend(conn, u, S(25_000), LedgerType.BID_DEBIT, RefType.BID, uuid7(), f"b{day}", at)
+                await _spend_of_a_cancelled_drop(conn, u, LedgerType.BID_DEBIT, 25_000, f"b{day}", at)
             )
         o1 = await insert_paid_topup_order(conn, u, 100_000)
         await credit(conn, u, S(100_000), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, o1, "t1")
-        last = await spend(
-            conn, u, S(1), LedgerType.BID_DEBIT, RefType.BID, uuid7(), "b4", now - timedelta(days=4)
+        last = await _spend_of_a_cancelled_drop(
+            conn, u, LedgerType.BID_DEBIT, 1, "b4", now - timedelta(days=4)
         )
         o2 = await insert_paid_topup_order(conn, u, 1)
         await credit(conn, u, S(1), LedgerType.TOPUP_CREDIT, RefType.TOPUP_ORDER, o2, "t2")
-        entries = [await refund(conn, each.entry) for each in spent]
+        entries = [await refund(conn, each) for each in spent]
     assert entries[-1].balance_after_santim == 200_000
     with pytest.raises(ProblemError, match="BALANCE_CAP"):
         async with tx(app_engine) as conn:
-            await refund(conn, last.entry)
+            await refund(conn, last)
 
 
 async def test_reversal_rules(app_engine: AsyncEngine) -> None:
@@ -222,7 +234,7 @@ async def test_reversal_rules(app_engine: AsyncEngine) -> None:
     await _topup(app_engine, other, 5000)
     async with tx(app_engine) as conn:
         now = await db_now(conn)
-        bid = (await spend(conn, u, S(300), LedgerType.BID_DEBIT, RefType.BID, uuid7(), "bid", now)).entry
+        bid = await _spend_of_a_cancelled_drop(conn, u, LedgerType.BID_DEBIT, 300, "bid", now)
         theirs = (
             await spend(conn, other, S(300), LedgerType.BID_DEBIT, RefType.BID, uuid7(), "bid", now)
         ).entry
@@ -238,9 +250,16 @@ async def test_reversal_rules(app_engine: AsyncEngine) -> None:
         async with tx(app_engine) as conn:
             with pytest.raises(ValueError, match=msg):
                 await credit(conn, u, S(amount), type_, ref, uuid7(), "r", reverses=reverses)
-    async with tx(app_engine) as conn:
+    async with tx(app_engine) as conn:  # B25d: naming its debit's bid, of a cancelled drop (0024)
         await credit(
-            conn, u, S(300), LedgerType.DROP_CANCEL_REFUND, RefType.BID, uuid7(), "refund:1", reverses=bid.id
+            conn,
+            u,
+            S(300),
+            LedgerType.DROP_CANCEL_REFUND,
+            RefType.BID,
+            bid.ref_id,
+            "refund:1",
+            reverses=bid.id,
         )
     with pytest.raises(DBAPIError, match="reverses_entry_id"):  # a second refund of the same debit
         async with tx(app_engine) as conn:
@@ -250,7 +269,7 @@ async def test_reversal_rules(app_engine: AsyncEngine) -> None:
                 S(300),
                 LedgerType.DROP_CANCEL_REFUND,
                 RefType.BID,
-                uuid7(),
+                bid.ref_id,
                 "refund:2",
                 reverses=bid.id,
             )

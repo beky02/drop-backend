@@ -16,7 +16,7 @@ from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.schedule import PHASE_KINDS
 from app.shared.db import tx
 from tests._api import ApiRig
-from tests._drops import IMAGE, insert_drop, insert_product, move_status
+from tests._drops import IMAGE, insert_drop, insert_product, legacy_gate_postpone, move_status
 
 pytestmark = pytest.mark.slow
 
@@ -25,9 +25,12 @@ async def _set_status(
     api: ApiRig, drop_id: uuid.UUID | str, status: str, leader: uuid.UUID | None = None
 ) -> None:
     """Move a drop where the engine would, through real transitions (B07 status guard): anything past
-    SCHEDULED gets a start and a deadline on the way through LIVE."""
+    SCHEDULED gets a start and a deadline on the way through LIVE. POSTPONED: an old gate postpone (B25d: no
+    transition makes one since 0024)."""
+    if status == "POSTPONED":
+        await legacy_gate_postpone(api.engine, uuid.UUID(str(drop_id)), events=False)
     async with tx(api.engine) as conn:
-        if status != "SCHEDULED":
+        if status not in ("SCHEDULED", "POSTPONED"):
             await move_status(conn, uuid.UUID(str(drop_id)), status)
         await conn.execute(
             text("UPDATE drops SET leader_user_id = :leader WHERE id = :id"),

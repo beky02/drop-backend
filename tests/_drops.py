@@ -9,15 +9,17 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.core.fees import DEFAULT_LADDER_SANTIM
 from app.core.lifecycle import ALLOWED_TRANSITIONS
-from app.shared.db import db_now_ms
+from app.shared.db import create_engine, db_now_ms
 from app.shared.ids import uuid7
 
 DEFAULT_PHASES: tuple[tuple[int, int], ...] = ((0, 300), (1200, 180), (2100, 60), (2700, 30))
@@ -153,68 +155,149 @@ async def move_status(conn: AsyncConnection, drop_id: uuid.UUID, target: str) ->
         )
 
 
-async def legacy_gate_postpone(conn: AsyncConnection, drop_id: uuid.UUID, *, events: bool = True) -> int:
+# B25d (0024, plan D4): the guards an old row passes only with them off: the old gate's SCHEDULED → POSTPONED
+# (`guard_drop_status` refuses it since 0024) and a spend refund for a drop that is not CANCELLED
+STATUS_GUARD: Final = ("drops", "drops_status_guard")
+REFUND_GUARD: Final = ("ledger_entries", "ledger_entries_refund_needs_cancel")
+
+
+@asynccontextmanager
+async def as_migrator_without(
+    engine: AsyncEngine, *guards: tuple[str, str]
+) -> AsyncIterator[AsyncConnection]:
+    """A transaction as the migrator (the tables' owner) on `engine`'s database, with these `(table, trigger)`
+    guards off for it alone and every other guard on (B25d plan D4, as `test_invariants._tamper`): for rows
+    the code may no longer write (old data, forged rows for the invariants). `ALTER TABLE … DISABLE TRIGGER`
+    is transactional and the trigger is enabled again before the commit, so no other session sees it off (it
+    holds the table in SHARE ROW EXCLUSIVE mode meanwhile). `engine` may be any role's: only its database is
+    used."""
+    from tests._db import role_url  # here: tests/_db pulls in alembic and pytest fixtures
+
+    url = role_url(
+        engine.url.render_as_string(hide_password=False), "drop_migrator", engine.url.database or "drop"
+    )
+    migrator = create_engine(url, pool_size=1, max_overflow=0)
+    try:
+        async with migrator.begin() as conn:
+            for table, trigger in guards:
+                await conn.execute(text(f"ALTER TABLE {table} DISABLE TRIGGER {trigger}"))
+            yield conn
+            for table, trigger in guards:
+                await conn.execute(text(f"ALTER TABLE {table} ENABLE TRIGGER {trigger}"))
+    finally:
+        await migrator.dispose()
+
+
+async def legacy_gate_postpone(engine: AsyncEngine, drop_id: uuid.UUID, *, events: bool = True) -> int:
     """B25a (plan D7): what the old T−30 funding gate wrote when it postponed a drop, for tests of the readers
-    of such old rows (staging has them; the gate is gone, O6). In the caller's transaction, under the drop's
-    lock: POSTPONED with `funding_checked_at`, every paid entry refunded (`ENTRY_FEE_REFUND` naming its
-    debit, the limit room given back), the registrations REFUNDED, outbox `postponed` (no start) and
-    `drop.postponed`, audit `drop.postponed` (ENGINE). A frozen copy of the removed `lifecycle._gate`;
-    returns the santim refunded. `events=False` leaves the two outbox events out: the gate's `postponed` has
-    no `startAt`, which the WS schema requires since 0.13.34, so a test whose sockets validate every frame
-    makes the old row without it (an old event was relayed long ago)."""
+    of such old rows (staging has them; the gate is gone, O6). In its own transaction, under the drop's lock:
+    POSTPONED with `funding_checked_at`, every paid entry refunded (`ENTRY_FEE_REFUND` naming its debit, the
+    limit room given back), the registrations REFUNDED, outbox `postponed` (no start) and `drop.postponed`,
+    audit `drop.postponed` (ENGINE). A frozen copy of the removed `lifecycle._gate`; returns the santim
+    refunded. `events=False` leaves the two outbox events out: the gate's `postponed` has no `startAt`, which
+    the WS schema requires since 0.13.34, so a test whose sockets validate every frame makes the old row
+    without it (an old event was relayed long ago).
+
+    B25d (0024): the database refuses both the move to POSTPONED and those refunds now, so the old row is
+    written as the migrator with those two guards off for this transaction (`as_migrator_without`); every
+    other guard (the mirrored reversal, the wallet, the registration guard) still checks it. `engine` is any
+    engine on the test database."""
     from app.modules.audit.interface import write as audit_write
     from app.modules.registrations.interface import lock_for_refund, mark_refunded
     from app.modules.wallet.interface import LedgerType, RefType, refund_spend
     from app.shared.outbox import DROPS_TOPIC, drop_topic, enqueue
 
-    drop = (
+    async with as_migrator_without(engine, STATUS_GUARD, REFUND_GUARD) as conn:
+        drop = (
+            await conn.execute(
+                text("SELECT status, last_seq, min_registrations FROM drops WHERE id = :d FOR UPDATE"),
+                {"d": drop_id},
+            )
+        ).one()
+        assert drop.status == "SCHEDULED", drop.status
+        now = await db_now_ms(conn)
         await conn.execute(
-            text("SELECT status, last_seq, min_registrations FROM drops WHERE id = :d FOR UPDATE"),
-            {"d": drop_id},
+            text(
+                "UPDATE drops SET status = 'POSTPONED', "
+                "funding_checked_at = coalesce(funding_checked_at, :now), version = version + 1 WHERE id = :d"
+            ),
+            {"d": drop_id, "now": now},
         )
-    ).one()
-    assert drop.status == "SCHEDULED", drop.status
-    now = await db_now_ms(conn)
+        registrations = await lock_for_refund(conn, drop_id)
+        refunds = refunded = 0
+        for reg in registrations:
+            if reg.entry_ledger_entry_id is not None:
+                await refund_spend(
+                    conn,
+                    reg.user_id,
+                    reg.entry_fee_santim,
+                    LedgerType.ENTRY_FEE_REFUND,
+                    RefType.REGISTRATION,
+                    drop_id,
+                    f"refund:{reg.entry_ledger_entry_id}",
+                    reverses=reg.entry_ledger_entry_id,
+                    charged_at=reg.registered_at,
+                )
+                refunds, refunded = refunds + 1, refunded + int(reg.entry_fee_santim)
+            await mark_refunded(conn, drop_id, reg.user_id)
+        if events:
+            payload = {"type": "postponed", "dropId": str(drop_id), "seq": drop.last_seq}
+            await enqueue(conn, drop_topic(drop_id), payload)
+            await enqueue(conn, DROPS_TOPIC, {"type": "drop.postponed", "dropId": str(drop_id)})
+        await audit_write(
+            conn,
+            actor_type="ENGINE",
+            actor_id=None,
+            action="drop.postponed",
+            entity="drop",
+            entity_id=drop_id,
+            data={
+                "registered": len(registrations),
+                "minRegistrations": int(drop.min_registrations),
+                "refunds": refunds,
+                "refundedSantim": refunded,
+            },
+        )
+    return refunded
+
+
+async def cancelled_drop(conn: AsyncConnection, *, entry_fee_santim: int = 1000) -> uuid.UUID:
+    """B25d: a CANCELLED drop (inserted so: 0005's guard sees updates only), for a test that books a spend
+    refund for some other rule (the cap, the ceiling, the flags): 0024 books one only for a cancelled drop."""
+    drop, _ = await insert_drop(
+        conn, await insert_product(conn), status="CANCELLED", entry_fee_santim=entry_fee_santim
+    )
+    return drop
+
+
+async def insert_bid_row(
+    conn: AsyncConnection,
+    drop_id: uuid.UUID,
+    user_id: uuid.UUID,
+    debit_id: uuid.UUID,
+    *,
+    bid_id: uuid.UUID,
+    fee_santim: int,
+    bid_number: int = 1,
+) -> None:
+    """B25d: the `bids` row a BALANCE `BID_DEBIT` paid for (its `ref_id` is `bid_id`), straight into the table
+    (no bid path, no hash chain: placeholder hashes), so a test can book that fee's `DROP_CANCEL_REFUND`: 0024
+    finds the refund's drop through this row. `seq` is the bid number."""
     await conn.execute(
         text(
-            "UPDATE drops SET status = 'POSTPONED', funding_checked_at = coalesce(funding_checked_at, :now), "
-            "version = version + 1 WHERE id = :d"
+            "INSERT INTO bids (id, drop_id, seq, user_id, handle, bid_number, fee_santim, paid_with, "
+            "ledger_entry_id, accepted_at, deadline_after, prev_hash, hash) VALUES (:b, :d, :seq, :u, "
+            "'Test_1', :n, :fee, 'BALANCE', :l, date_trunc('milliseconds', clock_timestamp()), "
+            "date_trunc('milliseconds', clock_timestamp()) + interval '5 minutes', :h, :h)"
         ),
-        {"d": drop_id, "now": now},
-    )
-    registrations = await lock_for_refund(conn, drop_id)
-    refunds = refunded = 0
-    for reg in registrations:
-        if reg.entry_ledger_entry_id is not None:
-            await refund_spend(
-                conn,
-                reg.user_id,
-                reg.entry_fee_santim,
-                LedgerType.ENTRY_FEE_REFUND,
-                RefType.REGISTRATION,
-                drop_id,
-                f"refund:{reg.entry_ledger_entry_id}",
-                reverses=reg.entry_ledger_entry_id,
-                charged_at=reg.registered_at,
-            )
-            refunds, refunded = refunds + 1, refunded + int(reg.entry_fee_santim)
-        await mark_refunded(conn, drop_id, reg.user_id)
-    if events:
-        payload = {"type": "postponed", "dropId": str(drop_id), "seq": drop.last_seq}
-        await enqueue(conn, drop_topic(drop_id), payload)
-        await enqueue(conn, DROPS_TOPIC, {"type": "drop.postponed", "dropId": str(drop_id)})
-    await audit_write(
-        conn,
-        actor_type="ENGINE",
-        actor_id=None,
-        action="drop.postponed",
-        entity="drop",
-        entity_id=drop_id,
-        data={
-            "registered": len(registrations),
-            "minRegistrations": int(drop.min_registrations),
-            "refunds": refunds,
-            "refundedSantim": refunded,
+        {
+            "b": bid_id,
+            "d": drop_id,
+            "seq": bid_number,
+            "n": bid_number,
+            "u": user_id,
+            "fee": fee_santim,
+            "l": debit_id,
+            "h": b"\x00" * 32,
         },
     )
-    return refunded

@@ -2,14 +2,15 @@
 `FOR UPDATE` and the DB clock (`now`, read once after the lock), then ask these functions. Times are integer
 epoch milliseconds, like `core.clock`.
 
-- **Transitions** (`ALLOWED_TRANSITIONS`, mirrored by migration 0005's `drops_status_guard`): TDD §3.2
-  minus POSTPONED → SCHEDULED (B05 plan D14): POSTPONED is final. An admin's postpone (B25) is no transition:
-  the drop stays SCHEDULED with a later `start_at` (ADR-020 §5). A final status never goes back to LIVE (the
-  bid path caches final statuses: B06 plan D9).
+- **Transitions** (`ALLOWED_TRANSITIONS`, mirrored by `drops_status_guard`: migration 0005, replaced by 0024):
+  TDD §3.2 minus POSTPONED → SCHEDULED (B05 plan D14): POSTPONED is final. An admin's postpone (B25) is no
+  transition: the drop stays SCHEDULED with a later `start_at` (ADR-020 §5). A final status never goes back to
+  LIVE (the bid path caches final statuses: B06 plan D9).
 - **No funding gate** (B25a; O6, the owner, 1 Dec 2026; ADR-020 §4): a SCHEDULED drop starts at `start_at`
-  whatever its registrations, and no entry fee is refunded unless the drop is cancelled. Nothing produces
-  POSTPONED any more: it stays a status, and SCHEDULED → POSTPONED a transition, as the mirror of 0005's guard
-  and for the drops the old T−30 gate stopped (every reader keeps them).
+  whatever its registrations, and no entry fee is refunded unless the drop is cancelled (B25d: the database
+  refuses any other spend refund, 0024). Nothing produces POSTPONED any more: it stays a status for the drops
+  the old T−30 gate stopped (every reader keeps them), and since 0024 (B25d plan D3) SCHEDULED → POSTPONED is
+  no transition.
 - **Close** (TDD §5.3): only a LIVE drop at or past its deadline closes; a deadline a bid moved is "not due".
 - **Admin commands** (plan D10): pause needs LIVE before the deadline; resume needs PAUSED; cancel needs
   SCHEDULED, PAUSED, or LIVE before the deadline. Once the deadline has passed the drop is ending and its
@@ -46,7 +47,7 @@ STATUSES: Final = (
 FINAL_STATUSES: Final = frozenset({"CLOSED", "AWARDED", "NO_WINNER", "FULFILLED", "FORFEITED", "CANCELLED"})
 ALLOWED_TRANSITIONS: Final[Mapping[str, frozenset[str]]] = {
     "DRAFT": frozenset({"SCHEDULED"}),
-    "SCHEDULED": frozenset({"LIVE", "POSTPONED", "CANCELLED"}),
+    "SCHEDULED": frozenset({"LIVE", "CANCELLED"}),  # B25d (0024): no SCHEDULED → POSTPONED
     "LIVE": frozenset({"PAUSED", "CLOSED", "AWARDED", "NO_WINNER", "CANCELLED"}),
     "PAUSED": frozenset({"LIVE", "CANCELLED"}),
     "CLOSED": frozenset({"AWARDED", "NO_WINNER"}),

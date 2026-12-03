@@ -37,7 +37,7 @@ def test_constants_follow_the_docs() -> None:
 # ------------------------------------------------------------------ transitions (mirrors migration 0005)
 EXPECTED = {
     "DRAFT": {"SCHEDULED"},
-    "SCHEDULED": {"LIVE", "POSTPONED", "CANCELLED"},
+    "SCHEDULED": {"LIVE", "CANCELLED"},  # B25d (0024, plan D3): no SCHEDULED → POSTPONED
     "LIVE": {"PAUSED", "CLOSED", "AWARDED", "NO_WINNER", "CANCELLED"},
     "PAUSED": {"LIVE", "CANCELLED"},
     "CLOSED": {"AWARDED", "NO_WINNER"},
@@ -77,11 +77,12 @@ def test_unknown_status_rejected() -> None:
 # ------------------------------------------------------------------ no funding gate (B25a), start
 def test_no_funding_gate() -> None:
     """B25a (O6, the owner, 1 Dec 2026): the T−30 funding gate is gone, its rules with it. POSTPONED stays a
-    status and SCHEDULED → POSTPONED a transition only as the mirror of 0005's guard (old drops)."""
+    status for old drops; since B25d (0024) nothing becomes POSTPONED, the guard's mirror included."""
     import app.core.lifecycle as lifecycle
 
     for name in ("FUNDING_GATE_LEAD_MS", "gate_due", "gate_outcome", "GateOutcome"):
         assert not hasattr(lifecycle, name), name
+    assert not any(can_transition(status, "POSTPONED") for status in EXPECTED)
 
 
 def test_start_due_at_start_at() -> None:

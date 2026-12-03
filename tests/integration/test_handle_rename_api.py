@@ -24,7 +24,7 @@ from app.shared.db import db_now_ms, tx
 from tests._api import ApiRig
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid, register
 from tests._db import DbUrls
-from tests._drops import insert_drop, insert_product, move_status
+from tests._drops import insert_drop, insert_product, legacy_gate_postpone, move_status
 from tests._keys import KeySet
 from tests._public_log import log_rig
 from tests._signup import account_with_handle, signup, signup_body, signup_token
@@ -77,12 +77,16 @@ async def _age_rename(engine: AsyncEngine, user_id: uuid.UUID, by: timedelta) ->
 async def _drop_in(
     engine: AsyncEngine, user_id: uuid.UUID, status: str, start_in: timedelta = timedelta(hours=2)
 ) -> uuid.UUID:
-    """A free drop the user joined while it was SCHEDULED, then walked to `status`."""
+    """A free drop the user joined while it was SCHEDULED, then walked to `status` (POSTPONED: an old gate
+    postpone, B25d: no transition makes one since 0024)."""
     async with tx(engine) as conn:
         product = await insert_product(conn)
         drop, _ = await insert_drop(conn, product, entry_fee_santim=0, start_in=start_in)
         await register(conn, drop, user_id, 0, await db_now_ms(conn))
-        await move_status(conn, drop, status)
+        if status != "POSTPONED":
+            await move_status(conn, drop, status)
+    if status == "POSTPONED":
+        await legacy_gate_postpone(engine, drop, events=False)
     return drop
 
 

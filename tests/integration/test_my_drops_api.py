@@ -116,8 +116,7 @@ async def _postponed(rig: ApiRig, *who: Bidder, fee: int = FEE) -> uuid.UUID:
     """An old drop the funding gate postponed (too few players 10 minutes before the start: POSTPONED, entries
     refunded). The gate is gone (B25a); `legacy_gate_postpone` writes what it wrote."""
     drop = await _scheduled(rig, *who, start_in=timedelta(minutes=10), fee=fee, min_registrations=5)
-    async with tx(rig.engine) as conn:
-        await legacy_gate_postpone(conn, drop)
+    await legacy_gate_postpone(rig.engine, drop)
     return drop
 
 

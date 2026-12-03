@@ -21,6 +21,7 @@ from app.modules.limits.interface import give_back_counters
 from app.modules.wallet.interface import LedgerType, RefType, credit, get_balance, refund_spend, spend
 from app.shared.db import db_now_ms, tx
 from tests._db import DbUrls, insert_user
+from tests._drops import cancelled_drop
 
 pytestmark = pytest.mark.slow
 
@@ -45,7 +46,7 @@ async def test_replayed_refund_books_nothing_and_gives_no_room_back_twice(app_en
         user = uuid.UUID(await insert_user(conn))
         await credit(conn, user, Santim(5_000), LedgerType.TEST_CREDIT, RefType.TEST, uuid.uuid4(), "fund")
         now = await db_now_ms(conn)
-        drop = uuid.uuid4()
+        drop = await cancelled_drop(conn)  # B25d (0024): a refund is booked only for a cancelled drop
         charged = await spend(
             conn,
             user,

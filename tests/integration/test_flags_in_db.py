@@ -24,6 +24,7 @@ from tests._db import (
     mark_order_paid,
     set_test_flags,
 )
+from tests._drops import cancelled_drop, insert_bid_row
 
 pytestmark = pytest.mark.slow
 
@@ -126,15 +127,18 @@ async def test_db_flag_off_maps_to_409_problem(app_engine: AsyncEngine) -> None:
 
 # ---------------------------------------------------------------- never gated
 async def _paid_history(engine: AsyncEngine, urls: DbUrls) -> tuple[uuid.UUID, dict[str, LedgerEntry]]:
-    """With the flags ON: a balance, an entry fee and a bid; then every flag OFF again."""
+    """With the flags ON: a balance, an entry fee and a bid, of a drop then cancelled (B25d: 0024 books a
+    refund only for a cancelled drop); then every flag OFF again."""
     await set_test_flags(urls, PAID_BIDDING_ENABLED=True, TOPUP_ENABLED=True)
     user_id = await _user(engine, balance=5000)
     async with tx(engine) as conn:
         now = await db_now(conn)
+        drop, bid_id = await cancelled_drop(conn), uuid7()
         entry = await spend(
-            conn, user_id, S(1000), LedgerType.ENTRY_FEE_DEBIT, RefType.REGISTRATION, uuid7(), "entry:d1", now
+            conn, user_id, S(1000), LedgerType.ENTRY_FEE_DEBIT, RefType.REGISTRATION, drop, "entry:d1", now
         )
-        bid = await spend(conn, user_id, S(200), LedgerType.BID_DEBIT, RefType.BID, uuid7(), "bid:b1", now)
+        bid = await spend(conn, user_id, S(200), LedgerType.BID_DEBIT, RefType.BID, bid_id, "bid:b1", now)
+        await insert_bid_row(conn, drop, user_id, bid.entry.id, bid_id=bid_id, fee_santim=200)
     await set_test_flags(urls, PAID_BIDDING_ENABLED=False, TOPUP_ENABLED=False)
     return user_id, {"entry": entry.entry, "bid": bid.entry}
 

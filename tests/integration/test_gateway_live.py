@@ -312,8 +312,7 @@ async def test_snapshot_by_status(stack: Stack, status: str) -> None:
     elif status == "POSTPONED":  # B25a: an old row the funding gate left (D6); nothing produces it now
         drop = await _scheduled(stack, start_in=timedelta(hours=2), min_registrations=2, fee=1000)
         await stack.bidders(drop, 1, entry_fee_santim=1000)
-        async with stack.db.begin() as conn:
-            assert await legacy_gate_postpone(conn, drop, events=False) == 1000
+        assert await legacy_gate_postpone(stack.db, drop, events=False) == 1000
     elif status in ("AWARDED", "NO_WINNER"):
         drop = await live_drop(stack.db, phases=((0, 2),), deadline_in=timedelta(seconds=2))
         if status == "AWARDED":

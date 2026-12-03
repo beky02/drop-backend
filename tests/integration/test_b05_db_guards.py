@@ -160,7 +160,9 @@ async def test_counters_only_grow_and_refunded_is_final(
     to_refunded = "UPDATE registrations SET status = 'REFUNDED' WHERE drop_id = :d AND user_id = :u"
     err = await _refused(app_engine, to_refunded, key)  # paid, but the entry fee wasn't refunded yet
     assert "only after its entry fee refund" in str(err)
-    async with tx(app_engine) as conn:  # what B07's postpone/cancel does: refund first, then mark
+    async with tx(app_engine) as conn:  # what B07's cancel does: refund first, then mark
+        # B25d (0024): a refund is booked only for a cancelled drop
+        await conn.execute(text("UPDATE drops SET status = 'CANCELLED' WHERE id = :d"), {"d": key["d"]})
         entry = paid_setup["alice_entry"]
         assert isinstance(entry, uuid.UUID)
         await credit(conn, uuid.UUID(str(paid_setup["alice"])), Santim(1000), LedgerType.ENTRY_FEE_REFUND,

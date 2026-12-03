@@ -138,8 +138,7 @@ async def postponed_drop(rig: ApiRig, *, entry_fee_santim: int = 1000) -> tuple[
     (who,) = await make_bidders(
         rig.engine, rig.jwt_keys, rig.settings, drop, 1, entry_fee_santim=entry_fee_santim
     )
-    async with tx(rig.engine) as conn:
-        assert await legacy_gate_postpone(conn, drop) == entry_fee_santim
+    assert await legacy_gate_postpone(rig.engine, drop) == entry_fee_santim
     return drop, who
 
 
