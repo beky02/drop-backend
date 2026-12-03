@@ -2331,3 +2331,12 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   refuses an old DRAFT of 6–8. If none was published, a later patch may narrow `kind` to non-null, with
   drop-frontend told — B26c plan D4, report §6 item 2 — the query: the owner, any staging session after the
   redeploy, before launch; the patch: with the next contract change to `Phase`
+- [ ] Evict a drop's shared copies when it changes (drop-frontend's ask, 3 Dec 2026; their formal request follows
+  with F64): on publish, postpone, cancel, pause, resume, start and close, drop `/drops/{id}`, `/drops/by-code/{code}`
+  and the list keys from B31's `SharedReadCache`. The cache lives in each API process, while admin commands run on
+  the admin surface (the worker on Render) and start and close in the engine, so eviction has to cross processes:
+  the API subscribes to the outbox relay's `drop:<id>` events in Redis (or a `drops:changed` channel), and indexes
+  its entries by drop id (by-code included). S–M, `api.py` and `shared_reads.py` (a perf path). Until then the
+  contract's ≤ N s holds; the bigger staleness is the client's own 10-minute cache of a drop's "static" part,
+  which must not hold `startAt`, `postponedFromStartAt` or `status` past the socket's `postponed` and lifecycle
+  events — B31 follow-up, drop-frontend's F64 smoke — when their request arrives
