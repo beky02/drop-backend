@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterable
+from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -76,8 +76,16 @@ class Answer:
         return json.loads(self.body)
 
 
-def _cache(route: Route, clock: Clock, max_bytes: int = 1 << 20) -> SharedReadCache:
-    return SharedReadCache(route, max_bytes=max_bytes, route_path=lambda scope: str(scope["path"]), now=clock)
+async def _no_timeout(waiting: Awaitable[Any], within_s: float) -> Any:
+    """The waiters' bound never runs out here (no real timer);
+    `test_a_waiter_reads_for_itself_after_the_bound` makes it run out at once."""
+    return await waiting
+
+
+def _cache(route: Route, clock: Clock, max_bytes: int = 1 << 20, wait: Any = _no_timeout) -> SharedReadCache:
+    return SharedReadCache(
+        route, max_bytes=max_bytes, route_path=lambda scope: str(scope["path"]), now=clock, wait=wait
+    )
 
 
 async def _get(
@@ -113,7 +121,7 @@ async def _get(
 
 
 async def _all_waiting(tasks: list[asyncio.Task[Any]], route: Route, calls: int) -> None:
-    """Yields to the loop until the route has `calls` calls and every task is parked (no clock read)."""
+    """After 100 turns of the loop (no clock read): the route has `calls` calls and no task has finished."""
     for _ in range(100):
         await asyncio.sleep(0)
     assert route.calls == calls
@@ -193,7 +201,7 @@ async def test_fresh_for_n_seconds() -> None:
     cache = _cache(route, clock)
     first = await _get(cache)
     assert first.status == 200 and first.json() == {"n": 1} and b"age" not in first.headers
-    clock.t += 9.999  # /winners: N = 10
+    clock.t = 1_009.999  # /winners: N = 10
     assert (await _get(cache)).json() == {"n": 1}
     clock.t = 1_010.0
     assert (await _get(cache)).json() == {"n": 2}  # stale at N: read again, and kept from now
@@ -207,11 +215,11 @@ async def test_n_follows_the_route() -> None:
     result = "/v1/drops/0190d5c2-0000-7000-8000-000000000001/result"
     await _get(cache, "/v1/drops", query=b"status=live")
     await _get(cache, result)
-    clock.t += 5
+    clock.t = 1_005.0
     assert (await _get(cache, "/v1/drops", query=b"status=live")).json() == {"n": 3}  # N = 5
-    clock.t += 24.9
+    clock.t = 1_029.9
     assert (await _get(cache, result)).json() == {"n": 2}  # N = 30
-    clock.t += 0.1
+    clock.t = 1_030.0
     assert (await _get(cache, result)).json() == {"n": 4}
 
 
@@ -219,9 +227,9 @@ async def test_age_on_a_replay() -> None:
     route, clock = Route(), Clock()
     cache = _cache(route, clock)
     await _get(cache)
-    clock.t += 3.7
+    clock.t = 1_003.7
     replay = await _get(cache)
-    assert replay.headers[b"age"] == b"3"
+    assert replay.headers[b"age"] == b"4"  # rounded up: a cache after this one can't keep it past N
     assert replay.headers[b"content-type"] == b"application/json"
     assert replay.headers[b"content-length"] == str(len(replay.body)).encode()
 
@@ -401,9 +409,10 @@ async def test_waiters_run_after_the_leader_raises() -> None:
     results = await asyncio.gather(*tasks, return_exceptions=True)
     assert isinstance(results[0], RuntimeError)
     rest = [r for r in results[1:] if isinstance(r, Answer)]
-    assert len(rest) == 3 and route.calls == 4  # each waiter read for itself
-    assert (await _get(cache)).json()["n"] in {2, 3, 4}  # and one of them was kept
-    assert route.calls == 4
+    # released, the first waiter reads and keeps its answer; the others find it fresh
+    assert [a.json() for a in rest] == [{"n": 2}] * 3 and route.calls == 2
+    assert (await _get(cache)).json() == {"n": 2} and route.calls == 2
+    assert cache.in_flight == 0
 
 
 async def test_waiters_run_after_the_leader_is_cancelled() -> None:
@@ -417,7 +426,8 @@ async def test_waiters_run_after_the_leader_is_cancelled() -> None:
     leader.cancel()
     answers = await asyncio.gather(*waiters)
     assert leader.cancelled()
-    assert all(a.status == 200 for a in answers) and route.calls == 4
+    assert [a.json() for a in answers] == [{"n": 2}] * 3 and route.calls == 2
+    assert cache.in_flight == 0
 
 
 async def test_a_waiters_cancel_leaves_the_leader() -> None:
@@ -432,4 +442,200 @@ async def test_a_waiters_cancel_leaves_the_leader() -> None:
     first, third = await tasks[0], await tasks[2]
     assert tasks[1].cancelled()
     assert first.json() == third.json() == {"n": 1} and route.calls == 1
-    assert len(cache) == 1
+    assert len(cache) == 1 and cache.in_flight == 0
+
+
+# ------------------------------------------------------------------ review fixes (concurrency, security)
+async def test_waiters_never_wait_on_the_leaders_own_client() -> None:
+    """Security MINOR 1, concurrency MINOR 2: a storable answer is kept and the waiters released before it
+    goes on to the leader's client, so a client that doesn't read holds back only itself."""
+    route, clock = Route(), Clock()
+    cache = _cache(route, clock)
+    reading = asyncio.Event()  # the leader's client: its connection takes nothing until this is set
+
+    async def stalled(message: Message) -> None:
+        await reading.wait()
+
+    scope: Scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/v1/winners",
+        "query_string": b"",
+        "headers": [],
+    }
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    leader = asyncio.create_task(cache(scope, receive, stalled))
+    await _all_waiting([leader], route, calls=1)
+    assert len(cache) == 1  # kept while the leader's client is stalled
+    assert (await _get(cache)).json() == {"n": 1}  # served at once
+    reading.set()
+    await leader
+    assert route.calls == 1 and cache.in_flight == 0
+
+
+async def test_a_waiter_reads_for_itself_after_the_bound() -> None:
+    """Concurrency MAJOR 1: a waiter waits at most `lead_bound_s` (here the bound runs out at once)."""
+
+    async def run_out(waiting: Awaitable[Any], within_s: float) -> Any:
+        assert 0 < within_s <= 5.0
+        if isinstance(waiting, asyncio.Future):
+            waiting.cancel()  # what `asyncio.wait_for` does to the shield it was given
+        raise TimeoutError
+
+    hold = asyncio.Event()
+    route, clock = Route(hold_first=hold), Clock()
+    cache = _cache(route, clock, wait=run_out)
+    leader = asyncio.create_task(_get(cache))
+    await _all_waiting([leader], route, calls=1)
+    assert (await _get(cache)).json() == {"n": 2}  # read for itself, and kept
+    assert (await _get(cache)).json() == {"n": 2}
+    hold.set()
+    assert (await leader).json() == {"n": 1}  # the shield kept the leader's own read alive
+    assert route.calls == 2 and cache.in_flight == 0
+
+
+async def test_a_stuck_leader_is_taken_over() -> None:
+    """Concurrency MAJOR 1: a read older than `lead_bound_s` (on the test's clock) no longer holds new
+    requests: the next one leads, and its answer releases the stuck one's waiters too."""
+    hold = asyncio.Event()  # the first read hangs (a half-open connection)
+    route, clock = Route(hold_first=hold), Clock()
+    cache = _cache(route, clock)
+    stuck = asyncio.create_task(_get(cache))
+    await _all_waiting([stuck], route, calls=1)
+    parked = asyncio.create_task(_get(cache))
+    await _all_waiting([stuck, parked], route, calls=1)
+    clock.t += cache.lead_bound_s
+    assert (await _get(cache)).json() == {"n": 2}  # the takeover leader
+    assert (await parked).json() == {"n": 2}  # released by it
+    assert cache.in_flight == 0 and route.calls == 2
+    hold.set()
+    assert (await stuck).json() == {"n": 1}
+    assert (await _get(cache)).json() == {"n": 1}  # the stuck read finished last and was kept
+    assert cache.in_flight == 0
+
+
+async def test_the_lead_bound_comes_from_the_settings() -> None:
+    cache = SharedReadCache(Route(), max_bytes=1 << 20, route_path=lambda s: "", lead_bound_s=7.5)
+    assert cache.lead_bound_s == 7.5
+    assert _cache(Route(), Clock()).lead_bound_s == 5.0
+
+
+async def test_a_200_that_is_not_shared_marks_its_key() -> None:
+    """Concurrency MINOR 1: after a 200 that couldn't be kept, the key's requests go straight to the route for
+    N seconds (no one waits on another's read); then single-flight again."""
+    gate = asyncio.Event()
+    route, clock = Route(extra_headers=[(b"cache-control", b"no-store")]), Clock()
+    cache = _cache(route, clock)
+    await _get(cache)  # a body with a mask (plan D4): not kept, the key marked for 10 s
+    route.gate = gate
+    tasks = [asyncio.create_task(_get(cache)) for _ in range(3)]
+    await _all_waiting(tasks, route, calls=4)  # all three in the route at once: nobody waits
+    gate.set()
+    await asyncio.gather(*tasks)
+    clock.t += 10
+    route.extra_headers, gate = [], asyncio.Event()
+    route.gate = gate
+    tasks = [asyncio.create_task(_get(cache)) for _ in range(3)]
+    await _all_waiting(tasks, route, calls=5)  # the mark is over: one leads, two wait
+    gate.set()
+    answers = await asyncio.gather(*tasks)
+    assert [a.json() for a in answers] == [{"n": 5}] * 3 and len(cache) == 1
+
+
+async def test_an_error_does_not_mark_its_key() -> None:
+    """A 409 before the drop ends must not keep the close's burst of 200s from being read once."""
+    route, clock = Route(status=409), Clock()
+    cache = _cache(route, clock)
+    path = "/v1/drops/x/result"
+    await _get(cache, path)
+    gate = asyncio.Event()
+    route.status, route.gate = 200, gate
+    tasks = [asyncio.create_task(_get(cache, path)) for _ in range(5)]
+    await _all_waiting(tasks, route, calls=2)  # one leads, four wait
+    gate.set()
+    answers = await asyncio.gather(*tasks)
+    assert [a.json() for a in answers] == [{"n": 2}] * 5
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"winnerPhoneMask":"+251 9.. ... .42"}',
+        b'{"items":[{"winnerPhoneMask":null,"deliveryPhotoUrl":"https://p.example/1.jpg"}]}',
+        b'{"winningBid":{"phoneMask":"+251 9"}}',
+        b'{"msisdn":"251912345642"}',
+    ],
+)
+async def test_a_body_showing_personal_data_is_never_kept(body: bytes) -> None:
+    """Security MINOR 2: the tripwire, should a route forget plan D4's `no-store`."""
+    route, clock = Route(body=body), Clock()
+    cache = _cache(route, clock)
+    for _ in range(2):
+        assert (await _get(cache)).body == body
+    assert route.calls == 2 and len(cache) == 0
+
+
+async def test_null_personal_fields_are_kept() -> None:
+    body = b'{"items":[{"winnerPhoneMask":null,"deliveryPhotoUrl":null}],"nextCursor":null}'
+    route, clock = Route(body=body), Clock()
+    cache = _cache(route, clock)
+    await _get(cache)
+    await _get(cache)
+    assert route.calls == 1 and len(cache) == 1
+
+
+@pytest.mark.parametrize(
+    ("path", "query", "kept"),
+    [
+        ("/v1/drops", b"status=live", True),
+        ("/v1/drops", b"status=live&cursor=abc", True),
+        ("/v1/drops", b"status=live&x=1", False),
+        ("/v1/drops", b"status=live&status=upcoming", True),
+        ("/v1/winners", b"q=phone&cursor=abc", True),
+        ("/v1/winners", b"status=live", False),
+        ("/v1/winners", b"utm_source=x", False),
+        ("/v1/drops/x", b"", True),
+        ("/v1/drops/x", b"cursor=abc", False),
+        ("/v1/drops/x/result", b"x", False),
+    ],
+)
+async def test_only_the_routes_own_parameters_are_keys(path: str, query: bytes, kept: bool) -> None:
+    """Security NIT 3: a parameter the route doesn't read (junk, a tracker) isn't a key here."""
+    route, clock = Route(), Clock()
+    cache = _cache(route, clock)
+    await _get(cache, path, query=query)
+    await _get(cache, path, query=query)
+    assert (route.calls, len(cache)) == ((1, 1) if kept else (2, 0))
+
+
+async def test_a_send_that_raises() -> None:
+    """The leader's client goes away mid-answer: the body was whole, so it is kept and served."""
+    route, clock = Route(), Clock()
+    cache = _cache(route, clock)
+
+    def gone(message: Message) -> None:
+        if message["type"] == "http.response.body":
+            raise OSError("connection reset")
+
+    with pytest.raises(OSError, match="reset"):
+        await _get(cache, outer=gone)
+    assert cache.in_flight == 0
+    assert (await _get(cache)).json() == {"n": 1} and route.calls == 1
+
+
+@pytest.mark.parametrize("bodies", [[], [(b"{", True)]])
+async def test_a_route_that_stops_early(bodies: list[tuple[bytes, bool]]) -> None:
+    """A 200 with no body, or with a body never finished: what was sent goes on, nothing is kept."""
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        for body, more in bodies:
+            await send({"type": "http.response.body", "body": body, "more_body": more})
+
+    cache = SharedReadCache(app, max_bytes=1 << 20, route_path=lambda s: str(s["path"]), now=Clock())
+    answer = await _get(cache)
+    assert answer.status == 200 and answer.body == b"".join(b for b, _ in bodies)
+    assert len(cache) == 0 and cache.in_flight == 0

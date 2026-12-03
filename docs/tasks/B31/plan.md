@@ -155,6 +155,9 @@ finds that D4 still weakens a protection; then the task stops and asks.
 - **Memory.** User-chosen keys (`q`, `cursor`, junk query parameters) can churn the cache; the byte bound caps it,
   and churn only falls back to today's database reads.
 - **Coalescing a slow leader.** Waiters wait as long as the leader's own read (bounded by the pool timeout and,
-  on `/winners`, the statement limit); they take no pool connection while they wait.
+  on `/winners`, the statement limit); they take no pool connection while they wait. *Corrected after review
+  (concurrency-clock MAJOR 1): only the pool checkout and the connect are bounded, not the read itself (a
+  half-open connection can hang for minutes). The waiters now wait at most `lead_bound_s` (the API passes
+  `DB_POOL_TIMEOUT_S + DB_CONNECT_TIMEOUT_S + 1`), and a read older than that no longer holds new requests.*
 - **Load and chaos runs** start processes with the cache on (the default). None reads a public drop anonymously
   after a write today; a future one must turn it off (`PUBLIC_READ_CACHE_BYTES=0`) or allow N s.

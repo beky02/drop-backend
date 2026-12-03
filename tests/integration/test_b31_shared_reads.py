@@ -130,10 +130,10 @@ async def test_a_shared_drop_read_is_one_read_per_n_seconds(shared: Shared) -> N
     other = await api.consented_session(OTHER_MSISDN)
     joined = await api.client.post(f"/v1/drops/{drop}/registrations", headers=api.write_headers(other))
     assert joined.status_code == 201, joined.text
-    shared.clock.t += 4.9
+    shared.clock.t = 1_004.9
     assert (await shared.get(f"/v1/drops/{drop}")).json()["registeredCount"] == 1  # up to N old
     assert (await shared.get(f"/v1/drops/{drop}", str(other["accessToken"]))).json()["registeredCount"] == 2
-    shared.clock.t += 0.1
+    shared.clock.t = 1_005.0  # N after the first read
     fresh = await shared.get(f"/v1/drops/{drop}")
     assert fresh.json()["registeredCount"] == 2
     _shared(fresh, 5, replay=False)
@@ -171,17 +171,21 @@ async def test_a_mask_is_never_shared(shared: Shared) -> None:
         _private(page)
         assert MASK.match(page.json()["items"][0]["winnerPhoneMask"])
     await _opt(shared.api, won.winner.user_id, False)
-    hidden = await shared.get(result)  # at once
-    _shared(hidden, 30, replay=False)
-    assert hidden.json()["winnerPhoneMask"] is None
-    page = await shared.get("/v1/winners")
-    _shared(page, 10, replay=False)
-    assert page.json()["items"][0]["winnerPhoneMask"] is None
-    _shared(await shared.get(result), 30, replay=True)
+    for _ in range(2):  # at once; and for N after a body it couldn't share, the key reads straight through
+        hidden = await shared.get(result)
+        _shared(hidden, 30, replay=False)
+        assert hidden.json()["winnerPhoneMask"] is None
+        page = await shared.get("/v1/winners")
+        _shared(page, 10, replay=False)
+        assert page.json()["items"][0]["winnerPhoneMask"] is None
+    shared.clock.t = 1_030.0  # both marks are over: shared and kept again
+    for replay in (False, True):
+        _shared(await shared.get(result), 30, replay=replay)
+        _shared(await shared.get("/v1/winners"), 10, replay=replay)
     await _opt(shared.api, won.winner.user_id, True)  # an opt-in may wait up to N
     assert (await shared.get(result)).json()["winnerPhoneMask"] is None
     assert (await shared.get("/v1/winners")).json()["items"][0]["winnerPhoneMask"] is None
-    shared.clock.t += 30
+    shared.clock.t = 1_060.0
     shown = await shared.get(result)
     _private(shown)
     assert MASK.match(shown.json()["winnerPhoneMask"])

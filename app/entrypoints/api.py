@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Final
@@ -80,7 +80,13 @@ from app.shared.logging import (
 from app.shared.observability import init_sentry, init_tracing
 from app.shared.ports import SmsPort, TelebirrPort
 from app.shared.ratelimit import InFlightCap, QueuedCap, RateLimiter, limits_from_settings
-from app.shared.shared_reads import SHARED_VARY, SharedReadCache, has_authorization, shared_read
+from app.shared.shared_reads import (
+    SHARED_VARY,
+    SharedReadCache,
+    has_authorization,
+    sets_cache_control,
+    shared_read,
+)
 
 API_PREFIX = "/v1"
 ADMIN_PREFIX = API_PREFIX + "/admin"
@@ -107,9 +113,11 @@ CORS_MAX_AGE_S: Final = 600
 CLOCK_SYNC_TASK: Final = "api-clock-sync"
 
 
-def _cache_headers(scope: Scope, status: int, *, private: bool = False) -> list[tuple[bytes, bytes]]:
-    """The answer's `Cache-Control` and `Vary` (the comment above). `private`: the route sent a
-    `Cache-Control` of its own, which a shared read keeps as `no-store` (B31 plan D4)."""
+def _cache_headers(
+    scope: Scope, status: int, route_headers: Iterable[tuple[bytes, bytes]] = ()
+) -> list[tuple[bytes, bytes]]:
+    """The answer's `Cache-Control` and `Vary` (the comment above). A shared read whose route sent a
+    `Cache-Control` of its own (`route_headers`) stays `no-store` (B31 plan D4)."""
     path = str(scope.get("path", ""))
     if _HEALTH.search(path):
         return []
@@ -122,7 +130,7 @@ def _cache_headers(scope: Scope, status: int, *, private: bool = False) -> list[
     shared = shared_read(route)
     if shared is None:
         return [_NO_STORE]
-    if status == 200 and not private and not has_authorization(scope):
+    if status == 200 and not has_authorization(scope) and not sets_cache_control(route_headers):
         return [shared.cache_control, SHARED_VARY]
     return [_NO_STORE, SHARED_VARY]
 
@@ -270,9 +278,8 @@ class ResponseHeadersMiddleware:
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
                 route_headers = message.get("headers", [])
-                private = any(k.lower() == b"cache-control" for k, _ in route_headers)
                 extra = [
-                    *_cache_headers(scope, int(message["status"]), private=private),
+                    *_cache_headers(scope, int(message["status"]), route_headers),
                     (SERVER_TIME_HEADER, str(self.now_ms()).encode("ascii")),
                 ]
                 replaced = {k for k, _ in extra}
@@ -506,7 +513,10 @@ def create_app(
     install_problem_handlers(app)
     if settings.public_read_cache_bytes:  # B31 (plan D8): inside the guards, CORS and the headers
         app.add_middleware(
-            SharedReadCache, max_bytes=settings.public_read_cache_bytes, route_path=_route_path
+            SharedReadCache,
+            max_bytes=settings.public_read_cache_bytes,
+            route_path=_route_path,
+            lead_bound_s=clock_sample_bound_s(settings),  # the longest one read should take
         )
     app.add_middleware(RawPathGuard)
     app.add_middleware(SurfaceGuard, surface=settings.api_surface)  # B12 D6, before routing

@@ -162,11 +162,13 @@ info:
         `GET /drops/{dropId}/result` to a request **without an Authorization header** send
         `Cache-Control: public, max-age=0, s-maxage=N`: N is 5 for the drop lists, a drop and by-code, 10 for
         `GET /winners` and 30 for a result (every result is a drop that is over; AWARDED still moves to FULFILLED or
-        FORFEITED). The server may change N without a contract bump, never above 60. Such an answer is the same for
-        everyone and may be up to N seconds old (counts, statuses, `joinOpen`, a handle): the server keeps it for N
-        seconds itself, and a shared cache may too. One that comes from such a cache may carry `Age`. **An answer
-        that shows a `winnerPhoneMask` or a `deliveryPhotoUrl` is never shared** (`no-store`), so an opt-out hides
-        them at once. A request **with** an Authorization header (any, also on `GET /winners`, which ignores it) gets
+        FORFEITED). A change of N is a contract patch, never above 60. Such an answer is the same for everyone and
+        may be up to N seconds old (counts, statuses, `joinOpen`, `startAt` after a postpone, a LIVE drop's
+        `deadlineAt`, which each bid moves later, a handle): the server keeps it for N seconds itself, and a shared
+        cache may too. An answer from a cache (the server's own included) may carry `Age`, for caches: the app
+        needn't read it. Count down from the live socket in the live room, never from a shared `deadlineAt`. **An
+        answer that shows a `winnerPhoneMask` or a `deliveryPhotoUrl` is never shared** (`no-store`), so an opt-out
+        hides them at once; an opt-in may take up to N seconds to show in shared answers. A request **with** an Authorization header (any, also on `GET /winners`, which ignores it) gets
         `no-store`, never a shared answer: with a token the drop reads carry the per-user `isRegistered` and the
         result `mine` and `refundedSantim`. Errors (a 404 included) are `no-store`. All five send
         `Vary: Authorization, Origin`, with or without a token: a CORS answer names the origin it was for. To share,
@@ -1241,8 +1243,9 @@ paths:
       summary: Drop detail with product, ladder, phases and rules (A3)
       description: >-
         The bearer token is optional; with a valid one the body carries `isRegistered` (a private answer). Without
-        one the answer is shared and may be up to 5 s old (see the `Cache-Control` rule): its counts, `status` and
-        `joinOpen` included (a join is decided by the server's clock). Take "joined" from `GET /me/drops`, or
+        one the answer is shared and may be up to 5 s old (see the `Cache-Control` rule): its counts, `status`,
+        `joinOpen`, `startAt` and a LIVE drop's `deadlineAt` included (a join and every bid are decided by the
+        server's clock; in the live room count down from the socket). Take "joined" from `GET /me/drops`, or
         `GET /drops/{dropId}/me` on the drop's own screens.
       security: [{}, { bearer: [] }]
       responses:

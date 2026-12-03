@@ -260,7 +260,9 @@ def test_shared_read_errors_are_no_store(path: str, max_age: int, status: int) -
 def test_a_routes_no_store_wins(path: str, max_age: int) -> None:
     """B31 (AC3, D4): a route that answers with a `Cache-Control` of its own (a body showing a winner's mask)
     stays `no-store`."""
-    assert _cache_headers(_scope(path), 200, private=True) == [NO_STORE, VARY]
+    assert _cache_headers(_scope(path), 200, [(b"cache-control", b"no-store")]) == [NO_STORE, VARY]
+    assert _cache_headers(_scope(path), 200, [(b"Cache-Control", b"private")]) == [NO_STORE, VARY]
+    assert _cache_headers(_scope(path), 200, [(b"content-type", b"application/json")]) == _shared(max_age)
 
 
 @pytest.mark.parametrize(
@@ -341,6 +343,7 @@ def test_the_cache_is_inside_the_guards_and_off_at_zero(telebirr_keys: KeySet) -
         outer.append(RequestIdMiddleware)
         assert all(classes.index(c) < classes.index(SharedReadCache) for c in outer)
         assert client.app.user_middleware[-2].kwargs["max_bytes"] == 4 * 1024 * 1024
+        assert client.app.user_middleware[-2].kwargs["lead_bound_s"] == 5  # pool 2 s + connect 2 s + 1
     with _app(telebirr_keys, public_read_cache_bytes=0) as client:
         assert isinstance(client.app, FastAPI)
         assert SharedReadCache not in _classes(client.app.user_middleware)
@@ -368,7 +371,7 @@ def test_a_replay_gets_fresh_outer_headers(telebirr_keys: KeySet) -> None:
         assert replay.headers["access-control-allow-origin"] == "http://localhost:3000"
         assert first.headers["x-request-id"] != replay.headers["x-request-id"]
         assert (first.headers["x-server-time"], replay.headers["x-server-time"]) == ("10395", "11395")
-        assert "age" not in first.headers and replay.headers["age"] == "2"
+        assert "age" not in first.headers and replay.headers["age"] == "3"  # 2.5 s, rounded up
         with_token = client.get("/v1/winners", headers={"Origin": ORIGIN, "Authorization": "Bearer x"})
         assert calls == [1, 2] and with_token.json()["n"] == 2
         assert with_token.headers["cache-control"] == "no-store" and "age" not in with_token.headers
