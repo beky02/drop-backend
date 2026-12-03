@@ -490,7 +490,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   start-up only): security-privacy 0 BLOCKER, 2 MAJOR, 5 MINOR, 4 NIT; concurrency-clock 0, 1 MAJOR, 4 MINOR,
   3 NIT. Fix `92b1673`, re-read by both: security 0/0/0, 5 NIT; concurrency 1 new MINOR (a broken arq restarts
   forever), 2 NIT; all fixed in `933cb94`, not re-read. Declined: tini, Shell-orphan reaping, pinning
-  maxShutdownDelaySeconds, `sync: false` for LIVE_WS_URL and the support numbers. Runs: `make check` 4,583
+  maxShutdownDelaySeconds (pinned later, in B30), `sync: false` for LIVE_WS_URL and the support numbers. Runs: `make check` 4,583
   passed on `933cb94`; the task's files 437 passed on `92b1673` and 62 again on `933cb94`; the Docker rehearsal
   (report §3). Merged `40fe5cd`; `make gate` owed (§3). No BLOCKER or MAJOR open.
 - [ ] **B29** — reviews on `0184022` (security-privacy 0 BLOCKER, 0 MAJOR, 3 MINOR, 6 NIT) and `be0b967`
@@ -509,15 +509,35 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `make perf AB=main` owed (§3). No BLOCKER or MAJOR open. Left: ledger NIT 3 (kept: its docstring says it is the O6
   regression), NIT 4 (§4 B12c), NIT 5 (§4 B25d); concurrency NIT 3's `count_active` (§4 B21j), NIT 4's real-engine leg
   (§4 B12c); contract NIT 7 (§4 No task yet).
+- [ ] **B30** — reviews on `25d512e`, read-only (the machine was running slow tests; neither reviewer ran tests):
+  concurrency-clock 0 BLOCKER, 1 MAJOR, 5 MINOR, 3 NIT; security-privacy 0, 0, 1 MINOR, 3 NIT. Fixes `ecc97a1` and
+  `e320910`. `ecc97a1`: concurrency MAJOR 1 with security MINOR 1 (asyncpg `command_timeout` 5 s on the gateway's
+  engine, the probe on a session permit, the overclaim corrected in ADR-014 and `source.py`); MINOR 3
+  (`storm_served`); MINOR 4 (`aclose` waits for abandoned reads); MINOR 5 (the lines rate-limited); MINOR 6 (margins);
+  NITs 7–9; security NIT 4 (the runbook's Blueprint sync between drops). `e320910`: the new guards' timing entries,
+  B13a. Runs: `make check` 4,701 passed, 1 skipped on `5666ecc`; the gateway's slow files by file, 120 passed on
+  `5666ecc`; final on `e320910`: `make check` 4,705 passed, 1 skipped, the slow files by file (13) 128 passed, mypy
+  strict on every changed file clean; `test_gateway_stuck.py` 16 runs in a row. Re-read by concurrency-clock on 3 Dec
+  2026 (`ecc97a1`, `e320910`, read-only): MAJOR 1 closed on asyncpg 0.32; its MINORs fixed in `05bf43f` (the
+  `asyncpg>=0.32` floor; the probe checks the session path by evidence, not with a permit), NITs a, c, d fixed, NIT b
+  declined (a client timeout 1 s above the server's would push a full staging pool's drain past Render's restart); on
+  `05bf43f`: `make check` 4,706 passed, 1 skipped, the slow files by file (13) 128 passed. Merged `de36489`; `make
+  gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open. Left: concurrency MINOR 2, partly fixed (about 8
+  s per dead idle connection; draining the pool at the first dead one: §4 B30a); MINOR 4's residual (dead idle
+  connections close one by one, 5 s each, at shutdown, so a stuck gateway's restart may meet Render's 30 s SIGKILL;
+  harmless, recorded; the same drain shortens it); security NIT 2 (`/readyz` and `/livez` are public on Render
+  staging, nginx denies them in production: no change); NIT 3 (the probe against a storm on 0.1 CPU: §4 B30a).
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner: the real call-desk number for staging's `SUPPORT_PHONE` and `SUPPORT_CALLS_FROM` (render.yaml's
   OWNER line; `/config` shows the placeholder `+251900000000`, and the claim screen tells winners "Calls come
   from +251900000000"), and `SUPPORT_CHAT_URL` if there is a chat — drop-frontend's staging findings, 3 Dec
   2026 — before anyone outside the team plays on staging
-- [ ] The owner: save `drop-staging-gateway`'s log from Render's dashboard for 2 Dec 2026, 22:45–23:45 EAT (the
-  gateway accepted sockets and sent nothing until a manual restart near 23:20), into a file outside the repo, for
-  B30's diagnosis — drop-frontend's staging findings, 3 Dec 2026 — soon: Render keeps logs for a limited time
+- [ ] drop-frontend: the live client's socket log for one live drop on staging after B30's deploy: each replaced
+  socket's time, the rule that fired (2 missed pongs, 6 s without a message, a `sub` unanswered 5 s), the close code
+  and reason, pong round trips over 1 s, the tickets taken; and whether pongs kept arriving during the 2 Dec stuck
+  spell, if their log kept it. Their client logs none of this today (assumed from `client.ts`'s `console.error`:
+  refused frames only). No ticket, token or phone number in it — B30 report §4, B30a — before B30a
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
   (B09f, B09i, B09k, B09m, login with telebirr)
 - [ ] telebirr's answers to Q1–Q4 (`docs/telebirr.md`) and the legal check — B09 — unblock the real adapter
@@ -1441,6 +1461,14 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   run the runbook's `UPDATE drops SET funding_checked_at …` as the database's owner. POSTPONED drops stay POSTPONED.
   After it, test drops with `--start-in 20` (no `--min-registrations`) — render-staging.md's B25a note, CHANGELOG
   0.13.34, concurrency-clock MINOR 1 — closes at the owner's redeploy
+- [ ] **B30, at its staging deploy** (no migration, no contract change): between drops (a deploy closes every live
+  socket). **The gateway's new code first**, then `curl -s https://<gateway>/livez` → `{"status":"ok"}`, **then the
+  Blueprint sync, between drops too**: it moves Render's check to `/livez` and pins the worker's
+  `maxShutdownDelaySeconds: 30`, which may redeploy the worker and the engine with it. In the other order, the old
+  gateway answers `/livez` with 404 and Render restarts it every minute. **Rolling the gateway back past B30:** set
+  its health check path back to `/healthz` first. Goes with the B25a redeploy (worker first). Then the smoke
+  checklist's `/livez` and `/readyz` lines — render-staging.md's B30 note, security-privacy NIT 4 — before B30a and a
+  demo on Render; closes at the owner's deploy
 - [ ] **B28** (merged `40fe5cd`): `make gate` owed at the owner's word. DRY=1 on `5651442` picked 3 of 181 slow files
   (14 tests), no perf path; since then `test_otp_api.py` and the auth importers joined the selection. Command:
   `make gate DIFF=40fe5cd^1..40fe5cd`, or extend the quiet slot to `make gate DIFF=c6e974d..40fe5cd`. AC power, alone —
@@ -1458,6 +1486,25 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   +30 min horizon. **Reusing the A/B:** the quiet slot's `make perf AB=788b43c` on main after `444bb93` measures B25a
   too, and a neutral result closes this row; otherwise `make perf AB=444bb93^1`. AC power, `make dev` stopped, alone,
   after the gate — B25a report §3 — before the demo
+- [ ] **B30** (merged `de36489`): `make gate` owed at the owner's word (27 Nov 2026). Ran instead: B30's §1 row (`make
+  check`, the gateway's slow files by file). B30 changes `pyproject.toml` (the asyncpg floor), so the gate selects
+  every slow test. DRY=1 not run. Command: `make gate DIFF={M}^1..{M}`, or extend the quiet slot to `make gate
+  DIFF=c6e974d..de36489`. AC power, `make dev` stopped, alone — B30 report §3 — before the demo
+- [ ] **B30** (merged `de36489`): `make perf AB=main` **required, owed**. Perf paths: `app/entrypoints/gateway.py` and
+  `app/modules/live` (`source.py`'s `bounded()` runs each read as its own task; `health.py`'s probe takes a session
+  permit and, outside a storm, a snapshot permit every 5 s). Perf tests: `test_gateway_fanout_load.py`'s connect and
+  snapshot. Expected: a small cost per read, none on fan-out. **Reusing the A/B:** the quiet slot's `make perf
+  AB=788b43c` on main after `de36489` reaches these tests too; a neutral result closes this row, otherwise `make perf
+  AB=de36489^1`. AC power, `make dev` stopped, alone, after the gate — B30 report §3 — before the demo
+- [ ] **B30's timed entries:** the 13 `tests/meta/timed_in_verify.py` keys B30 added (`test_gateway_stuck.py`,
+  `test_bounded_reads.py`, `test_health.py::_probe`, `test_gateway_ws.py`, `test_shared_basics.py`) carry worst-seen
+  times from this Mac at load 5–11, not from a loaded `make verify`. Re-measure with `DROP_MEASURE_DEADLINES=1 make
+  verify`, then `python -m tools.timing_scan --measured`; widen any bound under 4× the loaded worst — B30 report §3,
+  concurrency-clock MINOR 6 — with the owed full `make verify` (B18's row), before the demo
+- [ ] **B30:** `make load SCENARIO=k` after B30: the capacity knee with `bounded()`'s task per read and the probe's
+  permits under a connect storm (concurrency MINOR 3's `storm_served`, security NIT 3). Needs the load viewers on
+  session tickets first (§4 No task yet: K's spectator tickets answer 401 since B21a); run it as B21a's K re-measure.
+  AC power, alone (`tools/heavy.py`) — B30 report §6, B30a — before the pilot
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
@@ -1708,6 +1755,21 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `core.schedule.PHASE_KINDS` (only start-up validation keeps the values equal); one source, B26c's plan picks
   which — B26b concurrency-clock NIT 3 (left: `config.py` is imported by every process, so it would have
   widened the owed gate for a type-only cleanup), report §4 — B26c (it changes admin create's terms next to it)
+
+### B30a (B30's part B: measure on staging, then recommend)
+
+- [ ] Drain the gateway's idle pool at the first dead connection, so a pool of dead connections (up to 10 on staging)
+  no longer keeps the probe failing about a minute (now about 8 s each: 5 s ping, 2 s close, 1 s retry) and shutdown
+  no longer closes them one by one at 5 s each; how is that task's plan — B30 concurrency-clock MINOR 2 (partly fixed
+  in `ecc97a1`) and MINOR 4's residual, report §6 — B30a measures it on staging (`live_probe_failed`'s `failures`,
+  `failing_for_s`); the code goes in the task it recommends
+- [ ] The probe against a connect storm on the free plan's 0.1 CPU: whether a reconnect burst ever reaches
+  `live_stuck` (Render restarting a busy gateway) despite `storm_served` — B30 security-privacy NIT 3,
+  concurrency-clock MINOR 3, report §6 — B30a (staging's lines), with `make load SCENARIO=k` (§3)
+- [ ] `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`; a module constant now). Its trigger (the next task that
+  changes the gateway's settings) fired in B30, which didn't take it: not on the stuck path (B30 plan §2) — B21a
+  report §8 — the code task B30a recommends if the stalls track the lobby tick; otherwise the next task that changes
+  the gateway's settings
 
 ### B12a
 
@@ -2000,7 +2062,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   user locale (O8: English by default) — B23e report §7.5 — the owner's call at M6's copy review (the §3 previews
   row)
 - [ ] One `sample_db_clock(engine, within_s)` in `modules/live`'s interface for the gateway and the API (the API has a
-  copy today; the gateway's warms up with `SELECT 1`, so its timed read pays the prepare, and has no time bound) —
+  copy today; the gateway's warms up with `SELECT 1`, so its timed read pays the prepare; B30 bounded it: `bounded()`, `GATEWAY_READ_TIMEOUT_S`) —
   B18 concurrency-clock (B21a left it) — the next task that changes `app/shared/db.py`'s clock sample
 - [ ] The load and chaos viewers still take spectator tickets (`tests/load/_clients.py`: `POST /v1/live/ticket`
   without a session), so S1, S2 and `make chaos` (`tests/chaos/test_chaos.py`, the same viewers) answer 401 since
@@ -2009,8 +2071,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] The connect cost's second half: subscribe `user:<id>` only once a socket holds a ROOM subscription (D1 = A kept
   it out of B21g) — B21a security-privacy MINOR 3, B21g D1 — after the §3 A/B (B20b and B21g), if the connect cost
   still matters: the next task that changes `Hub.admit`, before the pilot
-- [ ] `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`; a module constant now) — B21a report §8 — the next task
-  that changes the gateway's settings
 - [ ] The gateway's recheck answers by session id (`auth.live_sessions` returns session ids). Unreachable now:
   connects decide by `(session, user)` pair, and `auth_sessions.user_id` is insert-only (`auth/repo.py`). The
   hardening is a pair-returning `live_sessions` — B21g security-privacy N1, report §7 — the next task that changes
@@ -2092,9 +2152,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] A free entry's postpone SMS says "it isn't refunded" (the owner-approved en line in `core.notices`), which
   reads oddly when nothing was paid. Add a variant without the refund clause, or keep it — B25 ledger-money NIT 3
   (left: the owner's approved copy), report §4 — the owner, at M6's copy review (with the am draft)
-- [ ] The next task that changes render.yaml or tools/render_launch.py: pin maxShutdownDelaySeconds (Render's
-  default 30 s is above the supervisor's 25 s grace; concurrency-clock NIT 8). Shell-orphan reaping as PID 1 was
-  declined because waitpid(-1) races Popen.poll (NIT 6). Recorded only — B28 report §6
 - [ ] A 422's `errors[].loc` echoes a refused dict key (an unknown or over-long `specs` key), and every route
   shares it through `app/shared/errors.py`: cap or redact keys in `loc` — B29 security-privacy NIT 4 (left) —
   B12b, or the next task that changes `errors.py`

@@ -3,6 +3,11 @@
 **Status:** proposed 3 Dec 2026 by /pm from drop-frontend's PM, who filed these findings from the owner's staging
 walk-through on 2 Dec 2026 (Vercel and Render). Its plan gate takes the recommended answers under the owner's standing
 approval (27 Nov 2026), unless the answer weakens a protection.
+Plan approved under the owner's standing approval (3 Dec 2026). Done (part A): merged into main `de36489` (3 Dec
+2026): every read on a socket's path bounded (`GATEWAY_READ_TIMEOUT_S`, asyncpg `command_timeout`), a self-probe
+behind `/readyz` and a new `/livez` that Render checks, loop stalls logged, the runbook's "room offline" row; no
+contract change, no migration. No log was saved (the owner, 3 Dec 2026). make gate and make perf AB=main owed
+(BACKLOG §3); part B is B30a.
 **Depends on:** none. The owner's saved gateway log helps (see below); without it, work from the code and a local
 reproduction.
 **Blocks:** a demo on Render (the live room must not go dark without a restart); BACKLOG §3's staging smoke.
