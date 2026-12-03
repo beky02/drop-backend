@@ -139,6 +139,18 @@ async def _chain_never_holds_the_drop(pay: PayRig, guard_ms: float, report_as: s
 
 
 # ---------------------------------------------------------------- criterion 2
+async def _due_now(pay: PayRig, drop: uuid.UUID) -> None:
+    """The drop's deadline moved to now so it closes at once, with its last bid's `deadline_after` (exactly
+    one bid is accepted here), so `deadline_not_last_bid` (B12c) still holds at the fixture's check."""
+    await pay.as_superuser(
+        "WITH d AS (UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) "
+        "WHERE id = :d RETURNING id, last_seq, deadline_at) "
+        "UPDATE bids b SET deadline_after = d.deadline_at FROM d "
+        "WHERE b.drop_id = d.id AND b.seq = d.last_seq",
+        d=drop,
+    )
+
+
 @pytest.mark.perf  # B13: its precondition (< 150 ms) measured 97-109 ms under coverage: 1.4x, not 4x
 async def test_colluding_busy_wallets_never_make_an_honest_bid_too_late(pay: PayRig) -> None:
     """Ten accounts keep their own wallets busy and bid just before an honest bid, 400 ms from the end."""
@@ -167,9 +179,7 @@ async def test_colluding_busy_wallets_never_make_an_honest_bid_too_late(pay: Pay
     colluder_ids = [u for _, u in colluders]
     attempts = "SELECT count(*) FROM bid_attempts WHERE user_id = ANY(CAST(:u AS uuid[]))"
     assert await pay.count(attempts, u=colluder_ids) == 0
-    await pay.as_superuser(
-        "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) WHERE id = :d", d=drop
-    )
+    await _due_now(pay, drop)
     await asyncio.sleep(0.05)
     await lifecycle.close_due(pay.engine, drop)
     closed = await pay.one("SELECT status, leader_user_id FROM drops WHERE id = :d", d=drop)
@@ -200,9 +210,7 @@ async def test_final_second_bid_is_not_decided_by_anothers_wallet(pay: PayRig) -
         assert (await theirs).status_code == 503
     report("wallet_wait", {"rival_decided_ms": decided_ms}, key="final_second")
     assert accepted.status_code == 201, accepted.text  # sent in time: never TOO_LATE
-    await pay.as_superuser(
-        "UPDATE drops SET deadline_at = date_trunc('milliseconds', clock_timestamp()) WHERE id = :d", d=drop
-    )
+    await _due_now(pay, drop)
     await asyncio.sleep(0.05)
     await lifecycle.close_due(pay.engine, drop)
     closed = await pay.one("SELECT status, leader_user_id FROM drops WHERE id = :d", d=drop)

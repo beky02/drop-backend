@@ -37,12 +37,12 @@ moves to §4 No task yet (an adapter, the owner's call once SMS is paid).
 
 | # | Criterion (part A) | Tests |
 |---|---|---|
-| A1a | `spend_counter_mismatch` exists and catches its forged states; clean on the seed | `tests/integration/test_invariants.py`: `test_seeded_db_has_zero_violations` (seed), `test_detects_a_spend_counter_off_the_ledger[raised,lowered,deleted]`, `test_detects_a_spend_charged_to_another_addis_day`, `test_detects_a_spend_refund_that_kept_its_limit_room`, `test_spend_counters_agree_with_the_limits_at_addis_midnight` (the SQL's day and month keys = `core.limits.addis_day_key` / `addis_month_key` on both sides of an Addis midnight and a month end, through `wallet.spend`) |
-| A1b | the deadline at the last bid exists and catches its forged states; clean on the seed; doesn't flag a resume after the last bid, a PAUSED drop or a drop without bids | `test_invariants.py`: `test_detects_an_early_close_at_a_stale_deadline` (passes `close_time_wrong`, caught here), `test_detects_a_live_deadline_off_the_last_bid`, `test_a_resume_after_the_last_bid_sets_the_deadline` (real pause + resume: clean; then the resume's audit row unreadable → flagged), `test_a_paused_drop_and_a_drop_without_bids_are_clean`; `tests/unit/test_b12c_invariants.py`: `_deadline_now` cases (no resume, after by `lastSeq`, before, disagreeing time, before B21f by time, the same millisecond, two resumes); `tests/property/test_b21d_bid_chain_props.py::test_the_deadline_now_is_the_true_one` (random honest histories: exactly the final `deadline_at`) |
+| A1a | `spend_counter_mismatch` exists and catches its forged states; clean on the seed | `tests/integration/test_invariants.py`: `test_seeded_db_has_zero_violations` (seed), `test_detects_a_spend_counter_off_the_ledger[raised,lowered,deleted]`, `test_detects_a_spend_charged_to_another_addis_day`, `test_detects_a_cancel_refund_that_kept_its_limit_room`, `test_spend_counters_agree_with_the_limits_at_addis_midnight` (the SQL's day and month keys = `core.limits.addis_day_key` / `addis_month_key` on both sides of an Addis midnight and a month end, through `wallet.spend`) |
+| A1b | the deadline at the last bid exists and catches its forged states; clean on the seed; doesn't flag a resume after the last bid, a PAUSED drop or a drop without bids | `test_invariants.py`: `test_detects_an_early_close_at_a_stale_deadline` (passes `close_time_wrong`, caught here), `test_detects_a_live_deadline_off_the_last_bid`, `test_a_resume_after_the_last_bid_sets_the_deadline` (real pause + resume: clean; the deadline left at the bid's → flagged), `test_a_resume_after_the_last_bid_that_cant_be_read_is_flagged` (its `resumedAt` edited: flagged, never excused), `test_a_paused_drop_and_a_drop_without_bids_are_clean`; `tests/unit/test_b12c_invariants.py`: `_deadline_now` cases (no resume, after by `lastSeq`, before, disagreeing time, before B21f by time, the same millisecond, two resumes); `tests/property/test_b21d_bid_chain_props.py::test_the_deadline_now_is_the_true_one` (random honest histories: exactly the final `deadline_at`) |
 | A1c | `make invariants` green on the seed | `test_seeded_db_has_zero_violations`; `test_b27b_dev_data.py` (`make seed-drop`'s data, `check_all == []`) |
 | A2 | the dispute refund's limit room decided in writing (criterion 6's piece) | D1 below and the report; `test_a_dispute_refund_leaves_its_spend_counted` (booked through `wallet.credit(reverses=…)`: clean; the counter lowered as if it gave room back: flagged); `tests/unit/test_b12c_invariants.py::test_the_refunds_that_free_a_spend_are_refund_spends` (the SQL's type list = `wallet.SPEND_REFUNDS`'s refunds) |
 | A3 | `moved_drop_gated` renamed, with the kinds list and its tests | `test_invariants.py::test_every_sql_check_is_tested` (the kinds list), `::test_detects_a_moved_drop_that_was_postponed` (renamed); README table; `test_admin_postpone_api.py` docstring |
-| A4 | `refund_without_cancel` accepts a POSTPONED drop's `ENTRY_FEE_REFUND` only when the gate's own transaction booked it | `test_invariants.py::test_an_old_gate_postpone_is_clean` (unchanged: still clean), `::test_detects_an_entry_refund_outside_the_old_gates_transaction` (the gate's time moved 2 min earlier, then NULL: flagged) |
+| A4 | `refund_without_cancel` accepts a POSTPONED drop's `ENTRY_FEE_REFUND` only when the gate's own transaction booked it | `test_invariants.py::test_an_old_gate_postpone_is_clean` (unchanged: still clean), `::test_detects_an_entry_refund_outside_the_old_gates_transaction` (the gate's time 1 s later or NULL, the refunds 1 s after its audit row: flagged; the gate's time 30 s earlier: clean) |
 | — | every existing `check_all == []` suite stays green | the slow files of §6, by file |
 
 ## 2. What changes
@@ -60,8 +60,9 @@ moves to §4 No task yet (an adapter, the owner's call once SMS is paid).
     isn't `_deadline_now(...)`; a missing last bid is flagged too. Reads the last bid only (D2), so B12d can
     rewrite `_bid_chain` freely.
   - `moved_drop_gated` → **`moved_drop_postponed`** (D3).
-  - `refund_without_cancel`'s POSTPONED half: the refund's `created_at` in `[funding_checked_at,
-    funding_checked_at + 1 min)` (D4).
+  - `refund_without_cancel`'s POSTPONED half: the refund's `created_at` at or after `funding_checked_at` and
+    before the gate's ENGINE `drop.postponed` audit row's `at` + 1 ms (D4, as amended by the ledger-money
+    review's MINOR 1).
 - **`app/modules/invariants/README.md`**: the three rows (the rename records its old name), the tightening.
 - **`tests/load/test_load.py`**: S4 counts with `SQL_CHECKS["spend_counter_mismatch"]` (D5).
 - **Tests**: as §1. Existing expectations that gain `spend_counter_mismatch` where a forged refund skipped the
@@ -99,10 +100,12 @@ moves to §4 No task yet (an adapter, the owner's call once SMS is paid).
   that can't be read is flagged, never excused). A separate function from `_bid_chain`.
 - **D3 — names:** `moved_drop_postponed` (was `moved_drop_gated`); `spend_counter_mismatch` (the spec's);
   `deadline_not_last_bid`.
-- **D4 — take the tightening** with a one-minute window after `funding_checked_at`. The old gate (B07 `a829632` to
-  B25a `bb95458`) ran only while `funding_checked_at` was NULL and set it to its own `now` (the DB clock, ms) before
-  booking its refunds in the same transaction (`created_at` = `clock_timestamp()`), as `legacy_gate_postpone`
-  copies. Staging's old rows: run `make invariants` there once after the next redeploy (a clock step back inside
+- **D4 — take the tightening**, bounded by the gate's own transaction: from `funding_checked_at` to its ENGINE
+  `drop.postponed` audit row (amended after the ledger-money review's MINOR 1; the plan first said a one-minute
+  window, which a slow gate could pass). The old gate (B07 `a829632` to B25a `bb95458`) ran only while
+  `funding_checked_at` was NULL and set it to its own `now` (the DB clock, ms) before booking its refunds in the
+  same transaction (`created_at` = `clock_timestamp()`), then wrote that audit row (`at` = the clock then, ms), as
+  `legacy_gate_postpone` copies. Staging's old rows: run `make invariants` there once after the next redeploy (a clock step back inside
   an old gate would show; none is known).
 - **D5 — S4 counts with the invariant's SQL**, so the two can't drift.
 

@@ -215,7 +215,8 @@ async def test_detects_bid_removed_from_chain(
         migrator_engine, "bids", "UPDATE bids SET seq = seq + 100 WHERE drop_id = :d AND seq = 6", {"d": d}
     )
     found = await _kinds(readonly_engine)
-    assert {"bid_hash_chain", "drop_head_mismatch"} <= set(found)
+    # B12c: the drop's bid `last_seq` is gone, so its deadline can't be its last bid's
+    assert {"bid_hash_chain", "drop_head_mismatch", "deadline_not_last_bid"} <= set(found)
 
 
 async def test_detects_broken_audit_chain(
@@ -946,7 +947,9 @@ async def test_detects_money_out(
 # ------------------------------------------------------------------ B12c part A
 # `spend_counter_mismatch` (B12 money review F6) and `deadline_not_last_bid` (B12 concurrency review L6)
 async def _day_and_month(engine: AsyncEngine, user: object) -> tuple[str, str]:
-    """A user's day and month counter rows that hold a spend (the seed's charges, all in one Addis day)."""
+    """A user's latest day and month counter rows that hold a spend. The seed's charges for a user fall on
+    one Addis day, or two when the seed ran within 2 min 40 s after an Addis midnight (the live bids before
+    it)."""
     async with engine.connect() as conn:
         rows = await conn.execute(
             text("SELECT period FROM spend_counters WHERE user_id = :u AND spent_santim > 0 ORDER BY period"),
@@ -982,13 +985,12 @@ async def test_detects_a_spend_counter_off_the_ledger(
 async def test_detects_a_spend_charged_to_another_addis_day(
     seeded: SeedSummary, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
 ) -> None:
-    """The day's charges counted on the day before: that day's limit is short, today's has room it shouldn't.
-    Both rows are named."""
-    from datetime import date
-
+    """The day's charges counted on another day (one with no charges of its own: the review's NIT 1, the seed
+    may have charged the day before): that day's limit is short, the charges' day has room it shouldn't. Both
+    rows are named."""
     user = seeded.users[0]
     day, _ = await _day_and_month(readonly_engine, user)
-    before = f"D:{(date.fromisoformat(day[2:]) - timedelta(days=1)).isoformat()}"
+    before = "D:2000-01-01"
     await _tamper(
         migrator_engine,
         "spend_counters",
@@ -1050,7 +1052,7 @@ async def test_a_dispute_refund_leaves_its_spend_counted(
             LedgerType.DISPUTE_REFUND,
             RefType.DISPUTE,
             uuid7(),
-            f"refund:{bid.ledger_entry_id}",
+            f"dispute:{bid.ledger_entry_id}",  # its own key namespace (review FYI), not a cancel's
             reverses=bid.ledger_entry_id,
         )
     assert await _kinds(readonly_engine) == {}
@@ -1071,8 +1073,10 @@ async def test_spend_counters_agree_with_the_limits_at_addis_midnight(
 ) -> None:
     """The invariant's day and month (`AT TIME ZONE 'Africa/Addis_Ababa'`) are the keys `wallet.spend` charges
     (`core.limits.addis_day_key` / `addis_month_key`): entry fees charged on both sides of an Addis midnight
-    that is also a month's end (UTC+3: 21:00Z), and of an ordinary one, are clean. A registration moved 1 ms
-    back over that midnight is charged to the other day and month: four rows disagree."""
+    that is also a month's end (UTC+3: 21:00Z), and of an ordinary one, are clean; so is a cancel of one of
+    the two drops they joined, its refunds given back on the day and month charged (`refund_spend` at
+    `registered_at`, the review's NIT 3). A registration moved 1 ms back over that midnight is charged to
+    the other day and month: four rows disagree."""
     from datetime import UTC
 
     from app.core.limits import addis_day_key, addis_month_key
@@ -1092,6 +1096,7 @@ async def test_spend_counters_agree_with_the_limits_at_addis_midnight(
     assert addis_month_key(month_end - ms) == "M:2026-11" and addis_month_key(month_end) == "M:2026-12"
     async with tx(app_engine) as conn:
         drop, _ = await insert_drop(conn, await insert_product(conn), entry_fee_santim=1000)
+        cancelled, _ = await insert_drop(conn, await insert_product(conn), entry_fee_santim=1000)
         users = [await insert_user(conn) for _ in times]
         for user in users:
             await credit(
@@ -1105,6 +1110,9 @@ async def test_spend_counters_agree_with_the_limits_at_addis_midnight(
             )
         for user, at in zip(users, times, strict=True):
             await register(conn, drop, uuid.UUID(user), 1000, at)
+            await register(conn, cancelled, uuid.UUID(user), 1000, at)
+    assert await _kinds(readonly_engine) == {}
+    await _cancel(app_engine, cancelled)
     assert await _kinds(readonly_engine) == {}
     await _tamper(
         migrator_engine,
@@ -1211,6 +1219,31 @@ async def test_a_resume_after_the_last_bid_sets_the_deadline(
     assert found["deadline_not_last_bid"].sample_ids == (str(drop),)
 
 
+async def test_a_resume_after_the_last_bid_that_cant_be_read_is_flagged(
+    seeded: SeedSummary, app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
+) -> None:
+    """Plan D2 (concurrency-clock review NIT 2): a real resume after the last bid whose audit row can't be
+    read (its `resumedAt` disagrees with its pause's time + `pausedMs`, B21i) extends nothing, so the deadline
+    it set is flagged, never excused. The edit breaks the audit chain too."""
+    import asyncio
+
+    drop = seeded.drops["live"]
+    await _command(app_engine, drop, "pause")
+    await asyncio.sleep(0.02)  # a pause of at least a millisecond, so the resume moves the deadline
+    await _command(app_engine, drop, "resume")
+    assert await _kinds(readonly_engine) == {}
+    await _tamper(
+        migrator_engine,
+        "audit_log",
+        "UPDATE audit_log SET data = jsonb_set(data, '{resumedAt}', to_jsonb(CAST(:r AS text))) "
+        "WHERE entity = 'drop' AND entity_id = :d AND action = 'drop.resumed'",
+        {"r": "2000-01-01T00:00:00.000Z", "d": drop},
+    )
+    found = await _kinds(readonly_engine)
+    assert set(found) == {"deadline_not_last_bid", "audit_hash_chain"}
+    assert found["deadline_not_last_bid"].sample_ids == (str(drop),)
+
+
 async def test_a_paused_drop_and_a_drop_without_bids_are_clean(
     seeded: SeedSummary, app_engine: AsyncEngine, migrator_engine: AsyncEngine, readonly_engine: AsyncEngine
 ) -> None:
@@ -1232,41 +1265,51 @@ async def test_a_paused_drop_and_a_drop_without_bids_are_clean(
     assert await _kinds(readonly_engine) == {}
 
 
+_REFUNDS_OF = (
+    "SELECT r.id FROM ledger_entries r JOIN ledger_entries o ON o.id = r.reverses_entry_id "
+    "WHERE r.type = 'ENTRY_FEE_REFUND' AND o.ref_id = :d"
+)
+
+
 @pytest.mark.parametrize(
-    "gate_time",
-    ["funding_checked_at - interval '2 minutes'", "funding_checked_at + interval '1 second'", "NULL"],
-    ids=["refunds-a-minute-after", "refunds-before", "no-gate-time"],
+    ("table", "change", "flagged"),
+    [
+        ("drops", "UPDATE drops SET funding_checked_at = funding_checked_at - interval '30 seconds'", False),
+        ("drops", "UPDATE drops SET funding_checked_at = funding_checked_at + interval '1 second'", True),
+        ("drops", "UPDATE drops SET funding_checked_at = NULL", True),
+        ("ledger_entries", "UPDATE ledger_entries SET created_at = created_at + interval '1 second'", True),
+    ],
+    ids=[
+        "gate-time-earlier-is-clean",
+        "refunds-before-the-gate",
+        "no-gate-time",
+        "refunds-after-its-audit-row",
+    ],
 )
 async def test_detects_an_entry_refund_outside_the_old_gates_transaction(
     seeded: SeedSummary,
     app_engine: AsyncEngine,
     migrator_engine: AsyncEngine,
     readonly_engine: AsyncEngine,
-    gate_time: str,
+    table: str,
+    change: str,
+    flagged: bool,
 ) -> None:
     """B25d ledger-money NIT 6: a POSTPONED drop's entry refund counts only if the old gate's own transaction
-    booked it: at or after its decision time (`funding_checked_at`) and within the minute after it.
-    `test_an_old_gate_postpone_is_clean` is the gate's own rows."""
+    booked it: at or after its decision time (`funding_checked_at`) and before its ENGINE `drop.postponed`
+    audit row (B12c ledger-money review MINOR 1: no fixed window, so an earlier decision time is still clean,
+    review NIT 2). `test_an_old_gate_postpone_is_clean` is the gate's own rows."""
     drop = seeded.drops["scheduled"]
     await legacy_gate_postpone(app_engine, drop)
     assert await _kinds(readonly_engine) == {}
-    await _tamper(
-        migrator_engine,
-        "drops",
-        f"UPDATE drops SET funding_checked_at = {gate_time} WHERE id = :d",
-        {"d": drop},
-    )
+    where = " WHERE id = :d" if table == "drops" else f" WHERE id IN ({_REFUNDS_OF})"
+    await _tamper(migrator_engine, table, change + where, {"d": drop})
     async with readonly_engine.connect() as conn:
-        refunds = [
-            str(r)
-            for (r,) in await conn.execute(
-                text(
-                    "SELECT r.id FROM ledger_entries r JOIN ledger_entries o ON o.id = r.reverses_entry_id "
-                    "WHERE r.type = 'ENTRY_FEE_REFUND' AND o.ref_id = :d"
-                ),
-                {"d": drop},
-            )
-        ]
+        refunds = [str(r) for (r,) in await conn.execute(text(_REFUNDS_OF), {"d": drop})]
     found = await _kinds(readonly_engine)
-    assert len(refunds) == 2 and set(found) == {"refund_without_cancel"}
+    assert len(refunds) == 2
+    if not flagged:
+        assert found == {}
+        return
+    assert set(found) == {"refund_without_cancel"}
     assert found["refund_without_cancel"].sample_ids == tuple(sorted(refunds))

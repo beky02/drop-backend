@@ -31,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from hypothesis import event, given
+from hypothesis import assume, event, given
 from hypothesis import strategies as st
 
 from app.core.clock import (
@@ -65,9 +65,8 @@ class History:
     rows: list[tuple[Any, ...]]  # the drop's `drop.paused` / `drop.resumed` rows, in the chain's order
     resumed_after: list[tuple[int, int]]  # (a resume's time, how many bids came before it)
     placed: bool  # B21i: the rows carry B21f's `lastSeq` and `resumedAt`
-    deadline: (
-        int  # B12c: `drops.deadline_at` at the end (the start's, a bid's or a resume's, the last of them)
-    )
+    # B12c: `drops.deadline_at` at the end (the start's, a bid's or a resume's, the last of them)
+    deadline: int
 
 
 @st.composite
@@ -176,8 +175,7 @@ def test_the_deadline_now_is_the_true_one(h: History) -> None:
     """B12c (`deadline_not_last_bid`): after any honest history with a bid, paused or not, `_deadline_now`
     is exactly the drop's `deadline_at`, on B21f's rows and on rows from before it (a resume in the last bid's
     own millisecond included)."""
-    if not h.bids:
-        return  # the invariant skips drops without bids
+    assume(h.bids)  # the invariant skips drops without bids
     _label(h)
     resumes = _pair_resumes(h.rows).get(DROP, [])
     last = h.bids[-1]

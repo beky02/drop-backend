@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.modules.invariants.interface import SQL_CHECKS
 from app.modules.invariants.service import Resume, _deadline_now
-from app.modules.wallet.interface import SPEND_REFUNDS, LedgerType
+from app.modules.wallet.interface import SPEND_REFUNDS, SPEND_TYPES, LedgerType
 
 T = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)  # the last bid's accepted_at
 S = timedelta(seconds=1)
@@ -70,3 +70,10 @@ def test_the_refunds_that_free_a_spend_are_refund_spends() -> None:
     assert types == {str(t) for t in SPEND_REFUNDS}
     assert str(LedgerType.DISPUTE_REFUND) not in types
     assert SQL_CHECKS["spend_counter_mismatch"][0] == "error"
+
+
+def test_the_charges_counted_are_the_spends() -> None:
+    """Concurrency-clock review NIT 4: the SQL counts exactly the debits `wallet.spend` charges to the limits
+    (`SPEND_TYPES`), so a new spend type points here first."""
+    sql = SQL_CHECKS["spend_counter_mismatch"][1]
+    assert set(re.findall(r"e\.type = '([A-Z_]+)'", sql)) == {str(t) for t in SPEND_TYPES}

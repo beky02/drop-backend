@@ -924,7 +924,8 @@ TIMED: dict[str, Timed] = {
         "data", "B12c: moves a close, its deadline and its award 1 s earlier to break the check"
     ),
     "tests/integration/test_invariants.py::test_detects_an_entry_refund_outside_the_old_gates_transaction": Timed(
-        "data", "B12c: moves the old gate's decision time 1 s later (or 2 min earlier) to break the check"
+        "data",
+        "B12c: moves the old gate's decision time (1 s later, 30 s earlier) or its refunds (1 s later)",
     ),
     "tests/integration/test_invariants.py::test_spend_counters_agree_with_the_limits_at_addis_midnight": Timed(
         "data", "B12c: moves a registration's time 1 ms back over an Addis midnight to break the check"

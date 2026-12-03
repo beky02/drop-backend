@@ -273,8 +273,10 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
     # B07: refunds of a spend only for a drop that was cancelled (bid and entry fees) or postponed by the old
     # funding gate (entry fees; none since B25a, the old rows stay valid); a dispute is a DISPUTE_REFUND
     # (B11). B12c (B25d ledger-money NIT 6): a POSTPONED drop's entry refund only from the gate's own
-    # transaction. The gate ran only while `funding_checked_at` was NULL, set it to its `now` (ms) and then
-    # booked its refunds (`created_at` = `clock_timestamp()`), so each refund falls in the minute after it
+    # transaction. The gate ran only while `funding_checked_at` was NULL, set it to its `now` (ms), booked its
+    # refunds (`created_at` = `clock_timestamp()`), then wrote its ENGINE `drop.postponed` audit row (`at` =
+    # the clock then, cut to the ms): each refund lies between the two (B12c ledger-money review MINOR 1: the
+    # transaction had no time limit, so no fixed window would do)
     "refund_without_cancel": (
         "error",
         """
@@ -289,7 +291,9 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
         LEFT JOIN drops d ON d.id = o.ref_id
         WHERE r.type = 'ENTRY_FEE_REFUND' AND d.status IS DISTINCT FROM 'CANCELLED'
           AND NOT coalesce(d.status = 'POSTPONED' AND r.created_at >= d.funding_checked_at
-                           AND r.created_at < d.funding_checked_at + interval '1 minute', false)
+                           AND r.created_at < (SELECT min(a.at) FROM audit_log a WHERE a.entity = 'drop'
+                                               AND a.entity_id = d.id AND a.action = 'drop.postponed'
+                                               AND a.actor_type = 'ENGINE') + interval '1 millisecond', false)
         """,
     ),
     # B07 (ADR-009 amendment): every ADMIN_ADJUSTMENT has its two-admin approval for the same user and signed
@@ -411,8 +415,9 @@ SQL_CHECKS: Final[dict[str, tuple[Severity, str]]] = {
     # the Addis day and month they were charged to (`spend` charges at the bid's `accepted_at`, the join's
     # `registered_at`; `refund_spend` gives back on the same keys). Only the refunds `refund_spend` books give
     # limit room back (`wallet.SPEND_REFUNDS`, tested): a DISPUTE_REFUND (none booked yet) leaves its spend
-    # counted, as the limits are on what was staked. One id per (user, period) that disagrees. A counter
-    # row at 0 with nothing charged (a refused charge's row, a full refund) is clean
+    # counted, as `refund_spend` does (plan D1; the task that books disputes decides their room and changes
+    # both). One id per (user, period) that disagrees. A counter row at 0 with nothing charged (a refused
+    # charge's row, a full refund) is clean
     "spend_counter_mismatch": (
         "error",
         """
