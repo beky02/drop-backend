@@ -16,8 +16,8 @@ migration or golden change.
     them (the drop stopped, entries refunded) is no longer sent: drop that branch.
   - **POSTPONED** stays in `DropStatus` (so WS `snapshot.status`), `DropResult.status`, the `GET /drops` results
     list and `/me/drops`' finished tab for **old drops** the gate stopped (staging has some): keep rendering them;
-    no new drop gets it. No copy may promise that a drop
-    with too few players is postponed or refunded (PRD §9's "no one is charged" went with the gate).
+    no new drop gets it. No copy may promise that a drop with too few players is postponed or refunded (PRD §9's
+    "no one is charged" went with the gate).
 - **Frontend (admin, V14):**
   - **publish** needs `startAt` at least **15 minutes** away (409 `INVALID_STATE`; 30 before); admin create's
     `startAt` too (422 `guardrail.start_too_soon`), and a postpone's new start (422 `guardrail.start_too_soon`,
