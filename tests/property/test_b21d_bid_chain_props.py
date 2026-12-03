@@ -24,6 +24,14 @@ On B21f's rows a bid forged to a later time keeps that bound, so a following res
 
 B12c: after the whole history, `_deadline_now` (the `deadline_not_last_bid` invariant) is exactly the drop's
 `deadline_at` (`test_the_deadline_now_is_the_true_one`).
+
+B12d: the rows are `_CLOCK_SQL`'s: the ENGINE's `drop.started` row first (its `startedAt`), each resume with
+its `pausedTotalMs`. `_recompute` rebuilds every bid's deadline from the start, the phases and the rows alone,
+and finds each stored `deadline_after` exactly, the first bid in time, and the paused total at each bid
+(`test_the_recomputed_chain_is_exact`; from the start, and from the first bid when the drop has no start row).
+A bid forged to its deadline in force or later is flagged, the first one (criterion 1,
+`test_a_late_first_bid_is_flagged`) and any later one even with every stored `deadline_after` before it raised
+(criterion 3, `test_a_raised_earlier_deadline_excuses_nothing`).
 """
 
 from __future__ import annotations
@@ -45,7 +53,15 @@ from app.core.clock import (
     to_ms,
 )
 from app.core.hashchain import iso_ms
-from app.modules.invariants.service import _deadline_in_force, _deadline_now, _pair_resumes
+from app.modules.invariants.service import (
+    ChainBid,
+    _deadline_in_force,
+    _deadline_now,
+    _pair_resumes,
+    _paused_total,
+    _recompute,
+    _starts,
+)
 from tests.property._settings import PROPERTY
 from tests.property._strategies import step_down_phases
 
@@ -57,6 +73,7 @@ class Bid:
     at: int
     deadline_before: int  # the deadline in force when it was accepted
     deadline_after: int
+    paused_total: int  # B12d: `drops.paused_total_ms` when it was accepted
 
 
 @dataclass(frozen=True)
@@ -67,6 +84,8 @@ class History:
     placed: bool  # B21i: the rows carry B21f's `lastSeq` and `resumedAt`
     # B12c: `drops.deadline_at` at the end (the start's, a bid's or a resume's, the last of them)
     deadline: int
+    started: int  # B12d: the start (`startedAt`, `drops.started_at`)
+    phases: tuple[Phase, ...]
 
 
 @st.composite
@@ -79,7 +98,8 @@ def histories(draw: st.DrawFn, placed: bool | None = None) -> History:
     floor = started  # B15: the last bid, or the start before the first
     paused_at: int | None = None
     bids: list[Bid] = []
-    rows: list[tuple[Any, ...]] = []
+    # B12d: the ENGINE's start row comes first, as `lifecycle.start_drop` writes it
+    rows: list[tuple[Any, ...]] = [(DROP, "drop.started", *[None] * 6, iso_ms(from_ms(started)))]
     resumed_after: list[tuple[int, int]] = []
     for _ in range(draw(st.integers(1, 40))):
         if paused_at is None:
@@ -90,12 +110,13 @@ def histories(draw: st.DrawFn, placed: bool | None = None) -> History:
             assert behind == 0 and at < deadline  # the clock never steps back, and the drop is still on
             if kind == "bid":
                 _, after = new_deadline(started, total, deadline, at, phases)
-                bids.append(Bid(at, deadline, after))
+                bids.append(Bid(at, deadline, after, total))
                 floor, deadline = at, after
             else:
                 paused_at = at
                 last_seq = str(len(bids)) if placed else None  # the drop's `last_seq` at the command
-                rows.append((DROP, "drop.paused", iso_ms(from_ms(at)), None, None, last_seq, None))
+                pause_row = (DROP, "drop.paused", iso_ms(from_ms(at)), None, None, last_seq, None, None, None)
+                rows.append(pause_row)
         else:
             clock += draw(st.one_of(st.just(0), st.integers(1, 2_000), st.integers(2_000, 1_800_000)))
             at, behind = bid_now(clock, paused_at)
@@ -103,10 +124,10 @@ def histories(draw: st.DrawFn, placed: bool | None = None) -> History:
             total, deadline = resume_deadline(started, total, paused_at, deadline, at, phases)
             resumed = (str(len(bids)), iso_ms(from_ms(at))) if placed else (None, None)
             paused_ms, deadline_at = str(at - paused_at), iso_ms(from_ms(deadline))
-            rows.append((DROP, "drop.resumed", None, paused_ms, deadline_at, *resumed))
+            rows.append((DROP, "drop.resumed", None, paused_ms, deadline_at, *resumed, str(total), None))
             resumed_after.append((at, len(bids)))
             paused_at = None
-    return History(bids, rows, resumed_after, placed, deadline)
+    return History(bids, rows, resumed_after, placed, deadline, started, phases)
 
 
 def _label(h: History) -> None:
@@ -183,3 +204,78 @@ def test_the_deadline_now_is_the_true_one(h: History) -> None:
     assert to_ms(found) == h.deadline
     if any(n == len(h.bids) for _, n in h.resumed_after):
         event("a resume after the last bid")
+
+
+def _chain(bids: list[Bid]) -> list[ChainBid]:
+    return [ChainBid(i + 1, from_ms(b.at), from_ms(b.deadline_after)) for i, b in enumerate(bids)]
+
+
+@PROPERTY
+@given(histories())
+def test_the_recomputed_chain_is_exact(h: History) -> None:
+    """B12d criteria 1, 3 and 4: from the start row, the phases and the pause and resume rows alone, every
+    honest bid is in time (the first against the start's deadline or a resume's before it), every stored
+    `deadline_after` is the recomputed one, and the tail is the last bid with it; on B21f's rows and on rows
+    from before B21f. The paused total at each bid is the drop's then (plan D2: by time, a resume in a bid's
+    own millisecond after it paused 0 ms). Seeded from the first bid (a drop without a start row): the
+    same."""
+    assume(h.bids)
+    _label(h)
+    resumes = _pair_resumes(h.rows).get(DROP, [])
+    starts = _starts(h.rows)
+    assert starts == {DROP: from_ms(h.started)}
+    for i, bid in enumerate(h.bids):
+        assert _paused_total(resumes, from_ms(bid.at), seq=i + 1) == bid.paused_total
+    last = h.bids[-1]
+    for from_start in (True, False):
+        found = _recompute(
+            _chain(h.bids), resumes, started=starts[DROP], phases=h.phases, from_start=from_start
+        )
+        assert (found.in_time, found.exact) == (True, True)
+        assert found.tail == (len(h.bids), from_ms(last.at), from_ms(last.deadline_after))
+    first = h.bids[0]
+    if first.deadline_before != start_deadline(h.started, h.phases):
+        event("a resume before the first bid sets its deadline")
+
+
+@PROPERTY
+@given(histories(placed=True), st.data())
+def test_a_late_first_bid_is_flagged(h: History, data: st.DataObject) -> None:
+    """B12d criterion 1 (B21d concurrency NIT 4), on B21f's rows: the first bid forged (re-hashed) to its
+    deadline in force (the start's, or a resume's before it) or later, up to 30 min after it, is late;
+    forged to before the start, it is flagged too. 1 ms before its deadline it is in time."""
+    assume(h.bids)
+    resumes = _pair_resumes(h.rows).get(DROP, [])
+    first = h.bids[0]
+
+    def verdict(at: int) -> bool:
+        forged = [ChainBid(1, from_ms(at), from_ms(first.deadline_after))]
+        found = _recompute(forged, resumes, started=from_ms(h.started), phases=h.phases, from_start=True)
+        return found.in_time
+
+    late = data.draw(st.integers(first.deadline_before, first.deadline_before + 1_800_000))
+    assert not verdict(late)
+    assert verdict(first.deadline_before - 1)
+    assert not verdict(h.started - data.draw(st.integers(1, 60_000)))
+
+
+@PROPERTY
+@given(histories(placed=True), st.data())
+def test_a_raised_earlier_deadline_excuses_nothing(h: History, data: st.DataObject) -> None:
+    """B12d criterion 3 (B21i concurrency MINOR 1), on B21f's rows: bid i forged (re-hashed) to its true
+    deadline in force or later, and every stored `deadline_after` before it raised past the forged time (never
+    going down, no hash changed). The stored values used to set the bound, and excused it; the recompute keeps
+    the true bound, so the bid is late, and each raised value is flagged on its own (plan D3)."""
+    assume(len(h.bids) >= 2)
+    resumes = _pair_resumes(h.rows).get(DROP, [])
+    i = data.draw(st.integers(1, len(h.bids) - 1))  # 0-based: bid i + 1, after at least one bid
+    bid = h.bids[i]
+    late = data.draw(st.integers(bid.deadline_before, bid.deadline_before + 1_800_000))
+    raised = late + 3_600_000
+    chain = [ChainBid(k + 1, from_ms(b.at), from_ms(raised + k)) for k, b in enumerate(h.bids[:i])]
+    chain.append(ChainBid(i + 1, from_ms(late), from_ms(raised + i)))
+    found = _recompute(chain, resumes, started=from_ms(h.started), phases=h.phases, from_start=True)
+    assert not found.in_time
+    assert found.tail is None
+    honest = _recompute(chain[:-1], resumes, started=from_ms(h.started), phases=h.phases, from_start=True)
+    assert (honest.in_time, honest.exact) == (True, False)  # the raised values alone: flagged, in time
