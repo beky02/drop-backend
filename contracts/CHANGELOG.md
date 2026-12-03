@@ -1,5 +1,30 @@
 # Contract changelog
 
+## 0.13.37 — 2026-12-03
+Patch bump (after B26c's 0.13.36). B16g (3 Dec 2026; drop-frontend's ask after F63, "stay signed in"; the owner's
+yes through drop-frontend's PM, then directly in /pm's session, "Start both"): **a lost refresh answer gets one
+retry.** Not breaking: a refresh that answered 401 answers 200 only inside the new window. No operation, field,
+`ErrorCode`, WS event, migration or golden change; descriptions only.
+- **`POST /auth/refresh` (new description, 200 and 401 text):** the same refresh token sent again within
+  `REFRESH_RETRY_WINDOW_S` of its rotation (a server setting: **30 s** by default, at most 60; 0 turns it off), while
+  the token that rotation issued is still unused, answers **200 with a fresh pair from the same session**. The
+  server replaces the unused token (it can't hand it back: only hashes are stored); sending the replaced token
+  later is reuse and revokes the session. **Once per rotation:** a second retry, a retry after the window or after
+  the issued token was used, is reuse (401, the session revoked), as before. The session's sliding expiry and its
+  90-day maximum don't change.
+- **The conventions' Sessions rule:** still single-flight. A lost answer (a timeout, a dropped connection, a
+  gateway error without a problem body) is no longer "log in again": **retry once, at once, with the same token,
+  and keep the retry's answer.** Give the refresh request a timeout well under the window (10–15 s: the window
+  counts from the server's rotation), and ignore the abandoned request's answer if it arrives late (its token was
+  replaced). A second lost answer in a row, or any 401, means log in again. The 429 / 503 "not used" rule is
+  unchanged.
+- **`POST /auth/logout`:** an old copy sent inside the window (where a refresh would accept the retry) ends the
+  session as a plain logout; outside it, as before, it ends the family as reuse detection does.
+- **Rate limits:** "a used token is never limited" (was "a reused token"): reuse detection, or the one retry,
+  always answers.
+- **Mini-app (F63 follow-up):** on a lost refresh answer, retry once instead of signing out; nothing else changes.
+- **Sync 0.13.37.** Generated types: no change.
+
 ## 0.13.36 — 2026-12-03
 Patch bump (after B31's 0.13.35). B26c, with B25c folded in (3 Dec 2026; the owner made drop-frontend's V14 admin
 console the next phase, "Start B26c"): **admin create with phase kinds, no hard stop and no funding gate.** This
