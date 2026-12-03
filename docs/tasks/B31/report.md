@@ -95,6 +95,13 @@ On AC power; load 2–9 (B30's session alongside); disk 11 GiB free.
 - **`make gate DRY=1`** on `7f655fd`: slow tests **151 of 186 files** (2,437 of 2,981 tests: `tests/_api.py`'s
   change reaches every suite built on the rig); **perf path** `app/entrypoints/api.py`: **6 perf tests**
   (`test_b09d_flood` ×2, `test_bid_perf::test_bid_http_p95_reported`, `test_bid_wallet_wait` ×3).
+- **The review fixes (`9ae22b0`):** `make check` **4,853 passed**, 1 skipped; slow, by file:
+  `test_b31_shared_reads.py`, `test_drops_api`, `test_public_log_api`, `test_b23a_winners_api`, `test_config_api`,
+  contract `test_b05_…`, `test_b08_ws_messages_match_schema`, `test_b11_…`, `test_b18_…`, `test_b19a_…`,
+  `test_b23a_…`, `test_b23c_…`: **124 passed**. `make gate DRY=1`: the same 151 of 186 slow files and 6 perf tests.
+- **Rebased onto main `d460120`** (B30 merged, `de36489`; no conflict: B30's `config.py` and `.env.example` lines
+  don't touch B31's): `make check` **4,884 passed**, 1 skipped, import-linter 6 kept; contract drift OK;
+  `test_b31_shared_reads.py` and `test_drops_api::test_cache_headers`: **5 passed**.
 - **Owed (BACKLOG §3):** `make gate` (the 151 files) and `make perf AB=main` (the 6), at the owner's word.
 
 ## 4. Reviews
@@ -344,8 +351,9 @@ new spec.
     (a contract test walks the five reads' 200 schemas for personal fields, and the cache never keeps a body that
     shows one), NITs 1–5; contract MINORs 1–4, NITs 1–4, 6, 7. Runs: `make check` 4,824 passed, 1 skipped on
     `7f655fd`. By hand: mypy (677 files), contract drift and bandit, all clean. Slow files by file on `7f655fd`:
-    `test_b31_shared_reads.py` 4 passed, 10 more files 119 passed. On `9ae22b0`: <the make check and slow-file counts
-    from §3>. Merged `<sha>`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open. Left:
+    `test_b31_shared_reads.py` 4 passed, 10 more files 119 passed. On `9ae22b0` (the review fixes): `make check`
+    4,853 passed; 12 slow files 124 passed. Rebased onto main `d460120` (B30): `make check` 4,884 passed, contract
+    drift OK, `test_b31_shared_reads.py` + `test_drops_api::test_cache_headers` 5 passed. Merged `<sha>`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open. Left:
     concurrency NIT 1's rest (`_route_path`/`shared_read` computed twice, the `_HEALTH` regex: §4 No task yet, after
     the perf); NIT 4 (HEAD isn't served from the cache, plan D8); contract NIT 5 (FastAPI's GET routes answer HEAD
     with 405, so AC1's "or HEAD" is moot; harmless); concurrency NIT 7 (the cache helps only reads sent without a
