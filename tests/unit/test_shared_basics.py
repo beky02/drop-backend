@@ -654,6 +654,20 @@ def test_b08_gateway_defaults() -> None:
     assert s.gateway_database_url.startswith("postgresql+asyncpg://drop_readonly:")  # plan D14
 
 
+def test_gateway_probe_settings() -> None:
+    """B30: every read on a socket's path bounded at 10 s; a probe every 5 s; "stuck" (Render restarts) only
+    after 30 s with no passing probe, which must exceed one interval plus one probe's bound (Redis 1 s, the
+    read, 1 s of slack), else a single slow probe would read as stuck."""
+    s = Settings(_env_file=None)
+    assert (s.gateway_read_timeout_s, s.gateway_probe_s, s.gateway_stuck_after_s) == (10.0, 5.0, 30.0)
+    assert s.gateway_probe_timeout_s() == 12.0
+    with pytest.raises(ValidationError, match="GATEWAY_STUCK_AFTER_S"):
+        Settings(_env_file=None, gateway_stuck_after_s=17.0)  # 5 + 12: not above
+    assert Settings(_env_file=None, gateway_stuck_after_s=17.5).gateway_stuck_after_s == 17.5
+    with pytest.raises(ValidationError, match="gateway_read_timeout_s"):
+        Settings(_env_file=None, gateway_read_timeout_s=0)
+
+
 def test_production_refuses_the_push_mock(monkeypatch: pytest.MonkeyPatch) -> None:
     """B10 (plan D10): the mock would mark pushes sent that nobody received."""
     _production_env(monkeypatch)

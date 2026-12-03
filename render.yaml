@@ -65,7 +65,9 @@ services:
     dockerfilePath: ./Dockerfile
     dockerContext: .
     dockerCommand: python -m tools.render_launch gateway
-    healthCheckPath: /healthz
+    # B30: stuck only (no passing self-probe for GATEWAY_STUCK_AFTER_S, 30 s), so Render restarts a gateway
+    # that can't serve sockets (after its own 60 s) and never one riding out a short Redis or Postgres blip
+    healthCheckPath: /livez
     autoDeployTrigger: "off"
     envVars:
       - fromGroup: drop-staging
@@ -106,6 +108,7 @@ services:
     dockerContext: .
     dockerCommand: python -m tools.render_launch worker
     preDeployCommand: python -m tools.render_launch predeploy
+    maxShutdownDelaySeconds: 30 # Render's SIGKILL after SIGTERM; the launcher's own grace is 25 s (STOP_GRACE_S)
     autoDeployTrigger: "off"
     envVars:
       - fromGroup: drop-staging

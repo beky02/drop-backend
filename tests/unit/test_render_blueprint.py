@@ -143,8 +143,17 @@ def test_every_service_runs_the_launcher(blueprint: dict[str, Any]) -> None:
         assert (svc["dockerfilePath"], svc["dockerContext"]) == ("./Dockerfile", ".")
         assert svc["dockerCommand"] == f"python -m tools.render_launch {kind}"
         assert svc["autoDeployTrigger"] == "off"  # deploys are the owner's, between drops (plan D3)
-    for name in (API, GATEWAY):
-        assert _services(blueprint)[name]["healthCheckPath"] == "/healthz"
+    assert _services(blueprint)[API]["healthCheckPath"] == "/healthz"
+    assert _services(blueprint)[GATEWAY]["healthCheckPath"] == "/livez"  # B30: restart only when stuck
+
+
+def test_the_worker_pins_its_shutdown_delay(blueprint: dict[str, Any]) -> None:
+    """B28 NIT 8 (taken by B30): Render kills `maxShutdownDelaySeconds` after SIGTERM; the launcher's
+    supervisor stops its children within `STOP_GRACE_S`, which must fit inside it."""
+    from tools.render_launch import STOP_GRACE_S
+
+    delay = _services(blueprint)[WORKER]["maxShutdownDelaySeconds"]
+    assert delay == 30 and delay > STOP_GRACE_S
 
 
 def test_pre_deploy_only_on_the_paid_worker(blueprint: dict[str, Any]) -> None:

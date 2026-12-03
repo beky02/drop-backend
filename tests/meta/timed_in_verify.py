@@ -21,6 +21,46 @@ from __future__ import annotations
 from tools.timing_scan import Timed
 
 TIMED: dict[str, Timed] = {
+    "tests/unit/test_gateway_ws.py::test_livez_body_is_status_only": Timed(
+        "guard",
+        "B30: a probe built with a 12 s bound on a fake clock; the fakes answer at once",
+        12000,
+        10.0,
+    ),  # junit call time (3 Dec 2026, this Mac at load 11; a loaded `make verify` owed)
+    "tests/unit/test_gateway_ws.py::test_the_gateway_engine_takes_the_pool_timeouts": Timed(
+        "data", "B30: settings passed through to the engine; the fake engine raises at once, nothing waits"
+    ),
+    "tests/unit/test_shared_basics.py::test_gateway_probe_settings": Timed(
+        "data", "B30: settings validated; nothing waits"
+    ),
+    "tests/integration/test_gateway_stuck.py::_served": Timed(
+        "guard",
+        "B30: waits 10 s for a sub's answer; it comes at once, or a 1013 at the gateway's 1 s read bound",
+        10000,
+        1100.0,
+    ),  # printed: the 1013s came 1.0 s after the sub (4 runs, 3 Dec 2026, load 5-11)
+    "tests/integration/test_gateway_stuck.py::test_a_hung_snapshot_read_closes_1013_and_the_pool_heals": Timed(
+        "race",
+        "B30: the second sub must join the first one's read within the gateway's 1 s read bound (the two "
+        "sends are back to back); closed within a 10 s guard (on main never), healed and cleaned up within 30 s",
+        1000,
+        1.0,
+    ),  # printed: the second sub 0.1 ms after the first (3 runs, 3 Dec 2026; 1 ms recorded), closes at 1.0 s
+    "tests/integration/test_gateway_stuck.py::test_checks_follow_a_hung_database": Timed(
+        "race",
+        "B30: /livez must still be 200 when /readyz first says 503: the 4 s stuck window against the ~0.7 s "
+        "the next probe takes to time out (0.2 s interval, 0.5 s bound); the other waits are guards, each at "
+        "least 5x the time it guards",
+        4000,
+        740.0,
+    ),  # printed: 0.70-0.74 s (5 runs, 3 Dec 2026, load 5-11)
+    "tests/integration/test_gateway_stuck.py::test_checks_follow_redis_down": Timed(
+        "race",
+        "B30: /livez must still be 200 while Redis is cut, inside its 8 s stuck window; /readyz sees the feed "
+        "down at once",
+        8000,
+        700.0,
+    ),  # junit call time of the whole test, 0.67 s (3 Dec 2026, load 5-11)
     "tests/unit/live/test_session_checks.py::test_a_read_past_its_timeout_refuses_its_batch_1013": Timed(
         "data", "B21g: a 0 s read timeout, already past when the held read starts: nothing races"
     ),
@@ -1036,6 +1076,37 @@ TIMED: dict[str, Timed] = {
         5000,
         50.0,
     ),  # the timeout itself
+    "tests/unit/live/test_bounded_reads.py::test_a_read_that_never_ends_raises_at_the_bound": Timed(
+        "guard",
+        "B30: a 60 s guard around a 0 s bound (already past when the read starts) and its cancelled task",
+        60000,
+        10.0,
+    ),  # junit call time (3 Dec 2026, this Mac at load 5-11; a loaded `make verify` owed)
+    "tests/unit/live/test_bounded_reads.py::test_the_caller_does_not_wait_for_a_slow_cleanup": Timed(
+        "guard",
+        "B30: a 60 s guard around a 0 s bound and a cleanup the test releases itself",
+        60000,
+        10.0,
+    ),  # junit call time (3 Dec 2026, this Mac at load 5-11; a loaded `make verify` owed)
+    "tests/unit/live/test_bounded_reads.py::test_the_probe_does_not_queue_behind_a_storm_being_served": Timed(
+        "data", "B30: a 10 s read bound on a fake clock, compared with it; nothing waits"
+    ),
+    "tests/unit/live/test_bounded_reads.py::test_the_probe_checks_the_session_path_without_a_permit": Timed(
+        "data",
+        "B30: a 0 s read timeout on a fake clock, already past while the permits are held: nothing races",
+    ),
+    "tests/unit/live/test_bounded_reads.py::test_a_statement_timeout_inside_a_read_is_logged_as_a_read_timeout": Timed(
+        "guard", "B30: a 60 s guard on a read whose connection raises at once", 60000, 10.0
+    ),  # junit call time (3 Dec 2026, this Mac; a loaded `make verify` owed)
+    "tests/unit/live/test_bounded_reads.py::test_a_permit_wait_counts_toward_the_bound": Timed(
+        "data", "B30: a 0 s read timeout, already past while the only permit is held: nothing races"
+    ),
+    "tests/unit/live/test_health.py::_probe": Timed(
+        "guard",
+        "B30: the probe's 12 s bound against fakes that answer at once or wait on an event the test sets",
+        12000,
+        10.0,
+    ),  # junit call time of its callers (3 Dec 2026, this Mac at load 11; a loaded `make verify` owed)
     "tests/unit/live/test_clock_sync.py::test_run_clock_sync_keeps_going_after_a_failed_read": Timed(
         "guard",
         "2 s for the sync loop to stop",

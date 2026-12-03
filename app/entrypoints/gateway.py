@@ -5,16 +5,20 @@ Run it with `--no-proxy-headers --no-access-log --ws-per-message-deflate false -
 `TRUSTED_PROXY_IPS` (ADR-011); the access log would print `?ticket=…`; compressing every message once per
 socket costs more CPU than the fan-out itself.
 
-- `/healthz`: liveness. `/readyz`: 503 while the event feed is down, so the load balancer sends new sockets to
-  another gateway.
+- `/healthz`: the process answers (constant). `/readyz` (routing): 503 while the event feed is down, the
+  process is near `GATEWAY_MAX_SOCKETS`, or the self-probe of a socket's steps fails (B30), so a load balancer
+  sends new sockets to another gateway. `/livez` (restart; Render's health check, B30): 503 only once no probe
+  has passed for `GATEWAY_STUCK_AFTER_S`, so a short Redis or Postgres blip never restarts the gateway
+  (`modules/live/health.py`).
 - `/v1/live?ticket=…`: one signed-in socket (`modules/live.connection.serve`): `sub` / `unsub` / `ping`; the
   room (snapshot, stream, its user's own `you`) of each drop its user plays in, the lobby of the others
   (B21a).
 
 Startup (lifespan) builds the read-only engine (`GATEWAY_DATABASE_URL`, the primary; it refuses a database
-whose `deployment.env` differs from `DROP_ENV`), the ticket store (Redis, `LIVE_REDIS_TIMEOUT_MS`), the event
-feed (its own Redis connection), the hub, and the clock-sync and session-recheck tasks. Nothing connects at
-import time. Tests pass `resources=` to inject fakes or their own containers.
+whose `deployment.env` differs from `DROP_ENV`; the API's pool and connect timeouts, B30), the ticket store
+(Redis, `LIVE_REDIS_TIMEOUT_MS`), the event feed (its own Redis connection), the hub, the first probe (after
+the feed comes up, within one probe's bound), and the clock-sync, session-recheck, probe and loop-watch tasks.
+Nothing connects at import time. Tests pass `resources=` to inject fakes or their own containers.
 """
 
 from __future__ import annotations
@@ -49,8 +53,10 @@ from app.modules.live.interface import (
     OutgoingValidator,
     RedisFeed,
     RedisTickets,
+    SocketPathProbe,
     TicketStore,
     run_clock_sync,
+    run_loop_watch,
     serve,
 )
 from app.shared.config import Settings, get_settings
@@ -72,11 +78,18 @@ POOL_SPARE: Final = SESSION_READS + 1
 # Redis connections for ticket redemptions; a storm waits for one, never opens more
 TICKET_POOL_MAX: Final = 64
 # Every gateway connection: read-only transactions, and no statement or idle transaction can hang a reader.
+STATEMENT_TIMEOUT_MS: Final = 5000
 SERVER_SETTINGS: Final = {
     "default_transaction_read_only": "on",
-    "statement_timeout": "5000",
+    "statement_timeout": str(STATEMENT_TIMEOUT_MS),
     "idle_in_transaction_session_timeout": "10000",
 }
+# B30: the same bound on the client's side (asyncpg's `command_timeout`), on every statement and on every
+# protocol wait the server's can't reach: the pre-ping, a ROLLBACK, a cancel's acknowledgement, a close.
+# Without it a cancelled read's cleanup could wait forever on a connection the server never answers, holding
+# its permit (B30 concurrency review, MAJOR 1).
+COMMAND_TIMEOUT_S: Final = STATEMENT_TIMEOUT_MS / 1000
+ABANDONED_WAIT_S: Final = 3.0  # shutdown waits this long for timed-out reads' cleanups before the pool goes
 _ROLE_CHECK: Final = text(
     "SELECT pg_is_in_recovery() AS replica, "
     "bool_or(has_table_privilege(current_user, t, 'INSERT,UPDATE,DELETE,TRUNCATE')) AS writes "
@@ -119,7 +132,10 @@ async def build_resources(settings: Settings) -> GatewayResources:
         settings.gateway_database_url,
         pool_size=settings.gateway_read_concurrency + POOL_SPARE,
         max_overflow=POOL_SPARE,
+        pool_timeout=settings.db_pool_timeout_s,  # B30: as the API, not SQLAlchemy's 30 s and 10 s
+        connect_timeout=settings.db_connect_timeout_s,
         server_settings=SERVER_SETTINGS,
+        command_timeout=COMMAND_TIMEOUT_S,
     )
     try:
         async with engine.connect() as conn:
@@ -138,7 +154,10 @@ async def build_resources(settings: Settings) -> GatewayResources:
     )
     redis: Redis = Redis(connection_pool=pool)
     source = DbLiveSource(
-        engine, concurrency=settings.gateway_read_concurrency, session_max_age_s=settings.session_max_age_s
+        engine,
+        concurrency=settings.gateway_read_concurrency,
+        session_max_age_s=settings.session_max_age_s,
+        read_timeout_s=settings.gateway_read_timeout_s,
     )
     return GatewayResources(
         RedisTickets(redis, timeout), RedisFeed(settings.redis_url), source, engine, redis, owned=True
@@ -150,11 +169,30 @@ async def healthz(_: Request) -> JSONResponse:
 
 
 async def readyz(request: Request) -> JSONResponse:
-    """200 while the feed is up and the process is below 95 % of `GATEWAY_MAX_SOCKETS`; else 503, so the load
-    balancer sends new sockets to another gateway before they would be refused."""
-    hub = getattr(request.app.state, "hub", None)
-    ready = isinstance(hub, Hub) and hub.accepting
+    """200 while the feed is up, the process is below 95 % of `GATEWAY_MAX_SOCKETS` and the last probe of a
+    socket's steps passed recently (B30); else 503, so the load balancer sends new sockets to another gateway
+    before they would be refused or left waiting. From memory: no I/O."""
+    state = request.app.state
+    hub, probe = getattr(state, "hub", None), getattr(state, "probe", None)
+    ready = isinstance(hub, Hub) and hub.accepting and isinstance(probe, SocketPathProbe) and probe.passing
     return JSONResponse({"status": "ok" if ready else "unavailable"}, status_code=200 if ready else 503)
+
+
+async def livez(request: Request) -> JSONResponse:
+    """Render's health check (B30): 503 only once no probe has passed for `GATEWAY_STUCK_AFTER_S` (Render then
+    restarts the gateway after 60 s more); 200 through anything shorter. From memory; the status only."""
+    probe = getattr(request.app.state, "probe", None)
+    if not isinstance(probe, SocketPathProbe):
+        return JSONResponse({"status": "unavailable"}, status_code=503)  # the lifespan hasn't run
+    stuck = probe.report_stuck()
+    return JSONResponse({"status": "stuck" if stuck else "ok"}, status_code=503 if stuck else 200)
+
+
+async def _first_probe(hub: Hub, probe: SocketPathProbe, wait_s: float) -> None:
+    """Before serving: wait (at most `wait_s`) for the feed's first connection, then probe once, so `/readyz`
+    is right from the first request. A feed still down only fails that probe."""
+    await hub.wait_ready(wait_s)
+    await probe.check()
 
 
 async def live(ws: WebSocket) -> None:
@@ -174,7 +212,16 @@ def create_app(settings: Settings | None = None, *, resources: GatewayResources 
         res = resources or await build_resources(settings)
         validator = OutgoingValidator() if settings.validate_outgoing else None
         hub = Hub(res.feed, res.source, settings, clock=DbClock(), validator=validator)
-        app.state.hub, app.state.tickets = hub, res.tickets
+        probe = SocketPathProbe(
+            lambda: hub.ready,
+            res.tickets,
+            res.source,
+            every_s=settings.gateway_probe_s,
+            timeout_s=settings.gateway_probe_timeout_s(),
+            stuck_after_s=settings.gateway_stuck_after_s,
+        )
+        app.state.hub, app.state.tickets, app.state.probe = hub, res.tickets, probe
+        app.state.source = res.source  # tests read its pending cleanups (B30)
         stop = asyncio.Event()
         res.feed.start(hub)
         tasks = [
@@ -184,11 +231,16 @@ def create_app(settings: Settings | None = None, *, resources: GatewayResources 
                 )
             ),
             asyncio.create_task(hub.run_session_recheck(stop, settings.gateway_session_recheck_s)),
+            asyncio.create_task(run_loop_watch(stop)),
         ]
         try:
+            await _first_probe(hub, probe, settings.gateway_probe_timeout_s())
+            tasks.append(asyncio.create_task(probe.run(stop)))
             yield
         finally:
             stop.set()
+            for task in tasks:  # each may be mid-read (bounded, but no need to wait it out at shutdown)
+                task.cancel()
             for task in tasks:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
@@ -197,11 +249,18 @@ def create_app(settings: Settings | None = None, *, resources: GatewayResources 
             if res.owned:
                 if res.redis is not None:
                     await res.redis.aclose()
+                if isinstance(res.source, DbLiveSource):  # their connections go back before the pool does
+                    await res.source.aclose(ABANDONED_WAIT_S)
                 if res.engine is not None:
                     await res.engine.dispose()
 
     app = Starlette(
-        routes=[Route("/healthz", healthz), Route("/readyz", readyz), WebSocketRoute("/v1/live", live)],
+        routes=[
+            Route("/healthz", healthz),
+            Route("/readyz", readyz),
+            Route("/livez", livez),
+            WebSocketRoute("/v1/live", live),
+        ],
         lifespan=lifespan,
     )
     app.state.settings = settings

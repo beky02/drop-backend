@@ -269,6 +269,33 @@ async def test_a_failed_snapshot_read_closes_1013(rig: Rig) -> None:
     assert c.transport.closed == CLOSE_TRY_AGAIN
 
 
+async def test_a_failed_snapshot_read_closes_every_socket_sharing_it_1013(rig: Rig) -> None:
+    """B30: one read per drop is shared, so its failure (a bound passing on a dead connection) must close
+    every socket waiting on it, never leave one open and silent."""
+    a, b = await rig.client(), await rig.client()
+    rig.source.hold()
+    subs = [asyncio.create_task(rig.hub.sub(c.conn, DROP)) for c in (a, b)]
+    await settle()
+    assert rig.source.snapshot_reads == 1  # b waits on a's read
+    rig.source.fail_snapshots = True  # the held read fails when it goes on
+    rig.source.release()
+    await asyncio.gather(*subs)
+    await settle()
+    assert (a.transport.closed, b.transport.closed) == (CLOSE_TRY_AGAIN, CLOSE_TRY_AGAIN)
+    assert not a.transport.of("snapshot") and not b.transport.of("snapshot")
+
+
+async def test_a_failed_you_read_closes_1013(rig: Rig) -> None:
+    """B30: a player's member read failing (or passing its bound) closes the socket too, before its snapshot
+    goes out (the room needs both)."""
+    rig.source.fail_you = True
+    c = await rig.client()
+    await c.sub()
+    await settle()
+    assert c.transport.closed == CLOSE_TRY_AGAIN
+    assert not c.transport.of("snapshot")
+
+
 # ------------------------------------------------------------------ fan-out and coalescing
 async def test_lifecycle_flushes_a_held_bid_first(rig: Rig) -> None:
     c = await rig.client()

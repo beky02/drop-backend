@@ -10,7 +10,7 @@
   client gets a new one, which needs a session.
 
 Both bound every Redis call by a timeout: a slow Redis is an error (503 at issue, 1013 at connect), never a
-hung request.
+hung request. So does `RedisTickets.ping`, the gateway's self-probe of the redeem path (B30).
 """
 
 from __future__ import annotations
@@ -51,9 +51,12 @@ class IssuedTicket:
 
 
 class TicketStore(Protocol):
-    """What the gateway needs: redeem a ticket once (None = missing, malformed, used or expired)."""
+    """What the gateway needs: redeem a ticket once (None = missing, malformed, used or expired), and a round
+    trip on the same path for its self-probe (B30)."""
 
     async def redeem(self, ticket: str) -> TicketClaims | None: ...
+
+    async def ping(self) -> None: ...
 
 
 def ticket_key(ticket: str) -> str:
@@ -110,3 +113,9 @@ class RedisTickets:
         async with asyncio.timeout(self._timeout_s):
             raw = await self._redis.getdel(ticket_key(ticket))
         return None if raw is None else _decode(raw)
+
+    async def ping(self) -> None:
+        """B30's self-probe: one `PING` through the redeem path's pool and timeout (never a ticket key).
+        Raises on a Redis failure."""
+        async with asyncio.timeout(self._timeout_s):
+            await self._redis.ping()

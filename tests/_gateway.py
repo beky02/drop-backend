@@ -38,6 +38,7 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
 from app.entrypoints.gateway import create_app
+from app.modules.live.health import SocketPathProbe
 from app.modules.live.hub import Hub
 from app.modules.live.tickets import TicketClaims, issue
 from app.shared.config import Settings
@@ -120,12 +121,19 @@ class GatewayRig:
         (claims,) = await viewers(self.db, self.settings, None)
         return await self.client(claims)
 
+    @property
+    def probe(self) -> SocketPathProbe:
+        probe = self.app.state.probe
+        assert isinstance(probe, SocketPathProbe)
+        return probe
+
     async def hub_ready(self, within: float = 10.0) -> None:
+        """The feed is up and the self-probe passes (B30: `/readyz` is 200 from here)."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + within
-        while not self.hub.ready:
+        while not (self.hub.ready and self.probe.passing):
             if loop.time() > deadline:
-                raise AssertionError("the gateway's feed never came up")
+                raise AssertionError("the gateway's feed never came up, or its probe never passed")
             await asyncio.sleep(0.02)
 
 

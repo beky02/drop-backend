@@ -224,7 +224,8 @@ Replace the hosts with your services' URLs.
       support numbers you set.
 - [ ] `curl -s -o /dev/null -w '%{http_code}\n' https://drop-staging-api.onrender.com/v1/admin/drops` → `404`.
       The public surface serves no admin route.
-- [ ] `curl -s https://drop-staging-gateway.onrender.com/healthz` → `200`.
+- [ ] `curl -s https://drop-staging-gateway.onrender.com/healthz` → `200`; the same for `/livez` (Render's
+      health check since B30) and `/readyz` (the gateway's self-probe passes: Key Value and the database answer).
 - [ ] **The admin API through SSH.** The worker's page has **Connect → SSH**, with its address
       `<srv-…>@ssh.frankfurt.render.com`. Then:
 
@@ -403,6 +404,14 @@ any other host is refused with `422 product.image_host`. Production requires the
      WHERE status = 'SCHEDULED' AND funding_checked_at IS NULL;
      ```
      B25a's code reads that column only for POSTPONED drops (My drops, the reports), so it changes nothing else.
+   - **B30** (the gateway's stuck socket path): no migration, no contract change. render.yaml now points the
+     gateway's health check at `/livez` (and pins the worker's `maxShutdownDelaySeconds: 30`). Order matters:
+     **deploy the gateway's new code first** (between drops: a deploy closes every live socket), check
+     `curl -s https://<gateway>/livez` → `{"status":"ok"}`, **then sync the Blueprint, between drops too** (the
+     worker's new `maxShutdownDelaySeconds` may redeploy it, and the engine with it). The other way round,
+     the old gateway answers `/livez` with 404 and Render restarts it every minute. **Rolling the gateway back
+     past B30:** set its health check path back to `/healthz` first (the service's **Settings**, or the
+     Blueprint), for the same reason.
    - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database. Older code runs on a newer schema: the API and the gateway start when the database is
@@ -458,6 +467,7 @@ Rotate **between drops**: the processes still running hold the old values until 
 | Someone not on the team says they asked for a code and none came | As designed: only `OTP_ALLOWED_NUMBERS` get codes. Add them (Before you start). |
 | Login codes don't arrive: 503 with a long `Retry-After` | An hourly SMS budget is spent. Wait for the hour, or raise the budget on both the API and the worker. |
 | The live room drops after a quiet spell | The free gateway slept: open its `/healthz`, or move it to a paid plan (above) |
+| **The live room shows "offline"** (sockets open, no countdown) or keeps reconnecting | Check the gateway: `curl -s -w ' %{http_code}\n' https://<gateway>/readyz`, then the same for `/livez` (B30). **Both 200:** the gateway serves. Look for `live_loop_stalled` lines in its log (the free plan's 0.1 CPU starving it: clients replace a socket whose pongs stop for 4–6 s; the owner keeps the free plan for now, 3 Dec 2026, so note the times for B30a), then the client's side. **`/readyz` 503, `/livez` 200:** Key Value or the database is failing and the gateway is riding it out; sockets get 1013 and clients reconnect by themselves. The log's `live_probe_failed` names the step: `feed` or `tickets` → Key Value's page; `database` → the database's page. Don't restart: it can't help. **`/livez` 503** (`live_stuck` in the log): no probe has passed for 30 s; Render restarts the gateway by itself about a minute later. If it hasn't within 2 minutes and Key Value and the database are both available, **Manual Deploy → Restart service**. Other lines: `live_read_timeout` (a database read given up after 10 s, its sockets closed 1013), `live_feed_down` / `live_feed_lost` (Key Value). |
 | `paid_play.*` or `FLAG_OFF` on joins and bids | `PAID_BIDDING_ENABLED` is off (smoke checklist, the demo drop) |
 
 ## Keep off on staging

@@ -6,10 +6,11 @@ from __future__ import annotations
 from app.modules.live.clock_sync import DbClock, run_clock_sync
 from app.modules.live.connection import serve
 from app.modules.live.feed import Feed, FeedHandler, RedisFeed
+from app.modules.live.health import SocketPathProbe, run_loop_watch
 from app.modules.live.hub import Hub
 from app.modules.live.messages import MAX_MESSAGE_BYTES
 from app.modules.live.router import router
-from app.modules.live.source import SESSION_READS, DbLiveSource, LiveSource
+from app.modules.live.source import SESSION_READS, DbLiveSource, LiveSource, ReadTimeoutError
 from app.modules.live.tickets import RedisTickets, TicketClaims, TicketStore
 from app.modules.live.validate import OutgoingValidator
 
@@ -23,11 +24,14 @@ __all__ = [
     "Hub",
     "LiveSource",
     "OutgoingValidator",
+    "ReadTimeoutError",
     "RedisFeed",
     "RedisTickets",
+    "SocketPathProbe",
     "TicketClaims",
     "TicketStore",
     "router",
     "run_clock_sync",
+    "run_loop_watch",
     "serve",
 ]

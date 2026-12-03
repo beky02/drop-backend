@@ -20,6 +20,7 @@ from starlette.websockets import WebSocketDisconnect
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.entrypoints import gateway
+from app.modules.live.health import SocketPathProbe
 from app.modules.live.tickets import TicketClaims
 from tests.unit.live.fakes import DROP, FakeFeed, FakeSource, new_user, settings
 
@@ -29,9 +30,14 @@ ROOT = Path(__file__).resolve().parents[2]
 class FakeTickets:
     def __init__(self, tickets: dict[str, TicketClaims]) -> None:
         self.tickets = dict(tickets)
+        self.fail_ping = False
 
     async def redeem(self, ticket: str) -> TicketClaims | None:
         return self.tickets.pop(ticket, None)
+
+    async def ping(self) -> None:  # B30's probe of the redeem path
+        if self.fail_ping:
+            raise ConnectionError("redis down")
 
 
 class Rig:
@@ -187,9 +193,101 @@ def test_gateway_routes_are_allowlisted() -> None:
     assert routes == {
         ("Route", "/healthz", frozenset({"GET", "HEAD"})),
         ("Route", "/readyz", frozenset({"GET", "HEAD"})),
+        ("Route", "/livez", frozenset({"GET", "HEAD"})),  # B30: Render's health check
         ("WebSocketRoute", "/v1/live", frozenset()),
     }
     assert len(app.routes) == len(routes)
+
+
+# ------------------------------------------------------------- B30: the self-probe, /readyz and /livez
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _check(client: TestClient, probe: SocketPathProbe) -> bool:
+    """One probe on the app's own event loop (the TestClient's portal)."""
+    assert client.portal is not None
+    return client.portal.call(probe.check)
+
+
+def test_the_first_probe_runs_before_serving() -> None:
+    """The lifespan probes once before the first request, so `/readyz` is right from the start."""
+    r = Rig()
+    with TestClient(r.app) as client:
+        assert r.source.probe_reads == 1
+        assert client.get("/readyz").json() == {"status": "ok"}
+        assert client.get("/livez").json() == {"status": "ok"}
+
+
+def test_readyz_follows_the_probe() -> None:
+    """A failed probe makes `/readyz` 503 while the feed is up; `/livez` stays 200 (a blip restarts nothing);
+    both are 200 again once a probe passes."""
+    r = Rig()
+    with TestClient(r.app) as client:
+        probe = r.app.state.probe
+        r.source.fail_probe = True
+        assert _check(client, probe) is False
+        assert client.get("/readyz").status_code == 503
+        assert client.get("/livez").json() == {"status": "ok"}
+        r.source.fail_probe, r.tickets.fail_ping = False, True  # Redis now
+        assert _check(client, probe) is False
+        assert client.get("/readyz").status_code == 503
+        r.tickets.fail_ping = False
+        assert _check(client, probe) is True
+        assert client.get("/readyz").status_code == 200
+
+
+def test_livez_body_is_status_only() -> None:
+    """503 `{"status": "stuck"}` once no probe has passed for `GATEWAY_STUCK_AFTER_S`; nothing else is said
+    (a public URL: no step, error or time)."""
+    r = Rig()
+    with TestClient(r.app) as client:
+        clock = Clock()
+        probe = SocketPathProbe(
+            lambda: True, r.tickets, r.source, every_s=5, timeout_s=12, stuck_after_s=30, monotonic=clock
+        )
+        r.app.state.probe = probe
+        assert _check(client, probe) is True
+        r.source.fail_probe = True
+        clock.now += 30
+        assert _check(client, probe) is False
+        assert client.get("/livez").status_code == 200  # 30 s exactly: not past the window
+        clock.now += 0.5
+        stuck = client.get("/livez")
+        assert (stuck.status_code, stuck.json()) == (503, {"status": "stuck"})
+        assert client.get("/healthz").json() == {"status": "ok"}  # the constant answer stays
+
+
+def test_livez_without_a_lifespan_is_503() -> None:
+    client = TestClient(Rig().app)  # no `with`: the lifespan never ran, nothing is probed
+    assert client.get("/livez").status_code == 503
+    assert client.get("/healthz").status_code == 200
+
+
+async def test_the_gateway_engine_takes_the_pool_timeouts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B30: the read-only engine waits at most `DB_POOL_TIMEOUT_S` for a pooled connection and
+    `DB_CONNECT_TIMEOUT_S` for a new one, as the API's (not SQLAlchemy's 30 s and 10 s)."""
+    seen: dict[str, Any] = {}
+
+    class StopError(Exception):
+        pass
+
+    def fake_engine(url: str, **kwargs: Any) -> Any:
+        seen.update(kwargs)
+        raise StopError
+
+    monkeypatch.setattr(gateway, "create_engine", fake_engine)
+    with pytest.raises(StopError):
+        await gateway.build_resources(settings(db_pool_timeout_s=1.5, db_connect_timeout_s=2.5))
+    assert (seen["pool_timeout"], seen["connect_timeout"]) == (1.5, 2.5)
+    # concurrency MAJOR 1: asyncpg's client-side bound on every statement and protocol wait, equal to the
+    # server's statement_timeout
+    assert seen["command_timeout"] == gateway.COMMAND_TIMEOUT_S == 5.0
+    assert gateway.SERVER_SETTINGS["statement_timeout"] == "5000"
 
 
 def test_gateway_has_the_proxy_headers_middleware() -> None:
