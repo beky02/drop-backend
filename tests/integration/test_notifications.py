@@ -135,8 +135,7 @@ async def test_postponed_refund_notice_amount_equals_ledger(rig: ApiRig) -> None
             min_registrations=5,
         )
     [paid] = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 1, entry_fee_santim=1000)
-    async with tx(rig.engine) as conn:
-        assert await legacy_gate_postpone(conn, drop) == 1000
+    assert await legacy_gate_postpone(rig.engine, drop) == 1000
     await _events(rig)
     rows = await notification_rows(rig.engine, drop_id=drop)
     assert _kinds(rows) == {(paid.user_id, "POSTPONED", "PUSH"), (paid.user_id, "POSTPONED", "SMS")}
@@ -173,8 +172,7 @@ async def test_free_drop_postponed_notice_by_prefs(rig: ApiRig) -> None:
         )
     a, b = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2)
     await set_user(rig.engine, b.user_id, reminders_enabled=False, sms_reminders=False)
-    async with tx(rig.engine) as conn:
-        assert await legacy_gate_postpone(conn, drop) == 0
+    assert await legacy_gate_postpone(rig.engine, drop) == 0
     await _events(rig)
     # nothing refunded: the switches decide; `a` has the defaults (SMS on since 0021, B22e), `b` turned both
     # off

@@ -25,6 +25,7 @@ from app.shared.db import create_engine, snapshot, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import live_drop, make_bidders, post_bid
 from tests._db import ADMIN_A, ADMIN_B, DbUrls, set_test_flags
+from tests._drops import legacy_gate_postpone
 from tests._keys import KeySet
 from tools.admin_token import DEV_ADMIN_ID
 
@@ -412,8 +413,7 @@ async def _drop_in(rig: ApiRig, setup: str) -> uuid.UUID:
     drop = await live_drop(rig.engine)
     if setup == "postponed":
         drop = await rig.scheduled_drop(entry_fee_santim=0)
-        async with tx(rig.engine) as conn:
-            await conn.execute(text("UPDATE drops SET status = 'POSTPONED' WHERE id = :d"), {"d": drop})
+        await legacy_gate_postpone(rig.engine, drop, events=False)  # B25d: no transition makes one since 0024
     if setup == "awarded":
         async with tx(rig.engine) as conn:
             await conn.execute(text("UPDATE drops SET status = 'NO_WINNER' WHERE id = :d"), {"d": drop})

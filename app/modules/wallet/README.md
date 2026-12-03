@@ -63,7 +63,12 @@ Rules:
   ref_id, "refund:<debit id>", reverses=<debit id>, charged_at=…)` books the reversal (`credit(..., reverses=)`:
   same user, exact amount, matching type, once) **and** gives the spend-limit room back on the day and month of
   `charged_at` (plan D4; `limits.give_back_counters`). A replay books nothing and gives nothing back twice. No
-  savepoint: for transactions that roll back on any error (cancel, postpone).
+  savepoint: for transactions that roll back on any error (the cancel: B25a removed the gate's postpone).
+  **B25d (0024):** the database books either refund only for a CANCELLED drop: the drop of the debit it gives
+  back (an entry fee's `ref_id`; a bid fee's bid row, `bids.ledger_entry_id`), with the refund's own `ref_id`
+  that debit's (the drop, the bid); anything else is 23514 (`ledger_entries_refund_needs_cancel`). Cancel first,
+  then refund, in one transaction (the cancel does). A test that books a refund for another rule uses a CANCELLED
+  drop (`tests._drops.cancelled_drop`, `insert_bid_row`).
 - **B07 `ADMIN_ADJUSTMENT`:** needs an APPROVED approval (`modules/approvals`) for the same user and signed amount,
   approved by another admin, as `ref_id` (`ref_type ADMIN`); one entry per approval (migration 0005 trigger and
   unique index). Still never flag-gated.

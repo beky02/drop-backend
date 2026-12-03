@@ -31,7 +31,7 @@ from app.shared.db import create_engine, snapshot, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, snapshot_counts
 from tests._db import ADMIN_A, ADMIN_B, DbUrls, set_test_flags
-from tests._drops import move_status
+from tests._drops import legacy_gate_postpone, move_status
 from tests._keys import KeySet
 from tests.contract.test_b05_responses_match_contract import check as check_seen
 from tools.admin_token import DEV_ADMIN_ID
@@ -264,6 +264,9 @@ async def test_only_a_scheduled_drop(rig: ApiRig, status: str) -> None:
         drop = uuid.UUID((await rig.create_drop())["id"])
     elif status == "LIVE":
         drop = await live_drop(rig.engine)
+    elif status == "POSTPONED":  # an old gate postpone (B25d: no transition makes one since 0024)
+        drop = await rig.scheduled_drop()
+        await legacy_gate_postpone(rig.engine, drop, events=False)
     else:
         drop = await rig.scheduled_drop()
         async with tx(rig.engine) as conn:
@@ -492,8 +495,7 @@ async def test_joins_stay_open(rig: ApiRig) -> None:
     old = (
         await rig.scheduled_drop()
     )  # the old funding gate's POSTPONED (before B25a) is final: joining closed
-    async with tx(rig.engine) as conn:
-        await move_status(conn, old, "POSTPONED")
+    await legacy_gate_postpone(rig.engine, old, events=False)  # B25d: no transition makes one since 0024
     closed = await rig.client.post(f"/v1/drops/{old}/registrations", headers=late.headers())
     _problem(closed, 409, "JOIN_CLOSED")
 

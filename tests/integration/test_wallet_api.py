@@ -14,6 +14,7 @@ from app.core.money import Santim
 from app.modules.wallet.interface import LedgerType, RefType, credit, refund_spend
 from app.shared.db import db_now_ms, tx
 from tests._bidders import grant_tokens, live_drop, register
+from tests._drops import move_status
 from tests._payments import PayRig
 
 pytestmark = pytest.mark.slow
@@ -85,6 +86,7 @@ async def test_over_cap_balance_shown(pay: PayRig) -> None:
                 {"u": user},
             )
         ).scalar_one()
+        await move_status(conn, drop, "CANCELLED")  # B25d (0024): a refund only for a cancelled drop
         await refund_spend(
             conn,
             user,
@@ -96,7 +98,9 @@ async def test_over_cap_balance_shown(pay: PayRig) -> None:
             reverses=paid,
             charged_at=now,
         )
-    pay.expect_violations = True  # a refund with no cancelled drop: only the wallet view is under test
+    pay.expect_violations = (
+        True  # a cancel by SQL (no audit, no REFUNDED): only the wallet view is under test
+    )
     wallet = await pay.wallet(session)
     assert (wallet["balanceSantim"], wallet["balanceCapSantim"]) == (101_000, 100_000)
 

@@ -30,11 +30,8 @@ no funding gate since B25a. Staging: live on Render since 1 Dec (B28); products 
 restarts a stuck gateway (`/livez`) once B30 is deployed; anonymous public reads are shared (5–30 s) once B31 is.
 Before paid production: B20e (top-ups), P5, KYC.
 
-- **In flight:** none (B31 merged `589980a`, 3 Dec 2026: the bell without a poll, shared public reads; contract
-  0.13.35, answering drop-frontend's 024). B30 merged `de36489`; its part B is [B30a](B30a/spec.md).
-- **Next:** B25d (proposed; its spec is still to write, from BACKLOG §4's B25d row) — 0024: only a cancel books an
-  `ENTRY_FEE_REFUND` (S, ~45 min + gates; every perf test). Money hardening before the pilot, and the only pick
-  with no outside wait.
+- **In flight:** [B25d](B25d/spec.md) — planning (0024: only a cancel refunds, in the database; M, ~1.5 h + gates;
+  every perf test owed). B31 merged `589980a`; B30 merged `de36489`, its part B is [B30a](B30a/spec.md).
 - **Then:** [B30a](B30a/spec.md) — the socket drops measured on staging, then recommended (S–M), after the B30 deploy
   and drop-frontend's client log; [B12c](B12c/spec.md) — money and capacity hardening (L: split at its scope; its
   `/result` row starts from B31's cache); [B16f](B16f/spec.md) when something reads delivery state.

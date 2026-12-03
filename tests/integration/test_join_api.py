@@ -23,7 +23,7 @@ from app.modules.invariants.interface import check_all
 from app.shared.db import snapshot, tx
 from tests._api import ApiRig
 from tests._db import DbUrls
-from tests._drops import move_status
+from tests._drops import legacy_gate_postpone, move_status
 
 pytestmark = pytest.mark.slow
 
@@ -217,8 +217,11 @@ async def test_join_after_start_at_before_the_engine_starts_it_joins(api: ApiRig
 async def test_join_drop_not_scheduled_join_closed(api: ApiRig, status: str) -> None:
     session = await api.consented_session()
     drop = await api.scheduled_drop(entry_fee_santim=0)
-    async with tx(api.engine) as conn:
-        await move_status(conn, drop, status)  # through real transitions (B07 status guard)
+    if status == "POSTPONED":  # an old gate postpone (B25d: no transition makes one since 0024)
+        await legacy_gate_postpone(api.engine, drop, events=False)
+    else:
+        async with tx(api.engine) as conn:
+            await move_status(conn, drop, status)  # through real transitions (B07 status guard)
     resp = await _join(api, session, drop)
     assert (resp.status_code, resp.json()["code"]) == (409, "JOIN_CLOSED")
 

@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
 from app.core.clock import Phase
 from app.core.hashchain import h0, iso_ms
@@ -19,7 +20,7 @@ from app.modules.drops.interface import live_view
 from app.modules.invariants.interface import SQL_CHECKS, Violation, check_all
 from app.modules.lifecycle.interface import CommandContext, apply_command, lock, write_command_audit
 from app.modules.wallet.interface import LedgerType, RefType, credit, get_balance
-from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, db_now_ms, snapshot, tx
+from app.shared.db import LIFECYCLE_LOCK_TIMEOUT_MS, db_now_ms, snapshot, sqlstate_of, tx
 from app.shared.ids import uuid7
 from tests._db import (
     ADMIN_A,
@@ -31,7 +32,7 @@ from tests._db import (
     insert_user,
     seed_paid_order,
 )
-from tests._drops import legacy_gate_postpone
+from tests._drops import REFUND_GUARD, as_migrator_without, legacy_gate_postpone
 from tools.seed import SeedSummary, seed
 
 pytestmark = pytest.mark.slow
@@ -645,8 +646,7 @@ async def test_an_old_gate_postpone_is_clean(
 ) -> None:
     """B25a: a drop the old funding gate postponed (POSTPONED, entries refunded, its ENGINE `drop.postponed`
     audit row: what staging's old rows hold) passes every invariant, `postponed_without_gate` included."""
-    async with tx(app_engine) as conn:
-        await legacy_gate_postpone(conn, seeded.drops["scheduled"])
+    await legacy_gate_postpone(app_engine, seeded.drops["scheduled"])
     assert await _kinds(readonly_engine) == {}
 
 
@@ -674,6 +674,20 @@ async def test_detects_a_moved_drop_that_was_gated(
     assert found["moved_drop_gated"].sample_ids == (str(seeded.drops["scheduled"]),)
 
 
+async def _refused_then_forged(
+    app_engine: AsyncEngine, book: Callable[[AsyncConnection], Awaitable[object]]
+) -> None:
+    """B25d: 0024 refuses this refund as the app role (23514); the invariant still has to catch it in rows
+    from before 0024 or written with its trigger off, so it is then forged as the migrator (trigger off)."""
+    with pytest.raises(DBAPIError) as refused:
+        async with tx(app_engine) as conn:
+            await book(conn)
+    assert sqlstate_of(refused.value) == "23514", refused.value
+    assert "is booked only for a cancelled drop" in str(refused.value.orig)  # 0024's, not another guard's
+    async with as_migrator_without(app_engine, REFUND_GUARD) as conn:
+        await book(conn)
+
+
 async def test_detects_cancel_refund_of_a_running_drop(
     seeded: SeedSummary, app_engine: AsyncEngine, readonly_engine: AsyncEngine
 ) -> None:
@@ -685,7 +699,9 @@ async def test_detects_cancel_refund_of_a_running_drop(
                 {"d": seeded.drops["live"]},
             )
         ).one()
-        await credit(
+
+    async def book(conn: AsyncConnection) -> object:
+        return await credit(
             conn,
             bid.user_id,
             Santim(int(bid.fee_santim)),
@@ -695,6 +711,8 @@ async def test_detects_cancel_refund_of_a_running_drop(
             f"refund:{bid.ledger_entry_id}",
             reverses=bid.ledger_entry_id,
         )
+
+    await _refused_then_forged(app_engine, book)
     assert set(await _kinds(readonly_engine)) == {"refund_without_cancel"}
 
 
@@ -761,7 +779,9 @@ async def test_detects_entry_fee_refund_for_a_running_drop_naming_a_cancelled_on
                 {"d": seeded.drops["scheduled"]},
             )
         ).one()
-        await credit(
+
+    async def book(conn: AsyncConnection) -> object:
+        return await credit(
             conn,
             debit.user_id,
             Santim(-int(debit.amount_santim)),
@@ -771,6 +791,8 @@ async def test_detects_entry_fee_refund_for_a_running_drop_naming_a_cancelled_on
             f"refund:{debit.id}",
             reverses=debit.id,
         )
+
+    await _refused_then_forged(app_engine, book)
     assert set(await _kinds(readonly_engine)) == {
         "refund_without_cancel",
         "reversal_mismatch",

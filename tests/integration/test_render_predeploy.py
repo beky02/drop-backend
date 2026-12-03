@@ -188,7 +188,8 @@ def test_predeploy_stops_while_a_drop_starts_soon(
         try:
             async with engine.begin() as conn:
                 product = await insert_product(conn)
-                await insert_drop(conn, product, start_in=timedelta(minutes=15))  # SCHEDULED, within 20 min
+                # SCHEDULED, within 30 min (B25d: 0024's window), outside 0023's 20
+                await insert_drop(conn, product, start_in=timedelta(minutes=25))
         finally:
             await engine.dispose()
 
