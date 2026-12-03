@@ -119,7 +119,8 @@ password"). The SMS provider sits behind `SmsPort` (AfroMessage first, B16b).
    in one transaction; the session it returns needs no consent screen.
 4. The **DROP session**: a 15-min access JWT and a refresh token, both in the JSON body (no cookies: the app is a
    static export). The refresh token is single-use and slides 30 days; a session ends 90 days after its login at
-   the latest (O34). `POST /v1/auth/logout` ends one; support ends every session of a user at once
+   the latest (O34). Presenting a used token revokes the session (reuse detection), except one lost-answer retry
+   within `REFRESH_RETRY_WINDOW_S` (30 s) of the rotation while its successor is unused (B16g, 0.13.37, ADR-018). `POST /v1/auth/logout` ends one; support ends every session of a user at once
    (`POST /v1/admin/users/{userId}/sessions/revoke`, B16d: a lost phone).
 5. Until the current consent version is accepted, every write API answers `CONSENT_REQUIRED`, except a withdrawal
    (contract 0.13.0): a `PATCH /me/preferences` that only turns notices or the mask off (B22d) and B23c's photo

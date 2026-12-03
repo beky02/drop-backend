@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from tests._api import CONSENT_VERSION, MSISDN, ApiRig
+from tests._api import CONSENT_VERSION, MSISDN, ApiRig, age_refresh_tokens
 
 pytestmark = pytest.mark.slow
 
@@ -153,6 +153,7 @@ async def test_refresh_reuse_revokes_family(api: ApiRig) -> None:
     a = await api.login()
     other = await api.login()  # a second, independent session of the same user
     _, b = await _refresh(api, a["refreshToken"])
+    await age_refresh_tokens(api.engine)  # outside B16g's lost-answer window (30 s)
     status, problem = await _refresh(api, a["refreshToken"])  # reuse of A
     assert (status, problem["code"]) == (401, "UNAUTHENTICATED")
     assert (await _refresh(api, str(b["refreshToken"])))[0] == 401  # B died with the family
@@ -242,6 +243,7 @@ async def test_reuse_revocation_survives_a_busy_audit_lock(api: ApiRig) -> None:
 
     a = await api.login()
     _, b = await _refresh(api, a["refreshToken"])
+    await age_refresh_tokens(api.engine)  # outside B16g's lost-answer window: reuse
     async with api.engine.connect() as holder:
         await holder.execute(text("SELECT pg_advisory_lock(:k)"), {"k": AUDIT_LOCK_KEY})
         await holder.commit()

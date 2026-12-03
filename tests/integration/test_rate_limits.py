@@ -19,7 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.shared.ports import TelebirrIdentity
-from tests._api import CONSENT_VERSION, ApiRig, start_api, stop_api
+from tests._api import CONSENT_VERSION, ApiRig, age_refresh_tokens, start_api, stop_api
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid, snapshot_counts
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
@@ -146,6 +146,7 @@ async def test_reuse_still_revokes_when_the_session_bucket_is_full(make_rig: Rig
         assert rotated.status_code == 200  # the attacker's rotation fills the session bucket
         newest = rotated.json()["refreshToken"]
         _limited(await rig.client.post("/v1/auth/refresh", json={"refreshToken": newest}))  # bucket full
+        await age_refresh_tokens(rig.engine)  # outside B16g's window (inside it, this would be the retry)
         reuse = await rig.client.post("/v1/auth/refresh", json={"refreshToken": stolen})  # the victim's app
         assert reuse.status_code == 401
         async with rig.engine.connect() as conn:

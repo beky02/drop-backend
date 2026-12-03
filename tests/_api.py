@@ -316,6 +316,22 @@ class ApiRig:
         return out
 
 
+async def age_refresh_tokens(engine: AsyncEngine, seconds: int = 31) -> None:
+    """B16g: move every refresh token's times `seconds` back in one UPDATE (the links between a rotation
+    and its successor are kept), so the last rotation falls outside `REFRESH_RETRY_WINDOW_S` (30 s), no
+    sleep."""
+    if type(seconds) is not int or seconds <= 0:
+        raise ValueError("seconds must be a positive int")
+    back = f"interval '{seconds} seconds'"
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                f"UPDATE refresh_tokens SET issued_at = issued_at - {back}, "
+                f"expires_at = expires_at - {back}, used_at = used_at - {back}"
+            )
+        )
+
+
 async def acknowledge_user(engine: AsyncEngine, user_id: uuid.UUID) -> None:
     """B20b: tick the account once (0018's guard keeps a tick that is already there)."""
     async with tx(engine) as conn:

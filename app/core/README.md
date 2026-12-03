@@ -1,6 +1,6 @@
 # app/core — pure domain rules
 
-The auction maths, written in **B02** (later tasks add modules: B04 `phone`/`handles`/`eligibility`/`breaks`, B05 `schedule`, B06 `bidding`, B07 `lifecycle`, B10 `claims`/`notices`, B11 `reports`). Every function is pure: same inputs → same outputs, no I/O, no
+The auction maths, written in **B02** (later tasks add modules: B04 `phone`/`handles`/`eligibility`/`breaks`, B05 `schedule`, B06 `bidding`, B07 `lifecycle`, B10 `claims`/`notices`, B11 `reports`, B16g `refresh`). Every function is pure: same inputs → same outputs, no I/O, no
 database, no FastAPI, and no clock reads. The frontend ports `clock` and `fees` and tests them against the
 same `contracts/golden/*.csv` files.
 
@@ -25,6 +25,7 @@ same `contracts/golden/*.csv` files.
 | `claims.py` | Prize claim by phone call (TDD §4.1; B10); epoch **ms** | `confirm` / `callback` (the winner; refused at the deadline), `after_attempt` (the 2 h rule: two NO_ANSWERs after the round's last REACHED, ≥ `NO_ANSWER_GAP_MS` apart; WRONG_NUMBER → UNREACHABLE), `admin_set` (DELIVERY_AGREED needs a REACHED in the round), `unreachable`, `forfeits_at_deadline` (UNCLAIMED, UNREACHABLE only), `is_overdue`, `contact_purge_due` (90 days), `ALLOWED_TRANSITIONS` / `AWARD_TRANSITIONS` (mirrored by migration 0011), `award_status_for`, `drop_status_for`, `queue_rank` |
 | `notices.py` | Notifications (PRD §5.4; B10); epoch **ms** | `due_reminders` (15 min: `[start−15m, start−10m)`; 1 min: `[start−60s, start)`), `reminder_expires_ms`, `channels(kind, prefs, push_available=, refund_santim=)`, `is_marketing`, `quiet_release_ms` (23:00–07:00 Addis → 07:00), `MARKETING_WEEKLY_CAP` (3 per rolling 7 days), `render(kind, locale, params)` (am/en drafts; `om` → en) |
 | `otp.py` | The phone login (B16, ADR-018) | `format_code` (6 ASCII digits), `sms_text(code, locale, web_host)` (≤ 70 characters, am/en/om, ends with the WebOTP line `@host #code`), `max_web_host_length`, `CapLimits` / `Send` / `cap_retry_at` (rolling 1 h and 24 h per number and client network, a 24 h ceiling per number), `wrong_try` (the 3rd wrong try in a row locks, O10) |
+| `refresh.py` | The lost-answer retry of a refresh token (B16g, ADR-018, contract 0.13.37) | `retry_successor(rotated_at=, others=, now=, window_s=)` → the one unused candidate issued at `rotated_at` while `now < rotated_at + window_s` (strict; 0 = never), else None (reuse); `TokenTimes` (what it reads), `MAX_RETRY_WINDOW_S` (60) |
 | `drop_codes.py` | A drop's public code (B19a) | `ALPHABET` (Crockford base32, the same as migration 0015's `drop_code()`), `PATTERN` (`^DR-[0-9A-HJKMNP-TV-Z]{5}$`), `parse(raw)` → `DR-7K2Q9` or None (any case, with or without `DR-` or `DR`, O → 0, I/L → 1; ASCII only, at most 12 characters) |
 
 ## Rules

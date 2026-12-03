@@ -4,7 +4,8 @@ Nov 26, 2026 · B17a (V2 joint plan O8, O9, O10, O11, O34, O35, P4; the owner, 2
 accepted, built by B16 (the code: done, 0.13.3, see "As built"), B16c (sign-up and the handles: done, 0.13.4),
 B16a (demo money: done, 0.13.5), B16d (support's revoke: done, 0.13.6), B16e (the rename: done, 0.13.8; split
 from B16d by the owner, 27 Nov 2026) and B16b (the AfroMessage adapter: built, no contract change, see "As built";
-the delivery callback is B16f's); each updates it as it builds
+the delivery callback is B16f's); each updates it as it builds. B16g (0.13.37) loosens reuse detection by one
+lost-answer retry: see "As built · B16g"
 
 ## Context
 Today the only way in is a telebirr auth code (TDD §2.1 "Login (no OTP, no password)"; PRD §1.1 replaced v1's
@@ -72,7 +73,9 @@ Contract 0.13.0 (B17) holds the shapes: `POST /auth/otp/request`, `/auth/otp/ver
   (B17a report, Follow-ups). Meanwhile support's session revoke and the account status answer a report of a lost
   or changed number.
 - Refresh tokens may live in a web view's storage: the 90-day cap, reuse detection and support's session revoke
-  (`POST /admin/users/{userId}/sessions/revoke`, served since B16d, 0.13.6) bound the damage.
+  (`POST /admin/users/{userId}/sessions/revoke`, served since B16d, 0.13.6) bound the damage. Since B16g (0.13.37,
+  the owner, 3 Dec 2026) reuse detection lets one lost-answer retry through within 30 s of a rotation: see "As
+  built · B16g".
 - No number, code, token or sign-up token in any log line (CLAUDE.md rule 11; B16's PII log test covers the new
   routes). CLAUDE.md rule 5's wording of the replay exception is the owner's to approve (BACKLOG §3).
 - telebirr login (`POST /auth/telebirr`) is phase 2. From B16 on, the mock's sign-in is served by dev and test
@@ -309,3 +312,44 @@ first real send. Details: `app/adapters/sms/README.md`.
   waits only for the token in its secret store and the two budgets.
 - **The owner's check:** `make sms-test` sends one sample code SMS (a code that logs nobody in) after a typed `y`,
   never printing the full number or the token.
+
+## As built · 3 Dec 2026 (B16g, contract 0.13.37): a lost refresh answer gets one retry
+drop-frontend's F63 ("stay signed in", one refresh per launch) found that on weak 3G a lost refresh answer signed the
+player out and cost a new SMS code. The owner said yes (through drop-frontend's PM, then directly in /pm's session,
+"Start both", 3 Dec 2026).
+- **The rule:** a rotated token sent again within `REFRESH_RETRY_WINDOW_S` (30 s by default, 0..60, 0 = the strict
+  rule) of its rotation, while the token that rotation issued is unused, replaces that token (marked used at its own
+  issue time) and gets a fresh pair from the same session: never the first token back (only hashes are stored).
+  **Once per rotation.** A second retry, a retry after the window, after the issued token was used, or the replaced
+  token sent later, is reuse: the whole session is revoked, as before. A logout with the old token where a retry
+  would be accepted ends the session as `LOGOUT` (no reuse alarm).
+- **No migration:** a rotation stamps the old token's `used_at` and its successor's `issued_at` from one `now`, so
+  the link is an equality (`app/core/refresh.py`); two rotations in one millisecond, or a second retry, leave two
+  candidates and fall back to reuse.
+- **What it costs** (security review MINOR 1; each follows from the approved rule, nothing more):
+  - **A stolen old copy:** someone who sends a stolen copy of a token within `REFRESH_RETRY_WINDOW_S` of its
+    rotation (30 s as the contract promises; the setting is bounded at 60), while its successor is unused, takes
+    the next pair. Before B16g that copy was reuse at once. They hold the session **until the real holder's next
+    refresh**, which sends the replaced token: reuse, and everyone is signed out. For an active holder that is
+    about 15 minutes (their access token's life); if the holder never refreshes again (the app unused, the phone
+    lost), up to `SESSION_MAX_AGE_S`, 90 days from the login.
+  - **Detection is not guaranteed:** the taker can log out with the token they got (an unused token: a plain
+    `LOGOUT`), or the session can reach its maximum age first; the holder's next refresh then answers 401
+    (`SESSION_REVOKED` / `SESSION_TOO_OLD`) and no `REUSE_DETECTED` row is written. The `auth.refresh_retried`
+    row (and the replaced token's `used_at = issued_at`) remains.
+  - **The mirror case:** someone steals the *current* token X and rotates it first; if the holder's own refresh
+    with X comes within the window, it is taken as the retry and the taker's token is replaced. The taker's
+    access token keeps working for up to 15 minutes, and no alarm fires unless they refresh again (then reuse,
+    and everyone is signed out). Before B16g the holder's refresh revoked the session and that access token at
+    once.
+  - The window to exploit is 30 s and one retry per rotation; a database clock stepped back behind a rotation
+    is reuse, so a clock step never lengthens it.
+- **A false alarm that isn't theft** (concurrency review NIT 2): if the client's abandoned request reaches the
+  server after its retry, the abandoned request is taken as the retry, the token the client kept is the replaced
+  one, and its next refresh is reuse: an `auth.refresh_retried` row followed by `auth.refresh_reuse_detected` on
+  the same session, which looks like theft. The contract tells the client to abort the abandoned request; support
+  reading such a pair should check the times (seconds apart, one device) before treating it as a stolen token. The used-token path has no rate limit (B06 security M1); the cap bounds
+  it to one pair per rotation, and rotations are limited per session.
+- **Visible:** every retry writes `auth.refresh_retried` (ids only: the session, the replaced and the issued token
+  ids) after the commit, in its own transaction like the reuse row; a failed write is logged
+  (`auth.retry_audit_failed`) and the info line `auth.refresh_retried` carries the same ids.

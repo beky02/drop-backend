@@ -1,4 +1,5 @@
-"""B16 (spec 5): `POST /auth/logout` ends one session; a used token ends its family; unknown is 204 too."""
+"""B16 (spec 5): `POST /auth/logout` ends one session; a used token ends its family; unknown is 204 too.
+B16g: an old copy inside the lost-answer window ends the session as a plain logout."""
 
 from __future__ import annotations
 
@@ -7,7 +8,7 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
-from tests._api import ApiRig
+from tests._api import ApiRig, age_refresh_tokens
 
 pytestmark = pytest.mark.slow
 
@@ -28,6 +29,15 @@ async def _reasons(api: ApiRig) -> list[str | None]:
         )
 
 
+async def _audit_count(api: ApiRig, action: str) -> int:
+    async with api.engine.connect() as conn:
+        return int(
+            (
+                await conn.execute(text("SELECT count(*) FROM audit_log WHERE action = :a"), {"a": action})
+            ).scalar_one()
+        )
+
+
 async def test_logout_ends_the_family(api: ApiRig) -> None:
     session = await api.login()
     assert await _logout(api, session["refreshToken"]) == 204
@@ -45,9 +55,37 @@ async def test_logout_with_used_token_ends_family(api: ApiRig) -> None:
     first = await api.login()
     status, rotated = await _refresh(api, first["refreshToken"])
     assert status == 200
+    await age_refresh_tokens(api.engine)  # outside B16g's lost-answer window
     assert await _logout(api, first["refreshToken"]) == 204
     assert (await _refresh(api, rotated["refreshToken"]))[0] == 401
     assert await _reasons(api) == ["REUSE_DETECTED"]
+    assert await _audit_count(api, "auth.refresh_reuse_detected") == 1
+
+
+async def test_logout_with_the_previous_token_inside_the_window_is_a_logout(api: ApiRig) -> None:
+    """B16g plan Q2: the client lost a refresh answer and logs out with the token it still holds, where a
+    refresh would accept the retry: the session ends as LOGOUT, with no reuse alarm."""
+    first = await api.login()
+    status, rotated = await _refresh(api, first["refreshToken"])  # the lost answer
+    assert status == 200
+    assert await _logout(api, first["refreshToken"]) == 204
+    assert await _reasons(api) == ["LOGOUT"]
+    assert (await _refresh(api, rotated["refreshToken"]))[0] == 401
+    assert (await _refresh(api, first["refreshToken"]))[0] == 401
+    assert await _reasons(api) == ["LOGOUT"]  # nothing after the logout re-labels it
+    assert await _audit_count(api, "auth.refresh_reuse_detected") == 0
+    assert await _audit_count(api, "auth.refresh_retried") == 0
+
+
+async def test_logout_after_the_one_retry_is_reuse(api: ApiRig) -> None:
+    """B16g: once the retry was taken, the old token is done: its logout ends the family as reuse."""
+    first = await api.login()
+    await _refresh(api, first["refreshToken"])
+    status, retried = await _refresh(api, first["refreshToken"])  # the one retry
+    assert status == 200
+    assert await _logout(api, first["refreshToken"]) == 204
+    assert await _reasons(api) == ["REUSE_DETECTED"]
+    assert (await _refresh(api, retried["refreshToken"]))[0] == 401
 
 
 @pytest.mark.parametrize("token", ["not-a-token", "x" * 512])

@@ -8,21 +8,21 @@ Import `app.modules.auth.interface` only.
 | Route | What |
 |---|---|
 | `POST /auth/telebirr {authCode}` | The telebirr exchange runs **outside** the tx. Then one tx: `users.upsert_from_telebirr` (age gate, status), a new `auth_sessions` row (= refresh family), the first refresh token. → `Session` |
-| `POST /auth/refresh {refreshToken}` | Locks the session, then the token. Valid → mark used and issue a new one. Already used → **reuse**: revoke the session (`REUSE_DETECTED`), audit, **commit**, then 401. → `Session` |
+| `POST /auth/refresh {refreshToken}` | Locks the session, then the token (then, B16g, a used token's retry candidates). Valid → mark used and issue a new one. Already used → the **lost-answer retry** (B16g, below) or **reuse**: revoke the session (`REUSE_DETECTED`), audit, **commit**, then 401. → `Session` |
 
 - **Access token:** ES256 JWT, 15 min. Header `kid` = sha256(SPKI)[:16] and `typ: at+jwt`. Claims `iss aud sub sid iat exp jti`.
   - `verify_access_token` pins `ES256`, the `kid`, the `typ`, the issuer and the audience (strict: a single string), and requires every claim.
   - Admin tokens (B05) use another audience and another key: see below.
   - Expiry uses the app clock (5 s leeway): token lifetimes are not auction logic.
-- **Refresh token:** 32 random bytes, base64url, sliding 30 days per token (`REFRESH_TOKEN_TTL_S`), and the session ends 90 days after login (`SESSION_MAX_AGE_S`; B16, O34). Only its sha256 is stored. Reuse is strict, with no grace window: clients must refresh single-flight (contract note).
-- **Reuse:** the revocation commits on its own; the audit row is written in a second transaction, so a busy audit lock can't undo it. `now` is read after the session and token locks (`FOR NO KEY UPDATE`).
+- **Refresh token:** 32 random bytes, base64url, sliding 30 days per token (`REFRESH_TOKEN_TTL_S`), and the session ends 90 days after login (`SESSION_MAX_AGE_S`; B16, O34). Only its sha256 is stored. Reuse is strict but for one lost-answer retry per rotation (B16g, below): clients must still refresh single-flight (contract note).
+- **Reuse:** the revocation commits on its own; the audit row is written in a second transaction, so a busy audit lock can't undo it. `now` is read after the session and token locks (`FOR NO KEY UPDATE`; B16g: and a used token's retry candidates).
 - **Dependencies** (`interface`):
   - `CurrentUserDep`: valid token, live session, `ACTIVE` user. Else 401, or 403 `FORBIDDEN`. Costs one small read on its own connection.
   - `ConsentedUserDep`: adds "accepted the current `CONSENT_VERSION`", else 403 `CONSENT_REQUIRED`.
   - Every write route except `POST /me/consent`, `/auth/*` and `POST /live/ticket` (a session without consent, `CurrentUserDep`: B08; B21a: no spectator tickets) uses `ConsentedUserDep`. `tests/meta/test_write_routes_gated.py` fails otherwise.
 - Keys: `JWT_PRIVATE_KEY_PATH` / `JWT_PUBLIC_KEY_PATH`. In dev: `make keys`. Production refuses `tools/keys/`. The gateway needs no key: sockets present one-time tickets from `POST /live/ticket`, bound to the session (B08).
 - Logs carry user/session ids and outcome codes only. Never the auth code, tokens, MSISDN or name (`tests/integration/test_no_pii_in_logs.py`).
-- Tables: `auth_sessions`, `refresh_tokens` (migration 0002). Lock order for a refresh: session, then token.
+- Tables: `auth_sessions`, `refresh_tokens` (migration 0002). Lock order for a refresh: session, then token, then (B16g, a used token) its retry candidates in id order.
 - **Admin tokens (B05, ADR-010)** — `admin.py`:
   - Issued by the admin identity proxy, never by the API. `verify_admin_token` pins ES256, `iss`, the strict
     `drop-admin` audience and requires `sub` (UUID), `role`, `iat`, `exp`, `jti`. It refuses a lifetime over
@@ -54,7 +54,7 @@ socket to its session and checks it at connect and every `GATEWAY_SESSION_RECHEC
 |---|---|
 | `POST /auth/otp/request {phone, channel, locale}` | 404 unless `Settings.otp_login_served` (on, and outside dev and test only with a real SMS provider, `SMS_MODE=afromessage` since B16b: the sink lists what it got); `voice` → 409; per-IP and per-IPv6-site limits. One tx on the number's `otp_numbers` row (`FOR UPDATE`): locked → 429 `OTP_LOCKED`; a live code inside its resend wait → the same 202, nothing sent; the rolling caps (`core.otp`, `otp_sends`: per number and network, a per-number ceiling a network under its hourly floor passes) → 429; else a new code. `users` is never read. After the commit the SMS goes straight to `SmsPort`; a failure lifts the resend wait and answers 503: surely not sent (B16b: refused, never reached, or the hourly budget spent) → the code is void and uncounted; maybe sent (`SmsUnavailable.maybe_sent`) → it stays live and counted |
 | `POST /auth/otp/verify {phone, code}` + a UUIDv4 Idempotency-Key | Per-IP, per-IPv6-site and per-(number, network) limits (6 checks in 10 min, every answer counted). The number's row `FOR UPDATE NOWAIT` (a parallel check → 503 at once). The replay first (2 min: mint and revoke `REPLAYED`, or re-issue the sign-up token and void the first; the key with another code is 422 and a counted try), then the code (wrong → counted, the 3rd locks; right → the account's session, 403 for an account that isn't ACTIVE, or a sign-up token). Counts commit before the error is raised |
-| `POST /auth/logout {refreshToken}` | Per-IP limit. Session, then token: unused → `LOGOUT`; used → the family ends as reuse would (audited); unknown or revoked → 204 |
+| `POST /auth/logout {refreshToken}` | Per-IP limit. Session, then token (then a used token's retry candidates): unused → `LOGOUT`; used → the family ends as reuse would (audited), except inside B16g's retry window (`LOGOUT`); unknown or revoked → 204 |
 
 - **Stored:** HMAC-SHA256 with `AUTH_HASH_SECRET` and a domain per use (`hashing.py`): the number (the row's key),
   the code (bound to the number), the client network, the sign-up token and the two replay hashes. The plain code
@@ -102,7 +102,7 @@ in the caller's transaction. The route is admin's (`POST /admin/users/{userId}/s
 - **Lock order:** the admin's key (advisory) → `users` `FOR NO KEY UPDATE` (`users.interface.lock_account`;
   never `FOR UPDATE`, which would hold the user's bid, join and session inserts, B16 concurrency review M2) →
   the user's `auth_sessions` rows (`FOR NO KEY UPDATE`) → `now` → the UPDATE → `admin_idempotency_keys` →
-  `audit_log`. A refresh, logout or replay holding a session row (session → token) finishes first, so a token a
+  `audit_log`. A refresh, logout or replay holding a session row (session → token → B16g's candidates) finishes first, so a token a
   refresh just issued dies with its session and `revoked_at` is never before its rotation. The UPDATE's own
   snapshot also takes a session committed while the lock waited (a replay's new family, a phone sign-in); one
   committed after it (a sign-in that completes while the revoke finishes) is not ended: support revokes again. A
@@ -117,3 +117,30 @@ in the caller's transaction. The route is admin's (`POST /admin/users/{userId}/s
   (a refresh first, the revoke first, the user's bid passing a revoke in flight, a phone sign-in committed while
   the revoke waits),
   `tests/unit/auth/test_session_revoke_sql.py` (the statements pinned).
+
+**B16g, the lost-answer retry** (ADR-018 "As built" for B16g; contract 0.13.37) — `service.py`, `repo.py`,
+`app/core/refresh.py`: a used token P whose rotation's successor N is still unused, sent again within
+`REFRESH_RETRY_WINDOW_S` (`Settings.refresh_retry_window_s`: 30 s, 0..60; 0 = the strict rule) of the rotation,
+replaces N and gets a fresh pair from the same session. Once per rotation.
+- **The link:** a rotation stamps P's `used_at` and N's `issued_at` from one `now`. Under the session and P's
+  locks, `repo.lock_retry_candidates` locks the session's other tokens that are unused or have `used_at = P.used_at`
+  (id order); `core.refresh.retry_successor` takes N only when it is the one candidate, unused, issued at P's
+  `used_at`, and `P.used_at <= now < P.used_at + window` (a database clock stepped back behind the rotation is
+  reuse: a step never lengthens the window). Anything else is reuse.
+- **Replaced:** N's `used_at = issued_at` (`repo.mark_token_replaced`), a durable trace of every replacement. N
+  sent later is reuse (the retry's token came later; in the rotation's own millisecond, P, used at that time, is a
+  second candidate); P sent again is reuse (N is a second candidate); two rotations in one millisecond are reuse
+  too. The candidates' `used_at = P.used_at` arm carries these: `tests/unit/auth/test_refresh_retry_sql.py` pins it.
+- **Checks on the retry:** the session's maximum age and the user's status, as any refresh (401, no revocation, N
+  left as it is); not P's own expiry. The new token lives `REFRESH_TOKEN_TTL_S`.
+- **Logout** with P inside the window (its successor unused, no retry taken) ends the session as `LOGOUT` (log
+  outcome `LOGOUT_IN_RETRY_WINDOW`, no audit row: plan Q2); otherwise a used token ends the family as reuse.
+- **Audit:** `auth.refresh_retried` (`entity_id` = the session, `data` = `reason`, `replaced`, `issued`: ids only;
+  no key with "token" in it, which the audit's PII check refuses), after the commit in its own transaction like
+  the reuse row; `auth.retry_audit_failed` if it can't be written; the info line `auth.refresh_retried`, logged
+  before the audit write, carries the same ids.
+- **Rate limits:** unchanged. A used token is never limited (security M1); the cap bounds it to one pair per
+  rotation, and rotations are limited per session.
+- Tests: `tests/integration/test_refresh_retry.py`, `tests/concurrency/test_auth_concurrency.py` (the retry racing
+  the successor's use; the strict races at window 0), `tests/unit/core/test_refresh_retry.py`,
+  `tests/integration/test_logout_api.py`.

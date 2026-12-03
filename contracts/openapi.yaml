@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.36
+  version: 0.13.37
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -95,13 +95,23 @@ info:
       seconds (900). The refresh token travels in the
       JSON body (no cookies: the mini-app is a static export) and is single-use: `POST /auth/refresh` returns a
       new one each time. Presenting an already-used refresh token revokes the whole session (every token from
-      that login, including current access tokens) and returns 401. Clients must run at most one refresh at a
-      time (single-flight) and never retry a refresh with the same token. If a refresh response is lost (or
-      any refresh returns 401), log in again (by phone; in phase 2 also with `POST /auth/telebirr` and a fresh
-      telebirr auth code). The one
-      exception: a refresh answered by this API with a problem+json **429 `RATE_LIMITED` or 503 `INTERNAL`
-      carrying `Retry-After` did not use the token**, so retry it once with the same token after that delay. Any
-      other failure (a timeout, a gateway error without a problem body) may have used it: log in again.
+      that login, including current access tokens) and returns 401, except for the lost-answer retry below.
+      Clients must run at most one refresh at a time (single-flight). If any refresh returns 401, log in again
+      (by phone; in phase 2 also with `POST /auth/telebirr` and a fresh telebirr auth code). A refresh answered
+      by this API with a problem+json **429 `RATE_LIMITED` or 503 `INTERNAL` carrying `Retry-After` did not use
+      the token**, so retry it once with the same token after that delay. **A lost answer** (B16g: a timeout, a
+      dropped connection, a gateway error without a problem body, or this API's 500 `INTERNAL`) may have used the
+      token: retry **once, at once (once back online), with the same token**, still holding the single-flight
+      lock, and keep the retry's answer. The server accepts that retry within the window
+      (`REFRESH_RETRY_WINDOW_S`: **30 s**; a change is a contract patch; 0, the strict rule, is the operators'
+      off switch) of its rotation, while the token it issued then is unused: it replaces that token and answers a
+      fresh pair from the same session (the server can't send back the token it issued first: it keeps only
+      hashes). The window counts from the server's rotation, so give the refresh request a timeout well under it
+      (10–15 s). Abort the abandoned request and ignore its answer if it arrives late: its token was usually
+      replaced, and presenting it revokes the session (if the abandoned request reached the server after the
+      retry, the retry's token is the replaced one, and the next refresh answers 401: log in again). A 429 or 503
+      with `Retry-After` on the retry is not a second lost answer: retry after the delay. One retry per rotation:
+      a second lost answer in a row, or a 401, means log in again.
     - Any authenticated endpoint returns 401 `UNAUTHENTICATED` for a missing, expired or revoked token, and
       403 `FORBIDDEN` when the account is suspended or closed. A session ends 30 days after its last refresh and
       90 days after its login at the latest. `POST /auth/logout` ends one.
@@ -112,7 +122,7 @@ info:
       delay with the same Idempotency-Key. Other unexpected errors are 500 `INTERNAL`. That includes a request that
       lost its database connection while saving a change, or after part of it was saved: the change may or may
       not have been saved, as when a response is lost, so retry with the same Idempotency-Key
-      (`POST /auth/refresh`: log in again, see Sessions).
+      (`POST /auth/refresh`: a lost answer, retry once at once with the same token, see Sessions).
     - The ingress in front of the API answers some requests itself, with a problem+json body and `Cache-Control:
       no-store` like the API's (but no `X-Request-ID`): 400 `VALIDATION` for a path holding an encoded `/`, `.`, `\`
       or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, a `.` or `..` segment, or a `#`; 404 `NOT_FOUND` for a path
@@ -146,7 +156,8 @@ info:
       client IP; `POST /auth/signup` per client IP;
       `GET /handles/*` per client IP and per sign-up token or user;
       `POST /admin/users/search` per admin), `POST /auth/refresh` (per session;
-      unknown tokens per client IP; a reused token is never limited, so reuse detection always answers),
+      unknown tokens per client IP; a used token is never limited, so reuse detection, or the one lost-answer
+      retry, always answers),
       `/me/*` writes (per user), joining/leaving a drop (per user), `POST /wallet/topups` (per user, and at most 5 new
       orders in 15 minutes and 20 in an Addis Ababa day, so its `Retry-After` can be hours),
       webhook bodies that count as unverified (per client IP, per IPv6 /48 and overall; see that operation:
@@ -336,6 +347,14 @@ paths:
     post:
       tags: [auth]
       summary: Rotate the refresh token and get a new access token
+      description: >-
+        Single-use tokens, rotated on each call: the answer's `refreshToken` replaces the one sent. Single-flight
+        (the conventions' Sessions rule). **The lost-answer retry (B16g):** the same token sent again within
+        `REFRESH_RETRY_WINDOW_S` (30 s; 0 = off) of its rotation, while the token that rotation issued is unused,
+        answers 200 with a fresh pair from the same session and replaces that token (sending the replaced token
+        later revokes the session). Once per rotation: a second retry, a retry after the window, or after the
+        issued token was used, is reuse and revokes the session (401). The new token slides as on any refresh;
+        the 90-day maximum from the login stays. No Idempotency-Key.
       security: []
       requestBody:
         required: true
@@ -349,14 +368,15 @@ paths:
                 refreshToken: { type: string, minLength: 1, maxLength: 512 }
       responses:
         "200":
-          description: New session
+          description: New session (a rotation, or the one lost-answer retry)
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Session" }
         "401":
           description: >-
             UNAUTHENTICATED (unknown, expired or revoked refresh token, or the account is no longer active; a
-            reused token revokes the session). Log in again (by phone, or with POST /auth/telebirr in phase 2).
+            used token revokes the session, unless it is the one lost-answer retry within
+            `REFRESH_RETRY_WINDOW_S`). Log in again (by phone, or with POST /auth/telebirr in phase 2).
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -667,7 +687,9 @@ paths:
       summary: End this session (its refresh token and every access token of its login)
       description: >-
         Idempotent: an unknown or revoked token is 204 too. A used (already rotated) token ends its whole family, as
-        reuse detection does, so logging out with an old copy still ends a session someone else refreshed. No
+        reuse detection does, so logging out with an old copy still ends a session someone else refreshed; inside
+        the lost-answer window (B16g: within `REFRESH_RETRY_WINDOW_S` of its rotation, while the token that
+        rotation issued is unused and no retry was taken) it ends the session as a plain logout. No
         Idempotency-Key, no session needed.
       security: []
       requestBody:

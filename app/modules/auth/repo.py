@@ -2,7 +2,8 @@
 
 Lock order for a refresh: the session row first, then the token row (`lock_session` → `lock_token`), so
 two refreshes in one family serialise on the session and can't deadlock. Both use `FOR NO KEY UPDATE`, which
-doesn't block other transactions' foreign-key checks on these rows.
+doesn't block other transactions' foreign-key checks on these rows. B16g: a used token's refresh or logout
+then locks its retry candidates (`lock_retry_candidates`, id order), still under the session row.
 """
 
 from __future__ import annotations
@@ -29,6 +30,15 @@ class TokenRow:
     id: uuid.UUID
     session_id: uuid.UUID
     expires_at: datetime
+    used_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateRow:
+    """B16g: a token of the session that a used token's lost-answer retry might replace (`core.refresh`)."""
+
+    id: uuid.UUID
+    issued_at: datetime
     used_at: datetime | None
 
 
@@ -113,6 +123,37 @@ async def mark_token_used(conn: AsyncConnection, token_id: uuid.UUID, now: datet
     await conn.execute(
         text("UPDATE refresh_tokens SET used_at = :now WHERE id = :id"), {"now": now, "id": token_id}
     )
+
+
+# B16g: the session's other tokens that are unused, or were used at the presented token's rotation (its
+# successor, a successor it already replaced: `used_at = issued_at`, or a rotation in the same millisecond).
+# `core.refresh.retry_successor` decides from them. Locked, in id order, after the session and the token.
+_LOCK_RETRY_CANDIDATES: Final = text(
+    "SELECT id, issued_at, used_at FROM refresh_tokens "
+    "WHERE session_id = :s AND id <> :p AND (used_at IS NULL OR used_at = :u) "
+    "ORDER BY id FOR NO KEY UPDATE"
+)
+# B16g: a replaced successor is marked used at its own issue time: a second candidate if the old token
+# comes again. Sent itself, it doesn't link: the retry's token is issued later, or, in the rotation's own
+# millisecond, the old token (used at that time too) is a second candidate. Keep the `used_at = :u` arm.
+_MARK_TOKEN_REPLACED: Final = text(
+    "UPDATE refresh_tokens SET used_at = issued_at WHERE id = :id AND used_at IS NULL"
+)
+
+
+async def lock_retry_candidates(
+    conn: AsyncConnection, session_id: uuid.UUID, token_id: uuid.UUID, rotated_at: datetime
+) -> list[CandidateRow]:
+    """B16g: the candidates for a used token's lost-answer retry (see `_LOCK_RETRY_CANDIDATES`)."""
+    rows = await conn.execute(_LOCK_RETRY_CANDIDATES, {"s": session_id, "p": token_id, "u": rotated_at})
+    return [CandidateRow(r.id, r.issued_at, r.used_at) for r in rows]
+
+
+async def mark_token_replaced(conn: AsyncConnection, token_id: uuid.UUID) -> None:
+    """B16g: the unused successor a lost-answer retry replaces; sent later, it is reuse."""
+    result = await conn.execute(_MARK_TOKEN_REPLACED, {"id": token_id})
+    if result.rowcount != 1:  # pragma: no cover - the row is locked unused by `lock_retry_candidates`
+        raise RuntimeError("the replaced refresh token was not unused")
 
 
 async def revoke_session(conn: AsyncConnection, session_id: uuid.UUID, reason: str, now: datetime) -> None:
